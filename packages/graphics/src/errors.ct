@@ -1,0 +1,21 @@
+// Errors returned by the graphics package.
+
+/// Errors returned by path parsing, SVG parsing, and canvas operations.
+///
+/// ```
+/// # use graphics
+/// let err = graphics.GraphicsError.InvalidPath("unexpected digit".to_string())
+/// assert(err.to_string().contains("unexpected digit"))
+/// ```
+error enum GraphicsError : Clone, Eq, Debug {
+    /// An SVG path data string could not be parsed.
+    InvalidPath(String) "invalid path data: {0}",
+    /// An SVG document could not be parsed or rendered.
+    InvalidSvg(String) "invalid SVG: {0}",
+    /// A canvas could not be created with the given dimensions.
+    InvalidCanvas(String) "invalid canvas: {0}",
+    /// A feature is outside the supported subset.
+    Unsupported(String) "unsupported graphics feature: {0}",
+    /// An embedded image could not be decoded.
+    Decode(String) "image decode failed: {0}",
+}

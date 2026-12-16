@@ -1,0 +1,7 @@
+# SVG render fixtures: name, width, height, per-channel tolerance
+shapes	64	64	2
+curves	80	64	2
+gradients	64	64	2
+gradient_units	48	48	2
+transforms	64	64	2
+features	96	64	2

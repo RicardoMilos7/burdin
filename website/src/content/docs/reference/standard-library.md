@@ -225,7 +225,7 @@ to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/
 ## Official packages
 
 Some libraries ship with the compiler. A `use` line loads one, with no entry in `carrot.toml`: `use json`. The official
-packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `log`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `websocket`, `url`, `mime`, `checksum`, `jwt`, `oauth`, `semver`, `regex`, `parser`, `crypto`, `x509`, `args`, `math`, `bignum`, `rand`, `uuid`, `watch`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `html`, `markdown`, `template`, `images`, `tui`, `window`, `subprocess`, platform bindings (`linux`, `macos`, `windows`), and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
+packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `log`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `websocket`, `url`, `mime`, `checksum`, `jwt`, `oauth`, `semver`, `regex`, `parser`, `crypto`, `x509`, `args`, `math`, `bignum`, `rand`, `uuid`, `watch`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `html`, `markdown`, `template`, `images`, `graphics`, `tui`, `window`, `subprocess`, platform bindings (`linux`, `macos`, `windows`), and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
 [packages](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md),
 [http](https://github.com/RicardoMilos7/carrot/blob/main/spec/http-client.md),
 [crypto](https://github.com/RicardoMilos7/carrot/blob/main/spec/crypto.md),
@@ -247,11 +247,14 @@ packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `
 [semver](https://github.com/RicardoMilos7/carrot/blob/main/spec/semver.md),
 [jwt](https://github.com/RicardoMilos7/carrot/blob/main/spec/jwt.md),
 [oauth](https://github.com/RicardoMilos7/carrot/blob/main/spec/oauth.md),
+[graphics](https://github.com/RicardoMilos7/carrot/blob/main/spec/graphics.md),
 [window](https://github.com/RicardoMilos7/carrot/blob/main/spec/window.md),
 [databases](https://github.com/RicardoMilos7/carrot/blob/main/spec/databases.md), and
 [tls](https://github.com/RicardoMilos7/carrot/blob/main/spec/tls.md).
 
 Use [subprocess](/guide/subprocess/) for native pipelines, task-friendly child I/O, process deadlines, and PTYs.
+
+Use [graphics](/guide/graphics/) to draw anti-aliased paths, strokes, gradients, and SVG documents into images.
 
 For exact fractions and arbitrary-precision integer and decimal calculations, see the [bignum guide](/guide/bignum/).
 

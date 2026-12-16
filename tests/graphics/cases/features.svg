@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64" viewBox="0 0 96 64">
+  <style>
+    .bg { fill: #0f1720; }
+    .tile-a { fill: #ef476f; }
+    .tile-b { fill: #ffd166; }
+    g.tinted rect { fill: #118ab2; }
+  </style>
+  <defs>
+    <pattern id="tile" patternUnits="userSpaceOnUse" width="8" height="8">
+      <rect class="tile-a" width="4" height="8"/>
+      <rect class="tile-b" x="4" width="4" height="8"/>
+    </pattern>
+    <linearGradient id="base" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ff5a5f"/>
+      <stop offset="50%" stop-color="#ffd166"/>
+      <stop offset="100%" stop-color="#118ab2"/>
+    </linearGradient>
+    <linearGradient id="gl" href="#base"/>
+    <radialGradient id="rf" cx="50%" cy="50%" r="50%" fx="35%" fy="50%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#073b4c" stop-opacity="0.8"/>
+    </radialGradient>
+    <clipPath id="clip"><circle cx="24" cy="44" r="14"/></clipPath>
+    <mask id="m">
+      <rect x="0" y="0" width="96" height="64" fill="black"/>
+      <rect x="44" y="4" width="48" height="24" fill="white"/>
+    </mask>
+    <path id="leaf" d="M0 0 C 8 -4 16 2 16 10 C 8 12 0 8 0 0 Z" fill="#06d6a0"/>
+  </defs>
+  <rect class="bg" width="96" height="64"/>
+  <g class="tinted"><rect x="0" y="60" width="96" height="4"/></g>
+  <rect x="4" y="4" width="40" height="24" rx="6" ry="3" fill="url(#gl)"/>
+  <rect x="48" y="4" width="44" height="24" fill="url(#tile)" opacity="0.85"/>
+  <g clip-path="url(#clip)">
+    <rect x="4" y="28" width="40" height="32" fill="url(#rf)"/>
+  </g>
+  <image x="46" y="34" width="18" height="18" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwyBNBAw/AcAR8oI+ItOQ4UAAAAASUVORK5CYII="/>
+  <use href="#leaf" x="68" y="30"/>
+  <use href="#leaf" x="80" y="34"/>
+  <text x="48" y="58" font-size="10" fill="#f8fafc">Carrot 2D</text>
+  <g opacity="0.5">
+    <circle cx="84" cy="42" r="8" fill="#e53e3e"/>
+    <circle cx="90" cy="46" r="8" fill="#e53e3e"/>
+  </g>
+  <rect x="44" y="4" width="48" height="24" fill="#ffffff" opacity="0.25" mask="url(#m)"/>
+</svg>

@@ -1,0 +1,842 @@
+use std.encoding.base64_encode
+use std.fs
+
+use images.{ColorType, Format, Image, Rgba, encode}
+
+// Tests for the graphics package: geometry, paths, fills, strokes, gradients, patterns, blending, SVG, and image
+// comparison. Fixture-driven checks live in tests/graphics and run through carrot_test_driver check_graphics.
+
+use compare.{ImageDiff, compare_images, images_within_tolerance}
+use errors.GraphicsError
+use geometry.{Path, PathOp, Point, Rect, Transform, flatten_contours}
+use paint.{GradientStop, LinearGradient, Paint, Pattern, PatternFilter, RadialGradient, Spread, eval_paint}
+use raster.{BlendMode, Canvas, FillRule, blend}
+use stroke.{LineCap, LineJoin, Stroke, stroke_contours}
+use svg.{parse_path_data, parse_transform, render_svg, render_svg_with_size}
+
+priv fn near(a: f64, b: f64): bool {
+    (a - b).abs() < 0.01
+}
+
+priv fn pixel_at(canvas: &Canvas, x: u32, y: u32): Rgba {
+    canvas.pixel(x, y).unwrap()
+}
+
+test "point rect and transform operations" {
+    let p = Point.new(3.0, 4.0)
+    assert(p.distance(&Point.zero()) == 5.0)?
+    assert(p.add(&Point.new(1.0, -1.0)).approx_eq(&Point.new(4.0, 3.0), 1e-9))?
+    assert(p.sub(&Point.new(1.0, 1.0)).approx_eq(&Point.new(2.0, 3.0), 1e-9))?
+    assert(p.scale(2.0).approx_eq(&Point.new(6.0, 8.0), 1e-9))?
+    assert(Point.new(0.0, 0.0).lerp(&Point.new(10.0, 20.0), 0.25).approx_eq(&Point.new(2.5, 5.0), 1e-9))?
+
+    let r = Rect.new(1.0, 2.0, 5.0, 4.0)
+    assert(r.right() == 6.0)?
+    assert(r.bottom() == 6.0)?
+    assert(!r.is_empty())?
+    assert(r.contains(&Point.new(6.0, 6.0)))?
+    assert(!r.contains(&Point.new(0.0, 2.0)))?
+    let u = r.union(&Rect.new(-1.0, 4.0, 2.0, 10.0))
+    assert(u.x == -1.0 && u.y == 2.0 && u.width == 7.0 && u.height == 12.0)?
+    match r.intersection(&Rect.new(4.0, 4.0, 4.0, 4.0)) {
+        Option.Some(i) => { assert(i.x == 4.0 && i.y == 4.0 && i.width == 2.0 && i.height == 2.0)? }
+        Option.None => panic("expected overlap"),
+    }
+    assert(r.intersection(&Rect.new(10.0, 10.0, 1.0, 1.0)).is_none())?
+    let e = r.expanded(1.0)
+    assert(e.x == 0.0 && e.y == 1.0 && e.width == 7.0 && e.height == 6.0)?
+
+    let t = Transform.translate(10.0, 20.0).mul(&Transform.rotate_deg(90.0)).mul(&Transform.scale(2.0, 2.0))
+    let q = t.apply(&Point.new(1.0, 0.0))
+    assert(q.approx_eq(&Point.new(10.0, 22.0), 1e-9))?
+    let inv = t.inverse().unwrap()
+    assert(inv.apply(&q).approx_eq(&Point.new(1.0, 0.0), 1e-9))?
+    assert(Transform.rotate_about(f64.PI, 5.0, 5.0).apply(&Point.new(6.0, 5.0)).approx_eq(&Point.new(4.0, 5.0), 1e-9))?
+    assert(Transform.skew(0.0, 0.0).is_identity(1e-9))?
+    assert(
+        Transform.scale(2.0, 2.0).inverse().unwrap().apply(&Point.new(6.0, 8.0)).approx_eq(&Point.new(3.0, 4.0), 1e-9),
+    )?
+    assert(Transform.identity().is_identity(0.0))?
+    assert(!Transform.translate(1.0, 0.0).is_identity(0.0))?
+}
+
+test "paths lines curves arcs and bounds" {
+    let mut p = Path.new()
+    p.move_to(0.0, 0.0)
+    p.line_to(10.0, 0.0)
+    p.line_to(10.0, 10.0)
+    p.close()
+    assert(p.command_count() == 4)?
+    let b = p.bounds().unwrap()
+    assert(near(b.width, 10.0) && near(b.height, 10.0))?
+    assert(!p.is_empty())?
+    assert(Path.new().is_empty())?
+    assert(Path.new().bounds().is_none())?
+
+    let r = Path.rect(2.0, 3.0, 4.0, 5.0).bounds().unwrap()
+    assert(r.x == 2.0 && r.y == 3.0 && r.width == 4.0 && r.height == 5.0)?
+
+    let rr = Path.round_rect(0.0, 0.0, 20.0, 10.0, 2.0)
+    let rb = rr.bounds().unwrap()
+    assert(rb.x > -0.1 && rb.y > -0.1 && rb.x < 0.1 && rb.y < 0.1)?
+    assert((rb.width - 20.0).abs() < 0.1 && (rb.height - 10.0).abs() < 0.1)?
+    assert(Path.round_rect(0.0, 0.0, 4.0, 4.0, 0.0).command_count() == 5)?
+
+    let c = Path.circle(10.0, 10.0, 5.0)
+    let cb = c.bounds().unwrap()
+    assert(near(cb.x, 5.0) && near(cb.y, 5.0) && near(cb.width, 10.0) && near(cb.height, 10.0))?
+    let el = Path.ellipse(0.0, 0.0, 8.0, 4.0).bounds().unwrap()
+    assert(near(el.width, 16.0) && near(el.height, 8.0))?
+
+    let mut qp = Path.new()
+    qp.move_to(0.0, 0.0)
+    qp.quad_to(5.0, 10.0, 10.0, 0.0)
+    let q = qp.bounds().unwrap()
+    assert(near(q.width, 10.0) && q.height > 4.0 && q.height <= 5.1)?
+    let mut cp = Path.new()
+    cp.move_to(0.0, 0.0)
+    cp.cubic_to(0.0, 10.0, 10.0, 10.0, 10.0, 0.0)
+    let cu = cp.bounds().unwrap()
+    assert(near(cu.width, 10.0) && cu.height > 7.0 && cu.height <= 7.6)?
+
+    let mut arc = Path.new()
+    arc.move_to(10.0, 0.0)
+    arc.arc_to(10.0, 10.0, 0.0, false, true, -10.0, 0.0)
+    let ab = arc.bounds().unwrap()
+    assert(ab.width >= 19.9 && ab.height >= 9.9)?
+    let mut arc2 = Path.new()
+    arc2.move_to(0.0, 0.0)
+    arc2.arc_to(0.0, 0.0, 0.0, false, true, 5.0, 5.0)
+    let a2b = arc2.bounds().unwrap()
+    assert(near(a2b.width, 5.0) && near(a2b.height, 5.0))?
+
+    let poly = Path.polygon([Point.new(0.0, 0.0), Point.new(4.0, 0.0), Point.new(0.0, 4.0)])
+    assert(poly.command_count() == 4)?
+    let line = Path.polyline([Point.new(0.0, 0.0), Point.new(3.0, 4.0)])
+    assert(line.command_count() == 2)?
+    let one = Path.line(1.0, 2.0, 4.0, 6.0).bounds().unwrap()
+    assert(near(one.x, 1.0) && near(one.width, 3.0) && near(one.height, 4.0))?
+}
+
+test "scanline fill anti-aliasing and fill rules" {
+    let mut canvas = Canvas.new(10, 10).unwrap()
+    canvas.fill(&Path.rect(2.0, 2.0, 6.0, 6.0), &Paint.rgb(255, 0, 0))
+    let inside = pixel_at(&canvas, 5, 5)
+    assert(inside == Rgba.rgb(255, 0, 0))?
+    assert(pixel_at(&canvas, 0, 0).a == 0)?
+    assert(pixel_at(&canvas, 2, 2).r > 200)?
+
+    // Fractional coverage: half a pixel wide stripe covers half alpha.
+    let mut cov = Canvas.new(4, 1).unwrap()
+    cov.fill(&Path.rect(0.0, 0.0, 0.5, 1.0), &Paint.rgb(255, 255, 255))
+    let p0 = pixel_at(&cov, 0, 0)
+    assert(p0.a >= 120 && p0.a <= 136)?
+    assert(pixel_at(&cov, 1, 0).a == 0)?
+
+    // Non-zero versus even-odd with two nested rectangles in the same direction.
+    let mut nested = Path.rect(0.0, 0.0, 10.0, 10.0)
+    nested.move_to(2.0, 2.0)
+    nested.line_to(8.0, 2.0)
+    nested.line_to(8.0, 8.0)
+    nested.line_to(2.0, 8.0)
+    nested.close()
+    let mut nz = Canvas.new(10, 10).unwrap()
+    nz.fill_with(&nested, &Paint.rgb(0, 0, 255), FillRule.NonZero, BlendMode.SourceOver)
+    assert(pixel_at(&nz, 5, 5).a == 255)?
+    let mut eo = Canvas.new(10, 10).unwrap()
+    eo.fill_with(&nested, &Paint.rgb(0, 0, 255), FillRule.EvenOdd, BlendMode.SourceOver)
+    assert(pixel_at(&eo, 5, 5).a == 0)?
+    assert(pixel_at(&eo, 1, 1).a == 255)?
+
+    // A circle is anti-aliased at its edge: no column is fully on/off across an angled boundary.
+    let mut circle = Canvas.new(32, 32).unwrap()
+    circle.fill(&Path.circle(16.0, 16.0, 8.0), &Paint.rgb(255, 255, 255))
+    assert(pixel_at(&circle, 16, 16).a == 255)?
+    let edge = pixel_at(&circle, 23, 16)
+    assert(edge.a > 0 && edge.a < 255)?
+    assert(pixel_at(&circle, 0, 0).a == 0)?
+}
+
+test "strokes joins caps and dashes" {
+    // A horizontal line with butt caps covers y in [4,6) for width 2.
+    let mut line = Canvas.new(12, 12).unwrap()
+    line.stroke(&Path.line(2.0, 6.0, 10.0, 6.0), &Paint.rgb(0, 255, 0), &Stroke.new(2.0))
+    assert(pixel_at(&line, 2, 5).a > 200)?
+    assert(pixel_at(&line, 2, 6).a > 200)?
+    assert(pixel_at(&line, 2, 4).a < 50)?
+    assert(pixel_at(&line, 10, 5).a < 50)?
+
+    // Square caps extend by half the width.
+    let mut sq = Canvas.new(16, 12).unwrap()
+    sq.stroke(&Path.line(4.0, 6.0, 12.0, 6.0), &Paint.rgb(0, 255, 0), &Stroke.new(2.0).cap(LineCap.Square))
+    assert(pixel_at(&sq, 12, 6).a > 200)?
+    assert(pixel_at(&sq, 3, 6).a > 200)?
+
+    // Round cap adds a half circle past the endpoint.
+    let mut rd = Canvas.new(16, 12).unwrap()
+    rd.stroke(&Path.line(4.0, 6.0, 12.0, 6.0), &Paint.rgb(0, 255, 0), &Stroke.new(4.0).cap(LineCap.Round))
+    assert(pixel_at(&rd, 13, 6).a > 100)?
+
+    // Round join fills the outside of a corner; bevel cuts it shorter than miter.
+    let mut corner = Path.new()
+    corner.move_to(4.0, 4.0)
+    corner.line_to(4.0, 12.0)
+    corner.line_to(12.0, 12.0)
+    let mut miter = Canvas.new(16, 16).unwrap()
+    miter.stroke(&corner, &Paint.rgb(255, 0, 0), &Stroke.new(2.0).join(LineJoin.Bevel))
+    assert(pixel_at(&miter, 4, 4).a > 0)?
+    let mut round = Canvas.new(16, 16).unwrap()
+    round.stroke(&corner, &Paint.rgb(255, 0, 0), &Stroke.new(2.0).join(LineJoin.Round))
+    assert(pixel_at(&round, 3, 12).a > 50)?
+    let mut mit = Canvas.new(16, 16).unwrap()
+    mit.stroke(&corner, &Paint.rgb(255, 0, 0), &Stroke.new(2.0).join(LineJoin.Miter))
+    assert(pixel_at(&mit, 3, 12).a > 200)?
+    assert(pixel_at(&miter, 3, 13).a == 0)?
+
+    // Dashes leave gaps along the line.
+    let mut dashed = Canvas.new(20, 6).unwrap()
+    dashed.stroke(
+        &Path.line(0.0, 3.0, 20.0, 3.0),
+        &Paint.rgb(255, 255, 255),
+        &Stroke.new(2.0).dash([4.0, 4.0]),
+    )
+    assert(pixel_at(&dashed, 1, 3).a > 200)?
+    assert(pixel_at(&dashed, 5, 3).a == 0)?
+    assert(pixel_at(&dashed, 9, 3).a > 200)?
+
+    // A closed path strokes all four sides.
+    let mut box_c = Canvas.new(12, 12).unwrap()
+    box_c.stroke(&Path.rect(2.0, 2.0, 8.0, 8.0), &Paint.rgb(255, 255, 255), &Stroke.new(1.0))
+    assert(pixel_at(&box_c, 2, 2).a > 0)?
+    assert(pixel_at(&box_c, 9, 9).a > 0)?
+    assert(pixel_at(&box_c, 6, 6).a == 0)?
+
+    // Zero width draws nothing and stroke contours exist for joins/caps.
+    let contours = stroke_contours(&Path.line(0.0, 0.0, 10.0, 0.0), &Stroke.new(2.0))
+    assert(contours.len() >= 1)?
+    let none = stroke_contours(&Path.line(0.0, 0.0, 10.0, 0.0), &Stroke.new(0.0))
+    assert(none.is_empty())?
+    let dashed_contours = stroke_contours(
+        &Path.line(0.0, 0.0, 10.0, 0.0),
+        &Stroke.new(1.0).dash([2.0, 2.0]).dash_offset(1.0),
+    )
+    assert(dashed_contours.len() >= 1)?
+    let zero_dash = stroke_contours(&Path.line(0.0, 0.0, 10.0, 0.0), &Stroke.new(1.0).dash([0.0, 0.0]))
+    assert(zero_dash.is_empty())?
+
+    // A single point with round cap draws a dot.
+    let mut dot = Canvas.new(8, 8).unwrap()
+    let mut dot_path = Path.new()
+    dot_path.move_to(4.0, 4.0)
+    dot.stroke(&dot_path, &Paint.rgb(255, 255, 255), &Stroke.new(4.0).cap(LineCap.Round))
+    assert(pixel_at(&dot, 4, 4).a > 200)?
+}
+
+test "poppler style ported: gradients and patterns" {
+    // Linear gradient left to right: red at left, blue at right.
+    let g = LinearGradient.new(0.0, 0.0, 16.0, 0.0).stop(0.0, Rgba.rgb(255, 0, 0)).stop(1.0, Rgba.rgb(0, 0, 255))
+    let mut canvas = Canvas.new(16, 2).unwrap()
+    canvas.fill(&Path.rect(0.0, 0.0, 16.0, 2.0), &Paint.linear(g))
+    let left = pixel_at(&canvas, 0, 1)
+    let right = pixel_at(&canvas, 15, 1)
+    assert(left.r > 230 && left.b < 30)?
+    assert(right.b > 230 && right.r < 30)?
+    let mid = pixel_at(&canvas, 8, 1)
+    assert(mid.r > 50 && mid.r < 210 && mid.b > 50 && mid.b < 210)?
+
+    // Spread modes.
+    let rep = LinearGradient
+        .new(0.0, 0.0, 8.0, 0.0)
+        .stop(0.0, Rgba.rgb(255, 0, 0))
+        .stop(1.0, Rgba.rgb(0, 0, 255))
+        .spread(Spread.Repeat)
+    let rep_paint = Paint.linear(rep)
+    let c2 = eval_paint(&rep_paint, 9.0, 0.0)
+    let c3 = eval_paint(&rep_paint, 1.0, 0.0)
+    assert(c2.r > 200 && c2.b < 40)?
+    assert(c3.r > 200 && c3.b < 40)?
+    let padded = eval_paint(
+        &Paint.linear(
+            LinearGradient.new(0.0, 0.0, 8.0, 0.0).stop(0.0, Rgba.rgb(255, 0, 0)).stop(1.0, Rgba.rgb(0, 0, 255)),
+        ),
+        20.0,
+        0.0,
+    )
+    assert(padded.b > 240)?
+    let reflected = eval_paint(
+        &Paint.linear(
+            LinearGradient
+                .new(0.0, 0.0, 8.0, 0.0)
+                .stop(0.0, Rgba.rgb(255, 0, 0))
+                .stop(1.0, Rgba.rgb(0, 0, 255))
+                .spread(Spread.Reflect),
+        ),
+        16.0,
+        0.0,
+    )
+    assert(reflected.r > 200)?
+
+    // Radial gradient center and edge.
+    let rg = RadialGradient.new(8.0, 8.0, 6.0).stop(0.0, Rgba.rgb(255, 255, 255)).stop(1.0, Rgba.rgb(0, 0, 0))
+    let mut rc = Canvas.new(16, 16).unwrap()
+    rc.fill(&Path.rect(0.0, 0.0, 16.0, 16.0), &Paint.radial(rg))
+    assert(pixel_at(&rc, 8, 8).r > 200)?
+    assert(pixel_at(&rc, 15, 15).r < 30)?
+    assert(
+        eval_paint(&Paint.radial(RadialGradient.new(0.0, 0.0, 0.0).stop(0.5, Rgba.rgb(0, 255, 0))), 1.0, 1.0).g == 255,
+    )?
+    assert(eval_paint(&Paint.linear(LinearGradient.new(0.0, 0.0, 0.0, 0.0)), 1.0, 1.0).a == 0)?
+    assert(
+        eval_paint(&Paint.linear(LinearGradient.new(0.0, 0.0, 1.0, 0.0).stop(0.5, Rgba.rgb(1, 2, 3))), 5.0, 0.0).r == 1,
+    )?
+    assert(GradientStop.new(2.0, Rgba.white()).offset == 1.0)?
+    assert(LinearGradient.new(0.0, 0.0, 1.0, 0.0).stop_count() == 0)?
+    assert(RadialGradient.new(0.0, 0.0, 1.0).stop_count() == 0)?
+    assert(Paint.radial(RadialGradient.new(0.0, 0.0, 1.0).spread(Spread.Pad)).is_gradient())?
+    assert(Paint.solid(Rgba.white()).is_solid())?
+
+    // Image pattern repeat, reflect, and pad.
+    let mut tile = Image.filled(2, 2, Rgba.rgb(0, 0, 255)).unwrap()
+    tile.set_pixel(0, 0, Rgba.rgb(255, 0, 0))
+    tile.set_pixel(1, 0, Rgba.rgb(0, 255, 0))
+    tile.set_pixel(0, 1, Rgba.rgb(255, 255, 0))
+    tile.set_pixel(1, 1, Rgba.rgb(255, 0, 255))
+    let pattern = Pattern.new(tile.clone()).spread(Spread.Repeat).filter(PatternFilter.Nearest)
+    assert(pattern.width() == 2 && pattern.height() == 2)?
+    let pp = Paint.pattern(pattern)
+    assert(pp.is_pattern())?
+    assert(eval_paint(&pp, 0.0, 0.0) == Rgba.rgb(255, 0, 0))?
+    assert(eval_paint(&pp, 3.0, 0.0) == Rgba.rgb(0, 255, 0))?
+    assert(eval_paint(&pp, -1.0, 0.0) == Rgba.rgb(0, 255, 0))?
+    let reflect = Paint.pattern(Pattern.new(tile.clone()).spread(Spread.Reflect).filter(PatternFilter.Nearest))
+    assert(eval_paint(&reflect, 0.0, 0.0) == Rgba.rgb(255, 0, 0))?
+    assert(eval_paint(&reflect, 3.0, 0.0) == Rgba.rgb(255, 0, 0))?
+    let pad = Paint.pattern(Pattern.new(tile.clone()).spread(Spread.Pad).filter(PatternFilter.Nearest))
+    assert(eval_paint(&pad, -5.0, -5.0) == Rgba.rgb(255, 0, 0))?
+    assert(eval_paint(&pad, 99.0, 99.0) == Rgba.rgb(255, 0, 255))?
+    let scaled = Paint.pattern(
+        Pattern.new(tile.clone()).transform(Transform.scale(2.0, 2.0)).spread(Spread.Pad).filter(PatternFilter.Nearest),
+    )
+    assert(eval_paint(&scaled, 3.0, 1.0) == Rgba.rgb(0, 255, 0))?
+    let bilinear = Paint.pattern(Pattern.new(tile.clone()).filter(PatternFilter.Bilinear).spread(Spread.Repeat))
+    assert(eval_paint(&bilinear, 0.5, 0.5) == Rgba.rgb(255, 0, 0))?
+    let mixed = eval_paint(&bilinear, 1.0, 0.5)
+    assert(mixed.r > 120 && mixed.r < 136 && mixed.g > 120 && mixed.g < 136 && mixed.b == 0)?
+    let mut pc = Canvas.new(6, 2).unwrap()
+    pc.fill(&Path.rect(0.0, 0.0, 6.0, 2.0), &pp)
+    assert(pixel_at(&pc, 0, 0) == Rgba.rgb(255, 0, 0))?
+    assert(pixel_at(&pc, 3, 0) == Rgba.rgb(0, 255, 0))?
+    assert(Pattern.new(tile).transform(Transform.scale(2.0, 2.0)).spread(Spread.Pad).width() == 2)?
+}
+
+test "porter duff blending and canvas state" {
+    let dst = Rgba.rgb(0, 0, 255)
+    let src = Rgba.new(255, 0, 0, 128)
+    let over = blend(BlendMode.SourceOver, src, dst)
+    assert(over.r > 120 && over.r < 135 && over.b > 120 && over.b < 135 && over.a == 255)?
+    let copy = blend(BlendMode.Copy, Rgba.rgb(255, 0, 0), dst)
+    assert(copy == Rgba.rgb(255, 0, 0))?
+    let dest = blend(BlendMode.Destination, src, dst)
+    assert(dest == dst)?
+    let clear = blend(BlendMode.Clear, src, dst)
+    assert(clear.a == 0)?
+    let dest_over = blend(BlendMode.DestinationOver, Rgba.new(255, 0, 0, 128), Rgba.new(0, 0, 255, 128))
+    assert(dest_over.a > 180)?
+    let inner = blend(BlendMode.SourceIn, Rgba.new(255, 0, 0, 128), Rgba.transparent())
+    assert(inner.a == 0)?
+    let d_in = blend(BlendMode.DestinationIn, Rgba.new(255, 0, 0, 128), dst)
+    assert(d_in.b == 255)?
+    let s_out = blend(BlendMode.SourceOut, Rgba.rgb(255, 0, 0), Rgba.rgb(0, 0, 255))
+    assert(s_out.a == 0)?
+    let d_out = blend(BlendMode.DestinationOut, Rgba.rgb(255, 0, 0), Rgba.rgb(0, 0, 255))
+    assert(d_out.a == 0)?
+    let s_atop = blend(BlendMode.SourceAtop, Rgba.rgb(255, 0, 0), Rgba.transparent())
+    assert(s_atop.a == 0)?
+    let d_atop = blend(BlendMode.DestinationAtop, Rgba.rgb(255, 0, 0), dst)
+    assert(d_atop == dst)?
+    let xor = blend(BlendMode.Xor, Rgba.rgb(255, 0, 0), dst)
+    assert(xor.a == 0)?
+
+    // Blend modes on the canvas: copy and xor.
+    let mut canvas = Canvas.filled(4, 4, Rgba.rgb(0, 0, 255)).unwrap()
+    canvas.fill_with(&Path.rect(0.0, 0.0, 2.0, 4.0), &Paint.rgb(255, 0, 0), FillRule.NonZero, BlendMode.Copy)
+    assert(pixel_at(&canvas, 0, 0) == Rgba.rgb(255, 0, 0))?
+    assert(pixel_at(&canvas, 3, 0) == Rgba.rgb(0, 0, 255))?
+
+    // Pixel and clear helpers.
+    let mut c2 = Canvas.new(2, 2).unwrap()
+    assert(pixel_at(&c2, 0, 0).a == 0)?
+    c2.set_pixel(1, 1, Rgba.rgb(1, 2, 3))
+    assert(pixel_at(&c2, 1, 1) == Rgba.rgb(1, 2, 3))?
+    c2.set_pixel(99, 0, Rgba.rgb(9, 9, 9))
+    assert(c2.pixel(99, 0).is_none())?
+    c2.clear(Rgba.rgb(4, 5, 6))
+    assert(pixel_at(&c2, 0, 0) == Rgba.rgb(4, 5, 6))?
+    assert(c2.width() == 2 && c2.height() == 2)?
+    let img = c2.to_image()
+    assert(img.width() == 2 && img.color_type() == ColorType.Rgba8)?
+    let img2 = c2.into_image()
+    assert(img2.height() == 2)?
+    assert(Canvas.new(0, 2).is_err())?
+
+    // Transform stack and translation.
+    let mut c3 = Canvas.new(10, 10).unwrap()
+    c3.save()
+    c3.transform(&Transform.translate(5.0, 0.0))
+    c3.fill(&Path.rect(0.0, 0.0, 2.0, 2.0), &Paint.rgb(255, 255, 255))
+    assert(pixel_at(&c3, 5, 0).a == 255)?
+    assert(pixel_at(&c3, 0, 0).a == 0)?
+    c3.restore()
+    c3.fill(&Path.rect(0.0, 0.0, 2.0, 2.0), &Paint.rgb(255, 0, 0))
+    assert(pixel_at(&c3, 0, 0).r == 255)?
+    c3.restore()
+    c3.set_transform(&Transform.scale(2.0, 2.0))
+    assert(c3.current_transform().apply(&Point.new(2.0, 2.0)).x == 4.0)?
+    c3.reset_transform()
+    assert(c3.current_transform().is_identity(0.0))?
+    assert(Transform.scale(0.0, 1.0).inverse().is_none())?
+    assert(Stroke.new(1.0).miter_limit(0.0).miter == 1.0)?
+    assert(!Stroke.new(1.0).is_dashed())?
+    assert(Stroke.new(1.0).dash([2.0]).is_dashed())?
+    assert(LineCap.Butt != LineCap.Round)?
+    assert(LineJoin.Miter != LineJoin.Bevel)?
+    assert(FillRule.NonZero != FillRule.EvenOdd)?
+    assert(BlendMode.SourceOver != BlendMode.Copy)?
+    assert(Paint.rgb(1, 2, 3).is_solid())?
+    assert(GraphicsError.InvalidCanvas(String.from("x")).to_string().contains("invalid canvas"))?
+}
+
+test "svg path data parser commands errors and repeated forms" {
+    let p = parse_path_data(
+        "M 10 10 20 20 l 5,5 h 2 v -3 c 1 1 2 2 3 3 s 1 1 2 2 q 1 1 2 2 t 3 3 a 5 5 0 0 1 4 4 z",
+    ).unwrap()
+    assert(p.command_count() == 11)?
+    let b = p.bounds().unwrap()
+    assert(b.width > 0.0 && b.height > 0.0)?
+
+    let rel = parse_path_data("m 5 5 l 5 0 l 0 5 z").unwrap()
+    let rb = rel.bounds().unwrap()
+    assert(rb.x == 5.0 && rb.y == 5.0 && rb.width == 5.0 && rb.height == 5.0)?
+
+    let arc = parse_path_data("M0 0 A 5 5 0 1 0 10 0").unwrap()
+    assert(arc.bounds().unwrap().width >= 9.9)?
+
+    let sci = parse_path_data("M1e1 -2.5e-1 L .5 +.5").unwrap()
+    let sb = sci.bounds().unwrap()
+    assert(near(sb.x, 0.5) && near(sb.y, -0.25) && near(sb.right(), 10.0))?
+
+    let smooth = parse_path_data("M0 0 C 0 10 10 10 10 0 S 20 -10 20 0").unwrap()
+    assert(smooth.command_count() == 3)?
+
+    assert(parse_path_data("L 1 2").is_err())?
+    assert(parse_path_data("M 1").is_err())?
+    assert(parse_path_data("M 1 2 X 3 4").is_err())?
+    assert(parse_path_data("M 1 2 L 3").is_err())?
+    assert(parse_path_data("Z").is_err())?
+    assert(parse_path_data("M 1 2 A 5 5 0 2 0 1 1").is_err())?
+    assert(parse_path_data("M 1 2, L").is_err())?
+    let empty = parse_path_data("").unwrap()
+    assert(empty.is_empty())?
+
+    let t = parse_transform("translate(10 20) scale(2) rotate(90 1 1) skewX(0) skewY(0) matrix(1 0 0 1 0 0)").unwrap()
+    let pt = t.apply(&Point.new(0.0, 0.0))
+    assert(pt.x.is_finite() && pt.y.is_finite())?
+    assert(!parse_transform("translate(1 2)").unwrap().is_identity(0.0))?
+    assert(parse_transform("").unwrap().is_identity(0.0))?
+    assert(parse_transform("bogus(1)").is_err())?
+    assert(parse_transform("matrix(1 2)").is_err())?
+    assert(parse_transform("translate(1").is_err())?
+    assert(parse_transform("!").is_err())?
+}
+
+test "svg renderer shapes styles transforms gradients and errors" {
+    let mut svg_buf = String.new()
+    svg_buf.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\" viewBox=\"0 0 32 32\">")
+    svg_buf.push_str(
+        "<defs><linearGradient id=\"g\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"0%\"><stop offset=\"0%\" stop-color=\"#ff0000\"/><stop offset=\"100%\" stop-color=\"#0000ff\"/></linearGradient></defs>",
+    )
+    svg_buf.push_str("<rect x=\"2\" y=\"2\" width=\"12\" height=\"12\" fill=\"#00ff00\"/>")
+    svg_buf.push_str(
+        "<g transform=\"translate(16 0)\" fill=\"url(#g)\"><rect x=\"2\" y=\"2\" width=\"12\" height=\"12\"/></g>",
+    )
+    svg_buf.push_str(
+        "<circle cx=\"8\" cy=\"24\" r=\"5\" fill=\"rgb(255,0,255)\" stroke=\"#000000\" stroke-width=\"1\"/>",
+    )
+    svg_buf.push_str("<path d=\"M18 20 L28 20 L28 28 Z\" fill=\"orange\" fill-opacity=\"0.5\"/>")
+    svg_buf.push_str("<polyline points=\"2,30 10,30 14,29\" fill=\"none\" stroke=\"#0000ff\" stroke-width=\"1\"/>")
+    svg_buf.push_str("<ellipse cx=\"24\" cy=\"8\" rx=\"4\" ry=\"2\" fill=\"black\"/>")
+    svg_buf.push_str("<line x1=\"0\" y1=\"0\" x2=\"5\" y2=\"0\" stroke=\"red\"/>")
+    svg_buf.push_str("<polygon points=\"0,28 2,28 1,26\" fill=\"teal\"/>")
+    svg_buf.push_str("</svg>")
+    let svg = svg_buf.as_str()
+    let image = render_svg(svg).unwrap()
+    assert(image.width() == 32 && image.height() == 32)?
+    assert(image.get_pixel(8, 8).unwrap() == Rgba.rgb(0, 255, 0))?
+    let left = image.get_pixel(19, 8).unwrap()
+    let right = image.get_pixel(29, 8).unwrap()
+    assert(left.r > 180 && left.b < 80)?
+    assert(right.b > 180 && right.r < 80)?
+    let magenta = image.get_pixel(8, 24).unwrap()
+    assert(magenta.r > 220 && magenta.g < 30 && magenta.b > 220)?
+    let half = image.get_pixel(25, 24).unwrap()
+    assert(half.a > 100 && half.a < 160 && half.r > 230)?
+    assert(image.get_pixel(24, 8).unwrap().r < 20)?
+    assert(image.get_pixel(1, 0).unwrap().r > 200)?
+    assert(image.get_pixel(1, 27).unwrap().g > 80)?
+
+    let sized = render_svg_with_size(
+        "<svg viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"blue\"/></svg>",
+        20,
+        10,
+    ).unwrap()
+    assert(sized.width() == 20 && sized.height() == 10)?
+    assert(sized.get_pixel(10, 5).unwrap() == Rgba.rgb(0, 0, 255))?
+    assert(sized.get_pixel(1, 1).unwrap().a == 0)?
+
+    let none_aspect = render_svg(
+        "<svg width=\"10\" height=\"10\" viewBox=\"0 0 10 20\" preserveAspectRatio=\"none\"><rect width=\"10\" height=\"20\" fill=\"white\"/></svg>",
+    ).unwrap()
+    assert(none_aspect.get_pixel(0, 9).unwrap().r == 255)?
+
+    let style_svg = "<svg width=\"4\" height=\"4\"><g style=\"fill: #ff0000; stroke: none\"><rect width=\"4\" height=\"4\"/></g></svg>"
+    let styled = render_svg(style_svg).unwrap()
+    assert(styled.get_pixel(1, 1).unwrap() == Rgba.rgb(255, 0, 0))?
+
+    let hidden = render_svg(
+        "<svg width=\"2\" height=\"2\"><rect width=\"2\" height=\"2\" fill=\"white\" display=\"none\"/></svg>",
+    ).unwrap()
+    assert(hidden.get_pixel(0, 0).unwrap().a == 0)?
+
+    let empty_svg = render_svg("<svg></svg>").unwrap()
+    assert(empty_svg.width() == 300 && empty_svg.height() == 150)?
+
+    assert(render_svg("<notsvg/>").is_err())?
+    assert(render_svg("<svg><rect").is_err())?
+    assert(render_svg_with_size("<svg></svg>", 0, 10).is_err())?
+    let missing_image = render_svg("<svg width=\"2\" height=\"2\"><image href=\"x.png\"/></svg>")
+    assert(missing_image.is_err())?
+    let unknown = render_svg("<svg width=\"2\" height=\"2\"><unknown/></svg>").unwrap()
+    assert(unknown.width() == 2)?
+
+    let bad_path = render_svg("<svg width=\"2\" height=\"2\"><path d=\"M 0\"/></svg>")
+    assert(bad_path.is_err())?
+    let bad_transform = render_svg(
+        "<svg width=\"2\" height=\"2\"><rect width=\"1\" height=\"1\" transform=\"spin(2)\"/></svg>",
+    )
+    assert(bad_transform.is_err())?
+}
+
+test "image comparison tolerance and fixtures" {
+    let mut a = Image.filled(4, 4, Rgba.rgb(10, 20, 30)).unwrap()
+    a.set_pixel(0, 0, Rgba.rgb(100, 100, 100))
+    let mut b = a.clone()
+    assert(images_within_tolerance(&a, &b, 0))?
+    assert(compare_images(&a, &b, 0).matches())?
+    let diff0 = compare_images(&a, &b, 0)
+    assert(diff0.total_pixels == 16 && diff0.differing_pixels == 0 && diff0.max_channel_difference == 0)?
+    assert(diff0.mean_channel_difference == 0.0)?
+    b.set_pixel(0, 0, Rgba.rgb(103, 100, 100))
+    let diff = compare_images(&a, &b, 2)
+    assert(!diff.matches() && diff.differing_pixels == 1 && diff.max_channel_difference == 3)?
+    let diff4 = compare_images(&a, &b, 4)
+    assert(diff4.matches() && diff4.differing_pixels == 0)?
+    assert(near(diff4.mean_channel_difference, 3.0 / 64.0))?
+    let small = Image.filled(2, 2, Rgba.rgb(10, 20, 30)).unwrap()
+    let sized = compare_images(&a, &small, 255)
+    assert(!sized.same_size && !sized.matches())?
+    assert(sized.total_pixels == 16 && sized.differing_pixels == 16)?
+    assert(sized.max_channel_difference == 255)?
+    let d = compare_images(&a, &a, 0)
+    assert(d.same_size && d.matches())?
+    let _typed: ImageDiff = d
+}
+
+test "canvas clipping radial focal and bilinear patterns" {
+    let mut canvas = Canvas.filled(10, 10, Rgba.black()).unwrap()
+    canvas.clip_rect(2.0, 2.0, 6.0, 6.0)
+    canvas.fill(&Path.rect(0.0, 0.0, 10.0, 10.0), &Paint.rgb(255, 0, 0))
+    assert(pixel_at(&canvas, 1, 1) == Rgba.black())?
+    assert(pixel_at(&canvas, 5, 5) == Rgba.rgb(255, 0, 0))?
+    assert(pixel_at(&canvas, 8, 8) == Rgba.black())?
+
+    // Nested clip paths intersect; save/restore saves and restores the clip.
+    let mut c2 = Canvas.filled(8, 8, Rgba.black()).unwrap()
+    c2.save()
+    c2.clip_path(&Path.circle(4.0, 4.0, 4.0), FillRule.NonZero)
+    c2.clip_rect(0.0, 0.0, 4.0, 8.0)
+    c2.fill(&Path.rect(0.0, 0.0, 8.0, 8.0), &Paint.rgb(0, 255, 0))
+    assert(pixel_at(&c2, 1, 4) == Rgba.rgb(0, 255, 0))?
+    assert(pixel_at(&c2, 6, 4) == Rgba.black())?
+    c2.restore()
+    c2.fill(&Path.rect(0.0, 0.0, 8.0, 8.0), &Paint.rgb(0, 0, 255))
+    assert(pixel_at(&c2, 6, 4) == Rgba.rgb(0, 0, 255))?
+
+    let mut c3 = Canvas.filled(4, 4, Rgba.black()).unwrap()
+    c3.clip_path(&Path.rect(0.0, 0.0, 2.0, 2.0), FillRule.NonZero)
+    c3.reset_clip()
+    c3.fill(&Path.rect(0.0, 0.0, 4.0, 4.0), &Paint.rgb(255, 255, 255))
+    assert(pixel_at(&c3, 3, 3) == Rgba.rgb(255, 255, 255))?
+
+    // Empty clip rectangle clips everything.
+    let mut c4 = Canvas.new(4, 4).unwrap()
+    c4.clip_rect(0.0, 0.0, 0.0, 4.0)
+    c4.fill(&Path.rect(0.0, 0.0, 4.0, 4.0), &Paint.rgb(255, 0, 0))
+    assert(pixel_at(&c4, 0, 0).a == 0)?
+
+    // Focal radial gradient: the bright center moves to the focal point.
+    let focal = RadialGradient.new(8.0, 8.0, 6.0).focal(4.0, 8.0).stop(0.0, Rgba.white()).stop(1.0, Rgba.black())
+    let painted = Paint.radial(focal)
+    let near_focus = eval_paint(&painted, 4.5, 8.0)
+    let old_center = eval_paint(&painted, 8.5, 8.0)
+    assert(near_focus.r > old_center.r)?
+    assert(near_focus.r > 220)?
+
+    // A focal point outside the circle is clamped and still renders.
+    let clamped = Paint.radial(
+        RadialGradient
+            .new(8.0, 8.0, 4.0)
+            .focal(100.0, 8.0)
+            .stop(0.0, Rgba.rgb(255, 0, 0))
+            .stop(1.0, Rgba.rgb(0, 0, 255)),
+    )
+    let cp = eval_paint(&clamped, 8.0, 8.0)
+    assert(cp.a == 255)?
+    assert(PatternFilter.Nearest != PatternFilter.Bilinear)?
+    let tile = Image.filled(1, 1, Rgba.rgb(0, 255, 0)).unwrap()
+    let nearest = Paint.pattern(Pattern.new(tile.clone()).filter(PatternFilter.Nearest))
+    let bilinear = Paint.pattern(Pattern.new(tile).filter(PatternFilter.Bilinear))
+    assert(eval_paint(&nearest, 0.5, 0.5).g == 255)?
+    assert(eval_paint(&bilinear, 0.5, 0.5).g == 255)?
+    // Rounded rect with distinct radii.
+    let rp = Path.rounded_rect(0.0, 0.0, 20.0, 10.0, 6.0, 2.0)
+    let rb = rp.bounds().unwrap()
+    assert(near(rb.width, 20.0) && near(rb.height, 10.0))?
+    assert(Path.rounded_rect(0.0, 0.0, 4.0, 4.0, 0.0, 0.0).command_count() == 5)?
+}
+
+test "svg rounded rect patterns use clipPath masks css and opacity" {
+    // Elliptical rounded rectangle corners: rx=6, ry=2, so the corner is much flatter than a circular corner.
+    let rounded = render_svg(
+        "<svg width=\"20\" height=\"10\"><rect width=\"20\" height=\"10\" rx=\"6\" ry=\"2\" fill=\"white\"/></svg>",
+    ).unwrap()
+    assert(rounded.get_pixel(0, 0).unwrap().a == 0)?
+    assert(rounded.get_pixel(3, 1).unwrap().a == 255)?
+    assert(rounded.get_pixel(10, 5).unwrap().a == 255)?
+
+    // Pattern in user space with tiles: red on the left half, blue on the right half.
+    let mut svg = String.new()
+    svg.push_str("<svg width=\"16\" height=\"16\"><defs>")
+    svg.push_str("<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"4\" height=\"4\">")
+    svg.push_str(
+        "<rect width=\"2\" height=\"4\" fill=\"red\"/><rect x=\"2\" width=\"2\" height=\"4\" fill=\"blue\"/></pattern></defs>",
+    )
+    svg.push_str("<rect width=\"16\" height=\"16\" fill=\"url(#p)\"/></svg>")
+    let patterned = render_svg(svg.as_str()).unwrap()
+    assert(patterned.get_pixel(0, 0).unwrap() == Rgba.rgb(255, 0, 0))?
+    assert(patterned.get_pixel(2, 0).unwrap() == Rgba.rgb(0, 0, 255))?
+    assert(patterned.get_pixel(4, 0).unwrap() == Rgba.rgb(255, 0, 0))?
+
+    // Object-bounding-box pattern content scales to the tile.
+    let obb = render_svg(
+        "<svg width=\"16\" height=\"16\"><defs><pattern id=\"p\" width=\"0.25\" height=\"0.25\" patternContentUnits=\"objectBoundingBox\"><rect width=\"1\" height=\"1\" fill=\"green\"/></pattern></defs><rect width=\"16\" height=\"16\" fill=\"url(#p)\"/></svg>",
+    ).unwrap()
+    assert(obb.get_pixel(8, 8).unwrap() == Rgba.rgb(0, 128, 0))?
+
+    // Several shapes in defs, referenced with use (href and xlink:href).
+    let used = render_svg(
+        "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"12\" height=\"12\"><defs><rect id=\"box\" width=\"4\" height=\"4\" fill=\"red\"/></defs><use href=\"#box\" x=\"0\" y=\"0\"/><use xlink:href=\"#box\" x=\"6\" y=\"4\"/></svg>",
+    ).unwrap()
+    assert(used.get_pixel(1, 1).unwrap() == Rgba.rgb(255, 0, 0))?
+    assert(used.get_pixel(7, 5).unwrap() == Rgba.rgb(255, 0, 0))?
+    assert(used.get_pixel(2, 8).unwrap().a == 0)?
+
+    // Clip path and mask.
+    let clipped = render_svg(
+        "<svg width=\"16\" height=\"16\"><defs><clipPath id=\"c\"><rect x=\"4\" y=\"4\" width=\"8\" height=\"8\"/></clipPath></defs><rect width=\"16\" height=\"16\" fill=\"red\" clip-path=\"url(#c)\"/></svg>",
+    ).unwrap()
+    assert(clipped.get_pixel(2, 2).unwrap().a == 0)?
+    assert(clipped.get_pixel(8, 8).unwrap() == Rgba.rgb(255, 0, 0))?
+
+    let masked = render_svg(
+        "<svg width=\"16\" height=\"16\"><defs><mask id=\"m\"><rect width=\"16\" height=\"16\" fill=\"black\"/><rect x=\"4\" y=\"4\" width=\"8\" height=\"8\" fill=\"white\"/></mask></defs><rect width=\"16\" height=\"16\" fill=\"blue\" mask=\"url(#m)\"/></svg>",
+    ).unwrap()
+    assert(masked.get_pixel(1, 1).unwrap().a == 0)?
+    assert(masked.get_pixel(8, 8).unwrap() == Rgba.rgb(0, 0, 255))?
+    let alpha_mask = render_svg(
+        "<svg width=\"8\" height=\"8\"><defs><mask id=\"m\" mask-type=\"alpha\"><rect x=\"2\" y=\"2\" width=\"4\" height=\"4\" fill=\"black\"/></mask></defs><rect width=\"8\" height=\"8\" fill=\"green\" mask=\"url(#m)\"/></svg>",
+    ).unwrap()
+    assert(alpha_mask.get_pixel(4, 4).unwrap() == Rgba.rgb(0, 128, 0))?
+    assert(alpha_mask.get_pixel(0, 0).unwrap().a == 0)?
+
+    // Group opacity is applied to the whole group, not per child: the overlap is not darker.
+    let group = render_svg(
+        "<svg width=\"8\" height=\"8\"><g opacity=\"0.5\"><rect width=\"6\" height=\"6\" fill=\"red\"/><rect x=\"2\" y=\"2\" width=\"6\" height=\"6\" fill=\"red\"/></g></svg>",
+    ).unwrap()
+    let overlap = group.get_pixel(3, 3).unwrap()
+    assert(overlap.a >= 126 && overlap.a <= 130)?
+    let single = group.get_pixel(0, 0).unwrap()
+    assert(single.a >= 126 && single.a <= 130)?
+
+    // CSS stylesheet with tag, class, id, descendant and hidden rules, plus inline override.
+    let mut css_svg = String.new()
+    css_svg.push_str("<svg width=\"20\" height=\"8\"><style>")
+    css_svg.push_str(
+        "rect {{ fill: red; }} .blue {{ fill: blue; }} #special {{ fill: green; }} g rect {{ fill: purple; }} .hidden {{ display: none; }}",
+    )
+    css_svg.push_str("</style>")
+    css_svg.push_str("<rect width=\"4\" height=\"4\"/>")
+    css_svg.push_str("<rect class=\"blue\" x=\"4\" width=\"4\" height=\"4\"/>")
+    css_svg.push_str("<rect id=\"special\" class=\"blue\" x=\"8\" width=\"4\" height=\"4\"/>")
+    css_svg.push_str("<g><rect x=\"0\" y=\"4\" width=\"4\" height=\"4\"/></g>")
+    css_svg.push_str("<rect class=\"blue\" style=\"fill: orange\" x=\"12\" width=\"4\" height=\"4\"/>")
+    css_svg.push_str("<rect class=\"hidden\" x=\"16\" width=\"4\" height=\"4\"/></svg>")
+    let styled = render_svg(css_svg.as_str()).unwrap()
+    assert(styled.get_pixel(2, 2).unwrap() == Rgba.rgb(255, 0, 0))?
+    assert(styled.get_pixel(6, 2).unwrap() == Rgba.rgb(0, 0, 255))?
+    assert(styled.get_pixel(10, 2).unwrap() == Rgba.rgb(0, 128, 0))?
+    assert(styled.get_pixel(2, 6).unwrap() == Rgba.rgb(128, 0, 128))?
+    assert(styled.get_pixel(14, 2).unwrap() == Rgba.rgb(255, 165, 0))?
+    assert(styled.get_pixel(18, 2).unwrap().a == 0)?
+}
+
+test "svg gradient inheritance focal points aspect ratio text and images" {
+    // Gradient href inherits stops and coordinates.
+    let mut gsvg = String.new()
+    gsvg.push_str("<svg width=\"16\" height=\"12\"><defs>")
+    gsvg.push_str(
+        "<linearGradient id=\"base\"><stop offset=\"0\" stop-color=\"red\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient>",
+    )
+    gsvg.push_str("<linearGradient id=\"child\" href=\"#base\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"0%\"/>")
+    gsvg.push_str(
+        "<radialGradient id=\"rf\" cx=\"50%\" cy=\"50%\" r=\"50%\" fx=\"35%\" fy=\"50%\"><stop offset=\"0\" stop-color=\"white\"/><stop offset=\"1\" stop-color=\"black\"/></radialGradient>",
+    )
+    gsvg.push_str("</defs><rect width=\"16\" height=\"6\" fill=\"url(#child)\"/>")
+    gsvg.push_str("<rect y=\"6\" width=\"16\" height=\"6\" fill=\"url(#rf)\"/></svg>")
+    let grad = render_svg(gsvg.as_str()).unwrap()
+    assert(grad.get_pixel(0, 3).unwrap().r > 200)?
+    assert(grad.get_pixel(15, 3).unwrap().b > 200)?
+    let near_focal = grad.get_pixel(5, 9).unwrap().r
+    let at_center = grad.get_pixel(8, 9).unwrap().r
+    assert(near_focal > at_center)?
+
+    // preserveAspectRatio alignments: meet with xMinYMin/xMidYMid/xMaxYMax.
+    let xml = "<svg width=\"20\" height=\"10\" viewBox=\"0 0 10 10\" preserveAspectRatio=\"xMinYMin meet\"><rect width=\"10\" height=\"10\" fill=\"white\"/></svg>"
+    let min_img = render_svg(xml).unwrap()
+    assert(min_img.get_pixel(2, 5).unwrap().r == 255)?
+    assert(min_img.get_pixel(12, 5).unwrap().a == 0)?
+    let xml2 = "<svg width=\"20\" height=\"10\" viewBox=\"0 0 10 10\" preserveAspectRatio=\"xMaxYMax meet\"><rect width=\"10\" height=\"10\" fill=\"white\"/></svg>"
+    let max_img = render_svg(xml2).unwrap()
+    assert(max_img.get_pixel(2, 5).unwrap().a == 0)?
+    assert(max_img.get_pixel(12, 5).unwrap().r == 255)?
+    let slice_svg = "<svg width=\"20\" height=\"10\" viewBox=\"0 0 10 10\" preserveAspectRatio=\"xMinYMin slice\"><rect width=\"5\" height=\"10\" fill=\"white\"/></svg>"
+    let sliced = render_svg(slice_svg).unwrap()
+    assert(sliced.get_pixel(2, 5).unwrap().r == 255)?
+    assert(sliced.get_pixel(12, 5).unwrap().a == 0)?
+
+    // Text uses the built-in font; start and middle anchors move the glyph.
+    let start_img = render_svg(
+        "<svg width=\"40\" height=\"16\"><text x=\"2\" y=\"12\" font-size=\"10\" fill=\"white\">A</text></svg>",
+    ).unwrap()
+    let mut min_start = 99
+    let mut max_start: i32 = -1
+    let mut x: u32 = 0
+    while x < 40 {
+        if start_img.get_pixel(x, 8).unwrap().a > 100 {
+            if (x as i32) < min_start {
+                min_start = x as i32
+            }
+            if (x as i32) > max_start {
+                max_start = x as i32
+            }
+        }
+        x = x + 1
+    }
+    assert(max_start >= min_start)?
+    assert(min_start >= 1 && min_start <= 6)?
+    let middle_img = render_svg(
+        "<svg width=\"40\" height=\"16\"><text x=\"20\" y=\"12\" font-size=\"10\" text-anchor=\"middle\" fill=\"white\">A</text></svg>",
+    ).unwrap()
+    let mut min_mid = 99
+    x = 0
+    while x < 40 {
+        if middle_img.get_pixel(x, 8).unwrap().a > 100 && (x as i32) < min_mid {
+            min_mid = x as i32
+        }
+        x = x + 1
+    }
+    assert(min_mid > min_start + 10)?
+    let end_img = render_svg(
+        "<svg width=\"40\" height=\"16\"><text x=\"38\" y=\"12\" font-size=\"10\" text-anchor=\"end\" fill=\"white\">A</text></svg>",
+    ).unwrap()
+    let mut min_end = 99
+    x = 0
+    while x < 40 {
+        if end_img.get_pixel(x, 8).unwrap().a > 100 && (x as i32) < min_end {
+            min_end = x as i32
+        }
+        x = x + 1
+    }
+    assert(min_end > min_mid)?
+
+    // Image element from a data URI and from a file path.
+    let mut source = Image.filled(2, 2, Rgba.rgb(0, 0, 0)).unwrap()
+    source.set_pixel(0, 0, Rgba.rgb(255, 0, 0))
+    source.set_pixel(1, 0, Rgba.rgb(0, 255, 0))
+    source.set_pixel(0, 1, Rgba.rgb(0, 0, 255))
+    source.set_pixel(1, 1, Rgba.rgb(255, 255, 0))
+    let png = encode(&source, Format.Png).unwrap()
+    let b64 = base64_encode(png.as_slice())
+    let image_svg = format(
+        "<svg width=\"8\" height=\"8\"><image href=\"data:image/png;base64,{}\" x=\"0\" y=\"0\" width=\"8\" height=\"8\"/></svg>",
+        b64,
+    )
+    let loaded = render_svg(image_svg.as_str()).unwrap()
+    let tl = loaded.get_pixel(2, 2).unwrap()
+    let tr = loaded.get_pixel(6, 2).unwrap()
+    let bl = loaded.get_pixel(2, 6).unwrap()
+    let br = loaded.get_pixel(6, 6).unwrap()
+    assert(tl.r > 180 && tl.g < 80 && tl.b < 80)?
+    assert(tr.g > 180 && tr.r < 80 && tr.b < 80)?
+    assert(bl.b > 180 && bl.r < 80 && bl.g < 80)?
+    assert(br.r > 180 && br.g > 180 && br.b < 80)?
+    fs.write("fixture_tile.png", png.as_slice())?
+    let file_svg = "<svg width=\"4\" height=\"4\"><image href=\"fixture_tile.png\" x=\"0\" y=\"0\" width=\"4\" height=\"4\"/></svg>"
+    let file_loaded = render_svg(file_svg).unwrap()
+    let file_tl = file_loaded.get_pixel(0, 0).unwrap()
+    assert(file_tl.r > 180 && file_tl.g < 80 && file_tl.b < 80)?
+    assert(render_svg("<svg width=\"2\" height=\"2\"><image href=\"data:text/plain,hi\"/></svg>").is_err())?
+}
+
+test "path helpers exposed to the package" {
+    // Flattening a path and checking its contours.
+    let contours = flatten_contours(&Path.rect(0.0, 0.0, 4.0, 4.0), 0.1)
+    assert(contours.len() == 1)?
+    assert(contours[0].len() == 5)?
+    let mut sp_path = Path.new()
+    sp_path.move_to(0.0, 0.0)
+    sp_path.line_to(2.0, 0.0)
+    sp_path.close()
+    let sub = flatten_contours(&sp_path, 0.1)
+    assert(sub.len() == 1)?
+    // PathOp is visible within the package for tests.
+    let op = PathOp.LineTo(Point.new(1.0, 2.0))
+    match op {
+        PathOp.LineTo(p) => assert(p.x == 1.0)?,
+        _ => panic("wrong op"),
+    }
+    // Stroke defaults and flags.
+    let s = Stroke.new(2.0)
+    assert(s.width == 2.0 && s.cap_style == LineCap.Butt && s.join_style == LineJoin.Miter)?
+    assert(s.miter == 4.0 && s.dash_phase == 0.0)?
+    assert(
+        Stroke
+            .new(2.0)
+            .cap(LineCap.Square)
+            .join(LineJoin.Bevel)
+            .miter_limit(2.0)
+            .dash([1.0, 2.0])
+            .dash_offset(3.0)
+            .width ==
+            2.0,
+    )?
+}

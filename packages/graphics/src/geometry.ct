@@ -1,0 +1,1018 @@
+// Points, rectangles, affine transforms, and paths.
+
+use math.approx_eq
+
+/// A point in two-dimensional space.
+///
+/// ```
+/// # use graphics
+/// let p = graphics.Point.new(3.0, 4.0)
+/// assert_eq(p.x, 3.0)
+/// assert_eq(p.y, 4.0)
+/// ```
+struct Point : Copy, Clone, Debug {
+    /// The horizontal coordinate.
+    x: f64,
+    /// The vertical coordinate.
+    y: f64,
+}
+
+Point {
+    /// A point at `(x, y)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Point.new(1.5, -2.5)
+    /// assert_eq(p.y, -2.5)
+    /// ```
+    fn new(x: f64, y: f64): Point {
+        Point { x: x, y: y }
+    }
+
+    /// The origin, `(0, 0)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Point.zero()
+    /// assert_eq(p.x, 0.0)
+    /// ```
+    fn zero(): Point {
+        Point { x: 0.0, y: 0.0 }
+    }
+
+    /// This point plus `other`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Point.new(1.0, 2.0).add(&graphics.Point.new(3.0, 4.0))
+    /// assert_eq(p.x, 4.0)
+    /// assert_eq(p.y, 6.0)
+    /// ```
+    fn add(&self, other: &Point): Point {
+        Point.new(self.x + other.x, self.y + other.y)
+    }
+
+    /// This point minus `other`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Point.new(3.0, 4.0).sub(&graphics.Point.new(1.0, 1.0))
+    /// assert_eq(p.x, 2.0)
+    /// assert_eq(p.y, 3.0)
+    /// ```
+    fn sub(&self, other: &Point): Point {
+        Point.new(self.x - other.x, self.y - other.y)
+    }
+
+    /// The point scaled by `factor`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Point.new(2.0, -3.0).scale(2.0)
+    /// assert_eq(p.x, 4.0)
+    /// assert_eq(p.y, -6.0)
+    /// ```
+    fn scale(&self, factor: f64): Point {
+        Point.new(self.x * factor, self.y * factor)
+    }
+
+    /// The Euclidean distance to `other`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let d = graphics.Point.new(0.0, 0.0).distance(&graphics.Point.new(3.0, 4.0))
+    /// assert_eq(d, 5.0)
+    /// ```
+    fn distance(&self, other: &Point): f64 {
+        (self.x - other.x).hypot(self.y - other.y)
+    }
+
+    /// Linear interpolation: `t = 0` gives `self` and `t = 1` gives `other`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Point.new(0.0, 10.0).lerp(&graphics.Point.new(10.0, 0.0), 0.5)
+    /// assert_eq(p.x, 5.0)
+    /// assert_eq(p.y, 5.0)
+    /// ```
+    fn lerp(&self, other: &Point, t: f64): Point {
+        Point.new(self.x + (other.x - self.x) * t, self.y + (other.y - self.y) * t)
+    }
+
+    /// This point mapped through `transform`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let t = graphics.Transform.translate(10.0, 20.0)
+    /// let p = graphics.Point.new(1.0, 2.0).transform(&t)
+    /// assert_eq(p.x, 11.0)
+    /// assert_eq(p.y, 22.0)
+    /// ```
+    fn transform(&self, transform: &Transform): Point {
+        transform.apply(self)
+    }
+
+    /// Whether every coordinate differs from `other` by at most `tolerance`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let a = graphics.Point.new(1.0, 2.0)
+    /// let b = graphics.Point.new(1.0001, 2.0)
+    /// assert(a.approx_eq(&b, 0.001))
+    /// assert(!a.approx_eq(&b, 0.00001))
+    /// ```
+    fn approx_eq(&self, other: &Point, tolerance: f64): bool {
+        approx_eq(self.x, other.x, tolerance, tolerance) && approx_eq(self.y, other.y, tolerance, tolerance)
+    }
+}
+
+/// An axis-aligned rectangle, with `width` and `height` non-negative.
+///
+/// ```
+/// # use graphics
+/// let r = graphics.Rect.new(10.0, 20.0, 30.0, 40.0)
+/// assert_eq(r.right(), 40.0)
+/// assert_eq(r.bottom(), 60.0)
+/// ```
+struct Rect : Copy, Clone, Debug {
+    /// Left edge.
+    x: f64,
+    /// Top edge.
+    y: f64,
+    /// Width.
+    width: f64,
+    /// Height.
+    height: f64,
+}
+
+Rect {
+    /// A rectangle at `(x, y)` with the given size.
+    ///
+    /// ```
+    /// # use graphics
+    /// let r = graphics.Rect.new(1.0, 2.0, 3.0, 4.0)
+    /// assert_eq(r.width, 3.0)
+    /// ```
+    fn new(x: f64, y: f64, width: f64, height: f64): Rect {
+        Rect { x: x, y: y, width: width, height: height }
+    }
+
+    /// The right edge (`x + width`).
+    ///
+    /// ```
+    /// # use graphics
+    /// assert_eq(graphics.Rect.new(2.0, 0.0, 5.0, 0.0).right(), 7.0)
+    /// ```
+    fn right(&self): f64 {
+        self.x + self.width
+    }
+
+    /// The bottom edge (`y + height`).
+    ///
+    /// ```
+    /// # use graphics
+    /// assert_eq(graphics.Rect.new(0.0, 2.0, 0.0, 5.0).bottom(), 7.0)
+    /// ```
+    fn bottom(&self): f64 {
+        self.y + self.height
+    }
+
+    /// Whether the rectangle has zero or negative width or height.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert(graphics.Rect.new(0.0, 0.0, 0.0, 5.0).is_empty())
+    /// assert(!graphics.Rect.new(0.0, 0.0, 1.0, 1.0).is_empty())
+    /// ```
+    fn is_empty(&self): bool {
+        self.width <= 0.0 || self.height <= 0.0
+    }
+
+    /// Whether `point` lies inside or on the boundary.
+    ///
+    /// ```
+    /// # use graphics
+    /// let r = graphics.Rect.new(0.0, 0.0, 10.0, 10.0)
+    /// assert(r.contains(&graphics.Point.new(5.0, 5.0)))
+    /// assert(!r.contains(&graphics.Point.new(15.0, 5.0)))
+    /// ```
+    fn contains(&self, point: &Point): bool {
+        point.x >= self.x && point.x <= self.right() && point.y >= self.y && point.y <= self.bottom()
+    }
+
+    /// The smallest rectangle containing both `self` and `other`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let a = graphics.Rect.new(0.0, 0.0, 2.0, 2.0)
+    /// let b = graphics.Rect.new(4.0, 4.0, 2.0, 2.0)
+    /// let u = a.union(&b)
+    /// assert_eq(u.width, 6.0)
+    /// ```
+    fn union(&self, other: &Rect): Rect {
+        let left = if self.x < other.x { self.x } else { other.x }
+        let top = if self.y < other.y { self.y } else { other.y }
+        let right = if self.right() > other.right() { self.right() } else { other.right() }
+        let bottom = if self.bottom() > other.bottom() { self.bottom() } else { other.bottom() }
+        Rect.new(left, top, right - left, bottom - top)
+    }
+
+    /// The overlap of `self` and `other`, or `Option.None` when they do not overlap.
+    ///
+    /// ```
+    /// # use graphics
+    /// let a = graphics.Rect.new(0.0, 0.0, 4.0, 4.0)
+    /// let b = graphics.Rect.new(2.0, 2.0, 4.0, 4.0)
+    /// let i = a.intersection(&b).unwrap()
+    /// assert_eq(i.width, 2.0)
+    /// ```
+    fn intersection(&self, other: &Rect): Option<Rect> {
+        let left = if self.x > other.x { self.x } else { other.x }
+        let top = if self.y > other.y { self.y } else { other.y }
+        let right = if self.right() < other.right() { self.right() } else { other.right() }
+        let bottom = if self.bottom() < other.bottom() { self.bottom() } else { other.bottom() }
+        if right <= left || bottom <= top {
+            return Option.None
+        }
+        Option.Some(Rect.new(left, top, right - left, bottom - top))
+    }
+
+    /// This rectangle grown by `margin` on every side.
+    ///
+    /// ```
+    /// # use graphics
+    /// let r = graphics.Rect.new(1.0, 1.0, 2.0, 2.0).expanded(1.0)
+    /// assert_eq(r.x, 0.0)
+    /// assert_eq(r.width, 4.0)
+    /// ```
+    fn expanded(&self, margin: f64): Rect {
+        Rect.new(self.x - margin, self.y - margin, self.width + 2.0 * margin, self.height + 2.0 * margin)
+    }
+}
+
+/// A two-dimensional affine transform: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+///
+/// ```
+/// # use graphics
+/// let t = graphics.Transform.rotate_deg(90.0)
+/// let p = t.apply(&graphics.Point.new(1.0, 0.0))
+/// assert(p.approx_eq(&graphics.Point.new(0.0, 1.0), 1e-9))
+/// ```
+struct Transform : Copy, Clone, Debug {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+}
+
+Transform {
+    /// The identity transform.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Transform.identity().apply(&graphics.Point.new(4.0, 5.0))
+    /// assert_eq(p.x, 4.0)
+    /// ```
+    fn identity(): Transform {
+        Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+    }
+
+    /// A translation by `(tx, ty)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Transform.translate(5.0, -2.0).apply(&graphics.Point.new(1.0, 1.0))
+    /// assert_eq(p.x, 6.0)
+    /// assert_eq(p.y, -1.0)
+    /// ```
+    fn translate(tx: f64, ty: f64): Transform {
+        Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: tx, f: ty }
+    }
+
+    /// A scale by `(sx, sy)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Transform.scale(2.0, 3.0).apply(&graphics.Point.new(4.0, 5.0))
+    /// assert_eq(p.x, 8.0)
+    /// assert_eq(p.y, 15.0)
+    /// ```
+    fn scale(sx: f64, sy: f64): Transform {
+        Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: 0.0, f: 0.0 }
+    }
+
+    /// A uniform scale by `factor`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Transform.scale_uniform(2.0).apply(&graphics.Point.new(3.0, 4.0))
+    /// assert_eq(p.x, 6.0)
+    /// assert_eq(p.y, 8.0)
+    /// ```
+    fn scale_uniform(factor: f64): Transform {
+        Transform.scale(factor, factor)
+    }
+
+    /// A rotation by `radians` around the origin. Positive angles turn clockwise in a y-down canvas.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Transform.rotate(3.141592653589793 / 2.0).apply(&graphics.Point.new(1.0, 0.0))
+    /// assert(p.approx_eq(&graphics.Point.new(0.0, 1.0), 1e-9))
+    /// ```
+    fn rotate(radians: f64): Transform {
+        let cs = radians.cos()
+        let sn = radians.sin()
+        Transform { a: cs, b: sn, c: -sn, d: cs, e: 0.0, f: 0.0 }
+    }
+
+    /// A rotation by `degrees` around the origin.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Transform.rotate_deg(90.0).apply(&graphics.Point.new(1.0, 0.0))
+    /// assert(p.approx_eq(&graphics.Point.new(0.0, 1.0), 1e-9))
+    /// ```
+    fn rotate_deg(degrees: f64): Transform {
+        Transform.rotate(degrees.to_radians())
+    }
+
+    /// A rotation by `radians` around `(cx, cy)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let t = graphics.Transform.rotate_about(3.141592653589793, 5.0, 5.0)
+    /// let p = t.apply(&graphics.Point.new(6.0, 5.0))
+    /// assert(p.approx_eq(&graphics.Point.new(4.0, 5.0), 1e-9))
+    /// ```
+    fn rotate_about(radians: f64, cx: f64, cy: f64): Transform {
+        Transform.translate(cx, cy).mul(&Transform.rotate(radians)).mul(&Transform.translate(-cx, -cy))
+    }
+
+    /// A skew by `kx` and `ky` radians.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Transform.skew(0.0, 0.0).apply(&graphics.Point.new(2.0, 3.0))
+    /// assert_eq(p.x, 2.0)
+    /// ```
+    fn skew(kx: f64, ky: f64): Transform {
+        Transform { a: 1.0, b: ky.tan(), c: kx.tan(), d: 1.0, e: 0.0, f: 0.0 }
+    }
+
+    /// The transform that applies `other` first and then `self`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let t = graphics.Transform.translate(10.0, 0.0).mul(&graphics.Transform.scale(2.0, 2.0))
+    /// let p = t.apply(&graphics.Point.new(3.0, 0.0))
+    /// assert_eq(p.x, 16.0)
+    /// ```
+    fn mul(&self, other: &Transform): Transform {
+        Transform {
+            a: self.a * other.a + self.c * other.b,
+            b: self.b * other.a + self.d * other.b,
+            c: self.a * other.c + self.c * other.d,
+            d: self.b * other.c + self.d * other.d,
+            e: self.a * other.e + self.c * other.f + self.e,
+            f: self.b * other.e + self.d * other.f + self.f,
+        }
+    }
+
+    /// Maps `point` through this transform.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Transform.translate(2.0, 3.0).apply(&graphics.Point.new(1.0, 1.0))
+    /// assert_eq(p.x, 3.0)
+    /// assert_eq(p.y, 4.0)
+    /// ```
+    fn apply(&self, point: &Point): Point {
+        Point.new(
+            self.a * point.x + self.c * point.y + self.e,
+            self.b * point.x + self.d * point.y + self.f,
+        )
+    }
+
+    /// The inverse transform, or `Option.None` when it is singular.
+    ///
+    /// ```
+    /// # use graphics
+    /// let t = graphics.Transform.translate(4.0, 5.0).mul(&graphics.Transform.scale(2.0, 2.0))
+    /// let inv = t.inverse().unwrap()
+    /// let p = inv.apply(&graphics.Point.new(14.0, 15.0))
+    /// assert(p.approx_eq(&graphics.Point.new(5.0, 5.0), 1e-9))
+    /// ```
+    fn inverse(&self): Option<Transform> {
+        let det = self.a * self.d - self.b * self.c
+        if det.abs() < 1e-12 {
+            return Option.None
+        }
+        Option.Some(
+            Transform {
+                a: self.d / det,
+                b: -self.b / det,
+                c: -self.c / det,
+                d: self.a / det,
+                e: (self.c * self.f - self.d * self.e) / det,
+                f: (self.b * self.e - self.a * self.f) / det,
+            },
+        )
+    }
+
+    /// Whether this is the identity transform within `tolerance`.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert(graphics.Transform.identity().is_identity(0.0))
+    /// assert(!graphics.Transform.translate(1.0, 0.0).is_identity(0.0))
+    /// ```
+    fn is_identity(&self, tolerance: f64): bool {
+        approx_eq(self.a, 1.0, tolerance, tolerance)
+            && approx_eq(self.b, 0.0, tolerance, tolerance)
+            && approx_eq(self.c, 0.0, tolerance, tolerance)
+            && approx_eq(self.d, 1.0, tolerance, tolerance)
+            && approx_eq(self.e, 0.0, tolerance, tolerance)
+            && approx_eq(self.f, 0.0, tolerance, tolerance)
+    }
+}
+
+/// One command of a path. Built through `Path` methods; paths are flattened when drawn.
+priv enum PathOp : Copy, Clone, Debug {
+    MoveTo(Point),
+    LineTo(Point),
+    QuadTo(Point, Point),
+    CubicTo(Point, Point, Point),
+    ArcTo(Point, f64, bool, bool, Point),
+    Close,
+}
+
+/// A resolution-dependent vector path: move, line, quadratic and cubic Bezier, and elliptical arc commands.
+///
+/// ```
+/// # use graphics
+/// let mut path = graphics.Path.new()
+/// path.move_to(0.0, 0.0)
+/// path.line_to(10.0, 0.0)
+/// path.line_to(10.0, 10.0)
+/// path.close()
+/// let bounds = path.bounds().unwrap()
+/// assert_eq(bounds.width, 10.0)
+/// ```
+struct Path : Clone, Debug {
+    priv ops: List<PathOp>,
+}
+
+priv const FLATNESS: f64 = 0.1
+priv const ARC_STEP_RAD: f64 = 0.05
+
+priv fn dist_to_line(p: &Point, a: &Point, b: &Point): f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len = dx.hypot(dy)
+    if len < 1e-12 {
+        return (p.x - a.x).hypot(p.y - a.y)
+    }
+    ((p.x - a.x) * dy - (p.y - a.y) * dx).abs() / len
+}
+
+priv fn append_quad(out: &mut List<Point>, p0: Point, c: Point, p1: Point, depth: usize) {
+    if depth >= 16 || dist_to_line(&c, &p0, &p1) <= FLATNESS {
+        out.push(p1)
+        return
+    }
+    let p01 = p0.lerp(&c, 0.5)
+    let p12 = c.lerp(&p1, 0.5)
+    let mid = p01.lerp(&p12, 0.5)
+    append_quad(out, p0, p01, mid, depth + 1)
+    append_quad(out, mid, p12, p1, depth + 1)
+}
+
+priv fn append_cubic(out: &mut List<Point>, p0: Point, c1: Point, c2: Point, p1: Point, depth: usize) {
+    let flat = dist_to_line(&c1, &p0, &p1) <= FLATNESS && dist_to_line(&c2, &p0, &p1) <= FLATNESS
+    if depth >= 16 || flat {
+        out.push(p1)
+        return
+    }
+    let p01 = p0.lerp(&c1, 0.5)
+    let p12 = c1.lerp(&c2, 0.5)
+    let p23 = c2.lerp(&p1, 0.5)
+    let p012 = p01.lerp(&p12, 0.5)
+    let p123 = p12.lerp(&p23, 0.5)
+    let mid = p012.lerp(&p123, 0.5)
+    append_cubic(out, p0, p01, p012, mid, depth + 1)
+    append_cubic(out, mid, p123, p23, p1, depth + 1)
+}
+
+priv fn append_arc(
+    out: &mut List<Point>,
+    from: Point,
+    rx_in: f64,
+    ry_in: f64,
+    rotation_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+    to: Point,
+) {
+    let mut rx = rx_in.abs()
+    let mut ry = ry_in.abs()
+    if rx < 1e-12 || ry < 1e-12 || from.approx_eq(&to, 1e-12) {
+        out.push(to)
+        return
+    }
+    let phi = rotation_deg.to_radians()
+    let cos_phi = phi.cos()
+    let sin_phi = phi.sin()
+    let dx = (from.x - to.x) * 0.5
+    let dy = (from.y - to.y) * 0.5
+    let x1p = cos_phi * dx + sin_phi * dy
+    let y1p = -sin_phi * dx + cos_phi * dy
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+    if lambda > 1.0 {
+        let s = lambda.sqrt()
+        rx = rx * s
+        ry = ry * s
+    }
+    let rx2 = rx * rx
+    let ry2 = ry * ry
+    let x1p2 = x1p * x1p
+    let y1p2 = y1p * y1p
+    let num = rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2
+    let den = rx2 * y1p2 + ry2 * x1p2
+    let mut coef = 0.0
+    if den > 1e-18 && num > 0.0 {
+        coef = (num / den).sqrt()
+    }
+    if large_arc == sweep {
+        coef = -coef
+    }
+    let cxp = coef * (rx * y1p / ry)
+    let cyp = coef * (-ry * x1p / rx)
+    let cx = cos_phi * cxp - sin_phi * cyp + (from.x + to.x) * 0.5
+    let cy = sin_phi * cxp + cos_phi * cyp + (from.y + to.y) * 0.5
+    let vx = (x1p - cxp) / rx
+    let vy = (y1p - cyp) / ry
+    let ux = (-x1p - cxp) / rx
+    let uy = (-y1p - cyp) / ry
+    let theta = vy.atan2(vx)
+    let mut delta = uy.atan2(ux) - theta
+    if sweep && delta < 0.0 {
+        delta = delta + 2.0 * f64.PI
+    } else if !sweep && delta > 0.0 {
+        delta = delta - 2.0 * f64.PI
+    }
+    let max_r = if rx > ry { rx } else { ry }
+    let mut step = ARC_STEP_RAD
+    if max_r > 0.0 {
+        let by_flat = 2.0 * (1.0 - FLATNESS / max_r).clamp(-1.0, 1.0).acos()
+        if by_flat > step && by_flat.is_finite() {
+            step = by_flat
+        }
+    }
+    if !step.is_finite() || step <= 1e-4 {
+        step = 0.05
+    }
+    let count_f = (delta.abs() / step).ceil()
+    let mut count: usize = if count_f > 4096.0 { 4096 } else { count_f as usize }
+    if count < 2 {
+        count = 2
+    }
+    let mut i: usize = 1
+    while i <= count {
+        let a = theta + delta * (i as f64) / (count as f64)
+        let ex = rx * a.cos()
+        let ey = ry * a.sin()
+        let px = cos_phi * ex - sin_phi * ey + cx
+        let py = sin_phi * ex + cos_phi * ey + cy
+        if i == count {
+            out.push(to)
+        } else {
+            out.push(Point.new(px, py))
+        }
+        i = i + 1
+    }
+}
+
+priv struct Subpath : Clone {
+    points: List<Point>,
+    closed: bool,
+}
+
+priv fn flatten_subpaths(path: &Path, _tolerance: f64): List<Subpath> {
+    let mut out = List<Subpath>.new()
+    let mut current = List<Point>.new()
+    let mut pos = Point.zero()
+    let mut start = Point.zero()
+    let mut active = false
+    for op in path.ops.iter() {
+        match op {
+            PathOp.MoveTo(p) => {
+                if current.len() > 0 {
+                    out.push(Subpath { points: current, closed: false })
+                    current = List<Point>.new()
+                }
+                current.push(p)
+                pos = p
+                start = p
+                active = true
+            }
+            PathOp.LineTo(p) => {
+                if !active {
+                    current.push(pos)
+                    start = pos
+                    active = true
+                }
+                current.push(p)
+                pos = p
+            }
+            PathOp.QuadTo(c, p) => {
+                if !active {
+                    current.push(pos)
+                    start = pos
+                    active = true
+                }
+                let p0 = pos
+                let ctrl = c
+                let end = p
+                append_quad(&mut current, p0, ctrl, end, 0)
+                pos = end
+            }
+            PathOp.CubicTo(c1, c2, p) => {
+                if !active {
+                    current.push(pos)
+                    start = pos
+                    active = true
+                }
+                let p0 = pos
+                let end = p
+                append_cubic(&mut current, p0, c1, c2, end, 0)
+                pos = end
+            }
+            PathOp.ArcTo(radii, rotation_deg, large_arc, sweep, p) => {
+                if !active {
+                    current.push(pos)
+                    start = pos
+                    active = true
+                }
+                let from = pos
+                append_arc(&mut current, from, radii.x, radii.y, rotation_deg, large_arc, sweep, p)
+                pos = p
+            }
+            PathOp.Close => {
+                if current.len() > 0 {
+                    if !pos.approx_eq(&start, 1e-12) {
+                        current.push(start)
+                    }
+                    out.push(Subpath { points: current, closed: true })
+                    current = List<Point>.new()
+                    pos = start
+                    active = false
+                }
+            }
+        }
+    }
+    if current.len() > 0 {
+        out.push(Subpath { points: current, closed: false })
+    }
+    out
+}
+
+priv fn flatten_contours(path: &Path, tolerance: f64): List<List<Point>> {
+    let subpaths = flatten_subpaths(path, tolerance)
+    let mut out = List<List<Point>>.new()
+    for sp in subpaths.into_iter() {
+        out.push(sp.points)
+    }
+    out
+}
+
+// Deterministic rectangle/ellipse construction helpers.
+
+priv fn push_cubic_ellipse(out: &mut List<Point>, cx: f64, cy: f64, rx: f64, ry: f64) {
+    // Four cubic Bezier quarters approximating an ellipse. The starting point is (cx + rx, cy).
+    let k = 0.5522847498307936
+    let kx = rx * k
+    let ky = ry * k
+    out.push(Point.new(cx + rx, cy))
+    out.push(Point.new(cx + rx, cy + ky))
+    out.push(Point.new(cx + kx, cy + ry))
+    out.push(Point.new(cx, cy + ry))
+    out.push(Point.new(cx - kx, cy + ry))
+    out.push(Point.new(cx - rx, cy + ky))
+    out.push(Point.new(cx - rx, cy))
+    out.push(Point.new(cx - rx, cy - ky))
+    out.push(Point.new(cx - kx, cy - ry))
+    out.push(Point.new(cx, cy - ry))
+    out.push(Point.new(cx + kx, cy - ry))
+    out.push(Point.new(cx + rx, cy - ky))
+    out.push(Point.new(cx + rx, cy))
+}
+
+Path {
+    /// An empty path with no current point.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert(graphics.Path.new().is_empty())
+    /// ```
+    fn new(): Path {
+        Path { ops: List<PathOp>.new() }
+    }
+
+    /// Starts a new subpath at `(x, y)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut p = graphics.Path.new()
+    /// p.move_to(1.0, 2.0)
+    /// p.line_to(3.0, 4.0)
+    /// assert_eq(p.command_count(), 2)
+    /// ```
+    fn move_to(&mut self, x: f64, y: f64) {
+        self.ops.push(PathOp.MoveTo(Point.new(x, y)))
+    }
+
+    /// Adds a line segment from the current point to `(x, y)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut p = graphics.Path.new()
+    /// p.move_to(0.0, 0.0)
+    /// p.line_to(5.0, 0.0)
+    /// assert_eq(p.bounds().unwrap().width, 5.0)
+    /// ```
+    fn line_to(&mut self, x: f64, y: f64) {
+        self.ops.push(PathOp.LineTo(Point.new(x, y)))
+    }
+
+    /// Adds a quadratic Bezier curve from the current point with control `(cx, cy)` to `(x, y)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut p = graphics.Path.new()
+    /// p.move_to(0.0, 0.0)
+    /// p.quad_to(5.0, 10.0, 10.0, 0.0)
+    /// assert(p.bounds().unwrap().height > 4.0)
+    /// ```
+    fn quad_to(&mut self, cx: f64, cy: f64, x: f64, y: f64) {
+        self.ops.push(PathOp.QuadTo(Point.new(cx, cy), Point.new(x, y)))
+    }
+
+    /// Adds a cubic Bezier curve with controls `(c1x, c1y)` and `(c2x, c2y)` to `(x, y)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut p = graphics.Path.new()
+    /// p.move_to(0.0, 0.0)
+    /// p.cubic_to(0.0, 10.0, 10.0, 10.0, 10.0, 0.0)
+    /// assert(p.bounds().unwrap().height > 6.0)
+    /// ```
+    fn cubic_to(&mut self, c1x: f64, c1y: f64, c2x: f64, c2y: f64, x: f64, y: f64) {
+        self.ops.push(PathOp.CubicTo(Point.new(c1x, c1y), Point.new(c2x, c2y), Point.new(x, y)))
+    }
+
+    /// Adds an SVG-style elliptical arc from the current point to `(x, y)`.
+    ///
+    /// `rx` and `ry` are the ellipse radii, `rotation_deg` rotates it, `large_arc` picks the long way around, and
+    /// `sweep` picks the direction. A zero radius or an equal endpoint draws a straight line.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut p = graphics.Path.new()
+    /// p.move_to(10.0, 0.0)
+    /// p.arc_to(10.0, 10.0, 0.0, false, true, -10.0, 0.0)
+    /// let b = p.bounds().unwrap()
+    /// assert(b.width > 19.0)
+    /// ```
+    fn arc_to(&mut self, rx: f64, ry: f64, rotation_deg: f64, large_arc: bool, sweep: bool, x: f64, y: f64) {
+        self.ops.push(PathOp.ArcTo(Point.new(rx, ry), rotation_deg, large_arc, sweep, Point.new(x, y)))
+    }
+
+    /// Closes the current subpath back to its start.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut p = graphics.Path.new()
+    /// p.move_to(0.0, 0.0)
+    /// p.line_to(10.0, 0.0)
+    /// p.close()
+    /// assert_eq(p.command_count(), 3)
+    /// ```
+    fn close(&mut self) {
+        self.ops.push(PathOp.Close)
+    }
+
+    /// An axis-aligned rectangle.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Path.rect(2.0, 3.0, 10.0, 5.0)
+    /// let b = p.bounds().unwrap()
+    /// assert_eq(b.width, 10.0)
+    /// assert_eq(b.height, 5.0)
+    /// ```
+    fn rect(x: f64, y: f64, width: f64, height: f64): Path {
+        let mut p = Path.new()
+        p.move_to(x, y)
+        p.line_to(x + width, y)
+        p.line_to(x + width, y + height)
+        p.line_to(x, y + height)
+        p.close()
+        p
+    }
+
+    /// A rectangle with rounded corners of radius `r`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Path.round_rect(0.0, 0.0, 20.0, 20.0, 4.0)
+    /// assert_eq(p.bounds().unwrap().width, 20.0)
+    /// ```
+    fn round_rect(x: f64, y: f64, width: f64, height: f64, r: f64): Path {
+        let radius = r.max(0.0).min(width.min(height) * 0.5)
+        Path.rounded_rect(x, y, width, height, radius, radius)
+    }
+
+    /// A rectangle with independently rounded horizontal radius `rx` and vertical radius `ry`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Path.rounded_rect(0.0, 0.0, 20.0, 10.0, 4.0, 2.0)
+    /// assert_eq(p.bounds().unwrap().width, 20.0)
+    /// ```
+    fn rounded_rect(x: f64, y: f64, width: f64, height: f64, rx_in: f64, ry_in: f64): Path {
+        let rx = rx_in.max(0.0).min(width * 0.5)
+        let ry = ry_in.max(0.0).min(height * 0.5)
+        if rx <= 0.0 && ry <= 0.0 {
+            return Path.rect(x, y, width, height)
+        }
+        let mut p = Path.new()
+        p.move_to(x + rx, y)
+        p.line_to(x + width - rx, y)
+        p.arc_to(rx, ry, 0.0, false, true, x + width, y + ry)
+        p.line_to(x + width, y + height - ry)
+        p.arc_to(rx, ry, 0.0, false, true, x + width - rx, y + height)
+        p.line_to(x + rx, y + height)
+        p.arc_to(rx, ry, 0.0, false, true, x, y + height - ry)
+        p.line_to(x, y + ry)
+        p.arc_to(rx, ry, 0.0, false, true, x + rx, y)
+        p.close()
+        p
+    }
+
+    /// A circle centred at `(cx, cy)` with radius `r`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Path.circle(10.0, 10.0, 5.0)
+    /// let b = p.bounds().unwrap()
+    /// assert((b.width - 10.0).abs() < 0.1)
+    /// ```
+    fn circle(cx: f64, cy: f64, r: f64): Path {
+        Path.ellipse(cx, cy, r, r)
+    }
+
+    /// An ellipse centred at `(cx, cy)` with radii `rx` and `ry`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Path.ellipse(0.0, 0.0, 8.0, 4.0)
+    /// let b = p.bounds().unwrap()
+    /// assert_eq(b.width, 16.0)
+    /// assert_eq(b.height, 8.0)
+    /// ```
+    fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64): Path {
+        let mut pts = List<Point>.new()
+        push_cubic_ellipse(&mut pts, cx, cy, rx, ry)
+        let mut p = Path.new()
+        p.move_to(pts[0].x, pts[0].y)
+        let mut i: usize = 1
+        while i + 2 < pts.len() {
+            p.cubic_to(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, pts[i + 2].x, pts[i + 2].y)
+            i = i + 3
+        }
+        p.close()
+        p
+    }
+
+    /// A line from `(x1, y1)` to `(x2, y2)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Path.line(0.0, 0.0, 5.0, 5.0)
+    /// assert_eq(p.bounds().unwrap().width, 5.0)
+    /// ```
+    fn line(x1: f64, y1: f64, x2: f64, y2: f64): Path {
+        let mut p = Path.new()
+        p.move_to(x1, y1)
+        p.line_to(x2, y2)
+        p
+    }
+
+    /// A closed polygon through `points`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Path.polygon([graphics.Point.new(0.0, 0.0), graphics.Point.new(4.0, 0.0), graphics.Point.new(0.0, 4.0)])
+    /// assert_eq(p.bounds().unwrap().width, 4.0)
+    /// ```
+    fn polygon<const N: usize>(points: [Point; N]): Path {
+        let mut p = Path.new()
+        let mut i: usize = 0
+        while i < N {
+            if i == 0 {
+                p.move_to(points[i].x, points[i].y)
+            } else {
+                p.line_to(points[i].x, points[i].y)
+            }
+            i = i + 1
+        }
+        p.close()
+        p
+    }
+
+    /// An open polyline through `points`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Path.polyline([graphics.Point.new(0.0, 0.0), graphics.Point.new(4.0, 2.0)])
+    /// assert_eq(p.command_count(), 2)
+    /// ```
+    fn polyline<const N: usize>(points: [Point; N]): Path {
+        let mut p = Path.new()
+        let mut i: usize = 0
+        while i < N {
+            if i == 0 {
+                p.move_to(points[i].x, points[i].y)
+            } else {
+                p.line_to(points[i].x, points[i].y)
+            }
+            i = i + 1
+        }
+        p
+    }
+
+    /// Whether the path has no commands.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert(graphics.Path.new().is_empty())
+    /// assert(!graphics.Path.circle(0.0, 0.0, 1.0).is_empty())
+    /// ```
+    fn is_empty(&self): bool {
+        self.ops.is_empty()
+    }
+
+    /// The number of path commands.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut p = graphics.Path.new()
+    /// p.move_to(0.0, 0.0)
+    /// p.line_to(1.0, 1.0)
+    /// assert_eq(p.command_count(), 2)
+    /// ```
+    fn command_count(&self): usize {
+        self.ops.len()
+    }
+
+    /// The tight bounding box of the path after flattening its curves, or `Option.None` when empty.
+    ///
+    /// ```
+    /// # use graphics
+    /// let b = graphics.Path.rect(1.0, 2.0, 3.0, 4.0).bounds().unwrap()
+    /// assert_eq(b.x, 1.0)
+    /// assert_eq(b.bottom(), 6.0)
+    /// ```
+    fn bounds(&self): Option<Rect> {
+        let contours = flatten_contours(self, FLATNESS)
+        let mut min_x = f64.INFINITY
+        let mut min_y = f64.INFINITY
+        let mut max_x = f64.NEG_INFINITY
+        let mut max_y = f64.NEG_INFINITY
+        let mut found = false
+        for contour in contours.iter() {
+            for p in contour.iter() {
+                if p.x < min_x {
+                    min_x = p.x
+                }
+                if p.y < min_y {
+                    min_y = p.y
+                }
+                if p.x > max_x {
+                    max_x = p.x
+                }
+                if p.y > max_y {
+                    max_y = p.y
+                }
+                found = true
+            }
+        }
+        if !found {
+            return Option.None
+        }
+        Option.Some(Rect.new(min_x, min_y, max_x - min_x, max_y - min_y))
+    }
+}

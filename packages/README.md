@@ -56,6 +56,11 @@ Official packages today:
   GIF (including animations), lossless WebP, BMP, ICO/CUR, QOI, PNM (P1–P7), and baseline TIFF, plus resize, crop,
   flips/rotations, and color conversion, with PNG and TIFF compression from `compress` (issues #267, #325, #326, #327, #617;
   `packages/images/README.md`).
+- `graphics` — two-dimensional vector graphics and rasterization: paths with lines, quadratic/cubic Béziers and
+  arcs, affine transforms, non-zero and even-odd fills, strokes with caps/joins/dashes, solid/linear/radial gradient
+  and image-pattern paints, an anti-aliased scanline rasterizer with Porter-Duff blending, SVG path data parsing and
+  a minimal SVG renderer, and tolerance-based image comparison, in pure Carrot on `images`, `math`, and `xml`
+  (issue #619; `packages/graphics/README.md`, `spec/graphics.md`).
 - `websocket` — RFC 6455 WebSocket handshake and frame protocol on top of `http`, `crypto`, and tasks, with ping/pong
   and close handling (issue #263; `packages/websocket/README.md`).
 - `url` — WHATWG URL parsing and serializing: the full state machine with IDNA/punycode, IPv4/IPv6, and opaque

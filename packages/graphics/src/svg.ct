@@ -1,0 +1,2409 @@
+// SVG path data parsing and a minimal SVG renderer.
+
+use std.encoding.base64_decode
+use std.fs
+
+use images.{Image, Rgba}
+use images.decode as decode_image
+use xml
+
+use errors.GraphicsError
+use font.{FONT_ADVANCE, FONT_BASELINE, FONT_HEIGHT, FONT_WIDTH, glyph_bits}
+use geometry.{Path, Point, Rect, Transform}
+use paint.{GradientStop, LinearGradient, Paint, Pattern, PatternFilter, RadialGradient, Spread, paint_with_opacity}
+use raster.{BlendMode, Canvas, FillRule}
+use stroke.{LineCap, LineJoin, Stroke}
+
+priv fn is_space(b: u8): bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn is_digit(b: u8): bool {
+    b >= 48 && b <= 57
+}
+
+priv fn is_command_letter(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn skip_sep(src: str, idx: &mut usize) {
+    let bytes = src.as_bytes()
+    while *idx < bytes.len() {
+        let b = bytes[*idx]
+        if is_space(b) || b == 44 {
+            *idx = *idx + 1
+        } else {
+            break
+        }
+    }
+}
+
+priv fn next_is_number(src: str, idx: usize): bool {
+    let bytes = src.as_bytes()
+    let mut i = idx
+    while i < bytes.len() {
+        let b = bytes[i]
+        if is_space(b) || b == 44 {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    if i >= bytes.len() {
+        return false
+    }
+    let b = bytes[i]
+    is_digit(b) || b == 46 || b == 43 || b == 45
+}
+
+priv fn path_error(at: usize, message: str): GraphicsError {
+    GraphicsError.InvalidPath(format("at byte {}: {}", at, message))
+}
+
+priv fn parse_number(src: str, idx: &mut usize): Result<f64, GraphicsError> {
+    skip_sep(src, idx)
+    let bytes = src.as_bytes()
+    let start = *idx
+    if *idx < bytes.len() && (bytes[*idx] == 43 || bytes[*idx] == 45) {
+        *idx = *idx + 1
+    }
+    let mut digits = 0
+    while *idx < bytes.len() && is_digit(bytes[*idx]) {
+        *idx = *idx + 1
+        digits = digits + 1
+    }
+    if *idx < bytes.len() && bytes[*idx] == 46 {
+        *idx = *idx + 1
+        while *idx < bytes.len() && is_digit(bytes[*idx]) {
+            *idx = *idx + 1
+            digits = digits + 1
+        }
+    }
+    if digits == 0 {
+        return Result.Err(path_error(start, "expected a number"))
+    }
+    if *idx < bytes.len() && (bytes[*idx] == 101 || bytes[*idx] == 69) {
+        let exp_at = *idx
+        *idx = *idx + 1
+        if *idx < bytes.len() && (bytes[*idx] == 43 || bytes[*idx] == 45) {
+            *idx = *idx + 1
+        }
+        let mut exp_digits = 0
+        while *idx < bytes.len() && is_digit(bytes[*idx]) {
+            *idx = *idx + 1
+            exp_digits = exp_digits + 1
+        }
+        if exp_digits == 0 {
+            *idx = exp_at
+        }
+    }
+    let text = src[start..*idx]
+    match f64.parse(text) {
+        Result.Ok(v) => Result.Ok(v),
+        Result.Err(_) => Result.Err(path_error(start, format("invalid number '{}'", text))),
+    }
+}
+
+priv fn parse_required_number(src: str, idx: &mut usize): Result<f64, GraphicsError> {
+    skip_sep(src, idx)
+    let bytes = src.as_bytes()
+    if *idx >= bytes.len() || !next_is_number(src, *idx) {
+        return Result.Err(path_error(*idx, "expected a number"))
+    }
+    parse_number(src, idx)
+}
+
+priv fn parse_flag(src: str, idx: &mut usize): Result<bool, GraphicsError> {
+    skip_sep(src, idx)
+    let bytes = src.as_bytes()
+    if *idx >= bytes.len() {
+        return Result.Err(path_error(*idx, "expected an arc flag"))
+    }
+    let b = bytes[*idx]
+    if b == 48 {
+        *idx = *idx + 1
+        return Result.Ok(false)
+    }
+    if b == 49 {
+        *idx = *idx + 1
+        return Result.Ok(true)
+    }
+    Result.Err(path_error(*idx, "an arc flag must be 0 or 1"))
+}
+
+/// Parses SVG path data (`d` attribute syntax): `M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`.
+///
+/// ```
+/// # use graphics
+/// let path = graphics.parse_path_data("M 0 0 L 10 0 L 10 10 Z").unwrap()
+/// assert_eq(path.command_count(), 4)
+/// assert_eq(path.bounds().unwrap().width, 10.0)
+/// ```
+fn parse_path_data(data: str): Result<Path, GraphicsError> {
+    let bytes = data.as_bytes()
+    let mut i: usize = 0
+    let mut path = Path.new()
+    let mut cmd: u8 = 0
+    let mut px = 0.0
+    let mut py = 0.0
+    let mut sx = 0.0
+    let mut sy = 0.0
+    let mut last_cmd: u8 = 0
+    let mut last_cx = 0.0
+    let mut last_cy = 0.0
+    let mut started = false
+    let mut begun = false
+    while true {
+        skip_sep(data, &mut i)
+        if i >= bytes.len() {
+            break
+        }
+        let b = bytes[i]
+        if is_command_letter(b) {
+            cmd = b
+            i = i + 1
+            if !begun {
+                if cmd != 77 && cmd != 109 {
+                    return Result.Err(path_error(i - 1, "path data must begin with M or m"))
+                }
+                begun = true
+            }
+            if cmd == 90 || cmd == 122 {
+                if !started {
+                    return Result.Err(path_error(i - 1, "close before a subpath start"))
+                }
+                path.close()
+                px = sx
+                py = sy
+                last_cmd = cmd
+                continue
+            }
+        } else if !next_is_number(data, i) {
+            return Result.Err(path_error(i, format("unexpected byte {}", b)))
+        }
+        if cmd == 0 {
+            return Result.Err(path_error(i, "path data must start with a command"))
+        }
+        let arg_start = i
+        match cmd {
+            77 | 109 => {
+                let rel = cmd == 109
+                let mut first_move = true
+                while next_is_number(data, i) {
+                    let x = parse_required_number(data, &mut i)?
+                    let y = parse_required_number(data, &mut i)?
+                    let nx = if rel { px + x } else { x }
+                    let ny = if rel { py + y } else { y }
+                    if first_move {
+                        path.move_to(nx, ny)
+                        sx = nx
+                        sy = ny
+                        started = true
+                        first_move = false
+                    } else {
+                        path.line_to(nx, ny)
+                    }
+                    px = nx
+                    py = ny
+                    last_cmd = if rel { 108 } else { 76 }
+                }
+            }
+            76 | 108 => {
+                let rel = cmd == 108
+                while next_is_number(data, i) {
+                    let x = parse_required_number(data, &mut i)?
+                    let y = parse_required_number(data, &mut i)?
+                    let nx = if rel { px + x } else { x }
+                    let ny = if rel { py + y } else { y }
+                    if !started {
+                        path.move_to(px, py)
+                        started = true
+                    }
+                    path.line_to(nx, ny)
+                    px = nx
+                    py = ny
+                }
+                last_cmd = cmd
+            }
+            72 | 104 => {
+                let rel = cmd == 104
+                while next_is_number(data, i) {
+                    let x = parse_required_number(data, &mut i)?
+                    let nx = if rel { px + x } else { x }
+                    if !started {
+                        path.move_to(px, py)
+                        started = true
+                    }
+                    path.line_to(nx, py)
+                    px = nx
+                }
+                last_cmd = cmd
+            }
+            86 | 118 => {
+                let rel = cmd == 118
+                while next_is_number(data, i) {
+                    let y = parse_required_number(data, &mut i)?
+                    let ny = if rel { py + y } else { y }
+                    if !started {
+                        path.move_to(px, py)
+                        started = true
+                    }
+                    path.line_to(px, ny)
+                    py = ny
+                }
+                last_cmd = cmd
+            }
+            67 | 99 => {
+                let rel = cmd == 99
+                while next_is_number(data, i) {
+                    let x1 = parse_required_number(data, &mut i)?
+                    let y1 = parse_required_number(data, &mut i)?
+                    let x2 = parse_required_number(data, &mut i)?
+                    let y2 = parse_required_number(data, &mut i)?
+                    let x = parse_required_number(data, &mut i)?
+                    let y = parse_required_number(data, &mut i)?
+                    let c1x = if rel { px + x1 } else { x1 }
+                    let c1y = if rel { py + y1 } else { y1 }
+                    let c2x = if rel { px + x2 } else { x2 }
+                    let c2y = if rel { py + y2 } else { y2 }
+                    let nx = if rel { px + x } else { x }
+                    let ny = if rel { py + y } else { y }
+                    if !started {
+                        path.move_to(px, py)
+                        started = true
+                    }
+                    path.cubic_to(c1x, c1y, c2x, c2y, nx, ny)
+                    last_cx = c2x
+                    last_cy = c2y
+                    px = nx
+                    py = ny
+                }
+                last_cmd = cmd
+            }
+            83 | 115 => {
+                let rel = cmd == 115
+                while next_is_number(data, i) {
+                    let x2 = parse_required_number(data, &mut i)?
+                    let y2 = parse_required_number(data, &mut i)?
+                    let x = parse_required_number(data, &mut i)?
+                    let y = parse_required_number(data, &mut i)?
+                    let c1x = if last_cmd == 67 || last_cmd == 99 || last_cmd == 83 || last_cmd == 115 {
+                        2.0 * px - last_cx
+                    } else {
+                        px
+                    }
+                    let c1y = if last_cmd == 67 || last_cmd == 99 || last_cmd == 83 || last_cmd == 115 {
+                        2.0 * py - last_cy
+                    } else {
+                        py
+                    }
+                    let c2x = if rel { px + x2 } else { x2 }
+                    let c2y = if rel { py + y2 } else { y2 }
+                    let nx = if rel { px + x } else { x }
+                    let ny = if rel { py + y } else { y }
+                    if !started {
+                        path.move_to(px, py)
+                        started = true
+                    }
+                    path.cubic_to(c1x, c1y, c2x, c2y, nx, ny)
+                    last_cx = c2x
+                    last_cy = c2y
+                    px = nx
+                    py = ny
+                    last_cmd = cmd
+                }
+                last_cmd = cmd
+            }
+            81 | 113 => {
+                let rel = cmd == 113
+                while next_is_number(data, i) {
+                    let cx = parse_required_number(data, &mut i)?
+                    let cy = parse_required_number(data, &mut i)?
+                    let x = parse_required_number(data, &mut i)?
+                    let y = parse_required_number(data, &mut i)?
+                    let c1x = if rel { px + cx } else { cx }
+                    let c1y = if rel { py + cy } else { cy }
+                    let nx = if rel { px + x } else { x }
+                    let ny = if rel { py + y } else { y }
+                    if !started {
+                        path.move_to(px, py)
+                        started = true
+                    }
+                    path.quad_to(c1x, c1y, nx, ny)
+                    last_cx = c1x
+                    last_cy = c1y
+                    px = nx
+                    py = ny
+                }
+                last_cmd = cmd
+            }
+            84 | 116 => {
+                let rel = cmd == 116
+                while next_is_number(data, i) {
+                    let x = parse_required_number(data, &mut i)?
+                    let y = parse_required_number(data, &mut i)?
+                    let c1x = if last_cmd == 81 || last_cmd == 113 || last_cmd == 84 || last_cmd == 116 {
+                        2.0 * px - last_cx
+                    } else {
+                        px
+                    }
+                    let c1y = if last_cmd == 81 || last_cmd == 113 || last_cmd == 84 || last_cmd == 116 {
+                        2.0 * py - last_cy
+                    } else {
+                        py
+                    }
+                    let nx = if rel { px + x } else { x }
+                    let ny = if rel { py + y } else { y }
+                    if !started {
+                        path.move_to(px, py)
+                        started = true
+                    }
+                    path.quad_to(c1x, c1y, nx, ny)
+                    last_cx = c1x
+                    last_cy = c1y
+                    px = nx
+                    py = ny
+                    last_cmd = cmd
+                }
+                last_cmd = cmd
+            }
+            65 | 97 => {
+                let rel = cmd == 97
+                while next_is_number(data, i) {
+                    let rx = parse_required_number(data, &mut i)?
+                    let ry = parse_required_number(data, &mut i)?
+                    let rot = parse_required_number(data, &mut i)?
+                    let large = parse_flag(data, &mut i)?
+                    let sweep = parse_flag(data, &mut i)?
+                    let x = parse_required_number(data, &mut i)?
+                    let y = parse_required_number(data, &mut i)?
+                    let nx = if rel { px + x } else { x }
+                    let ny = if rel { py + y } else { y }
+                    if !started {
+                        path.move_to(px, py)
+                        started = true
+                    }
+                    path.arc_to(rx.abs(), ry.abs(), rot, large, sweep, nx, ny)
+                    px = nx
+                    py = ny
+                }
+                last_cmd = cmd
+            }
+            else => { return Result.Err(path_error(i, "unknown path command")) }
+        }
+        if i == arg_start {
+            return Result.Err(path_error(arg_start, "command needs arguments"))
+        }
+        if !started {
+            return Result.Err(path_error(i, "path has no move command"))
+        }
+    }
+    Result.Ok(path)
+}
+
+// ----- colors ----------------------------------------------------------------------------------------------
+
+priv fn hex_val(b: u8): Option<u8> {
+    if b >= 48 && b <= 57 {
+        Option.Some(b - 48)
+    } else if b >= 65 && b <= 70 {
+        Option.Some(b - 55)
+    } else if b >= 97 && b <= 102 {
+        Option.Some(b - 87)
+    } else {
+        Option.None
+    }
+}
+
+priv fn pair_hex(hi: u8, lo: u8): Option<u8> {
+    match (hex_val(hi), hex_val(lo)) {
+        (Option.Some(a), Option.Some(b)) => Option.Some(a * 16 + b),
+        _ => Option.None,
+    }
+}
+
+priv fn color_byte(v: f64): u8 {
+    let r = v.round()
+    if r <= 0.0 {
+        0
+    } else if r >= 255.0 {
+        255
+    } else {
+        r as u8
+    }
+}
+
+priv fn parse_color(text: str): Option<Rgba> {
+    let t = text.trim().to_lowercase()
+    if t.starts_with("#") {
+        let bytes = t.as_bytes()
+        let n = bytes.len()
+        if n == 4 {
+            let r = hex_val(bytes[1])?
+            let g = hex_val(bytes[2])?
+            let b = hex_val(bytes[3])?
+            return Option.Some(Rgba.new(r * 17, g * 17, b * 17, 255))
+        }
+        if n == 5 {
+            let r = hex_val(bytes[1])?
+            let g = hex_val(bytes[2])?
+            let b = hex_val(bytes[3])?
+            let a = hex_val(bytes[4])?
+            return Option.Some(Rgba.new(r * 17, g * 17, b * 17, a * 17))
+        }
+        if n == 7 {
+            let r = pair_hex(bytes[1], bytes[2])?
+            let g = pair_hex(bytes[3], bytes[4])?
+            let b = pair_hex(bytes[5], bytes[6])?
+            return Option.Some(Rgba.new(r, g, b, 255))
+        }
+        if n == 9 {
+            let r = pair_hex(bytes[1], bytes[2])?
+            let g = pair_hex(bytes[3], bytes[4])?
+            let b = pair_hex(bytes[5], bytes[6])?
+            let a = pair_hex(bytes[7], bytes[8])?
+            return Option.Some(Rgba.new(r, g, b, a))
+        }
+        return Option.None
+    }
+    if t.starts_with("rgb(") || t.starts_with("rgba(") {
+        let open = match t.find('(') {
+            Option.Some(v) => v,
+            Option.None => return Option.None,
+        }
+        let close = match t.find(')') {
+            Option.Some(v) => v,
+            Option.None => return Option.None,
+        }
+        if close <= open {
+            return Option.None
+        }
+        let body = t[open + 1..close]
+        let mut vals: List<f64> = List.new()
+        for part in body.split(",") {
+            let p = part.trim()
+            if p.ends_with("%") {
+                match f64.parse(p[0..p.len() - 1]) {
+                    Result.Ok(num) => vals.push(num * 2.55),
+                    Result.Err(_) => return Option.None,
+                }
+            } else {
+                match f64.parse(p) {
+                    Result.Ok(v) => vals.push(v),
+                    Result.Err(_) => return Option.None,
+                }
+            }
+        }
+        if vals.len() < 3 {
+            return Option.None
+        }
+        let r = color_byte(vals[0])
+        let g = color_byte(vals[1])
+        let b = color_byte(vals[2])
+        let mut a: u8 = 255
+        if vals.len() >= 4 {
+            a = color_byte(vals[3] * 255.0)
+        }
+        return Option.Some(Rgba.new(r, g, b, a))
+    }
+    match t.as_str() {
+        "black" => Option.Some(Rgba.rgb(0, 0, 0)),
+        "white" => Option.Some(Rgba.rgb(255, 255, 255)),
+        "red" => Option.Some(Rgba.rgb(255, 0, 0)),
+        "green" => Option.Some(Rgba.rgb(0, 128, 0)),
+        "lime" => Option.Some(Rgba.rgb(0, 255, 0)),
+        "blue" => Option.Some(Rgba.rgb(0, 0, 255)),
+        "yellow" => Option.Some(Rgba.rgb(255, 255, 0)),
+        "cyan" | "aqua" => Option.Some(Rgba.rgb(0, 255, 255)),
+        "magenta" | "fuchsia" => Option.Some(Rgba.rgb(255, 0, 255)),
+        "gray" | "grey" => Option.Some(Rgba.rgb(128, 128, 128)),
+        "silver" => Option.Some(Rgba.rgb(192, 192, 192)),
+        "maroon" => Option.Some(Rgba.rgb(128, 0, 0)),
+        "olive" => Option.Some(Rgba.rgb(128, 128, 0)),
+        "teal" => Option.Some(Rgba.rgb(0, 128, 128)),
+        "navy" => Option.Some(Rgba.rgb(0, 0, 128)),
+        "purple" => Option.Some(Rgba.rgb(128, 0, 128)),
+        "orange" => Option.Some(Rgba.rgb(255, 165, 0)),
+        "pink" => Option.Some(Rgba.rgb(255, 192, 203)),
+        "brown" => Option.Some(Rgba.rgb(165, 42, 42)),
+        "transparent" => Option.Some(Rgba.transparent()),
+        _ => Option.None,
+    }
+}
+
+priv fn is_paint_none(spec: str): bool {
+    spec.trim().to_lowercase().as_str() == "none"
+}
+
+// ----- transforms and numbers ------------------------------------------------------------------------------
+
+priv fn parse_number_list(text: str): Result<List<f64>, GraphicsError> {
+    let mut out = List<f64>.new()
+    let mut i: usize = 0
+    let bytes = text.as_bytes()
+    while true {
+        skip_sep(text, &mut i)
+        if i >= bytes.len() {
+            break
+        }
+        let v = parse_required_number(text, &mut i)?
+        out.push(v)
+    }
+    Result.Ok(out)
+}
+
+priv fn parse_number_prefix(text: str, fallback: f64): f64 {
+    let t = text.trim()
+    if t.len() == 0 {
+        return fallback
+    }
+    let mut i: usize = 0
+    match parse_number(t, &mut i) {
+        Result.Ok(v) => v,
+        Result.Err(_) => fallback,
+    }
+}
+
+priv fn parse_length(text: str, fallback: f64): f64 {
+    let t = text.trim()
+    if t.len() == 0 {
+        return fallback
+    }
+    let bytes = t.as_bytes()
+    let mut end = t.len()
+    while end > 0 {
+        let b = bytes[end - 1]
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 37 {
+            end = end - 1
+        } else {
+            break
+        }
+    }
+    let num = t[0..end]
+    match f64.parse(num) {
+        Result.Ok(v) => v,
+        Result.Err(_) => fallback,
+    }
+}
+
+priv fn parse_ratio(text: str, fallback: f64): f64 {
+    let t = text.trim()
+    if t.ends_with("%") {
+        let v = parse_number_prefix(t[0..t.len() - 1], fallback * 100.0)
+        return v / 100.0
+    }
+    parse_number_prefix(t, fallback)
+}
+
+priv fn parse_transform(text: str): Result<Transform, GraphicsError> {
+    let mut out = Transform.identity()
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    while true {
+        while i < bytes.len() && (is_space(bytes[i]) || bytes[i] == 44) {
+            i = i + 1
+        }
+        if i >= bytes.len() {
+            break
+        }
+        let name_start = i
+        while i < bytes.len() && ((bytes[i] >= 65 && bytes[i] <= 90) || (bytes[i] >= 97 && bytes[i] <= 122)) {
+            i = i + 1
+        }
+        if i == name_start {
+            return Result.Err(GraphicsError.InvalidSvg(format("bad transform at byte {}", i)))
+        }
+        let name = text[name_start..i]
+        while i < bytes.len() && is_space(bytes[i]) {
+            i = i + 1
+        }
+        if i >= bytes.len() || bytes[i] != 40 {
+            return Result.Err(GraphicsError.InvalidSvg(format("expected '(' after transform '{}'", name)))
+        }
+        i = i + 1
+        let arg_start = i
+        while i < bytes.len() && bytes[i] != 41 {
+            i = i + 1
+        }
+        if i >= bytes.len() {
+            return Result.Err(GraphicsError.InvalidSvg(format("unclosed transform '{}'", name)))
+        }
+        let args = text[arg_start..i]
+        i = i + 1
+        let vals = parse_number_list(args)?
+        let t = match name {
+            "matrix" => {
+                if vals.len() != 6 {
+                    return Result.Err(GraphicsError.InvalidSvg("matrix needs 6 numbers".to_string()))
+                }
+                Transform { a: vals[0], b: vals[1], c: vals[2], d: vals[3], e: vals[4], f: vals[5] }
+            }
+            "translate" => {
+                if vals.len() < 1 || vals.len() > 2 {
+                    return Result.Err(GraphicsError.InvalidSvg("translate needs 1 or 2 numbers".to_string()))
+                }
+                let ty = if vals.len() == 2 { vals[1] } else { 0.0 }
+                Transform.translate(vals[0], ty)
+            }
+            "scale" => {
+                if vals.len() < 1 || vals.len() > 2 {
+                    return Result.Err(GraphicsError.InvalidSvg("scale needs 1 or 2 numbers".to_string()))
+                }
+                let sy = if vals.len() == 2 { vals[1] } else { vals[0] }
+                Transform.scale(vals[0], sy)
+            }
+            "rotate" => {
+                if vals.len() < 1 || vals.len() > 3 {
+                    return Result.Err(GraphicsError.InvalidSvg("rotate needs 1 or 3 numbers".to_string()))
+                }
+                if vals.len() == 3 {
+                    Transform.rotate_about(vals[0].to_radians(), vals[1], vals[2])
+                } else {
+                    Transform.rotate_deg(vals[0])
+                }
+            }
+            "skewX" => {
+                if vals.len() != 1 {
+                    return Result.Err(GraphicsError.InvalidSvg("skewX needs 1 number".to_string()))
+                }
+                Transform.skew(vals[0].to_radians(), 0.0)
+            }
+            "skewY" => {
+                if vals.len() != 1 {
+                    return Result.Err(GraphicsError.InvalidSvg("skewY needs 1 number".to_string()))
+                }
+                Transform.skew(0.0, vals[0].to_radians())
+            }
+            _ => { return Result.Err(GraphicsError.InvalidSvg(format("unknown transform '{}'", name))) }
+        }
+        out = out.mul(&t)
+    }
+    Result.Ok(out)
+}
+
+// ----- style and gradient resolution -----------------------------------------------------------------------
+
+priv struct SvgStyle : Clone {
+    fill: String,
+    stroke: String,
+    fill_opacity: f64,
+    stroke_opacity: f64,
+    opacity: f64,
+    display_none: bool,
+    clip_ref: Option<String>,
+    mask_ref: Option<String>,
+    stroke_width: f64,
+    font_size: f64,
+    text_anchor: String,
+    cap: LineCap,
+    join: LineJoin,
+    miter: f64,
+    dash_array: List<f64>,
+    dash_offset: f64,
+    fill_rule: FillRule,
+}
+
+priv fn default_style(): SvgStyle {
+    SvgStyle {
+        fill: "black".to_string(),
+        stroke: "none".to_string(),
+        fill_opacity: 1.0,
+        stroke_opacity: 1.0,
+        opacity: 1.0,
+        display_none: false,
+        clip_ref: Option.None,
+        mask_ref: Option.None,
+        stroke_width: 1.0,
+        font_size: 16.0,
+        text_anchor: "start".to_string(),
+        cap: LineCap.Butt,
+        join: LineJoin.Miter,
+        miter: 4.0,
+        dash_array: List<f64>.new(),
+        dash_offset: 0.0,
+        fill_rule: FillRule.NonZero,
+    }
+}
+
+priv fn apply_property(style: &mut SvgStyle, name: str, value: str) {
+    let n = name.trim()
+    let v = value.trim()
+    if n == "fill" {
+        style.fill = v.to_lowercase()
+    } else if n == "stroke" {
+        style.stroke = v.to_lowercase()
+    } else if n == "fill-opacity" {
+        style.fill_opacity = parse_number_prefix(v, style.fill_opacity).clamp(0.0, 1.0)
+    } else if n == "stroke-opacity" {
+        style.stroke_opacity = parse_number_prefix(v, style.stroke_opacity).clamp(0.0, 1.0)
+    } else if n == "opacity" {
+        style.opacity = parse_number_prefix(v, 1.0).clamp(0.0, 1.0)
+    } else if n == "display" {
+        style.display_none = v.to_lowercase().as_str() == "none"
+    } else if n == "clip-path" {
+        if v.to_lowercase().as_str() == "none" {
+            style.clip_ref = Option.None
+        } else {
+            style.clip_ref = Option.Some(v.to_lowercase())
+        }
+    } else if n == "mask" {
+        if v.to_lowercase().as_str() == "none" {
+            style.mask_ref = Option.None
+        } else {
+            style.mask_ref = Option.Some(v.to_lowercase())
+        }
+    } else if n == "stroke-width" {
+        style.stroke_width = parse_length(v, style.stroke_width)
+    } else if n == "font-size" {
+        style.font_size = parse_length(v, style.font_size)
+    } else if n == "text-anchor" {
+        style.text_anchor = v.to_lowercase()
+    } else if n == "stroke-linecap" {
+        match v {
+            "round" => { style.cap = LineCap.Round }
+            "square" => { style.cap = LineCap.Square }
+            "butt" => { style.cap = LineCap.Butt }
+            _ => {}
+        }
+    } else if n == "stroke-linejoin" {
+        match v {
+            "round" => { style.join = LineJoin.Round }
+            "bevel" => { style.join = LineJoin.Bevel }
+            "miter" => { style.join = LineJoin.Miter }
+            _ => {}
+        }
+    } else if n == "stroke-miterlimit" {
+        style.miter = parse_number_prefix(v, style.miter)
+    } else if n == "stroke-dasharray" {
+        if v == "none" || v.len() == 0 {
+            style.dash_array = List<f64>.new()
+        } else {
+            match parse_number_list(v) {
+                Result.Ok(vals) => { style.dash_array = vals }
+                Result.Err(_) => {}
+            }
+        }
+    } else if n == "stroke-dashoffset" {
+        style.dash_offset = parse_number_prefix(v, style.dash_offset)
+    } else if n == "fill-rule" {
+        if v == "evenodd" {
+            style.fill_rule = FillRule.EvenOdd
+        } else if v == "nonzero" {
+            style.fill_rule = FillRule.NonZero
+        }
+    }
+}
+
+priv struct CssDecl : Clone {
+    name: String,
+    value: String,
+}
+
+priv struct CssRule : Clone {
+    selector: String,
+    specificity: i32,
+    order: usize,
+    decls: List<CssDecl>,
+}
+
+priv struct SvgRenderContext {
+    ids: List<xml.Element>,
+    rules: List<CssRule>,
+}
+
+priv fn parse_declarations(text: str): List<CssDecl> {
+    let mut out = List<CssDecl>.new()
+    for part in text.split(";") {
+        let decl = part.trim()
+        if decl.len() == 0 {
+            continue
+        }
+        match decl.find(':') {
+            Option.Some(colon) => {
+                let name = decl[0..colon].trim().to_lowercase()
+                let value = decl[colon + 1..decl.len()].trim().to_string()
+                if name.len() > 0 {
+                    out.push(CssDecl { name: name, value: value })
+                }
+            }
+            Option.None => {}
+        }
+    }
+    out
+}
+
+priv fn apply_presentation_attrs(style: &mut SvgStyle, el: &xml.Element) {
+    let props = [
+        "fill",
+        "stroke",
+        "fill-opacity",
+        "stroke-opacity",
+        "opacity",
+        "display",
+        "clip-path",
+        "mask",
+        "stroke-width",
+        "font-size",
+        "text-anchor",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "stroke-miterlimit",
+        "stroke-dasharray",
+        "stroke-dashoffset",
+        "fill-rule",
+    ]
+    for name in props {
+        match el.attr(name) {
+            Option.Some(value) => apply_property(style, name, value.as_str()),
+            Option.None => {}
+        }
+    }
+}
+
+priv fn apply_inline_style(style: &mut SvgStyle, el: &xml.Element) {
+    match el.attr("style") {
+        Option.Some(sheet) => {
+            for decl in parse_declarations(sheet.as_str()).iter() {
+                apply_property(style, decl.name.as_str(), decl.value.as_str())
+            }
+        }
+        Option.None => {}
+    }
+}
+
+priv fn contains_word(text: str, word: str): bool {
+    for part in text.split_whitespace() {
+        if part == word {
+            return true
+        }
+    }
+    false
+}
+
+priv fn compound_matches(compound_in: str, el: &xml.Element): bool {
+    let compound = compound_in.trim()
+    if compound.len() == 0 {
+        return false
+    }
+    let bytes = compound.as_bytes()
+    let mut i: usize = 0
+    let tag_start = i
+    while i < bytes.len() && bytes[i] != 46 && bytes[i] != 35 {
+        i = i + 1
+    }
+    let tag = compound[tag_start..i]
+    if tag.len() > 0 && tag != "*" {
+        if el.local_name().as_str() != tag {
+            return false
+        }
+    }
+    while i < bytes.len() {
+        let kind = bytes[i]
+        i = i + 1
+        let start = i
+        while i < bytes.len() && bytes[i] != 46 && bytes[i] != 35 {
+            i = i + 1
+        }
+        let token = compound[start..i]
+        if kind == 35 {
+            match el.attr("id") {
+                Option.Some(id) => {
+                    if id.as_str() != token {
+                        return false
+                    }
+                }
+                Option.None => return false,
+            }
+        } else if kind == 46 {
+            match el.attr("class") {
+                Option.Some(classes) => {
+                    if !contains_word(classes.as_str(), token) {
+                        return false
+                    }
+                }
+                Option.None => return false,
+            }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+priv fn selector_matches(selector: str, el: &xml.Element, ancestors: &List<xml.Element>): bool {
+    let mut parts: List<String> = List.new()
+    for part in selector.trim().split_whitespace() {
+        parts.push(part.to_string())
+    }
+    if parts.is_empty() {
+        return false
+    }
+    let last = parts.len() - 1
+    if !compound_matches(parts[last].as_str(), el) {
+        return false
+    }
+    let mut pi = last
+    let mut ai = ancestors.len()
+    while pi > 0 {
+        let want = pi - 1
+        let mut found = false
+        while ai > 0 {
+            ai = ai - 1
+            if compound_matches(parts[want].as_str(), &ancestors[ai]) {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return false
+        }
+        pi = want
+    }
+    true
+}
+
+priv fn selector_specificity(selector: str): i32 {
+    let mut score: i32 = 0
+    let bytes = selector.as_bytes()
+    let mut i: usize = 0
+    let mut in_name = false
+    let mut kind: u8 = 0
+    let mut start: usize = 0
+    while i <= bytes.len() {
+        let b = if i < bytes.len() { bytes[i] } else { 32 }
+        if b == 35 || b == 46 || b == 32 || b == 62 || b == 43 || b == 126 {
+            if in_name {
+                if kind == 35 {
+                    score = score + 100
+                } else if kind == 46 {
+                    score = score + 10
+                } else if !(i - start == 1 && bytes[start] == 42) {
+                    score = score + 1
+                }
+                in_name = false
+            }
+            if b == 35 || b == 46 {
+                kind = b
+                start = i + 1
+                in_name = true
+            }
+        } else if !in_name {
+            kind = 0
+            start = i
+            in_name = true
+        }
+        i = i + 1
+    }
+    score
+}
+
+priv fn strip_css_comments(text: str): String {
+    let mut out = String.new()
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    let mut depth: usize = 0
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == 47 && bytes[i + 1] == 42 {
+            depth = depth + 1
+            i = i + 2
+        } else if depth > 0 && i + 1 < bytes.len() && bytes[i] == 42 && bytes[i + 1] == 47 {
+            depth = depth - 1
+            i = i + 2
+        } else {
+            if depth == 0 {
+                out.push(bytes[i] as char)
+            }
+            i = i + 1
+        }
+    }
+    out
+}
+
+priv fn parse_css_rules(css_text: str): List<CssRule> {
+    let css = strip_css_comments(css_text)
+    let mut rules = List<CssRule>.new()
+    let bytes = css.as_bytes()
+    let mut i: usize = 0
+    let mut order: usize = 0
+    while i < bytes.len() {
+        while i < bytes.len() && (is_space(bytes[i]) || bytes[i] == 125) {
+            i = i + 1
+        }
+        if i >= bytes.len() {
+            break
+        }
+        let sel_start = i
+        while i < bytes.len() && bytes[i] != 123 {
+            i = i + 1
+        }
+        if i >= bytes.len() {
+            break
+        }
+        let selector_text = css[sel_start..i].trim().to_string()
+        i = i + 1
+        let body_start = i
+        let mut brace_depth: usize = 1
+        while i < bytes.len() && brace_depth > 0 {
+            if bytes[i] == 123 {
+                brace_depth = brace_depth + 1
+            } else if bytes[i] == 125 {
+                brace_depth = brace_depth - 1
+            }
+            i = i + 1
+        }
+        let body_end = if brace_depth == 0 { i - 1 } else { i }
+        let body = css[body_start..body_end]
+        if selector_text.starts_with("@") {
+            continue
+        }
+        let decls = parse_declarations(body)
+        for sel in selector_text.split(",") {
+            let trimmed = sel.trim()
+            if trimmed.len() > 0 {
+                rules.push(
+                    CssRule {
+                        selector: trimmed.to_string(),
+                        specificity: selector_specificity(trimmed),
+                        order: order,
+                        decls: decls.clone(),
+                    },
+                )
+            }
+        }
+        order = order + 1
+    }
+    rules
+}
+
+priv fn collect_css(el: &xml.Element, css_text: &mut String) {
+    for child in el.elements() {
+        if child.local_name().as_str() == "style" {
+            css_text.push_str(child.text_content().as_str())
+            css_text.push('\n')
+        }
+        collect_css(&child, css_text)
+    }
+}
+
+priv fn apply_css_rules(
+    style: &mut SvgStyle,
+    el: &xml.Element,
+    ancestors: &List<xml.Element>,
+    rules: &List<CssRule>,
+) {
+    let mut matched = List<CssRule>.new()
+    for rule in rules.iter() {
+        if selector_matches(rule.selector.as_str(), el, ancestors) {
+            matched.push(rule.clone())
+        }
+    }
+    matched.sort_by(|a: &CssRule, b: &CssRule|: Ordering {
+        a.specificity.cmp(&b.specificity).then(a.order.cmp(&b.order))
+    })
+    for rule in matched.iter() {
+        for decl in rule.decls.iter() {
+            apply_property(style, decl.name.as_str(), decl.value.as_str())
+        }
+    }
+}
+
+priv fn attr_length(el: &xml.Element, name: str, fallback: f64): f64 {
+    match el.attr(name) {
+        Option.Some(v) => parse_length(v.as_str(), fallback),
+        Option.None => fallback,
+    }
+}
+
+priv fn extract_url_id(spec: str): Option<String> {
+    let t = spec.trim()
+    if !t.starts_with("url(") {
+        return Option.None
+    }
+    let close = match t.find(')') {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let mut inner = t[4..close].trim().to_string()
+    if inner.starts_with("#") {
+        let rest = inner[1..inner.len()].to_string()
+        inner = rest
+    }
+    if inner.starts_with("'") && inner.ends_with("'") && inner.len() >= 2 {
+        let rest = inner[1..inner.len() - 1].to_string()
+        inner = rest
+    } else if inner.starts_with("\"") && inner.ends_with("\"") && inner.len() >= 2 {
+        let rest = inner[1..inner.len() - 1].to_string()
+        inner = rest
+    }
+    Option.Some(inner)
+}
+
+priv fn find_element(ids: &List<xml.Element>, id: str): Option<xml.Element> {
+    for el in ids.iter() {
+        match el.attr("id") {
+            Option.Some(v) => {
+                if v.as_str() == id {
+                    return Option.Some(el.copy())
+                }
+            }
+            Option.None => {}
+        }
+    }
+    Option.None
+}
+
+priv fn collect_ids(el: &xml.Element, ids: &mut List<xml.Element>) {
+    for child in el.elements() {
+        match child.attr("id") {
+            Option.Some(_) => ids.push(child.copy()),
+            Option.None => {}
+        }
+        collect_ids(&child, ids)
+    }
+}
+
+priv fn element_href(el: &xml.Element): Option<String> {
+    match el.attr("href") {
+        Option.Some(v) => return Option.Some(v),
+        Option.None => {}
+    }
+    match el.attr("xlink:href") {
+        Option.Some(v) => return Option.Some(v),
+        Option.None => {}
+    }
+    Option.None
+}
+
+priv fn href_id(value: str): Option<String> {
+    let t = value.trim()
+    if t.starts_with("#") && t.len() > 1 {
+        return Option.Some(t[1..t.len()].to_string())
+    }
+    Option.None
+}
+
+priv fn attr_with_inheritance(el: &xml.Element, name: str, rctx: &SvgRenderContext): Option<String> {
+    let mut current = el.copy()
+    let mut depth: usize = 0
+    while depth < 16 {
+        match current.attr(name) {
+            Option.Some(v) => return Option.Some(v),
+            Option.None => {}
+        }
+        let next_id = match element_href(&current) {
+            Option.Some(href) => match href_id(href.as_str()) {
+                Option.Some(id) => Option.Some(id),
+                Option.None => Option.None,
+            }
+            Option.None => Option.None,
+        }
+        match next_id {
+            Option.Some(id) => match find_element(&rctx.ids, id.as_str()) {
+                Option.Some(next) => { current = next }
+                Option.None => break,
+            }
+            Option.None => break,
+        }
+        depth = depth + 1
+    }
+    Option.None
+}
+
+priv fn stop_list(el: &xml.Element, rctx: &SvgRenderContext): List<GradientStop> {
+    let mut stops = List<GradientStop>.new()
+    let mut current = el.copy()
+    let mut depth: usize = 0
+    while depth < 16 {
+        let mut found_any = false
+        for child in current.elements() {
+            if child.local_name().as_str() == "stop" {
+                found_any = true
+                let offset = match child.attr("offset") {
+                    Option.Some(v) => parse_ratio(v.as_str(), 0.0).clamp(0.0, 1.0),
+                    Option.None => 0.0,
+                }
+                let mut color = match child.attr("stop-color") {
+                    Option.Some(v) => match parse_color(v.as_str()) {
+                        Option.Some(c) => c,
+                        Option.None => Rgba.rgb(0, 0, 0),
+                    }
+                    Option.None => Rgba.rgb(0, 0, 0),
+                }
+                let stop_opacity = match child.attr("stop-opacity") {
+                    Option.Some(v) => parse_number_prefix(v.as_str(), 1.0).clamp(0.0, 1.0),
+                    Option.None => 1.0,
+                }
+                let alpha = (color.a as f64) * stop_opacity
+                let a = alpha.round()
+                color.a = if a <= 0.0 { 0 } else if a >= 255.0 { 255 } else { a as u8 }
+                stops.push(GradientStop { offset: offset, color: color })
+            }
+        }
+        if found_any {
+            break
+        }
+        let next_id = match element_href(&current) {
+            Option.Some(href) => href_id(href.as_str()),
+            Option.None => Option.None,
+        }
+        match next_id {
+            Option.Some(id) => match find_element(&rctx.ids, id.as_str()) {
+                Option.Some(next) => { current = next }
+                Option.None => break,
+            }
+            Option.None => break,
+        }
+        depth = depth + 1
+    }
+    let mut sorted = List<GradientStop>.new()
+    for s in stops.into_iter() {
+        let mut at: usize = 0
+        while at < sorted.len() && sorted[at].offset <= s.offset {
+            at = at + 1
+        }
+        sorted.insert(at, s)
+    }
+    sorted
+}
+
+priv fn gradient_units_user_space(el: &xml.Element, rctx: &SvgRenderContext): bool {
+    match attr_with_inheritance(el, "gradientUnits", rctx) {
+        Option.Some(v) => v.as_str() == "userSpaceOnUse",
+        Option.None => false,
+    }
+}
+
+priv fn gradient_attr(el: &xml.Element, name: str, fallback: str, rctx: &SvgRenderContext): String {
+    match attr_with_inheritance(el, name, rctx) {
+        Option.Some(v) => v,
+        Option.None => fallback.to_string(),
+    }
+}
+
+priv fn linear_from_def(
+    el: &xml.Element,
+    bounds: &Rect,
+    out_w: f64,
+    out_h: f64,
+    rctx: &SvgRenderContext,
+): LinearGradient {
+    let user = gradient_units_user_space(el, rctx)
+    let x1_raw = gradient_attr(el, "x1", "0%", rctx)
+    let y1_raw = gradient_attr(el, "y1", "0%", rctx)
+    let x2_raw = gradient_attr(el, "x2", "100%", rctx)
+    let y2_raw = gradient_attr(el, "y2", "0%", rctx)
+    let mut x1 = parse_ratio(x1_raw.as_str(), 0.0)
+    let mut y1 = parse_ratio(y1_raw.as_str(), 0.0)
+    let mut x2 = parse_ratio(x2_raw.as_str(), 1.0)
+    let mut y2 = parse_ratio(y2_raw.as_str(), 0.0)
+    if user {
+        if x1_raw.ends_with("%") {
+            x1 = x1 * out_w
+        }
+        if y1_raw.ends_with("%") {
+            y1 = y1 * out_h
+        }
+        if x2_raw.ends_with("%") {
+            x2 = x2 * out_w
+        }
+        if y2_raw.ends_with("%") {
+            y2 = y2 * out_h
+        }
+    } else {
+        x1 = bounds.x + x1 * bounds.width
+        y1 = bounds.y + y1 * bounds.height
+        x2 = bounds.x + x2 * bounds.width
+        y2 = bounds.y + y2 * bounds.height
+    }
+    let mut out = LinearGradient.new(x1, y1, x2, y2)
+    for stop in stop_list(el, rctx).into_iter() {
+        out = out.stop(stop.offset, stop.color)
+    }
+    out
+}
+
+priv fn radial_from_def(
+    el: &xml.Element,
+    bounds: &Rect,
+    out_w: f64,
+    out_h: f64,
+    rctx: &SvgRenderContext,
+): RadialGradient {
+    let user = gradient_units_user_space(el, rctx)
+    let cx_raw = gradient_attr(el, "cx", "50%", rctx)
+    let cy_raw = gradient_attr(el, "cy", "50%", rctx)
+    let r_raw = gradient_attr(el, "r", "50%", rctx)
+    let fx_raw = gradient_attr(el, "fx", cx_raw.as_str(), rctx)
+    let fy_raw = gradient_attr(el, "fy", cy_raw.as_str(), rctx)
+    let mut cx = parse_ratio(cx_raw.as_str(), 0.5)
+    let mut cy = parse_ratio(cy_raw.as_str(), 0.5)
+    let mut r = parse_ratio(r_raw.as_str(), 0.5)
+    let mut fx = parse_ratio(fx_raw.as_str(), cx)
+    let mut fy = parse_ratio(fy_raw.as_str(), cy)
+    if user {
+        if cx_raw.ends_with("%") {
+            cx = cx * out_w
+        }
+        if cy_raw.ends_with("%") {
+            cy = cy * out_h
+        }
+        if r_raw.ends_with("%") {
+            r = r * ((out_w + out_h) * 0.5)
+        }
+        if fx_raw.ends_with("%") {
+            fx = fx * out_w
+        }
+        if fy_raw.ends_with("%") {
+            fy = fy * out_h
+        }
+    } else {
+        cx = bounds.x + cx * bounds.width
+        cy = bounds.y + cy * bounds.height
+        r = r * ((bounds.width + bounds.height) * 0.5)
+        fx = bounds.x + fx * bounds.width
+        fy = bounds.y + fy * bounds.height
+    }
+    let mut out = RadialGradient.new(cx, cy, r).focal(fx, fy)
+    for stop in stop_list(el, rctx).into_iter() {
+        out = out.stop(stop.offset, stop.color)
+    }
+    out
+}
+
+priv fn pattern_from_def(
+    el: &xml.Element,
+    bounds: &Rect,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<Option<Pattern>, GraphicsError> {
+    let units_user = match el.attr("patternUnits") {
+        Option.Some(v) => v.as_str() == "userSpaceOnUse",
+        Option.None => false,
+    }
+    let mut x = 0.0
+    let mut y = 0.0
+    let mut w = 0.0
+    let mut h = 0.0
+    if units_user {
+        x = attr_length(el, "x", 0.0)
+        y = attr_length(el, "y", 0.0)
+        w = attr_length(el, "width", 0.0)
+        h = attr_length(el, "height", 0.0)
+    } else {
+        let fx = match el.attr("x") {
+            Option.Some(v) => parse_ratio(v.as_str(), 0.0),
+            Option.None => 0.0,
+        }
+        let fy = match el.attr("y") {
+            Option.Some(v) => parse_ratio(v.as_str(), 0.0),
+            Option.None => 0.0,
+        }
+        let fw = match el.attr("width") {
+            Option.Some(v) => parse_ratio(v.as_str(), 0.0),
+            Option.None => 0.0,
+        }
+        let fh = match el.attr("height") {
+            Option.Some(v) => parse_ratio(v.as_str(), 0.0),
+            Option.None => 0.0,
+        }
+        x = bounds.x + fx * bounds.width
+        y = bounds.y + fy * bounds.height
+        w = fw * bounds.width
+        h = fh * bounds.height
+    }
+    if w <= 0.0 || h <= 0.0 || depth >= 64 {
+        return Result.Ok(Option.None)
+    }
+    let mut tw_f = w.ceil()
+    let mut th_f = h.ceil()
+    if tw_f < 1.0 {
+        tw_f = 1.0
+    }
+    if th_f < 1.0 {
+        th_f = 1.0
+    }
+    if tw_f > 4096.0 || th_f > 4096.0 {
+        return Result.Ok(Option.None)
+    }
+    let tw = tw_f as u32
+    let th = th_f as u32
+    let sx = (tw as f64) / w
+    let sy = (th as f64) / h
+    let content_obj = match el.attr("patternContentUnits") {
+        Option.Some(v) => v.as_str() == "objectBoundingBox",
+        Option.None => false,
+    }
+    let content_ctm = if content_obj {
+        Transform.scale(tw as f64, th as f64)
+    } else {
+        Transform.scale(sx, sy).mul(&Transform.translate(-x, -y))
+    }
+    let mut tile = Canvas.new(tw, th)?
+    let mut pstyle = default_style()
+    pstyle.fill = "black".to_string()
+    apply_presentation_attrs(&mut pstyle, el)
+    apply_inline_style(&mut pstyle, el)
+    pstyle.opacity = 1.0
+    pstyle.display_none = false
+    pstyle.clip_ref = Option.None
+    pstyle.mask_ref = Option.None
+    let mut panc = List<xml.Element>.new()
+    panc.push(el.copy())
+    render_children(&mut tile, el, &pstyle, content_ctm, &panc, rctx, out_w, out_h, depth + 1)?
+    let tile_matrix = Transform.translate(x, y).mul(&Transform.scale(1.0 / sx, 1.0 / sy))
+    let matrix = match el.attr("patternTransform") {
+        Option.Some(t) => parse_transform(t.as_str())?.mul(&tile_matrix),
+        Option.None => tile_matrix,
+    }
+    let pattern = Pattern.new(tile.into_image()).transform(matrix).spread(Spread.Repeat).filter(PatternFilter.Bilinear)
+    Result.Ok(Option.Some(pattern))
+}
+
+priv fn resolve_paint(
+    spec: str,
+    opacity: f64,
+    bounds: &Rect,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<Option<Paint>, GraphicsError> {
+    if is_paint_none(spec) {
+        return Result.Ok(Option.None)
+    }
+    match extract_url_id(spec) {
+        Option.Some(id) => match find_element(&rctx.ids, id.as_str()) {
+            Option.Some(el) => {
+                let tag = el.local_name()
+                let paint = if tag.as_str() == "linearGradient" {
+                    Option.Some(Paint.linear(linear_from_def(&el, bounds, out_w, out_h, rctx)))
+                } else if tag.as_str() == "radialGradient" {
+                    Option.Some(Paint.radial(radial_from_def(&el, bounds, out_w, out_h, rctx)))
+                } else if tag.as_str() == "pattern" {
+                    match pattern_from_def(&el, bounds, rctx, out_w, out_h, depth)? {
+                        Option.Some(pattern) => Option.Some(Paint.pattern(pattern)),
+                        Option.None => Option.None,
+                    }
+                } else {
+                    Option.None
+                }
+                Result.Ok(
+                    match paint {
+                        Option.Some(p) => Option.Some(paint_with_opacity(p, opacity)),
+                        Option.None => Option.None,
+                    },
+                )
+            }
+            Option.None => Result.Ok(Option.None),
+        }
+        Option.None => match parse_color(spec) {
+            Option.Some(c) => {
+                let alpha = color_byte((c.a as f64) * opacity.clamp(0.0, 1.0))
+                Result.Ok(Option.Some(Paint.Solid(Rgba.new(c.r, c.g, c.b, alpha))))
+            }
+            Option.None => Result.Ok(Option.None),
+        }
+    }
+}
+
+priv fn points_path(text: str, close: bool): Result<Path, GraphicsError> {
+    let vals = parse_number_list(text)?
+    if vals.len() % 2 != 0 {
+        return Result.Err(GraphicsError.InvalidSvg("points needs an even number of coordinates".to_string()))
+    }
+    let mut pts = List<Point>.new()
+    let mut i: usize = 0
+    while i + 1 < vals.len() {
+        pts.push(Point.new(vals[i], vals[i + 1]))
+        i = i + 2
+    }
+    let mut path = Path.new()
+    let mut i: usize = 0
+    while i < pts.len() {
+        if i == 0 {
+            path.move_to(pts[i].x, pts[i].y)
+        } else {
+            path.line_to(pts[i].x, pts[i].y)
+        }
+        i = i + 1
+    }
+    if close && !path.is_empty() {
+        path.close()
+    }
+    Result.Ok(path)
+}
+
+priv fn shape_path(el: &xml.Element): Result<Option<Path>, GraphicsError> {
+    let name = el.local_name()
+    let tag = name.as_str()
+    if tag == "path" {
+        match el.attr("d") {
+            Option.Some(d) => {
+                let p = parse_path_data(d.as_str())?
+                if p.is_empty() {
+                    return Result.Ok(Option.None)
+                }
+                return Result.Ok(Option.Some(p))
+            }
+            Option.None => return Result.Ok(Option.None),
+        }
+    }
+    if tag == "rect" {
+        let x = attr_length(el, "x", 0.0)
+        let y = attr_length(el, "y", 0.0)
+        let w = attr_length(el, "width", 0.0)
+        let h = attr_length(el, "height", 0.0)
+        if w <= 0.0 || h <= 0.0 {
+            return Result.Ok(Option.None)
+        }
+        let rx_opt = el.attr("rx")
+        let ry_opt = el.attr("ry")
+        if rx_opt.is_none() && ry_opt.is_none() {
+            return Result.Ok(Option.Some(Path.rect(x, y, w, h)))
+        }
+        let rx = match rx_opt {
+            Option.Some(v) => parse_length(v.as_str(), 0.0),
+            Option.None => match el.attr("ry") {
+                Option.Some(v) => parse_length(v.as_str(), 0.0),
+                Option.None => 0.0,
+            }
+        }
+        let ry = match ry_opt {
+            Option.Some(v) => parse_length(v.as_str(), 0.0),
+            Option.None => rx,
+        }
+        return Result.Ok(Option.Some(Path.rounded_rect(x, y, w, h, rx, ry)))
+    }
+    if tag == "circle" {
+        let cx = attr_length(el, "cx", 0.0)
+        let cy = attr_length(el, "cy", 0.0)
+        let r = attr_length(el, "r", 0.0)
+        if r <= 0.0 {
+            return Result.Ok(Option.None)
+        }
+        return Result.Ok(Option.Some(Path.circle(cx, cy, r)))
+    }
+    if tag == "ellipse" {
+        let cx = attr_length(el, "cx", 0.0)
+        let cy = attr_length(el, "cy", 0.0)
+        let rx = attr_length(el, "rx", 0.0)
+        let ry = attr_length(el, "ry", 0.0)
+        if rx <= 0.0 || ry <= 0.0 {
+            return Result.Ok(Option.None)
+        }
+        return Result.Ok(Option.Some(Path.ellipse(cx, cy, rx, ry)))
+    }
+    if tag == "line" {
+        let x1 = attr_length(el, "x1", 0.0)
+        let y1 = attr_length(el, "y1", 0.0)
+        let x2 = attr_length(el, "x2", 0.0)
+        let y2 = attr_length(el, "y2", 0.0)
+        return Result.Ok(Option.Some(Path.line(x1, y1, x2, y2)))
+    }
+    if tag == "polyline" || tag == "polygon" {
+        match el.attr("points") {
+            Option.Some(points) => {
+                let p = points_path(points.as_str(), tag == "polygon")?
+                if p.is_empty() {
+                    return Result.Ok(Option.None)
+                }
+                return Result.Ok(Option.Some(p))
+            }
+            Option.None => return Result.Ok(Option.None),
+        }
+    }
+    Result.Ok(Option.None)
+}
+
+priv struct MaskCanvas {
+    canvas: Canvas,
+    alpha_only: bool,
+}
+
+priv fn copy_ancestors(ancestors: &List<xml.Element>): List<xml.Element> {
+    let mut out = List<xml.Element>.with_capacity(ancestors.len())
+    for el in ancestors.iter() {
+        out.push(el.copy())
+    }
+    out
+}
+
+priv fn append_rect_path(path: &mut Path, x: f64, y: f64, w: f64, h: f64) {
+    path.move_to(x, y)
+    path.line_to(x + w, y)
+    path.line_to(x + w, y + h)
+    path.line_to(x, y + h)
+    path.close()
+}
+
+priv fn render_path_with_style(
+    ctx: &mut Canvas,
+    path: &Path,
+    style: &SvgStyle,
+    local: Transform,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<(), GraphicsError> {
+    let bounds = match path.bounds() {
+        Option.Some(b) => b,
+        Option.None => return Result.Ok(()),
+    }
+    ctx.save()
+    ctx.set_transform(&local)
+    let fill = resolve_paint(style.fill.as_str(), style.fill_opacity, &bounds, rctx, out_w, out_h, depth)?
+    match fill {
+        Option.Some(paint) => ctx.fill_with(path, &paint, style.fill_rule, BlendMode.SourceOver),
+        Option.None => {}
+    }
+    let stroke_paint = resolve_paint(style.stroke.as_str(), style.stroke_opacity, &bounds, rctx, out_w, out_h, depth)?
+    match stroke_paint {
+        Option.Some(paint) => {
+            let mut stroke = Stroke
+                .new(style.stroke_width)
+                .cap(style.cap)
+                .join(style.join)
+                .miter_limit(style.miter)
+                .dash_offset(style.dash_offset)
+            if !style.dash_array.is_empty() {
+                stroke = stroke.dash_list(style.dash_array.clone())
+            }
+            ctx.stroke_with(path, &paint, &stroke, BlendMode.SourceOver)
+        }
+        Option.None => {}
+    }
+    ctx.restore()
+    Result.Ok(())
+}
+
+priv fn decode_image_href(href: str): Result<Image, GraphicsError> {
+    let t = href.trim()
+    if t.starts_with("data:") {
+        let comma = match t.find(',') {
+            Option.Some(v) => v,
+            Option.None => return Result.Err(GraphicsError.InvalidSvg("malformed image data URI".to_string())),
+        }
+        let header = t[5..comma]
+        let payload = t[comma + 1..t.len()]
+        if !header.contains(";base64") {
+            return Result.Err(
+                GraphicsError.InvalidSvg("only base64 SVG image data URIs are supported".to_string()),
+            )
+        }
+        let mut clean = String.new()
+        for c in payload.chars() {
+            if !c.is_whitespace() {
+                clean.push(c)
+            }
+        }
+        let bytes = match base64_decode(clean.as_str()) {
+            Result.Ok(b) => b,
+            Result.Err(e) => return Result.Err(GraphicsError.InvalidSvg(format("invalid base64 image: {}", e))),
+        }
+        match decode_image(bytes.as_slice()) {
+            Result.Ok(img) => return Result.Ok(img),
+            Result.Err(e) => return Result.Err(GraphicsError.Decode(format("{}", e))),
+        }
+    }
+    let bytes = match fs.read(t) {
+        Result.Ok(b) => b,
+        Result.Err(e) => { return Result.Err(GraphicsError.InvalidSvg(format("cannot read SVG image '{}': {}", t, e))) }
+    }
+    match decode_image(bytes.as_slice()) {
+        Result.Ok(img) => Result.Ok(img),
+        Result.Err(e) => Result.Err(GraphicsError.Decode(format("{}", e))),
+    }
+}
+
+priv fn render_image(
+    ctx: &mut Canvas,
+    el: &xml.Element,
+    style: &SvgStyle,
+    local: Transform,
+    _rctx: &SvgRenderContext,
+): Result<(), GraphicsError> {
+    let href = match el.attr("href") {
+        Option.Some(v) => v,
+        Option.None => match el.attr("xlink:href") {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(()),
+        }
+    }
+    let img = decode_image_href(href.as_str())?
+    let iw = img.width() as f64
+    let ih = img.height() as f64
+    if iw <= 0.0 || ih <= 0.0 {
+        return Result.Ok(())
+    }
+    let x = attr_length(el, "x", 0.0)
+    let y = attr_length(el, "y", 0.0)
+    let w = attr_length(el, "width", iw)
+    let h = attr_length(el, "height", ih)
+    if w <= 0.0 || h <= 0.0 {
+        return Result.Ok(())
+    }
+    let preserve = match el.attr("preserveAspectRatio") {
+        Option.Some(v) => v.trim().to_lowercase(),
+        Option.None => "xmidymid meet".to_string(),
+    }
+    let fit = fit_transform(0.0, 0.0, iw, ih, x, y, w, h, preserve.as_str())
+    let pattern = Pattern.new(img).transform(fit).spread(Spread.Pad).filter(PatternFilter.Bilinear)
+    let rect = Path.rect(x, y, w, h)
+    let paint = paint_with_opacity(Paint.pattern(pattern), 1.0)
+    let _ = style
+    ctx.save()
+    ctx.set_transform(&local)
+    ctx.clip_path(&rect, FillRule.NonZero)
+    ctx.fill_with(&rect, &paint, FillRule.NonZero, BlendMode.SourceOver)
+    ctx.restore()
+    Result.Ok(())
+}
+
+priv fn render_text(
+    ctx: &mut Canvas,
+    el: &xml.Element,
+    style: &SvgStyle,
+    local: Transform,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<(), GraphicsError> {
+    let raw = el.text_content()
+    let mut content = String.new()
+    let mut seen_space = false
+    for c in raw.chars() {
+        if c.is_whitespace() {
+            seen_space = true
+        } else {
+            if seen_space && content.len() > 0 {
+                content.push(' ')
+            }
+            seen_space = false
+            content.push(c)
+        }
+    }
+    if content.len() == 0 {
+        return Result.Ok(())
+    }
+    let scale = style.font_size / 10.0
+    if scale <= 0.0 {
+        return Result.Ok(())
+    }
+    let x = attr_length(el, "x", 0.0)
+    let y = attr_length(el, "y", 0.0)
+    let count = content.chars().count() as f64
+    let width = count * FONT_ADVANCE * scale
+    let start_x = if style.text_anchor == "middle" {
+        x - width * 0.5
+    } else if style.text_anchor == "end" {
+        x - width
+    } else {
+        x
+    }
+    let mut path = Path.new()
+    let mut cursor = 0.0
+    for c in content.chars() {
+        let bits = glyph_bits(c)
+        if bits != 0 {
+            let mut row: usize = 0
+            while row < FONT_HEIGHT {
+                let base_bit = (row * FONT_WIDTH) as u32
+                let mut col: usize = 0
+                while col < FONT_WIDTH {
+                    let bit = (bits >> (base_bit + (col as u32))) & 1
+                    if bit == 1 {
+                        let run_start = col
+                        while col < FONT_WIDTH && ((bits >> (base_bit + (col as u32))) & 1) == 1 {
+                            col = col + 1
+                        }
+                        let rx = start_x + cursor + (run_start as f64) * scale
+                        let ry = y + ((row as f64) - (FONT_BASELINE as f64)) * scale
+                        let rw = ((col - run_start) as f64) * scale
+                        append_rect_path(&mut path, rx, ry, rw, scale)
+                    } else {
+                        col = col + 1
+                    }
+                }
+                row = row + 1
+            }
+        }
+        cursor = cursor + FONT_ADVANCE * scale
+    }
+    render_path_with_style(ctx, &path, style, local, rctx, out_w, out_h, depth)
+}
+
+priv fn render_clip_shapes(
+    canvas: &mut Canvas,
+    el: &xml.Element,
+    ctm: Transform,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<(), GraphicsError> {
+    if depth >= 64 {
+        return Result.Ok(())
+    }
+    for child in el.elements() {
+        let mut local = ctm
+        match child.attr("transform") {
+            Option.Some(t) => {
+                let parsed = parse_transform(t.as_str())?
+                local = ctm.mul(&parsed)
+            }
+            Option.None => {}
+        }
+        let tag_name = child.local_name()
+        let tag = tag_name.as_str()
+        if tag == "g" || tag == "symbol" || tag == "a" || tag == "switch" {
+            render_clip_shapes(canvas, &child, local, rctx, out_w, out_h, depth + 1)?
+            continue
+        }
+        if tag == "use" {
+            match element_href(&child) {
+                Option.Some(href) => match href_id(href.as_str()) {
+                    Option.Some(id) => match find_element(&rctx.ids, id.as_str()) {
+                        Option.Some(target) => {
+                            render_clip_shapes(canvas, &target, local, rctx, out_w, out_h, depth + 1)?
+                        }
+                        Option.None => {}
+                    }
+                    Option.None => {}
+                }
+                Option.None => {}
+            }
+            continue
+        }
+        match shape_path(&child)? {
+            Option.Some(path) => {
+                let rule = match child.attr("clip-rule") {
+                    Option.Some(v) => {
+                        if v.as_str() == "evenodd" {
+                            FillRule.EvenOdd
+                        } else {
+                            FillRule.NonZero
+                        }
+                    }
+                    Option.None => match child.attr("fill-rule") {
+                        Option.Some(v) => {
+                            if v.as_str() == "evenodd" {
+                                FillRule.EvenOdd
+                            } else {
+                                FillRule.NonZero
+                            }
+                        }
+                        Option.None => FillRule.NonZero,
+                    }
+                }
+                canvas.set_transform(&local)
+                canvas.fill_with(&path, &Paint.rgb(255, 255, 255), rule, BlendMode.SourceOver)
+            }
+            Option.None => {}
+        }
+    }
+    Result.Ok(())
+}
+
+priv fn apply_clip_to_canvas(
+    canvas: &mut Canvas,
+    ref_spec: str,
+    base_ctm: Transform,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<(), GraphicsError> {
+    let id = match extract_url_id(ref_spec) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(()),
+    }
+    let clip_el = match find_element(&rctx.ids, id.as_str()) {
+        Option.Some(e) => e,
+        Option.None => return Result.Ok(()),
+    }
+    let mut ctm = base_ctm
+    match clip_el.attr("transform") {
+        Option.Some(t) => {
+            let parsed = parse_transform(t.as_str())?
+            ctm = base_ctm.mul(&parsed)
+        }
+        Option.None => {}
+    }
+    let mut temp = Canvas.new(canvas.width(), canvas.height())?
+    render_clip_shapes(&mut temp, &clip_el, ctm, rctx, out_w, out_h, depth + 1)?
+    canvas.clip_from_canvas(&temp)
+    Result.Ok(())
+}
+
+priv fn make_mask_canvas(
+    canvas: &Canvas,
+    ref_spec: str,
+    base_ctm: Transform,
+    ancestors: &List<xml.Element>,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<Option<MaskCanvas>, GraphicsError> {
+    let id = match extract_url_id(ref_spec) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(Option.None),
+    }
+    let mask_el = match find_element(&rctx.ids, id.as_str()) {
+        Option.Some(e) => e,
+        Option.None => return Result.Ok(Option.None),
+    }
+    let mut alpha_only = false
+    match mask_el.attr("mask-type") {
+        Option.Some(v) => { alpha_only = v.as_str() == "alpha" }
+        Option.None => {}
+    }
+    match mask_el.attr("style") {
+        Option.Some(sheet) => {
+            for decl in parse_declarations(sheet.as_str()).iter() {
+                if decl.name.as_str() == "mask-type" && decl.value.as_str() == "alpha" {
+                    alpha_only = true
+                }
+            }
+        }
+        Option.None => {}
+    }
+    let mut mstyle = default_style()
+    mstyle.fill = "black".to_string()
+    apply_presentation_attrs(&mut mstyle, &mask_el)
+    apply_css_rules(&mut mstyle, &mask_el, ancestors, &rctx.rules)
+    apply_inline_style(&mut mstyle, &mask_el)
+    mstyle.opacity = 1.0
+    mstyle.display_none = false
+    mstyle.clip_ref = Option.None
+    mstyle.mask_ref = Option.None
+    let mut mask_canvas = Canvas.new(canvas.width(), canvas.height())?
+    let mut ctm = base_ctm
+    match mask_el.attr("transform") {
+        Option.Some(t) => {
+            let parsed = parse_transform(t.as_str())?
+            ctm = base_ctm.mul(&parsed)
+        }
+        Option.None => {}
+    }
+    let mut manc = copy_ancestors(ancestors)
+    manc.push(mask_el.copy())
+    render_children(&mut mask_canvas, &mask_el, &mstyle, ctm, &manc, rctx, out_w, out_h, depth + 1)?
+    Result.Ok(Option.Some(MaskCanvas { canvas: mask_canvas, alpha_only: alpha_only }))
+}
+
+priv fn render_children(
+    ctx: &mut Canvas,
+    el: &xml.Element,
+    parent: &SvgStyle,
+    ctm: Transform,
+    ancestors: &List<xml.Element>,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<(), GraphicsError> {
+    let mut next_anc = copy_ancestors(ancestors)
+    next_anc.push(el.copy())
+    for child in el.elements() {
+        render_element(ctx, &child, parent, ctm, &next_anc, rctx, out_w, out_h, depth + 1)?
+    }
+    Result.Ok(())
+}
+
+priv fn render_element_body(
+    ctx: &mut Canvas,
+    el: &xml.Element,
+    style: &SvgStyle,
+    local: Transform,
+    ancestors: &List<xml.Element>,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<(), GraphicsError> {
+    let tag_name = el.local_name()
+    let tag = tag_name.as_str()
+    if tag == "g" || tag == "svg" || tag == "a" || tag == "switch" || tag == "symbol" {
+        return render_children(ctx, el, style, local, ancestors, rctx, out_w, out_h, depth)
+    }
+    if tag == "defs"
+        || tag == "linearGradient"
+        || tag == "radialGradient"
+        || tag == "pattern"
+        || tag == "clipPath"
+        || tag == "mask"
+        || tag == "stop"
+        || tag == "title"
+        || tag == "desc"
+        || tag == "metadata"
+        || tag == "style" {
+        return Result.Ok(())
+    }
+    if tag == "use" {
+        match element_href(el) {
+            Option.Some(href) => match href_id(href.as_str()) {
+                Option.Some(id) => match find_element(&rctx.ids, id.as_str()) {
+                    Option.Some(target) => {
+                        let ux = attr_length(el, "x", 0.0)
+                        let uy = attr_length(el, "y", 0.0)
+                        let use_ctm = local.mul(&Transform.translate(ux, uy))
+                        let mut next_anc = copy_ancestors(ancestors)
+                        next_anc.push(el.copy())
+                        return render_element(
+                            ctx,
+                            &target,
+                            style,
+                            use_ctm,
+                            &next_anc,
+                            rctx,
+                            out_w,
+                            out_h,
+                            depth + 1,
+                        )
+                    }
+                    Option.None => {}
+                }
+                Option.None => {}
+            }
+            Option.None => {}
+        }
+        return Result.Ok(())
+    }
+    if tag == "image" {
+        return render_image(ctx, el, style, local, rctx)
+    }
+    if tag == "text" {
+        return render_text(ctx, el, style, local, rctx, out_w, out_h, depth)
+    }
+    match shape_path(el)? {
+        Option.Some(path) => render_path_with_style(ctx, &path, style, local, rctx, out_w, out_h, depth),
+        Option.None => Result.Ok(()),
+    }
+}
+
+priv fn render_element(
+    ctx: &mut Canvas,
+    el: &xml.Element,
+    parent: &SvgStyle,
+    ctm: Transform,
+    ancestors: &List<xml.Element>,
+    rctx: &SvgRenderContext,
+    out_w: f64,
+    out_h: f64,
+    depth: usize,
+): Result<(), GraphicsError> {
+    if depth >= 64 {
+        return Result.Err(GraphicsError.InvalidSvg("SVG nesting is too deep".to_string()))
+    }
+    let mut style = (*parent).clone()
+    style.opacity = 1.0
+    style.display_none = false
+    style.clip_ref = Option.None
+    style.mask_ref = Option.None
+    apply_presentation_attrs(&mut style, el)
+    apply_css_rules(&mut style, el, ancestors, &rctx.rules)
+    apply_inline_style(&mut style, el)
+    if style.display_none {
+        return Result.Ok(())
+    }
+    let element_opacity = style.opacity
+    style.opacity = 1.0
+    let clip_ref = style.clip_ref.clone()
+    style.clip_ref = Option.None
+    let mask_ref = style.mask_ref.clone()
+    style.mask_ref = Option.None
+    let mut local = ctm
+    match el.attr("transform") {
+        Option.Some(t) => {
+            let parsed = parse_transform(t.as_str())?
+            local = ctm.mul(&parsed)
+        }
+        Option.None => {}
+    }
+    let isolated = element_opacity < 0.9999 || mask_ref.is_some()
+    if isolated {
+        let mut temp = Canvas.new(ctx.width(), ctx.height())?
+        match clip_ref {
+            Option.Some(cr) => { apply_clip_to_canvas(&mut temp, cr.as_str(), local, rctx, out_w, out_h, depth + 1)? }
+            Option.None => {}
+        }
+        render_element_body(&mut temp, el, &style, local, ancestors, rctx, out_w, out_h, depth)?
+        let mask = match mask_ref {
+            Option.Some(mr) => {
+                make_mask_canvas(&*ctx, mr.as_str(), local, ancestors, rctx, out_w, out_h, depth + 1)?
+            }
+            Option.None => Option.None,
+        }
+        match mask {
+            Option.Some(mc) => ctx.composite_canvas(
+                &temp,
+                Option.Some(&mc.canvas),
+                mc.alpha_only,
+                element_opacity,
+                BlendMode.SourceOver,
+            ),
+            Option.None => ctx.composite_canvas(
+                &temp,
+                Option.None,
+                false,
+                element_opacity,
+                BlendMode.SourceOver,
+            ),
+        }
+        return Result.Ok(())
+    }
+    match clip_ref {
+        Option.Some(cr) => {
+            ctx.save()
+            match apply_clip_to_canvas(ctx, cr.as_str(), local, rctx, out_w, out_h, depth + 1) {
+                Result.Ok(()) => {
+                    let result = render_element_body(ctx, el, &style, local, ancestors, rctx, out_w, out_h, depth)
+                    ctx.restore()
+                    result
+                }
+                Result.Err(e) => {
+                    ctx.restore()
+                    Result.Err(e)
+                }
+            }
+        }
+        Option.None => render_element_body(ctx, el, &style, local, ancestors, rctx, out_w, out_h, depth),
+    }
+}
+
+priv struct SvgSize {
+    width: u32,
+    height: u32,
+    vx: f64,
+    vy: f64,
+    vw: f64,
+    vh: f64,
+    preserve: String,
+}
+
+priv fn parse_view_box(el: &xml.Element): Option<(f64, f64, f64, f64)> {
+    match el.attr("viewBox") {
+        Option.Some(text) => match parse_number_list(text.as_str()) {
+            Result.Ok(vals) => {
+                if vals.len() == 4 && vals[2] > 0.0 && vals[3] > 0.0 {
+                    Option.Some((vals[0], vals[1], vals[2], vals[3]))
+                } else {
+                    Option.None
+                }
+            }
+            Result.Err(_) => Option.None,
+        }
+        Option.None => Option.None,
+    }
+}
+
+priv fn svg_size_for(root: &xml.Element, explicit_w: Option<u32>, explicit_h: Option<u32>): Result<
+    SvgSize,
+    GraphicsError,
+> {
+    let vb = parse_view_box(root)
+    let w_attr = match root.attr("width") {
+        Option.Some(v) => parse_length(v.as_str(), 0.0),
+        Option.None => 0.0,
+    }
+    let h_attr = match root.attr("height") {
+        Option.Some(v) => parse_length(v.as_str(), 0.0),
+        Option.None => 0.0,
+    }
+    let width_f = match explicit_w {
+        Option.Some(w) => w as f64,
+        Option.None => {
+            if w_attr > 0.0 {
+                w_attr
+            } else if let Option.Some(b) = vb {
+                b.2
+            } else {
+                300.0
+            }
+        }
+    }
+    let height_f = match explicit_h {
+        Option.Some(h) => h as f64,
+        Option.None => {
+            if h_attr > 0.0 {
+                h_attr
+            } else if let Option.Some(b) = vb {
+                b.3
+            } else {
+                150.0
+            }
+        }
+    }
+    if width_f <= 0.0 || height_f <= 0.0 {
+        return Result.Err(GraphicsError.InvalidSvg("SVG size must be positive".to_string()))
+    }
+    let w = width_f.round() as u32
+    let h = height_f.round() as u32
+    if w == 0 || h == 0 {
+        return Result.Err(GraphicsError.InvalidSvg("SVG size must be positive".to_string()))
+    }
+    let (vx, vy, vw, vh) = match vb {
+        Option.Some(b) => b,
+        Option.None => (0.0, 0.0, width_f, height_f),
+    }
+    let preserve = match root.attr("preserveAspectRatio") {
+        Option.Some(v) => v.trim().to_lowercase(),
+        Option.None => "xmidymid meet".to_string(),
+    }
+    Result.Ok(SvgSize { width: w, height: h, vx: vx, vy: vy, vw: vw, vh: vh, preserve: preserve })
+}
+
+priv fn fit_transform(
+    sx0: f64,
+    sy0: f64,
+    sw: f64,
+    sh: f64,
+    dx: f64,
+    dy: f64,
+    dw: f64,
+    dh: f64,
+    preserve_in: str,
+): Transform {
+    let preserve = preserve_in.trim().to_lowercase()
+    if preserve.as_str() == "none" {
+        let sx = dw / sw
+        let sy = dh / sh
+        return Transform.translate(dx - sx0 * sx, dy - sy0 * sy).mul(&Transform.scale(sx, sy))
+    }
+    let mut align = String.from("xmidymid")
+    let mut slice = false
+    for token in preserve.split_whitespace() {
+        let t = token.to_lowercase()
+        if t.as_str() == "slice" {
+            slice = true
+        } else if t.as_str() == "meet" || t.as_str() == "defer" {} else if t.starts_with("xmin")
+            || t.starts_with("xmid")
+            || t.starts_with("xmax") {
+            align = token.to_lowercase()
+        }
+    }
+    let sxf = dw / sw
+    let syf = dh / sh
+    let s = if slice {
+        if sxf > syf {
+            sxf
+        } else {
+            syf
+        }
+    } else {
+        if sxf < syf {
+            sxf
+        } else {
+            syf
+        }
+    }
+    let rw = sw * s
+    let rh = sh * s
+    let mut ox = (dw - rw) * 0.5
+    let mut oy = (dh - rh) * 0.5
+    if align.starts_with("xmin") {
+        ox = 0.0
+    } else if align.starts_with("xmax") {
+        ox = dw - rw
+    }
+    if align.ends_with("ymin") || align.contains("ymin") {
+        oy = 0.0
+    } else if align.contains("ymax") {
+        oy = dh - rh
+    }
+    Transform.translate(dx + ox - sx0 * s, dy + oy - sy0 * s).mul(&Transform.scale(s, s))
+}
+
+priv fn view_box_transform(size: &SvgSize): Transform {
+    fit_transform(
+        size.vx,
+        size.vy,
+        size.vw,
+        size.vh,
+        0.0,
+        0.0,
+        size.width as f64,
+        size.height as f64,
+        size.preserve.as_str(),
+    )
+}
+
+priv fn render_svg_internal(
+    text: str,
+    explicit_w: Option<u32>,
+    explicit_h: Option<u32>,
+): Result<Image, GraphicsError> {
+    let doc = match xml.parse(text) {
+        Result.Ok(d) => d,
+        Result.Err(e) => return Result.Err(GraphicsError.InvalidSvg(format("{}", e))),
+    }
+    let root = doc.root
+    if root.local_name().as_str() != "svg" {
+        return Result.Err(GraphicsError.InvalidSvg("the root element must be <svg>".to_string()))
+    }
+    let size = svg_size_for(&root, explicit_w, explicit_h)?
+    let mut canvas = Canvas.new(size.width, size.height)?
+    let mut ids = List<xml.Element>.new()
+    collect_ids(&root, &mut ids)
+    let mut css = String.new()
+    collect_css(&root, &mut css)
+    let rctx = SvgRenderContext { ids: ids, rules: parse_css_rules(css.as_str()) }
+    let base = view_box_transform(&size)
+    let empty_anc = List<xml.Element>.new()
+    render_element(
+        &mut canvas,
+        &root,
+        &default_style(),
+        base,
+        &empty_anc,
+        &rctx,
+        size.width as f64,
+        size.height as f64,
+        0,
+    )?
+    Result.Ok(canvas.into_image())
+}
+
+/// Parses and renders an SVG document to an RGBA image, using its `width`/`height` or `viewBox` size.
+///
+/// The supported subset is `svg`, `g`, `use`, `a`, `switch`, `symbol`, `defs`, `path`, `rect` (including elliptical
+/// `rx`/`ry`), `circle`, `ellipse`, `line`, `polyline`, `polygon`, `text` (built-in 5x7 ASCII font), `image`
+/// (`data:` URIs and file paths), `linearGradient`, `radialGradient` (including focal `fx`/`fy` and `href`
+/// inheritance), `pattern`, `clipPath`, and `mask`. Presentation attributes, inline `style`, and `<style>` CSS rules
+/// with tag, class, id, and descendant selectors support `fill`, `stroke`, `fill-opacity`, `stroke-opacity`,
+/// `opacity` (group compositing), `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`,
+/// `stroke-dasharray`, `stroke-dashoffset`, `fill-rule`, `font-size`, `text-anchor`, `transform`, `clip-path`,
+/// `mask`, and `display`. `preserveAspectRatio` supports `none`, all alignments, `meet`, and `slice`. Unknown
+/// elements are ignored.
+///
+/// ```
+/// # use graphics
+/// let svg = "<svg width=\"8\" height=\"8\" viewBox=\"0 0 8 8\"><rect x=\"2\" y=\"2\" width=\"4\" height=\"4\" fill=\"#ff0000\"/></svg>"
+/// let image = graphics.render_svg(svg).unwrap()
+/// assert_eq(image.width(), 8)
+/// assert_eq(image.get_pixel(4, 4).unwrap(), graphics.Rgba.rgb(255, 0, 0))
+/// ```
+fn render_svg(text: str): Result<Image, GraphicsError> {
+    render_svg_internal(text, Option.None, Option.None)
+}
+
+/// Parses and renders an SVG document into an image of exactly `width` by `height` pixels.
+///
+/// ```
+/// # use graphics
+/// let svg = "<svg viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"blue\"/></svg>"
+/// let image = graphics.render_svg_with_size(svg, 20, 20).unwrap()
+/// assert_eq(image.width(), 20)
+/// assert_eq(image.height(), 20)
+/// ```
+fn render_svg_with_size(text: str, width: u32, height: u32): Result<Image, GraphicsError> {
+    if width == 0 || height == 0 {
+        return Result.Err(GraphicsError.InvalidCanvas("SVG output size must be non-zero".to_string()))
+    }
+    render_svg_internal(text, Option.Some(width), Option.Some(height))
+}

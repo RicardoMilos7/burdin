@@ -1,0 +1,298 @@
+//@ run
+//> cases=26 failures=0
+
+use std.env
+use std.fs
+use std.io
+use std.process
+
+use graphics
+use graphics.{
+    BlendMode,
+    Canvas,
+    FillRule,
+    Image,
+    LineCap,
+    LineJoin,
+    LinearGradient,
+    Paint,
+    Path,
+    Pattern,
+    RadialGradient,
+    Rgba,
+    Spread,
+    Stroke,
+    compare_images,
+    parse_path_data,
+    render_svg_with_size,
+}
+use images
+use images.{Format, encode}
+
+priv fn columns(line: str): List<String> {
+    let mut out = List<String>.new()
+    for part in line.split("\t") {
+        out.push(String.from(part))
+    }
+    out
+}
+
+priv fn canvas_scene(): Image {
+    let mut c = Canvas.filled(64, 64, Rgba.rgb(16, 22, 30)).unwrap()
+    let mut tile = Image.filled(4, 4, Rgba.rgb(30, 44, 60)).unwrap()
+    tile.set_pixel(0, 0, Rgba.rgb(40, 70, 100))
+    tile.set_pixel(2, 1, Rgba.rgb(40, 70, 100))
+    tile.set_pixel(1, 2, Rgba.rgb(40, 70, 100))
+    tile.set_pixel(3, 3, Rgba.rgb(40, 70, 100))
+    let paint_pattern = Paint.pattern(Pattern.new(tile).spread(Spread.Repeat))
+    c.fill(&Path.rect(0.0, 0.0, 64.0, 64.0), &paint_pattern)
+    let lg = LinearGradient
+        .new(4.0, 4.0, 60.0, 4.0)
+        .stop(0.0, Rgba.new(255, 90, 40, 220))
+        .stop(1.0, Rgba.new(40, 120, 255, 220))
+    c.fill(&Path.round_rect(4.0, 4.0, 56.0, 24.0, 6.0), &Paint.linear(lg))
+    let rg = RadialGradient
+        .new(32.0, 44.0, 16.0)
+        .focal(28.0, 40.0)
+        .stop(0.0, Rgba.white())
+        .stop(1.0, Rgba.rgb(160, 0, 80))
+    c.save()
+    c.clip_path(&Path.circle(32.0, 44.0, 16.0), FillRule.NonZero)
+    c.fill(&Path.rect(16.0, 28.0, 32.0, 32.0), &Paint.radial(rg))
+    c.restore()
+    let mut dash_path = Path.new()
+    dash_path.move_to(6.0, 58.0)
+    dash_path.line_to(26.0, 50.0)
+    dash_path.line_to(42.0, 60.0)
+    let stroke = Stroke.new(2.0).cap(LineCap.Round).join(LineJoin.Round).dash([4.0, 2.0])
+    c.stroke(&dash_path, &Paint.rgb(255, 220, 80), &stroke)
+    c.fill_with(
+        &Path.rect(44.0, 36.0, 14.0, 14.0),
+        &Paint.rgb(120, 255, 160),
+        FillRule.NonZero,
+        BlendMode.Xor,
+    )
+    c.to_image()
+}
+
+fn main() {
+    let argv = env.args()
+    let mode = if argv.len() >= 2 { argv[1].as_str() } else { "check" }
+    let dir_owned = if argv.len() >= 3 {
+        argv[2].clone()
+    } else {
+        match env.get("CARROT_TESTS_DIR") {
+            Option.Some(base) => format("{}/graphics", base),
+            Option.None => {
+                eprintln("usage: graphics_fixture check|regen <fixtures-dir>")
+                process.exit(2)
+                String.new()
+            }
+        }
+    }
+    let dir = dir_owned.as_str()
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+
+    // Path parsing fixtures.
+    let path_file = format("{}/paths.tsv", dir)
+    let path_text = match io.read_to_string(path_file.as_str()) {
+        Result.Ok(t) => t,
+        Result.Err(e) => {
+            eprintln("cannot read paths.tsv: {e}")
+            process.exit(1)
+        }
+    }
+    for raw_line in path_text.split("\n") {
+        let line = raw_line.trim()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let cols = columns(line)
+        if cols.len() < 3 {
+            eprintln("malformed path fixture: {}", line)
+            failures = failures + 1
+            continue
+        }
+        cases = cases + 1
+        let label = cols[0].as_str()
+        let kind = cols[1].as_str()
+        let data = cols[2].as_str()
+        match parse_path_data(data) {
+            Result.Ok(path) => {
+                if kind == "error" {
+                    eprintln("path {} should have failed", label)
+                    failures = failures + 1
+                } else if cols.len() < 8 {
+                    eprintln("path {} is missing expected bounds", label)
+                    failures = failures + 1
+                } else {
+                    let commands = match usize.parse(cols[3].as_str()) {
+                        Result.Ok(v) => v,
+                        Result.Err(_) => 999999,
+                    }
+                    let min_x = f64.parse(cols[4].as_str()).unwrap()
+                    let min_y = f64.parse(cols[5].as_str()).unwrap()
+                    let width = f64.parse(cols[6].as_str()).unwrap()
+                    let height = f64.parse(cols[7].as_str()).unwrap()
+                    if path.command_count() != commands {
+                        eprintln(
+                            "path {} commands: got {}, want {}",
+                            label,
+                            path.command_count(),
+                            commands,
+                        )
+                        failures = failures + 1
+                    }
+                    match path.bounds() {
+                        Option.Some(b) => {
+                            if (b.x - min_x).abs() > 0.05
+                                || (b.y - min_y).abs() > 0.05
+                                || (b.width - width).abs() > 0.05
+                                || (b.height - height).abs() > 0.05 {
+                                eprintln(
+                                    "path {} bounds: got ({}, {}, {}, {}), want ({}, {}, {}, {})",
+                                    label,
+                                    b.x,
+                                    b.y,
+                                    b.width,
+                                    b.height,
+                                    min_x,
+                                    min_y,
+                                    width,
+                                    height,
+                                )
+                                failures = failures + 1
+                            }
+                        }
+                        Option.None => {
+                            eprintln("path {} has no bounds", label)
+                            failures = failures + 1
+                        }
+                    }
+                }
+            }
+            Result.Err(e) => {
+                if kind != "error" {
+                    eprintln("path {} failed: {}", label, e)
+                    failures = failures + 1
+                }
+            }
+        }
+    }
+
+    if mode == "regen" {
+        let _ = fs.create_dir_all(format("{}/refs", dir).as_str())
+    }
+
+    // SVG reference image fixtures.
+    let cases_file = format("{}/cases.txt", dir)
+    let cases_text = match io.read_to_string(cases_file.as_str()) {
+        Result.Ok(t) => t,
+        Result.Err(e) => {
+            eprintln("cannot read cases.txt: {e}")
+            process.exit(1)
+        }
+    }
+    for raw_line in cases_text.split("\n") {
+        let line = raw_line.trim()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let cols = columns(line)
+        if cols.len() < 4 {
+            eprintln("malformed image fixture: {}", line)
+            failures = failures + 1
+            continue
+        }
+        cases = cases + 1
+        let name = cols[0].as_str()
+        let width = u32.parse(cols[1].as_str()).unwrap()
+        let height = u32.parse(cols[2].as_str()).unwrap()
+        let tolerance = u8.parse(cols[3].as_str()).unwrap()
+        let svg_path = format("{}/cases/{}.svg", dir, name)
+        let svg_text = io.read_to_string(svg_path.as_str()).unwrap()
+        let rendered = match render_svg_with_size(svg_text.as_str(), width, height) {
+            Result.Ok(img) => img,
+            Result.Err(e) => {
+                eprintln("render {} failed: {}", name, e)
+                failures = failures + 1
+                continue
+            }
+        }
+        let ref_path = format("{}/refs/{}.png", dir, name)
+        if mode == "regen" {
+            match encode(&rendered, Format.Png) {
+                Result.Ok(bytes) => { fs.write(ref_path.as_str(), bytes.as_slice()).unwrap() }
+                Result.Err(e) => {
+                    eprintln("encode {} failed: {}", name, e)
+                    failures = failures + 1
+                }
+            }
+        } else {
+            let raw = match fs.read(ref_path.as_str()) {
+                Result.Ok(b) => b,
+                Result.Err(e) => {
+                    eprintln("cannot read ref {}: {}", name, e)
+                    failures = failures + 1
+                    continue
+                }
+            }
+            let reference = match images.decode(raw.as_slice()) {
+                Result.Ok(img) => img,
+                Result.Err(e) => {
+                    eprintln("decode ref {} failed: {}", name, e)
+                    failures = failures + 1
+                    continue
+                }
+            }
+            let diff = compare_images(&rendered, &reference, tolerance)
+            if !diff.matches() {
+                eprintln(
+                    "image {} mismatch: size={} differing={} max_diff={} mean_diff={} tolerance={}",
+                    name,
+                    diff.same_size,
+                    diff.differing_pixels,
+                    diff.max_channel_difference,
+                    diff.mean_channel_difference,
+                    diff.tolerance,
+                )
+                failures = failures + 1
+            }
+        }
+    }
+
+    // Canvas-only scene: gradients, image pattern, dashed stroke, and blending.
+    cases = cases + 1
+    let scene = canvas_scene()
+    let scene_ref = format("{}/refs/canvas_scene.png", dir)
+    if mode == "regen" {
+        match encode(&scene, Format.Png) {
+            Result.Ok(bytes) => fs.write(scene_ref.as_str(), bytes.as_slice()).unwrap(),
+            Result.Err(e) => {
+                eprintln("encode canvas_scene failed: {}", e)
+                failures = failures + 1
+            }
+        }
+    } else {
+        let raw_scene = fs.read(scene_ref.as_str()).unwrap()
+        let scene_reference = images.decode(raw_scene.as_slice()).unwrap()
+        let diff = compare_images(&scene, &scene_reference, 2)
+        if !diff.matches() {
+            eprintln(
+                "image canvas_scene mismatch: differing={} max_diff={}",
+                diff.differing_pixels,
+                diff.max_channel_difference,
+            )
+            failures = failures + 1
+        }
+    }
+
+    println("cases={} failures={}", cases, failures)
+    if mode == "regen" {
+        process.exit(0)
+    }
+    if failures > 0 {
+        process.exit(1)
+    }
+}

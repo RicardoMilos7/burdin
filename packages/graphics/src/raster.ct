@@ -1,0 +1,865 @@
+use images.{ColorType, Image, Rgba}
+
+// Anti-aliased scanline rasterization, Porter-Duff blending, and the drawing canvas.
+
+use errors.GraphicsError
+use geometry.{Path, Point, Transform, flatten_contours}
+use paint.{Paint, eval_paint}
+use stroke.{Stroke, stroke_contours}
+
+/// Which points count as inside a filled path.
+///
+/// ```
+/// # use graphics
+/// assert_eq(graphics.FillRule.NonZero, graphics.FillRule.NonZero)
+/// ```
+enum FillRule : Copy, Clone, Eq, Debug {
+    /// A point is inside when its winding number is non-zero.
+    NonZero,
+    /// A point is inside when an odd number of edges cross to its left.
+    EvenOdd,
+}
+
+/// A Porter-Duff compositing operation.
+///
+/// ```
+/// # use graphics
+/// let src = graphics.Rgba.new(255, 0, 0, 128)
+/// let dst = graphics.Rgba.new(0, 0, 255, 255)
+/// let out = graphics.blend(graphics.BlendMode.SourceOver, src, dst)
+/// assert(out.a == 255)
+/// ```
+enum BlendMode : Copy, Clone, Eq, Debug {
+    /// Leave the destination unchanged.
+    Clear,
+    /// Replace the destination with the source.
+    Copy,
+    /// Keep the destination unchanged.
+    Destination,
+    /// Source over destination.
+    SourceOver,
+    /// Destination over source.
+    DestinationOver,
+    /// Source where destination is opaque.
+    SourceIn,
+    /// Destination where source is opaque.
+    DestinationIn,
+    /// Source outside destination.
+    SourceOut,
+    /// Destination outside source.
+    DestinationOut,
+    /// Source where destination is opaque, destination elsewhere.
+    SourceAtop,
+    /// Destination where source is opaque, source elsewhere.
+    DestinationAtop,
+    /// Source and destination where exactly one is opaque.
+    Xor,
+}
+
+priv fn premult_component(color: Rgba): (f64, f64, f64, f64) {
+    let a = (color.a as f64) / 255.0
+    ((color.r as f64) / 255.0 * a, (color.g as f64) / 255.0 * a, (color.b as f64) / 255.0 * a, a)
+}
+
+priv fn to_u8(value: f64): u8 {
+    let v = (value * 255.0).round()
+    if v <= 0.0 {
+        0
+    } else if v >= 255.0 {
+        255
+    } else {
+        v as u8
+    }
+}
+
+priv fn blend_scaled(mode: BlendMode, src: Rgba, coverage: f64, dst: Rgba): Rgba {
+    let cov = coverage.clamp(0.0, 1.0)
+    let (sr, sg, sb, sa_raw) = premult_component(src)
+    let sa = sa_raw * cov
+    let (dr, dg, db, da) = premult_component(dst)
+    let mut fa = 0.0
+    let mut fb = 0.0
+    match mode {
+        BlendMode.Clear => {}
+        BlendMode.Copy => { fa = 1.0 }
+        BlendMode.Destination => { fb = 1.0 }
+        BlendMode.SourceOver => {
+            fa = 1.0
+            fb = 1.0 - sa
+        }
+        BlendMode.DestinationOver => {
+            fa = 1.0 - da
+            fb = 1.0
+        }
+        BlendMode.SourceIn => { fa = da }
+        BlendMode.DestinationIn => { fb = sa }
+        BlendMode.SourceOut => { fa = 1.0 - da }
+        BlendMode.DestinationOut => { fb = 1.0 - sa }
+        BlendMode.SourceAtop => {
+            fa = da
+            fb = 1.0 - sa
+        }
+        BlendMode.DestinationAtop => {
+            fa = 1.0 - da
+            fb = sa
+        }
+        BlendMode.Xor => {
+            fa = 1.0 - da
+            fb = 1.0 - sa
+        }
+    }
+    let out_a = (sa * fa + da * fb).clamp(0.0, 1.0)
+    if out_a <= 1e-12 {
+        return Rgba.transparent()
+    }
+    let out_r = (sr * fa + dr * fb).clamp(0.0, out_a * 1.0)
+    let out_g = (sg * fa + dg * fb).clamp(0.0, out_a * 1.0)
+    let out_b = (sb * fa + db * fb).clamp(0.0, out_a * 1.0)
+    Rgba.new(
+        to_u8(out_r / out_a),
+        to_u8(out_g / out_a),
+        to_u8(out_b / out_a),
+        to_u8(out_a),
+    )
+}
+
+/// Composites `src` over `dst` with `mode` (both straight-alpha RGBA pixels).
+///
+/// ```
+/// # use graphics
+/// let dst = graphics.Rgba.rgb(0, 0, 255)
+/// let src = graphics.Rgba.rgb(255, 0, 0)
+/// let out = graphics.blend(graphics.BlendMode.Copy, src, dst)
+/// assert_eq(out, graphics.Rgba.rgb(255, 0, 0))
+/// ```
+fn blend(mode: BlendMode, src: Rgba, dst: Rgba): Rgba {
+    blend_scaled(mode, src, 1.0, dst)
+}
+
+priv struct Edge : Copy, Clone {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+priv struct Crossing : Copy, Clone {
+    x: f64,
+    dir: i32,
+}
+
+priv fn signed_area(points: &List<Point>): f64 {
+    if points.len() < 3 {
+        return 0.0
+    }
+    let mut area = 0.0
+    let n = points.len()
+    let mut i: usize = 0
+    while i < n {
+        let a = points[i]
+        let b = points[(i + 1) % n]
+        area = area + a.x * b.y - b.x * a.y
+        i = i + 1
+    }
+    area * 0.5
+}
+
+priv fn reversed_points(points: &List<Point>): List<Point> {
+    let mut out = List<Point>.with_capacity(points.len())
+    let mut i = points.len()
+    while i > 0 {
+        i = i - 1
+        out.push(points[i])
+    }
+    out
+}
+
+priv fn add_interval(row_cov: &mut List<f64>, width: usize, x0: f64, x1: f64, weight: f64) {
+    if x1 <= x0 || width == 0 {
+        return
+    }
+    let w = width as f64
+    let a = if x0 < 0.0 { 0.0 } else { x0 }
+    let b = if x1 > w { w } else { x1 }
+    if b <= a {
+        return
+    }
+    let first = a.floor() as usize
+    let last = b.ceil() as usize
+    let mut px = first
+    while px < width && px < last {
+        let left = if a > (px as f64) { a } else { px as f64 }
+        let right_edge = (px as f64) + 1.0
+        let right = if b < right_edge { b } else { right_edge }
+        if right > left {
+            row_cov[px] = row_cov[px] + (right - left) * weight
+        }
+        px = px + 1
+    }
+}
+
+priv struct CanvasState : Clone {
+    transform: Transform,
+    clip: List<f64>,
+}
+
+/// A two-dimensional RGBA8 drawing surface: paths filled and stroked with anti-aliasing, gradients, patterns, and
+/// Porter-Duff blending.
+///
+/// ```
+/// # use graphics
+/// let mut canvas = graphics.Canvas.filled(32, 32, graphics.Rgba.white()).unwrap()
+/// canvas.fill(&graphics.Path.rect(4.0, 4.0, 24.0, 24.0), &graphics.Paint.rgb(220, 40, 40))
+/// let image = canvas.to_image()
+/// assert_eq(image.width(), 32)
+/// ```
+struct Canvas {
+    priv width: u32,
+    priv height: u32,
+    priv pixels: List<u8>,
+    priv transform: Transform,
+    priv saved: List<CanvasState>,
+    priv clip: List<f64>,
+}
+
+Canvas {
+    /// A transparent `width` by `height` RGBA8 canvas. Zero dimensions are an error.
+    ///
+    /// ```
+    /// # use graphics
+    /// let canvas = graphics.Canvas.new(16, 8).unwrap()
+    /// assert_eq(canvas.width(), 16)
+    /// assert_eq(canvas.height(), 8)
+    /// ```
+    fn new(width: u32, height: u32): Result<Canvas, GraphicsError> {
+        if width == 0 || height == 0 {
+            return Result.Err(GraphicsError.InvalidCanvas("canvas dimensions must be non-zero".to_string()))
+        }
+        let total = (width as u64) * (height as u64) * 4
+        if total > (usize.MAX as u64) {
+            return Result.Err(GraphicsError.InvalidCanvas("canvas is too large".to_string()))
+        }
+        let count = total as usize
+        let mut pixels = List<u8>.with_capacity(count)
+        let mut i: usize = 0
+        while i < count {
+            pixels.push(0)
+            i = i + 1
+        }
+        Result.Ok(
+            Canvas {
+                width: width,
+                height: height,
+                pixels: pixels,
+                transform: Transform.identity(),
+                saved: List<CanvasState>.new(),
+                clip: List<f64>.new(),
+            },
+        )
+    }
+
+    /// A `width` by `height` canvas filled with `color`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let canvas = graphics.Canvas.filled(4, 4, graphics.Rgba.rgb(10, 20, 30)).unwrap()
+    /// assert_eq(canvas.pixel(0, 0).unwrap(), graphics.Rgba.rgb(10, 20, 30))
+    /// ```
+    fn filled(width: u32, height: u32, color: Rgba): Result<Canvas, GraphicsError> {
+        let mut canvas = Canvas.new(width, height)?
+        canvas.clear(color)
+        Result.Ok(canvas)
+    }
+
+    /// The canvas width in pixels.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert_eq(graphics.Canvas.new(9, 4).unwrap().width(), 9)
+    /// ```
+    fn width(&self): u32 {
+        self.width
+    }
+
+    /// The canvas height in pixels.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert_eq(graphics.Canvas.new(9, 4).unwrap().height(), 4)
+    /// ```
+    fn height(&self): u32 {
+        self.height
+    }
+
+    /// The canvas as an `images.Image` with `ColorType.Rgba8`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Canvas.new(3, 3).unwrap().to_image()
+    /// assert_eq(image.width(), 3)
+    /// assert_eq(image.color_type(), graphics.ColorType.Rgba8)
+    /// ```
+    fn to_image(&self): Image {
+        Image.from_raw(self.width, self.height, ColorType.Rgba8, self.pixels.clone()).unwrap()
+    }
+
+    /// Consumes the canvas and returns its pixels as an `images.Image`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Canvas.new(2, 2).unwrap().into_image()
+    /// assert_eq(image.height(), 2)
+    /// ```
+    fn into_image(self): Image {
+        Image.from_raw(self.width, self.height, ColorType.Rgba8, self.pixels).unwrap()
+    }
+
+    /// Reads a pixel, or `Option.None` when `(x, y)` is out of bounds.
+    ///
+    /// ```
+    /// # use graphics
+    /// let canvas = graphics.Canvas.filled(2, 2, graphics.Rgba.white()).unwrap()
+    /// assert_eq(canvas.pixel(1, 1).unwrap(), graphics.Rgba.white())
+    /// assert(canvas.pixel(5, 0).is_none())
+    /// ```
+    fn pixel(&self, x: u32, y: u32): Option<Rgba> {
+        if x >= self.width || y >= self.height {
+            return Option.None
+        }
+        let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4
+        Option.Some(
+            Rgba.new(self.pixels[idx], self.pixels[idx + 1], self.pixels[idx + 2], self.pixels[idx + 3]),
+        )
+    }
+
+    /// Replaces a pixel; out-of-bounds coordinates are ignored.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.new(2, 2).unwrap()
+    /// canvas.set_pixel(1, 0, graphics.Rgba.rgb(1, 2, 3))
+    /// assert_eq(canvas.pixel(1, 0).unwrap(), graphics.Rgba.rgb(1, 2, 3))
+    /// ```
+    fn set_pixel(&mut self, x: u32, y: u32, color: Rgba) {
+        if x >= self.width || y >= self.height {
+            return
+        }
+        let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4
+        self.pixels[idx] = color.r
+        self.pixels[idx + 1] = color.g
+        self.pixels[idx + 2] = color.b
+        self.pixels[idx + 3] = color.a
+    }
+
+    /// Fills every pixel with `color`, ignoring the current transform.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.new(2, 2).unwrap()
+    /// canvas.clear(graphics.Rgba.rgb(9, 8, 7))
+    /// assert_eq(canvas.pixel(0, 0).unwrap(), graphics.Rgba.rgb(9, 8, 7))
+    /// ```
+    fn clear(&mut self, color: Rgba) {
+        let count = (self.width as usize) * (self.height as usize)
+        let mut i: usize = 0
+        while i < count {
+            let idx = i * 4
+            self.pixels[idx] = color.r
+            self.pixels[idx + 1] = color.g
+            self.pixels[idx + 2] = color.b
+            self.pixels[idx + 3] = color.a
+            i = i + 1
+        }
+    }
+
+    /// The transform applied to subsequent paths, paints, and strokes.
+    ///
+    /// ```
+    /// # use graphics
+    /// let canvas = graphics.Canvas.new(2, 2).unwrap()
+    /// assert(canvas.current_transform().is_identity(0.0))
+    /// ```
+    fn current_transform(&self): Transform {
+        self.transform
+    }
+
+    /// Post-multiplies the current transform: `other` applies to coordinates first, then the existing transform.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.new(10, 10).unwrap()
+    /// canvas.transform(&graphics.Transform.translate(2.0, 3.0))
+    /// assert_eq(canvas.current_transform().apply(&graphics.Point.new(0.0, 0.0)).x, 2.0)
+    /// ```
+    fn transform(&mut self, other: &Transform) {
+        self.transform = self.transform.mul(other)
+    }
+
+    /// Replaces the current transform.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.new(4, 4).unwrap()
+    /// canvas.set_transform(&graphics.Transform.scale(2.0, 2.0))
+    /// assert_eq(canvas.current_transform().apply(&graphics.Point.new(1.0, 1.0)).x, 2.0)
+    /// ```
+    fn set_transform(&mut self, transform: &Transform) {
+        self.transform = *transform
+    }
+
+    /// Restores the identity transform.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.new(4, 4).unwrap()
+    /// canvas.transform(&graphics.Transform.translate(5.0, 0.0))
+    /// canvas.reset_transform()
+    /// assert(canvas.current_transform().is_identity(0.0))
+    /// ```
+    fn reset_transform(&mut self) {
+        self.transform = Transform.identity()
+    }
+
+    /// Saves the current transform on a stack.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.new(4, 4).unwrap()
+    /// canvas.save()
+    /// canvas.transform(&graphics.Transform.translate(5.0, 0.0))
+    /// canvas.restore()
+    /// assert(canvas.current_transform().is_identity(0.0))
+    /// ```
+    fn save(&mut self) {
+        self.saved.push(CanvasState { transform: self.transform, clip: self.clip.clone() })
+    }
+
+    /// Restores the transform saved most recently; leaves it unchanged when nothing was saved.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.new(4, 4).unwrap()
+    /// canvas.restore()
+    /// assert(canvas.current_transform().is_identity(0.0))
+    /// ```
+    fn restore(&mut self) {
+        match self.saved.pop() {
+            Option.Some(state) => {
+                self.transform = state.transform
+                self.clip = state.clip
+            }
+            Option.None => {}
+        }
+    }
+
+    /// Intersects the current clip region with `path` filled by `rule`. Later draws are confined to the overlap;
+    /// `save`/`restore` also saves and restores the clip.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.filled(8, 8, graphics.Rgba.black()).unwrap()
+    /// canvas.clip_path(&graphics.Path.rect(0.0, 0.0, 4.0, 8.0), graphics.FillRule.NonZero)
+    /// canvas.fill(&graphics.Path.rect(0.0, 0.0, 8.0, 8.0), &graphics.Paint.rgb(255, 0, 0))
+    /// assert_eq(canvas.pixel(1, 1).unwrap(), graphics.Rgba.rgb(255, 0, 0))
+    /// assert_eq(canvas.pixel(6, 1).unwrap(), graphics.Rgba.black())
+    /// ```
+    fn clip_path(&mut self, path: &Path, rule: FillRule) {
+        let contours = flatten_contours(path, 0.1)
+        let cov = self.raster_coverage(&contours, rule, false)
+        let mut next = List<f64>.with_capacity(cov.len())
+        if self.clip.len() == cov.len() {
+            let mut i: usize = 0
+            while i < cov.len() {
+                next.push(self.clip[i] * cov[i])
+                i = i + 1
+            }
+        } else {
+            let mut i: usize = 0
+            while i < cov.len() {
+                next.push(cov[i])
+                i = i + 1
+            }
+        }
+        self.clip = next
+    }
+
+    /// Intersects the current clip region with an axis-aligned rectangle expressed in user coordinates.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.filled(8, 8, graphics.Rgba.black()).unwrap()
+    /// canvas.clip_rect(2.0, 2.0, 4.0, 4.0)
+    /// canvas.fill(&graphics.Path.rect(0.0, 0.0, 8.0, 8.0), &graphics.Paint.rgb(0, 255, 0))
+    /// assert_eq(canvas.pixel(3, 3).unwrap(), graphics.Rgba.rgb(0, 255, 0))
+    /// assert_eq(canvas.pixel(1, 1).unwrap(), graphics.Rgba.black())
+    /// ```
+    fn clip_rect(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        if width <= 0.0 || height <= 0.0 {
+            let total = (self.width as usize) * (self.height as usize)
+            let mut zeros = List<f64>.with_capacity(total)
+            let mut i: usize = 0
+            while i < total {
+                zeros.push(0.0)
+                i = i + 1
+            }
+            self.clip = zeros
+            return
+        }
+        self.clip_path(&Path.rect(x, y, width, height), FillRule.NonZero)
+    }
+
+    /// Removes the current clip region.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.filled(4, 4, graphics.Rgba.black()).unwrap()
+    /// canvas.clip_rect(0.0, 0.0, 2.0, 2.0)
+    /// canvas.reset_clip()
+    /// canvas.fill(&graphics.Path.rect(0.0, 0.0, 4.0, 4.0), &graphics.Paint.rgb(255, 0, 0))
+    /// assert_eq(canvas.pixel(3, 3).unwrap(), graphics.Rgba.rgb(255, 0, 0))
+    /// ```
+    fn reset_clip(&mut self) {
+        self.clip = List<f64>.new()
+    }
+
+    /// Fills `path` with `paint` using the non-zero rule and source-over blending.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.filled(8, 8, graphics.Rgba.black()).unwrap()
+    /// canvas.fill(&graphics.Path.rect(2.0, 2.0, 4.0, 4.0), &graphics.Paint.rgb(255, 0, 0))
+    /// assert_eq(canvas.pixel(4, 4).unwrap(), graphics.Rgba.rgb(255, 0, 0))
+    /// ```
+    fn fill(&mut self, path: &Path, paint: &Paint) {
+        self.fill_with(path, paint, FillRule.NonZero, BlendMode.SourceOver)
+    }
+
+    /// Fills `path` with `paint`, a fill rule, and a Porter-Duff blend mode.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.filled(8, 8, graphics.Rgba.black()).unwrap()
+    /// let path = graphics.Path.rect(2.0, 2.0, 4.0, 4.0)
+    /// canvas.fill_with(&path, &graphics.Paint.rgb(0, 255, 0), graphics.FillRule.EvenOdd, graphics.BlendMode.Copy)
+    /// assert_eq(canvas.pixel(4, 4).unwrap(), graphics.Rgba.rgb(0, 255, 0))
+    /// ```
+    fn fill_with(&mut self, path: &Path, paint: &Paint, rule: FillRule, mode: BlendMode) {
+        let contours = flatten_contours(path, 0.1)
+        self.rasterize(&contours, rule, paint, mode, false)
+    }
+
+    /// Strokes `path` with `paint` and `style`, using source-over blending.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.filled(8, 8, graphics.Rgba.black()).unwrap()
+    /// canvas.stroke(&graphics.Path.line(0.0, 0.0, 8.0, 8.0), &graphics.Paint.rgb(255, 255, 255), &graphics.Stroke.new(1.0))
+    /// assert(canvas.pixel(0, 0).unwrap().r > 100)
+    /// ```
+    fn stroke(&mut self, path: &Path, paint: &Paint, style: &Stroke) {
+        self.stroke_with(path, paint, style, BlendMode.SourceOver)
+    }
+
+    /// Strokes `path` with `paint`, `style`, and a Porter-Duff blend mode.
+    ///
+    /// ```
+    /// # use graphics
+    /// let mut canvas = graphics.Canvas.new(6, 6).unwrap()
+    /// canvas.stroke_with(
+    ///     &graphics.Path.line(0.0, 3.0, 6.0, 3.0),
+    ///     &graphics.Paint.rgb(255, 0, 0),
+    ///     &graphics.Stroke.new(2.0),
+    ///     graphics.BlendMode.SourceOver,
+    /// )
+    /// assert(canvas.pixel(3, 3).unwrap().a > 200)
+    /// ```
+    fn stroke_with(&mut self, path: &Path, paint: &Paint, style: &Stroke, mode: BlendMode) {
+        let contours = stroke_contours(path, style)
+        self.rasterize(&contours, FillRule.NonZero, paint, mode, true)
+    }
+
+    priv fn raster_coverage(&self, contours: &List<List<Point>>, rule: FillRule, normalize: bool): List<f64> {
+        let w = self.width as usize
+        let h = self.height as usize
+        let total = w * h
+        let mut cov_map = List<f64>.with_capacity(total)
+        let mut zi: usize = 0
+        while zi < total {
+            cov_map.push(0.0)
+            zi = zi + 1
+        }
+        let mut device = List<List<Point>>.new()
+        let mut min_x = f64.INFINITY
+        let mut min_y = f64.INFINITY
+        let mut max_x = f64.NEG_INFINITY
+        let mut max_y = f64.NEG_INFINITY
+        for c in contours.iter() {
+            let mut pts = List<Point>.with_capacity(c.len())
+            for p in c.iter() {
+                let q = self.transform.apply(&p)
+                if q.x < min_x {
+                    min_x = q.x
+                }
+                if q.y < min_y {
+                    min_y = q.y
+                }
+                if q.x > max_x {
+                    max_x = q.x
+                }
+                if q.y > max_y {
+                    max_y = q.y
+                }
+                pts.push(q)
+            }
+            if normalize && signed_area(&pts) < 0.0 {
+                pts = reversed_points(&pts)
+            }
+            if pts.len() >= 3 {
+                device.push(pts)
+            }
+        }
+        if device.is_empty() || min_x > max_x || min_y > max_y {
+            return cov_map
+        }
+        let mut edges = List<Edge>.new()
+        for c in device.iter() {
+            let n = c.len()
+            let mut i: usize = 0
+            while i < n {
+                let a = c[i]
+                let b = c[(i + 1) % n]
+                if a.y != b.y {
+                    edges.push(Edge { x0: a.x, y0: a.y, x1: b.x, y1: b.y })
+                }
+                i = i + 1
+            }
+        }
+        if edges.is_empty() {
+            return cov_map
+        }
+        let start_y_f = min_y.floor()
+        let end_y_f = max_y.ceil()
+        let start_y: i64 = if start_y_f < 0.0 {
+            0
+        } else if start_y_f > (h as f64) {
+            h as i64
+        } else {
+            start_y_f as i64
+        }
+        let end_y: i64 = if end_y_f < 0.0 { 0 } else if end_y_f > (h as f64) { h as i64 } else { end_y_f as i64 }
+        if start_y >= end_y {
+            return cov_map
+        }
+        let min_x_clip = if min_x < 0.0 { 0.0 } else { min_x }
+        let max_x_clip = if max_x > w as f64 { w as f64 } else { max_x }
+        if max_x_clip <= min_x_clip {
+            return cov_map
+        }
+        let mut row_cov = List<f64>.with_capacity(w)
+        let mut cxi: usize = 0
+        while cxi < w {
+            row_cov.push(0.0)
+            cxi = cxi + 1
+        }
+        let mut crossings = List<Crossing>.new()
+        let subs: usize = 4
+        let weight = 1.0 / (subs as f64)
+        let mut y: i64 = start_y
+        while y < end_y {
+            let mut xi: usize = 0
+            while xi < w {
+                row_cov[xi] = 0.0
+                xi = xi + 1
+            }
+            let mut sub: usize = 0
+            while sub < subs {
+                let sy = (y as f64) + ((sub as f64) + 0.5) * weight
+                crossings.clear()
+                for e in edges.iter() {
+                    let up = e.y0 <= sy && sy < e.y1
+                    let down = e.y1 <= sy && sy < e.y0
+                    if up || down {
+                        let t = (sy - e.y0) / (e.y1 - e.y0)
+                        let x = e.x0 + (e.x1 - e.x0) * t
+                        let dir: i32 = if e.y1 > e.y0 { 1 } else { -1 }
+                        crossings.push(Crossing { x: x, dir: dir })
+                    }
+                }
+                crossings.sort_by(|a: &Crossing, b: &Crossing|: Ordering { a.x.total_cmp(b.x) })
+                let mut inside = false
+                let mut winding: i32 = 0
+                let mut parity: usize = 0
+                let mut start_x = 0.0
+                let mut ci: usize = 0
+                while ci < crossings.len() {
+                    let c = crossings[ci]
+                    if inside && c.x > start_x {
+                        add_interval(&mut row_cov, w, start_x, c.x, weight)
+                    }
+                    if rule == FillRule.NonZero {
+                        winding = winding + c.dir
+                        inside = winding != 0
+                    } else {
+                        parity = parity + 1
+                        inside = parity % 2 == 1
+                    }
+                    if inside {
+                        start_x = c.x
+                    }
+                    ci = ci + 1
+                }
+                sub = sub + 1
+            }
+            let row = y as usize
+            let base = row * w
+            let mut px = min_x_clip.floor() as usize
+            let end_px = if max_x_clip.ceil() as usize > w { w } else { max_x_clip.ceil() as usize }
+            while px < end_px && px < w {
+                cov_map[base + px] = row_cov[px]
+                px = px + 1
+            }
+            y = y + 1
+        }
+        cov_map
+    }
+
+    priv fn rasterize(
+        &mut self,
+        contours: &List<List<Point>>,
+        rule: FillRule,
+        paint: &Paint,
+        mode: BlendMode,
+        normalize: bool,
+    ) {
+        let inv = match self.transform.inverse() {
+            Option.Some(t) => t,
+            Option.None => return,
+        }
+        let cov_map = self.raster_coverage(contours, rule, normalize)
+        let clip_copy = self.clip.clone()
+        let w = self.width as usize
+        let h = self.height as usize
+        let mut y: usize = 0
+        while y < h {
+            let mut x: usize = 0
+            while x < w {
+                let p_idx = y * w + x
+                let mut cov = cov_map[p_idx]
+                if clip_copy.len() > p_idx {
+                    cov = cov * clip_copy[p_idx]
+                }
+                if cov > 0.0001 {
+                    cov = if cov > 1.0 { 1.0 } else { cov }
+                    let user = inv.apply(&Point.new((x as f64) + 0.5, (y as f64) + 0.5))
+                    let color = eval_paint(paint, user.x, user.y)
+                    if color.a > 0 {
+                        let idx = p_idx * 4
+                        let dst = Rgba.new(
+                            self.pixels[idx],
+                            self.pixels[idx + 1],
+                            self.pixels[idx + 2],
+                            self.pixels[idx + 3],
+                        )
+                        let out = blend_scaled(mode, color, cov, dst)
+                        self.pixels[idx] = out.r
+                        self.pixels[idx + 1] = out.g
+                        self.pixels[idx + 2] = out.b
+                        self.pixels[idx + 3] = out.a
+                    }
+                }
+                x = x + 1
+            }
+            y = y + 1
+        }
+    }
+
+    /// Intersects the current clip region with the alpha channel of another canvas of the same size.
+    priv fn clip_from_canvas(&mut self, mask: &Canvas) {
+        if mask.width != self.width || mask.height != self.height {
+            return
+        }
+        let total = (self.width as usize) * (self.height as usize)
+        let mut next = List<f64>.with_capacity(total)
+        let have_old = self.clip.len() == total
+        let mut i: usize = 0
+        while i < total {
+            let a = (mask.pixels[i * 4 + 3] as f64) / 255.0
+            if have_old {
+                next.push(self.clip[i] * a)
+            } else {
+                next.push(a)
+            }
+            i = i + 1
+        }
+        self.clip = next
+    }
+
+    /// Composites another canvas of the same size onto this one, optionally through a mask canvas and a uniform
+    /// opacity. A mask sample is luminance times alpha (or alpha alone when `mask_alpha_only` is true).
+    priv fn composite_canvas(
+        &mut self,
+        source: &Canvas,
+        mask: Option<&Canvas>,
+        mask_alpha_only: bool,
+        opacity: f64,
+        mode: BlendMode,
+    ) {
+        if source.width != self.width || source.height != self.height {
+            return
+        }
+        let w = self.width as usize
+        let h = self.height as usize
+        let total = w * h
+        let clip_copy = self.clip.clone()
+        let mut i: usize = 0
+        while i < total {
+            let idx = i * 4
+            let sa = source.pixels[idx + 3]
+            if sa > 0 {
+                let mut cover = opacity.clamp(0.0, 1.0)
+                match mask {
+                    Option.Some(m) => {
+                        if m.width == self.width && m.height == self.height {
+                            let ma = (m.pixels[idx + 3] as f64) / 255.0
+                            if mask_alpha_only {
+                                cover = cover * ma
+                            } else {
+                                let r = m.pixels[idx] as f64
+                                let g = m.pixels[idx + 1] as f64
+                                let b = m.pixels[idx + 2] as f64
+                                let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                                cover = cover * lum * ma
+                            }
+                        } else {
+                            cover = 0.0
+                        }
+                    }
+                    Option.None => {}
+                }
+                if clip_copy.len() > i {
+                    cover = cover * clip_copy[i]
+                }
+                if cover > 0.0001 {
+                    let src = Rgba.new(
+                        source.pixels[idx],
+                        source.pixels[idx + 1],
+                        source.pixels[idx + 2],
+                        source.pixels[idx + 3],
+                    )
+                    let dst = Rgba.new(
+                        self.pixels[idx],
+                        self.pixels[idx + 1],
+                        self.pixels[idx + 2],
+                        self.pixels[idx + 3],
+                    )
+                    let out = blend_scaled(mode, src, cover, dst)
+                    self.pixels[idx] = out.r
+                    self.pixels[idx + 1] = out.g
+                    self.pixels[idx + 2] = out.b
+                    self.pixels[idx + 3] = out.a
+                }
+            }
+            i = i + 1
+        }
+    }
+}

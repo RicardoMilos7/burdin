@@ -1,0 +1,513 @@
+// Stroke outlines: joins, caps, and dashed subpaths.
+
+use geometry.{Path, Point, Subpath, flatten_subpaths}
+
+/// How the open end of a stroke is drawn.
+///
+/// ```
+/// # use graphics
+/// let stroke = graphics.Stroke.new(2.0).cap(graphics.LineCap.Round)
+/// assert(stroke.cap_style == graphics.LineCap.Round)
+/// ```
+enum LineCap : Copy, Clone, Eq, Debug {
+    /// Ends exactly at the endpoint.
+    Butt,
+    /// A half-circle past the endpoint.
+    Round,
+    /// A half-square past the endpoint.
+    Square,
+}
+
+/// How two stroke segments meet at a vertex.
+///
+/// ```
+/// # use graphics
+/// let stroke = graphics.Stroke.new(2.0).join(graphics.LineJoin.Bevel)
+/// assert(stroke.join_style == graphics.LineJoin.Bevel)
+/// ```
+enum LineJoin : Copy, Clone, Eq, Debug {
+    /// Sharp corner, clipped to the miter limit.
+    Miter,
+    /// Rounded corner.
+    Round,
+    /// Cut-off corner.
+    Bevel,
+}
+
+/// The outline of a stroked path.
+///
+/// ```
+/// # use graphics
+/// let stroke = graphics.Stroke.new(3.0)
+///     .cap(graphics.LineCap.Square)
+///     .join(graphics.LineJoin.Round)
+///     .dash([4.0, 2.0])
+///     .dash_offset(1.0)
+/// assert_eq(stroke.width, 3.0)
+/// ```
+struct Stroke : Clone, Debug {
+    /// The full stroke width in user-space units.
+    width: f64,
+    /// How open ends are capped.
+    cap_style: LineCap,
+    /// How vertices are joined.
+    join_style: LineJoin,
+    /// The miter limit as a multiple of half the width.
+    miter: f64,
+    /// Alternating dash and gap lengths; empty means a solid stroke.
+    dash_array: List<f64>,
+    /// Distance into the dash pattern where drawing starts.
+    dash_phase: f64,
+}
+
+Stroke {
+    /// A solid stroke of `width` with butt caps and miter joins.
+    ///
+    /// ```
+    /// # use graphics
+    /// let stroke = graphics.Stroke.new(2.5)
+    /// assert_eq(stroke.width, 2.5)
+    /// assert_eq(stroke.cap_style, graphics.LineCap.Butt)
+    /// ```
+    fn new(width: f64): Stroke {
+        Stroke {
+            width: width,
+            cap_style: LineCap.Butt,
+            join_style: LineJoin.Miter,
+            miter: 4.0,
+            dash_array: List<f64>.new(),
+            dash_phase: 0.0,
+        }
+    }
+
+    /// Sets the cap style.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert(graphics.Stroke.new(1.0).cap(graphics.LineCap.Round).cap_style == graphics.LineCap.Round)
+    /// ```
+    fn cap(self, cap: LineCap): Stroke {
+        let mut out = self
+        out.cap_style = cap
+        out
+    }
+
+    /// Sets the join style.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert(graphics.Stroke.new(1.0).join(graphics.LineJoin.Bevel).join_style == graphics.LineJoin.Bevel)
+    /// ```
+    fn join(self, join: LineJoin): Stroke {
+        let mut out = self
+        out.join_style = join
+        out
+    }
+
+    /// Sets the miter limit (must be at least `1.0`).
+    ///
+    /// ```
+    /// # use graphics
+    /// assert_eq(graphics.Stroke.new(1.0).miter_limit(8.0).miter, 8.0)
+    /// ```
+    fn miter_limit(self, limit: f64): Stroke {
+        let mut out = self
+        out.miter = if limit < 1.0 { 1.0 } else { limit }
+        out
+    }
+
+    /// Sets the dash and gap pattern. An odd number of entries is repeated once to make pairs.
+    ///
+    /// ```
+    /// # use graphics
+    /// let stroke = graphics.Stroke.new(1.0).dash([6.0, 3.0])
+    /// assert_eq(stroke.dash_array.len(), 2)
+    /// ```
+    fn dash<const N: usize>(self, lengths: [f64; N]): Stroke {
+        let mut out = self
+        let mut values = List<f64>.new()
+        for value in lengths {
+            values.push(value)
+        }
+        out.dash_array = values
+        out
+    }
+
+    priv fn dash_list(self, lengths: List<f64>): Stroke {
+        let mut out = self
+        out.dash_array = lengths
+        out
+    }
+
+    /// Sets the distance into the dash pattern where drawing starts.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert_eq(graphics.Stroke.new(1.0).dash([2.0, 2.0]).dash_offset(0.5).dash_phase, 0.5)
+    /// ```
+    fn dash_offset(self, offset: f64): Stroke {
+        let mut out = self
+        out.dash_phase = offset
+        out
+    }
+
+    /// Whether the stroke has a non-empty dash pattern.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert(!graphics.Stroke.new(1.0).is_dashed())
+    /// assert(graphics.Stroke.new(1.0).dash([2.0]).is_dashed())
+    /// ```
+    fn is_dashed(&self): bool {
+        !self.dash_array.is_empty()
+    }
+}
+
+priv struct Segment : Copy, Clone {
+    p0: Point,
+    p1: Point,
+    t: Point,
+}
+
+priv fn circle_steps(radius: f64): usize {
+    if radius <= 1e-9 {
+        return 8
+    }
+    let ratio = (0.1 / radius).clamp(-1.0, 1.0)
+    let mut step = 2.0 * (1.0 - ratio).acos()
+    if !step.is_finite() || step <= 1e-3 {
+        step = 0.2
+    }
+    let count_f = (2.0 * f64.PI / step).ceil()
+    if count_f > 96.0 {
+        96
+    } else if count_f < 8.0 {
+        8
+    } else {
+        count_f as usize
+    }
+}
+
+priv fn add_circle_outline(out: &mut List<List<Point>>, center: Point, radius: f64) {
+    if radius <= 1e-9 {
+        return
+    }
+    let steps = circle_steps(radius)
+    let mut pts = List<Point>.with_capacity(steps)
+    let mut i: usize = 0
+    while i < steps {
+        let a = 2.0 * f64.PI * (i as f64) / (steps as f64)
+        pts.push(Point.new(center.x + radius * a.cos(), center.y + radius * a.sin()))
+        i = i + 1
+    }
+    out.push(pts)
+}
+
+priv fn segments_of(points: &List<Point>, close: bool): List<Segment> {
+    let mut pts = (*points).clone()
+    if close && pts.len() > 1 {
+        let first = pts[0]
+        let last = pts[pts.len() - 1]
+        if !first.approx_eq(&last, 1e-12) {
+            pts.push(first)
+        }
+    }
+    let mut out = List<Segment>.new()
+    if pts.len() < 2 {
+        return out
+    }
+    let mut i: usize = 0
+    while i + 1 < pts.len() {
+        let p0 = pts[i]
+        let p1 = pts[i + 1]
+        let dx = p1.x - p0.x
+        let dy = p1.y - p0.y
+        let len = dx.hypot(dy)
+        if len > 1e-12 {
+            let tx = dx / len
+            let ty = dy / len
+            out.push(Segment { p0: p0, p1: p1, t: Point.new(tx, ty) })
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn add_join(
+    out: &mut List<List<Point>>,
+    p: Point,
+    s1: &Segment,
+    s2: &Segment,
+    style: &Stroke,
+) {
+    let h = style.width * 0.5
+    let cross = s1.t.x * s2.t.y - s1.t.y * s2.t.x
+    let dot = s1.t.x * s2.t.x + s1.t.y * s2.t.y
+    if cross.abs() < 1e-9 {
+        if dot < 0.0 && style.join_style == LineJoin.Round {
+            add_circle_outline(out, p, h)
+        }
+        return
+    }
+    let side = if cross > 0.0 { -1.0 } else { 1.0 }
+    let n1 = Point.new(-s1.t.y, s1.t.x)
+    let n2 = Point.new(-s2.t.y, s2.t.x)
+    let o1 = Point.new(n1.x * side, n1.y * side)
+    let o2 = Point.new(n2.x * side, n2.y * side)
+    let a = Point.new(p.x + o1.x * h, p.y + o1.y * h)
+    let b = Point.new(p.x + o2.x * h, p.y + o2.y * h)
+    match style.join_style {
+        LineJoin.Bevel => { out.push(List<Point>.from([p, a, b])) }
+        LineJoin.Round => { add_circle_outline(out, p, h) }
+        LineJoin.Miter => {
+            let mx = o1.x + o2.x
+            let my = o1.y + o2.y
+            let ml = mx.hypot(my)
+            if ml < 1e-9 {
+                out.push(List<Point>.from([p, a, b]))
+                return
+            }
+            let ux = mx / ml
+            let uy = my / ml
+            let cos_half = ux * o1.x + uy * o1.y
+            if cos_half <= 1e-6 {
+                out.push(List<Point>.from([p, a, b]))
+                return
+            }
+            let dist = h / cos_half
+            if dist > style.miter * h {
+                out.push(List<Point>.from([p, a, b]))
+                return
+            }
+            let tip = Point.new(p.x + ux * dist, p.y + uy * dist)
+            out.push(List<Point>.from([p, a, tip, b]))
+        }
+    }
+}
+
+priv fn add_square(out: &mut List<List<Point>>, center: Point, h: f64) {
+    out.push(
+        List<Point>.from(
+            [
+                Point.new(center.x - h, center.y - h),
+                Point.new(center.x + h, center.y - h),
+                Point.new(center.x + h, center.y + h),
+                Point.new(center.x - h, center.y + h),
+            ],
+        ),
+    )
+}
+
+priv fn stroke_one(out: &mut List<List<Point>>, points: &List<Point>, closed: bool, style: &Stroke) {
+    let h = style.width * 0.5
+    if h <= 0.0 || points.is_empty() {
+        return
+    }
+    let segs = segments_of(points, closed)
+    if segs.is_empty() {
+        match style.cap_style {
+            LineCap.Round => add_circle_outline(out, points[0], h),
+            LineCap.Square => add_square(out, points[0], h),
+            LineCap.Butt => {}
+        }
+        return
+    }
+    let square_extend = if !closed && style.cap_style == LineCap.Square { h } else { 0.0 }
+    let mut i: usize = 0
+    while i < segs.len() {
+        let s = segs[i]
+        let mut p0 = s.p0
+        let mut p1 = s.p1
+        if square_extend > 0.0 {
+            if i == 0 {
+                p0 = Point.new(p0.x - s.t.x * square_extend, p0.y - s.t.y * square_extend)
+            }
+            if i == segs.len() - 1 {
+                p1 = Point.new(p1.x + s.t.x * square_extend, p1.y + s.t.y * square_extend)
+            }
+        }
+        let sn = Point.new(-s.t.y, s.t.x)
+        let a = Point.new(p0.x + sn.x * h, p0.y + sn.y * h)
+        let b = Point.new(p1.x + sn.x * h, p1.y + sn.y * h)
+        let c = Point.new(p1.x - sn.x * h, p1.y - sn.y * h)
+        let d = Point.new(p0.x - sn.x * h, p0.y - sn.y * h)
+        let mut quad = List<Point>.new()
+        quad.push(a)
+        quad.push(b)
+        quad.push(c)
+        quad.push(d)
+        out.push(quad)
+        i = i + 1
+    }
+    if !closed {
+        match style.cap_style {
+            LineCap.Round => {
+                add_circle_outline(out, points[0], h)
+                add_circle_outline(out, points[points.len() - 1], h)
+            }
+            _ => {}
+        }
+    }
+    // Joins between consecutive segments.
+    i = 1
+    while i < segs.len() {
+        if segs[i - 1].p1.approx_eq(&segs[i].p0, 1e-9) {
+            add_join(out, segs[i].p0, &segs[i - 1], &segs[i], style)
+        }
+        i = i + 1
+    }
+    if closed && segs.len() > 1 {
+        add_join(out, segs[0].p0, &segs[segs.len() - 1], &segs[0], style)
+    }
+}
+
+priv fn make_dashes(subpaths: &List<Subpath>, style: &Stroke): List<Subpath> {
+    let mut pattern = List<f64>.new()
+    let mut total = 0.0
+    let mut has_positive = false
+    for d in style.dash_array.iter() {
+        let v = if d > 0.0 { d } else { 0.0 }
+        pattern.push(v)
+        total = total + v
+        if v > 0.0 {
+            has_positive = true
+        }
+    }
+    if pattern.is_empty() || !has_positive || total <= 0.0 {
+        return List<Subpath>.new()
+    }
+    if pattern.len() % 2 == 1 {
+        let extra = pattern.clone()
+        for d in extra.iter() {
+            pattern.push(d)
+        }
+    }
+    let n = pattern.len()
+    let mut out = List<Subpath>.new()
+    for sp in subpaths.iter() {
+        let mut pts = sp.points.clone()
+        if sp.closed && pts.len() > 1 {
+            let first = pts[0]
+            let last = pts[pts.len() - 1]
+            if !first.approx_eq(&last, 1e-12) {
+                pts.push(first)
+            }
+        }
+        if pts.len() < 2 {
+            continue
+        }
+        let mut idx: usize = 0
+        let mut on = true
+        let mut rem = pattern[0]
+        let mut phase = style.dash_phase % total
+        if phase < 0.0 {
+            phase = phase + total
+        }
+        let mut guard: usize = 0
+        while phase > 1e-12 && guard < n * 8 {
+            if phase >= rem {
+                phase = phase - rem
+                idx = (idx + 1) % n
+                rem = pattern[idx]
+                on = !on
+            } else {
+                rem = rem - phase
+                phase = 0.0
+            }
+            guard = guard + 1
+        }
+        guard = 0
+        while rem <= 1e-12 && guard < n * 8 {
+            idx = (idx + 1) % n
+            rem = pattern[idx]
+            on = !on
+            guard = guard + 1
+        }
+        let mut current = List<Point>.new()
+        let mut si: usize = 0
+        while si + 1 < pts.len() {
+            let a = pts[si]
+            let b = pts[si + 1]
+            let len = a.distance(&b)
+            if len <= 1e-12 {
+                si = si + 1
+                continue
+            }
+            let mut pos = 0.0
+            let mut inner_guard: usize = 0
+            while pos < len - 1e-12 && inner_guard < n * 8 + 64 {
+                inner_guard = inner_guard + 1
+                let mut zero_guard: usize = 0
+                while rem <= 1e-12 && zero_guard < n * 8 {
+                    if on && current.len() > 0 {
+                        out.push(Subpath { points: current, closed: false })
+                        current = List<Point>.new()
+                    }
+                    idx = (idx + 1) % n
+                    rem = pattern[idx]
+                    on = !on
+                    zero_guard = zero_guard + 1
+                }
+                if rem <= 1e-12 {
+                    break
+                }
+                let remaining = len - pos
+                let take = if remaining < rem { remaining } else { rem }
+                if on {
+                    let t0 = pos / len
+                    let t1 = (pos + take) / len
+                    let s = a.lerp(&b, t0)
+                    let e = a.lerp(&b, t1)
+                    if current.is_empty() {
+                        current.push(s)
+                    } else {
+                        let last = current[current.len() - 1]
+                        if !last.approx_eq(&s, 1e-9) {
+                            current.push(s)
+                        }
+                    }
+                    let last2 = current[current.len() - 1]
+                    if !last2.approx_eq(&e, 1e-9) {
+                        current.push(e)
+                    }
+                }
+                pos = pos + take
+                rem = rem - take
+                if rem <= 1e-12 {
+                    if on && current.len() > 0 {
+                        out.push(Subpath { points: current, closed: false })
+                        current = List<Point>.new()
+                    }
+                    idx = (idx + 1) % n
+                    rem = pattern[idx]
+                    on = !on
+                }
+            }
+            si = si + 1
+        }
+        if current.len() > 0 {
+            out.push(Subpath { points: current, closed: false })
+        }
+    }
+    out
+}
+
+/// The outline contours of a stroked path in user coordinates, each a closed polygon.
+priv fn stroke_contours(path: &Path, style: &Stroke): List<List<Point>> {
+    let mut out = List<List<Point>>.new()
+    if style.width <= 0.0 {
+        return out
+    }
+    let subpaths = flatten_subpaths(path, 0.1)
+    if style.dash_array.is_empty() {
+        for sp in subpaths.iter() {
+            stroke_one(&mut out, &sp.points, sp.closed, style)
+        }
+    } else {
+        let dashed = make_dashes(&subpaths, style)
+        for sp in dashed.iter() {
+            stroke_one(&mut out, &sp.points, false, style)
+        }
+    }
+    out
+}

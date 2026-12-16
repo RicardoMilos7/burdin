@@ -1,0 +1,21 @@
+# SVG path data fixtures for the graphics package.
+# Columns: label, kind (ok|error), path data, command count, min x, min y, width, height
+rect	ok	M 0 0 L 10 0 L 10 5 L 0 5 Z	5	0	0	10	5
+relative_triangle	ok	m 2 3 l 4 0 l 0 5 z	4	2	3	4	5
+line	ok	M 1 2 L 4 6	2	1	2	3	4
+quadratic	ok	M 0 0 Q 5 10 10 0	2	0	0	10	5
+cubic	ok	M 0 0 C 0 10 10 10 10 0	2	0	0	10	7.5
+arc_half	ok	M 10 0 A 10 10 0 0 1 -10 0	2	-10	0	20	10
+arc_quarter	ok	M 0 0 A 5 5 0 0 1 5 5	2	0	0	5	5
+arc_rotated	ok	M 10 0 A 10 5 30 0 1 -10 0	2	-10	0	21.87	8.69
+horizontal_vertical	ok	M 0 0 H 6 V 4 H 0 Z	5	0	0	6	4
+multi_subpath	ok	M 0 0 L 2 0 M 5 5 L 8 9	4	0	0	8	9
+scientific	ok	M 1e1 -2.5e-1 L .5 +.5	2	0.5	-0.25	9.5	0.75
+implicit_lineto	ok	M 0 0 3 1 6 0	3	0	0	6	1
+smooth	ok	M 0 0 C 0 10 10 10 10 0 S 20 -10 20 0	3	0	-7.5	20	15
+error_missing_args	error	M 0 0 L
+error_start	error	L 0 0
+error_unknown	error	M 0 0 X 1 1
+error_bad_number	error	M 0 nope
+error_close_first	error	Z
+error_arc_flag	error	M 0 0 A 5 5 0 2 0 1 1
