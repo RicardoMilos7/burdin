@@ -373,7 +373,7 @@ mod tests {
         let expected = ["/nologo", "/DLL", "a.obj", "/OUT:out.dll", "libcmt.lib", "/DEBUG"].map(OsString::from);
         assert_eq!(linker_args(args.to_vec()), expected);
         let output = |args: &[&str]| linker_args(args.iter().map(OsString::from).collect()).pop().unwrap();
-        assert_eq!(output(&[r"/Fe:C:\a.b\out"]), r"/OUT:C:\a.b\out.exe");
+        assert_eq!(output(&["/Fe:C:/a.b/out"]), "/OUT:C:/a.b/out.exe");
         assert_eq!(output(&["/LD", "/Fe:out"]), "/OUT:out.dll");
     }
 
