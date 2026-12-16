@@ -1,0 +1,163 @@
+// Loopback redirect listener for native and CLI OAuth 2.0 apps (RFC 8252 Section 7.3).
+
+use std.net.TcpListener
+use std.time.Duration
+
+use client.parse_callback
+use errors.OAuthError
+use types.AuthCallback
+
+priv const DEFAULT_SUCCESS_HTML: str = "<!doctype html><html><body><h1>Authorization complete</h1><p>You may close this window and return to the application.</p></body></html>"
+
+/// A one-shot HTTP loopback listener bound to `127.0.0.1` on an ephemeral port for receiving
+/// OAuth 2.0 authorization code redirects in native and CLI applications (RFC 8252 Section 7.3).
+///
+/// ```
+/// # use oauth
+/// let listener = oauth.LoopbackListener.bind("/callback").unwrap()
+/// assert(listener.port() > 0)
+/// assert(listener.redirect_uri().starts_with("http://127.0.0.1:"))
+/// assert(listener.redirect_uri().ends_with("/callback"))
+/// ```
+struct LoopbackListener {
+    listener: TcpListener,
+    bound_port: u16,
+    path: String,
+}
+
+LoopbackListener {
+    /// Binds a new loopback listener on `127.0.0.1:0` (OS-assigned ephemeral port) with the given callback `path`
+    /// (e.g. `"/callback"`).
+    ///
+    /// ```
+    /// # use oauth
+    /// let listener = oauth.LoopbackListener.bind("/cb").unwrap()
+    /// assert(listener.redirect_uri().ends_with("/cb"))
+    /// ```
+    fn bind(path: str): Result<LoopbackListener, OAuthError> {
+        let normalized = if path.starts_with("/") { path.to_string() } else { format("/{}", path) }
+        let listener = match TcpListener.bind("127.0.0.1:0") {
+            Result.Ok(l) => l,
+            Result.Err(e) => return Result.Err(OAuthError.Listener(format("bind 127.0.0.1:0: {}", e))),
+        }
+        let addr = match listener.local_addr() {
+            Result.Ok(a) => a,
+            Result.Err(e) => return Result.Err(OAuthError.Listener(format("local_addr: {}", e))),
+        }
+        Result.Ok(LoopbackListener { listener, bound_port: addr.port(), path: normalized })
+    }
+
+    /// Returns the ephemeral TCP port bound on `127.0.0.1`.
+    ///
+    /// ```
+    /// # use oauth
+    /// let listener = oauth.LoopbackListener.bind("/callback").unwrap()
+    /// assert(listener.port() > 0)
+    /// ```
+    fn port(&self): u16 {
+        self.bound_port
+    }
+
+    /// Returns the full loopback `redirect_uri`, e.g. `"http://127.0.0.1:54321/callback"`.
+    ///
+    /// ```
+    /// # use oauth
+    /// let listener = oauth.LoopbackListener.bind("/callback").unwrap()
+    /// assert_eq(listener.redirect_uri(), format("http://127.0.0.1:{}/callback", listener.port()))
+    /// ```
+    fn redirect_uri(&self): String {
+        format("http://127.0.0.1:{}{}", self.bound_port, self.path)
+    }
+
+    /// Accepts a single HTTP GET callback on the loopback socket, responds with an HTML confirmation page,
+    /// and parses and validates the `code` and `state` query parameters.
+    ///
+    /// ```
+    /// # use oauth
+    /// let listener = oauth.LoopbackListener.bind("/callback").unwrap()
+    /// assert(listener.port() > 0)
+    /// ```
+    fn wait_for_callback(
+        &self,
+        expected_state: Option<str>,
+        read_timeout: Option<Duration>,
+        success_html: Option<str>,
+    ): Result<AuthCallback, OAuthError> {
+        loop {
+            let (mut stream, _) = match self.listener.accept() {
+                Result.Ok(pair) => pair,
+                Result.Err(e) => return Result.Err(OAuthError.Listener(format("accept: {}", e))),
+            }
+            stream.set_read_timeout(read_timeout)
+            let mut raw = List<u8>.new()
+            let mut total: usize = 0
+            while total < 16384 {
+                match stream.read(&mut raw, 4096) {
+                    Result.Ok(n) => {
+                        if n == 0 {
+                            break
+                        }
+                        total = total + n
+                        match from_utf8(raw.as_slice()) {
+                            Result.Ok(s) => {
+                                if s.contains("\r\n\r\n") || s.contains("\n\n") {
+                                    break
+                                }
+                            }
+                            Result.Err(_) => {}
+                        }
+                    }
+                    Result.Err(e) => return Result.Err(OAuthError.Listener(format("read request: {}", e))),
+                }
+            }
+            let req_text = match from_utf8(raw.as_slice()) {
+                Result.Ok(s) => s,
+                Result.Err(_) => return Result.Err(OAuthError.Listener("non-UTF-8 HTTP request".to_string())),
+            }
+            let req_str = req_text.as_str()
+            let first_line = match req_str.find('\n') {
+                Option.Some(idx) => {
+                    let line = req_str[0..idx]
+                    if line.ends_with("\r") {
+                        line[0..line.len() - 1]
+                    } else {
+                        line
+                    }
+                }
+                Option.None => req_str,
+            }
+            let mut parts = List<String>.new()
+            for p in first_line.split(" ") {
+                parts.push(p.to_string())
+            }
+            if parts.len() < 2 {
+                return Result.Err(OAuthError.Listener(format("malformed HTTP request line: {}", first_line)))
+            }
+            let target = parts[1].as_str()
+            let target_path = match target.find('?') {
+                Option.Some(idx) => target[0..idx],
+                Option.None => target,
+            }
+            // Ignore browser side-requests (e.g. /favicon.ico) and keep waiting for the callback path.
+            if target_path != self.path.as_str() {
+                let not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                let _ = stream.write_all(not_found.as_bytes())
+                continue
+            }
+            let callback_res = parse_callback(target, expected_state)
+            let html = match success_html {
+                Option.Some(h) => h,
+                Option.None => DEFAULT_SUCCESS_HTML,
+            }
+            let status_line = if callback_res.is_ok() { "HTTP/1.1 200 OK" } else { "HTTP/1.1 400 Bad Request" }
+            let response = format(
+                "{}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status_line,
+                html.len(),
+                html,
+            )
+            let _ = stream.write_all(response.as_bytes())
+            return callback_res
+        }
+    }
+}

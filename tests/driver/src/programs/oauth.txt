@@ -1,0 +1,97 @@
+use std.env.args
+use std.process.exit
+
+use oauth
+use oauth.{CodeChallengeMethod, OAuthError, PkceChallenge, parse_callback, pkce_verify}
+
+fn main() {
+    let argv = args()
+    if argv.len() < 2 {
+        eprintln("usage: oauth_fixture <vectors.tsv>")
+        exit(2)
+    }
+    let text = read_to_string(argv[1].as_str()).unwrap()
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+    for raw_line in text.as_str().split("\n") {
+        let line = raw_line.trim()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let mut cols = List<String>.new()
+        for c in line.split("\t") {
+            cols.push(c.to_string())
+        }
+        if cols.len() < 4 {
+            eprintln(format("malformed row: {}", line).as_str())
+            failures = failures + 1
+            continue
+        }
+        cases = cases + 1
+        let kind = cols[0].as_str()
+        let in1 = cols[1].as_str()
+        let in2 = cols[2].as_str()
+        let expected = cols[3].as_str()
+        if kind == "pkce_s256" {
+            let ok = pkce_verify(in1, in2, CodeChallengeMethod.S256)
+            let want = expected == "ok"
+            if ok != want {
+                eprintln(format("pkce_s256 mismatch for {}", in1).as_str())
+                failures = failures + 1
+            }
+        } else if kind == "pkce_plain" {
+            let ok = pkce_verify(in1, in2, CodeChallengeMethod.Plain)
+            let want = expected == "ok"
+            if ok != want {
+                eprintln(format("pkce_plain mismatch for {}", in1).as_str())
+                failures = failures + 1
+            }
+        } else if kind == "pkce_invalid" {
+            if PkceChallenge.from_verifier(in1, CodeChallengeMethod.S256).is_ok() {
+                eprintln(format("expected pkce error for {}", in1).as_str())
+                failures = failures + 1
+            }
+        } else if kind == "callback_ok" {
+            match parse_callback(in1, Option.Some(in2)) {
+                Result.Ok(cb) => {
+                    if cb.code.as_str() != expected {
+                        eprintln(format("callback code mismatch: got {}, want {}", cb.code, expected).as_str())
+                        failures = failures + 1
+                    }
+                }
+                Result.Err(e) => {
+                    eprintln(format("callback_ok failed: {}", e).as_str())
+                    failures = failures + 1
+                }
+            }
+        } else if kind == "callback_state_err" {
+            match parse_callback(in1, Option.Some(in2)) {
+                Result.Err(OAuthError.StateMismatch { expected: _, actual: _ }) => {}
+                else => {
+                    eprintln(format("expected StateMismatch for {}", in1).as_str())
+                    failures = failures + 1
+                }
+            }
+        } else if kind == "callback_oauth_err" {
+            match parse_callback(in1, Option.None) {
+                Result.Err(OAuthError.OAuth { code, description: _, uri: _ }) => {
+                    if code.as_str() != expected {
+                        eprintln(format("oauth error code mismatch: got {}, want {}", code, expected).as_str())
+                        failures = failures + 1
+                    }
+                }
+                else => {
+                    eprintln(format("expected OAuthError.OAuth for {}", in1).as_str())
+                    failures = failures + 1
+                }
+            }
+        } else {
+            eprintln(format("unknown kind: {}", kind).as_str())
+            failures = failures + 1
+        }
+    }
+    println(format("cases={} failures={}", cases, failures).as_str())
+    if failures > 0 {
+        exit(1)
+    }
+}

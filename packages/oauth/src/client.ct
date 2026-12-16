@@ -1,0 +1,693 @@
+// OAuth 2.0 client supporting Authorization Code + PKCE, Client Credentials, Refresh Token,
+// Device Authorization Grant (RFC 8628), and Token Revocation (RFC 7009).
+
+use std.time.{Duration, Instant, sleep}
+
+use http
+use json
+use url
+
+use errors.OAuthError
+use pkce.{PkceChallenge, generate_state}
+use types.{AuthCallback, AuthorizationRequest, ClientAuth, DeviceAuthorizationResponse, TokenResponse, TokenTypeHint}
+
+/// Extracts a top-level JSON string field by `key` from `body`, ignoring unrelated fields of any JSON type.
+priv fn extract_json_string_field(body: str, key: str): Option<String> {
+    let needle = format("\"{}\"", key)
+    let bytes = body.as_bytes()
+    let mut search_from: usize = 0
+    while search_from < body.len() {
+        let rest = body[search_from..body.len()]
+        let rel = match rest.find_str(needle.as_str()) {
+            Option.Some(i) => i,
+            Option.None => return Option.None,
+        }
+        let mut i = search_from + rel + needle.len()
+        while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13) {
+            i = i + 1
+        }
+        if i < bytes.len() && bytes[i] == 58 {
+            i = i + 1
+            while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13) {
+                i = i + 1
+            }
+            if i < bytes.len() && bytes[i] == 34 {
+                let start = i
+                i = i + 1
+                let mut escaped = false
+                while i < bytes.len() {
+                    let b = bytes[i]
+                    if escaped {
+                        escaped = false
+                    } else if b == 92 {
+                        escaped = true
+                    } else if b == 34 {
+                        let quoted = body[start..i + 1]
+                        match json.from_str<String>(quoted) {
+                            Result.Ok(s) => return Option.Some(s),
+                            Result.Err(_) => return Option.None,
+                        }
+                    }
+                    i = i + 1
+                }
+            }
+        }
+        search_from = search_from + rel + needle.len()
+    }
+    Option.None
+}
+
+/// Parses an OAuth 2.0 error body if `body` is a valid RFC 6749 error JSON object,
+/// otherwise returns `OAuthError.Http` with the status code and body.
+priv fn parse_error_response(status: u16, body: str): OAuthError {
+    match extract_json_string_field(body, "error") {
+        Option.Some(code) => OAuthError.OAuth {
+            code,
+            description: extract_json_string_field(body, "error_description"),
+            uri: extract_json_string_field(body, "error_uri"),
+        },
+        Option.None => OAuthError.Http(format("HTTP {}: {}", status, body)),
+    }
+}
+
+/// Parses an OAuth 2.0 redirect callback URL (or path+query), verifying `expected_state` if provided
+/// and returning either `AuthCallback` or an `OAuthError`.
+///
+/// ```
+/// # use oauth
+/// let cb = oauth.parse_callback(
+///     "http://127.0.0.1:9000/callback?code=hello&state=s1",
+///     Option.Some("s1"),
+/// ).unwrap()
+/// assert_eq(cb.code.as_str(), "hello")
+/// assert_eq(cb.state, Option.Some("s1".to_string()))
+/// ```
+/// Joins scope names with spaces.
+priv fn join_scopes(scopes: &List<String>): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < scopes.len() {
+        if i > 0 {
+            out.push(' ')
+        }
+        out.push_str(scopes[i].as_str())
+        i = i + 1
+    }
+    out
+}
+
+fn parse_callback(callback_url: str, expected_state: Option<str>): Result<AuthCallback, OAuthError> {
+    let query = match callback_url.find('?') {
+        Option.Some(idx) => {
+            let after = callback_url[idx + 1..callback_url.len()]
+            match after.find('#') {
+                Option.Some(hash_idx) => after[0..hash_idx],
+                Option.None => after,
+            }
+        }
+        Option.None => "",
+    }
+    let pairs = url.parse_form(query)
+    let mut code: Option<String> = Option.None
+    let mut state: Option<String> = Option.None
+    let mut err_code: Option<String> = Option.None
+    let mut err_desc: Option<String> = Option.None
+    let mut err_uri: Option<String> = Option.None
+    for (k, v) in pairs.iter() {
+        if k.as_str() == "code" {
+            code = Option.Some(v.clone())
+        } else if k.as_str() == "state" {
+            state = Option.Some(v.clone())
+        } else if k.as_str() == "error" {
+            err_code = Option.Some(v.clone())
+        } else if k.as_str() == "error_description" {
+            err_desc = Option.Some(v.clone())
+        } else if k.as_str() == "error_uri" {
+            err_uri = Option.Some(v.clone())
+        }
+    }
+    match err_code {
+        Option.Some(e) => return Result.Err(OAuthError.OAuth { code: e, description: err_desc, uri: err_uri }),
+        Option.None => {}
+    }
+    match expected_state {
+        Option.Some(exp) => match state.clone() {
+            Option.Some(actual) => {
+                let matches = actual.as_str() == exp
+                if !matches {
+                    return Result.Err(
+                        OAuthError.StateMismatch { expected: exp.to_string(), actual: actual },
+                    )
+                }
+            }
+            Option.None => {
+                return Result.Err(OAuthError.StateMismatch { expected: exp.to_string(), actual: String.new() })
+            }
+        }
+        Option.None => {}
+    }
+    match code {
+        Option.Some(c) => {
+            if c.len() == 0 {
+                return Result.Err(OAuthError.InvalidResponse("callback `code` parameter is empty".to_string()))
+            }
+            Result.Ok(AuthCallback { code: c, state })
+        }
+        Option.None => Result.Err(OAuthError.InvalidResponse("callback missing `code` parameter".to_string())),
+    }
+}
+
+/// Client for OAuth 2.0 flows: Authorization Code + PKCE, Client Credentials, Refresh Token,
+/// Device Authorization (RFC 8628), and Token Revocation (RFC 7009).
+///
+/// ```
+/// # use oauth
+/// let client = oauth.OAuthClient.new("client-1", "https://auth.example.test/token")
+///     .client_secret("secret-1")
+///     .auth_url("https://auth.example.test/authorize")
+/// assert_eq(client.client_id.as_str(), "client-1")
+/// ```
+struct OAuthClient : Clone {
+    /// OAuth 2.0 client identifier.
+    client_id: String,
+    /// Optional OAuth 2.0 client secret (for confidential clients).
+    client_secret: Option<String>,
+    /// Authorization endpoint URL (required for Authorization Code flow).
+    auth_url: Option<String>,
+    /// Token endpoint URL.
+    token_url: String,
+    /// Token revocation endpoint URL (RFC 7009).
+    revocation_url: Option<String>,
+    /// Device authorization endpoint URL (RFC 8628).
+    device_auth_url: Option<String>,
+    /// Redirect URI registered for Authorization Code flow.
+    redirect_uri: Option<String>,
+    /// How client credentials are sent to the token, revocation, and device endpoints.
+    auth_method: ClientAuth,
+    /// Extra query parameters appended to authorization URLs (e.g. `prompt`, `access_type`, `audience`).
+    extra_auth_params: List<(String, String)>,
+    /// Extra form parameters appended to token endpoint requests (e.g. `audience`, `resource`).
+    extra_token_params: List<(String, String)>,
+    /// Underlying HTTP client.
+    http: http.Client,
+}
+
+OAuthClient {
+    /// Creates a new `OAuthClient` with the given `client_id` and `token_url`.
+    /// Defaults to `ClientAuth.Post` (switches to `ClientAuth.Basic` if `client_secret` is set).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    /// assert_eq(client.token_url.as_str(), "https://auth.example.test/token")
+    /// ```
+    fn new(client_id: str, token_url: str): OAuthClient {
+        OAuthClient {
+            client_id: client_id.to_string(),
+            client_secret: Option.None,
+            auth_url: Option.None,
+            token_url: token_url.to_string(),
+            revocation_url: Option.None,
+            device_auth_url: Option.None,
+            redirect_uri: Option.None,
+            auth_method: ClientAuth.Post,
+            extra_auth_params: List<(String, String)>.new(),
+            extra_token_params: List<(String, String)>.new(),
+            http: http.Client.new(),
+        }
+    }
+
+    /// Sets the client secret and defaults `auth_method` to `ClientAuth.Basic`.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token").client_secret("s3cr3t")
+    /// assert_eq(client.auth_method, oauth.ClientAuth.Basic)
+    /// ```
+    fn client_secret(self, secret: str): OAuthClient {
+        let mut c = self
+        c.client_secret = Option.Some(secret.to_string())
+        c.auth_method = ClientAuth.Basic
+        c
+    }
+
+    /// Sets the authorization endpoint URL.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .auth_url("https://auth.example.test/authorize")
+    /// assert(client.auth_url.is_some())
+    /// ```
+    fn auth_url(self, endpoint: str): OAuthClient {
+        let mut c = self
+        c.auth_url = Option.Some(endpoint.to_string())
+        c
+    }
+
+    /// Sets the RFC 7009 token revocation endpoint URL.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .revocation_url("https://auth.example.test/revoke")
+    /// assert(client.revocation_url.is_some())
+    /// ```
+    fn revocation_url(self, endpoint: str): OAuthClient {
+        let mut c = self
+        c.revocation_url = Option.Some(endpoint.to_string())
+        c
+    }
+
+    /// Sets the RFC 8628 device authorization endpoint URL.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .device_auth_url("https://auth.example.test/device")
+    /// assert(client.device_auth_url.is_some())
+    /// ```
+    fn device_auth_url(self, endpoint: str): OAuthClient {
+        let mut c = self
+        c.device_auth_url = Option.Some(endpoint.to_string())
+        c
+    }
+
+    /// Sets the redirect URI for Authorization Code flows.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .redirect_uri("http://127.0.0.1:8080/callback")
+    /// assert(client.redirect_uri.is_some())
+    /// ```
+    fn redirect_uri(self, uri: str): OAuthClient {
+        let mut c = self
+        c.redirect_uri = Option.Some(uri.to_string())
+        c
+    }
+
+    /// Overrides the client authentication method (`Basic`, `Post`, or `None`).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .auth_method(oauth.ClientAuth.Post)
+    /// assert_eq(client.auth_method, oauth.ClientAuth.Post)
+    /// ```
+    fn auth_method(self, method: ClientAuth): OAuthClient {
+        let mut c = self
+        c.auth_method = method
+        c
+    }
+
+    /// Replaces the underlying `http.Client` (for custom timeouts, TLS trust stores, etc.).
+    ///
+    /// ```
+    /// # use oauth
+    /// # use http
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .http_client(http.Client.new())
+    /// assert_eq(client.client_id.as_str(), "app")
+    /// ```
+    fn http_client(self, client: http.Client): OAuthClient {
+        let mut c = self
+        c.http = client
+        c
+    }
+
+    /// Appends an extra query parameter to authorization URLs (e.g. `prompt=consent`, `access_type=offline`).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .auth_url("https://auth.example.test/authorize")
+    ///     .extra_auth_param("prompt", "consent")
+    /// let req = client.authorize_url(&List<String>.new(), false).unwrap()
+    /// assert(req.url.contains("prompt=consent"))
+    /// ```
+    fn extra_auth_param(self, key: str, value: str): OAuthClient {
+        let mut c = self
+        c.extra_auth_params.push((key.to_string(), value.to_string()))
+        c
+    }
+
+    /// Appends an extra form parameter to token endpoint requests (e.g. `audience`, `resource`).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .extra_token_param("audience", "https://api.example.test")
+    /// assert_eq(client.extra_token_params.len(), 1)
+    /// ```
+    fn extra_token_param(self, key: str, value: str): OAuthClient {
+        let mut c = self
+        c.extra_token_params.push((key.to_string(), value.to_string()))
+        c
+    }
+
+    /// Builds an Authorization Code URL with a random `state` and optional `S256` PKCE challenge.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .auth_url("https://auth.example.test/authorize")
+    ///     .redirect_uri("http://127.0.0.1:8080/callback")
+    /// let req = client.authorize_url(&List<String>.from(["openid".to_string()]), true).unwrap()
+    /// assert(req.url.contains("response_type=code"))
+    /// assert(req.pkce.is_some())
+    /// ```
+    fn authorize_url(&self, scopes: &List<String>, use_pkce: bool): Result<AuthorizationRequest, OAuthError> {
+        self.authorize_url_with_options(scopes, use_pkce, Option.None, Option.None)
+    }
+
+    /// Builds an Authorization Code URL with optional PKCE, OIDC `nonce`, and custom `state`.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "https://auth.example.test/token")
+    ///     .auth_url("https://auth.example.test/authorize")
+    /// let req = client.authorize_url_with_options(
+    ///     &List<String>.from(["openid".to_string()]),
+    ///     true,
+    ///     Option.Some("nonce-1"),
+    ///     Option.Some("state-1"),
+    /// ).unwrap()
+    /// assert_eq(req.state.as_str(), "state-1")
+    /// assert(req.url.contains("nonce=nonce-1"))
+    /// ```
+    fn authorize_url_with_options(
+        &self,
+        scopes: &List<String>,
+        use_pkce: bool,
+        nonce: Option<str>,
+        custom_state: Option<str>,
+    ): Result<AuthorizationRequest, OAuthError> {
+        let base = match self.auth_url.clone() {
+            Option.Some(u) => u,
+            Option.None => return Result.Err(OAuthError.InvalidUrl("auth_url is not configured".to_string())),
+        }
+        let state = match custom_state {
+            Option.Some(s) => s.to_string(),
+            Option.None => generate_state(),
+        }
+        let mut params = List<(String, String)>.new()
+        params.push(("response_type".to_string(), "code".to_string()))
+        params.push(("client_id".to_string(), self.client_id.clone()))
+        match self.redirect_uri.clone() {
+            Option.Some(uri) => params.push(("redirect_uri".to_string(), uri)),
+            Option.None => {}
+        }
+        if scopes.len() > 0 {
+            params.push(("scope".to_string(), join_scopes(scopes)))
+        }
+        params.push(("state".to_string(), state.clone()))
+        let pkce = if use_pkce {
+            let p = PkceChallenge.generate()
+            params.push(("code_challenge".to_string(), p.challenge.clone()))
+            params.push(("code_challenge_method".to_string(), p.method.as_str().to_string()))
+            Option.Some(p)
+        } else {
+            Option.None
+        }
+        let nonce_owned = match nonce {
+            Option.Some(n) => {
+                params.push(("nonce".to_string(), n.to_string()))
+                Option.Some(n.to_string())
+            }
+            Option.None => Option.None,
+        }
+        for (k, v) in self.extra_auth_params.iter() {
+            params.push((k.clone(), v.clone()))
+        }
+        let qs = url.serialize_form(&params)
+        let sep = if base.contains("?") { "&" } else { "?" }
+        let full_url = format("{}{}{}", base, sep, qs)
+        Result.Ok(AuthorizationRequest { url: full_url, state, pkce, nonce: nonce_owned })
+    }
+
+    /// Sends a form-encoded POST request with configured client authentication.
+    priv fn post_form(&self, endpoint: str, params: &mut List<(String, String)>): Result<(u16, String), OAuthError> {
+        let mut req = match http.Request.post(endpoint) {
+            Result.Ok(r) => r,
+            Result.Err(e) => return Result.Err(OAuthError.InvalidUrl(format("{}", e))),
+        }
+        req = req.header("Content-Type", "application/x-www-form-urlencoded").header("Accept", "application/json")
+        match self.auth_method {
+            ClientAuth.Basic => {
+                let secret = match self.client_secret.clone() {
+                    Option.Some(s) => s,
+                    Option.None => String.new(),
+                }
+                // RFC 6749 Section 2.3.1: form-encode client_id and client_secret before base64.
+                let enc_id = form_encode(self.client_id.as_str())
+                let enc_secret = form_encode(secret.as_str())
+                let creds = format("{}:{}", enc_id, enc_secret)
+                let encoded = base64_encode(creds.as_bytes())
+                req = req.header("Authorization", format("Basic {}", encoded).as_str())
+            }
+            ClientAuth.Post => {
+                params.push(("client_id".to_string(), self.client_id.clone()))
+                match self.client_secret.clone() {
+                    Option.Some(s) => params.push(("client_secret".to_string(), s)),
+                    Option.None => {}
+                }
+            }
+            ClientAuth.None => { params.push(("client_id".to_string(), self.client_id.clone())) }
+        }
+        for (k, v) in self.extra_token_params.iter() {
+            params.push((k.clone(), v.clone()))
+        }
+        let body = url.serialize_form(&*params)
+        req = req.body_text(body.as_str())
+        let mut resp = match self.http.send(&req) {
+            Result.Ok(r) => r,
+            Result.Err(e) => return Result.Err(OAuthError.Http(format("{}", e))),
+        }
+        let status = resp.status
+        let text = match resp.text() {
+            Result.Ok(t) => t,
+            Result.Err(e) => return Result.Err(OAuthError.Http(format("{}", e))),
+        }
+        Result.Ok((status, text))
+    }
+
+    /// Exchanges an authorization `code` (and optional PKCE `verifier`) for tokens.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "http://127.0.0.1:1/token")
+    /// assert(client.exchange_code("code", Option.None).is_err())
+    /// ```
+    fn exchange_code(&self, code: str, pkce_verifier: Option<str>): Result<TokenResponse, OAuthError> {
+        let mut params = List<(String, String)>.new()
+        params.push(("grant_type".to_string(), "authorization_code".to_string()))
+        params.push(("code".to_string(), code.to_string()))
+        match self.redirect_uri.clone() {
+            Option.Some(uri) => params.push(("redirect_uri".to_string(), uri)),
+            Option.None => {}
+        }
+        match pkce_verifier {
+            Option.Some(v) => params.push(("code_verifier".to_string(), v.to_string())),
+            Option.None => {}
+        }
+        let (status, text) = self.post_form(self.token_url.as_str(), &mut params)?
+        if status < 200 || status >= 300 {
+            return Result.Err(parse_error_response(status, text.as_str()))
+        }
+        match json.from_str<TokenResponse>(text.as_str()) {
+            Result.Ok(tok) => Result.Ok(tok),
+            Result.Err(e) => Result.Err(OAuthError.InvalidResponse(format("invalid token response: {}", e))),
+        }
+    }
+
+    /// Requests an access token using the Client Credentials grant (RFC 6749 Section 4.4).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("svc", "http://127.0.0.1:1/token").client_secret("sec")
+    /// assert(client.client_credentials(&List<String>.new()).is_err())
+    /// ```
+    fn client_credentials(&self, scopes: &List<String>): Result<TokenResponse, OAuthError> {
+        let mut params = List<(String, String)>.new()
+        params.push(("grant_type".to_string(), "client_credentials".to_string()))
+        if scopes.len() > 0 {
+            params.push(("scope".to_string(), join_scopes(scopes)))
+        }
+        let (status, text) = self.post_form(self.token_url.as_str(), &mut params)?
+        if status < 200 || status >= 300 {
+            return Result.Err(parse_error_response(status, text.as_str()))
+        }
+        match json.from_str<TokenResponse>(text.as_str()) {
+            Result.Ok(tok) => Result.Ok(tok),
+            Result.Err(e) => Result.Err(OAuthError.InvalidResponse(format("invalid token response: {}", e))),
+        }
+    }
+
+    /// Refreshes an access token using a `refresh_token` (RFC 6749 Section 6).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "http://127.0.0.1:1/token")
+    /// assert(client.refresh_token("rt-1", &List<String>.new()).is_err())
+    /// ```
+    fn refresh_token(&self, refresh_token: str, scopes: &List<String>): Result<TokenResponse, OAuthError> {
+        let mut params = List<(String, String)>.new()
+        params.push(("grant_type".to_string(), "refresh_token".to_string()))
+        params.push(("refresh_token".to_string(), refresh_token.to_string()))
+        if scopes.len() > 0 {
+            params.push(("scope".to_string(), join_scopes(scopes)))
+        }
+        let (status, text) = self.post_form(self.token_url.as_str(), &mut params)?
+        if status < 200 || status >= 300 {
+            return Result.Err(parse_error_response(status, text.as_str()))
+        }
+        match json.from_str<TokenResponse>(text.as_str()) {
+            Result.Ok(tok) => Result.Ok(tok),
+            Result.Err(e) => Result.Err(OAuthError.InvalidResponse(format("invalid token response: {}", e))),
+        }
+    }
+
+    /// Starts a Device Authorization Grant (RFC 8628 Section 3.1).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("cli", "http://127.0.0.1:1/token")
+    ///     .device_auth_url("http://127.0.0.1:1/device")
+    /// assert(client.device_authorize(&List<String>.new()).is_err())
+    /// ```
+    fn device_authorize(&self, scopes: &List<String>): Result<DeviceAuthorizationResponse, OAuthError> {
+        let endpoint = match self.device_auth_url.clone() {
+            Option.Some(u) => u,
+            Option.None => return Result.Err(OAuthError.InvalidUrl("device_auth_url is not configured".to_string())),
+        }
+        let mut params = List<(String, String)>.new()
+        if scopes.len() > 0 {
+            params.push(("scope".to_string(), join_scopes(scopes)))
+        }
+        let (status, text) = self.post_form(endpoint.as_str(), &mut params)?
+        if status < 200 || status >= 300 {
+            return Result.Err(parse_error_response(status, text.as_str()))
+        }
+        match json.from_str<DeviceAuthorizationResponse>(text.as_str()) {
+            Result.Ok(dev) => Result.Ok(dev),
+            Result.Err(e) => {
+                Result.Err(OAuthError.InvalidResponse(format("invalid device authorization response: {}", e)))
+            }
+        }
+    }
+
+    /// Performs a single poll of the token endpoint for a Device Authorization Grant (RFC 8628 Section 3.4).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("cli", "http://127.0.0.1:1/token")
+    /// assert(client.device_poll_once("dc-1").is_err())
+    /// ```
+    fn device_poll_once(&self, device_code: str): Result<TokenResponse, OAuthError> {
+        let mut params = List<(String, String)>.new()
+        params.push(("grant_type".to_string(), "urn:ietf:params:oauth:grant-type:device_code".to_string()))
+        params.push(("device_code".to_string(), device_code.to_string()))
+        let (status, text) = self.post_form(self.token_url.as_str(), &mut params)?
+        if status < 200 || status >= 300 {
+            return Result.Err(parse_error_response(status, text.as_str()))
+        }
+        match json.from_str<TokenResponse>(text.as_str()) {
+            Result.Ok(tok) => Result.Ok(tok),
+            Result.Err(e) => Result.Err(OAuthError.InvalidResponse(format("invalid token response: {}", e))),
+        }
+    }
+
+    /// Polls the token endpoint until the user completes or denies device authorization (RFC 8628 Section 3.5).
+    /// Handles `authorization_pending` and `slow_down` automatically. Pass `poll_interval_ms` to override the
+    /// default polling interval (useful in tests).
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("cli", "http://127.0.0.1:1/token")
+    /// let dev = oauth.DeviceAuthorizationResponse {
+    ///     device_code: "dc".to_string(),
+    ///     user_code: "ABCD".to_string(),
+    ///     verification_uri: "http://127.0.0.1:1/verify".to_string(),
+    ///     verification_uri_complete: Option.None,
+    ///     expires_in: 60,
+    ///     interval: Option.Some(1),
+    /// }
+    /// assert(client.device_poll(&dev, Option.Some(10)).is_err())
+    /// ```
+    fn device_poll(
+        &self,
+        device: &DeviceAuthorizationResponse,
+        poll_interval_ms: Option<u64>,
+    ): Result<TokenResponse, OAuthError> {
+        let mut wait_ms: u64 = match poll_interval_ms {
+            Option.Some(ms) => ms,
+            Option.None => match device.interval {
+                Option.Some(secs) => if secs > 0 { (secs as u64) * 1000 } else { 5000 }
+                Option.None => 5000,
+            }
+        }
+        let slow_down_step: u64 = match poll_interval_ms {
+            Option.Some(ms) => ms,
+            Option.None => 5000,
+        }
+        let started = Instant.now()
+        loop {
+            if device.expires_in > 0 && started.elapsed() >= Duration.from_secs(device.expires_in as u64) {
+                return Result.Err(
+                    OAuthError.OAuth {
+                        code: "expired_token".to_string(),
+                        description: Option.Some("device code expired".to_string()),
+                        uri: Option.None,
+                    },
+                )
+            }
+            match self.device_poll_once(device.device_code.as_str()) {
+                Result.Ok(tok) => return Result.Ok(tok),
+                Result.Err(OAuthError.OAuth { code, description, uri }) => {
+                    let is_pending = code.as_str() == "authorization_pending"
+                    let is_slow_down = code.as_str() == "slow_down"
+                    if is_pending {
+                        if wait_ms > 0 {
+                            sleep(Duration.from_millis(wait_ms))
+                        }
+                    } else if is_slow_down {
+                        wait_ms = wait_ms + slow_down_step
+                        if wait_ms > 0 {
+                            sleep(Duration.from_millis(wait_ms))
+                        }
+                    } else {
+                        return Result.Err(OAuthError.OAuth { code, description, uri })
+                    }
+                }
+                Result.Err(e) => return Result.Err(e),
+            }
+        }
+    }
+
+    /// Revokes an access or refresh token at the RFC 7009 revocation endpoint.
+    ///
+    /// ```
+    /// # use oauth
+    /// let client = oauth.OAuthClient.new("app", "http://127.0.0.1:1/token")
+    ///     .revocation_url("http://127.0.0.1:1/revoke")
+    /// assert(client.revoke_token("tok", Option.Some(oauth.TokenTypeHint.AccessToken)).is_err())
+    /// ```
+    fn revoke_token(&self, token: str, hint: Option<TokenTypeHint>): Result<(), OAuthError> {
+        let endpoint = match self.revocation_url.clone() {
+            Option.Some(u) => u,
+            Option.None => return Result.Err(OAuthError.InvalidUrl("revocation_url is not configured".to_string())),
+        }
+        let mut params = List<(String, String)>.new()
+        params.push(("token".to_string(), token.to_string()))
+        match hint {
+            Option.Some(h) => params.push(("token_type_hint".to_string(), h.as_str().to_string())),
+            Option.None => {}
+        }
+        let (status, text) = self.post_form(endpoint.as_str(), &mut params)?
+        if status < 200 || status >= 300 {
+            return Result.Err(parse_error_response(status, text.as_str()))
+        }
+        Result.Ok(())
+    }
+}

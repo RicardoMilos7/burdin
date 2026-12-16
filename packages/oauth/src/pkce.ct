@@ -1,0 +1,152 @@
+// PKCE (RFC 7636) code verifier/challenge generation and verification, plus random state/nonce helpers.
+
+use crypto.{random_bytes, sha256}
+
+use errors.OAuthError
+
+/// PKCE code challenge transformation method (RFC 7636 Section 4.2).
+///
+/// ```
+/// # use oauth
+/// assert_eq(oauth.CodeChallengeMethod.S256.as_str(), "S256")
+/// assert_eq(oauth.CodeChallengeMethod.Plain.as_str(), "plain")
+/// ```
+enum CodeChallengeMethod : Copy, Clone, Eq, Debug {
+    /// `BASE64URL(SHA256(ASCII(code_verifier)))` (recommended).
+    S256,
+    /// `code_challenge == code_verifier`.
+    Plain,
+}
+
+CodeChallengeMethod {
+    /// Returns the wire parameter value (`"S256"` or `"plain"`).
+    ///
+    /// ```
+    /// # use oauth
+    /// assert_eq(oauth.CodeChallengeMethod.S256.as_str(), "S256")
+    /// ```
+    fn as_str(self): str {
+        match self {
+            CodeChallengeMethod.S256 => "S256",
+            CodeChallengeMethod.Plain => "plain",
+        }
+    }
+}
+
+/// A PKCE code verifier and its derived code challenge (RFC 7636).
+///
+/// ```
+/// # use oauth
+/// let pkce = oauth.PkceChallenge.generate()
+/// assert_eq(pkce.method, oauth.CodeChallengeMethod.S256)
+/// assert(oauth.pkce_verify(pkce.verifier.as_str(), pkce.challenge.as_str(), pkce.method))
+/// ```
+struct PkceChallenge : Clone, Eq, Debug {
+    /// High-entropy cryptographic random string (43-128 unreserved ASCII characters).
+    verifier: String,
+    /// Derived challenge sent in the authorization request.
+    challenge: String,
+    /// Challenge transformation method.
+    method: CodeChallengeMethod,
+}
+
+priv fn is_unreserved_pkce_byte(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126
+}
+
+priv fn validate_verifier(verifier: str): Result<(), OAuthError> {
+    let bytes = verifier.as_bytes()
+    if bytes.len() < 43 || bytes.len() > 128 {
+        return Result.Err(
+            OAuthError.Pkce(
+                format("code_verifier length must be between 43 and 128 characters, got {}", bytes.len()),
+            ),
+        )
+    }
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if !is_unreserved_pkce_byte(bytes[i]) {
+            return Result.Err(OAuthError.Pkce("code_verifier contains non-unreserved ASCII character".to_string()))
+        }
+        i = i + 1
+    }
+    Result.Ok(())
+}
+
+PkceChallenge {
+    /// Generates a fresh 32-byte cryptographically random PKCE verifier and its `S256` challenge.
+    ///
+    /// ```
+    /// # use oauth
+    /// let pkce = oauth.PkceChallenge.generate()
+    /// assert_eq(pkce.verifier.len(), 43)
+    /// assert_eq(pkce.challenge.len(), 43)
+    /// ```
+    fn generate(): PkceChallenge {
+        let raw = random_bytes(32)
+        let verifier = base64_url_encode(raw.as_slice())
+        let digest = sha256(verifier.as_bytes())
+        let challenge = base64_url_encode(digest.as_slice())
+        PkceChallenge { verifier, challenge, method: CodeChallengeMethod.S256 }
+    }
+
+    /// Derives a `PkceChallenge` from an existing RFC 7636 code verifier.
+    ///
+    /// ```
+    /// # use oauth
+    /// let v = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    /// let pkce = oauth.PkceChallenge.from_verifier(v, oauth.CodeChallengeMethod.S256).unwrap()
+    /// assert_eq(pkce.challenge.as_str(), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    /// ```
+    fn from_verifier(verifier: str, method: CodeChallengeMethod): Result<PkceChallenge, OAuthError> {
+        validate_verifier(verifier)?
+        let challenge = match method {
+            CodeChallengeMethod.S256 => {
+                let digest = sha256(verifier.as_bytes())
+                base64_url_encode(digest.as_slice())
+            }
+            CodeChallengeMethod.Plain => verifier.to_string(),
+        }
+        Result.Ok(PkceChallenge { verifier: verifier.to_string(), challenge, method })
+    }
+}
+
+/// Verifies that `verifier` matches `challenge` under `method`.
+///
+/// ```
+/// # use oauth
+/// let v = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+/// let c = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+/// assert(oauth.pkce_verify(v, c, oauth.CodeChallengeMethod.S256))
+/// assert(!oauth.pkce_verify(v, "wrong", oauth.CodeChallengeMethod.S256))
+/// ```
+fn pkce_verify(verifier: str, challenge: str, method: CodeChallengeMethod): bool {
+    match PkceChallenge.from_verifier(verifier, method) {
+        Result.Ok(derived) => derived.challenge.as_str() == challenge,
+        Result.Err(_) => false,
+    }
+}
+
+/// Generates a cryptographically random 32-byte URL-safe `state` token (43 base64url characters).
+///
+/// ```
+/// # use oauth
+/// let s = oauth.generate_state()
+/// assert_eq(s.len(), 43)
+/// ```
+fn generate_state(): String {
+    let raw = random_bytes(32)
+    base64_url_encode(raw.as_slice())
+}
+
+/// Generates a cryptographically random 32-byte URL-safe OIDC `nonce` token (43 base64url characters).
+///
+/// ```
+/// # use oauth
+/// let n = oauth.generate_nonce()
+/// assert_eq(n.len(), 43)
+/// ```
+fn generate_nonce(): String {
+    let raw = random_bytes(32)
+    base64_url_encode(raw.as_slice())
+}

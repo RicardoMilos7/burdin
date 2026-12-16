@@ -73,6 +73,10 @@ Official packages today:
   JWT claims validation (`exp`, `nbf`, `iat` with leeway, `iss`, `aud`, `sub`, custom claims), `alg: none` and
   algorithm-confusion rejection by default, and compact JWE (`dir`, `A128/192/256KW`, `A128/192/256GCM`,
   `A128CBC-HS256`, `A256CBC-HS512`) (issue #558; `packages/jwt/README.md`, `spec/jwt.md`).
+- `oauth` — OAuth 2.0 and OpenID Connect 1.0 client (RFC 6749, RFC 7009, RFC 7636, RFC 8252, RFC 8628): Authorization
+  Code with PKCE, Client Credentials, Refresh Token, Device Authorization Grant, Token Revocation, OIDC Discovery,
+  JWKS-backed ID token validation via `jwt`, UserInfo endpoint, and a loopback redirect listener for native/CLI apps
+  (issue #557; `packages/oauth/README.md`, `spec/oauth.md`).
 - `bincode` — compact, fast, non-self-describing binary serialization (varint and fixed-width integers, endianness,
   safety limits, and trailing optional fields) on the serialization framework (issue #540; `packages/bincode/README.md`).
 - `msgpack` — MessagePack reader and writer on the serialization framework: all MessagePack types including `ext` and
