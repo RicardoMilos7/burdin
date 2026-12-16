@@ -480,6 +480,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 values.push(nptr.into());
                 values.push(nlen.into());
                 values.extend(modes);
+                for (i, int_ty) in
+                    [(8, carrot_tir::IntTy::I32), (9, carrot_tir::IntTy::Usize), (10, carrot_tir::IntTy::I32)]
+                {
+                    let value = self.expr_mode(&args[i], Mode::Use)?;
+                    values.push(self.need_int(value, &Ty::Int(int_ty)).into());
+                }
                 values.push(raw.into());
                 let call = self.builder.build_call(self.rt.process_spawn, &values, "").map_err(llvm_err)?;
                 let status =
@@ -527,6 +533,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
                 self.builder.position_at_end(end);
                 return self.finish_result(rt, slot, ty);
+            }
+            Builtin::ProcessPipe => {
+                let ptr = self.expr_mode(&args[0], Mode::Use)?;
+                let ptr = self.need(ptr, &args[0].ty).into_pointer_value();
+                let call = self.builder.build_call(self.rt.process_pipe, &[ptr.into()], "pipe").map_err(llvm_err)?;
+                return Ok(call.try_as_basic_value().basic());
+            }
+            Builtin::ProcessFork => {
+                let call = self.builder.build_call(self.rt.process_fork, &[], "fork").map_err(llvm_err)?;
+                return Ok(call.try_as_basic_value().basic());
             }
             Builtin::ProcessWait => {
                 let pid = self.expr_mode(&args[0], Mode::Use)?;

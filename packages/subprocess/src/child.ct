@@ -1,0 +1,457 @@
+use std.io.{IoError, IoErrorKind}
+use std.option.take
+use std.process.{Command, spawn_native}
+use std.target.{Os, os}
+use std.time.Duration
+
+use native.{Deadline, Endpoint, after, operation_error, pause, read, read_now, timed_out, write}
+use unix
+use windows
+
+/// The outcome of a child process. A Unix signal has no exit code.
+///
+/// ```
+/// let result = subprocess.ExitStatus { code: Option.Some(0), signal: Option.None }
+/// assert(result.success())
+/// ```
+struct ExitStatus : Copy, Clone, Eq, Debug {
+    code: Option<i32>,
+    signal: Option<i32>,
+}
+
+ExitStatus {
+    /// Whether the child exited with code zero.
+    ///
+    /// ```
+    /// let result = subprocess.ExitStatus { code: Option.Some(2), signal: Option.None }
+    /// assert(!result.success())
+    /// ```
+    fn success(&self): bool {
+        self.code == Option.Some(0)
+    }
+}
+
+/// Captured standard output and error as bytes, with the child's status.
+///
+/// ```
+/// let output = subprocess.Output {
+///     status: subprocess.ExitStatus { code: Option.Some(0), signal: Option.None },
+///     stdout: List<u8>.new(),
+///     stderr: List<u8>.new(),
+/// }
+/// assert(output.stdout.is_empty())
+/// ```
+struct Output {
+    status: ExitStatus,
+    stdout: List<u8>,
+    stderr: List<u8>,
+}
+
+/// An owned child output endpoint. Dropping it closes the endpoint.
+///
+/// ```
+/// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+/// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+/// cmd.arg("echo hello")
+/// cmd.stdout(subprocess.Stdio.Pipe)
+/// let mut child = cmd.spawn().unwrap()
+/// let _reader = child.stdout().unwrap()
+/// assert(child.wait().unwrap().success())
+/// ```
+struct PipeReader {
+    priv endpoint: Endpoint,
+}
+
+PipeReader {
+    /// Appends up to `max` bytes, returning zero at EOF or for a zero-length read.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("echo hello")
+    /// cmd.stdout(subprocess.Stdio.Pipe)
+    /// let mut child = cmd.spawn().unwrap()
+    /// let mut reader = child.stdout().unwrap()
+    /// let mut bytes = List<u8>.new()
+    /// assert(reader.read(&mut bytes, 128, time.Duration.from_secs(10)).unwrap() > 0)
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn read(&mut self, out: &mut List<u8>, max: usize, timeout: Duration): Result<usize, IoError> {
+        read(self.endpoint.raw, &mut *out, max, false, Option.Some(after(timeout)))
+    }
+}
+
+/// An owned child input endpoint. Drop it to send EOF.
+///
+/// ```
+/// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+/// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+/// cmd.arg("exit 0")
+/// cmd.stdin(subprocess.Stdio.Pipe)
+/// let mut child = cmd.spawn().unwrap()
+/// let _writer = child.stdin().unwrap()
+/// assert(child.wait().unwrap().success())
+/// ```
+struct PipeWriter {
+    priv endpoint: Endpoint,
+}
+
+PipeWriter {
+    /// Writes all the bytes. This can block while the child consumes input.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let mut cmd = subprocess.Command.new("cat")
+    ///     cmd.stdin(subprocess.Stdio.Pipe)
+    ///     cmd.stdout(subprocess.Stdio.Null)
+    ///     let mut child = cmd.spawn().unwrap()
+    ///     {
+    ///         let mut writer = child.stdin().unwrap()
+    ///         writer.write("hello\n".as_bytes()).unwrap()
+    ///     }
+    ///     assert(child.wait().unwrap().success())
+    /// }
+    /// ```
+    fn write(&mut self, data: [u8]): Result<(), IoError> {
+        write(self.endpoint.raw, data)
+    }
+}
+
+/// A running or reaped child. Dropping an unfinished child terminates its group
+/// or job and reaps it. Take or capture piped output before waiting for a child
+/// that might fill that pipe.
+///
+/// ```
+/// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+/// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+/// cmd.arg("exit 0")
+/// let mut child = cmd.spawn().unwrap()
+/// assert(child.id() > 0)
+/// assert(child.wait().unwrap().success())
+/// ```
+struct Child {
+    priv pid: i32,
+    priv handle: usize,
+    priv job: Option<windows.Job>,
+    priv record: Option<ExitStatus>,
+    priv input: Option<Endpoint>,
+    priv output: Option<Endpoint>,
+    priv errors: Option<Endpoint>,
+}
+
+Child {
+    /// Returns the child's process ID.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 0")
+    /// let mut child = cmd.spawn().unwrap()
+    /// assert(child.id() > 0)
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn id(&self): i32 {
+        self.pid
+    }
+
+    /// Takes the piped input, if present. Its owner closes it by dropping it.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 0")
+    /// cmd.stdin(subprocess.Stdio.Pipe)
+    /// let mut child = cmd.spawn().unwrap()
+    /// assert(child.stdin().is_some())
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn stdin(&mut self): Option<PipeWriter> {
+        match self.input.take() {
+            Option.Some(endpoint) => Option.Some(PipeWriter { endpoint: endpoint }),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Takes the piped standard output, if present.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 0")
+    /// cmd.stdout(subprocess.Stdio.Pipe)
+    /// let mut child = cmd.spawn().unwrap()
+    /// assert(child.stdout().is_some())
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn stdout(&mut self): Option<PipeReader> {
+        reader(self.output.take())
+    }
+
+    /// Takes the piped standard error, if present.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 0")
+    /// cmd.stderr(subprocess.Stdio.Pipe)
+    /// let mut child = cmd.spawn().unwrap()
+    /// assert(child.stderr().is_some())
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn stderr(&mut self): Option<PipeReader> {
+        reader(self.errors.take())
+    }
+
+    /// Checks for completion without waiting. Completed statuses can be read again.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 0")
+    /// let mut child = cmd.spawn().unwrap()
+    /// let status = child.wait().unwrap()
+    /// assert(child.try_wait().unwrap() == Option.Some(status))
+    /// ```
+    fn try_wait(&mut self): Result<Option<ExitStatus>, IoError> {
+        if self.record.is_some() {
+            return Result.Ok(self.record)
+        }
+        let result = if os == Os.Windows { windows.wait(self.handle)? } else { unix.wait(self.pid)? }
+        if let Option.Some(raw) = result {
+            self.record = Option.Some(
+                if raw < 0 {
+                    ExitStatus { code: Option.None, signal: Option.Some(-raw as i32) }
+                } else {
+                    ExitStatus { code: Option.Some(raw as i32), signal: Option.None }
+                },
+            )
+        }
+        Result.Ok(self.record)
+    }
+
+    /// Closes still-owned stdin and waits for the child's status, parking a task
+    /// between completion checks.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 4")
+    /// let mut child = cmd.spawn().unwrap()
+    /// assert(child.wait().unwrap().code == Option.Some(4))
+    /// ```
+    fn wait(&mut self): Result<ExitStatus, IoError> {
+        self.wait_until(Option.None)
+    }
+
+    /// Waits until the monotonic deadline. On timeout, kills the group or job, reaps
+    /// the direct child and returns a timed-out error.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 0")
+    /// let mut child = cmd.spawn().unwrap()
+    /// assert(child.wait_timeout(time.Duration.from_secs(10)).unwrap().success())
+    /// ```
+    fn wait_timeout(&mut self, timeout: Duration): Result<ExitStatus, IoError> {
+        self.wait_until(Option.Some(after(timeout)))
+    }
+
+    /// Drains the remaining piped stdout and stderr together and waits using one
+    /// deadline. Streams redirected elsewhere or already taken produce empty lists.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("echo hello")
+    /// cmd.stdout(subprocess.Stdio.Pipe)
+    /// let mut child = cmd.spawn().unwrap()
+    /// assert(child.capture(time.Duration.from_secs(10)).unwrap().stdout.len() >= 5)
+    /// ```
+    fn capture(&mut self, timeout: Duration): Result<Output, IoError> {
+        drop_input(self.input.take())
+        let limit = after(timeout)
+        let deadline = Option.Some(limit)
+        let mut output = self.output.take()
+        let mut errors = self.errors.take()
+        let mut stdout = List<u8>.new()
+        let mut stderr = List<u8>.new()
+        while output.is_some() || errors.is_some() {
+            let got_output = drain(&mut output, &mut stdout)?
+            let got_errors = drain(&mut errors, &mut stderr)?
+            if (output.is_some() || errors.is_some()) && limit.start.elapsed().as_nanos() >= limit.nanos {
+                return Result.Err(self.expire("capture child output")?)
+            }
+            if !got_output && !got_errors && (output.is_some() || errors.is_some()) && !pause(deadline) {
+                return Result.Err(self.expire("capture child output")?)
+            }
+        }
+        let status = self.wait_until(deadline)?
+        Result.Ok(Output { status: status, stdout: stdout, stderr: stderr })
+    }
+
+    /// Sends a signal to the Unix process group. On Windows use `interrupt` for Ctrl+Break
+    /// or `kill` for termination.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let mut cmd = subprocess.Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("sleep 30")
+    ///     let mut child = cmd.spawn().unwrap()
+    ///     child.signal(15).unwrap()
+    ///     assert(child.wait().unwrap().signal == Option.Some(15))
+    /// }
+    /// ```
+    fn signal(&self, number: i32): Result<(), IoError> {
+        if os == Os.Windows {
+            return Result.Err(operation_error("signal child", IoErrorKind.Unsupported, Option.None))
+        }
+        if number <= 0 || self.record.is_some() {
+            return Result.Err(operation_error("signal child", IoErrorKind.InvalidInput, Option.None))
+        }
+        unix.signal(self.pid, number)
+    }
+
+    /// Interrupts a Unix process group with SIGINT or sends Ctrl+Break on Windows.
+    /// Windows requires the caller and child to share a console.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let mut cmd = subprocess.Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("sleep 30")
+    ///     let mut child = cmd.spawn().unwrap()
+    ///     child.interrupt().unwrap()
+    ///     assert(child.wait().unwrap().signal == Option.Some(2))
+    /// }
+    /// ```
+    fn interrupt(&self): Result<(), IoError> {
+        if self.record.is_some() {
+            return Result.Err(operation_error("interrupt child", IoErrorKind.InvalidInput, Option.None))
+        }
+        if os == Os.Windows {
+            windows.interrupt(self.pid)
+        } else {
+            unix.signal(self.pid, 2)
+        }
+    }
+
+    /// Terminates the process group or job. Use `wait` to collect the status.
+    ///
+    /// ```
+    /// let cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// let mut child = cmd.spawn().unwrap()
+    /// child.kill().unwrap()
+    /// let _status = child.wait().unwrap()
+    /// ```
+    fn kill(&self): Result<(), IoError> {
+        if self.record.is_some() {
+            return Result.Ok(())
+        }
+        if os == Os.Windows {
+            match self.job {
+                Option.Some(job) => windows.terminate(&job),
+                Option.None => Result.Err(operation_error("terminate child", IoErrorKind.InvalidInput, Option.None)),
+            }
+        } else {
+            unix.signal(self.pid, 9)
+        }
+    }
+
+    priv fn wait_until(&mut self, deadline: Option<Deadline>): Result<ExitStatus, IoError> {
+        drop_input(self.input.take())
+        loop {
+            if let Option.Some(status) = self.try_wait()? {
+                return Result.Ok(status)
+            }
+            if !pause(deadline) {
+                return Result.Err(self.expire("wait for child")?)
+            }
+        }
+    }
+
+    priv fn expire(&mut self, action: str): Result<IoError, IoError> {
+        self.kill()?
+        while self.try_wait()?.is_none() {
+            let _ = pause(Option.None)
+        }
+        Result.Ok(timed_out(action))
+    }
+
+    priv fn windows_exited(&self): Result<bool, IoError> {
+        if os == Os.Windows {
+            Result.Ok(windows.wait(self.handle)?.is_some())
+        } else {
+            Result.Ok(false)
+        }
+    }
+}
+
+Child : Drop {
+    fn drop(&mut self) {
+        if self.record.is_none() && self.kill().is_ok() {
+            let _ = self.wait()
+        }
+        if os == Os.Windows {
+            windows.close(self.handle)
+        }
+    }
+}
+
+priv fn reader(end: Option<Endpoint>): Option<PipeReader> {
+    match end {
+        Option.Some(endpoint) => Option.Some(PipeReader { endpoint: endpoint }),
+        Option.None => Option.None,
+    }
+}
+
+priv fn drop_input(_endpoint: Option<Endpoint>) {}
+
+priv fn drain(pipe: &mut Option<Endpoint>, out: &mut List<u8>): Result<bool, IoError> {
+    let count = match *pipe {
+        Option.Some(endpoint) => read_now(endpoint.raw, &mut *out, 8192, false)?,
+        Option.None => return Result.Ok(false),
+    }
+    match count {
+        Option.Some(0) => {
+            drop_input(pipe.take())
+            Result.Ok(true)
+        }
+        Option.Some(_) => Result.Ok(true),
+        Option.None => Result.Ok(false),
+    }
+}
+
+priv fn launch(
+    command: &Command,
+    handles: [Option<usize>; 3],
+    input: Option<Endpoint>,
+    output: Option<Endpoint>,
+    errors: Option<Endpoint>,
+    terminal: usize,
+): Result<Child, IoError> {
+    let (pid, handle, job) = if os == Os.Windows {
+        let streams = [handles[0] orelse 0, handles[1] orelse 0, handles[2] orelse 0]
+        let (pid, handle, job) = windows.launch(command, streams, terminal)?
+        (pid, handle, Option.Some(job))
+    } else {
+        let mut streams = [0, 0, 0]
+        for i in (0 as usize)..3 {
+            if let Option.Some(fd) = handles[i] {
+                streams[i] = fd as i32 + 3
+            }
+        }
+        let (pid, handle) = unsafe { spawn_native(command, streams, if terminal != 0 { 2 } else { 1 }, 0, false)? }
+        (pid, handle, Option.None)
+    }
+    Result.Ok(Child {
+        pid: pid,
+        handle: handle,
+        job: job,
+        record: Option.None,
+        input: input,
+        output: output,
+        errors: errors,
+    })
+}

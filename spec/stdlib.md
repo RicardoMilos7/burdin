@@ -1757,7 +1757,8 @@ fn exists(path: str): bool
 - `OpenOptions.open` rejects a set with no read, write, or append access, `truncate` without write or append access,
   and `append` together with `truncate`, with `IoError.InvalidInput`, before it reaches the system. `create_new`
   implies `create` and fails when the file exists. A handle opened only for appending is opened for writing, and
-  every write through it goes to the end whatever the position.
+  every write through it goes to the end whatever the position. Descriptors opened this way are private to the
+  parent unless it explicitly redirects one into a child.
 - A system failure is `IoError.Read` when the options only read and `IoError.Write` otherwise, and names the path
   the handle was opened with; a seek before the start is `IoError.Seek`.
 - `read` appends up to `max` bytes to the caller's list, growing it, and returns how many bytes it appended; `0` is
@@ -2493,6 +2494,9 @@ Tests: `std/src/env.ct`, `m24_stdlib/env_bytes_unix`, `m24_stdlib/env_bytes_wind
 
 ### Child processes (issue #419)
 
+For pipelines, process-tree control, task-friendly waiting and reads, and terminal sessions, see the
+[official subprocess package](subprocess.md).
+
 `Command` starts a program directly: the program and each argument reach the operating system as separate words,
 with no shell in between, so nothing in an argument is interpreted.
 
@@ -2541,7 +2545,8 @@ struct Output { status: ExitStatus   stdout: String   stderr: String }
   with the status. Nothing runs until one of those three is called. On Unix the program is executed with `execvp`;
   on Windows `CreateProcessW` receives the quoted command line the C runtime parses. An argument keeps any spaces,
   quotes, or shell metacharacters.
-- **Streams.** Each standard stream is `Stdio.Inherit` (the default), `Stdio.Piped` (the parent gets a
+- **Streams.** Child launch inherits the designated streams. The parent's pipe ends stay private even
+  when several commands launch at once. Each standard stream is `Stdio.Inherit` (the default), `Stdio.Piped` (the parent gets a
   `ChildStdin`/`ChildStdout`/`ChildStderr`), or `Stdio.Null` (the system's null device). `output` pipes standard
   output and standard error and gives the child a null standard input. `stdin`, `stdout`, and `stderr` on
   a `Child` hand out the piped handle once and return `Option.None` afterwards.

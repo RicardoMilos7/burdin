@@ -79,7 +79,7 @@ enum Stdio : Copy, Clone, Eq {
 /// }
 /// assert_eq(shell("exit 5", "exit 5").status().unwrap().code(), Option.Some(5))
 /// ```
-struct Command {
+struct Command : Clone {
     priv program: String,
     priv arguments: List<String>,
     priv environment: List<String>,
@@ -1297,6 +1297,83 @@ priv fn spawn_child(
     stdout_mode: Stdio,
     stderr_mode: Stdio,
 ): Result<Child, IoError> {
+    let (pid, process, input, output, errors) = spawn_raw(
+        command,
+        [mode(stdin_mode), mode(stdout_mode), mode(stderr_mode)],
+        0,
+        0,
+        0,
+    )?
+    Result.Ok(Child {
+        command: command.program.clone(),
+        pid,
+        process,
+        waited: false,
+        input: child_stdin(input),
+        output: child_stdout(output),
+        errors: child_stderr(errors),
+    })
+}
+
+/// Creates a Unix pipe whose descriptors are close-on-exec. The caller owns both
+/// descriptors and must close them. The pair is ordered as read end, write end.
+/// ```
+/// extern "C" { fn close(fd: i32): i32 }
+/// if target.os != Os.Windows {
+///     let (read, write) = unsafe { native_pipe().unwrap() }
+///     assert_eq(unsafe { close(read) }, 0)
+///     assert_eq(unsafe { close(write) }, 0)
+/// }
+/// ```
+unsafe fn native_pipe(): Result<(i32, i32), IoError> {
+    let mut ends = [-1, -1]
+    let code = unsafe { __process_pipe(&mut ends[0] as CPtr<i32>) }
+    if code != 0 {
+        return Result.Err(IoError.Run {
+            command: String.from("create child pipe"),
+            kind: failure_kind(code),
+            os_code: failure_code(code),
+        })
+    }
+    Result.Ok((ends[0], ends[1]))
+}
+
+/// Launches a command with native stream configuration and returns the PID and Windows process handle.
+/// The caller owns the returned process and must reap it and close the handle on Windows.
+///
+/// On Unix, each stream value is 0 for inheritance, 2 for null, or a close-on-exec
+/// descriptor greater than 2 plus 3. Pass 1 as the session to isolate the process,
+/// or 2 to also make the supplied stdin descriptor its controlling terminal.
+/// On Windows, pass a live pointer to a prepared STARTUPINFOEXW as `startup`.
+/// The startup info and its attributes must remain valid throughout the call.
+///
+/// ```
+/// extern "C" { fn waitpid(pid: i32, status: CPtr<i32>, options: i32): i32 }
+/// if target.os != Os.Windows {
+///     let cmd = Command.new("true")
+///     let child = unsafe { spawn_native(&cmd, [0, 0, 0], 1, 0, false).unwrap() }
+///     let mut status = 0
+///     assert_eq(unsafe { waitpid(child.0, &mut status as CPtr<i32>, 0) }, child.0)
+/// }
+/// ```
+unsafe fn spawn_native(
+    command: &Command,
+    streams: [i32; 3],
+    session: i32,
+    startup: usize,
+    inherit: bool,
+): Result<(i32, usize), IoError> {
+    let (pid, process, _, _, _) = spawn_raw(command, streams, session, startup, if inherit { 1 } else { 0 })?
+    Result.Ok((pid, process))
+}
+
+priv fn spawn_raw(
+    command: &Command,
+    streams: [i32; 3],
+    session: i32,
+    startup: usize,
+    inherit: i32,
+): Result<(i32, usize, usize, usize, usize), IoError> {
     let environment = child_environment(command.clear_environment, &command.environment, &command.removals)
     let directory = match command.directory {
         Option.Some(path) => path.clone(),
@@ -1313,22 +1390,14 @@ priv fn spawn_child(
         environment,
         directory.as_str(),
         command_line.as_str(),
-        mode(stdin_mode),
-        mode(stdout_mode),
-        mode(stderr_mode),
+        streams[0],
+        streams[1],
+        streams[2],
+        session,
+        startup,
+        inherit,
     ) {
-        Result.Ok(parts) => {
-            let (pid, process, input, output, errors) = parts
-            Result.Ok(Child {
-                command: command.program.clone(),
-                pid,
-                process,
-                waited: false,
-                input: child_stdin(input),
-                output: child_stdout(output),
-                errors: child_stderr(errors),
-            })
-        }
+        Result.Ok(parts) => Result.Ok(parts),
         Result.Err(code) => Result.Err(IoError.Run {
             command: command.program.clone(),
             kind: failure_kind(code),

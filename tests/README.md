@@ -49,6 +49,7 @@ tests/
                        threads, streaming producers, expansion, fallible consumers, and map/set collection
   s3_glob/             stage 3: glob syntax and case modes, recursive walks, ignore rules and overrides,
                        task ordering, symbolic links and junctions, and per-entry errors (spec/glob.md)
+  s3_subprocess/       stage 3: subprocess pipes, pipelines, deadlines, process-tree cleanup, and PTYs (spec/subprocess.md)
   s3_scripts/          stage 3: the shebang line of a single-file script and its inline dependency manifest
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
                        `Serialize`/`Deserialize` derives (spec/serialization.md); the format packages' own cases are

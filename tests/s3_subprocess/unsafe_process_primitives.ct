@@ -1,0 +1,6 @@
+//@ compile-fail
+fn main() {
+    __process_pipe(CPtr<i32>.null()) //~ E0161
+    __process_fork() //~ E0161
+    let _fork = __process_fork //~ E0161
+}

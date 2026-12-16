@@ -355,6 +355,8 @@ pub(crate) struct Runtime<'ctx> {
     /// `(pid, process, stdin, stdout, stderr)`; `process` is the Windows process handle and 0 on Unix, and each
     /// pipe handle is 0 when the stream is not piped.
     pub process_spawn: FunctionValue<'ctx>,
+    pub process_pipe: FunctionValue<'ctx>,
+    pub process_fork: FunctionValue<'ctx>,
     /// `(pid: i32, process: usize) -> i64`: the exit code, `-1` for a failure to wait, or `-(signal + 1)`.
     pub process_wait: FunctionValue<'ctx>,
     /// `(process: usize)`: releases the Windows process handle; a no-op on Unix.
@@ -1412,6 +1414,11 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         out_lock.set_initializer(&self.i32().const_zero());
         out_lock.set_linkage(Linkage::Internal);
         self.spin = Some(self.spin_functions()?);
+        if self.darwin {
+            let lock = self.module.add_global(self.i32(), None, "carrot_rt_process_fd_lock");
+            lock.set_initializer(&self.i32().const_zero());
+            lock.set_linkage(Linkage::Internal);
+        }
         let h0 = self.base_helpers()?;
         if self.profile_alloc {
             self.init_alloc_profiler()?;
@@ -1470,6 +1477,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let sdivrem128 = self.divrem128(true)?;
         let i128_to_string = self.int128_to_string(&h, udivrem128, true)?;
         let u128_to_string = self.int128_to_string(&h, udivrem128, false)?;
+        let process_pipe = self.process_pipe()?;
+        let process_fork = self.process_fork()?;
         Ok(Runtime {
             print: self.print(&h)?,
             flush: self.module.get_function("carrot_rt_flush_locked").expect("the locked flush exists"),
@@ -1542,7 +1551,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             entropy: self.entropy(clock)?,
             sleep: self.sleep()?,
             env_list: self.env_list(alloc_string)?,
-            process_spawn: self.process_spawn()?,
+            process_spawn: self.process_spawn(process_pipe, process_fork)?,
+            process_pipe,
+            process_fork,
             process_wait: self.process_wait()?,
             process_close: self.process_close()?,
             pipe_read_to_string: self.pipe_read_to_string(string_push_str)?,
@@ -5212,9 +5223,14 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let created_plain = self.b.build_select(create, flag(c.create), zero, "").map_err(llvm_err)?.into_int_value();
         let created = self.b.build_select(create_new, exclusive, created_plain, "").map_err(llvm_err)?.into_int_value();
         flags = self.b.build_or(flags, created, "").map_err(llvm_err)?;
-        if self.windows {
-            flags = self.b.build_or(flags, flag(c.binary), "").map_err(llvm_err)?;
-        }
+        let private = if self.windows {
+            c.binary | 0x0080 // _O_NOINHERIT
+        } else if self.darwin {
+            0x1000000 // O_CLOEXEC
+        } else {
+            0x80000 // O_CLOEXEC
+        };
+        flags = self.b.build_or(flags, flag(private), "").map_err(llvm_err)?;
         let cpath = self.cstring_of(path, plen, malloc)?;
         let mode = i32_ty.const_int(open_create_mode(self.windows), false);
         // `open` and `_open` are variadic: the mode is an unnamed argument. The declaration must say so, because
@@ -6905,7 +6921,124 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     }
 
     /// `process_spawn`: starts a child without a shell.
-    fn process_spawn(&mut self) -> GenResult<FunctionValue<'ctx>> {
+    /// Creates a pipe for the launchers. Both ends are close-on-exec and above the standard streams.
+    /// On Darwin the descriptor lock covers pipe creation and setting FD_CLOEXEC. The fork wrapper
+    /// takes the same lock only for the fork itself.
+    fn process_pipe(&mut self) -> GenResult<FunctionValue<'ctx>> {
+        let (i32_ty, ptr_ty) = (self.i32(), self.ptr_ty);
+        let f = self.function("carrot_rt_process_pipe", i32_ty.fn_type(&[ptr_ty.into()], false));
+        if self.windows {
+            self.b.build_return(Some(&i32_ty.const_int(50, false))).map_err(llvm_err)?; // ERROR_NOT_SUPPORTED
+            return Ok(f);
+        }
+        let out = Self::ptr_param(f, 0);
+        let flags = i32_ty.const_int(0x80000, false); // Linux O_CLOEXEC
+        let result = if self.darwin {
+            self.lock_global("carrot_rt_process_fd_lock")?;
+            let pipe = libc(self.module, "pipe", i32_ty.fn_type(&[ptr_ty.into()], false));
+            self.call(pipe, &[out.into()])?
+        } else {
+            let pipe2 = libc(self.module, "pipe2", i32_ty.fn_type(&[ptr_ty.into(), i32_ty.into()], false));
+            self.call(pipe2, &[out.into(), flags.into()])?
+        };
+        let status = result.expect("pipe returns an int").into_int_value();
+        let zero = i32_ty.const_zero();
+        let created = self.block(f, "pipe.created");
+        let failed = self.block(f, "pipe.failed");
+        let cleanup = self.block(f, "pipe.cleanup");
+        let error = self.block(f, "pipe.error");
+        let bad = self.truthy(status)?;
+        self.b.build_conditional_branch(bad, failed, created).map_err(llvm_err)?;
+
+        self.b.position_at_end(created);
+        let slots = [out, self.offset(out, self.usize_ty.const_int(4, false))?];
+        let fcntl = libc(self.module, "fcntl", i32_ty.fn_type(&[i32_ty.into(), i32_ty.into()], true));
+        let close = libc(self.module, "close", i32_ty.fn_type(&[i32_ty.into()], false));
+        for slot in slots {
+            let fd = self.b.build_load(i32_ty, slot, "").map_err(llvm_err)?.into_int_value();
+            let three = i32_ty.const_int(3, false);
+            let low = self.b.build_int_compare(IntPredicate::SLT, fd, three, "").map_err(llvm_err)?;
+            let duplicate = self.block(f, "pipe.duplicate");
+            let keep = self.block(f, "pipe.keep");
+            let done = self.block(f, "pipe.fd.done");
+            self.b.build_conditional_branch(low, duplicate, keep).map_err(llvm_err)?;
+            self.b.position_at_end(duplicate);
+            let dup_flag = i32_ty.const_int(if self.darwin { 67 } else { 1030 }, false); // F_DUPFD_CLOEXEC
+            let copied = self
+                .call(fcntl, &[fd.into(), dup_flag.into(), three.into()])?
+                .expect("fcntl returns a descriptor")
+                .into_int_value();
+            let bad = self.b.build_int_compare(IntPredicate::SLT, copied, zero, "").map_err(llvm_err)?;
+            let replace = self.block(f, "pipe.replace");
+            self.b.build_conditional_branch(bad, cleanup, replace).map_err(llvm_err)?;
+            self.b.position_at_end(replace);
+            self.b.build_store(slot, copied).map_err(llvm_err)?;
+            self.call(close, &[fd.into()])?;
+            self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+            self.b.position_at_end(keep);
+            if self.darwin {
+                let setfd = i32_ty.const_int(2, false);
+                let cloexec = i32_ty.const_int(1, false);
+                let rc = self
+                    .call(fcntl, &[fd.into(), setfd.into(), cloexec.into()])?
+                    .expect("fcntl returns a status")
+                    .into_int_value();
+                let bad = self.truthy(rc)?;
+                self.b.build_conditional_branch(bad, cleanup, done).map_err(llvm_err)?;
+            } else {
+                self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+            }
+            self.b.position_at_end(done);
+        }
+        if self.darwin {
+            self.unlock_global("carrot_rt_process_fd_lock")?;
+        }
+        self.b.build_return(Some(&zero)).map_err(llvm_err)?;
+
+        self.b.position_at_end(cleanup);
+        let cleanup_code = self.last_error(true)?;
+        for slot in slots {
+            let fd = self.b.build_load(i32_ty, slot, "").map_err(llvm_err)?;
+            self.call(close, &[fd.into()])?;
+        }
+        self.b.build_unconditional_branch(error).map_err(llvm_err)?;
+        self.b.position_at_end(failed);
+        let create_code = self.last_error(true)?;
+        self.b.build_unconditional_branch(error).map_err(llvm_err)?;
+        self.b.position_at_end(error);
+        let code = self.b.build_phi(i32_ty, "pipe.error.code").map_err(llvm_err)?;
+        code.add_incoming(&[(&cleanup_code, cleanup), (&create_code, failed)]);
+        if self.darwin {
+            self.unlock_global("carrot_rt_process_fd_lock")?;
+        }
+        self.b.build_return(Some(&code.as_basic_value())).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    fn process_fork(&mut self) -> GenResult<FunctionValue<'ctx>> {
+        let i32_ty = self.i32();
+        let f = self.function("carrot_rt_process_fork", i32_ty.fn_type(&[], false));
+        if self.windows {
+            self.b.build_return(Some(&i32_ty.const_all_ones())).map_err(llvm_err)?;
+            return Ok(f);
+        }
+        let fork = libc(self.module, "fork", i32_ty.fn_type(&[], false));
+        if self.darwin {
+            self.lock_global("carrot_rt_process_fd_lock")?;
+        }
+        let pid = self.call(fork, &[])?.expect("fork returns a pid");
+        if self.darwin {
+            self.unlock_global("carrot_rt_process_fd_lock")?;
+        }
+        self.b.build_return(Some(&pid)).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    fn process_spawn(
+        &mut self,
+        pipe: FunctionValue<'ctx>,
+        fork: FunctionValue<'ctx>,
+    ) -> GenResult<FunctionValue<'ctx>> {
         let (usize_ty, ptr_ty, i32_ty) = (self.usize_ty, self.ptr_ty, self.i32());
         let f = self.function(
             "carrot_rt_process_spawn",
@@ -6923,6 +7056,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
                     usize_ty.into(),
                     i32_ty.into(),
                     i32_ty.into(),
+                    i32_ty.into(),
+                    i32_ty.into(),
+                    usize_ty.into(),
                     i32_ty.into(),
                     ptr_ty.into(),
                 ],
@@ -6942,7 +7078,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let stdin_mode = Self::int_param(f, 10);
         let stdout_mode = Self::int_param(f, 11);
         let stderr_mode = Self::int_param(f, 12);
-        let out = Self::ptr_param(f, 13);
+        let session = Self::int_param(f, 13);
+        let startup = Self::int_param(f, 14);
+        let inherit = Self::int_param(f, 15);
+        let out = Self::ptr_param(f, 16);
         // Output already written must reach the stream before the child writes to it.
         if let Some(flush) = self.module.get_function("carrot_rt_flush") {
             self.call(flush, &[])?;
@@ -6976,11 +7115,16 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
                 stdin_mode,
                 stdout_mode,
                 stderr_mode,
+                session,
+                startup,
+                inherit,
                 out,
             )?;
         } else {
             self.process_spawn_unix(
                 f,
+                pipe,
+                fork,
                 program,
                 program_len,
                 args,
@@ -6992,6 +7136,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
                 stdin_mode,
                 stdout_mode,
                 stderr_mode,
+                session,
                 out,
             )?;
         }
@@ -7003,6 +7148,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     fn process_spawn_unix(
         &mut self,
         f: FunctionValue<'ctx>,
+        pipe: FunctionValue<'ctx>,
+        fork: FunctionValue<'ctx>,
         program: PointerValue<'ctx>,
         program_len: IntValue<'ctx>,
         args: PointerValue<'ctx>,
@@ -7014,18 +7161,16 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         stdin_mode: IntValue<'ctx>,
         stdout_mode: IntValue<'ctx>,
         stderr_mode: IntValue<'ctx>,
+        session: IntValue<'ctx>,
         out: PointerValue<'ctx>,
     ) -> GenResult<()> {
         let (usize_ty, ptr_ty, i32_ty, i64_ty, i8_ty) = (self.usize_ty, self.ptr_ty, self.i32(), self.i64(), self.i8());
         let void = self.cx.void_type();
         let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
         let free = libc(self.module, "free", void.fn_type(&[ptr_ty.into()], false));
-        let pipe = libc(self.module, "pipe", i32_ty.fn_type(&[ptr_ty.into()], false));
-        let fork = libc(self.module, "fork", i32_ty.fn_type(&[], false));
         let dup2 = libc(self.module, "dup2", i32_ty.fn_type(&[i32_ty.into(), i32_ty.into()], false));
         let close = libc(self.module, "close", i32_ty.fn_type(&[i32_ty.into()], false));
-        let open = libc(self.module, "open", i32_ty.fn_type(&[ptr_ty.into(), i32_ty.into(), i32_ty.into()], false));
-        let fcntl = libc(self.module, "fcntl", i32_ty.fn_type(&[i32_ty.into(), i32_ty.into(), i32_ty.into()], false));
+        let open = libc(self.module, "open", i32_ty.fn_type(&[ptr_ty.into(), i32_ty.into()], true));
         let chdir = libc(self.module, "chdir", i32_ty.fn_type(&[ptr_ty.into()], false));
         let execvp = libc(self.module, "execvp", i32_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
         let quit = libc(self.module, "_exit", void.fn_type(&[i32_ty.into()], false));
@@ -7137,7 +7282,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
         // The error pipe reports a failed `exec`; it closes itself on a successful one.
         let r = self.call(pipe, &[err_pipe.into()])?.expect("pipe returns a status").into_int_value();
-        let failed_pipe = self.b.build_int_compare(IntPredicate::SLT, r, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let failed_pipe = self.truthy(r)?;
         let have_report = self.block(f, "report.have");
         self.b.build_conditional_branch(failed_pipe, fail, have_report).map_err(llvm_err)?;
         self.b.position_at_end(have_report);
@@ -7151,7 +7296,6 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let wfd = self.b.build_load(i32_ty, p1, "").map_err(llvm_err)?.into_int_value();
         store_i32(self, report_read, rfd)?;
         store_i32(self, report_write, wfd)?;
-        self.call(fcntl, &[wfd.into(), i32_ty.const_int(2, false).into(), i32_ty.const_int(1, false).into()])?;
 
         // The standard streams.
         let pipe_slot = |cg: &mut Self, at: u64| -> GenResult<PointerValue<'ctx>> {
@@ -7165,7 +7309,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.b.build_conditional_branch(want, in_pipe, after_in).map_err(llvm_err)?;
         self.b.position_at_end(in_pipe);
         let r = self.call(pipe, &[fds.into()])?.expect("pipe returns a status").into_int_value();
-        let bad_pipe = self.b.build_int_compare(IntPredicate::SLT, r, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let bad_pipe = self.truthy(r)?;
         let in_ok = self.block(f, "stdin.ok");
         self.b.build_conditional_branch(bad_pipe, fail, in_ok).map_err(llvm_err)?;
         self.b.position_at_end(in_ok);
@@ -7185,7 +7329,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.b.build_conditional_branch(want, out_pipe, after_out).map_err(llvm_err)?;
         self.b.position_at_end(out_pipe);
         let r = self.call(pipe, &[fds.into()])?.expect("pipe returns a status").into_int_value();
-        let bad_pipe = self.b.build_int_compare(IntPredicate::SLT, r, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let bad_pipe = self.truthy(r)?;
         let out_ok = self.block(f, "stdout.ok");
         self.b.build_conditional_branch(bad_pipe, fail, out_ok).map_err(llvm_err)?;
         self.b.position_at_end(out_ok);
@@ -7205,7 +7349,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.b.build_conditional_branch(want, err_pipe_bb, after_err).map_err(llvm_err)?;
         self.b.position_at_end(err_pipe_bb);
         let r = self.call(pipe, &[fds.into()])?.expect("pipe returns a status").into_int_value();
-        let bad_pipe = self.b.build_int_compare(IntPredicate::SLT, r, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let bad_pipe = self.truthy(r)?;
         let err_ok = self.block(f, "stderr.ok");
         self.b.build_conditional_branch(bad_pipe, fail, err_ok).map_err(llvm_err)?;
         self.b.position_at_end(err_ok);
@@ -7241,8 +7385,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.b.build_conditional_branch(wants_null, null_bb, after_null).map_err(llvm_err)?;
         self.b.position_at_end(null_bb);
         let devnull_path = self.bytes(b"/dev/null\0");
+        let flags = i32_ty.const_int(2 | if self.darwin { 0x1000000 } else { 0x80000 }, false);
         let r = self
-            .call(open, &[devnull_path.into(), i32_ty.const_int(2, false).into(), i32_ty.const_zero().into()])?
+            .call(open, &[devnull_path.into(), flags.into(), i32_ty.const_zero().into()])?
             .expect("open returns a descriptor")
             .into_int_value();
         let bad_open = self.b.build_int_compare(IntPredicate::SLT, r, i32_ty.const_zero(), "").map_err(llvm_err)?;
@@ -7264,8 +7409,35 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.b.position_at_end(forked);
         self.b.build_conditional_branch(zero, child, parent).map_err(llvm_err)?;
 
-        // Child.
+        // The richer launcher requests a separate session, with an optional controlling terminal.
         self.b.position_at_end(child);
+        let report = self.block(f, "child.report");
+        let setup_session = self.block(f, "child.session");
+        let setup_terminal = self.block(f, "child.terminal");
+        let streams = self.block(f, "child.streams");
+        let separate = self.truthy(session)?;
+        self.b.build_conditional_branch(separate, setup_session, streams).map_err(llvm_err)?;
+        self.b.position_at_end(setup_session);
+        let setsid = libc(self.module, "setsid", i32_ty.fn_type(&[], false));
+        let rc = self.call(setsid, &[])?.expect("setsid returns a session ID").into_int_value();
+        let bad = self.b.build_int_compare(IntPredicate::SLT, rc, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let session_done = self.block(f, "child.session.done");
+        self.b.build_conditional_branch(bad, report, session_done).map_err(llvm_err)?;
+        self.b.position_at_end(session_done);
+        let tty =
+            self.b.build_int_compare(IntPredicate::EQ, session, i32_ty.const_int(2, false), "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(tty, setup_terminal, streams).map_err(llvm_err)?;
+        self.b.position_at_end(setup_terminal);
+        let ioctl = libc(self.module, "ioctl", i32_ty.fn_type(&[i32_ty.into(), usize_ty.into()], true));
+        let request = if self.darwin { 0x2000_7461 } else { 0x540e };
+        let fd = self.b.build_int_sub(stdin_mode, i32_ty.const_int(3, false), "").map_err(llvm_err)?;
+        let rc = self
+            .call(ioctl, &[fd.into(), usize_ty.const_int(request, false).into(), i32_ty.const_zero().into()])?
+            .expect("ioctl returns a status")
+            .into_int_value();
+        let bad = self.truthy(rc)?;
+        self.b.build_conditional_branch(bad, report, streams).map_err(llvm_err)?;
+        self.b.position_at_end(streams);
         let rfd = load_i32(self, report_read)?;
         self.call(close, &[rfd.into()])?;
         let dup_stream = |cg: &mut Self,
@@ -7277,6 +7449,20 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let pipe_bb = cg.block(f, "child.pipe");
             let null_bb = cg.block(f, "child.null");
             let done = cg.block(f, "child.done");
+            let explicit = cg.block(f, "child.explicit");
+            let low_mode = cg.block(f, "child.default");
+            let has_fd =
+                cg.b.build_int_compare(IntPredicate::SGE, mode, i32_ty.const_int(3, false), "").map_err(llvm_err)?;
+            cg.b.build_conditional_branch(has_fd, explicit, low_mode).map_err(llvm_err)?;
+            cg.b.position_at_end(explicit);
+            let fd = cg.b.build_int_sub(mode, i32_ty.const_int(3, false), "").map_err(llvm_err)?;
+            let rc = cg
+                .call(dup2, &[fd.into(), i32_ty.const_int(target, false).into()])?
+                .expect("dup2 returns a descriptor")
+                .into_int_value();
+            let bad = cg.b.build_int_compare(IntPredicate::SLT, rc, i32_ty.const_zero(), "").map_err(llvm_err)?;
+            cg.b.build_conditional_branch(bad, report, done).map_err(llvm_err)?;
+            cg.b.position_at_end(low_mode);
             let is_pipe =
                 cg.b.build_int_compare(IntPredicate::EQ, mode, i32_ty.const_int(1, false), "").map_err(llvm_err)?;
             cg.b.build_conditional_branch(is_pipe, pipe_bb, null_bb).map_err(llvm_err)?;
@@ -7320,7 +7506,6 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let cwd_c = self.b.build_load(ptr_ty, cwd_slot, "").map_err(llvm_err)?.into_pointer_value();
         let r = self.call(chdir, &[cwd_c.into()])?.expect("chdir returns a status").into_int_value();
         let bad_chdir = self.b.build_int_compare(IntPredicate::NE, r, i32_ty.const_zero(), "").map_err(llvm_err)?;
-        let report = self.block(f, "child.report");
         self.b.build_conditional_branch(bad_chdir, report, after_chdir).map_err(llvm_err)?;
         self.b.position_at_end(after_chdir);
         // `execvp` reads `environ`, so the child's environment becomes the one the command searches and runs in.
@@ -7664,6 +7849,96 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(())
     }
 
+    /// Creates a STARTUPINFOEX handle allowlist for a legacy Command's three standard streams.
+    /// The caller keeps the handle array alive until the list is deleted.
+    fn windows_stream_attributes(&mut self) -> GenResult<FunctionValue<'ctx>> {
+        let (i32_ty, usize_ty, ptr_ty) = (self.i32(), self.usize_ty, self.ptr_ty);
+        let init = libc(
+            self.module,
+            "InitializeProcThreadAttributeList",
+            i32_ty.fn_type(&[ptr_ty.into(), i32_ty.into(), i32_ty.into(), ptr_ty.into()], false),
+        );
+        let update = libc(
+            self.module,
+            "UpdateProcThreadAttribute",
+            i32_ty.fn_type(
+                &[
+                    ptr_ty.into(),
+                    i32_ty.into(),
+                    usize_ty.into(),
+                    ptr_ty.into(),
+                    usize_ty.into(),
+                    ptr_ty.into(),
+                    ptr_ty.into(),
+                ],
+                false,
+            ),
+        );
+        let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
+        let free = libc(self.module, "free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
+        let f = self.function("carrot_rt_windows_stream_attributes", ptr_ty.fn_type(&[ptr_ty.into()], false));
+        let handles = Self::ptr_param(f, 0);
+        let size = self.b.build_alloca(usize_ty, "attributes.size").map_err(llvm_err)?;
+        self.b.build_store(size, usize_ty.const_zero()).map_err(llvm_err)?;
+        let one = i32_ty.const_int(1, false);
+        let zero = i32_ty.const_zero();
+        let null = ptr_ty.const_null();
+        self.call(init, &[null.into(), one.into(), zero.into(), size.into()])?;
+        let amount = self.b.build_load(usize_ty, size, "").map_err(llvm_err)?;
+        let mem = self.call(malloc, &[amount.into()])?.expect("malloc returns a pointer").into_pointer_value();
+        let allocation_failed = self.b.build_is_null(mem, "").map_err(llvm_err)?;
+        let allocated = self.block(f, "attributes.allocated");
+        let bad = self.block(f, "attributes.bad");
+        self.b.build_conditional_branch(allocation_failed, bad, allocated).map_err(llvm_err)?;
+        self.b.position_at_end(allocated);
+        let ok = self
+            .call(init, &[mem.into(), one.into(), zero.into(), size.into()])?
+            .expect("InitializeProcThreadAttributeList returns a flag")
+            .into_int_value();
+        let initialized = self.block(f, "attributes.initialized");
+        let uninitialized = self.block(f, "attributes.uninitialized");
+        self.b.build_conditional_branch(self.truthy(ok)?, initialized, uninitialized).map_err(llvm_err)?;
+        self.b.position_at_end(initialized);
+        let ok = self
+            .call(
+                update,
+                &[
+                    mem.into(),
+                    zero.into(),
+                    usize_ty.const_int(0x20002, false).into(),
+                    handles.into(),
+                    usize_ty.const_int(24, false).into(),
+                    null.into(),
+                    null.into(),
+                ],
+            )?
+            .expect("UpdateProcThreadAttribute returns a flag")
+            .into_int_value();
+        let ready = self.block(f, "attributes.ready");
+        let cleanup = self.block(f, "attributes.cleanup");
+        self.b.build_conditional_branch(self.truthy(ok)?, ready, cleanup).map_err(llvm_err)?;
+        self.b.position_at_end(ready);
+        self.b.build_return(Some(&mem)).map_err(llvm_err)?;
+        self.b.position_at_end(cleanup);
+        self.delete_windows_stream_attributes(mem)?;
+        self.b.build_unconditional_branch(bad).map_err(llvm_err)?;
+        self.b.position_at_end(uninitialized);
+        self.call(free, &[mem.into()])?;
+        self.b.build_unconditional_branch(bad).map_err(llvm_err)?;
+        self.b.position_at_end(bad);
+        self.b.build_return(Some(&null)).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    fn delete_windows_stream_attributes(&mut self, list: PointerValue<'ctx>) -> GenResult<()> {
+        let signature = self.cx.void_type().fn_type(&[self.ptr_ty.into()], false);
+        let delete = libc(self.module, "DeleteProcThreadAttributeList", signature);
+        let free = libc(self.module, "free", signature);
+        self.call(delete, &[list.into()])?;
+        self.call(free, &[list.into()])?;
+        Ok(())
+    }
+
     /// `process_spawn` on Windows: `CreateProcessW` with a final environment block and inheritable pipes.
     #[allow(clippy::too_many_arguments)]
     fn process_spawn_windows(
@@ -7682,6 +7957,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         stdin_mode: IntValue<'ctx>,
         stdout_mode: IntValue<'ctx>,
         stderr_mode: IntValue<'ctx>,
+        session: IntValue<'ctx>,
+        startup: IntValue<'ctx>,
+        startup_inherit: IntValue<'ctx>,
         out: PointerValue<'ctx>,
     ) -> GenResult<()> {
         let (usize_ty, ptr_ty, i32_ty, i64_ty) = (self.usize_ty, self.ptr_ty, self.i32(), self.i64());
@@ -7711,6 +7989,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         );
         let close_handle = libc(self.module, "CloseHandle", i32_ty.fn_type(&[i64_ty.into()], false));
         let close_fd = libc(self.module, "_close", i32_ty.fn_type(&[i32_ty.into()], false));
+        let start = self.b.get_insert_block().expect("the launcher is positioned");
+        let make_stream_attributes = self.windows_stream_attributes()?;
+        self.b.position_at_end(start);
 
         let fail = self.block(f, "spawn.fail");
         let fail_free = self.block(f, "spawn.fail.free");
@@ -7728,8 +8009,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.b.build_store(at, i32_ty.const_int(24, false)).map_err(llvm_err)?;
         let at = self.offset(sa, usize_ty.const_int(16, false))?;
         self.b.build_store(at, i32_ty.const_int(1, false)).map_err(llvm_err)?;
-        let si = self.b.build_alloca(i64_ty.array_type(13), "startup").map_err(llvm_err)?;
-        self.call(memset, &[si.into(), i32_ty.const_zero().into(), usize_ty.const_int(104, false).into()])?;
+        let si = self.b.build_alloca(i64_ty.array_type(14), "startup").map_err(llvm_err)?;
+        self.call(memset, &[si.into(), i32_ty.const_zero().into(), usize_ty.const_int(112, false).into()])?;
+        let streams_list = self.b.build_alloca(ptr_ty, "streams.attributes").map_err(llvm_err)?;
+        self.b.build_store(streams_list, ptr_ty.const_null()).map_err(llvm_err)?;
         let at = self.offset(si, usize_ty.const_zero())?;
         self.b.build_store(at, i32_ty.const_int(104, false)).map_err(llvm_err)?;
         let pi = self.b.build_alloca(i64_ty.array_type(3), "process.info").map_err(llvm_err)?;
@@ -7867,9 +8150,13 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
                 "",
             )
             .map_err(llvm_err)?;
+        let extended = self.truthy(startup)?;
+        let ordinary = self.block(f, "spawn.ordinary");
         let plain = self.block(f, "spawn.plain");
         let redirected = self.block(f, "spawn.redirected");
         let launch = self.block(f, "spawn.launch");
+        self.b.build_conditional_branch(extended, launch, ordinary).map_err(llvm_err)?;
+        self.b.position_at_end(ordinary);
         self.b.build_conditional_branch(redirect, redirected, plain).map_err(llvm_err)?;
 
         self.b.position_at_end(redirected);
@@ -7898,6 +8185,18 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let at = self.offset(si, usize_ty.const_int(80 + 8 * i, false))?;
             self.b.build_store(at, handle).map_err(llvm_err)?;
         }
+        let stream_attrs = self
+            .call(make_stream_attributes, &[child_handles.into()])?
+            .expect("the handle allowlist returns a pointer")
+            .into_pointer_value();
+        let attrs_failed = self.b.build_is_null(stream_attrs, "").map_err(llvm_err)?;
+        let attrs_ready = self.block(f, "streams.attributes.ready");
+        self.b.build_conditional_branch(attrs_failed, fail, attrs_ready).map_err(llvm_err)?;
+        self.b.position_at_end(attrs_ready);
+        self.b.build_store(streams_list, stream_attrs).map_err(llvm_err)?;
+        self.b.build_store(si, i32_ty.const_int(112, false)).map_err(llvm_err)?;
+        let attr_slot = self.offset(si, usize_ty.const_int(104, false))?;
+        self.b.build_store(attr_slot, stream_attrs).map_err(llvm_err)?;
         self.b.build_unconditional_branch(launch).map_err(llvm_err)?;
 
         self.b.position_at_end(plain);
@@ -7905,6 +8204,23 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
         self.b.position_at_end(launch);
         let inherit = self.b.build_int_z_extend(redirect, i32_ty, "").map_err(llvm_err)?;
+        let inherit = self.b.build_select(extended, startup_inherit, inherit, "").map_err(llvm_err)?.into_int_value();
+        let extended_si = self.b.build_int_to_ptr(startup, ptr_ty, "").map_err(llvm_err)?;
+        let si = self.b.build_select(extended, extended_si, si, "").map_err(llvm_err)?.into_pointer_value();
+        let ordinary_group =
+            self.b.build_int_compare(IntPredicate::EQ, session, i32_ty.const_int(1, false), "").map_err(llvm_err)?;
+        let extended_flags = self
+            .b
+            .build_select(ordinary_group, i32_ty.const_int(0x80600, false), i32_ty.const_int(0x80400, false), "")
+            .map_err(llvm_err)?
+            .into_int_value();
+        let ordinary_flags = self
+            .b
+            .build_select(redirect, i32_ty.const_int(0x80400, false), i32_ty.const_int(0x400, false), "")
+            .map_err(llvm_err)?
+            .into_int_value();
+        let flags =
+            self.b.build_select(extended, extended_flags, ordinary_flags, "").map_err(llvm_err)?.into_int_value();
         let block = self.b.build_load(ptr_ty, env_block, "").map_err(llvm_err)?.into_pointer_value();
         let line = self.b.build_load(ptr_ty, cmdline_wide, "").map_err(llvm_err)?.into_pointer_value();
         let dir = self.b.build_load(ptr_ty, cwd_wide, "").map_err(llvm_err)?.into_pointer_value();
@@ -7917,7 +8233,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
                     ptr_ty.const_null().into(),
                     ptr_ty.const_null().into(),
                     inherit.into(),
-                    i32_ty.const_int(0x400, false).into(),
+                    flags.into(),
                     block.into(),
                     dir.into(),
                     si.into(),
@@ -7927,6 +8243,15 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             .expect("CreateProcessW returns a flag")
             .into_int_value();
         let created = self.truthy(created)?;
+        let list = self.b.build_load(ptr_ty, streams_list, "").map_err(llvm_err)?.into_pointer_value();
+        let skip_cleanup = self.b.build_is_null(list, "").map_err(llvm_err)?;
+        let delete_list = self.block(f, "streams.attributes.delete");
+        let checked = self.block(f, "spawn.checked");
+        self.b.build_conditional_branch(skip_cleanup, checked, delete_list).map_err(llvm_err)?;
+        self.b.position_at_end(delete_list);
+        self.delete_windows_stream_attributes(list)?;
+        self.b.build_unconditional_branch(checked).map_err(llvm_err)?;
+        self.b.position_at_end(checked);
         let launched = self.block(f, "spawn.launched");
         self.b.build_conditional_branch(created, launched, fail).map_err(llvm_err)?;
 

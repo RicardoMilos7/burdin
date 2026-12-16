@@ -1,0 +1,325 @@
+use std.io.{IoError, IoErrorKind}
+use std.process.{Command, spawn_native}
+use std.target.{Os, os}
+
+use native.{operation_error, system_error}
+
+priv struct StartupInfoEx repr(C) {
+    size: u32,
+    reserved: usize,
+    desktop: usize,
+    title: usize,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    cols: u32,
+    rows: u32,
+    fill: u32,
+    flags: u32,
+    show: u16,
+    reserved_size: u16,
+    reserved_ptr: usize,
+    input: usize,
+    output: usize,
+    errors: usize,
+    attributes: usize,
+}
+
+// lint: allow(dead_code)
+priv const STARTUP_SIZE: () = if StartupInfoEx.size() != 112 {
+    panic("unexpected STARTUPINFOEXW size")
+} else {}
+
+extern "C" {
+    priv fn CreatePipe(input: CPtr<usize>, output: CPtr<usize>, attributes: usize, size: u32): i32
+    priv fn CloseHandle(handle: usize): i32
+    priv fn GetLastError(): u32
+    priv fn GetStdHandle(which: u32): usize
+    priv fn DuplicateHandle(
+        owner: usize,
+        source: usize,
+        target: usize,
+        copy: CPtr<usize>,
+        access: u32,
+        inherit: i32,
+        flags: u32,
+    ): i32
+    priv fn _get_osfhandle(descriptor: i32): usize
+    priv fn ReadFile(handle: usize, buf: CPtr<u8>, limit: u32, count: CPtr<u32>, overlapped: usize): i32
+    priv fn WriteFile(handle: usize, buf: CPtr<u8>, size: u32, count: CPtr<u32>, overlapped: usize): i32
+    priv fn PeekNamedPipe(handle: usize, buf: usize, size: u32, read: usize, available: CPtr<u32>, left: usize): i32
+    priv fn WaitForSingleObject(handle: usize, milliseconds: u32): u32
+    priv fn GetExitCodeProcess(handle: usize, code: CPtr<u32>): i32
+    priv fn CreateJobObjectW(attributes: usize, name: usize): usize
+    priv fn TerminateJobObject(job: usize, status: u32): i32
+    priv fn GenerateConsoleCtrlEvent(event: u32, group: u32): i32
+    priv fn InitializeProcThreadAttributeList(list: CPtr<u8>, count: u32, flags: u32, size: CPtr<usize>): i32
+    priv fn UpdateProcThreadAttribute(
+        list: CPtr<u8>,
+        flags: u32,
+        key: usize,
+        value: CPtr<u8>,
+        size: usize,
+        previous: CPtr<u8>,
+        count: CPtr<usize>,
+    ): i32
+    priv fn DeleteProcThreadAttributeList(list: CPtr<u8>)
+    priv fn malloc(size: usize): CPtr<u8>
+    priv fn free(ptr: CPtr<u8>)
+    priv fn CreatePseudoConsole(size: u32, input: usize, output: usize, flags: u32, console: CPtr<usize>): i32
+    priv fn ResizePseudoConsole(console: usize, size: u32): i32
+    priv fn ClosePseudoConsole(console: usize)
+}
+
+priv fn last_error(action: str): IoError {
+    system_error(action, unsafe { GetLastError() as i32 })
+}
+
+priv fn close(handle: usize) {
+    if os == Os.Windows {
+        if handle != 0 && handle != usize.MAX {
+            let _ = unsafe { CloseHandle(handle) }
+        }
+    }
+}
+
+priv fn fd_handle(fd: i32): usize {
+    unsafe { _get_osfhandle(fd) }
+}
+
+priv fn pipe(): Result<(usize, usize), IoError> {
+    let mut input: usize = 0
+    let mut output: usize = 0
+    if unsafe { CreatePipe(&mut input as CPtr<usize>, &mut output as CPtr<usize>, 0, 0) } == 0 {
+        return Result.Err(last_error("create child pipe"))
+    }
+    Result.Ok((input, output))
+}
+
+priv fn pipe_eof(code: u32): bool {
+    code == 109 || code == 233 // ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED
+}
+
+priv fn read_now(raw: usize, buf: &mut [u8; 8192], max: usize): Result<Option<usize>, IoError> {
+    let mut available: u32 = 0
+    if unsafe { PeekNamedPipe(raw, 0, 0, 0, &mut available as CPtr<u32>, 0) } == 0 {
+        let code = unsafe { GetLastError() }
+        if pipe_eof(code) {
+            return Result.Ok(Option.Some(0))
+        }
+        return Result.Err(system_error("peek at child output", code as i32))
+    }
+    if available == 0 {
+        return Result.Ok(Option.None)
+    }
+    let mut count: u32 = 0
+    let limit = (max as u32).min(available)
+    if unsafe { ReadFile(raw, &mut buf[0] as CPtr<u8>, limit, &mut count as CPtr<u32>, 0) } == 0 {
+        let code = unsafe { GetLastError() }
+        if pipe_eof(code) {
+            return Result.Ok(Option.Some(0))
+        }
+        return Result.Err(system_error("read child output", code as i32))
+    }
+    Result.Ok(Option.Some(count as usize))
+}
+
+priv fn write(raw: usize, data: [u8]): Result<usize, IoError> {
+    let mut count: u32 = 0
+    if unsafe { WriteFile(raw, &data[0] as CPtr<u8>, data.len() as u32, &mut count as CPtr<u32>, 0) } == 0 {
+        let code = unsafe { GetLastError() }
+        if pipe_eof(code) {
+            return Result.Err(operation_error("write child input", IoErrorKind.BrokenPipe, Option.Some(code as i32)))
+        }
+        return Result.Err(system_error("write child input", code as i32))
+    }
+    Result.Ok(count as usize)
+}
+
+priv fn wait(process: usize): Result<Option<i64>, IoError> {
+    let result = unsafe { WaitForSingleObject(process, 0) }
+    if result == 258 { // WAIT_TIMEOUT
+        return Result.Ok(Option.None)
+    }
+    if result != 0 {
+        return Result.Err(last_error("wait for child process"))
+    }
+    let mut code: u32 = 0
+    if unsafe { GetExitCodeProcess(process, &mut code as CPtr<u32>) } == 0 {
+        return Result.Err(last_error("read child exit status"))
+    }
+    Result.Ok(Option.Some(code as i64))
+}
+
+priv struct Job {
+    raw: usize,
+}
+
+Job : Drop {
+    fn drop(&mut self) {
+        close(self.raw)
+    }
+}
+
+priv fn terminate(job: &Job): Result<(), IoError> {
+    if unsafe { TerminateJobObject(job.raw, 1) } == 0 {
+        Result.Err(last_error("terminate child job"))
+    } else {
+        Result.Ok(())
+    }
+}
+
+priv fn interrupt(pid: i32): Result<(), IoError> {
+    if unsafe { GenerateConsoleCtrlEvent(1, pid as u32) } == 0 { // CTRL_BREAK_EVENT
+        Result.Err(last_error("send Ctrl+Break to child"))
+    } else {
+        Result.Ok(())
+    }
+}
+
+priv struct Attributes {
+    raw: usize,
+}
+
+Attributes : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteProcThreadAttributeList(self.raw as CPtr<u8>)
+            free(self.raw as CPtr<u8>)
+        }
+    }
+}
+
+priv fn attributes(): Result<Attributes, IoError> {
+    let mut length: usize = 0
+    unsafe {
+        // The size query is documented to fail after filling in the required byte count.
+        let _ = InitializeProcThreadAttributeList(CPtr.null(), 2, 0, &mut length as CPtr<usize>)
+        let memory = malloc(length)
+        if memory.is_null() {
+            return Result.Err(operation_error("allocate child startup attributes", IoErrorKind.Other, Option.None))
+        }
+        if InitializeProcThreadAttributeList(memory, 2, 0, &mut length as CPtr<usize>) == 0 {
+            let failure = last_error("initialize child startup attributes")
+            free(memory)
+            return Result.Err(failure)
+        }
+        Result.Ok(Attributes { raw: memory as usize })
+    }
+}
+
+priv fn attribute(list: &Attributes, key: usize, payload: usize, bytes: usize): Result<(), IoError> {
+    if unsafe {
+        UpdateProcThreadAttribute(list.raw as CPtr<u8>, 0, key, payload as CPtr<u8>, bytes, CPtr.null(), CPtr.null())
+    } ==
+        0 {
+        Result.Err(last_error("set child startup attribute"))
+    } else {
+        Result.Ok(())
+    }
+}
+
+priv struct Inheritable {
+    raw: usize,
+}
+
+Inheritable : Drop {
+    fn drop(&mut self) {
+        close(self.raw)
+    }
+}
+
+priv fn inheritable(stream: usize, which: i32): Result<Inheritable, IoError> {
+    let source = if stream == 0 && which != 0 { unsafe { GetStdHandle(which as u32) } } else { stream }
+    if source == 0 || source == usize.MAX {
+        return Result.Ok(Inheritable { raw: 0 })
+    }
+    let mut copy: usize = 0
+    if unsafe { DuplicateHandle(usize.MAX, source, usize.MAX, &mut copy as CPtr<usize>, 0, 1, 2) } == 0 {
+        return Result.Err(last_error("duplicate child stream handle"))
+    }
+    Result.Ok(Inheritable { raw: copy })
+}
+
+priv fn launch(command: &Command, streams: [usize; 3], console: usize): Result<(i32, usize, Job), IoError> {
+    // Drop the attribute list before the pointed-to handles or list entries.
+    let job = Job { raw: unsafe { CreateJobObjectW(0, 0) } }
+    if job.raw == 0 {
+        return Result.Err(last_error("create child job"))
+    }
+    let standard = if console == 0 { [-10, -11, -12] } else { [0, 0, 0] }
+    let input = inheritable(streams[0], standard[0])?
+    let output = inheritable(streams[1], standard[1])?
+    let errors = inheritable(streams[2], standard[2])?
+    let mut handles: List<usize> = List.with_capacity(3)
+    for handle in [input.raw, output.raw, errors.raw] {
+        if handle != 0 {
+            handles.push(handle)
+        }
+    }
+    let job_handle = job.raw
+    let attributes = attributes()?
+    attribute(&attributes, 0x2000d, unsafe { (&job_handle as CPtr<usize>) as usize }, usize.size())?
+    if console != 0 {
+        // The pseudoconsole attribute takes the HPCON value directly.
+        attribute(&attributes, 0x20016, console, usize.size())?
+    } else if !handles.is_empty() {
+        attribute(&attributes, 0x20002, unsafe { (&handles[0] as CPtr<usize>) as usize }, handles.len() * usize.size())?
+    }
+    let startup = StartupInfoEx {
+        size: StartupInfoEx.size() as u32,
+        reserved: 0,
+        desktop: 0,
+        title: 0,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        cols: 0,
+        rows: 0,
+        fill: 0,
+        flags: if console == 0 { 0x100 } else { 0 },
+        show: 0,
+        reserved_size: 0,
+        reserved_ptr: 0,
+        input: input.raw,
+        output: output.raw,
+        errors: errors.raw,
+        attributes: attributes.raw,
+    }
+    let session = if console == 0 { 1 } else { 2 }
+    let (pid, handle) = unsafe {
+        spawn_native(command, [0, 0, 0], session, (&startup as CPtr<StartupInfoEx>) as usize, !handles.is_empty())?
+    }
+    Result.Ok((pid, handle, job))
+}
+
+priv fn dimensions(cols: u16, rows: u16): u32 {
+    (cols as u32) | ((rows as u32) << 16)
+}
+
+priv fn pseudo_console(cols: u16, rows: u16, input: usize, output: usize): Result<usize, IoError> {
+    let mut console: usize = 0
+    let result = unsafe { CreatePseudoConsole(dimensions(cols, rows), input, output, 0, &mut console as CPtr<usize>) }
+    if result < 0 {
+        Result.Err(system_error("create pseudoconsole", result))
+    } else {
+        Result.Ok(console)
+    }
+}
+
+priv fn resize(console: usize, cols: u16, rows: u16): Result<(), IoError> {
+    let result = unsafe { ResizePseudoConsole(console, dimensions(cols, rows)) }
+    if result < 0 {
+        Result.Err(system_error("resize pseudoconsole", result))
+    } else {
+        Result.Ok(())
+    }
+}
+
+priv fn close_console(console: usize) {
+    if os == Os.Windows {
+        unsafe { ClosePseudoConsole(console) }
+    }
+}

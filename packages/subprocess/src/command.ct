@@ -1,0 +1,296 @@
+use std.fs.File
+use std.io.IoError
+use std.option.take
+use std.process
+use std.target.{Os, os}
+
+use child.{Child, launch}
+use native.{Endpoint, fd_handle, pipe}
+use terminal.{Pty, open_terminal}
+use unix
+
+/// The connection for one child stream. A file is opened for reading on stdin and
+/// created or truncated on stdout and stderr. Paths are relative to the parent.
+///
+/// ```
+/// let stream = subprocess.Stdio.File(String.from("child.log"))
+/// let mut cmd = subprocess.Command.new("tool")
+/// cmd.stderr(stream)
+/// ```
+enum Stdio : Clone {
+    Inherit,
+    Pipe,
+    File(String),
+    Null,
+}
+
+/// A command passed directly to the operating system.
+///
+/// ```
+/// let mut cmd = subprocess.Command.new("tool")
+/// cmd.arg("an argument with spaces")
+/// cmd.stdout(subprocess.Stdio.Pipe)
+/// ```
+struct Command : Clone {
+    priv command: process.Command,
+    priv input: Stdio,
+    // None means inherit for a single command and pipe for the last pipeline stage.
+    priv output: Option<Stdio>,
+    priv errors: Stdio,
+}
+
+Command {
+    /// Prepares an executable with inherited environment, directory, and streams.
+    ///
+    /// ```
+    /// let cmd = subprocess.Command.new("tool")
+    /// let _pipeline = cmd.pipeline()
+    /// ```
+    fn new(program: str): Command {
+        Command {
+            command: process.Command.new(program),
+            input: Stdio.Inherit,
+            output: Option.None,
+            errors: Stdio.Inherit,
+        }
+    }
+
+    /// Appends one argument.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new("tool")
+    /// cmd.arg("one argument")
+    /// ```
+    fn arg(&mut self, value: str) {
+        self.command.arg(value)
+    }
+
+    /// Adds or replaces an environment variable in the child.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new("tool")
+    /// cmd.env("MODE", "batch")
+    /// ```
+    fn env(&mut self, key: str, value: str) {
+        self.command.env(key, value)
+    }
+
+    /// Removes an environment variable from the child.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new("tool")
+    /// cmd.env_remove("DEBUG")
+    /// ```
+    fn env_remove(&mut self, key: str) {
+        self.command.env_remove(key)
+    }
+
+    /// Clears inherited variables. Explicit values added to the builder remain.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new("tool")
+    /// cmd.env_clear()
+    /// cmd.env("MODE", "batch")
+    /// ```
+    fn env_clear(&mut self) {
+        self.command.env_clear()
+    }
+
+    /// Sets the child's working directory.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new("tool")
+    /// cmd.cwd(".")
+    /// ```
+    fn cwd(&mut self, path: str) {
+        self.command.cwd(path)
+    }
+
+    /// Connects standard input when starting the command.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new("tool")
+    /// cmd.stdin(subprocess.Stdio.Null)
+    /// ```
+    fn stdin(&mut self, stream: Stdio) {
+        self.input = stream
+    }
+
+    /// Connects standard output when starting the command.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new("tool")
+    /// cmd.stdout(subprocess.Stdio.Pipe)
+    /// ```
+    fn stdout(&mut self, stream: Stdio) {
+        self.output = Option.Some(stream)
+    }
+
+    /// Connects standard error when starting the command.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new("tool")
+    /// cmd.stderr(subprocess.Stdio.File(String.from("child.log")))
+    /// ```
+    fn stderr(&mut self, stream: Stdio) {
+        self.errors = stream
+    }
+
+    /// Starts this command with the configured streams.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 0")
+    /// let mut child = cmd.spawn().unwrap()
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn spawn(self): Result<Child, IoError> {
+        start(self, Option.None, Option.None, false)
+    }
+
+    /// Starts the command with all three streams attached to a terminal.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("exit 0")
+    /// let mut terminal = cmd.spawn_pty(80, 24).unwrap()
+    /// assert(terminal.wait().unwrap().success())
+    /// ```
+    fn spawn_pty(self, cols: u16, rows: u16): Result<Pty, IoError> {
+        open_terminal(&self.command, cols, rows)
+    }
+
+    /// Creates a single-stage pipeline, ready to join to another pipeline with `|`.
+    ///
+    /// ```
+    /// let _pipeline = subprocess.Command.new("first").pipeline() | subprocess.Command.new("second").pipeline()
+    /// ```
+    fn pipeline(self): Pipeline {
+        let mut commands = List<Command>.new()
+        commands.push(self)
+        Pipeline { commands: commands }
+    }
+}
+
+priv enum ChildEnd {
+    Inherit,
+    Endpoint(Endpoint),
+    File(File),
+}
+
+ChildEnd {
+    priv fn raw(&self): Option<usize> {
+        match *self {
+            ChildEnd.Inherit => Option.None,
+            ChildEnd.Endpoint(end) => Option.Some(end.raw),
+            ChildEnd.File(file) => Option.Some(fd_handle(file.as_raw_fd() as i32)),
+        }
+    }
+}
+
+// File descriptors from File may be inherited on some platforms. Give the
+// launcher a close-on-exec duplicate and keep that duplicate alive until spawn.
+priv fn file_end(file: File): Result<ChildEnd, IoError> {
+    if os == Os.Windows {
+        Result.Ok(ChildEnd.File(file))
+    } else {
+        let fd = unix.duplicate(file.as_raw_fd() as i32)?
+        Result.Ok(ChildEnd.Endpoint(Endpoint { raw: fd as usize }))
+    }
+}
+
+priv fn stream(mode: Stdio, input: bool): Result<(ChildEnd, Option<Endpoint>), IoError> {
+    match mode {
+        Stdio.Inherit => Result.Ok((ChildEnd.Inherit, Option.None)),
+        Stdio.Null => {
+            let path = if os == Os.Windows { "NUL" } else { "/dev/null" }
+            let file = if input { File.open(path)? } else { File.create(path)? }
+            Result.Ok((file_end(file)?, Option.None))
+        }
+        Stdio.File(path) => {
+            let file = if input { File.open(path.as_str())? } else { File.create(path.as_str())? }
+            Result.Ok((file_end(file)?, Option.None))
+        }
+        Stdio.Pipe => {
+            let (read, write) = pipe()?
+            if input {
+                Result.Ok((ChildEnd.Endpoint(read), Option.Some(write)))
+            } else {
+                Result.Ok((ChildEnd.Endpoint(write), Option.Some(read)))
+            }
+        }
+    }
+}
+
+priv fn start(
+    cmd: Command,
+    pipeline_input: Option<Endpoint>,
+    pipeline_output: Option<Endpoint>,
+    last_stage: bool,
+): Result<Child, IoError> {
+    let (input, writer): (ChildEnd, Option<Endpoint>) = match pipeline_input {
+        Option.Some(end) => (ChildEnd.Endpoint(end), Option.None),
+        Option.None => stream(cmd.input, true)?,
+    }
+    let (output, reader): (ChildEnd, Option<Endpoint>) = match pipeline_output {
+        Option.Some(end) => (ChildEnd.Endpoint(end), Option.None),
+        Option.None => stream(cmd.output orelse (if last_stage { Stdio.Pipe } else { Stdio.Inherit }), false)?,
+    }
+    let (errors, error_reader) = stream(cmd.errors, false)?
+    launch(&cmd.command, [input.raw(), output.raw(), errors.raw()], writer, reader, error_reader, 0)
+}
+
+/// An ordered chain of commands whose adjacent stages share a native pipe.
+///
+/// ```
+/// let _pipeline = subprocess.Command.new("first").pipeline() | subprocess.Command.new("second").pipeline()
+/// ```
+struct Pipeline {
+    priv commands: List<Command>,
+}
+
+Pipeline : BitOr {
+    /// Appends all stages of `other` after this pipeline's stages.
+    ///
+    /// ```
+    /// let _pipeline = subprocess.Command.new("first").pipeline() | subprocess.Command.new("second").pipeline()
+    /// ```
+    fn bitor(&self, other: &Pipeline): Pipeline {
+        let mut commands = self.commands.clone()
+        commands.append(other.commands.clone())
+        Pipeline { commands: commands }
+    }
+}
+
+Pipeline {
+    /// Starts the stages and returns their children in source order. The last stdout
+    /// defaults to a pipe. Adjacent connections replace the affected stream settings.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("echo hello")
+    /// let mut children = cmd.pipeline().spawn().unwrap()
+    /// let output = children[0].capture(time.Duration.from_secs(10)).unwrap()
+    /// assert(output.status.success())
+    /// ```
+    fn spawn(self): Result<List<Child>, IoError> {
+        let total = self.commands.len()
+        let mut incoming: Option<Endpoint> = Option.None
+        let mut children = List<Child>.with_capacity(total)
+        for command in self.commands.into_iter() {
+            let last = children.len() + 1 == total
+            let previous = incoming.take()
+            if last {
+                children.push(start(command, previous, Option.None, true)?)
+            } else {
+                let (read, write) = pipe()?
+                incoming = Option.Some(read)
+                children.push(start(command, previous, Option.Some(write), false)?)
+            }
+        }
+        Result.Ok(children)
+    }
+}

@@ -211,6 +211,17 @@ impl FnCx<'_> {
                             let sig = builtin_sig(b, self.globals);
                             (sig.params, sig.ret, Callee::Builtin(b))
                         }
+                        Some(b @ (Builtin::ProcessPipe | Builtin::ProcessFork)) => {
+                            if self.unsafe_depth == 0 {
+                                self.diags.error(
+                                    Code::UNSAFE_REQUIRED,
+                                    id.span,
+                                    format!("`{}` requires an `unsafe` block", id.name),
+                                );
+                            }
+                            let sig = builtin_sig(b, self.globals);
+                            (sig.params, sig.ret, Callee::Builtin(b))
+                        }
                         Some(b) => {
                             let sig = builtin_sig(b, self.globals);
                             (sig.params, sig.ret, Callee::Builtin(b))

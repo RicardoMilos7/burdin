@@ -667,7 +667,8 @@ impl<'p> Interp<'p, '_> {
             Builtin::DnsLookup => return Err(impure("resolving a host name", span)),
             Builtin::Atomic(..) => return Err(impure("an atomic operation", span)),
             Builtin::RunCommand => return Err(impure("running a command", span)),
-            Builtin::ProcessSpawn => return Err(impure("starting a process", span)),
+            Builtin::ProcessSpawn | Builtin::ProcessFork => return Err(impure("starting a process", span)),
+            Builtin::ProcessPipe => return Err(impure("creating a pipe", span)),
             Builtin::ProcessWait => return Err(impure("waiting for a process", span)),
             Builtin::ProcessClose => return Err(impure("closing a process", span)),
             Builtin::PipeReadToString | Builtin::PipeReadLine | Builtin::PipeReadBoth => {

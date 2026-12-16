@@ -91,6 +91,10 @@ impl FnCx<'_> {
 
     /// A built-in function used as a value (`println`, `panic`, the runtime helpers). Its signature is fixed.
     pub(super) fn builtin_value(&mut self, b: Builtin, span: Span) -> tir::Expr {
+        if matches!(b, Builtin::ProcessPipe | Builtin::ProcessFork) {
+            self.diags.error(Code::UNSAFE_REQUIRED, span, "process primitives require a direct `unsafe` call");
+            return error_expr(span);
+        }
         let sig = builtin_sig(b, self.globals);
         let fn_sig =
             FnSig { params: sig.params.iter().map(|p| p.ty.clone()).collect(), ret: Box::new(sig.ret.clone()) };

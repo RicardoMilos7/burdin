@@ -16,6 +16,9 @@ archive and the installers put this folder next to the `carrot` executable, and 
 
 Official packages today:
 
+- [`subprocess`](subprocess/README.md) — process builders, pipes, pipelines,
+  process-tree control, and pseudo-terminals (issue #596).
+
 - `json` — JSON reading and writing on the serialization framework (issue #255; `packages/json/README.md`).
 - `toml` — TOML 1.0.0 documents, the canonical form, and the framework mapping (issue #256; `packages/toml/README.md`,
   `spec/toml.md`).
