@@ -1,0 +1,597 @@
+// OTLP protobuf encoding and export over HTTP and gRPC (issue #564).
+
+use grpc.GrpcChannel
+use http
+use log.{FieldValue, Record, Span, SpanFrame}
+use protobuf.{Encoder, WireType}
+
+use metric.{Counter, Gauge, Histogram, Label}
+use registry.Registry
+
+/// Transport used by an `OtlpExporter`.
+///
+/// ```
+/// # use metrics
+/// let protocol = metrics.OtlpProtocol.HttpProtobuf
+/// assert(protocol == metrics.OtlpProtocol.HttpProtobuf)
+/// ```
+enum OtlpProtocol : Copy, Clone, Eq, Debug {
+    /// OTLP/HTTP with protobuf request bodies (`POST /v1/metrics`, `POST /v1/traces`).
+    HttpProtobuf,
+    /// OTLP/gRPC over cleartext HTTP/2.
+    Grpc,
+}
+
+/// Error returned by an OTLP export.
+///
+/// ```
+/// # use metrics
+/// let err = metrics.MetricsError.Http("connection refused".to_string())
+/// assert(err.to_string().contains("connection refused"))
+/// ```
+error enum MetricsError : Clone, Eq, Debug {
+    /// OTLP/HTTP could not encode or send the request.
+    Http(String) "OTLP HTTP export failed: {0}",
+    /// OTLP/gRPC could not connect or the server returned an error.
+    Grpc(String) "OTLP gRPC export failed: {0}",
+}
+
+priv fn trim_trailing_slash(text: str): String {
+    if text.ends_with("/") && text.len() > 0 {
+        match text.get(0, text.len() - 1) {
+            Option.Some(trimmed) => trimmed.to_string(),
+            Option.None => text.to_string(),
+        }
+    } else {
+        text.to_string()
+    }
+}
+
+priv fn grpc_address(endpoint: str): String {
+    let mut addr = endpoint
+    match addr.strip_prefix("http://") {
+        Option.Some(rest) => addr = rest,
+        Option.None => {}
+    }
+    match addr.strip_prefix("https://") {
+        Option.Some(rest) => addr = rest,
+        Option.None => {}
+    }
+    trim_trailing_slash(addr)
+}
+
+priv fn write_len_field(enc: &mut Encoder, field_number: u32, payload: [u8]) {
+    enc.write_tag(field_number, WireType.LengthDelimited)
+    enc.write_bytes(payload)
+}
+
+priv fn write_string_field(enc: &mut Encoder, field_number: u32, value: str) {
+    enc.write_tag(field_number, WireType.LengthDelimited)
+    enc.write_string(value)
+}
+
+priv fn append_u64_le(out: &mut List<u8>, value: u64) {
+    let mut i: u32 = 0
+    while i < 8 {
+        out.push(((value >> ((i * 8) as u64)) & 0xFF) as u8)
+        i = i + 1
+    }
+}
+
+priv fn encode_any_string(value: str): List<u8> {
+    let mut enc = Encoder.new()
+    write_string_field(&mut enc, 1, value)
+    enc.finish()
+}
+
+priv fn encode_any_field(value: &FieldValue): List<u8> {
+    let mut enc = Encoder.new()
+    match *value {
+        FieldValue.Str(s) => write_string_field(&mut enc, 1, s.as_str()),
+        FieldValue.Bool(b) => {
+            enc.write_tag(2, WireType.Varint)
+            enc.write_bool(b)
+        }
+        FieldValue.Int(n) => {
+            enc.write_tag(3, WireType.Varint)
+            enc.write_varint_i64(n)
+        }
+        FieldValue.Uint(n) => {
+            enc.write_tag(3, WireType.Varint)
+            enc.write_varint_i64(n as i64)
+        }
+        FieldValue.Float(x) => {
+            enc.write_tag(4, WireType.Fixed64)
+            enc.write_double(x)
+        }
+    }
+    enc.finish()
+}
+
+priv fn encode_key_value(key: str, any_value: &List<u8>): List<u8> {
+    let mut enc = Encoder.new()
+    write_string_field(&mut enc, 1, key)
+    write_len_field(&mut enc, 2, any_value.as_slice())
+    enc.finish()
+}
+
+priv fn encode_string_kv(key: str, value: str): List<u8> {
+    let any_val = encode_any_string(value)
+    encode_key_value(key, &any_val)
+}
+
+priv fn encode_resource(service_name: str): List<u8> {
+    let mut enc = Encoder.new()
+    let service = encode_string_kv("service.name", service_name)
+    write_len_field(&mut enc, 1, service.as_slice())
+    let sdk_name = encode_string_kv("telemetry.sdk.name", "carrot")
+    write_len_field(&mut enc, 1, sdk_name.as_slice())
+    enc.finish()
+}
+
+priv fn encode_scope(name: str): List<u8> {
+    let mut enc = Encoder.new()
+    write_string_field(&mut enc, 1, name)
+    write_string_field(&mut enc, 2, "0.1.0")
+    enc.finish()
+}
+
+priv fn append_label_attributes(enc: &mut Encoder, field_number: u32, labels: &List<Label>) {
+    let mut i: usize = 0
+    while i < labels.len() {
+        let l = &labels[i]
+        let kv = encode_string_kv(l.key.as_str(), l.value.as_str())
+        write_len_field(enc, field_number, kv.as_slice())
+        i = i + 1
+    }
+}
+
+priv fn encode_counter_metric(c: &Counter, now: i64): List<u8> {
+    let inner = c.inner.get()
+    let mut point = Encoder.new()
+    point.write_tag(2, WireType.Fixed64)
+    point.write_fixed64(inner.started_nanos as u64)
+    point.write_tag(3, WireType.Fixed64)
+    point.write_fixed64(now as u64)
+    let c_labels = c.labels()
+    append_label_attributes(&mut point, 7, &c_labels)
+    point.write_tag(6, WireType.Fixed64)
+    point.write_fixed64(inner.value.load())
+    let point_bytes = point.finish()
+
+    let mut sum = Encoder.new()
+    write_len_field(&mut sum, 1, point_bytes.as_slice())
+    sum.write_tag(2, WireType.Varint)
+    sum.write_varint_u64(2)
+    sum.write_tag(3, WireType.Varint)
+    sum.write_bool(true)
+    let sum_bytes = sum.finish()
+
+    let mut metric = Encoder.new()
+    write_string_field(&mut metric, 1, c.name.as_str())
+    write_string_field(&mut metric, 2, c.help.as_str())
+    write_len_field(&mut metric, 7, sum_bytes.as_slice())
+    metric.finish()
+}
+
+priv fn encode_gauge_metric(g: &Gauge, now: i64): List<u8> {
+    let inner = g.inner.get()
+    let mut point = Encoder.new()
+    point.write_tag(2, WireType.Fixed64)
+    point.write_fixed64(inner.started_nanos as u64)
+    point.write_tag(3, WireType.Fixed64)
+    point.write_fixed64(now as u64)
+    let g_labels = g.labels()
+    append_label_attributes(&mut point, 7, &g_labels)
+    point.write_tag(4, WireType.Fixed64)
+    point.write_double(f64.from_bits(inner.bits.load()))
+    let point_bytes = point.finish()
+
+    let mut gauge = Encoder.new()
+    write_len_field(&mut gauge, 1, point_bytes.as_slice())
+    let gauge_bytes = gauge.finish()
+
+    let mut metric = Encoder.new()
+    write_string_field(&mut metric, 1, g.name.as_str())
+    write_string_field(&mut metric, 2, g.help.as_str())
+    write_len_field(&mut metric, 5, gauge_bytes.as_slice())
+    metric.finish()
+}
+
+priv fn encode_histogram_metric(h: &Histogram, now: i64): List<u8> {
+    let inner = h.inner.get()
+    let total = inner.count.load()
+    let mut finite_total: u64 = 0
+    let mut bucket_bytes = List<u8>.new()
+    let mut bound_bytes = List<u8>.new()
+    let mut i: usize = 0
+    while i < inner.bounds.len() {
+        let count = inner.buckets[i].load()
+        finite_total = finite_total + count
+        append_u64_le(&mut bucket_bytes, count)
+        append_u64_le(&mut bound_bytes, inner.bounds[i].to_bits())
+        i = i + 1
+    }
+    let overflow: u64 = if total > finite_total { total - finite_total } else { 0 }
+    append_u64_le(&mut bucket_bytes, overflow)
+
+    let mut point = Encoder.new()
+    point.write_tag(2, WireType.Fixed64)
+    point.write_fixed64(inner.started_nanos as u64)
+    point.write_tag(3, WireType.Fixed64)
+    point.write_fixed64(now as u64)
+    point.write_tag(4, WireType.Fixed64)
+    point.write_fixed64(total)
+    point.write_tag(5, WireType.Fixed64)
+    point.write_double(f64.from_bits(inner.sum_bits.load()))
+    write_len_field(&mut point, 6, bucket_bytes.as_slice())
+    write_len_field(&mut point, 7, bound_bytes.as_slice())
+    let h_labels = h.labels()
+    append_label_attributes(&mut point, 9, &h_labels)
+    let point_bytes = point.finish()
+
+    let mut histogram = Encoder.new()
+    write_len_field(&mut histogram, 1, point_bytes.as_slice())
+    histogram.write_tag(2, WireType.Varint)
+    histogram.write_varint_u64(2)
+    let histogram_bytes = histogram.finish()
+
+    let mut metric = Encoder.new()
+    write_string_field(&mut metric, 1, h.name.as_str())
+    write_string_field(&mut metric, 2, h.help.as_str())
+    write_len_field(&mut metric, 9, histogram_bytes.as_slice())
+    metric.finish()
+}
+
+priv fn encode_scope_metrics(metrics: &List<List<u8>>): List<u8> {
+    let mut enc = Encoder.new()
+    let scope = encode_scope("carrot.metrics")
+    write_len_field(&mut enc, 1, scope.as_slice())
+    for m in metrics.iter() {
+        write_len_field(&mut enc, 2, m.as_slice())
+    }
+    enc.finish()
+}
+
+priv fn encode_resource_metrics(resource: &List<u8>, scope_metrics: &List<u8>): List<u8> {
+    let mut enc = Encoder.new()
+    write_len_field(&mut enc, 1, resource.as_slice())
+    write_len_field(&mut enc, 2, scope_metrics.as_slice())
+    enc.finish()
+}
+
+priv fn encode_span_id(id: u64): List<u8> {
+    let mut out = List<u8>.new()
+    let mut shift: i64 = 56
+    while shift >= 0 {
+        out.push(((id >> (shift as u64)) & 0xFF) as u8)
+        shift = shift - 8
+    }
+    out
+}
+
+priv fn encode_trace_id(root_id: u64): List<u8> {
+    let mut out = encode_span_id(root_id)
+    let mut i: usize = 0
+    while i < 8 {
+        out.push(0)
+        i = i + 1
+    }
+    out
+}
+
+priv fn encode_span_frame(frame: &SpanFrame, trace_id: &List<u8>, now: i64): List<u8> {
+    let mut enc = Encoder.new()
+    write_len_field(&mut enc, 1, trace_id.as_slice())
+    let span_id = encode_span_id(frame.id)
+    write_len_field(&mut enc, 2, span_id.as_slice())
+    match frame.parent_id {
+        Option.Some(pid) => {
+            let parent = encode_span_id(pid)
+            write_len_field(&mut enc, 4, parent.as_slice())
+        }
+        Option.None => {}
+    }
+    write_string_field(&mut enc, 5, frame.name.as_str())
+    enc.write_tag(6, WireType.Varint)
+    enc.write_varint_u64(1)
+    enc.write_tag(7, WireType.Fixed64)
+    enc.write_fixed64(frame.start_time_unix_nano as u64)
+    enc.write_tag(8, WireType.Fixed64)
+    let end = if now >= frame.start_time_unix_nano { now } else { frame.start_time_unix_nano }
+    enc.write_fixed64(end as u64)
+    for field in frame.fields.iter() {
+        let any_val = encode_any_field(&field.value)
+        let kv = encode_key_value(field.key.as_str(), &any_val)
+        write_len_field(&mut enc, 9, kv.as_slice())
+    }
+    enc.finish()
+}
+
+priv fn encode_scope_spans(spans: &List<List<u8>>): List<u8> {
+    let mut enc = Encoder.new()
+    let scope = encode_scope("carrot.log")
+    write_len_field(&mut enc, 1, scope.as_slice())
+    for s in spans.iter() {
+        write_len_field(&mut enc, 2, s.as_slice())
+    }
+    enc.finish()
+}
+
+priv fn encode_resource_spans(resource: &List<u8>, scope_spans: &List<u8>): List<u8> {
+    let mut enc = Encoder.new()
+    write_len_field(&mut enc, 1, resource.as_slice())
+    write_len_field(&mut enc, 2, scope_spans.as_slice())
+    enc.finish()
+}
+
+/// Exports metrics and tracing spans in OTLP protobuf format over HTTP or gRPC.
+///
+/// For HTTP, pass the collector base URL such as `"http://127.0.0.1:4318"`.
+/// For gRPC, pass the collector address such as `"127.0.0.1:4317"`.
+///
+/// ```
+/// # use metrics
+/// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+/// let _ = exporter
+/// ```
+struct OtlpExporter : Clone {
+    priv endpoint: String,
+    priv protocol: OtlpProtocol,
+    priv service_name: String,
+    priv http_client: http.Client,
+}
+
+OtlpExporter {
+    /// Creates an exporter with an explicit transport and service name.
+    ///
+    /// ```
+    /// # use metrics
+    /// let exporter = metrics.OtlpExporter.new("http://127.0.0.1:4318", metrics.OtlpProtocol.HttpProtobuf, "checkout")
+    /// let _ = exporter
+    /// ```
+    fn new(endpoint: str, protocol: OtlpProtocol, service_name: str): OtlpExporter {
+        OtlpExporter {
+            endpoint: endpoint.to_string(),
+            protocol: protocol,
+            service_name: service_name.to_string(),
+            http_client: http.Client.new(),
+        }
+    }
+
+    /// Creates an OTLP/HTTP protobuf exporter for a collector base URL.
+    ///
+    /// ```
+    /// # use metrics
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// let _ = exporter
+    /// ```
+    fn http(endpoint: str, service_name: str): OtlpExporter {
+        OtlpExporter.new(endpoint, OtlpProtocol.HttpProtobuf, service_name)
+    }
+
+    /// Creates an OTLP/gRPC exporter for a collector address.
+    ///
+    /// ```
+    /// # use metrics
+    /// let exporter = metrics.OtlpExporter.grpc("127.0.0.1:4317", "checkout")
+    /// let _ = exporter
+    /// ```
+    fn grpc(endpoint: str, service_name: str): OtlpExporter {
+        OtlpExporter.new(endpoint, OtlpProtocol.Grpc, service_name)
+    }
+
+    /// Returns a copy of this exporter with a new `service.name` resource attribute.
+    ///
+    /// ```
+    /// # use metrics
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "old").service_name("new")
+    /// let _ = exporter
+    /// ```
+    fn service_name(self, service_name: str): OtlpExporter {
+        let mut out = self
+        out.service_name = service_name.to_string()
+        out
+    }
+
+    /// Encodes a registry as an OTLP `ExportMetricsServiceRequest` protobuf message.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// registry.counter("requests_total", "Requests").inc()
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// let bytes = exporter.encode_metrics(&registry)
+    /// assert(bytes.len() > 0)
+    /// ```
+    fn encode_metrics(&self, registry: &Registry): List<u8> {
+        let now = time.SystemTime.now().unix_nanos()
+        let mut metrics = List<List<u8>>.new()
+        let counters = registry.state.get().lock(|st| { st.counters.clone() })
+        for c in counters.iter() {
+            metrics.push(encode_counter_metric(&c, now))
+        }
+        let gauges = registry.state.get().lock(|st| { st.gauges.clone() })
+        for g in gauges.iter() {
+            metrics.push(encode_gauge_metric(&g, now))
+        }
+        let histograms = registry.state.get().lock(|st| { st.histograms.clone() })
+        for h in histograms.iter() {
+            metrics.push(encode_histogram_metric(&h, now))
+        }
+        let scope_metrics = encode_scope_metrics(&metrics)
+        let resource = encode_resource(self.service_name.as_str())
+        let resource_metrics = encode_resource_metrics(&resource, &scope_metrics)
+        let mut enc = Encoder.new()
+        write_len_field(&mut enc, 1, resource_metrics.as_slice())
+        enc.finish()
+    }
+
+    priv fn encode_frames(&self, frames: &List<SpanFrame>): List<u8> {
+        let mut enc = Encoder.new()
+        if frames.len() == 0 {
+            return enc.finish()
+        }
+        let now = time.SystemTime.now().unix_nanos()
+        let root_id = frames[0].id
+        let trace_id = encode_trace_id(root_id)
+        let mut encoded_spans = List<List<u8>>.new()
+        for frame in frames.iter() {
+            encoded_spans.push(encode_span_frame(&frame, &trace_id, now))
+        }
+        let scope_spans = encode_scope_spans(&encoded_spans)
+        let resource = encode_resource(self.service_name.as_str())
+        let resource_spans = encode_resource_spans(&resource, &scope_spans)
+        write_len_field(&mut enc, 1, resource_spans.as_slice())
+        enc.finish()
+    }
+
+    /// Encodes one tracing span (all frames in its stack) as an OTLP `ExportTraceServiceRequest`.
+    ///
+    /// ```
+    /// # use metrics
+    /// # use log
+    /// let span = log.Logger.pretty().span("request").str("route", "/")
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// assert(exporter.encode_span(&span).len() > 0)
+    /// ```
+    fn encode_span(&self, span: &Span): List<u8> {
+        self.encode_frames(&span.frames())
+    }
+
+    /// Encodes the spans attached to a log record as an OTLP `ExportTraceServiceRequest`.
+    ///
+    /// ```
+    /// # use metrics
+    /// # use log
+    /// let record = log.Record.new(log.Level.Info, "app", "started")
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// assert(exporter.encode_record_spans(&record).len() == 0)
+    /// ```
+    fn encode_record_spans(&self, record: &Record): List<u8> {
+        self.encode_frames(&record.spans)
+    }
+
+    /// Closes idle HTTP connections held by this exporter.
+    ///
+    /// ```
+    /// # use metrics
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// exporter.close_idle()
+    /// ```
+    fn close_idle(&self) {
+        self.http_client.close_idle()
+    }
+
+    priv fn send(&self, body: &List<u8>, http_path: str, grpc_path: str): Result<(), MetricsError> {
+        match self.protocol {
+            OtlpProtocol.HttpProtobuf => {
+                let base = trim_trailing_slash(self.endpoint.as_str())
+                let url = format("{}{}", base, http_path)
+                let request = match http.Request.post(url.as_str()) {
+                    Result.Ok(r) => r.header("Content-Type", "application/x-protobuf").body_bytes(body.as_slice()),
+                    Result.Err(e) => return Result.Err(MetricsError.Http(format("{e:?}"))),
+                }
+                let mut response = match self.http_client.send(&request) {
+                    Result.Ok(r) => r,
+                    Result.Err(e) => return Result.Err(MetricsError.Http(format("{e:?}"))),
+                }
+                let status = response.status
+                let _ = response.bytes()
+                if status < 200 || status >= 300 {
+                    return Result.Err(MetricsError.Http(format("collector returned HTTP {}", status)))
+                }
+                Result.Ok(())
+            }
+            OtlpProtocol.Grpc => {
+                let addr = grpc_address(self.endpoint.as_str())
+                let mut channel = match GrpcChannel.connect(addr.as_str()) {
+                    Result.Ok(c) => c,
+                    Result.Err(e) => return Result.Err(MetricsError.Grpc(format("{e:?}"))),
+                }
+                match channel.unary_call(grpc_path, body.as_slice()) {
+                    Result.Ok(_) => Result.Ok(()),
+                    Result.Err(e) => Result.Err(MetricsError.Grpc(format("{e:?}"))),
+                }
+            }
+        }
+    }
+
+    /// Exports every metric in `registry` to the collector.
+    ///
+    /// ```,no_run
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// registry.counter("requests_total", "Requests").inc()
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// exporter.export_metrics(&registry).unwrap()
+    /// ```
+    fn export_metrics(&self, registry: &Registry): Result<(), MetricsError> {
+        let body = self.encode_metrics(registry)
+        self.send(
+            &body,
+            "/v1/metrics",
+            "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export",
+        )
+    }
+
+    /// Exports one tracing span (all frames in its stack) to the collector.
+    ///
+    /// ```,no_run
+    /// # use metrics
+    /// # use log
+    /// let span = log.Logger.pretty().span("request")
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// exporter.export_span(&span).unwrap()
+    /// ```
+    fn export_span(&self, span: &Span): Result<(), MetricsError> {
+        let body = self.encode_span(span)
+        self.send(
+            &body,
+            "/v1/traces",
+            "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+        )
+    }
+
+    /// Exports the spans attached to a log record to the collector.
+    ///
+    /// ```,no_run
+    /// # use metrics
+    /// # use log
+    /// let record = log.Record.new(log.Level.Info, "app", "started")
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// exporter.export_record_spans(&record).unwrap()
+    /// ```
+    fn export_record_spans(&self, record: &Record): Result<(), MetricsError> {
+        let body = self.encode_record_spans(record)
+        self.send(
+            &body,
+            "/v1/traces",
+            "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+        )
+    }
+
+    /// Exports several tracing spans in one OTLP trace request.
+    ///
+    /// ```,no_run
+    /// # use metrics
+    /// # use log
+    /// let spans = List<log.Span>.from([log.Logger.pretty().span("a"), log.Logger.pretty().span("b")])
+    /// let exporter = metrics.OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    /// exporter.export_spans(&spans).unwrap()
+    /// ```
+    fn export_spans(&self, spans: &List<Span>): Result<(), MetricsError> {
+        let mut frames = List<SpanFrame>.new()
+        for span in spans.iter() {
+            for frame in span.frames().iter() {
+                frames.push(frame.clone())
+            }
+        }
+        let body = self.encode_frames(&frames)
+        self.send(
+            &body,
+            "/v1/traces",
+            "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+        )
+    }
+}

@@ -1,0 +1,378 @@
+use std.env
+use std.io
+use std.net.TcpListener
+use std.process
+
+use grpc.{GrpcHandler, GrpcServer, Response, ServerContext, Status}
+use http.{Handler, HttpError, Server, ServerRequest, ServerResponse}
+use log
+use metrics
+
+priv fn expect(ok: bool, label: str, failures: &mut i64) {
+    if !ok {
+        eprintln("FAIL {}", label)
+        *failures = *failures + 1
+    }
+}
+
+priv fn split_csv(text: str): List<String> {
+    let mut out = List<String>.new()
+    for part in text.split(",") {
+        out.push(part.to_string())
+    }
+    out
+}
+
+priv fn vector_mode(path: str): i64 {
+    let text = io.read_to_string(path).unwrap()
+    let mut cases: i64 = 0
+    let mut failures: i64 = 0
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let mut cols = List<String>.new()
+        for c in line.split("\t") {
+            cols.push(c.to_string())
+        }
+        if cols.len() < 5 {
+            eprintln("FAIL malformed vector row: {}", line)
+            failures = failures + 1
+            continue
+        }
+        cases = cases + 1
+        let kind = cols[0].as_str()
+        if kind == "counter_add" {
+            let amount = u64.parse(cols[1].as_str()).unwrap()
+            let expected = u64.parse(cols[4].as_str()).unwrap()
+            let c = metrics.Counter.new("vector_total", "Vector")
+            c.add(amount)
+            expect(c.value() == expected, format("counter_add {}", line).as_str(), &mut failures)
+        } else if kind == "gauge_add" {
+            let start = f64.parse(cols[1].as_str()).unwrap()
+            let delta = f64.parse(cols[2].as_str()).unwrap()
+            let expected = f64.parse(cols[4].as_str()).unwrap()
+            let g = metrics.Gauge.new("vector_gauge", "Vector")
+            g.set(start)
+            g.add(delta)
+            expect(g.value() == expected, format("gauge_add {}", line).as_str(), &mut failures)
+        } else if kind == "histogram_buckets" {
+            let mut bounds = List<f64>.new()
+            for b in split_csv(cols[1].as_str()).iter() {
+                bounds.push(f64.parse(b.as_str()).unwrap())
+            }
+            let h = metrics.Histogram.with_buckets("vector_hist", "Vector", bounds.as_slice())
+            let observations = split_csv(cols[2].as_str())
+            for o in observations.iter() {
+                h.observe(f64.parse(o.as_str()).unwrap())
+            }
+            let counts = h.bucket_counts()
+            let mut parts = List<String>.new()
+            for c in counts.iter() {
+                parts.push(format("{}", c))
+            }
+            let got = parts.join(",")
+            expect(got.as_str() == cols[4].as_str(), format("histogram_buckets {}", line).as_str(), &mut failures)
+            expect(h.count() == observations.len() as u64, format("histogram_count {}", line).as_str(), &mut failures)
+        } else if kind == "prometheus_float" {
+            let g = metrics.Gauge.new("special_value", "Special")
+            let special = cols[1].as_str()
+            if special == "pos_inf" {
+                g.set(f64.INFINITY)
+            } else if special == "neg_inf" {
+                g.set(f64.NEG_INFINITY)
+            } else if special == "nan" {
+                g.set(f64.NAN)
+            } else {
+                g.set(0.0)
+            }
+            let registry = metrics.Registry.new()
+            registry.register_gauge(g)
+            let text = registry.render_prometheus()
+            let want = format("special_value {}", cols[4].as_str())
+            expect(text.contains(want.as_str()), format("prometheus_float {}", line).as_str(), &mut failures)
+        } else if kind == "label_escape" {
+            let registry = metrics.Registry.new()
+            let c = registry.counter("escape_total", "Escape").label("value", cols[1].as_str())
+            c.inc()
+            let text = registry.render_prometheus()
+            let want = format("escape_total{{value=\"{}\"}} 1", cols[4].as_str())
+            expect(text.contains(want.as_str()), format("label_escape {}", line).as_str(), &mut failures)
+        } else {
+            eprintln("FAIL unknown vector kind: {}", kind)
+            failures = failures + 1
+        }
+    }
+    println("cases={} failures={}", cases, failures)
+    failures
+}
+
+priv fn golden_mode(path: str): i64 {
+    let registry = metrics.Registry.new()
+    let req = registry
+        .counter("http_requests_total", "Total HTTP requests")
+        .label("method", "GET")
+        .label("status", "200")
+    req.add(4)
+    let jobs = registry.counter("jobs_total", "Completed jobs").label("queue", "default")
+    jobs.add(2)
+    let depth = registry.gauge("queue_depth", "Queued jobs").label("queue", "default")
+    depth.set(7.0)
+    let temp = registry.gauge("temperature_celsius", "Current temperature")
+    temp.set(-3.5)
+    let latency = registry.histogram_labeled(
+        "request_seconds",
+        "Request latency",
+        &List.from([metrics.label("route", "/")]),
+    )
+    latency.observe(0.001)
+    latency.observe(0.2)
+    latency.observe(30.0)
+    let got = registry.render_prometheus()
+    let expected = io.read_to_string(path).unwrap()
+    let mut failures: i64 = 0
+    if got != expected {
+        eprintln("FAIL prometheus golden mismatch\n--- expected ---\n{}\n--- got ---\n{}", expected, got)
+        failures = 1
+    }
+    println("cases=1 failures={}", failures)
+    failures
+}
+
+priv struct CaptureHandler : Clone {
+    paths: Shared<Mutex<List<String>>>,
+    types: Shared<Mutex<List<String>>>,
+    bodies: Shared<Mutex<List<List<u8>>>>,
+}
+
+CaptureHandler {
+    fn new(): CaptureHandler {
+        CaptureHandler {
+            paths: Shared.new(Mutex.new(List<String>.new())),
+            types: Shared.new(Mutex.new(List<String>.new())),
+            bodies: Shared.new(Mutex.new(List<List<u8>>.new())),
+        }
+    }
+
+    fn dup(&self): CaptureHandler {
+        CaptureHandler { paths: self.paths.clone(), types: self.types.clone(), bodies: self.bodies.clone() }
+    }
+}
+
+CaptureHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let path = req.path.clone()
+        let ctype = match req.header("content-type") {
+            Option.Some(v) => v,
+            Option.None => String.new(),
+        }
+        let body = req.body_bytes()
+        self.paths.get().lock(|p| { p.push(path) })
+        self.types.get().lock(|t| { t.push(ctype) })
+        self.bodies.get().lock(|b| { b.push(body) })
+        Result.Ok(ServerResponse.empty(200))
+    }
+}
+
+priv struct CaptureGrpc : Clone {
+    paths: Shared<Mutex<List<String>>>,
+    bodies: Shared<Mutex<List<List<u8>>>>,
+}
+
+CaptureGrpc {
+    fn new(): CaptureGrpc {
+        CaptureGrpc {
+            paths: Shared.new(Mutex.new(List<String>.new())),
+            bodies: Shared.new(Mutex.new(List<List<u8>>.new())),
+        }
+    }
+
+    fn dup(&self): CaptureGrpc {
+        CaptureGrpc { paths: self.paths.clone(), bodies: self.bodies.clone() }
+    }
+}
+
+CaptureGrpc : GrpcHandler {
+    fn handle(&self, ctx: &ServerContext, requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let path = ctx.path.clone()
+        self.paths.get().lock(|p| { p.push(path) })
+        if requests.len() > 0 {
+            let body = requests[0].clone()
+            self.bodies.get().lock(|b| { b.push(body) })
+        }
+        let mut out = List<List<u8>>.new()
+        out.push(List<u8>.new())
+        Result.Ok(Response.new(out))
+    }
+}
+
+priv fn suite_mode(): i64 {
+    let mut cases: i64 = 0
+    let mut failures: i64 = 0
+
+    // Prometheus exposition through the HTTP server.
+    let registry = metrics.Registry.new()
+    let hits = registry.counter("suite_hits_total", "Suite hits").label("kind", "live")
+    hits.add(3)
+    let server = Server.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr()
+    let shutdown = server.shutdown_handle()
+    let client = http.Client.new()
+    let (status, ctype, body) = task.scope(|s| {
+        s.spawn(|| {
+            let _ = server.serve(registry.prometheus_handler())
+        })
+        let response = client.get(format("http://{}/metrics", addr).as_str()).unwrap()
+        let status = response.status
+        let ctype = match response.header("content-type") {
+            Option.Some(v) => v,
+            Option.None => String.new(),
+        }
+        let mut response = response
+        let body = response.text().unwrap()
+        client.close_idle()
+        shutdown.shutdown()
+        (status, ctype, body)
+    })
+    cases = cases + 1
+    expect(
+        status == 200
+            && ctype.as_str() == metrics.PROMETHEUS_CONTENT_TYPE
+            && body.contains("suite_hits_total{{kind=\"live\"}} 3")
+            && body.contains("# TYPE suite_hits_total counter"),
+        "prometheus http server",
+        &mut failures,
+    )
+    let _ = shutdown.wait_drained(Duration.from_secs(2))
+
+    // OTLP/HTTP export of metrics and a span.
+    let capture = CaptureHandler.new()
+    let server = Server.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr()
+    let shutdown = server.shutdown_handle()
+    let exporter = metrics.OtlpExporter.http(format("http://{}", addr).as_str(), "suite")
+    let logger = log.Logger.new(log.EnvFilter.parse("info").unwrap(), log.MemorySink.new(log.FormatKind.Compact))
+    let span = logger.span("suite_span").str("case", "http")
+    task.scope(|s| {
+        s.spawn(|| {
+            let _ = server.serve(capture.dup())
+        })
+        exporter.export_metrics(&registry).unwrap()
+        exporter.export_span(&span).unwrap()
+        exporter.close_idle()
+        shutdown.shutdown()
+    })
+    let _ = shutdown.wait_drained(Duration.from_secs(2))
+    let paths = capture.paths.get().lock(|p| { (*p).clone() })
+    let types = capture.types.get().lock(|t| { (*t).clone() })
+    let bodies = capture.bodies.get().lock(|b| { (*b).clone() })
+    cases = cases + 1
+    expect(
+        paths.len() == 2
+            && paths[0].as_str() == "/v1/metrics"
+            && paths[1].as_str() == "/v1/traces"
+            && types.len() == 2
+            && types[0].as_str() == "application/x-protobuf"
+            && bodies.len() == 2
+            && bodies[0].len() > 0
+            && bodies[1].len() > 0,
+        "otlp http export",
+        &mut failures,
+    )
+    if bodies.len() >= 2 {
+        let mtext = String.from_utf8_lossy(bodies[0].as_slice())
+        let ttext = String.from_utf8_lossy(bodies[1].as_slice())
+        expect(
+            mtext.contains("suite_hits_total")
+                && mtext.contains("suite")
+                && ttext.contains("suite_span")
+                && ttext.contains("carrot.log"),
+            "otlp http protobuf payload",
+            &mut failures,
+        )
+    }
+
+    // OTLP/gRPC export of metrics and a span.
+    let capture_grpc = CaptureGrpc.new()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let grpc_addr = listener.local_addr().unwrap().to_string()
+    let grpc_exporter = metrics.OtlpExporter.grpc(grpc_addr.as_str(), "suite")
+    let handler = capture_grpc.dup()
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut srv = GrpcServer.new()
+            srv.route(
+                "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export",
+                handler.dup(),
+            )
+            srv.route(
+                "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+                handler.dup(),
+            )
+            let _ = srv.serve_one(&listener)
+            let _ = srv.serve_one(&listener)
+        })
+        grpc_exporter.export_metrics(&registry).unwrap()
+        grpc_exporter.export_span(&span).unwrap()
+    })
+    let grpc_paths = capture_grpc.paths.get().lock(|p| { (*p).clone() })
+    let grpc_bodies = capture_grpc.bodies.get().lock(|b| { (*b).clone() })
+    cases = cases + 1
+    expect(
+        grpc_paths.len() == 2 && grpc_bodies.len() == 2 && grpc_bodies[0].len() > 0 && grpc_bodies[1].len() > 0,
+        "otlp grpc export",
+        &mut failures,
+    )
+
+    // Process metrics collector.
+    let snap = metrics.process_metrics()
+    let proc_registry = metrics.Registry.new()
+    let collector = metrics.ProcessCollector.new(&proc_registry)
+    collector.refresh()
+    let proc_text = proc_registry.render_prometheus()
+    cases = cases + 1
+    expect(
+        snap.resident_memory_bytes > 0
+            && snap.open_file_descriptors > 0
+            && snap.cpu_seconds >= 0.0
+            && proc_text.contains("process_cpu_seconds")
+            && proc_text.contains("process_resident_memory_bytes")
+            && proc_text.contains("process_open_file_descriptors"),
+        "process metrics",
+        &mut failures,
+    )
+
+    println("cases={} failures={}", cases, failures)
+    failures
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() < 2 {
+        eprintln("usage: metrics_fixture <vectors|prometheus|suite> [path]")
+        process.exit(2)
+    }
+    let mode = args[1].as_str()
+    let failures = if mode == "vectors" {
+        if args.len() < 3 {
+            eprintln("vectors mode needs a fixture path")
+            process.exit(2)
+        }
+        vector_mode(args[2].as_str())
+    } else if mode == "prometheus" {
+        if args.len() < 3 {
+            eprintln("prometheus mode needs a golden path")
+            process.exit(2)
+        }
+        golden_mode(args[2].as_str())
+    } else if mode == "suite" {
+        suite_mode()
+    } else {
+        eprintln("unknown mode: {}", mode)
+        1
+    }
+    if failures > 0 {
+        process.exit(1)
+    }
+}
