@@ -279,7 +279,9 @@ priv fn launch(command: &Command, streams: [usize; 3], console: usize): Result<(
         cols: 0,
         rows: 0,
         fill: 0,
-        flags: if console == 0 { 0x100 } else { 0 },
+        // Always set STARTF_USESTDHANDLES (0x100): for ConPTY with NULL handles
+        // this prevents inheriting the parent's redirected pipes instead of the pseudoconsole.
+        flags: 0x100,
         show: 0,
         reserved_size: 0,
         reserved_ptr: 0,
