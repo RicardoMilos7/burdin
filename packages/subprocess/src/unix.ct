@@ -50,12 +50,16 @@ priv fn close_fd(fd: i32) {
 }
 
 priv fn duplicate(fd: i32): Result<i32, IoError> {
-    let command = if os == Os.MacOs { 67 } else { 1030 } // F_DUPFD_CLOEXEC
-    let copy = unsafe { fcntl(fd, command, 3) }
-    if copy < 0 {
-        Result.Err(system_error("duplicate child descriptor", errno()))
+    if os != Os.Windows {
+        let command = if os == Os.MacOs { 67 } else { 1030 } // F_DUPFD_CLOEXEC
+        let copy = unsafe { fcntl(fd, command, 3) }
+        if copy < 0 {
+            Result.Err(system_error("duplicate child descriptor", errno()))
+        } else {
+            Result.Ok(copy)
+        }
     } else {
-        Result.Ok(copy)
+        Result.Err(operation_error("duplicate child descriptor", IoErrorKind.Unsupported, Option.None))
     }
 }
 
@@ -65,106 +69,122 @@ priv fn make_pipe(): Result<(usize, usize), IoError> {
 }
 
 priv fn read_now(fd: i32, buf: &mut [u8; 8192], max: usize, terminal: bool): Result<Option<usize>, IoError> {
-    let mut descriptor = PollFd { fd: fd, events: 1, ready: 0 } // POLLIN
-    let ready = unsafe { poll(&mut descriptor as CPtr<PollFd>, 1, 0) }
-    if ready == 0 {
-        return Result.Ok(Option.None)
-    }
-    if ready < 0 {
+    if os != Os.Windows {
+        let mut descriptor = PollFd { fd: fd, events: 1, ready: 0 } // POLLIN
+        let ready = unsafe { poll(&mut descriptor as CPtr<PollFd>, 1, 0) }
+        if ready == 0 {
+            return Result.Ok(Option.None)
+        }
+        if ready < 0 {
+            let code = errno()
+            if code == EINTR {
+                return Result.Ok(Option.None)
+            }
+            return Result.Err(system_error("poll child output", code))
+        }
+        let n = unsafe { read(fd, &mut buf[0] as CPtr<u8>, max) }
+        if n >= 0 {
+            return Result.Ok(Option.Some(n as usize))
+        }
         let code = errno()
+        if terminal && code == EIO {
+            return Result.Ok(Option.Some(0))
+        }
         if code == EINTR {
             return Result.Ok(Option.None)
         }
-        return Result.Err(system_error("poll child output", code))
+        Result.Err(system_error("read child output", code))
+    } else {
+        Result.Err(operation_error("read child output", IoErrorKind.Unsupported, Option.None))
     }
-    let n = unsafe { read(fd, &mut buf[0] as CPtr<u8>, max) }
-    if n >= 0 {
-        return Result.Ok(Option.Some(n as usize))
-    }
-    let code = errno()
-    if terminal && code == EIO {
-        return Result.Ok(Option.Some(0))
-    }
-    if code == EINTR {
-        return Result.Ok(Option.None)
-    }
-    Result.Err(system_error("read child output", code))
 }
 
 // Keep broken-pipe handling local to this write and preserve a preexisting pending SIGPIPE.
 priv fn write_bytes(fd: i32, data: [u8]): Result<usize, IoError> {
-    let mut set: [u64; 16] = [0; 16]
-    let mut previous: [u64; 16] = [0; 16]
-    let mut pending: [u64; 16] = [0; 16]
-    unsafe {
-        let mask = &mut set[0] as CPtr<u64>
-        let old = &mut previous[0] as CPtr<u64>
-        let pending_mask = &mut pending[0] as CPtr<u64>
-        let _ = sigemptyset(mask)
-        let _ = sigaddset(mask, SIGPIPE)
-        let block = if os == Os.MacOs { 1 } else { 0 } // SIG_BLOCK
-        let restore = if os == Os.MacOs { 3 } else { 2 } // SIG_SETMASK
-        let failure = pthread_sigmask(block, mask, old)
-        if failure != 0 {
-            return Result.Err(system_error("block SIGPIPE for child input", failure))
-        }
-        let _ = sigpending(pending_mask)
-        let had_pending = sigismember(pending_mask, SIGPIPE) == 1
-        let mut n = write(fd, &data[0] as CPtr<u8>, data.len())
-        while n < 0 && errno() == EINTR {
-            n = write(fd, &data[0] as CPtr<u8>, data.len())
-        }
-        let code = if n < 0 { errno() } else { 0 }
-        if code == EPIPE && !had_pending {
+    if os != Os.Windows {
+        let mut set: [u64; 16] = [0; 16]
+        let mut previous: [u64; 16] = [0; 16]
+        let mut pending: [u64; 16] = [0; 16]
+        unsafe {
+            let mask = &mut set[0] as CPtr<u64>
+            let old = &mut previous[0] as CPtr<u64>
+            let pending_mask = &mut pending[0] as CPtr<u64>
+            let _ = sigemptyset(mask)
+            let _ = sigaddset(mask, SIGPIPE)
+            let block = if os == Os.MacOs { 1 } else { 0 } // SIG_BLOCK
+            let restore = if os == Os.MacOs { 3 } else { 2 } // SIG_SETMASK
+            let failure = pthread_sigmask(block, mask, old)
+            if failure != 0 {
+                return Result.Err(system_error("block SIGPIPE for child input", failure))
+            }
             let _ = sigpending(pending_mask)
-            if sigismember(pending_mask, SIGPIPE) == 1 {
-                let mut signal = 0
-                let _ = sigwait(mask, &mut signal as CPtr<i32>)
+            let had_pending = sigismember(pending_mask, SIGPIPE) == 1
+            let mut n = write(fd, &data[0] as CPtr<u8>, data.len())
+            while n < 0 && errno() == EINTR {
+                n = write(fd, &data[0] as CPtr<u8>, data.len())
+            }
+            let code = if n < 0 { errno() } else { 0 }
+            if code == EPIPE && !had_pending {
+                let _ = sigpending(pending_mask)
+                if sigismember(pending_mask, SIGPIPE) == 1 {
+                    let mut signal = 0
+                    let _ = sigwait(mask, &mut signal as CPtr<i32>)
+                }
+            }
+            let _ = pthread_sigmask(restore, old, CPtr.null())
+            if code == EPIPE {
+                Result.Err(operation_error("write child input", IoErrorKind.BrokenPipe, Option.Some(code)))
+            } else if n < 0 {
+                Result.Err(system_error("write child input", code))
+            } else {
+                Result.Ok(n as usize)
             }
         }
-        let _ = pthread_sigmask(restore, old, CPtr.null())
-        if code == EPIPE {
-            Result.Err(operation_error("write child input", IoErrorKind.BrokenPipe, Option.Some(code)))
-        } else if n < 0 {
-            Result.Err(system_error("write child input", code))
-        } else {
-            Result.Ok(n as usize)
-        }
+    } else {
+        Result.Err(operation_error("write child input", IoErrorKind.Unsupported, Option.None))
     }
 }
 
 priv fn wait(pid: i32): Result<Option<i64>, IoError> {
-    let mut status = 0
-    let options = 1 // WNOHANG
-    loop {
-        let result = unsafe { waitpid(pid, &mut status as CPtr<i32>, options) }
-        if result == 0 {
-            return Result.Ok(Option.None)
-        }
-        if result == pid {
-            let signal = status & 127
-            if signal == 0 {
-                return Result.Ok(Option.Some(((status >> 8) & 255) as i64))
+    if os != Os.Windows {
+        let mut status = 0
+        let options = 1 // WNOHANG
+        loop {
+            let result = unsafe { waitpid(pid, &mut status as CPtr<i32>, options) }
+            if result == 0 {
+                return Result.Ok(Option.None)
             }
-            if signal != 127 {
-                return Result.Ok(Option.Some(-(signal as i64)))
+            if result == pid {
+                let signal = status & 127
+                if signal == 0 {
+                    return Result.Ok(Option.Some(((status >> 8) & 255) as i64))
+                }
+                if signal != 127 {
+                    return Result.Ok(Option.Some(-(signal as i64)))
+                }
+                continue
             }
-            continue
+            let code = errno()
+            if code != EINTR {
+                return Result.Err(system_error("wait for child", code))
+            }
         }
-        let code = errno()
-        if code != EINTR {
-            return Result.Err(system_error("wait for child", code))
-        }
+    } else {
+        Result.Err(operation_error("wait for child", IoErrorKind.Unsupported, Option.None))
     }
 }
 
 priv fn signal(pid: i32, number: i32): Result<(), IoError> {
-    if unsafe { kill(-pid, number) } == 0 {
-        return Result.Ok(())
+    if os != Os.Windows {
+        if unsafe { kill(-pid, number) } == 0 {
+            return Result.Ok(())
+        }
+        let code = errno()
+        if code == 3 && number == 9 { // ESRCH: the child exited before termination.
+            return Result.Ok(())
+        }
+        Result.Err(system_error("signal child process group", code))
+    } else {
+        Result.Err(operation_error("signal child process group", IoErrorKind.Unsupported, Option.None))
     }
-    let code = errno()
-    if code == 3 && number == 9 { // ESRCH: the child exited before termination.
-        return Result.Ok(())
-    }
-    Result.Err(system_error("signal child process group", code))
 }
