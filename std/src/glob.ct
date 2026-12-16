@@ -6,6 +6,11 @@ use text.{chars, contains, replace}
 use unicode.{to_char, to_lowercase, to_uppercase}
 
 /// Letter case for glob matching. `Platform` is insensitive on Windows and sensitive on Linux and macOS.
+///
+/// ```
+/// let g = Glob.new("*.CT", case: GlobCase.Insensitive).unwrap()
+/// assert(g.matches("main.ct"))
+/// ```
 enum GlobCase : Copy, Clone, Eq, Debug {
     Platform,
     Sensitive,
@@ -13,6 +18,13 @@ enum GlobCase : Copy, Clone, Eq, Debug {
 }
 
 /// A malformed glob pattern. Offsets count Unicode scalar values starting at zero.
+///
+/// ```
+/// match Glob.new("[unclosed") {
+///     Result.Err(GlobError.Syntax { offset, .. }) => assert_eq(offset, 0),
+///     Result.Ok(_) => assert(false),
+/// }
+/// ```
 error enum GlobError : Clone, Eq, Debug {
     Syntax { offset: usize, message: String } "invalid glob at character {offset}: {message}",
 }
@@ -22,6 +34,12 @@ priv fn syntax(offset: usize, message: str): GlobError {
 }
 
 /// A compiled whole-path glob. Patterns use slash separators and backslash escapes.
+///
+/// ```
+/// let g = Glob.new("src/*.ct").unwrap()
+/// assert(g.matches("src/main.ct"))
+/// assert(!g.matches("src/sub/main.ct"))
+/// ```
 struct Glob : Clone {
     priv code: List<Instruction>,
     priv classes: List<CharacterClass>,
@@ -75,6 +93,12 @@ Glob {
     }
 
     /// Tests a whole path. On Windows, either slash can separate components in the candidate.
+    ///
+    /// ```
+    /// let g = Glob.new("docs/*.md").unwrap()
+    /// assert(g.matches("docs/guide.md"))
+    /// assert(!g.matches("docs/guide.txt"))
+    /// ```
     fn matches(&self, path: str): bool {
         if os == Os.Windows && path.contains("\\") {
             let slashed = path.replace("\\", "/")

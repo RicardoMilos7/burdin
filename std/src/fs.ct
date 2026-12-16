@@ -407,6 +407,12 @@ priv fn walk_compiled_glob(root: str, pattern: &Glob): Result<List<String>, IoEr
 }
 
 /// Controls what `walk_entries` does with symbolic links and Windows junctions.
+///
+/// ```
+/// let mut options = WalkOptions.new()
+/// options.links = LinkPolicy.Skip
+/// assert(options.links == LinkPolicy.Skip)
+/// ```
 enum LinkPolicy : Copy, Clone, Eq, Debug {
     /// Emit the link with kind `Symlink`.
     List,
@@ -417,12 +423,35 @@ enum LinkPolicy : Copy, Clone, Eq, Debug {
 }
 
 /// An explicit decision for a matching root-relative path. The last matching override wins.
+///
+/// ```
+/// # use std.glob.Glob
+/// create_dir_all("carrot-doc-walk-override").unwrap()
+/// write("carrot-doc-walk-override/keep.ct", "".as_bytes()).unwrap()
+/// write("carrot-doc-walk-override/skip.tmp", "".as_bytes()).unwrap()
+/// let mut options = WalkOptions.new()
+/// options.overrides.push(WalkOverride.Exclude(Glob.new("*.tmp").unwrap()))
+/// let items = walk_entries("carrot-doc-walk-override", &options)
+/// assert_eq(items.len(), 1)
+/// assert_eq(items[0].path.as_str(), "keep.ct")
+/// remove_dir_all("carrot-doc-walk-override").unwrap()
+/// ```
 enum WalkOverride : Clone {
     Include(Glob),
     Exclude(Glob),
 }
 
 /// Options for a recursive, per-entry walk.
+///
+/// ```
+/// create_dir_all("carrot-doc-walk-options/a/b").unwrap()
+/// let mut options = WalkOptions.new()
+/// options.max_depth = 1
+/// let items = walk_entries("carrot-doc-walk-options", &options)
+/// assert_eq(items.len(), 1)
+/// assert_eq(items[0].path.as_str(), "a")
+/// remove_dir_all("carrot-doc-walk-options").unwrap()
+/// ```
 struct WalkOptions : Clone {
     max_depth: usize,
     links: LinkPolicy,
@@ -435,6 +464,12 @@ struct WalkOptions : Clone {
 
 WalkOptions {
     /// Unlimited depth, links listed without following, sorted paths, no ignore rules, and one job.
+    ///
+    /// ```
+    /// let options = WalkOptions.new()
+    /// assert(options.sorted)
+    /// assert_eq(options.jobs, 1)
+    /// ```
     fn new(): WalkOptions {
         WalkOptions {
             max_depth: usize.MAX,
@@ -449,12 +484,35 @@ WalkOptions {
 }
 
 /// The kind and depth of one entry. A direct child of the root has depth 1.
+///
+/// ```
+/// create_dir_all("carrot-doc-walk-entry").unwrap()
+/// write("carrot-doc-walk-entry/a.txt", "x".as_bytes()).unwrap()
+/// let items = walk_entries("carrot-doc-walk-entry", &WalkOptions.new())
+/// match &items[0].result {
+///     Result.Ok(entry) => {
+///         assert(entry.kind == FileKind.File)
+///         assert_eq(entry.depth, 1)
+///     }
+///     Result.Err(_) => assert(false),
+/// }
+/// remove_dir_all("carrot-doc-walk-entry").unwrap()
+/// ```
 struct WalkEntry : Copy, Clone, Eq, Debug {
     kind: FileKind,
     depth: usize,
 }
 
 /// Why an entry or a directory could not be processed.
+///
+/// ```
+/// let items = walk_entries("carrot-doc-missing-walk-root", &WalkOptions.new())
+/// assert_eq(items.len(), 1)
+/// match &items[0].result {
+///     Result.Err(WalkError.Io { .. }) => (),
+///     _ => assert(false),
+/// }
+/// ```
 error enum WalkError : Clone, Eq, Debug {
     Io { cause: IoError } "{cause}",
     Ignore { line: usize, cause: GlobError } "ignore rule on line {line}: {cause}",
@@ -462,6 +520,14 @@ error enum WalkError : Clone, Eq, Debug {
 }
 
 /// A root-relative, slash-separated path and its entry or error. An empty path denotes a root error.
+///
+/// ```
+/// create_dir_all("carrot-doc-walk-item").unwrap()
+/// write("carrot-doc-walk-item/a.txt", "x".as_bytes()).unwrap()
+/// let items = walk_entries("carrot-doc-walk-item", &WalkOptions.new())
+/// assert_eq(items[0].path.as_str(), "a.txt")
+/// remove_dir_all("carrot-doc-walk-item").unwrap()
+/// ```
 struct WalkItem : Clone, Eq, Debug {
     path: String,
     result: Result<WalkEntry, WalkError>,
