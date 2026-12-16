@@ -25,6 +25,7 @@ mod operators;
 mod pattern;
 pub(crate) mod reflect;
 mod serial;
+mod simd;
 mod stmt;
 pub(crate) mod suggest;
 mod target;

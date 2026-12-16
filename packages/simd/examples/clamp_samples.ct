@@ -1,0 +1,17 @@
+// Scalar version:
+// fn clamp_samples(samples: [f32; 4]): [f32; 4] {
+//     let mut out = samples
+//     for i in (0 as usize)..4 { out[i] = samples[i].clamp(-1.0, 1.0) }
+//     out
+// }
+
+use simd
+
+fn main() {
+    let samples = simd.f32x4.from_array([-2.0, -0.5, 0.5, 2.0])
+    let bounded = samples.clamp(&simd.f32x4.splat(-1.0), &simd.f32x4.splat(1.0))
+    assert_eq(bounded.get(0), -1.0)
+    assert_eq(bounded.get(3), 1.0)
+    assert_eq(bounded.get(1), -0.5)
+    println("clamped samples: {bounded:?}")
+}

@@ -140,11 +140,16 @@ fn parse_surface(text: str): List<SigEntry> {
     rows
 }
 
-fn find_sig(rows: &List<SigEntry>, label: str): Option<String> {
+fn find_sig(rows: &List<SigEntry>, label: str, signature: str): Option<String> {
     let mut found: Option<String> = Option.None
     for row in rows.iter() {
         if row.label.as_str() == label {
             found = Option.Some(row.signature.clone())
+            // Concrete generic implementations can share a method name with different signatures.
+            // Check every expected specialization against its exact documented signature.
+            if row.signature.as_str() == signature {
+                return found
+            }
         }
     }
     found
@@ -318,7 +323,7 @@ fn package_docs_check(checker: &mut Checker, root: str, carrot: str, folder: str
         let surface = parse_surface(text.as_str())
         for expected_entry in expected_sigs.iter() {
             checker.bump()
-            match find_sig(&surface, expected_entry.label.as_str()) {
+            match find_sig(&surface, expected_entry.label.as_str(), expected_entry.signature.as_str()) {
                 Option.None => {
                     checker.problems.push(
                         format(
@@ -350,7 +355,8 @@ fn package_docs_check(checker: &mut Checker, root: str, carrot: str, folder: str
         for row in surface.iter() {
             let mut known = false
             for expected_entry in expected_sigs.iter() {
-                if row.label.as_str() == expected_entry.label.as_str() {
+                if row.label.as_str() == expected_entry.label.as_str()
+                    && row.signature.as_str() == expected_entry.signature.as_str() {
                     known = true
                 }
             }

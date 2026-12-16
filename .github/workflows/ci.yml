@@ -604,6 +604,9 @@ jobs:
       - name: Check the math package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_math
+      - name: Check the portable SIMD package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_simd
       - name: Check the compress package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_compress
@@ -1310,6 +1313,9 @@ jobs:
       - name: Check the math package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_math
+      - name: Check the portable SIMD package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_simd
       - name: Check the compress package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_compress
@@ -2084,6 +2090,9 @@ jobs:
       - name: Check the math package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_math
+      - name: Check the portable SIMD package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_simd
       - name: Check the compress package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_compress

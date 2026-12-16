@@ -1,0 +1,16 @@
+//@ run
+//> 40
+use simd
+
+fn main() {
+    let a = simd.i32x4.from_array(black_box([1, 2, 3, 4]))
+    let b = simd.i32x4.from_array(black_box([2, 3, 4, 5]))
+    println("{}", (a * b).reduce_sum())
+    let x = simd.f32x4.splat(black_box(2.0 as f32))
+    let y = x.mul_add(&x, &x).sqrt().reverse()
+    black_box(y)
+    let mask = a.simd_lt(&b)
+    black_box(mask.select(&a, &b))
+    let wide = simd.u8x64.splat(black_box(3 as u8))
+    let _sum = black_box(wide.saturating_add(&wide).reduce_sum())
+}

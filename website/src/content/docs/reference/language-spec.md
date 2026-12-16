@@ -3,6 +3,11 @@ title: Language specification
 description: Where the exact rules of Carrot are written, which file to read for each topic, and which file wins when two disagree.
 ---
 
+Portable vector values, integer wrapping, masks, IEEE edge cases, fixed float
+reduction order, and the aggregate ABI are defined by
+[`spec/simd.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/simd.md).
+See the [SIMD guide](/guide/simd/) for examples.
+
 The guide explains Carrot with examples. The exact rules are in the repository, and they are the final word. The
 conformance tests are the most precise statement of behavior, and the specification files explain each area in prose with
 rule numbers.

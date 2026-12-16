@@ -65,11 +65,12 @@ use checks67.{regen_tls, regen_uuid, regen_x509}
 use checks68.{regen_archive, regen_bignum, regen_compress, regen_crypto, regen_math}
 use checks69.check_ctlib
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
+use checks70.check_simd
 use checks8.{
     check_charset,
     check_checksum,
-    check_graphics,
     check_console,
+    check_graphics,
     check_grpc,
     check_http2,
     check_jwt,
@@ -236,6 +237,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_math" {
         return check_math(args)
+    }
+    if name == "check_simd" {
+        return check_simd(args)
     }
     if name == "check_websocket" {
         return check_websocket(args)
@@ -433,10 +437,13 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println(
             "check_console                   console package: styles, terminal size, progress, prompts, tables (#562)",
         )
+        println("check_simd                      portable vectors: oracle, interpreter, six targets, examples (#1343)")
         println("check_semver                    semver package: versions, precedence, requirements, `||` (#575)")
         println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
         println("check_oauth                     oauth package: OAuth 2.0, PKCE, OIDC, loopback listener (#557)")
-        println("check_graphics                  2D vector graphics, rasterizer, SVG path data, and image fixtures (#619)")
+        println(
+            "check_graphics                  2D vector graphics, rasterizer, SVG path data, and image fixtures (#619)",
+        )
         println(
             "check_metrics                   metrics package: counters, gauges, histograms, Prometheus, OTLP (#564)",
         )

@@ -73,6 +73,7 @@ target/carrot_test_driver check_json              check the `json` official pack
 target/carrot_test_driver check_toml              check the `toml` official package: the tests/toml fixtures, the implicit `use toml` load, and its official pin
 target/carrot_test_driver check_crypto            check the `crypto` official package: known-answer vectors, error messages, the implicit `use crypto` load, and its official pin
 target/carrot_test_driver check_math              check the `math` official package: known-answer fixtures (tests/math), the runner, the implicit `use math` load, and its official pin
+target/carrot_test_driver check_simd              check portable SIMD: integer oracle, IEEE edges, debug/release/interpreter, six targets, official pin, ten examples
 target/carrot_test_driver check_bignum            check the `bignum` official package: known-answer fixtures (tests/bignum), the runner, the implicit `use bignum` load, and its official pin
 target/carrot_test_driver check_encoding          check std's encodings: the tests/encoding fixtures (RFC 4648, base58, percent sets, errors) and random vectors against Python
 target/carrot_test_driver check_compress          check the `compress` official package: reference vectors and checksums (tests/compress), round trips read by reference decoders, the implicit `use compress` load, and its official pin

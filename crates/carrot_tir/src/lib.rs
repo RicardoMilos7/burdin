@@ -12,6 +12,7 @@ pub mod place;
 pub mod profile;
 pub mod program;
 pub mod query;
+pub mod simd;
 pub mod target;
 pub mod tree;
 pub mod ty;
@@ -23,6 +24,7 @@ pub use lazy::{Lazy, LazyMap, LazyVec};
 pub use ops::*;
 pub use program::*;
 pub use query::TypeDefs;
+pub use simd::SimdOp;
 pub use tree::*;
 pub use ty::*;
 

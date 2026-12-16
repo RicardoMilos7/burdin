@@ -1,0 +1,2838 @@
+// Conventional SIMD aliases intentionally follow their primitive element spelling.
+// lint: allow-file(non_pascal_case)
+
+/// A portable vector of primitive lanes, copied by value (SIMD1).
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// let a = simd.i32x4.splat(3)
+/// assert_eq((a + a).to_array(), [6, 6, 6, 6])
+/// ```
+struct Simd<T: Copy + Clone + Default + Eq + Debug, const N: usize> : Copy, Clone, Eq {
+    priv data: [T; N],
+}
+
+Simd<T, N> {
+    /// Constructs a vector from an array; validates primitive type and lane count.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.u8x4.from_array([1, 2, 3, 4]).get(2), 3)
+    /// ```
+    fn from_array(data: [T; N]): Simd<T, N> {
+        Simd { data: __simd_validate(data) }
+    }
+
+    /// Repeats a lane N times.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.f32x4.splat(2.0).get(0), 2.0)
+    /// ```
+    fn splat(value: T): Simd<T, N> {
+        Simd<T, N>.from_array([value; N])
+    }
+
+    /// Copies the lane array.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.i32x2.splat(7).to_array(), [7, 7])
+    /// ```
+    fn to_array(&self): [T; N] {
+        self.data
+    }
+
+    /// Returns the lane count.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.u8x16.splat(0).lanes(), 16)
+    /// ```
+    fn lanes(&self): usize {
+        N
+    }
+
+    /// Loads N lanes; panics if the slice is short.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let values = [1, 2, 3, 4, 5]
+    /// assert_eq(simd.i32x4.load(values[0..5]).get(3), 4)
+    /// ```
+    fn load(values: [T]): Simd<T, N> {
+        assert(values.len() >= N, "SIMD load requires at least N elements")
+        let mut data = [T.default(); N]
+        for i in 0..N {
+            data[i] = values[i]
+        }
+        Simd<T, N>.from_array(data)
+    }
+
+    /// Alias for load, with identical checked slice semantics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let values = [1, 2]
+    /// assert_eq(simd.i32x2.from_slice(values[0..2]).get(1), 2)
+    /// ```
+    fn from_slice(values: [T]): Simd<T, N> {
+        Simd<T, N>.load(values)
+    }
+
+    /// Loads a tail and fills missing lanes with zero.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let tail = [5]
+    /// assert_eq(simd.i32x2.load_or_default(tail[0..1]).to_array(), [5, 0])
+    /// ```
+    fn load_or_default(values: [T]): Simd<T, N> {
+        let mut data = [T.default(); N]
+        for i in 0..N {
+            if i < values.len() {
+                data[i] = values[i]
+            }
+        }
+        Simd<T, N>.from_array(data)
+    }
+
+    /// Stores into the first N elements of an exclusively borrowed array; checks its length.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let mut out = [0; 5]
+    /// simd.i32x4.splat(7).store(&mut out)
+    /// assert_eq(out, [7, 7, 7, 7, 0])
+    /// ```
+    fn store<const M: usize>(&self, destination: &mut [T; M]) {
+        assert(M >= N, "SIMD store requires at least N elements")
+        for i in 0..N {
+            destination[i] = self.data[i]
+        }
+    }
+
+    /// Stores into a List at offset; checks the entire range before writing.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let mut out = List<i32>.new()
+    /// out.push(0)
+    /// out.push(0)
+    /// simd.i32x2.splat(8).store_slice(&mut out)
+    /// assert_eq(out[1], 8)
+    /// ```
+    fn store_slice(&self, destination: &mut List<T>, offset: usize = 0) {
+        assert(offset <= destination.len(), "SIMD store offset out of range")
+        assert(destination.len() - offset >= N, "SIMD store requires at least N elements")
+        for i in 0..N {
+            destination[offset + i] = self.data[i]
+        }
+    }
+
+    /// Returns a lane, with a bounds check.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.i32x2.from_array([2, 5]).get(1), 5)
+    /// ```
+    fn get(&self, index: usize): T {
+        self.data[index]
+    }
+
+    /// Returns a copy with one lane replaced, with a bounds check.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.i32x2.splat(0).with(1, 9).to_array(), [0, 9])
+    /// ```
+    fn with(&self, index: usize, value: T): Simd<T, N> {
+        let mut result = *self
+        result.data[index] = value
+        result
+    }
+
+    /// Lane-wise eq comparison; true lanes select the first operand.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.i32x2.splat(1)
+    /// let mask = a.simd_eq(&a)
+    /// assert_eq(mask.to_array().len(), 2)
+    /// ```
+    fn simd_eq(&self, other: &Simd<T, N>): Mask<T, N> {
+        Mask { data: __simd_eq(self.data, other.data), marker: T.default() }
+    }
+
+    /// Lane-wise ne comparison; true lanes select the first operand.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.i32x2.splat(1)
+    /// let mask = a.simd_ne(&a)
+    /// assert_eq(mask.to_array().len(), 2)
+    /// ```
+    fn simd_ne(&self, other: &Simd<T, N>): Mask<T, N> {
+        Mask { data: __simd_ne(self.data, other.data), marker: T.default() }
+    }
+
+    /// Lane-wise lt comparison; true lanes select the first operand.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.i32x2.splat(1)
+    /// let mask = a.simd_lt(&a)
+    /// assert_eq(mask.to_array().len(), 2)
+    /// ```
+    fn simd_lt(&self, other: &Simd<T, N>): Mask<T, N> {
+        Mask { data: __simd_lt(self.data, other.data), marker: T.default() }
+    }
+
+    /// Lane-wise le comparison; true lanes select the first operand.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.i32x2.splat(1)
+    /// let mask = a.simd_le(&a)
+    /// assert_eq(mask.to_array().len(), 2)
+    /// ```
+    fn simd_le(&self, other: &Simd<T, N>): Mask<T, N> {
+        Mask { data: __simd_le(self.data, other.data), marker: T.default() }
+    }
+
+    /// Lane-wise gt comparison; true lanes select the first operand.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.i32x2.splat(1)
+    /// let mask = a.simd_gt(&a)
+    /// assert_eq(mask.to_array().len(), 2)
+    /// ```
+    fn simd_gt(&self, other: &Simd<T, N>): Mask<T, N> {
+        Mask { data: __simd_gt(self.data, other.data), marker: T.default() }
+    }
+
+    /// Lane-wise ge comparison; true lanes select the first operand.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.i32x2.splat(1)
+    /// let mask = a.simd_ge(&a)
+    /// assert_eq(mask.to_array().len(), 2)
+    /// ```
+    fn simd_ge(&self, other: &Simd<T, N>): Mask<T, N> {
+        Mask { data: __simd_ge(self.data, other.data), marker: T.default() }
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_sum()
+    /// ```
+    fn reduce_sum(&self): T {
+        __simd_sum(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_product()
+    /// ```
+    fn reduce_product(&self): T {
+        __simd_product(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_min()
+    /// ```
+    fn reduce_min(&self): T {
+        __simd_min_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_max()
+    /// ```
+    fn reduce_max(&self): T {
+        __simd_max_reduce(self.data)
+    }
+
+    /// Lane-wise min; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.min(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn min(&self, other: &Simd<T, N>): Simd<T, N> {
+        Simd { data: __simd_min(self.data, other.data) }
+    }
+
+    /// Lane-wise max; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.max(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn max(&self, other: &Simd<T, N>): Simd<T, N> {
+        Simd { data: __simd_max(self.data, other.data) }
+    }
+
+    /// Lane-wise abs; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// assert_eq(v.abs().get(0), 1)
+    /// ```
+    fn abs(&self): Simd<T, N> {
+        Simd { data: __simd_abs(self.data) }
+    }
+
+    /// Lane-wise reverse; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// assert_eq(v.reverse().get(0), 1)
+    /// ```
+    fn reverse(&self): Simd<T, N> {
+        Simd { data: __simd_reverse(self.data) }
+    }
+
+    /// Clamps lanes; panics on reversed bounds or NaN bounds.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.i32x2.splat(8)
+    /// assert_eq(a.clamp(&simd.i32x2.splat(0), &simd.i32x2.splat(5)).get(0), 5)
+    /// ```
+    fn clamp(&self, lower: &Simd<T, N>, upper: &Simd<T, N>): Simd<T, N> {
+        assert(lower.simd_le(upper).all(), "SIMD clamp requires ordered non-NaN bounds")
+        let low = self.simd_lt(lower).select(lower, self)
+        low.simd_gt(upper).select(upper, &low)
+    }
+
+    /// Converts lanes with scalar as semantics, preserving the lane count.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.i32x2.splat(3).cast<f64>().get(0), 3.0)
+    /// ```
+    fn cast<U: Copy + Clone + Default + Eq + Debug>(&self): Simd<U, N> {
+        let data: [U; N] = __simd_cast(self.data)
+        Simd { data: data }
+    }
+
+    /// Rearranges lanes with a checked index array; constant masks can be folded by LLVM.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.i32x2.from_array([3, 7]).swizzle([1, 0]).to_array(), [7, 3])
+    /// ```
+    fn swizzle(&self, indices: [usize; N]): Simd<T, N> {
+        let mut out = self.data
+        for i in 0..N {
+            out[i] = self.data[indices[i]]
+        }
+        Simd { data: out }
+    }
+
+    /// Rotates lanes, reducing the count modulo N.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.i32x2.from_array([1, 2]).rotate_lanes_left(3).to_array(), [2, 1])
+    /// ```
+    fn rotate_lanes_left(&self, count: usize): Simd<T, N> {
+        let mut out = self.data
+        for i in 0..N {
+            out[i] = self.data[(i + count % N) % N]
+        }
+        Simd { data: out }
+    }
+
+    /// Rotates lanes, reducing the count modulo N.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.i32x2.from_array([1, 2]).rotate_lanes_right(3).to_array(), [2, 1])
+    /// ```
+    fn rotate_lanes_right(&self, count: usize): Simd<T, N> {
+        let mut out = self.data
+        for i in 0..N {
+            out[i] = self.data[(i + N - count % N) % N]
+        }
+        Simd { data: out }
+    }
+
+    /// Alternates lanes from two vectors and returns the low and high halves.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let (lo, hi) = simd.i32x2.splat(1).interleave(&simd.i32x2.splat(2))
+    /// assert_eq(lo.to_array(), [1, 2])
+    /// assert_eq(hi.to_array(), [1, 2])
+    /// ```
+    fn interleave(&self, other: &Simd<T, N>): (Simd<T, N>, Simd<T, N>) {
+        let mut low = self.data
+        let mut high = self.data
+        for i in 0..N {
+            if i % 2 == 0 {
+                low[i] = self.data[i / 2]
+            } else {
+                low[i] = other.data[i / 2]
+            }
+            let j = i + N
+            if j % 2 == 0 {
+                high[i] = self.data[j / 2]
+            } else {
+                high[i] = other.data[j / 2]
+            }
+        }
+        (Simd { data: low }, Simd { data: high })
+    }
+
+    /// Inverts interleave, collecting even and odd lanes from the concatenation.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let (a, b) = simd.i32x2.from_array([1, 2]).deinterleave(&simd.i32x2.from_array([3, 4]))
+    /// assert_eq(a.to_array(), [1, 3])
+    /// assert_eq(b.to_array(), [2, 4])
+    /// ```
+    fn deinterleave(&self, other: &Simd<T, N>): (Simd<T, N>, Simd<T, N>) {
+        let mut even = self.data
+        let mut odd = self.data
+        for i in 0..N {
+            let a = i * 2
+            let b = a + 1
+            even[i] = if a < N { self.data[a] } else { other.data[a - N] }
+            odd[i] = if b < N { self.data[b] } else { other.data[b - N] }
+        }
+        (Simd { data: even }, Simd { data: odd })
+    }
+}
+
+Simd<i8, N> {
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_and()
+    /// ```
+    fn reduce_and(&self): i8 {
+        __simd_and_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_or()
+    /// ```
+    fn reduce_or(&self): i8 {
+        __simd_or_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_xor()
+    /// ```
+    fn reduce_xor(&self): i8 {
+        __simd_xor_reduce(self.data)
+    }
+
+    /// Lane-wise saturating_add; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_add(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_add(&self, other: &Simd<i8, N>): Simd<i8, N> {
+        Simd { data: __simd_saturating_add(self.data, other.data) }
+    }
+
+    /// Lane-wise saturating_sub; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_sub(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_sub(&self, other: &Simd<i8, N>): Simd<i8, N> {
+        Simd { data: __simd_saturating_sub(self.data, other.data) }
+    }
+
+    /// Lane-wise shl; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shl(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shl(&self, other: &Simd<i8, N>): Simd<i8, N> {
+        Simd { data: __simd_shl(self.data, other.data) }
+    }
+
+    /// Lane-wise shr; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shr(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shr(&self, other: &Simd<i8, N>): Simd<i8, N> {
+        Simd { data: __simd_shr(self.data, other.data) }
+    }
+}
+
+Simd<i16, N> {
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_and()
+    /// ```
+    fn reduce_and(&self): i16 {
+        __simd_and_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_or()
+    /// ```
+    fn reduce_or(&self): i16 {
+        __simd_or_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_xor()
+    /// ```
+    fn reduce_xor(&self): i16 {
+        __simd_xor_reduce(self.data)
+    }
+
+    /// Lane-wise saturating_add; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_add(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_add(&self, other: &Simd<i16, N>): Simd<i16, N> {
+        Simd { data: __simd_saturating_add(self.data, other.data) }
+    }
+
+    /// Lane-wise saturating_sub; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_sub(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_sub(&self, other: &Simd<i16, N>): Simd<i16, N> {
+        Simd { data: __simd_saturating_sub(self.data, other.data) }
+    }
+
+    /// Lane-wise shl; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shl(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shl(&self, other: &Simd<i16, N>): Simd<i16, N> {
+        Simd { data: __simd_shl(self.data, other.data) }
+    }
+
+    /// Lane-wise shr; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shr(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shr(&self, other: &Simd<i16, N>): Simd<i16, N> {
+        Simd { data: __simd_shr(self.data, other.data) }
+    }
+}
+
+Simd<i32, N> {
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_and()
+    /// ```
+    fn reduce_and(&self): i32 {
+        __simd_and_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_or()
+    /// ```
+    fn reduce_or(&self): i32 {
+        __simd_or_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_xor()
+    /// ```
+    fn reduce_xor(&self): i32 {
+        __simd_xor_reduce(self.data)
+    }
+
+    /// Lane-wise saturating_add; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_add(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_add(&self, other: &Simd<i32, N>): Simd<i32, N> {
+        Simd { data: __simd_saturating_add(self.data, other.data) }
+    }
+
+    /// Lane-wise saturating_sub; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_sub(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_sub(&self, other: &Simd<i32, N>): Simd<i32, N> {
+        Simd { data: __simd_saturating_sub(self.data, other.data) }
+    }
+
+    /// Lane-wise shl; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shl(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shl(&self, other: &Simd<i32, N>): Simd<i32, N> {
+        Simd { data: __simd_shl(self.data, other.data) }
+    }
+
+    /// Lane-wise shr; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shr(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shr(&self, other: &Simd<i32, N>): Simd<i32, N> {
+        Simd { data: __simd_shr(self.data, other.data) }
+    }
+}
+
+Simd<i64, N> {
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_and()
+    /// ```
+    fn reduce_and(&self): i64 {
+        __simd_and_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_or()
+    /// ```
+    fn reduce_or(&self): i64 {
+        __simd_or_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_xor()
+    /// ```
+    fn reduce_xor(&self): i64 {
+        __simd_xor_reduce(self.data)
+    }
+
+    /// Lane-wise saturating_add; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_add(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_add(&self, other: &Simd<i64, N>): Simd<i64, N> {
+        Simd { data: __simd_saturating_add(self.data, other.data) }
+    }
+
+    /// Lane-wise saturating_sub; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_sub(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_sub(&self, other: &Simd<i64, N>): Simd<i64, N> {
+        Simd { data: __simd_saturating_sub(self.data, other.data) }
+    }
+
+    /// Lane-wise shl; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shl(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shl(&self, other: &Simd<i64, N>): Simd<i64, N> {
+        Simd { data: __simd_shl(self.data, other.data) }
+    }
+
+    /// Lane-wise shr; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shr(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shr(&self, other: &Simd<i64, N>): Simd<i64, N> {
+        Simd { data: __simd_shr(self.data, other.data) }
+    }
+}
+
+Simd<u8, N> {
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_and()
+    /// ```
+    fn reduce_and(&self): u8 {
+        __simd_and_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_or()
+    /// ```
+    fn reduce_or(&self): u8 {
+        __simd_or_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_xor()
+    /// ```
+    fn reduce_xor(&self): u8 {
+        __simd_xor_reduce(self.data)
+    }
+
+    /// Lane-wise saturating_add; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_add(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_add(&self, other: &Simd<u8, N>): Simd<u8, N> {
+        Simd { data: __simd_saturating_add(self.data, other.data) }
+    }
+
+    /// Lane-wise saturating_sub; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_sub(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_sub(&self, other: &Simd<u8, N>): Simd<u8, N> {
+        Simd { data: __simd_saturating_sub(self.data, other.data) }
+    }
+
+    /// Lane-wise shl; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shl(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shl(&self, other: &Simd<u8, N>): Simd<u8, N> {
+        Simd { data: __simd_shl(self.data, other.data) }
+    }
+
+    /// Lane-wise shr; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shr(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shr(&self, other: &Simd<u8, N>): Simd<u8, N> {
+        Simd { data: __simd_shr(self.data, other.data) }
+    }
+}
+
+Simd<u16, N> {
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_and()
+    /// ```
+    fn reduce_and(&self): u16 {
+        __simd_and_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_or()
+    /// ```
+    fn reduce_or(&self): u16 {
+        __simd_or_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_xor()
+    /// ```
+    fn reduce_xor(&self): u16 {
+        __simd_xor_reduce(self.data)
+    }
+
+    /// Lane-wise saturating_add; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_add(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_add(&self, other: &Simd<u16, N>): Simd<u16, N> {
+        Simd { data: __simd_saturating_add(self.data, other.data) }
+    }
+
+    /// Lane-wise saturating_sub; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_sub(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_sub(&self, other: &Simd<u16, N>): Simd<u16, N> {
+        Simd { data: __simd_saturating_sub(self.data, other.data) }
+    }
+
+    /// Lane-wise shl; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shl(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shl(&self, other: &Simd<u16, N>): Simd<u16, N> {
+        Simd { data: __simd_shl(self.data, other.data) }
+    }
+
+    /// Lane-wise shr; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shr(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shr(&self, other: &Simd<u16, N>): Simd<u16, N> {
+        Simd { data: __simd_shr(self.data, other.data) }
+    }
+}
+
+Simd<u32, N> {
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_and()
+    /// ```
+    fn reduce_and(&self): u32 {
+        __simd_and_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_or()
+    /// ```
+    fn reduce_or(&self): u32 {
+        __simd_or_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_xor()
+    /// ```
+    fn reduce_xor(&self): u32 {
+        __simd_xor_reduce(self.data)
+    }
+
+    /// Lane-wise saturating_add; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_add(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_add(&self, other: &Simd<u32, N>): Simd<u32, N> {
+        Simd { data: __simd_saturating_add(self.data, other.data) }
+    }
+
+    /// Lane-wise saturating_sub; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_sub(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_sub(&self, other: &Simd<u32, N>): Simd<u32, N> {
+        Simd { data: __simd_saturating_sub(self.data, other.data) }
+    }
+
+    /// Lane-wise shl; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shl(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shl(&self, other: &Simd<u32, N>): Simd<u32, N> {
+        Simd { data: __simd_shl(self.data, other.data) }
+    }
+
+    /// Lane-wise shr; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shr(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shr(&self, other: &Simd<u32, N>): Simd<u32, N> {
+        Simd { data: __simd_shr(self.data, other.data) }
+    }
+}
+
+Simd<u64, N> {
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_and()
+    /// ```
+    fn reduce_and(&self): u64 {
+        __simd_and_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_or()
+    /// ```
+    fn reduce_or(&self): u64 {
+        __simd_or_reduce(self.data)
+    }
+
+    /// Reduces lanes; integer arithmetic wraps and float folds keep lane order.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.from_array([2, 3])
+    /// let _answer = v.reduce_xor()
+    /// ```
+    fn reduce_xor(&self): u64 {
+        __simd_xor_reduce(self.data)
+    }
+
+    /// Lane-wise saturating_add; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_add(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_add(&self, other: &Simd<u64, N>): Simd<u64, N> {
+        Simd { data: __simd_saturating_add(self.data, other.data) }
+    }
+
+    /// Lane-wise saturating_sub; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.saturating_sub(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn saturating_sub(&self, other: &Simd<u64, N>): Simd<u64, N> {
+        Simd { data: __simd_saturating_sub(self.data, other.data) }
+    }
+
+    /// Lane-wise shl; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shl(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shl(&self, other: &Simd<u64, N>): Simd<u64, N> {
+        Simd { data: __simd_shl(self.data, other.data) }
+    }
+
+    /// Lane-wise shr; see SIMD3 and SIMD5 for edge cases.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(1)
+    /// let result = v.shr(&v)
+    /// assert_eq(result.lanes(), 2)
+    /// ```
+    fn shr(&self, other: &Simd<u64, N>): Simd<u64, N> {
+        Simd { data: __simd_shr(self.data, other.data) }
+    }
+}
+
+Simd<f32, N> {
+    /// Lane-wise sqrt; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.sqrt().get(0), 1.0)
+    /// ```
+    fn sqrt(&self): Simd<f32, N> {
+        Simd { data: __simd_sqrt(self.data) }
+    }
+
+    /// Lane-wise floor; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.floor().get(0), 1.0)
+    /// ```
+    fn floor(&self): Simd<f32, N> {
+        Simd { data: __simd_floor(self.data) }
+    }
+
+    /// Lane-wise ceil; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.ceil().get(0), 1.0)
+    /// ```
+    fn ceil(&self): Simd<f32, N> {
+        Simd { data: __simd_ceil(self.data) }
+    }
+
+    /// Lane-wise round; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.round().get(0), 1.0)
+    /// ```
+    fn round(&self): Simd<f32, N> {
+        Simd { data: __simd_round(self.data) }
+    }
+
+    /// Lane-wise trunc; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.trunc().get(0), 1.0)
+    /// ```
+    fn trunc(&self): Simd<f32, N> {
+        Simd { data: __simd_trunc(self.data) }
+    }
+
+    /// Fused multiply-add: one rounding per lane.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.f64x2.splat(2.0)
+    /// assert_eq(a.mul_add(&a, &a).get(0), 6.0)
+    /// ```
+    fn mul_add(&self, multiplier: &Simd<f32, N>, addend: &Simd<f32, N>): Simd<f32, N> {
+        Simd { data: __simd_mul_add(self.data, multiplier.data, addend.data) }
+    }
+}
+
+Simd<f64, N> {
+    /// Lane-wise sqrt; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.sqrt().get(0), 1.0)
+    /// ```
+    fn sqrt(&self): Simd<f64, N> {
+        Simd { data: __simd_sqrt(self.data) }
+    }
+
+    /// Lane-wise floor; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.floor().get(0), 1.0)
+    /// ```
+    fn floor(&self): Simd<f64, N> {
+        Simd { data: __simd_floor(self.data) }
+    }
+
+    /// Lane-wise ceil; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.ceil().get(0), 1.0)
+    /// ```
+    fn ceil(&self): Simd<f64, N> {
+        Simd { data: __simd_ceil(self.data) }
+    }
+
+    /// Lane-wise round; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.round().get(0), 1.0)
+    /// ```
+    fn round(&self): Simd<f64, N> {
+        Simd { data: __simd_round(self.data) }
+    }
+
+    /// Lane-wise trunc; floats use exact LLVM math intrinsics.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.f64x2.splat(1.0)
+    /// assert_eq(v.trunc().get(0), 1.0)
+    /// ```
+    fn trunc(&self): Simd<f64, N> {
+        Simd { data: __simd_trunc(self.data) }
+    }
+
+    /// Fused multiply-add: one rounding per lane.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = simd.f64x2.splat(2.0)
+    /// assert_eq(a.mul_add(&a, &a).get(0), 6.0)
+    /// ```
+    fn mul_add(&self, multiplier: &Simd<f64, N>, addend: &Simd<f64, N>): Simd<f64, N> {
+        Simd { data: __simd_mul_add(self.data, multiplier.data, addend.data) }
+    }
+}
+
+Simd<T, N> : Add {
+    /// Lane-wise add (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.add(&v)
+    /// ```
+    fn add(&self, other: &Simd<T, N>): Simd<T, N> {
+        Simd { data: __simd_add(self.data, other.data) }
+    }
+}
+
+Simd<T, N> : Sub {
+    /// Lane-wise sub (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.sub(&v)
+    /// ```
+    fn sub(&self, other: &Simd<T, N>): Simd<T, N> {
+        Simd { data: __simd_sub(self.data, other.data) }
+    }
+}
+
+Simd<T, N> : Mul {
+    /// Lane-wise mul (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.mul(&v)
+    /// ```
+    fn mul(&self, other: &Simd<T, N>): Simd<T, N> {
+        Simd { data: __simd_mul(self.data, other.data) }
+    }
+}
+
+Simd<T, N> : Div {
+    /// Lane-wise div (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.div(&v)
+    /// ```
+    fn div(&self, other: &Simd<T, N>): Simd<T, N> {
+        Simd { data: __simd_div(self.data, other.data) }
+    }
+}
+
+Simd<i8, N> : Rem {
+    /// Lane-wise rem (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.rem(&v)
+    /// ```
+    fn rem(&self, other: &Simd<i8, N>): Simd<i8, N> {
+        Simd { data: __simd_rem(self.data, other.data) }
+    }
+}
+
+Simd<i16, N> : Rem {
+    /// Lane-wise rem (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.rem(&v)
+    /// ```
+    fn rem(&self, other: &Simd<i16, N>): Simd<i16, N> {
+        Simd { data: __simd_rem(self.data, other.data) }
+    }
+}
+
+Simd<i32, N> : Rem {
+    /// Lane-wise rem (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.rem(&v)
+    /// ```
+    fn rem(&self, other: &Simd<i32, N>): Simd<i32, N> {
+        Simd { data: __simd_rem(self.data, other.data) }
+    }
+}
+
+Simd<i64, N> : Rem {
+    /// Lane-wise rem (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.rem(&v)
+    /// ```
+    fn rem(&self, other: &Simd<i64, N>): Simd<i64, N> {
+        Simd { data: __simd_rem(self.data, other.data) }
+    }
+}
+
+Simd<u8, N> : Rem {
+    /// Lane-wise rem (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.rem(&v)
+    /// ```
+    fn rem(&self, other: &Simd<u8, N>): Simd<u8, N> {
+        Simd { data: __simd_rem(self.data, other.data) }
+    }
+}
+
+Simd<u16, N> : Rem {
+    /// Lane-wise rem (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.rem(&v)
+    /// ```
+    fn rem(&self, other: &Simd<u16, N>): Simd<u16, N> {
+        Simd { data: __simd_rem(self.data, other.data) }
+    }
+}
+
+Simd<u32, N> : Rem {
+    /// Lane-wise rem (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.rem(&v)
+    /// ```
+    fn rem(&self, other: &Simd<u32, N>): Simd<u32, N> {
+        Simd { data: __simd_rem(self.data, other.data) }
+    }
+}
+
+Simd<u64, N> : Rem {
+    /// Lane-wise rem (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.rem(&v)
+    /// ```
+    fn rem(&self, other: &Simd<u64, N>): Simd<u64, N> {
+        Simd { data: __simd_rem(self.data, other.data) }
+    }
+}
+
+Simd<i8, N> : BitAnd {
+    /// Lane-wise bitand (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitand(&v)
+    /// ```
+    fn bitand(&self, other: &Simd<i8, N>): Simd<i8, N> {
+        Simd { data: __simd_and(self.data, other.data) }
+    }
+}
+
+Simd<i16, N> : BitAnd {
+    /// Lane-wise bitand (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitand(&v)
+    /// ```
+    fn bitand(&self, other: &Simd<i16, N>): Simd<i16, N> {
+        Simd { data: __simd_and(self.data, other.data) }
+    }
+}
+
+Simd<i32, N> : BitAnd {
+    /// Lane-wise bitand (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitand(&v)
+    /// ```
+    fn bitand(&self, other: &Simd<i32, N>): Simd<i32, N> {
+        Simd { data: __simd_and(self.data, other.data) }
+    }
+}
+
+Simd<i64, N> : BitAnd {
+    /// Lane-wise bitand (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitand(&v)
+    /// ```
+    fn bitand(&self, other: &Simd<i64, N>): Simd<i64, N> {
+        Simd { data: __simd_and(self.data, other.data) }
+    }
+}
+
+Simd<u8, N> : BitAnd {
+    /// Lane-wise bitand (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitand(&v)
+    /// ```
+    fn bitand(&self, other: &Simd<u8, N>): Simd<u8, N> {
+        Simd { data: __simd_and(self.data, other.data) }
+    }
+}
+
+Simd<u16, N> : BitAnd {
+    /// Lane-wise bitand (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitand(&v)
+    /// ```
+    fn bitand(&self, other: &Simd<u16, N>): Simd<u16, N> {
+        Simd { data: __simd_and(self.data, other.data) }
+    }
+}
+
+Simd<u32, N> : BitAnd {
+    /// Lane-wise bitand (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitand(&v)
+    /// ```
+    fn bitand(&self, other: &Simd<u32, N>): Simd<u32, N> {
+        Simd { data: __simd_and(self.data, other.data) }
+    }
+}
+
+Simd<u64, N> : BitAnd {
+    /// Lane-wise bitand (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitand(&v)
+    /// ```
+    fn bitand(&self, other: &Simd<u64, N>): Simd<u64, N> {
+        Simd { data: __simd_and(self.data, other.data) }
+    }
+}
+
+Simd<i8, N> : BitOr {
+    /// Lane-wise bitor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitor(&v)
+    /// ```
+    fn bitor(&self, other: &Simd<i8, N>): Simd<i8, N> {
+        Simd { data: __simd_or(self.data, other.data) }
+    }
+}
+
+Simd<i16, N> : BitOr {
+    /// Lane-wise bitor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitor(&v)
+    /// ```
+    fn bitor(&self, other: &Simd<i16, N>): Simd<i16, N> {
+        Simd { data: __simd_or(self.data, other.data) }
+    }
+}
+
+Simd<i32, N> : BitOr {
+    /// Lane-wise bitor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitor(&v)
+    /// ```
+    fn bitor(&self, other: &Simd<i32, N>): Simd<i32, N> {
+        Simd { data: __simd_or(self.data, other.data) }
+    }
+}
+
+Simd<i64, N> : BitOr {
+    /// Lane-wise bitor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitor(&v)
+    /// ```
+    fn bitor(&self, other: &Simd<i64, N>): Simd<i64, N> {
+        Simd { data: __simd_or(self.data, other.data) }
+    }
+}
+
+Simd<u8, N> : BitOr {
+    /// Lane-wise bitor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitor(&v)
+    /// ```
+    fn bitor(&self, other: &Simd<u8, N>): Simd<u8, N> {
+        Simd { data: __simd_or(self.data, other.data) }
+    }
+}
+
+Simd<u16, N> : BitOr {
+    /// Lane-wise bitor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitor(&v)
+    /// ```
+    fn bitor(&self, other: &Simd<u16, N>): Simd<u16, N> {
+        Simd { data: __simd_or(self.data, other.data) }
+    }
+}
+
+Simd<u32, N> : BitOr {
+    /// Lane-wise bitor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitor(&v)
+    /// ```
+    fn bitor(&self, other: &Simd<u32, N>): Simd<u32, N> {
+        Simd { data: __simd_or(self.data, other.data) }
+    }
+}
+
+Simd<u64, N> : BitOr {
+    /// Lane-wise bitor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitor(&v)
+    /// ```
+    fn bitor(&self, other: &Simd<u64, N>): Simd<u64, N> {
+        Simd { data: __simd_or(self.data, other.data) }
+    }
+}
+
+Simd<i8, N> : BitXor {
+    /// Lane-wise bitxor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitxor(&v)
+    /// ```
+    fn bitxor(&self, other: &Simd<i8, N>): Simd<i8, N> {
+        Simd { data: __simd_xor(self.data, other.data) }
+    }
+}
+
+Simd<i16, N> : BitXor {
+    /// Lane-wise bitxor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitxor(&v)
+    /// ```
+    fn bitxor(&self, other: &Simd<i16, N>): Simd<i16, N> {
+        Simd { data: __simd_xor(self.data, other.data) }
+    }
+}
+
+Simd<i32, N> : BitXor {
+    /// Lane-wise bitxor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitxor(&v)
+    /// ```
+    fn bitxor(&self, other: &Simd<i32, N>): Simd<i32, N> {
+        Simd { data: __simd_xor(self.data, other.data) }
+    }
+}
+
+Simd<i64, N> : BitXor {
+    /// Lane-wise bitxor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitxor(&v)
+    /// ```
+    fn bitxor(&self, other: &Simd<i64, N>): Simd<i64, N> {
+        Simd { data: __simd_xor(self.data, other.data) }
+    }
+}
+
+Simd<u8, N> : BitXor {
+    /// Lane-wise bitxor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitxor(&v)
+    /// ```
+    fn bitxor(&self, other: &Simd<u8, N>): Simd<u8, N> {
+        Simd { data: __simd_xor(self.data, other.data) }
+    }
+}
+
+Simd<u16, N> : BitXor {
+    /// Lane-wise bitxor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitxor(&v)
+    /// ```
+    fn bitxor(&self, other: &Simd<u16, N>): Simd<u16, N> {
+        Simd { data: __simd_xor(self.data, other.data) }
+    }
+}
+
+Simd<u32, N> : BitXor {
+    /// Lane-wise bitxor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitxor(&v)
+    /// ```
+    fn bitxor(&self, other: &Simd<u32, N>): Simd<u32, N> {
+        Simd { data: __simd_xor(self.data, other.data) }
+    }
+}
+
+Simd<u64, N> : BitXor {
+    /// Lane-wise bitxor (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(2)
+    /// let _result = v.bitxor(&v)
+    /// ```
+    fn bitxor(&self, other: &Simd<u64, N>): Simd<u64, N> {
+        Simd { data: __simd_xor(self.data, other.data) }
+    }
+}
+
+Simd<T, N> : Neg {
+    /// Lane-wise neg (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).neg()
+    /// ```
+    fn neg(&self): Simd<T, N> {
+        Simd { data: __simd_neg(self.data) }
+    }
+}
+
+Simd<i8, N> : Not {
+    /// Lane-wise not (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).not()
+    /// ```
+    fn not(&self): Simd<i8, N> {
+        Simd { data: __simd_not(self.data) }
+    }
+}
+
+Simd<i16, N> : Not {
+    /// Lane-wise not (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).not()
+    /// ```
+    fn not(&self): Simd<i16, N> {
+        Simd { data: __simd_not(self.data) }
+    }
+}
+
+Simd<i32, N> : Not {
+    /// Lane-wise not (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).not()
+    /// ```
+    fn not(&self): Simd<i32, N> {
+        Simd { data: __simd_not(self.data) }
+    }
+}
+
+Simd<i64, N> : Not {
+    /// Lane-wise not (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).not()
+    /// ```
+    fn not(&self): Simd<i64, N> {
+        Simd { data: __simd_not(self.data) }
+    }
+}
+
+Simd<u8, N> : Not {
+    /// Lane-wise not (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).not()
+    /// ```
+    fn not(&self): Simd<u8, N> {
+        Simd { data: __simd_not(self.data) }
+    }
+}
+
+Simd<u16, N> : Not {
+    /// Lane-wise not (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).not()
+    /// ```
+    fn not(&self): Simd<u16, N> {
+        Simd { data: __simd_not(self.data) }
+    }
+}
+
+Simd<u32, N> : Not {
+    /// Lane-wise not (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).not()
+    /// ```
+    fn not(&self): Simd<u32, N> {
+        Simd { data: __simd_not(self.data) }
+    }
+}
+
+Simd<u64, N> : Not {
+    /// Lane-wise not (SIMD3).
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let _v = simd.i32x2.splat(2).not()
+    /// ```
+    fn not(&self): Simd<u64, N> {
+        Simd { data: __simd_not(self.data) }
+    }
+}
+
+Simd<T, N> : Default {
+    /// A zero vector.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(simd.i32x2.default().to_array(), [0, 0])
+    /// ```
+    fn default(): Simd<T, N> {
+        Simd<T, N>.splat(T.default())
+    }
+}
+
+Simd<T, N> : Debug {
+    /// Formats lanes like an array.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(format("{:?}", simd.i32x2.splat(3)), String.from("[3, 3]"))
+    /// ```
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str("[")
+        for i in 0..N {
+            if i > 0 {
+                f.write_str(", ")
+            }
+            f.write_str(format("{:?}", self.data[i]))
+        }
+        f.write_str("]")
+    }
+}
+
+/// A lane mask associated with a vector element type (SIMD4).
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// let mask = Mask<i32, 2>.from_bitmask(1)
+/// assert_eq(mask.select(&simd.i32x2.splat(4), &simd.i32x2.splat(0)).to_array(), [4, 0])
+/// ```
+struct Mask<T: Copy + Clone + Default + Eq + Debug, const N: usize> : Copy, Clone, Eq {
+    priv data: [bool; N],
+    priv marker: T,
+}
+
+Mask<T, N> {
+    /// Constructs a checked mask from bool lanes.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert(Mask<i32, 2>.from_array([true, false]).any())
+    /// ```
+    fn from_array(data: [bool; N]): Mask<T, N> {
+        let _shape = Simd<T, N>.default()
+        Mask { data: __simd_not(__simd_not(data)), marker: T.default() }
+    }
+
+    /// Repeats a bool lane.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert(Mask<i32, 2>.splat(true).all())
+    /// ```
+    fn splat(value: bool): Mask<T, N> {
+        Mask<T, N>.from_array([value; N])
+    }
+
+    /// Returns the bool lanes.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(Mask<i32, 2>.splat(false).to_array(), [false, false])
+    /// ```
+    fn to_array(&self): [bool; N] {
+        self.data
+    }
+
+    /// Returns a mask lane with a bounds check.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert(Mask<i32, 2>.splat(true).get(0))
+    /// ```
+    fn get(&self, index: usize): bool {
+        self.data[index]
+    }
+
+    /// True if any lane is set.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert(Mask<i32, 2>.from_bitmask(2).any())
+    /// ```
+    fn any(&self): bool {
+        for i in 0..N {
+            if self.data[i] {
+                return true
+            }
+        }
+        false
+    }
+
+    /// True if every lane is set.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert(Mask<i32, 2>.from_bitmask(3).all())
+    /// ```
+    fn all(&self): bool {
+        for i in 0..N {
+            if !self.data[i] {
+                return false
+            }
+        }
+        true
+    }
+
+    /// Packs bool lanes into bits, with lane zero in bit zero.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(Mask<i32, 2>.from_array([false, true]).to_bitmask(), 2)
+    /// ```
+    fn to_bitmask(&self): u64 {
+        let mut out: u64 = 0
+        for i in 0..N {
+            if self.data[i] {
+                out = out | ((1 as u64) << (i as u64))
+            }
+        }
+        out
+    }
+
+    /// Unpacks bits into lanes; ignores bits above N.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(Mask<i32, 2>.from_bitmask(5).to_bitmask(), 1)
+    /// ```
+    fn from_bitmask(bits: u64): Mask<T, N> {
+        let mut out = [false; N]
+        for i in 0..N {
+            out[i] = ((bits >> (i as u64)) & 1) != 0
+        }
+        Mask<T, N>.from_array(out)
+    }
+
+    /// Selects the first vector where true, otherwise the second vector.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let v = simd.i32x2.splat(8)
+    /// assert_eq(Mask<i32, 2>.splat(true).select(&v, &v), v)
+    /// ```
+    fn select(&self, yes: &Simd<T, N>, no: &Simd<T, N>): Simd<T, N> {
+        Simd { data: __simd_select(self.data, yes.data, no.data) }
+    }
+}
+
+Mask<T, N> : BitAnd {
+    /// Combines bool lanes.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = Mask<i32, 2>.splat(true)
+    /// assert(a.bitand(&a).all())
+    /// ```
+    fn bitand(&self, other: &Mask<T, N>): Mask<T, N> {
+        Mask { data: __simd_and(self.data, other.data), marker: T.default() }
+    }
+}
+
+Mask<T, N> : BitOr {
+    /// Combines bool lanes.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = Mask<i32, 2>.splat(true)
+    /// assert(a.bitor(&a).all())
+    /// ```
+    fn bitor(&self, other: &Mask<T, N>): Mask<T, N> {
+        Mask { data: __simd_or(self.data, other.data), marker: T.default() }
+    }
+}
+
+Mask<T, N> : BitXor {
+    /// Combines bool lanes.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// let a = Mask<i32, 2>.splat(true)
+    /// assert(!a.bitxor(&a).any())
+    /// ```
+    fn bitxor(&self, other: &Mask<T, N>): Mask<T, N> {
+        Mask { data: __simd_xor(self.data, other.data), marker: T.default() }
+    }
+}
+
+Mask<T, N> : Not {
+    /// Inverts bool lanes.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert((!Mask<i32, 2>.splat(false)).all())
+    /// ```
+    fn not(&self): Mask<T, N> {
+        Mask { data: __simd_not(self.data), marker: T.default() }
+    }
+}
+
+Mask<T, N> : Default {
+    /// An all-false mask.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert(!Mask<i32, 2>.default().any())
+    /// ```
+    fn default(): Mask<T, N> {
+        Mask<T, N>.splat(false)
+    }
+}
+
+Mask<T, N> : Debug {
+    /// Formats bool lanes as an array.
+    ///
+    /// ```
+    /// # use simd
+    /// # use simd.Mask
+    /// assert_eq(format("{:?}", Mask<i32, 2>.default()), String.from("[false, false]"))
+    /// ```
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str("[")
+        for i in 0..N {
+            if i > 0 {
+                f.write_str(", ")
+            }
+            f.write_str(format("{:?}", self.data[i]))
+        }
+        f.write_str("]")
+    }
+}
+
+/// A 1-lane i8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i8x1.splat(0).get(0), 0)
+/// ```
+type i8x1 = Simd<i8, 1>
+
+/// A 2-lane i8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i8x2.splat(0).get(0), 0)
+/// ```
+type i8x2 = Simd<i8, 2>
+
+/// A 4-lane i8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i8x4.splat(0).get(0), 0)
+/// ```
+type i8x4 = Simd<i8, 4>
+
+/// A 8-lane i8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i8x8.splat(0).get(0), 0)
+/// ```
+type i8x8 = Simd<i8, 8>
+
+/// A 16-lane i8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i8x16.splat(0).get(0), 0)
+/// ```
+type i8x16 = Simd<i8, 16>
+
+/// A 32-lane i8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i8x32.splat(0).get(0), 0)
+/// ```
+type i8x32 = Simd<i8, 32>
+
+/// A 64-lane i8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i8x64.splat(0).get(0), 0)
+/// ```
+type i8x64 = Simd<i8, 64>
+
+/// A 1-lane i16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i16x1.splat(0).get(0), 0)
+/// ```
+type i16x1 = Simd<i16, 1>
+
+/// A 2-lane i16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i16x2.splat(0).get(0), 0)
+/// ```
+type i16x2 = Simd<i16, 2>
+
+/// A 4-lane i16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i16x4.splat(0).get(0), 0)
+/// ```
+type i16x4 = Simd<i16, 4>
+
+/// A 8-lane i16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i16x8.splat(0).get(0), 0)
+/// ```
+type i16x8 = Simd<i16, 8>
+
+/// A 16-lane i16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i16x16.splat(0).get(0), 0)
+/// ```
+type i16x16 = Simd<i16, 16>
+
+/// A 32-lane i16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i16x32.splat(0).get(0), 0)
+/// ```
+type i16x32 = Simd<i16, 32>
+
+/// A 64-lane i16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i16x64.splat(0).get(0), 0)
+/// ```
+type i16x64 = Simd<i16, 64>
+
+/// A 1-lane i32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i32x1.splat(0).get(0), 0)
+/// ```
+type i32x1 = Simd<i32, 1>
+
+/// A 2-lane i32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i32x2.splat(0).get(0), 0)
+/// ```
+type i32x2 = Simd<i32, 2>
+
+/// A 4-lane i32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i32x4.splat(0).get(0), 0)
+/// ```
+type i32x4 = Simd<i32, 4>
+
+/// A 8-lane i32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i32x8.splat(0).get(0), 0)
+/// ```
+type i32x8 = Simd<i32, 8>
+
+/// A 16-lane i32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i32x16.splat(0).get(0), 0)
+/// ```
+type i32x16 = Simd<i32, 16>
+
+/// A 32-lane i32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i32x32.splat(0).get(0), 0)
+/// ```
+type i32x32 = Simd<i32, 32>
+
+/// A 64-lane i32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i32x64.splat(0).get(0), 0)
+/// ```
+type i32x64 = Simd<i32, 64>
+
+/// A 1-lane i64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i64x1.splat(0).get(0), 0)
+/// ```
+type i64x1 = Simd<i64, 1>
+
+/// A 2-lane i64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i64x2.splat(0).get(0), 0)
+/// ```
+type i64x2 = Simd<i64, 2>
+
+/// A 4-lane i64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i64x4.splat(0).get(0), 0)
+/// ```
+type i64x4 = Simd<i64, 4>
+
+/// A 8-lane i64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i64x8.splat(0).get(0), 0)
+/// ```
+type i64x8 = Simd<i64, 8>
+
+/// A 16-lane i64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i64x16.splat(0).get(0), 0)
+/// ```
+type i64x16 = Simd<i64, 16>
+
+/// A 32-lane i64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i64x32.splat(0).get(0), 0)
+/// ```
+type i64x32 = Simd<i64, 32>
+
+/// A 64-lane i64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.i64x64.splat(0).get(0), 0)
+/// ```
+type i64x64 = Simd<i64, 64>
+
+/// A 1-lane u8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u8x1.splat(0).get(0), 0)
+/// ```
+type u8x1 = Simd<u8, 1>
+
+/// A 2-lane u8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u8x2.splat(0).get(0), 0)
+/// ```
+type u8x2 = Simd<u8, 2>
+
+/// A 4-lane u8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u8x4.splat(0).get(0), 0)
+/// ```
+type u8x4 = Simd<u8, 4>
+
+/// A 8-lane u8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u8x8.splat(0).get(0), 0)
+/// ```
+type u8x8 = Simd<u8, 8>
+
+/// A 16-lane u8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u8x16.splat(0).get(0), 0)
+/// ```
+type u8x16 = Simd<u8, 16>
+
+/// A 32-lane u8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u8x32.splat(0).get(0), 0)
+/// ```
+type u8x32 = Simd<u8, 32>
+
+/// A 64-lane u8 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u8x64.splat(0).get(0), 0)
+/// ```
+type u8x64 = Simd<u8, 64>
+
+/// A 1-lane u16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u16x1.splat(0).get(0), 0)
+/// ```
+type u16x1 = Simd<u16, 1>
+
+/// A 2-lane u16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u16x2.splat(0).get(0), 0)
+/// ```
+type u16x2 = Simd<u16, 2>
+
+/// A 4-lane u16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u16x4.splat(0).get(0), 0)
+/// ```
+type u16x4 = Simd<u16, 4>
+
+/// A 8-lane u16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u16x8.splat(0).get(0), 0)
+/// ```
+type u16x8 = Simd<u16, 8>
+
+/// A 16-lane u16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u16x16.splat(0).get(0), 0)
+/// ```
+type u16x16 = Simd<u16, 16>
+
+/// A 32-lane u16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u16x32.splat(0).get(0), 0)
+/// ```
+type u16x32 = Simd<u16, 32>
+
+/// A 64-lane u16 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u16x64.splat(0).get(0), 0)
+/// ```
+type u16x64 = Simd<u16, 64>
+
+/// A 1-lane u32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u32x1.splat(0).get(0), 0)
+/// ```
+type u32x1 = Simd<u32, 1>
+
+/// A 2-lane u32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u32x2.splat(0).get(0), 0)
+/// ```
+type u32x2 = Simd<u32, 2>
+
+/// A 4-lane u32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u32x4.splat(0).get(0), 0)
+/// ```
+type u32x4 = Simd<u32, 4>
+
+/// A 8-lane u32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u32x8.splat(0).get(0), 0)
+/// ```
+type u32x8 = Simd<u32, 8>
+
+/// A 16-lane u32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u32x16.splat(0).get(0), 0)
+/// ```
+type u32x16 = Simd<u32, 16>
+
+/// A 32-lane u32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u32x32.splat(0).get(0), 0)
+/// ```
+type u32x32 = Simd<u32, 32>
+
+/// A 64-lane u32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u32x64.splat(0).get(0), 0)
+/// ```
+type u32x64 = Simd<u32, 64>
+
+/// A 1-lane u64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u64x1.splat(0).get(0), 0)
+/// ```
+type u64x1 = Simd<u64, 1>
+
+/// A 2-lane u64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u64x2.splat(0).get(0), 0)
+/// ```
+type u64x2 = Simd<u64, 2>
+
+/// A 4-lane u64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u64x4.splat(0).get(0), 0)
+/// ```
+type u64x4 = Simd<u64, 4>
+
+/// A 8-lane u64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u64x8.splat(0).get(0), 0)
+/// ```
+type u64x8 = Simd<u64, 8>
+
+/// A 16-lane u64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u64x16.splat(0).get(0), 0)
+/// ```
+type u64x16 = Simd<u64, 16>
+
+/// A 32-lane u64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u64x32.splat(0).get(0), 0)
+/// ```
+type u64x32 = Simd<u64, 32>
+
+/// A 64-lane u64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.u64x64.splat(0).get(0), 0)
+/// ```
+type u64x64 = Simd<u64, 64>
+
+/// A 1-lane f32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f32x1.splat(0.0).get(0), 0.0)
+/// ```
+type f32x1 = Simd<f32, 1>
+
+/// A 2-lane f32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f32x2.splat(0.0).get(0), 0.0)
+/// ```
+type f32x2 = Simd<f32, 2>
+
+/// A 4-lane f32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f32x4.splat(0.0).get(0), 0.0)
+/// ```
+type f32x4 = Simd<f32, 4>
+
+/// A 8-lane f32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f32x8.splat(0.0).get(0), 0.0)
+/// ```
+type f32x8 = Simd<f32, 8>
+
+/// A 16-lane f32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f32x16.splat(0.0).get(0), 0.0)
+/// ```
+type f32x16 = Simd<f32, 16>
+
+/// A 32-lane f32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f32x32.splat(0.0).get(0), 0.0)
+/// ```
+type f32x32 = Simd<f32, 32>
+
+/// A 64-lane f32 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f32x64.splat(0.0).get(0), 0.0)
+/// ```
+type f32x64 = Simd<f32, 64>
+
+/// A 1-lane f64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f64x1.splat(0.0).get(0), 0.0)
+/// ```
+type f64x1 = Simd<f64, 1>
+
+/// A 2-lane f64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f64x2.splat(0.0).get(0), 0.0)
+/// ```
+type f64x2 = Simd<f64, 2>
+
+/// A 4-lane f64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f64x4.splat(0.0).get(0), 0.0)
+/// ```
+type f64x4 = Simd<f64, 4>
+
+/// A 8-lane f64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f64x8.splat(0.0).get(0), 0.0)
+/// ```
+type f64x8 = Simd<f64, 8>
+
+/// A 16-lane f64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f64x16.splat(0.0).get(0), 0.0)
+/// ```
+type f64x16 = Simd<f64, 16>
+
+/// A 32-lane f64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f64x32.splat(0.0).get(0), 0.0)
+/// ```
+type f64x32 = Simd<f64, 32>
+
+/// A 64-lane f64 vector.
+///
+/// ```
+/// # use simd
+/// # use simd.Mask
+/// assert_eq(simd.f64x64.splat(0.0).get(0), 0.0)
+/// ```
+type f64x64 = Simd<f64, 64>

@@ -170,6 +170,16 @@ crate::codec_enum!(Builtin {
     109 => Atomic(f0, f1),
     110 => ProcessPipe,
     111 => ProcessFork,
+    112 => Simd(f0),
+});
+crate::codec_enum!(SimdOp {
+    0 => Validate, 1 => Add, 2 => Sub, 3 => Mul, 4 => Div, 5 => Rem, 6 => Neg,
+    7 => And, 8 => Or, 9 => Xor, 10 => Not, 11 => Shl, 12 => Shr,
+    13 => Eq, 14 => Ne, 15 => Lt, 16 => Le, 17 => Gt, 18 => Ge, 19 => Select,
+    20 => Sum, 21 => Product, 22 => MinReduce, 23 => MaxReduce, 24 => AndReduce,
+    25 => OrReduce, 26 => XorReduce, 27 => Min, 28 => Max, 29 => Abs,
+    30 => SaturatingAdd, 31 => SaturatingSub, 32 => Sqrt, 33 => MulAdd, 34 => Floor,
+    35 => Ceil, 36 => Round, 37 => Trunc, 38 => Reverse, 39 => Cast,
 });
 crate::codec_enum!(AtomicWidth {
     0 => W32,

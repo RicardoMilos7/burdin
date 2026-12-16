@@ -17,7 +17,7 @@ The summary below reflects the current state of the compiler and standard librar
 | Stage 2 tasks (2.1 to 2.4): the task scheduler, channels, shared state, and asynchronous I/O | Complete |
 | Concurrency utilities: operation deadlines, timers, scoped cancellation, bounded worker pools, synchronization, broadcast and watch channels, rate limiting, retry, and parallel list processing | Available. See the [concurrency guide](/guide/concurrency/). |
 | Tooling: the formatter, linter, documentation generator, language server, debug adapter, REPL, and toolchain manager | Available; see the [command line](/reference/cli/) |
-| Official packages: data formats (`json`, `toml`, `csv`, `yaml`, `xml`, `ini`, `cbor`, `msgpack`, `bincode`, `protobuf`, `dotenv`, `config`), web & networking (`http`, `quic`, `grpc`, `tls`, `websocket`, `url`, `mime`, `html`, `markdown`, `template`, `x509`), CLI & TUI (`args`, `console`, `tui`, `window`, `subprocess`, `log`, `metrics`, `watch`), systems & utilities (`crypto`, `checksum`, `semver`, `jwt`, `oauth`, `math`, `bignum`, `rand`, `uuid`, `datetime`, `regex`, `parser`, `charset`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `images`, `graphics`, `linux`, `macos`, `windows`) | Available |
+| Official packages: data formats (`json`, `toml`, `csv`, `yaml`, `xml`, `ini`, `cbor`, `msgpack`, `bincode`, `protobuf`, `dotenv`, `config`), web & networking (`http`, `quic`, `grpc`, `tls`, `websocket`, `url`, `mime`, `html`, `markdown`, `template`, `x509`), CLI & TUI (`args`, `console`, `tui`, `window`, `subprocess`, `log`, `metrics`, `watch`), systems & utilities (`crypto`, `checksum`, `semver`, `jwt`, `oauth`, `math`, `simd`, `bignum`, `rand`, `uuid`, `datetime`, `regex`, `parser`, `charset`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `images`, `graphics`, `linux`, `macos`, `windows`) | Available |
 | Database drivers: `db` (interface and pool), `sqlite`, `postgres`, `mysql` (and MariaDB), `mssql`, `redis`, and `mongodb` | Available |
 
 The conformance suite is the measure of what works. Each milestone has tests in `tests/`, and the suite runs in debug and
@@ -39,6 +39,11 @@ The full matrix, with the test behind each row, is in
 [`docs/platform-support.md`](https://github.com/RicardoMilos7/carrot/blob/main/docs/platform-support.md).
 
 ## Known limitations
+
+- **Portable SIMD.** `simd` provides LLVM vector operations for 1–64 power-of-two
+  lanes. Runtime CPU dispatch is outside its scope. Stores accept arrays or Lists;
+  borrowed slice stores are not exposed. Use `value.lanes()` for the count and an
+  ordinary checked index array for swizzles. See [portable SIMD](/guide/simd/).
 
 - **Not for production.** The compiler, the standard library, and the tools are an experiment and may change without
   notice.

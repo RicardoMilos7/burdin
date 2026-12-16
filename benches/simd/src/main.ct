@@ -1,0 +1,82 @@
+use simd
+
+priv fn scalar_dot(a: [f32], b: [f32]): f32 {
+    let mut total: f32 = 0.0
+    for i in 0..a.len() {
+        total = total + a[i] * b[i]
+    }
+    total
+}
+
+priv fn vector_dot(a: [f32], b: [f32]): f32 {
+    let mut total = simd.f32x4.splat(0.0)
+    let mut i: usize = 0
+    while a.len() - i >= 4 {
+        total = total + simd.f32x4.load(a[i..a.len()]) * simd.f32x4.load(b[i..b.len()])
+        i = i + 4
+    }
+    total = total + simd.f32x4.load_or_default(a[i..a.len()]) * simd.f32x4.load_or_default(b[i..b.len()])
+    total.reduce_sum()
+}
+
+priv fn scalar_find(bytes: [u8], needle: u8): bool {
+    for x in bytes {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn vector_find(bytes: [u8], needle: u8): bool {
+    let wanted = simd.u8x16.splat(needle)
+    let mut i: usize = 0
+    while bytes.len() - i >= 16 {
+        if simd.u8x16.load(bytes[i..bytes.len()]).simd_eq(&wanted).any() {
+            return true
+        }
+        i = i + 16
+    }
+    while i < bytes.len() {
+        if bytes[i] == needle {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+test "bench algorithms agree including empty inputs and tails" {
+    let a: [f32; 7] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    for n in (0 as usize)..8 {
+        assert_eq(vector_dot(a[0..n], a[0..n]), scalar_dot(a[0..n], a[0..n]))?
+    }
+    let bytes = "abcdefghijklmnop:rest".as_bytes()
+    for needle in (0 as u16)..256 {
+        for n in (0 as usize)..22 {
+            assert_eq(vector_find(bytes[0..n], needle as u8), scalar_find(bytes[0..n], needle as u8))?
+        }
+    }
+}
+
+bench "scalar dot product 4096 f32" {
+    let a = black_box([1.5 as f32; 4096])
+    let b = black_box([2.0 as f32; 4096])
+    black_box(scalar_dot(a[0..4096], b[0..4096]))
+}
+
+bench "simd dot product 4096 f32" {
+    let a = black_box([1.5 as f32; 4096])
+    let b = black_box([2.0 as f32; 4096])
+    black_box(vector_dot(a[0..4096], b[0..4096]))
+}
+
+bench "scalar byte search 4096 bytes" {
+    let bytes = black_box([0 as u8; 4096])
+    black_box(scalar_find(bytes[0..4096], black_box(1 as u8)))
+}
+
+bench "simd byte search 4096 bytes" {
+    let bytes = black_box([0 as u8; 4096])
+    black_box(vector_find(bytes[0..4096], black_box(1 as u8)))
+}
