@@ -535,50 +535,58 @@ fn create_native_window(
 
 /// Destroys a native Win32 `HWND`.
 fn destroy_native_window(hwnd: u64) {
-    if os != Os.Windows || hwnd == 0 {
-        return
-    }
-    unsafe {
-        let _ = DestroyWindow(hwnd as CPtr<u8>)
+    if os == Os.Windows {
+        if hwnd == 0 {
+            return
+        }
+        unsafe {
+            let _ = DestroyWindow(hwnd as CPtr<u8>)
+        }
     }
 }
 
 /// Updates the title bar text of a native Win32 `HWND`.
 fn set_native_title(hwnd: u64, title: str) {
-    if os != Os.Windows || hwnd == 0 {
-        return
-    }
-    let title_w = encode_utf16_z(title)
-    unsafe {
-        let _ = SetWindowTextW(hwnd as CPtr<u8>, (&title_w[0]) as CPtr<u16>)
+    if os == Os.Windows {
+        if hwnd == 0 {
+            return
+        }
+        let title_w = encode_utf16_z(title)
+        unsafe {
+            let _ = SetWindowTextW(hwnd as CPtr<u8>, (&title_w[0]) as CPtr<u16>)
+        }
     }
 }
 
 /// Resizes a native Win32 `HWND`.
 fn set_native_size(hwnd: u64, width: u32, height: u32) {
-    if os != Os.Windows || hwnd == 0 {
-        return
-    }
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd as CPtr<u8>,
-            0 as CPtr<u8>,
-            0,
-            0,
-            width as i32,
-            height as i32,
-            SWP_NOMOVE | SWP_NOZORDER,
-        )
+    if os == Os.Windows {
+        if hwnd == 0 {
+            return
+        }
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd as CPtr<u8>,
+                0 as CPtr<u8>,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                SWP_NOMOVE | SWP_NOZORDER,
+            )
+        }
     }
 }
 
 /// Shows or hides a native Win32 `HWND`.
 fn set_native_visible(hwnd: u64, visible: bool) {
-    if os != Os.Windows || hwnd == 0 {
-        return
-    }
-    unsafe {
-        let _ = ShowWindow(hwnd as CPtr<u8>, if visible { SW_SHOW } else { SW_HIDE })
+    if os == Os.Windows {
+        if hwnd == 0 {
+            return
+        }
+        unsafe {
+            let _ = ShowWindow(hwnd as CPtr<u8>, if visible { SW_SHOW } else { SW_HIDE })
+        }
     }
 }
 
@@ -649,35 +657,37 @@ priv fn read_u64_le(buf: [u8], off: usize): u64 {
 /// Pumps all pending Win32 messages for `hwnd` using `PeekMessageW` and returns decoded `WindowEvent`s.
 fn poll_native_events(hwnd: u64): List<WindowEvent> {
     let mut out = List<WindowEvent>.new()
-    if os != Os.Windows || hwnd == 0 {
-        return out
-    }
-    // Win32 MSG struct on 64-bit Windows is 48 bytes:
-    // offset 0: hwnd (8), offset 8: message (4 + 4 pad), offset 16: wParam (8), offset 24: lParam (8)
-    let mut msg_buf = List<u8>.with_capacity(48)
-    let mut i: usize = 0
-    while i < 48 {
-        msg_buf.push(0)
-        i = i + 1
-    }
-    let mut count: u32 = 0
-    while count < 256 {
-        let has_msg = unsafe { PeekMessageW((&mut msg_buf[0]) as CPtr<u8>, hwnd as CPtr<u8>, 0, 0, PM_REMOVE) }
-        if has_msg == 0 {
-            break
+    if os == Os.Windows {
+        if hwnd == 0 {
+            return out
         }
-        let msg_id = read_u32_le(msg_buf.as_slice(), 8)
-        let wparam = read_u64_le(msg_buf.as_slice(), 16)
-        let lparam = read_u64_le(msg_buf.as_slice(), 24) as i64
-        match win32_message_to_event(msg_id, wparam, lparam) {
-            Option.Some(ev) => out.push(ev),
-            Option.None => {}
+        // Win32 MSG struct on 64-bit Windows is 48 bytes:
+        // offset 0: hwnd (8), offset 8: message (4 + 4 pad), offset 16: wParam (8), offset 24: lParam (8)
+        let mut msg_buf = List<u8>.with_capacity(48)
+        let mut i: usize = 0
+        while i < 48 {
+            msg_buf.push(0)
+            i = i + 1
         }
-        unsafe {
-            TranslateMessage((&msg_buf[0]) as CPtr<u8>)
-            DispatchMessageW((&msg_buf[0]) as CPtr<u8>)
+        let mut count: u32 = 0
+        while count < 256 {
+            let has_msg = unsafe { PeekMessageW((&mut msg_buf[0]) as CPtr<u8>, hwnd as CPtr<u8>, 0, 0, PM_REMOVE) }
+            if has_msg == 0 {
+                break
+            }
+            let msg_id = read_u32_le(msg_buf.as_slice(), 8)
+            let wparam = read_u64_le(msg_buf.as_slice(), 16)
+            let lparam = read_u64_le(msg_buf.as_slice(), 24) as i64
+            match win32_message_to_event(msg_id, wparam, lparam) {
+                Option.Some(ev) => out.push(ev),
+                Option.None => {}
+            }
+            unsafe {
+                TranslateMessage((&msg_buf[0]) as CPtr<u8>)
+                DispatchMessageW((&msg_buf[0]) as CPtr<u8>)
+            }
+            count = count + 1
         }
-        count = count + 1
     }
     out
 }
