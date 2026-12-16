@@ -6,27 +6,20 @@ version = 1
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:27e831d19595db10d1f944314781a8b3054c73fe0b4d2087ea4b69f5deec90c5"
+checksum = "sha256:87b30fc338f17c7eea90480eca6bc088859d92f94cc51f9c8da996c191731001"
 dependencies = []
 
 [[package]]
 name = "http"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:2401f603d9f6fb7fe41ceb7899490db7186aed4a128ed72e88188a608025f462"
-dependencies = ["quic", "tls"]
+checksum = "sha256:e7cb1ab5a627f6c527f8287235f9d6fbc94a7bc0caaeb8ca4dc1d070ba575131"
+dependencies = ["tls"]
 
 [[package]]
 name = "openssl_link"
 version = "0.1.0"
 dependencies = []
-
-[[package]]
-name = "quic"
-version = "0.1.0"
-source = "official"
-checksum = "sha256:5cd2c359c81c5cedf44e4cb8eb41af9b9f6480c7d701b040ce43aec280e77885"
-dependencies = ["crypto"]
 
 [[package]]
 name = "tls"

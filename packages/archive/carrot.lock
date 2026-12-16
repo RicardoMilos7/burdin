@@ -25,5 +25,5 @@ dependencies = []
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:27e831d19595db10d1f944314781a8b3054c73fe0b4d2087ea4b69f5deec90c5"
+checksum = "sha256:87b30fc338f17c7eea90480eca6bc088859d92f94cc51f9c8da996c191731001"
 dependencies = []

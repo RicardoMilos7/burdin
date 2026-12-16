@@ -23,7 +23,7 @@ dependencies = []
 name = "quic"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:5cd2c359c81c5cedf44e4cb8eb41af9b9f6480c7d701b040ce43aec280e77885"
+checksum = "sha256:4c5f003ffa4c55dc2fd55355cc9960abb5be01a0d2cdb23a3ed7fbe030ef7ff5"
 dependencies = ["crypto"]
 
 [[package]]
