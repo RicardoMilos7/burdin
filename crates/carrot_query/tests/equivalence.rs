@@ -1,6 +1,7 @@
 //! The answer of an incremental analysis is the answer of a from-scratch one (`spec/query.md`, QL4): after every
 //! edit of a long sequence, the diagnostics and the typed program of a database that has been edited all along are
-//! identical to those of a fresh database given the same text.
+//! identical to those of a fresh database given the same text. The same holds for a fresh database that starts from
+//! what the one before it kept on disk (QL13).
 //!
 //! The sequences are generated from the conformance programs, with a fixed seed: deleting and duplicating lines,
 //! inserting lines and comments (which renumbers every line below), swapping operators and literals, and adding
@@ -168,11 +169,14 @@ fn an_edited_database_answers_like_a_fresh_one() {
     let files = scaled("CARROT_EQUIV_FILES", 12);
     let steps = scaled("CARROT_EQUIV_STEPS", 5);
     let options = Options::default();
+    let dir = std::env::temp_dir().join(format!("carrot-equiv-{}", std::process::id()));
+    let keeping = Options { keep_in: Some(dir.join("app.ctincr")), ..options.clone() };
     for (n, path) in corpus(files).iter().enumerate() {
         let original = std::fs::read_to_string(path).unwrap();
         let mut db = Db::from_files(&[("main.ct", &original)], options.clone()).unwrap();
         let first = db.analyze().unwrap();
         assert_eq!(answer(&db, &first), fresh_answer(&original, &options), "{}: the first analysis", path.display());
+        fresh_answer(&original, &keeping);
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (n as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
         let mut text = original.clone();
         let mut history = Vec::new();
@@ -185,10 +189,13 @@ fn an_edited_database_answers_like_a_fresh_one() {
             let got = answer(&db, &analysis);
             let want = fresh_answer(&text, &options);
             assert_eq!(got, want, "{}: after {history:?}\n--- text ---\n{text}", path.display());
+            let kept = fresh_answer(&text, &keeping);
+            assert_eq!(kept, want, "{}: kept on disk, after {history:?}\n--- text ---\n{text}", path.display());
         }
         // Back to the original text: the answer is the first one again.
         db.set_file("main.ct", &original);
         let analysis = db.analyze().unwrap();
         assert_eq!(answer(&db, &analysis), fresh_answer(&original, &options), "{}: restored", path.display());
     }
+    let _ = std::fs::remove_dir_all(&dir);
 }

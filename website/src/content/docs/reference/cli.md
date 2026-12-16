@@ -198,6 +198,32 @@ Settings are read with the following precedence (highest to lowest):
 
 Supported tables in `config.toml`: `[build]` (`target-dir`, `jobs`), `[net]` (`offline`), `[term]` (`color`), `[registry]` (`default`, `token`), and `[source.*]`.
 
+## Incremental builds
+
+A command that checks a package keeps what it checked under `target/carrot/incremental/`. The next `carrot check`,
+`build`, `run`, or `test` parses only the files that changed and checks only the functions that changed. There is nothing
+to start or configure, and no background process. Changing a declaration (a signature, a type, or an import) checks every
+function again.
+
+`carrot build -v` shows how many function bodies were checked and how many were kept. `carrot clean` removes the kept
+files, and `CARROT_INCREMENTAL=0` turns them off for one command.
+
+## Choosing the linker
+
+Carrot links with the fastest linker it finds:
+
+| Platform | Default | Others |
+| --- | --- | --- |
+| Linux | `mold`, then `lld`, then the system linker | `CARROT_LD=wild` |
+| macOS | Apple's `ld` | `CARROT_LD=lld` |
+| Windows | `lld-link`, then MSVC `link.exe` | `CARROT_LD=link` |
+
+To get `lld-link` on Windows, install LLVM and put its `bin` folder on `PATH`, or add the *C++ Clang tools for Windows*
+component to Visual Studio.
+
+`CARROT_LD` names a linker, and `CARROT_LD=platform` goes back to the platform's own. `CARROT_CC` names the C compiler
+driver to link through (`cc` by default; Windows uses none unless you set it).
+
 ## All commands
 
 Every subcommand listed by `carrot --help` (run `carrot help <command>` for its flags):

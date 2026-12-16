@@ -648,7 +648,27 @@ pub fn official_root() -> Option<PathBuf> {
 }
 
 /// The names of the official packages in `root`, sorted: its subdirectories that hold a `carrot.toml`.
+///
+/// A build asks once for each package, so the names are kept until the directory changes.
 fn official_names_in(root: &Path) -> Vec<String> {
+    type Listed = (PathBuf, std::time::SystemTime, Vec<String>);
+    static LISTED: std::sync::Mutex<Option<Listed>> = std::sync::Mutex::new(None);
+    let Some(changed) = std::fs::metadata(root).and_then(|meta| meta.modified()).ok() else {
+        return list_official_names(root);
+    };
+    let mut listed = LISTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((of, at, names)) = &*listed
+        && of == root
+        && *at == changed
+    {
+        return names.clone();
+    }
+    let names = list_official_names(root);
+    *listed = Some((root.to_path_buf(), changed, names.clone()));
+    names
+}
+
+fn list_official_names(root: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
@@ -700,8 +720,9 @@ fn implicit_official_deps_with(dir: &Path, manifest: &Manifest, texts: &HashMap<
                 Err(_) => continue,
             },
         };
-        // Most files name none of the official packages; only lex those that might.
-        if official.iter().any(|name| text.contains(name.as_str())) {
+        // Most files import no official package that an earlier one did not; only lex those that might.
+        let news = |name: &str| official.binary_search_by(|o| o.as_str().cmp(name)).is_ok() && !used.contains(name);
+        if may_import(&text, news) {
             used.extend(used_package_names(&text));
         }
     }
@@ -737,6 +758,21 @@ fn used_package_names(text: &str) -> BTreeSet<String> {
         }
     }
     names
+}
+
+/// Whether `text` may import a name `wanted` accepts. It reads no tokens, so it also takes what looks like a `use`
+/// declaration in a comment or a string, and a comment between `use` and the name, for an import.
+fn may_import(text: &str, wanted: impl Fn(&str) -> bool) -> bool {
+    text.match_indices("use").any(|(at, word)| {
+        // What comes before a declaration on its line is another one's end, a modifier, or an attribute.
+        let before = text[..at].trim_end_matches([' ', '\t']);
+        let starts = ["pub", "priv"].iter().any(|modifier| before.ends_with(modifier))
+            || before.chars().next_back().is_none_or(|c| "\r\n;{}()[]/".contains(c));
+        let rest = &text[at + word.len()..];
+        let name = rest.trim_start();
+        let end = name.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(name.len());
+        starts && (name.starts_with('/') || (name.len() < rest.len() && wanted(&name[..end])))
+    })
 }
 
 /// Filters the names a source imports to the official packages it does not declare (`spec/packages.md`, PKG15).
@@ -3154,6 +3190,44 @@ pub fn discover_bin_targets(dir: &Path, manifest: &Manifest) -> Result<Vec<Resol
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_import_the_lexer_finds_is_one_the_scan_may_find() {
+        let wanted = |name: &str| name == "json";
+        for text in [
+            "use json",
+            "use json.{Value}\n",
+            "pub use json as j",
+            "priv use json.{Value}",
+            "pub(pkg) use json",
+            "fn f() {}\r\n  use   json",
+            "fn f() {} use json",
+            "#[allow(x)] use json",
+            "use /* the parser */ json",
+            "/* note */ use json",
+            "use\n    json",
+        ] {
+            assert!(used_package_names(text).contains("json"), "{text}");
+            assert!(may_import(text, wanted), "{text}");
+        }
+        for text in
+            ["use jsonl", "let reuse json", "println(\"use json\")", "reuse = json", "use std.json", "because json"]
+        {
+            assert!(!may_import(text, wanted), "{text}");
+        }
+        // Every `use` of the standard library and the official packages.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        collect_source_files(&root.join("std"), &mut files);
+        collect_source_files(&root.join("packages"), &mut files);
+        assert!(files.len() > 100, "{}", files.len());
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for used in used_package_names(&text) {
+                assert!(may_import(&text, |name| name == used), "{}: {used}", file.display());
+            }
+        }
+    }
     use std::fs;
 
     /// The embedded `std.ctlib` holds every module of `std/src` but the compiler's own two, byte for byte, and

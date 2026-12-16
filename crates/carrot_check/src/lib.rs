@@ -8,8 +8,7 @@ mod origins;
 
 use carrot_diag::{Diagnostic, Diagnostics, Span};
 use carrot_tir::{
-    AnyIface, Block, Bodies, Const, DebugKill, Function, LazyVec, MovedPlace, OwnershipEvent, Program, Signature,
-    TypeDefs,
+    AnyIface, Block, Bodies, Const, Function, Lazy, LazyVec, MemoryFacts, OwnershipEvent, Program, Signature, TypeDefs,
 };
 
 pub use origins::Summary;
@@ -84,9 +83,10 @@ pub struct Outcome {
     pub move_diags: Vec<Diagnostic>,
     /// What the borrow phase reported (with a closure's stored views).
     pub borrow_diags: Vec<Diagnostic>,
-    pub moved: Vec<MovedPlace>,
-    pub debug_kills: Vec<DebugKill>,
-    pub events: Vec<OwnershipEvent>,
+    /// What the checks wrote into the body. The program shares it.
+    pub facts: Lazy<MemoryFacts>,
+    /// Whether this is the outcome the caller handed back, with nothing changed.
+    pub kept: bool,
 }
 
 impl Outcome {
@@ -95,8 +95,9 @@ impl Outcome {
         for d in self.origin_diags.iter_mut().chain(&mut self.move_diags).chain(&mut self.borrow_diags) {
             d.for_each_span_mut(f);
         }
-        self.debug_kills.iter_mut().for_each(|k| f(&mut k.span));
-        self.events.iter_mut().for_each(|e| f(&mut e.span));
+        let facts = &mut *self.facts;
+        facts.debug_kills.iter_mut().for_each(|k| f(&mut k.span));
+        facts.events.iter_mut().for_each(|e| f(&mut e.span));
     }
 }
 
@@ -224,6 +225,7 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
             outcome.origin_diags = origin_found.next().expect("one report per function");
         }
         append(diags, &outcome.origin_diags);
+        outcome.kept = fn_reuse[k] && outcome.summaries == histories[k];
         outcome.callees = fn_callees[k].clone();
         outcome.summaries = histories[k].clone();
         fn_out.push(outcome);
@@ -231,6 +233,7 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
     let mut cl_out: Vec<Outcome> = (0..open.len())
         .map(|k| {
             let mut outcome = if cl_reuse[k] { cl_before[k].take().unwrap_or_default() } else { Outcome::default() };
+            outcome.kept = cl_reuse[k];
             outcome.callees = cl_callees[k].clone();
             outcome
         })
@@ -253,11 +256,13 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
     };
     for (&k, ((moved, debug_kills, events), found)) in fn_todo.iter().zip(moved.0) {
         let out = &mut fn_out[k];
-        (out.moved, out.debug_kills, out.events, out.move_diags) = (moved, debug_kills, events, found.into_vec());
+        out.facts = MemoryFacts { moved, debug_kills, events }.into();
+        out.move_diags = found.into_vec();
     }
     for (&k, ((moved, debug_kills, events), found)) in cl_todo.iter().zip(moved.1) {
         let out = &mut cl_out[k];
-        (out.moved, out.debug_kills, out.events, out.move_diags) = (moved, debug_kills, events, found.into_vec());
+        out.facts = MemoryFacts { moved, debug_kills, events }.into();
+        out.move_diags = found.into_vec();
     }
     fn_out.iter().for_each(|out| append(diags, &out.move_diags));
     cl_out.iter().for_each(|out| append(diags, &out.move_diags));
@@ -281,11 +286,11 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
         (fns, cls)
     };
     for (&k, (events, found)) in fn_todo.iter().zip(borrowed.0) {
-        add_events(&mut fn_out[k].events, events);
+        add_events(&mut fn_out[k].facts.events, events);
         fn_out[k].borrow_diags = found.into_vec();
     }
     for (&k, (events, found)) in cl_todo.iter().zip(borrowed.1) {
-        add_events(&mut cl_out[k].events, events);
+        add_events(&mut cl_out[k].facts.events, events);
         cl_out[k].borrow_diags = found.into_vec();
     }
     fn_out.iter().for_each(|out| append(diags, &out.borrow_diags));
@@ -303,29 +308,12 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
         append(diags, &found.into_vec());
     }
 
-    // What the checks found goes into the bodies; a caller that keeps it gets a copy.
-    let write = |f: &mut Function, out: &mut Outcome| {
-        if keep {
-            f.memory = carrot_tir::MemoryFacts {
-                moved: out.moved.clone(),
-                debug_kills: out.debug_kills.clone(),
-                events: out.events.clone(),
-            }
-            .into();
-        } else {
-            f.memory = carrot_tir::MemoryFacts {
-                moved: std::mem::take(&mut out.moved),
-                debug_kills: std::mem::take(&mut out.debug_kills),
-                events: std::mem::take(&mut out.events),
-            }
-            .into();
-        }
-    };
-    for (k, out) in fn_out.iter_mut().enumerate() {
-        write(&mut functions[checked[k]], out);
+    // What the checks found goes into the bodies; a caller that keeps it shares it with them.
+    for (k, out) in fn_out.iter().enumerate() {
+        functions[checked[k]].memory = out.facts.clone();
     }
-    for (k, out) in cl_out.iter_mut().enumerate() {
-        write(&mut closures[open[k]].func, out);
+    for (k, out) in cl_out.iter().enumerate() {
+        closures[open[k]].func.memory = out.facts.clone();
     }
     let mut run = Run { outcomes: Vec::new(), checked: fn_todo.iter().map(|&k| checked[k]).collect() };
     if keep {

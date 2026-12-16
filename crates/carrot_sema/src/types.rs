@@ -963,9 +963,10 @@ pub(crate) const FROM_STR_ARGUMENT: &str = ", which a `str` const argument names
 /// Moves the errors from `before` on that a `str` const argument caused ([`FROM_STR_ARGUMENT`]) to `call`, the call
 /// that made the instance, with a note where the field was asked for. The signature and the body of an instance often
 /// ask for the same missing field; the two errors then have the same text at the same call, so only one is kept.
-pub(crate) fn move_to_calls(diags: &mut Diagnostics, before: usize, call: Span) {
+/// Gives whether there was one.
+pub(crate) fn move_to_calls(diags: &mut Diagnostics, before: usize, call: Span) -> bool {
     if !diags.iter().skip(before).any(|d| d.message.contains(FROM_STR_ARGUMENT)) {
-        return;
+        return false;
     }
     let tail: Vec<carrot_diag::Diagnostic> = diags.iter().skip(before).cloned().collect();
     diags.truncate(before);
@@ -979,6 +980,7 @@ pub(crate) fn move_to_calls(diags: &mut Diagnostics, before: usize, call: Span) 
         }
         diags.push(d);
     }
+    true
 }
 
 impl Globals {

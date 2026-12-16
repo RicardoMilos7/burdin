@@ -2217,7 +2217,7 @@ jobs:
           target/carrot_test_driver --release --repeat 20 s3_parallel/stress s3_parallel/nested
           target/carrot_test_driver --release --repeat 20 s2_io/stress
 
-      # The default linker on Windows is already `cl`; this proves the `CARROT_CC` override takes the same path.
+      # Windows links with `lld-link` or `link.exe` directly; this proves that `CARROT_CC` links through the compiler driver.
       - name: Conformance tests with CARROT_CC=cl
         if: matrix.part == 'debug-1'
         run: CARROT_CC=cl target/carrot_test_driver m01_hello m11_llvm

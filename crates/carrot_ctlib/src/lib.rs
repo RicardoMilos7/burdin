@@ -6,6 +6,7 @@
 
 pub mod ast_codec;
 pub mod codec;
+pub mod diag_codec;
 pub mod format;
 pub mod index;
 pub mod tir_codec;

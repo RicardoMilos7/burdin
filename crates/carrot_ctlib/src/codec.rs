@@ -16,6 +16,11 @@ pub struct Encoder {
     pub buf: Vec<u8>,
     /// The file whose spans are written without their file id.
     pub file: FileId,
+    /// What the offsets of the spans in [`Encoder::file`] are relative to, so a value that is read back for a
+    /// declaration that moved needs no change ([`Encoder::anchored`]).
+    base: u32,
+    /// While an anchored part is written, the bytes its spans cover in each file.
+    covered: Option<Vec<Span>>,
     /// Files written as an index into a list the decoder supplies, so a value refers to them by position and not by
     /// the id one run gave them.
     pub files: Option<std::collections::HashMap<u32, u32>>,
@@ -74,6 +79,8 @@ impl Encoder {
         Encoder {
             buf: Vec::new(),
             file,
+            base: 0,
+            covered: None,
             files: None,
             shared: Default::default(),
             shared_strs: Default::default(),
@@ -101,6 +108,31 @@ impl Encoder {
         let outer = self.begin_apart();
         write(self);
         self.end_apart(outer)
+    }
+
+    /// An encoder that goes on with the table `context` reads, so parts written with that table can be written again
+    /// as the bytes they are.
+    pub fn with_table_of(file: FileId, context: &Context) -> Encoder {
+        let mut table = StrTable::default();
+        if let Some(read) = &context.table {
+            for i in 0..read.strs.len() {
+                // Every string is written, also one that does not decode, so the numbers stay what they were.
+                table.number(&String::from_utf8_lossy(read.strs.get(i)));
+            }
+        }
+        Encoder { table: Some(table), ..Encoder::new(file) }
+    }
+
+    /// Writes a part whose spans in the file of `anchor` are relative to where `anchor` starts. Gives its bytes and
+    /// what its spans cover: one span per file, the one of the anchor's file first.
+    pub fn anchored(&mut self, anchor: Span, write: impl FnOnce(&mut Encoder)) -> (Vec<u8>, Vec<Span>) {
+        let (file, base) =
+            (std::mem::replace(&mut self.file, anchor.file), std::mem::replace(&mut self.base, anchor.lo));
+        let outer = self.covered.replace(vec![anchor]);
+        let bytes = self.apart(write);
+        (self.file, self.base) = (file, base);
+        let covered = std::mem::replace(&mut self.covered, outer).unwrap_or_default();
+        (bytes, covered)
     }
 
     /// Starts a part, as [`Encoder::apart`] does; [`Encoder::end_apart`] takes what this gives.
@@ -175,6 +207,8 @@ pub struct Decoder<'a> {
     pos: usize,
     /// The file id the decoded spans take.
     pub file: FileId,
+    /// What the offsets of the spans in [`Decoder::file`] are relative to ([`Encoder::anchored`]).
+    base: u32,
     /// The same bytes as `data` when they live for the whole run (a library compiled into the compiler): then a
     /// function body is left encoded and decoded on first use (CL8).
     lazy: Option<&'static [u8]>,
@@ -231,20 +265,35 @@ impl Parts {
 #[derive(Clone)]
 pub struct Context {
     file: FileId,
+    base: u32,
     files: std::rc::Rc<[FileId]>,
     table: Option<std::rc::Rc<Table>>,
 }
 
 impl Context {
+    /// The context of a part written by [`Encoder::anchored`], whose anchor is now at `lo` in `file`.
+    pub fn anchored(&self, file: FileId, lo: u32) -> Context {
+        Context { file, base: lo, ..self.clone() }
+    }
+
+    /// Reads the value that fills `bytes`, or says why they are not one.
+    pub fn try_read<T>(
+        &self,
+        bytes: &'static [u8],
+        read: impl FnOnce(&mut Decoder<'static>) -> DResult<T>,
+    ) -> DResult<T> {
+        let mut d = Decoder::new_lazy(bytes, self.file);
+        d.base = self.base;
+        d.files = self.files.clone();
+        d.table = self.table.clone();
+        let value = read(&mut d)?;
+        if d.at_end() { Ok(value) } else { Err(Error::Malformed("trailing bytes after a value")) }
+    }
+
     /// Reads the value that fills `bytes`. The checksum of the library was verified when it was opened, so bytes that
     /// do not decode are a bug in the codec.
     pub fn read<T>(&self, bytes: &'static [u8], read: impl FnOnce(&mut Decoder<'static>) -> DResult<T>) -> T {
-        let mut d = Decoder::new_lazy(bytes, self.file);
-        d.files = self.files.clone();
-        d.table = self.table.clone();
-        let value = read(&mut d).expect("a part of a library decodes");
-        debug_assert!(d.at_end(), "trailing bytes after a part of a library");
-        value
+        self.try_read(bytes, read).expect("a part of a library decodes")
     }
 
     /// The value that fills `bytes`, kept for the whole run and found again by the next read of the same bytes.
@@ -291,6 +340,7 @@ impl<'a> Decoder<'a> {
             data,
             pos: 0,
             file,
+            base: 0,
             lazy: None,
             files: std::rc::Rc::from([]),
             shared: Vec::new(),
@@ -318,7 +368,7 @@ impl<'a> Decoder<'a> {
 
     /// What reading a part later needs.
     pub fn context(&self) -> Context {
-        Context { file: self.file, files: self.files.clone(), table: self.table.clone() }
+        Context { file: self.file, base: self.base, files: self.files.clone(), table: self.table.clone() }
     }
 
     /// A list written by [`Encoder::list`], with its parts left encoded. Only a lazy decoder reads one.
@@ -365,6 +415,7 @@ impl<'a> Decoder<'a> {
             Some(bytes) => Decoder::new_lazy(bytes, self.file),
             None => Decoder::new(bytes, self.file),
         };
+        d.base = self.base;
         d.files = self.files.clone();
         d.table = self.table.clone();
         let value = read(&mut d)?;
@@ -394,6 +445,7 @@ impl<'a> Decoder<'a> {
             data,
             pos: 0,
             file,
+            base: 0,
             lazy: Some(data),
             files: std::rc::Rc::from([]),
             shared: Vec::new(),
@@ -408,6 +460,7 @@ impl<'a> Decoder<'a> {
             data,
             pos: 0,
             file,
+            base: 0,
             lazy: Some(data),
             files: std::rc::Rc::from([]),
             shared: Vec::new(),
@@ -723,16 +776,28 @@ macro_rules! codec_int {
 
 codec_int!(i8, i16, i32, isize);
 
+/// A value that stands for a `str` const argument is followed by its text, which the process that reads it may not have
+/// seen ([`carrot_tir::str_const`]).
 impl Encode for i128 {
     fn encode(&self, e: &mut Encoder) {
         e.uint(((*self << 1) ^ (*self >> 127)) as u128);
+        if carrot_tir::is_str_const(*self) {
+            carrot_tir::const_str(*self).map(str::to_string).encode(e);
+        }
     }
 }
 
 impl Decode for i128 {
     fn decode(d: &mut Decoder) -> DResult<Self> {
         let v = d.uint()?;
-        Ok(((v >> 1) as i128) ^ -((v & 1) as i128))
+        let value = ((v >> 1) as i128) ^ -((v & 1) as i128);
+        if carrot_tir::is_str_const(value)
+            && let Some(text) = Option::<String>::decode(d)?
+            && carrot_tir::str_const(&text) != value
+        {
+            return Err(Error::Malformed("a `str` const argument is not the value of its text"));
+        }
+        Ok(value)
     }
 }
 
@@ -801,6 +866,7 @@ impl<T: Decode> Decode for carrot_tir::LazyVec<'_, T> {
             d.fixed_run(4 * len)?;
             let bytes = d.bytes()?;
             let mut inner = Decoder::new(bytes, d.file);
+            inner.base = d.base;
             inner.files = d.files.clone();
             inner.table = d.table.clone();
             return (0..len).map(|_| inner.apart(T::decode)).collect::<DResult<Vec<T>>>().map(Into::into);
@@ -1198,25 +1264,38 @@ impl Decode for FileId {
 /// records the file.
 impl Encode for Span {
     fn encode(&self, e: &mut Encoder) {
+        if let Some(covered) = &mut e.covered {
+            // Code the compiler makes has no place, which an empty span at the start of a file says. No edit moves it.
+            if (self.lo, self.hi) == (0, 0) {
+                e.buf.push(2);
+                return self.file.encode(e);
+            }
+            match covered.iter_mut().find(|c| c.file == self.file) {
+                Some(c) => *c = c.to(*self),
+                None => covered.push(*self),
+            }
+        }
         if self.file == e.file {
             e.buf.push(0);
+            self.lo.wrapping_sub(e.base).encode(e);
         } else {
             e.buf.push(1);
             self.file.encode(e);
+            self.lo.encode(e);
         }
-        self.lo.encode(e);
         (self.hi.wrapping_sub(self.lo)).encode(e);
     }
 }
 
 impl Decode for Span {
     fn decode(d: &mut Decoder) -> DResult<Self> {
-        let file = match d.tag()? {
-            0 => d.file,
-            1 => FileId::decode(d)?,
-            _ => return Err(Error::Malformed("a span's file mark is neither 0 nor 1")),
+        let (file, base) = match d.tag()? {
+            0 => (d.file, d.base),
+            1 => (FileId::decode(d)?, 0),
+            2 => return Ok(Span::new(FileId::decode(d)?, 0, 0)),
+            _ => return Err(Error::Malformed("a span's file mark is not 0, 1, or 2")),
         };
-        let lo = u32::decode(d)?;
+        let lo = u32::decode(d)?.wrapping_add(base);
         let len = u32::decode(d)?;
         Ok(Span { file, lo, hi: lo.wrapping_add(len) })
     }
@@ -1353,6 +1432,37 @@ mod tests {
         // A span of another file keeps its file.
         let bytes = Encoder::encode(FileId(1), &span);
         assert_eq!(Decoder::decode::<Span>(&bytes, FileId(9)).unwrap(), span);
+    }
+
+    #[test]
+    fn a_str_const_argument_carries_its_text() {
+        let value = carrot_tir::str_const("balance");
+        let bytes = Encoder::encode(FileId(0), &value);
+        assert!(bytes.windows(7).any(|w| w == b"balance"));
+        assert_eq!(Decoder::decode::<i128>(&bytes, FileId(0)).unwrap(), value);
+        // An integer in the same range that stands for no text is only a number.
+        let number = carrot_tir::STR_CONST + 5;
+        let bytes = Encoder::encode(FileId(0), &number);
+        assert_eq!(Decoder::decode::<i128>(&bytes, FileId(0)).unwrap(), number);
+    }
+
+    #[test]
+    fn an_anchored_part_moves_with_its_anchor() {
+        let span = |file, lo, hi| Span { file: FileId(file), lo, hi };
+        let anchor = span(1, 100, 200);
+        // The empty span at the start of a file is no place: it stays, and nothing is covered by it.
+        let value = vec![span(1, 120, 130), span(1, 90, 95), span(4, 7, 9), span(4, 20, 21), span(1, 0, 0)];
+        let mut e = Encoder::with_table(FileId(0));
+        let (bytes, covered) = e.anchored(anchor, |e| value.encode(e));
+        assert_eq!(covered, [span(1, 90, 200), span(4, 7, 21)]);
+        e.bytes(&bytes);
+        let whole: &'static [u8] = e.finish_table().leak();
+        let mut d = Decoder::with_table(whole, FileId(0), std::rc::Rc::from([]), Leaked::default()).unwrap();
+        let part = d.bytes().unwrap();
+        let context = d.context();
+        let moved: Vec<Span> = context.anchored(FileId(1), 150).try_read(part, Decode::decode).unwrap();
+        assert_eq!(moved, [span(1, 170, 180), span(1, 140, 145), span(4, 7, 9), span(4, 20, 21), span(1, 0, 0)]);
+        assert!(context.try_read(&part[..part.len() - 1], Vec::<Span>::decode).is_err());
     }
 
     #[test]

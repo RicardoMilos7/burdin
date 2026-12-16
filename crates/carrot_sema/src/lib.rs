@@ -52,6 +52,7 @@ mod serial;
 mod session;
 mod snapshot;
 mod std_cache;
+mod stored;
 #[cfg(test)]
 mod testutil;
 mod types;
@@ -61,6 +62,7 @@ mod validate;
 pub use cache::{BodyKeys, CheckCache, CheckStats, Edit};
 pub use exhaust::{missing_patterns, missing_patterns_in};
 pub use globals::{ITERATOR_ADAPTER_FNS, ITERATOR_ITEM_FNS, ITERATOR_NUMBER_FNS};
+pub use stored::Stored;
 
 use carrot_diag::{Diagnostics, FileId, SourceMap};
 use carrot_syntax::ast;
