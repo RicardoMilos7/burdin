@@ -54,18 +54,18 @@ program demonstrates the SIMD version and asserts its result.
 
 | Program | Demonstrates |
 | --- | --- |
-| [dot_product.ct](examples/dot_product.ct) | Float dot product with a partial final vector |
-| [byte_search.ct](examples/byte_search.ct) | Byte comparison masks and a safe scalar tail |
-| [saxpy.ct](examples/saxpy.ct) | Scale and add, with explicit fused-rounding guidance |
-| [clamp_samples.ct](examples/clamp_samples.ct) | Bounding audio samples |
-| [brighten_pixels.ct](examples/brighten_pixels.ct) | Saturating byte arithmetic |
-| [count_above_threshold.ct](examples/count_above_threshold.ct) | Comparison, selection, and integer reduction |
-| [point_distances.ct](examples/point_distances.ct) | Four point distances and vector square root |
-| [interleave_audio.ct](examples/interleave_audio.ct) | Interleaving and recovering stereo channels |
-| [sum_with_tail.ct](examples/sum_with_tail.ct) | Wrapping integer reduction with an empty/partial tail |
-| [select_discounts.ct](examples/select_discounts.ct) | Conditional price discounts and bitmask ordering |
+| [dot_product.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/dot_product.ct) | Float dot product with a partial final vector |
+| [byte_search.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/byte_search.ct) | Byte comparison masks and a safe scalar tail |
+| [saxpy.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/saxpy.ct) | Scale and add, with explicit fused-rounding guidance |
+| [clamp_samples.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/clamp_samples.ct) | Bounding audio samples |
+| [brighten_pixels.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/brighten_pixels.ct) | Saturating byte arithmetic |
+| [count_above_threshold.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/count_above_threshold.ct) | Comparison, selection, and integer reduction |
+| [point_distances.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/point_distances.ct) | Four point distances and vector square root |
+| [interleave_audio.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/interleave_audio.ct) | Interleaving and recovering stereo channels |
+| [sum_with_tail.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/sum_with_tail.ct) | Wrapping integer reduction with an empty/partial tail |
+| [select_discounts.ct](https://github.com/RicardoMilos7/carrot/blob/main/packages/simd/examples/select_discounts.ct) | Conditional price discounts and bitmask ordering |
 
-The precise rules are in [spec/simd.md](../../spec/simd.md). Run
+The precise rules are in [spec/simd.md](https://github.com/RicardoMilos7/carrot/blob/main/spec/simd.md). Run
 `python3 tests/check_simd.py` for the integer oracle, IEEE edges, four execution
 modes, all examples and doc examples, official pin, invalid calls, and all six
 targets' IR/assembly checks. `carrot bench benches/simd` compares scalar/vector
