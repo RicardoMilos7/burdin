@@ -50,6 +50,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         span: Span,
     ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
         match b {
+            Builtin::Simd(op) => return self.simd(op, args, ty, span).map(Some),
             // The program is compiled for the machine the compiler runs on.
             Builtin::TargetOs => return Ok(Some(self.str_literal(carrot_tir::target_os().as_bytes()).into())),
             Builtin::TargetArch => return Ok(Some(self.str_literal(carrot_tir::target_arch().as_bytes()).into())),
@@ -2028,7 +2029,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     }
 
     /// Calls an LLVM intrinsic, declaring it for the parameter types that choose an overloaded one.
-    fn intrinsic_call(
+    pub(super) fn intrinsic_call(
         &mut self,
         name: &str,
         params: &[BasicTypeEnum<'ctx>],

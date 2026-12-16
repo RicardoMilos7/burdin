@@ -370,6 +370,10 @@ assert_snapshot(value, @r#"Point { x: 1, y: 2 }"#)  // a raw inline snapshot hol
 
 ## Interpreting a test
 
+Interpreted runs honor `#[should_panic]` and its message constraint. Only an actual
+interpreter panic satisfies it; a returned assertion error or a memory-check fault
+does not. A test that returns normally fails when a panic was expected.
+
 `carrot test --interpret` runs the `test` blocks in the compiler's interpreter (`spec/const-eval.md`, CE1) instead of
 compiling them, with a model of the C heap and the checks a sanitizer gives a compiled program (issue #622). It needs
 no linker, no sanitizer runtime, and no code generation, and a fault points at the source line that caused it.

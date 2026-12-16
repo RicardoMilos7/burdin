@@ -113,7 +113,7 @@ it move. An import the root needs only for itself is `priv use`, which is not re
 ## Official packages
 
 The compiler ships with several official packages: `json`, `toml`, `csv`, `yaml`, `xml`, `http`, `tls`, `regex`,
-`crypto`, `math`, `compress` (gzip, zlib, zstd, LZ4, Snappy, Brotli, xz, bzip2), `archive` (ZIP, tar, and
+`crypto`, `math`, [`simd`](/guide/simd/) (portable numeric vectors and masks), `compress` (gzip, zlib, zstd, LZ4, Snappy, Brotli, xz, bzip2), `archive` (ZIP, tar, and
 RAR), and the database drivers `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb` on the common `db`
 interface (see the [databases example](/examples/databases/)). You do not declare them in `carrot.toml`. A `use` line loads one:
 

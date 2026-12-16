@@ -583,6 +583,7 @@ impl<'p> Interp<'p, '_> {
 
     pub(crate) fn builtin(&mut self, b: Builtin, args: &'p [Expr], ty: &Ty, span: Span) -> R<Value> {
         Ok(match b {
+            Builtin::Simd(op) => return self.simd(op, args, ty, span),
             Builtin::Print | Builtin::Println | Builtin::Eprint | Builtin::Eprintln => {
                 // In a REPL session the output builtins write the process's real streams, exactly as the
                 // compiled program would (`spec/repl.md`, RP3); compile-time evaluation still rejects them.

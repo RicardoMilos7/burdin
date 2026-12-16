@@ -26,6 +26,10 @@ prints the address (`carrot std --open` also opens a browser).
 
 ## Values
 
+- **Portable SIMD.** The official `simd` package provides `Simd<T, N>`, masks,
+  wrapping and saturating arithmetic, ordered float reductions, lane math and
+  rearrangement. See [portable SIMD](/guide/simd/).
+
 - **Numbers and parsing.** Integer and float functions, checked and wrapping arithmetic, and `parse` on each numeric type.
   Parsing returns a `Result`.
 - **Characters.** Classification and conversion of `char` values.

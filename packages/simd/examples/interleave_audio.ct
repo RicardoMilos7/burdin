@@ -1,0 +1,23 @@
+// Scalar version:
+// fn stereo(left: [i16; 4], right: [i16; 4]): [i16; 8] {
+//     let mut out: [i16; 8] = [0; 8]
+//     for i in (0 as usize)..4 {
+//         out[i * 2] = left[i]
+//         out[i * 2 + 1] = right[i]
+//     }
+//     out
+// }
+
+use simd
+
+fn main() {
+    let left = simd.i16x4.from_array([1, 2, 3, 4])
+    let right = simd.i16x4.from_array([10, 20, 30, 40])
+    let (low, high) = left.interleave(&right)
+    assert(low == simd.i16x4.from_array([1, 10, 2, 20]))
+    assert(high == simd.i16x4.from_array([3, 30, 4, 40]))
+    let (decoded_left, decoded_right) = low.deinterleave(&high)
+    assert(decoded_left == left)
+    assert(decoded_right == right)
+    println("stereo halves: {low:?} {high:?}")
+}

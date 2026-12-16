@@ -49,6 +49,8 @@ impl AssertKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
+    /// Portable SIMD over checked fixed-size primitive arrays (`spec/simd.md`).
+    Simd(crate::SimdOp),
     Print,
     Println,
     Eprint,

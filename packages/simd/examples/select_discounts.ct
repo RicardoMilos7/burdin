@@ -1,0 +1,20 @@
+// Scalar version (integer cents; a 10% discount for prices at least 1000 cents):
+// fn discounts(prices: [i32; 4]): [i32; 4] {
+//     let mut out = prices
+//     for i in (0 as usize)..4 {
+//         if prices[i] >= 1000 { out[i] = prices[i] - prices[i] / 10 }
+//     }
+//     out
+// }
+
+use simd
+
+fn main() {
+    let prices = simd.i32x4.from_array([500, 1000, 2500, 999])
+    let eligible = prices.simd_ge(&simd.i32x4.splat(1000))
+    let discounted = prices - prices / simd.i32x4.splat(10)
+    let final_prices = eligible.select(&discounted, &prices)
+    assert(final_prices.to_array() == [500, 900, 2250, 999])
+    assert_eq(eligible.to_bitmask(), 6)
+    println("discounted cents: {final_prices:?}")
+}

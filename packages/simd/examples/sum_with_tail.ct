@@ -1,0 +1,27 @@
+// Scalar version (wrapping in every profile, like the SIMD version):
+// fn sum(values: [u32]): u32 {
+//     let mut result: u32 = 0
+//     for value in values { result = result.wrapping_add(value) }
+//     result
+// }
+
+use simd
+
+fn sum(values: [u32]): u32 {
+    let mut accumulator = simd.u32x4.splat(0)
+    let mut i: usize = 0
+    while values.len() - i >= 4 {
+        accumulator = accumulator + simd.u32x4.load(values[i..values.len()])
+        i = i + 4
+    }
+    accumulator = accumulator + simd.u32x4.load_or_default(values[i..values.len()])
+    accumulator.reduce_sum()
+}
+
+fn main() {
+    let values: [u32; 7] = [4294967295, 1, 2, 3, 4, 5, 6]
+    assert_eq(sum(values[0..7]), 20)
+    let empty: [u32; 0] = []
+    assert_eq(sum(empty[0..0]), 0)
+    println("wrapping sum with tail: 20")
+}

@@ -1,0 +1,125 @@
+use simd
+
+test "f32 IEEE math and ordered reductions" {
+    let a = simd.f32x4.from_array([1.5, -2.5, 0.0, -0.0])
+    let b = simd.f32x4.splat(2.0)
+    assert((a + b).to_array() == simd.f32x4.from_array([3.5, -0.5, 2.0, 2.0]).to_array())?
+    assert((a - b).to_array() == simd.f32x4.from_array([-0.5, -4.5, -2.0, -2.0]).to_array())?
+    assert((a * b).to_array() == simd.f32x4.from_array([3.0, -5.0, 0.0, -0.0]).to_array())?
+    assert((a / b).to_array() == simd.f32x4.from_array([0.75, -1.25, 0.0, -0.0]).to_array())?
+    assert(a.floor().to_array() == simd.f32x4.from_array([1.0, -3.0, 0.0, -0.0]).to_array())?
+    assert(a.ceil().to_array() == simd.f32x4.from_array([2.0, -2.0, 0.0, -0.0]).to_array())?
+    assert(a.round().to_array() == simd.f32x4.from_array([2.0, -3.0, 0.0, -0.0]).to_array())?
+    assert(a.trunc().to_array() == simd.f32x4.from_array([1.0, -2.0, 0.0, -0.0]).to_array())?
+    assert(a.abs().to_array() == simd.f32x4.from_array([1.5, 2.5, 0.0, 0.0]).to_array())?
+    let roots = simd.f32x4.from_array([0.0, -0.0, 4.0, f32.INFINITY]).sqrt()
+    assert_eq(roots.get(2), 2.0)?
+    assert_eq(roots.get(1).to_bits(), (1 as u32) << 31)?
+    assert_eq(roots.get(3), f32.INFINITY)?
+    assert(simd.f32x4.splat(-1.0).sqrt().get(0).is_nan())?
+    let exceptional = simd.f32x4.from_array([f32.NAN, f32.INFINITY, f32.NEG_INFINITY, -0.0])
+    let zero = simd.f32x4.splat(0.0)
+    assert(simd.f32x4.splat(f32.NAN).clamp(&zero, &b).get(0).is_nan())?
+    assert_eq(simd.f32x4.splat(-0.0).clamp(&zero, &b).get(0).to_bits(), (1 as u32) << 31)?
+    let low = exceptional.min(&zero)
+    let high = exceptional.max(&zero)
+    assert_eq(low.get(0), 0.0)?
+    assert_eq(low.get(1), 0.0)?
+    assert_eq(low.get(2), f32.NEG_INFINITY)?
+    assert_eq(low.get(3).to_bits(), (1 as u32) << 31)?
+    assert_eq(high.get(0), 0.0)?
+    assert_eq(high.get(1), f32.INFINITY)?
+    assert_eq(high.get(3).to_bits(), 0)?
+    assert_eq(zero.min(&exceptional).get(3).to_bits(), (1 as u32) << 31)?
+    assert_eq(zero.max(&exceptional).get(3).to_bits(), 0)?
+    assert(simd.f32x4.splat(f32.NAN).min(&exceptional).get(0).is_nan())?
+    assert_eq(exceptional.simd_eq(&exceptional).to_bitmask(), 14)?
+    assert_eq(exceptional.simd_ne(&exceptional).to_bitmask(), 1)?
+    assert_eq(exceptional.simd_lt(&zero).to_bitmask(), 4)?
+    assert_eq(exceptional.simd_le(&zero).to_bitmask(), 12)?
+    assert_eq(exceptional.simd_gt(&zero).to_bitmask(), 2)?
+    assert_eq(exceptional.simd_ge(&zero).to_bitmask(), 10)?
+    assert(!(exceptional == exceptional))?
+    assert_eq(simd.f32x4.from_array([16777216.0, 1.0, -16777216.0, 1.0]).reduce_sum(), 1.0)?
+    assert_eq(simd.f32x4.from_array([-0.0, -0.0, -0.0, -0.0]).reduce_sum().to_bits(), (1 as u32) << 31)?
+    assert_eq(simd.f32x4.from_array([2.0, 3.0, 4.0, 5.0]).reduce_product(), 120.0)?
+    assert_eq(exceptional.reduce_min(), f32.NEG_INFINITY)?
+    assert_eq(exceptional.reduce_max(), f32.INFINITY)?
+    let ep: f32 = 0.00000011920928955078125
+    let x = simd.f32x4.splat(1.0 + ep)
+    let y = simd.f32x4.splat(1.0 - ep)
+    let fused = x.mul_add(&y, &simd.f32x4.splat(-1.0))
+    assert_eq(fused.get(0), -(ep * ep))?
+    assert_eq((x * y - simd.f32x4.splat(1.0)).get(0), 0.0)?
+    assert_eq(a.clamp(&simd.f32x4.splat(-1.0), &simd.f32x4.splat(1.0)).get(0), 1.0)?
+    assert_eq(exceptional.cast<i8>().get(0), 0)?
+    assert_eq(exceptional.cast<i8>().get(1), 127)?
+    assert_eq(exceptional.cast<i8>().get(2), -128)?
+    assert_eq(exceptional.cast<u64>().get(1), 18446744073709551615)?
+    assert_eq(exceptional.cast<u64>().get(2), 0)?
+    assert_eq((-a).get(2).to_bits(), (1 as u32) << 31)?
+    assert_eq(a.abs().get(3).to_bits(), 0)?
+    assert_eq(a.reverse().get(0).to_bits(), (1 as u32) << 31)?
+}
+
+test "f64 IEEE math and ordered reductions" {
+    let a = simd.f64x4.from_array([1.5, -2.5, 0.0, -0.0])
+    let b = simd.f64x4.splat(2.0)
+    assert((a + b).to_array() == [3.5, -0.5, 2.0, 2.0])?
+    assert((a - b).to_array() == [-0.5, -4.5, -2.0, -2.0])?
+    assert((a * b).to_array() == [3.0, -5.0, 0.0, -0.0])?
+    assert((a / b).to_array() == [0.75, -1.25, 0.0, -0.0])?
+    assert(a.floor().to_array() == [1.0, -3.0, 0.0, -0.0])?
+    assert(a.ceil().to_array() == [2.0, -2.0, 0.0, -0.0])?
+    assert(a.round().to_array() == [2.0, -3.0, 0.0, -0.0])?
+    assert(a.trunc().to_array() == [1.0, -2.0, 0.0, -0.0])?
+    assert(a.abs().to_array() == [1.5, 2.5, 0.0, 0.0])?
+    let roots = simd.f64x4.from_array([0.0, -0.0, 4.0, f64.INFINITY]).sqrt()
+    assert_eq(roots.get(2), 2.0)?
+    assert_eq(roots.get(1).to_bits(), (1 as u64) << 63)?
+    assert_eq(roots.get(3), f64.INFINITY)?
+    assert(simd.f64x4.splat(-1.0).sqrt().get(0).is_nan())?
+    let exceptional = simd.f64x4.from_array([f64.NAN, f64.INFINITY, f64.NEG_INFINITY, -0.0])
+    let zero = simd.f64x4.splat(0.0)
+    assert(simd.f64x4.splat(f64.NAN).clamp(&zero, &b).get(0).is_nan())?
+    assert_eq(simd.f64x4.splat(-0.0).clamp(&zero, &b).get(0).to_bits(), (1 as u64) << 63)?
+    let low = exceptional.min(&zero)
+    let high = exceptional.max(&zero)
+    assert_eq(low.get(0), 0.0)?
+    assert_eq(low.get(1), 0.0)?
+    assert_eq(low.get(2), f64.NEG_INFINITY)?
+    assert_eq(low.get(3).to_bits(), (1 as u64) << 63)?
+    assert_eq(high.get(0), 0.0)?
+    assert_eq(high.get(1), f64.INFINITY)?
+    assert_eq(high.get(3).to_bits(), 0)?
+    assert_eq(zero.min(&exceptional).get(3).to_bits(), (1 as u64) << 63)?
+    assert_eq(zero.max(&exceptional).get(3).to_bits(), 0)?
+    assert(simd.f64x4.splat(f64.NAN).min(&exceptional).get(0).is_nan())?
+    assert_eq(exceptional.simd_eq(&exceptional).to_bitmask(), 14)?
+    assert_eq(exceptional.simd_ne(&exceptional).to_bitmask(), 1)?
+    assert_eq(exceptional.simd_lt(&zero).to_bitmask(), 4)?
+    assert_eq(exceptional.simd_le(&zero).to_bitmask(), 12)?
+    assert_eq(exceptional.simd_gt(&zero).to_bitmask(), 2)?
+    assert_eq(exceptional.simd_ge(&zero).to_bitmask(), 10)?
+    assert(!(exceptional == exceptional))?
+    assert_eq(simd.f64x4.from_array([9007199254740992.0, 1.0, -9007199254740992.0, 1.0]).reduce_sum(), 1.0)?
+    assert_eq(simd.f64x4.from_array([-0.0, -0.0, -0.0, -0.0]).reduce_sum().to_bits(), (1 as u64) << 63)?
+    assert_eq(simd.f64x4.from_array([2.0, 3.0, 4.0, 5.0]).reduce_product(), 120.0)?
+    assert_eq(exceptional.reduce_min(), f64.NEG_INFINITY)?
+    assert_eq(exceptional.reduce_max(), f64.INFINITY)?
+    let ep: f64 = 0.0000000000000002220446049250313
+    let x = simd.f64x4.splat(1.0 + ep)
+    let y = simd.f64x4.splat(1.0 - ep)
+    let fused = x.mul_add(&y, &simd.f64x4.splat(-1.0))
+    assert_eq(fused.get(0), -(ep * ep))?
+    assert_eq((x * y - simd.f64x4.splat(1.0)).get(0), 0.0)?
+    assert_eq(a.clamp(&simd.f64x4.splat(-1.0), &simd.f64x4.splat(1.0)).get(0), 1.0)?
+    assert_eq(exceptional.cast<i8>().get(0), 0)?
+    assert_eq(exceptional.cast<i8>().get(1), 127)?
+    assert_eq(exceptional.cast<i8>().get(2), -128)?
+    assert_eq(exceptional.cast<u64>().get(1), 18446744073709551615)?
+    assert_eq(exceptional.cast<u64>().get(2), 0)?
+    assert_eq((-a).get(2).to_bits(), (1 as u64) << 63)?
+    assert_eq(a.abs().get(3).to_bits(), 0)?
+    assert_eq(a.reverse().get(0).to_bits(), (1 as u64) << 63)?
+}

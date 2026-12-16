@@ -12,6 +12,8 @@ workflow. Process rules live in `AGENTS.md`; behavior lives in `tests/` and `spe
 
 ## Sources of truth, in this order
 
+The portable SIMD package is specified in [`spec/simd.md`](spec/simd.md) (SIMD1–SIMD5).
+
 The files in this repository are the only maintained copies. Documents hosted on claude.ai are historical: they are
 not updated and may disagree with the repository.
 

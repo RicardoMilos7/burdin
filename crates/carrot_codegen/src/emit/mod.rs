@@ -27,6 +27,7 @@ mod place;
 pub(crate) mod reach;
 mod scope;
 mod scripts;
+mod simd;
 mod slices;
 mod strings;
 mod structural;

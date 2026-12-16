@@ -1,0 +1,32 @@
+// Scalar version:
+// fn count_above(values: [i32], threshold: i32): usize {
+//     let mut count: usize = 0
+//     for value in values { if value > threshold { count = count + 1 } }
+//     count
+// }
+
+use simd
+
+fn count_above(values: [i32], threshold: i32): usize {
+    let limit = simd.i32x8.splat(threshold)
+    let mut count: usize = 0
+    let mut i: usize = 0
+    while values.len() - i >= 8 {
+        let mask = simd.i32x8.load(values[i..values.len()]).simd_gt(&limit)
+        count = count + mask.select(&simd.i32x8.splat(1), &simd.i32x8.splat(0)).reduce_sum() as usize
+        i = i + 8
+    }
+    while i < values.len() {
+        if values[i] > threshold {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+
+fn main() {
+    let values = [-4, 8, 3, 10, 2, 20, -8, 7, 9]
+    assert_eq(count_above(values[0..9], 7), 4)
+    println("above threshold: 4")
+}
