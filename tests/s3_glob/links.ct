@@ -1,0 +1,89 @@
+//@ carrot-test passed=1 failed=0
+use std.fs.{FileKind, LinkPolicy, WalkError, WalkOptions, walk_entries}
+
+extern "C" {
+    fn symlink(target: CPtr<CChar>, path: CPtr<CChar>): i32
+}
+
+fn directory_link(path: str, target_path: str): Result<()> {
+    if target.os == target.Os.Windows {
+        let path = path.replace("/", "\\")
+        let real = canonicalize(target_path)?
+        let mut cmd = Command.new("cmd.exe")
+        cmd.arg("/C")
+        cmd.arg("mklink")
+        cmd.arg("/J")
+        cmd.arg(path.as_str())
+        cmd.arg(real.as_str())
+        let output = cmd.output()?
+        assert(output.status.success(), "mklink: {output.stderr}")?
+    } else {
+        let path = CString.from(path)
+        let real = canonicalize(target_path)?
+        let target_path = CString.from(real.as_str())
+        assert_eq(unsafe { symlink(target_path.as_ptr(), path.as_ptr()) }, 0)?
+    }
+    Result.Ok(())
+}
+
+fn remove_link(path: str): Result<()> {
+    if target.os == target.Os.Windows {
+        remove_dir(path)?
+    } else {
+        remove_file(path)?
+    }
+    Result.Ok(())
+}
+
+test "link policies and errors on separate paths" {
+    create_dir_all("links/dir")?
+    create_dir("gone")?
+    write_file("links/dir/leaf", "")?
+    directory_link("links/alias", "links/dir")?
+    directory_link("links/dir/loop", "links")?
+    directory_link("links/broken", "gone")?
+    remove_dir("gone")?
+
+    let mut options = WalkOptions.new()
+    let listed = walk_entries("links", &options)
+    assert_eq(listed.len(), 5)?
+    assert_eq(listed[0].path.as_str(), "alias")?
+    assert_eq(listed[0].result.clone()?.kind, FileKind.Symlink)?
+    assert(walk_entries("links/alias", &options)[0].result.is_err())?
+    assert(walk_entries("links/alias/", &options)[0].result.is_err())?
+
+    options.links = LinkPolicy.Skip
+    let skipped = walk_entries("links", &options)
+    assert_eq(skipped.len(), 2)?
+    assert_eq(skipped[1].path.as_str(), "dir/leaf")?
+
+    options.links = LinkPolicy.Follow
+    options.jobs = 3
+    let mut errors = List<String>.new()
+    let mut leaves = List<String>.new()
+    for item in walk_entries("links", &options).into_iter() {
+        match item.result {
+            Result.Err(WalkError.Cycle) => errors.push(item.path),
+            Result.Err(WalkError.Io { cause }) => {
+                assert_eq(item.path.as_str(), "broken")?
+                assert(cause.kind() != std.io.IoErrorKind.InvalidInput)?
+                errors.push(item.path)
+            }
+            Result.Err(cause) => panic(format("{cause}")),
+            Result.Ok(entry) => {
+                if entry.kind == FileKind.File {
+                    leaves.push(item.path)
+                }
+            }
+        }
+    }
+    assert_eq(errors.join("|").as_str(), "alias/loop|broken|dir/loop")?
+    assert_eq(leaves.join("|").as_str(), "alias/leaf|dir/leaf")?
+    // Depth stops descent before looking up a link's target.
+    options.max_depth = 1
+    assert_eq(walk_entries("links", &options).len(), 3)?
+
+    remove_link("links/dir/loop")?
+    remove_link("links/alias")?
+    remove_link("links/broken")?
+}

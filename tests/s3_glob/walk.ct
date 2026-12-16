@@ -1,0 +1,115 @@
+//@ carrot-test passed=4 failed=0
+use std.fs.{WalkItem, WalkOptions, WalkOverride, walk_entries}
+use std.glob.{Glob, GlobCase}
+
+fn fixture(): Result<()> {
+    for dir in ["tree/docs/deep", "tree/src/sub", "tree/build/sub", "tree/other"] {
+        create_dir_all(dir)?
+    }
+    for file in [
+        "tree/root.txt",
+        "tree/root.log",
+        "tree/#literal",
+        "tree/!literal",
+        "tree/docs/guide.md",
+        "tree/docs/deep/guide.md",
+        "tree/src/top.ct",
+        "tree/src/sub/inner.ct",
+        "tree/src/drop.log",
+        "tree/src/sub/keep.log",
+        "tree/src/sub/drop.log",
+        "tree/build/sub/hidden.ct",
+        "tree/other/UPPER.TXT",
+    ] {
+        write_file(file, "")?
+    }
+    write_file(
+        "tree/.gitignore",
+        "# comment\r\n*.log   \r\n/build/\r\n!/build/sub/hidden.ct\r\n/docs/guide.md\r\n\\#literal\r\n\\!literal\r\n",
+    )?
+    write_file("tree/src/.gitignore", "!sub/keep.log\n{{literal,braces}}\n")?
+    Result.Ok(())
+}
+
+fn paths(items: &List<WalkItem>): String {
+    let mut names = List<String>.new()
+    for item in items.iter() {
+        if item.result.is_ok() {
+            names.push(item.path.clone())
+        }
+    }
+    names.join("|")
+}
+
+test "ignore scopes and overrides" {
+    fixture()?
+    let mut options = WalkOptions.new()
+    options.gitignore = true
+    let filtered = paths(&walk_entries("tree", &options))
+    assert_eq(
+        filtered.as_str(),
+        ".gitignore|docs|docs/deep|docs/deep/guide.md|other|other/UPPER.TXT|root.txt|src|src/.gitignore|src/sub|src/sub/inner.ct|src/sub/keep.log|src/top.ct",
+    )?
+    options.overrides.push(WalkOverride.Include(Glob.new("{{build,build/**}}")?))
+    options.overrides.push(WalkOverride.Exclude(Glob.new("src/sub/keep.log")?))
+    options.overrides.push(WalkOverride.Include(Glob.new("src/drop.log")?))
+    let overridden = paths(&walk_entries("tree", &options))
+    assert(overridden.contains("build/sub/hidden.ct"))?
+    assert(overridden.contains("src/drop.log"))?
+    assert(!overridden.contains("src/sub/keep.log"))?
+}
+
+test "depth and filtering" {
+    fixture()?
+    let mut options = WalkOptions.new()
+    options.max_depth = 0
+    assert(walk_entries("tree", &options).is_empty())?
+    options.max_depth = 1
+    assert_eq(
+        paths(&walk_entries("tree", &options)).as_str(),
+        "!literal|#literal|.gitignore|build|docs|other|root.log|root.txt|src",
+    )?
+    options.max_depth = 2
+    let basic = walk_glob("tree", "{{src,docs}}/**/[a-z]*.ct")?
+    assert_eq(basic.len(), 2)?
+    assert_eq(basic[0].replace("\\", "/").as_str(), "src/sub/inner.ct")?
+    options.pattern = Option.Some(Glob.new("**/[a-z]*.txt", case: GlobCase.Insensitive)?)
+    assert_eq(paths(&walk_entries("tree", &options)).as_str(), "other/UPPER.TXT|root.txt")?
+}
+
+test "errors remain in the walk and parallel output agrees" {
+    fixture()?
+    write_file("tree/other/.gitignore", "[broken\nUPPER.TXT\n")?
+    let mut options = WalkOptions.new()
+    options.gitignore = true
+    let serial = walk_entries("tree", &options)
+    let mut errors = List<String>.new()
+    for item in serial.iter() {
+        if item.result.is_err() {
+            errors.push(item.path.clone())
+        }
+    }
+    assert_eq(errors.join("|").as_str(), "other/.gitignore")?
+    assert(!paths(&serial).contains("UPPER.TXT"))?
+    assert(paths(&serial).contains("src/top.ct"))?
+    options.jobs = 3
+    assert_eq(walk_entries("tree", &options), serial)?
+    let missing = walk_entries("missing", &options)
+    assert_eq(missing.len(), 1)?
+    assert_eq(missing[0].path.as_str(), "")?
+    assert(missing[0].result.is_err())?
+}
+
+test "unsorted results are breadth first" {
+    fixture()?
+    let mut options = WalkOptions.new()
+    options.sorted = false
+    options.jobs = 3
+    let results = walk_entries("tree", &options)
+    let mut depth: usize = 1
+    for item in results {
+        let entry = item.result.clone()?
+        assert(entry.depth >= depth)?
+        depth = entry.depth
+    }
+}

@@ -3,20 +3,24 @@
 //
 // The compiler's primitives (`__read_dir`, `__create_dir`, `__remove_dir`, `__remove_file`, `__rename`,
 // `__metadata`, `__canonicalize`, and the `__file_*` handle operations) reach the operating system; the signatures,
-// the error values, the recursive helpers, the glob matcher, and the file handle are Carrot. Every function is
-// impure: a constant evaluation that reaches one fails with E0224.
+// the error values, the recursive helpers, the glob matcher, and the file handle are Carrot. Filesystem operations
+// are impure: a constant evaluation that reaches one fails with E0224.
 
+use anyerror.Error
 use cstring.CString
 use encoding.{from_utf8, to_utf8}
-use fmt.{Debug, Formatter}
+use fmt.{Debug, Display, Formatter}
+use glob.{Glob, GlobCase, GlobError, compile_ignore}
 use io.{IoError, IoErrorKind, read_to_string, write_file}
 use iter.Iterator
 use path.Path
 use reactor.{RawFd, offload}
 use rw.{BufReader, BufWriter, COPY_CHUNK, Read, Seek, SeekFrom, Write}
 use sort.sort_by
+use sync.Shared
 use target.{Os, os}
-use text.{ends_with, replace, strip_prefix, truncate}
+use task.{JoinHandle, spawn}
+use text.{contains, ends_with, is_empty, lines, replace, strip_prefix, truncate}
 
 /// The kind of entry a path names.
 ///
@@ -360,7 +364,8 @@ fn walk(root: str): Result<List<String>, IoError> {
 /// The entries under `root` whose relative path matches `pattern`, recursively, sorted as `walk` sorts them.
 /// `*` matches any run of characters inside one path segment, `?` matches one character inside a segment, and
 /// `**` matches across segments; a `**` followed by a separator also matches no segment at all, so `**/*.ct`
-/// finds a file at the top level too. Both `/` and `\` are separators in a pattern. A directory whose path no match
+/// finds a file at the top level too. Bracket classes and brace alternatives are also supported.
+/// Both `/` and `\` are separators in a pattern. A directory whose path no match
 /// can start with is not read, so `src/*.ct` reads only `root` and `src`.
 ///
 /// ```
@@ -372,9 +377,458 @@ fn walk(root: str): Result<List<String>, IoError> {
 /// remove_dir_all("carrot-doc-glob").unwrap()
 /// ```
 fn walk_glob(root: str, pattern: str): Result<List<String>, IoError> {
+    if pattern.contains("[") || pattern.contains("{{") {
+        let slashed = pattern.replace("\\", "/")
+        if let Result.Ok(compiled) = Glob.new(slashed.as_str(), case: GlobCase.Sensitive) {
+            return walk_compiled_glob(root, &compiled)
+        }
+    }
     let mut out = offload(|| walk_now(root, pattern, true))?
     sort_paths(&mut out)
     Result.Ok(out)
+}
+
+priv fn walk_compiled_glob(root: str, pattern: &Glob): Result<List<String>, IoError> {
+    let base = Path.new(root).join("_").as_str().len() - 1
+    let mut out = List<String>.new()
+    walk_with(root, |path, _name, kind, _depth| {
+        let relative = path[base..path.len()]
+        let slashed = relative.replace("\\", "/")
+        if pattern.matches_relative(slashed.as_str()) {
+            out.push(relative.to_string())
+        }
+        if kind == FileKind.Dir && !pattern.may_match_below(slashed.as_str()) {
+            return WalkAction.Skip
+        }
+        WalkAction.Continue
+    })?
+    sort_paths(&mut out)
+    Result.Ok(out)
+}
+
+/// Controls what `walk_entries` does with symbolic links and Windows junctions.
+enum LinkPolicy : Copy, Clone, Eq, Debug {
+    /// Emit the link with kind `Symlink`.
+    List,
+    /// Omit the link.
+    Skip,
+    /// Emit the link and visit descendants when its target is a directory.
+    Follow,
+}
+
+/// An explicit decision for a matching root-relative path. The last matching override wins.
+enum WalkOverride : Clone {
+    Include(Glob),
+    Exclude(Glob),
+}
+
+/// Options for a recursive, per-entry walk.
+struct WalkOptions : Clone {
+    max_depth: usize,
+    links: LinkPolicy,
+    sorted: bool,
+    gitignore: bool,
+    overrides: List<WalkOverride>,
+    pattern: Option<Glob>,
+    jobs: usize,
+}
+
+WalkOptions {
+    /// Unlimited depth, links listed without following, sorted paths, no ignore rules, and one job.
+    fn new(): WalkOptions {
+        WalkOptions {
+            max_depth: usize.MAX,
+            links: LinkPolicy.List,
+            sorted: true,
+            gitignore: false,
+            overrides: List<WalkOverride>.new(),
+            pattern: Option.None,
+            jobs: 1,
+        }
+    }
+}
+
+/// The kind and depth of one entry. A direct child of the root has depth 1.
+struct WalkEntry : Copy, Clone, Eq, Debug {
+    kind: FileKind,
+    depth: usize,
+}
+
+/// Why an entry or a directory could not be processed.
+error enum WalkError : Clone, Eq, Debug {
+    Io { cause: IoError } "{cause}",
+    Ignore { line: usize, cause: GlobError } "ignore rule on line {line}: {cause}",
+    Cycle "symbolic link leads back to an ancestor",
+}
+
+/// A root-relative, slash-separated path and its entry or error. An empty path denotes a root error.
+struct WalkItem : Clone, Eq, Debug {
+    path: String,
+    result: Result<WalkEntry, WalkError>,
+}
+
+priv struct WalkDirectory {
+    full: String,
+    relative: String,
+    depth: usize,
+    parent: Option<Shared<WalkContext>>,
+}
+
+priv struct WalkContext {
+    parent: Option<Shared<WalkContext>>,
+    relative: String,
+    canonical: Option<String>,
+    rules: List<IgnoreRule>,
+}
+
+priv struct IgnoreRule {
+    pattern: Glob,
+    anchored: bool,
+    directory: bool,
+    include: bool,
+}
+
+priv struct WalkBatch {
+    items: List<WalkItem>,
+    children: List<WalkDirectory>,
+}
+
+/// Recursively lists entries below `root`, applying `options`. Errors are items and the walk continues
+/// at other entries. With sorting disabled, entries are emitted breadth first in filesystem order.
+///
+/// ```
+/// # use std.fs.{WalkOptions, walk_entries}
+/// create_dir_all("carrot-doc-walk-entries/sub").unwrap()
+/// let mut options = WalkOptions.new()
+/// options.max_depth = 1
+/// let items = walk_entries("carrot-doc-walk-entries", &options)
+/// assert_eq(items[0].path.as_str(), "sub")
+/// remove_dir_all("carrot-doc-walk-entries").unwrap()
+/// ```
+fn walk_entries(root: str, options: &WalkOptions): List<WalkItem> {
+    match check_walk_root(root, options.links) {
+        Result.Ok(()) => (),
+        Result.Err(cause) => return List.from([walk_failure("", WalkError.Io { cause })]),
+    }
+    let mut items = List<WalkItem>.new()
+    if options.max_depth == 0 {
+        return List<WalkItem>.new()
+    }
+    let root_dir = WalkDirectory { full: root.to_string(), relative: String.new(), depth: 0, parent: Option.None }
+    let mut layer = List.from([root_dir])
+    if options.jobs <= 1 {
+        while !layer.is_empty() {
+            let mut children = List<WalkDirectory>.new()
+            for dir in layer.into_iter() {
+                merge_walk(scan_directory(&dir, options), &mut items, &mut children)
+            }
+            layer = children
+        }
+    } else {
+        let config = Shared.new((*options).clone())
+        while !layer.is_empty() {
+            let mut children = List<WalkDirectory>.new()
+            let mut tasks = List<JoinHandle<WalkBatch>>.new()
+            for dir in layer.into_iter() {
+                let shared = config.clone()
+                tasks.push(spawn(|| scan_directory(&dir, shared.get())))
+                if tasks.len() == options.jobs {
+                    join_walk(tasks, &mut items, &mut children)
+                    tasks = List<JoinHandle<WalkBatch>>.new()
+                }
+            }
+            join_walk(tasks, &mut items, &mut children)
+            layer = children
+        }
+    }
+    if options.sorted {
+        items.sort_by(|a, b| a.path.cmp(&b.path))
+    }
+    items
+}
+
+priv fn check_walk_root(root: str, links: LinkPolicy): Result<(), IoError> {
+    // lstat on a path ending in a slash can follow its final link. Preserve the root separator.
+    let bytes = root.as_bytes()
+    let mut end = bytes.len()
+    while end > 1 && (bytes[end - 1] == 47 || (os == Os.Windows && bytes[end - 1] == 92)) {
+        if os == Os.Windows && bytes[end - 2] == 58 {
+            break
+        }
+        end = end - 1
+    }
+    let info = metadata(root[0..end])?
+    if info.is_dir() {
+        return Result.Ok(())
+    }
+    if info.is_symlink() && links == LinkPolicy.Follow {
+        let real = canonicalize(root)?
+        if metadata(real.as_str())?.is_dir() {
+            return Result.Ok(())
+        }
+    }
+    Result.Err(IoError.Read { path: root.to_string(), kind: IoErrorKind.NotADirectory, os_code: Option.None })
+}
+
+priv fn merge_walk(batch: WalkBatch, items: &mut List<WalkItem>, children: &mut List<WalkDirectory>) {
+    items.append(batch.items)
+    children.append(batch.children)
+}
+
+priv fn join_walk(tasks: List<JoinHandle<WalkBatch>>, items: &mut List<WalkItem>, children: &mut List<WalkDirectory>) {
+    for handle in tasks.into_iter() {
+        merge_walk(handle.join(), items, children)
+    }
+}
+
+priv fn walk_failure(path: str, cause: WalkError): WalkItem {
+    WalkItem { path: path.to_string(), result: Result.Err(cause) }
+}
+
+priv fn walk_child_path(parent: str, name: str): String {
+    if parent.is_empty() {
+        name.to_string()
+    } else {
+        format("{parent}/{name}")
+    }
+}
+
+priv fn scan_directory(dir: &WalkDirectory, options: &WalkOptions): WalkBatch {
+    offload(|| scan_directory_now(dir, options))
+}
+
+priv fn scan_directory_now(dir: &WalkDirectory, options: &WalkOptions): WalkBatch {
+    let mut batch = WalkBatch { items: List<WalkItem>.new(), children: List<WalkDirectory>.new() }
+    let canonical = if options.links == LinkPolicy.Follow {
+        match canonicalize(dir.full.as_str()) {
+            Result.Ok(real) => {
+                if walk_has_ancestor(&dir.parent, real.as_str()) {
+                    batch.items.push(walk_failure(dir.relative.as_str(), WalkError.Cycle))
+                    return batch
+                }
+                Option.Some(real)
+            }
+            Result.Err(cause) => {
+                batch.items.push(walk_failure(dir.relative.as_str(), WalkError.Io { cause }))
+                return batch
+            }
+        }
+    } else {
+        Option.None
+    }
+    let entries = match read_dir_entries(dir.full.as_str()) {
+        Result.Ok(entries) => entries,
+        Result.Err(cause) => {
+            batch.items.push(walk_failure(dir.relative.as_str(), WalkError.Io { cause }))
+            return batch
+        }
+    }
+    let rules = if options.gitignore { load_walk_ignore(dir, &mut batch.items) } else { List<IgnoreRule>.new() }
+    let context = Shared.new(WalkContext {
+        parent: dir.parent.clone(),
+        relative: dir.relative.clone(),
+        canonical,
+        rules,
+    })
+    for entry in entries {
+        match entry {
+            Result.Ok(entry) => visit_walk_entry(dir, &context, entry, options, &mut batch),
+            Result.Err(cause) => {
+                let relative = walk_error_path(dir, &cause)
+                batch.items.push(WalkItem { path: relative, result: Result.Err(WalkError.Io { cause }) })
+            }
+        }
+    }
+    batch
+}
+
+priv fn walk_error_path(dir: &WalkDirectory, cause: &IoError): String {
+    if let IoError.Read { path, kind: _, os_code: _ } = *cause {
+        if path != dir.full {
+            let name = Path.new(path.as_str()).file_name() orelse String.new()
+            return walk_child_path(dir.relative.as_str(), name.as_str())
+        }
+    }
+    dir.relative.clone()
+}
+
+priv fn walk_has_ancestor(parent: &Option<Shared<WalkContext>>, real: str): bool {
+    let mut current = (*parent).clone()
+    while let Option.Some(scope) = current {
+        let info = scope.get()
+        if let Option.Some(path) = info.canonical {
+            if path.as_str() == real {
+                return true
+            }
+        }
+        current = info.parent.clone()
+    }
+    false
+}
+
+priv fn visit_walk_entry(
+    dir: &WalkDirectory,
+    context: &Shared<WalkContext>,
+    entry: DirEntry,
+    options: &WalkOptions,
+    batch: &mut WalkBatch,
+) {
+    if entry.is_symlink() && options.links == LinkPolicy.Skip {
+        return
+    }
+    let relative = walk_child_path(dir.relative.as_str(), entry.name.as_str())
+    if !walk_included(context, &entry, relative.as_str(), options.overrides.as_slice()) {
+        return
+    }
+    let depth = dir.depth + 1
+    let matches = match options.pattern {
+        Option.Some(pattern) => pattern.matches_relative(relative.as_str()),
+        Option.None => true,
+    }
+    if matches {
+        batch.items.push(WalkItem { path: relative.clone(), result: Result.Ok(WalkEntry { kind: entry.kind, depth }) })
+    }
+    if depth < options.max_depth && walk_is_directory(&entry, relative.as_str(), options.links, &mut batch.items) {
+        batch.children.push(
+            WalkDirectory { full: entry.path, relative, depth, parent: Option.Some((*context).clone()) },
+        )
+    }
+}
+
+priv fn walk_is_directory(entry: &DirEntry, relative: str, links: LinkPolicy, items: &mut List<WalkItem>): bool {
+    if entry.is_dir() {
+        return true
+    }
+    if entry.is_symlink() && links == LinkPolicy.Follow {
+        let target = match canonicalize(entry.path.as_str()) {
+            Result.Ok(path) => path,
+            Result.Err(cause) => {
+                items.push(walk_failure(relative, WalkError.Io { cause }))
+                return false
+            }
+        }
+        match metadata(target.as_str()) {
+            Result.Ok(info) => return info.is_dir(),
+            Result.Err(cause) => items.push(walk_failure(relative, WalkError.Io { cause })),
+        }
+    }
+    false
+}
+
+priv fn walk_included(context: &Shared<WalkContext>, entry: &DirEntry, relative: str, overrides: [WalkOverride]): bool {
+    let mut i = overrides.len()
+    while i > 0 {
+        i = i - 1
+        match overrides[i] {
+            WalkOverride.Include(pattern) => {
+                if pattern.matches_relative(relative) {
+                    return true
+                }
+            }
+            WalkOverride.Exclude(pattern) => {
+                if pattern.matches_relative(relative) {
+                    return false
+                }
+            }
+        }
+    }
+    let mut current = Option.Some((*context).clone())
+    while let Option.Some(scope) = current {
+        let info = scope.get()
+        let from: usize = if info.relative.is_empty() { 0 } else { info.relative.len() + 1 }
+        let mut rule = info.rules.len()
+        while rule > 0 {
+            rule = rule - 1
+            let decision = &info.rules[rule]
+            let text = if decision.anchored { relative[from..relative.len()] } else { entry.name.as_str() }
+            if (!decision.directory || entry.is_dir()) && decision.pattern.matches_relative(text) {
+                return decision.include
+            }
+        }
+        current = info.parent.clone()
+    }
+    true
+}
+
+priv fn load_walk_ignore(dir: &WalkDirectory, items: &mut List<WalkItem>): List<IgnoreRule> {
+    let mut rules = List<IgnoreRule>.new()
+    let path = Path.new(dir.full.as_str()).join(".gitignore")
+    let contents = match read_walk_ignore(path.as_str()) {
+        Result.Ok(Option.Some(text)) => text,
+        Result.Ok(Option.None) => return rules,
+        Result.Err(cause) => {
+            let relative = walk_child_path(dir.relative.as_str(), ".gitignore")
+            items.push(walk_failure(relative.as_str(), WalkError.Io { cause }))
+            return rules
+        }
+    }
+    let mut number: usize = 0
+    for line in contents.as_str().lines() {
+        number = number + 1
+        // Git accepts a UTF-8 BOM at the beginning of an ignore file.
+        let first = line.as_bytes()
+        let bom = number == 1 && first.len() >= 3 && first[0] == 239 && first[1] == 187 && first[2] == 191
+        let rule = if bom { line[3..line.len()] } else { line }
+        match parse_walk_ignore(rule) {
+            Result.Ok(Option.Some(rule)) => rules.push(rule),
+            Result.Ok(Option.None) => (),
+            Result.Err(cause) => {
+                let relative = walk_child_path(dir.relative.as_str(), ".gitignore")
+                items.push(walk_failure(relative.as_str(), WalkError.Ignore { line: number, cause }))
+            }
+        }
+    }
+    rules
+}
+
+priv fn read_walk_ignore(path: str): Result<Option<String>, IoError> {
+    match metadata(path) {
+        Result.Ok(info) => {
+            if info.is_file() {
+                return Result.Ok(Option.Some(read_to_string(path)?))
+            }
+        }
+        Result.Err(cause) => {
+            if cause.kind() != IoErrorKind.NotFound {
+                return Result.Err(cause)
+            }
+        }
+    }
+    Result.Ok(Option.None)
+}
+
+priv fn parse_walk_ignore(line: str): Result<Option<IgnoreRule>, GlobError> {
+    let end = ignore_line_end(line.as_bytes())
+    if end == 0 || line.starts_with("#") {
+        return Result.Ok(Option.None)
+    }
+    let include = line.starts_with("!")
+    let start: usize = if include { 1 } else { 0 }
+    let text = line[start..end]
+    let directory = text.ends_with("/")
+    let end = if directory { end - 1 } else { end }
+    let from = if text.starts_with("/") { start + 1 } else { start }
+    if from >= end {
+        return Result.Ok(Option.None)
+    }
+    let pattern = line[from..end]
+    let anchored = from != start || pattern.contains("/")
+    Result.Ok(Option.Some(IgnoreRule { pattern: compile_ignore(pattern)?, anchored, directory, include }))
+}
+
+priv fn ignore_line_end(bytes: [u8]): usize {
+    let mut end = bytes.len()
+    while end > 0 && bytes[end - 1] == 32 {
+        let mut back = end - 1
+        while back > 0 && bytes[back - 1] == 92 {
+            back = back - 1
+        }
+        if (end - 1 - back) % 2 != 0 {
+            break
+        }
+        end = end - 1
+    }
+    end
 }
 
 /// What a `walk_with` visitor asks the walk to do next.

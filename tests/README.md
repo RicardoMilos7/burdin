@@ -4,8 +4,7 @@ These programs are the target for the stage 0 compiler (Rust, LLVM backend), cov
 [the stage 0 subset](../spec/stage0-subset.md) and the language specifications in `spec/`. Each folder is one milestone; a
 milestone is done when every test in its folder and in all earlier folders passes.
 
-Stage 1 starts at `m12_closures`; stage 2 starts at `s2_tasks`; stage 3 has the one conformance folder
-`s3_bench`, and its other work is pinned by the black-box scripts named in [AGENTS.md](../AGENTS.md).
+Stage 1 starts at `m12_closures`, stage 2 starts at `s2_tasks`, and stage 3 starts at `s3_bench`.
 
 ## Layout
 
@@ -48,6 +47,8 @@ tests/
                        borrowed sources, `par_iter_mut`, nested pipelines, stress, `Send`/`Sync` and compile-time evaluation errors,
                        a panic abort, a leak check under `carrot test`, the scaling bench, stable parallel sort, scoped OS
                        threads, streaming producers, expansion, fallible consumers, and map/set collection
+  s3_glob/             stage 3: glob syntax and case modes, recursive walks, ignore rules and overrides,
+                       task ordering, symbolic links and junctions, and per-entry errors (spec/glob.md)
   s3_scripts/          stage 3: the shebang line of a single-file script and its inline dependency manifest
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
                        `Serialize`/`Deserialize` derives (spec/serialization.md); the format packages' own cases are
@@ -84,8 +85,7 @@ tests/
                        the `own`/`mut` errors, the 2026 deprecations, and the 2026/2027 call bridge between path dependencies
 ```
 
-Stage 3's driver and tooling work has no conformance folders beyond `s3_bench`: each tool's behavior is pinned by
-its own black-box script under `tests/` instead.
+Stage 3 also has black-box checks for driver commands and tools under `tests/`.
 
 A test for a design question that is still open can be marked `//@ undecided: question`. The runner skips it.
 Put it in the folder of the milestone it belongs to, and remove the directive once the question is settled.
