@@ -1,0 +1,161 @@
+// Core OAuth 2.0 request and response types (RFC 6749, RFC 7009, RFC 8628).
+
+use std.serialize.default
+
+use pkce.PkceChallenge
+
+/// How the client authenticates to the authorization server's token, revocation, and device endpoints.
+///
+/// ```
+/// # use oauth
+/// let auth = oauth.ClientAuth.Basic
+/// assert_eq(auth, oauth.ClientAuth.Basic)
+/// ```
+enum ClientAuth : Copy, Clone, Eq, Debug {
+    /// HTTP Basic authentication (`Authorization: Basic base64(client_id:client_secret)`).
+    Basic,
+    /// Form body parameters (`client_id` and optional `client_secret` in `application/x-www-form-urlencoded`).
+    Post,
+    /// Public client with `client_id` sent in the form body and no secret.
+    None,
+}
+
+/// Token type hint for RFC 7009 token revocation.
+///
+/// ```
+/// # use oauth
+/// assert_eq(oauth.TokenTypeHint.AccessToken.as_str(), "access_token")
+/// assert_eq(oauth.TokenTypeHint.RefreshToken.as_str(), "refresh_token")
+/// ```
+enum TokenTypeHint : Copy, Clone, Eq, Debug {
+    /// An access token (`"access_token"`).
+    AccessToken,
+    /// A refresh token (`"refresh_token"`).
+    RefreshToken,
+}
+
+TokenTypeHint {
+    /// Returns the wire `token_type_hint` value.
+    ///
+    /// ```
+    /// # use oauth
+    /// assert_eq(oauth.TokenTypeHint.RefreshToken.as_str(), "refresh_token")
+    /// ```
+    fn as_str(self): str {
+        match self {
+            TokenTypeHint.AccessToken => "access_token",
+            TokenTypeHint.RefreshToken => "refresh_token",
+        }
+    }
+}
+
+/// Successful OAuth 2.0 token response (RFC 6749 Section 5.1, with optional OIDC `id_token`).
+///
+/// ```
+/// # use oauth
+/// # use json
+/// let raw = "{{\"access_token\":\"tok\",\"token_type\":\"Bearer\",\"expires_in\":3600}}"
+/// let res = json.from_str<oauth.TokenResponse>(raw).unwrap()
+/// assert_eq(res.access_token.as_str(), "tok")
+/// assert_eq(res.token_type.as_str(), "Bearer")
+/// assert_eq(res.expires_in, Option.Some(3600))
+/// ```
+struct TokenResponse : Clone, Eq, Debug, Serialize, Deserialize {
+    /// The issued access token.
+    access_token: String,
+    /// The token type (typically `"Bearer"`).
+    token_type: String,
+    /// Lifetime in seconds of the access token, if provided.
+    #[default] expires_in: Option<i64>,
+    /// Refresh token that can be used to obtain new access tokens, if issued.
+    #[default] refresh_token: Option<String>,
+    /// Space-delimited list of granted scopes, if returned.
+    #[default] scope: Option<String>,
+    /// OpenID Connect ID token JWT, if requested with the `openid` scope.
+    #[default] id_token: Option<String>,
+}
+
+TokenResponse {
+    /// Returns `true` if `expires_in` is present and `now + leeway >= obtained_at + expires_in`.
+    /// Returns `false` if `expires_in` is `Option.None`.
+    ///
+    /// ```
+    /// # use oauth
+    /// # use json
+    /// let raw = "{{\"access_token\":\"tok\",\"token_type\":\"Bearer\",\"expires_in\":3600}}"
+    /// let res = json.from_str<oauth.TokenResponse>(raw).unwrap()
+    /// assert(!res.is_expired(1000, 4500, 60))
+    /// assert(res.is_expired(1000, 4550, 60))
+    /// ```
+    fn is_expired(&self, obtained_at: i64, now: i64, leeway: i64): bool {
+        match self.expires_in {
+            Option.Some(secs) => now + leeway >= obtained_at + secs,
+            Option.None => false,
+        }
+    }
+}
+
+/// Response from the Device Authorization Endpoint (RFC 8628 Section 3.2).
+///
+/// ```
+/// # use oauth
+/// # use json
+/// let raw = "{{\"device_code\":\"dc\",\"user_code\":\"ABCD-1234\",\"verification_uri\":\"https://example.test/device\",\"expires_in\":600,\"interval\":5}}"
+/// let res = json.from_str<oauth.DeviceAuthorizationResponse>(raw).unwrap()
+/// assert_eq(res.user_code.as_str(), "ABCD-1234")
+/// assert_eq(res.interval, Option.Some(5))
+/// ```
+struct DeviceAuthorizationResponse : Clone, Eq, Debug, Serialize, Deserialize {
+    /// The device verification code sent when polling the token endpoint.
+    device_code: String,
+    /// The end-user verification code displayed to the user.
+    user_code: String,
+    /// The end-user verification URI on the authorization server.
+    verification_uri: String,
+    /// Optional verification URI that includes `user_code` pre-filled.
+    #[default] verification_uri_complete: Option<String>,
+    /// Lifetime in seconds of `device_code` and `user_code`.
+    expires_in: i64,
+    /// Minimum polling interval in seconds (defaults to 5 when omitted per RFC 8628).
+    #[default] interval: Option<i64>,
+}
+
+/// Result of constructing an authorization URL, including the generated `state`, optional PKCE challenge,
+/// and optional OIDC `nonce` that must be retained for callback and ID token verification.
+///
+/// ```
+/// # use oauth
+/// let client = oauth.OAuthClient.new("my-app", "https://auth.example.test/token")
+///     .auth_url("https://auth.example.test/authorize")
+///     .redirect_uri("http://127.0.0.1:8080/callback")
+/// let req = client.authorize_url(&List<String>.from(["read".to_string()]), true).unwrap()
+/// assert(req.url.contains("code_challenge_method=S256"))
+/// assert(req.pkce.is_some())
+/// ```
+struct AuthorizationRequest : Clone, Eq, Debug {
+    /// Full authorization URL to open in the user's browser.
+    url: String,
+    /// CSRF protection token sent in the `state` query parameter.
+    state: String,
+    /// Generated PKCE challenge/verifier pair when PKCE is enabled.
+    pkce: Option<PkceChallenge>,
+    /// OIDC `nonce` parameter when included.
+    nonce: Option<String>,
+}
+
+/// Parsed authorization code and state returned to the redirect URI.
+///
+/// ```
+/// # use oauth
+/// let cb = oauth.parse_callback(
+///     "http://127.0.0.1:8080/callback?code=abc123&state=xyz",
+///     Option.Some("xyz"),
+/// ).unwrap()
+/// assert_eq(cb.code.as_str(), "abc123")
+/// ```
+struct AuthCallback : Clone, Eq, Debug {
+    /// Authorization code to exchange at the token endpoint.
+    code: String,
+    /// Echoed `state` parameter, if present.
+    state: Option<String>,
+}

@@ -1,0 +1,11 @@
+# OAuth 2.0 and OpenID Connect known-answer vectors (RFC 7636, RFC 6749).
+# Columns: kind\tinput1\tinput2\texpected
+pkce_s256	dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk	E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM	ok
+pkce_s256	0123456789abcdefghijklmnopqrstuvwxyzABCDEFG	4c6P_21H8K_f-7S1_qN7-X8-0_0_0_0_0_0_0_0_0_0	mismatch
+pkce_plain	dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk	dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk	ok
+pkce_invalid	too-short	-	err
+pkce_invalid	dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjX!	-	err
+callback_ok	http://127.0.0.1:8080/callback?code=abc123&state=s1	s1	abc123
+callback_ok	/callback?state=st-2&code=xyz-789	st-2	xyz-789
+callback_state_err	http://127.0.0.1:8080/callback?code=abc123&state=wrong	s1	state_mismatch
+callback_oauth_err	http://127.0.0.1:8080/callback?error=access_denied&error_description=denied	-	access_denied

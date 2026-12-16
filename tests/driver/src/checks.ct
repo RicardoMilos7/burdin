@@ -72,6 +72,7 @@ use checks8.{
     check_http2,
     check_jwt,
     check_mime,
+    check_oauth,
     check_quic,
     check_rand,
     check_semver,
@@ -187,6 +188,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_jwt" {
         return check_jwt(args)
+    }
+    if name == "check_oauth" {
+        return check_oauth(args)
     }
     if name == "check_window" {
         return check_window(args)
@@ -416,6 +420,7 @@ fn dispatch(name: str, args: &List<String>): i32 {
         )
         println("check_semver                    semver package: versions, precedence, requirements, `||` (#575)")
         println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
+        println("check_oauth                     oauth package: OAuth 2.0, PKCE, OIDC, loopback listener (#557)")
         println("check_window                    window package: windows, input events, clipboard, raw handles (#623)")
         println("fuzz                            long lexer/parser fuzzing session (#288, #447)")
         return 0

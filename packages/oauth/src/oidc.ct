@@ -1,0 +1,593 @@
+// OpenID Connect 1.0 Discovery, ID token validation via `jwt`, and UserInfo endpoint.
+
+use std.serialize.default
+use std.time.SystemTime
+
+use crypto.{sha256, sha384, sha512}
+use http
+use json
+use jwt
+use jwt.{Algorithm, JwkSet, JwtError, Validation}
+
+use client.OAuthClient
+use errors.OAuthError
+use pkce.generate_nonce
+use types.AuthorizationRequest
+
+/// OpenID Connect Provider Metadata (OpenID Connect Discovery 1.0 Section 3).
+///
+/// ```
+/// # use oauth
+/// # use json
+/// let raw = "{{\"issuer\":\"https://idp.example.test\",\"authorization_endpoint\":\"https://idp.example.test/auth\",\"token_endpoint\":\"https://idp.example.test/token\",\"jwks_uri\":\"https://idp.example.test/jwks\"}}"
+/// let meta = json.from_str<oauth.OidcProviderMetadata>(raw).unwrap()
+/// assert_eq(meta.issuer.as_str(), "https://idp.example.test")
+/// ```
+struct OidcProviderMetadata : Clone, Eq, Debug, Serialize, Deserialize {
+    /// Issuer identifier URL.
+    issuer: String,
+    /// OAuth 2.0 authorization endpoint URL.
+    authorization_endpoint: String,
+    /// OAuth 2.0 token endpoint URL.
+    token_endpoint: String,
+    /// Optional OIDC UserInfo endpoint URL.
+    #[default] userinfo_endpoint: Option<String>,
+    /// URL of the provider's JSON Web Key Set document.
+    jwks_uri: String,
+    /// Optional RFC 7009 token revocation endpoint URL.
+    #[default] revocation_endpoint: Option<String>,
+    /// Optional RFC 8628 device authorization endpoint URL.
+    #[default] device_authorization_endpoint: Option<String>,
+    /// Supported OAuth 2.0 `response_type` values.
+    #[default] response_types_supported: Option<List<String>>,
+    /// Supported OIDC subject identifier types.
+    #[default] subject_types_supported: Option<List<String>>,
+    /// Supported JWS signing algorithms for ID tokens.
+    #[default] id_token_signing_alg_values_supported: Option<List<String>>,
+    /// Supported OAuth 2.0 / OIDC scopes.
+    #[default] scopes_supported: Option<List<String>>,
+}
+
+/// Standard OpenID Connect ID Token claims (OpenID Connect Core 1.0 Section 2 & 5.1).
+///
+/// ```
+/// # use oauth
+/// # use json
+/// let raw = "{{\"iss\":\"https://idp.example.test\",\"sub\":\"user-42\",\"aud\":\"app-1\",\"exp\":2000000000,\"iat\":1700000000}}"
+/// let claims = json.from_str<oauth.IdTokenClaims>(raw).unwrap()
+/// assert_eq(claims.sub.as_str(), "user-42")
+/// ```
+struct IdTokenClaims : Clone, Eq, Debug, Serialize, Deserialize {
+    /// Issuer identifier.
+    iss: String,
+    /// Subject identifier.
+    sub: String,
+    /// Audience (single string form).
+    #[default] aud: Option<String>,
+    /// Expiration time (Unix timestamp in seconds).
+    exp: i64,
+    /// Issued-at time (Unix timestamp in seconds).
+    iat: i64,
+    /// Nonce value used to associate a client session with an ID token.
+    #[default] nonce: Option<String>,
+    /// Time when end-user authentication occurred (Unix timestamp in seconds).
+    #[default] auth_time: Option<i64>,
+    /// Authorized party (`azp`).
+    #[default] azp: Option<String>,
+    /// Access token hash value (`at_hash`).
+    #[default] at_hash: Option<String>,
+    /// End-user's preferred email address.
+    #[default] email: Option<String>,
+    /// Whether the end-user's email address has been verified.
+    #[default] email_verified: Option<bool>,
+    /// End-user's full display name.
+    #[default] name: Option<String>,
+    /// End-user's preferred username.
+    #[default] preferred_username: Option<String>,
+    /// URL of the end-user's profile picture.
+    #[default] picture: Option<String>,
+}
+
+/// Standard OpenID Connect UserInfo response (OpenID Connect Core 1.0 Section 5.3.2).
+///
+/// ```
+/// # use oauth
+/// # use json
+/// let raw = "{{\"sub\":\"user-42\",\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\"}}"
+/// let info = json.from_str<oauth.UserInfo>(raw).unwrap()
+/// assert_eq(info.sub.as_str(), "user-42")
+/// assert_eq(info.email, Option.Some("ada@example.test".to_string()))
+/// ```
+struct UserInfo : Clone, Eq, Debug, Serialize, Deserialize {
+    /// Subject identifier.
+    sub: String,
+    /// End-user's full name.
+    #[default] name: Option<String>,
+    /// Given name(s) or first name(s).
+    #[default] given_name: Option<String>,
+    /// Surname(s) or last name(s).
+    #[default] family_name: Option<String>,
+    /// Shorthand username.
+    #[default] preferred_username: Option<String>,
+    /// Preferred email address.
+    #[default] email: Option<String>,
+    /// Whether the email address has been verified.
+    #[default] email_verified: Option<bool>,
+    /// URL of the end-user's profile picture.
+    #[default] picture: Option<String>,
+    /// End-user's locale (e.g. `"en-US"`).
+    #[default] locale: Option<String>,
+}
+
+priv fn parse_alg_name(name: str): Option<Algorithm> {
+    if name == "HS256" {
+        Option.Some(Algorithm.HS256)
+    } else if name == "HS384" {
+        Option.Some(Algorithm.HS384)
+    } else if name == "HS512" {
+        Option.Some(Algorithm.HS512)
+    } else if name == "RS256" {
+        Option.Some(Algorithm.RS256)
+    } else if name == "PS256" {
+        Option.Some(Algorithm.PS256)
+    } else if name == "ES256" {
+        Option.Some(Algorithm.ES256)
+    } else if name == "ES384" {
+        Option.Some(Algorithm.ES384)
+    } else if name == "EdDSA" {
+        Option.Some(Algorithm.EdDSA)
+    } else {
+        Option.None
+    }
+}
+
+priv fn default_id_token_algorithms(): List<Algorithm> {
+    let mut algs = List<Algorithm>.new()
+    algs.push(Algorithm.RS256)
+    algs.push(Algorithm.PS256)
+    algs.push(Algorithm.ES256)
+    algs.push(Algorithm.ES384)
+    algs.push(Algorithm.EdDSA)
+    algs.push(Algorithm.HS256)
+    algs
+}
+
+/// Verifies the OpenID Connect `at_hash` claim (OIDC Core 1.0 Section 3.1.3.8):
+/// hashes `access_token` using the hash associated with `alg` (SHA-256 for *256, SHA-384 for *384,
+/// SHA-512 for *512 and EdDSA), takes the left-most half of the digest, and compares its unpadded
+/// base64url encoding against `at_hash`.
+///
+/// ```
+/// # use oauth
+/// # use jwt.Algorithm
+/// // OIDC Core 1.0 Section 3.1.3.8 example (HS256 / RS256 -> SHA-256)
+/// assert(oauth.verify_at_hash("jHkWjgUXFm10BymMH3ky", "In0L3VcXrehf_ElUCGGfRw", Algorithm.RS256))
+/// assert(!oauth.verify_at_hash("wrong", "In0L3VcXrehf_ElUCGGfRw", Algorithm.RS256))
+/// ```
+fn verify_at_hash(access_token: str, at_hash: str, alg: Algorithm): bool {
+    let digest = match alg {
+        Algorithm.HS256 => sha256(access_token.as_bytes()),
+        Algorithm.RS256 => sha256(access_token.as_bytes()),
+        Algorithm.PS256 => sha256(access_token.as_bytes()),
+        Algorithm.ES256 => sha256(access_token.as_bytes()),
+        Algorithm.HS384 => sha384(access_token.as_bytes()),
+        Algorithm.ES384 => sha384(access_token.as_bytes()),
+        Algorithm.HS512 => sha512(access_token.as_bytes()),
+        Algorithm.EdDSA => sha512(access_token.as_bytes()),
+    }
+    let half = digest.len() / 2
+    let expected = base64_url_encode(digest[0..half])
+    expected.as_str() == at_hash
+}
+
+priv fn discovery_url_for(issuer: str): String {
+    if issuer.ends_with("/") {
+        format("{}.well-known/openid-configuration", issuer)
+    } else {
+        format("{}/.well-known/openid-configuration", issuer)
+    }
+}
+
+/// Fetches and validates an OpenID Connect Provider Metadata document from
+/// `<issuer>/.well-known/openid-configuration` (OpenID Connect Discovery 1.0 Section 4).
+///
+/// ```
+/// # use oauth
+/// assert(oauth.discover_metadata("http://127.0.0.1:1").is_err())
+/// ```
+fn discover_metadata(issuer_url: str): Result<OidcProviderMetadata, OAuthError> {
+    discover_metadata_with_http(issuer_url, &http.Client.new())
+}
+
+/// Fetches and validates an OpenID Connect Provider Metadata document using a custom `http.Client`.
+///
+/// ```
+/// # use oauth
+/// # use http
+/// assert(oauth.discover_metadata_with_http("http://127.0.0.1:1", &http.Client.new()).is_err())
+/// ```
+fn discover_metadata_with_http(issuer_url: str, client: &http.Client): Result<OidcProviderMetadata, OAuthError> {
+    let url = discovery_url_for(issuer_url)
+    let req = match http.Request.get(url.as_str()) {
+        Result.Ok(r) => r.header("Accept", "application/json"),
+        Result.Err(e) => return Result.Err(OAuthError.InvalidUrl(format("{}", e))),
+    }
+    let mut resp = match client.send(&req) {
+        Result.Ok(r) => r,
+        Result.Err(e) => return Result.Err(OAuthError.Discovery(format("fetch {}: {}", url, e))),
+    }
+    let status = resp.status
+    let body = match resp.text() {
+        Result.Ok(t) => t,
+        Result.Err(e) => return Result.Err(OAuthError.Discovery(format("read discovery body: {}", e))),
+    }
+    if status < 200 || status >= 300 {
+        return Result.Err(OAuthError.Discovery(format("HTTP {}: {}", status, body)))
+    }
+    let meta = match json.from_str<OidcProviderMetadata>(body.as_str()) {
+        Result.Ok(m) => m,
+        Result.Err(e) => return Result.Err(OAuthError.Discovery(format("invalid discovery JSON: {}", e))),
+    }
+    if meta.issuer.as_str() != issuer_url {
+        return Result.Err(
+            OAuthError.Discovery(format("issuer mismatch: expected `{}`, got `{}`", issuer_url, meta.issuer)),
+        )
+    }
+    Result.Ok(meta)
+}
+
+/// OpenID Connect 1.0 client combining OIDC Discovery, OAuth 2.0 flows, JWKS-backed ID token validation,
+/// and the UserInfo endpoint.
+///
+/// ```
+/// # use oauth
+/// # use json
+/// let raw = "{{\"issuer\":\"https://idp.example.test\",\"authorization_endpoint\":\"https://idp.example.test/auth\",\"token_endpoint\":\"https://idp.example.test/token\",\"jwks_uri\":\"https://idp.example.test/jwks\"}}"
+/// let meta = json.from_str<oauth.OidcProviderMetadata>(raw).unwrap()
+/// let client = oauth.OidcClient.from_metadata(meta, "my-app", Option.None, Option.Some("http://127.0.0.1:8080/cb"))
+/// assert_eq(client.oauth.client_id.as_str(), "my-app")
+/// ```
+struct OidcClient : Clone {
+    /// Discovered or configured OIDC provider metadata.
+    metadata: OidcProviderMetadata,
+    /// Underlying OAuth 2.0 client configured from `metadata`.
+    oauth: OAuthClient,
+    /// Cached JSON Web Key Set fetched from `metadata.jwks_uri`.
+    jwks: Option<JwkSet>,
+}
+
+OidcClient {
+    /// Creates an `OidcClient` by fetching `<issuer_url>/.well-known/openid-configuration`.
+    ///
+    /// ```
+    /// # use oauth
+    /// assert(oauth.OidcClient.discover("http://127.0.0.1:1", "app", Option.None, Option.None).is_err())
+    /// ```
+    fn discover(
+        issuer_url: str,
+        client_id: str,
+        client_secret: Option<str>,
+        redirect_uri: Option<str>,
+    ): Result<OidcClient, OAuthError> {
+        OidcClient.discover_with_http(issuer_url, client_id, client_secret, redirect_uri, http.Client.new())
+    }
+
+    /// Creates an `OidcClient` via OIDC Discovery using a custom `http.Client`.
+    ///
+    /// ```
+    /// # use oauth
+    /// # use http
+    /// assert(
+    ///     oauth.OidcClient.discover_with_http("http://127.0.0.1:1", "app", Option.None, Option.None, http.Client.new())
+    ///         .is_err(),
+    /// )
+    /// ```
+    fn discover_with_http(
+        issuer_url: str,
+        client_id: str,
+        client_secret: Option<str>,
+        redirect_uri: Option<str>,
+        http_client: http.Client,
+    ): Result<OidcClient, OAuthError> {
+        let meta = discover_metadata_with_http(issuer_url, &http_client)?
+        let mut client = OidcClient.from_metadata(meta, client_id, client_secret, redirect_uri)
+        client.oauth.http = http_client
+        Result.Ok(client)
+    }
+
+    /// Constructs an `OidcClient` from an already-loaded `OidcProviderMetadata`.
+    ///
+    /// ```
+    /// # use oauth
+    /// # use json
+    /// let raw = "{{\"issuer\":\"https://idp.example.test\",\"authorization_endpoint\":\"https://idp.example.test/auth\",\"token_endpoint\":\"https://idp.example.test/token\",\"jwks_uri\":\"https://idp.example.test/jwks\"}}"
+    /// let meta = json.from_str<oauth.OidcProviderMetadata>(raw).unwrap()
+    /// let client = oauth.OidcClient.from_metadata(meta, "app", Option.Some("sec"), Option.None)
+    /// assert_eq(client.metadata.issuer.as_str(), "https://idp.example.test")
+    /// ```
+    fn from_metadata(
+        metadata: OidcProviderMetadata,
+        client_id: str,
+        client_secret: Option<str>,
+        redirect_uri: Option<str>,
+    ): OidcClient {
+        let mut oauth = OAuthClient
+            .new(client_id, metadata.token_endpoint.as_str())
+            .auth_url(metadata.authorization_endpoint.as_str())
+        match client_secret {
+            Option.Some(s) => { oauth = oauth.client_secret(s) }
+            Option.None => {}
+        }
+        match redirect_uri {
+            Option.Some(u) => { oauth = oauth.redirect_uri(u) }
+            Option.None => {}
+        }
+        match metadata.revocation_endpoint.clone() {
+            Option.Some(u) => { oauth = oauth.revocation_url(u.as_str()) }
+            Option.None => {}
+        }
+        match metadata.device_authorization_endpoint.clone() {
+            Option.Some(u) => { oauth = oauth.device_auth_url(u.as_str()) }
+            Option.None => {}
+        }
+        OidcClient { metadata, oauth, jwks: Option.None }
+    }
+
+    /// Builds an OIDC Authorization Code + PKCE URL, ensuring the `"openid"` scope is present
+    /// and generating a fresh `state` and `nonce`.
+    ///
+    /// ```
+    /// # use oauth
+    /// # use json
+    /// let raw = "{{\"issuer\":\"https://idp.example.test\",\"authorization_endpoint\":\"https://idp.example.test/auth\",\"token_endpoint\":\"https://idp.example.test/token\",\"jwks_uri\":\"https://idp.example.test/jwks\"}}"
+    /// let meta = json.from_str<oauth.OidcProviderMetadata>(raw).unwrap()
+    /// let client = oauth.OidcClient.from_metadata(meta, "app", Option.None, Option.Some("http://127.0.0.1:8080/cb"))
+    /// let req = client.authorize_url(&List<String>.from(["profile".to_string()])).unwrap()
+    /// assert(req.url.contains("openid"))
+    /// assert(req.nonce.is_some())
+    /// ```
+    fn authorize_url(&self, scopes: &List<String>): Result<AuthorizationRequest, OAuthError> {
+        let mut full_scopes = List<String>.new()
+        let mut has_openid = false
+        for s in scopes.iter() {
+            if s.as_str() == "openid" {
+                has_openid = true
+            }
+            full_scopes.push(s.clone())
+        }
+        if !has_openid {
+            let mut prefixed = List<String>.new()
+            prefixed.push("openid".to_string())
+            for s in full_scopes.iter() {
+                prefixed.push(s.clone())
+            }
+            full_scopes = prefixed
+        }
+        let nonce = generate_nonce()
+        self.oauth.authorize_url_with_options(
+            &full_scopes,
+            true,
+            Option.Some(nonce.as_str()),
+            Option.None,
+        )
+    }
+
+    /// Fetches the provider's JSON Web Key Set from `metadata.jwks_uri` and caches it.
+    ///
+    /// ```
+    /// # use oauth
+    /// # use json
+    /// let raw = "{{\"issuer\":\"http://127.0.0.1:1\",\"authorization_endpoint\":\"http://127.0.0.1:1/auth\",\"token_endpoint\":\"http://127.0.0.1:1/token\",\"jwks_uri\":\"http://127.0.0.1:1/jwks\"}}"
+    /// let meta = json.from_str<oauth.OidcProviderMetadata>(raw).unwrap()
+    /// let mut client = oauth.OidcClient.from_metadata(meta, "app", Option.None, Option.None)
+    /// assert(client.fetch_jwks().is_err())
+    /// ```
+    fn fetch_jwks(&mut self): Result<JwkSet, OAuthError> {
+        let req = match http.Request.get(self.metadata.jwks_uri.as_str()) {
+            Result.Ok(r) => r.header("Accept", "application/jwk-set+json, application/json"),
+            Result.Err(e) => return Result.Err(OAuthError.InvalidUrl(format("{}", e))),
+        }
+        let mut resp = match self.oauth.http.send(&req) {
+            Result.Ok(r) => r,
+            Result.Err(e) => return Result.Err(OAuthError.Http(format("fetch jwks: {}", e))),
+        }
+        let status = resp.status
+        let body = match resp.text() {
+            Result.Ok(t) => t,
+            Result.Err(e) => return Result.Err(OAuthError.Http(format("read jwks: {}", e))),
+        }
+        if status < 200 || status >= 300 {
+            return Result.Err(OAuthError.Http(format("jwks HTTP {}: {}", status, body)))
+        }
+        let set = match JwkSet.from_json(body.as_str()) {
+            Result.Ok(s) => s,
+            Result.Err(e) => return Result.Err(OAuthError.IdToken(format("invalid jwks: {}", e))),
+        }
+        self.jwks = Option.Some(set.clone())
+        Result.Ok(set)
+    }
+
+    /// Validates an OIDC ID token using the provider's JWKS (fetching it if not yet cached),
+    /// checking signature, `iss`, `aud`, `exp` (with `leeway`), and `nonce` when `expected_nonce` is provided.
+    /// Pass `now = Option.Some(unix_secs)` for deterministic testing or `Option.None` to use the system clock.
+    ///
+    /// ```
+    /// # use oauth
+    /// # use json
+    /// let raw = "{{\"issuer\":\"http://127.0.0.1:1\",\"authorization_endpoint\":\"http://127.0.0.1:1/auth\",\"token_endpoint\":\"http://127.0.0.1:1/token\",\"jwks_uri\":\"http://127.0.0.1:1/jwks\"}}"
+    /// let meta = json.from_str<oauth.OidcProviderMetadata>(raw).unwrap()
+    /// let mut client = oauth.OidcClient.from_metadata(meta, "app", Option.None, Option.None)
+    /// assert(client.validate_id_token("not.a.jwt", Option.None, Option.Some(1700000000), 60).is_err())
+    /// ```
+    fn validate_id_token(
+        &mut self,
+        id_token: str,
+        expected_nonce: Option<str>,
+        now: Option<i64>,
+        leeway: i64,
+    ): Result<IdTokenClaims, OAuthError> {
+        self.validate_id_token_with_options(id_token, expected_nonce, Option.None, Option.None, now, leeway)
+    }
+
+    /// Validates an OIDC ID token with optional `access_token` (`at_hash` verification, OIDC Core 1.0 §3.1.3.8)
+    /// and `max_age` (`auth_time` enforcement, OIDC Core 1.0 §3.1.3.7), automatically refreshing the cached JWKS
+    /// once if signature/key lookup fails due to key rotation.
+    ///
+    /// ```
+    /// # use oauth
+    /// # use json
+    /// let raw = "{{\"issuer\":\"http://127.0.0.1:1\",\"authorization_endpoint\":\"http://127.0.0.1:1/auth\",\"token_endpoint\":\"http://127.0.0.1:1/token\",\"jwks_uri\":\"http://127.0.0.1:1/jwks\"}}"
+    /// let meta = json.from_str<oauth.OidcProviderMetadata>(raw).unwrap()
+    /// let mut client = oauth.OidcClient.from_metadata(meta, "app", Option.None, Option.None)
+    /// assert(
+    ///     client.validate_id_token_with_options(
+    ///         "not.a.jwt",
+    ///         Option.None,
+    ///         Option.Some("tok"),
+    ///         Option.Some(300),
+    ///         Option.Some(1700000000),
+    ///         60,
+    ///     ).is_err(),
+    /// )
+    /// ```
+    fn validate_id_token_with_options(
+        &mut self,
+        id_token: str,
+        expected_nonce: Option<str>,
+        access_token: Option<str>,
+        max_age: Option<i64>,
+        now: Option<i64>,
+        leeway: i64,
+    ): Result<IdTokenClaims, OAuthError> {
+        let had_cached_jwks = self.jwks.is_some()
+        let jwks = match self.jwks.clone() {
+            Option.Some(set) => set,
+            Option.None => self.fetch_jwks()?,
+        }
+        let mut algs = List<Algorithm>.new()
+        match self.metadata.id_token_signing_alg_values_supported.clone() {
+            Option.Some(names) => {
+                for name in names.iter() {
+                    match parse_alg_name(name.as_str()) {
+                        Option.Some(a) => algs.push(a),
+                        Option.None => {}
+                    }
+                }
+            }
+            Option.None => {}
+        }
+        if algs.len() == 0 {
+            algs = default_id_token_algorithms()
+        }
+        let mut validation = Validation.with_algorithms(algs)
+        validation.leeway = leeway
+        validation.now = now
+        validation.validate_exp = true
+        validation.require_exp = true
+        validation.iss = Option.Some(self.metadata.issuer.clone())
+        validation.aud = Option.Some(self.oauth.client_id.clone())
+        let data = match jwt.decode_with_jwks<IdTokenClaims>(id_token, &jwks, &validation) {
+            Result.Ok(d) => d,
+            Result.Err(first_err) => {
+                let should_refresh = match first_err {
+                    JwtError.KeyNotFound(_) => true,
+                    JwtError.InvalidSignature => true,
+                    else => false,
+                }
+                if had_cached_jwks && should_refresh {
+                    // Retry once after refreshing JWKS in case the provider rotated signing keys.
+                    match self.fetch_jwks() {
+                        Result.Ok(fresh_jwks) => {
+                            match jwt.decode_with_jwks<IdTokenClaims>(id_token, &fresh_jwks, &validation) {
+                                Result.Ok(d) => d,
+                                Result.Err(e) => return Result.Err(OAuthError.IdToken(format("{}", e))),
+                            }
+                        }
+                        Result.Err(_) => return Result.Err(OAuthError.IdToken(format("{}", first_err))),
+                    }
+                } else {
+                    return Result.Err(OAuthError.IdToken(format("{}", first_err)))
+                }
+            }
+        }
+        match expected_nonce {
+            Option.Some(exp_nonce) => match data.claims.nonce.clone() {
+                Option.Some(actual) => {
+                    if actual.as_str() != exp_nonce {
+                        return Result.Err(OAuthError.NonceMismatch)
+                    }
+                }
+                Option.None => return Result.Err(OAuthError.NonceMismatch),
+            }
+            Option.None => {}
+        }
+        match access_token {
+            Option.Some(at) => match data.claims.at_hash.clone() {
+                Option.Some(hash) => {
+                    if !verify_at_hash(at, hash.as_str(), data.header.alg) {
+                        return Result.Err(OAuthError.IdToken("at_hash mismatch".to_string()))
+                    }
+                }
+                Option.None => {}
+            }
+            Option.None => {}
+        }
+        match max_age {
+            Option.Some(max_secs) => match data.claims.auth_time {
+                Option.Some(auth_time) => {
+                    let current = match now {
+                        Option.Some(t) => t,
+                        Option.None => SystemTime.now().unix_secs(),
+                    }
+                    if current - auth_time > max_secs + leeway {
+                        return Result.Err(OAuthError.IdToken("id token auth_time exceeds max_age".to_string()))
+                    }
+                }
+                Option.None => {
+                    return Result.Err(OAuthError.IdToken("id token missing auth_time for max_age".to_string()))
+                }
+            }
+            Option.None => {}
+        }
+        Result.Ok(data.claims)
+    }
+
+    /// Calls the provider's OIDC UserInfo endpoint with `Authorization: Bearer <access_token>`.
+    ///
+    /// ```
+    /// # use oauth
+    /// # use json
+    /// let raw = "{{\"issuer\":\"http://127.0.0.1:1\",\"authorization_endpoint\":\"http://127.0.0.1:1/auth\",\"token_endpoint\":\"http://127.0.0.1:1/token\",\"jwks_uri\":\"http://127.0.0.1:1/jwks\",\"userinfo_endpoint\":\"http://127.0.0.1:1/userinfo\"}}"
+    /// let meta = json.from_str<oauth.OidcProviderMetadata>(raw).unwrap()
+    /// let client = oauth.OidcClient.from_metadata(meta, "app", Option.None, Option.None)
+    /// assert(client.userinfo("tok").is_err())
+    /// ```
+    fn userinfo(&self, access_token: str): Result<UserInfo, OAuthError> {
+        let endpoint = match self.metadata.userinfo_endpoint.clone() {
+            Option.Some(u) => u,
+            Option.None => return Result.Err(OAuthError.InvalidUrl("userinfo_endpoint is not configured".to_string())),
+        }
+        let req = match http.Request.get(endpoint.as_str()) {
+            Result.Ok(r) => r
+                .header("Authorization", format("Bearer {}", access_token).as_str())
+                .header("Accept", "application/json"),
+            Result.Err(e) => return Result.Err(OAuthError.InvalidUrl(format("{}", e))),
+        }
+        let mut resp = match self.oauth.http.send(&req) {
+            Result.Ok(r) => r,
+            Result.Err(e) => return Result.Err(OAuthError.Http(format("userinfo request: {}", e))),
+        }
+        let status = resp.status
+        let body = match resp.text() {
+            Result.Ok(t) => t,
+            Result.Err(e) => return Result.Err(OAuthError.Http(format("userinfo body: {}", e))),
+        }
+        if status < 200 || status >= 300 {
+            return Result.Err(OAuthError.Http(format("userinfo HTTP {}: {}", status, body)))
+        }
+        match json.from_str<UserInfo>(body.as_str()) {
+            Result.Ok(info) => Result.Ok(info),
+            Result.Err(e) => Result.Err(OAuthError.InvalidResponse(format("invalid userinfo JSON: {}", e))),
+        }
+    }
+}
