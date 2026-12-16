@@ -881,6 +881,7 @@ fn innermost(program: &Program, span: Span) -> Option<&Function> {
 /// The local a move or borrow event at `span` concerns, for a message that does not name it.
 fn event_local_at(function: &Function, span: Span) -> Option<String> {
     function
+        .memory
         .events
         .iter()
         .find(|event| {
@@ -938,7 +939,7 @@ fn explain_memory(front: &FrontEnd) {
             .or_else(|| function.and_then(|f| event_local_at(f, diagnostic.span)));
         let mut traced = Vec::new();
         if let (Some(function), Some(local)) = (function, local.as_deref()) {
-            for event in &function.events {
+            for event in &function.memory.events {
                 if event.span.lo > diagnostic.span.lo {
                     break;
                 }

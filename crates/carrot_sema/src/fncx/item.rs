@@ -224,9 +224,7 @@ fn stub(item: &FnItem) -> tir::Function {
         memory_checked: false,
         no_const_conds: false,
         code: tir::Code::new(Vec::new(), tir::Block { stmts: Vec::new(), tail: None, close: item.decl.span }).into(),
-        moved: Vec::new(),
-        debug_kills: Vec::new(),
-        events: Vec::new(),
+        memory: Default::default(),
     }
 }
 
@@ -361,9 +359,7 @@ fn check_function_with(
         memory_checked: false,
         no_const_conds: false,
         code: tir::Code::new(locals, body).into(),
-        moved: Vec::new(),
-        debug_kills: Vec::new(),
-        events: Vec::new(),
+        memory: Default::default(),
     };
     (function, candidates)
 }

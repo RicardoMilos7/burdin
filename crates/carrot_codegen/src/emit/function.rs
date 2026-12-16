@@ -271,12 +271,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.dead_locals.clear();
         // A place the move checker proved uninitialized at every drop site never needs a flag, and its scope drop
         // is skipped (issue #427). Other places keep a runtime flag.
-        for moved in &f.moved {
+        for moved in &f.memory.moved {
             if moved.always_dead {
                 self.dead_locals.insert(moved.local);
             }
         }
-        for moved in &f.moved {
+        for moved in &f.memory.moved {
             if self.dead_locals.contains(&moved.local) {
                 continue;
             }

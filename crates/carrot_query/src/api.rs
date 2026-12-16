@@ -282,6 +282,7 @@ pub fn function_ownership(function: &Function, path: &str) -> FunctionOwnership 
         function: function.name.clone(),
         at: location(function.span),
         events: function
+            .memory
             .events
             .iter()
             .map(|event| OwnershipEventInfo {
@@ -573,6 +574,7 @@ impl Analysis {
         Some(Ownership {
             function: function.name.clone(),
             moves: function
+                .memory
                 .moved
                 .iter()
                 .filter_map(|place| {

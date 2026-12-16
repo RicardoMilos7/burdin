@@ -306,10 +306,19 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
     // What the checks found goes into the bodies; a caller that keeps it gets a copy.
     let write = |f: &mut Function, out: &mut Outcome| {
         if keep {
-            (f.moved, f.debug_kills, f.events) = (out.moved.clone(), out.debug_kills.clone(), out.events.clone());
+            f.memory = carrot_tir::MemoryFacts {
+                moved: out.moved.clone(),
+                debug_kills: out.debug_kills.clone(),
+                events: out.events.clone(),
+            }
+            .into();
         } else {
-            (f.moved, f.debug_kills, f.events) =
-                (std::mem::take(&mut out.moved), std::mem::take(&mut out.debug_kills), std::mem::take(&mut out.events));
+            f.memory = carrot_tir::MemoryFacts {
+                moved: std::mem::take(&mut out.moved),
+                debug_kills: std::mem::take(&mut out.debug_kills),
+                events: std::mem::take(&mut out.events),
+            }
+            .into();
         }
     };
     for (k, out) in fn_out.iter_mut().enumerate() {
@@ -345,9 +354,7 @@ fn check_const(c: &Const, env: Env<'_>, diags: &mut Diagnostics) {
             Block { stmts: Vec::new(), tail: Some(Box::new(c.value.clone())), close: c.span },
         )
         .into(),
-        moved: Vec::new(),
-        debug_kills: Vec::new(),
-        events: Vec::new(),
+        memory: Default::default(),
     };
     moves::check_function(&func, env, diags);
     borrows::check(&func, env, &[], diags);

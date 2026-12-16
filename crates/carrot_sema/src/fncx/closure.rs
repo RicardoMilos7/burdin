@@ -412,9 +412,7 @@ impl FnCx<'_> {
             body_checked: true,
             memory_checked: false,
             no_const_conds: false,
-            moved: Vec::new(),
-            debug_kills: Vec::new(),
-            events: Vec::new(),
+            memory: Default::default(),
             code: tir::Code::new(child.locals, block).into(),
         };
         let closure =

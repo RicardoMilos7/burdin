@@ -117,12 +117,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.flags.clear();
         self.dead_locals.clear();
         self.bounds_facts.clear();
-        for moved in &clos.func.moved {
+        for moved in &clos.func.memory.moved {
             if moved.always_dead {
                 self.dead_locals.insert(moved.local);
             }
         }
-        for moved in &clos.func.moved {
+        for moved in &clos.func.memory.moved {
             if self.dead_locals.contains(&moved.local) {
                 continue;
             }

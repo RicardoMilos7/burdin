@@ -62,6 +62,14 @@ pub struct Function {
     /// Read from the library the function comes from when something looks at it. Shared, not copied, between the
     /// copies of a function (the query library's memo and each analysis it hands out), and copied only when changed.
     pub code: Lazy<Code>,
+    /// What the memory checks say of the body. Read from the library apart from the body and only when something
+    /// looks at it, and kept off the body so that writing it does not copy a body the memo shares (issue #1482).
+    pub memory: Lazy<MemoryFacts>,
+}
+
+/// What the memory checks say of a function's body.
+#[derive(Clone, Debug, Default)]
+pub struct MemoryFacts {
     /// Every place read in a move context, as a local and a field path from it. The code generator
     /// allocates a runtime drop flag for each of them.
     pub moved: Vec<MovedPlace>,
@@ -76,8 +84,8 @@ pub struct Function {
     pub events: Vec<OwnershipEvent>,
 }
 
-/// The body of a function. What the memory checks say of it is kept on the [`Function`], so that writing it does not
-/// copy a body the memo shares (issue #1482).
+/// The body of a function. What the memory checks say of it is kept apart ([`MemoryFacts`]), so that writing it does
+/// not copy a body the memo shares (issue #1482).
 #[derive(Clone, Debug)]
 pub struct Code {
     pub locals: Vec<Local>,
