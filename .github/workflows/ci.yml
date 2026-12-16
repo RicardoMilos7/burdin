@@ -24,15 +24,16 @@ jobs:
     # Each OS runs many small parallel parts, so the slowest part sets the wall-clock time instead of the sum of
     # every step: `lint` (fmt, clippy, the directive and audit checks), `unit` (the Rust tests, docs, and
     # equivalence sweep), `build` (the dependency audit, build, codegen, debug-info, and release checks), `bench`
-    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), nine `tools-*` parts (the
-    # black-box checks of the driver's commands, with the official packages split across five `tools-pkg-*`
+    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), eleven `tools-*` parts (the
+    # black-box checks of the driver's commands, with the official packages split across seven `tools-pkg-*`
     # parts), and the conformance suite split into two debug and two release parts, each with its repeated stress
     # tests. Every part builds the driver from a cargo cache shared by all parts of the same runner.
     strategy:
       fail-fast: false
       matrix:
         part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg-build,
-               tools-pkg-src, tools-pkg-data, tools-pkg-runtime, tools-pkg-native,
+               tools-pkg-src-debug, tools-pkg-src-release, tools-pkg-data, tools-pkg-runtime,
+               tools-pkg-native, tools-pkg-net,
                tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     env:
       LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
@@ -454,7 +455,7 @@ jobs:
       # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
       # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
       - name: Check the std encodings
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_encoding
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
@@ -534,11 +535,11 @@ jobs:
         run: target/carrot_test_driver check_semver
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_jwt
       # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
       - name: Check the oauth package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_oauth
       # The `graphics` official package (issue #619; spec/graphics.md): paths, fills, strokes, gradients, rasterizer, SVG renderer.
       - name: Check the graphics package
@@ -549,17 +550,17 @@ jobs:
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
       - name: Check http2 package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
       - name: Check quic package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_quic
       - name: Check grpc package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_bignum
         
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
@@ -590,23 +591,25 @@ jobs:
         if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_regex
 
-      - name: Run the tests in the std and package sources
-        if: matrix.part == 'tools-pkg-src'
-        run: |
-          target/carrot_test_driver check_source_tests
-          target/carrot_test_driver check_source_tests --release
+      - name: Run the tests in the std and package sources (debug)
+        if: matrix.part == 'tools-pkg-src-debug'
+        run: target/carrot_test_driver check_source_tests
+
+      - name: Run the tests in the std and package sources (release)
+        if: matrix.part == 'tools-pkg-src-release'
+        run: target/carrot_test_driver check_source_tests --release
 
       - name: Check the http package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http
       - name: Check the crypto package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_crypto
       - name: Check the math package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_math
       - name: Check the portable SIMD package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_simd
       - name: Check the compress package
         if: matrix.part == 'tools-pkg-native'
@@ -615,7 +618,7 @@ jobs:
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_archive
       - name: Check the x509 package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_x509
       - name: Check the args package
         if: matrix.part == 'tools-pkg-native'
@@ -624,15 +627,15 @@ jobs:
         if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_link
       - name: Check the tls package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_tls
       # The database packages (issue #269; spec/databases.md): each package's tests, the lockfile pin, and the live
       # tests against PostgreSQL, MySQL, SQL Server, Redis, and MongoDB in Docker containers this step starts.
       - name: Start the database servers
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: bash .github/scripts/db_services.sh >> "$GITHUB_ENV"
       - name: Check the database packages
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_databases
 
       # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
@@ -766,15 +769,16 @@ jobs:
     # Each OS runs many small parallel parts, so the slowest part sets the wall-clock time instead of the sum of
     # every step: `lint` (fmt, clippy, the directive and audit checks), `unit` (the Rust tests, docs, and
     # equivalence sweep), `build` (the dependency audit, build, codegen, debug-info, and release checks), `bench`
-    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), nine `tools-*` parts (the
-    # black-box checks of the driver's commands, with the official packages split across five `tools-pkg-*`
+    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), eleven `tools-*` parts (the
+    # black-box checks of the driver's commands, with the official packages split across seven `tools-pkg-*`
     # parts), and the conformance suite split into two debug and two release parts, each with its repeated stress
     # tests. Every part builds the driver from a cargo cache shared by all parts of the same runner.
     strategy:
       fail-fast: false
       matrix:
         part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg-build,
-               tools-pkg-src, tools-pkg-data, tools-pkg-runtime, tools-pkg-native,
+               tools-pkg-src-debug, tools-pkg-src-release, tools-pkg-data, tools-pkg-runtime,
+               tools-pkg-native, tools-pkg-net,
                tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     steps:
       - uses: actions/checkout@v4
@@ -1165,7 +1169,7 @@ jobs:
       # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
       # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
       - name: Check the std encodings
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_encoding
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
@@ -1245,11 +1249,11 @@ jobs:
         run: target/carrot_test_driver check_semver
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_jwt
       # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
       - name: Check the oauth package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_oauth
       # The `graphics` official package (issue #619; spec/graphics.md): paths, fills, strokes, gradients, rasterizer, SVG renderer.
       - name: Check the graphics package
@@ -1260,17 +1264,17 @@ jobs:
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
       - name: Check http2 package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
       - name: Check quic package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_quic
       - name: Check grpc package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_bignum
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
@@ -1300,23 +1304,25 @@ jobs:
         if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_regex
 
-      - name: Run the tests in the std and package sources
-        if: matrix.part == 'tools-pkg-src'
-        run: |
-          target/carrot_test_driver check_source_tests
-          target/carrot_test_driver check_source_tests --release
+      - name: Run the tests in the std and package sources (debug)
+        if: matrix.part == 'tools-pkg-src-debug'
+        run: target/carrot_test_driver check_source_tests
+
+      - name: Run the tests in the std and package sources (release)
+        if: matrix.part == 'tools-pkg-src-release'
+        run: target/carrot_test_driver check_source_tests --release
 
       - name: Check the http package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http
       - name: Check the crypto package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_crypto
       - name: Check the math package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_math
       - name: Check the portable SIMD package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_simd
       - name: Check the compress package
         if: matrix.part == 'tools-pkg-native'
@@ -1325,7 +1331,7 @@ jobs:
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_archive
       - name: Check the x509 package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_x509
       - name: Check the args package
         if: matrix.part == 'tools-pkg-native'
@@ -1334,11 +1340,11 @@ jobs:
         if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_link
       - name: Check the tls package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_tls
       # The database packages (issue #269; spec/databases.md); the live tests run on Linux, where Docker is.
       - name: Check the database packages
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_databases
 
       # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
@@ -1457,15 +1463,16 @@ jobs:
     # Each OS runs many small parallel parts, so the slowest part sets the wall-clock time instead of the sum of
     # every step: `lint` (fmt, clippy, the directive and audit checks), `unit` (the Rust tests, docs, and
     # equivalence sweep), `build` (the dependency audit, build, codegen, debug-info, and release checks), `bench`
-    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), nine `tools-*` parts (the
-    # black-box checks of the driver's commands, with the official packages split across five `tools-pkg-*`
+    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), eleven `tools-*` parts (the
+    # black-box checks of the driver's commands, with the official packages split across seven `tools-pkg-*`
     # parts), and the conformance suite split into two debug and two release parts, each with its repeated stress
     # tests. Every part builds the driver from a cargo cache shared by all parts of the same runner.
     strategy:
       fail-fast: false
       matrix:
         part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg-build,
-               tools-pkg-src, tools-pkg-data, tools-pkg-runtime, tools-pkg-native,
+               tools-pkg-src-debug, tools-pkg-src-release, tools-pkg-data, tools-pkg-runtime,
+               tools-pkg-native, tools-pkg-net,
                tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     defaults:
       run:
@@ -1943,7 +1950,7 @@ jobs:
       # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
       # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
       - name: Check the std encodings
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_encoding
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
@@ -2023,11 +2030,11 @@ jobs:
         run: target/carrot_test_driver check_semver
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_jwt
       # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
       - name: Check the oauth package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_oauth
       # The `graphics` official package (issue #619; spec/graphics.md): paths, fills, strokes, gradients, rasterizer, SVG renderer.
       - name: Check the graphics package
@@ -2038,17 +2045,17 @@ jobs:
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
       - name: Check http2 package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
       - name: Check quic package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_quic
       - name: Check grpc package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_bignum
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
@@ -2078,23 +2085,25 @@ jobs:
         if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_regex
 
-      - name: Run the tests in the std and package sources
-        if: matrix.part == 'tools-pkg-src'
-        run: |
-          target/carrot_test_driver check_source_tests
-          target/carrot_test_driver check_source_tests --release
+      - name: Run the tests in the std and package sources (debug)
+        if: matrix.part == 'tools-pkg-src-debug'
+        run: target/carrot_test_driver check_source_tests
+
+      - name: Run the tests in the std and package sources (release)
+        if: matrix.part == 'tools-pkg-src-release'
+        run: target/carrot_test_driver check_source_tests --release
 
       - name: Check the http package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http
       - name: Check the crypto package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_crypto
       - name: Check the math package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_math
       - name: Check the portable SIMD package
-        if: matrix.part == 'tools-pkg-src'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_simd
       - name: Check the compress package
         if: matrix.part == 'tools-pkg-native'
@@ -2103,7 +2112,7 @@ jobs:
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_archive
       - name: Check the x509 package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_x509
       - name: Check the args package
         if: matrix.part == 'tools-pkg-native'
@@ -2112,11 +2121,11 @@ jobs:
         if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_link
       - name: Check the tls package
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_tls
       # The database packages (issue #269; spec/databases.md); the live tests run on Linux, where Docker is.
       - name: Check the database packages
-        if: matrix.part == 'tools-pkg-native'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_databases
 
       # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
