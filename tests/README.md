@@ -49,6 +49,8 @@ tests/
                        threads, streaming producers, expansion, fallible consumers, and map/set collection
   s3_glob/             stage 3: glob syntax and case modes, recursive walks, ignore rules and overrides,
                        task ordering, symbolic links and junctions, and per-entry errors (spec/glob.md)
+  s3_concurrency/      stage 3: deadlines, timers, cancellation, bounded work, synchronization, broadcast and
+                       watch channels, token-bucket and retry fixtures, and parallel list processing (spec/concurrency.md)
   s3_subprocess/       stage 3: subprocess pipes, pipelines, deadlines, process-tree cleanup, and PTYs (spec/subprocess.md)
   s3_scripts/          stage 3: the shebang line of a single-file script and its inline dependency manifest
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
