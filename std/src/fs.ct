@@ -489,7 +489,7 @@ WalkOptions {
 /// create_dir_all("carrot-doc-walk-entry").unwrap()
 /// write("carrot-doc-walk-entry/a.txt", "x".as_bytes()).unwrap()
 /// let items = walk_entries("carrot-doc-walk-entry", &WalkOptions.new())
-/// match &items[0].result {
+/// match items[0].result.clone() {
 ///     Result.Ok(entry) => {
 ///         assert(entry.kind == FileKind.File)
 ///         assert_eq(entry.depth, 1)
@@ -508,7 +508,7 @@ struct WalkEntry : Copy, Clone, Eq, Debug {
 /// ```
 /// let items = walk_entries("carrot-doc-missing-walk-root", &WalkOptions.new())
 /// assert_eq(items.len(), 1)
-/// match &items[0].result {
+/// match items[0].result.clone() {
 ///     Result.Err(WalkError.Io { .. }) => (),
 ///     _ => assert(false),
 /// }
