@@ -18,6 +18,25 @@ $ bun run preview    # serve dist/ to look at the production build
 
 `bun.lock` pins every dependency. Use `bun install --frozen-lockfile` to install exactly what it records.
 
+## Writing news
+
+News posts are Markdown files in `src/content/news/`. Each one has a title, description, date (and optional author) in
+its frontmatter:
+
+```md
+---
+title: A short headline
+description: One sentence shown in the list and on the home page.
+date: 2026-12-17
+author: The Carrot team
+---
+
+Write the update here using Markdown.
+```
+
+Posts appear at `/news/`, each gets its own page, and the three newest are shown in a compact strip on the landing
+page. Posts are ordered by date, newest first.
+
 ## Checking the examples
 
 Every example and every Carrot code block in the docs is compiled with the `carrot` compiler when the site is checked:

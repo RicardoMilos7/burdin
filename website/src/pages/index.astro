@@ -4,6 +4,8 @@ import Code from '../components/Code.astro';
 import source from '../../examples/garden.ct?raw';
 import output from '../../examples/garden.out?raw';
 import { examples } from '../data/examples';
+import { formatDate, getNews, isoDate } from '../lib/news';
+const latest = (await getNews()).slice(0, 3);
 const base = import.meta.env.BASE_URL;
 const description =
 	'Carrot is an experimental language that compiles to native code. It aims for memory safety through value semantics, without a garbage collector.';
@@ -32,34 +34,56 @@ const description =
 			</div>
 		</div>
 	</section>
-	<section class="learn">
-		<h2>How Carrot works</h2>
-		<div class="topics">
-			<div>
-				<h3>
-					<a href={base + 'guide/ownership/'}>Follow a value</a>
-				</h3>
-				<p>
-					Values are copied or moved. Borrow a value to read it while its owner keeps it. The compiler checks each
-					function using signatures alone.
-				</p>
-			</div>
-			<div>
-				<h3>
-					<a href={base + 'guide/errors/'}>Handle a failure</a>
-				</h3>
-				<p>
-					Match on an error to decide what to do, or use <code>?</code> to pass it back to the caller.
-				</p>
-			</div>
-			<div>
-				<h3>
-					<a href={base + 'guide/concurrency/'}>Share the work</a>
-				</h3>
-				<p>Start tasks on a worker pool and collect their results through typed channels.</p>
+	<section class="diagnostic">
+		<div class="diagnostic-copy">
+			<p class="eyebrow">Memory safety, checked early</p>
+			<h2>Mistakes caught before your program runs</h2>
+			<p>
+				Carrot checks every function on its own. When two borrows collide, the compiler points at both lines and
+				explains the rule — no lifetime annotations and no garbage collector.
+			</p>
+			<a class="diagnostic-link" href={base + 'errors/E0111/'}>Read about E0111 →</a>
+		</div>
+		<div class="window diagnostic-window">
+			<Code
+				code={`fn main() {\n    let mut s = String.from("hello")\n    let r = &s\n    s = s + " world"\n    println("{r}")\n}`}
+				title="borrow.ct"
+				lang="carrot"
+			/>
+			<div class="run diagnostic-output">
+				<code>$ carrot check borrow.ct</code>
+				<pre><span class="diag-accent">error[E0111]:</span> this access conflicts with a borrow that is still live
+ --&gt; borrow.ct:4:5
+  |
+3 |     let r = &amp;s
+  |              - the borrow is created here
+4 |     s = s + " world"
+  |     ^ conflicting access here
+  |
+  = note: spec/memory-rules.md, RF2: a value cannot be accessed while
+          exclusively borrowed, or mutated while borrowed</pre>
 			</div>
 		</div>
 	</section>
+	{
+		latest.length > 0 && (
+			<section class="latest" aria-labelledby="latest-news">
+				<div class="latest-head">
+					<h2 id="latest-news">Latest news</h2>
+					<a href={base + 'news/'}>All news →</a>
+				</div>
+				<div class="latest-list">
+					{latest.map((entry) => (
+						<a class="news-item" href={base + 'news/' + entry.id + '/'}>
+							<time datetime={isoDate(entry.data.date)}>{formatDate(entry.data.date)}</time>
+							<strong>{entry.data.title}</strong>
+							<span>{entry.data.description}</span>
+						</a>
+					))}
+				</div>
+			</section>
+		)
+	}
 	<section class="library">
 		<div>
 			<h2>Read a program</h2>

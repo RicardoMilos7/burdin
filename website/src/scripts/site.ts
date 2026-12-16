@@ -67,21 +67,50 @@ if (browse) {
 	};
 }
 
+const detectedOs = (() => {
+	const ua = (navigator.userAgent || '').toLowerCase();
+	const userAgentData = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+	const platform = (userAgentData?.platform || navigator.platform || '').toLowerCase();
+	if (ua.includes('windows') || platform.includes('win')) return 'windows';
+	if (ua.includes('mac os') || ua.includes('macintosh') || platform.includes('mac')) return 'macos';
+	if (ua.includes('linux') || ua.includes('x11') || platform.includes('linux')) return 'linux';
+	return null;
+})();
+if (detectedOs) {
+	for (const details of document.querySelectorAll<HTMLDetailsElement>('details[name="platform"][data-os]')) {
+		if (details.dataset.os === detectedOs) {
+			details.open = true;
+			details.classList.add('detected');
+		}
+	}
+}
+
 if (navigator.clipboard) {
+	const clipboardIcon =
+		'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>';
+	const checkIcon =
+		'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
 	for (const pre of document.querySelectorAll('article pre.astro-code')) {
 		const wrap = document.createElement('div');
 		wrap.className = 'copyable';
 		const button = document.createElement('button');
-		button.textContent = 'Copy';
-		button.setAttribute('aria-live', 'polite');
+		button.innerHTML = clipboardIcon;
+		button.setAttribute('aria-label', 'Copy code');
+		button.title = 'Copy';
 		button.onclick = async () => {
 			try {
 				await navigator.clipboard.writeText(pre.textContent ?? '');
-				button.textContent = 'Copied';
+				button.innerHTML = checkIcon;
+				button.setAttribute('aria-label', 'Copied');
+				button.title = 'Copied';
 			} catch {
-				button.textContent = 'Select text to copy';
+				button.title = 'Select text to copy';
 			}
-			setTimeout(() => (button.textContent = 'Copy'), 2000);
+			setTimeout(() => {
+				button.innerHTML = clipboardIcon;
+				button.setAttribute('aria-label', 'Copy code');
+				button.title = 'Copy';
+			}, 2000);
 		};
 		pre.replaceWith(wrap);
 		wrap.append(pre, button);

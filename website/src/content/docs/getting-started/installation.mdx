@@ -15,7 +15,7 @@ has no published release yet, use the source build below.
 ## Install a release
 
 <Tabs>
-	<TabItem label="Windows">
+	<TabItem label="Windows" os="windows">
 
 Open PowerShell and run:
 
@@ -30,7 +30,7 @@ Linking a program also needs the Microsoft C++ build tools. Install **Build Tool
 *Desktop development with C++* workload, which includes the MSVC linker and a Windows SDK.
 
 	</TabItem>
-	<TabItem label="Linux">
+	<TabItem label="Linux" os="linux">
 
 ```console
 curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/carrot/main/install.sh | sh
@@ -42,7 +42,7 @@ The script checks the release's checksums, installs into `$HOME/.local/bin`, and
 Programs are linked with the system C compiler driver, `cc`. On Ubuntu or Debian, `build-essential` provides it.
 
 	</TabItem>
-	<TabItem label="macOS">
+	<TabItem label="macOS" os="macos">
 
 ```console
 curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/carrot/main/install.sh | sh

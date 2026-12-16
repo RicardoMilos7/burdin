@@ -11,4 +11,16 @@ export const collections = {
 		}),
 		schema: z.object({ title: z.string(), description: z.string().optional() }),
 	}),
+	news: defineCollection({
+		loader: glob({
+			base: './src/content/news',
+			pattern: '**/*.md',
+		}),
+		schema: z.object({
+			title: z.string(),
+			description: z.string(),
+			date: z.coerce.date(),
+			author: z.string().optional(),
+		}),
+	}),
 };

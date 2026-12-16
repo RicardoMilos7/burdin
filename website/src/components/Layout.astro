@@ -13,6 +13,7 @@ const {
 	headings = [],
 	file,
 	home = false,
+	news = false,
 } = Astro.props;
 const repo = 'https://github.com/RicardoMilos7/carrot';
 const base = import.meta.env.BASE_URL;
@@ -23,6 +24,7 @@ const sections = [
 	['Examples', 'examples'],
 	['API', 'api'],
 	['Reference', 'reference/cli'],
+	['News', 'news'],
 ];
 const chapters = {
 	'getting-started': 'Getting started',
@@ -38,11 +40,14 @@ const tuiIds = Object.values(tuiGroups)
 	.map((slug) => 'guide/' + slug);
 const tui = id === 'tui' || tuiIds.includes(id);
 const group = tui ? 'tui' : id.split('/')[0];
-const active = ['examples', 'api', 'tui'].includes(group)
-	? group
-	: ['reference', 'errors', 'lints'].includes(group)
-		? 'reference'
-		: 'getting-started';
+const active =
+	group === 'news'
+		? 'news'
+		: ['examples', 'api', 'tui'].includes(group)
+			? group
+			: ['reference', 'errors', 'lints'].includes(group)
+				? 'reference'
+				: 'getting-started';
 const rank = (key: string) => (order.includes(key) ? order.indexOf(key) : Infinity);
 const docs =
 	home && !import.meta.env.DEV
@@ -132,8 +137,8 @@ const image = new URL(base + 'social.png', Astro.site).href;
 			<p role="status"></p>
 			<div id="results"></div>
 		</dialog>
-		<main id="main" class:list={{ reader: !home, home }}>
-			{home ? (
+		<main id="main" class:list={{ reader: !home && !news, home, news }}>
+			{home || news ? (
 				<slot />
 			) : (
 				<>
@@ -153,11 +158,14 @@ const image = new URL(base + 'social.png', Astro.site).href;
 							</details>
 						))}
 					</nav>
-					<article data-pagefind-body>
+					<article
+						data-pagefind-body
+						class:list={{ cheatsheet: group === 'coming-from', cli: id === 'reference/cli' }}
+					>
 						<h1 id="_top">{title}</h1>
 						{outline.length > 0 && (
 							<details class="contents" data-pagefind-ignore>
-								<summary>On this page</summary>
+								<summary>{group === 'coming-from' ? 'Cheat sheet' : 'On this page'}</summary>
 								{outline.map((h) => (
 									<a href={'#' + h.slug}>{h.text}</a>
 								))}
@@ -179,8 +187,8 @@ const image = new URL(base + 'social.png', Astro.site).href;
 						</nav>
 					</article>
 					{outline.length > 0 && (
-						<nav class="outline" aria-label="On this page">
-							<strong>On this page</strong>
+						<nav class="outline" aria-label={group === 'coming-from' ? 'Cheat sheet' : 'On this page'}>
+							<strong>{group === 'coming-from' ? 'Cheat sheet' : 'On this page'}</strong>
 							{outline.map((h) => (
 								<a href={'#' + h.slug}>{h.text}</a>
 							))}
@@ -191,6 +199,7 @@ const image = new URL(base + 'social.png', Astro.site).href;
 		</main>
 		<footer>
 			<a href={base}>Carrot</a>
+			<a href={url('news')}>News</a>
 			<a href={url('reference/status')}>Project status</a>
 			<a href={repo}>GitHub ↗</a>
 		</footer>
