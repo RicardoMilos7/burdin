@@ -1,0 +1,322 @@
+use std.target.{Os, os}
+
+use backend_cocoa.{cocoa_cursor_selector, cocoa_keycode_to_keycode, cocoa_modifier_flags_to_modifiers}
+use backend_wayland.{
+    wayland_axis_to_scroll_delta,
+    wayland_button_to_mouse_button,
+    wayland_cursor_shape,
+    wayland_scancode_to_keycode,
+}
+use backend_win32.{
+    decode_utf16_units,
+    dpi_to_scale_factor,
+    encode_utf16_z,
+    win32_cursor_id,
+    win32_message_to_event,
+    win32_vk_to_keycode,
+}
+use backend_x11.{x11_cursor_name, x11_event_to_window_event, x11_keysym_to_keycode}
+use clipboard.{ClipboardContent, MemoryClipboard}
+use events.{
+    DragDropEvent,
+    GamepadAxis,
+    GamepadButton,
+    GamepadEvent,
+    GamepadId,
+    ImeEvent,
+    KeyCode,
+    KeyEvent,
+    KeyState,
+    Modifiers,
+    MouseButton,
+    ScrollDelta,
+    TouchEvent,
+    TouchPhase,
+    WindowEvent,
+}
+use types.{
+    BackendKind,
+    CursorGrabMode,
+    CursorIcon,
+    FullscreenMode,
+    LogicalPosition,
+    LogicalSize,
+    PhysicalPosition,
+    PhysicalSize,
+    RawDisplayHandle,
+    RawWindowHandle,
+    VideoMode,
+    WindowConfig,
+    WindowError,
+}
+use window.{EventLoop, detect_backend}
+
+test "geometry and DPI scaling round-trips" {
+    let logical = LogicalSize.new(800.0, 600.0)
+    let phys = logical.to_physical(1.5)
+    assert_eq(phys, PhysicalSize.new(1200, 900))?
+    let back = phys.to_logical(1.5)
+    assert_eq(back.width, 800.0)?
+    assert_eq(back.height, 600.0)?
+
+    let lpos = LogicalPosition.new(-10.0, 25.0)
+    let ppos = lpos.to_physical(2.0)
+    assert_eq(ppos, PhysicalPosition.new(-20, 50))?
+    let back_pos = ppos.to_logical(2.0)
+    assert_eq(back_pos.x, -10.0)?
+    assert_eq(back_pos.y, 25.0)?
+
+    assert_eq(dpi_to_scale_factor(96), 1.0)?
+    assert_eq(dpi_to_scale_factor(144), 1.5)?
+    assert_eq(dpi_to_scale_factor(192), 2.0)?
+    assert_eq(dpi_to_scale_factor(0), 1.0)?
+}
+
+test "Win32 UTF-16LE encoding and decoding" {
+    let encoded = encode_utf16_z("Hello, Carrot!")
+    assert_eq(encoded[encoded.len() - 1], 0 as u16)?
+    let decoded = decode_utf16_units(encoded.as_slice())
+    assert_eq(decoded, "Hello, Carrot!".to_string())?
+
+    // Non-BMP emoji (surrogate pair)
+    let emoji = "Window 🪟"
+    let enc_emoji = encode_utf16_z(emoji)
+    let dec_emoji = decode_utf16_units(enc_emoji.as_slice())
+    assert_eq(dec_emoji, emoji.to_string())?
+}
+
+test "platform keycode translation tables" {
+    // Win32 VK_*
+    assert_eq(win32_vk_to_keycode(0x41), KeyCode.KeyA)?
+    assert_eq(win32_vk_to_keycode(0x5A), KeyCode.KeyZ)?
+    assert_eq(win32_vk_to_keycode(0x0D), KeyCode.Enter)?
+    assert_eq(win32_vk_to_keycode(0x1B), KeyCode.Escape)?
+    assert_eq(win32_vk_to_keycode(0x26), KeyCode.ArrowUp)?
+    assert_eq(win32_vk_to_keycode(0x70), KeyCode.F1)?
+    assert_eq(win32_vk_to_keycode(0xFFFF), KeyCode.Unknown(0xFFFF))?
+
+    // Cocoa kVK_*
+    assert_eq(cocoa_keycode_to_keycode(0x00), KeyCode.KeyA)?
+    assert_eq(cocoa_keycode_to_keycode(0x06), KeyCode.KeyZ)?
+    assert_eq(cocoa_keycode_to_keycode(0x24), KeyCode.Enter)?
+    assert_eq(cocoa_keycode_to_keycode(0x35), KeyCode.Escape)?
+    assert_eq(cocoa_keycode_to_keycode(0x7E), KeyCode.ArrowUp)?
+    assert_eq(cocoa_keycode_to_keycode(0x7A), KeyCode.F1)?
+
+    // X11 XK_*
+    assert_eq(x11_keysym_to_keycode(0x0061), KeyCode.KeyA)?
+    assert_eq(x11_keysym_to_keycode(0x005A), KeyCode.KeyZ)?
+    assert_eq(x11_keysym_to_keycode(0xFF0D), KeyCode.Enter)?
+    assert_eq(x11_keysym_to_keycode(0xFF1B), KeyCode.Escape)?
+    assert_eq(x11_keysym_to_keycode(0xFF52), KeyCode.ArrowUp)?
+    assert_eq(x11_keysym_to_keycode(0xFFBE), KeyCode.F1)?
+
+    // Wayland evdev KEY_*
+    assert_eq(wayland_scancode_to_keycode(30), KeyCode.KeyA)?
+    assert_eq(wayland_scancode_to_keycode(44), KeyCode.KeyZ)?
+    assert_eq(wayland_scancode_to_keycode(28), KeyCode.Enter)?
+    assert_eq(wayland_scancode_to_keycode(1), KeyCode.Escape)?
+    assert_eq(wayland_scancode_to_keycode(103), KeyCode.ArrowUp)?
+    assert_eq(wayland_scancode_to_keycode(59), KeyCode.F1)?
+}
+
+test "cursor mappings across backends" {
+    assert_eq(win32_cursor_id(CursorIcon.Default), 32512 as u32)?
+    assert_eq(win32_cursor_id(CursorIcon.Pointer), 32649 as u32)?
+    assert_eq(cocoa_cursor_selector(CursorIcon.Text), "IBeamCursor")?
+    assert_eq(x11_cursor_name(CursorIcon.Crosshair), "crosshair")?
+    assert_eq(wayland_cursor_shape(CursorIcon.NotAllowed), "not_allowed")?
+}
+
+test "headless window lifecycle, resize, DPI, fullscreen, and cursor control" {
+    let mut el = EventLoop.headless()
+    assert_eq(el.backend(), BackendKind.Headless)?
+
+    let cfg = WindowConfig
+        .new("Demo", 640.0, 480.0)
+        .with_min_size(320.0, 240.0)
+        .with_max_size(1920.0, 1080.0)
+        .with_scale_factor(2.0)
+
+    let id = el.create_window(cfg)?
+    assert_eq(el.window_count(), 1 as usize)?
+
+    match el.window_mut(id) {
+        Option.Some(w) => {
+            assert_eq(w.title(), "Demo")?
+            assert_eq(w.inner_size(), PhysicalSize.new(1280, 960))?
+            assert_eq(w.scale_factor(), 2.0)?
+            assert_eq(w.raw_window_handle(), RawWindowHandle.Headless { id: id.as_u64() })?
+            assert_eq(w.raw_display_handle(), RawDisplayHandle.Headless)?
+
+            // Clamped resize
+            w.set_inner_size(PhysicalSize.new(100, 100))
+            assert_eq(w.inner_size(), PhysicalSize.new(640, 480))?
+
+            // DPI change preserves logical size
+            w.set_scale_factor(1.0)
+            assert_eq(w.inner_size(), PhysicalSize.new(320, 240))?
+
+            // Fullscreen & cursor control
+            w.set_fullscreen(FullscreenMode.Borderless)
+            assert_eq(w.fullscreen(), FullscreenMode.Borderless)?
+            let mode = VideoMode.new(1920, 1080, 60000, 32)
+            w.set_fullscreen(FullscreenMode.Exclusive(mode))
+            assert_eq(w.fullscreen(), FullscreenMode.Exclusive(mode))?
+
+            w.set_cursor_icon(CursorIcon.Pointer)
+            assert_eq(w.cursor_icon(), CursorIcon.Pointer)?
+            w.set_cursor_visible(false)
+            assert(!w.cursor_visible())?
+            w.set_cursor_grab(CursorGrabMode.Confined)
+            assert_eq(w.cursor_grab(), CursorGrabMode.Confined)?
+
+            w.set_ime_allowed(true)
+            assert(w.ime_allowed())?
+            w.request_redraw()
+            w.close()
+            assert(w.is_closed())?
+        }
+        Option.None => assert(false)?,
+    }
+
+    let events = el.poll_events()
+    assert(events.len() >= 5)?
+    assert_eq(events[0].window_id, id)?
+}
+
+test "keyboard, IME, mouse, touch, gamepad, and drag-and-drop events" {
+    let mut el = EventLoop.headless()
+    let id = el.create_window(WindowConfig.new("Input", 800.0, 600.0))?
+
+    let mods = Modifiers.none().with_ctrl(true).with_shift(true)
+    assert_eq(Modifiers.from_bits(mods.to_bits()), mods)?
+    assert(!mods.is_empty())?
+
+    match el.window_mut(id) {
+        Option.Some(w) => {
+            w.push_event(WindowEvent.Keyboard(KeyEvent.pressed(KeyCode.KeyC, mods).with_text("C")))
+            w.push_event(WindowEvent.TextInput("hello".to_string()))
+            w.push_event(WindowEvent.Ime(ImeEvent.Preedit {
+                    text: "nihon".to_string(),
+                    cursor_start: Option.Some(0),
+                    cursor_end: Option.Some(5),
+                }))
+            w.push_event(WindowEvent.Ime(ImeEvent.Commit("日本".to_string())))
+            w.push_event(WindowEvent.CursorMoved { position: PhysicalPosition.new(120, 240) })
+            w.push_event(WindowEvent.MouseInput {
+                button: MouseButton.Left,
+                state: KeyState.Pressed,
+                modifiers: Modifiers.none(),
+            })
+            w.push_event(WindowEvent.MouseWheel {
+                delta: ScrollDelta.LineDelta { x: 0.0, y: -3.0 },
+                modifiers: Modifiers.none(),
+            })
+            w.push_event(WindowEvent.Touch(TouchEvent {
+                    id: 1,
+                    phase: TouchPhase.Started,
+                    position: PhysicalPosition.new(50, 60),
+                    force: Option.Some(0.75),
+                }))
+            w.push_event(WindowEvent.Gamepad(GamepadEvent.Connected {
+                    id: GamepadId.new(0),
+                    name: "Controller".to_string(),
+                }))
+            w.push_event(WindowEvent.Gamepad(GamepadEvent.ButtonChanged {
+                    id: GamepadId.new(0),
+                    button: GamepadButton.South,
+                    pressed: true,
+                    value: 1.0,
+                }))
+            w.push_event(WindowEvent.Gamepad(GamepadEvent.AxisChanged {
+                    id: GamepadId.new(0),
+                    axis: GamepadAxis.LeftStickX,
+                    value: 0.5,
+                }))
+            w.push_event(WindowEvent.DragDrop(DragDropEvent.Dropped(List<String>.from([
+                            "/tmp/a.txt".to_string(),
+                            "/tmp/b.png".to_string(),
+                        ]))))
+        }
+        Option.None => assert(false)?,
+    }
+
+    let events = el.poll_events()
+    assert_eq(events.len(), 12 as usize)?
+    // Second poll should be empty
+    assert_eq(el.poll_events().len(), 0 as usize)?
+}
+
+test "headless clipboard and invalid window config" {
+    let mut el = EventLoop.headless()
+    let bad = el.create_window(WindowConfig.new("Bad", 0.0, 100.0))
+    match bad {
+        Result.Err(WindowError.CreationFailed(_)) => {}
+        _ => assert(false)?,
+    }
+
+    let cb = el.clipboard_mut()
+    assert_eq(cb.get_text()?, Option.None)?
+    cb.set_text("copied text")?
+    assert_eq(cb.get_text()?, Option.Some("copied text".to_string()))?
+    cb.set_files(List<String>.from(["file.ct".to_string()]))
+    assert_eq(cb.get_files().len(), 1 as usize)?
+    cb.clear()?
+    assert_eq(cb.get_text()?, Option.None)?
+
+    let mut mem = MemoryClipboard.new()
+    assert_eq(*mem.content(), ClipboardContent.Empty)?
+    mem.set_text("abc")
+    assert_eq(mem.get_text(), Option.Some("abc".to_string()))?
+
+    // detect_backend() returns a valid BackendKind on every host
+    let _b = detect_backend()
+}
+
+test "native event decoders across Win32, X11, Wayland, and Cocoa" {
+    // Win32 WM_SIZE (800x600) and WM_KEYDOWN ('A')
+    let sz = win32_message_to_event(0x0005, 0, (600 << 16) | 800)
+    assert_eq(sz, Option.Some(WindowEvent.Resized(PhysicalSize.new(800, 600))))?
+    let close_ev = win32_message_to_event(0x0010, 0, 0)
+    assert_eq(close_ev, Option.Some(WindowEvent.CloseRequested))?
+
+    // X11 ConfigureNotify (22) and ClientMessage (33)
+    let x_resize = x11_event_to_window_event(22, 1024, 768, 0)
+    assert_eq(x_resize, Option.Some(WindowEvent.Resized(PhysicalSize.new(1024, 768))))?
+    let x_close = x11_event_to_window_event(33, 0, 0, 0)
+    assert_eq(x_close, Option.Some(WindowEvent.CloseRequested))?
+
+    // Wayland pointer buttons and scroll axis
+    assert_eq(wayland_button_to_mouse_button(0x110), MouseButton.Left)?
+    assert_eq(wayland_button_to_mouse_button(0x111), MouseButton.Right)?
+    assert_eq(wayland_axis_to_scroll_delta(0, -15.0), ScrollDelta.PixelDelta { x: 0.0, y: -15.0 })?
+
+    // Cocoa NSEventModifierFlags (Shift + Command)
+    let cocoa_mods = cocoa_modifier_flags_to_modifiers((1 << 17) | (1 << 20))
+    assert(cocoa_mods.shift)?
+    assert(cocoa_mods.super_key)?
+    assert(!cocoa_mods.ctrl)?
+}
+
+test "native Win32 hidden window lifecycle on Windows" {
+    if os != Os.Windows {
+        return Result.Ok(())
+    }
+    let mut el = EventLoop.with_backend(BackendKind.Win32)
+    let id = el.create_window(WindowConfig.new("Hidden Win32 Test", 320.0, 240.0).with_visible(false))?
+    match el.window_mut(id) {
+        Option.Some(w) => {
+            match w.raw_window_handle() {
+                RawWindowHandle.Win32 { hwnd, hinstance: _ } => assert(hwnd != 0)?,
+                _ => assert(false)?,
+            }
+            w.set_title("Renamed Win32 Test")
+            w.set_inner_size(PhysicalSize.new(400, 300))
+            let _ = w.drain_events()
+            w.close()
+            assert(w.is_closed())?
+        }
+        Option.None => assert(false)?,
+    }
+}

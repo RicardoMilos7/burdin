@@ -1,0 +1,537 @@
+use std.env
+use std.target.{Os, os}
+
+use backend_cocoa.{
+    cocoa_cursor_selector,
+    cocoa_keycode_to_keycode,
+    cocoa_modifier_flags_to_modifiers,
+    is_cocoa_available,
+}
+use backend_wayland.{
+    is_wayland_available,
+    wayland_axis_to_scroll_delta,
+    wayland_button_to_mouse_button,
+    wayland_cursor_shape,
+    wayland_scancode_to_keycode,
+}
+use backend_win32.{
+    create_native_window,
+    decode_utf16_units,
+    destroy_native_window,
+    dpi_to_scale_factor,
+    encode_utf16_z,
+    poll_native_events,
+    set_native_cursor,
+    set_native_cursor_grab,
+    set_native_cursor_visible,
+    set_native_size,
+    set_native_title,
+    set_native_visible,
+    win32_cursor_id,
+    win32_message_to_event,
+    win32_vk_to_keycode,
+}
+use backend_x11.{is_x11_available, x11_cursor_name, x11_event_to_window_event, x11_keysym_to_keycode}
+use clipboard.{Clipboard, ClipboardContent, MemoryClipboard}
+use events.{
+    DragDropEvent,
+    GamepadAxis,
+    GamepadButton,
+    GamepadEvent,
+    GamepadId,
+    ImeEvent,
+    KeyCode,
+    KeyEvent,
+    KeyState,
+    Modifiers,
+    MouseButton,
+    ScrollDelta,
+    TouchEvent,
+    TouchPhase,
+    WindowEvent,
+}
+use types.{
+    BackendKind,
+    CursorGrabMode,
+    CursorIcon,
+    FullscreenMode,
+    LogicalPosition,
+    LogicalSize,
+    PhysicalPosition,
+    PhysicalSize,
+    RawDisplayHandle,
+    RawWindowHandle,
+    VideoMode,
+    WindowConfig,
+    WindowError,
+    WindowId,
+}
+
+/// Detects the default windowing backend for the current host and session environment.
+fn detect_backend(): BackendKind {
+    if os == Os.Windows {
+        return BackendKind.Win32
+    }
+    if os == Os.MacOs {
+        return BackendKind.Cocoa
+    }
+    if os == Os.Linux {
+        match env.get("WAYLAND_DISPLAY") {
+            Option.Some(v) => {
+                if !v.is_empty() {
+                    return BackendKind.Wayland
+                }
+            }
+            Option.None => {}
+        }
+        match env.get("DISPLAY") {
+            Option.Some(v) => {
+                if !v.is_empty() {
+                    return BackendKind.X11
+                }
+            }
+            Option.None => {}
+        }
+    }
+    BackendKind.Headless
+}
+
+/// An event paired with the window it originated from.
+struct TargetedEvent : Clone, Eq, Debug {
+    window_id: WindowId,
+    event: WindowEvent,
+}
+
+/// Cross-platform window handle with state, cursor/IME control, raw GPU handle, and event queue.
+struct Window : Debug {
+    id: WindowId,
+    backend: BackendKind,
+    title: String,
+    inner_size: PhysicalSize,
+    min_size: Option<LogicalSize>,
+    max_size: Option<LogicalSize>,
+    position: PhysicalPosition,
+    scale_factor: f64,
+    resizable: bool,
+    decorations: bool,
+    transparent: bool,
+    visible: bool,
+    focused: bool,
+    maximized: bool,
+    always_on_top: bool,
+    fullscreen: FullscreenMode,
+    cursor_icon: CursorIcon,
+    cursor_visible: bool,
+    cursor_grab: CursorGrabMode,
+    ime_allowed: bool,
+    closed: bool,
+    raw_handle: RawWindowHandle,
+    raw_display: RawDisplayHandle,
+    events: List<WindowEvent>,
+}
+
+Window {
+    priv fn from_config(id: WindowId, backend: BackendKind, config: WindowConfig): Result<Window, WindowError> {
+        let scale = if config.scale_factor > 0.0 { config.scale_factor } else { 1.0 }
+        let phys_size = config.size.to_physical(scale)
+        let phys_pos = match config.position {
+            Option.Some(p) => p.to_physical(scale),
+            Option.None => PhysicalPosition.new(0, 0),
+        }
+        let raw_handle = match backend {
+            BackendKind.Win32 => {
+                if os == Os.Windows {
+                    create_native_window(
+                        config.title.as_str(),
+                        phys_size.width,
+                        phys_size.height,
+                        config.visible,
+                        config.resizable,
+                        config.decorations,
+                    )?
+                } else {
+                    RawWindowHandle.Win32 { hwnd: id.as_u64(), hinstance: 0 }
+                }
+            }
+            BackendKind.Cocoa => RawWindowHandle.AppKit { ns_window: id.as_u64(), ns_view: id.as_u64() },
+            BackendKind.Wayland => RawWindowHandle.Wayland { display: 0, surface: id.as_u64() },
+            BackendKind.X11 => RawWindowHandle.Xlib { display: 0, window: id.as_u64(), visual_id: 0 },
+            BackendKind.Headless => RawWindowHandle.Headless { id: id.as_u64() },
+        }
+        let raw_display = match backend {
+            BackendKind.Win32 => RawDisplayHandle.Windows,
+            BackendKind.Cocoa => RawDisplayHandle.AppKit,
+            BackendKind.Wayland => RawDisplayHandle.Wayland { display: 0 },
+            BackendKind.X11 => RawDisplayHandle.Xlib { display: 0, screen: 0 },
+            BackendKind.Headless => RawDisplayHandle.Headless,
+        }
+        Result.Ok(Window {
+            id: id,
+            backend: backend,
+            title: config.title,
+            inner_size: phys_size,
+            min_size: config.min_size,
+            max_size: config.max_size,
+            position: phys_pos,
+            scale_factor: scale,
+            resizable: config.resizable,
+            decorations: config.decorations,
+            transparent: config.transparent,
+            visible: config.visible,
+            focused: config.visible,
+            maximized: config.maximized,
+            always_on_top: config.always_on_top,
+            fullscreen: config.fullscreen,
+            cursor_icon: CursorIcon.Default,
+            cursor_visible: true,
+            cursor_grab: CursorGrabMode.None,
+            ime_allowed: false,
+            closed: false,
+            raw_handle: raw_handle,
+            raw_display: raw_display,
+            events: List<WindowEvent>.new(),
+        })
+    }
+
+    priv fn native_hwnd(&self): u64 {
+        match self.raw_handle {
+            RawWindowHandle.Win32 { hwnd, hinstance: _ } => hwnd,
+            _ => 0,
+        }
+    }
+
+    fn id(&self): WindowId {
+        self.id
+    }
+
+    fn backend(&self): BackendKind {
+        self.backend
+    }
+
+    fn title(&self): str {
+        self.title.as_str()
+    }
+
+    fn set_title(&mut self, title: str) {
+        self.title = title.to_string()
+        if self.backend == BackendKind.Win32 && os == Os.Windows {
+            set_native_title(self.native_hwnd(), title)
+        }
+    }
+
+    fn inner_size(&self): PhysicalSize {
+        self.inner_size
+    }
+
+    fn logical_size(&self): LogicalSize {
+        self.inner_size.to_logical(self.scale_factor)
+    }
+
+    fn set_inner_size(&mut self, size: PhysicalSize) {
+        let clamped = self.clamp_physical_size(size)
+        if clamped != self.inner_size {
+            self.inner_size = clamped
+            if self.backend == BackendKind.Win32 && os == Os.Windows {
+                set_native_size(self.native_hwnd(), clamped.width, clamped.height)
+            }
+            self.events.push(WindowEvent.Resized(clamped))
+        }
+    }
+
+    fn set_logical_size(&mut self, size: LogicalSize) {
+        let phys = size.to_physical(self.scale_factor)
+        self.set_inner_size(phys)
+    }
+
+    priv fn clamp_physical_size(&self, size: PhysicalSize): PhysicalSize {
+        let mut w = size.width
+        let mut h = size.height
+        match self.min_size {
+            Option.Some(min_l) => {
+                let min_p = min_l.to_physical(self.scale_factor)
+                if w < min_p.width {
+                    w = min_p.width
+                }
+                if h < min_p.height {
+                    h = min_p.height
+                }
+            }
+            Option.None => {}
+        }
+        match self.max_size {
+            Option.Some(max_l) => {
+                let max_p = max_l.to_physical(self.scale_factor)
+                if w > max_p.width {
+                    w = max_p.width
+                }
+                if h > max_p.height {
+                    h = max_p.height
+                }
+            }
+            Option.None => {}
+        }
+        PhysicalSize.new(w, h)
+    }
+
+    fn position(&self): PhysicalPosition {
+        self.position
+    }
+
+    fn set_position(&mut self, position: PhysicalPosition) {
+        if position != self.position {
+            self.position = position
+            self.events.push(WindowEvent.Moved(position))
+        }
+    }
+
+    fn scale_factor(&self): f64 {
+        self.scale_factor
+    }
+
+    fn set_scale_factor(&mut self, scale_factor: f64) {
+        if scale_factor <= 0.0 || scale_factor == self.scale_factor {
+            return
+        }
+        let logical = self.logical_size()
+        self.scale_factor = scale_factor
+        let new_phys = logical.to_physical(scale_factor)
+        self.inner_size = new_phys
+        self.events.push(WindowEvent.ScaleFactorChanged {
+            scale_factor: scale_factor,
+            new_inner_size: new_phys,
+        })
+    }
+
+    fn fullscreen(&self): FullscreenMode {
+        self.fullscreen
+    }
+
+    fn set_fullscreen(&mut self, mode: FullscreenMode) {
+        self.fullscreen = mode
+    }
+
+    fn cursor_icon(&self): CursorIcon {
+        self.cursor_icon
+    }
+
+    fn set_cursor_icon(&mut self, icon: CursorIcon) {
+        self.cursor_icon = icon
+        if self.backend == BackendKind.Win32 && os == Os.Windows {
+            set_native_cursor(icon)
+        }
+    }
+
+    fn cursor_visible(&self): bool {
+        self.cursor_visible
+    }
+
+    fn set_cursor_visible(&mut self, visible: bool) {
+        self.cursor_visible = visible
+        if self.backend == BackendKind.Win32 && os == Os.Windows {
+            set_native_cursor_visible(visible)
+        }
+    }
+
+    fn cursor_grab(&self): CursorGrabMode {
+        self.cursor_grab
+    }
+
+    fn set_cursor_grab(&mut self, mode: CursorGrabMode) {
+        self.cursor_grab = mode
+        if self.backend == BackendKind.Win32 && os == Os.Windows {
+            set_native_cursor_grab(self.native_hwnd(), mode)
+        }
+    }
+
+    fn ime_allowed(&self): bool {
+        self.ime_allowed
+    }
+
+    fn set_ime_allowed(&mut self, allowed: bool) {
+        if allowed != self.ime_allowed {
+            self.ime_allowed = allowed
+            if allowed {
+                self.events.push(WindowEvent.Ime(ImeEvent.Enabled))
+            } else {
+                self.events.push(WindowEvent.Ime(ImeEvent.Disabled))
+            }
+        }
+    }
+
+    fn is_focused(&self): bool {
+        self.focused
+    }
+
+    fn set_focused(&mut self, focused: bool) {
+        if focused != self.focused {
+            self.focused = focused
+            self.events.push(WindowEvent.Focused(focused))
+        }
+    }
+
+    fn is_visible(&self): bool {
+        self.visible
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        self.visible = visible
+        if self.backend == BackendKind.Win32 && os == Os.Windows {
+            set_native_visible(self.native_hwnd(), visible)
+        }
+    }
+
+    fn is_maximized(&self): bool {
+        self.maximized
+    }
+
+    fn set_maximized(&mut self, maximized: bool) {
+        self.maximized = maximized
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn close(&mut self) {
+        if !self.closed {
+            self.closed = true
+            if self.backend == BackendKind.Win32 && os == Os.Windows {
+                destroy_native_window(self.native_hwnd())
+            }
+            self.events.push(WindowEvent.CloseRequested)
+            self.events.push(WindowEvent.Destroyed)
+        }
+    }
+
+    fn request_redraw(&mut self) {
+        if !self.closed {
+            self.events.push(WindowEvent.RedrawRequested)
+        }
+    }
+
+    fn raw_window_handle(&self): RawWindowHandle {
+        self.raw_handle
+    }
+
+    fn raw_display_handle(&self): RawDisplayHandle {
+        self.raw_display
+    }
+
+    /// Injects a synthetic event into the window's queue (for headless testing and UI harnesses).
+    fn push_event(&mut self, event: WindowEvent) {
+        self.events.push(event)
+    }
+
+    fn pending_event_count(&self): usize {
+        self.events.len()
+    }
+
+    fn drain_events(&mut self): List<WindowEvent> {
+        if self.backend == BackendKind.Win32 && os == Os.Windows && !self.closed {
+            let native_events = poll_native_events(self.native_hwnd())
+            for nev in native_events.iter() {
+                self.events.push(nev.clone())
+            }
+        }
+        let mut out = List<WindowEvent>.new()
+        for ev in self.events.iter() {
+            out.push(ev.clone())
+        }
+        self.events.clear()
+        out
+    }
+}
+
+/// Manages windows, input event delivery, and clipboard access for an application.
+struct EventLoop {
+    backend: BackendKind,
+    next_id: u64,
+    windows: List<Window>,
+    clipboard: Clipboard,
+}
+
+EventLoop {
+    fn new(): EventLoop {
+        EventLoop.with_backend(detect_backend())
+    }
+
+    fn headless(): EventLoop {
+        EventLoop.with_backend(BackendKind.Headless)
+    }
+
+    fn with_backend(backend: BackendKind): EventLoop {
+        EventLoop {
+            backend: backend,
+            next_id: 1,
+            windows: List<Window>.new(),
+            clipboard: Clipboard.new(backend),
+        }
+    }
+
+    fn backend(&self): BackendKind {
+        self.backend
+    }
+
+    fn create_window(&mut self, config: WindowConfig): Result<WindowId, WindowError> {
+        if config.size.width <= 0.0 || config.size.height <= 0.0 {
+            return Result.Err(WindowError.CreationFailed("window dimensions must be positive".to_string()))
+        }
+        let id = WindowId.new(self.next_id)
+        self.next_id = self.next_id + 1
+        let win = Window.from_config(id, self.backend, config)?
+        self.windows.push(win)
+        Result.Ok(id)
+    }
+
+    fn window_count(&self): usize {
+        self.windows.len()
+    }
+
+    fn window(&self, id: WindowId): Option<&Window> {
+        let mut i: usize = 0
+        while i < self.windows.len() {
+            if self.windows[i].id == id {
+                return Option.Some(&self.windows[i])
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    fn window_mut(&mut self, id: WindowId): Option<&mut Window> {
+        let mut i: usize = 0
+        while i < self.windows.len() {
+            if self.windows[i].id == id {
+                return Option.Some(&mut self.windows[i])
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    fn clipboard(&self): &Clipboard {
+        &self.clipboard
+    }
+
+    fn clipboard_mut(&mut self): &mut Clipboard {
+        &mut self.clipboard
+    }
+
+    /// Drains pending events from all open windows in creation order.
+    fn poll_events(&mut self): List<TargetedEvent> {
+        let mut out = List<TargetedEvent>.new()
+        let mut i: usize = 0
+        while i < self.windows.len() {
+            let wid = self.windows[i].id
+            let drained = self.windows[i].drain_events()
+            for ev in drained.iter() {
+                out.push(TargetedEvent {
+                    window_id: wid,
+                    event: ev.clone(),
+                })
+            }
+            i = i + 1
+        }
+        out
+    }
+}

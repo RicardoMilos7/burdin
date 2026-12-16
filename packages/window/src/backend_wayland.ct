@@ -1,0 +1,183 @@
+use std.target.{Os, os}
+
+use events.{KeyCode, MouseButton, ScrollDelta}
+use types.{CursorIcon, RawDisplayHandle, RawWindowHandle}
+
+// Wayland backend: Linux evdev scancode translation, cursor shapes, and wl_surface raw handles.
+
+/// Translates a Linux `evdev` key scancode (`KEY_*` from `linux/input-event-codes.h`) to a `KeyCode`.
+fn wayland_scancode_to_keycode(scancode: u32): KeyCode {
+    match scancode {
+        30 => KeyCode.KeyA,
+        48 => KeyCode.KeyB,
+        46 => KeyCode.KeyC,
+        32 => KeyCode.KeyD,
+        18 => KeyCode.KeyE,
+        33 => KeyCode.KeyF,
+        34 => KeyCode.KeyG,
+        35 => KeyCode.KeyH,
+        23 => KeyCode.KeyI,
+        36 => KeyCode.KeyJ,
+        37 => KeyCode.KeyK,
+        38 => KeyCode.KeyL,
+        50 => KeyCode.KeyM,
+        49 => KeyCode.KeyN,
+        24 => KeyCode.KeyO,
+        25 => KeyCode.KeyP,
+        16 => KeyCode.KeyQ,
+        19 => KeyCode.KeyR,
+        31 => KeyCode.KeyS,
+        20 => KeyCode.KeyT,
+        22 => KeyCode.KeyU,
+        47 => KeyCode.KeyV,
+        17 => KeyCode.KeyW,
+        45 => KeyCode.KeyX,
+        21 => KeyCode.KeyY,
+        44 => KeyCode.KeyZ,
+        11 => KeyCode.Digit0,
+        2 => KeyCode.Digit1,
+        3 => KeyCode.Digit2,
+        4 => KeyCode.Digit3,
+        5 => KeyCode.Digit4,
+        6 => KeyCode.Digit5,
+        7 => KeyCode.Digit6,
+        8 => KeyCode.Digit7,
+        9 => KeyCode.Digit8,
+        10 => KeyCode.Digit9,
+        59 => KeyCode.F1,
+        60 => KeyCode.F2,
+        61 => KeyCode.F3,
+        62 => KeyCode.F4,
+        63 => KeyCode.F5,
+        64 => KeyCode.F6,
+        65 => KeyCode.F7,
+        66 => KeyCode.F8,
+        67 => KeyCode.F9,
+        68 => KeyCode.F10,
+        87 => KeyCode.F11,
+        88 => KeyCode.F12,
+        28 => KeyCode.Enter,
+        1 => KeyCode.Escape,
+        14 => KeyCode.Backspace,
+        15 => KeyCode.Tab,
+        57 => KeyCode.Space,
+        12 => KeyCode.Minus,
+        13 => KeyCode.Equal,
+        26 => KeyCode.BracketLeft,
+        27 => KeyCode.BracketRight,
+        43 => KeyCode.Backslash,
+        39 => KeyCode.Semicolon,
+        40 => KeyCode.Quote,
+        41 => KeyCode.Backquote,
+        51 => KeyCode.Comma,
+        52 => KeyCode.Period,
+        53 => KeyCode.Slash,
+        103 => KeyCode.ArrowUp,
+        108 => KeyCode.ArrowDown,
+        105 => KeyCode.ArrowLeft,
+        106 => KeyCode.ArrowRight,
+        102 => KeyCode.Home,
+        107 => KeyCode.End,
+        104 => KeyCode.PageUp,
+        109 => KeyCode.PageDown,
+        110 => KeyCode.Insert,
+        111 => KeyCode.Delete,
+        42 => KeyCode.ShiftLeft,
+        54 => KeyCode.ShiftRight,
+        29 => KeyCode.ControlLeft,
+        97 => KeyCode.ControlRight,
+        56 => KeyCode.AltLeft,
+        100 => KeyCode.AltRight,
+        125 => KeyCode.SuperLeft,
+        126 => KeyCode.SuperRight,
+        58 => KeyCode.CapsLock,
+        69 => KeyCode.NumLock,
+        70 => KeyCode.ScrollLock,
+        99 => KeyCode.PrintScreen,
+        119 => KeyCode.Pause,
+        _ => KeyCode.Unknown(scancode),
+    }
+}
+
+/// Maps a `CursorIcon` to the `wp_cursor_shape_device_v1` protocol shape name.
+fn wayland_cursor_shape(icon: CursorIcon): str {
+    match icon {
+        CursorIcon.Default => "default",
+        CursorIcon.Pointer => "pointer",
+        CursorIcon.Text => "text",
+        CursorIcon.Crosshair => "crosshair",
+        CursorIcon.Move => "move",
+        CursorIcon.NotAllowed => "not_allowed",
+        CursorIcon.Wait => "wait",
+        CursorIcon.Progress => "progress",
+        CursorIcon.Grab => "grab",
+        CursorIcon.Grabbing => "grabbing",
+        CursorIcon.ResizeN => "n_resize",
+        CursorIcon.ResizeS => "s_resize",
+        CursorIcon.ResizeE => "e_resize",
+        CursorIcon.ResizeW => "w_resize",
+        CursorIcon.ResizeNE => "ne_resize",
+        CursorIcon.ResizeNW => "nw_resize",
+        CursorIcon.ResizeSE => "se_resize",
+        CursorIcon.ResizeSW => "sw_resize",
+        CursorIcon.ResizeNS => "ns_resize",
+        CursorIcon.ResizeEW => "ew_resize",
+        CursorIcon.ZoomIn => "zoom_in",
+        CursorIcon.ZoomOut => "zoom_out",
+    }
+}
+
+/// Builds a `RawWindowHandle.Wayland` from raw `wl_display*` and `wl_surface*` pointers.
+fn raw_handle(display: u64, surface: u64): RawWindowHandle {
+    RawWindowHandle.Wayland {
+        display: display,
+        surface: surface,
+    }
+}
+
+/// Builds a `RawDisplayHandle.Wayland`.
+fn raw_display_handle(display: u64): RawDisplayHandle {
+    RawDisplayHandle.Wayland { display: display }
+}
+
+/// Translates a Linux `input-event-codes.h` pointer button (`BTN_*`) to a `MouseButton`.
+fn wayland_button_to_mouse_button(linux_btn: u32): MouseButton {
+    match linux_btn {
+        0x110 => MouseButton.Left,
+        0x111 => MouseButton.Right,
+        0x112 => MouseButton.Middle,
+        0x113 => MouseButton.Back,
+        0x114 => MouseButton.Forward,
+        _ => MouseButton.Other(linux_btn as u16),
+    }
+}
+
+/// Converts a Wayland `wl_pointer.axis` event (`axis`: 0 = vertical, 1 = horizontal) into a `ScrollDelta`.
+fn wayland_axis_to_scroll_delta(axis: u32, value: f64): ScrollDelta {
+    if axis == 0 {
+        ScrollDelta.PixelDelta { x: 0.0, y: value }
+    } else {
+        ScrollDelta.PixelDelta { x: value, y: 0.0 }
+    }
+}
+
+extern "C" {
+    fn dlopen(filename: CPtr<u8>, flags: i32): CPtr<u8>
+    fn dlclose(handle: CPtr<u8>): i32
+}
+
+/// Returns `true` if `libwayland-client.so.0` can be loaded at runtime on Linux.
+fn is_wayland_available(): bool {
+    if os != Os.Linux {
+        return false
+    }
+    let bytes = "libwayland-client.so.0\0".as_bytes()
+    unsafe {
+        let handle = dlopen((&bytes[0]) as CPtr<u8>, 1)
+        if handle == (0 as CPtr<u8>) {
+            return false
+        }
+        dlclose(handle)
+        true
+    }
+}

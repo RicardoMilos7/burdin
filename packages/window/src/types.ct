@@ -1,0 +1,342 @@
+// Core geometry, configuration, cursor, error, and raw handle types for windowing.
+
+/// Unique identifier for a window within an event loop.
+struct WindowId : Copy, Clone, Eq, Hash, Debug {
+    raw: u64,
+}
+
+WindowId {
+    fn new(raw: u64): WindowId {
+        WindowId { raw: raw }
+    }
+
+    fn as_u64(&self): u64 {
+        self.raw
+    }
+}
+
+/// Size in physical pixels (device pixels).
+struct PhysicalSize : Copy, Clone, Eq, Debug {
+    width: u32,
+    height: u32,
+}
+
+PhysicalSize {
+    fn new(width: u32, height: u32): PhysicalSize {
+        PhysicalSize { width: width, height: height }
+    }
+
+    fn to_logical(&self, scale_factor: f64): LogicalSize {
+        let s = if scale_factor > 0.0 { scale_factor } else { 1.0 }
+        LogicalSize {
+            width: (self.width as f64) / s,
+            height: (self.height as f64) / s,
+        }
+    }
+}
+
+/// Size in logical points (device-independent pixels).
+struct LogicalSize : Copy, Clone, Eq, Debug {
+    width: f64,
+    height: f64,
+}
+
+LogicalSize {
+    fn new(width: f64, height: f64): LogicalSize {
+        LogicalSize { width: width, height: height }
+    }
+
+    fn to_physical(&self, scale_factor: f64): PhysicalSize {
+        let s = if scale_factor > 0.0 { scale_factor } else { 1.0 }
+        let w = self.width * s
+        let h = self.height * s
+        PhysicalSize {
+            width: if w > 0.0 { (w + 0.5) as u32 } else { 0 },
+            height: if h > 0.0 { (h + 0.5) as u32 } else { 0 },
+        }
+    }
+}
+
+/// Position in physical pixels relative to the top-left of the screen or client area.
+struct PhysicalPosition : Copy, Clone, Eq, Debug {
+    x: i32,
+    y: i32,
+}
+
+PhysicalPosition {
+    fn new(x: i32, y: i32): PhysicalPosition {
+        PhysicalPosition { x: x, y: y }
+    }
+
+    fn to_logical(&self, scale_factor: f64): LogicalPosition {
+        let s = if scale_factor > 0.0 { scale_factor } else { 1.0 }
+        LogicalPosition {
+            x: (self.x as f64) / s,
+            y: (self.y as f64) / s,
+        }
+    }
+}
+
+/// Position in logical points.
+struct LogicalPosition : Copy, Clone, Eq, Debug {
+    x: f64,
+    y: f64,
+}
+
+LogicalPosition {
+    fn new(x: f64, y: f64): LogicalPosition {
+        LogicalPosition { x: x, y: y }
+    }
+
+    fn to_physical(&self, scale_factor: f64): PhysicalPosition {
+        let s = if scale_factor > 0.0 { scale_factor } else { 1.0 }
+        let px = self.x * s
+        let py = self.y * s
+        let ix = if px >= 0.0 { (px + 0.5) as i32 } else { (px - 0.5) as i32 }
+        let iy = if py >= 0.0 { (py + 0.5) as i32 } else { (py - 0.5) as i32 }
+        PhysicalPosition { x: ix, y: iy }
+    }
+}
+
+/// Display video mode for exclusive fullscreen.
+struct VideoMode : Copy, Clone, Eq, Debug {
+    width: u32,
+    height: u32,
+    refresh_rate_millihertz: u32,
+    bit_depth: u16,
+}
+
+VideoMode {
+    fn new(width: u32, height: u32, refresh_rate_millihertz: u32, bit_depth: u16): VideoMode {
+        VideoMode {
+            width: width,
+            height: height,
+            refresh_rate_millihertz: refresh_rate_millihertz,
+            bit_depth: bit_depth,
+        }
+    }
+}
+
+/// Fullscreen mode for a window.
+enum FullscreenMode : Copy, Clone, Eq, Debug {
+    None,
+    Borderless,
+    Exclusive(VideoMode),
+}
+
+/// Standard system cursor icons.
+enum CursorIcon : Copy, Clone, Eq, Debug {
+    Default,
+    Pointer,
+    Text,
+    Crosshair,
+    Move,
+    NotAllowed,
+    Wait,
+    Progress,
+    Grab,
+    Grabbing,
+    ResizeN,
+    ResizeS,
+    ResizeE,
+    ResizeW,
+    ResizeNE,
+    ResizeNW,
+    ResizeSE,
+    ResizeSW,
+    ResizeNS,
+    ResizeEW,
+    ZoomIn,
+    ZoomOut,
+}
+
+/// Cursor confinement / pointer-lock mode.
+enum CursorGrabMode : Copy, Clone, Eq, Debug {
+    None,
+    Confined,
+    Locked,
+}
+
+/// Windowing backend selection.
+enum BackendKind : Copy, Clone, Eq, Debug {
+    Win32,
+    Cocoa,
+    Wayland,
+    X11,
+    Headless,
+}
+
+/// Configuration for creating a new window.
+struct WindowConfig : Clone, Debug {
+    title: String,
+    size: LogicalSize,
+    min_size: Option<LogicalSize>,
+    max_size: Option<LogicalSize>,
+    position: Option<LogicalPosition>,
+    resizable: bool,
+    decorations: bool,
+    transparent: bool,
+    visible: bool,
+    fullscreen: FullscreenMode,
+    maximized: bool,
+    always_on_top: bool,
+    scale_factor: f64,
+}
+
+WindowConfig {
+    fn new(title: str, width: f64, height: f64): WindowConfig {
+        WindowConfig {
+            title: title.to_string(),
+            size: LogicalSize.new(width, height),
+            min_size: Option.None,
+            max_size: Option.None,
+            position: Option.None,
+            resizable: true,
+            decorations: true,
+            transparent: false,
+            visible: true,
+            fullscreen: FullscreenMode.None,
+            maximized: false,
+            always_on_top: false,
+            scale_factor: 1.0,
+        }
+    }
+
+    fn with_min_size(self, width: f64, height: f64): WindowConfig {
+        let mut cfg = self
+        cfg.min_size = Option.Some(LogicalSize.new(width, height))
+        cfg
+    }
+
+    fn with_max_size(self, width: f64, height: f64): WindowConfig {
+        let mut cfg = self
+        cfg.max_size = Option.Some(LogicalSize.new(width, height))
+        cfg
+    }
+
+    fn with_position(self, x: f64, y: f64): WindowConfig {
+        let mut cfg = self
+        cfg.position = Option.Some(LogicalPosition.new(x, y))
+        cfg
+    }
+
+    fn with_resizable(self, resizable: bool): WindowConfig {
+        let mut cfg = self
+        cfg.resizable = resizable
+        cfg
+    }
+
+    fn with_decorations(self, decorations: bool): WindowConfig {
+        let mut cfg = self
+        cfg.decorations = decorations
+        cfg
+    }
+
+    fn with_transparent(self, transparent: bool): WindowConfig {
+        let mut cfg = self
+        cfg.transparent = transparent
+        cfg
+    }
+
+    fn with_visible(self, visible: bool): WindowConfig {
+        let mut cfg = self
+        cfg.visible = visible
+        cfg
+    }
+
+    fn with_fullscreen(self, mode: FullscreenMode): WindowConfig {
+        let mut cfg = self
+        cfg.fullscreen = mode
+        cfg
+    }
+
+    fn with_maximized(self, maximized: bool): WindowConfig {
+        let mut cfg = self
+        cfg.maximized = maximized
+        cfg
+    }
+
+    fn with_always_on_top(self, always_on_top: bool): WindowConfig {
+        let mut cfg = self
+        cfg.always_on_top = always_on_top
+        cfg
+    }
+
+    fn with_scale_factor(self, scale_factor: f64): WindowConfig {
+        let mut cfg = self
+        cfg.scale_factor = if scale_factor > 0.0 { scale_factor } else { 1.0 }
+        cfg
+    }
+}
+
+/// Platform-native window handle for creating GPU surfaces (Vulkan, Metal, DX12, OpenGL, WebGPU).
+enum RawWindowHandle : Copy, Clone, Eq, Debug {
+    Win32 {
+        hwnd: u64,
+        hinstance: u64,
+    },
+    AppKit {
+        ns_window: u64,
+        ns_view: u64,
+    },
+    Wayland {
+        display: u64,
+        surface: u64,
+    },
+    Xlib {
+        display: u64,
+        window: u64,
+        visual_id: u64,
+    },
+    Xcb {
+        connection: u64,
+        window: u32,
+        visual_id: u32,
+    },
+    Headless {
+        id: u64,
+    },
+}
+
+/// Platform-native display connection handle for creating GPU surfaces.
+enum RawDisplayHandle : Copy, Clone, Eq, Debug {
+    Windows,
+    AppKit,
+    Wayland {
+        display: u64,
+    },
+    Xlib {
+        display: u64,
+        screen: i32,
+    },
+    Xcb {
+        connection: u64,
+        screen: i32,
+    },
+    Headless,
+}
+
+/// Errors returned by windowing and clipboard operations.
+enum WindowError : Clone, Eq, Debug {
+    CreationFailed(String),
+    UnsupportedPlatform(String),
+    BackendError(String),
+    ClipboardError(String),
+    InvalidHandle,
+    Closed,
+}
+
+WindowError : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match *self {
+            WindowError.CreationFailed(msg) => f.write_str(format("window creation failed: {}", msg).as_str()),
+            WindowError.UnsupportedPlatform(msg) => f.write_str(format("unsupported platform: {}", msg).as_str()),
+            WindowError.BackendError(msg) => f.write_str(format("window backend error: {}", msg).as_str()),
+            WindowError.ClipboardError(msg) => f.write_str(format("clipboard error: {}", msg).as_str()),
+            WindowError.InvalidHandle => f.write_str("invalid window handle"),
+            WindowError.Closed => f.write_str("window is closed"),
+        }
+    }
+}
+
+WindowError : Error {}
