@@ -132,3 +132,103 @@ fn a_syntax_error_reports_and_still_checks_the_other_modules() {
     assert_eq!(render(&db, &analysis), "");
     assert_eq!(checked(&db), ["math.add"]);
 }
+
+/// The memory checks of the functions the last analysis checked from scratch that the fixture wrote, sorted.
+fn memory_checked(db: &Db) -> Vec<String> {
+    let mut names: Vec<String> = db.stats().memory_checked.iter().filter(|n| !n.starts_with("std.")).cloned().collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_body_edit_runs_the_memory_checks_of_that_body_only() {
+    let mut db = open();
+    db.analyze().unwrap();
+    assert!(memory_checked(&db).contains(&"main.main".to_string()), "{:?}", memory_checked(&db));
+    db.set_file("math.ct", &replace(MATH, "a + b", "a + b + 0"));
+    let analysis = db.analyze().unwrap();
+    assert_eq!(render(&db, &analysis), "");
+    assert_eq!(memory_checked(&db), ["math.add"]);
+    assert!(db.stats().memory_reused > 5, "{}", db.stats().memory_reused);
+    // Nothing changed since: every body's checks are reused.
+    db.analyze().unwrap();
+    assert!(db.stats().memory_checked.is_empty(), "{:?}", db.stats().memory_checked);
+}
+
+/// `first` returns a view of its first argument; the edit makes it return the second, which `keep` takes from a
+/// local of an inner block.
+const ORIGINS: &str = "fn first(a: &i32, b: &i32): &i32 {
+    a
+}
+
+fn keep(): i32 {
+    let x = 1
+    let r = {
+        let y = 2
+        first(&x, &y)
+    }
+    *r
+}
+
+fn main() {
+    let v = keep()
+}
+";
+
+#[test]
+fn a_callee_whose_return_origin_changes_rechecks_its_unchanged_callers() {
+    let mut db = standalone(&[("main.ct", ORIGINS)]);
+    let analysis = db.analyze().unwrap();
+    assert_eq!(render(&db, &analysis), "");
+    let edited = replace(ORIGINS, "    a\n", "    b\n");
+    db.set_file("main.ct", &edited);
+    let analysis = db.analyze().unwrap();
+    // Only `first`'s body changed, but `keep` reads its summary, which did: `keep` is checked again and reports.
+    assert_eq!(checked(&db), ["main.first"]);
+    assert_eq!(memory_checked(&db), ["main.first", "main.keep"]);
+    let report = render(&db, &analysis);
+    assert!(report.contains("E0123"), "{report}");
+    let fresh_db = standalone(&[("main.ct", &edited)]);
+    assert_eq!(report, render(&fresh_db, &fresh(&edited)));
+    // And back: the error goes away with the change that made it.
+    db.set_file("main.ct", ORIGINS);
+    let analysis = db.analyze().unwrap();
+    assert_eq!(render(&db, &analysis), "");
+}
+
+/// The analysis of a fresh database of one file.
+fn fresh(text: &str) -> carrot_query::Analysis {
+    standalone(&[("main.ct", text)]).analyze().unwrap()
+}
+
+#[test]
+fn a_memory_error_in_an_untouched_function_is_reported_again_at_its_new_position() {
+    let text = "fn grow(n: i32): i32 {
+    n + 1
+}
+
+fn lose(): i32 {
+    let s = \"text\".to_string()
+    let t = s
+    s.len() as i32
+}
+
+fn main() {
+    let v = grow(1) + lose()
+}
+";
+    let mut db = Db::from_files(&[("main.ct", text)], carrot_query::Options::default()).unwrap();
+    let analysis = db.analyze().unwrap();
+    let before = render(&db, &analysis);
+    assert!(before.contains("E0100"), "{before}");
+    let edited = replace(text, "n + 1", "let m = n\n    m + 1");
+    db.set_file("main.ct", &edited);
+    let analysis = db.analyze().unwrap();
+    // `lose` moved down a line; its move error comes from the memo, at its new place.
+    assert_eq!(memory_checked(&db), ["main.grow"]);
+    let after = render(&db, &analysis);
+    let mut fresh = Db::from_files(&[("main.ct", edited.as_str())], carrot_query::Options::default()).unwrap();
+    let fresh_analysis = fresh.analyze().unwrap();
+    assert_eq!(after, render(&fresh, &fresh_analysis));
+    assert_ne!(after, before);
+}

@@ -33,6 +33,16 @@ impl Sema<'_> {
         // The closures of the bodies an earlier round froze keep their ids: they come first (`spec/ctlib.md`, CL11).
         let closures = Rc::new(RefCell::new(self.frozen_closures.clone()));
         let mut pass = cache.begin_pass(&self.globals, || self.instance_fingerprint());
+        // Which cache entry each function and closure of this pass comes from ([`crate::BodyKeys`]).
+        let mut fn_keys: HashMap<usize, crate::cache::Fp> = HashMap::default();
+        let mut closure_keys: HashMap<usize, (crate::cache::Fp, usize)> = HashMap::default();
+        let note_closures = |keys: &mut HashMap<usize, (crate::cache::Fp, usize)>, key, from: usize, to: usize| {
+            if let Some(key) = key {
+                (from..to).for_each(|c| {
+                    keys.insert(c, (key, c - from));
+                });
+            }
+        };
         let needs_const_check = (self.clean_consts.iter().enumerate())
             .any(|(i, clean)| clean.is_none() && self.is_std_dep_module(self.const_decls[i].module));
         let std_key = if !needs_const_check || crate::std_cache::is_disabled() {
@@ -96,6 +106,7 @@ impl Sema<'_> {
                     diags,
                 ))
             });
+            note_closures(&mut closure_keys, pass.last, closures_before, closures.borrow().len());
             let Value::Const(c) = value else { unreachable!("a constant produces a constant") };
             if is_std_dep
                 && std_cached.is_none()
@@ -278,9 +289,13 @@ impl Sema<'_> {
                 && cached.opaque_epoch == self.opaque_epoch
                 && (cached.closures.is_empty() || cached.closure_base == sink_len)
             {
+                if let Some(key) = cached.key {
+                    fn_keys.insert(i, key);
+                }
                 if !item.symbolic {
                     if !cached.closures.is_empty() {
                         closures.borrow_mut().extend(cached.closures.iter().cloned());
+                        note_closures(&mut closure_keys, cached.key, sink_len, closures.borrow().len());
                     }
                     demand.replay(&cached.direct_fns, &cached.direct_adts);
                     let borrowed = closures.borrow();
@@ -313,12 +328,19 @@ impl Sema<'_> {
                 ))
             };
             // A declaration that is only found by name has no body to check and nothing to remember.
-            let value = if item.check_body {
+            let (value, key) = if item.check_body {
                 let key = self.item_key(item);
-                cache.run(&mut pass, &self.globals, &key, body_diags, &sink, live)
+                let value = cache.run(&mut pass, &self.globals, &key, body_diags, &sink, live);
+                (value, pass.last)
             } else {
-                live(body_diags)
+                (live(body_diags), None)
             };
+            if let Some(key) = key {
+                fn_keys.insert(i, key);
+                if !item.symbolic {
+                    note_closures(&mut closure_keys, Some(key), sink_len, closures.borrow().len());
+                }
+            }
             let Value::Function(f) = value else { unreachable!("a function produces a function") };
             if self.library && (!body_diags.is_empty() || fn_has_error(&f)) {
                 library_failed.push(i);
@@ -340,6 +362,7 @@ impl Sema<'_> {
                     let added_closures = closures.borrow()[sink_len..].to_vec();
                     let body = crate::session::CleanBody {
                         func: f,
+                        key,
                         closures: added_closures,
                         closure_base: sink_len,
                         opaque_epoch: self.opaque_epoch,
@@ -358,6 +381,7 @@ impl Sema<'_> {
                 {
                     let body = crate::session::CleanBody {
                         func: f,
+                        key,
                         closures: Vec::new(),
                         closure_base: sink_len,
                         opaque_epoch: self.opaque_epoch,
@@ -374,6 +398,7 @@ impl Sema<'_> {
         }
 
         self.library_failed = library_failed;
+        cache.end_pass(&pass, fn_keys, closure_keys);
         let closures = match Rc::try_unwrap(closures) {
             Ok(cell) => cell.into_inner(),
             // Every `FnCx` that received a clone has been dropped by now.

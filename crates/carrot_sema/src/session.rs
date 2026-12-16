@@ -177,6 +177,8 @@ pub(crate) type ConstDeps = (Vec<tir::FuncId>, Vec<(bool, usize)>);
 /// cached across passes of the same `settle` run along with its direct reachability edges for [`DemandWalker`].
 pub(crate) struct CleanBody {
     pub(crate) func: tir::Function,
+    /// The cache entry the body came from or went into, if any ([`crate::BodyKeys`]).
+    pub(crate) key: Option<crate::cache::Fp>,
     pub(crate) closures: Vec<tir::Closure>,
     pub(crate) closure_base: usize,
     pub(crate) opaque_epoch: usize,

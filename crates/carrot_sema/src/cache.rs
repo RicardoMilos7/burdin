@@ -30,6 +30,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Fp(u64, u64);
 
+impl Fp {
+    fn wide(self) -> u128 {
+        (u128::from(self.0) << 64) | u128::from(self.1)
+    }
+}
+
+/// Where the bodies of the last run's program came from (`spec/query.md`, QL3): the cache entry that gave each function
+/// and closure, and a fingerprint of everything around them. The memory checks keep what they found under these, so a
+/// body that comes from the same entry, in a program with the same fingerprint, is not checked again.
+#[derive(Clone, Debug, Default)]
+pub struct BodyKeys {
+    /// The program apart from its bodies: the declarations, the generic instances and the concrete types behind
+    /// `impl Interface` returns, and the registries the bodies filled. `None` when the run did not use the cache.
+    pub program: Option<u128>,
+    /// The entry each function's body came from, by its index in the program.
+    pub functions: HashMap<usize, u128>,
+    /// The entry whose body created each closure, and the closure's place among the ones that body created, by its
+    /// index in the program.
+    pub closures: HashMap<usize, (u128, usize)>,
+}
+
 /// Feeds a value to both halves of a [`Fp`].
 ///
 /// Each half is a folded-multiply hash (the construction of `foldhash` and `rapidhash`) with its own seed. A body edit
@@ -362,6 +383,7 @@ pub struct CheckCache {
     generation: u64,
     stats: CheckStats,
     cancel: Option<Arc<AtomicBool>>,
+    keys: BodyKeys,
 }
 
 impl CheckCache {
@@ -374,6 +396,7 @@ impl CheckCache {
             generation: 0,
             stats: CheckStats::default(),
             cancel: None,
+            keys: BodyKeys::default(),
         }
     }
 
@@ -641,6 +664,10 @@ pub(crate) fn declaration_fingerprint(
 /// The state of one pass over the bodies: the chain fingerprint the next item finds the registries in.
 pub(crate) struct Pass {
     chain: Fp,
+    /// The chain the pass started from.
+    begin: Fp,
+    /// The entry the last item [`CheckCache::run`] checked came from or went into; `None` when it was not stored.
+    pub(crate) last: Option<Fp>,
 }
 
 impl CheckCache {
@@ -650,6 +677,7 @@ impl CheckCache {
     pub(crate) fn begin(&mut self, declarations: impl FnOnce() -> Fp) {
         self.generation += 1;
         self.stats = CheckStats::default();
+        self.keys = BodyKeys::default();
         if !self.enabled {
             return;
         }
@@ -666,12 +694,41 @@ impl CheckCache {
     pub(crate) fn begin_pass(&mut self, globals: &Globals, instances: impl FnOnce() -> Fp) -> Pass {
         self.stats.passes += 1;
         if !self.enabled {
-            return Pass { chain: Fp(0, 0) };
+            return Pass { chain: Fp(0, 0), begin: Fp(0, 0), last: None };
         }
         let mut h = Fingerprinter::new();
         h.fp(registry_fingerprint(globals));
         h.fp(instances());
-        Pass { chain: h.finish_fp() }
+        let chain = h.finish_fp();
+        Pass { chain, begin: chain, last: None }
+    }
+
+    /// Ends a pass over the bodies: `functions` and `closures` say which entry each body came from. The last pass of a
+    /// run is the one whose program is returned, so its record is the one [`CheckCache::body_keys`] gives.
+    pub(crate) fn end_pass(
+        &mut self,
+        pass: &Pass,
+        functions: HashMap<usize, Fp>,
+        closures: HashMap<usize, (Fp, usize)>,
+    ) {
+        if !self.enabled {
+            self.keys = BodyKeys::default();
+            return;
+        }
+        let mut h = Fingerprinter::new();
+        h.fp(self.declarations.unwrap_or(Fp(0, 0)));
+        h.fp(pass.begin);
+        h.fp(pass.chain);
+        self.keys = BodyKeys {
+            program: Some(h.finish_fp().wide()),
+            functions: functions.into_iter().map(|(i, key)| (i, key.wide())).collect(),
+            closures: closures.into_iter().map(|(c, (key, k))| (c, (key.wide(), k))).collect(),
+        };
+    }
+
+    /// Where the bodies of the last run's program came from.
+    pub fn body_keys(&self) -> &BodyKeys {
+        &self.keys
     }
 
     /// A cache that stores nothing and is cancelled with this one: what a library round runs with, whose results are
@@ -735,6 +792,7 @@ impl CheckCache {
             }
             entry.delta.apply(globals);
             pass.chain = entry.chain_out;
+            pass.last = Some(entry_key);
             self.stats.reused += 1;
             return entry.value.clone();
         }
@@ -748,6 +806,7 @@ impl CheckCache {
         h.fp(pass.chain);
         delta.absorb_into(&mut h);
         let chain_out = h.finish_fp();
+        pass.last = None;
         // A body that read a file (`embed`) depends on something the cache cannot see change.
         if self.enabled && !globals.impure.get() {
             let closures = if key.symbolic { Vec::new() } else { sink.borrow()[mark.closures..].to_vec() };
@@ -771,6 +830,7 @@ impl CheckCache {
             });
             entry.files = files;
             self.entries.insert(entry_key, entry);
+            pass.last = Some(entry_key);
         }
         pass.chain = chain_out;
         value

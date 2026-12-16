@@ -58,7 +58,7 @@ mod types;
 mod user_derives;
 mod validate;
 
-pub use cache::{CheckCache, CheckStats, Edit};
+pub use cache::{BodyKeys, CheckCache, CheckStats, Edit};
 pub use exhaust::{missing_patterns, missing_patterns_in};
 pub use globals::{ITERATOR_ADAPTER_FNS, ITERATOR_ITEM_FNS, ITERATOR_NUMBER_FNS};
 
