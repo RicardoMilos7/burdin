@@ -11,7 +11,6 @@ use crate::session::{FnItem, NamedSrc, Sema};
 use carrot_diag::{Code, Diagnostics, Span};
 use carrot_syntax::ast;
 use carrot_tir::{self as tir, AdtRef, ConstId, Signature, Ty};
-use std::rc::Rc;
 
 /// E0007: a generic parameter list may not repeat a name (`spec/grammar.md`, section 4). A function and a
 /// method are checked once, where they are declared; a type and an impl block have their own checks.
@@ -113,7 +112,7 @@ impl<'t> Sema<'t> {
             return;
         }
         let full = self.globals.qualified(module, &name.name);
-        let adt = |id| AdtRef { id, name: Rc::from(full.as_str()), second_class: false };
+        let adt = |id| AdtRef { id, name: std::sync::Arc::from(full.as_str()), second_class: false };
         let params: Vec<String> = generics.iter().map(|g| g.name.name.clone()).collect();
         for (i, p) in params.iter().enumerate() {
             if params[..i].contains(p) {

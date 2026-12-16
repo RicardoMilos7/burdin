@@ -80,27 +80,48 @@ impl Origin {
     }
 }
 
-/// Computes every signature's return origin and reports E0121, E0122, and E0123.
+/// Computes every signature's return origin and reports E0121, E0122, and E0123. `checked` are the functions whose
+/// bodies this round checks.
+///
+/// The signatures are found by iterating to a fixpoint in function order, each function reading the summaries of the
+/// ones before it in the same pass (Gauss-Seidel). To use several threads without changing the result (issue
+/// #1485), each pass first summarizes every function in parallel from the signatures as the pass found them. Those
+/// are then applied in order; a function that calls one whose summary changed earlier in the same pass is summarized
+/// again, on this thread, from the signatures as they are by then, which is what the sequential pass would see. A
+/// pass with no change (the usual last one) is entirely parallel, and so is the reporting pass.
 pub(crate) fn check(
     sigs: &mut LazyVec<'static, Signature>,
     functions: &mut LazyVec<'static, tir::Function>,
+    checked: &[usize],
     enums: &LazyVec<'static, tir::EnumDef>,
+    workers: usize,
     diags: &mut Diagnostics,
 ) {
-    let checked: Vec<usize> = functions.made().filter(|(_, f)| crate::to_check(f)).map(|(i, _)| i).collect();
+    // What each function's summary reads: the signatures of the functions it calls.
+    let callees: Vec<Vec<usize>> = {
+        let shared = crate::par::Shared::new(&*functions);
+        crate::par::map(checked.len(), workers, |k| callees_of(&shared.get()[checked[k]]))
+    };
+    let position: std::collections::HashMap<usize, usize> = checked.iter().enumerate().map(|(k, &i)| (i, k)).collect();
     // The summary of one function can feed the next, so iterate until nothing changes.
     for _ in 0..=checked.len() {
+        let speculative = {
+            let shared = crate::par::Shared::new((&*sigs, &*functions));
+            crate::par::map(checked.len(), workers, |k| {
+                let (sigs, functions) = shared.get();
+                summarize(sigs, &functions[checked[k]])
+            })
+        };
+        let mut changed_now = vec![false; checked.len()];
         let mut changed = false;
-        for &i in &checked {
-            let origin = {
-                let mut analyzer = Analyzer::new(sigs, &functions[i], None);
-                analyzer.body()
-            };
-            let summary = origin.summary();
-            let through = !origin.escapes() && origin.through_only();
+        for (k, guess) in speculative.into_iter().enumerate() {
+            let i = checked[k];
+            let stale = changed && callees[k].iter().any(|f| position.get(f).is_some_and(|&j| j < k && changed_now[j]));
+            let (summary, through) = if stale { summarize(sigs, &functions[i]) } else { guess };
             if sigs[i].ret_origins != summary || sigs[i].ret_through != through {
                 sigs[i].ret_origins = summary;
                 sigs[i].ret_through = through;
+                changed_now[k] = true;
                 changed = true;
             }
         }
@@ -108,11 +129,19 @@ pub(crate) fn check(
             break;
         }
     }
-    for i in checked {
-        let origin = {
-            let mut analyzer = Analyzer::new(sigs, &functions[i], Some(diags));
-            analyzer.body()
-        };
+    let reports = {
+        let shared = crate::par::Shared::new((&*sigs, &*functions));
+        crate::par::map(checked.len(), workers, |k| {
+            let (sigs, functions) = shared.get();
+            let mut found = Diagnostics::default();
+            let origin = Analyzer::new(sigs, &functions[checked[k]], Some(&mut found)).body();
+            (origin, found)
+        })
+    };
+    for (&i, (origin, found)) in checked.iter().zip(reports) {
+        for d in found.into_vec() {
+            diags.push(d);
+        }
         functions[i].ret_origins = sigs[i].ret_origins.clone();
         // A result that is itself a view derives from exactly one parameter (RT3); a struct, enum, or tuple of
         // views may derive from several, and its holder keeps every one of them borrowed (RT3a).
@@ -150,6 +179,31 @@ pub(crate) fn check(
 
 /// Runs the RT5 check (a view stored in a binding) on a closure body. A closure's return type is never
 /// second-class (sema rejects it), so the return-origin part reports nothing.
+/// The return origin of `f` from the signatures as they are: its summary and whether it reaches its parameters only
+/// through the views they hold.
+fn summarize(sigs: &LazyVec<'static, Signature>, f: &tir::Function) -> (Vec<usize>, bool) {
+    let origin = Analyzer::new(sigs, f, None).body();
+    (origin.summary(), !origin.escapes() && origin.through_only())
+}
+
+/// The functions `f`'s body calls: the signatures its summary reads.
+fn callees_of(f: &tir::Function) -> Vec<usize> {
+    struct Calls(Vec<usize>);
+    impl tir::visit::Visit for Calls {
+        fn expr(&mut self, e: &tir::Expr) {
+            if let tir::ExprKind::Call(callee, ..) = &e.kind {
+                self.0.push(callee.0);
+            }
+            tir::visit::walk_expr(self, e);
+        }
+    }
+    let mut calls = Calls(Vec::new());
+    tir::visit::Visit::block(&mut calls, &f.body);
+    calls.0.sort_unstable();
+    calls.0.dedup();
+    calls.0
+}
+
 pub(crate) fn check_closure(func: &tir::Function, sigs: &LazyVec<'static, Signature>, diags: &mut Diagnostics) {
     // A closure's return type is never second-class: sema already reported E0171, so the return-origin rules
     // would only add a second diagnostic for the same mistake.

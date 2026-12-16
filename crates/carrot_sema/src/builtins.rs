@@ -2,7 +2,6 @@
 
 use crate::globals::Globals;
 use carrot_tir::{Builtin, FloatOp, FloatTy, FnKind, FnSig, IntTy, Method, ParamSig, RtOp, Signature, Ty};
-use std::rc::Rc;
 
 pub(crate) fn builtin(name: &str) -> Option<Builtin> {
     Some(match name {
@@ -101,7 +100,7 @@ fn rt_sig(op: RtOp, globals: &Globals) -> Signature {
     let closure = || ParamSig {
         own: true,
         ..plain(Ty::Fn {
-            sig: Rc::new(FnSig { params: Vec::new(), ret: Box::new(Ty::Unit) }),
+            sig: std::sync::Arc::new(FnSig { params: Vec::new(), ret: Box::new(Ty::Unit) }),
             kind: FnKind::FnOnce,
             borrowed: false,
             send: carrot_tir::FnSend::unknown(),
@@ -551,7 +550,7 @@ pub(crate) fn method(g: &Globals, name: &str, recv: &Ty) -> Option<(Method, Vec<
         // its type says a borrow capture (`spec/memory-rules.md`, CL3).
         ("__sort_by", Ty::Slice(t)) => {
             let less = Ty::Fn {
-                sig: Rc::new(FnSig {
+                sig: std::sync::Arc::new(FnSig {
                     params: vec![
                         Ty::Ref { mutable: false, inner: t.clone() },
                         Ty::Ref { mutable: false, inner: t.clone() },

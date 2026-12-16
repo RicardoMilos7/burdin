@@ -1,12 +1,17 @@
 //! The memory checks of a type-checked program (spec/memory-rules.md): return origins, moves and drops,
-//! mutability and exclusivity, and borrows. Each check looks at one function body at a time, from signatures only.
+//! mutability and exclusivity, and borrows. Each check looks at one function body at a time, from signatures only,
+//! so the bodies of each phase are checked on several threads (`par.rs`, issue #1485) with the diagnostics of a run
+//! on one.
 
 mod borrows;
 mod moves;
 mod origins;
+mod par;
+
+pub use par::set_jobs;
 
 use carrot_diag::Diagnostics;
-use carrot_tir::{AnyIface, Block, Bodies, Function, LazyVec, Program, Signature, TypeDefs};
+use carrot_tir::{AnyIface, Block, Bodies, Const, Function, LazyVec, Program, Signature, TypeDefs};
 
 /// What the checks need to know about the rest of the program: type definitions and callee signatures.
 #[derive(Clone, Copy)]
@@ -42,63 +47,116 @@ pub fn check(program: &mut Program, diags: &mut Diagnostics) {
 }
 
 /// [`check`], on the bodies of a program or of a library round.
+///
+/// The phases run in this order, each over every body before the next starts: return origins (a fixpoint over the
+/// signatures), moves of functions, moves of closures, borrows of functions, borrows and origins of closures, and the
+/// constants. Within a phase the bodies are independent: each is checked on some worker into its own diagnostics, and
+/// the results are written back and the diagnostics appended in body order.
 pub fn check_bodies(bodies: Bodies<'_>, diags: &mut Diagnostics) {
     let Bodies { functions, closures, consts, structs, enums, signatures, any_ifaces } = bodies;
+    let checked: Vec<usize> = functions.made().filter(|(_, f)| to_check(f)).map(|(i, _)| i).collect();
+    let open: Vec<usize> = (0..closures.len()).filter(|&c| to_check(&closures[c].func)).collect();
+    let workers = par::workers(checked.len() + open.len() + consts.len());
     // The return origin of a signature is inferred from the body (RT): first to a fixpoint, then reported.
-    origins::check(signatures, functions, enums, diags);
+    origins::check(signatures, functions, &checked, enums, workers, diags);
 
     let defs = TypeDefs { structs, enums };
-    let checked: Vec<usize> = functions.made().filter(|(_, f)| to_check(f)).map(|(i, _)| i).collect();
-    for &i in &checked {
-        let env = Env { defs, sigs: signatures, any_ifaces, functions };
-        let (moved, debug_kills, events) = moves::check_function(&functions[i], env, diags);
+    let moved = {
+        let shared = par::Shared::new((Env { defs, sigs: signatures, any_ifaces, functions }, &*closures));
+        let fns = par::map(checked.len(), workers, |k| {
+            let (env, _) = shared.get();
+            let mut diags = Diagnostics::default();
+            (moves::check_function(&env.functions[checked[k]], env, &mut diags), diags)
+        });
+        let cls = par::map(open.len(), workers, |k| {
+            let (env, closures) = shared.get();
+            let mut diags = Diagnostics::default();
+            (moves::check_function(&closures[open[k]].func, env, &mut diags), diags)
+        });
+        (fns, cls)
+    };
+    for (&i, ((moved, debug_kills, events), found)) in checked.iter().zip(moved.0) {
         let f = &mut functions[i];
         (f.moved, f.debug_kills, f.events) = (moved, debug_kills, events);
+        append(diags, found);
     }
-    let env = Env { defs, sigs: signatures, any_ifaces, functions };
-    for closure in closures.iter_mut().filter(|c| to_check(&c.func)) {
-        let (moved, debug_kills, events) = moves::check_function(&closure.func, env, diags);
-        let f = &mut closure.func;
+    for (&c, ((moved, debug_kills, events), found)) in open.iter().zip(moved.1) {
+        let f = &mut closures[c].func;
         (f.moved, f.debug_kills, f.events) = (moved, debug_kills, events);
+        append(diags, found);
     }
-    for &i in &checked {
-        let env = Env { defs, sigs: signatures, any_ifaces, functions };
-        let events = borrows::check(&functions[i], env, &[], diags);
+
+    let borrowed = {
+        let shared = par::Shared::new((Env { defs, sigs: signatures, any_ifaces, functions }, &*closures));
+        let fns = par::map(checked.len(), workers, |k| {
+            let (env, _) = shared.get();
+            let mut diags = Diagnostics::default();
+            (borrows::check(&env.functions[checked[k]], env, &[], &mut diags), diags)
+        });
+        let cls = par::map(open.len(), workers, |k| {
+            let (env, closures) = shared.get();
+            let closure = &closures[open[k]];
+            let mut diags = Diagnostics::default();
+            let outer: Vec<_> = closure.captures.iter().map(|c| c.local).collect();
+            let events = borrows::check(&closure.func, env, &outer, &mut diags);
+            origins::check_closure(&closure.func, env.sigs, &mut diags);
+            (events, diags)
+        });
+        (fns, cls)
+    };
+    for (&i, (events, found)) in checked.iter().zip(borrowed.0) {
         add_events(&mut functions[i], events);
+        append(diags, found);
     }
-    let env = Env { defs, sigs: signatures, any_ifaces, functions };
-    for closure in closures.iter_mut().filter(|c| to_check(&c.func)) {
-        let outer: Vec<_> = closure.captures.iter().map(|c| c.local).collect();
-        let events = borrows::check(&closure.func, env, &outer, diags);
-        add_events(&mut closure.func, events);
-        origins::check_closure(&closure.func, signatures, diags);
+    for (&c, (events, found)) in open.iter().zip(borrowed.1) {
+        add_events(&mut closures[c].func, events);
+        append(diags, found);
     }
+
     // A constant's initializer is code the interpreter runs (`spec/const-eval.md`, CE2), so it follows the same
     // move and borrow rules as a function body that returns the value.
-    for c in consts {
-        let func = Function {
-            name: c.name.clone(),
-            span: c.span,
-            params: Vec::new(),
-            ret: c.value.ty.clone(),
-            ret_origins: Vec::new(),
-            symbolic: false,
-            exported: false,
-            internal: false,
-            body_checked: true,
-            memory_checked: false,
-            no_const_conds: false,
-            code: carrot_tir::Code::new(
-                c.locals.clone(),
-                Block { stmts: Vec::new(), tail: Some(Box::new(c.value.clone())), close: c.span },
-            )
-            .into(),
-            moved: Vec::new(),
-            debug_kills: Vec::new(),
-            events: Vec::new(),
-        };
-        moves::check_function(&func, env, diags);
-        borrows::check(&func, env, &[], diags);
+    let shared = par::Shared::new((Env { defs, sigs: signatures, any_ifaces, functions }, consts));
+    for found in par::map(consts.len(), workers, |k| {
+        let (env, consts) = shared.get();
+        let mut diags = Diagnostics::default();
+        check_const(&consts[k], env, &mut diags);
+        diags
+    }) {
+        append(diags, found);
+    }
+}
+
+/// The move and borrow checks of a constant's initializer, as the body of a function that returns its value.
+fn check_const(c: &Const, env: Env<'_>, diags: &mut Diagnostics) {
+    let func = Function {
+        name: c.name.clone(),
+        span: c.span,
+        params: Vec::new(),
+        ret: c.value.ty.clone(),
+        ret_origins: Vec::new(),
+        symbolic: false,
+        exported: false,
+        internal: false,
+        body_checked: true,
+        memory_checked: false,
+        no_const_conds: false,
+        code: carrot_tir::Code::new(
+            c.locals.clone(),
+            Block { stmts: Vec::new(), tail: Some(Box::new(c.value.clone())), close: c.span },
+        )
+        .into(),
+        moved: Vec::new(),
+        debug_kills: Vec::new(),
+        events: Vec::new(),
+    };
+    moves::check_function(&func, env, diags);
+    borrows::check(&func, env, &[], diags);
+}
+
+/// Appends what one body reported, in the order it reported it.
+fn append(diags: &mut Diagnostics, found: Diagnostics) {
+    for d in found.into_vec() {
+        diags.push(d);
     }
 }
 

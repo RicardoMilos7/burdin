@@ -9,7 +9,6 @@ use crate::globals::{Globals, adt_key};
 use carrot_diag::{Code, Span};
 use carrot_syntax::ast;
 use carrot_tir::{self as tir, Builtin, FnSig, FuncId, LocalKind, Ty};
-use std::rc::Rc;
 
 /// The prelude constructors that take one payload and can be used as a function value (CL11).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -325,7 +324,10 @@ impl FnCx<'_> {
         let callee = ast::Expr { kind: ast::ExprKind::Field(Box::new(recv.clone()), name.clone()), span };
         let body = ast::Expr { kind: ast::ExprKind::Call(Box::new(callee), args), span };
         let expected = Ty::Fn {
-            sig: Rc::new(FnSig { params: rest.iter().map(value_param_ty).collect(), ret: Box::new(sig.ret.clone()) }),
+            sig: std::sync::Arc::new(FnSig {
+                params: rest.iter().map(value_param_ty).collect(),
+                ret: Box::new(sig.ret.clone()),
+            }),
             kind: tir::FnKind::FnOnce,
             borrowed: !owned,
             send: tir::FnSend::unknown(),
@@ -394,7 +396,12 @@ impl FnCx<'_> {
             func,
         };
         self.closures.borrow_mut().push(closure);
-        let ty = Ty::Fn { sig: Rc::new(fn_sig), kind: tir::FnKind::Fn, borrowed: false, send: tir::FnSend::yes() };
+        let ty = Ty::Fn {
+            sig: std::sync::Arc::new(fn_sig),
+            kind: tir::FnKind::Fn,
+            borrowed: false,
+            send: tir::FnSend::yes(),
+        };
         mk(tir::ExprKind::Closure { closure: index, captures: Vec::new() }, ty, span)
     }
 }

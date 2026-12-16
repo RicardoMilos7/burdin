@@ -657,6 +657,8 @@ impl Db {
 
     fn analyze_inner(&mut self) -> Result<Analysis, Cancelled> {
         self.poll()?;
+        // The memory checks run on up to `-j` threads (issue #1485); 0 lets `CARROT_JOBS`, then the machine, decide.
+        carrot_check::set_jobs(self.options.jobs);
         // Move what the cache remembers to the new texts first, so it is consistent whatever happens next.
         let edits = self.pending_edits();
         self.check_cache.apply_edits(&edits, &self.sources);

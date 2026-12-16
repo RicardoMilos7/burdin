@@ -7,7 +7,6 @@ use crate::types::compatible;
 use carrot_diag::{Code, Span};
 use carrot_syntax::ast;
 use carrot_tir::{self as tir, CaptureMode, FnKind, FnSig, LocalId, LocalKind, Ty};
-use std::rc::Rc;
 
 /// A local of the enclosing function that a closure body may capture.
 pub(super) struct OuterLocal {
@@ -432,7 +431,7 @@ impl FnCx<'_> {
         // mistake from being reported again as a type mismatch by the enclosing position.
         let ty = match expect {
             Some(t @ Ty::Fn { .. }) if !arity_ok => t.clone(),
-            _ => Ty::Fn { sig: Rc::new(sig), kind, borrowed, send },
+            _ => Ty::Fn { sig: std::sync::Arc::new(sig), kind, borrowed, send },
         };
         mk(tir::ExprKind::Closure { closure: index, captures: expr_captures }, ty, span)
     }
@@ -1147,7 +1146,7 @@ fn block_has_return(b: &ast::Block) -> bool {
 pub(super) fn bound_hint(globals: &Globals, bounds: &[crate::generics::Bound]) -> Option<Ty> {
     bounds.iter().find_map(|b| match b {
         crate::generics::Bound::Fn(i, kind) => Some(Ty::Fn {
-            sig: Rc::new(globals.bound_fn_sig(*i, &[])),
+            sig: std::sync::Arc::new(globals.bound_fn_sig(*i, &[])),
             kind: *kind,
             borrowed: *kind != FnKind::FnOnce,
             send: tir::FnSend::unknown(),

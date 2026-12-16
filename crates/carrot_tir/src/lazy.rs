@@ -2,11 +2,53 @@
 //! library (`spec/ctlib.md`, CL12), of which it uses a few out of thousands.
 
 use crate::FxHashMap;
-use std::cell::OnceCell;
+use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::ops::{Index, IndexMut};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// Making an entry runs its library's decoder, which is not thread-safe: it shares `Rc` state with the other tables of
+/// the same library. The memory checks read the tables from several threads (issue #1485), so every entry is made
+/// while this lock is held, by one thread at a time. Reading an entry that is already made takes no lock. Taking the
+/// lock *before* a cell starts its initialization (not inside it) keeps two threads from each holding one cell
+/// half-made while waiting for the other's.
+static LOADING: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// How deep this thread is in making entries: a decoder that reads another lazy table takes the lock again.
+    static LOAD_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Holds [`LOADING`] for this thread until dropped; nested holds on the same thread are free.
+struct LoadGuard {
+    _held: Option<MutexGuard<'static, ()>>,
+}
+
+impl LoadGuard {
+    fn take() -> LoadGuard {
+        let outermost = LOAD_DEPTH.with(|d| {
+            d.set(d.get() + 1);
+            d.get() == 1
+        });
+        LoadGuard { _held: outermost.then(|| LOADING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) }
+    }
+}
+
+impl Drop for LoadGuard {
+    fn drop(&mut self) {
+        LOAD_DEPTH.with(|d| d.set(d.get() - 1));
+    }
+}
+
+/// The value of `cell`, made by `make` (under [`LOADING`]) when it is not made yet.
+fn made_once<V>(cell: &OnceLock<V>, make: impl FnOnce() -> V) -> &V {
+    if let Some(value) = cell.get() {
+        return value;
+    }
+    let _guard = LoadGuard::take();
+    cell.get_or_init(make)
+}
 
 /// Makes the entry at an index.
 pub type Load<'a, T> = Rc<dyn Fn(usize) -> T + 'a>;
@@ -16,7 +58,7 @@ pub type Load<'a, T> = Rc<dyn Fn(usize) -> T + 'a>;
 /// something already asked for.
 pub struct LazyVec<'a, T> {
     /// Boxed, so that an entry nothing reads takes one word.
-    items: Vec<OnceCell<Box<T>>>,
+    items: Vec<OnceLock<Box<T>>>,
     /// `None` when every entry was made as it was added.
     load: Option<Load<'a, T>>,
 }
@@ -25,7 +67,7 @@ pub struct LazyVec<'a, T> {
 /// changing one copies it first (issue #1482: the query library's memo hands out a checked body without copying it).
 #[derive(Clone)]
 pub struct Lazy<T> {
-    value: OnceCell<Arc<T>>,
+    value: OnceLock<Arc<T>>,
     /// `None` when the value was made from the start.
     load: Option<Rc<dyn Fn() -> T>>,
 }
@@ -33,7 +75,7 @@ pub struct Lazy<T> {
 impl<T> Lazy<T> {
     /// A value `load` makes when it is first read.
     pub fn new(load: Rc<dyn Fn() -> T>) -> Self {
-        Lazy { value: OnceCell::new(), load: Some(load) }
+        Lazy { value: OnceLock::new(), load: Some(load) }
     }
 
     /// Whether something has read the value (or it never needed making).
@@ -61,13 +103,14 @@ impl<T: Default> Default for Lazy<T> {
 impl<T> std::ops::Deref for Lazy<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.value.get_or_init(|| Arc::new(self.make()))
+        made_once(&self.value, || Arc::new(self.make())).as_ref()
     }
 }
 
 impl<T: Clone> std::ops::DerefMut for Lazy<T> {
     fn deref_mut(&mut self) -> &mut T {
         if self.value.get().is_none() {
+            let _guard = LoadGuard::take();
             self.value = Arc::new(self.make()).into();
         }
         Arc::make_mut(self.value.get_mut().expect("just made"))
@@ -187,7 +230,7 @@ impl<'a, T> LazyVec<'a, T> {
     pub fn new(len: usize, load: Load<'a, T>) -> Self {
         // Room for what a program adds, so that its first entry does not move all of a library's.
         let mut items = Vec::with_capacity(len + len / 4);
-        items.extend(std::iter::repeat_with(OnceCell::new).take(len));
+        items.extend(std::iter::repeat_with(OnceLock::new).take(len));
         LazyVec { items, load: Some(load) }
     }
 
@@ -208,7 +251,7 @@ impl<'a, T> LazyVec<'a, T> {
     }
 
     pub fn get(&self, index: usize) -> Option<&T> {
-        self.items.get(index).map(|item| &**item.get_or_init(|| self.make(index).into()))
+        self.items.get(index).map(|item| &**made_once(item, || self.make(index).into()))
     }
 
     /// Replaces the entry at `index`, which need not have been made.
@@ -262,13 +305,14 @@ impl<T> Index<usize> for LazyVec<'_, T> {
     type Output = T;
 
     fn index(&self, index: usize) -> &T {
-        self.items[index].get_or_init(|| self.make(index).into())
+        made_once(&self.items[index], || self.make(index).into()).as_ref()
     }
 }
 
 impl<T> IndexMut<usize> for LazyVec<'_, T> {
     fn index_mut(&mut self, index: usize) -> &mut T {
         if self.items[index].get().is_none() {
+            let _guard = LoadGuard::take();
             self.items[index] = Box::new(self.make(index)).into();
         }
         self.items[index].get_mut().expect("just made")
