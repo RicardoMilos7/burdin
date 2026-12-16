@@ -1,6 +1,6 @@
 //! Checking the bodies of constants and functions, through the body cache (`crate::cache`).
 
-use crate::cache::{CheckCache, Fingerprinter, ItemKey, Mark, Value, fp_of_str};
+use crate::cache::{CheckCache, Facts, Fingerprinter, ItemKey, Mark, Reaches, Value, fp_of_str};
 use crate::fncx::{check_const, check_default_const, check_function};
 use crate::globals::Globals;
 use crate::session::{FnHeader, FnItem, NOT_FROZEN, Sema};
@@ -32,7 +32,7 @@ impl Sema<'_> {
         self.clean_const_deps.resize_with(self.const_decls.len(), || None);
         // The closures of the bodies an earlier round froze keep their ids: they come first (`spec/ctlib.md`, CL11).
         let closures = Rc::new(RefCell::new(self.frozen_closures.clone()));
-        let mut pass = cache.begin_pass(&self.globals, || self.instance_fingerprint());
+        let mut pass = cache.begin_pass(&self.globals, self.declared_files, || self.instance_fingerprint());
         // Which cache entry each function and closure of this pass comes from ([`crate::BodyKeys`]).
         let mut fn_keys: HashMap<usize, crate::cache::Fp> = HashMap::default();
         let mut closure_keys: HashMap<usize, (crate::cache::Fp, usize)> = HashMap::default();
@@ -64,7 +64,7 @@ impl Sema<'_> {
                 continue;
             }
             if self.clean_consts[i].is_some() {
-                cache.record_std_cache_hit(&mut pass);
+                cache.record_std_cache_hit();
                 consts.push(None);
                 continue;
             }
@@ -75,7 +75,7 @@ impl Sema<'_> {
                 if let Some(hit) = cached_map.entries.get(&(mod_path, src.decl.name.name.clone())) {
                     let mut c = hit.clone();
                     crate::std_cache::remap_const_file(&mut c, src.decl.span.file);
-                    cache.record_std_cache_hit(&mut pass);
+                    cache.record_std_cache_hit();
                     self.clean_consts[i] = Some(c);
                     consts.push(None);
                     continue;
@@ -299,12 +299,10 @@ impl Sema<'_> {
                     }
                     demand.replay(&cached.direct_fns, &cached.direct_adts);
                     let borrowed = closures.borrow();
-                    while walked_closures < borrowed.len() {
-                        demand.walk_function(&borrowed[walked_closures].func);
-                        walked_closures += 1;
-                    }
+                    let facts = cache.facts(cached.key);
+                    walked_closures = demand.walk_closures(&borrowed, walked_closures, facts.as_deref());
                 }
-                cache.record_std_cache_hit(&mut pass);
+                cache.record_std_cache_hit();
                 used_clean_fns.push(i);
                 demand.drain_registries(&mut walked_vtables, &mut walked_allocators);
                 continue;
@@ -341,24 +339,53 @@ impl Sema<'_> {
                     note_closures(&mut closure_keys, Some(key), sink_len, closures.borrow().len());
                 }
             }
-            let Value::Function(f) = value else { unreachable!("a function produces a function") };
-            if self.library && (!body_diags.is_empty() || fn_has_error(&f)) {
+            let Value::Function(mut f) = value else { unreachable!("a function produces a function") };
+            // A body taken from the cache comes with what there is to know about it, so its code is not read.
+            let facts = cache.facts(key).or_else(|| {
+                cache.note_facts(key, || {
+                    let mut recorder = DemandWalker::new(&self.globals, 0);
+                    let made = if item.symbolic { 0..0 } else { sink_len..closures.borrow().len() };
+                    Facts {
+                        reaches: if item.symbolic { Default::default() } else { recorder.reached_by(&f) },
+                        closures: (closures.borrow()[made].iter())
+                            .map(|c| (recorder.reached_by(&c.func), tir::visit::has_const_conds(&c.func.body)))
+                            .collect(),
+                        has_error: fn_has_error(&f),
+                        const_conds: tir::visit::has_const_conds(&f.body),
+                    }
+                })
+            });
+            let has_error = match &facts {
+                Some(facts) => {
+                    f.no_const_conds = !facts.const_conds;
+                    if !item.symbolic {
+                        for (c, (_, const_conds)) in closures.borrow_mut()[sink_len..].iter_mut().zip(&facts.closures) {
+                            c.func.no_const_conds = !const_conds;
+                        }
+                    }
+                    facts.has_error
+                }
+                None => fn_has_error(&f),
+            };
+            if self.library && (!body_diags.is_empty() || has_error) {
                 library_failed.push(i);
             }
             if !item.symbolic {
-                demand.start_recording();
-                demand.walk_function(&f);
-                let (direct_fns, direct_adts) = demand.take_recording();
+                let (direct_fns, direct_adts) = match &facts {
+                    Some(facts) => {
+                        demand.replay(&facts.reaches.0, &facts.reaches.1);
+                        facts.reaches.clone()
+                    }
+                    None => {
+                        demand.start_recording();
+                        demand.walk_function(&f);
+                        demand.take_recording()
+                    }
+                };
                 let borrowed = closures.borrow();
-                while walked_closures < borrowed.len() {
-                    demand.walk_function(&borrowed[walked_closures].func);
-                    walked_closures += 1;
-                }
+                walked_closures = demand.walk_closures(&borrowed, walked_closures, facts.as_deref());
                 drop(borrowed);
-                if item.check_body
-                    && mark.registries_and_diags_unchanged(&self.globals, body_diags)
-                    && !fn_has_error(&f)
-                {
+                if item.check_body && mark.registries_and_diags_unchanged(&self.globals, body_diags) && !has_error {
                     let added_closures = closures.borrow()[sink_len..].to_vec();
                     let body = crate::session::CleanBody {
                         func: f,
@@ -375,10 +402,7 @@ impl Sema<'_> {
                     checked_fns.insert(i, f);
                 }
             } else {
-                if item.check_body
-                    && mark.registries_and_diags_unchanged(&self.globals, body_diags)
-                    && !fn_has_error(&f)
-                {
+                if item.check_body && mark.registries_and_diags_unchanged(&self.globals, body_diags) && !has_error {
                     let body = crate::session::CleanBody {
                         func: f,
                         key,
@@ -719,6 +743,23 @@ impl<'a> DemandWalker<'a> {
 
     fn take_recording(&mut self) -> (Vec<tir::FuncId>, Vec<(bool, usize)>) {
         (self.rec_fns.take().unwrap_or_default(), self.rec_adts.take().unwrap_or_default())
+    }
+
+    /// What `f` reaches, without asking for it.
+    fn reached_by(&mut self, f: &tir::Function) -> Reaches {
+        self.start_recording();
+        self.walk_function(f);
+        self.take_recording()
+    }
+
+    /// Asks for what the closures from `first` on reach, which are the ones a body just added: `facts` are the body's.
+    /// Returns how many closures there are.
+    fn walk_closures(&mut self, closures: &[tir::Closure], first: usize, facts: Option<&Facts>) -> usize {
+        match facts.filter(|facts| facts.closures.len() == closures.len() - first) {
+            Some(facts) => facts.closures.iter().for_each(|((fns, adts), _)| self.replay(fns, adts)),
+            None => closures[first..].iter().for_each(|c| self.walk_function(&c.func)),
+        }
+        closures.len()
     }
 
     fn replay(&mut self, fns: &[tir::FuncId], adts: &[(bool, usize)]) {

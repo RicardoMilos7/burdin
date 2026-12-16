@@ -37,7 +37,7 @@ suite with `--sanitize=address`.
   `-fsanitize=<list>`, so the linker is clang: `CARROT_CC` when it names clang, otherwise `clang-23` or `clang` from
   `LLVM_SYS_231_PREFIX/bin` or `PATH`. A `CARROT_CC` that is not clang, or no clang at all, is an error that says
   what to install. `undefined` alone links like any other build. A sanitizer build keeps the compiler driver's own
-  linker, so `CARROT_LD` naming another one is a usage error (`README.md`, "Choosing the linker"): the runtime starts
+  linker, so `CARROT_LD` naming another one is a usage error (`spec/build-tool.md`, BT13): the runtime starts
   up from module constructors that LLVM emits into `.ctors`, which lld leaves in a section libc never runs, so an
   lld-linked sanitizer would come up uninitialized.
 - **SAN4. `undefined`.** The checks a debug build has for integer overflow (`+`, `-`, `*`, negation, and the

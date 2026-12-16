@@ -19,7 +19,9 @@ is `debug` or `release`. Its entries are:
 - `rust/<crate>/`: the Rust crates' shims (`spec/rust-interop.md`, RI8);
 - `test-failed.txt`: the record of failed tests that `--failed` reads (`spec/test-runner.md`).
 
-Inside a workspace the members share the root's `target/` (`spec/workspaces.md`, WS19). The benchmark baselines are the one exception: `target/carrot/bench/` is not per profile (`spec/bench.md`). Each kind of
+Inside a workspace the members share the root's `target/` (`spec/workspaces.md`, WS19). Two directories are not per profile: `target/carrot/bench/` holds the
+benchmark baselines (`spec/bench.md`), and `target/carrot/incremental/` holds what the front end checked, for the next
+command (`spec/query.md`, QL13). Each kind of
 artifact has its own directory, so the program and the test binary of one package never overwrite each other. There is
 no `--target` option, so the directories are the only per-target split. Other entries under `target/` are not a
 contract. A new package's `.gitignore` lists `/target/` (`carrot new`).
@@ -128,7 +130,7 @@ Tests: `carrot_test_driver check_target` (each case above, with the broken linke
 `a_changed_executable_or_fingerprint_is_not_fresh`.
 
 **TG8. What is not an input.** These change the executable's bytes or the command's output, but not what the program
-does, so they do not rebuild: the linker (`CARROT_CC`), the number of object files the code is split into
+does, so they do not rebuild: the linker (`CARROT_CC`, `CARROT_LD`), the number of object files the code is split into
 (`CARROT_CODEGEN_UNITS`), the thread count (`-j`), the compile-time step budget (a budget that is too small fails the
 front end, which always runs), the diagnostic options, the program's arguments, and `carrot.lock`. The lockfile's commits
 are checked out into the Carrot home and their files are sources, so the lockfile adds no input of its own.

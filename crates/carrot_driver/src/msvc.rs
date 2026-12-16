@@ -4,8 +4,9 @@
 //! find `libcmt.lib`, `libucrt.lib`, and `kernel32.lib`. An ordinary terminal has no `LIB`, so the driver finds the
 //! installation itself, as `rustc` does: Visual Studio through `VCINSTALLDIR` or `vswhere.exe`, the MSVC tools version
 //! it names as the default, and the newest Windows SDK. It then passes their `lib\<arch>` directories to the linker as
-//! `/LIBPATH:`, and uses that installation's `cl.exe` when the user did not name a linker.
+//! `/LIBPATH:`, and uses that installation's linker when the user did not name one.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -38,6 +39,38 @@ impl Toolchain {
     pub fn libpath_args(&self) -> Vec<String> {
         self.lib_dirs.iter().map(|dir| format!("/LIBPATH:{}", dir.display())).collect()
     }
+
+    /// The `lld-link.exe` the installation's optional Clang component brings.
+    pub fn lld_link(&self) -> Option<PathBuf> {
+        bundled_lld_link(&self.cl)
+    }
+}
+
+/// The `lld-link.exe` beside the tools `cl` belongs to: `VC\Tools\Llvm\<arch>\bin` for a `cl` in
+/// `VC\Tools\MSVC\<version>\bin\Host<arch>\<arch>`.
+pub(crate) fn bundled_lld_link(cl: &Path) -> Option<PathBuf> {
+    let llvm = cl.ancestors().nth(6)?.join("Llvm");
+    let program = llvm.join(if host_arch() == "arm64" { "ARM64" } else { "x64" }).join("bin").join("lld-link.exe");
+    program.is_file().then_some(program)
+}
+
+/// The arguments of `link.exe` (or `lld-link`) for a `cl` command line that only links: what `cl` would have started it
+/// with. `cl` gives an output with no extension the one of its kind, and `link.exe` does not.
+pub(crate) fn linker_args(cl_args: Vec<OsString>) -> Vec<OsString> {
+    let extension = if cl_args.iter().any(|arg| arg == "/LD") { "dll" } else { "exe" };
+    let translated = cl_args.into_iter().filter_map(|arg| match arg.to_str() {
+        Some("/link") => None,
+        Some("/LD") => Some("/DLL".into()),
+        Some(text) => match text.strip_prefix("/Fe:") {
+            Some(output) if Path::new(output).extension().is_none() => {
+                Some(format!("/OUT:{output}.{extension}").into())
+            }
+            Some(output) => Some(format!("/OUT:{output}").into()),
+            None => Some(arg),
+        },
+        None => Some(arg),
+    });
+    translated.collect()
 }
 
 /// The library architecture of the programs this driver builds: the host's.
@@ -62,12 +95,49 @@ impl Probe {
             .filter(|version| !version.is_empty());
         Probe {
             vc_install_dir: env_dir("VCINSTALLDIR"),
-            vs_install_dirs: vswhere(&program_files),
+            vs_install_dirs: installations(&program_files),
             sdk_dir,
             sdk_version,
             arch: host_arch(),
         }
     }
+}
+
+/// What [`vswhere`] says, from the last link that asked while the same installations are there: starting it takes as
+/// long as linking a small program.
+fn installations(program_files: &Path) -> Vec<PathBuf> {
+    let file = carrot_pkg::cache::carrot_home().ok().map(|home| home.join("cache").join("visual-studio.txt"));
+    let (Some(file), Some(stamp)) = (file, installer_stamp()) else { return vswhere(program_files) };
+    if let Ok(text) = std::fs::read_to_string(&file)
+        && let Some((of, dirs)) = text.split_once('\n')
+        && of == stamp
+        && !dirs.is_empty()
+    {
+        return dirs.lines().map(PathBuf::from).collect();
+    }
+    let found = vswhere(program_files);
+    let dirs: Vec<String> = found.iter().map(|dir| dir.display().to_string()).collect();
+    let text = format!("{stamp}\n{}", dirs.join("\n"));
+    let _ = carrot_query::library::store(&file, |staged| std::fs::write(staged, &text).map_err(|e| e.to_string()));
+    found
+}
+
+/// What changes whenever the Visual Studio installer adds, removes, or modifies an installation: the state file it
+/// keeps for each, with its modification time. `None` when there is none.
+fn installer_stamp() -> Option<String> {
+    let data = PathBuf::from(std::env::var_os("ProgramData")?);
+    let instances = data.join("Microsoft").join("VisualStudio").join("Packages").join("_Instances");
+    let mut states: Vec<String> = std::fs::read_dir(instances)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let changed = entry.path().join("state.json").metadata().ok()?.modified().ok()?;
+            let since = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(format!("{}={}", entry.file_name().to_string_lossy(), since.as_nanos()))
+        })
+        .collect();
+    states.sort();
+    (!states.is_empty()).then(|| states.join(" "))
 }
 
 /// The installations with the C++ build tools, newest first. `vswhere.exe` ships with the Visual Studio installer at
@@ -295,6 +365,27 @@ mod tests {
         let error = discover(&layout.probe("x64")).unwrap_err();
         assert!(error.contains("no Windows SDK with `ucrt\\x64\\libucrt.lib`"), "{error}");
         assert!(error.contains("Build Tools for Visual Studio"), "{error}");
+    }
+
+    #[test]
+    fn a_cl_command_line_becomes_the_linkers() {
+        let args = ["/nologo", "/LD", "a.obj", "/Fe:out.dll", "/link", "libcmt.lib", "/DEBUG"].map(OsString::from);
+        let expected = ["/nologo", "/DLL", "a.obj", "/OUT:out.dll", "libcmt.lib", "/DEBUG"].map(OsString::from);
+        assert_eq!(linker_args(args.to_vec()), expected);
+        let output = |args: &[&str]| linker_args(args.iter().map(OsString::from).collect()).pop().unwrap();
+        assert_eq!(output(&["/Fe:C:/a.b/out"]), "/OUT:C:/a.b/out.exe");
+        assert_eq!(output(&["/LD", "/Fe:out"]), "/OUT:out.dll");
+    }
+
+    #[test]
+    fn the_installations_own_lld_link_is_found_from_its_cl() {
+        let layout = Layout::new("bundled");
+        let cl = layout.path("VS/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe");
+        assert_eq!(bundled_lld_link(&cl), None);
+        let arch = if host_arch() == "arm64" { "ARM64" } else { "x64" };
+        layout.touch(&format!("VS/VC/Tools/Llvm/{arch}/bin/lld-link.exe"));
+        assert_eq!(bundled_lld_link(&cl), Some(layout.path(&format!("VS/VC/Tools/Llvm/{arch}/bin/lld-link.exe"))));
+        assert_eq!(bundled_lld_link(Path::new("cl")), None);
     }
 
     #[test]

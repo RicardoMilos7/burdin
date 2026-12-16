@@ -55,6 +55,9 @@ pub struct Options {
     /// Give every constant its value, as code generation needs. Otherwise one of the compiler's own packages that
     /// no evaluation read keeps its expression.
     pub every_const: bool,
+    /// The file that keeps the memo between processes (`spec/query.md`, QL13). The database then serves one analysis:
+    /// it starts from what the file has and leaves there what the next process needs. Ignored with `no_cache`.
+    pub keep_in: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -70,6 +73,7 @@ impl Default for Options {
             jobs: 0,
             lazy_methods: false,
             every_const: false,
+            keep_in: None,
         }
     }
 }
@@ -128,22 +132,22 @@ pub struct Parsed {
     pub diags: Vec<Diagnostic>,
 }
 
-struct FileSlot {
+pub(crate) struct FileSlot {
     /// The path diagnostics show, and the key of [`Db::set_file`].
-    path: String,
-    text: Arc<str>,
+    pub(crate) path: String,
+    pub(crate) text: Arc<str>,
     /// The text the memoized check results were last moved to.
-    analyzed: Arc<str>,
-    parsed: Option<Rc<Parsed>>,
+    pub(crate) analyzed: Arc<str>,
+    pub(crate) parsed: Option<Rc<Parsed>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct LayoutModule {
     path: Vec<String>,
     file: FileId,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct LayoutPackage {
     name: String,
     dir: Option<PathBuf>,
@@ -159,7 +163,7 @@ struct LayoutPackage {
     modules: Vec<LayoutModule>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Layout {
     packages: Vec<LayoutPackage>,
     entry_package: usize,
@@ -193,7 +197,7 @@ impl Layout {
 /// analyses reused.
 pub struct Db {
     options: Options,
-    files: Vec<FileSlot>,
+    pub(crate) files: Vec<FileSlot>,
     by_path: HashMap<String, usize>,
     /// The source map the syntax trees' spans point into. Ids are file slots.
     sources: SourceMap,
@@ -205,6 +209,10 @@ pub struct Db {
     counters: Counters,
     last: RevisionStats,
     revision: u64,
+    /// What an earlier process kept for this program, until the first analysis.
+    kept: Option<crate::keep::Kept>,
+    /// [`Db::describe`] of the program as it was opened, when it is kept.
+    pub(crate) identity: String,
 }
 
 /// The result of one analysis.
@@ -263,6 +271,8 @@ impl Db {
             counters: Counters::default(),
             last: RevisionStats::default(),
             revision: 0,
+            kept: None,
+            identity: String::new(),
         };
         let official = package::official_names();
         for package in &workspace.packages {
@@ -307,6 +317,13 @@ impl Db {
         if db.on_libraries() {
             db.load_library_syntax();
         }
+        if !db.options.no_cache
+            && let Some(path) = db.options.keep_in.clone()
+        {
+            db.check_cache.set_one_run();
+            db.identity = db.describe();
+            db.kept = crate::keep::open(&path, &mut db);
+        }
         Ok(db)
     }
 
@@ -346,8 +363,29 @@ impl Db {
         }
     }
 
+    /// The files of the packages that are checked with the program, whose trees and bodies no library keeps.
+    pub(crate) fn program_files(&self) -> Vec<usize> {
+        let entry = self.layout.entry_package;
+        let packages = self.layout.packages.iter().enumerate();
+        let program = packages.filter(|(index, package)| *index == entry || package.library == Library::No);
+        program.flat_map(|(_, package)| package.modules.iter().map(|m| m.file.0 as usize)).collect()
+    }
+
+    /// The slot of the file at `path`.
+    pub(crate) fn slot_of(&self, path: &str) -> Option<usize> {
+        self.by_path.get(path).copied()
+    }
+
+    /// What the kept bodies depend on beside the texts of the program's own files: the options, the packages and the
+    /// ids of their files, and the libraries, whose keys cover their texts.
+    fn describe(&self) -> String {
+        let options = Options { jobs: 0, keep_in: None, ..self.options.clone() };
+        let described = format!("{options:?}\n{:?}\n{:?}\n{:?}", self.layout, self.paths(), self.library_chain().keys);
+        carrot_sha256::hex(described.as_bytes())
+    }
+
     /// Gives file `file` the syntax tree encoded in `bytes`, as if its text had been parsed.
-    fn load_syntax(&mut self, file: FileId, bytes: &'static [u8]) {
+    pub(crate) fn load_syntax(&mut self, file: FileId, bytes: &'static [u8]) {
         let slot = &mut self.files[file.0 as usize];
         let ast = carrot_ctlib::ast_codec::pending_file(bytes, file);
         slot.parsed = Some(Rc::new(Parsed { text: slot.text.clone(), ast, diags: Vec::new() }));
@@ -661,6 +699,12 @@ impl Db {
         let edits = self.pending_edits();
         self.check_cache.apply_edits(&edits, &self.sources);
         self.memory.apply_edits(&edits);
+        let mut news = !edits.is_empty();
+        let mut kept = self.kept.take();
+        match &mut kept {
+            Some(kept) => news |= !kept.read_bodies(&mut self.check_cache, &mut self.memory, &edits, &self.sources),
+            None => news = true,
+        }
 
         let parse_start = std::time::Instant::now();
         let parsed = self.parse_all()?;
@@ -742,6 +786,15 @@ impl Db {
         self.counters.memory_checked += self.last.memory_checked.len();
         self.counters.memory_reused += self.last.memory_reused;
         diags.absorb(memory);
+        // What the next process reuses is written before evaluation rewrites the program. A partial program left the
+        // memo alone, and the file too.
+        if let Some(path) = &self.options.keep_in
+            && cache_wanted
+            && !syntax_errors
+            && (news || self.check_cache.has_news() || !self.last.memory_checked.is_empty())
+        {
+            crate::keep::save(path, self, &program, kept.as_ref());
+        }
         self.poll()?;
         let mut diags = follow_on::retain_checked(diags, checked_from, &broken, &names, &self.sources);
 

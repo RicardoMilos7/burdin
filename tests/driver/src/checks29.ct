@@ -900,6 +900,21 @@ fn linker_unix_cases(
     let expected_lld = if platform.as_str() == "linux" { "-fuse-ld=lld" } else { "" }
     let _ = unix_build(&List<String>.new(), expected_lld, "lld installed", checker)
     if platform.as_str() == "linux" {
+        // gcc has no `-fuse-ld` name for wild, which it starts as the `ld` of a `-B` directory.
+        let wild = format("{}/wild", bin_dir)
+        linker_script(
+            wild.as_str(),
+            format(
+                "#!/bin/sh\nprintf \"%s\\n\" \"wild\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+                linker_log,
+                real_ld,
+            ).as_str(),
+        )
+        let without = unix_build(&List<String>.new(), "-fuse-ld=lld", "wild and lld installed", checker)
+        checker.check(!without.contains("wild"), "wild ran although CARROT_LD does not name it")
+        let asked_wild = unix_build(&List<String>.from(["CARROT_LD=wild".to_string()]), "", "CARROT_LD=wild", checker)
+        checker.check(asked_wild.contains("wild"), "CARROT_LD=wild did not run wild")
+        let _ = fs.remove_file(wild.as_str())
         linker_script(format("{}/ld.mold", bin_dir).as_str(), "#!/bin/sh\nexit 1\n")
         let envs = List<String>.from([format("CARROT_CC={}", wrapper), format("PATH={}", host_path)])
         let broken = run_command_r(
@@ -1043,7 +1058,35 @@ fn check_linker(_args: &List<String>): i32 {
             &ld_cc_removals,
             "CARROT_LD empty",
         )
-        for value in ["mold", "lld", "/usr/bin/ld.lld"] {
+        let lld_link = which("lld-link")
+        if lld_link.len() > 0 {
+            for value in ["lld", "lld-link", lld_link.as_str()] {
+                let envs = base_envs(&List<String>.from([format("CARROT_LD={}", value)]), "")
+                let label = format("CARROT_LD={}", value)
+                linker_builds_and_runs(
+                    &mut checker,
+                    carrot.as_str(),
+                    work_path.as_str(),
+                    &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+                    &envs,
+                    &ld_cc_removals,
+                    label.as_str(),
+                )
+            }
+        } else {
+            println("no lld-link on PATH; the builds that ask for it were skipped")
+        }
+        // A link that cannot work says which linker ran: no compiler driver stands between them.
+        let missing = build_with(
+            &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+            &base_envs(&List<String>.from(["CARROT_LD=C:/no-such-directory/lld-link.exe".to_string()]), ""),
+        )
+        let missing_text = strip_cr(missing.stderr.as_str())
+        checker.check(
+            missing.code == Option.Some(2) && missing_text.contains("C:/no-such-directory/lld-link.exe"),
+            format("a missing lld-link is not named: {}", head_text(missing_text.as_str(), 400)).as_str(),
+        )
+        for value in ["mold", "/usr/bin/ld.lld"] {
             let result = build_with(
                 &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
                 &base_envs(&List<String>.from([format("CARROT_LD={}", value)]), ""),
@@ -1060,7 +1103,7 @@ fn check_linker(_args: &List<String>): i32 {
             checker.check(
                 text.contains("link.exe"),
                 format(
-                    "CARROT_LD={} does not say link.exe is the MSVC linker: {}",
+                    "CARROT_LD={} does not say which linkers there are: {}",
                     value,
                     head_text(text.as_str(), 400),
                 ).as_str(),

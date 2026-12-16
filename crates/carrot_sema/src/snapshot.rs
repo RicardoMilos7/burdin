@@ -293,6 +293,8 @@ carrot_ctlib::codec_struct!(Globals {
     allocator_requests,
     marker_active,
     derive_active,
+    embeds,
+    asked,
     impure,
     located,
 });
@@ -709,6 +711,8 @@ pub(crate) fn save(sema: &Sema) -> Vec<u8> {
         mode: _,
         traces: _,
         sources: _,
+        // A program on top of the library reads its own ([`Sema::settle`]).
+        declared_files: _,
     } = sema;
     let mut numbers = HashMap::new();
     for (m, ast) in module_asts.iter().enumerate() {
@@ -975,6 +979,7 @@ fn read<'t>(
         first_dirty_impl_req,
         first_dirty_impl_sig,
         opaque_epoch,
+        declared_files: Default::default(),
         first_dirty_struct,
         first_dirty_enum,
         first_dirty_sig,

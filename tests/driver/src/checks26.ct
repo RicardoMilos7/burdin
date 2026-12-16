@@ -620,11 +620,16 @@ fn check_fix(_args: &List<String>): i32 {
         let work = temp_dir()
         let work_path = work.path().to_string()
         let pkg = fix_copy_case(fix_root.as_str(), "migrate", work_path.as_str())
-        let (code, _, err) = fix_run(
+        // The whole tree is compared below, so this check keeps nothing under `target/` (`spec/query.md`, QL13).
+        let checked = run_command(
             carrot.as_str(),
             &List<String>.from(["check".to_string(), "pkg".to_string()]),
             work_path.as_str(),
+            &List<String>.from(["CARROT_INCREMENTAL=0".to_string()]),
+            "",
+            1800,
         )
+        let (code, err) = (checked.code, strip_cr(checked.stderr.as_str()))
         checker.check(
             code == Option.Some(0) && err.contains("warning[E0301]"),
             format("migrate: the package should check with a deprecation warning:\n{}", err).as_str(),

@@ -238,8 +238,7 @@ impl FnCx<'_> {
                     let decl_span = globals.fn_spans[info.identity.0];
                     let fn_name = info.name.clone();
                     if self.check_instantiation_depth(&targs, None, span, "function", &fn_name, Some(decl_span)) {
-                        self.globals.call_origins.borrow_mut().or_insert((false, g, targs.clone()), span);
-                        self.globals.requests.borrow_mut().push(Request::Func(g, targs));
+                        self.globals.request_at(Request::Func(g, targs), span);
                     }
                     return error_expr(span);
                 }
@@ -1246,8 +1245,7 @@ impl FnCx<'_> {
         let Some(&f) = globals.method_instances.get(&(info.template, targs.clone())) else {
             let decl_span = globals.fn_spans[info.identity.0];
             if self.check_instantiation_depth(&targs, Some(&recv.ty), span, "method", name, Some(decl_span)) {
-                self.globals.call_origins.borrow_mut().or_insert((true, info.template, targs.clone()), span);
-                self.globals.requests.borrow_mut().push(Request::Method(info.template, targs));
+                self.globals.request_at(Request::Method(info.template, targs), span);
             }
             return error_expr(span);
         };
@@ -1362,8 +1360,7 @@ impl FnCx<'_> {
         let Some(&f) = globals.method_instances.get(&(info.template, targs.clone())) else {
             let decl_span = globals.fn_spans[info.identity.0];
             if self.check_instantiation_depth(&targs, None, span, "method", name, Some(decl_span)) {
-                self.globals.call_origins.borrow_mut().or_insert((true, info.template, targs.clone()), span);
-                self.globals.requests.borrow_mut().push(Request::Method(info.template, targs));
+                self.globals.request_at(Request::Method(info.template, targs), span);
             }
             return error_expr(span);
         };
@@ -1505,8 +1502,7 @@ impl FnCx<'_> {
             let decl_span = globals.fn_spans[info.identity.0];
             let fn_name = info.name.clone();
             if self.check_instantiation_depth(&targs, Some(&recv.ty), span, "function", &fn_name, Some(decl_span)) {
-                self.globals.call_origins.borrow_mut().or_insert((false, g, targs.clone()), span);
-                self.globals.requests.borrow_mut().push(Request::Func(g, targs));
+                self.globals.request_at(Request::Func(g, targs), span);
             }
             return error_expr(span);
         };

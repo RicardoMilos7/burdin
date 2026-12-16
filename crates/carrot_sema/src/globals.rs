@@ -517,8 +517,14 @@ pub(crate) struct Globals {
     /// The types whose derived `Eq`/`Ord`/`Hash`/`Default` property is being decided right now, so a recursive type
     /// (`Node` holding `List<Node>`) reached again through a field or a `where` clause terminates (issue #1190).
     pub(crate) derive_active: RefCell<Vec<(Ty, DeriveQuery)>>,
-    /// Set while a body is checked when it reads a file from disk (`embed`): the body's result depends on a file
-    /// the body cache cannot see change, so it is not cached (`crate::cache`).
+    /// The files `embed` read while a body is checked, with the fingerprints of their contents: the body cache uses
+    /// the result again only while they are the same (`crate::cache`).
+    pub(crate) embeds: RefCell<Vec<(String, crate::cache::Fp)>>,
+    /// The instances a body asked for while it is checked, with the calls, so that the body cache can ask again
+    /// ([`Globals::request_at`]).
+    pub(crate) asked: RefCell<Vec<(InstanceKey, carrot_diag::Span)>>,
+    /// Set while a body is checked when its result must not be cached: `embed` could not read a file, or an error of the
+    /// body is reported at a call in another one.
     pub(crate) impure: std::cell::Cell<bool>,
     /// Set while a body is checked when it records a source line or column (a trace frame or a typed
     /// assertion): the body's result changes when lines are renumbered above it (`crate::cache`).
@@ -540,6 +546,29 @@ pub(crate) enum DeriveQuery {
 pub(crate) type BuiltinDeriveMethods = ((bool, usize), Option<FuncId>, Option<FuncId>, Option<FuncId>, Option<FuncId>);
 
 impl Globals {
+    /// Asks for an instance of a generic function or method, which the call at `call` needs.
+    pub(crate) fn request_at(&self, request: Request, call: carrot_diag::Span) {
+        if let Request::Func(template, args) | Request::Method(template, args) = &request {
+            let key = (matches!(request, Request::Method(..)), *template, args.clone());
+            self.note_call(key.clone(), call);
+            self.asked.borrow_mut().push((key, call));
+        }
+        self.requests.borrow_mut().push(request);
+    }
+
+    /// Records the call that asked for an instance, when it is the first.
+    pub(crate) fn note_call(&self, key: InstanceKey, call: carrot_diag::Span) {
+        self.call_origins.borrow_mut().or_insert(key, call);
+    }
+
+    /// Records that the file at `path` is an input of the build.
+    pub(crate) fn note_embedded(&self, path: &str) {
+        let mut embedded = self.embedded.borrow_mut();
+        if !embedded.iter().any(|known| known == path) {
+            embedded.push(path.to_string());
+        }
+    }
+
     /// The method `name` of the struct or enum `key`. A deferred method is requested by the lookup and is `None` in
     /// this pass, so the pass that asked is followed by one in which it exists (`spec/query.md`, QL12).
     pub(crate) fn method(&self, key: (bool, usize), name: &str) -> Option<FuncId> {

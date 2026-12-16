@@ -163,6 +163,7 @@ impl<'a, 'n> Repl<'a, 'n> {
             jobs: config.jobs,
             lazy_methods: false,
             every_const: false,
+            keep_in: None,
         };
         let mut repl = Repl {
             config,

@@ -340,8 +340,11 @@ fn check_function_with(
     if derived {
         diags.truncate(before);
     }
-    if let Some(call) = origin {
-        crate::types::move_to_calls(diags, before, call);
+    if let Some(call) = origin
+        && crate::types::move_to_calls(diags, before, call)
+    {
+        // The errors are now at a call in another body, which can change without this one.
+        globals.impure.set(true);
     }
     if item.symbolic {
         return (stub(item), candidates);

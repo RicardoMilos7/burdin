@@ -27,7 +27,7 @@ use std::io::{Read, Seek};
 /// instead of subtly wrong.
 pub const MAGIC: [u8; 8] = *b"CTLIB\x00\r\n";
 /// The layout of the records. A reader rejects any other version.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 const HEADER_LEN: usize = 48;
 const SECTION_ENTRY_LEN: usize = 24;

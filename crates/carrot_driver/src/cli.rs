@@ -261,9 +261,10 @@ const ROOT_AFTER_HELP: &str = "See `carrot help <command>` for more information 
 
 pub(crate) const ENVIRONMENT: &str = "\
 Environment:
-  CARROT_CC             The C compiler driver used to link against libc (default: cc; cl on Windows)
-  CARROT_LD             The linker: mold, lld, a path, or platform (default: mold/lld if installed on Linux;
-                        sanitizer builds keep the compiler's linker)
+  CARROT_CC             The C compiler driver used to link against libc (default: cc; none on Windows)
+  CARROT_LD             The linker: mold, wild, lld, a path, or platform (default: mold or lld if installed on
+                        Linux, lld-link if installed on Windows; sanitizer builds keep the compiler's linker)
+  CARROT_INCREMENTAL    0 does not keep what a build checked under target/ for the next build
   CARROT_JOBS           The default of -j (default: the machine's parallelism; 1 is sequential)
   CARROT_HOME           Where tools keep state, including config.toml, credentials.toml, and git/
   CARROT_CONFIG         Path to a config.toml file (overrides .carrot/config.toml and $CARROT_HOME/config.toml)

@@ -473,39 +473,47 @@ impl fmt::Display for Ty {
     }
 }
 
-/// The first [`Ty::Const`] value that stands for a `str` const argument (`spec/const-generics.md`, CG10). The
-/// strings are interned for the whole compilation, so two arguments with equal text are the same value, and so the
-/// same instance.
+/// The first [`Ty::Const`] value that stands for a `str` const argument (`spec/const-generics.md`, CG10). A value is
+/// made from the text alone, so two arguments with equal text are the same value, and so the same instance, also in
+/// another process that reads the value from a file. The texts are interned for the whole compilation.
 pub const STR_CONST: i128 = -(1 << 120);
 
-/// The interned strings, by index, and the index of each.
-type StrTable = (Vec<&'static str>, std::collections::HashMap<&'static str, usize>);
+/// How many values from [`STR_CONST`] on stand for a text: 96 bits of hash, so no two texts share one.
+const STR_CONSTS: i128 = 1 << 96;
 
-fn const_strs() -> &'static std::sync::Mutex<StrTable> {
-    static STRS: std::sync::OnceLock<std::sync::Mutex<StrTable>> = std::sync::OnceLock::new();
+/// The interned strings, by their value.
+fn const_strs() -> &'static std::sync::Mutex<std::collections::HashMap<i128, &'static str>> {
+    static STRS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i128, &'static str>>> =
+        std::sync::OnceLock::new();
     STRS.get_or_init(Default::default)
 }
 
 /// The [`Ty::Const`] value of the `str` const argument `text`.
 pub fn str_const(text: &str) -> i128 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let hash = |salt: u8| {
+        let mut h = DefaultHasher::new();
+        (salt, text).hash(&mut h);
+        i128::from(h.finish())
+    };
+    let value = STR_CONST + ((hash(0) << 32) | (hash(1) & 0xffff_ffff));
     let mut table = const_strs().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&i) = table.1.get(text) {
-        return STR_CONST + i as i128;
-    }
-    let leaked: &'static str = Box::leak(text.to_string().into_boxed_str());
-    let i = table.0.len();
-    table.0.push(leaked);
-    table.1.insert(leaked, i);
-    STR_CONST + i as i128
+    let interned = table.entry(value).or_insert_with(|| Box::leak(text.to_string().into_boxed_str()));
+    assert_eq!(*interned, text, "two `str` const arguments have one value");
+    value
+}
+
+/// Whether `value` is in the range [`str_const`] gives.
+pub fn is_str_const(value: i128) -> bool {
+    (STR_CONST..STR_CONST + STR_CONSTS).contains(&value)
 }
 
 /// The text of a [`Ty::Const`] value made by [`str_const`]; `None` for any other value.
 pub fn const_str(value: i128) -> Option<&'static str> {
-    if !(STR_CONST..STR_CONST + (1 << 32)).contains(&value) {
+    if !is_str_const(value) {
         return None;
     }
-    let table = const_strs().lock().unwrap_or_else(|e| e.into_inner());
-    table.0.get((value - STR_CONST) as usize).copied()
+    const_strs().lock().unwrap_or_else(|e| e.into_inner()).get(&value).copied()
 }
 
 #[cfg(test)]
@@ -676,6 +684,8 @@ mod tests {
         assert_ne!(str_const("/home"), a);
         assert_eq!(const_str(a), Some("/users"));
         assert_eq!(const_str(3), None);
+        assert!(is_str_const(a) && !is_str_const(3));
+        assert_eq!(const_str(STR_CONST), None);
         assert_eq!(Ty::Const(a).to_string(), "\"/users\"");
     }
 }

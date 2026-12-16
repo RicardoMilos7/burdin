@@ -20,14 +20,17 @@
 use crate::consteval::ConstExpr;
 use crate::generics::Request;
 use crate::globals::Globals;
+use crate::stored::Stored;
+use carrot_ctlib::codec::{Context, DResult, Decode, Decoder, Encode, Encoder};
 use carrot_diag::{Diagnostic, Diagnostics, FileId, SourceMap, Span};
 use carrot_tir::{self as tir, AnyVTable, FnSig, FxHashMap as HashMap, FxHashSet as HashSet, Ty, visit};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A 128-bit fingerprint: two differently salted hashes of the same bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Fp(u64, u64);
 
 impl Fp {
@@ -55,8 +58,8 @@ pub struct BodyKeys {
 ///
 /// Each half is a folded-multiply hash (the construction of `foldhash` and `rapidhash`) with its own seed. A body edit
 /// fingerprints the text of every body again, and SipHash, `std`'s default, made that a visible share of a keystroke
-/// (issue #1482). The fingerprints only key the memo of one process, so they need to be well mixed, not keyed against
-/// an adversary.
+/// (issue #1482). The fingerprints only key the memo of one process, and the file a build keeps it in
+/// (`spec/query.md`, QL13), so they need to be well mixed, not keyed against an adversary.
 pub(crate) struct Fingerprinter {
     a: Lane,
     b: Lane,
@@ -157,6 +160,23 @@ pub(crate) fn fp_of_str(text: &str) -> Fp {
     h.finish_fp()
 }
 
+/// The fingerprint of the contents of a file a body read.
+pub(crate) fn fp_of_bytes(bytes: &[u8]) -> Fp {
+    let mut h = Fingerprinter::new();
+    bytes.hash(&mut h);
+    h.finish_fp()
+}
+
+/// The fingerprint of the files at `paths`: what the declarations were made from beside the sources, such as the
+/// cases of `#[cases_from]`.
+pub(crate) fn fp_of_files(paths: &[String]) -> Fp {
+    let mut h = Fingerprinter::new();
+    for path in paths {
+        (path, std::fs::read(path).ok()).hash(&mut h);
+    }
+    h.finish_fp()
+}
+
 /// What the checker has been asked to do and what it did, for the revision that just ran. A test (or a tool that
 /// wants to show progress) reads it through [`CheckCache::stats`].
 #[derive(Clone, Debug, Default)]
@@ -200,6 +220,17 @@ impl Edit {
     fn delta(&self) -> i64 {
         i64::from(self.new_len) - i64::from(self.hi - self.lo)
     }
+
+    /// `span`, which lies after the edit, in the new text.
+    pub(crate) fn shift(&self, span: Span) -> Span {
+        let delta = self.delta();
+        Span::new(span.file, (i64::from(span.lo) + delta) as u32, (i64::from(span.hi) + delta) as u32)
+    }
+
+    /// Whether the edit changes the line number or a column of something after it, at `moved` in the new text.
+    pub(crate) fn renumbers(&self, moved: Span, sources: &SourceMap) -> bool {
+        self.lines_changed || sources.get(moved.file).line_col(moved.lo).0.saturating_sub(1) <= self.end_line
+    }
 }
 
 /// The values a checked body produces: a function or a constant.
@@ -209,16 +240,51 @@ pub(crate) enum Value {
     Const(tir::Const),
 }
 
+/// What a body reaches, so a later pass or run need not read its code to find out: the functions and the structs and
+/// enums (`true` for an enum) it names, as the demand walk records them.
+pub(crate) type Reaches = (Vec<tir::FuncId>, Vec<(bool, usize)>);
+
+/// What the checker wants to know about a checked body without reading it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Facts {
+    pub(crate) reaches: Reaches,
+    /// The same for each closure the body created, and whether the closure has a compile-time `if`.
+    pub(crate) closures: Vec<(Reaches, bool)>,
+    /// The body holds an error type.
+    pub(crate) has_error: bool,
+    /// The body has a compile-time `if`, which evaluation rewrites.
+    pub(crate) const_conds: bool,
+}
+
+carrot_ctlib::codec_struct!(Facts { reaches, closures, has_error, const_conds });
+carrot_ctlib::codec_tuple_struct!(Fp(a, b));
+carrot_ctlib::codec_enum!(Value {
+    0 => Function(f0),
+    1 => Const(f0),
+});
+carrot_ctlib::codec_struct!(Delta {
+    requests,
+    calls,
+    ifaces,
+    uses,
+    type_ids,
+    vtables,
+    allocator,
+    fn_bounds,
+    sym_exprs
+});
+
 /// What a live check appended to the registries, so a hit can append it again.
 #[derive(Clone, Default)]
 struct Delta {
     requests: Vec<Request>,
+    /// The calls that made the requests, where an error in an instance may be reported.
+    calls: Vec<(crate::globals::InstanceKey, Span)>,
     ifaces: Vec<((usize, Vec<Ty>), String)>,
     uses: Vec<(usize, Span)>,
     type_ids: Vec<Ty>,
     vtables: Vec<AnyVTable>,
     allocator: Vec<Ty>,
-    embedded: Vec<String>,
     fn_bounds: Vec<FnSig>,
     sym_exprs: Vec<ConstExpr>,
 }
@@ -269,12 +335,12 @@ impl Delta {
         let any = globals.any.borrow();
         Delta {
             requests: globals.requests.borrow()[mark.requests..].to_vec(),
+            calls: globals.asked.take(),
             ifaces: (mark.ifaces..any.ifaces.len()).map(|i| (any.ifaces[i].clone(), any.names[i].clone())).collect(),
             uses: any.uses[mark.uses..].to_vec(),
             type_ids: any.type_ids[mark.type_ids..].to_vec(),
             vtables: any.vtables[mark.vtables..].to_vec(),
             allocator: globals.allocator_requests.borrow()[mark.allocator..].to_vec(),
-            embedded: globals.embedded.borrow()[mark.embedded..].to_vec(),
             fn_bounds: globals.fn_bounds.borrow()[mark.fn_bounds..].to_vec(),
             sym_exprs: globals.sym_exprs.borrow()[mark.sym_exprs..].to_vec(),
         }
@@ -284,6 +350,7 @@ impl Delta {
     /// what the chain fingerprint guarantees), so every entry lands at the index it had.
     fn apply(&self, globals: &Globals) {
         globals.requests.borrow_mut().extend(self.requests.iter().cloned());
+        self.calls.iter().for_each(|(key, call)| globals.note_call(key.clone(), *call));
         {
             let mut any = globals.any.borrow_mut();
             for (key, name) in &self.ifaces {
@@ -311,9 +378,20 @@ impl Delta {
             }
         }
         globals.allocator_requests.borrow_mut().extend(self.allocator.iter().cloned());
-        globals.embedded.borrow_mut().extend(self.embedded.iter().cloned());
         globals.fn_bounds.borrow_mut().extend(self.fn_bounds.iter().cloned());
         globals.sym_exprs.borrow_mut().extend(self.sym_exprs.iter().cloned());
+    }
+
+    /// Whether a later item finds the registries as this one did: the chain does not move, so adding or removing an
+    /// item that registers nothing leaves the keys of the items after it as they were.
+    fn is_invisible(&self) -> bool {
+        let Delta { requests: _, calls: _, ifaces, uses: _, type_ids, vtables, allocator, fn_bounds, sym_exprs } = self;
+        ifaces.is_empty()
+            && type_ids.is_empty()
+            && vtables.is_empty()
+            && allocator.is_empty()
+            && fn_bounds.is_empty()
+            && sym_exprs.is_empty()
     }
 
     /// What this delta adds to the chain: everything a later item can observe, and nothing a span or a request
@@ -328,7 +406,6 @@ impl Delta {
             v.entries.iter().for_each(|f| f.0.hash(h));
         }
         self.allocator.hash(h);
-        self.embedded.hash(h);
         self.fn_bounds.hash(h);
         format!("{:?}", self.sym_exprs).hash(h);
     }
@@ -347,7 +424,6 @@ fn registry_fingerprint(globals: &Globals) -> Fp {
         v.entries.iter().for_each(|f| f.0.hash(&mut h));
     }
     globals.allocator_requests.borrow().hash(&mut h);
-    globals.embedded.borrow().hash(&mut h);
     globals.fn_bounds.borrow().hash(&mut h);
     format!("{:?}", globals.sym_exprs.borrow()).hash(&mut h);
     h.finish_fp()
@@ -372,6 +448,17 @@ struct Entry {
     files: Vec<FileId>,
     /// The last revision that used the entry, for [`CheckCache::evict`].
     used: u64,
+    facts: Option<Rc<Facts>>,
+    /// The files `embed` read for the body. A hit needs them to be what they were.
+    embeds: Vec<(String, Fp)>,
+    /// The record the entry was read from, when it was.
+    stored: Option<Stored>,
+}
+
+/// The bodies an earlier process kept, still encoded, and what reads them.
+struct Kept {
+    entries: HashMap<Fp, Stored>,
+    context: Context,
 }
 
 /// The cache of checked bodies a [`crate::check_cached`] run reads and fills.
@@ -384,6 +471,10 @@ pub struct CheckCache {
     stats: CheckStats,
     cancel: Option<Arc<AtomicBool>>,
     keys: BodyKeys,
+    /// What [`CheckCache::read`] read, until a run asks for it.
+    kept: Option<Kept>,
+    /// The entries are written to disk at the end of the run, and never edited.
+    one_run: bool,
 }
 
 impl CheckCache {
@@ -397,7 +488,15 @@ impl CheckCache {
             stats: CheckStats::default(),
             cancel: None,
             keys: BodyKeys::default(),
+            kept: None,
+            one_run: false,
         }
+    }
+
+    /// Says that the cache serves one run, whose bodies [`CheckCache::write`] keeps for the next process: the entries
+    /// are never moved by [`CheckCache::apply_edits`].
+    pub fn set_one_run(&mut self) {
+        self.one_run = true;
     }
 
     /// A cache that stores nothing: every run checks every body, as [`crate::check`] does.
@@ -440,18 +539,10 @@ impl CheckCache {
         self.stats.reused += count;
     }
 
-    /// Counts a body served from the persistent standard-library cache (`spec/query.md`, QL11) and advances the
-    /// pass chain identically to an empty-delta `run`, so incremental `CheckCache` entries stay valid across cold
-    /// and warm runs.
-    pub(crate) fn record_std_cache_hit(&mut self, pass: &mut Pass) {
+    /// Counts a body served from the persistent standard-library cache (`spec/query.md`, QL11) or kept by an earlier
+    /// pass. It registers nothing, so the pass chain stays where it is, as for a checked body that registers nothing.
+    pub(crate) fn record_std_cache_hit(&mut self) {
         self.stats.reused += 1;
-        if !self.enabled {
-            return;
-        }
-        let mut h = Fingerprinter::new();
-        h.fp(pass.chain);
-        Delta::default().absorb_into(&mut h);
-        pass.chain = h.finish_fp();
     }
 
     /// How many bodies are remembered.
@@ -506,10 +597,11 @@ impl CheckCache {
             // A body that recorded a line or column must not move across a change that renumbers lines or shifts
             // columns on its own line.
             if entry.located {
-                let line = |span: Span| sources.get(span.file).line_col(span.lo).0.saturating_sub(1);
                 for edit in edits.iter().filter(|e| entry.files.contains(&e.file)) {
                     let after = entry.span.file == edit.file && entry.span.lo >= edit.hi;
-                    if edit.lines_changed || (after && line(shifted(entry.span, edit)) <= edit.end_line) {
+                    // Nothing of the entry is after an edit that comes after the only declaration it points into.
+                    let before = entry.files.len() == 1 && entry.span.hi <= edit.lo;
+                    if (edit.lines_changed && !before) || (after && edit.renumbers(edit.shift(entry.span), sources)) {
                         return false;
                     }
                 }
@@ -550,13 +642,54 @@ impl Default for CheckCache {
     }
 }
 
-/// `span` after `edit`, when it lies after the edit.
-fn shifted(span: Span, edit: &Edit) -> Span {
-    let delta = edit.delta();
-    Span::new(span.file, (i64::from(span.lo) + delta) as u32, (i64::from(span.hi) + delta) as u32)
-}
-
 impl Entry {
+    /// Writes everything but what [`Stored`] holds.
+    fn put(&self, e: &mut Encoder) {
+        let Entry {
+            span: _,
+            value,
+            closures,
+            closure_base,
+            diags,
+            delta,
+            chain_out,
+            located,
+            files: _,
+            used: _,
+            facts,
+            embeds,
+            stored: _,
+        } = self;
+        value.encode(e);
+        closures.encode(e);
+        closure_base.encode(e);
+        diags.encode(e);
+        delta.encode(e);
+        chain_out.encode(e);
+        located.encode(e);
+        facts.as_deref().cloned().encode(e);
+        embeds.encode(e);
+    }
+
+    /// Reads what [`Entry::put`] wrote for the declaration at `span`.
+    fn get(d: &mut Decoder<'static>, span: Span) -> DResult<Entry> {
+        Ok(Entry {
+            span,
+            value: Decode::decode(d)?,
+            closures: Decode::decode(d)?,
+            closure_base: Decode::decode(d)?,
+            diags: Decode::decode(d)?,
+            delta: Decode::decode(d)?,
+            chain_out: Decode::decode(d)?,
+            located: Decode::decode(d)?,
+            files: Vec::new(),
+            used: 0,
+            facts: Option::<Facts>::decode(d)?.map(Rc::new),
+            embeds: Decode::decode(d)?,
+            stored: None,
+        })
+    }
+
     /// Visits every span the entry holds.
     fn map_spans(&mut self, f: &mut dyn FnMut(&mut Span)) {
         f(&mut self.span);
@@ -586,9 +719,8 @@ impl Entry {
                 f(&mut e.span);
             }
         }
-        for (_, span) in &mut self.delta.uses {
-            f(span);
-        }
+        self.delta.uses.iter_mut().for_each(|(_, span)| f(span));
+        self.delta.calls.iter_mut().for_each(|(_, call)| f(call));
     }
 }
 
@@ -671,6 +803,67 @@ pub(crate) struct Pass {
 }
 
 impl CheckCache {
+    /// The facts of the body `key` names, when they are known.
+    pub(crate) fn facts(&self, key: Option<Fp>) -> Option<Rc<Facts>> {
+        self.entries.get(&key?)?.facts.clone()
+    }
+
+    /// Keeps what `facts` says about the body `key` names.
+    pub(crate) fn note_facts(&mut self, key: Option<Fp>, facts: impl FnOnce() -> Facts) -> Option<Rc<Facts>> {
+        let entry = self.entries.get_mut(&key?)?;
+        entry.facts = Some(Rc::new(facts()));
+        entry.facts.clone()
+    }
+
+    /// Reads what [`CheckCache::write`] wrote in an earlier process for the same files. `edits` turn the texts of that
+    /// time into the ones of `sources`; a body one of them touches is left out.
+    pub fn read(&mut self, d: &mut Decoder<'static>, edits: &[Edit], sources: &SourceMap) -> DResult<()> {
+        let declarations: Option<Fp> = Decode::decode(d)?;
+        let count = d.count()?;
+        let mut entries = HashMap::with_capacity_and_hasher(count, Default::default());
+        for _ in 0..count {
+            let key = Fp::decode(d)?;
+            let mut stored = Stored::read(d)?;
+            if stored.apply_edits(edits, sources) {
+                entries.insert(key, stored);
+            }
+        }
+        self.declarations = declarations;
+        self.kept = Some(Kept { entries, context: d.context() });
+        Ok(())
+    }
+
+    /// Whether the last run checked a body [`CheckCache::read`] did not give it.
+    pub fn has_news(&self) -> bool {
+        !self.stats.checked.is_empty()
+    }
+
+    /// Writes every body the last run used, for [`CheckCache::read`]. A body the run read and did not look into is
+    /// written as the bytes it was read from; `e` continues the table of that file.
+    pub fn write(&self, e: &mut Encoder) {
+        self.declarations.encode(e);
+        let mut used: Vec<(&Fp, &Entry)> =
+            self.entries.iter().filter(|(_, entry)| entry.used == self.generation).collect();
+        used.sort_unstable_by_key(|(key, _)| (key.0, key.1));
+        e.uint(used.len() as u128);
+        for (key, entry) in used {
+            key.encode(e);
+            match &entry.stored {
+                Some(stored) => stored.rewrite(e),
+                None => Stored::write(e, entry.span, entry.located, |e| entry.put(e)),
+            }
+        }
+    }
+
+    /// Takes the body `key` names from what an earlier process kept into the entries of this one.
+    fn take_kept(&mut self, key: Fp) {
+        let Some(kept) = &mut self.kept else { return };
+        let Some(stored) = kept.entries.remove(&key) else { return };
+        if let Some(entry) = stored.value(&kept.context, |d| Entry::get(d, stored.anchor())) {
+            self.entries.insert(key, Entry { stored: Some(stored), ..entry });
+        }
+    }
+
     /// Starts a run: forgets the entries a different set of declarations made, and resets the counters. A run with
     /// the cache switched off stores and reads nothing, so it keeps the entries of the last run: they are valid again
     /// when the declarations of that run come back (a partial program's declarations differ only while it is partial).
@@ -684,20 +877,22 @@ impl CheckCache {
         let declarations = declarations();
         if self.declarations != Some(declarations) {
             self.entries.clear();
+            self.kept = None;
             self.declarations = Some(declarations);
         }
     }
 
     /// Starts a pass over the bodies. `instances` fingerprints the generic instances allocated so far: bodies read
     /// the methods and signatures of instances, so a body checked before an instance existed is not the same body
-    /// checked after it.
-    pub(crate) fn begin_pass(&mut self, globals: &Globals, instances: impl FnOnce() -> Fp) -> Pass {
+    /// checked after it. `files` is the fingerprint of the files the declarations were made from ([`fp_of_files`]).
+    pub(crate) fn begin_pass(&mut self, globals: &Globals, files: Fp, instances: impl FnOnce() -> Fp) -> Pass {
         self.stats.passes += 1;
         if !self.enabled {
             return Pass { chain: Fp(0, 0), begin: Fp(0, 0), last: None };
         }
         let mut h = Fingerprinter::new();
         h.fp(registry_fingerprint(globals));
+        h.fp(files);
         h.fp(instances());
         let chain = h.finish_fp();
         Pass { chain, begin: chain, last: None }
@@ -778,10 +973,14 @@ impl CheckCache {
         h.fp(self.declarations.unwrap_or(Fp(0, 0)));
         h.fp(pass.chain);
         let entry_key = h.finish_fp();
+        if self.enabled && !self.entries.contains_key(&entry_key) {
+            self.take_kept(entry_key);
+        }
         if self.enabled
             && let Some(entry) = self.entries.get_mut(&entry_key)
             && entry.span == key.span
             && (entry.closures.is_empty() || entry.closure_base == sink_len)
+            && entry.embeds.iter().all(|(path, fp)| std::fs::read(path).is_ok_and(|bytes| fp_of_bytes(&bytes) == *fp))
         {
             entry.used = self.generation;
             for d in &entry.diags {
@@ -791,23 +990,30 @@ impl CheckCache {
                 sink.borrow_mut().extend(entry.closures.iter().cloned());
             }
             entry.delta.apply(globals);
+            entry.embeds.iter().for_each(|(path, _)| globals.note_embedded(path));
             pass.chain = entry.chain_out;
             pass.last = Some(entry_key);
             self.stats.reused += 1;
             return entry.value.clone();
         }
         globals.impure.set(false);
+        globals.embeds.borrow_mut().clear();
+        globals.asked.borrow_mut().clear();
         globals.located.set(false);
         let mark = Mark::take(globals, diags, sink_len);
         let value = live(diags);
         self.stats.checked.push(key.name.clone());
         let delta = Delta::capture(globals, &mark);
-        let mut h = Fingerprinter::new();
-        h.fp(pass.chain);
-        delta.absorb_into(&mut h);
-        let chain_out = h.finish_fp();
+        let chain_out = if delta.is_invisible() {
+            pass.chain
+        } else {
+            let mut h = Fingerprinter::new();
+            h.fp(pass.chain);
+            delta.absorb_into(&mut h);
+            h.finish_fp()
+        };
         pass.last = None;
-        // A body that read a file (`embed`) depends on something the cache cannot see change.
+        // A file `embed` could not read may be there the next time, and an error moved to a call is the caller's.
         if self.enabled && !globals.impure.get() {
             let closures = if key.symbolic { Vec::new() } else { sink.borrow()[mark.closures..].to_vec() };
             let mut entry = Entry {
@@ -821,14 +1027,19 @@ impl CheckCache {
                 located: globals.located.get(),
                 files: Vec::new(),
                 used: self.generation,
+                facts: None,
+                embeds: globals.embeds.take(),
+                stored: None,
             };
-            let mut files = Vec::new();
-            entry.map_spans(&mut |span: &mut Span| {
-                if !files.contains(&span.file) {
-                    files.push(span.file);
-                }
-            });
-            entry.files = files;
+            if !self.one_run {
+                let mut files = Vec::new();
+                entry.map_spans(&mut |span: &mut Span| {
+                    if !files.contains(&span.file) {
+                        files.push(span.file);
+                    }
+                });
+                entry.files = files;
+            }
             self.entries.insert(entry_key, entry);
             pass.last = Some(entry_key);
         }

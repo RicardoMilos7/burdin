@@ -74,6 +74,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         emit_ir: None,
         emit: None,
         check_only: false,
+        incremental: true,
         link_libs: &args.link_libs,
         mode: EntryMode::Fuzz,
         diagnostics: &args.diagnostics,

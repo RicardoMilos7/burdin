@@ -17,7 +17,7 @@ links. When a platform, a check, or a gap changes, update this page in the same 
 | --- | --- | --- | --- | --- |
 | Linux | x86-64 | `x86_64-unknown-linux-gnu` | Tested | `linux` job on `ubuntu-24.04`: m01-m24 and s2_tasks, s2_channels, s2_shared, and s2_io in the debug and release profiles, every check script, LLVM 23 from apt.llvm.org, `cc` (gcc and glibc) linking, and lld as the automatically chosen linker |
 | macOS | arm64 | `aarch64-apple-darwin` | Tested | `macos` job on `macos-latest` (Apple Silicon): the same suite and scripts, Homebrew `llvm@23`, and Apple `cc` (clang and libSystem) linking |
-| Windows | x86-64 | `x86_64-pc-windows-msvc` | Tested | `windows` job on `windows-latest` (MSVC): the same suite and scripts, LLVM 23 from the official archive, MSVC `cl` linking, a `CARROT_CC=cl` rerun of m01 and m11, and a hello world linked with `LIB` and `INCLUDE` cleared |
+| Windows | x86-64 | `x86_64-pc-windows-msvc` | Tested | `windows` job on `windows-latest` (MSVC): the same suite and scripts, LLVM 23 from the official archive, `lld-link` or `link.exe` run directly, a `CARROT_CC=cl` rerun of m01 and m11, and a hello world linked with `LIB` and `INCLUDE` cleared |
 | Linux | arm64 | `aarch64-unknown-linux-gnu` | Untested | The compiler uses the host triple and `carrot_test_driver check_platform` recognizes the host, but no CI job runs the suite there |
 | macOS | x86-64 | `x86_64-apple-darwin` | Untested | Same: the `macos` job runs on Apple Silicon, and no job runs the suite on Intel |
 | Windows | arm64 | `aarch64-pc-windows-msvc` | Untested | Same; the official LLVM 23 Windows archive that CI uses is x86-64, so a native arm64 LLVM build would come first |
@@ -44,7 +44,7 @@ no claim at all.
 | `-g` debug information | `carrot_test_driver check_debug_info` | yes (DWARF; gdb when installed) | yes (DWARF in `.dSYM`; gdb when installed) | metadata only; no PDB |
 | `--strip` and the size budget | `carrot_test_driver check_build_flags` | yes | yes | flags only; no size budget |
 | `--lto`, `--pgo-generate`, `--pgo-use` | `carrot_test_driver check_build_flags` | yes, with an LLVM driver | yes, with an LLVM driver | `--lto`/`--pgo-generate` rejected by `cl`; `--pgo-use` untested |
-| Linker choice (`CARROT_LD`, `mold`/`lld`) | `carrot_test_driver check_linker` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `CARROT_LD` only (ld64 stays the platform linker) | `link.exe` only; another `CARROT_LD` is a usage error |
+| Linker choice (`CARROT_LD`, `mold`/`wild`/`lld`) | `carrot_test_driver check_linker` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `CARROT_LD` only (ld64 stays the platform linker) | `lld-link` when installed, otherwise `link.exe`; another `CARROT_LD` is a usage error |
 | Diagnostics formats, color, width, and limits | `carrot_test_driver check_diagnostics` | yes | yes | yes |
 | Error-code reference and `carrot explain` | `carrot_test_driver check_error_docs` | yes | yes | yes |
 | C bridge (`extern "C"`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.ct`, `tests/m08_modules/unit/src/cstr_roundtrip.ct` | yes | yes | yes |
@@ -96,7 +96,8 @@ than a hang, and `undefined` — the checks Carrot generates itself — still ru
   "Desktop development with C++" workload, which includes both. A Developer Command Prompt is not needed: when `LIB`
   is not set, the driver finds the installation through `VCINSTALLDIR` or `vswhere.exe`, takes its default MSVC tools
   version and the newest Windows SDK (or the ones `WindowsSDKVersion` names), passes their `libd` (or `librm64`)
-  directories to the linker as `/LIBPATH:`, and runs that installation's `cl.exe` unless `CARROT_CC` names a linker.
+  directories to the linker as `/LIBPATH:`, and runs `lld-link`, or that installation's `link.exe`, unless `CARROT_CC`
+  names a compiler driver to link through (`spec/build-tool.md`, BT13).
   Without an installation, the link fails with an error that says what is missing and how to install it (issue #826).
 - **No source-level debugging and no symbolized backtraces.** `-g` emits LLVM debug metadata, but MSVC's `link.exe`
   keeps no DWARF sections in the image and the driver produces no PDB, so a debugger has no source lines and a
@@ -115,7 +116,7 @@ than a hang, and `undefined` — the checks Carrot generates itself — still ru
 - **The terminal path of the output buffer is not exercised.** Standard output is block buffered, and line
   buffered when fd 1 is a terminal. CI always redirects stdout to a pipe or a file, so the `_isatty(1)` decision
   and the line-buffered path are untested everywhere.
-- **MinGW and clang-cl are untested.** The driver recognizes an MSVC-style driver by its name (`cl` or `cl.exe`)
+- **MinGW and clang-cl are untested in CI.** The driver recognizes an MSVC-style driver by its name (`cl` or `cl.exe`)
   and passes MSVC arguments; another Windows toolchain is neither supported nor tested.
 - **Binary mode is implemented and checked.** The runtime switches fds 0-2 with `_setmode` and opens files with
   `rb`/`wb`, so there is no newline translation. `carrot_test_driver check_platform_support` proves both on the Windows job

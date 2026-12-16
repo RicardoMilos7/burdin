@@ -139,11 +139,11 @@ with the following precedence from highest to lowest (issue #351):
 Supported tables in `config.toml`: `[build]` (`target-dir`, `jobs`), `[net]` (`offline`), `[term]` (`color`),
 `[registry]` (`default`, `token`), and `[source.*]` (`spec/packages.md`, PKG43).
 
-The variables the tool reads are listed on the root help page: `CARROT_CC`, `CARROT_LD`, `CARROT_JOBS`, `CARROT_HOME`,
-`CARROT_CONFIG`, `CARROT_TARGET_DIR`, `CARROT_OFFLINE`, `CARROT_REGISTRY`, `CARROT_REGISTRY_TOKEN`, `CARROT_COLOR`,
-`CARROT_CODEGEN_UNITS`, `LLVM_SYS_231_PREFIX`, `COLUMNS`, `FORCE_HYPERLINK`, and `NO_COLOR`. The build-script
-environment adds `CARROT`, `CARROT_MANIFEST_DIR`, `CARROT_OUT_DIR`, and `CARROT_PROFILE`
-(`spec/build-scripts.md`, BS3); the release build adds `CARROT_VERSION` and `CARROT_CHANNEL`
+The variables the tool reads are listed on the root help page: `CARROT_CC`, `CARROT_LD`, `CARROT_INCREMENTAL`,
+`CARROT_JOBS`, `CARROT_HOME`, `CARROT_CONFIG`, `CARROT_TARGET_DIR`, `CARROT_OFFLINE`, `CARROT_REGISTRY`,
+`CARROT_REGISTRY_TOKEN`, `CARROT_COLOR`, `CARROT_CODEGEN_UNITS`, `LLVM_SYS_231_PREFIX`, `COLUMNS`, `FORCE_HYPERLINK`,
+and `NO_COLOR`. The build-script environment adds `CARROT`, `CARROT_MANIFEST_DIR`, `CARROT_OUT_DIR`, and
+`CARROT_PROFILE` (`spec/build-scripts.md`, BS3); the release build adds `CARROT_VERSION` and `CARROT_CHANNEL`
 (`docs/releasing.md`).
 
 ## BT6. Exit statuses
@@ -282,6 +282,31 @@ per-unit compile and link times and generic monomorphization counts (issue #472)
   multi-target build fails after some units finish, the partial report is still written before exiting 1.
 
 Tests: `crates/carrot_driver/tests/build_timings.rs`.
+
+## BT13. The linker
+
+Issues #335 and #1487. A build links with the fastest linker that is installed, and needs no option for it:
+
+| Platform | Default | How it runs |
+| --- | --- | --- |
+| Linux | `mold`, then `lld`, then the system linker | through `cc`, with `-fuse-ld=` |
+| macOS | Apple's `ld` | through `cc` |
+| Windows | `lld-link`, then `link.exe` | by itself, with no compiler driver |
+
+- `lld-link` is looked for on `PATH` and then in the Visual Studio installation that the build links against (its C++
+  Clang tools component).
+- `CARROT_LD` names another linker. On Linux and macOS it is a name (`mold`, `wild`, `lld`, ...), a path, or `platform`
+  for the compiler driver's own. `wild` is used only when it is named, because wild 0.11 refuses some symbol names. On
+  Windows it is `lld` (or `lld-link`, or its path) or `link` (or `platform`); another name is a usage error. So is `lld`
+  when no `lld-link` is found.
+- `CARROT_CC` names the C compiler driver that links. On Windows, setting it makes the link go through that driver:
+  `cl`, or `clang-cl`, which gets the linker as `-fuse-ld=`. `--lto` and the profile options need a compiler driver, so
+  they go through one there too.
+- `--lto` refuses `mold` and `wild`, which cannot read LLVM bitcode, and chooses no linker by itself. Sanitizer and fuzz
+  builds always keep the compiler driver's linker (`spec/sanitizers.md`).
+- A failed link names the linker that was chosen and the variable that changes it.
+
+Tests: `carrot_test_driver check_linker`; the unit tests in `crates/carrot_driver/src/linker.rs` and `msvc.rs`.
 
 ## Tests
 

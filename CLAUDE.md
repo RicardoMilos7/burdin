@@ -356,7 +356,8 @@ Rust is pinned by `rust-toolchain.toml` to an exact stable version with the `cli
 verdict on a clean machine. Bump the version deliberately, together with a `cargo fmt --all` pass;
 `carrot_test_driver check_ci` fails if the pin, its components, or CI's verification step goes missing. **LLVM 23** through
 `inkwell` 0.11 (feature `llvm23-1-no-llvm-linking`), and the system C compiler driver as the linker against libc (`cc`
-on Linux and macOS, MSVC `cl` on Windows; `CARROT_CC` overrides). `crates/carrot_codegen/build.rs` links the shared LLVM
+on Linux and macOS; on Windows `lld-link` or MSVC `link.exe` runs directly; `CARROT_CC` and `CARROT_LD` override, see
+`spec/build-tool.md`, BT13). `crates/carrot_codegen/build.rs` links the shared LLVM
 library on every platform: the static LLVM archives in the official Windows release are built with the static CRT and
 crash when linked into the Rust binary, which uses the dynamic CRT. On Windows/MSVC the compiler links `LLVM-C.lib`, so
 `LLVM-C.dll` must be on `PATH` for `carrot`, `carrot test`, and programs built with `--link-lib LLVM-C`.

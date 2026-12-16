@@ -282,6 +282,8 @@ pub(crate) struct Sema<'t> {
     pub(crate) first_dirty_impl_req: usize,
     pub(crate) first_dirty_impl_sig: usize,
     pub(crate) opaque_epoch: usize,
+    /// The fingerprint of the files the declarations were made from ([`crate::cache::fp_of_files`]).
+    pub(crate) declared_files: crate::cache::Fp,
     pub(crate) first_dirty_struct: usize,
     pub(crate) first_dirty_enum: usize,
     pub(crate) first_dirty_sig: usize,
@@ -553,6 +555,7 @@ impl<'t> Sema<'t> {
             first_dirty_impl_req: 0,
             first_dirty_impl_sig: 0,
             opaque_epoch: 0,
+            declared_files: Default::default(),
             first_dirty_struct: 0,
             first_dirty_enum: 0,
             first_dirty_sig: 0,
@@ -630,6 +633,7 @@ impl<'t> Sema<'t> {
         cache: &mut CheckCache,
     ) -> Option<(tir::LazyVec<'static, tir::Function>, Vec<tir::Const>, Vec<tir::Closure>)> {
         let file = self.entry_file();
+        self.declared_files = crate::cache::fp_of_files(&self.globals.embedded.borrow());
         let mut sig_diags;
         let mut body_diags;
         // What allocating an instance reports (a duplicate method, a bound that fails) is reported once, by the

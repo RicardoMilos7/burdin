@@ -62,7 +62,7 @@ is the return-origin summary of a function it calls, because a changed body chan
   had before, and is checked again otherwise.
 
 The kept results hold spans, which move with the text as the body cache's do; an edit that touches one drops it. A
-program checked without the body cache (one with syntax errors, or the driver's `Options::no_cache`) is checked in
+program checked without the body cache (one with syntax errors, or with `Options::no_cache`) is checked in
 full. `crates/carrot_query/tests/incremental.rs` shows a body edit checking that body alone, a changed summary
 checking an unchanged caller again, and a kept error moving with its function; the equivalence test (QL4) compares
 every step with a fresh database.
@@ -80,14 +80,16 @@ typed tree. A body edit rechecks one body.
 
 **QL4. One implementation.** `carrot build`, `carrot run`, `carrot test`, and `carrot lint` run their front end
 through `Db::from_workspace` and `Db::analyze` (the driver's `front_end`), so a tool and the command line cannot
-disagree about a program. The driver passes `Options::no_cache`, because it asks once and exits.
+disagree about a program. The driver asks once and exits, so its memo is the one QL13 keeps on disk; where there is none
+(a single file, or `CARROT_INCREMENTAL=0`), it passes `Options::no_cache`.
 
 The answer of a database that has been edited all along is the answer of a fresh one:
 
 - `crates/carrot_query/tests/equivalence.rs` generates edit sequences (deleted and duplicated lines, inserted
   comments, swapped operators and literals, added functions) from the conformance corpus and compares the rendered
   diagnostics and a digest of the typed program with a fresh database after every step, and again after restoring
-  the original text. `CARROT_EQUIV_FILES` and `CARROT_EQUIV_STEPS` scale it; CI runs a larger sweep in release.
+  the original text. Every step is also answered by a new database that starts from the file the step before it kept
+  (QL13). `CARROT_EQUIV_FILES` and `CARROT_EQUIV_STEPS` scale it; CI runs a larger sweep in release.
 - `crates/carrot_driver/tests/parity.rs` runs every conformance test that must fail to compile (`//@ compile-fail`
   and `//@ test-compile-fail`) through the `carrot` binary and through `Db::open`, and requires the same set of
   `(file, line, code)` error diagnostics. Packages whose build script or grants fail are the driver's build phase
@@ -266,10 +268,48 @@ which hold everything else, are kept in `libraries/` in the same places, under k
 - **Consumers.** `carrot_sema::check_cached` loads and populates the cache automatically, so `carrot check`,
   `carrot build`, `carrot run`, `carrot lsp`, and `carrot repl` all share it.
 
+**QL13. The memo between processes** (issue #1487). `carrot build`, `run`, `check`, `test`, `bench`, `fuzz`, and
+`debug` keep the memo in a file, so the next command checks only what an edit changed. The commands that only read a
+package (`fix`, `lint`, `doc`, `expand`, `asm`, and `bloat`) neither read nor write it. There is no daemon: a
+process reads the file, and replaces it when it is done. `Options::keep_in` names the file; the database then serves one
+analysis.
+
+- **What is kept.** For the entry package and the dependencies that no library holds (`spec/ctlib.md`): the text and the
+  syntax tree of each file, each checked function and constant body, and the results of its memory checks. The keys are
+  the ones of QL2 and QL3, so a hit means what it means in one process. Libraries have their own cache (QL11, CL13), and
+  compile-time evaluation runs on every analysis (QL3).
+- **Reuse.** A file whose text is the one its tree was made from is not parsed. For a file that changed, the old and the
+  new text give the edit, and the kept bodies and results move across it: offsets in a body are relative to its
+  declaration, and a body that the edit touches is dropped. A body that holds a line or a column number (a trace frame,
+  an assertion) is dropped when the edit changes that number. A changed declaration, or a new file, checks every body again and keeps
+  the trees.
+- **`embed` and fixture files.** A body that used `embed` is kept with the hash of each file it read, and a hit reads
+  them again. The contents of the files that `#[cases_from]` and `#[files]` name are part of every key. A body that could
+  not read its file is not kept.
+- **What a process may not assume.** A kept value means the same in another process: a `str` const argument is a hash of
+  its text and is written with the text. An error of an instance that is reported at a call (`spec/reflection.md`, RFL15)
+  is not kept, because the call belongs to another body.
+- **Location.** `<target>/carrot/incremental/<package>-<build|test>-<hash>.ctincr` (`spec/target.md`, TG1). The hash
+  covers everything that gives other answers: the profile's checks, the features, the binary target, and the target
+  triple. `carrot clean` removes it. A single file, `--emit`, and a command that checks an edited copy of the sources
+  keep nothing, and `CARROT_INCREMENTAL=0` switches the file off.
+- **Validity.** The file names the compiler that wrote it, the packages and options it was written for, and a checksum.
+  A file that is missing, damaged, or of another compiler is no file, and the program is checked from nothing.
+- **Writing.** The file is written after the memory checks, when something changed, to a temporary name and renamed. A
+  kept body that was not read is written back as the bytes it was. A program with a syntax error leaves the file alone, so
+  the run that fixes it reuses what was kept. A file that cannot be written is not an error. After 256 runs that each
+  continued the same file the bodies are checked again, which drops the strings that edits left behind.
+
+Under `-v`, the `check bodies` line counts the bodies that were checked and the ones that were kept.
+
+Tests: `crates/carrot_query/tests/keep.rs` (each rule above), the equivalence test (QL4), and
+`carrot_test_driver check_target` (the command line: an edit of one body checks one body, errors are reported by every
+run, a damaged file, changed cases, and `CARROT_INCREMENTAL=0`).
+
 ## Tests and commands
 
 ```
-cargo test -p carrot_query              the query tests (unit, incremental, reparse, equivalence, API, stress, memory)
+cargo test -p carrot_query              the query tests (unit, incremental, keep, reparse, equivalence, API, stress, memory)
 cargo test -p carrot_driver --test parity   every failing conformance test, library against the command line
 cargo bench -p carrot_bench -- query        the keystroke benchmark
 cargo bench -p carrot_bench -- --smoke      the CI guard, including the incremental path

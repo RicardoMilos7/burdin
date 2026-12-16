@@ -1167,6 +1167,7 @@ fn driver_main() -> ExitCode {
         emit_ir: args.emit_ir.as_deref(),
         emit: emit.as_ref(),
         check_only: false,
+        incremental: true,
         link_libs: &args.link_libs,
         mode: if args.tests { EntryMode::Test } else { EntryMode::Build },
         diagnostics: &args.diagnostics,
@@ -1709,6 +1710,9 @@ pub(crate) struct CompileOptions<'a> {
     pub(crate) emit: Option<&'a emit::Emit>,
     /// No code is generated from the checked program, and nothing shows the value of a constant.
     pub(crate) check_only: bool,
+    /// Reuse what the last command checked of the package, and keep what this one checks (`spec/query.md`, QL13): the
+    /// commands that build or check a package do, and the ones that only read it write nothing in it.
+    pub(crate) incremental: bool,
     pub(crate) link_libs: &'a [String],
     /// `carrot test`: declare and check the package's `test` blocks, and emit the test dispatcher instead of
     /// `main`. `carrot bench` does the same for `bench` blocks (`EntryMode::Bench`).
@@ -1938,6 +1942,27 @@ pub(crate) fn front_end_bin(
     open_front_end(target, options, overrides, bin)?.check(options)
 }
 
+/// Where the front end keeps what it checked of the package in `target` for its next run (`spec/query.md`, QL13): one
+/// file for each way to check the package. `None` for a single file, and when `CARROT_INCREMENTAL` is `0`.
+fn incremental_file(
+    target: &Path,
+    loaded: &package::Workspace,
+    query: &carrot_query::Options,
+    options: &CompileOptions,
+    bin: Option<&str>,
+) -> Option<PathBuf> {
+    if !target.join("carrot.toml").is_file() || std::env::var_os("CARROT_INCREMENTAL").is_some_and(|v| v == "0") {
+        return None;
+    }
+    let name = &loaded.packages[loaded.entry_package].name;
+    let kind = if query.mode == EntryMode::Build { "build" } else { "test" };
+    let checks = carrot_query::Options { jobs: 0, ..query.clone() };
+    let triple = carrot_tir::target::current().triple();
+    let way = carrot_sha256::hex(format!("{checks:?}\n{:?}\n{bin:?}\n{triple}", options.features).as_bytes());
+    let dir = carrot_query::workspace::target_dir(target).join("carrot").join("incremental");
+    Some(dir.join(format!("{name}-{kind}-{}.ctincr", &way[..16])))
+}
+
 /// A target with its dependencies resolved, its build scripts run, and its files read, before anything is checked.
 pub(crate) struct Opened {
     loaded: package::Workspace,
@@ -2025,20 +2050,25 @@ pub(crate) fn open_front_end(
             file_info.push((module.file.clone(), module.text.is_some()));
         }
     }
-    // A batch build asks once and exits, so it does not keep the checked bodies a language server would.
-    let query_options = carrot_query::Options {
+    let mut query_options = carrot_query::Options {
         mode,
         release: !options.profile.debug_assertions,
         overflow_checks: options.profile.overflow_checks,
         debug_assertions: options.profile.debug_assertions,
         const_steps: options.const_steps,
+        // A run asks once and exits: what it checked is worth keeping only on disk, for the next one.
         no_cache: true,
         jobs: options.jobs,
         // Methods of `std` instances that nothing names are not created (`spec/query.md`, QL12); `--emit` shows the
         // whole typed program, so it keeps them.
         lazy_methods: options.emit.is_none(),
         every_const: !options.check_only,
+        keep_in: None,
     };
+    if options.incremental && overrides.is_empty() && options.emit.is_none() {
+        query_options.keep_in = incremental_file(target, &loaded, &query_options, options, bin);
+        query_options.no_cache = query_options.keep_in.is_none();
+    }
     match carrot_query::Db::from_workspace(&loaded, overrides, query_options.clone()) {
         Ok(db) => Ok(Opened { loaded, files: file_info, db, query_options, script_inputs, rust_libs, phases }),
         Err(message) => {
@@ -3126,6 +3156,8 @@ struct LinkOptions {
     export_dynamic: bool,
     /// Keep source-level debug information (`-g`). On macOS, `link` also writes the `.dSYM` bundle.
     debug: bool,
+    /// The objects carry debug information: `-g`, or a profile's `debug = true`.
+    debug_sections: bool,
     /// Strip the executable (`--strip`).
     strip: bool,
     /// The input is LLVM bitcode and the linker must run LTO (`--lto`).
@@ -3149,6 +3181,7 @@ impl LinkOptions {
         LinkOptions {
             export_dynamic: platform::linux(),
             debug: options.debug,
+            debug_sections: options.debug || options.profile.debug,
             strip: options.strip,
             lto: options.lto,
             pgo_generate: options.pgo_generate,
@@ -3205,7 +3238,7 @@ fn link(objects: &[PathBuf], output: &Path, libs: &[String], opts: &LinkOptions)
         return link_cross(objects, output, libs, opts, carrot_ld.as_deref());
     }
     let named = std::env::var("CARROT_CC").ok();
-    let mut cc = named.clone().unwrap_or_else(|| if cfg!(windows) { "cl".into() } else { "cc".into() });
+    let cc = named.clone().unwrap_or_else(|| if cfg!(windows) { "cl".into() } else { "cc".into() });
     let choice = linker::choose(
         is_msvc_style(&cc),
         opts.lto,
@@ -3213,18 +3246,10 @@ fn link(objects: &[PathBuf], output: &Path, libs: &[String], opts: &LinkOptions)
         carrot_ld.as_deref(),
         linker::find_on_path,
     )?;
-    // Outside a Developer Command Prompt `LIB` is not set and link.exe cannot find the C runtime, so find the
-    // installation and name its library directories (issue #826). clang-cl finds them itself.
-    let toolchain = if cfg!(windows) && is_cl(&cc) && !msvc::lib_env_is_set() {
-        Some(msvc::discover(&msvc::Probe::from_env())?)
-    } else {
-        None
-    };
-    if let Some(toolchain) = &toolchain
-        && named.is_none()
-    {
-        // The default `cl` comes from the same installation as the libraries, so it need not be on PATH.
-        cc = toolchain.cl.display().to_string();
+    let asked = carrot_ld.as_deref().is_some_and(|value| !value.trim().is_empty());
+    let msvc_tools = named.is_none() || (is_cl(&cc) && choice.linker.fuse_ld().is_some());
+    if cfg!(windows) && msvc_tools && !opts.lto && !opts.pgo_generate {
+        return link_msvc(named.as_deref(), objects, output, libs, opts, &choice, asked);
     }
     if is_msvc_style(&cc) && (opts.lto || opts.pgo_generate) {
         return Err(format!(
@@ -3232,19 +3257,25 @@ fn link(objects: &[PathBuf], output: &Path, libs: &[String], opts: &LinkOptions)
              set CARROT_CC to clang or clang-cl"
         ));
     }
+    // Outside a Developer Command Prompt `LIB` is not set and link.exe cannot find the C runtime, so find the
+    // installation and name its library directories (issue #826). clang-cl finds them itself.
+    let toolchain = if cfg!(windows) && is_cl(&cc) && !msvc::lib_env_is_set() {
+        Some(msvc::discover(&msvc::Probe::from_env())?)
+    } else {
+        None
+    };
     if opts.debug && is_msvc_style(&cc) {
         // `link.exe` embeds the file in the PDB with `/NATVIS:`; it has to exist before the link runs
         // (`spec/debug.md`, DBG8).
         write_natvis(output)?;
     }
     let mut cmd = Command::new(&cc);
-    cmd.args(link_args(&cc, objects, output, libs, opts, choice.linker.fuse_ld()));
+    let wild = linker::WildDir::of(&choice)?;
+    let fuse = choice.linker.fuse_ld().filter(|_| wild.is_none());
+    cmd.args(wild.as_ref().map(linker::WildDir::argument));
+    cmd.args(link_args(&cc, objects, output, libs, opts, fuse));
     if let Some(toolchain) = &toolchain {
         cmd.args(toolchain.libpath_args());
-        if named.is_none() {
-            // `cl.exe` starts `link.exe` from PATH; put the installation's own first.
-            cmd.env("PATH", path_with(toolchain.cl.parent().unwrap_or(Path::new("."))));
-        }
     }
     let out = cmd.output().map_err(|e| linker_error(&cc, e))?;
     if !out.status.success() {
@@ -3262,6 +3293,64 @@ fn link(objects: &[PathBuf], output: &Path, libs: &[String], opts: &LinkOptions)
     }
     if opts.debug && cfg!(target_os = "macos") && !platform::is_cross() {
         write_dsym(output)?;
+    }
+    Ok(())
+}
+
+/// Links on Windows with the linker itself: `cl` would only start `link.exe`. `cl` is the one `CARROT_CC` named, and
+/// `asked` says whether `CARROT_LD` is set.
+fn link_msvc(
+    cl: Option<&str>,
+    objects: &[PathBuf],
+    output: &Path,
+    libs: &[String],
+    opts: &LinkOptions,
+    choice: &linker::Choice,
+    asked: bool,
+) -> Result<(), String> {
+    // `LIB` names the libraries in a Developer Command Prompt, which has `cl` on PATH too. Anywhere else both come from
+    // the installation (issue #826).
+    let on_path = cl.map(PathBuf::from).or_else(|| linker::find_on_path("cl"));
+    let toolchain = match &on_path {
+        Some(_) if msvc::lib_env_is_set() => None,
+        _ => Some(msvc::discover(&msvc::Probe::from_env())?),
+    };
+    let bundled = || match &toolchain {
+        Some(toolchain) => toolchain.lld_link(),
+        None => msvc::bundled_lld_link(on_path.as_deref()?),
+    };
+    let mut args = link_args("cl", objects, output, libs, opts, None);
+    let (program, choice) = match linker::lld_link(choice, asked, linker::find_on_path, bundled)? {
+        Some(found) => {
+            args.extend(lld_link_debug_args(opts));
+            found
+        }
+        None => {
+            // The `link.exe` beside `cl`: another program of that name may come first on PATH (Git for Windows has one).
+            let cl = toolchain.as_ref().map(|toolchain| toolchain.cl.clone()).or(on_path).unwrap_or_default();
+            (cl.with_file_name("link.exe"), choice.clone())
+        }
+    };
+    if opts.debug {
+        // The linker embeds the file in the PDB with `/NATVIS:`; it has to exist before the link runs
+        // (`spec/debug.md`, DBG8).
+        write_natvis(output)?;
+    }
+    let mut cmd = Command::new(&program);
+    cmd.args(msvc::linker_args(args));
+    if let Some(toolchain) = &toolchain {
+        cmd.args(toolchain.libpath_args());
+    }
+    let name = program.display().to_string();
+    let out =
+        cmd.output().map_err(|e| format!("cannot run the linker `{name}`: {e}{}", linker::failure_note(&choice)))?;
+    if !out.status.success() {
+        return Err(format!(
+            "linking failed ({name}):\n{}{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+            linker::failure_note(&choice)
+        ));
     }
     Ok(())
 }
@@ -3410,15 +3499,22 @@ fn link_args(
     fuse: Option<&str>,
 ) -> Vec<OsString> {
     if is_msvc_style(cc) {
+        // Only clang-cl gets here with a linker: `cl` starts `link.exe` and nothing else.
+        let fuse = fuse.map(|fuse| OsString::from(format!("-fuse-ld={fuse}")));
         // `LLVM-C.lib` lives in the LLVM installation, which is not in the linker's `LIB` path. `LLVM_SYS_231_PREFIX`
         // and `llvm-config` are how the rest of the build finds that installation.
         let llvm_libdir = libs.iter().any(|l| l == "LLVM-C").then(resolve_llvm_c_libdir).flatten();
         let mut args = msvc_link_args(objects, output, libs, llvm_libdir.as_deref());
+        let lld = fuse.as_ref().is_some_and(|flag| flag.to_string_lossy().contains("lld"));
+        args.splice(1..1, fuse);
         if opts.shared {
             // `/LD` makes a DLL (and its import library) of the `/Fe:` output; it follows `/nologo`.
             args.insert(1, "/LD".into());
         }
         args.extend(msvc_debug_args(output, opts));
+        if lld {
+            args.extend(lld_link_debug_args(opts));
+        }
         if opts.strip {
             // Without `/DEBUG` link.exe writes no debug directory; `/OPT:REF` drops unreferenced sections.
             args.push("/OPT:REF".into());
@@ -3446,12 +3542,6 @@ fn clang_link_args(
         args.extend(["-lkernel32", "-lws2_32"].map(OsString::from));
     }
     args
-}
-
-/// `PATH` with `dir` in front.
-fn path_with(dir: &Path) -> OsString {
-    let rest = std::env::var_os("PATH").unwrap_or_default();
-    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&rest))).unwrap_or(rest)
 }
 
 /// MSVC's own `cl` or `cl.exe`, bare or as a path (not clang-cl, which finds the libraries itself).
@@ -3513,6 +3603,16 @@ fn msvc_debug_args(output: &Path, opts: &LinkOptions) -> Vec<OsString> {
     }
     let natvis = natvis_path(output);
     vec!["/DEBUG".into(), "/INCREMENTAL:NO".into(), format!("/NATVIS:{}", natvis.display()).into()]
+}
+
+/// What `lld-link` needs to link objects with debug information in a build without `-g` (a profile's `debug = true`):
+/// it drops their `.debug_*` sections otherwise, and then misses the symbols in them, where `link.exe` keeps them.
+/// `/OPT:REF` is the default that `/DEBUG` turns off.
+fn lld_link_debug_args(opts: &LinkOptions) -> Vec<OsString> {
+    if opts.debug || !opts.debug_sections {
+        return Vec::new();
+    }
+    vec!["/DEBUG:DWARF".into(), "/OPT:REF".into()]
 }
 
 /// Whether a `--link-lib` value names a file (a path, or a library or object file name) rather than a library to look
@@ -3810,6 +3910,27 @@ mod tests {
     }
 
     #[test]
+    fn clang_cl_gets_the_linker_carrot_ld_named() {
+        let opts = LinkOptions { shared: true, ..Default::default() };
+        let args = |fuse| as_strings(link_args("clang-cl", &["a.obj".into()], Path::new("a.dll"), &[], &opts, fuse));
+        assert_eq!(args(Some("lld-link"))[..4], ["/nologo", "/LD", "-fuse-ld=lld-link", "a.obj"]);
+        assert_eq!(args(None)[..3], ["/nologo", "/LD", "a.obj"]);
+    }
+
+    #[test]
+    fn lld_link_keeps_the_debug_sections_a_profile_asks_for() {
+        let flags = |debug, debug_sections, fuse| {
+            let opts = LinkOptions { debug, debug_sections, ..Default::default() };
+            let args = as_strings(link_args("clang-cl", &["a.obj".into()], Path::new("a.exe"), &[], &opts, fuse));
+            args.into_iter().filter(|arg| arg.starts_with("/DEBUG")).collect::<Vec<_>>()
+        };
+        assert_eq!(flags(false, true, Some("lld-link")), ["/DEBUG:DWARF"]);
+        assert_eq!(flags(true, true, Some("lld-link")), ["/DEBUG"]);
+        assert!(flags(false, true, None).is_empty());
+        assert!(flags(false, false, Some("lld-link")).is_empty());
+    }
+
+    #[test]
     fn msvc_linker_is_recognized_by_name_or_path() {
         for cc in ["cl", "cl.exe", "CL.EXE", r"C:\VS\bin\cl.exe", "clang-cl", "clang-cl.exe"] {
             assert!(is_msvc_style(cc), "{cc} should use the MSVC command line");
@@ -3827,13 +3948,6 @@ mod tests {
         for cc in ["clang-cl", "clang-cl.exe", "cc", "clang"] {
             assert!(!is_cl(cc), "{cc} finds its libraries itself");
         }
-    }
-
-    #[test]
-    fn the_installation_directory_goes_first_on_path() {
-        let dir = Path::new("toolchain-bin");
-        let path = path_with(dir);
-        assert_eq!(std::env::split_paths(&path).next().as_deref(), Some(dir));
     }
 
     /// An empty directory removed when dropped; each test gets its own.

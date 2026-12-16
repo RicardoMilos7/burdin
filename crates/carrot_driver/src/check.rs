@@ -255,6 +255,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         emit_ir: None,
         emit: None,
         check_only: true,
+        incremental: true,
         link_libs: &[],
         mode: if args.tests || args.lib_only { EntryMode::Test } else { EntryMode::Build },
         diagnostics: &args.diagnostics,

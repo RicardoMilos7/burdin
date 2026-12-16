@@ -39,12 +39,12 @@ impl FnCx<'_> {
             );
             return error_expr(span);
         }
-        self.globals.impure.set(true);
         let source = &self.sources.get(span.file).path;
         let full = Path::new(source).parent().unwrap_or(Path::new("")).join(relative);
         let bytes = match std::fs::read(&full) {
             Ok(bytes) => bytes,
             Err(e) => {
+                self.globals.impure.set(true);
                 self.diags.error(
                     Code::EMBED_FAILED,
                     arg.expr.span,
@@ -53,13 +53,9 @@ impl FnCx<'_> {
                 return error_expr(span);
             }
         };
-        {
-            let mut embedded = self.globals.embedded.borrow_mut();
-            let shown = full.display().to_string();
-            if !embedded.contains(&shown) {
-                embedded.push(shown);
-            }
-        }
+        let shown = full.display().to_string();
+        self.globals.note_embedded(&shown);
+        self.globals.embeds.borrow_mut().push((shown, crate::cache::fp_of_bytes(&bytes)));
         if let Some(Ty::Array(elem, len)) = expect
             && **elem == Ty::Int(IntTy::U8)
         {

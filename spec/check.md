@@ -33,7 +33,8 @@ Tests: every fixture; every conformance test (`compile-fail` programs report exa
 is accepted); `err_*` fixtures against `carrot build` line for line.
 
 **CK2. Nothing is generated.** The command runs no code generation and no linker: it succeeds without `cc`, writes no
-file (no executable, object, or IR), and has no option for one. The options of a build that only matter for its output
+executable, object, or IR, and has no option for one. The only file it writes is what it checked of a package, under
+`target/carrot/incremental/`, which the next command reuses (`spec/query.md`, QL13). The options of a build that only matter for its output
 (`-o`, `--emit-ir`, `-g`, `--strip`, `--lto`, the PGO options, `--link-lib`, `--emit-deps`) are usage errors. A package
 with a `build.ct` still runs its script, because a generated module has to exist before the modules are read (see
 `spec/build-scripts.md`, BS3-BS4), and a script is built and run, so that one needs the linker.

@@ -200,6 +200,105 @@ fn tg_many_functions(tag: str, comment: str): String {
     format("{}fn main() {{\n    println(\"{}\")\n{}}}\n{}", parts, tag, calls, comment)
 }
 
+/// How many bodies a command checked, from the line `-v` prints; -1 without one.
+fn tg_bodies_checked(stderr: str): i64 {
+    let lines = text_lines(stderr)
+    for line in lines.iter() {
+        match line.strip_prefix("  check bodies (") {
+            Option.Some(counts) => {
+                let digits = counts.get(0, counts.find(' ') orelse 0) orelse ""
+                return i64.parse(digits) orelse -1
+            }
+            Option.None => {}
+        }
+    }
+    -1
+}
+
+/// The files under `target/carrot/incremental/`.
+fn tg_kept_files(directory: str): List<String> {
+    match fs.read_dir(directory) {
+        Result.Ok(entries) => entries,
+        Result.Err(_) => List<String>.new(),
+    }
+}
+
+/// What a command keeps of the checked program for the next one (`spec/query.md`, QL13).
+fn tg_incremental(checker: &mut Checker, carrot: str, home: str, work: str) {
+    let source = "fn left(a: i32): i32 {{\n    a + 1\n}}\n\nfn right(a: i32): i32 {{\n    a * 2\n}}\n\nfn main() {{\n    println(\"{{left(1)}} {{right(2)}}\")\n}}\n"
+    let package = tg_make_package(work, "kept", source, "")
+    let main_path = format("{}/src/main.ct", package)
+    let kept_dir = format("{}/target/carrot/incremental", package)
+    let check = |extra: str| {
+        let mut envs = List<String>.from([format("CARROT_HOME={}", home)])
+        if extra.len() > 0 {
+            envs.push(extra.to_string())
+        }
+        let args = List<String>.from(["check".to_string(), ".".to_string(), "-v".to_string()])
+        run_command(carrot, &args, package.as_str(), &envs, "", 1800)
+    }
+    let expect = |checker: &mut Checker, result: &ProcOut, bodies: i64, label: str| {
+        checker.check(
+            result.code == Option.Some(0),
+            format("{}: the check failed: {}", label, head_text(err43(result).as_str(), 400)).as_str(),
+        )
+        let checked = tg_bodies_checked(err43(result).as_str())
+        checker.check(checked == bodies, format("{}: {} bodies were checked, not {}", label, checked, bodies).as_str())
+    }
+
+    expect(checker, &check("CARROT_INCREMENTAL=0"), 3, "CARROT_INCREMENTAL=0")
+    checker.check(tg_kept_files(kept_dir.as_str()).is_empty(), "CARROT_INCREMENTAL=0 wrote target/carrot/incremental/")
+    expect(checker, &check(""), 3, "the first check")
+    checker.check(!tg_kept_files(kept_dir.as_str()).is_empty(), "a check left nothing under target/carrot/incremental/")
+    expect(checker, &check(""), 0, "an unchanged check")
+    write_text(main_path.as_str(), source.replace("a + 1", "let b = a\n    b + 1").as_str())
+    expect(checker, &check(""), 1, "a check after an edit of one body")
+
+    // An error is reported by every run, where the text is now.
+    write_text(main_path.as_str(), source.replace("a * 2", "a * \"two\"").as_str())
+    for _ in 0..2 {
+        let failed = check("")
+        checker.check(
+            failed.code == Option.Some(1) && err43(&failed).contains("main.ct:6:9"),
+            format("a kept error is not reported: {}", head_text(err43(&failed).as_str(), 400)).as_str(),
+        )
+    }
+
+    // A file that is damaged is no file.
+    write_text(main_path.as_str(), source)
+    let _ = check("")
+    for entry in tg_kept_files(kept_dir.as_str()).iter() {
+        write_text(format("{}/{}", kept_dir, entry).as_str(), "damaged")
+    }
+    expect(checker, &check(""), 3, "a check with a damaged file")
+
+    // A `str` const argument means the same in the next process (`spec/const-generics.md`, CG10).
+    let named = "struct User {{\n    id: i32,\n}}\n\nfn get<T, const F: str>(x: T): T.field<F> {{\n    x.{{F}}\n}}\n\nfn main() {{\n    let id = get<User, \"id\">(User {{ id: 7 }})\n    println(\"{{id}}\")\n}}\n"
+    write_text(main_path.as_str(), named)
+    expect(checker, &check(""), 4, "a check with a `str` const argument")
+    expect(checker, &check(""), 0, "an unchanged check with a `str` const argument")
+
+    // The cases of a test are read from a file that no source names the contents of.
+    write_text(
+        main_path.as_str(),
+        "fn main() {{}}\n\n#[cases_from(\"cases.toml\")]\ntest \"small\" (n: i32) {{\n    assert(n < 10)?\n}}\n",
+    )
+    let cases = format("{}/src/cases.toml", package)
+    let test = || {
+        let envs = List<String>.from([format("CARROT_HOME={}", home)])
+        let args = List<String>.from(["test".to_string(), ".".to_string()])
+        run_command(carrot, &args, package.as_str(), &envs, "", 1800)
+    }
+    write_text(cases.as_str(), "[[cases]]\nname = \"one\"\nn = 1\n")
+    let passed = test()
+    checker.check(
+        passed.code == Option.Some(0),
+        format("the test of a case failed: {}", head_text(err43(&passed).as_str(), 400)).as_str(),
+    )
+    write_text(cases.as_str(), "[[cases]]\nname = \"one\"\nn = 11\n")
+    checker.check(test().code == Option.Some(1), "a changed case was not checked again")
+}
+
 /// `check_target` (issue #353): the artifact cache layout, hits, invalidation, and the object cache.
 fn check_target(_args: &List<String>): i32 {
     let root = repo_root()
@@ -216,6 +315,7 @@ fn check_target(_args: &List<String>): i32 {
         run_command(carrot.as_str(), args, cwd.as_str(), &envs, "", 1800)
     }
     let no_envs = List<String>.new()
+    tg_incremental(&mut checker, carrot.as_str(), home.as_str(), work_path.as_str())
 
     {
         let hit = tg_make_package(work_path.as_str(), "hit", tg_program("first").as_str(), "")
