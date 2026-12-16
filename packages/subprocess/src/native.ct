@@ -1,0 +1,117 @@
+use std.io.{IoError, IoErrorKind}
+use std.target.{Os, os}
+use std.time.{Duration, Instant}
+
+use unix
+use windows
+
+// Ownership of one native pipe endpoint. On Unix both ends are close-on-exec.
+priv struct Endpoint {
+    raw: usize,
+}
+
+Endpoint : Drop {
+    fn drop(&mut self) {
+        if os == Os.Windows {
+            windows.close(self.raw)
+        } else {
+            unix.close_fd(self.raw as i32)
+        }
+    }
+}
+
+priv fn pipe(): Result<(Endpoint, Endpoint), IoError> {
+    let (reader, writer) = if os == Os.Windows { windows.pipe()? } else { unix.make_pipe()? }
+    Result.Ok((Endpoint { raw: reader }, Endpoint { raw: writer }))
+}
+
+priv fn fd_handle(fd: i32): usize {
+    if os == Os.Windows {
+        windows.fd_handle(fd)
+    } else {
+        fd as usize
+    }
+}
+
+priv fn pause(deadline: Option<Deadline>): bool {
+    let tick = Duration.from_millis(2)
+    if let Option.Some(d) = deadline {
+        let spent = d.start.elapsed().as_nanos()
+        if spent >= d.nanos {
+            return false
+        }
+        time.sleep(Duration.from_nanos((d.nanos - spent).min(tick.as_nanos())))
+    } else {
+        time.sleep(tick)
+    }
+    true
+}
+
+priv struct Deadline : Copy {
+    start: Instant,
+    nanos: u64,
+}
+
+priv fn after(timeout: Duration): Deadline {
+    Deadline { start: Instant.now(), nanos: timeout.as_nanos() }
+}
+
+priv fn operation_error(action: str, kind: IoErrorKind, code: Option<i32>): IoError {
+    IoError.Run { command: action.to_string(), kind: kind, os_code: code }
+}
+
+priv fn system_error(action: str, code: i32): IoError {
+    operation_error(action, IoErrorKind.Other, Option.Some(code))
+}
+
+priv fn timed_out(action: str): IoError {
+    operation_error(action, IoErrorKind.TimedOut, Option.None)
+}
+
+priv fn read_now(raw: usize, out: &mut List<u8>, max: usize, terminal: bool): Result<Option<usize>, IoError> {
+    let mut buffer: [u8; 8192] = [0; 8192]
+    let limit = max.min(buffer.len())
+    if limit == 0 {
+        return Result.Ok(Option.Some(0))
+    }
+    let count = if os == Os.Windows {
+        windows.read_now(raw, &mut buffer, limit)?
+    } else {
+        unix.read_now(raw as i32, &mut buffer, limit, terminal)?
+    }
+    if let Option.Some(n) = count {
+        out.extend_from_slice(buffer[0..n])
+    }
+    Result.Ok(count)
+}
+
+priv fn read(raw: usize, out: &mut List<u8>, max: usize, terminal: bool, deadline: Option<Deadline>): Result<
+    usize,
+    IoError,
+> {
+    loop {
+        if let Option.Some(n) = read_now(raw, &mut *out, max, terminal)? {
+            return Result.Ok(n)
+        }
+        if !pause(deadline) {
+            return Result.Err(timed_out("read child output"))
+        }
+    }
+}
+
+priv fn write(raw: usize, data: [u8]): Result<(), IoError> {
+    let mut offset: usize = 0
+    while offset < data.len() {
+        let end = offset + (data.len() - offset).min(65536)
+        let n = if os == Os.Windows {
+            windows.write(raw, data[offset..end])?
+        } else {
+            unix.write_bytes(raw as i32, data[offset..end])?
+        }
+        if n == 0 {
+            return Result.Err(IoError.WriteZero)
+        }
+        offset = offset + n
+    }
+    Result.Ok(())
+}

@@ -1,0 +1,283 @@
+//@ run
+//> subprocess fixtures passed
+
+use std.time.Duration
+
+use subprocess.{Command, Stdio}
+
+const LIMIT: Duration = Duration.from_secs(10)
+const BINARY: [u8; 4] = [0, 10, 128, 255]
+
+extern "C" {
+    priv fn CreatePipe(read: CPtr<usize>, write: CPtr<usize>, attributes: usize, size: u32): i32
+    priv fn SetHandleInformation(handle: usize, mask: u32, flags: u32): i32
+    priv fn CloseHandle(handle: usize): i32
+    priv fn PeekNamedPipe(
+        handle: usize,
+        buf: usize,
+        size: u32,
+        read: usize,
+        available: CPtr<u32>,
+        left: usize,
+    ): i32
+    priv fn GetLastError(): u32
+}
+
+fn fixture(mode: str): Command {
+    let args = env.args()
+    let executable = fs.canonicalize(args[0].as_str()).unwrap()
+    let mut command = Command.new(executable.as_str())
+    command.arg(mode)
+    command
+}
+
+fn child_main(args: &List<String>): Result<()> {
+    match args[1].as_str() {
+        "emit" => {
+            let _ = io.stdout().write(BINARY[0..4])?
+        }
+        "copy" => {
+            let mut bytes = List<u8>.new()
+            io.stdin().read_to_end(&mut bytes)?
+            let _ = io.stdout().write(bytes.as_slice())?
+        }
+        "eof-marker" => {
+            let mut input = List<u8>.new()
+            io.stdin().read_to_end(&mut input)?
+            io.write_file(args[2].as_str(), "done")?
+        }
+        "settings" => {
+            assert(fs.exists("cwd-marker"), "settings: cwd-marker missing")
+            assert(env.get("CARROT_SUBPROCESS_REMOVED").is_none(), "settings: removed env still present")
+            print(env.get("CARROT_SUBPROCESS_FIXTURE").unwrap())
+        }
+        "fill" => {
+            let chunk: [u8; 8192] = [65; 8192]
+            for _ in 0..32 {
+                let _ = io.stderr().write(chunk[0..8192])?
+                let _ = io.stdout().write(chunk[0..8192])?
+            }
+        }
+        "gate" => {
+            let path = args[2].as_str()
+            let start = time.Instant.now()
+            while !fs.exists(path) {
+                assert(start.elapsed().as_nanos() < LIMIT.as_nanos(), "gate: timed out waiting for file")
+                time.sleep(Duration.from_millis(5))
+            }
+            print("ready")
+        }
+        "parent" => {
+            let executable = fs.canonicalize(args[0].as_str())?
+            let mut command = process.Command.new(executable.as_str())
+            command.arg("descendant")
+            command.stdin(process.Stdio.Null)
+            let mut child = command.spawn()?
+            let _status = child.wait()?
+        }
+        "descendant" => {
+            println("alive")
+            io.stdout().flush()?
+            time.sleep(Duration.from_secs(15))
+        }
+        "terminal" => {
+            assert(io.stdout().is_terminal(), "terminal: stdout is not a terminal")
+            let mut bytes = List<u8>.new()
+            io.stdin().read(&mut bytes, 128)?
+            assert(String.from_utf8_lossy(bytes.as_slice()).contains("hello"), "terminal: missing hello input")
+            println("terminal received input")
+        }
+        _ => panic("unknown fixture"),
+    }
+    Result.Ok(())
+}
+
+fn pipelines(): Result<()> {
+    let p = fixture("emit").pipeline() | fixture("copy").pipeline() | fixture("copy").pipeline()
+    let mut children = p.spawn()?
+    assert(children.len() == 3)
+    let out = children[2].capture(LIMIT)?
+    assert(out.status.success())
+    let mut expected = List<u8>.new()
+    expected.extend_from_slice(BINARY[0..4])
+    assert_eq(out.stdout, expected)
+    assert(children[0].wait()?.success())
+    assert(children[1].wait()?.success())
+
+    let bad = fixture("descendant").pipeline() | Command.new("carrot-absent-fixture-596").pipeline()
+    assert(bad.spawn().is_err())
+    Result.Ok(())
+}
+
+fn redirections(): Result<()> {
+    fs.create_dir("child-work")?
+    io.write_file("child-work/cwd-marker", "fixture")?
+    env.set("CARROT_SUBPROCESS_REMOVED", "present in parent")?
+    let mut settings = fixture("settings")
+    settings.env("CARROT_SUBPROCESS_FIXTURE", "fixture")
+    settings.env_remove("CARROT_SUBPROCESS_REMOVED")
+    settings.cwd("child-work")
+    settings.stdout(Stdio.File(String.from("result.txt")))
+    let mut child = settings.spawn()?
+    assert(child.wait()?.success(), "redirections: settings child failed")
+    assert_eq(io.read_to_string("result.txt")?, String.from("fixture"))
+
+    let mut copy = fixture("copy")
+    copy.stdin(Stdio.File(String.from("result.txt")))
+    copy.stdout(Stdio.Pipe)
+    let mut child = copy.spawn()?
+    let out = child.capture(LIMIT)?
+    assert(out.status.success())
+    assert(String.from_utf8_lossy(out.stdout.as_slice()).as_str() == "fixture")
+
+    let mut echo = fixture("copy")
+    echo.stdin(Stdio.Pipe)
+    echo.stdout(Stdio.Pipe)
+    let mut child = echo.spawn()?
+    {
+        let mut input = child.stdin().unwrap()
+        input.write(BINARY[0..4])?
+    }
+    let out = child.capture(LIMIT)?
+    assert(out.status.success())
+    let mut expected = List<u8>.new()
+    expected.extend_from_slice(BINARY[0..4])
+    assert_eq(out.stdout, expected)
+
+    let mut fill = fixture("fill")
+    fill.stdout(Stdio.Pipe)
+    fill.stderr(Stdio.Pipe)
+    let mut child = fill.spawn()?
+    let out = child.capture(LIMIT)?
+    assert(out.status.success())
+    assert_eq(out.stdout.len(), 32 * 8192)
+    assert_eq(out.stderr.len(), 32 * 8192)
+    Result.Ok(())
+}
+
+fn worker_progress(): Result<()> {
+    task.set_workers(1)
+    let handle = task.spawn(|| {
+        for capture in [true, false] {
+            let file = if capture { "read-gate" } else { "wait-gate" }
+            let mut command = fixture("gate")
+            command.arg(file)
+            command.stdout(if capture { Stdio.Pipe } else { Stdio.Null })
+            let mut child = command.spawn().unwrap()
+            let read_gate = capture
+            let sibling = task.spawn(|| {
+                io.write_file(if read_gate { "read-gate" } else { "wait-gate" }, "").unwrap()
+            })
+            if capture {
+                let out = child.capture(LIMIT).unwrap()
+                assert(out.status.success())
+                assert(String.from_utf8_lossy(out.stdout.as_slice()).as_str() == "ready")
+            } else {
+                assert(child.wait_timeout(LIMIT).unwrap().success())
+            }
+            sibling.join()
+        }
+    })
+    handle.join()
+    Result.Ok(())
+}
+
+fn tree_timeout(): Result<()> {
+    let mut parent = fixture("parent")
+    parent.stdout(Stdio.Pipe)
+    let mut child = parent.spawn()?
+    let mut pipe = child.stdout().unwrap()
+    let mut output = List<u8>.new()
+    assert(pipe.read(&mut output, 1024, LIMIT)? > 0)
+
+    match child.wait_timeout(Duration.from_millis(30)) {
+        Result.Ok(_) => panic("fixture should have timed out"),
+        Result.Err(e) => assert(e.kind() == io.IoErrorKind.TimedOut),
+    }
+    assert(child.try_wait()?.is_some())
+    assert_eq(pipe.read(&mut output, 1024, Duration.from_secs(3))?, 0)
+    if target.os != Os.Windows {
+        let mut command = fixture("descendant")
+        command.stdout(Stdio.Null)
+        let mut signalled = command.spawn()?
+        signalled.signal(15)?
+        assert(signalled.wait()?.signal == Option.Some(15))
+    }
+    Result.Ok(())
+}
+
+fn pipe_inheritance(): Result<()> {
+    // A standard-library pipe must reach EOF while an unrelated rich child is
+    // still waiting for the first child to report that it saw EOF.
+    let args = env.args()
+    let program = fs.canonicalize(args[0].as_str())?
+    let mut first = process.Command.new(program.as_str())
+    first.arg("eof-marker")
+    first.arg("inherited-pipe-eof")
+    first.stdin(process.Stdio.Piped)
+    let mut owner = first.spawn()?
+    let mut second = fixture("gate")
+    second.arg("inherited-pipe-eof")
+    second.stdout(Stdio.Null)
+    let mut peer = second.spawn()?
+    {
+        let _writer = owner.stdin().unwrap()
+    }
+    assert(peer.wait_timeout(LIMIT)?.success(), "pipe_inheritance: peer failed")
+    assert(owner.wait()?.success(), "pipe_inheritance: owner failed")
+    Result.Ok(())
+}
+
+fn windows_inheritance(): Result<()> {
+    if target.os == Os.Windows {
+        let args = env.args()
+        let program = fs.canonicalize(args[0].as_str())?
+        // Model the transient inheritable child end of a rich launch while
+        // another Command starts with its own redirected handles.
+        let mut reader: usize = 0
+        let mut writer: usize = 0
+        assert(unsafe { CreatePipe(&mut reader as CPtr<usize>, &mut writer as CPtr<usize>, 0, 0) } != 0)
+        assert(unsafe { SetHandleInformation(writer, 1, 1) } != 0)
+        let mut command = process.Command.new(program.as_str())
+        command.arg("gate")
+        command.arg("handle-inheritance-done")
+        command.stdin(process.Stdio.Null)
+        command.stdout(process.Stdio.Null)
+        let mut child = command.spawn()?
+        assert(unsafe { CloseHandle(writer) } != 0)
+        let has_writer = unsafe { PeekNamedPipe(reader, 0, 0, 0, CPtr.null(), 0) } != 0
+        let code = unsafe { GetLastError() }
+        assert(unsafe { CloseHandle(reader) } != 0)
+        io.write_file("handle-inheritance-done", "")?
+        assert(child.wait()?.success(), "windows_inheritance: gate child failed")
+        assert(!has_writer && (code == 109 || code == 233), "an unrelated Windows child inherited the pipe writer")
+    }
+    Result.Ok(())
+}
+
+fn terminal(): Result<()> {
+    let mut pty = fixture("terminal").spawn_pty(80, 24)?
+    pty.resize(100, 26)?
+    pty.write("hello\r".as_bytes())?
+    let mut output = List<u8>.new()
+    while pty.read(&mut output, 8192, LIMIT)? > 0 {}
+    assert(String.from_utf8_lossy(output.as_slice()).contains("terminal received input"))
+    assert(pty.wait()?.success())
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() > 1 {
+        return child_main(&args)
+    }
+    pipelines()?
+    redirections()?
+    worker_progress()?
+    tree_timeout()?
+    pipe_inheritance()?
+    windows_inheritance()?
+    terminal()?
+    println("subprocess fixtures passed")
+    Result.Ok(())
+}

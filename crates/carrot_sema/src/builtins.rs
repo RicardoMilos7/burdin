@@ -53,6 +53,8 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
         "__args" => Builtin::EnvArgs,
         "__env_list" => Builtin::EnvList,
         "__process_spawn" => Builtin::ProcessSpawn,
+        "__process_pipe" => Builtin::ProcessPipe,
+        "__process_fork" => Builtin::ProcessFork,
         "__process_wait" => Builtin::ProcessWait,
         "__process_close" => Builtin::ProcessClose,
         "__pipe_read_to_string" => Builtin::PipeReadToString,
@@ -261,7 +263,9 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         | Builtin::EnvRemove
         | Builtin::SetCurrentDir
         | Builtin::SetCurrentDirBytes
-        | Builtin::PipeWrite => Ty::Int(IntTy::I32),
+        | Builtin::PipeWrite
+        | Builtin::ProcessPipe
+        | Builtin::ProcessFork => Ty::Int(IntTy::I32),
         Builtin::ProcessWait => Ty::Int(IntTy::I64),
         // `(pid: i32, process: usize, stdin: usize, stdout: usize, stderr: usize)`: the child's identity and the
         // pipe ends `std` wraps. `process` is the Windows process handle and 0 on Unix.
@@ -316,7 +320,9 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         | Builtin::StdinReadLine
         | Builtin::StdinReadToString
         | Builtin::StdinError
-        | Builtin::FileError => Vec::new(),
+        | Builtin::FileError
+        | Builtin::ProcessFork => Vec::new(),
+        Builtin::ProcessPipe => vec![ParamSig::plain(Ty::CPtr(Box::new(Ty::Int(IntTy::I32))))],
         Builtin::ProcessClose | Builtin::PipeClose => vec![ParamSig::plain(Ty::Int(IntTy::Usize))],
         Builtin::ProcessWait => {
             vec![ParamSig::plain(Ty::Int(IntTy::I32)), ParamSig::plain(Ty::Int(IntTy::Usize))]
@@ -326,8 +332,7 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
             vec![ParamSig::plain(Ty::Int(IntTy::Usize)), ParamSig::plain(Ty::Int(IntTy::Usize))]
         }
         Builtin::PipeWrite => vec![ParamSig::plain(Ty::Int(IntTy::Usize)), ParamSig::plain(Ty::Str)],
-        // `(program, args, environment, working directory, Windows command line, stdin, stdout, stderr)`: the
-        // stream modes are 0 (inherit), 1 (piped), and 2 (null). `std` builds the environment and the command line.
+        // Arguments and environment, three stream modes, session selection and optional Windows startup info.
         Builtin::ProcessSpawn => vec![
             ParamSig::plain(Ty::Str),
             ParamSig::plain(globals.list_of(Ty::String)),
@@ -336,6 +341,9 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
             ParamSig::plain(Ty::Str),
             ParamSig::plain(Ty::Int(IntTy::I32)),
             ParamSig::plain(Ty::Int(IntTy::I32)),
+            ParamSig::plain(Ty::Int(IntTy::I32)),
+            ParamSig::plain(Ty::Int(IntTy::I32)),
+            ParamSig::plain(Ty::Int(IntTy::Usize)),
             ParamSig::plain(Ty::Int(IntTy::I32)),
         ],
         Builtin::IsTerminal | Builtin::Clock => vec![ParamSig::plain(Ty::Int(IntTy::I32))],
@@ -979,6 +987,8 @@ mod tests {
         for (name, b) in [
             ("__env_list", Builtin::EnvList),
             ("__process_spawn", Builtin::ProcessSpawn),
+            ("__process_pipe", Builtin::ProcessPipe),
+            ("__process_fork", Builtin::ProcessFork),
             ("__process_wait", Builtin::ProcessWait),
             ("__process_close", Builtin::ProcessClose),
             ("__pipe_read_to_string", Builtin::PipeReadToString),
@@ -994,14 +1004,22 @@ mod tests {
         assert!(list.params.is_empty());
 
         let (spawn, g) = sig_of(Builtin::ProcessSpawn);
-        assert_eq!(spawn.params.len(), 8);
+        assert_eq!(spawn.params.len(), 11);
         assert_eq!(spawn.params[0].ty, Ty::Str);
         assert_eq!(spawn.params[3].ty, Ty::Str);
         assert_eq!(spawn.params[4].ty, Ty::Str);
-        for param in spawn.params.iter().skip(5) {
-            assert_eq!(param.ty, Ty::Int(IntTy::I32));
+        for (index, param) in spawn.params.iter().enumerate().skip(5) {
+            let expected = if index == 9 { IntTy::Usize } else { IntTy::I32 };
+            assert_eq!(param.ty, Ty::Int(expected));
         }
         assert!(g.result_parts(&spawn.ret).is_some());
+
+        let pipe = builtin_sig(Builtin::ProcessPipe, &Globals::default());
+        assert_eq!(pipe.params[0].ty, Ty::CPtr(Box::new(Ty::Int(IntTy::I32))));
+        assert_eq!(pipe.ret, Ty::Int(IntTy::I32));
+        let fork = builtin_sig(Builtin::ProcessFork, &Globals::default());
+        assert!(fork.params.is_empty());
+        assert_eq!(fork.ret, Ty::Int(IntTy::I32));
 
         let wait = builtin_sig(Builtin::ProcessWait, &Globals::default());
         assert_eq!(wait.params.len(), 2);

@@ -226,11 +226,14 @@ pub enum Builtin {
     RunCommand,
     /// `__env_list()`: every environment entry as `NAME=VALUE`, in the order the system reports them.
     EnvList,
-    /// `__process_spawn(program, args, env, cwd, command_line, stdin, stdout, stderr)`: starts a child without a
-    /// shell. The tuple is `(pid, process, stdin, stdout, stderr)`; `process` is the Windows process handle (0 on
-    /// Unix) and each pipe handle is 0 when the stream is not piped. `command_line` is the quoted Windows command
-    /// line and is ignored on Unix.
+    /// Launches a child directly. Returns the PID, optional Windows process handle, and any parent pipe ends.
+    /// The Windows command line and startup information are prepared by the library. Unix can connect existing
+    /// descriptors and start a new session with an optional controlling terminal.
     ProcessSpawn,
+    /// `__process_pipe(out)`: fills two close-on-exec Unix descriptors and returns zero or an OS error.
+    ProcessPipe,
+    /// `__process_fork()`: forks without inheriting a partially configured process pipe.
+    ProcessFork,
     /// `__process_wait(pid, process)`: waits for the child. The result is the exit code, `-1` for a failure to
     /// wait, or `-(signal + 1)` when a signal ended the child.
     ProcessWait,

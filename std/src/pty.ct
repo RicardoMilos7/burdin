@@ -74,10 +74,9 @@ struct Termios : Copy, Clone, Eq {
 }
 
 extern "C" {
-    priv fn posix_openpt(flags: i32): i32
     priv fn grantpt(fd: i32): i32
     priv fn unlockpt(fd: i32): i32
-    priv fn ptsname(fd: i32): CPtr<CChar>
+    priv fn ptsname_r(fd: i32, name: CPtr<CChar>, size: usize): i32
     priv fn ttyname(fd: i32): CPtr<CChar>
     priv fn open(path: CPtr<CChar>, flags: i32, ...): i32
     priv fn close(fd: i32): i32
@@ -86,7 +85,6 @@ extern "C" {
     priv fn tcsetattr(fd: i32, action: i32, mode: CPtr<CVoid>): i32
     priv fn cfmakeraw(mode: CPtr<CVoid>)
     priv fn poll(fds: CPtr<u8>, nfds: usize, timeout: i32): i32
-    priv fn fork(): i32
     priv fn setsid(): i32
     priv fn dup2(oldfd: i32, newfd: i32): i32
     priv fn execvp(file: CPtr<CChar>, argv: CPtr<CPtr<CChar>>): i32
@@ -376,8 +374,10 @@ PtyPair {
         if os == Os.Windows {
             return Result.Err(unsupported_err())
         }
-        let flags = o_rdwr_noctty()
-        let master = unsafe { posix_openpt(flags) }
+        let cloexec = if os == Os.MacOs { 0x1000000 } else { 0x80000 }
+        let flags = o_rdwr_noctty() | cloexec
+        let multiplexer = CString.from("/dev/ptmx")
+        let master = unsafe { open(multiplexer.as_ptr(), flags) }
         if master < 0 {
             return Result.Err(pty_io_err("<pty-master>"))
         }
@@ -386,13 +386,15 @@ PtyPair {
             let _ = unsafe { close(master) }
             return Result.Err(err)
         }
-        let name_ptr = unsafe { ptsname(master) }
-        if unsafe { name_ptr.is_null() } {
+        let mut name: [CChar; 128] = [0; 128]
+        let size = name.len()
+        let code = unsafe { ptsname_r(master, &mut name[0] as CPtr<CChar>, size) }
+        if code != 0 {
             let err = pty_io_err("<pty-slave>")
             let _ = unsafe { close(master) }
             return Result.Err(err)
         }
-        let slave = unsafe { open(name_ptr, flags) }
+        let slave = unsafe { open(&name[0] as CPtr<CChar>, flags) }
         if slave < 0 {
             let err = pty_io_err("<pty-slave>")
             let _ = unsafe { close(master) }
@@ -597,7 +599,7 @@ PtyPair {
             }
             argv.push(CPtr.null())
         }
-        let pid = unsafe { fork() }
+        let pid = unsafe { __process_fork() }
         if pid < 0 {
             return Result.Err(pty_io_err("<pty-spawn>"))
         }

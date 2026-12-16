@@ -1,0 +1,218 @@
+use std.io.{IoError, IoErrorKind}
+use std.option.take
+use std.process.Command
+use std.pty.{PtyPair, WinSize, set_window_size}
+use std.target.{Os, os}
+use std.time.Duration
+
+use child.{Child, ExitStatus, launch}
+use native.{Endpoint, after, operation_error, pause, pipe, read_now, timed_out}
+use unix
+use windows
+
+priv fn release(_endpoint: Option<Endpoint>) {}
+
+/// A child attached to a pseudo-terminal. The output includes both stdout and stderr
+/// and may contain terminal control sequences.
+///
+/// ```
+/// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+/// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+/// cmd.arg("exit 0")
+/// let mut pty = cmd.spawn_pty(80, 24).unwrap()
+/// assert(pty.wait().unwrap().success())
+/// ```
+struct Pty {
+    priv child: Child,
+    priv posix: Option<PtyPair>,
+    priv input: Option<Endpoint>,
+    priv output: Option<Endpoint>,
+    priv console: usize,
+}
+
+Pty {
+    /// Appends up to `max` terminal bytes. Returns zero at EOF or for a zero-length
+    /// read. The timeout leaves the session open for a later retry.
+    ///
+    /// ```
+    /// let mut cmd = subprocess.Command.new(if target.os == Os.Windows { "cmd" } else { "sh" })
+    /// cmd.arg(if target.os == Os.Windows { "/c" } else { "-c" })
+    /// cmd.arg("echo hello")
+    /// let mut pty = cmd.spawn_pty(80, 24).unwrap()
+    /// let mut bytes = List<u8>.new()
+    /// assert(pty.read(&mut bytes, 8192, time.Duration.from_secs(10)).unwrap() > 0)
+    /// ```
+    fn read(&mut self, out: &mut List<u8>, max: usize, timeout: Duration): Result<usize, IoError> {
+        let deadline = Option.Some(after(timeout))
+        loop {
+            if os == Os.Windows {
+                if self.console != 0 && self.child.windows_exited()? {
+                    // Older ConPTY versions wait for terminal output to be drained while closing.
+                    let console = self.console
+                    self.console = 0
+                    let _closing = thread.spawn(|| windows.close_console(console))
+                }
+            }
+            let count = read_now(self.raw_output(), &mut *out, max, true)?
+            if let Option.Some(n) = count {
+                return Result.Ok(n)
+            }
+            if !pause(deadline) {
+                return Result.Err(timed_out("read pseudoterminal"))
+            }
+        }
+    }
+
+    /// Sends bytes to the terminal input. Terminal line discipline may buffer
+    /// input until a newline.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let mut cmd = subprocess.Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("read input")
+    ///     let mut pty = cmd.spawn_pty(80, 24).unwrap()
+    ///     pty.write("hello\n".as_bytes()).unwrap()
+    ///     assert(pty.wait().unwrap().success())
+    /// }
+    /// ```
+    fn write(&mut self, data: [u8]): Result<(), IoError> {
+        let raw = if os == Os.Windows {
+            match self.input {
+                Option.Some(end) => end.raw,
+                Option.None => unreachable(),
+            }
+        } else {
+            self.raw_output()
+        }
+        native.write(raw, data)
+    }
+
+    /// Changes the terminal size in character cells.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let mut cmd = subprocess.Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("read input")
+    ///     let mut pty = cmd.spawn_pty(80, 24).unwrap()
+    ///     pty.resize(100, 25).unwrap()
+    ///     pty.write("done\n".as_bytes()).unwrap()
+    ///     assert(pty.wait().unwrap().success())
+    /// }
+    /// ```
+    fn resize(&mut self, cols: u16, rows: u16): Result<(), IoError> {
+        validate_size(cols, rows)?
+        if os == Os.Windows {
+            if self.console == 0 {
+                return Result.Err(
+                    operation_error("resize closed pseudoterminal", IoErrorKind.InvalidInput, Option.None),
+                )
+            }
+            windows.resize(self.console, cols, rows)
+        } else {
+            match self.posix {
+                Option.Some(pair) => set_window_size(pair.master_fd(), WinSize { rows: rows, cols: cols }),
+                Option.None => unreachable(),
+            }
+        }
+    }
+
+    /// Waits for the child. Drain the output first if the child could fill
+    /// the terminal buffer.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let mut cmd = subprocess.Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("exit 0")
+    ///     let mut pty = cmd.spawn_pty(80, 24).unwrap()
+    ///     assert(pty.wait().unwrap().success())
+    /// }
+    /// ```
+    fn wait(&mut self): Result<ExitStatus, IoError> {
+        self.child.wait()
+    }
+
+    /// Terminates the PTY child and its process group or job.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let mut cmd = subprocess.Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("sleep 30")
+    ///     let mut pty = cmd.spawn_pty(80, 24).unwrap()
+    ///     pty.kill().unwrap()
+    ///     assert(pty.wait().unwrap().signal == Option.Some(9))
+    /// }
+    /// ```
+    fn kill(&mut self): Result<(), IoError> {
+        self.child.kill()
+    }
+    priv fn raw_output(&self): usize {
+        if os == Os.Windows {
+            match self.output {
+                Option.Some(end) => end.raw,
+                Option.None => unreachable(),
+            }
+        } else {
+            match self.posix {
+                Option.Some(pair) => pair.master_fd() as usize,
+                Option.None => unreachable(),
+            }
+        }
+    }
+}
+
+Pty : Drop {
+    fn drop(&mut self) {
+        if os == Os.Windows {
+            if self.console != 0 {
+                let _ = self.child.kill()
+                release(self.output.take())
+                windows.close_console(self.console)
+            }
+        }
+    }
+}
+
+priv fn validate_size(cols: u16, rows: u16): Result<(), IoError> {
+    if cols == 0 || rows == 0 || cols > 32767 || rows > 32767 {
+        Result.Err(operation_error("set pseudoterminal dimensions", IoErrorKind.InvalidInput, Option.None))
+    } else {
+        Result.Ok(())
+    }
+}
+
+priv fn open_terminal(command: &Command, cols: u16, rows: u16): Result<Pty, IoError> {
+    validate_size(cols, rows)?
+    if os == Os.Windows {
+        let (input_read, input_write) = pipe()?
+        let (output_read, output_write) = pipe()?
+        let console = windows.pseudo_console(cols, rows, input_read.raw, output_write.raw)?
+        release(Option.Some(input_read))
+        release(Option.Some(output_write))
+        match launch(command, [Option.None, Option.None, Option.None], Option.None, Option.None, Option.None, console) {
+            Result.Ok(child) => Result.Ok(Pty {
+                child: child,
+                posix: Option.None,
+                input: Option.Some(input_write),
+                output: Option.Some(output_read),
+                console: console,
+            }),
+            Result.Err(failure) => {
+                release(Option.Some(output_read))
+                windows.close_console(console)
+                Result.Err(failure)
+            }
+        }
+    } else {
+        let mut pair = PtyPair.open()?
+        pair.set_size(WinSize { rows: rows, cols: cols })?
+        let slave = Endpoint { raw: unix.duplicate(pair.slave_fd())? as usize }
+        let fd = Option.Some(slave.raw)
+        let child = launch(command, [fd, fd, fd], Option.None, Option.None, Option.None, 1)?
+        pair.close_slave()
+        Result.Ok(Pty { child: child, posix: Option.Some(pair), input: Option.None, output: Option.None, console: 0 })
+    }
+}

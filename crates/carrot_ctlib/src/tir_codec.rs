@@ -168,6 +168,8 @@ crate::codec_enum!(Builtin {
     107 => BlackBox,
     108 => Rt(f0),
     109 => Atomic(f0, f1),
+    110 => ProcessPipe,
+    111 => ProcessFork,
 });
 crate::codec_enum!(AtomicWidth {
     0 => W32,
