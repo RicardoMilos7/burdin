@@ -6,7 +6,6 @@ use crate::types::compatible;
 use carrot_diag::{Code, Span};
 use carrot_syntax::ast;
 use carrot_tir::{self as tir, FnKind, FnSig, IntTy, LocalId, LocalKind, Pat, Ty};
-use std::rc::Rc;
 
 /// Which kind of `for` loop a non-literal-range iterable produces.
 enum ForKind {
@@ -705,7 +704,7 @@ impl FnCx<'_> {
                 // `value orelse || ...` is a handler: the closure replaces the empty case (`issue #488`).
                 let other = if matches!(default.kind, ast::ExprKind::Closure { .. }) {
                     let expected = Ty::Fn {
-                        sig: Rc::new(FnSig { params: Vec::new(), ret: Box::new(inner.clone()) }),
+                        sig: std::sync::Arc::new(FnSig { params: Vec::new(), ret: Box::new(inner.clone()) }),
                         kind: FnKind::FnOnce,
                         borrowed: false,
                         send: tir::FnSend::unknown(),
@@ -732,7 +731,7 @@ impl FnCx<'_> {
                 // `value orelse |e| ...` is a handler that receives the error (`issue #488`).
                 let other = if matches!(default.kind, ast::ExprKind::Closure { .. }) {
                     let expected = Ty::Fn {
-                        sig: Rc::new(FnSig { params: vec![err.clone()], ret: Box::new(ok.clone()) }),
+                        sig: std::sync::Arc::new(FnSig { params: vec![err.clone()], ret: Box::new(ok.clone()) }),
                         kind: FnKind::FnOnce,
                         borrowed: false,
                         send: tir::FnSend::unknown(),

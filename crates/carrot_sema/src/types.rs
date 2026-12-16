@@ -5,7 +5,6 @@ use crate::globals::{Globals, TypeName};
 use carrot_diag::{Code, Diagnostics, Span};
 use carrot_syntax::ast;
 use carrot_tir::{Ty, TypeDefs};
-use std::rc::Rc;
 
 /// The type parameters a built-in generic type must be written with, in order (`K` and `V` for `Map`). The
 /// allocator a container takes after them may be left out, so it is not listed. `None` for any other name.
@@ -137,7 +136,7 @@ impl Globals {
                     .map(|r| self.resolve_type_bounded(r, self_ty, subst, bounds, module, diags))
                     .unwrap_or(Ty::Unit);
                 Ty::Fn {
-                    sig: std::rc::Rc::new(carrot_tir::FnSig { params, ret: Box::new(ret) }),
+                    sig: std::sync::Arc::new(carrot_tir::FnSig { params, ret: Box::new(ret) }),
                     kind: crate::generics::ast_kind(*kind),
                     borrowed: false,
                     send: carrot_tir::FnSend::unknown(),
@@ -340,9 +339,9 @@ impl Globals {
                 return Ty::Projection {
                     self_ty: Box::new(self_ty),
                     iface,
-                    iface_name: Rc::from(iface_name.as_str()),
+                    iface_name: std::sync::Arc::from(iface_name.as_str()),
                     args,
-                    name: Rc::from(assoc),
+                    name: std::sync::Arc::from(assoc),
                 };
             }
             return match self.impl_assoc(iface, &args, &self_ty, assoc) {
@@ -376,9 +375,9 @@ impl Globals {
                 [(iface, args)] => Ty::Projection {
                     self_ty: Box::new(self_ty),
                     iface: *iface,
-                    iface_name: Rc::from(self.interfaces[*iface].name.as_str()),
+                    iface_name: std::sync::Arc::from(self.interfaces[*iface].name.as_str()),
                     args: args.clone(),
-                    name: Rc::from(assoc),
+                    name: std::sync::Arc::from(assoc),
                 },
                 many => {
                     let names: Vec<&str> = many.iter().map(|(i, _)| self.interfaces[*i].name.as_str()).collect();

@@ -187,6 +187,7 @@ fn static_init(program: &mut Program) -> Option<FuncId> {
         memory_checked: false,
         no_const_conds: false,
         code: carrot_tir::Code::new(Vec::new(), Block { stmts, tail: None, close: span }).into(),
+        memory: Default::default(),
     };
     let id = FuncId(program.functions.len());
     program.functions.push(func);

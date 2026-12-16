@@ -80,24 +80,38 @@ impl Origin {
     }
 }
 
-/// Computes every signature's return origin and reports E0121, E0122, and E0123.
-pub(crate) fn check(
+/// A function's return-origin summary after one pass of the fixpoint: the parameters it derives from, and whether it
+/// reaches them only through the views they hold (RT6).
+pub type Summary = (Vec<usize>, bool);
+
+/// Computes every signature's return origin, to a fixpoint, and gives the summary each function of `checked` had after
+/// each pass. `callees[k]` are the functions `checked[k]` calls; `replay[k]` is, for a function that and every function
+/// it reaches are unchanged since an earlier run (`check_bodies_reusing`), the summaries it had in that run, pass by
+/// pass, which it has again: they are set instead of computed.
+///
+/// The signatures are found by iterating in function order, each function reading the summaries of the ones before it
+/// in the same pass (Gauss-Seidel).
+pub(crate) fn fixpoint(
     sigs: &mut LazyVec<'static, Signature>,
-    functions: &mut LazyVec<'static, tir::Function>,
-    enums: &LazyVec<'static, tir::EnumDef>,
-    diags: &mut Diagnostics,
-) {
-    let checked: Vec<usize> = functions.made().filter(|(_, f)| crate::to_check(f)).map(|(i, _)| i).collect();
+    functions: &LazyVec<'static, tir::Function>,
+    checked: &[usize],
+    replay: &[Option<&[Summary]>],
+) -> Vec<Vec<Summary>> {
+    let mut history: Vec<Vec<Summary>> = vec![Vec::new(); checked.len()];
     // The summary of one function can feed the next, so iterate until nothing changes.
-    for _ in 0..=checked.len() {
+    for pass in 0..=checked.len() {
         let mut changed = false;
-        for &i in &checked {
-            let origin = {
-                let mut analyzer = Analyzer::new(sigs, &functions[i], None);
-                analyzer.body()
+        for k in 0..checked.len() {
+            let i = checked[k];
+            let (summary, through) = match replay[k] {
+                // What the earlier run found in this pass; past its last pass, the summary stayed what it was.
+                Some(earlier) => earlier[pass.min(earlier.len() - 1)].clone(),
+                None => {
+                    let summary = summarize(sigs, &functions[i]);
+                    history[k].push(summary.clone());
+                    summary
+                }
             };
-            let summary = origin.summary();
-            let through = !origin.escapes() && origin.through_only();
             if sigs[i].ret_origins != summary || sigs[i].ret_through != through {
                 sigs[i].ret_origins = summary;
                 sigs[i].ret_through = through;
@@ -108,27 +122,40 @@ pub(crate) fn check(
             break;
         }
     }
-    for i in checked {
-        let origin = {
-            let mut analyzer = Analyzer::new(sigs, &functions[i], Some(diags));
-            analyzer.body()
-        };
-        functions[i].ret_origins = sigs[i].ret_origins.clone();
+    for (k, earlier) in replay.iter().enumerate() {
+        if let Some(earlier) = earlier {
+            history[k] = earlier.to_vec();
+        }
+    }
+    history
+}
+
+/// Reports E0121, E0122, and E0123 for each function of `todo`, from the stable summaries: what each one reports, in
+/// order.
+pub(crate) fn report(
+    sigs: &LazyVec<'static, Signature>,
+    functions: &LazyVec<'static, tir::Function>,
+    enums: &LazyVec<'static, tir::EnumDef>,
+    todo: &[usize],
+) -> Vec<Vec<carrot_diag::Diagnostic>> {
+    crate::map(todo.len(), |k| {
+        let f = &functions[todo[k]];
+        let mut found = Diagnostics::default();
+        let origin = Analyzer::new(sigs, f, Some(&mut found)).body();
         // A result that is itself a view derives from exactly one parameter (RT3); a struct, enum, or tuple of
         // views may derive from several, and its holder keeps every one of them borrowed (RT3a).
         // `Option` and `Result` are enums of `std`, but a view inside one is the result itself, not an aggregate
         // of views.
-        let aggregate = match &functions[i].ret {
+        let aggregate = match &f.ret {
             tir::Ty::Enum(a) => enums[a.id].lang.is_none(),
             tir::Ty::Struct(_) | tir::Ty::Tuple(_) => true,
             _ => false,
         };
-        if functions[i].ret.is_second_class() && !aggregate && origin.params.len() > 1 {
-            let f = &functions[i];
+        if f.ret.is_second_class() && !aggregate && origin.params.len() > 1 {
             let names: Vec<String> = origin.params.iter().map(|p| f.locals[f.params[*p].0].name.clone()).collect();
-            let error = diags.error(
+            let error = found.error(
                 Code::RETURN_MULTIPLE_ORIGINS,
-                functions[i].span,
+                f.span,
                 format!(
                     "this returns views of more than one parameter (`{}`); a second-class result must derive from \
                      exactly one parameter",
@@ -145,7 +172,33 @@ pub(crate) fn check(
                 .note_without_span("spec/memory-rules.md, RT4: a returned view must derive from at most one parameter");
             error.help(crate::moves::TRACE_HELP);
         }
+        found.into_vec()
+    })
+}
+
+/// The return origin of `f` from the signatures as they are: its summary and whether it reaches its parameters only
+/// through the views they hold.
+fn summarize(sigs: &LazyVec<'static, Signature>, f: &tir::Function) -> Summary {
+    let origin = Analyzer::new(sigs, f, None).body();
+    (origin.summary(), !origin.escapes() && origin.through_only())
+}
+
+/// The functions `f`'s body calls: the signatures its summary reads.
+pub(crate) fn callees_of(f: &tir::Function) -> Vec<usize> {
+    struct Calls(Vec<usize>);
+    impl tir::visit::Visit for Calls {
+        fn expr(&mut self, e: &tir::Expr) {
+            if let tir::ExprKind::Call(callee, ..) = &e.kind {
+                self.0.push(callee.0);
+            }
+            tir::visit::walk_expr(self, e);
+        }
     }
+    let mut calls = Calls(Vec::new());
+    tir::visit::Visit::block(&mut calls, &f.body);
+    calls.0.sort_unstable();
+    calls.0.dedup();
+    calls.0
 }
 
 /// Runs the RT5 check (a view stored in a binding) on a closure body. A closure's return type is never

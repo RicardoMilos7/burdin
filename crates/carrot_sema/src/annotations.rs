@@ -14,7 +14,6 @@ use crate::session::{NamedSrc, Sema};
 use carrot_diag::{Code, Diagnostics, Span};
 use carrot_syntax::ast;
 use carrot_tir::{self as tir, AdtRef, ConstId, Ty};
-use std::rc::Rc;
 
 /// The positions an annotation can be written on, as an `on` list names them.
 pub(crate) const TARGETS: [&str; 10] =
@@ -98,7 +97,7 @@ impl<'t> Sema<'t> {
             lang: None,
         });
         let second_class = a.value.fields.iter().any(|f| mentions_str(&f.ty));
-        self.globals.struct_refs.push(AdtRef { id, name: Rc::from(full.as_str()), second_class });
+        self.globals.struct_refs.push(AdtRef { id, name: std::sync::Arc::from(full.as_str()), second_class });
         self.globals.struct_pkg.push(self.globals.package_of(module));
         self.globals.adt_priv.insert((false, id), a.is_priv);
         self.src.structs.push(Some(crate::session::AdtSrcEntry {

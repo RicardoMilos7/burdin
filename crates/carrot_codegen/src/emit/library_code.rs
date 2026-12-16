@@ -59,37 +59,83 @@ fn is_variable(global: &GlobalValue<'_>) -> bool {
     !global.is_constant() && global.get_initializer().is_some() && global.get_linkage() != Linkage::Appending
 }
 
+/// For each function of `program`: whether another archive defines it, and whether this module also compiles it for
+/// the inliner. `None` when the program is compiled with its libraries' code ([`LibraryCode::Inline`]).
+pub(crate) fn library_flags(
+    program: &carrot_tir::Program,
+    library_code: LibraryCode,
+    library_functions: &HashSet<String>,
+    import_library: bool,
+) -> Option<(Vec<bool>, Vec<bool>)> {
+    // A library takes only what the ones before it define.
+    let before = match library_code {
+        LibraryCode::Inline => return None,
+        LibraryCode::Link => usize::MAX,
+        LibraryCode::Build { layer, .. } => layer,
+    };
+    let precompiled = program.precompiled.as_ref()?;
+    let count = program.functions.len();
+    let mut owned = vec![false; count];
+    let mut imported = vec![false; count];
+    for (i, f) in program.functions.made() {
+        owned[i] = precompiled.owner(i).is_some_and(|owner| owner < before) && library_functions.contains(&f.name);
+        imported[i] = owned[i] && import_library && f.body_checked && is_small(f);
+    }
+    Some((owned, imported))
+}
+
+/// What decides which of a program's functions a module compiles, apart from what reaches them: the kind of build, and
+/// the functions the libraries' archives define (`owned`) of which it still compiles the small ones (`imported`).
+pub(crate) struct Selection<'s> {
+    pub(crate) program: &'s carrot_tir::Program,
+    pub(crate) library_code: LibraryCode,
+    pub(crate) library: bool,
+    pub(crate) owned: &'s [bool],
+    pub(crate) imported: &'s [bool],
+}
+
+impl Selection<'_> {
+    /// Whether another archive defines function `index` and nothing here compiles it.
+    pub(crate) fn is_library_leaf(&self, index: usize) -> bool {
+        self.owned.get(index).copied().unwrap_or(false) && !self.imported.get(index).copied().unwrap_or(false)
+    }
+
+    /// Whether function `index` belongs to the library whose archive is being built.
+    pub(crate) fn is_own_library_function(&self, index: usize) -> bool {
+        let LibraryCode::Build { layer, .. } = self.library_code else { return false };
+        self.program.precompiled.as_ref().is_some_and(|p| p.owner(index) == Some(layer))
+    }
+}
+
 impl<'ctx> Codegen<'ctx, '_> {
     /// Finds the functions other archives define, by the lists made with them.
     pub(super) fn find_library_owned(&mut self) {
-        // A library takes only what the ones before it define.
-        let before = match self.library_code {
-            LibraryCode::Inline => return,
-            LibraryCode::Link => usize::MAX,
-            LibraryCode::Build { layer, .. } => layer,
-        };
-        let Some(precompiled) = &self.program.precompiled else { return };
-        let count = self.program.functions.len();
-        self.library_owned = vec![false; count];
-        self.library_imported = vec![false; count];
-        for (i, f) in self.program.functions.made() {
-            let owned =
-                precompiled.owner(i).is_some_and(|owner| owner < before) && self.library_functions.contains(&f.name);
-            self.library_owned[i] = owned;
-            self.library_imported[i] = owned && self.import_library && f.body_checked && is_small(f);
+        if let Some((owned, imported)) =
+            library_flags(self.program, self.library_code, &self.library_functions, self.import_library)
+        {
+            (self.library_owned, self.library_imported) = (owned, imported);
+        }
+    }
+
+    /// What decides which of the program's functions this module compiles.
+    pub(super) fn selection(&self) -> Selection<'_> {
+        Selection {
+            program: self.program,
+            library_code: self.library_code,
+            library: self.library,
+            owned: &self.library_owned,
+            imported: &self.library_imported,
         }
     }
 
     /// Whether another archive defines function `index` and nothing here compiles it.
     pub(super) fn is_library_leaf(&self, index: usize) -> bool {
-        self.library_owned.get(index).copied().unwrap_or(false)
-            && !self.library_imported.get(index).copied().unwrap_or(false)
+        self.selection().is_library_leaf(index)
     }
 
     /// Whether function `index` belongs to the library whose archive is being built.
     pub(super) fn is_own_library_function(&self, index: usize) -> bool {
-        let LibraryCode::Build { layer, .. } = self.library_code else { return false };
-        self.program.precompiled.as_ref().is_some_and(|p| p.owner(index) == Some(layer))
+        self.selection().is_own_library_function(index)
     }
 
     /// The functions of other archives the module uses, by name.
@@ -171,7 +217,9 @@ impl<'ctx> Codegen<'ctx, '_> {
                 true => !self.is_own_library_function(i),
                 false => self.program.precompiled.as_ref().is_some_and(|p| p.owner(i).is_some()),
             };
-            if compiled && local {
+            // Lowered one unit at a time, another unit may call it: it has a name of the build's own instead
+            // (`partition.rs`).
+            if compiled && local && self.partition.is_none() {
                 f.set_linkage(Linkage::Internal);
             }
         }

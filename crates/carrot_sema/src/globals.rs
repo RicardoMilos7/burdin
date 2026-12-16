@@ -148,7 +148,7 @@ impl std::ops::DerefMut for ModuleInfo {
 }
 
 /// The names one module sees, by namespace.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ModuleNames {
     pub(crate) values: HashMap<String, Global>,
     pub(crate) types: HashMap<String, TypeName>,
@@ -195,7 +195,7 @@ pub(crate) type Exports = (
 );
 
 /// What every module outside `std` sees without a `use` (`crate::prelude`).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Prelude {
     /// The one-segment modules of `std`, by name.
     pub(crate) aliases: Vec<(String, usize)>,

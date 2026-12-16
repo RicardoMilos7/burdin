@@ -190,6 +190,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     }
 
     pub(super) fn enum_ty(&self, enum_id: usize) -> StructType<'ctx> {
+        if let Some(&ty) = self.enum_tys.borrow().get(&enum_id) {
+            return ty;
+        }
+        let ty = self.enum_ty_uncached(enum_id);
+        self.enum_tys.borrow_mut().insert(enum_id, ty);
+        ty
+    }
+
+    /// [`Codegen::enum_ty`], worked out from every variant's layout.
+    fn enum_ty_uncached(&self, enum_id: usize) -> StructType<'ctx> {
         if self.enum_niche(enum_id).is_some() {
             // The heap pointer in a one-field struct: callers expect a struct type (field 0 is the pointer).
             let ptr = self.cx.ptr_type(AddressSpace::default());

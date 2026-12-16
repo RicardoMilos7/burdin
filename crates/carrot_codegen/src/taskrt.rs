@@ -28,7 +28,9 @@ pub(crate) const GUARD: u64 = 65536;
 
 /// Links the task runtime into `module` for the target named by `triple`. Every function it defines becomes
 /// internal, so an unused one does not stay in the binary of an optimized build.
-pub(crate) fn link<'ctx>(cx: &'ctx Context, module: &Module<'ctx>, triple: &str) -> GenResult<()> {
+/// With `weak`, the context switch's symbols are weak definitions: each codegen unit that uses the task runtime has
+/// its own copy of it, and the linker keeps one (`split.rs`, issue #1483).
+pub(crate) fn link<'ctx>(cx: &'ctx Context, module: &Module<'ctx>, triple: &str, weak: bool) -> GenResult<()> {
     let windows = triple.contains("windows");
     let darwin = triple.contains("darwin") || triple.contains("apple");
     let aarch64 = triple.starts_with("aarch64") || triple.starts_with("arm64");
@@ -58,7 +60,7 @@ pub(crate) fn link<'ctx>(cx: &'ctx Context, module: &Module<'ctx>, triple: &str)
     link_text(cx, module, reactor, "carrot_reactor")?;
     if !windows {
         // The module has no other inline assembly, so setting it does not replace anything.
-        module.set_inline_assembly(&switch_asm(darwin, aarch64));
+        module.set_inline_assembly(&switch_asm(darwin, aarch64, weak));
     }
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 && function.get_name().to_bytes().starts_with(b"carrot_rt_") {
@@ -102,15 +104,16 @@ const INIT_FRAME_AARCH64: &str = "  %sp = getelementptr i8, ptr %top, i64 -176
 /// The module's inline assembly, which is the context switch and the first-run stub: `ctx_asm_switch(from, to)` saves
 /// the callee-saved registers on the running stack, stores the stack pointer in `from`, and continues `to`;
 /// `ctx_boot` is where a new context first runs, and it tells the unwinder the stack ends there.
-fn switch_asm(darwin: bool, aarch64: bool) -> String {
+fn switch_asm(darwin: bool, aarch64: bool, weak: bool) -> String {
     let underscore = if darwin { "_" } else { "" };
     let mut asm = String::new();
-    let function = |name: &str| {
-        if darwin {
-            format!(".globl {underscore}{name}\n.p2align 4\n{underscore}{name}:\n")
-        } else {
-            format!(".globl {name}\n.type {name},@function\n.p2align 4\n{name}:\n")
+    let function = |name: &str| match (darwin, weak) {
+        (true, false) => format!(".globl {underscore}{name}\n.p2align 4\n{underscore}{name}:\n"),
+        (true, true) => {
+            format!(".globl {underscore}{name}\n.weak_definition {underscore}{name}\n.p2align 4\n{underscore}{name}:\n")
         }
+        (false, false) => format!(".globl {name}\n.type {name},@function\n.p2align 4\n{name}:\n"),
+        (false, true) => format!(".weak {name}\n.type {name},@function\n.p2align 4\n{name}:\n"),
     };
     asm.push_str(".text\n");
     if aarch64 {

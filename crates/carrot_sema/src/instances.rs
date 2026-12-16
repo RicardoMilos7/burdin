@@ -7,7 +7,6 @@ use crate::session::{FnItem, ImplTemplate, Sema};
 use carrot_diag::{Code, Diagnostics, FileId, Span};
 use carrot_syntax::ast;
 use carrot_tir::{self as tir, AdtRef, Ty};
-use std::rc::Rc;
 
 /// Maximum nesting depth of type arguments on a generic instantiation (matches rustc's recursion limit of 128).
 /// Catches runaway recursive generic instantiations after a small fixed number of steps instead of waiting for
@@ -46,7 +45,7 @@ impl<'t> Sema<'t> {
             .map(|(p, bs)| (p.clone(), bs.iter().map(|b| self.globals.subst_bound(b, &subst)).collect()))
             .collect();
         let second_class = args.iter().any(Ty::is_second_class);
-        let adt_ref = |id| AdtRef { id, name: Rc::from(name.as_str()), second_class };
+        let adt_ref = |id| AdtRef { id, name: std::sync::Arc::from(name.as_str()), second_class };
         let (key, ty) = if is_enum {
             let id = self.globals.enums.len();
             self.globals.enums.push(tir::EnumDef {

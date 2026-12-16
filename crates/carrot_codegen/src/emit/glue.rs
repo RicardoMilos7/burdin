@@ -9,26 +9,23 @@ use inkwell::{AddressSpace, IntPredicate};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
     pub(super) fn drop_glue(&mut self, ty: &Ty) -> FunctionValue<'ctx> {
-        let key = self.drop_key(ty);
-        if let Some(f) =
-            self.glue.iter().find(|(k, key2, _, _)| *k == Glue::Drop && *key2 == key).map(|(_, _, _, f)| *f)
-        {
+        let key = self.glue_key(true, ty);
+        if let Some(&f) = self.glue_index.get(&(Glue::Drop, key.clone())) {
             return f;
         }
         let void = self.cx.void_type();
         let ptr = self.cx.ptr_type(AddressSpace::default());
         let name = format!("carrot.drop.{}", self.glue.len());
         let f = self.module.add_function(&name, void.fn_type(&[ptr.into()], false), Some(Linkage::Internal));
+        self.glue_index.insert((Glue::Drop, key.clone()), f);
         self.glue.push((Glue::Drop, key, ty.clone(), f));
         self.pending_glue.push((Glue::Drop, ty.clone(), f));
         f
     }
 
     pub(super) fn clone_glue(&mut self, ty: &Ty) -> FunctionValue<'ctx> {
-        let key = self.structural_key(ty);
-        if let Some(f) =
-            self.glue.iter().find(|(k, key2, _, _)| *k == Glue::Clone && *key2 == key).map(|(_, _, _, f)| *f)
-        {
+        let key = self.glue_key(false, ty);
+        if let Some(&f) = self.glue_index.get(&(Glue::Clone, key.clone())) {
             return f;
         }
         let void = self.cx.void_type();
@@ -36,6 +33,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let name = format!("carrot.clone.{}", self.glue.len());
         let f =
             self.module.add_function(&name, void.fn_type(&[ptr.into(), ptr.into()], false), Some(Linkage::Internal));
+        self.glue_index.insert((Glue::Clone, key.clone()), f);
         self.glue.push((Glue::Clone, key, ty.clone(), f));
         self.pending_glue.push((Glue::Clone, ty.clone(), f));
         f
@@ -43,9 +41,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
 
     pub(super) fn hash_glue(&mut self, ty: &Ty) -> FunctionValue<'ctx> {
         let key = format!("{ty:?}");
-        if let Some(f) =
-            self.glue.iter().find(|(k, key2, _, _)| *k == Glue::Hash && *key2 == key).map(|(_, _, _, f)| *f)
-        {
+        if let Some(&f) = self.glue_index.get(&(Glue::Hash, key.clone())) {
             return f;
         }
         let i64_ty = self.cx.i64_type();
@@ -56,6 +52,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             i64_ty.fn_type(&[ptr.into(), i64_ty.into()], false),
             Some(Linkage::Internal),
         );
+        self.glue_index.insert((Glue::Hash, key.clone()), f);
         self.glue.push((Glue::Hash, key, ty.clone(), f));
         self.pending_glue.push((Glue::Hash, ty.clone(), f));
         f
@@ -63,6 +60,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
 
     /// The identity of a type's drop glue: a user `Drop` method belongs to one type, and a type without one drops
     /// exactly what its (recursively keyed) fields drop, so identical shapes share their glue (issue #426).
+    /// [`Codegen::drop_key`] (`for_drop`) or [`Codegen::structural_key`], made once per type.
+    fn glue_key(&self, for_drop: bool, ty: &Ty) -> String {
+        if let Some(key) = self.glue_keys.borrow().get(&(for_drop, ty.clone())) {
+            return key.clone();
+        }
+        let key = if for_drop { self.drop_key(ty) } else { self.structural_key(ty) };
+        self.glue_keys.borrow_mut().insert((for_drop, ty.clone()), key.clone());
+        key
+    }
+
     fn drop_key(&self, ty: &Ty) -> String {
         match ty {
             // The id matters: same-named types in different modules (two `Guard`s) are different types.

@@ -37,7 +37,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             return *s;
         }
         let data = self.cx.const_string(bytes, false);
-        let global = self.module.add_global(data.get_type(), None, &format!("str.{}", self.str_literals.len()));
+        // Named by what it holds, not by how many came before it: a unit's module then stays the same when an edit
+        // elsewhere adds or removes a literal, and its cached object is reused (`spec/target.md`, TG12, issue #1483).
+        let global =
+            self.module.add_global(data.get_type(), None, &format!("str.{:016x}", crate::split::stable_hash(bytes)));
         global.set_initializer(&data);
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
