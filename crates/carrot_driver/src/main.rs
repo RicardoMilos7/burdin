@@ -1167,6 +1167,7 @@ fn driver_main() -> ExitCode {
         emit_ir: args.emit_ir.as_deref(),
         emit: emit.as_ref(),
         check_only: false,
+        incremental: true,
         link_libs: &args.link_libs,
         mode: if args.tests { EntryMode::Test } else { EntryMode::Build },
         diagnostics: &args.diagnostics,
@@ -1709,6 +1710,9 @@ pub(crate) struct CompileOptions<'a> {
     pub(crate) emit: Option<&'a emit::Emit>,
     /// No code is generated from the checked program, and nothing shows the value of a constant.
     pub(crate) check_only: bool,
+    /// Reuse what the last command checked of the package, and keep what this one checks (`spec/query.md`, QL13): the
+    /// commands that build or check a package do, and the ones that only read it write nothing in it.
+    pub(crate) incremental: bool,
     pub(crate) link_libs: &'a [String],
     /// `carrot test`: declare and check the package's `test` blocks, and emit the test dispatcher instead of
     /// `main`. `carrot bench` does the same for `bench` blocks (`EntryMode::Bench`).
@@ -2061,7 +2065,7 @@ pub(crate) fn open_front_end(
         every_const: !options.check_only,
         keep_in: None,
     };
-    if overrides.is_empty() && options.emit.is_none() {
+    if options.incremental && overrides.is_empty() && options.emit.is_none() {
         query_options.keep_in = incremental_file(target, &loaded, &query_options, options, bin);
         query_options.no_cache = query_options.keep_in.is_none();
     }

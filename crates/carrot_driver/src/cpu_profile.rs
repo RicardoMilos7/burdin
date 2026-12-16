@@ -1046,6 +1046,7 @@ pub(crate) fn run(rest: &[String]) -> ExitCode {
         emit_ir: None,
         emit: None,
         check_only: false,
+        incremental: true,
         link_libs: &[],
         mode,
         diagnostics: &diagnostics,

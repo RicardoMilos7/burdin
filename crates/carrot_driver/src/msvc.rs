@@ -55,12 +55,16 @@ pub(crate) fn bundled_lld_link(cl: &Path) -> Option<PathBuf> {
 }
 
 /// The arguments of `link.exe` (or `lld-link`) for a `cl` command line that only links: what `cl` would have started it
-/// with.
+/// with. `cl` gives an output with no extension the one of its kind, and `link.exe` does not.
 pub(crate) fn linker_args(cl_args: Vec<OsString>) -> Vec<OsString> {
+    let extension = if cl_args.iter().any(|arg| arg == "/LD") { "dll" } else { "exe" };
     let translated = cl_args.into_iter().filter_map(|arg| match arg.to_str() {
         Some("/link") => None,
         Some("/LD") => Some("/DLL".into()),
         Some(text) => match text.strip_prefix("/Fe:") {
+            Some(output) if Path::new(output).extension().is_none() => {
+                Some(format!("/OUT:{output}.{extension}").into())
+            }
             Some(output) => Some(format!("/OUT:{output}").into()),
             None => Some(arg),
         },
@@ -368,6 +372,9 @@ mod tests {
         let args = ["/nologo", "/LD", "a.obj", "/Fe:out.dll", "/link", "libcmt.lib", "/DEBUG"].map(OsString::from);
         let expected = ["/nologo", "/DLL", "a.obj", "/OUT:out.dll", "libcmt.lib", "/DEBUG"].map(OsString::from);
         assert_eq!(linker_args(args.to_vec()), expected);
+        let output = |args: &[&str]| linker_args(args.iter().map(OsString::from).collect()).pop().unwrap();
+        assert_eq!(output(&[r"/Fe:C:\a.b\out"]), r"/OUT:C:\a.b\out.exe");
+        assert_eq!(output(&["/LD", "/Fe:out"]), "/OUT:out.dll");
     }
 
     #[test]

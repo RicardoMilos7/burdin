@@ -221,6 +221,7 @@ fn document(target: &Path, args: &DocArgs) -> ExitCode {
         emit_ir: None,
         emit: None,
         check_only: false,
+        incremental: false,
         link_libs: &[],
         // A library package has no `main`, and the `test` blocks are not part of the documented interface.
         mode: EntryMode::Test,

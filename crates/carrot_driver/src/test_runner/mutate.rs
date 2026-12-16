@@ -488,6 +488,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         emit_ir: args.emit_ir.as_deref(),
         emit: None,
         check_only: false,
+        incremental: false,
         link_libs: &args.link_libs,
         mode: EntryMode::Test,
         diagnostics: &args.diagnostics,

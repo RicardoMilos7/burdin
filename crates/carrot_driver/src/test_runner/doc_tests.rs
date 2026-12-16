@@ -608,6 +608,7 @@ fn build_one(
         emit_ir: None,
         emit: None,
         check_only: false,
+        incremental: false,
         link_libs: options.link_libs,
         mode: EntryMode::Build,
         diagnostics: options.diagnostics,

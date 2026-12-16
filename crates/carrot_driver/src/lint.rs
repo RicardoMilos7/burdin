@@ -127,6 +127,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         emit_ir: None,
         emit: None,
         check_only: false,
+        incremental: false,
         link_libs: &[],
         // Test blocks are linted too, and a library package has no `main`.
         mode: EntryMode::Test,
