@@ -381,6 +381,9 @@ impl FnCx<'_> {
             no_const_conds: false,
             code: tir::Code::new(locals, tir::Block { stmts: Vec::new(), tail: Some(Box::new(body)), close: span })
                 .into(),
+            moved: Vec::new(),
+            debug_kills: Vec::new(),
+            events: Vec::new(),
         };
         let closure = tir::Closure {
             name: func.name.clone(),

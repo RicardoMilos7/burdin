@@ -52,14 +52,14 @@ pub fn check_bodies(bodies: Bodies<'_>, diags: &mut Diagnostics) {
     for &i in &checked {
         let env = Env { defs, sigs: signatures, any_ifaces, functions };
         let (moved, debug_kills, events) = moves::check_function(&functions[i], env, diags);
-        let code = &mut *functions[i].code;
-        (code.moved, code.debug_kills, code.events) = (moved, debug_kills, events);
+        let f = &mut functions[i];
+        (f.moved, f.debug_kills, f.events) = (moved, debug_kills, events);
     }
     let env = Env { defs, sigs: signatures, any_ifaces, functions };
     for closure in closures.iter_mut().filter(|c| to_check(&c.func)) {
         let (moved, debug_kills, events) = moves::check_function(&closure.func, env, diags);
-        let code = &mut *closure.func.code;
-        (code.moved, code.debug_kills, code.events) = (moved, debug_kills, events);
+        let f = &mut closure.func;
+        (f.moved, f.debug_kills, f.events) = (moved, debug_kills, events);
     }
     for &i in &checked {
         let env = Env { defs, sigs: signatures, any_ifaces, functions };
@@ -93,6 +93,9 @@ pub fn check_bodies(bodies: Bodies<'_>, diags: &mut Diagnostics) {
                 Block { stmts: Vec::new(), tail: Some(Box::new(c.value.clone())), close: c.span },
             )
             .into(),
+            moved: Vec::new(),
+            debug_kills: Vec::new(),
+            events: Vec::new(),
         };
         moves::check_function(&func, env, diags);
         borrows::check(&func, env, &[], diags);

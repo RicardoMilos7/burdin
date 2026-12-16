@@ -549,9 +549,11 @@ impl Db {
         let id = FileId(slot as u32);
         let text = file.text.clone();
         let path = file.path.clone();
-        let old = file.parsed.clone();
+        // Taken, not copied: when nothing else holds the old tree, the body reparse changes it in place. Either way
+        // the slot gets a new tree below.
+        let old = self.files[slot].parsed.take();
         if let Some(old) = old
-            && let Some(ast) = reparse::reparse_body(id, &old, &text)
+            && let Some(ast) = reparse::reparse_body(id, old, &text)
         {
             self.counters.body_reparses += 1;
             self.last.bodies_reparsed.push(path);

@@ -6,6 +6,7 @@ use std::cell::OnceCell;
 use std::hash::{Hash, Hasher};
 use std::ops::{Index, IndexMut};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Makes the entry at an index.
 pub type Load<'a, T> = Rc<dyn Fn(usize) -> T + 'a>;
@@ -20,10 +21,11 @@ pub struct LazyVec<'a, T> {
     load: Option<Load<'a, T>>,
 }
 
-/// One value that may still be in the library it comes from. Reading it makes it.
+/// One value that may still be in the library it comes from. Reading it makes it. Copies of a `Lazy` share the value;
+/// changing one copies it first (issue #1482: the query library's memo hands out a checked body without copying it).
 #[derive(Clone)]
 pub struct Lazy<T> {
-    value: OnceCell<T>,
+    value: OnceCell<Arc<T>>,
     /// `None` when the value was made from the start.
     load: Option<Rc<dyn Fn() -> T>>,
 }
@@ -46,7 +48,7 @@ impl<T> Lazy<T> {
 
 impl<T> From<T> for Lazy<T> {
     fn from(value: T) -> Self {
-        Lazy { value: value.into(), load: None }
+        Lazy { value: Arc::new(value).into(), load: None }
     }
 }
 
@@ -59,16 +61,16 @@ impl<T: Default> Default for Lazy<T> {
 impl<T> std::ops::Deref for Lazy<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.value.get_or_init(|| self.make())
+        self.value.get_or_init(|| Arc::new(self.make()))
     }
 }
 
-impl<T> std::ops::DerefMut for Lazy<T> {
+impl<T: Clone> std::ops::DerefMut for Lazy<T> {
     fn deref_mut(&mut self) -> &mut T {
         if self.value.get().is_none() {
-            self.value = self.make().into();
+            self.value = Arc::new(self.make()).into();
         }
-        self.value.get_mut().expect("just made")
+        Arc::make_mut(self.value.get_mut().expect("just made"))
     }
 }
 

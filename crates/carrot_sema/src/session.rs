@@ -370,6 +370,9 @@ impl FnHeader {
             memory_checked: false,
             no_const_conds: false,
             code: tir::Code::new(Vec::new(), tir::Block { stmts: Vec::new(), tail: None, close: self.span }).into(),
+            moved: Vec::new(),
+            debug_kills: Vec::new(),
+            events: Vec::new(),
         }
     }
 }

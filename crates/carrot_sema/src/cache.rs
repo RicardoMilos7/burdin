@@ -22,7 +22,7 @@ use crate::generics::Request;
 use crate::globals::Globals;
 use carrot_diag::{Diagnostic, Diagnostics, FileId, SourceMap, Span};
 use carrot_tir::{self as tir, AnyVTable, FnSig, FxHashMap as HashMap, FxHashSet as HashSet, Ty, visit};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,21 +31,66 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) struct Fp(u64, u64);
 
 /// Feeds a value to both halves of a [`Fp`].
+///
+/// Each half is a folded-multiply hash (the construction of `foldhash` and `rapidhash`) with its own seed. A body edit
+/// fingerprints the text of every body again, and SipHash, `std`'s default, made that a visible share of a keystroke
+/// (issue #1482). The fingerprints only key the memo of one process, so they need to be well mixed, not keyed against
+/// an adversary.
 pub(crate) struct Fingerprinter {
-    a: DefaultHasher,
-    b: DefaultHasher,
+    a: Lane,
+    b: Lane,
+}
+
+/// One 64-bit half of a [`Fingerprinter`].
+#[derive(Clone, Copy)]
+struct Lane {
+    h: u64,
+    len: u64,
+}
+
+const MUL_A: u64 = 0x2d35_8dcc_aa6c_78a5;
+const MUL_B: u64 = 0x8bb8_4b93_962e_acc9;
+
+/// The high and low halves of the 128-bit product, folded together.
+#[inline]
+fn folded_multiply(x: u64, y: u64) -> u64 {
+    let full = u128::from(x).wrapping_mul(u128::from(y));
+    (full as u64) ^ ((full >> 64) as u64)
+}
+
+impl Lane {
+    #[inline]
+    fn word(&mut self, word: u64, mul: u64) {
+        // The rotated old state keeps the history when `h ^ word` happens to be zero, which a product alone loses.
+        self.h = folded_multiply(self.h ^ word, mul) ^ self.h.rotate_left(23);
+    }
+
+    fn write(&mut self, bytes: &[u8], mul: u64) {
+        self.len = self.len.wrapping_add(bytes.len() as u64);
+        let (words, rest) = bytes.as_chunks::<8>();
+        for &word in words {
+            self.word(u64::from_le_bytes(word), mul);
+        }
+        if !rest.is_empty() {
+            let mut last = [0u8; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            // The length of the tail keeps `ab` + `` apart from `a` + `b`.
+            self.word(u64::from_le_bytes(last) ^ ((rest.len() as u64) << 59), mul);
+        }
+    }
+
+    fn finish(&self, mul: u64) -> u64 {
+        folded_multiply(self.h ^ self.len.rotate_left(32), mul ^ 0x9e37_79b9_7f4a_7c15)
+    }
 }
 
 impl Fingerprinter {
     pub(crate) fn new() -> Fingerprinter {
-        let a = DefaultHasher::new();
-        let mut b = DefaultHasher::new();
-        b.write_u64(0x9e37_79b9_7f4a_7c15);
-        Fingerprinter { a, b }
+        Fingerprinter { a: Lane { h: 0x243f_6a88_85a3_08d3, len: 0 }, b: Lane { h: 0x1319_8a2e_0370_7344, len: 0 } }
     }
 
     pub(crate) fn finish_fp(&self) -> Fp {
-        Fp(self.a.finish(), self.b.finish())
+        Fp(self.a.finish(MUL_A), self.b.finish(MUL_B))
     }
 
     pub(crate) fn fp(&mut self, fp: Fp) {
@@ -56,12 +101,31 @@ impl Fingerprinter {
 
 impl Hasher for Fingerprinter {
     fn write(&mut self, bytes: &[u8]) {
-        self.a.write(bytes);
-        self.b.write(bytes);
+        self.a.write(bytes, MUL_A);
+        self.b.write(bytes, MUL_B);
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.a.len = self.a.len.wrapping_add(8);
+        self.b.len = self.b.len.wrapping_add(8);
+        self.a.word(i, MUL_A);
+        self.b.word(i, MUL_B);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
     }
 
     fn finish(&self) -> u64 {
-        self.a.finish()
+        self.a.finish(MUL_A)
     }
 }
 
@@ -710,5 +774,44 @@ impl CheckCache {
         }
         pass.chain = chain_out;
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fingerprinter, fp_of_str};
+    use std::hash::Hash;
+
+    #[test]
+    fn fingerprints_are_deterministic_and_tell_texts_apart() {
+        assert_eq!(fp_of_str("fn main() {}"), fp_of_str("fn main() {}"));
+        let texts =
+            ["", "a", "b", "ab", "ba", "a\0", "\0a", "abcdefgh", "abcdefghi", "abcdefgh\0", "total = total +  v"];
+        let mut seen = std::collections::HashSet::new();
+        for text in texts {
+            assert!(seen.insert(fp_of_str(text)), "two texts share a fingerprint: {text:?}");
+        }
+        // Splitting the same bytes differently is a different sequence of values.
+        let split = |parts: &[&str]| {
+            let mut h = Fingerprinter::new();
+            parts.iter().for_each(|p| p.hash(&mut h));
+            h.finish_fp()
+        };
+        assert_ne!(split(&["ab", ""]), split(&["a", "b"]));
+        assert_ne!(split(&["abcdefgh", "i"]), split(&["abcdefghi"]));
+    }
+
+    #[test]
+    fn a_zeroing_word_does_not_forget_what_came_before() {
+        let mut a = Fingerprinter::new();
+        let mut b = Fingerprinter::new();
+        std::hash::Hasher::write_u64(&mut a, 1);
+        std::hash::Hasher::write_u64(&mut b, 2);
+        for h in [&mut a, &mut b] {
+            for _ in 0..4 {
+                std::hash::Hasher::write_u64(h, 0);
+            }
+        }
+        assert_ne!(a.finish_fp(), b.finish_fp());
     }
 }

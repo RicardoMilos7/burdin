@@ -59,15 +59,9 @@ pub struct Function {
     pub memory_checked: bool,
     /// The body is known to hold no compile-time condition or assertion, so evaluation has nothing to do in it.
     pub no_const_conds: bool,
-    /// Read from the library the function comes from when something looks at it.
+    /// Read from the library the function comes from when something looks at it. Shared, not copied, between the
+    /// copies of a function (the query library's memo and each analysis it hands out), and copied only when changed.
     pub code: Lazy<Code>,
-}
-
-/// The body of a function and what the memory checks say of it.
-#[derive(Clone, Debug)]
-pub struct Code {
-    pub locals: Vec<Local>,
-    pub body: Block,
     /// Every place read in a move context, as a local and a field path from it. The code generator
     /// allocates a runtime drop flag for each of them.
     pub moved: Vec<MovedPlace>,
@@ -82,10 +76,18 @@ pub struct Code {
     pub events: Vec<OwnershipEvent>,
 }
 
+/// The body of a function. What the memory checks say of it is kept on the [`Function`], so that writing it does not
+/// copy a body the memo shares (issue #1482).
+#[derive(Clone, Debug)]
+pub struct Code {
+    pub locals: Vec<Local>,
+    pub body: Block,
+}
+
 impl Code {
     /// A body the memory checks have not seen.
     pub fn new(locals: Vec<Local>, body: Block) -> Code {
-        Code { locals, body, moved: Vec::new(), debug_kills: Vec::new(), events: Vec::new() }
+        Code { locals, body }
     }
 
     /// No code, at `span`.
