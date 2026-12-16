@@ -222,10 +222,40 @@ Derived `Serialize` and `Deserialize` impls read annotations from `std.serialize
 `extern "C"` declarations, `CPtr<T>` for raw pointers at the boundary, and `CString` and `CStr` for C strings. Every call
 to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/).
 
+## Terminal helpers
+
+For command-line programs that do not need the full [tui](/guide/tui/) library, the `console` official package provides
+ANSI styles (`Style`, `Color`), `NO_COLOR`/`CLICOLOR_FORCE` color selection, terminal width and tty checks, Unicode
+width and truncation (`width`, `truncate`), progress bars and spinners that redraw from a task (`ProgressBar`,
+`Spinner`, `MultiProgress`), interactive prompts (`confirm`, `input`, `input_with_default`, `password`, `select`,
+`multi_select`), and box-drawing tables (`Table`). The [console specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/console.md)
+and [`docs/packages/console.md`](https://github.com/RicardoMilos7/carrot/blob/main/docs/packages/console.md) list every
+item.
+
+```carrot
+use console.{Alignment, Color, ProgressBar, Style, Table}
+
+fn main() {
+    let mut table = Table.new()
+    table.header(List<String>.from(["Name".to_string(), "Size".to_string()]))
+    table.row(List<String>.from(["wide界".to_string(), "12".to_string()]))
+    table.align(1, Alignment.Right)
+    Style.new().bold().fg(Color.Cyan).println(table.render())
+
+    let bar = ProgressBar.new(4, "jobs")
+    bar.set_width(12)
+    bar.inc(2)
+    println("{}", bar.render())
+}
+```
+
+Progress redraws go to standard error, so data on standard output stays usable in pipelines. Prompt input reads
+standard input; `password` turns terminal echo off and restores it before returning.
+
 ## Official packages
 
 Some libraries ship with the compiler. A `use` line loads one, with no entry in `carrot.toml`: `use json`. The official
-packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `log`, `metrics`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `websocket`, `url`, `mime`, `checksum`, `jwt`, `oauth`, `semver`, `regex`, `parser`, `crypto`, `x509`, `args`, `math`, `bignum`, `rand`, `uuid`, `watch`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `html`, `markdown`, `template`, `images`, `tui`, `window`, `subprocess`, platform bindings (`linux`, `macos`, `windows`), and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
+packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `log`, `metrics`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `websocket`, `url`, `mime`, `checksum`, `console`, `jwt`, `oauth`, `semver`, `regex`, `parser`, `crypto`, `x509`, `args`, `math`, `bignum`, `rand`, `uuid`, `watch`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `html`, `markdown`, `template`, `images`, `tui`, `window`, `subprocess`, platform bindings (`linux`, `macos`, `windows`), and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
 [packages](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md),
 [http](https://github.com/RicardoMilos7/carrot/blob/main/spec/http-client.md),
 [crypto](https://github.com/RicardoMilos7/carrot/blob/main/spec/crypto.md),
@@ -244,6 +274,7 @@ packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `
 [url](https://github.com/RicardoMilos7/carrot/blob/main/spec/url.md),
 [mime](https://github.com/RicardoMilos7/carrot/blob/main/spec/mime.md),
 [checksum](https://github.com/RicardoMilos7/carrot/blob/main/spec/checksum.md),
+[console](https://github.com/RicardoMilos7/carrot/blob/main/spec/console.md),
 [semver](https://github.com/RicardoMilos7/carrot/blob/main/spec/semver.md),
 [jwt](https://github.com/RicardoMilos7/carrot/blob/main/spec/jwt.md),
 [oauth](https://github.com/RicardoMilos7/carrot/blob/main/spec/oauth.md),

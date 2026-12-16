@@ -523,6 +523,10 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      # The `console` official package (issue #562; spec/console.md): styles, terminal size, progress, prompts, tables.
+      - name: Check the console package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_console
       # The `semver` official package (issue #575; spec/semver.md): versions, precedence, requirements, and `||`.
       - name: Check the semver package
         if: matrix.part == 'tools-pkg'
@@ -1222,6 +1226,10 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      # The `console` official package (issue #562; spec/console.md): styles, terminal size, progress, prompts, tables.
+      - name: Check the console package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_console
       # The `semver` official package (issue #575; spec/semver.md): versions, precedence, requirements, and `||`.
       - name: Check the semver package
         if: matrix.part == 'tools-pkg'
@@ -1988,6 +1996,10 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      # The `console` official package (issue #562; spec/console.md): styles, terminal size, progress, prompts, tables.
+      - name: Check the console package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_console
       # The `semver` official package (issue #575; spec/semver.md): versions, precedence, requirements, and `||`.
       - name: Check the semver package
         if: matrix.part == 'tools-pkg'

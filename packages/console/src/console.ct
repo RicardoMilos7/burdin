@@ -1,0 +1,18 @@
+use progress.{MultiProgress, ProgressBar, ProgressTask, Spinner}
+//! Small terminal helpers for command-line programs (issue #562): styles and ANSI colors, terminal detection and
+//! size, progress bars and spinners, interactive prompts, and Unicode-aware tables.
+
+use prompt.{PromptError, confirm, input, input_with_default, multi_select, password, select}
+use style.{Color, ColorChoice, Style, color_enabled}
+use table.{Alignment, Table}
+use terminal.{
+    TerminalSize,
+    enable_virtual_terminal,
+    stderr_is_terminal,
+    stdin_is_terminal,
+    stdout_is_terminal,
+    terminal_height,
+    terminal_size,
+    terminal_width,
+}
+use width.{truncate, width}

@@ -1,0 +1,535 @@
+//! ANSI colors and styles for terminal output (issue #562).
+
+use std.env
+use std.io.{stderr, stdout}
+
+use terminal.enable_virtual_terminal
+
+priv fn esc(): char {
+    (27 as u32).to_char().unwrap()
+}
+
+/// A terminal color: the sixteen named ANSI colors, an index in the 256-color palette, or 24-bit RGB.
+///
+/// ```
+/// use console.Color
+/// let c = Color.Rgb(12, 34, 56)
+/// assert(c != Color.Red)
+/// ```
+enum Color : Copy, Clone, Eq, Debug {
+    Reset,
+    Black,
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+    Gray,
+    BrightBlack,
+    BrightRed,
+    BrightGreen,
+    BrightYellow,
+    BrightBlue,
+    BrightMagenta,
+    BrightCyan,
+    BrightWhite,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+/// When ANSI colors are used: `Auto` follows `NO_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR`, and whether output is a
+/// terminal; `Always` uses them everywhere; `Never` disables them.
+///
+/// ```
+/// use console.ColorChoice
+/// assert(!console.color_enabled(ColorChoice.Never))
+/// assert(console.color_enabled(ColorChoice.Always))
+/// ```
+enum ColorChoice : Copy, Clone, Eq, Debug {
+    Auto,
+    Always,
+    Never,
+}
+
+/// A set of text attributes and foreground/background colors. All builder methods return a new value.
+///
+/// ```
+/// use console.{Color, Style}
+/// let s = Style.new().fg(Color.Red).bg(Color.Black).bold().underline()
+/// assert(s.render("hi").contains("[1;4;31;40m"))
+/// ```
+struct Style : Copy, Clone, Eq, Debug {
+    priv fg: Option<Color>,
+    priv bg: Option<Color>,
+    priv bold: bool,
+    priv dim: bool,
+    priv italic: bool,
+    priv underline: bool,
+    priv blink: bool,
+    priv reverse: bool,
+    priv hidden: bool,
+    priv strikethrough: bool,
+}
+
+Style {
+    /// No attributes and the terminal's default colors.
+    ///
+    /// ```
+    /// let s = console.Style.new()
+    /// assert_eq(s.render("plain"), String.from("plain"))
+    /// ```
+    fn new(): Style {
+        Style {
+            fg: Option.None,
+            bg: Option.None,
+            bold: false,
+            dim: false,
+            italic: false,
+            underline: false,
+            blink: false,
+            reverse: false,
+            hidden: false,
+            strikethrough: false,
+        }
+    }
+
+    /// Sets the foreground color.
+    ///
+    /// ```
+    /// use console.{Color, Style}
+    /// assert(Style.new().fg(Color.Green).render("ok").contains("32m"))
+    /// ```
+    fn fg(self, color: Color): Style {
+        Style {
+            fg: Option.Some(color),
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            blink: self.blink,
+            reverse: self.reverse,
+            hidden: self.hidden,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Sets the background color.
+    ///
+    /// ```
+    /// use console.{Color, Style}
+    /// assert(Style.new().bg(Color.Blue).render("ok").contains("44m"))
+    /// ```
+    fn bg(self, color: Color): Style {
+        Style {
+            fg: self.fg,
+            bg: Option.Some(color),
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            blink: self.blink,
+            reverse: self.reverse,
+            hidden: self.hidden,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Turns on bold text.
+    ///
+    /// ```
+    /// assert(console.Style.new().bold().render("x").contains("1m"))
+    /// ```
+    fn bold(self): Style {
+        Style {
+            fg: self.fg,
+            bg: self.bg,
+            bold: true,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            blink: self.blink,
+            reverse: self.reverse,
+            hidden: self.hidden,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Turns on dim (faint) text.
+    ///
+    /// ```
+    /// assert(console.Style.new().dim().render("x").contains("2m"))
+    /// ```
+    fn dim(self): Style {
+        Style {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: true,
+            italic: self.italic,
+            underline: self.underline,
+            blink: self.blink,
+            reverse: self.reverse,
+            hidden: self.hidden,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Turns on italic text.
+    ///
+    /// ```
+    /// assert(console.Style.new().italic().render("x").contains("3m"))
+    /// ```
+    fn italic(self): Style {
+        Style {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: true,
+            underline: self.underline,
+            blink: self.blink,
+            reverse: self.reverse,
+            hidden: self.hidden,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Turns on underlined text.
+    ///
+    /// ```
+    /// assert(console.Style.new().underline().render("x").contains("4m"))
+    /// ```
+    fn underline(self): Style {
+        Style {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: true,
+            blink: self.blink,
+            reverse: self.reverse,
+            hidden: self.hidden,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Turns on blinking text.
+    ///
+    /// ```
+    /// assert(console.Style.new().blink().render("x").contains("5m"))
+    /// ```
+    fn blink(self): Style {
+        Style {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            blink: true,
+            reverse: self.reverse,
+            hidden: self.hidden,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Swaps foreground and background colors.
+    ///
+    /// ```
+    /// assert(console.Style.new().reverse().render("x").contains("7m"))
+    /// ```
+    fn reverse(self): Style {
+        Style {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            blink: self.blink,
+            reverse: true,
+            hidden: self.hidden,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Turns on hidden text.
+    ///
+    /// ```
+    /// assert(console.Style.new().hidden().render("x").contains("8m"))
+    /// ```
+    fn hidden(self): Style {
+        Style {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            blink: self.blink,
+            reverse: self.reverse,
+            hidden: true,
+            strikethrough: self.strikethrough,
+        }
+    }
+
+    /// Turns on strikethrough text.
+    ///
+    /// ```
+    /// assert(console.Style.new().strikethrough().render("x").contains("9m"))
+    /// ```
+    fn strikethrough(self): Style {
+        Style {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            blink: self.blink,
+            reverse: self.reverse,
+            hidden: self.hidden,
+            strikethrough: true,
+        }
+    }
+
+    priv fn empty(&self): bool {
+        self.fg.is_none()
+            && self.bg.is_none()
+            && !self.bold
+            && !self.dim
+            && !self.italic
+            && !self.underline
+            && !self.blink
+            && !self.reverse
+            && !self.hidden
+            && !self.strikethrough
+    }
+
+    priv fn codes(&self): String {
+        let mut out = String.new()
+        let mut wrote = false
+        if self.bold {
+            add_code(&mut out, &mut wrote, "1")
+        }
+        if self.dim {
+            add_code(&mut out, &mut wrote, "2")
+        }
+        if self.italic {
+            add_code(&mut out, &mut wrote, "3")
+        }
+        if self.underline {
+            add_code(&mut out, &mut wrote, "4")
+        }
+        if self.blink {
+            add_code(&mut out, &mut wrote, "5")
+        }
+        if self.reverse {
+            add_code(&mut out, &mut wrote, "7")
+        }
+        if self.hidden {
+            add_code(&mut out, &mut wrote, "8")
+        }
+        if self.strikethrough {
+            add_code(&mut out, &mut wrote, "9")
+        }
+        match self.fg {
+            Option.Some(color) => color_codes(&mut out, &mut wrote, color, false),
+            Option.None => {}
+        }
+        match self.bg {
+            Option.Some(color) => color_codes(&mut out, &mut wrote, color, true),
+            Option.None => {}
+        }
+        out
+    }
+
+    /// Wraps `text` in this style's ANSI escape codes unconditionally, ending with a reset. An empty style
+    /// returns `text` unchanged.
+    ///
+    /// ```
+    /// use console.{Color, Style}
+    /// let s = Style.new().fg(Color.Red).bold()
+    /// let out = s.render("x")
+    /// assert(out.contains("1;31m"))
+    /// assert(out.ends_with("[0m"))
+    /// ```
+    fn render(self, text: str): String {
+        if self.empty() {
+            return text.to_string()
+        }
+        let mut out = String.new()
+        out.push(esc())
+        out.push('[')
+        out.push_str(self.codes().as_str())
+        out.push('m')
+        out.push_str(text)
+        out.push(esc())
+        out.push_str("[0m")
+        out
+    }
+
+    /// Like `render`, but respects the color policy (`NO_COLOR`, `CLICOLOR_FORCE`, and whether standard output is
+    /// a terminal). When colors are off, returns `text` unchanged.
+    ///
+    /// ```
+    /// use console.{Color, Style}
+    /// let s = Style.new().fg(Color.Green)
+    /// let painted = s.paint("ok")
+    /// assert(painted == "ok" || painted.contains("32m"))
+    /// ```
+    fn paint(self, text: str): String {
+        if color_enabled(ColorChoice.Auto) {
+            self.render(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    /// Prints `text` styled on standard output without a newline, respecting the color policy.
+    ///
+    /// ```
+    /// use console.{Color, Style}
+    /// Style.new().fg(Color.Cyan).print("hello")
+    /// println("")
+    /// ```
+    fn print(self, text: str) {
+        enable_virtual_terminal()
+        print("{}", self.paint(text))
+    }
+
+    /// Prints `text` styled on standard output followed by a newline, respecting the color policy.
+    ///
+    /// ```
+    /// use console.{Color, Style}
+    /// Style.new().fg(Color.Cyan).bold().println("hello")
+    /// ```
+    fn println(self, text: str) {
+        enable_virtual_terminal()
+        println("{}", self.paint(text))
+    }
+
+    /// Prints `text` styled on standard error followed by a newline, respecting the color policy.
+    ///
+    /// ```
+    /// use console.{Color, Style}
+    /// Style.new().fg(Color.Red).eprintln("warning")
+    /// ```
+    fn eprintln(self, text: str) {
+        enable_virtual_terminal()
+        let rendered = if color_enabled_stderr(ColorChoice.Auto) { self.render(text) } else { text.to_string() }
+        eprintln("{}", rendered)
+    }
+}
+
+priv fn add_code(out: &mut String, wrote: &mut bool, code: str) {
+    if *wrote {
+        out.push(';')
+    }
+    out.push_str(code)
+    *wrote = true
+}
+
+priv fn color_codes(out: &mut String, wrote: &mut bool, color: Color, background: bool) {
+    match color {
+        Color.Reset => add_code(out, wrote, if background { "49" } else { "39" }),
+        Color.Black => add_code(out, wrote, if background { "40" } else { "30" }),
+        Color.Red => add_code(out, wrote, if background { "41" } else { "31" }),
+        Color.Green => add_code(out, wrote, if background { "42" } else { "32" }),
+        Color.Yellow => add_code(out, wrote, if background { "43" } else { "33" }),
+        Color.Blue => add_code(out, wrote, if background { "44" } else { "34" }),
+        Color.Magenta => add_code(out, wrote, if background { "45" } else { "35" }),
+        Color.Cyan => add_code(out, wrote, if background { "46" } else { "36" }),
+        Color.Gray => add_code(out, wrote, if background { "47" } else { "37" }),
+        Color.BrightBlack => add_code(out, wrote, if background { "100" } else { "90" }),
+        Color.BrightRed => add_code(out, wrote, if background { "101" } else { "91" }),
+        Color.BrightGreen => add_code(out, wrote, if background { "102" } else { "92" }),
+        Color.BrightYellow => add_code(out, wrote, if background { "103" } else { "93" }),
+        Color.BrightBlue => add_code(out, wrote, if background { "104" } else { "94" }),
+        Color.BrightMagenta => add_code(out, wrote, if background { "105" } else { "95" }),
+        Color.BrightCyan => add_code(out, wrote, if background { "106" } else { "96" }),
+        Color.BrightWhite => add_code(out, wrote, if background { "107" } else { "97" }),
+        Color.Indexed(index) => {
+            add_code(out, wrote, if background { "48" } else { "38" })
+            add_code(out, wrote, "5")
+            let code = format("{index}")
+            add_code(out, wrote, code.as_str())
+        }
+        Color.Rgb(r, g, b) => {
+            add_code(out, wrote, if background { "48" } else { "38" })
+            add_code(out, wrote, "2")
+            let cr = format("{r}")
+            let cg = format("{g}")
+            let cb = format("{b}")
+            add_code(out, wrote, cr.as_str())
+            add_code(out, wrote, cg.as_str())
+            add_code(out, wrote, cb.as_str())
+        }
+    }
+}
+
+priv fn env_forces_color(): bool {
+    match env.get("CLICOLOR_FORCE") {
+        Option.Some(value) => value.len() > 0 && value.as_str() != "0",
+        Option.None => false,
+    }
+}
+
+priv fn env_disables_color(): bool {
+    match env.get("NO_COLOR") {
+        Option.Some(value) if value.len() > 0 => return true,
+        _ => {}
+    }
+    match env.get("CLICOLOR") {
+        Option.Some(value) if value.as_str() == "0" => return true,
+        _ => {}
+    }
+    match env.get("TERM") {
+        Option.Some(value) if value.as_str() == "dumb" => return true,
+        _ => {}
+    }
+    false
+}
+
+/// Whether ANSI colors should be used for standard output under `choice`. `Auto` honors `CLICOLOR_FORCE`,
+/// `NO_COLOR`, `CLICOLOR=0`, `TERM=dumb`, and standard output's terminal status.
+///
+/// ```
+/// use console.ColorChoice
+/// assert(console.color_enabled(ColorChoice.Always))
+/// assert(!console.color_enabled(ColorChoice.Never))
+/// ```
+fn color_enabled(choice: ColorChoice): bool {
+    match choice {
+        ColorChoice.Always => true,
+        ColorChoice.Never => false,
+        ColorChoice.Auto => {
+            if env_forces_color() {
+                return true
+            }
+            if env_disables_color() {
+                return false
+            }
+            stdout().is_terminal()
+        }
+    }
+}
+
+priv fn color_enabled_stderr(choice: ColorChoice): bool {
+    match choice {
+        ColorChoice.Always => true,
+        ColorChoice.Never => false,
+        ColorChoice.Auto => {
+            if env_forces_color() {
+                return true
+            }
+            if env_disables_color() {
+                return false
+            }
+            stderr().is_terminal()
+        }
+    }
+}

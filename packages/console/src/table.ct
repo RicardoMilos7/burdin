@@ -1,0 +1,221 @@
+//! Terminal tables whose columns align by Unicode display width (issue #562).
+
+use width
+
+/// How a table cell sits inside its column.
+///
+/// ```
+/// use console.Alignment
+/// assert(Alignment.Left != Alignment.Right)
+/// ```
+enum Alignment : Copy, Clone, Eq, Debug {
+    Left,
+    Right,
+    Center,
+}
+
+/// A table with optional header row, box borders, and per-column alignment. Columns are sized to their widest
+/// cell by terminal display width, so CJK text and emoji line up.
+///
+/// ```
+/// use console.{Alignment, Table}
+/// let mut t = Table.new()
+/// t.header(List<String>.from(["Name".to_string(), "Size".to_string()]))
+/// t.row(List<String>.from(["wide界".to_string(), "12".to_string()]))
+/// t.align(1, Alignment.Right)
+/// let out = t.render()
+/// assert(out.contains("wide界"))
+/// assert(out.contains("│   12 │"))
+/// ```
+struct Table {
+    priv headers: List<String>,
+    priv rows: List<List<String>>,
+    priv aligns: List<Alignment>,
+}
+
+Table {
+    /// An empty table with no header and no rows.
+    ///
+    /// ```
+    /// let t = console.Table.new()
+    /// assert_eq(t.render(), String.new())
+    /// ```
+    fn new(): Table {
+        Table { headers: List<String>.new(), rows: List<List<String>>.new(), aligns: List<Alignment>.new() }
+    }
+
+    /// Sets the header row. It is drawn in bold and separated from the body by a border line.
+    ///
+    /// ```
+    /// let mut t = console.Table.new()
+    /// t.header(List<String>.from(["A".to_string(), "B".to_string()]))
+    /// assert(t.render().contains("│ A │ B │"))
+    /// ```
+    fn header(&mut self, columns: List<String>) {
+        self.headers = columns
+    }
+
+    /// Appends a body row. A short row is padded with empty cells on the right.
+    ///
+    /// ```
+    /// let mut t = console.Table.new()
+    /// t.row(List<String>.from(["x".to_string(), "yy".to_string()]))
+    /// t.row(List<String>.from(["long".to_string(), "".to_string()]))
+    /// let out = t.render()
+    /// assert(out.contains("│ x    │ yy │"))
+    /// ```
+    fn row(&mut self, cells: List<String>) {
+        self.rows.push(cells)
+    }
+
+    /// Sets how column `column` (zero-based) is aligned. Columns default to `Alignment.Left`.
+    ///
+    /// ```
+    /// use console.Alignment
+    /// let mut t = console.Table.new()
+    /// t.row(List<String>.from(["a".to_string(), "1".to_string()]))
+    /// t.align(1, Alignment.Right)
+    /// assert(t.render().contains("│ 1 │"))
+    /// ```
+    fn align(&mut self, column: usize, alignment: Alignment) {
+        while self.aligns.len() <= column {
+            self.aligns.push(Alignment.Left)
+        }
+        self.aligns[column] = alignment
+    }
+
+    /// Renders the table as box-drawing lines joined by `\n`, with no trailing newline. An empty table renders
+    /// as an empty string.
+    ///
+    /// ```
+    /// let mut t = console.Table.new()
+    /// t.header(List<String>.from(["k".to_string(), "v".to_string()]))
+    /// t.row(List<String>.from(["x".to_string(), "1".to_string()]))
+    /// let lines = t.render().lines().count()
+    /// assert_eq(lines, 5)
+    /// ```
+    fn render(&self): String {
+        let columns = self.column_count()
+        if columns == 0 {
+            return String.new()
+        }
+        let widths = self.column_widths(columns)
+        let mut lines = List<String>.new()
+        lines.push(border(widths.as_slice(), "┌", "┬", "┐"))
+        if self.headers.len() > 0 {
+            let mut padded = List<String>.new()
+            for i in 0..self.headers.len() {
+                padded.push(self.headers[i].clone())
+            }
+            lines.push(self.render_row(padded.as_slice(), widths.as_slice(), true))
+            if self.rows.len() > 0 {
+                lines.push(border(widths.as_slice(), "├", "┼", "┤"))
+            }
+        }
+        for cells in self.rows.iter() {
+            lines.push(self.render_row(cells.as_slice(), widths.as_slice(), false))
+        }
+        lines.push(border(widths.as_slice(), "└", "┴", "┘"))
+        let mut out = String.new()
+        for i in 0..lines.len() {
+            if i > 0 {
+                out.push('\n')
+            }
+            out.push_str(lines[i].as_str())
+        }
+        out
+    }
+
+    priv fn column_count(&self): usize {
+        let mut count = self.headers.len()
+        for cells in self.rows.iter() {
+            if cells.len() > count {
+                count = cells.len()
+            }
+        }
+        count
+    }
+
+    priv fn column_widths(&self, columns: usize): List<usize> {
+        let mut widths = List<usize>.new()
+        for _ in 0..columns {
+            widths.push(0)
+        }
+        for i in 0..self.headers.len() {
+            let w = width.width(self.headers[i].as_str())
+            if w > widths[i] {
+                widths[i] = w
+            }
+        }
+        for cells in self.rows.iter() {
+            for i in 0..cells.len() {
+                let w = width.width(cells[i].as_str())
+                if w > widths[i] {
+                    widths[i] = w
+                }
+            }
+        }
+        widths
+    }
+
+    priv fn render_row(&self, cells: [String], widths: [usize], header: bool): String {
+        let mut out = String.new()
+        out.push_str("│")
+        for i in 0..widths.len() {
+            let text = if i < cells.len() { cells[i].as_str() } else { "" }
+            let alignment = if i < self.aligns.len() { self.aligns[i] } else { Alignment.Left }
+            out.push(' ')
+            if header {
+                out.push_str(pad(text, widths[i], Alignment.Left).as_str())
+            } else {
+                out.push_str(pad(text, widths[i], alignment).as_str())
+            }
+            out.push(' ')
+            out.push_str("│")
+        }
+        out
+    }
+}
+
+priv fn border(widths: [usize], left: str, middle: str, right: str): String {
+    let mut out = String.new()
+    out.push_str(left)
+    for i in 0..widths.len() {
+        if i > 0 {
+            out.push_str(middle)
+        }
+        let mut n: usize = 0
+        while n < widths[i] + 2 {
+            out.push('─')
+            n = n + 1
+        }
+    }
+    out.push_str(right)
+    out
+}
+
+priv fn pad(text: str, target: usize, alignment: Alignment): String {
+    let current = width.width(text)
+    if current >= target {
+        return text.to_string()
+    }
+    let missing = target - current
+    let (before, after): (usize, usize) = match alignment {
+        Alignment.Left => (0, missing),
+        Alignment.Right => (missing, 0),
+        Alignment.Center => (missing / 2, missing - missing / 2),
+    }
+    let mut out = String.with_capacity(text.len() + missing)
+    let mut i: usize = 0
+    while i < before {
+        out.push(' ')
+        i = i + 1
+    }
+    out.push_str(text)
+    let mut j: usize = 0
+    while j < after {
+        out.push(' ')
+        j = j + 1
+    }
+    out
+}

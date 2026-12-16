@@ -68,6 +68,7 @@ use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{
     check_charset,
     check_checksum,
+    check_console,
     check_grpc,
     check_http2,
     check_jwt,
@@ -186,6 +187,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_checksum" {
         return check_checksum(args)
+    }
+    if name == "check_console" {
+        return check_console(args)
     }
     if name == "check_semver" {
         return check_semver(args)
@@ -421,6 +425,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println("check_quic                      quic package: QUIC v1, QPACK, and HTTP/3 over UDP (#550)")
         println(
             "check_checksum                  checksum package: CRC, Adler-32, xxHash, FNV-1a, SipHash, wyhash (#560)",
+        )
+        println(
+            "check_console                   console package: styles, terminal size, progress, prompts, tables (#562)",
         )
         println("check_semver                    semver package: versions, precedence, requirements, `||` (#575)")
         println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
