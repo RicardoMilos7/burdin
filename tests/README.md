@@ -52,6 +52,9 @@ tests/
   s3_concurrency/      stage 3: deadlines, timers, cancellation, bounded work, synchronization, broadcast and
                        watch channels, token-bucket and retry fixtures, and parallel list processing (spec/concurrency.md)
   s3_subprocess/       stage 3: subprocess pipes, pipelines, deadlines, process-tree cleanup, and PTYs (spec/subprocess.md)
+  s3_graphics/         stage 3: the graphics package (spec/graphics.md): `fixtures` renders SVG path data and reference
+                       images from `tests/graphics/` through the fixture program; the package's own cases and fixtures
+                       are in `packages/graphics/src/tests.ct` and run by `carrot_test_driver check_graphics`
   s3_scripts/          stage 3: the shebang line of a single-file script and its inline dependency manifest
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
                        `Serialize`/`Deserialize` derives (spec/serialization.md); the format packages' own cases are

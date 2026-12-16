@@ -1,0 +1,738 @@
+use images.{Image, Rgba}
+
+// Paints: solid colors, linear and radial gradients, and image patterns.
+
+use geometry.{Point, Transform}
+
+/// What happens outside the ends or radius of a gradient or pattern.
+///
+/// ```
+/// # use graphics
+/// let g = graphics.LinearGradient.new(0.0, 0.0, 10.0, 0.0).spread(graphics.Spread.Reflect)
+/// let paint = graphics.Paint.linear(g)
+/// assert(paint.is_gradient())
+/// ```
+enum Spread : Copy, Clone, Eq, Debug {
+    /// Clamp to the nearest edge color or pixel.
+    Pad,
+    /// Tile the gradient or image.
+    Repeat,
+    /// Mirror the gradient or image back and forth.
+    Reflect,
+}
+
+/// One color stop of a gradient. Offsets run from `0.0` at the start to `1.0` at the end.
+///
+/// ```
+/// # use graphics
+/// let stop = graphics.GradientStop.new(0.5, graphics.Rgba.rgb(255, 0, 0))
+/// assert_eq(stop.offset, 0.5)
+/// ```
+struct GradientStop : Copy, Clone, Debug {
+    /// Position along the gradient, clamped to `[0, 1]` when added.
+    offset: f64,
+    /// The color at this stop.
+    color: Rgba,
+}
+
+GradientStop {
+    /// A stop at `offset` with `color`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let stop = graphics.GradientStop.new(1.0, graphics.Rgba.white())
+    /// assert_eq(stop.color.a, 255)
+    /// ```
+    fn new(offset: f64, color: Rgba): GradientStop {
+        GradientStop { offset: offset.clamp(0.0, 1.0), color: color }
+    }
+}
+
+/// A linear gradient from `(x0, y0)` to `(x1, y1)`.
+///
+/// ```
+/// # use graphics
+/// let g = graphics.LinearGradient.new(0.0, 0.0, 100.0, 0.0)
+///     .stop(0.0, graphics.Rgba.rgb(255, 0, 0))
+///     .stop(1.0, graphics.Rgba.rgb(0, 0, 255))
+/// assert_eq(g.stop_count(), 2)
+/// ```
+struct LinearGradient : Clone, Debug {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    stops: List<GradientStop>,
+    spread_mode: Spread,
+}
+
+LinearGradient {
+    /// A gradient from `(x0, y0)` to `(x1, y1)` with no stops yet.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.LinearGradient.new(0.0, 0.0, 10.0, 0.0)
+    /// assert_eq(g.stop_count(), 0)
+    /// ```
+    fn new(x0: f64, y0: f64, x1: f64, y1: f64): LinearGradient {
+        LinearGradient {
+            x0: x0,
+            y0: y0,
+            x1: x1,
+            y1: y1,
+            stops: List<GradientStop>.new(),
+            spread_mode: Spread.Pad,
+        }
+    }
+
+    /// Adds a color stop, keeping the stops ordered by offset.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.LinearGradient.new(0.0, 0.0, 10.0, 0.0)
+    ///     .stop(1.0, graphics.Rgba.white())
+    ///     .stop(0.0, graphics.Rgba.black())
+    /// assert_eq(g.stop_count(), 2)
+    /// ```
+    fn stop(self, offset: f64, color: Rgba): LinearGradient {
+        let mut out = self
+        let stop = GradientStop.new(offset, color)
+        let mut at: usize = 0
+        while at < out.stops.len() && out.stops[at].offset <= stop.offset {
+            at = at + 1
+        }
+        out.stops.insert(at, stop)
+        out
+    }
+
+    /// How colors continue outside the gradient.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.LinearGradient.new(0.0, 0.0, 10.0, 0.0).spread(graphics.Spread.Repeat)
+    /// assert(g.spread_mode == graphics.Spread.Repeat)
+    /// ```
+    fn spread(self, spread: Spread): LinearGradient {
+        let mut out = self
+        out.spread_mode = spread
+        out
+    }
+
+    /// The number of color stops.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert_eq(graphics.LinearGradient.new(0.0, 0.0, 1.0, 0.0).stop_count(), 0)
+    /// ```
+    fn stop_count(&self): usize {
+        self.stops.len()
+    }
+}
+
+/// A radial gradient centered at `(cx, cy)` with outer `radius`.
+///
+/// ```
+/// # use graphics
+/// let g = graphics.RadialGradient.new(10.0, 10.0, 8.0)
+///     .stop(0.0, graphics.Rgba.white())
+///     .stop(1.0, graphics.Rgba.black())
+/// assert_eq(g.stop_count(), 2)
+/// ```
+struct RadialGradient : Clone, Debug {
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    fx: f64,
+    fy: f64,
+    stops: List<GradientStop>,
+    spread_mode: Spread,
+}
+
+RadialGradient {
+    /// A gradient centered at `(cx, cy)` reaching `radius`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.RadialGradient.new(0.0, 0.0, 10.0)
+    /// assert(g.radius > 0.0)
+    /// ```
+    fn new(cx: f64, cy: f64, radius: f64): RadialGradient {
+        RadialGradient {
+            cx: cx,
+            cy: cy,
+            radius: radius,
+            fx: cx,
+            fy: cy,
+            stops: List<GradientStop>.new(),
+            spread_mode: Spread.Pad,
+        }
+    }
+
+    /// Sets the focal point where the zero-radius end of the gradient starts; the outer edge is still the circle at
+    /// `(cx, cy)` with `radius`. The focal point is kept inside the outer circle.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.RadialGradient.new(10.0, 10.0, 8.0).focal(6.0, 10.0)
+    /// let paint = graphics.Paint.radial(g.stop(0.0, graphics.Rgba.white()).stop(1.0, graphics.Rgba.black()))
+    /// assert(paint.is_gradient())
+    /// ```
+    fn focal(self, fx: f64, fy: f64): RadialGradient {
+        let mut out = self
+        out.fx = fx
+        out.fy = fy
+        out
+    }
+
+    /// Adds a color stop, keeping the stops ordered by offset.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.RadialGradient.new(0.0, 0.0, 10.0).stop(0.5, graphics.Rgba.rgb(255, 0, 0))
+    /// assert_eq(g.stop_count(), 1)
+    /// ```
+    fn stop(self, offset: f64, color: Rgba): RadialGradient {
+        let mut out = self
+        let stop = GradientStop.new(offset, color)
+        let mut at: usize = 0
+        while at < out.stops.len() && out.stops[at].offset <= stop.offset {
+            at = at + 1
+        }
+        out.stops.insert(at, stop)
+        out
+    }
+
+    /// How colors continue outside the outer radius.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.RadialGradient.new(0.0, 0.0, 10.0).spread(graphics.Spread.Reflect)
+    /// assert(g.spread_mode == graphics.Spread.Reflect)
+    /// ```
+    fn spread(self, spread: Spread): RadialGradient {
+        let mut out = self
+        out.spread_mode = spread
+        out
+    }
+
+    /// The number of color stops.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert_eq(graphics.RadialGradient.new(0.0, 0.0, 1.0).stop_count(), 0)
+    /// ```
+    fn stop_count(&self): usize {
+        self.stops.len()
+    }
+}
+
+/// How a pattern samples the image between pixel centers.
+///
+/// ```
+/// # use graphics
+/// let image = graphics.Image.filled(2, 2, graphics.Rgba.white()).unwrap()
+/// let pattern = graphics.Pattern.new(image).filter(graphics.PatternFilter.Nearest)
+/// assert(pattern.width() == 2)
+/// ```
+enum PatternFilter : Copy, Clone, Eq, Debug {
+    /// Take the nearest pixel.
+    Nearest,
+    /// Blend the four surrounding pixels bilinearly.
+    Bilinear,
+}
+
+/// An image used as a repeating, reflecting, or clamped pattern. Patterns sample bilinearly by default; use
+/// `filter(PatternFilter.Nearest)` for pixel-exact sampling.
+///
+/// ```
+/// # use graphics
+/// let image = graphics.Image.filled(2, 2, graphics.Rgba.rgb(255, 0, 0)).unwrap()
+/// let pattern = graphics.Pattern.new(image).spread(graphics.Spread.Repeat)
+/// let paint = graphics.Paint.pattern(pattern)
+/// assert(paint.is_pattern())
+/// ```
+struct Pattern : Clone, Debug {
+    priv image: Image,
+    priv matrix: Transform,
+    priv spread_mode: Spread,
+    priv filter_mode: PatternFilter,
+}
+
+Pattern {
+    /// A pattern that tiles `image` with its top-left corner at user-space `(0, 0)`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap()
+    /// let pattern = graphics.Pattern.new(image)
+    /// assert(pattern.width() == 1)
+    /// ```
+    fn new(image: Image): Pattern {
+        Pattern {
+            image: image,
+            matrix: Transform.identity(),
+            spread_mode: Spread.Repeat,
+            filter_mode: PatternFilter.Bilinear,
+        }
+    }
+
+    /// Maps user-space coordinates into the image with `transform`.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Image.filled(4, 4, graphics.Rgba.white()).unwrap()
+    /// let pattern = graphics.Pattern.new(image).transform(graphics.Transform.scale(2.0, 2.0))
+    /// assert(pattern.width() == 4)
+    /// ```
+    fn transform(self, transform: Transform): Pattern {
+        let mut out = self
+        out.matrix = transform
+        out
+    }
+
+    /// How samples outside the image are chosen.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap()
+    /// let pattern = graphics.Pattern.new(image).spread(graphics.Spread.Pad)
+    /// assert(pattern.width() == 1)
+    /// ```
+    fn spread(self, spread: Spread): Pattern {
+        let mut out = self
+        out.spread_mode = spread
+        out
+    }
+
+    /// Chooses nearest-neighbor or bilinear sampling between pixels.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Image.filled(2, 2, graphics.Rgba.white()).unwrap()
+    /// let pattern = graphics.Pattern.new(image).filter(graphics.PatternFilter.Nearest)
+    /// assert(pattern.width() == 2)
+    /// ```
+    fn filter(self, filter: PatternFilter): Pattern {
+        let mut out = self
+        out.filter_mode = filter
+        out
+    }
+
+    /// The image width in pixels.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Image.filled(3, 2, graphics.Rgba.white()).unwrap()
+    /// assert_eq(graphics.Pattern.new(image).width(), 3)
+    /// ```
+    fn width(&self): u32 {
+        self.image.width()
+    }
+
+    /// The image height in pixels.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Image.filled(3, 2, graphics.Rgba.white()).unwrap()
+    /// assert_eq(graphics.Pattern.new(image).height(), 2)
+    /// ```
+    fn height(&self): u32 {
+        self.image.height()
+    }
+}
+
+/// What fills or strokes a shape: a solid color, a gradient, or an image pattern.
+///
+/// ```
+/// # use graphics
+/// let paint = graphics.Paint.solid(graphics.Rgba.rgb(20, 40, 80))
+/// assert(paint.is_solid())
+/// ```
+enum Paint : Clone, Debug {
+    /// A single color.
+    Solid(Rgba),
+    /// A linear gradient.
+    Linear(LinearGradient),
+    /// A radial gradient.
+    Radial(RadialGradient),
+    /// A tiled image pattern.
+    Pattern(Pattern),
+}
+
+Paint {
+    /// A solid-colored paint.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Paint.solid(graphics.Rgba.rgb(255, 0, 0))
+    /// assert(p.is_solid())
+    /// ```
+    fn solid(color: Rgba): Paint {
+        Paint.Solid(color)
+    }
+
+    /// An opaque solid color from 8-bit red, green, and blue components.
+    ///
+    /// ```
+    /// # use graphics
+    /// let p = graphics.Paint.rgb(10, 20, 30)
+    /// assert(p.is_solid())
+    /// ```
+    fn rgb(r: u8, g: u8, b: u8): Paint {
+        Paint.Solid(Rgba.rgb(r, g, b))
+    }
+
+    /// A linear-gradient paint.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.LinearGradient.new(0.0, 0.0, 10.0, 0.0).stop(0.0, graphics.Rgba.black()).stop(1.0, graphics.Rgba.white())
+    /// assert(graphics.Paint.linear(g).is_gradient())
+    /// ```
+    fn linear(gradient: LinearGradient): Paint {
+        Paint.Linear(gradient)
+    }
+
+    /// A radial-gradient paint.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.RadialGradient.new(0.0, 0.0, 10.0).stop(0.0, graphics.Rgba.white()).stop(1.0, graphics.Rgba.black())
+    /// assert(graphics.Paint.radial(g).is_gradient())
+    /// ```
+    fn radial(gradient: RadialGradient): Paint {
+        Paint.Radial(gradient)
+    }
+
+    /// An image-pattern paint.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap()
+    /// assert(graphics.Paint.pattern(graphics.Pattern.new(image)).is_pattern())
+    /// ```
+    fn pattern(pattern: Pattern): Paint {
+        Paint.Pattern(pattern)
+    }
+
+    /// Whether this paint is a solid color.
+    ///
+    /// ```
+    /// # use graphics
+    /// assert(graphics.Paint.rgb(0, 0, 0).is_solid())
+    /// ```
+    fn is_solid(&self): bool {
+        match *self {
+            Paint.Solid(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this paint is a linear or radial gradient.
+    ///
+    /// ```
+    /// # use graphics
+    /// let g = graphics.RadialGradient.new(0.0, 0.0, 1.0)
+    /// assert(graphics.Paint.radial(g).is_gradient())
+    /// ```
+    fn is_gradient(&self): bool {
+        match *self {
+            Paint.Linear(_) => true,
+            Paint.Radial(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this paint is an image pattern.
+    ///
+    /// ```
+    /// # use graphics
+    /// let image = graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap()
+    /// assert(graphics.Paint.pattern(graphics.Pattern.new(image)).is_pattern())
+    /// ```
+    fn is_pattern(&self): bool {
+        match *self {
+            Paint.Pattern(_) => true,
+            _ => false,
+        }
+    }
+}
+
+priv fn clamp_u8_case(value: f64): u8 {
+    let rounded = value.round()
+    if rounded <= 0.0 {
+        return 0
+    }
+    if rounded >= 255.0 {
+        return 255
+    }
+    rounded as u8
+}
+
+priv fn wrap_unit(t: f64, spread: Spread): f64 {
+    match spread {
+        Spread.Pad => t.clamp(0.0, 1.0),
+        Spread.Repeat => {
+            let f = t - t.floor()
+            f.clamp(0.0, 1.0)
+        }
+        Spread.Reflect => {
+            let mut m = t % 2.0
+            if m < 0.0 {
+                m = m + 2.0
+            }
+            if m > 1.0 {
+                2.0 - m
+            } else {
+                m
+            }
+        }
+    }
+}
+
+priv fn sample_stops(stops: &List<GradientStop>, t_in: f64, spread: Spread): Rgba {
+    if stops.is_empty() {
+        return Rgba.transparent()
+    }
+    let t = wrap_unit(t_in, spread)
+    if stops.len() == 1 {
+        return stops[0].color
+    }
+    if t <= stops[0].offset {
+        return stops[0].color
+    }
+    let last = stops.len() - 1
+    if t >= stops[last].offset {
+        return stops[last].color
+    }
+    let mut i: usize = 1
+    while i < stops.len() {
+        if t <= stops[i].offset {
+            let a = stops[i - 1]
+            let b = stops[i]
+            let span = b.offset - a.offset
+            let u = if span <= 1e-12 { 1.0 } else { (t - a.offset) / span }
+            let aa = (a.color.a as f64) / 255.0
+            let ba = (b.color.a as f64) / 255.0
+            let out_a = aa + (ba - aa) * u
+            if out_a <= 1e-12 {
+                return Rgba.transparent()
+            }
+            let r = ((a.color.r as f64) * aa + ((b.color.r as f64) * ba - (a.color.r as f64) * aa) * u) / out_a
+            let g = ((a.color.g as f64) * aa + ((b.color.g as f64) * ba - (a.color.g as f64) * aa) * u) / out_a
+            let bl = ((a.color.b as f64) * aa + ((b.color.b as f64) * ba - (a.color.b as f64) * aa) * u) / out_a
+            return Rgba.new(clamp_u8_case(r), clamp_u8_case(g), clamp_u8_case(bl), clamp_u8_case(out_a * 255.0))
+        }
+        i = i + 1
+    }
+    stops[last].color
+}
+
+priv fn eval_linear(grad: &LinearGradient, x: f64, y: f64): Rgba {
+    let dx = grad.x1 - grad.x0
+    let dy = grad.y1 - grad.y0
+    let len2 = dx * dx + dy * dy
+    let t = if len2 <= 1e-18 { 0.0 } else { ((x - grad.x0) * dx + (y - grad.y0) * dy) / len2 }
+    sample_stops(&grad.stops, t, grad.spread_mode)
+}
+
+priv fn eval_radial(grad: &RadialGradient, x: f64, y: f64): Rgba {
+    if grad.radius <= 0.0 {
+        return sample_stops(&grad.stops, 1.0, grad.spread_mode)
+    }
+    let mut fx = grad.fx
+    let mut fy = grad.fy
+    if fx != grad.cx || fy != grad.cy {
+        let ox = fx - grad.cx
+        let oy = fy - grad.cy
+        let off = ox.hypot(oy)
+        let max_off = grad.radius * 0.999
+        if off > max_off && off > 1e-12 {
+            let k = max_off / off
+            fx = grad.cx + ox * k
+            fy = grad.cy + oy * k
+        }
+    }
+    if fx == grad.cx && fy == grad.cy {
+        let t = (x - grad.cx).hypot(y - grad.cy) / grad.radius
+        return sample_stops(&grad.stops, t, grad.spread_mode)
+    }
+    let dx = grad.cx - fx
+    let dy = grad.cy - fy
+    let vx = x - fx
+    let vy = y - fy
+    let r = grad.radius
+    let a = dx * dx + dy * dy - r * r
+    let b = -2.0 * (vx * dx + vy * dy)
+    let c = vx * vx + vy * vy
+    let disc = b * b - 4.0 * a * c
+    let mut t = 0.0
+    if disc >= 0.0 && a.abs() > 1e-12 {
+        t = (-b - disc.sqrt()) / (2.0 * a)
+        if t < 0.0 {
+            t = 0.0
+        }
+    } else {
+        t = (x - grad.cx).hypot(y - grad.cy) / r
+    }
+    sample_stops(&grad.stops, t, grad.spread_mode)
+}
+
+priv fn pattern_index(i: i64, size: usize, spread: Spread): usize {
+    let n = size as i64
+    match spread {
+        Spread.Pad => {
+            if i < 0 {
+                return 0
+            }
+            if i >= n {
+                return size - 1
+            }
+            i as usize
+        }
+        Spread.Repeat => {
+            let m = ((i % n) + n) % n
+            m as usize
+        }
+        Spread.Reflect => {
+            let period = n * 2
+            let m = ((i % period) + period) % period
+            if m >= n {
+                (period - 1 - m) as usize
+            } else {
+                m as usize
+            }
+        }
+    }
+}
+
+priv fn sample_pattern_pixel(pattern: &Pattern, ix: i64, iy: i64): Rgba {
+    let w = pattern.image.width() as usize
+    let h = pattern.image.height() as usize
+    let px = pattern_index(ix, w, pattern.spread_mode) as u32
+    let py = pattern_index(iy, h, pattern.spread_mode) as u32
+    match pattern.image.get_pixel(px, py) {
+        Option.Some(c) => c,
+        Option.None => Rgba.transparent(),
+    }
+}
+
+priv fn mix_rgba(a: Rgba, b: Rgba, t: f64): Rgba {
+    let u = t.clamp(0.0, 1.0)
+    let aa = (a.a as f64) / 255.0
+    let ba = (b.a as f64) / 255.0
+    let out_a = aa + (ba - aa) * u
+    if out_a <= 1e-12 {
+        return Rgba.transparent()
+    }
+    let r = ((a.r as f64) * aa + ((b.r as f64) * ba - (a.r as f64) * aa) * u) / out_a
+    let g = ((a.g as f64) * aa + ((b.g as f64) * ba - (a.g as f64) * aa) * u) / out_a
+    let bl = ((a.b as f64) * aa + ((b.b as f64) * ba - (a.b as f64) * aa) * u) / out_a
+    Rgba.new(clamp_u8_case(r), clamp_u8_case(g), clamp_u8_case(bl), clamp_u8_case(out_a * 255.0))
+}
+
+priv fn eval_pattern(pattern: &Pattern, x: f64, y: f64): Rgba {
+    let w = pattern.image.width() as usize
+    let h = pattern.image.height() as usize
+    if w == 0 || h == 0 {
+        return Rgba.transparent()
+    }
+    let inv = match pattern.matrix.inverse() {
+        Option.Some(t) => t,
+        Option.None => return Rgba.transparent(),
+    }
+    let p = inv.apply(&Point.new(x, y))
+    if pattern.filter_mode == PatternFilter.Nearest {
+        let ix = p.x.floor() as i64
+        let iy = p.y.floor() as i64
+        return sample_pattern_pixel(pattern, ix, iy)
+    }
+    let ux = p.x - 0.5
+    let uy = p.y - 0.5
+    let x0f = ux.floor()
+    let y0f = uy.floor()
+    let tx = ux - x0f
+    let ty = uy - y0f
+    let x0 = x0f as i64
+    let y0 = y0f as i64
+    let c00 = sample_pattern_pixel(pattern, x0, y0)
+    let c10 = sample_pattern_pixel(pattern, x0 + 1, y0)
+    let c01 = sample_pattern_pixel(pattern, x0, y0 + 1)
+    let c11 = sample_pattern_pixel(pattern, x0 + 1, y0 + 1)
+    let top = mix_rgba(c00, c10, tx)
+    let bottom = mix_rgba(c01, c11, tx)
+    mix_rgba(top, bottom, ty)
+}
+
+priv fn eval_paint(paint: &Paint, x: f64, y: f64): Rgba {
+    match *paint {
+        Paint.Solid(c) => c,
+        Paint.Linear(g) => eval_linear(&g, x, y),
+        Paint.Radial(g) => eval_radial(&g, x, y),
+        Paint.Pattern(p) => eval_pattern(&p, x, y),
+    }
+}
+
+priv fn scale_color_alpha(color: &Rgba, factor: f64): Rgba {
+    let alpha = ((color.a as f64) * factor.clamp(0.0, 1.0)).round()
+    let a: u8 = if alpha <= 0.0 { 0 } else if alpha >= 255.0 { 255 } else { alpha as u8 }
+    Rgba.new(color.r, color.g, color.b, a)
+}
+
+priv fn scale_stops(stops: &List<GradientStop>, factor: f64): List<GradientStop> {
+    let mut out = List<GradientStop>.with_capacity(stops.len())
+    for stop in stops.iter() {
+        out.push(GradientStop { offset: stop.offset, color: scale_color_alpha(&stop.color, factor) })
+    }
+    out
+}
+
+priv fn paint_with_opacity(paint: Paint, factor: f64): Paint {
+    let f = factor.clamp(0.0, 1.0)
+    if f >= 0.999999 {
+        return paint
+    }
+    match paint {
+        Paint.Solid(c) => Paint.Solid(scale_color_alpha(&c, f)),
+        Paint.Linear(g) => Paint.Linear(
+            LinearGradient {
+                x0: g.x0,
+                y0: g.y0,
+                x1: g.x1,
+                y1: g.y1,
+                stops: scale_stops(&g.stops, f),
+                spread_mode: g.spread_mode,
+            },
+        ),
+        Paint.Radial(g) => Paint.Radial(
+            RadialGradient {
+                cx: g.cx,
+                cy: g.cy,
+                radius: g.radius,
+                fx: g.fx,
+                fy: g.fy,
+                stops: scale_stops(&g.stops, f),
+                spread_mode: g.spread_mode,
+            },
+        ),
+        Paint.Pattern(p) => {
+            let mut img = p.image
+            let w = img.width()
+            let h = img.height()
+            let mut y: u32 = 0
+            while y < h {
+                let mut x: u32 = 0
+                while x < w {
+                    if let Option.Some(c) = img.get_pixel(x, y) {
+                        img.set_pixel(x, y, scale_color_alpha(&c, f))
+                    }
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            Paint.Pattern(
+                Pattern { image: img, matrix: p.matrix, spread_mode: p.spread_mode, filter_mode: p.filter_mode },
+            )
+        }
+    }
+}

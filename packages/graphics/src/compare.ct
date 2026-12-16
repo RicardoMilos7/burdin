@@ -1,0 +1,131 @@
+// Tolerance-based image comparison for reference fixtures.
+
+use images.Image
+
+/// The result of comparing two images channel by channel.
+///
+/// ```
+/// # use graphics
+/// let a = graphics.Image.filled(2, 2, graphics.Rgba.rgb(10, 20, 30)).unwrap()
+/// let b = graphics.Image.filled(2, 2, graphics.Rgba.rgb(12, 20, 30)).unwrap()
+/// let diff = graphics.compare_images(&a, &b, 2)
+/// assert(diff.matches())
+/// assert_eq(diff.max_channel_difference, 2)
+/// ```
+struct ImageDiff : Clone, Debug {
+    /// Whether both images have the same width and height.
+    same_size: bool,
+    /// The number of pixels examined (zero when the sizes differ).
+    total_pixels: usize,
+    /// The number of pixels with at least one channel outside the tolerance.
+    differing_pixels: usize,
+    /// The largest absolute difference of any channel.
+    max_channel_difference: u8,
+    /// The average absolute channel difference.
+    mean_channel_difference: f64,
+    /// The per-channel tolerance the comparison used.
+    tolerance: u8,
+}
+
+ImageDiff {
+    /// Whether the images have the same size and every channel is within the tolerance.
+    ///
+    /// ```
+    /// # use graphics
+    /// let a = graphics.Canvas.new(2, 2).unwrap().to_image()
+    /// let diff = graphics.compare_images(&a, &a, 0)
+    /// assert(diff.matches())
+    /// ```
+    fn matches(&self): bool {
+        self.same_size && self.differing_pixels == 0
+    }
+}
+
+priv fn channel_diff(a: u8, b: u8): u8 {
+    if a >= b {
+        a - b
+    } else {
+        b - a
+    }
+}
+
+/// Compares `actual` against `expected` with a per-channel tolerance of `tolerance` (0 to 255).
+///
+/// ```
+/// # use graphics
+/// let a = graphics.Image.filled(2, 2, graphics.Rgba.rgb(100, 100, 100)).unwrap()
+/// let b = graphics.Image.filled(2, 2, graphics.Rgba.rgb(103, 100, 100)).unwrap()
+/// let diff = graphics.compare_images(&a, &b, 4)
+/// assert(diff.matches())
+/// assert_eq(diff.differing_pixels, 0)
+/// ```
+fn compare_images(actual: &Image, expected: &Image, tolerance: u8): ImageDiff {
+    if actual.width() != expected.width() || actual.height() != expected.height() {
+        let pixels = (actual.width() as usize) * (actual.height() as usize)
+        return ImageDiff {
+            same_size: false,
+            total_pixels: pixels,
+            differing_pixels: pixels,
+            max_channel_difference: 255,
+            mean_channel_difference: 255.0,
+            tolerance: tolerance,
+        }
+    }
+    let w = actual.width()
+    let h = actual.height()
+    let total = (w as usize) * (h as usize)
+    let mut differing: usize = 0
+    let mut max_diff: u8 = 0
+    let mut sum: u64 = 0
+    let mut y: u32 = 0
+    while y < h {
+        let mut x: u32 = 0
+        while x < w {
+            let pa = actual.get_pixel(x, y).unwrap()
+            let pb = expected.get_pixel(x, y).unwrap()
+            let dr = channel_diff(pa.r, pb.r)
+            let dg = channel_diff(pa.g, pb.g)
+            let db = channel_diff(pa.b, pb.b)
+            let da = channel_diff(pa.a, pb.a)
+            let mut pixel_max = dr
+            if dg > pixel_max {
+                pixel_max = dg
+            }
+            if db > pixel_max {
+                pixel_max = db
+            }
+            if da > pixel_max {
+                pixel_max = da
+            }
+            if pixel_max > max_diff {
+                max_diff = pixel_max
+            }
+            if pixel_max > tolerance {
+                differing = differing + 1
+            }
+            sum = sum + (dr as u64) + (dg as u64) + (db as u64) + (da as u64)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    let mean = if total == 0 { 0.0 } else { (sum as f64) / ((total as f64) * 4.0) }
+    ImageDiff {
+        same_size: true,
+        total_pixels: total,
+        differing_pixels: differing,
+        max_channel_difference: max_diff,
+        mean_channel_difference: mean,
+        tolerance: tolerance,
+    }
+}
+
+/// Whether `actual` matches `expected` within the per-channel `tolerance`.
+///
+/// ```
+/// # use graphics
+/// let a = graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap()
+/// assert(graphics.images_within_tolerance(&a, &a, 0))
+/// ```
+fn images_within_tolerance(actual: &Image, expected: &Image, tolerance: u8): bool {
+    compare_images(actual, expected, tolerance).matches()
+}
