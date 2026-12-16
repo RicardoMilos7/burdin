@@ -160,7 +160,10 @@ everything another unit owns, and in a release build the small functions of othe
 carries the panic messages' file names and line numbers. Hashes are of contents, never of modification times.
 Settings that change the code (debug assertions, overflow checks, per-package overrides) are already in the module, and
 the linker and the thread count are not inputs (TG8).
-Tests: `carrot_test_driver check_target` (an edit that does not change the generated code reuses every object).
+A string constant is named by its contents, not by its place among the program's literals, so a literal added to one
+function leaves the other units' modules as they were (issue #1483).
+Tests: `carrot_test_driver check_target` (an edit that does not change the generated code reuses every object; a string
+literal added to one function, on a line it already has, reuses the object of every other unit).
 
 **TG13. A hit.** The unit's object is copied from the cache to where the unit's object would have been written, and the
 optimizer and the backend do not run for that unit. The cached file is not rewritten. A build whose units all hit writes

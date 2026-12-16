@@ -82,7 +82,7 @@ pub fn assign<N: AsRef<[u8]>>(names: &[N], units: usize) -> Vec<usize> {
 
 /// FNV-1a, then a final mix: the same on every run, platform, and build of the compiler (unlike `std`'s hasher, which
 /// is seeded per process), so that the split, and with it the object cache, is reproducible.
-fn stable_hash(bytes: &[u8]) -> u64 {
+pub(crate) fn stable_hash(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
         h ^= u64::from(b);
