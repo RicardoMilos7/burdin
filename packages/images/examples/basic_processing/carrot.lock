@@ -11,12 +11,12 @@ dependencies = ["images"]
 name = "compress"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:33430d28d67e4ea0b00c93c6cf60d57eae8ad927709389752185a02af2c27bef"
+checksum = "sha256:9412b07c6728cdb41751973c19333319e2d3a1df18bc0beb9617158a0d0f76cc"
 dependencies = []
 
 [[package]]
 name = "images"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:01be6db1ec8db0f444004b45116f56bf02204b2caebd839ef01a4f896cdd2519"
+checksum = "sha256:8db0d29cfd56c8d8821e0c629659101e84dc1b2623635fc66c628ff635093556"
 dependencies = ["compress"]

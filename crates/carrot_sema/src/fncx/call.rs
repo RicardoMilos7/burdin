@@ -15,6 +15,14 @@ use carrot_tir::{self as tir, AssertKind, Builtin, FloatTy, FuncId, IntTy, Metho
 
 impl FnCx<'_> {
     pub(super) fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, expect: Option<&Ty>) -> tir::Expr {
+        if let ast::ExprKind::Name { name, args: explicit } = &callee.kind
+            && let Some(op) = tir::SimdOp::named(&name.name)
+        {
+            if !explicit.is_empty() {
+                return self.reject_type_args(&name.name, explicit, args, span);
+            }
+            return self.simd_call(op, args, span, expect);
+        }
         // `.name(args)`: an associated function of the expected type (spec/target-typing.md, TT1).
         if let ast::ExprKind::Target(name) = &callee.kind {
             return self.target_call(name, args, span, expect);

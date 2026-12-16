@@ -21,6 +21,7 @@ export const order = [
 	'guide/concurrency',
 	'guide/packages-and-modules',
 	'guide/bignum',
+	'guide/simd',
 	'guide/platform-bindings',
 	'guide/testing',
 	'coming-from',

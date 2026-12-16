@@ -1,0 +1,39 @@
+// Scalar version:
+// fn find_byte(bytes: [u8], needle: u8): Option<usize> {
+//     for i in 0..bytes.len() { if bytes[i] == needle { return Option.Some(i) } }
+//     Option.None
+// }
+
+use simd
+
+fn find_byte(bytes: [u8], needle: u8): Option<usize> {
+    let wanted = simd.u8x16.splat(needle)
+    let mut i: usize = 0
+    while bytes.len() - i >= 16 {
+        let matches = simd.u8x16.load(bytes[i..bytes.len()]).simd_eq(&wanted)
+        if matches.any() {
+            for lane in (0 as usize)..16 {
+                if matches.get(lane) {
+                    return Option.Some(i + lane)
+                }
+            }
+        }
+        i = i + 16
+    }
+    // A scalar tail avoids treating zero-filled inactive lanes as matches for a zero needle.
+    while i < bytes.len() {
+        if bytes[i] == needle {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+fn main() {
+    let bytes = "abcdefghijklmnop:rest".as_bytes()
+    assert_eq(find_byte(bytes, 58).unwrap(), 16)
+    assert(find_byte(bytes, 0).is_none())
+    assert(find_byte(bytes, 255).is_none())
+    println("first colon: 16")
+}

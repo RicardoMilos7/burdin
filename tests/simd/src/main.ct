@@ -1,0 +1,135 @@
+//@ carrot-test passed=37 failed=0
+use simd
+use simd.Mask
+
+const SUM: i32 = (simd.i32x4.splat(3) + simd.i32x4.splat(2)).reduce_sum()
+
+test "const evaluation and value semantics" {
+    assert_eq(SUM, 20)?
+    let a = simd.i32x4.from_array([1, 2, 3, 4])
+    let b = a
+    assert(a == b)?
+    assert(a.clone() == a)?
+    assert(simd.i32x4.default().to_array() == [0, 0, 0, 0])?
+    assert_eq(format("{:?}", a), String.from("[1, 2, 3, 4]"))?
+    assert_eq(format("{:?}", Mask<i32, 2>.default()), String.from("[false, false]"))?
+    assert_eq(a.cast<f64>().get(3), 4.0)?
+    assert_eq(a.cast<u8>().get(1), 2)?
+}
+
+test "checked memory and lane rearrangement" {
+    let values = [1, 2, 3, 4, 5]
+    let a = simd.i32x4.load(values[0..5])
+    assert(a.to_array() == [1, 2, 3, 4])?
+    assert(simd.i32x4.from_slice(values[0..5]) == a)?
+    assert(a.with(2, 8).to_array() == [1, 2, 8, 4])?
+    let mut out = [9; 6]
+    a.store(&mut out)
+    assert(out == [1, 2, 3, 4, 9, 9])?
+    let mut list = List<i32>.from([9; 6])
+    a.store_slice(&mut list, 1)
+    assert_eq(list[0], 9)?
+    assert_eq(list[1], 1)?
+    assert_eq(list[4], 4)?
+    assert_eq(list[5], 9)?
+    for count in (0 as usize)..12 {
+        assert(a.rotate_lanes_left(count).rotate_lanes_right(count) == a)?
+    }
+    assert(a.rotate_lanes_left(1).to_array() == [2, 3, 4, 1])?
+    assert(a.rotate_lanes_right(1).to_array() == [4, 1, 2, 3])?
+    assert(a.reverse().to_array() == [4, 3, 2, 1])?
+    assert(a.swizzle([3, 1, 1, 0]).to_array() == [4, 2, 2, 1])?
+    let b = simd.i32x4.from_array([5, 6, 7, 8])
+    let (low, high) = a.interleave(&b)
+    assert(low.to_array() == [1, 5, 2, 6])?
+    assert(high.to_array() == [3, 7, 4, 8])?
+    let (even, odd) = low.deinterleave(&high)
+    assert(even == a)?
+    assert(odd == b)?
+    let empty: [i32; 0] = []
+    assert(simd.i32x4.load_or_default(empty[0..0]).to_array() == [0, 0, 0, 0])?
+    for n in (0 as usize)..5 {
+        let tail = simd.i32x4.load_or_default(values[0..n])
+        for i in (0 as usize)..4 {
+            assert_eq(tail.get(i), if i < n { values[i] } else { 0 })?
+        }
+    }
+}
+
+test "mask bit order selection and boolean algebra" {
+    for bits in (0 as u64)..256 {
+        let a = Mask<i32, 8>.from_bitmask(bits)
+        assert_eq(a.to_bitmask(), bits)?
+        assert_eq(a.any(), bits != 0)?
+        assert_eq(a.all(), bits == 255)?
+        assert_eq((!a).to_bitmask(), bits ^ 255)?
+        assert_eq((a & !a).to_bitmask(), 0)?
+        assert_eq((a | !a).to_bitmask(), 255)?
+        assert_eq((a ^ a).to_bitmask(), 0)?
+        let chosen = a.select(&simd.i32x8.splat(7), &simd.i32x8.splat(2))
+        for i in (0 as usize)..8 {
+            assert_eq(chosen.get(i), if a.get(i) { 7 } else { 2 })?
+        }
+    }
+    assert_eq(Mask<u8, 64>.splat(true).to_bitmask(), 18446744073709551615)?
+    assert_eq(Mask<u8, 64>.from_bitmask(9223372036854775808).get(63), true)?
+}
+
+#[should_panic]
+test "short load panics" {
+    let xs = [1, 2, 3]
+    let _v = simd.i32x4.load(xs[0..3])
+}
+
+#[should_panic]
+test "short array store panics" {
+    let mut xs = [0; 3]
+    simd.i32x4.splat(1).store(&mut xs)
+}
+
+#[should_panic]
+test "short list store panics" {
+    let mut xs = List<i32>.from([0; 3])
+    simd.i32x4.splat(1).store_slice(&mut xs)
+}
+
+#[should_panic]
+test "store offset overflow panics" {
+    let mut xs = List<i32>.from([0; 4])
+    simd.i32x4.splat(1).store_slice(&mut xs, 18446744073709551615)
+}
+
+#[should_panic]
+test "get past last lane panics" {
+    let _v = simd.i32x4.splat(1).get(4)
+}
+
+#[should_panic]
+test "with past last lane panics" {
+    let _v = simd.i32x4.splat(1).with(4, 0)
+}
+
+#[should_panic]
+test "bad swizzle panics" {
+    let _v = simd.i32x4.splat(1).swizzle([0, 1, 2, 4])
+}
+
+#[should_panic]
+test "zero divisor panics" {
+    let _v = simd.i32x4.splat(1) / simd.i32x4.from_array([1, 1, 0, 1])
+}
+
+#[should_panic]
+test "zero remainder divisor panics" {
+    let _v = simd.u64x2.splat(1) % simd.u64x2.from_array([1, 0])
+}
+
+#[should_panic]
+test "reversed clamp panics" {
+    let _v = simd.i32x4.splat(1).clamp(&simd.i32x4.splat(2), &simd.i32x4.splat(1))
+}
+
+#[should_panic]
+test "nan clamp bound panics" {
+    let _v = simd.f64x2.splat(1.0).clamp(&simd.f64x2.splat(f64.NAN), &simd.f64x2.splat(2.0))
+}

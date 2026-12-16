@@ -8,6 +8,12 @@ Stage 1 starts at `m12_closures`, stage 2 starts at `s2_tasks`, and stage 3 star
 
 ## Layout
 
+`tests/simd/` contains the portable SIMD package's Python-generated integer known
+answers, all supported types and lane counts, IEEE edge cases, and panic cases.
+`carrot_test_driver check_simd` (or `python3 tests/check_simd.py`) runs them in debug,
+release, and both interpreter profiles, checks six targets' vector IR and assembly,
+the implicit official package pin, and all ten scalar/SIMD example programs.
+
 ```
 tests/
   m01_hello/           hello world, lexer, syntax errors

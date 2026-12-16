@@ -1,0 +1,30 @@
+// Scalar version:
+// fn dot(a: [f32], b: [f32]): f32 {
+//     let mut sum: f32 = 0.0
+//     for i in 0..a.len() { sum = sum + a[i] * b[i] }
+//     sum
+// }
+
+use simd
+
+fn dot(a: [f32], b: [f32]): f32 {
+    assert_eq(a.len(), b.len())
+    let mut sum: f32 = 0.0
+    let mut i: usize = 0
+    while a.len() - i >= 4 {
+        let x = simd.f32x4.load(a[i..a.len()])
+        let y = simd.f32x4.load(b[i..b.len()])
+        sum = sum + (x * y).reduce_sum()
+        i = i + 4
+    }
+    let x = simd.f32x4.load_or_default(a[i..a.len()])
+    let y = simd.f32x4.load_or_default(b[i..b.len()])
+    sum + (x * y).reduce_sum()
+}
+
+fn main() {
+    let a: [f32; 7] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    let b: [f32; 7] = [7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
+    assert_eq(dot(a[0..7], b[0..7]), 84.0)
+    println("dot product: 84")
+}

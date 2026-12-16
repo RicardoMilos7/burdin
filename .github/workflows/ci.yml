@@ -24,14 +24,16 @@ jobs:
     # Each OS runs many small parallel parts, so the slowest part sets the wall-clock time instead of the sum of
     # every step: `lint` (fmt, clippy, the directive and audit checks), `unit` (the Rust tests, docs, and
     # equivalence sweep), `build` (the dependency audit, build, codegen, debug-info, and release checks), `bench`
-    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), five `tools-*` parts (the
-    # black-box checks of the driver's commands), and the conformance suite split into two debug and two release
-    # parts, each with its repeated stress tests. Every part builds the driver from a cargo cache shared by all
-    # parts of the same runner.
+    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), eleven `tools-*` parts (the
+    # black-box checks of the driver's commands, with the official packages split across seven `tools-pkg-*`
+    # parts), and the conformance suite split into two debug and two release parts, each with its repeated stress
+    # tests. Every part builds the driver from a cargo cache shared by all parts of the same runner.
     strategy:
       fail-fast: false
       matrix:
-        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
+        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg-build,
+               tools-pkg-src-debug, tools-pkg-src-release, tools-pkg-data, tools-pkg-runtime,
+               tools-pkg-native, tools-pkg-net,
                tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     env:
       LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
@@ -398,237 +400,247 @@ jobs:
       # `carrot add` and `carrot.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).
       - name: Check carrot add and carrot.lock
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_packages
+
+      # Every committed `carrot.lock` under packages/, tests/, and benches/ is current (issue #1520).
+      - name: Check committed lockfiles
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_lockfiles
 
       # Libraries (issue #1000, spec/library.md): the `[lib]` table, static and shared artifacts, their C header, and
       # the C programs that link them (the C programs run on Linux; every platform checks the artifacts and manifests).
       - name: Check libraries
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_library
 
       # Workspaces (issues #342, #343): members, default members, excludes, the selection flags, inherited fields and
       # dependencies, and one lockfile at the root (spec/workspaces.md).
       - name: Check workspaces
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_workspace
       # Dependency tables, features, and targets (issues #340, #341): feature selection, forwarding, and unification
       # across the graph, optional and dev-dependencies, target-specific dependencies, the generated `features`
       # module, and the lockfile that pins the potential graph.
       - name: Check dependency tables, features, and targets
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_features
       # `carrot clean`, `carrot package`, `carrot vendor`, and `--offline` (issue #350): the archive's selection and
       # bytes, the vendored copy, and offline builds after the git cache and the repository are deleted.
       - name: Check clean, package, vendor, and --offline
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_package_tools
 
       # The `json` official package (issue #255): the tests/json fixtures (round trips, pretty output, and malformed
       # input with its line, column, and path), `carrot add json`, and the official pin that `--locked` enforces.
       - name: Check the json package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_json
 
       # The `msgpack` official package (issue #537): inline tests in debug/release and the tests/msgpack fixtures.
       - name: Check the msgpack package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_msgpack
 
       # The `protobuf` official package (issue #539): inline tests in debug/release, build.ct codegen, and tests/protobuf fixtures.
       - name: Check the protobuf package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_protobuf
       # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
       - name: Check the cbor package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_cbor
       # The `ini` and `dotenv` official packages (issue #541): inline tests in debug/release and fixture checks.
       - name: Check the ini package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_ini
       - name: Check the dotenv package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_dotenv
       # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
       # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
       - name: Check the std encodings
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_encoding
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_charset
       # The `datetime` official package (issue #566): dates, times, IANA TZif/POSIX zones, DST, RFC/ISO/strftime, and serde.
       - name: Check the datetime package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_datetime
       # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
       - name: Check the log package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_log
       # The `metrics` official package (issue #564): atomics, Prometheus, OTLP, and process metrics.
       - name: Check the metrics package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_metrics
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_rand
       # The `tempfile`, `mmap`, and `filelock` official packages (issue #594): temporary files and directories,
       # memory maps and their views, and advisory file locks.
       - name: Check the tempfile package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_tempfile
       - name: Check the mmap package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_mmap
       - name: Check the filelock package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_filelock
       # The `html`, `markdown`, and `template` official packages (issues #1309, #545, #546): the HTML parser and
       # sanitizer, CommonMark and GFM, and the template engine with contextual escaping.
       - name: Check the html package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_html
       - name: Check the markdown package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_markdown
       - name: Check the template package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_template
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_watch_pkg
       - name: Check the tui package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_tui
       - name: Check the collections package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_collections
       # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
       - name: Check the uuid package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_uuid
       # The `url` official package (issue #547; spec/url.md): the WHATWG parser against the WPT urltestdata.json cases.
       - name: Check the url package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_url
       # The `mime` official package (issue #548; spec/mime.md): media types, extension lookup, sniffing, and HTTP multipart.
       - name: Check the mime package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_mime
       # The `checksum` official package (issue #560; spec/checksum.md): CRC, Adler-32, xxHash, FNV-1a, SipHash, and wyhash.
       - name: Check the checksum package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_checksum
       # The `console` official package (issue #562; spec/console.md): styles, terminal size, progress, prompts, tables.
       - name: Check the console package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_console
       # The `semver` official package (issue #575; spec/semver.md): versions, precedence, requirements, and `||`.
       - name: Check the semver package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_semver
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_jwt
       # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
       - name: Check the oauth package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_oauth
       # The `graphics` official package (issue #619; spec/graphics.md): paths, fills, strokes, gradients, rasterizer, SVG renderer.
       - name: Check the graphics package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_graphics
       # The `window` official package (issue #623; spec/window.md): windowing, input events, clipboard, raw handles.
       - name: Check the window package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
       - name: Check http2 package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
       - name: Check quic package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_quic
       - name: Check grpc package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_bignum
         
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_config
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
       # writing), `carrot add toml`, and the official pin that `--locked` enforces.
       - name: Check the toml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_toml
 
       - name: Check the csv package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_csv
 
       - name: Check the yaml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_yaml
 
       - name: Check the xml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_xml
 
       - name: Check the regex package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_regex
 
-      - name: Run the tests in the std and package sources
-        if: matrix.part == 'tools-pkg'
-        run: |
-          target/carrot_test_driver check_source_tests
-          target/carrot_test_driver check_source_tests --release
+      - name: Run the tests in the std and package sources (debug)
+        if: matrix.part == 'tools-pkg-src-debug'
+        run: target/carrot_test_driver check_source_tests
+
+      - name: Run the tests in the std and package sources (release)
+        if: matrix.part == 'tools-pkg-src-release'
+        run: target/carrot_test_driver check_source_tests --release
 
       - name: Check the http package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http
       - name: Check the crypto package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_crypto
       - name: Check the math package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_math
+      - name: Check the portable SIMD package
+        if: matrix.part == 'tools-pkg-data'
+        run: target/carrot_test_driver check_simd
       - name: Check the compress package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_compress
       - name: Check the archive package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_archive
       - name: Check the x509 package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_x509
       - name: Check the args package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_args
       - name: Check the link table
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_link
       - name: Check the tls package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_tls
       # The database packages (issue #269; spec/databases.md): each package's tests, the lockfile pin, and the live
       # tests against PostgreSQL, MySQL, SQL Server, Redis, and MongoDB in Docker containers this step starts.
       - name: Start the database servers
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: bash .github/scripts/db_services.sh >> "$GITHUB_ENV"
       - name: Check the database packages
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_databases
 
       # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
@@ -636,7 +648,7 @@ jobs:
       # resumed and verified downloads (also over HTTP), components and targets, the installer's bootstrap, and
       # self show/update/uninstall.
       - name: Check the toolchain manager
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_toolchain
 
       # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
@@ -762,14 +774,16 @@ jobs:
     # Each OS runs many small parallel parts, so the slowest part sets the wall-clock time instead of the sum of
     # every step: `lint` (fmt, clippy, the directive and audit checks), `unit` (the Rust tests, docs, and
     # equivalence sweep), `build` (the dependency audit, build, codegen, debug-info, and release checks), `bench`
-    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), five `tools-*` parts (the
-    # black-box checks of the driver's commands), and the conformance suite split into two debug and two release
-    # parts, each with its repeated stress tests. Every part builds the driver from a cargo cache shared by all
-    # parts of the same runner.
+    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), eleven `tools-*` parts (the
+    # black-box checks of the driver's commands, with the official packages split across seven `tools-pkg-*`
+    # parts), and the conformance suite split into two debug and two release parts, each with its repeated stress
+    # tests. Every part builds the driver from a cargo cache shared by all parts of the same runner.
     strategy:
       fail-fast: false
       matrix:
-        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
+        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg-build,
+               tools-pkg-src-debug, tools-pkg-src-release, tools-pkg-data, tools-pkg-runtime,
+               tools-pkg-native, tools-pkg-net,
                tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     steps:
       - uses: actions/checkout@v4
@@ -1104,233 +1118,243 @@ jobs:
       # `carrot add` and `carrot.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).
       - name: Check carrot add and carrot.lock
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_packages
+
+      # Every committed `carrot.lock` under packages/, tests/, and benches/ is current (issue #1520).
+      - name: Check committed lockfiles
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_lockfiles
 
       # Libraries (issue #1000, spec/library.md): the `[lib]` table, static and shared artifacts, their C header, and
       # the C programs that link them (the C programs run on Linux; every platform checks the artifacts and manifests).
       - name: Check libraries
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_library
 
       # Workspaces (issues #342, #343): members, default members, excludes, the selection flags, inherited fields and
       # dependencies, and one lockfile at the root (spec/workspaces.md).
       - name: Check workspaces
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_workspace
       # Dependency tables, features, and targets (issues #340, #341): feature selection, forwarding, and unification
       # across the graph, optional and dev-dependencies, target-specific dependencies, the generated `features`
       # module, and the lockfile that pins the potential graph.
       - name: Check dependency tables, features, and targets
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_features
       # `carrot clean`, `carrot package`, `carrot vendor`, and `--offline` (issue #350): the archive's selection and
       # bytes, the vendored copy, and offline builds after the git cache and the repository are deleted.
       - name: Check clean, package, vendor, and --offline
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_package_tools
 
       # The `json` official package (issue #255): the tests/json fixtures (round trips, pretty output, and malformed
       # input with its line, column, and path), `carrot add json`, and the official pin that `--locked` enforces.
       - name: Check the json package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_json
 
       # The `msgpack` official package (issue #537): inline tests in debug/release and the tests/msgpack fixtures.
       - name: Check the msgpack package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_msgpack
 
       # The `protobuf` official package (issue #539): inline tests in debug/release, build.ct codegen, and tests/protobuf fixtures.
       - name: Check the protobuf package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_protobuf
         
       # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
       - name: Check the cbor package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_cbor
       # The `ini` and `dotenv` official packages (issue #541): inline tests in debug/release and fixture checks.
       - name: Check the ini package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_ini
       - name: Check the dotenv package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_dotenv
       # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
       # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
       - name: Check the std encodings
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_encoding
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_charset
       # The `datetime` official package (issue #566): dates, times, IANA TZif/POSIX zones, DST, RFC/ISO/strftime, and serde.
       - name: Check the datetime package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_datetime
       # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
       - name: Check the log package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_log
       # The `metrics` official package (issue #564): atomics, Prometheus, OTLP, and process metrics.
       - name: Check the metrics package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_metrics
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_rand
       # The `tempfile`, `mmap`, and `filelock` official packages (issue #594): temporary files and directories,
       # memory maps and their views, and advisory file locks.
       - name: Check the tempfile package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_tempfile
       - name: Check the mmap package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_mmap
       - name: Check the filelock package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_filelock
       # The `html`, `markdown`, and `template` official packages (issues #1309, #545, #546): the HTML parser and
       # sanitizer, CommonMark and GFM, and the template engine with contextual escaping.
       - name: Check the html package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_html
       - name: Check the markdown package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_markdown
       - name: Check the template package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_template
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_watch_pkg
       - name: Check the tui package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_tui
       - name: Check the collections package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_collections
       # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
       - name: Check the uuid package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_uuid
       # The `url` official package (issue #547; spec/url.md): the WHATWG parser against the WPT urltestdata.json cases.
       - name: Check the url package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_url
       # The `mime` official package (issue #548; spec/mime.md): media types, extension lookup, sniffing, and HTTP multipart.
       - name: Check the mime package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_mime
       # The `checksum` official package (issue #560; spec/checksum.md): CRC, Adler-32, xxHash, FNV-1a, SipHash, and wyhash.
       - name: Check the checksum package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_checksum
       # The `console` official package (issue #562; spec/console.md): styles, terminal size, progress, prompts, tables.
       - name: Check the console package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_console
       # The `semver` official package (issue #575; spec/semver.md): versions, precedence, requirements, and `||`.
       - name: Check the semver package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_semver
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_jwt
       # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
       - name: Check the oauth package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_oauth
       # The `graphics` official package (issue #619; spec/graphics.md): paths, fills, strokes, gradients, rasterizer, SVG renderer.
       - name: Check the graphics package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_graphics
       # The `window` official package (issue #623; spec/window.md): windowing, input events, clipboard, raw handles.
       - name: Check the window package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
       - name: Check http2 package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
       - name: Check quic package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_quic
       - name: Check grpc package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_bignum
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_config
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
       # writing), `carrot add toml`, and the official pin that `--locked` enforces.
       - name: Check the toml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_toml
 
       - name: Check the csv package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_csv
 
       - name: Check the yaml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_yaml
 
       - name: Check the xml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_xml
 
       - name: Check the regex package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_regex
 
-      - name: Run the tests in the std and package sources
-        if: matrix.part == 'tools-pkg'
-        run: |
-          target/carrot_test_driver check_source_tests
-          target/carrot_test_driver check_source_tests --release
+      - name: Run the tests in the std and package sources (debug)
+        if: matrix.part == 'tools-pkg-src-debug'
+        run: target/carrot_test_driver check_source_tests
+
+      - name: Run the tests in the std and package sources (release)
+        if: matrix.part == 'tools-pkg-src-release'
+        run: target/carrot_test_driver check_source_tests --release
 
       - name: Check the http package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http
       - name: Check the crypto package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_crypto
       - name: Check the math package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_math
+      - name: Check the portable SIMD package
+        if: matrix.part == 'tools-pkg-data'
+        run: target/carrot_test_driver check_simd
       - name: Check the compress package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_compress
       - name: Check the archive package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_archive
       - name: Check the x509 package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_x509
       - name: Check the args package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_args
       - name: Check the link table
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_link
       - name: Check the tls package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_tls
       # The database packages (issue #269; spec/databases.md); the live tests run on Linux, where Docker is.
       - name: Check the database packages
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_databases
 
       # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
@@ -1338,7 +1362,7 @@ jobs:
       # resumed and verified downloads (also over HTTP), components and targets, the installer's bootstrap, and
       # self show/update/uninstall.
       - name: Check the toolchain manager
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_toolchain
 
       # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
@@ -1449,14 +1473,16 @@ jobs:
     # Each OS runs many small parallel parts, so the slowest part sets the wall-clock time instead of the sum of
     # every step: `lint` (fmt, clippy, the directive and audit checks), `unit` (the Rust tests, docs, and
     # equivalence sweep), `build` (the dependency audit, build, codegen, debug-info, and release checks), `bench`
-    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), five `tools-*` parts (the
-    # black-box checks of the driver's commands), and the conformance suite split into two debug and two release
-    # parts, each with its repeated stress tests. Every part builds the driver from a cargo cache shared by all
-    # parts of the same runner.
+    # (the benchmark smoke and regression runs), `flags` (LTO, PGO, and stripping), eleven `tools-*` parts (the
+    # black-box checks of the driver's commands, with the official packages split across seven `tools-pkg-*`
+    # parts), and the conformance suite split into two debug and two release parts, each with its repeated stress
+    # tests. Every part builds the driver from a cargo cache shared by all parts of the same runner.
     strategy:
       fail-fast: false
       matrix:
-        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
+        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg-build,
+               tools-pkg-src-debug, tools-pkg-src-release, tools-pkg-data, tools-pkg-runtime,
+               tools-pkg-native, tools-pkg-net,
                tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     defaults:
       run:
@@ -1878,233 +1904,243 @@ jobs:
       # `carrot add` and `carrot.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).
       - name: Check carrot add and carrot.lock
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_packages
+
+      # Every committed `carrot.lock` under packages/, tests/, and benches/ is current (issue #1520).
+      - name: Check committed lockfiles
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_lockfiles
 
       # Libraries (issue #1000, spec/library.md): the `[lib]` table, static and shared artifacts, their C header, and
       # the C programs that link them (the C programs run on Linux; every platform checks the artifacts and manifests).
       - name: Check libraries
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_library
 
       # Workspaces (issues #342, #343): members, default members, excludes, the selection flags, inherited fields and
       # dependencies, and one lockfile at the root (spec/workspaces.md).
       - name: Check workspaces
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_workspace
       # Dependency tables, features, and targets (issues #340, #341): feature selection, forwarding, and unification
       # across the graph, optional and dev-dependencies, target-specific dependencies, the generated `features`
       # module, and the lockfile that pins the potential graph.
       - name: Check dependency tables, features, and targets
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_features
       # `carrot clean`, `carrot package`, `carrot vendor`, and `--offline` (issue #350): the archive's selection and
       # bytes, the vendored copy, and offline builds after the git cache and the repository are deleted.
       - name: Check clean, package, vendor, and --offline
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_package_tools
 
       # The `json` official package (issue #255): the tests/json fixtures (round trips, pretty output, and malformed
       # input with its line, column, and path), `carrot add json`, and the official pin that `--locked` enforces.
       - name: Check the json package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_json
 
       # The `msgpack` official package (issue #537): inline tests in debug/release and the tests/msgpack fixtures.
       - name: Check the msgpack package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_msgpack
 
       # The `protobuf` official package (issue #539): inline tests in debug/release, build.ct codegen, and tests/protobuf fixtures.
       - name: Check the protobuf package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_protobuf
         
       # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
       - name: Check the cbor package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_cbor
       # The `ini` and `dotenv` official packages (issue #541): inline tests in debug/release and fixture checks.
       - name: Check the ini package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_ini
       - name: Check the dotenv package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_dotenv
       # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
       # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
       - name: Check the std encodings
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_encoding
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_charset
       # The `datetime` official package (issue #566): dates, times, IANA TZif/POSIX zones, DST, RFC/ISO/strftime, and serde.
       - name: Check the datetime package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_datetime
       # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
       - name: Check the log package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_log
       # The `metrics` official package (issue #564): atomics, Prometheus, OTLP, and process metrics.
       - name: Check the metrics package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_metrics
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_rand
       # The `tempfile`, `mmap`, and `filelock` official packages (issue #594): temporary files and directories,
       # memory maps and their views, and advisory file locks.
       - name: Check the tempfile package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_tempfile
       - name: Check the mmap package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_mmap
       - name: Check the filelock package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_filelock
       # The `html`, `markdown`, and `template` official packages (issues #1309, #545, #546): the HTML parser and
       # sanitizer, CommonMark and GFM, and the template engine with contextual escaping.
       - name: Check the html package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_html
       - name: Check the markdown package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_markdown
       - name: Check the template package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_template
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_watch_pkg
       - name: Check the tui package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_tui
       - name: Check the collections package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_collections
       # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
       - name: Check the uuid package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_uuid
       # The `url` official package (issue #547; spec/url.md): the WHATWG parser against the WPT urltestdata.json cases.
       - name: Check the url package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_url
       # The `mime` official package (issue #548; spec/mime.md): media types, extension lookup, sniffing, and HTTP multipart.
       - name: Check the mime package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_mime
       # The `checksum` official package (issue #560; spec/checksum.md): CRC, Adler-32, xxHash, FNV-1a, SipHash, and wyhash.
       - name: Check the checksum package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_checksum
       # The `console` official package (issue #562; spec/console.md): styles, terminal size, progress, prompts, tables.
       - name: Check the console package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_console
       # The `semver` official package (issue #575; spec/semver.md): versions, precedence, requirements, and `||`.
       - name: Check the semver package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_semver
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_jwt
       # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
       - name: Check the oauth package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_oauth
       # The `graphics` official package (issue #619; spec/graphics.md): paths, fills, strokes, gradients, rasterizer, SVG renderer.
       - name: Check the graphics package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_graphics
       # The `window` official package (issue #623; spec/window.md): windowing, input events, clipboard, raw handles.
       - name: Check the window package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
       - name: Check http2 package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
       - name: Check quic package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_quic
       - name: Check grpc package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_bignum
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_config
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
       # writing), `carrot add toml`, and the official pin that `--locked` enforces.
       - name: Check the toml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_toml
 
       - name: Check the csv package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_csv
 
       - name: Check the yaml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_yaml
 
       - name: Check the xml package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_xml
 
       - name: Check the regex package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_regex
 
-      - name: Run the tests in the std and package sources
-        if: matrix.part == 'tools-pkg'
-        run: |
-          target/carrot_test_driver check_source_tests
-          target/carrot_test_driver check_source_tests --release
+      - name: Run the tests in the std and package sources (debug)
+        if: matrix.part == 'tools-pkg-src-debug'
+        run: target/carrot_test_driver check_source_tests
+
+      - name: Run the tests in the std and package sources (release)
+        if: matrix.part == 'tools-pkg-src-release'
+        run: target/carrot_test_driver check_source_tests --release
 
       - name: Check the http package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http
       - name: Check the crypto package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_crypto
       - name: Check the math package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-data'
         run: target/carrot_test_driver check_math
+      - name: Check the portable SIMD package
+        if: matrix.part == 'tools-pkg-data'
+        run: target/carrot_test_driver check_simd
       - name: Check the compress package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_compress
       - name: Check the archive package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_archive
       - name: Check the x509 package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_x509
       - name: Check the args package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_args
       - name: Check the link table
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_link
       - name: Check the tls package
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_tls
       # The database packages (issue #269; spec/databases.md); the live tests run on Linux, where Docker is.
       - name: Check the database packages
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_databases
 
       # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
@@ -2112,7 +2148,7 @@ jobs:
       # resumed and verified downloads (also over HTTP), components and targets, the installer's bootstrap, and
       # self show/update/uninstall.
       - name: Check the toolchain manager
-        if: matrix.part == 'tools-pkg'
+        if: matrix.part == 'tools-pkg-build'
         run: target/carrot_test_driver check_toolchain
 
       # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or

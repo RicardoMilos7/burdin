@@ -11,5 +11,5 @@ dependencies = ["compress"]
 name = "compress"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:33430d28d67e4ea0b00c93c6cf60d57eae8ad927709389752185a02af2c27bef"
+checksum = "sha256:9412b07c6728cdb41751973c19333319e2d3a1df18bc0beb9617158a0d0f76cc"
 dependencies = []

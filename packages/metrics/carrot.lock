@@ -20,14 +20,14 @@ dependencies = []
 name = "grpc"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:e7cff092e8ba052e5f2ec7be99a078522b7f0f36a0bc455b0f0ac2e3de6d55f1"
+checksum = "sha256:16bbaa567b7c410e49235cb041dc2e64c81aaa9b46a330b18d291fdb5d54ccff"
 dependencies = ["compress", "http", "protobuf"]
 
 [[package]]
 name = "http"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:169616c4055c33daa320aa534efbce7a55c7965dbfe8c2825f11b7c9bf99b638"
+checksum = "sha256:32509fdb2bccd6aecad7794a68280cf8f471bd12e713a58b355c169280c1cb50"
 dependencies = ["quic", "tls"]
 
 [[package]]
@@ -58,14 +58,14 @@ dependencies = []
 name = "protobuf"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:886e2a28645f170e58bca533a1eb791ae298b06a7c56e499be79861b973ca08c"
+checksum = "sha256:8a1da96c4c7dd14cfae1867a971dd2a41b6db8b1235ceb8e7699f8927e79090d"
 dependencies = ["json"]
 
 [[package]]
 name = "quic"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:5cd2c359c81c5cedf44e4cb8eb41af9b9f6480c7d701b040ce43aec280e77885"
+checksum = "sha256:18a4d0e01752edc60b254264c9ae7645f067dc095b542adf56b45c88b377d52b"
 dependencies = ["crypto"]
 
 [[package]]

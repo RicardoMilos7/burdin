@@ -18,7 +18,7 @@ dependencies = ["images", "math", "xml"]
 name = "images"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:96e8713d1650e49cc0b13fdc90fa1774bfac4756eef1f8514167c77f07231edf"
+checksum = "sha256:8db0d29cfd56c8d8821e0c629659101e84dc1b2623635fc66c628ff635093556"
 dependencies = ["compress"]
 
 [[package]]

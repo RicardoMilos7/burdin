@@ -1,0 +1,20 @@
+// Scalar version (one multiply and then one add per sample):
+// fn saxpy(scale: f32, x: [f32; 4], y: [f32; 4]): [f32; 4] {
+//     let mut out: [f32; 4] = [0.0; 4]
+//     for i in (0 as usize)..4 { out[i] = scale * x[i] + y[i] }
+//     out
+// }
+
+use simd
+
+fn main() {
+    let x = simd.f32x4.from_array([1.0, 2.0, 3.0, 4.0])
+    let y = simd.f32x4.from_array([10.0, 20.0, 30.0, 40.0])
+    let result = simd.f32x4.splat(2.0) * x + y
+    let mut out: [f32; 4] = [0.0; 4]
+    result.store(&mut out)
+    assert_eq(out[0], 12.0)
+    assert_eq(out[3], 48.0)
+    // For one fused rounding instead, use scale.mul_add(&x, &y).
+    println("scaled samples: {result:?}")
+}

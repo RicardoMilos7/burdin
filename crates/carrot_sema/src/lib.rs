@@ -50,6 +50,8 @@ mod resolve;
 mod round_tests;
 mod serial;
 mod session;
+#[cfg(test)]
+mod simd_tests;
 mod snapshot;
 mod std_cache;
 mod stored;

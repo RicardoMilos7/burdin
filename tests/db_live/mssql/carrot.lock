@@ -3,32 +3,39 @@
 version = 1
 
 [[package]]
+name = "charset"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:f7c9f40c81600c4bc36cb97c6b6a32b6d754b26701740a9eb76f8ae740800140"
+dependencies = []
+
+[[package]]
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:e1d4263cefc374487bd9d008aa3e167bb829eccb89850971fcbb4ec71b2722b6"
+checksum = "sha256:27e831d19595db10d1f944314781a8b3054c73fe0b4d2087ea4b69f5deec90c5"
 dependencies = []
 
 [[package]]
 name = "db"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:1ddcc6e974174e41e032e71c77db362e973bbbc695ca97b05b23b69a0e8fb861"
+checksum = "sha256:162bff5e9be945ee29c0c06b936f07bdad77040a4852cb88b473acc8da00fee0"
 dependencies = []
 
 [[package]]
 name = "dbnet"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:5ab5e223c506e8c095f4ed4f583510934fd535ed083b9eeb5bead5e139ee7bfd"
+checksum = "sha256:d49f1c21af8e820b512131b0446073b4a49f92cdf2f94b0a8a830ffd4a8f4a28"
 dependencies = ["crypto", "db", "tls"]
 
 [[package]]
 name = "mssql"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:af2fc59e38361cca9fc005e97f7af09392fde97d3202a2c78cbdd4db3f43c84f"
-dependencies = ["db", "dbnet"]
+checksum = "sha256:cbe7c487c154232648d53803b54b7d4a82f68458f6372b5cf5df9fc519ecf55f"
+dependencies = ["charset", "db", "dbnet"]
 
 [[package]]
 name = "mssql_live"
@@ -44,5 +51,5 @@ dependencies = []
 name = "tls"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:034cfc855e0ae0492a2b46551a6673f8f1f63f5a38cc92dfbc8ee0c83b34f899"
+checksum = "sha256:c05bd73a81b7a5bc7ba7b9d4950717b024c04d46b8890a0bbd5c2c47f245ecca"
 dependencies = ["openssl_link"]

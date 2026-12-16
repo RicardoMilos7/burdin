@@ -10,6 +10,7 @@ mod memory;
 mod prims;
 mod reify;
 mod session;
+mod simd;
 mod value;
 
 use carrot_diag::{Code, Diagnostics, FileId, Span};
@@ -49,12 +50,26 @@ pub fn interpret_test(program: &Program, func: FuncId, opts: Options) -> Interpr
     );
     it.raw_memory = true;
     let span = program.functions[func.0].span;
+    let expected_panic = program.tests.iter().find(|test| test.func == func).filter(|test| test.attrs.should_panic);
     match it.call(func, None, &[], &[], span) {
         // The wrapper returns `Result<(), AssertError>`; `Err` is a failed assertion.
         Ok(Value::Variant(1, _)) => return Interpreted::Failed("the test returned an error".to_string(), span),
+        Ok(_) if expected_panic.is_some() => {
+            return Interpreted::Failed("expected the test to panic, but it passed".to_string(), span);
+        }
         Ok(_) => {}
         Err(interp::Unwind::Fault(f)) => {
             let message = f.message().to_string();
+            if matches!(f, Fault::Panic(..))
+                && let Some(test) = expected_panic
+            {
+                return match &test.attrs.should_panic_message {
+                    Some(wanted) if !message.contains(wanted) => {
+                        Interpreted::Failed(format!("expected panic message `{wanted}`, found `{message}`"), span)
+                    }
+                    _ => Interpreted::Passed,
+                };
+            }
             return match f {
                 // A skipped test's reason reads as what it needed ("calling the C function `getpid`"), without the
                 // compile-time rule that does not apply to an interpreted run.

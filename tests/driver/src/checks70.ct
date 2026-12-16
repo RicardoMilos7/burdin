@@ -1,0 +1,26 @@
+// SIMD's independent integer oracle and cross-target checks (issue #1343).
+use harness.{find_carrot, repo_root, run_command, which}
+
+/// Runs the SIMD package's portable black-box verification, including all ten example programs.
+fn check_simd(_args: &List<String>): i32 {
+    let root = repo_root()
+    let mut python = which("python3")
+    if python.is_empty() {
+        python = which("python")
+    }
+    if python.is_empty() {
+        eprintln("check_simd requires Python 3 for its independent integer oracle")
+        return 1
+    }
+    let result = run_command(
+        python.as_str(),
+        &List<String>.from(["-u".to_string(), format("{}/tests/check_simd.py", root)]),
+        root.as_str(),
+        &List<String>.from([format("CARROT={}", find_carrot(root.as_str()))]),
+        "",
+        1800,
+    )
+    print(result.stdout.as_str())
+    eprint(result.stderr.as_str())
+    result.code orelse 1
+}

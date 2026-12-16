@@ -1,0 +1,17 @@
+// Scalar version (widen before adding so bright pixels saturate instead of wrapping):
+// fn brighten(pixels: [u8; 8], amount: u8): [u8; 8] {
+//     let mut out = pixels
+//     for i in (0 as usize)..8 {
+//         out[i] = ((pixels[i] as u16 + amount as u16).min(255)) as u8
+//     }
+//     out
+// }
+
+use simd
+
+fn main() {
+    let pixels = simd.u8x8.from_array([0, 10, 100, 200, 230, 240, 250, 255])
+    let brighter = pixels.saturating_add(&simd.u8x8.splat(20))
+    assert(brighter == simd.u8x8.from_array([20, 30, 120, 220, 250, 255, 255, 255]))
+    println("brighter grayscale: {brighter:?}")
+}

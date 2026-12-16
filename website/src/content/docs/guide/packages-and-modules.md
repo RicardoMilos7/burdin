@@ -113,7 +113,7 @@ it move. An import the root needs only for itself is `priv use`, which is not re
 ## Official packages
 
 The compiler ships with several official packages: `json`, `toml`, `csv`, `yaml`, `xml`, `http`, `tls`, `regex`,
-`crypto`, `math`, `compress` (gzip, zlib, zstd, LZ4, Snappy, Brotli, xz, bzip2), `archive` (ZIP, tar, and
+`crypto`, `math`, [`simd`](/guide/simd/) (portable numeric vectors and masks), `compress` (gzip, zlib, zstd, LZ4, Snappy, Brotli, xz, bzip2), `archive` (ZIP, tar, and
 RAR), and the database drivers `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb` on the common `db`
 interface (see the [databases example](/examples/databases/)). You do not declare them in `carrot.toml`. A `use` line loads one:
 
@@ -148,7 +148,9 @@ $ carrot add colors --git https://example.com/colors.git --rev 4f6c0a7
 ```
 
 The command records the URL and selected reference in `carrot.toml`, resolves a commit, and writes that commit and a
-SHA-256 checksum to `carrot.lock`. Commit the lockfile with the manifest. A normal build keeps the lockfile current;
+SHA-256 checksum to `carrot.lock`. Commit the lockfile with the manifest. The checksum covers the package's source
+files, not its own top-level `carrot.lock`, the `.git` directory, or `target/`, so refreshing a package's lockfile
+does not change the checksum other lockfiles record for it. A normal build keeps the lockfile current;
 `--locked` makes a stale or missing lockfile an error without changing it. Git dependency tables may also include a
 SemVer `version` requirement to check that the package's declared version is compatible:
 

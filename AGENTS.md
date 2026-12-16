@@ -68,11 +68,13 @@ target/carrot_test_driver check_bindgen           check `carrot bindgen`: golden
 target/carrot_test_driver check_rust_interop      check Rust interop: the fixture crate's golden shim and module, layout checks, `[rust.crates]` builds, and E0264 (needs cargo)
 target/carrot_test_driver check_new               check `carrot new`: the generated package, refusals, invalid names, and the command line
 target/carrot_test_driver check_packages          check `carrot add` and `carrot.lock`: path and git dependencies, golden files, `--locked`, checksums
+target/carrot_test_driver check_lockfiles         check every committed carrot.lock under packages/, tests/, and benches/ is current
 target/carrot_test_driver check_features          check dependency tables, features, and targets: selection, unification, dev-dependencies, `cfg` tables, the generated `features` module, and the potential-graph lockfile
 target/carrot_test_driver check_json              check the `json` official package: the tests/json fixtures, the implicit `use json` load, and its official pin
 target/carrot_test_driver check_toml              check the `toml` official package: the tests/toml fixtures, the implicit `use toml` load, and its official pin
 target/carrot_test_driver check_crypto            check the `crypto` official package: known-answer vectors, error messages, the implicit `use crypto` load, and its official pin
 target/carrot_test_driver check_math              check the `math` official package: known-answer fixtures (tests/math), the runner, the implicit `use math` load, and its official pin
+target/carrot_test_driver check_simd              check portable SIMD: integer oracle, IEEE edges, debug/release/interpreter, six targets, official pin, ten examples
 target/carrot_test_driver check_bignum            check the `bignum` official package: known-answer fixtures (tests/bignum), the runner, the implicit `use bignum` load, and its official pin
 target/carrot_test_driver check_encoding          check std's encodings: the tests/encoding fixtures (RFC 4648, base58, percent sets, errors) and random vectors against Python
 target/carrot_test_driver check_compress          check the `compress` official package: reference vectors and checksums (tests/compress), round trips read by reference decoders, the implicit `use compress` load, and its official pin

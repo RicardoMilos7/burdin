@@ -12,6 +12,8 @@ workflow. Process rules live in `AGENTS.md`; behavior lives in `tests/` and `spe
 
 ## Sources of truth, in this order
 
+The portable SIMD package is specified in [`spec/simd.md`](spec/simd.md) (SIMD1–SIMD5).
+
 The files in this repository are the only maintained copies. Documents hosted on claude.ai are historical: they are
 not updated and may disagree with the repository.
 
@@ -174,6 +176,7 @@ target/carrot_test_driver check_bindgen           check `carrot bindgen`: golden
 target/carrot_test_driver check_rust_interop      check Rust interop: the fixture crate's golden shim and module, layout checks, `[rust.crates]` builds, and E0264 (needs cargo)
 target/carrot_test_driver check_new               check `carrot new`: the generated package, refusals, invalid names, and the command line
 target/carrot_test_driver check_packages          check `carrot add` and `carrot.lock`: path and git dependencies, golden files, `--locked`, checksums
+target/carrot_test_driver check_lockfiles         check every committed carrot.lock under packages/, tests/, and benches/ is current
 target/carrot_test_driver check_workspace         check workspaces: members, default members, excludes, the selection flags, inherited
                                          fields, and one lockfile at the root
 target/carrot_test_driver check_features          check dependency tables, features, and targets: selection, unification, dev-dependencies, `cfg` tables, the generated `features` module, and the potential-graph lockfile
