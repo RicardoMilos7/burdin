@@ -47,8 +47,8 @@ fn child_main(args: &List<String>): Result<()> {
             io.write_file(args[2].as_str(), "done")?
         }
         "settings" => {
-            assert(fs.exists("cwd-marker"))
-            assert(env.get("CARROT_SUBPROCESS_REMOVED").is_none())
+            assert(fs.exists("cwd-marker"), "settings: cwd-marker missing")
+            assert(env.get("CARROT_SUBPROCESS_REMOVED").is_none(), "settings: removed env still present")
             print(env.get("CARROT_SUBPROCESS_FIXTURE").unwrap())
         }
         "fill" => {
@@ -62,7 +62,7 @@ fn child_main(args: &List<String>): Result<()> {
             let path = args[2].as_str()
             let start = time.Instant.now()
             while !fs.exists(path) {
-                assert(start.elapsed().as_nanos() < LIMIT.as_nanos())
+                assert(start.elapsed().as_nanos() < LIMIT.as_nanos(), "gate: timed out waiting for file")
                 time.sleep(Duration.from_millis(5))
             }
             print("ready")
@@ -81,10 +81,10 @@ fn child_main(args: &List<String>): Result<()> {
             time.sleep(Duration.from_secs(15))
         }
         "terminal" => {
-            assert(io.stdout().is_terminal())
+            assert(io.stdout().is_terminal(), "terminal: stdout is not a terminal")
             let mut bytes = List<u8>.new()
             io.stdin().read(&mut bytes, 128)?
-            assert(String.from_utf8_lossy(bytes.as_slice()).contains("hello"))
+            assert(String.from_utf8_lossy(bytes.as_slice()).contains("hello"), "terminal: missing hello input")
             println("terminal received input")
         }
         _ => panic("unknown fixture"),
@@ -119,7 +119,7 @@ fn redirections(): Result<()> {
     settings.cwd("child-work")
     settings.stdout(Stdio.File(String.from("result.txt")))
     let mut child = settings.spawn()?
-    assert(child.wait()?.success())
+    assert(child.wait()?.success(), "redirections: settings child failed")
     assert_eq(io.read_to_string("result.txt")?, String.from("fixture"))
 
     let mut copy = fixture("copy")
@@ -223,8 +223,8 @@ fn pipe_inheritance(): Result<()> {
     {
         let _writer = owner.stdin().unwrap()
     }
-    assert(peer.wait_timeout(LIMIT)?.success())
-    assert(owner.wait()?.success())
+    assert(peer.wait_timeout(LIMIT)?.success(), "pipe_inheritance: peer failed")
+    assert(owner.wait()?.success(), "pipe_inheritance: owner failed")
     Result.Ok(())
 }
 
@@ -249,7 +249,7 @@ fn windows_inheritance(): Result<()> {
         let code = unsafe { GetLastError() }
         assert(unsafe { CloseHandle(reader) } != 0)
         io.write_file("handle-inheritance-done", "")?
-        assert(child.wait()?.success())
+        assert(child.wait()?.success(), "windows_inheritance: gate child failed")
         assert(!has_writer && (code == 109 || code == 233), "an unrelated Windows child inherited the pipe writer")
     }
     Result.Ok(())
