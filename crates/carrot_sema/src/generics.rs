@@ -14,7 +14,6 @@ use crate::globals::{Globals, adt_key};
 use carrot_diag::{Code, Diagnostics, Span};
 use carrot_syntax::ast;
 use carrot_tir::{self as tir, AnyRef, FnKind, FnSig, FuncId, ParamSig, Signature, Ty};
-use std::rc::Rc;
 
 /// A requirement on a type parameter: a built-in interface, a user interface, or an `Fn`-family closure bound.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -482,7 +481,7 @@ impl Globals {
             }
             Ty::Tuple(ts) => 1 + ts.iter().map(|t| self.ty_depth_with(t, adt_memo, sig_memo)).max().unwrap_or(0),
             Ty::Fn { sig, .. } => {
-                let key = Rc::as_ptr(sig) as usize;
+                let key = std::sync::Arc::as_ptr(sig) as usize;
                 if let Some(&cached) = sig_memo.get(&key) {
                     return cached;
                 }
@@ -631,7 +630,7 @@ impl Globals {
             Ty::Heap(t, a) => Ty::Heap(go(t), self.subst_alloc(a, env)),
             Ty::CPtr(t) => Ty::CPtr(go(t)),
             Ty::Fn { sig, kind, borrowed, send } => Ty::Fn {
-                sig: Rc::new(FnSig {
+                sig: std::sync::Arc::new(FnSig {
                     params: sig.params.iter().map(|t| self.subst_ty(t, env)).collect(),
                     ret: Box::new(self.subst_ty(&sig.ret, env)),
                 }),
@@ -1730,7 +1729,7 @@ pub(crate) fn projection_owner(subject: &Ty, params: &[&str]) -> Option<usize> {
 }
 
 pub(crate) fn param_ty(name: &str) -> Ty {
-    Ty::Param(Rc::from(name))
+    Ty::Param(std::sync::Arc::from(name))
 }
 
 /// The typed-tree capability of a written closure type or bound.
@@ -1778,7 +1777,7 @@ mod tests {
 
     fn closure_ty(kind: FnKind, ret: Ty) -> Ty {
         Ty::Fn {
-            sig: Rc::new(FnSig { params: vec![i32_()], ret: Box::new(ret) }),
+            sig: std::sync::Arc::new(FnSig { params: vec![i32_()], ret: Box::new(ret) }),
             kind,
             borrowed: false,
             send: tir::FnSend::unknown(),
@@ -1891,8 +1890,8 @@ mod tests {
     #[test]
     fn struct_and_enum_instances_unify_through_their_template() {
         let mut g = Globals::default();
-        let pattern = Ty::Struct(AdtRef { id: 0, name: Rc::from("Pair<T>"), second_class: false });
-        let actual = Ty::Struct(AdtRef { id: 1, name: Rc::from("Pair<i32>"), second_class: false });
+        let pattern = Ty::Struct(AdtRef { id: 0, name: std::sync::Arc::from("Pair<T>"), second_class: false });
+        let actual = Ty::Struct(AdtRef { id: 1, name: std::sync::Arc::from("Pair<i32>"), second_class: false });
         g.adt_origin.insert((false, 0), (7, vec![param("T")]));
         g.adt_origin.insert((false, 1), (7, vec![i32_()]));
         let mut out = Vec::new();
@@ -1900,14 +1899,14 @@ mod tests {
         assert_eq!(out, vec![("T".to_string(), i32_())]);
 
         // A different template never unifies, even when both sides are structs.
-        let other = Ty::Struct(AdtRef { id: 2, name: Rc::from("Other<i32>"), second_class: false });
+        let other = Ty::Struct(AdtRef { id: 2, name: std::sync::Arc::from("Other<i32>"), second_class: false });
         g.adt_origin.insert((false, 2), (8, vec![i32_()]));
         let mut out = Vec::new();
         g.unify(&pattern, &other, &mut out);
         assert!(out.is_empty());
 
-        let enum_pattern = Ty::Enum(AdtRef { id: 0, name: Rc::from("Opt<T>"), second_class: false });
-        let enum_actual = Ty::Enum(AdtRef { id: 1, name: Rc::from("Opt<bool>"), second_class: false });
+        let enum_pattern = Ty::Enum(AdtRef { id: 0, name: std::sync::Arc::from("Opt<T>"), second_class: false });
+        let enum_actual = Ty::Enum(AdtRef { id: 1, name: std::sync::Arc::from("Opt<bool>"), second_class: false });
         g.adt_origin.insert((true, 0), (9, vec![param("T")]));
         g.adt_origin.insert((true, 1), (9, vec![bool_()]));
         let mut out = Vec::new();
@@ -1950,7 +1949,7 @@ mod tests {
         assert!(!g.ty_has_param(&option_i32));
         assert!(!g.ty_has_param(&Ty::Str));
 
-        let instance = Ty::Struct(AdtRef { id: 0, name: Rc::from("Box<T>"), second_class: false });
+        let instance = Ty::Struct(AdtRef { id: 0, name: std::sync::Arc::from("Box<T>"), second_class: false });
         g.adt_origin.insert((false, 0), (7, vec![param("T")]));
         assert!(g.ty_has_param(&instance));
         g.adt_origin.insert((false, 0), (7, vec![i32_()]));
@@ -1973,7 +1972,7 @@ mod tests {
         for expected in 1..=10 {
             let id = expected + 100;
             g.adt_origin.insert((false, id), (7, vec![cur]));
-            cur = Ty::Struct(AdtRef { id, name: Rc::from("W"), second_class: false });
+            cur = Ty::Struct(AdtRef { id, name: std::sync::Arc::from("W"), second_class: false });
             assert_eq!(g.ty_depth(&cur), expected);
         }
         assert_eq!(g.max_type_depth(&[i32_(), cur.clone()]), 10);
@@ -1989,9 +1988,9 @@ mod tests {
         let projection = Ty::Projection {
             self_ty: Box::new(param("T")),
             iface: 0,
-            iface_name: Rc::from("Container"),
+            iface_name: std::sync::Arc::from("Container"),
             args: Vec::new(),
-            name: Rc::from("Item"),
+            name: std::sync::Arc::from("Item"),
         };
         assert!(g.ty_has_param(&projection), "a projection belongs to symbolic code");
         assert!(!projection.is_second_class(), "a projection is opaque, not a view");
@@ -2119,16 +2118,16 @@ mod tests {
         let item = Ty::Projection {
             self_ty: Box::new(param("T")),
             iface: 0,
-            iface_name: Rc::from("Container"),
+            iface_name: std::sync::Arc::from("Container"),
             args: Vec::new(),
-            name: Rc::from("Item"),
+            name: std::sync::Arc::from("Item"),
         };
         let other = Ty::Projection {
             self_ty: Box::new(param("T")),
             iface: 0,
-            iface_name: Rc::from("Container"),
+            iface_name: std::sync::Arc::from("Container"),
             args: Vec::new(),
-            name: Rc::from("Other"),
+            name: std::sync::Arc::from("Other"),
         };
         let env: &[(String, Vec<Bound>)] =
             &[("T".to_string(), vec![Bound::Projected(item.clone(), Box::new(Bound::Ord))])];

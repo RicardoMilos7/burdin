@@ -57,28 +57,34 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// Generates every capture-record destructor: it drops the moved-in captures and frees the record. A closure
     /// with no dropped captures still frees the record.
     pub(super) fn define_closure_drops(&mut self, reached: &[bool]) -> GenResult<()> {
-        let program = self.program;
-        for (i, clos) in program.closures.iter().enumerate() {
-            let value = self.closure_drops[i];
-            if !reached[i] {
+        for i in 0..self.program.closures.len() {
+            if reached[i] {
+                self.define_closure_drop(i)?;
+            } else {
                 // Nothing emitted creates the closure, so nothing names its destructor.
-                self.dead_function(value)?;
-                continue;
+                self.dead_function(self.closure_drops[i])?;
             }
-            self.start_glue(value)?;
-            let env = value.get_nth_param(0).expect("the destructor takes a record").into_pointer_value();
-            let env_ty = self.closure_env_ty(clos);
-            for (k, c) in clos.captures.iter().enumerate() {
-                if c.mode != CaptureMode::Move || !self.needs_drop(&c.ty) || self.llvm_ty(&c.ty).is_none() {
-                    continue;
-                }
-                let field = self.builder.build_struct_gep(env_ty, env, k as u32, "").map_err(llvm_err)?;
-                self.drop_value(field, &c.ty)?;
-            }
-            self.builder.build_call(self.rt.free, &[env.into()], "").map_err(llvm_err)?;
-            self.finish_glue()?;
         }
         Ok(())
+    }
+
+    /// Generates the capture-record destructor of closure `i`.
+    pub(super) fn define_closure_drop(&mut self, i: usize) -> GenResult<()> {
+        let program = self.program;
+        let clos = &program.closures[i];
+        let value = self.closure_drops[i];
+        self.start_glue(value)?;
+        let env = value.get_nth_param(0).expect("the destructor takes a record").into_pointer_value();
+        let env_ty = self.closure_env_ty(clos);
+        for (k, c) in clos.captures.iter().enumerate() {
+            if c.mode != CaptureMode::Move || !self.needs_drop(&c.ty) || self.llvm_ty(&c.ty).is_none() {
+                continue;
+            }
+            let field = self.builder.build_struct_gep(env_ty, env, k as u32, "").map_err(llvm_err)?;
+            self.drop_value(field, &c.ty)?;
+        }
+        self.builder.build_call(self.rt.free, &[env.into()], "").map_err(llvm_err)?;
+        self.finish_glue()
     }
 
     /// Generates one closure body. The body's capture locals read from the record; a `FnOnce` body owns the
@@ -111,12 +117,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.flags.clear();
         self.dead_locals.clear();
         self.bounds_facts.clear();
-        for moved in &clos.func.moved {
+        for moved in &clos.func.memory.moved {
             if moved.always_dead {
                 self.dead_locals.insert(moved.local);
             }
         }
-        for moved in &clos.func.moved {
+        for moved in &clos.func.memory.moved {
             if self.dead_locals.contains(&moved.local) {
                 continue;
             }

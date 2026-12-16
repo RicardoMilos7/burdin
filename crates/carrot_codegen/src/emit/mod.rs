@@ -17,13 +17,14 @@ mod frames;
 mod function;
 mod glue;
 mod iterate;
-mod library_code;
+pub(crate) mod library_code;
 mod locals;
 mod ops;
 mod panics;
+mod partition;
 mod pattern;
 mod place;
-mod reach;
+pub(crate) mod reach;
 mod scope;
 mod scripts;
 mod slices;
@@ -60,7 +61,7 @@ enum Mode {
 }
 
 /// Which glue function a pending declaration stands for.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Glue {
     Drop,
     Clone,
@@ -186,6 +187,13 @@ pub(crate) struct Codegen<'ctx, 'a> {
     /// Drop and clone glue functions generated so far: the kind, the structural key that decides sharing, the
     /// representative type its body is generated for, and the function.
     glue: Vec<(Glue, String, Ty, FunctionValue<'ctx>)>,
+    /// The glue already declared, by kind and structural key: finding one is a lookup, not a scan (issue #1483).
+    glue_index: HashMap<(Glue, String), FunctionValue<'ctx>>,
+    /// The structural key of each type a drop (`true`) or clone (`false`) glue was asked for. A key walks the type's
+    /// variants, so a wide enum that every variant's payload drops would otherwise cost the square of its width.
+    glue_keys: std::cell::RefCell<HashMap<(bool, Ty), String>>,
+    /// The LLVM layout of each enum, by id, made once: it is the widest of the variants' layouts (issue #1483).
+    enum_tys: std::cell::RefCell<HashMap<usize, inkwell::types::StructType<'ctx>>>,
     pending_glue: Vec<(Glue, Ty, FunctionValue<'ctx>)>,
     /// Set while generating a glue body; restored when the body is done.
     context: Option<SavedContext<'ctx, 'a>>,
@@ -238,6 +246,8 @@ pub(crate) struct Codegen<'ctx, 'a> {
     /// The opaque inline-asm call `black_box` passes a value's stack slot through (`spec/bench.md`, BN9), created
     /// on first use.
     blackbox_asm: Option<PointerValue<'ctx>>,
+    /// When the program is lowered one codegen unit at a time (`partition.rs`): the split, and this unit's index.
+    pub(crate) partition: Option<(&'a crate::partition::Plan, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -348,6 +358,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             vtables: vec![None; program.any_vtables.len()],
             str_literals: HashMap::new(),
             glue: Vec::new(),
+            glue_index: HashMap::new(),
+            glue_keys: Default::default(),
+            enum_tys: Default::default(),
             pending_glue: Vec::new(),
             context: None,
             function: None,
@@ -374,6 +387,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             return_env: None,
             return_consume: None,
             blackbox_asm: None,
+            partition: None,
         })
     }
 

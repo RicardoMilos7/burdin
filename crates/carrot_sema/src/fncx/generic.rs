@@ -7,7 +7,6 @@ use carrot_diag::{Code, Span};
 use carrot_syntax::ast;
 use carrot_tir::place::{is_place_expr, place_root};
 use carrot_tir::{self as tir, Builtin, FnKind, IntTy, Method, ParamSig, Ty};
-use std::rc::Rc;
 
 impl FnCx<'_> {
     /// Checks that an instance's type arguments do not nest past `MAX_TYPE_DEPTH`. Reports `E0181` at `span` and
@@ -1548,7 +1547,7 @@ fn generic_hint(
         })
     {
         return Some(Ty::Fn {
-            sig: Rc::new(globals.bound_fn_sig(index, bindings)),
+            sig: std::sync::Arc::new(globals.bound_fn_sig(index, bindings)),
             kind,
             borrowed: kind != FnKind::FnOnce,
             send: tir::FnSend::unknown(),
@@ -1748,7 +1747,7 @@ mod tests {
 
     fn fn_ty(params: Vec<Ty>, ret: Ty) -> Ty {
         Ty::Fn {
-            sig: Rc::new(FnSig { params, ret: Box::new(ret) }),
+            sig: std::sync::Arc::new(FnSig { params, ret: Box::new(ret) }),
             kind: FnKind::Fn,
             borrowed: true,
             send: tir::FnSend::unknown(),

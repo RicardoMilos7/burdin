@@ -491,9 +491,11 @@ crate::codec_struct!(Function {
     body_checked,
     memory_checked,
     no_const_conds,
-    code
+    code,
+    memory
 });
-crate::codec_struct!(Code { locals, body, moved, debug_kills, events });
+crate::codec_struct!(MemoryFacts { moved, debug_kills, events });
+crate::codec_struct!(Code { locals, body });
 crate::codec_struct!(DebugKill { local, span });
 crate::codec_struct!(MovedPlace { local, path, always_dead });
 crate::codec_enum!(LocalKind {

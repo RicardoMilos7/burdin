@@ -31,6 +31,7 @@
 mod cache;
 mod emit;
 mod legalize;
+mod partition;
 mod platform;
 mod profrt;
 mod runtime;
@@ -39,7 +40,6 @@ mod taskrt;
 
 use carrot_diag::SourceMap;
 use carrot_tir::Program;
-use emit::Codegen;
 use inkwell::OptimizationLevel;
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::context::Context;
@@ -346,6 +346,14 @@ fn target_machine(level: OptLevel) -> Result<TargetMachine, String> {
         .ok_or_else(|| format!("LLVM cannot create a target machine for {}", triple.as_str().to_string_lossy()))
 }
 
+/// Whether the generated LLVM IR is run through LLVM's verifier before it is optimized: always in a compiler built
+/// with debug assertions (the `dev` and `ci` profiles, so every test run checks it), and on request with
+/// `CARROT_VERIFY_IR=1` otherwise. The verifier walks the whole module and every codegen unit, which a release
+/// compiler does not pay for on every build (issue #1483).
+pub fn verify_ir() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("CARROT_VERIFY_IR").is_some_and(|v| v != "0")
+}
+
 /// The number of threads `jobs` asks for: itself, or the machine's parallelism for 0.
 pub fn resolve_jobs(jobs: usize) -> usize {
     if jobs > 0 { jobs } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) }
@@ -397,6 +405,10 @@ pub fn emit_object_timed(
     let machine = target_machine(opts.opt_level)?;
     let triple = target_triple()?;
 
+    if let Some(plan) = partition::plan(program, opts) {
+        return partition::emit(program, sources, module_name, object, opts, &plan);
+    }
+
     let context = Context::create();
     let module = context.create_module(module_name);
     module.set_triple(&triple);
@@ -409,27 +421,7 @@ pub fn emit_object_timed(
         });
         emit::DebugInfo::new(&module, opts.opt_level.optimized(), first)
     });
-    let mut cg = Codegen::new(
-        &context,
-        &module,
-        &machine,
-        program,
-        sources,
-        emit::ProfileFlags {
-            debug_assertions: opts.debug_assertions,
-            optimized: opts.opt_level.optimized(),
-            overflow_checks: opts.overflow_checks,
-            packages: opts.package_flags.clone(),
-            library: opts.library,
-            profile_alloc: opts.profile_alloc,
-            library_code: opts.library_code,
-        },
-        debug,
-    )?;
-    cg.library_functions = opts.library_functions.clone();
-    cg.import_library = opts.opt_level.optimized();
-    cg.undefined_checks = opts.sanitize.undefined;
-    cg.sanitized = opts.sanitize.needs_runtime();
+    let mut cg = new_codegen(&context, &module, &machine, program, sources, opts, debug)?;
     if opts.profile_cpu && !opts.library {
         let triple_str = triple.as_str().to_string_lossy();
         profrt::link(&context, &module, &triple_str)?;
@@ -473,20 +465,10 @@ pub fn emit_object_timed(
     if let Some(path) = &opts.pgo_ir {
         module.print_to_file(path).map_err(|e| e.to_string())?;
     }
-    module.verify().map_err(|e| format!("LLVM module verification failed:\n{}", e.to_string_lossy()))?;
-    // The runtime and the glue are generated whole, and most programs use a small part of them: what nothing
-    // reaches goes before the backend spends time on it, in both profiles.
-    // In the libraries' archive, code after a `return` another platform's branch folded to goes first: it can be all
-    // that names a C function this platform does not have, which the linker would look for (`spec/ctlib.md`, CL15).
-    // Without optimization nothing else may change: `simplifycfg` turns branches into values that stay in the frame,
-    // and a recursive function then needs far more stack than the same one compiled with the program.
-    let cleanup = match opts.library_code {
-        // What an optimized object imports stays until the inliner has seen it.
-        LibraryCode::Build { .. } if cg.import_library => "function(simplifycfg),globaldce",
-        LibraryCode::Build { .. } => "function(unreachableblockelim),elim-avail-extern,globaldce",
-        _ if cg.import_library => "globaldce",
-        _ => "elim-avail-extern,globaldce",
-    };
+    if verify_ir() {
+        module.verify().map_err(|e| format!("LLVM module verification failed:\n{}", e.to_string_lossy()))?;
+    }
+    let cleanup = cleanup_passes(opts.library_code, cg.import_library);
     module
         .run_passes(cleanup, &machine, inkwell::passes::PassBuilderOptions::create())
         .map_err(|e| e.to_string_lossy().to_string())?;
@@ -544,6 +526,58 @@ pub fn emit_object_timed(
     emitted.objects = emit_single(&module, &machine, opts, object, cache, cache_key.as_ref())?;
     emitted.unit_times = vec![started.elapsed()];
     Ok(emitted)
+}
+
+/// The code generator for `program` in `module`, set up as `opts` asks.
+fn new_codegen<'ctx, 'a>(
+    context: &'ctx Context,
+    module: &'a inkwell::module::Module<'ctx>,
+    machine: &TargetMachine,
+    program: &'a Program,
+    sources: &'a SourceMap,
+    opts: &Options,
+    debug: Option<emit::DebugInfo<'ctx>>,
+) -> Result<emit::Codegen<'ctx, 'a>, String> {
+    let mut cg = emit::Codegen::new(
+        context,
+        module,
+        machine,
+        program,
+        sources,
+        emit::ProfileFlags {
+            debug_assertions: opts.debug_assertions,
+            optimized: opts.opt_level.optimized(),
+            overflow_checks: opts.overflow_checks,
+            packages: opts.package_flags.clone(),
+            library: opts.library,
+            profile_alloc: opts.profile_alloc,
+            library_code: opts.library_code,
+        },
+        debug,
+    )?;
+    cg.library_functions = opts.library_functions.clone();
+    cg.import_library = opts.opt_level.optimized();
+    cg.undefined_checks = opts.sanitize.undefined;
+    cg.sanitized = opts.sanitize.needs_runtime();
+    Ok(cg)
+}
+
+/// The passes that run on a lowered module before it is split or optimized.
+///
+/// The runtime and the glue are generated whole, and most programs use a small part of them: what nothing reaches
+/// goes before the backend spends time on it, in both profiles. In the libraries' archive, code after a `return`
+/// another platform's branch folded to goes first: it can be all that names a C function this platform does not have,
+/// which the linker would look for (`spec/ctlib.md`, CL15). Without optimization nothing else may change:
+/// `simplifycfg` turns branches into values that stay in the frame, and a recursive function then needs far more stack
+/// than the same one compiled with the program.
+fn cleanup_passes(library_code: LibraryCode, import_library: bool) -> &'static str {
+    match library_code {
+        // What an optimized object imports stays until the inliner has seen it.
+        LibraryCode::Build { .. } if import_library => "function(simplifycfg),globaldce",
+        LibraryCode::Build { .. } => "function(unreachableblockelim),elim-avail-extern,globaldce",
+        _ if import_library => "globaldce",
+        _ => "elim-avail-extern,globaldce",
+    }
 }
 
 /// Optimizes the whole module of an unsplit program and writes its one object file (and the artifacts that ask for

@@ -549,9 +549,11 @@ impl Db {
         let id = FileId(slot as u32);
         let text = file.text.clone();
         let path = file.path.clone();
-        let old = file.parsed.clone();
+        // Taken, not copied: when nothing else holds the old tree, the body reparse changes it in place. Either way
+        // the slot gets a new tree below.
+        let old = self.files[slot].parsed.take();
         if let Some(old) = old
-            && let Some(ast) = reparse::reparse_body(id, &old, &text)
+            && let Some(ast) = reparse::reparse_body(id, old, &text)
         {
             self.counters.body_reparses += 1;
             self.last.bodies_reparsed.push(path);
@@ -658,7 +660,7 @@ impl Db {
         // Move what the cache remembers to the new texts first, so it is consistent whatever happens next.
         let edits = self.pending_edits();
         self.check_cache.apply_edits(&edits, &self.sources);
-        self.memory.apply_edits(&edits, &self.sources);
+        self.memory.apply_edits(&edits);
 
         let parse_start = std::time::Instant::now();
         let parsed = self.parse_all()?;
@@ -735,7 +737,7 @@ impl Db {
         // The memory checks run even when type checking failed, to report every error in the program.
         let memory_start = std::time::Instant::now();
         let mut memory = Diagnostics::default();
-        self.memory.check(&mut program, &mut memory, &mut self.last);
+        self.memory.check(&mut program, self.check_cache.body_keys(), &mut memory, &mut self.last);
         self.last.timings.memory_checks = memory_start.elapsed();
         self.counters.memory_checked += self.last.memory_checked.len();
         self.counters.memory_reused += self.last.memory_reused;
@@ -881,7 +883,7 @@ impl Libraries {
         ) else {
             return Err("the package does not check as a library".to_string());
         };
-        crate::memory::MemoryCache::default().check(&mut program, &mut diags, &mut RevisionStats::default());
+        carrot_check::check(&mut program, &mut diags);
         if !diags.has_errors() {
             let options = carrot_interp::Options { every_const: true, ..const_options(&self.options) };
             carrot_interp::evaluate(&mut program, options, &mut diags);

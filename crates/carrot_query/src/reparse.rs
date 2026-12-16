@@ -14,8 +14,9 @@ use carrot_syntax::ast::{self, FnDecl, Item};
 use carrot_syntax::spans::map_spans;
 
 /// The syntax tree of `new_text`, built from `old` when the edit is local to one function body; `None` when the
-/// file has to be parsed in full.
-pub(crate) fn reparse_body(file: FileId, old: &Parsed, new_text: &str) -> Option<ast::File> {
+/// file has to be parsed in full. The old tree is changed in place when nothing else holds it, and copied otherwise
+/// (issue #1482: a keystroke does not copy the whole file's tree).
+pub(crate) fn reparse_body(file: FileId, old: std::rc::Rc<Parsed>, new_text: &str) -> Option<ast::File> {
     if !old.diags.is_empty() {
         return None;
     }
@@ -31,7 +32,10 @@ pub(crate) fn reparse_body(file: FileId, old: &Parsed, new_text: &str) -> Option
     }
     let block = carrot_syntax::parse_block_range(file, new_text, body.lo as usize, new_hi)?;
 
-    let mut ast = old.ast.clone();
+    let mut ast = match std::rc::Rc::try_unwrap(old) {
+        Ok(old) => old.ast,
+        Err(old) => old.ast.clone(),
+    };
     {
         let owners = fns_with_body(&mut ast, body);
         if owners.len() != 1 || owners[0].name.name == "main" {

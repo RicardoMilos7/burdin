@@ -257,7 +257,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let location = db.builder.create_debug_location(self.cx, line, column, body_scope, None);
         db.fn_location = Some(location);
         db.vars = var_of;
-        db.kills = f.debug_kills.iter().map(|k| (k.local, k.span)).collect();
+        db.kills = f.memory.debug_kills.iter().map(|k| (k.local, k.span)).collect();
     }
 
     /// The debug variable of local `id`, when debug information is on and the local has storage.

@@ -34,7 +34,7 @@ the compiler already computed.
 | --- | --- | --- |
 | `parse(file)` | the file's text | the syntax tree and its syntax diagnostics |
 | `type_check(item)` | the item's identity, the text of its declaration span, the declaration fingerprint, the pass chain | the typed function or constant, its diagnostics, its closures, its instantiation requests, and the registry changes it made |
-| memory checks | none: the whole program | the return origins, moves, and borrow diagnostics |
+| memory checks of a body | the body cache entry it came from, the program fingerprint, the summaries of its callees | its return-origin summaries pass by pass, its moves and ownership events, and its diagnostics |
 | compile-time evaluation | none: the whole program | the evaluated program |
 | `diagnostics()` | every file | every diagnostic, in the order the batch compiler reports them |
 
@@ -46,13 +46,32 @@ change it, and an edit to a signature, a type, an interface, an impl, an import,
 A body that is replayed contributes its diagnostics, closures, instantiation requests, and registry changes to the
 new run, with its spans moved to their new positions.
 
-**QL3. What is not incremental.** Two whole-program passes run on every analysis: the memory checks
-(`carrot_check`) and compile-time evaluation (`carrot_interp`). The return-origin inference is a fixpoint over all
-signatures, and the move and borrow checks read the whole program's signatures; compile-time evaluation rewrites the
-program. Both are measured by the benchmark (`QL9`), and both are cheap next to a cold analysis on the packages the
-tests use. Neither repeats the work for a library (`spec/ctlib.md`, CL11): its bodies passed the memory checks when it was
-checked, and a constant of `std` or an official package is evaluated only when an evaluation reads it, unless the
-caller sets `Options::every_const`, as the driver does for a command that generates code. The step that makes them per function is a later refinement, not a hidden behavior.
+**QL3. The memory checks, and what is not incremental.** The memory checks (`carrot_check`) are memoized per body
+(issue #1482). Every function and closure of a checked program comes from one entry of the body cache, and the cache
+gives the program a fingerprint of everything but its bodies: the declaration fingerprint and the pass chain at the
+start and the end of the last pass, which cover the generic instances, the concrete types behind `impl Interface`
+returns, and the registries the bodies filled (`carrot_sema::BodyKeys`). The memo keeps what the checks found in each
+body under the entry it came from, and drops it all when the fingerprint changes. A body that comes from the same entry
+in a program with the same fingerprint reads the same code and the same signatures and types; what can still differ
+is the return-origin summary of a function it calls, because a changed body changes its own summary. So:
+
+- the return-origin fixpoint replays, pass by pass, the summaries a function had before when it and every checked
+  function it reaches are unchanged, and computes the rest (which gives the fixpoint of a full run, whatever order the
+  summaries settle in);
+- a body keeps its return-origin, move, and borrow results when every function it calls ended with the summary it
+  had before, and is checked again otherwise.
+
+The kept results hold spans, which move with the text as the body cache's do; an edit that touches one drops it. A
+program checked without the body cache (one with syntax errors, or the driver's `Options::no_cache`) is checked in
+full. `crates/carrot_query/tests/incremental.rs` shows a body edit checking that body alone, a changed summary
+checking an unchanged caller again, and a kept error moving with its function; the equivalence test (QL4) compares
+every step with a fresh database.
+
+Compile-time evaluation (`carrot_interp`) is a whole-program pass on every analysis: it rewrites the program. It is
+measured by the benchmark (`QL9`), and it is cheap next to a cold analysis on the packages the tests use. It does not
+repeat the work for a library (`spec/ctlib.md`, CL11): a constant of `std` or an official package is evaluated only
+when an evaluation reads it, unless the caller sets `Options::every_const`, as the driver does for a command that
+generates code. Neither do the memory checks: a library's bodies passed them when it was checked.
 
 The other documented limit: a declaration edit rechecks every body, because type and function ids are baked into the
 typed tree. A body edit rechecks one body.

@@ -39,20 +39,21 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             self.builder.build_store(slot, value).map_err(llvm_err)?;
         }
         let thunk = self.blocking_thunk(id)?;
-        let shim = self.module.get_function("carrot.std.reactor.offload_blocking").ok_or(
-            "a `blocking` extern needs the standard library's `offload_blocking` function (`spec/io.md`, IO4)",
-        )?;
+        // By its place in the program, not its symbol: a codegen unit may name it with the build's prefix
+        // (`partition.rs`).
+        let (shim, by_ref) = self
+            .program
+            .functions
+            .made()
+            .find(|(_, f)| f.name == "std.reactor.offload_blocking")
+            .map(|(i, f)| (self.functions[i], f.params.iter().map(|p| f.locals[p.0].by_ref).collect::<Vec<_>>()))
+            .ok_or(
+                "a `blocking` extern needs the standard library's `offload_blocking` function (`spec/io.md`, IO4)",
+            )?;
         let thunk_ptr = thunk.as_global_value().as_pointer_value();
         // The shim takes its two pointers the way its signature says: by value, or, for a parameter passed by address
         // (an edition 2027 by-value `Copy` parameter is read-only internally, `spec/reference-parameters.md` BP14),
         // through a slot that holds the pointer.
-        let by_ref = self
-            .program
-            .functions
-            .iter()
-            .find(|f| f.name == "std.reactor.offload_blocking")
-            .map(|f| f.params.iter().map(|p| f.locals[p.0].by_ref).collect::<Vec<_>>())
-            .unwrap_or_default();
         let mut shim_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
         for (i, value) in [thunk_ptr, env].into_iter().enumerate() {
             if by_ref.get(i).copied().unwrap_or(false) {

@@ -1,0 +1,657 @@
+//! Progress bars, spinners, and multi-bar displays that redraw without blocking tasks (issue #562).
+
+use std.atomic.AtomicBool
+use std.sync.{Mutex, Shared}
+use std.task
+use std.time.{Duration, sleep}
+
+use terminal.terminal_width
+
+priv fn esc(): char {
+    (27 as u32).to_char().unwrap()
+}
+
+priv fn clear_prefix(): String {
+    let mut out = String.new()
+    out.push('\r')
+    out.push(esc())
+    out.push_str("[2K")
+    out
+}
+
+priv fn repeat(text: str, count: usize): String {
+    let mut out = String.with_capacity(text.len() * count)
+    let mut i: usize = 0
+    while i < count {
+        out.push_str(text)
+        i = i + 1
+    }
+    out
+}
+
+priv struct BarState {
+    total: u64,
+    position: u64,
+    label: String,
+    width: usize,
+}
+
+/// A single-line progress bar. `render` produces the line without touching the terminal; `draw` clears and redraws
+/// it in place on standard error; `start` redraws from a background task at a fixed interval. Clones share state.
+///
+/// ```
+/// use console.ProgressBar
+/// let bar = ProgressBar.new(10, "Downloading")
+/// bar.set_position(5)
+/// assert(bar.render().contains(" 50%"))
+/// assert(bar.render().contains("5/10"))
+/// ```
+struct ProgressBar {
+    priv state: Shared<Mutex<BarState>>,
+}
+
+ProgressBar {
+    /// A bar for `total` units labelled `label`, with a 24-cell track.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(4, "jobs")
+    /// assert(bar.render().contains("0/4"))
+    /// ```
+    fn new(total: u64, label: str): ProgressBar {
+        ProgressBar {
+            state: Shared.new(Mutex.new(BarState {
+                    total: total,
+                    position: 0,
+                    label: label.to_string(),
+                    width: 24,
+                })),
+        }
+    }
+
+    /// Another handle to the same bar.
+    ///
+    /// ```
+    /// let a = console.ProgressBar.new(2, "x")
+    /// let b = a.clone()
+    /// a.set_position(1)
+    /// assert_eq(b.position(), 1)
+    /// ```
+    fn clone(&self): ProgressBar {
+        ProgressBar { state: self.state.clone() }
+    }
+
+    /// Sets the filled position, clamped to the total.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(10, "x")
+    /// bar.set_position(20)
+    /// assert_eq(bar.position(), 10)
+    /// ```
+    fn set_position(&self, position: u64) {
+        self.state.get().lock(|s| { s.position = if position > s.total { s.total } else { position } })
+    }
+
+    /// Advances the position by `amount`, clamped to the total.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(10, "x")
+    /// bar.inc(3)
+    /// assert_eq(bar.position(), 3)
+    /// ```
+    fn inc(&self, amount: u64) {
+        self.state.get().lock(|s| {
+                let next = s.position.saturating_add(amount)
+                s.position = if next > s.total { s.total } else { next }
+            })
+    }
+
+    /// The current position.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(10, "x")
+    /// bar.set_position(4)
+    /// assert_eq(bar.position(), 4)
+    /// ```
+    fn position(&self): u64 {
+        self.state.get().lock(|s| s.position)
+    }
+
+    /// Replaces the label shown before the track.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(2, "old")
+    /// bar.set_message("new")
+    /// assert(bar.render().starts_with("new "))
+    /// ```
+    fn set_message(&self, label: str) {
+        self.state.get().lock(|s| { s.label = label.to_string() })
+    }
+
+    /// Sets the width of the bar's track in cells.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(4, "x")
+    /// bar.set_width(10)
+    /// assert(bar.render().contains("░░░░░░░░░░"))
+    /// ```
+    fn set_width(&self, cells: usize) {
+        self.state.get().lock(|s| { s.width = cells })
+    }
+
+    /// Renders the bar on one line, with no newline or terminal control codes:
+    /// `label [████░░░░]  50% 5/10`.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(4, "Build")
+    /// bar.set_position(1)
+    /// let line = bar.render()
+    /// assert(line.contains("25%"))
+    /// assert(line.contains("1/4"))
+    /// ```
+    fn render(&self): String {
+        self.state.get().lock(|s| {
+                let width: usize = if s.width == 0 { 1 } else { s.width }
+                let mut filled: usize = 0
+                if s.total > 0 {
+                    filled = ((s.position as u128 * width as u128) / s.total as u128) as usize
+                } else {
+                    filled = width
+                }
+                let mut percent: u64 = 100
+                if s.total > 0 {
+                    percent = ((s.position as u128 * 100) / s.total as u128) as u64
+                }
+                let empty: usize = width - filled
+                format(
+                    "{} [{}{}] {:>3}% {}/{}",
+                    s.label,
+                    repeat("█", filled),
+                    repeat("░", empty),
+                    percent,
+                    s.position,
+                    s.total,
+                )
+            })
+    }
+
+    /// Clears and redraws the bar in place on standard error, leaving the cursor at the end of the line.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(2, "x")
+    /// bar.set_position(1)
+    /// bar.draw()
+    /// bar.clear()
+    /// ```
+    fn draw(&self) {
+        let line = self.render()
+        eprint("{}{}", clear_prefix(), line)
+    }
+
+    /// Erases the bar from standard error.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(2, "x")
+    /// bar.draw()
+    /// bar.clear()
+    /// ```
+    fn clear(&self) {
+        eprint("{}", clear_prefix())
+    }
+
+    /// Sets the bar to its total, draws it, and ends the line so later output starts below it.
+    ///
+    /// ```
+    /// let bar = console.ProgressBar.new(2, "x")
+    /// bar.finish()
+    /// assert_eq(bar.position(), 2)
+    /// ```
+    fn finish(&self) {
+        let line = self.state.get().lock(|s| {
+                s.position = s.total
+                let width: usize = if s.width == 0 { 1 } else { s.width }
+                let empty: usize = 0
+                format(
+                    "{}{} [{}{}] 100% {}/{}",
+                    clear_prefix(),
+                    s.label,
+                    repeat("█", width),
+                    repeat("░", empty),
+                    s.position,
+                    s.total,
+                )
+            })
+        eprintln("{line}")
+    }
+
+    /// Starts a task that redraws the bar every `interval` (at least 1 ms). Stop it with `ProgressTask.stop`, which
+    /// joins the task.
+    ///
+    /// ```
+    /// use std.time.Duration
+    /// let bar = console.ProgressBar.new(2, "x")
+    /// let mut task = bar.start(Duration.from_millis(50))
+    /// bar.set_position(1)
+    /// task.stop()
+    /// ```
+    fn start(&self, interval: Duration): ProgressTask {
+        let bar = ProgressBar { state: self.state.clone() }
+        let stop = Shared.new(AtomicBool.new(false))
+        let flag = stop.clone()
+        let pause = pause_for(interval)
+        let handle = task.spawn(|| run_bar_loop(bar, flag, pause))
+        ProgressTask { stop: stop, handle: Option.Some(handle) }
+    }
+}
+
+priv fn pause_for(interval: Duration): Duration {
+    if interval.as_nanos() < 1_000_000 {
+        Duration.from_millis(1)
+    } else {
+        interval
+    }
+}
+
+priv fn run_bar_loop(bar: ProgressBar, flag: Shared<AtomicBool>, pause: Duration) {
+    while !flag.get().load() {
+        sleep(pause)
+        if flag.get().load() {
+            return
+        }
+        bar.draw()
+    }
+}
+
+priv fn run_spinner_loop(spinner: Spinner, flag: Shared<AtomicBool>, pause: Duration) {
+    while !flag.get().load() {
+        sleep(pause)
+        if flag.get().load() {
+            return
+        }
+        spinner.tick()
+        spinner.draw()
+    }
+}
+
+priv fn run_multi_loop(multi: MultiProgress, flag: Shared<AtomicBool>, pause: Duration) {
+    while !flag.get().load() {
+        sleep(pause)
+        if flag.get().load() {
+            return
+        }
+        multi.draw()
+    }
+}
+
+/// The handle of a background redraw task started by `ProgressBar.start`, `Spinner.start`, or `MultiProgress.start`.
+/// Dropping it stops and joins the task.
+///
+/// ```
+/// use std.time.Duration
+/// let spinner = console.Spinner.new("Working")
+/// let task = spinner.start(Duration.from_millis(50))
+/// drop(task)
+/// ```
+struct ProgressTask {
+    priv stop: Shared<AtomicBool>,
+    priv handle: Option<JoinHandle<()>>,
+}
+
+ProgressTask {
+    /// Stops the redraw loop and waits for the task to finish. Calling it more than once is harmless.
+    ///
+    /// ```
+    /// use std.time.Duration
+    /// let spinner = console.Spinner.new("Working")
+    /// let mut task = spinner.start(Duration.from_millis(50))
+    /// task.stop()
+    /// task.stop()
+    /// ```
+    fn stop(&mut self) {
+        self.stop.get().store(true)
+        match self.handle.take() {
+            Option.Some(handle) => { handle.join() }
+            Option.None => {}
+        }
+    }
+}
+
+ProgressTask : Drop {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
+priv struct SpinnerState {
+    label: String,
+    frames: List<String>,
+    index: usize,
+}
+
+/// A one-line spinner that cycles through braille frames. `render` produces the line; `draw` rewrites it in place
+/// on standard error; `start` advances and redraws from a background task. Clones share state.
+///
+/// ```
+/// use console.Spinner
+/// let spinner = Spinner.new("Loading")
+/// spinner.tick()
+/// assert(spinner.render().contains("Loading"))
+/// ```
+struct Spinner {
+    priv state: Shared<Mutex<SpinnerState>>,
+}
+
+Spinner {
+    /// A spinner labelled `label` with ten braille frames.
+    ///
+    /// ```
+    /// let spinner = console.Spinner.new("Loading")
+    /// assert(spinner.render().ends_with(" Loading"))
+    /// ```
+    fn new(label: str): Spinner {
+        Spinner {
+            state: Shared.new(Mutex.new(SpinnerState {
+                    label: label.to_string(),
+                    frames: List<String>.from([
+                        String.from("⠋"),
+                        String.from("⠙"),
+                        String.from("⠹"),
+                        String.from("⠸"),
+                        String.from("⠼"),
+                        String.from("⠴"),
+                        String.from("⠦"),
+                        String.from("⠧"),
+                        String.from("⠇"),
+                        String.from("⠏"),
+                    ]),
+                    index: 0,
+                })),
+        }
+    }
+
+    /// Another handle to the same spinner.
+    ///
+    /// ```
+    /// let a = console.Spinner.new("x")
+    /// let b = a.clone()
+    /// a.tick()
+    /// assert_eq(a.render(), b.render())
+    /// ```
+    fn clone(&self): Spinner {
+        Spinner { state: self.state.clone() }
+    }
+
+    /// Advances to the next frame.
+    ///
+    /// ```
+    /// let spinner = console.Spinner.new("x")
+    /// let first = spinner.render()
+    /// spinner.tick()
+    /// assert(spinner.render() != first)
+    /// ```
+    fn tick(&self) {
+        self.state.get().lock(|s| { s.index = (s.index + 1) % s.frames.len() })
+    }
+
+    /// Replaces the label shown after the frame.
+    ///
+    /// ```
+    /// let spinner = console.Spinner.new("old")
+    /// spinner.set_message("new")
+    /// assert(spinner.render().ends_with(" new"))
+    /// ```
+    fn set_message(&self, label: str) {
+        self.state.get().lock(|s| { s.label = label.to_string() })
+    }
+
+    /// Renders the current frame and label.
+    ///
+    /// ```
+    /// let line = console.Spinner.new("Loading").render()
+    /// assert(line.ends_with(" Loading"))
+    /// ```
+    fn render(&self): String {
+        self.state.get().lock(|s| format("{} {}", s.frames[s.index], s.label))
+    }
+
+    /// Clears and redraws the spinner in place on standard error.
+    ///
+    /// ```
+    /// let spinner = console.Spinner.new("x")
+    /// spinner.draw()
+    /// spinner.clear()
+    /// ```
+    fn draw(&self) {
+        let line = self.render()
+        eprint("{}{}", clear_prefix(), line)
+    }
+
+    /// Erases the spinner from standard error.
+    ///
+    /// ```
+    /// let spinner = console.Spinner.new("x")
+    /// spinner.draw()
+    /// spinner.clear()
+    /// ```
+    fn clear(&self) {
+        eprint("{}", clear_prefix())
+    }
+
+    /// Draws the spinner and ends the line.
+    ///
+    /// ```
+    /// let spinner = console.Spinner.new("done")
+    /// spinner.finish()
+    /// ```
+    fn finish(&self) {
+        let line = self.render()
+        eprintln("{}{}", clear_prefix(), line)
+    }
+
+    /// Starts a task that ticks and redraws the spinner every `interval` (at least 1 ms).
+    ///
+    /// ```
+    /// use std.time.Duration
+    /// let spinner = console.Spinner.new("Working")
+    /// let mut task = spinner.start(Duration.from_millis(50))
+    /// task.stop()
+    /// ```
+    fn start(&self, interval: Duration): ProgressTask {
+        let spinner = Spinner { state: self.state.clone() }
+        let stop = Shared.new(AtomicBool.new(false))
+        let flag = stop.clone()
+        let pause = pause_for(interval)
+        let handle = task.spawn(|| run_spinner_loop(spinner, flag, pause))
+        ProgressTask { stop: stop, handle: Option.Some(handle) }
+    }
+}
+
+priv struct MultiState {
+    bars: List<ProgressBar>,
+    drawn: usize,
+}
+
+/// A group of progress bars drawn as consecutive lines above the prompt, redrawn together. Clones share the bars
+/// and the drawn-line count.
+///
+/// ```
+/// use console.{MultiProgress, ProgressBar}
+/// let multi = MultiProgress.new()
+/// multi.add(ProgressBar.new(2, "one"))
+/// multi.add(ProgressBar.new(3, "two"))
+/// let text = multi.render()
+/// assert(text.contains("one"))
+/// assert(text.contains("two"))
+/// ```
+struct MultiProgress {
+    priv state: Shared<Mutex<MultiState>>,
+}
+
+MultiProgress {
+    /// An empty group of bars.
+    ///
+    /// ```
+    /// let multi = console.MultiProgress.new()
+    /// assert_eq(multi.render(), String.new())
+    /// ```
+    fn new(): MultiProgress {
+        MultiProgress { state: Shared.new(Mutex.new(MultiState { bars: List<ProgressBar>.new(), drawn: 0 })) }
+    }
+
+    /// Another handle to the same group.
+    ///
+    /// ```
+    /// use console.ProgressBar
+    /// let a = console.MultiProgress.new()
+    /// let b = a.clone()
+    /// a.add(ProgressBar.new(1, "x"))
+    /// assert(b.render().contains("x"))
+    /// ```
+    fn clone(&self): MultiProgress {
+        MultiProgress { state: self.state.clone() }
+    }
+
+    /// Adds a bar at the bottom of the group.
+    ///
+    /// ```
+    /// use console.ProgressBar
+    /// let multi = console.MultiProgress.new()
+    /// multi.add(ProgressBar.new(2, "build"))
+    /// assert(multi.render().contains("build"))
+    /// ```
+    fn add(&self, bar: ProgressBar) {
+        self.state.get().lock(|s| { s.bars.push(bar) })
+    }
+
+    /// Renders every bar on its own line, joined by `\n`, with no cursor control codes.
+    ///
+    /// ```
+    /// use console.ProgressBar
+    /// let multi = console.MultiProgress.new()
+    /// multi.add(ProgressBar.new(2, "a"))
+    /// multi.add(ProgressBar.new(2, "b"))
+    /// assert_eq(multi.render().lines().count(), 2)
+    /// ```
+    fn render(&self): String {
+        self.state.get().lock(|s| {
+                let mut out = String.new()
+                for i in 0..s.bars.len() {
+                    if i > 0 {
+                        out.push('\n')
+                    }
+                    out.push_str(s.bars[i].render().as_str())
+                }
+                out
+            })
+    }
+
+    /// Redraws all bars in place on standard error, moving up over the lines drawn the previous time. On a narrow
+    /// terminal the bar tracks shrink to fit `terminal_width` cells where possible.
+    ///
+    /// ```
+    /// use console.ProgressBar
+    /// let multi = console.MultiProgress.new()
+    /// multi.add(ProgressBar.new(2, "a"))
+    /// multi.draw()
+    /// multi.clear()
+    /// ```
+    fn draw(&self) {
+        let line = self.state.get().lock(|s| {
+                let mut out = String.new()
+                let width = terminal_width()
+                if width > 0 && width < 80 {
+                    for bar in s.bars.iter() {
+                        bar.state.get().lock(|bs| {
+                                let fixed = bs.label.len() + 18
+                                bs.width = if width > fixed + 4 { width - fixed } else { 4 }
+                            })
+                    }
+                }
+                if s.drawn > 0 {
+                    out.push('\r')
+                    out.push(esc())
+                    out.push('[')
+                    out.push_str(format("{}", s.drawn).as_str())
+                    out.push('F')
+                }
+                for i in 0..s.bars.len() {
+                    out.push_str(clear_prefix().as_str())
+                    out.push_str(s.bars[i].render().as_str())
+                    out.push('\n')
+                }
+                s.drawn = s.bars.len()
+                out
+            })
+        if line.len() > 0 {
+            eprint("{line}")
+        }
+    }
+
+    /// Erases all lines the group has drawn from standard error.
+    ///
+    /// ```
+    /// use console.ProgressBar
+    /// let multi = console.MultiProgress.new()
+    /// multi.add(ProgressBar.new(2, "a"))
+    /// multi.draw()
+    /// multi.clear()
+    /// ```
+    fn clear(&self) {
+        let out = self.state.get().lock(|s| {
+                let mut text = String.new()
+                if s.drawn > 0 {
+                    text.push('\r')
+                    text.push(esc())
+                    text.push('[')
+                    text.push_str(format("{}", s.drawn).as_str())
+                    text.push('F')
+                    text.push(esc())
+                    text.push_str("[J")
+                    text.push('\r')
+                    text.push(esc())
+                    text.push('[')
+                    text.push_str(format("{}", s.drawn).as_str())
+                    text.push('F')
+                    s.drawn = 0
+                }
+                text
+            })
+        if out.len() > 0 {
+            eprint("{out}")
+        }
+    }
+
+    /// Ends every line with a newline so later output appears below the group.
+    ///
+    /// ```
+    /// use console.ProgressBar
+    /// let multi = console.MultiProgress.new()
+    /// multi.add(ProgressBar.new(2, "a"))
+    /// multi.finish()
+    /// ```
+    fn finish(&self) {
+        let text = self.render()
+        if text.len() > 0 {
+            self.clear()
+            eprintln("{text}")
+        }
+    }
+
+    /// Starts a task that redraws the whole group every `interval` (at least 1 ms).
+    ///
+    /// ```
+    /// use std.time.Duration
+    /// use console.ProgressBar
+    /// let multi = console.MultiProgress.new()
+    /// multi.add(ProgressBar.new(2, "a"))
+    /// let mut task = multi.start(Duration.from_millis(50))
+    /// task.stop()
+    /// ```
+    fn start(&self, interval: Duration): ProgressTask {
+        let multi = MultiProgress { state: self.state.clone() }
+        let stop = Shared.new(AtomicBool.new(false))
+        let flag = stop.clone()
+        let pause = pause_for(interval)
+        let handle = task.spawn(|| run_multi_loop(multi, flag, pause))
+        ProgressTask { stop: stop, handle: Option.Some(handle) }
+    }
+}

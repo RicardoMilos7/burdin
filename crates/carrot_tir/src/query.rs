@@ -380,7 +380,7 @@ mod tests {
     fn closures_own_their_record_and_are_never_copied_or_cloned() {
         let defs = TypeDefs { structs: &[].into(), enums: &[].into() };
         let closure = Ty::Fn {
-            sig: std::rc::Rc::new(crate::ty::FnSig { params: Vec::new(), ret: Box::new(Ty::Unit) }),
+            sig: std::sync::Arc::new(crate::ty::FnSig { params: Vec::new(), ret: Box::new(Ty::Unit) }),
             kind: crate::ty::FnKind::Fn,
             borrowed: false,
             send: crate::ty::FnSend::unknown(),

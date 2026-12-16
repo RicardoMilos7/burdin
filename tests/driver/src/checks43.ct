@@ -765,6 +765,35 @@ fn check_target(_args: &List<String>): i32 {
             "the edited program printed wrongly",
         )
 
+        // A string literal added to `f0`, the first function, changes `f0`'s unit alone: a string constant is named by
+        // its contents, not by how many came before it, so the modules of the other units stay the same (TG12, issue
+        // #1483). It goes on a line `f0` already has, because the panic messages of the later functions record their
+        // line numbers.
+        let added = tg_many_functions("two", "").replace(
+            "fn f0(n: i64): i64 {{\n",
+            "fn f0(n: i64): i64 {{ println(\"an added line\")\n",
+        )
+        write_text(format("{}/src/main.ct", objs).as_str(), added.as_str())
+        let literal_build = units_build(&objs, &List<String>.new())
+        checker.check(literal_build.code == Option.Some(0), "the build after adding a string literal failed")
+        let fourth_objs = tg_objects_of(objs.as_str(), "debug", "bin")
+        let mut kept_after_literal: i64 = 0
+        for obj in fourth_objs.iter() {
+            for old in third_objs.iter() {
+                if old.name.as_str() == obj.name.as_str() && old.modified == obj.modified && old.bytes == obj.bytes {
+                    kept_after_literal = kept_after_literal + 1
+                }
+            }
+        }
+        checker.check(
+            kept_after_literal + 1 == third_objs.len() as i64,
+            format(
+                "adding a string literal to `f0` kept {} of {} objects; every unit but `f0`'s must be reused",
+                kept_after_literal,
+                third_objs.len(),
+            ).as_str(),
+        )
+
         let fresh = tg_make_package(work_path.as_str(), "objsdebug", tg_many_functions("one", "").as_str(), "")
         let debug_units = units_build(
             &fresh,

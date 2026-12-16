@@ -6,7 +6,6 @@ use crate::generics::{Bound, Request};
 use crate::globals::{Globals, adt_key};
 use carrot_diag::{Code, Diagnostics, Span};
 use carrot_tir::{AnyIface, AnyMethod, AnyRef, AnyVTable, FuncId, FxHashMap as HashMap, Signature, Ty};
-use std::rc::Rc;
 
 /// The existential state of one compilation. Interface instances are interned by `(interface, arguments)`;
 /// their method lists are computed lazily, because the first `any` in a struct field is resolved before the
@@ -52,7 +51,7 @@ impl Globals {
             }
         };
         let name = state.names[id].clone();
-        AnyRef { id, name: Rc::from(name), iface, args }
+        AnyRef { id, name: std::sync::Arc::from(name), iface, args }
     }
 
     /// `Shape`, or `Store<i32>` for a generic interface.
@@ -78,7 +77,7 @@ impl Globals {
             None => return Vec::new(),
         };
         let name = self.any.borrow().names[id].clone();
-        let anyref = AnyRef { id, name: Rc::from(name), iface, args: args.clone() };
+        let anyref = AnyRef { id, name: std::sync::Arc::from(name), iface, args: args.clone() };
         let mut methods = Vec::new();
         let mut seen = Vec::new();
         self.collect_any_methods(iface, &args, &anyref, &mut methods, &mut seen);
@@ -90,7 +89,7 @@ impl Globals {
     fn any_ref_of(&self, id: usize) -> AnyRef {
         let state = self.any.borrow();
         let (iface, args) = state.ifaces[id].clone();
-        AnyRef { id, name: Rc::from(state.names[id].clone()), iface, args }
+        AnyRef { id, name: std::sync::Arc::from(state.names[id].clone()), iface, args }
     }
 
     /// The interfaces an instance requires, transitively and deduplicated by interface: the `any` types it

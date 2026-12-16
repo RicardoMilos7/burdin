@@ -1329,3 +1329,182 @@ fn split_all_lines(text: str): List<String> {
     }
     out
 }
+
+/// `check_metrics` (issue #564): the `metrics` package's unit tests, fixture vectors, Prometheus golden
+/// output, in-process HTTP/gRPC exporters, and official lockfile pin.
+fn check_metrics(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    let mut checker = Checker.new()
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "metrics", &envs)
+
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let _ = fs.create_dir_all(app.as_str())
+    let program = read_text(format("{}/tests/driver/src/programs/metrics.txt", root).as_str())
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        app.as_str(),
+        "metrics_fixture",
+        program.as_str(),
+        "metrics_fixture",
+        "building the metrics fixture program failed",
+        &envs,
+    )
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "metrics")
+    }
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"metrics\""), "carrot.lock missing `name = \"metrics\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    let vectors = format("{}/tests/metrics/vectors.tsv", root)
+    let golden = format("{}/tests/metrics/prometheus.golden", root)
+    checker.check(is_file(vectors.as_str()), "tests/metrics/vectors.tsv is missing")
+    checker.check(is_file(golden.as_str()), "tests/metrics/prometheus.golden is missing")
+    let specs = [
+        ("vectors", vectors),
+        ("prometheus", golden),
+        ("suite", String.new()),
+    ]
+    for spec in specs.iter() {
+        let mut args = List<String>.from([spec.0.to_string()])
+        if spec.1.len() > 0 {
+            args.push(spec.1.clone())
+        }
+        let proc = run_bin(binary.as_str(), &args, root.as_str(), &List<String>.new())
+        checker.check(
+            proc.code == Option.Some(0),
+            format(
+                "metrics fixture mode {} failed:\n{}{}",
+                spec.0,
+                strip_cr(proc.stdout.as_str()),
+                strip_cr(proc.stderr.as_str()),
+            ).as_str(),
+        )
+        let mut saw_summary = false
+        for line in text_lines(proc.stdout.as_str()).iter() {
+            if line.starts_with("cases=") {
+                saw_summary = true
+                checker.check(
+                    line.ends_with("failures=0"),
+                    format("metrics fixture mode {} reports failures: {}", spec.0, line).as_str(),
+                )
+            }
+        }
+        checker.check(
+            saw_summary,
+            format("metrics fixture mode {} printed no cases= summary", spec.0).as_str(),
+        )
+    }
+    checker_finish_counted(&checker, "metrics")
+}
+
+/// Official `console` package check (issue #562): unit tests in debug and release, official pin, and the fixture
+/// outputs in `tests/console/` (selfcheck and scripted prompt answers).
+fn check_console(_args: &List<String>): i32 {
+    let program: str = embed("programs/console.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/console", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "console", &envs)
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        app.as_str(),
+        "console_fixture",
+        program,
+        "console_fixture",
+        "building the console fixture program failed",
+        &envs,
+    )
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "console")
+    }
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"console\""), "carrot.lock missing `name = \"console\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    for name in ["selfcheck.expected", "prompts.stdin", "prompts.expected"] {
+        let path = format("{}/{}", fixtures, name)
+        checker.check(is_file(path.as_str()), format("tests/console/{} is missing", name).as_str())
+    }
+    let self_expected_path = format("{}/selfcheck.expected", fixtures)
+    if is_file(self_expected_path.as_str()) {
+        let self_run = run_command(
+            binary.as_str(),
+            &List<String>.from(["selfcheck".to_string()]),
+            root.as_str(),
+            &envs,
+            "",
+            1800,
+        )
+        checker.check(
+            self_run.code == Option.Some(0),
+            format(
+                "console selfcheck failed:\n{}{}",
+                strip_cr(self_run.stdout.as_str()),
+                strip_cr(self_run.stderr.as_str()),
+            ).as_str(),
+        )
+        let expected = read_text(self_expected_path.as_str())
+        checker.check(
+            strip_cr(self_run.stdout.as_str()).as_str() == expected.as_str(),
+            format(
+                "console selfcheck output differs from tests/console/selfcheck.expected:\nexpected:\n{}\nactual:\n{}",
+                expected,
+                strip_cr(self_run.stdout.as_str()),
+            ).as_str(),
+        )
+    }
+    let prompt_in = format("{}/prompts.stdin", fixtures)
+    let prompt_out = format("{}/prompts.expected", fixtures)
+    if is_file(prompt_in.as_str()) && is_file(prompt_out.as_str()) {
+        let stdin_text = read_text(prompt_in.as_str())
+        let expected = read_text(prompt_out.as_str())
+        let prompt_run = run_command(
+            binary.as_str(),
+            &List<String>.from(["prompts".to_string()]),
+            root.as_str(),
+            &envs,
+            stdin_text.as_str(),
+            1800,
+        )
+        checker.check(
+            prompt_run.code == Option.Some(0),
+            format(
+                "console prompt fixture failed:\n{}{}",
+                strip_cr(prompt_run.stdout.as_str()),
+                strip_cr(prompt_run.stderr.as_str()),
+            ).as_str(),
+        )
+        let actual = strip_cr(prompt_run.stdout.as_str())
+        checker.check(
+            actual.as_str() == expected.as_str(),
+            format(
+                "console prompt output differs from tests/console/prompts.expected:\nexpected:\n{}\nactual:\n{}",
+                expected,
+                actual,
+            ).as_str(),
+        )
+        checker.check(
+            strip_cr(prompt_run.stderr.as_str()).len() == 0,
+            format("console prompts wrote to stderr: {}", strip_cr(prompt_run.stderr.as_str())).as_str(),
+        )
+    }
+    checker_finish_counted(&checker, "console")
+}

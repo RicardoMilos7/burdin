@@ -129,6 +129,9 @@ Official packages today:
   contextual auto-escaping, and errors with the template name, line, and column (issue #546; `spec/template.md`,
   `packages/template/README.md`).
 - [`tui`](tui/README.md) — native terminal sessions, task-driven input, double-buffered rendering, layout, widgets, charts and headless tests (issue #270).
+- `console` — small terminal helpers: ANSI styles with `NO_COLOR`/`CLICOLOR_FORCE` and Windows virtual-terminal mode,
+  Unicode display width, terminal size and tty checks, task-redrawn progress bars, spinners, multi-bar displays,
+  interactive prompts, and box-drawing tables (issue #562; `packages/console/README.md`, `spec/console.md`).
 - `window` — cross-platform windowing, DPI scaling, fullscreen, cursor control, keyboard/IME/mouse/touch/gamepad/drag-and-drop events, clipboard, and raw GPU surface handles with Win32, Cocoa, Wayland, X11, and headless backends (issue #623; `packages/window/README.md`, `spec/window.md`).
 - `watch` — cross-platform file and directory watching (`inotify` on Linux, `kqueue` on macOS,
   `ReadDirectoryChangesW` on Windows, and a polling fallback) with recursive watches, event debouncing, rename pairing,
@@ -154,6 +157,10 @@ Official packages today:
   `CARROT_LOG` `EnvFilter` with longest-prefix matching, task-propagating `Span`s (`Span.spawn`), sinks
   (`PrettySink`, `CompactSink`, `JsonSink`, `RollingFileSink`, `NonBlockingSink`, `MultiSink`, `MemorySink`), and
   compile-time level filtering (`level_enabled`) (issue #563; `packages/log/README.md`).
+- `metrics` — lock-free `Counter`, `Gauge`, and `Histogram` with labels, a `Registry` with Prometheus text
+  exposition and an `http.Handler`, OTLP protobuf export of metrics and `log` spans over HTTP and gRPC, and a
+  process-metrics collector for CPU, resident memory, and file descriptors (issue #564; `packages/metrics/README.md`,
+  `spec/metrics.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

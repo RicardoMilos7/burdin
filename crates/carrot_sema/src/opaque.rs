@@ -16,7 +16,6 @@ use crate::session::{AdtSrcEntry, Sema};
 use carrot_diag::{Code, Diagnostics};
 use carrot_syntax::ast;
 use carrot_tir::{self as tir, AdtRef, Ty};
-use std::rc::Rc;
 
 /// The `impl I` a declaration writes as its return type, if it writes one.
 pub(crate) fn impl_return(decl: &ast::FnDecl) -> Option<&ast::Type> {
@@ -64,7 +63,7 @@ pub(crate) fn return_type<'t>(
         drop_method: None,
         lang: None,
     });
-    let r = AdtRef { id, name: Rc::from(name.as_str()), second_class: false };
+    let r = AdtRef { id, name: std::sync::Arc::from(name.as_str()), second_class: false };
     globals.struct_refs.push(r.clone());
     let package = globals.package_of(module);
     globals.struct_pkg.push(package);

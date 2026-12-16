@@ -58,7 +58,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // Carrot functions keep their symbol (`carrot.<name>`) in the executable's symbol table, so a panic
             // backtrace can name them. The `carrot.` prefix keeps them apart from C symbols. An exported function
             // takes its plain C symbol and reuses an `extern` declaration of the same symbol (issue #489).
-            let name = if f.exported { f.name.clone() } else { format!("carrot.{}", f.name) };
+            let name = match self.partition {
+                Some((plan, _)) => plan.symbol(i, f),
+                None if f.exported => f.name.clone(),
+                None => format!("carrot.{}", f.name),
+            };
             let value = match self.module.get_function(&name) {
                 Some(existing) if existing.get_type() == fn_ty => existing,
                 Some(_) => {
@@ -66,6 +70,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 }
                 None => self.module.add_function(&name, fn_ty, Some(Linkage::External)),
             };
+            if self.partition.is_some_and(|(plan, _)| plan.local[i]) {
+                // Defined by one unit and named by the others, but by no other object (`partition.rs`).
+                value.as_global_value().set_visibility(inkwell::GlobalVisibility::Hidden);
+            }
             self.functions[i] = value;
         }
         // Every static is one global, zeroed until the static initializer stores its value (`spec/globals.md`, GL1).
@@ -76,15 +84,28 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.declare_closures()?;
         self.find_library_owned();
         // A function nothing reaches is not emitted (see `reach.rs`): its declaration is enough.
-        let reach = self.reachable();
+        let reach = match self.partition {
+            Some((plan, _)) => plan.reach.clone(),
+            None => self.reachable(),
+        };
         self.task_safepoint = reach.task_safepoint.map(|i| (self.functions[i], program.functions[i].span.file));
-        self.define_closure_drops(&reach.closures)?;
+        if self.partition.is_none() {
+            self.define_closure_drops(&reach.closures)?;
+        }
         for (i, &value) in self.functions.clone().iter().enumerate() {
             if self.is_library_leaf(i) || (value == unused && !reach.functions[i]) {
                 // The declaration is enough: the body is in the library archive.
                 continue;
             }
             let f = &program.functions[i];
+            if let Some((plan, unit)) = self.partition {
+                // A unit compiles the functions it owns; what else its bodies use comes after them.
+                if reach.functions[i] && plan.owner[i] == Some(unit) {
+                    self.compiled.push(i);
+                    self.function(value, f)?;
+                }
+                continue;
+            }
             if reach.functions[i] {
                 assert!(f.body_checked, "codegen reached unchecked dependency function `{}` (issue #1119)", f.name);
                 self.compiled.push(i);
@@ -93,7 +114,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.dead_function(value)?;
             }
         }
+        if self.partition.is_some() {
+            self.partition_uses(&reach)?;
+        }
         for (i, clos) in program.closures.iter().enumerate() {
+            if self.partition.is_some() {
+                break;
+            }
             if reach.closures[i] {
                 self.closure_body(self.closure_funcs[i], i, clos)?;
             } else {
@@ -111,7 +138,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
         }
 
+        // The entry point and the frame lookup are the first unit's.
+        let first = self.partition.is_none_or(|(_, unit)| unit == 0);
         match program.main {
+            _ if !first => {}
             None if matches!(self.library_code, LibraryCode::Build { .. }) => {}
             Some(main) => crate::runtime::define_main(
                 self.cx,
@@ -173,11 +203,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // Last, when every body exists: the frame table the panic backtrace reads with `-g`
         // (`spec/debug.md`, DBG2), or the stub lookup that keeps the non-`-g` trace unchanged, and the embedded
         // debugger scripts (DBG6).
-        self.emit_frame_table(&reach)?;
+        if first {
+            self.emit_frame_table(&reach)?;
+        }
         if self.debug.is_some() {
             self.emit_debug_scripts()?;
         }
         self.finish_library_code()?;
+        if self.partition.is_some() {
+            self.finish_partition();
+        }
         if self.library {
             self.finish_library_linkage();
         }
@@ -236,12 +271,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.dead_locals.clear();
         // A place the move checker proved uninitialized at every drop site never needs a flag, and its scope drop
         // is skipped (issue #427). Other places keep a runtime flag.
-        for moved in &f.moved {
+        for moved in &f.memory.moved {
             if moved.always_dead {
                 self.dead_locals.insert(moved.local);
             }
         }
-        for moved in &f.moved {
+        for moved in &f.memory.moved {
             if self.dead_locals.contains(&moved.local) {
                 continue;
             }

@@ -1,7 +1,7 @@
 //! Types as the checker and the code generator see them.
 
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The allocator an allocator-aware type stores (`spec/allocators.md`, AL3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -49,7 +49,7 @@ impl fmt::Display for Alloc {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AdtRef {
     pub id: usize,
-    pub name: Rc<str>,
+    pub name: Arc<str>,
     /// An instance of a generic type with a second-class type argument (`Wrapper<&i32>`) is second-class itself
     /// (SC3). A non-generic type is never second-class: a view cannot be stored in its fields.
     pub second_class: bool,
@@ -61,7 +61,7 @@ pub struct AnyRef {
     /// The index into `Program::any_ifaces`: the interface instance's vtable layout.
     pub id: usize,
     /// The display name, such as `Shape` or `Store<i32>`.
-    pub name: Rc<str>,
+    pub name: Arc<str>,
     /// The interface the box was built as, and its type arguments. Substituting a generic signature maps these
     /// (`spec/existentials.md`, AN6).
     pub iface: usize,
@@ -197,12 +197,12 @@ pub struct FnSend {
     /// Every capture may move to another task.
     pub ok: bool,
     /// When not, which capture is to blame and why, for the diagnostic.
-    pub why: Option<Rc<str>>,
+    pub why: Option<Arc<str>>,
     /// Every capture is `Sync`, so a closure of kind `Fn` may be shared by several tasks (SH4). Only an `Fn` closure
     /// is ever `Sync`: the type's kind decides that, this says whether the captures allow it.
     pub sync_ok: bool,
     /// When not, which capture is to blame and why.
-    pub sync_why: Option<Rc<str>>,
+    pub sync_why: Option<Arc<str>>,
 }
 
 impl FnSend {
@@ -254,7 +254,7 @@ pub enum Ty {
     /// borrow captures, which is second-class (`spec/memory-rules.md` CL3). `send` records that every capture of
     /// the closure the type came from may move to another task (`spec/shared.md`, SH4).
     Fn {
-        sig: Rc<FnSig>,
+        sig: Arc<FnSig>,
         kind: FnKind,
         borrowed: bool,
         send: FnSend,
@@ -280,7 +280,7 @@ pub enum Ty {
     Never,
     /// A type parameter of a generic function or type, only while its body is checked against its bounds. Such
     /// code never reaches code generation: instantiations replace the parameter with a concrete type.
-    Param(Rc<str>),
+    Param(Arc<str>),
     /// An unresolved associated type projection, `Self.Name` or `<T as Interface>.Name`, while a signature or a
     /// body is checked symbolically (`spec/associated-types.md`, AT3). It is opaque: resolution substitutes the
     /// implementation's binding as soon as the self type is known, so no projection reaches the typed tree of a
@@ -290,11 +290,11 @@ pub enum Ty {
         /// The index of the interface in the program's interface table.
         iface: usize,
         /// The interface's display name, such as `Container` or `Container<i32>`.
-        iface_name: Rc<str>,
+        iface_name: Arc<str>,
         /// The interface's type arguments. Used for identity and display only.
         args: Vec<Ty>,
         /// The associated type's name.
-        name: Rc<str>,
+        name: Arc<str>,
     },
     /// The error type of a conversion, `<T as TryFrom<S>>.Error` (`spec/stdlib.md`, TF9): the `E` of the `try_from`
     /// that converts an `S` into `T`. It is opaque like a projection, and resolves once `self_ty` is concrete, to
@@ -583,14 +583,14 @@ mod tests {
     fn closure_types_display_like_the_source() {
         let sig = |params: Vec<Ty>, ret: Ty| FnSig { params, ret: Box::new(ret) };
         let f = Ty::Fn {
-            sig: Rc::new(sig(vec![Ty::Int(IntTy::I32)], Ty::Int(IntTy::I32))),
+            sig: Arc::new(sig(vec![Ty::Int(IntTy::I32)], Ty::Int(IntTy::I32))),
             kind: FnKind::Fn,
             borrowed: false,
             send: FnSend::unknown(),
         };
         assert_eq!(f.to_string(), "Fn(i32): i32");
         let g = Ty::Fn {
-            sig: Rc::new(sig(vec![], Ty::Unit)),
+            sig: Arc::new(sig(vec![], Ty::Unit)),
             kind: FnKind::FnMut,
             borrowed: true,
             send: FnSend::unknown(),

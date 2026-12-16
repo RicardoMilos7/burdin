@@ -35,6 +35,20 @@ struct StrTable {
     strs: Vec<std::rc::Rc<str>>,
 }
 
+impl StrTable {
+    /// The number of `text` in the table, which takes it if it is new.
+    fn number(&mut self, text: &str) -> u32 {
+        if let Some(&n) = self.numbers.get(text) {
+            return n;
+        }
+        let n = self.strs.len() as u32;
+        let text: std::rc::Rc<str> = std::rc::Rc::from(text);
+        self.numbers.insert(text.clone(), n);
+        self.strs.push(text);
+        n
+    }
+}
+
 /// What an encoder was writing when a part that is read alone began.
 pub struct Outer {
     buf: Vec<u8>,
@@ -43,6 +57,19 @@ pub struct Outer {
 }
 
 impl Encoder {
+    /// Writes the value at `address` once (tag 1 and the value) and a reference after that (tag 0 and its number).
+    fn shared_once(&mut self, address: usize, write: impl FnOnce(&mut Encoder)) {
+        if let Some(&n) = self.shared.get(&address) {
+            self.buf.push(0);
+            self.uint(u128::from(n));
+            return;
+        }
+        let n = self.shared.len() as u32;
+        self.shared.insert(address, n);
+        self.buf.push(1);
+        write(self);
+    }
+
     pub fn new(file: FileId) -> Encoder {
         Encoder {
             buf: Vec::new(),
@@ -164,6 +191,7 @@ pub struct Decoder<'a> {
 struct Table {
     strs: Parts,
     made: std::cell::RefCell<Vec<Option<std::rc::Rc<str>>>>,
+    made_arc: std::cell::RefCell<Vec<Option<std::sync::Arc<str>>>>,
     leaked: Leaked,
 }
 
@@ -238,6 +266,26 @@ impl Context {
 pub type DResult<T> = Result<T, Error>;
 
 impl<'a> Decoder<'a> {
+    /// Reads what [`Encoder::shared_once`] wrote: a value `read` reads, or a clone of one read before.
+    fn shared_once<V: Clone + 'static>(&mut self, read: impl FnOnce(&mut Self) -> DResult<V>) -> DResult<V> {
+        match self.tag()? {
+            0 => {
+                let n = usize::decode(self)?;
+                let shared = self.shared.get(n).ok_or(Error::Malformed("a shared value's number is out of range"))?;
+                shared.downcast_ref::<V>().cloned().ok_or(Error::Malformed("a shared value has another type"))
+            }
+            1 => {
+                // The number is taken before the value is read, as the writer took it.
+                let n = self.shared.len();
+                self.shared.push(std::rc::Rc::new(()));
+                let value = read(self)?;
+                self.shared[n] = std::rc::Rc::new(value.clone());
+                Ok(value)
+            }
+            _ => Err(Error::Malformed("a shared value's mark is neither 0 nor 1")),
+        }
+    }
+
     pub fn new(data: &'a [u8], file: FileId) -> Decoder<'a> {
         Decoder {
             data,
@@ -263,7 +311,8 @@ impl<'a> Decoder<'a> {
         d.files = files;
         let strs = d.parts()?;
         let made = std::cell::RefCell::new(vec![None; strs.len()]);
-        d.table = Some(std::rc::Rc::new(Table { strs, made, leaked }));
+        let made_arc = std::cell::RefCell::new(vec![None; strs.len()]);
+        d.table = Some(std::rc::Rc::new(Table { strs, made, made_arc, leaked }));
         Ok(d)
     }
 
@@ -845,15 +894,7 @@ impl<T: Decode + std::any::Any> Decode for std::rc::Rc<T> {
 impl Encode for std::rc::Rc<str> {
     fn encode(&self, e: &mut Encoder) {
         if let Some(table) = &mut e.table {
-            let n = match table.numbers.get(self) {
-                Some(&n) => n,
-                None => {
-                    let n = table.strs.len() as u32;
-                    table.numbers.insert(self.clone(), n);
-                    table.strs.push(self.clone());
-                    n
-                }
-            };
+            let n = table.number(self);
             e.uint(u128::from(n));
             return;
         }
@@ -897,21 +938,45 @@ impl Decode for std::rc::Rc<str> {
     }
 }
 
-impl<T: Encode + ?Sized> Encode for std::sync::Arc<T> {
+/// An `Arc` is shared as an `Rc` is: written once, then referred to by its number, in the same numbering.
+impl<T: Encode + std::any::Any> Encode for std::sync::Arc<T> {
     fn encode(&self, e: &mut Encoder) {
-        (**self).encode(e);
+        e.shared_once(std::sync::Arc::as_ptr(self) as *const () as usize, |e| (**self).encode(e));
     }
 }
 
-impl<T: Decode> Decode for std::sync::Arc<T> {
+impl<T: Decode + std::any::Any> Decode for std::sync::Arc<T> {
     fn decode(d: &mut Decoder) -> DResult<Self> {
-        Ok(std::sync::Arc::new(T::decode(d)?))
+        d.shared_once(|d| Ok(std::sync::Arc::new(T::decode(d)?)))
+    }
+}
+
+/// An `Arc<str>` is written as an `Rc<str>` is: by its number in the table when there is one, or else written once and
+/// referred to by its number after that.
+impl Encode for std::sync::Arc<str> {
+    fn encode(&self, e: &mut Encoder) {
+        if let Some(table) = &mut e.table {
+            let n = table.number(self);
+            e.uint(u128::from(n));
+            return;
+        }
+        e.shared_once(std::sync::Arc::as_ptr(self) as *const u8 as usize, |e| (**self).encode(e));
     }
 }
 
 impl Decode for std::sync::Arc<str> {
     fn decode(d: &mut Decoder) -> DResult<Self> {
-        Ok(std::sync::Arc::from(String::decode(d)?))
+        if let Some(table) = d.table.clone() {
+            let n = usize::decode(d)?;
+            let mut made = table.made_arc.borrow_mut();
+            let slot = made.get_mut(n).ok_or(Error::Malformed("a string's number is out of range"))?;
+            if slot.is_none() {
+                let text = std::str::from_utf8(table.strs.get(n));
+                *slot = Some(std::sync::Arc::from(text.map_err(|_| Error::Malformed("a string is not UTF-8"))?));
+            }
+            return Ok(slot.clone().expect("just made"));
+        }
+        d.shared_once(|d| Ok(std::sync::Arc::from(String::decode(d)?)))
     }
 }
 
@@ -1259,6 +1324,25 @@ mod tests {
         for v in [0i64, -1, 1, i64::MIN, i64::MAX] {
             assert_eq!(i64::decode(&mut d).unwrap(), v);
         }
+    }
+
+    #[test]
+    fn an_arc_is_written_once_and_read_back_shared() {
+        use std::sync::Arc;
+        let text: Arc<str> = Arc::from("a name that a library repeats");
+        let list: Arc<Vec<u64>> = Arc::new(vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        let value = (vec![text.clone(); 50], vec![list.clone(); 50]);
+        let bytes = Encoder::encode(FileId(0), &value);
+        // Each is written once and referred to by a two-byte number after that, as an `Rc` is.
+        assert!(bytes.len() < text.len() + list.len() + 4 * 100, "{} bytes", bytes.len());
+        let (texts, lists): (Vec<Arc<str>>, Vec<Arc<Vec<u64>>>) = Decoder::decode(&bytes, FileId(0)).unwrap();
+        assert_eq!((&*texts[49], &*lists[49]), (&*text, &*list));
+        assert!(Arc::ptr_eq(&texts[0], &texts[49]) && Arc::ptr_eq(&lists[0], &lists[49]));
+        // With a table, an `Arc<str>` is its number in the table, as an `Rc<str>` is.
+        let mut e = Encoder::with_table(FileId(0));
+        vec![text.clone(); 50].encode(&mut e);
+        let bytes = e.finish_table();
+        assert!(bytes.len() < text.len() + 2 * 50 + 8, "{} bytes", bytes.len());
     }
 
     #[test]
