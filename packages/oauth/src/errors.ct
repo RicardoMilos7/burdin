@@ -1,0 +1,62 @@
+// Error types for OAuth 2.0 and OpenID Connect client operations.
+
+/// Errors returned by OAuth 2.0 and OpenID Connect operations.
+///
+/// ```
+/// # use oauth
+/// let err = oauth.OAuthError.InvalidUrl("missing scheme".to_string())
+/// assert(err.to_string().contains("missing scheme"))
+/// ```
+enum OAuthError : Clone, Eq, Debug {
+    /// Underlying HTTP transport or unexpected HTTP status failure.
+    Http(String),
+    /// Standard OAuth 2.0 error response (RFC 6749 Section 5.2 / RFC 8628 Section 3.5).
+    OAuth {
+        code: String,
+        description: Option<String>,
+        uri: Option<String>,
+    },
+    /// Malformed endpoint or redirect URL.
+    InvalidUrl(String),
+    /// Malformed response body or missing required field.
+    InvalidResponse(String),
+    /// CSRF `state` parameter returned on the redirect callback did not match the expected value.
+    StateMismatch {
+        expected: String,
+        actual: String,
+    },
+    /// OIDC ID token `nonce` claim did not match the expected value.
+    NonceMismatch,
+    /// OIDC ID token signature or claims validation failed.
+    IdToken(String),
+    /// Invalid PKCE code verifier or challenge.
+    Pkce(String),
+    /// Loopback redirect listener failed to bind, accept, or parse the callback request.
+    Listener(String),
+    /// OIDC discovery document fetch or validation failed.
+    Discovery(String),
+}
+
+OAuthError : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match (*self).clone() {
+            OAuthError.Http(msg) => f.write_str(format("oauth http error: {}", msg).as_str()),
+            OAuthError.OAuth { code, description, uri: _ } => match description {
+                Option.Some(desc) => f.write_str(format("oauth error `{}`: {}", code, desc).as_str()),
+                Option.None => f.write_str(format("oauth error `{}`", code).as_str()),
+            }
+            OAuthError.InvalidUrl(msg) => f.write_str(format("invalid oauth url: {}", msg).as_str()),
+            OAuthError.InvalidResponse(msg) => f.write_str(format("invalid oauth response: {}", msg).as_str()),
+            OAuthError.StateMismatch { expected, actual } => f.write_str(
+                format("oauth state mismatch: expected `{}`, got `{}`", expected, actual).as_str(),
+            ),
+            OAuthError.NonceMismatch => f.write_str("oidc id token nonce mismatch"),
+            OAuthError.IdToken(msg) => f.write_str(format("oidc id token error: {}", msg).as_str()),
+            OAuthError.Pkce(msg) => f.write_str(format("pkce error: {}", msg).as_str()),
+            OAuthError.Listener(msg) => f.write_str(format("loopback listener error: {}", msg).as_str()),
+            OAuthError.Discovery(msg) => f.write_str(format("oidc discovery error: {}", msg).as_str()),
+        }
+    }
+}
+
+OAuthError : Error {}

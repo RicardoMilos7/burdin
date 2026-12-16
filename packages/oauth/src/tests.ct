@@ -1,0 +1,632 @@
+// Unit and integration tests for the `oauth` package, including an in-process mock
+// OAuth 2.0 / OpenID Connect authorization server.
+
+use std.net.{TcpListener, TcpStream}
+use std.thread.spawn
+use std.time.Duration
+
+use crypto.ed25519_generate
+use json
+use jwt
+use jwt.{Algorithm, Jwk, JwkSet, JwsHeader, SigningKey}
+use url
+
+use client.{OAuthClient, parse_callback}
+use errors.OAuthError
+use loopback.LoopbackListener
+use oidc.{IdTokenClaims, OidcClient, OidcProviderMetadata, UserInfo, verify_at_hash}
+use pkce.{CodeChallengeMethod, PkceChallenge, generate_nonce, generate_state, pkce_verify}
+use types.{TokenResponse, TokenTypeHint}
+
+test "pkce rfc7636 appendix b vector" {
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    let pkce = PkceChallenge.from_verifier(verifier, CodeChallengeMethod.S256).unwrap()
+    assert_eq(pkce.challenge.as_str(), expected)?
+    assert(pkce_verify(verifier, expected, CodeChallengeMethod.S256))?
+    assert(!pkce_verify(verifier, "wrong-challenge", CodeChallengeMethod.S256))?
+    assert(pkce_verify(verifier, verifier, CodeChallengeMethod.Plain))?
+}
+
+test "pkce verifier validation" {
+    assert(PkceChallenge.from_verifier("too-short", CodeChallengeMethod.S256).is_err())?
+    let bad_chars = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjX!"
+    assert(PkceChallenge.from_verifier(bad_chars, CodeChallengeMethod.S256).is_err())?
+    let generated = PkceChallenge.generate()
+    assert_eq(generated.verifier.len(), 43)?
+    assert_eq(generated.challenge.len(), 43)?
+    assert(pkce_verify(generated.verifier.as_str(), generated.challenge.as_str(), CodeChallengeMethod.S256))?
+}
+
+test "state and nonce generation" {
+    let s1 = generate_state()
+    let s2 = generate_state()
+    assert_eq(s1.len(), 43)?
+    assert_eq(s2.len(), 43)?
+    assert(s1 != s2)?
+    let n1 = generate_nonce()
+    assert_eq(n1.len(), 43)?
+}
+
+test "parse callback success, state mismatch, and oauth error" {
+    let cb = parse_callback("http://127.0.0.1:8080/callback?code=abc123&state=xyz", Option.Some("xyz")).unwrap()
+    assert_eq(cb.code.as_str(), "abc123")?
+    assert_eq(cb.state, Option.Some("xyz".to_string()))?
+
+    let mismatch = parse_callback("http://127.0.0.1:8080/callback?code=abc123&state=wrong", Option.Some("xyz"))
+    assert(mismatch.is_err())?
+
+    let denied = parse_callback(
+        "http://127.0.0.1:8080/callback?error=access_denied&error_description=user+cancelled",
+        Option.None,
+    )
+    match denied {
+        Result.Err(OAuthError.OAuth { code, description, uri: _ }) => {
+            assert_eq(code.as_str(), "access_denied")?
+            assert_eq(description, Option.Some("user cancelled".to_string()))?
+        }
+        else => assert(false)?,
+    }
+}
+
+test "loopback listener receives callback" {
+    let listener = LoopbackListener.bind("/callback").unwrap()
+    let uri = listener.redirect_uri()
+    let port = listener.port()
+    assert(port > 0)?
+    assert(uri.starts_with("http://127.0.0.1:"))?
+
+    let sender = spawn(|| {
+        let mut stream = TcpStream.connect(format("127.0.0.1:{}", port).as_str()).unwrap()
+        let req = "GET /callback?code=loopback-code&state=st-99 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        stream.write_all(req.as_bytes()).unwrap()
+        let mut resp = List<u8>.new()
+        let _ = stream.read(&mut resp, 4096)
+        let text = from_utf8(resp.as_slice()).unwrap()
+        let _ = assert(text.starts_with("HTTP/1.1 200 OK"))
+    })
+
+    let cb = listener.wait_for_callback(Option.Some("st-99"), Option.Some(Duration.from_secs(5)), Option.None).unwrap()
+    sender.join()
+    assert_eq(cb.code.as_str(), "loopback-code")?
+    assert_eq(cb.state, Option.Some("st-99".to_string()))?
+}
+
+// ----- In-process mock OAuth 2.0 / OIDC authorization server -----------------------------------------------------
+
+priv fn find_header_end(data: [u8]): Option<usize> {
+    if data.len() < 4 {
+        return Option.None
+    }
+    let mut i: usize = 0
+    while i + 3 < data.len() {
+        if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+priv fn mock_read_http(stream: &mut TcpStream): (String, String, String, String) {
+    let mut raw = List<u8>.new()
+    let mut header_end: Option<usize> = Option.None
+    let mut content_len: usize = 0
+    while raw.len() < 65536 {
+        match stream.read(&mut raw, 4096) {
+            Result.Ok(n) => {
+                if n == 0 {
+                    break
+                }
+                match header_end {
+                    Option.None => match find_header_end(raw.as_slice()) {
+                        Option.Some(idx) => {
+                            header_end = Option.Some(idx + 4)
+                            let head = String.from_utf8_lossy(raw[0..idx])
+                            for line in head.as_str().split("\r\n") {
+                                let lower = line.to_lowercase()
+                                if lower.starts_with("content-length:") {
+                                    let v = line[15..line.len()].trim()
+                                    let mut parsed: usize = 0
+                                    for b in v.as_bytes() {
+                                        if b >= 48 && b <= 57 {
+                                            parsed = parsed * 10 + ((b - 48) as usize)
+                                        }
+                                    }
+                                    content_len = parsed
+                                }
+                            }
+                            if raw.len() >= idx + 4 + content_len {
+                                break
+                            }
+                        }
+                        Option.None => {}
+                    }
+                    Option.Some(end) => {
+                        if raw.len() >= end + content_len {
+                            break
+                        }
+                    }
+                }
+            }
+            Result.Err(_) => break,
+        }
+    }
+    let (head, body) = match find_header_end(raw.as_slice()) {
+        Option.Some(idx) => (
+            String.from_utf8_lossy(raw[0..idx]),
+            String.from_utf8_lossy(raw[idx + 4..raw.len()]),
+        ),
+        Option.None => (String.from_utf8_lossy(raw.as_slice()), String.new()),
+    }
+    let mut lines = List<String>.new()
+    for line in head.as_str().split("\r\n") {
+        lines.push(line.to_string())
+    }
+    let req_line = if lines.len() > 0 { lines[0].as_str() } else { "" }
+    let mut parts = List<String>.new()
+    for p in req_line.split(" ") {
+        parts.push(p.to_string())
+    }
+    let method = if parts.len() > 0 { parts[0].clone() } else { String.new() }
+    let path = if parts.len() > 1 { parts[1].clone() } else { String.new() }
+    let mut auth_header = String.new()
+    for line in lines.iter() {
+        let lower = line.to_lowercase()
+        if lower.starts_with("authorization:") {
+            let s = line.as_str()
+            auth_header = s[14..s.len()].trim().to_string()
+        }
+    }
+    (method, path, auth_header, body)
+}
+
+priv fn mock_write_json(stream: &mut TcpStream, status: str, body: str) {
+    let resp = format(
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        status,
+        body.len(),
+        body,
+    )
+    let _ = stream.write_all(resp.as_bytes())
+}
+
+priv fn form_get(pairs: &List<(String, String)>, key: str): Option<String> {
+    for (k, v) in pairs.iter() {
+        if k.as_str() == key {
+            return Option.Some(v.clone())
+        }
+    }
+    Option.None
+}
+
+test "end to end oauth2 and oidc flows against mock server" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let issuer = format("http://127.0.0.1:{}", port)
+
+    // Generate Ed25519 key pair for signing OIDC ID tokens.
+    let (ed_priv, ed_pub) = ed25519_generate()
+    let signing_key = SigningKey.from_ed25519_seed(ed_priv.as_slice()).unwrap()
+    let mut jwk = Jwk.from_ed25519_public(ed_pub.as_slice()).unwrap()
+    jwk.kid = Option.Some("kid-1".to_string())
+    let mut jwk_list = List<Jwk>.new()
+    jwk_list.push(jwk)
+    let jwks = JwkSet { keys: jwk_list }
+    let jwks_json = jwks.to_json()
+
+    let pkce_for_server = PkceChallenge.generate()
+    let expected_challenge = pkce_for_server.challenge.clone()
+    let expected_verifier = pkce_for_server.verifier.clone()
+    let expected_nonce = "nonce-e2e-42".to_string()
+    let issuer_srv = issuer.clone()
+    let expected_nonce_srv = expected_nonce.clone()
+
+    let server = spawn(|| {
+        let mut device_polls: i32 = 0
+        // Handle 11 sequential requests in this end-to-end test:
+        // 1: discovery, 2: auth_code exchange, 3: jwks, 4: userinfo,
+        // 5: client_credentials, 6: refresh_token, 7: device_authorize,
+        // 8: device poll 1 (pending), 9: device poll 2 (slow_down), 10: device poll 3 (ok),
+        // 11: revoke_token
+        let mut handled: i32 = 0
+        while handled < 11 {
+            let (mut stream, _) = listener.accept().unwrap()
+            let (method, path, auth, body) = mock_read_http(&mut stream)
+            handled = handled + 1
+
+            if method.as_str() == "GET" && path.as_str() == "/.well-known/openid-configuration" {
+                let meta = OidcProviderMetadata {
+                    issuer: issuer_srv.clone(),
+                    authorization_endpoint: format("{}/authorize", issuer_srv),
+                    token_endpoint: format("{}/token", issuer_srv),
+                    userinfo_endpoint: Option.Some(format("{}/userinfo", issuer_srv)),
+                    jwks_uri: format("{}/jwks", issuer_srv),
+                    revocation_endpoint: Option.Some(format("{}/revoke", issuer_srv)),
+                    device_authorization_endpoint: Option.Some(format("{}/device", issuer_srv)),
+                    response_types_supported: Option.Some(List<String>.from(["code".to_string()])),
+                    subject_types_supported: Option.Some(List<String>.from(["public".to_string()])),
+                    id_token_signing_alg_values_supported: Option.Some(List<String>.from(["EdDSA".to_string()])),
+                    scopes_supported: Option.Some(List<String>.from(["openid".to_string(), "profile".to_string()])),
+                }
+                let out = json.to_string(&meta).unwrap()
+                mock_write_json(&mut stream, "200 OK", out.as_str())
+            } else if method.as_str() == "GET" && path.as_str() == "/jwks" {
+                mock_write_json(&mut stream, "200 OK", jwks_json.as_str())
+            } else if method.as_str() == "GET" && path.as_str() == "/userinfo" {
+                if auth.as_str() == "Bearer access-auth-code" {
+                    let info = UserInfo {
+                        sub: "user-42".to_string(),
+                        name: Option.Some("Ada Lovelace".to_string()),
+                        given_name: Option.Some("Ada".to_string()),
+                        family_name: Option.Some("Lovelace".to_string()),
+                        preferred_username: Option.Some("ada".to_string()),
+                        email: Option.Some("ada@example.test".to_string()),
+                        email_verified: Option.Some(true),
+                        picture: Option.None,
+                        locale: Option.Some("en-GB".to_string()),
+                    }
+                    let out = json.to_string(&info).unwrap()
+                    mock_write_json(&mut stream, "200 OK", out.as_str())
+                } else {
+                    mock_write_json(&mut stream, "401 Unauthorized", "{{\"error\":\"invalid_token\"}}")
+                }
+            } else if method.as_str() == "POST" && path.as_str() == "/device" {
+                let resp = format(
+                    "{{\"device_code\":\"dev-code-1\",\"user_code\":\"WXYZ-1234\",\"verification_uri\":\"{}/verify\",\"expires_in\":600,\"interval\":1}}",
+                    issuer_srv,
+                )
+                mock_write_json(&mut stream, "200 OK", resp.as_str())
+            } else if method.as_str() == "POST" && path.as_str() == "/revoke" {
+                let pairs = url.parse_form(body.as_str())
+                let tok = form_get(&pairs, "token").unwrap_or(String.new())
+                if tok.as_str() == "refresh-1" {
+                    mock_write_json(&mut stream, "200 OK", "{{}}")
+                } else {
+                    mock_write_json(&mut stream, "400 Bad Request", "{{\"error\":\"invalid_request\"}}")
+                }
+            } else if method.as_str() == "POST" && path.as_str() == "/token" {
+                let pairs = url.parse_form(body.as_str())
+                let grant = form_get(&pairs, "grant_type").unwrap_or(String.new())
+                if grant.as_str() == "authorization_code" {
+                    let verifier = form_get(&pairs, "code_verifier").unwrap_or(String.new())
+                    if pkce_verify(verifier.as_str(), expected_challenge.as_str(), CodeChallengeMethod.S256) {
+                        let claims = IdTokenClaims {
+                            iss: issuer_srv.clone(),
+                            sub: "user-42".to_string(),
+                            aud: Option.Some("cli-app".to_string()),
+                            exp: 2000000000,
+                            iat: 1700000000,
+                            nonce: Option.Some(expected_nonce_srv.clone()),
+                            auth_time: Option.Some(1700000000),
+                            azp: Option.None,
+                            at_hash: Option.None,
+                            email: Option.Some("ada@example.test".to_string()),
+                            email_verified: Option.Some(true),
+                            name: Option.Some("Ada Lovelace".to_string()),
+                            preferred_username: Option.Some("ada".to_string()),
+                            picture: Option.None,
+                        }
+                        let mut hdr = JwsHeader.new(Algorithm.EdDSA)
+                        hdr.kid = Option.Some("kid-1".to_string())
+                        let id_tok = jwt.encode(&hdr, &claims, &signing_key).unwrap()
+                        let resp = format(
+                            "{{\"access_token\":\"access-auth-code\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"refresh_token\":\"refresh-1\",\"id_token\":\"{}\"}}",
+                            id_tok,
+                        )
+                        mock_write_json(&mut stream, "200 OK", resp.as_str())
+                    } else {
+                        mock_write_json(
+                            &mut stream,
+                            "400 Bad Request",
+                            "{{\"error\":\"invalid_grant\",\"error_description\":\"pkce mismatch\"}}",
+                        )
+                    }
+                } else if grant.as_str() == "client_credentials" {
+                    let expected_basic = format("Basic {}", base64_encode("cli-app:top-secret".as_bytes()))
+                    if auth == expected_basic {
+                        mock_write_json(
+                            &mut stream,
+                            "200 OK",
+                            "{{\"access_token\":\"access-cc\",\"token_type\":\"Bearer\",\"expires_in\":1800,\"scope\":\"api:read\"}}",
+                        )
+                    } else {
+                        mock_write_json(&mut stream, "401 Unauthorized", "{{\"error\":\"invalid_client\"}}")
+                    }
+                } else if grant.as_str() == "refresh_token" {
+                    let rt = form_get(&pairs, "refresh_token").unwrap_or(String.new())
+                    if rt.as_str() == "refresh-1" {
+                        mock_write_json(
+                            &mut stream,
+                            "200 OK",
+                            "{{\"access_token\":\"access-refreshed\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"refresh_token\":\"refresh-2\"}}",
+                        )
+                    } else {
+                        mock_write_json(&mut stream, "400 Bad Request", "{{\"error\":\"invalid_grant\"}}")
+                    }
+                } else if grant.as_str() == "urn:ietf:params:oauth:grant-type:device_code" {
+                    device_polls = device_polls + 1
+                    if device_polls == 1 {
+                        mock_write_json(&mut stream, "400 Bad Request", "{{\"error\":\"authorization_pending\"}}")
+                    } else if device_polls == 2 {
+                        mock_write_json(&mut stream, "400 Bad Request", "{{\"error\":\"slow_down\"}}")
+                    } else {
+                        mock_write_json(
+                            &mut stream,
+                            "200 OK",
+                            "{{\"access_token\":\"access-device\",\"token_type\":\"Bearer\",\"expires_in\":900}}",
+                        )
+                    }
+                } else {
+                    mock_write_json(&mut stream, "400 Bad Request", "{{\"error\":\"unsupported_grant_type\"}}")
+                }
+            } else {
+                mock_write_json(&mut stream, "404 Not Found", "{{\"error\":\"not_found\"}}")
+            }
+        }
+    })
+
+    // 1. OIDC Discovery
+    let mut oidc = OidcClient
+        .discover(
+            issuer.as_str(),
+            "cli-app",
+            Option.Some("top-secret"),
+            Option.Some("http://127.0.0.1:8080/callback"),
+        )
+        .unwrap()
+    assert_eq(oidc.metadata.issuer, issuer)?
+
+    // 2. Authorization Code + PKCE exchange
+    let tok = match oidc.oauth.exchange_code("auth-code-1", Option.Some(expected_verifier.as_str())) {
+        Result.Ok(t) => t,
+        Result.Err(e) => panic(format("exchange_code failed: {}", e).as_str()),
+    }
+    assert_eq(tok.access_token.as_str(), "access-auth-code")?
+    assert_eq(tok.refresh_token, Option.Some("refresh-1".to_string()))?
+    let id_token = tok.id_token.unwrap()
+
+    // 3. ID token validation (fetches /jwks and validates EdDSA + iss + aud + exp + nonce)
+    let claims = oidc
+        .validate_id_token(
+            id_token.as_str(),
+            Option.Some(expected_nonce.as_str()),
+            Option.Some(1700000100),
+            60,
+        )
+        .unwrap()
+    assert_eq(claims.sub.as_str(), "user-42")?
+    assert_eq(claims.email, Option.Some("ada@example.test".to_string()))?
+
+    // Nonce mismatch and expired token are rejected locally using cached JWKS
+    assert(
+        oidc.validate_id_token(id_token.as_str(), Option.Some("wrong-nonce"), Option.Some(1700000100), 60).is_err(),
+    )?
+    assert(
+        oidc
+            .validate_id_token(id_token.as_str(), Option.Some(expected_nonce.as_str()), Option.Some(2000001000), 0)
+            .is_err(),
+    )?
+
+    // 4. UserInfo endpoint
+    let info = oidc.userinfo(tok.access_token.as_str()).unwrap()
+    assert_eq(info.sub.as_str(), "user-42")?
+    assert_eq(info.name, Option.Some("Ada Lovelace".to_string()))?
+
+    // 5. Client Credentials grant
+    let cc_scopes = List<String>.from(["api:read".to_string()])
+    let cc = oidc.oauth.client_credentials(&cc_scopes).unwrap()
+    assert_eq(cc.access_token.as_str(), "access-cc")?
+
+    // 6. Refresh Token grant
+    let no_scopes = List<String>.new()
+    let refreshed = oidc.oauth.refresh_token("refresh-1", &no_scopes).unwrap()
+    assert_eq(refreshed.access_token.as_str(), "access-refreshed")?
+    assert_eq(refreshed.refresh_token, Option.Some("refresh-2".to_string()))?
+
+    // 7-10. Device Authorization Grant (pending -> slow_down -> ok)
+    let dev_scopes = List<String>.from(["openid".to_string()])
+    let dev = oidc.oauth.device_authorize(&dev_scopes).unwrap()
+    assert_eq(dev.user_code.as_str(), "WXYZ-1234")?
+    let dev_tok = oidc.oauth.device_poll(&dev, Option.Some(1)).unwrap()
+    assert_eq(dev_tok.access_token.as_str(), "access-device")?
+
+    // 11. Token Revocation
+    oidc.oauth.revoke_token("refresh-1", Option.Some(TokenTypeHint.RefreshToken)).unwrap()
+
+    server.join()
+}
+
+test "at_hash verification and token expiry helper" {
+    assert(verify_at_hash("jHkWjgUXFm10BymMH3ky", "In0L3VcXrehf_ElUCGGfRw", Algorithm.RS256))?
+    assert(!verify_at_hash("wrong", "In0L3VcXrehf_ElUCGGfRw", Algorithm.RS256))?
+
+    let tok = TokenResponse {
+        access_token: "at".to_string(),
+        token_type: "Bearer".to_string(),
+        expires_in: Option.Some(3600),
+        refresh_token: Option.None,
+        scope: Option.None,
+        id_token: Option.None,
+    }
+    assert(!tok.is_expired(1000, 4500, 60))?
+    assert(tok.is_expired(1000, 4540, 60))?
+    assert(tok.is_expired(1000, 4600, 0))?
+}
+
+test "loopback listener ignores favicon before callback" {
+    let listener = LoopbackListener.bind("/callback").unwrap()
+    let port = listener.port()
+
+    let sender = spawn(|| {
+        // First request: /favicon.ico -> should get 404 and not abort listener
+        let mut s1 = TcpStream.connect(format("127.0.0.1:{}", port).as_str()).unwrap()
+        s1.write_all("GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".as_bytes()).unwrap()
+        let mut r1 = List<u8>.new()
+        let _ = s1.read(&mut r1, 1024)
+        let t1 = from_utf8(r1.as_slice()).unwrap()
+        let _ = assert(t1.starts_with("HTTP/1.1 404 Not Found"))
+
+        // Second request: actual callback -> 200 OK
+        let mut s2 = TcpStream.connect(format("127.0.0.1:{}", port).as_str()).unwrap()
+        s2
+            .write_all(
+                "GET /callback?code=ok-after-favicon&state=st-2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".as_bytes(),
+            )
+            .unwrap()
+        let mut r2 = List<u8>.new()
+        let _ = s2.read(&mut r2, 1024)
+        let t2 = from_utf8(r2.as_slice()).unwrap()
+        let _ = assert(t2.starts_with("HTTP/1.1 200 OK"))
+    })
+
+    let cb = listener.wait_for_callback(Option.Some("st-2"), Option.Some(Duration.from_secs(5)), Option.None).unwrap()
+    sender.join()
+    assert_eq(cb.code.as_str(), "ok-after-favicon")?
+}
+
+test "basic auth encoding, extra params, non-string error json, and jwks key rotation" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let issuer = format("http://127.0.0.1:{}", port)
+
+    // Two Ed25519 keys: kid-old (initial) and kid-new (rotated)
+    let (priv1, pub1) = ed25519_generate()
+    let _ = priv1
+    let mut jwk1 = Jwk.from_ed25519_public(pub1.as_slice()).unwrap()
+    jwk1.kid = Option.Some("kid-old".to_string())
+    let jwks_old = JwkSet { keys: List<Jwk>.from([jwk1]) }.to_json()
+
+    let (priv2, pub2) = ed25519_generate()
+    let key2 = SigningKey.from_ed25519_seed(priv2.as_slice()).unwrap()
+    let mut jwk2 = Jwk.from_ed25519_public(pub2.as_slice()).unwrap()
+    jwk2.kid = Option.Some("kid-new".to_string())
+    let jwks_new = JwkSet { keys: List<Jwk>.from([jwk2]) }.to_json()
+
+    let server = spawn(|| {
+        let mut jwks_hits: i32 = 0
+        // 4 requests: 1=client_credentials (with Basic auth encoding + extra param),
+        // 2=error response with numeric field, 3=/jwks (old), 4=/jwks (rotated)
+        let mut handled: i32 = 0
+        while handled < 4 {
+            let (mut stream, _) = listener.accept().unwrap()
+            let (method, path, auth, body) = mock_read_http(&mut stream)
+            handled = handled + 1
+            if method.as_str() == "POST" && path.as_str() == "/token" {
+                let pairs = url.parse_form(body.as_str())
+                let aud = form_get(&pairs, "audience").unwrap_or(String.new())
+                let enc_id = form_encode("id+1")
+                let enc_sec = form_encode("sec:2+3")
+                let want_auth = format("Basic {}", base64_encode(format("{}:{}", enc_id, enc_sec).as_bytes()))
+                if auth == want_auth && aud.as_str() == "https://api.example.test" {
+                    mock_write_json(
+                        &mut stream,
+                        "200 OK",
+                        "{{\"access_token\":\"tok-enc\",\"token_type\":\"Bearer\",\"expires_in\":60}}",
+                    )
+                } else {
+                    mock_write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        "{{\"error\":\"invalid_grant\",\"status\":400,\"error_description\":\"bad request\"}}",
+                    )
+                }
+            } else if method.as_str() == "GET" && path.as_str() == "/jwks" {
+                jwks_hits = jwks_hits + 1
+                if jwks_hits == 1 {
+                    mock_write_json(&mut stream, "200 OK", jwks_old.as_str())
+                } else {
+                    mock_write_json(&mut stream, "200 OK", jwks_new.as_str())
+                }
+            } else {
+                mock_write_json(&mut stream, "404 Not Found", "{{\"error\":\"not_found\"}}")
+            }
+        }
+    })
+
+    // 1. Basic auth RFC 6749 §2.3.1 encoding + extra_token_param
+    let client = OAuthClient
+        .new("id+1", format("{}/token", issuer).as_str())
+        .client_secret("sec:2+3")
+        .extra_token_param("audience", "https://api.example.test")
+    let empty_scopes = List<String>.new()
+    let tok = client.client_credentials(&empty_scopes).unwrap()
+    assert_eq(tok.access_token.as_str(), "tok-enc")?
+
+    // 2. OAuth error JSON containing non-string fields ("status": 400)
+    let bad_client = OAuthClient.new("id+1", format("{}/token", issuer).as_str()).client_secret("wrong")
+    match bad_client.client_credentials(&empty_scopes) {
+        Result.Err(OAuthError.OAuth { code, description, uri: _ }) => {
+            assert_eq(code.as_str(), "invalid_grant")?
+            assert_eq(description, Option.Some("bad request".to_string()))?
+        }
+        else => assert(false)?,
+    }
+
+    // 3 & 4. JWKS key rotation + max_age check
+    let meta = OidcProviderMetadata {
+        issuer: issuer.clone(),
+        authorization_endpoint: format("{}/auth", issuer),
+        token_endpoint: format("{}/token", issuer),
+        userinfo_endpoint: Option.None,
+        jwks_uri: format("{}/jwks", issuer),
+        revocation_endpoint: Option.None,
+        device_authorization_endpoint: Option.None,
+        response_types_supported: Option.None,
+        subject_types_supported: Option.None,
+        id_token_signing_alg_values_supported: Option.Some(List<String>.from(["EdDSA".to_string()])),
+        scopes_supported: Option.None,
+    }
+    let mut oidc = OidcClient.from_metadata(meta, "id+1", Option.None, Option.None)
+    // Prime cache with kid-old
+    let _ = oidc.fetch_jwks().unwrap()
+
+    // Sign ID token with kid-new -> validate_id_token_with_options should auto-refresh JWKS and succeed
+    let claims = IdTokenClaims {
+        iss: issuer,
+        sub: "u-9".to_string(),
+        aud: Option.Some("id+1".to_string()),
+        exp: 2000000000,
+        iat: 1700000000,
+        nonce: Option.None,
+        auth_time: Option.Some(1700000000),
+        azp: Option.None,
+        at_hash: Option.None,
+        email: Option.None,
+        email_verified: Option.None,
+        name: Option.None,
+        preferred_username: Option.None,
+        picture: Option.None,
+    }
+    let mut hdr = JwsHeader.new(Algorithm.EdDSA)
+    hdr.kid = Option.Some("kid-new".to_string())
+    let id_tok = jwt.encode(&hdr, &claims, &key2).unwrap()
+
+    let verified = oidc
+        .validate_id_token_with_options(
+            id_tok.as_str(),
+            Option.None,
+            Option.None,
+            Option.Some(300),
+            Option.Some(1700000100),
+            0,
+        )
+        .unwrap()
+    assert_eq(verified.sub.as_str(), "u-9")?
+
+    // Stale auth_time fails max_age
+    assert(
+        oidc
+            .validate_id_token_with_options(
+                id_tok.as_str(),
+                Option.None,
+                Option.None,
+                Option.Some(60),
+                Option.Some(1700000500),
+                0,
+            )
+            .is_err(),
+    )?
+
+    server.join()
+}

@@ -527,6 +527,10 @@ jobs:
       - name: Check the jwt package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_jwt
+      # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
+      - name: Check the oauth package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_oauth
       # The `window` official package (issue #623; spec/window.md): windowing, input events, clipboard, raw handles.
       - name: Check the window package
         if: matrix.part == 'tools-pkg'
@@ -1218,6 +1222,10 @@ jobs:
       - name: Check the jwt package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_jwt
+      # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
+      - name: Check the oauth package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_oauth
       # The `window` official package (issue #623; spec/window.md): windowing, input events, clipboard, raw handles.
       - name: Check the window package
         if: matrix.part == 'tools-pkg'
@@ -1976,6 +1984,10 @@ jobs:
       - name: Check the jwt package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_jwt
+      # The `oauth` official package (issue #557; spec/oauth.md): OAuth 2.0, PKCE, OIDC, loopback listener.
+      - name: Check the oauth package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_oauth
       # The `window` official package (issue #623; spec/window.md): windowing, input events, clipboard, raw handles.
       - name: Check the window package
         if: matrix.part == 'tools-pkg'
