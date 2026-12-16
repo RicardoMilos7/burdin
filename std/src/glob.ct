@@ -1,0 +1,423 @@
+use anyerror.Error
+use fmt.{Debug, Display, Formatter}
+use mem.swap
+use target.{Os, os}
+use text.{chars, contains, replace}
+use unicode.{to_char, to_lowercase, to_uppercase}
+
+/// Letter case for glob matching. `Platform` is insensitive on Windows and sensitive on Linux and macOS.
+///
+/// ```
+/// let g = Glob.new("*.CT", case: GlobCase.Insensitive).unwrap()
+/// assert(g.matches("main.ct"))
+/// ```
+enum GlobCase : Copy, Clone, Eq, Debug {
+    Platform,
+    Sensitive,
+    Insensitive,
+}
+
+/// A malformed glob pattern. Offsets count Unicode scalar values starting at zero.
+///
+/// ```
+/// match Glob.new("[unclosed") {
+///     Result.Err(GlobError.Syntax { offset, .. }) => assert_eq(offset, 0),
+///     Result.Ok(_) => assert(false),
+/// }
+/// ```
+error enum GlobError : Clone, Eq, Debug {
+    Syntax { offset: usize, message: String } "invalid glob at character {offset}: {message}",
+}
+
+priv fn syntax(offset: usize, message: str): GlobError {
+    GlobError.Syntax { offset, message: message.to_string() }
+}
+
+/// A compiled whole-path glob. Patterns use slash separators and backslash escapes.
+///
+/// ```
+/// let g = Glob.new("src/*.ct").unwrap()
+/// assert(g.matches("src/main.ct"))
+/// assert(!g.matches("src/sub/main.ct"))
+/// ```
+struct Glob : Clone {
+    priv code: List<Instruction>,
+    priv classes: List<CharacterClass>,
+    priv fold: bool,
+}
+
+priv enum Instruction : Copy, Clone {
+    Literal(char),
+    Any,
+    Star,
+    Tree,
+    Directories(usize),
+    Class(usize),
+    Split(usize),
+    Jump(usize),
+    Accept,
+}
+
+priv struct CharacterClass : Clone {
+    inverted: bool,
+    ranges: List<(char, char)>,
+}
+
+priv struct Group {
+    start: usize,
+    split: usize,
+    begins_component: bool,
+    ends_component: bool,
+    exits: List<usize>,
+}
+
+priv struct MatchState {
+    pending: List<usize>,
+    next: List<usize>,
+    seen: List<usize>,
+    generation: usize,
+}
+
+Glob {
+    /// Compiles a pattern containing `*`, `?`, `**`, bracket classes, or brace alternatives.
+    ///
+    /// ```
+    /// # use std.glob.Glob
+    /// let sources = Glob.new("**/[a-z]*.{{ct,md}}").unwrap()
+    /// assert(sources.matches("src/main.ct"))
+    /// assert(sources.matches("readme.md"))
+    /// assert(!sources.matches("src/main.rs"))
+    /// ```
+    fn new(pattern: str, case: GlobCase = GlobCase.Platform): Result<Glob, GlobError> {
+        compile(pattern, case, true)
+    }
+
+    /// Tests a whole path. On Windows, either slash can separate components in the candidate.
+    ///
+    /// ```
+    /// let g = Glob.new("docs/*.md").unwrap()
+    /// assert(g.matches("docs/guide.md"))
+    /// assert(!g.matches("docs/guide.txt"))
+    /// ```
+    fn matches(&self, path: str): bool {
+        if os == Os.Windows && path.contains("\\") {
+            let slashed = path.replace("\\", "/")
+            return self.matches_relative(slashed.as_str())
+        }
+        self.matches_relative(path)
+    }
+
+    priv fn matches_relative(&self, path: str): bool {
+        self.run(path, false)
+    }
+
+    /// Whether a directory prefix still has an active match after its separator.
+    priv fn may_match_below(&self, directory: str): bool {
+        self.run(directory, true)
+    }
+
+    priv fn run(&self, path: str, prefix: bool): bool {
+        let mut state = MatchState {
+            pending: List.from([0 as usize]),
+            next: List<usize>.new(),
+            seen: List<usize>.with_capacity(self.code.len()),
+            generation: 1,
+        }
+        for _ in 0..self.code.len() {
+            state.seen.push(0)
+        }
+        let mut boundary = true
+        for c in path.chars() {
+            state.step(self, Option.Some(c), boundary)
+            if state.next.is_empty() {
+                return false
+            }
+            swap(&mut state.pending, &mut state.next)
+            state.generation = state.generation + 1
+            boundary = c == '/'
+        }
+        if prefix {
+            state.step(self, Option.Some('/'), boundary)
+            return !state.next.is_empty()
+        }
+        state.step(self, Option.None, boundary)
+    }
+}
+
+MatchState {
+    // At each character, visit the epsilon transitions and collect the states that consume it.
+    // The generation marks deduplicate states reached by several branches.
+    fn step(&mut self, glob: &Glob, input: Option<char>, boundary: bool): bool {
+        let c = input orelse '\0'
+        while let Option.Some(pc) = self.pending.pop() {
+            if self.seen[pc] == self.generation {
+                continue
+            }
+            self.seen[pc] = self.generation
+            let mut consume = false
+            let mut next = pc + 1
+            match glob.code[pc] {
+                Instruction.Accept => {
+                    if input.is_none() {
+                        return true
+                    }
+                }
+                Instruction.Split(target) => {
+                    self.pending.push(target)
+                    self.pending.push(next)
+                }
+                Instruction.Jump(target) => self.pending.push(target),
+                Instruction.Star => {
+                    self.pending.push(next)
+                    consume = c != '/'
+                    next = pc
+                }
+                Instruction.Tree => {
+                    self.pending.push(next)
+                    consume = true
+                    next = pc
+                }
+                Instruction.Directories(target) => {
+                    if boundary {
+                        self.pending.push(target)
+                    }
+                    consume = true
+                    next = pc
+                }
+                Instruction.Literal(want) => consume =
+                    c == want || (glob.fold && c.to_lowercase() == want.to_lowercase()),
+                Instruction.Any => consume = c != '/',
+                Instruction.Class(index) => consume = c != '/' && glob.classes[index].contains(c, glob.fold),
+            }
+            if consume && input.is_some() {
+                self.next.push(next)
+            }
+        }
+        false
+    }
+}
+
+CharacterClass {
+    fn contains(&self, c: char, fold: bool): bool {
+        for (lo, hi) in self.ranges {
+            if in_range(c, lo, hi)
+                || (fold && (in_range(c.to_lowercase(), lo, hi) || in_range(c.to_uppercase(), lo, hi))) {
+                return !self.inverted
+            }
+        }
+        self.inverted
+    }
+}
+
+priv fn in_range(c: char, lo: char, hi: char): bool {
+    (lo as u32) <= (c as u32) && (c as u32) <= (hi as u32)
+}
+
+priv fn compile(pattern: str, case: GlobCase, braces: bool): Result<Glob, GlobError> {
+    let chars: List<char> = pattern.chars().collect()
+    let mut groups = List<Group>.new()
+    let mut code = List<Instruction>.new()
+    let mut classes = List<CharacterClass>.new()
+    let mut at: usize = 0
+    let mut component_start = true
+    while at < chars.len() {
+        let c = chars[at]
+        let begins_component = component_start
+        component_start = false
+        match c {
+            '?' => code.push(Instruction.Any),
+            '*' => {
+                let start = at
+                while at + 1 < chars.len() && chars[at + 1] == '*' {
+                    at = at + 1
+                }
+                let after = if at + 1 < chars.len() { chars[at + 1] } else { '\0' }
+                let branch_end = !groups.is_empty() && (after == '}' || after == ',')
+                if at == start + 1 && begins_component {
+                    if after == '/' {
+                        let target = code.len() + 1
+                        code.push(Instruction.Directories(target))
+                        component_start = true
+                        at = at + 1
+                    } else if at + 1 == chars.len() || branch_end {
+                        code.push(Instruction.Tree)
+                    } else {
+                        code.push(Instruction.Star)
+                    }
+                } else {
+                    code.push(Instruction.Star)
+                }
+            }
+            '[' => {
+                let (class, end) = parse_class(chars.as_slice(), at)?
+                code.push(Instruction.Class(classes.len()))
+                classes.push(class)
+                at = end
+            }
+            '\\' => {
+                at = at + 1
+                if at == chars.len() {
+                    return Result.Err(syntax(at - 1, "escape requires a character"))
+                }
+                code.push(Instruction.Literal(chars[at]))
+                component_start = chars[at] == '/'
+            }
+            '{' => {
+                if braces {
+                    let split = code.len()
+                    groups.push(Group {
+                        start: at,
+                        split,
+                        begins_component,
+                        ends_component: true,
+                        exits: List<usize>.new(),
+                    })
+                    component_start = begins_component
+                    code.push(Instruction.Split(0))
+                } else {
+                    code.push(Instruction.Literal(c))
+                }
+            }
+            ',' => {
+                if !groups.is_empty() {
+                    let group = groups.len() - 1
+                    groups[group].ends_component = groups[group].ends_component && begins_component
+                    component_start = groups[group].begins_component
+                    groups[group].exits.push(code.len())
+                    code.push(Instruction.Jump(0))
+                    code[groups[group].split] = Instruction.Split(code.len())
+                    groups[group].split = code.len()
+                    code.push(Instruction.Split(0))
+                } else {
+                    code.push(Instruction.Literal(c))
+                }
+            }
+            '}' => {
+                if braces {
+                    let group = match groups.pop() {
+                        Option.Some(g) => g,
+                        Option.None => return Result.Err(syntax(at, "unmatched closing brace")),
+                    }
+                    if group.exits.is_empty() {
+                        return Result.Err(syntax(group.start, "brace alternatives need a comma"))
+                    }
+                    component_start = group.ends_component && begins_component
+                    code[group.split] = Instruction.Jump(group.split + 1)
+                    for exit in group.exits {
+                        code[exit] = Instruction.Jump(code.len())
+                    }
+                } else {
+                    code.push(Instruction.Literal(c))
+                }
+            }
+            _ => {
+                code.push(Instruction.Literal(c))
+                component_start = c == '/'
+            }
+        }
+        at = at + 1
+    }
+    if let Option.Some(unclosed) = groups.pop() {
+        return Result.Err(syntax(unclosed.start, "unclosed brace alternatives"))
+    }
+    code.push(Instruction.Accept)
+    resolve_tail_globstars(&mut code)
+    let fold = case == GlobCase.Insensitive || (case == GlobCase.Platform && os == Os.Windows)
+    Result.Ok(Glob { code, classes, fold })
+}
+
+/// A globstar at the end of a brace branch can be followed by part of an enclosing pattern.
+priv fn resolve_tail_globstars(code: &mut List<Instruction>) {
+    for pc in 0..code.len() {
+        if let Instruction.Tree = code[pc] {
+            let mut next = pc + 1
+            while let Instruction.Jump(target) = code[next] {
+                next = target
+            }
+            match code[next] {
+                Instruction.Literal('/') => code[pc] = Instruction.Directories(next + 1),
+                Instruction.Accept => (),
+                _ => code[pc] = Instruction.Star,
+            }
+        }
+    }
+}
+
+priv fn parse_class(chars: [char], start: usize): Result<(CharacterClass, usize), GlobError> {
+    let mut at = start + 1
+    let inverted = at < chars.len() && (chars[at] == '!' || chars[at] == '^')
+    if inverted {
+        at = at + 1
+    }
+    let mut ranges = List<(char, char)>.new()
+    while at < chars.len() {
+        if chars[at] == ']' && !ranges.is_empty() {
+            return Result.Ok((CharacterClass { inverted, ranges }, at))
+        }
+        if chars[at] == '[' && at + 1 < chars.len() && chars[at + 1] == ':' {
+            at = named_class(chars, at, &mut ranges)?
+            continue
+        }
+        let (lo, next) = class_char(chars, at)?
+        at = next
+        let mut hi = lo
+        if at + 1 < chars.len() && chars[at] == '-' && chars[at + 1] != ']' {
+            let (last, end) = class_char(chars, at + 1)?
+            if !in_range(last, lo, last) {
+                return Result.Err(syntax(at, "reversed character range"))
+            }
+            hi = last
+            at = end
+        }
+        ranges.push((lo, hi))
+    }
+    Result.Err(syntax(start, "unclosed character class"))
+}
+
+priv fn named_class(chars: [char], start: usize, ranges: &mut List<(char, char)>): Result<usize, GlobError> {
+    let mut name = String.new()
+    let mut at = start + 2
+    while at < chars.len() && chars[at] != ':' && chars[at] != ']' {
+        name.push(chars[at])
+        at = at + 1
+    }
+    if at + 1 >= chars.len() || chars[at] != ':' || chars[at + 1] != ']' {
+        return Result.Err(syntax(start, "unclosed named character class"))
+    }
+    match name.as_str() {
+        "alnum" => ranges.extend_from_slice([('0', '9'), ('A', 'Z'), ('a', 'z')][0..3]),
+        "alpha" => ranges.extend_from_slice([('A', 'Z'), ('a', 'z')][0..2]),
+        "blank" => ranges.extend_from_slice([('\t', '\t'), (' ', ' ')][0..2]),
+        "cntrl" => ranges.extend_from_slice(
+            [
+                ('\0', (31 as u32).to_char().unwrap()),
+                ((127 as u32).to_char().unwrap(), (127 as u32).to_char().unwrap()),
+            ][0..2],
+        ),
+        "digit" => ranges.push(('0', '9')),
+        "graph" => ranges.push(('!', '~')),
+        "lower" => ranges.push(('a', 'z')),
+        "print" => ranges.push((' ', '~')),
+        "punct" => ranges.extend_from_slice([('!', '/'), (':', '@'), ('[', '`'), ('{', '~')][0..4]),
+        "space" => ranges.extend_from_slice([('\t', '\r'), (' ', ' ')][0..2]),
+        "upper" => ranges.push(('A', 'Z')),
+        "xdigit" => ranges.extend_from_slice([('0', '9'), ('A', 'F'), ('a', 'f')][0..3]),
+        _ => return Result.Err(syntax(start, "unknown named character class")),
+    }
+    Result.Ok(at + 2)
+}
+
+priv fn class_char(chars: [char], at: usize): Result<(char, usize), GlobError> {
+    if chars[at] != '\\' {
+        return Result.Ok((chars[at], at + 1))
+    }
+    if at + 1 == chars.len() {
+        return Result.Err(syntax(at, "escape requires a character"))
+    }
+    Result.Ok((chars[at + 1], at + 2))
+}
+
+/// Compiles a gitignore pattern with literal braces.
+priv fn compile_ignore(pattern: str): Result<Glob, GlobError> {
+    compile(pattern, GlobCase.Platform, false)
+}

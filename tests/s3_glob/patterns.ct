@@ -1,0 +1,54 @@
+//@ carrot-test passed=3 failed=0
+use std.glob.{Glob, GlobCase}
+
+test "component wildcards and alternatives" {
+    let fixtures = [
+        ("**/*.ct", "main.ct", true),
+        ("**/*.ct", "lib/nested/main.ct", true),
+        ("src/**/test?.ct", "src/testé.ct", true),
+        ("src/**/test?.ct", "src/lib/deep/testx.ct", true),
+        ("src/*.ct", "src/lib/testx.ct", false),
+        ("src/a**b", "src/a/b", false),
+        ("src/[a-c][!0-9].ct", "src/bé.ct", true),
+        ("src/[a-c][!0-9].ct", "src/b8.ct", false),
+        ("a[^x]b", "a/b", false),
+        ("[[:digit:]][[:alpha:]]", "9Z", true),
+        ("[[:punct:]]", "/", false),
+        ("a[.-0]b", "a/b", false),
+        ("{{src,lib}}/**/{{a,{{b,c}}}}.ct", "lib/sub/c.ct", true),
+        ("{{src,lib}}/**/{{a,{{b,c}}}}.ct", "src/d.ct", false),
+        ("file\\[1\\].ct", "file[1].ct", true),
+        ("ref*.ct", "other/ref.ct", false),
+        ("{{**,src}}/file", "file", true),
+        ("{{**,src}}/file", "src/sub/file", true),
+        ("x{{**,src}}/file", "x/a/file", false),
+        ("{{**,src}}file", "a/file", false),
+        ("a/**", "a", false),
+        ("a/**", "a/b/c", true),
+    ]
+    for (pattern, path, expected) in fixtures {
+        let compiled = Glob.new(pattern, case: GlobCase.Sensitive)?
+        assert(compiled.matches(path) == expected, "glob {pattern} against {path}")?
+    }
+}
+
+test "case and native separators" {
+    assert(!Glob.new("DIR/Ä[AB].ct", case: GlobCase.Sensitive)?.matches("dir/äa.ct"))?
+    assert(Glob.new("DIR/Ä[AB].ct", case: GlobCase.Insensitive)?.matches("dir/äa.ct"))?
+    let native = Glob.new("DIR/*.ct")?
+    if target.os == target.Os.Windows {
+        assert(native.matches("dir\\main.ct"))?
+    } else {
+        assert(!native.matches("dir/main.ct"))?
+        assert(!native.matches("DIR\\main.ct"))?
+    }
+}
+
+test "malformed and ambiguous patterns" {
+    for pattern in ["[", "[z-a]", "x\\", "{{x,y", "{{x}}", "x}}"] {
+        assert(Glob.new(pattern).is_err(), "accepted {pattern}")?
+    }
+    let pattern = "a*".repeat(48) + "b"
+    let text = "a".repeat(80) + "c"
+    assert(!Glob.new(pattern.as_str())?.matches(text.as_str()))?
+}

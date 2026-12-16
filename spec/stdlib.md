@@ -1593,6 +1593,10 @@ Tests: `std/src/path.ct`, `m24_stdlib/path_allocations`.
 
 ## Directories, metadata, and walking (issue #411)
 
+`walk_glob` also accepts bracket classes and brace alternatives. It sorts matches, uses case-sensitive
+matching, and returns the first I/O error. For explicit case modes or configurable walks, see
+[glob patterns and directory walking](glob.md) (issue #590).
+
 ```
 enum FileKind: Copy, Clone, Eq, Debug { File  Dir  Symlink  Other }
 

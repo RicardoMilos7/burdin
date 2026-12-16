@@ -136,6 +136,43 @@ See [closures and iterators](/guide/closures-and-iterators/).
   file handles that read and write text and bytes.
 - **Environment and processes.** `env.get`, `env.set`, and the working directory, `process.exit`, and child processes.
 
+### Glob patterns and recursive walks
+
+Use `std.glob.Glob.new` to compile a pattern for whole paths. Patterns use `/` as the separator and
+`\` to quote a literal character. `*` and `?` stay within one component, `**/` can span any number
+of directories, `[a-z]` is a range, and `{ct,md}` selects an alternative. The default is
+case-insensitive on Windows and case-sensitive on Linux and macOS. Set `case:` to
+`GlobCase.Sensitive` or `GlobCase.Insensitive` to choose explicitly.
+
+Use `std.fs.walk_entries` for relative paths with entry kinds, depths, and per-path errors.
+The default walk sorts the paths and lists symbolic links without descending into them. Set
+`max_depth` to limit traversal, `links` to skip or follow links, and `jobs` to read directories
+on concurrent tasks. Following directory links can leave the root. Cycles are reported as
+errors on the link path.
+
+Enable `gitignore` to load each directory's `.gitignore`. A later rule or a matching rule in a
+nearer directory takes precedence. An excluded directory is pruned. To re-include something
+inside it, first include its excluded ancestors. `WalkOverride.Include` and
+`WalkOverride.Exclude` take root-relative globs and take precedence over ignore files.
+
+```carrot
+use std.fs.{WalkOptions, walk_entries}
+use std.glob.Glob
+
+fn main() {
+    let mut options = WalkOptions.new()
+    options.gitignore = true
+    options.jobs = 4
+    options.pattern = Option.Some(Glob.new("**/*.{{ct,md}}").unwrap())
+    for item in walk_entries(".", &options).into_iter() {
+        match item.result {
+            Result.Ok(_) => println(item.path),
+            Result.Err(cause) => eprintln("{item.path}: {cause}"),
+        }
+    }
+}
+```
+
 ## Networking
 
 TCP sockets and their addresses. Inside a task, socket operations wait without blocking a thread. See
