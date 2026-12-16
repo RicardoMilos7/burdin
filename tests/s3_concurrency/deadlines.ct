@@ -1,0 +1,52 @@
+//@ run
+//> deadlines and cancellation wake correctly
+use std.channel.TryRecv
+use std.time.{Duration, Instant}
+
+fn main() {
+    task.set_workers(1)
+    let gate = Channel<()>.unbounded()
+    let completed = Channel<()>.bounded(1)
+    let worker_gate = gate.clone()
+    let worker_completed = completed.clone()
+    let outcome = task.spawn(|| {
+        task.with_timeout(Duration.from_millis(250), || {
+            // This call blocks an OS thread. The scheduler has just one worker.
+            let _ = worker_gate.recv()
+            worker_completed.send(()).unwrap()
+            42
+        })
+    })
+    assert_eq(outcome.join(), Option.None)
+    gate.close()
+    match completed.recv_timeout(Duration.from_secs(5)) {
+        TryRecv.Value(()) => {}
+        _ => assert(false),
+    }
+
+    let skipped: Option<i32> = task.with_deadline(Instant.now(), ||: i32 { panic("expired operation was started") })
+    assert_eq(skipped, Option.None)
+    let future = Instant.now().checked_add(Duration.from_secs(5)).unwrap()
+    assert_eq(task.with_deadline(future, || 42), Option.Some(42))
+
+    let inbox = Channel<String>.bounded(1)
+    match inbox.recv_timeout(Duration.from_millis(10)) {
+        TryRecv.Empty => {}
+        _ => assert(false),
+    }
+    inbox.send(String.from("queued")).unwrap()
+    inbox.close()
+    match inbox.recv_until(Instant.now()) {
+        TryRecv.Value(value) => assert_eq(value, String.from("queued")),
+        _ => assert(false),
+    }
+    match inbox.recv_timeout(Duration.zero()) {
+        TryRecv.Closed => {}
+        _ => assert(false),
+    }
+    let stop = task.CancellationToken.new()
+    assert(!stop.wait_timeout(Duration.from_millis(10)))
+    stop.cancel()
+    assert(stop.wait_timeout(Duration.from_secs(5)))
+    println("deadlines and cancellation wake correctly")
+}

@@ -1,0 +1,264 @@
+//@ carrot-test passed=7 failed=0
+use std.concurrency.{
+    Barrier,
+    Broadcast,
+    BroadcastEvent,
+    OnceCell,
+    RetryPolicy,
+    Semaphore,
+    TaskGroup,
+    TokenBucket,
+    Watch,
+    WorkerPool,
+}
+use std.time.{Delay, Duration, Instant, Interval}
+
+#[timeout(10000)]
+test "cancellation reaches nested scoped tasks on one worker" {
+    task.set_workers(1)
+    let stop = task.CancellationToken.new()
+    let started = Channel<()>.unbounded()
+    let mut value = 0
+    task.scope_with_token(&stop, |root| {
+        assert(root.cancellation_token().is_some())
+        root.spawn(|| { task.scope(|nested| {
+                assert(nested.cancellation_token().is_some())
+                nested.spawn(|| {
+                    let token = task.current_cancellation_token().unwrap()
+                    started.send(()).unwrap()
+                    token.wait()
+                    value = 42
+                })
+            }) })
+        started.recv().unwrap()
+        stop.cancel()
+    })
+    assert_eq(value, 42)?
+    assert(task.current_cancellation_token().is_none())?
+    assert(stop.wait_timeout(Duration.zero()))?
+}
+
+#[timeout(10000)]
+test "task groups join in submission order and cancel when dropped" {
+    task.set_workers(1)
+    let mut group = TaskGroup<task.CancellationToken>.new()
+    group.spawn(|stop| stop)
+    let mut tokens = group.join()
+    assert(!tokens.pop().unwrap().is_cancelled())?
+
+    let mut group = TaskGroup<String>.new()
+    group.spawn(|stop| {
+        stop.wait()
+        String.from("first")
+    })
+    group.spawn(|stop| {
+        stop.wait()
+        String.from("second")
+    })
+    group.cancel()
+    assert_eq(group.join(), List<String>.from([String.from("first"), String.from("second")]))?
+
+    let finished = Channel<()>.bounded(1)
+    {
+        let mut group = TaskGroup<()>.new()
+        let signal = finished.clone()
+        group.spawn(|stop| {
+            stop.wait()
+            signal.send(()).unwrap()
+        })
+    }
+    assert_eq(finished.len(), 1)?
+}
+
+#[timeout(10000)]
+test "worker pool drains a bounded queue and rejects work after close" {
+    task.set_workers(1)
+    let gate = Channel<()>.unbounded()
+    let started = Channel<()>.unbounded()
+    let worker_gate = gate.clone()
+    let worker_started = started.clone()
+    let pool = WorkerPool.new(1, 1)
+    let first = pool
+        .submit(|| {
+            worker_started.send(()).unwrap()
+            let _ = worker_gate.recv()
+            22
+        })
+        .unwrap()
+    started.recv().unwrap()
+    let second = pool.submit(|| 42).unwrap()
+    let submitting = Channel<()>.bounded(1)
+    let submitted = Channel<()>.bounded(1)
+    task.scope(|s| {
+        s.spawn(|| {
+            submitting.send(()).unwrap()
+            assert(pool.submit(|| 99).is_none())
+            submitted.send(()).unwrap()
+        })
+        submitting.recv().unwrap()
+        match submitted.recv_timeout(Duration.from_millis(10)) {
+            channel.TryRecv.Empty => {}
+            _ => panic("unexpected event"),
+        }
+        pool.close()
+        gate.close()
+    })
+    assert_eq(first.join(), 22)?
+    assert_eq(second.join(), 42)?
+    assert_eq(submitted.len(), 1)?
+}
+
+#[timeout(10000)]
+test "semaphore, reusable barrier and once cell park tasks and share state" {
+    task.set_workers(1)
+    let permits = Semaphore.new(1)
+    let entered = Channel<()>.bounded(1)
+    let passed = Channel<()>.bounded(1)
+    task.scope(|s| {
+        let first = permits.acquire()
+        assert(permits.try_acquire().is_none())
+        s.spawn(|| {
+            entered.send(()).unwrap()
+            let permit = permits.acquire()
+            passed.send(()).unwrap()
+            drop(permit)
+        })
+        entered.recv().unwrap()
+        assert_eq(passed.len(), 0)
+        drop(first)
+        passed.recv().unwrap()
+    })
+    assert(permits.try_acquire().is_some())?
+
+    let barrier = Barrier.new(3)
+    let cell = OnceCell<String>.new()
+    let initializations = Shared.new(AtomicUsize.new(0))
+    let leaders = AtomicUsize.new(0)
+    task.scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                barrier.wait()
+                let counter = initializations.clone()
+                let result = cell.get_or_init(|| {
+                    counter.get().fetch_add(1)
+                    String.from("initialized")
+                })
+                assert_eq(*result.get(), String.from("initialized"))
+                for _ in 0..20 {
+                    if barrier.wait() {
+                        leaders.fetch_add(1)
+                    }
+                }
+            })
+        }
+    })
+    assert_eq(initializations.get().load(), 1)?
+    assert_eq(leaders.load(), 20)?
+    assert_eq(cell.set(String.from("unused")), Result.Err(String.from("unused")))?
+}
+
+#[timeout(10000)]
+test "broadcast tracks each reader and watch coalesces updates" {
+    task.set_workers(1)
+    let bus = Broadcast<String>.new(2)
+    let mut lagging = bus.subscribe()
+    bus.send(String.from("old")).unwrap()
+    let mut recent = bus.subscribe()
+    bus.send(String.from("current")).unwrap()
+    bus.send(String.from("latest")).unwrap()
+    bus.close()
+    match lagging.recv() {
+        BroadcastEvent.Lagged(count) => { assert_eq(count, 1)? }
+        _ => panic("unexpected event"),
+    }
+    for expected in [String.from("current"), String.from("latest")] {
+        match (lagging.recv(), recent.recv()) {
+            (BroadcastEvent.Value(a), BroadcastEvent.Value(b)) => {
+                assert_eq(a, expected)?
+                assert_eq(b, expected)?
+            }
+            _ => panic("unexpected event"),
+        }
+    }
+    match lagging.recv() {
+        BroadcastEvent.Closed => {}
+        _ => panic("unexpected event"),
+    }
+
+    let status = Watch.new(0)
+    let mut live = status.subscribe()
+    let mut slower = status.subscribe()
+    let started = Channel<()>.bounded(1)
+    task.scope(|s| {
+        s.spawn(|| {
+            started.send(()).unwrap()
+            assert_eq(live.changed(), Option.Some(1))
+        })
+        started.recv().unwrap()
+        status.send(1).unwrap()
+    })
+    status.send(2).unwrap()
+    status.send(3).unwrap()
+    assert_eq(slower.current(), 3)?
+    status.close()
+    assert_eq(slower.changed(), Option.Some(3))?
+    assert_eq(slower.changed(), Option.None)?
+    assert_eq(status.send(4), Result.Err(4))?
+}
+
+#[virtual_time]
+test "timers, token bucket and seeded retry use exact clock fixtures" {
+    let zero = Instant.now()
+    let delay = Delay.new(Duration.from_millis(10))
+    let mut interval = Interval.new(Duration.from_millis(5))
+    delay.wait()
+    assert_eq(interval.tick().duration_since(zero).as_millis(), 10)?
+    testing.advance(Duration.from_millis(12))
+    assert_eq(interval.tick().duration_since(zero).as_millis(), 20)?
+    assert_eq(interval.tick().duration_since(zero).as_millis(), 25)?
+
+    let bucket = TokenBucket.new(2, 4)
+    for (advance, available) in [
+        (0, true),
+        (0, true),
+        (0, false),
+        (100, false),
+        (150, true),
+        (0, false),
+        (1000, true),
+        (0, true),
+        (0, false),
+    ] {
+        testing.advance(Duration.from_millis(advance as u64))
+        assert_eq(bucket.try_acquire(), available)?
+    }
+    let before = Instant.now()
+    bucket.acquire()
+    assert_eq(before.elapsed(), Duration.from_millis(250))?
+
+    let policy = RetryPolicy.new(5, Duration.from_nanos(10), Duration.from_nanos(25))
+    let mut rng = random.Random.seeded(123)
+    let mut expected = random.Random.seeded(123)
+    let mut calls: usize = 0
+    let before = Instant.now()
+    let result: Result<(), usize> = policy.run(&mut rng, ||: Result<(), usize> {
+        calls = calls + 1
+        Result.Err(calls)
+    })
+    let mut elapsed: u64 = 0
+    for bound in [11 as u64, 21, 26, 26] {
+        elapsed = elapsed + expected.below(bound)
+    }
+    assert_eq(result, Result.Err(5))?
+    assert_eq(before.elapsed(), Duration.from_nanos(elapsed))?
+}
+
+test "parallel list map filter and reduce run on the scheduler" {
+    task.set_workers(2)
+    let mut input = List<i64>.new()
+    for i in 0 as i64..300 {
+        input.push(i)
+    }
+    let result = input.par_into_iter().filter(|n| *n % 3 == 0).map(|n| n * 2).reduce(|| 0, |a, b| a + b)
+    assert_eq(result, 29700)?
+}

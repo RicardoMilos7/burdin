@@ -9,12 +9,15 @@
 // (`__thread_start`, `__mutex_*`, `__cond_*`, `__ctx_*`, and the two slots `__tls_*` and `__global_*`). Its records
 // are `repr(C)` structs of integers and raw pointers behind `CPtr`, so nothing in them needs a destructor.
 
-use channel.Channel
+use channel.{Channel, TryRecv}
+use int.saturating_add
 use marker.{Send, Sync}
 use option.take
 use reactor.{arm_waiter_timer, cancel_waiter_timer}
 use target.Os
-use time.Duration
+use thread.spawn as spawn_thread
+use thread.tls_cleanup_current_thread
+use time.{Duration, Instant}
 
 // The scheduler lives as long as the process, so its records come straight from the C allocator instead of the
 // program's allocator: the leak check of `carrot test` reports what a test left behind, and the scheduler is not part
@@ -94,6 +97,8 @@ priv struct Task repr(C) {
     waiter: CPtr<Waiter>,
     /// The scope the task belongs to, or null.
     scope: CPtr<ScopeState>,
+    /// The token of the innermost cancellable scope on this task, if any.
+    cancellation: CPtr<CancellationToken>,
     done: usize,
     /// The result is in the slot.
     stored: usize,
@@ -151,6 +156,7 @@ priv struct Sched repr(C) {
 priv struct ScopeState repr(C) {
     pending: usize,
     waiter: CPtr<Task>,
+    cancellation: CPtr<CancellationToken>,
 }
 
 // ---- configuration and start ---------------------------------------------------------------------------------
@@ -590,6 +596,7 @@ priv fn new_task(extra: usize): CPtr<Task> {
         (*t).ctx = CPtr.null()
         (*t).waiter = CPtr.null()
         (*t).scope = CPtr.null()
+        (*t).cancellation = CPtr.null()
         (*t).done = 0
         (*t).stored = 0
         (*t).detached = 0
@@ -628,6 +635,51 @@ struct JoinHandle<T> {
 /// ```
 fn spawn<T: Send, F: FnOnce(): T + Send>(f: F): JoinHandle<T> {
     spawn_with_stack(TASK_STACK, f)
+}
+
+/// Gives an owned operation up to `timeout` on the system monotonic clock. The operation runs on an OS thread.
+/// On expiry the call returns `None` and the operation may continue on that thread.
+///
+/// ```
+/// let result = task.with_timeout(time.Duration.from_secs(5), || 42)
+/// assert_eq(result, Option.Some(42))
+/// ```
+fn with_timeout<T: Send, F: FnOnce(): T + Send>(timeout: Duration, f: F): Option<T> {
+    let deadline = (__clock(1) as u64).saturating_add(timeout.as_nanos())
+    with_deadline(Instant.from_start(Duration.from_nanos(deadline)), f)
+}
+
+/// Runs an owned operation with an absolute system monotonic deadline. An already expired deadline skips the
+/// operation. The caller parks when it is on the task scheduler. An operation that times out may still perform
+/// side effects and drops its result when it finishes.
+///
+/// ```
+/// let result = task.with_deadline(time.Instant.now(), || 42)
+/// assert_eq(result, Option.None)
+/// ```
+fn with_deadline<T: Send, F: FnOnce(): T + Send>(deadline: Instant, f: F): Option<T> {
+    let end = deadline.since_start().as_nanos()
+    if (__clock(1) as u64) >= end {
+        return Option.None
+    }
+    let results = Channel<T>.bounded(1)
+    let output = results.clone()
+    let work = spawn_thread(|| {
+        let value = f()
+        // A thread-local destructor can itself block. Finish that work before publishing success.
+        tls_cleanup_current_thread()
+        if (__clock(1) as u64) < end {
+            let _ = output.send(value)
+        }
+        output.close()
+    })
+    match results.recv_until(deadline) {
+        TryRecv.Value(value) => {
+            work.join()
+            Option.Some(value)
+        }
+        _ => Option.None,
+    }
 }
 
 /// Starts a task with a stack reservation of at least `bytes`, rounded up in 64 KiB units with a 64 KiB minimum.
@@ -927,12 +979,148 @@ struct Scope {
 /// assert_eq(total, 11)
 /// ```
 fn scope<R, F: FnMut(Scope): R>(f: F): R {
+    unsafe { run_scope(active_cancellation(), f) }
+}
+
+/// A shared, cooperative cancellation signal. Cancelling any clone wakes all callers waiting for it.
+///
+/// ```
+/// let stop = task.CancellationToken.new()
+/// stop.cancel()
+/// assert(stop.is_cancelled())
+/// ```
+struct CancellationToken {
+    priv signal: Channel<()>,
+}
+
+CancellationToken {
+    /// Creates an independent token that has not been cancelled.
+    ///
+    /// ```
+    /// assert(!task.CancellationToken.new().is_cancelled())
+    /// ```
+    fn new(): CancellationToken {
+        CancellationToken { signal: Channel.unbounded() }
+    }
+
+    /// Returns another handle to the same signal.
+    ///
+    /// ```
+    /// let stop = task.CancellationToken.new()
+    /// stop.clone().cancel()
+    /// assert(stop.is_cancelled())
+    /// ```
+    fn clone(&self): CancellationToken {
+        CancellationToken { signal: self.signal.clone() }
+    }
+
+    /// Signals cancellation once and wakes all waiters.
+    ///
+    /// ```
+    /// let stop = task.CancellationToken.new()
+    /// stop.cancel()
+    /// stop.cancel()
+    /// ```
+    fn cancel(&self) {
+        self.signal.close()
+    }
+
+    /// Reports whether cancellation has been signalled.
+    ///
+    /// ```
+    /// let stop = task.CancellationToken.new()
+    /// assert(!stop.is_cancelled())
+    /// ```
+    fn is_cancelled(&self): bool {
+        self.signal.is_closed()
+    }
+
+    /// Waits for cancellation, parking the caller when it is on the task scheduler.
+    ///
+    /// ```
+    /// let stop = task.CancellationToken.new()
+    /// stop.cancel()
+    /// stop.wait()
+    /// ```
+    fn wait(&self) {
+        let _ = self.signal.recv()
+    }
+
+    /// Waits up to `timeout` and returns whether cancellation was observed.
+    ///
+    /// ```
+    /// let stop = task.CancellationToken.new()
+    /// assert(!stop.wait_timeout(time.Duration.zero()))
+    /// ```
+    fn wait_timeout(&self, timeout: Duration): bool {
+        match self.signal.recv_timeout(timeout) {
+            TryRecv.Closed => true,
+            _ => false,
+        }
+    }
+}
+
+/// Runs a scope with a shared cancellation token. Its tasks and scopes they start inherit the token.
+/// The scope waits for every task to finish, including after cancellation.
+///
+/// ```
+/// let stop = task.CancellationToken.new()
+/// task.scope_with_token(&stop, |s| {
+///     s.spawn(|| { task.current_cancellation_token().unwrap().wait() })
+///     stop.cancel()
+/// })
+/// ```
+fn scope_with_token<R, F: FnMut(Scope): R>(token: &CancellationToken, f: F): R {
+    unsafe { run_scope(token as CPtr<CancellationToken>, f) }
+}
+
+/// Clones the active cancellation token from the calling task, when it belongs to a cancellable scope.
+///
+/// ```
+/// assert(task.current_cancellation_token().is_none())
+/// ```
+fn current_cancellation_token(): Option<CancellationToken> {
+    unsafe { token_at(active_cancellation()) }
+}
+
+priv fn active_cancellation(): CPtr<CancellationToken> {
+    unsafe {
+        let worker = current_worker()
+        if worker.is_null() {
+            return CPtr.null()
+        }
+        (*(*worker).current).cancellation
+    }
+}
+
+priv fn token_at(token: CPtr<CancellationToken>): Option<CancellationToken> {
+    unsafe {
+        if token.is_null() {
+            Option.None
+        } else {
+            Option.Some((*token).clone())
+        }
+    }
+}
+
+priv fn run_scope<R, F: FnMut(Scope): R>(cancellation: CPtr<CancellationToken>, f: F): R {
     unsafe {
         let state = __alloc(ScopeState.size(), 8) as CPtr<ScopeState>
         (*state).pending = 0
         (*state).waiter = CPtr.null()
+        (*state).cancellation = cancellation
+        let worker = current_worker()
+        let caller = if worker.is_null() { CPtr<Task>.null() } else { (*worker).current }
+        let mut previous: CPtr<CancellationToken> = CPtr.null()
+        if !caller.is_null() {
+            previous = (*caller).cancellation
+            (*caller).cancellation = cancellation
+        }
         let mut body = f
         let result = body(Scope { state: state as CPtr<u8> })
+        if !caller.is_null() {
+            (*caller).cancellation = previous
+        }
         scope_wait(state)
         __dealloc(state as CPtr<u8>, 0, 8)
         result
@@ -946,6 +1134,17 @@ unsafe Scope : Send {}
 unsafe Scope : Sync {}
 
 Scope {
+    /// Clones the scope's cancellation token, if it has one. This also works in a scope body on an OS thread.
+    ///
+    /// ```
+    /// let stop = task.CancellationToken.new()
+    /// task.scope_with_token(&stop, |s| { s.cancellation_token().unwrap().cancel() })
+    /// assert(stop.is_cancelled())
+    /// ```
+    fn cancellation_token(&self): Option<CancellationToken> {
+        unsafe { token_at((*(self.state as CPtr<ScopeState>)).cancellation) }
+    }
+
     /// Starts a task that runs `f`. Unlike `spawn`, `f` may borrow: the scope waits for the task, so the borrowed
     /// places outlive it. Two tasks (or a task and the rest of the scope body) cannot use the same place unless
     /// both only read it; the compiler checks that with the same rules as two closures in one function.
@@ -983,6 +1182,7 @@ priv fn spawn_scoped(state: CPtr<ScopeState>, stack: usize, body: FnOnce(): ()) 
         let t = new_task(0)
         (*t).refs = 1
         (*t).scope = state
+        (*t).cancellation = (*state).cancellation
         __mutex_lock((*s).state_lock)
         (*state).pending = (*state).pending + 1
         __mutex_unlock((*s).state_lock)

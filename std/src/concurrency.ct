@@ -1,0 +1,956 @@
+// Higher-level task and channel utilities (spec/concurrency.md).
+use channel.Channel
+use cmp.min
+use deque.Deque
+use lazy.Once
+use list.List
+use marker.{Send, Sync}
+use mem.replace
+use ops.Clone
+use option.{Option, Result, take}
+use random.Random
+use sync.{Mutex, Shared}
+use task.{CancellationToken, JoinHandle, spawn}
+use time.{Duration, Instant, sleep}
+
+priv struct Observed<T> {
+    value: T,
+    changed: Option<Channel<()>>,
+}
+
+Observed<T> {
+    // Drop the signal from the state before waking it. The next waiter registers for the next change.
+    priv fn notify(&mut self) {
+        if let Option.Some(signal) = self.changed.take() {
+            signal.close()
+        }
+    }
+}
+
+priv enum Observation<R> {
+    Ready(R),
+    Waiting(Channel<()>),
+}
+
+priv struct Monitor<T> {
+    state: Mutex<Observed<T>>,
+}
+
+Monitor<T> {
+    priv fn new(value: T): Monitor<T> {
+        Monitor { state: Mutex.new(Observed<T> { value: value, changed: Option.None }) }
+    }
+
+    // The condition check and the registration share the same lock as changes to the state. Closing a
+    // signal is persistent, so notification also works when the waiter has yet to enter recv.
+    priv fn wait<R, F: Fn(&mut T): Option<R>>(&self, inspect: F): R {
+        let inspect = &inspect
+        loop {
+            let observation = self.state.lock(|state|: Observation<R> {
+                if let Option.Some(value) = (*inspect)(&mut state.value) {
+                    return Observation.Ready(value)
+                }
+                let signal = match state.changed.take() {
+                    Option.Some(registered) => registered,
+                    Option.None => Channel<()>.unbounded(),
+                }
+                state.changed = Option.Some(signal.clone())
+                Observation.Waiting(signal)
+            })
+            match observation {
+                Observation.Ready(value) => return value,
+                Observation.Waiting(signal) => {
+                    let _ = signal.recv()
+                }
+            }
+        }
+    }
+}
+
+/// A group of owned tasks with one cooperative cancellation signal. Dropping a group signals cancellation
+/// and joins every task.
+///
+/// ```
+/// use std.concurrency.TaskGroup
+/// let mut group = TaskGroup<i32>.new()
+/// group.spawn(|_| 42)
+/// assert_eq(group.join()[0], 42)
+/// ```
+struct TaskGroup<T: Send> {
+    priv token: CancellationToken,
+    priv tasks: List<JoinHandle<T>>,
+}
+
+TaskGroup<T> {
+    /// Creates an empty group.
+    ///
+    /// ```
+    /// use std.concurrency.TaskGroup
+    /// let group = TaskGroup<i32>.new()
+    /// assert(group.join().is_empty())
+    /// ```
+    fn new(): TaskGroup<T> {
+        TaskGroup { token: CancellationToken.new(), tasks: List<JoinHandle<T>>.new() }
+    }
+
+    /// Starts a task with a clone of the group's token. Its result has the same position as its submission.
+    ///
+    /// ```
+    /// use std.concurrency.TaskGroup
+    /// let mut group = TaskGroup<i32>.new()
+    /// group.spawn(|stop| if stop.is_cancelled() { 0 } else { 42 })
+    /// assert_eq(group.join()[0], 42)
+    /// ```
+    fn spawn<F: FnOnce(CancellationToken): T + Send>(&mut self, f: F) {
+        let token = self.token.clone()
+        self.tasks.push(spawn(|| f(token)))
+    }
+
+    /// Signals cancellation and allows every task to finish cooperatively.
+    ///
+    /// ```
+    /// use std.concurrency.TaskGroup
+    /// let mut group = TaskGroup<i32>.new()
+    /// group.spawn(|stop| {
+    ///     stop.wait()
+    ///     42
+    /// })
+    /// group.cancel()
+    /// assert_eq(group.join()[0], 42)
+    /// ```
+    fn cancel(&self) {
+        self.token.cancel()
+    }
+
+    /// Waits for every task and returns the results in submission order.
+    ///
+    /// ```
+    /// use std.concurrency.TaskGroup
+    /// let mut group = TaskGroup<i32>.new()
+    /// group.spawn(|_| 1)
+    /// group.spawn(|_| 2)
+    /// assert_eq(group.join(), List<i32>.from([1, 2]))
+    /// ```
+    fn join(self): List<T> {
+        let mut group = self
+        let mut results = List<T>.with_capacity(group.tasks.len())
+        for handle in replace(&mut group.tasks, List.new()).into_iter() {
+            results.push(handle.join())
+        }
+        results
+    }
+}
+
+TaskGroup<T> : Drop {
+    fn drop(&mut self) {
+        if self.tasks.is_empty() {
+            return
+        }
+        self.cancel()
+        for handle in replace(&mut self.tasks, List.new()).into_iter() {
+            let _ = handle.join()
+        }
+    }
+}
+
+priv struct Request {
+    run: FnOnce(): (),
+}
+
+// submit only enqueues owned closures whose captures and results satisfy Send.
+unsafe Request : Send {}
+
+/// The result of one submitted job.
+///
+/// ```
+/// let pool = concurrency.WorkerPool.new(2, 4)
+/// let job = pool.submit(|| 21 * 2).unwrap()
+/// assert_eq(job.join(), 42)
+/// ```
+struct Job<R: Send> {
+    priv output: Channel<R>,
+}
+
+Job<R> {
+    /// Waits for the job and takes its result.
+    ///
+    /// ```
+    /// let pool = concurrency.WorkerPool.new(1, 1)
+    /// assert_eq(pool.submit(|| 7).unwrap().join(), 7)
+    /// ```
+    fn join(self): R {
+        self.output.recv().unwrap()
+    }
+}
+
+/// Persistent scheduler tasks with a bounded queue. Dropping the pool closes the queue, drains pending work,
+/// and joins the workers.
+///
+/// ```
+/// let pool = concurrency.WorkerPool.new(2, 4)
+/// assert_eq(pool.submit(|| 5 * 5).unwrap().join(), 25)
+/// ```
+struct WorkerPool {
+    priv queue: Channel<Request>,
+    priv workers: List<JoinHandle<()>>,
+}
+
+WorkerPool {
+    /// Starts `workers` tasks and allows at most `capacity` queued jobs. Both counts must be positive.
+    ///
+    /// ```
+    /// let pool = concurrency.WorkerPool.new(2, 4)
+    /// assert_eq(pool.submit(|| -8).unwrap().join(), -8)
+    /// ```
+    fn new(workers: usize, capacity: usize): WorkerPool {
+        if workers == 0 {
+            panic("WorkerPool: at least one worker is needed")
+        }
+        let queue = Channel<Request>.bounded(capacity)
+        let mut handles = List<JoinHandle<()>>.with_capacity(workers)
+        for _ in 0..workers {
+            let requests = queue.clone()
+            handles.push(spawn(|| {
+                    while let Option.Some(request) = requests.recv() {
+                        let run = request.run
+                        run()
+                    }
+                }))
+        }
+        WorkerPool { queue: queue, workers: handles }
+    }
+
+    /// Enqueues an owned job, waiting for space if the queue is full. Returns `None` if the pool is closed.
+    ///
+    /// ```
+    /// let pool = concurrency.WorkerPool.new(1, 1)
+    /// assert_eq(pool.submit(|| 9).unwrap().join(), 9)
+    /// ```
+    fn submit<R: Send, F: FnOnce(): R + Send>(&self, work: F): Option<Job<R>> {
+        let output = Channel<R>.bounded(1)
+        let reply = output.clone()
+        let run: FnOnce(): () = || {
+            let _ = reply.send(work())
+        }
+        if self.queue.send(Request { run: run }).is_ok() {
+            Option.Some(Job { output: output })
+        } else {
+            Option.None
+        }
+    }
+
+    /// Stops accepting jobs. Workers finish the jobs already queued.
+    ///
+    /// ```
+    /// let pool = concurrency.WorkerPool.new(1, 1)
+    /// pool.close()
+    /// assert(pool.submit(|| 9).is_none())
+    /// ```
+    fn close(&self) {
+        self.queue.close()
+    }
+}
+
+WorkerPool : Drop {
+    fn drop(&mut self) {
+        self.close()
+        for worker in replace(&mut self.workers, List.new()).into_iter() {
+            worker.join()
+        }
+    }
+}
+
+/// A fixed number of permits shared by tasks and threads.
+///
+/// ```
+/// let slots = concurrency.Semaphore.new(1)
+/// let permit = slots.acquire()
+/// assert(slots.try_acquire().is_none())
+/// drop(permit)
+/// ```
+struct Semaphore {
+    priv available: Shared<Monitor<usize>>,
+}
+
+/// An acquired permit. Dropping it returns one slot to its semaphore.
+///
+/// ```
+/// let slots = concurrency.Semaphore.new(1)
+/// drop(slots.acquire())
+/// assert(slots.try_acquire().is_some())
+/// ```
+struct Permit {
+    priv available: Shared<Monitor<usize>>,
+}
+
+Semaphore {
+    /// Creates a semaphore with `permits` available slots. The count must be positive.
+    ///
+    /// ```
+    /// let slots = concurrency.Semaphore.new(2)
+    /// let first = slots.acquire()
+    /// let second = slots.acquire()
+    /// assert(slots.try_acquire().is_none())
+    /// ```
+    fn new(permits: usize): Semaphore {
+        if permits == 0 {
+            panic("Semaphore: at least one permit is needed")
+        }
+        Semaphore { available: Shared.new(Monitor.new(permits)) }
+    }
+
+    /// Waits until a permit is available and takes it. Tasks park while waiting. Wake-up order is unspecified.
+    ///
+    /// ```
+    /// let slots = concurrency.Semaphore.new(1)
+    /// let permit = slots.acquire()
+    /// drop(permit)
+    /// ```
+    fn acquire(&self): Permit {
+        self.available.get().wait(take_permit)
+        Permit { available: self.available.clone() }
+    }
+
+    /// Takes a permit if one is available, without waiting for a holder to release one.
+    ///
+    /// ```
+    /// let slots = concurrency.Semaphore.new(1)
+    /// let permit = slots.try_acquire().unwrap()
+    /// assert(slots.try_acquire().is_none())
+    /// ```
+    fn try_acquire(&self): Option<Permit> {
+        let taken = self.available.get().state.lock(|state| take_permit(&mut state.value))
+        if taken.is_some() {
+            Option.Some(Permit { available: self.available.clone() })
+        } else {
+            Option.None
+        }
+    }
+}
+
+priv fn take_permit(permits: &mut usize): Option<()> {
+    if *permits == 0 {
+        return Option.None
+    }
+    *permits = *permits - 1
+    Option.Some(())
+}
+
+Permit : Drop {
+    fn drop(&mut self) {
+        self.available.get().state.lock(|state| {
+                state.value = state.value + 1
+                state.notify()
+            })
+    }
+}
+
+priv struct BarrierRound {
+    remaining: usize,
+    ready: Channel<()>,
+}
+
+/// A reusable rendezvous for a fixed number of participants.
+///
+/// ```
+/// let gate = concurrency.Barrier.new(1)
+/// assert(gate.wait())
+/// ```
+struct Barrier {
+    priv parties: usize,
+    priv round: Mutex<BarrierRound>,
+}
+
+Barrier {
+    /// Creates a barrier for a positive number of callers per round.
+    ///
+    /// ```
+    /// let gate = concurrency.Barrier.new(2)
+    /// task.scope(|s| {
+    ///     s.spawn(|| {
+    ///         let _ = gate.wait()
+    ///     })
+    ///     let _ = gate.wait()
+    /// })
+    /// ```
+    fn new(parties: usize): Barrier {
+        if parties == 0 {
+            panic("Barrier: at least one participant is needed")
+        }
+        Barrier { parties: parties, round: Mutex.new(BarrierRound { remaining: parties, ready: Channel.unbounded() }) }
+    }
+
+    /// Waits until all participants have arrived at this round. The last arrival returns `true`.
+    ///
+    /// ```
+    /// let gate = concurrency.Barrier.new(1)
+    /// assert(gate.wait())
+    /// assert(gate.wait())
+    /// ```
+    fn wait(&self): bool {
+        let parties = self.parties
+        let (last, ready) = self.round.lock(|round| {
+            round.remaining = round.remaining - 1
+            if round.remaining == 0 {
+                round.remaining = parties
+                (true, replace(&mut round.ready, Channel.unbounded()))
+            } else {
+                (false, round.ready.clone())
+            }
+        })
+        if last {
+            ready.close()
+        } else {
+            let _ = ready.recv()
+        }
+        last
+    }
+}
+
+/// A value that can be set once and then shared immutably across tasks or threads.
+///
+/// ```
+/// use std.concurrency.OnceCell
+/// let cell = OnceCell<i32>.new()
+/// assert_eq(*cell.get_or_init(|| 42).get(), 42)
+/// ```
+struct OnceCell<T: Send + Sync> {
+    priv value: Mutex<Once<Shared<T>>>,
+}
+
+OnceCell<T> {
+    /// Creates an empty cell.
+    ///
+    /// ```
+    /// use std.concurrency.OnceCell
+    /// let cell = OnceCell<i32>.new()
+    /// assert(cell.get().is_none())
+    /// ```
+    fn new(): OnceCell<T> {
+        OnceCell { value: Mutex.new(Once<Shared<T>>.new()) }
+    }
+
+    /// Returns a shared handle if initialized.
+    ///
+    /// ```
+    /// use std.concurrency.OnceCell
+    /// let cell = OnceCell<i32>.new()
+    /// cell.set(5).unwrap()
+    /// assert_eq(*cell.get().unwrap().get(), 5)
+    /// ```
+    fn get(&self): Option<Shared<T>> {
+        self.value.lock(|slot|: Option<Shared<T>> {
+            match slot.get() {
+                Option.Some(value) => Option.Some((*value).clone()),
+                Option.None => Option.None,
+            }
+        })
+    }
+
+    /// Initializes an empty cell, or returns the supplied value if the cell already holds one.
+    ///
+    /// ```
+    /// use std.concurrency.OnceCell
+    /// let cell = OnceCell<i32>.new()
+    /// cell.set(5).unwrap()
+    /// assert_eq(cell.set(9), Result.Err(9))
+    /// ```
+    fn set(&self, value: T): Result<(), T> {
+        self.value.lock(|slot|: Result<(), T> {
+            if slot.is_set() {
+                return Result.Err(value)
+            }
+            let _ = slot.set(Shared.new(value))
+            Result.Ok(())
+        })
+    }
+
+    /// Initializes an empty cell under its lock and returns a shared handle. The initializer can access
+    /// other cells. It must not call methods on this cell while it runs.
+    ///
+    /// ```
+    /// use std.concurrency.OnceCell
+    /// let cell = OnceCell<i32>.new()
+    /// assert_eq(*cell.get_or_init(|| 5).get(), 5)
+    /// assert_eq(*cell.get_or_init(|| 9).get(), 5)
+    /// ```
+    fn get_or_init<F: FnOnce(): T>(&self, initialize: F): Shared<T> {
+        self.value.lock(|slot| {
+            let value = slot.get_or_init(|| Shared.new(initialize()))
+            (*value).clone()
+        })
+    }
+}
+
+priv struct BroadcastState<T> {
+    capacity: usize,
+    messages: Deque<T>,
+    next: u64,
+    closed: bool,
+}
+
+/// A channel that delivers each message to every subscriber. It retains a bounded history for slow readers.
+///
+/// ```
+/// use std.concurrency.{Broadcast, BroadcastEvent}
+/// let updates = Broadcast<i32>.new(4)
+/// let mut rx = updates.subscribe()
+/// updates.send(7).unwrap()
+/// match rx.recv() {
+///     BroadcastEvent.Value(n) => assert_eq(n, 7),
+///     _ => assert(false),
+/// }
+/// ```
+struct Broadcast<T: Send + Clone> {
+    priv monitor: Shared<Monitor<BroadcastState<T>>>,
+}
+
+/// One subscriber with an independent position in the broadcast history.
+///
+/// ```
+/// use std.concurrency.{Broadcast, BroadcastEvent}
+/// let updates = Broadcast<i32>.new(4)
+/// let mut rx = updates.subscribe()
+/// updates.close()
+/// match rx.recv() {
+///     BroadcastEvent.Closed => {}
+///     _ => assert(false),
+/// }
+/// ```
+struct BroadcastReceiver<T: Send + Clone> {
+    priv monitor: Shared<Monitor<BroadcastState<T>>>,
+    priv next: u64,
+}
+
+/// A value, a count of overwritten messages, or the end of a broadcast.
+///
+/// ```
+/// use std.concurrency.{Broadcast, BroadcastEvent}
+/// let updates = Broadcast<i32>.new(1)
+/// let mut rx = updates.subscribe()
+/// updates.send(1).unwrap()
+/// updates.send(2).unwrap()
+/// match rx.recv() {
+///     BroadcastEvent.Lagged(count) => assert_eq(count, 1),
+///     _ => assert(false),
+/// }
+/// ```
+enum BroadcastEvent<T> {
+    Value(T),
+    Lagged(u64),
+    Closed,
+}
+
+Broadcast<T> {
+    /// Creates a broadcast with a positive history capacity.
+    ///
+    /// ```
+    /// use std.concurrency.Broadcast
+    /// let updates = Broadcast<i32>.new(1)
+    /// updates.send(3).unwrap()
+    /// ```
+    fn new(capacity: usize): Broadcast<T> {
+        if capacity == 0 {
+            panic("Broadcast: the capacity must be positive")
+        }
+        let state = BroadcastState { capacity: capacity, messages: Deque<T>.new(), next: 0, closed: false }
+        Broadcast { monitor: Shared.new(Monitor.new(state)) }
+    }
+
+    /// Starts a receiver at the next publication. It sees messages sent after subscription.
+    ///
+    /// ```
+    /// use std.concurrency.Broadcast
+    /// let updates = Broadcast<i32>.new(1)
+    /// let rx = updates.subscribe()
+    /// ```
+    fn subscribe(&self): BroadcastReceiver<T> {
+        let next = self.monitor.get().state.lock(|state| state.value.next)
+        BroadcastReceiver { monitor: self.monitor.clone(), next: next }
+    }
+
+    /// Publishes a value, evicting the oldest retained value when the history is full. A closed
+    /// channel returns the value. Sending never waits for a receiver.
+    ///
+    /// ```
+    /// use std.concurrency.Broadcast
+    /// let updates = Broadcast<i32>.new(2)
+    /// updates.send(7).unwrap()
+    /// updates.close()
+    /// assert_eq(updates.send(8), Result.Err(8))
+    /// ```
+    fn send(&self, value: T): Result<(), T> {
+        let result = self.monitor.get().state.lock(|state|: Result<Option<T>, T> {
+                if state.value.closed {
+                    return Result.Err(value)
+                }
+                state.value.next = state.value.next.checked_add(1).expect("Broadcast: too many messages")
+                let evicted = if state.value.messages.len() == state.value.capacity {
+                    state.value.messages.pop_front()
+                } else {
+                    Option.None
+                }
+                state.value.messages.push_back(value)
+                state.notify()
+                Result.Ok(evicted)
+            })
+        result.map(|_| ())
+    }
+
+    /// Closes the broadcast and wakes receivers. Already published messages remain available.
+    ///
+    /// ```
+    /// use std.concurrency.Broadcast
+    /// let updates = Broadcast<i32>.new(1)
+    /// updates.close()
+    /// assert(updates.send(42).is_err())
+    /// ```
+    fn close(&self) {
+        self.monitor.get().state.lock(|state| {
+                state.value.closed = true
+                state.notify()
+            })
+    }
+}
+
+Broadcast<T> : Drop {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
+BroadcastReceiver<T> {
+    /// Waits for the next event. A lagged receiver reports how many messages it missed, then resumes at
+    /// the oldest retained message on its next call.
+    ///
+    /// ```
+    /// use std.concurrency.{Broadcast, BroadcastEvent}
+    /// let updates = Broadcast<i32>.new(1)
+    /// let mut rx = updates.subscribe()
+    /// updates.send(42).unwrap()
+    /// match rx.recv() {
+    ///     BroadcastEvent.Value(n) => assert_eq(n, 42),
+    ///     _ => assert(false),
+    /// }
+    /// ```
+    fn recv(&mut self): BroadcastEvent<T> {
+        let next = self.next
+        let (position, event) = self.monitor.get().wait(|state|: Option<(u64, BroadcastEvent<T>)> {
+                let oldest = state.next - state.messages.len() as u64
+                if next < oldest {
+                    return Option.Some((oldest, BroadcastEvent.Lagged(oldest - next)))
+                }
+                if next < state.next {
+                    let value = state.messages.get((next - oldest) as usize).unwrap()
+                    return Option.Some((next + 1, BroadcastEvent.Value((*value).clone())))
+                }
+                if state.closed {
+                    return Option.Some((next, BroadcastEvent.Closed))
+                }
+                Option.None
+            })
+        self.next = position
+        event
+    }
+}
+
+priv struct WatchState<T> {
+    value: T,
+    version: u64,
+    closed: bool,
+}
+
+/// A channel that retains only its most recent value. Each subscriber observes changes independently.
+///
+/// ```
+/// use std.concurrency.Watch
+/// let status = Watch.new(0)
+/// let mut rx = status.subscribe()
+/// status.send(1).unwrap()
+/// status.send(2).unwrap()
+/// assert_eq(rx.changed(), Option.Some(2))
+/// ```
+struct Watch<T: Send + Clone> {
+    priv monitor: Shared<Monitor<WatchState<T>>>,
+}
+
+/// One subscriber of a watch channel.
+///
+/// ```
+/// use std.concurrency.Watch
+/// let status = Watch.new(42)
+/// let rx = status.subscribe()
+/// assert_eq(rx.current(), 42)
+/// ```
+struct WatchReceiver<T: Send + Clone> {
+    priv monitor: Shared<Monitor<WatchState<T>>>,
+    priv seen: u64,
+}
+
+Watch<T> {
+    /// Creates a watch channel containing its initial value.
+    ///
+    /// ```
+    /// use std.concurrency.Watch
+    /// let status = Watch.new(0)
+    /// assert_eq(status.subscribe().current(), 0)
+    /// ```
+    fn new(initial: T): Watch<T> {
+        let state = WatchState { value: initial, version: 0, closed: false }
+        Watch { monitor: Shared.new(Monitor.new(state)) }
+    }
+
+    /// Starts a receiver with the current version marked as seen.
+    ///
+    /// ```
+    /// use std.concurrency.Watch
+    /// let status = Watch.new(42)
+    /// let rx = status.subscribe()
+    /// assert_eq(rx.current(), 42)
+    /// ```
+    fn subscribe(&self): WatchReceiver<T> {
+        let version = self.monitor.get().state.lock(|state| state.value.version)
+        WatchReceiver { monitor: self.monitor.clone(), seen: version }
+    }
+
+    /// Replaces the value and wakes receivers. Equal consecutive values still count as changes.
+    /// A closed channel returns the supplied value.
+    ///
+    /// ```
+    /// use std.concurrency.Watch
+    /// let status = Watch.new(0)
+    /// let mut rx = status.subscribe()
+    /// status.send(1).unwrap()
+    /// assert_eq(rx.changed(), Option.Some(1))
+    /// ```
+    fn send(&self, value: T): Result<(), T> {
+        let result = self.monitor.get().state.lock(|state|: Result<T, T> {
+                if state.value.closed {
+                    return Result.Err(value)
+                }
+                state.value.version = state.value.version.checked_add(1).expect("Watch: too many updates")
+                let previous = replace(&mut state.value.value, value)
+                state.notify()
+                Result.Ok(previous)
+            })
+        result.map(|_| ())
+    }
+
+    /// Closes the watch and wakes receivers. The last published value stays available.
+    ///
+    /// ```
+    /// use std.concurrency.Watch
+    /// let status = Watch.new(42)
+    /// let mut rx = status.subscribe()
+    /// status.close()
+    /// assert_eq(rx.changed(), Option.None)
+    /// assert_eq(rx.current(), 42)
+    /// ```
+    fn close(&self) {
+        self.monitor.get().state.lock(|state| {
+                state.value.closed = true
+                state.notify()
+            })
+    }
+}
+
+Watch<T> : Drop {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
+WatchReceiver<T> {
+    /// Clones the latest value without marking it as seen.
+    ///
+    /// ```
+    /// use std.concurrency.Watch
+    /// let status = Watch.new(0)
+    /// let mut rx = status.subscribe()
+    /// status.send(42).unwrap()
+    /// assert_eq(rx.current(), 42)
+    /// assert_eq(rx.changed(), Option.Some(42))
+    /// ```
+    fn current(&self): T {
+        self.monitor.get().state.lock(|state| state.value.value.clone())
+    }
+
+    /// Waits for and marks the newest value as seen. Multiple changes may coalesce into one result.
+    /// Returns `None` when the channel has closed and the latest version has already been seen.
+    ///
+    /// ```
+    /// use std.concurrency.Watch
+    /// let status = Watch.new(0)
+    /// let mut rx = status.subscribe()
+    /// status.send(42).unwrap()
+    /// status.close()
+    /// assert_eq(rx.changed(), Option.Some(42))
+    /// assert_eq(rx.changed(), Option.None)
+    /// ```
+    fn changed(&mut self): Option<T> {
+        let seen = self.seen
+        let update = self.monitor.get().wait(|state|: Option<Option<(u64, T)>> {
+                if seen != state.version {
+                    return Option.Some(Option.Some((state.version, state.value.clone())))
+                }
+                if state.closed {
+                    return Option.Some(Option.None)
+                }
+                Option.None
+            })
+        match update {
+            Option.Some((version, value)) => {
+                self.seen = version
+                Option.Some(value)
+            }
+            Option.None => Option.None,
+        }
+    }
+}
+
+priv const CREDITS_PER_TOKEN: u128 = 1_000_000_000
+
+priv struct BucketState {
+    last: Instant,
+    credits: u128,
+}
+
+/// A token bucket that replenishes on the monotonic clock and permits bursts up to its capacity.
+///
+/// ```
+/// let limit = concurrency.TokenBucket.new(2, 10)
+/// assert(limit.try_acquire())
+/// ```
+struct TokenBucket {
+    priv capacity: u128,
+    priv rate: u128,
+    priv bucket: Mutex<BucketState>,
+}
+
+TokenBucket {
+    /// Starts full, with space for `capacity` tokens and a refill rate of `tokens_per_second`.
+    /// Both values must be positive.
+    ///
+    /// ```
+    /// let limit = concurrency.TokenBucket.new(2, 10)
+    /// assert(limit.try_acquire())
+    /// assert(limit.try_acquire())
+    /// ```
+    fn new(capacity: u64, tokens_per_second: u64): TokenBucket {
+        if capacity == 0 || tokens_per_second == 0 {
+            panic("TokenBucket: capacity and refill rate must be positive")
+        }
+        let credits = capacity as u128 * CREDITS_PER_TOKEN
+        TokenBucket {
+            capacity: credits,
+            rate: tokens_per_second as u128,
+            bucket: Mutex.new(BucketState { last: Instant.now(), credits: credits }),
+        }
+    }
+
+    /// Consumes one token if it is available now.
+    ///
+    /// ```
+    /// let limit = concurrency.TokenBucket.new(1, 1)
+    /// assert(limit.try_acquire())
+    /// ```
+    fn try_acquire(&self): bool {
+        self.take_or_delay().is_zero()
+    }
+
+    /// Waits for and consumes one token. A waiting task parks between attempts.
+    ///
+    /// ```
+    /// let limit = concurrency.TokenBucket.new(2, 1)
+    /// limit.acquire()
+    /// ```
+    fn acquire(&self) {
+        loop {
+            let delay = self.take_or_delay()
+            if delay.is_zero() {
+                return
+            }
+            sleep(delay)
+        }
+    }
+
+    priv fn take_or_delay(&self): Duration {
+        let capacity = self.capacity
+        let rate = self.rate
+        self.bucket.lock(|bucket|: Duration {
+            let now = Instant.now()
+            let refill = now.duration_since(bucket.last).as_nanos() as u128 * rate
+            bucket.last = now
+            bucket.credits = bucket.credits + min(refill, capacity - bucket.credits)
+            if bucket.credits >= CREDITS_PER_TOKEN {
+                bucket.credits = bucket.credits - CREDITS_PER_TOKEN
+                return Duration.zero()
+            }
+            let missing = CREDITS_PER_TOKEN - bucket.credits
+            Duration.from_nanos(((missing - 1) / rate + 1) as u64)
+        })
+    }
+}
+
+/// A bounded number of attempts with exponential backoff and full jitter.
+///
+/// ```
+/// let policy = concurrency.RetryPolicy.new(3, time.Duration.from_millis(10), time.Duration.from_secs(1))
+/// let mut rng = random.Random.seeded(42)
+/// let result = policy.run(&mut rng, ||: Result<i32, i32> { Result.Ok(42) })
+/// assert_eq(result, Result.Ok(42))
+/// ```
+struct RetryPolicy {
+    priv attempts: usize,
+    priv initial: Duration,
+    priv maximum: Duration,
+}
+
+RetryPolicy {
+    /// Sets the total attempts (including the first one), first delay ceiling, and maximum delay ceiling.
+    /// The attempt count must be positive and the maximum must be at least the initial ceiling.
+    ///
+    /// ```
+    /// let policy = concurrency.RetryPolicy.new(3, time.Duration.from_millis(5), time.Duration.from_millis(20))
+    /// ```
+    fn new(attempts: usize, initial: Duration, maximum: Duration): RetryPolicy {
+        if attempts == 0 || maximum < initial {
+            panic("RetryPolicy: use at least one attempt and ordered delay bounds")
+        }
+        RetryPolicy { attempts: attempts, initial: initial, maximum: maximum }
+    }
+
+    /// Calls `operation` until it succeeds or returns the final error. On each intermediate failure, the
+    /// delay is uniform from zero to the current ceiling, inclusive. The ceiling doubles up to the maximum.
+    ///
+    /// ```
+    /// let policy = concurrency.RetryPolicy.new(2, time.Duration.zero(), time.Duration.zero())
+    /// let mut rng = random.Random.seeded(7)
+    /// let mut attempts = 0
+    /// let result = policy.run(&mut rng, ||: Result<i32, i32> {
+    ///     attempts = attempts + 1
+    ///     if attempts == 1 {
+    ///         Result.Err(9)
+    ///     } else {
+    ///         Result.Ok(42)
+    ///     }
+    /// })
+    /// assert_eq(result, Result.Ok(42))
+    /// ```
+    fn run<T, E, F: FnMut(): Result<T, E>>(&self, rng: &mut Random, operation: F): Result<T, E> {
+        let mut operation = operation
+        let mut remaining = self.attempts
+        let mut ceiling = self.initial.as_nanos()
+        let maximum = self.maximum.as_nanos()
+        loop {
+            let result = operation()
+            remaining = remaining - 1
+            if result.is_ok() || remaining == 0 {
+                return result
+            }
+            let nanos = if ceiling == u64.MAX { rng.next_u64() } else { rng.below(ceiling + 1) }
+            sleep(Duration.from_nanos(nanos))
+            ceiling = min(ceiling, maximum - ceiling) + ceiling
+        }
+    }
+}

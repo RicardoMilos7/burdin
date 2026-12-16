@@ -188,6 +188,9 @@ captures only when they are separate variables.
 owned `FnOnce` (the representation is the same). It is not part of the user surface. The checks above, not the type,
 are what make it sound.
 
+[`task.scope_with_token`](concurrency.md#cu2-scoped-cancellation-and-task-groups) attaches a cooperative
+cancellation signal to a scope and its tasks. The same borrow checking and join guarantee apply.
+
 ## TK8. A panic in a task (decision, issue #205)
 
 A panic in a task aborts the process, exactly like a panic on the main thread: the message and backtrace go to standard

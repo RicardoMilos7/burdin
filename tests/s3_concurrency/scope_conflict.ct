@@ -1,0 +1,10 @@
+//@ compile-fail
+
+fn main() {
+    let stop = task.CancellationToken.new()
+    let mut total = 0
+    task.scope_with_token(&stop, |s| {
+        s.spawn(|| { total = total + 1 })
+        s.spawn(|| { total = total + 1 }) //~ E0111
+    })
+}
