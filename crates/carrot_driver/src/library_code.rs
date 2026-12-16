@@ -224,20 +224,35 @@ impl Libraries<'_> {
             uses: Vec::new(),
             exported: HashSet::new(),
         };
+        // What each archive defines, by the place of its library in the chain.
+        let mut defined: Vec<HashSet<String>> = Vec::new();
+        let mut through = 0;
         for index in 0..count.min(layers.len()) {
-            let Some(stored) = self.archive(&layers[..=index], checking, &made.functions, sources, opts, verbose)
-            else {
+            // The program does not link the archive of a library the bundle of the official packages gave it, which
+            // nothing it uses depends on (CL17); the run that makes the bundle makes every archive.
+            if layers[index].extra && !library::make_bundle() {
+                defined.push(HashSet::new());
+                through = index + 1;
+                continue;
+            }
+            // An archive takes only from the libraries it depends on, so it is the same in every chain (CL14).
+            let functions: HashSet<String> =
+                layers[index].deps.iter().flat_map(|&dep| defined[dep].iter().cloned()).collect();
+            let Some(stored) = self.archive(&layers[..=index], checking, &functions, sources, opts, verbose) else {
                 break;
             };
+            through = index + 1;
+            defined.push(stored.manifest.defines.iter().cloned().collect());
             made.paths.insert(0, stored.path);
             made.functions.extend(stored.manifest.defines.iter().cloned());
             made.runs_tasks |= index > 0 && stored.manifest.runs_tasks;
-            made.embedded.extend(stored.manifest.embedded.into_iter().map(|(path, _)| path));
+            let embedded = stored.manifest.embedded.into_iter();
+            made.embedded.extend(embedded.map(|(path, _)| carrot_diag::resolve_portable(&path).display().to_string()));
             let names = stored.manifest.defines.into_iter().chain(stored.manifest.needs).collect();
             made.exported.extend(stored.manifest.exported);
             made.uses.push((names, stored.manifest.uses));
         }
-        layers.truncate(made.paths.len());
+        layers.truncate(through);
         made.layers = layers;
         (!made.paths.is_empty()).then_some(made)
     }
@@ -287,6 +302,11 @@ impl Libraries<'_> {
             let path = library::library_file(&format!("{stem}.code")).ok_or("the library cache is off")?;
             library::store(&path, |staged| std::fs::write(staged, text).map_err(|e| e.to_string()))
         };
+        // A library inside a bundle of the official packages has no state of its own (CL17): making its archive
+        // would check the chain up to it again, so the program compiles what it needs of it instead.
+        if library::state_only_in_bundle(&layer.package, &layer.key) {
+            return failed("its checked state is only in the bundle of the official packages");
+        }
         let program = match self.checked.program(before.len(), self.parsed, sources) {
             Ok(program) => program,
             Err(message) => {
@@ -334,7 +354,10 @@ impl Libraries<'_> {
                     true => exported_functions(&program, &emitted.library_functions),
                     false => Vec::new(),
                 },
-                embedded: embedded.filter_map(|p| Some((p.clone(), library::content_hash(p)?))).collect(),
+                // By portable name, so an archive made elsewhere still fits (`spec/ctlib.md`, CL19).
+                embedded: embedded
+                    .filter_map(|p| Some((carrot_diag::portable_path(p).into_owned(), library::content_hash(p)?)))
+                    .collect(),
                 copied: (before.iter().filter(|l| copied.contains(&l.package)))
                     .map(|l| (l.package.clone(), l.content.clone()))
                     .collect(),
@@ -366,7 +389,14 @@ mod tests {
 
     fn layer(package: &str, content: &str) -> Layer {
         let text = |s: &str| s.to_string();
-        Layer { package: text(package), key: text("k"), content: text(content), interface: text("i") }
+        Layer {
+            package: text(package),
+            key: text("k"),
+            content: text(content),
+            interface: text("i"),
+            deps: Vec::new(),
+            extra: false,
+        }
     }
 
     #[test]

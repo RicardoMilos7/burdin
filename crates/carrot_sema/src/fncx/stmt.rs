@@ -343,6 +343,7 @@ fn main() {
             root_module: Some(0),
             official: Vec::new(),
             library: crate::library::Library::No,
+            content: None,
             link_libs: Vec::new(),
             modules: vec![Module { file, path: vec!["main".to_string()], ast: &ast }],
         };

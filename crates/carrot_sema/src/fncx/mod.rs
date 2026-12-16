@@ -227,7 +227,8 @@ impl<'a> FnCx<'a> {
         self.globals.located.set(true);
         let file = self.sources.get(span.file);
         let (line, col) = file.line_col(span.lo);
-        (file.path.clone(), line as i32, col as i32)
+        // A frozen body of an official package names its file the same way wherever it was checked (CL19).
+        (carrot_diag::portable_path(&file.path).into_owned(), line as i32, col as i32)
     }
 
     /// Expression yielding the caller's `file:line:col` string for `#[track_caller]` (#1233): inside a

@@ -1925,6 +1925,7 @@ mod tests {
             precompiled: None,
             evaluated: vec![],
             bundled_consts: 0,
+            extra_consts: Vec::new(),
         };
         let h = hash(&p, &Value::str("a"), &Ty::Str, FNV_OFFSET);
         assert_eq!(h, (FNV_OFFSET ^ 0x61).wrapping_mul(FNV_PRIME));
@@ -1959,6 +1960,7 @@ mod tests {
             precompiled: None,
             evaluated: vec![],
             bundled_consts: 0,
+            extra_consts: Vec::new(),
         };
         let whole = hash(&p, &Value::str("abc"), &Ty::Str, FNV_OFFSET);
         let first = hash(&p, &Value::str("ab"), &Ty::Str, FNV_OFFSET);

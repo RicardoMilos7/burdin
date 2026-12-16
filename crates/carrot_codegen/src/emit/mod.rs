@@ -303,10 +303,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         };
         // A linked package can supply this C ABI hook for cleanup before the panic diagnostic.
         // Predeclare it so the runtime can call it before program bodies are emitted.
+        // A function the program has not made is one it does not use (`spec/ctlib.md`, CL12).
         if program
             .functions
-            .iter()
-            .any(|f| f.exported && f.name == "carrot_before_panic" && f.params.is_empty() && f.ret == Ty::Unit)
+            .made()
+            .any(|(_, f)| f.exported && f.name == "carrot_before_panic" && f.params.is_empty() && f.ret == Ty::Unit)
         {
             module.add_function("carrot_before_panic", cx.void_type().fn_type(&[], false), None);
         }

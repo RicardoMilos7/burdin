@@ -262,6 +262,7 @@ pub fn check(generated: &Generated) -> (Program, Diagnostics) {
         root_module: Some(0),
         official: Vec::new(),
         library: carrot_sema::library::Library::No,
+        content: None,
         link_libs: Vec::new(),
         modules: vec![carrot_sema::Module { file: generated.file, path: Vec::new(), ast: &generated.ast }],
     }];

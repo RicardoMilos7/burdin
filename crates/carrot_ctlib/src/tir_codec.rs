@@ -408,7 +408,8 @@ crate::codec_struct!(Program {
     global_alloc_ty,
     precompiled,
     evaluated,
-    bundled_consts
+    bundled_consts,
+    extra_consts
 });
 crate::codec_struct!(AllocatorFns { ty, allocate, reallocate, deallocate });
 crate::codec_struct!(AnyIface { name, methods, supers });

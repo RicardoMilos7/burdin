@@ -32,6 +32,8 @@ pub struct Described<'a> {
     pub name: &'a str,
     pub is_root: bool,
     pub library: Library,
+    /// The hash of its content when it is already known ([`crate::Package::content`]).
+    pub content: Option<&'a str>,
     pub edition: crate::Edition,
     pub deps: &'a [(String, usize)],
     pub root_module: Option<usize>,
@@ -67,7 +69,9 @@ pub fn chain(packages: &[Described<'_>], traces: bool) -> Chain {
         order.push(next);
     }
     let mut keys: Vec<String> = Vec::with_capacity(order.len());
-    let contents: Vec<String> = order.iter().map(|&i| content(&packages[i], packages)).collect();
+    let contents: Vec<String> = (order.iter())
+        .map(|&i| packages[i].content.map_or_else(|| content(&packages[i], packages), str::to_string))
+        .collect();
     for content in &contents {
         let mut hasher = Sha256::new();
         match keys.last() {
@@ -104,7 +108,8 @@ fn content(package: &Described<'_>, packages: &[Described<'_>]) -> String {
     }
     for (path, file, source) in &package.modules {
         text(&path.join("."));
-        text(file);
+        // The official packages are wherever the compiler is installed; their libraries are not (CL19).
+        text(&carrot_diag::portable_path(file));
         text(&source.len().to_string());
         // The embedded `<std>` sources are compiled into the executable, whose identity is in the key.
         if !file.starts_with("<std>") {
@@ -208,15 +213,27 @@ impl Inputs {
     }
 }
 
-/// The SHA-256 of the file at `path`, when it can be read.
+/// The SHA-256 of the file at `path`, when it can be read. A portable name (CL19) is read where it is on this machine.
 pub fn content_hash(path: &str) -> Option<String> {
-    std::fs::read(path).ok().map(|bytes| carrot_sha256::hex(&bytes))
+    std::fs::read(carrot_diag::resolve_portable(path)).ok().map(|bytes| carrot_sha256::hex(&bytes))
 }
 
 thread_local! {
     /// The checked states read or written on this thread, so a server that checks again does not read the files
     /// again. A state that stands for "not a library" is empty.
     static MEMO: RefCell<HashMap<String, (&'static [u8], Inputs)>> = RefCell::new(HashMap::new());
+}
+
+/// Whether the library `package` stored under `key` is known not to check as a library: its file holds an empty
+/// state. Only the section table is read, so asking this of every library of a chain reads none of their states.
+pub(crate) fn refused(package: &str, key: &str) -> bool {
+    if std_cache::is_disabled() {
+        return false;
+    }
+    if let Some(empty) = MEMO.with(|memo| memo.borrow().get(key).map(|(state, _)| state.is_empty())) {
+        return empty;
+    }
+    open(package, key).is_some_and(|file| file.section_len(format::CHECKED) == Some(0))
 }
 
 /// The checked state stored for `package` under `key`. It is empty when the package does not check as a library.
@@ -235,9 +252,36 @@ pub(crate) fn load_state(package: &str, key: &str) -> Option<&'static [u8]> {
     MEMO.with(|memo| memo.borrow().get(key).filter(|(_, inputs)| inputs.current()).map(|(state, _)| *state))
 }
 
+/// Whether this run holds the checked state stored under `key`: it checked the library, or read its state.
+pub(crate) fn in_memory(key: &str) -> bool {
+    MEMO.with(|memo| memo.borrow().contains_key(key))
+}
+
+/// Whether a run can read the checked state of the library `package` stored under `key` without checking anything:
+/// this run has it, or its file holds it. A library inside a bundle of the official packages (CL17) has its state
+/// only in the bundle's last library.
+pub fn has_state(package: &str, key: &str) -> bool {
+    if std_cache::is_disabled() {
+        return false;
+    }
+    MEMO.with(|memo| memo.borrow().contains_key(key))
+        || open(package, key).is_some_and(|file| file.section_len(format::CHECKED).is_some_and(|len| len > 0))
+}
+
+/// Whether the library `package` stored under `key` is one of a bundle of the official packages that keeps no state
+/// of its own (CL17), and this run does not hold it: having it would mean checking the chain up to it again.
+pub fn state_only_in_bundle(package: &str, key: &str) -> bool {
+    !std_cache::is_disabled()
+        && !in_memory(key)
+        && open(package, key).is_some_and(|file| file.section_len(format::CHECKED).is_none())
+}
+
 /// Stores the library `package` of the chain under `key`: its modules, its hashes, its inputs, and `state`, what the
 /// checker holds after it. Written to a temporary file and renamed into place, so a reader never sees half of it. A
 /// failure is ignored; the next run checks the library again. Returns the state, kept for the rest of the run.
+///
+/// Without `keep_state` the file leaves the state out, and only this run has it: a library inside a bundle of the
+/// official packages, whose last library holds the state of them all (CL17).
 pub(crate) fn save(
     package: &crate::Package<'_>,
     key: &str,
@@ -245,6 +289,7 @@ pub(crate) fn save(
     sources: &SourceMap,
     embedded: &[String],
     state: Vec<u8>,
+    keep_state: bool,
 ) -> &'static [u8] {
     let state: &'static [u8] = Box::leak(state.into_boxed_slice());
     let file_name = format!("{}.ctlib", file_stem(&package.name, key));
@@ -256,7 +301,8 @@ pub(crate) fn save(
             // The compiler has `std`'s modules itself (CL10); the file only adds the state.
             continue;
         }
-        let mut module = carrot_ctlib::index_module(m.path.clone(), file.path.clone(), file.text.to_string());
+        let name = carrot_diag::portable_path(&file.path).into_owned();
+        let mut module = carrot_ctlib::index_module(m.path.clone(), name, file.text.to_string());
         module.syntax = Some(carrot_ctlib::ast_codec::encode_file(m.file, m.ast));
         modules.push(module);
     }
@@ -276,7 +322,10 @@ pub(crate) fn save(
         interface_hash,
         implementation_hash,
         modules,
-        extra: vec![(format::INPUTS, Encoder::encode(FileId(0), &inputs)), (format::CHECKED, state.to_vec())],
+        extra: match keep_state {
+            true => vec![(format::INPUTS, Encoder::encode(FileId(0), &inputs)), (format::CHECKED, state.to_vec())],
+            false => vec![(format::INPUTS, Encoder::encode(FileId(0), &inputs))],
+        },
     };
     let bytes = format::write(&data);
     let _ = store(&path, |staged| std::fs::write(staged, &bytes).map_err(|e| e.to_string()));
@@ -302,6 +351,105 @@ pub fn store(path: &Path, write: impl FnOnce(&Path) -> Result<(), String>) -> Re
     }
     prune(path);
     Ok(())
+}
+
+/// The official packages checked as one chain, so a program that uses any of them reads their libraries instead of
+/// checking them (`spec/ctlib.md`, CL17): `std`, then every official package, each after the ones it depends on and
+/// otherwise by name. A release ships the bundle; [`make_bundle`] says when a run makes one.
+///
+/// Its index is the file `official-<key>.bundle` beside the libraries, under the key of `std`, which covers the
+/// compiler, the target, and whether traces are recorded. The libraries of the chain are ordinary `.ctlib` files, but
+/// only the last one holds a checked state: the state of them all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bundle {
+    pub layers: Vec<BundleLayer>,
+}
+
+/// One library of a [`Bundle`], in the order of its chain: what a program that does not use the package needs to put
+/// it in its own chain without reading it from disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BundleLayer {
+    pub name: String,
+    /// The key of its `.ctlib` file.
+    pub key: String,
+    /// The hash of its content ([`Chain::contents`]).
+    pub content: String,
+    pub edition: String,
+    pub root_module: Option<usize>,
+    /// Its dependencies: the name its `use` items write, and the package's name.
+    pub deps: Vec<(String, String)>,
+    pub link_libs: Vec<String>,
+}
+
+carrot_ctlib::codec_struct!(Bundle { layers });
+carrot_ctlib::codec_struct!(BundleLayer { name, key, content, edition, root_module, deps, link_libs });
+
+/// Whether this run makes the bundle of the official packages (`CARROT_MAKE_BUNDLE=1`): a release does, by building a
+/// program that uses every official package (`docs/releasing.md`).
+pub fn make_bundle() -> bool {
+    std::env::var_os("CARROT_MAKE_BUNDLE").is_some_and(|v| v == "1")
+}
+
+/// The name of the bundle's index for the chain whose first key, the key of `std`, is `std_key`.
+fn bundle_file_name(std_key: &str) -> String {
+    format!("official-{}.bundle", &std_key[..16.min(std_key.len())])
+}
+
+thread_local! {
+    static BUNDLES: RefCell<HashMap<String, Option<std::rc::Rc<Bundle>>>> = RefCell::new(HashMap::new());
+}
+
+/// The bundle of the official packages made by this compiler for the chain whose first key is `std_key`, when there
+/// is one and the library holding its state is there.
+pub fn bundle(std_key: &str) -> Option<std::rc::Rc<Bundle>> {
+    if std_cache::is_disabled() {
+        return None;
+    }
+    if let Some(known) = BUNDLES.with(|bundles| bundles.borrow().get(std_key).cloned()) {
+        return known;
+    }
+    let read = || -> Option<Bundle> {
+        let path = library_file(&bundle_file_name(std_key))?;
+        let bundle: Bundle = Decoder::decode(&std::fs::read(&path).ok()?, FileId(0)).ok()?;
+        let (first, last) = (bundle.layers.first()?, bundle.layers.last()?);
+        (first.key == std_key && has_state(&last.name, &last.key)).then(|| {
+            mark_used(&path);
+            bundle
+        })
+    };
+    let bundle = read().map(std::rc::Rc::new);
+    BUNDLES.with(|bundles| bundles.borrow_mut().insert(std_key.to_string(), bundle.clone()));
+    bundle
+}
+
+/// How many of the first libraries of a chain over `packages`, in the chain's order, come with the compiler.
+pub(crate) fn bundled_prefix(packages: &[crate::Package<'_>], count: usize) -> usize {
+    packages.iter().take(count).take_while(|p| p.library == Library::Bundled).count()
+}
+
+/// Writes the index of the bundle whose chain is `chain` (a [`make_bundle`] run), over `packages` in the order of the
+/// chain, of which the first `count` were checked. Its libraries are the ones that come with the compiler, which come
+/// first in the chain; `std` is the first of them.
+pub(crate) fn write_bundle(packages: &[crate::Package<'_>], chain: &Chain, count: usize) {
+    let bundled = bundled_prefix(packages, count);
+    let Some(std_key) = chain.keys.first() else { return };
+    let layers = (chain.keys.iter().zip(&chain.contents).take(bundled).enumerate())
+        .map(|(i, (key, content))| {
+            let package = &packages[i];
+            BundleLayer {
+                name: package.name.clone(),
+                key: key.clone(),
+                content: content.clone(),
+                edition: package.edition.as_str().to_string(),
+                root_module: package.root_module,
+                deps: (package.deps.iter()).map(|(name, dep)| (name.clone(), packages[*dep].name.clone())).collect(),
+                link_libs: package.link_libs.clone(),
+            }
+        })
+        .collect();
+    let Some(path) = library_file(&bundle_file_name(std_key)) else { return };
+    let bytes = Encoder::encode(FileId(0), &Bundle { layers });
+    let _ = store(&path, |staged| std::fs::write(staged, &bytes).map_err(|e| e.to_string()));
 }
 
 #[cfg(test)]

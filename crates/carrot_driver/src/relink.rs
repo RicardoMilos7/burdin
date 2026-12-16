@@ -367,6 +367,8 @@ mod tests {
             key: String::new(),
             content: content.to_string(),
             interface: String::new(),
+            deps: Vec::new(),
+            extra: false,
         };
         Archives {
             paths: Vec::new(),

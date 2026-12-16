@@ -53,7 +53,9 @@ impl FnCx<'_> {
                 return error_expr(span);
             }
         };
-        let shown = full.display().to_string();
+        // An official package's file is recorded by its portable name, so a library made elsewhere still fits
+        // (`spec/ctlib.md`, CL19).
+        let shown = carrot_diag::portable_path(&full.display().to_string()).into_owned();
         self.globals.note_embedded(&shown);
         self.globals.embeds.borrow_mut().push((shown, crate::cache::fp_of_bytes(&bytes)));
         if let Some(Ty::Array(elem, len)) = expect

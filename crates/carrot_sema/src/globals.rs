@@ -695,6 +695,22 @@ impl Globals {
         self.modules[module].package
     }
 
+    /// For each package, whether a root package reaches it through its dependencies. One that none reaches is in the
+    /// program only because the bundle of the official packages has it (`spec/ctlib.md`, CL17).
+    pub(crate) fn reached_packages(&self) -> Vec<bool> {
+        let mut reached: Vec<bool> = self.packages.iter().map(|p| p.is_root).collect();
+        let mut pending: Vec<usize> = (0..self.packages.len()).filter(|&i| reached[i]).collect();
+        while let Some(package) = pending.pop() {
+            for &dep in self.packages[package].deps.values() {
+                if !reached[dep] {
+                    reached[dep] = true;
+                    pending.push(dep);
+                }
+            }
+        }
+        reached
+    }
+
     /// The edition of the package a module belongs to.
     pub(crate) fn edition_of(&self, module: usize) -> crate::Edition {
         self.packages[self.package_of(module)].edition

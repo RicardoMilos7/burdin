@@ -160,6 +160,11 @@ struct LayoutPackage {
     library: Library,
     /// The native libraries its manifest links on this target.
     link_libs: Vec<String>,
+    /// The hash of its content, when it came from the bundle of the official packages (`spec/ctlib.md`, CL17).
+    content: Option<String>,
+    /// Whether the package is only there because the bundle of the official packages has it: nothing of the program
+    /// uses it, and a tool does not show it.
+    extra: bool,
     modules: Vec<LayoutModule>,
 }
 
@@ -178,6 +183,7 @@ impl Layout {
                 name: &package.name,
                 is_root: index == self.entry_package,
                 library: package.library,
+                content: package.content.as_deref(),
                 edition: package.edition,
                 deps: &package.deps,
                 root_module: package.root_module,
@@ -310,11 +316,14 @@ impl Db {
                 edition: package.edition,
                 library: if overridden { Library::No } else { library_kind(package) },
                 link_libs: package.link_libs.clone(),
+                content: None,
+                extra: false,
                 modules,
             });
         }
         db.layout.entry_module = workspace.entry_module;
         if db.on_libraries() {
+            db.add_bundle();
             db.load_library_syntax();
         }
         if !db.options.no_cache
@@ -338,6 +347,82 @@ impl Db {
             let file = &self.files[file.0 as usize];
             (&file.path, &file.text)
         })
+    }
+
+    /// Puts every official package of the bundle that comes with the compiler into the layout, the ones the program
+    /// does not use included, so the program's chain is the bundle's and it reads their libraries instead of checking
+    /// any (`spec/ctlib.md`, CL17). The packages it adds take their text and syntax trees from their libraries.
+    ///
+    /// Nothing changes when the program uses no official package, when there is no bundle, or when the chain would
+    /// not be the bundle's: an official package the bundle lacks, one with other features or edited sources, or
+    /// another package of the same name. The program then has the chain it would have without a bundle.
+    fn add_bundle(&mut self) {
+        let official = |p: &LayoutPackage| p.library == Library::Bundled && p.name != "std";
+        if !self.layout.packages.iter().any(official) {
+            return;
+        }
+        let Some(std_key) = self.library_chain().keys.first().cloned() else { return };
+        let Some(bundle) = library::bundle(&std_key) else { return };
+        let bundled = |name: &str| bundle.layers.iter().any(|layer| layer.name == name);
+        if self.layout.packages.iter().any(|p| official(p) && !bundled(&p.name)) {
+            return;
+        }
+        let missing: Vec<&library::BundleLayer> =
+            (bundle.layers.iter()).filter(|layer| !self.layout.packages.iter().any(|p| p.name == layer.name)).collect();
+        // The layout with the packages added, before any of their files: its chain must be the bundle's.
+        let mut planned = self.layout.clone();
+        for layer in &missing {
+            let Some(edition) = carrot_sema::Edition::parse(&layer.edition) else { return };
+            planned.packages.push(LayoutPackage {
+                name: layer.name.clone(),
+                dir: None,
+                deps: Vec::new(),
+                root_module: layer.root_module,
+                official: Vec::new(),
+                edition,
+                library: Library::Bundled,
+                link_libs: layer.link_libs.clone(),
+                content: Some(layer.content.clone()),
+                extra: true,
+                modules: Vec::new(),
+            });
+        }
+        let first = self.layout.packages.len();
+        for (offset, layer) in missing.iter().enumerate() {
+            let position = |name: &str| planned.packages.iter().position(|p| p.name == name);
+            let deps: Option<Vec<(String, usize)>> =
+                layer.deps.iter().map(|(used, name)| Some((used.clone(), position(name)?))).collect();
+            let Some(deps) = deps else { return };
+            planned.packages[first + offset].deps = deps;
+        }
+        let chain = planned.library_chain(!self.options.release, |file| {
+            let file = &self.files[file.0 as usize];
+            (&file.path, &file.text)
+        });
+        let keys = bundle.layers.iter().map(|layer| &layer.key);
+        if chain.keys.len() < bundle.layers.len() || !chain.keys.iter().zip(keys).all(|(a, b)| a == b) {
+            return;
+        }
+        let mut libraries = Vec::with_capacity(missing.len());
+        for layer in &missing {
+            let Some(library) = library::open(&layer.name, &layer.key).and_then(|mut file| file.package()) else {
+                return;
+            };
+            libraries.push(library);
+        }
+        for (offset, library) in libraries.into_iter().enumerate() {
+            let mut modules = Vec::with_capacity(library.module_count());
+            for module in library.modules() {
+                let path = package::source_path_text(&carrot_diag::resolve_portable(module.file()));
+                let file = self.add_file(path, Arc::from(module.source()));
+                if let Some(syntax) = module.syntax() {
+                    self.load_syntax(file, syntax);
+                }
+                modules.push(LayoutModule { path: module.path(), file });
+            }
+            planned.packages[first + offset].modules = modules;
+        }
+        self.layout = planned;
     }
 
     /// Gives the files of every stored library their syntax trees, so nothing of it is parsed (`spec/ctlib.md`, CL7).
@@ -451,7 +536,8 @@ impl Db {
     /// Every file of the program with its package and module path (`navigate::ModuleInfo`).
     pub fn modules(&self) -> Vec<crate::navigate::ModuleInfo> {
         let mut out = Vec::new();
-        for (index, package) in self.layout.packages.iter().enumerate() {
+        // The official packages the program only has because of the bundle are not the program's (CL17).
+        for (index, package) in self.layout.packages.iter().enumerate().filter(|(_, p)| !p.extra) {
             for module in &package.modules {
                 out.push(crate::navigate::ModuleInfo {
                     path: self.files[module.file.0 as usize].path.clone(),
@@ -481,6 +567,8 @@ impl Db {
             .packages
             .iter()
             .enumerate()
+            // The packages the bundle added come last, so the others keep their indices (CL17).
+            .filter(|(_, package)| !package.extra)
             .map(|(index, package)| crate::navigate::PackageInfo {
                 name: package.name.clone(),
                 dir: package.dir.clone(),
@@ -843,6 +931,12 @@ pub struct Layer {
     /// The hash of its own content, and of what another package can see of it.
     pub content: String,
     pub interface: String,
+    /// The libraries before it that it depends on, directly or through others, by their place in the chain. `std`
+    /// is always one. Its archive takes from theirs only, so it is the same whatever else the chain holds.
+    pub deps: Vec<usize>,
+    /// Whether the program has the library only because the bundle of the official packages does (`spec/ctlib.md`,
+    /// CL17): nothing the program uses depends on it, so its archive is not linked.
+    pub extra: bool,
 }
 
 impl Libraries {
@@ -857,8 +951,23 @@ impl Libraries {
             let file = sources.get(file);
             (&file.path, &file.text)
         });
-        (chain.order.iter().zip(chain.keys).zip(chain.contents))
-            .map(|((&index, key), content)| {
+        let place = |package: usize| chain.order.iter().position(|&i| i == package);
+        let mut closures: Vec<Vec<usize>> = Vec::with_capacity(chain.order.len());
+        for (layer, &index) in chain.order.iter().enumerate() {
+            let mut deps: BTreeSet<usize> = BTreeSet::new();
+            if layer > 0 {
+                deps.insert(0);
+            }
+            for (_, dep) in &self.layout.packages[index].deps {
+                if let Some(at) = place(*dep).filter(|&at| at < layer) {
+                    deps.insert(at);
+                    deps.extend(closures[at].iter().copied());
+                }
+            }
+            closures.push(deps.into_iter().collect());
+        }
+        (chain.order.iter().zip(chain.keys).zip(chain.contents).zip(closures))
+            .map(|(((&index, key), content), deps)| {
                 let package = &self.layout.packages[index];
                 // `std` is part of the compiler, so nothing distinguishes its interface from its content.
                 let interface = match package.name.as_str() {
@@ -876,7 +985,7 @@ impl Libraries {
                         carrot_sha256::to_hex(&carrot_ctlib::package_hashes(&modules).0)
                     }),
                 };
-                Layer { package: package.name.clone(), key, content, interface }
+                Layer { package: package.name.clone(), key, content, interface, deps, extra: package.extra }
             })
             .collect()
     }
@@ -980,6 +1089,7 @@ fn sema_packages<'a>(layout: &Layout, ast: impl Fn(FileId) -> &'a ast::File + Co
             root_module: package.root_module,
             official: package.official.clone(),
             library: package.library,
+            content: package.content.clone(),
             link_libs: package.link_libs.clone(),
             modules: package
                 .modules

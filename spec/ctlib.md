@@ -11,7 +11,7 @@ in the checker, so a build script, the query library, and a tool can all read an
 A library holds everything a program that uses the package needs: its sources, their syntax trees and index, the
 checked state the package leaves (typed declarations, bodies, constants, and tables), what it was built from, and the
 native libraries it links. Its compiled code is in a static archive beside it. The compiler makes both the first time a
-program uses the package (CL12, CL14), and a release comes with those of `std` (CL17). A program then reads only the
+program uses the package (CL12, CL14), and a release comes with those of `std` and the official packages (CL17). A program then reads only the
 parts it uses, checks only its own code, and links the rest, as a Rust program does with its `rlib`s.
 
 ```
@@ -151,7 +151,8 @@ packages, then the dependencies, each after the ones it depends on and otherwise
 packages share them. Only the packages a program uses are in its chain.
 
 A library therefore depends on every package before it in the chain, not only on its own dependencies: `json` after
-`std` and `json` after `std` and `csv` are two libraries. One library per package is issue #1503.
+`std` and `json` after `std` and `csv` are two libraries. The official packages a release comes with are one chain of
+all of them, whichever a program uses (CL17).
 
 The key of a library is a SHA-256 of the key before it in the chain and its own content: its name, edition,
 dependencies, and each module's path, file, and text. The first key covers the format of the state, the compiler's
@@ -234,16 +235,33 @@ Tests: `an_edit_in_a_private_body_of_a_dependency_compiles_that_package_and_link
 
 ## Releases
 
-**CL17. A release comes with `std` compiled.** A release archive has, in `lib/carrot` beside the compiler, the files a
-first development build, release build, and test run would make for `std`, so a fresh installation checks and compiles
-none of it. The compiler looks there before the cache. The official packages are not in it: their files depend on which
-of them a program uses (CL13), so they are made on first use.
+**CL17. A release comes with `std` and the official packages compiled.** A release archive has, in `lib/carrot` beside
+the compiler, the files a first development build, release build, and test run would make for `std`, and for a program
+that uses every official package: the *bundle*. A fresh installation checks and compiles none of them, whichever
+official packages a program uses. The compiler looks there before the cache.
+
+The bundle is one chain (CL13): `std`, then every official package. Only its last library keeps the checked state
+(CL12), which is cumulative; the others keep their package and what it was built from, so the release does not carry
+one state per package. Each library's archive is made too (CL14). Beside them, `official-<key>.bundle`, named by the
+first key of the chain, lists the libraries in order: each package's name, key, content, edition, root module,
+dependencies, and native libraries. `CARROT_MAKE_BUNDLE=1` makes it: the release script builds a program that uses
+every official package with it, in each of the three ways (`docs/releasing.md`).
+
+A program that uses official packages is checked against the whole bundle when it fits: every official package the
+program uses is in it, and adding the others to the program's packages gives the chain the bundle's keys. The packages
+it does not use are added from their libraries, texts and syntax trees included, so nothing is parsed or checked. No
+package of the program reaches them, so they are *dormant*: their exported functions are not compiled, their constants
+are not evaluated, their statics are not initialized, and their archives are not linked. An archive takes only from the
+archives of the libraries its package depends on. A program that does not fit (one that edits an official package, or
+whose packages are not the bundle's) gets its own chain, made on first use as before. A check repeated from source in
+one round (CL11, CL18) leaves the dormant packages out.
 
 The keys cover the identity of the compiler: the size and modification time of its executable, which an installation
 changes. A packaged compiler is known by its content instead: `lib/carrot/compiler` has the executable's size and its
 SHA-256, and is ignored when the size is not that of the executable beside it. Compiling `std` twice gives the same
 bytes, so a release stays reproducible (`docs/releasing.md`).
-Tests: `a_packaged_compiler_uses_the_std_it_came_with` (`crates/carrot_driver/tests/library_code.rs`).
+Tests: `a_packaged_compiler_uses_the_std_it_came_with` and `a_packaged_compiler_uses_the_official_packages_it_came_with`
+(`crates/carrot_driver/tests/library_code.rs`), which also checks that an edited official package is compiled again.
 
 ## The same answer as from source
 
@@ -251,3 +269,14 @@ Tests: `a_packaged_compiler_uses_the_std_it_came_with` (`crates/carrot_driver/te
 round from source, and `CARROT_NO_LIBRARY_CODE=1` compiles everything with the program. `carrot_test_driver check_ctlib`
 compares the two: the diagnostics of every program of the conformance suite, the conformance suite's results in both
 modes, and the tests of every official package.
+
+## Portable names
+
+**CL19. Portable names.** The official packages are in a directory beside the compiler, which is somewhere else on every
+machine. What the compiler keeps of them between runs, or ships in a release, names their files `<packages>/` followed
+by the package's directory and file, as it names the files of `std` `<std>/`: the content a library's key covers, the
+location a panic or a trace frame reports, the files an `embed` read, and those an archive's manifest lists. A bundle
+made in one place therefore fits an installation in another. Diagnostics, the editor, and the debugger keep the real
+paths (`carrot_diag::portable_path`).
+Tests: `crates/carrot_diag/src/portable.rs`, and `a_packaged_compiler_uses_the_official_packages_it_came_with`, which
+makes the bundle in two places and requires the same bytes.

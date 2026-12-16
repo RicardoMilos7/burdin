@@ -62,7 +62,7 @@ not updated and may disagree with the repository.
    budget, the tool API, the parity between the library and the command line, and methods created on demand (QL12);
    `spec/ctlib.md` is the `.ctlib` compiled-library format: the container, validation, the symbol index, the
    interface and implementation hashes, the embedded `std.ctlib`, checking each library once and loading only what a program
-   uses, the archives of compiled code, relinking, and the `std` a release comes with; and `spec/lsp.md` is `carrot lsp`,
+   uses, the archives of compiled code, relinking, the `std` and the official packages a release comes with, and the portable names of their files; and `spec/lsp.md` is `carrot lsp`,
    the language server: transport, lifecycle, positions, packages, every feature, the editor targets, and their tests,
    `spec/repl.md` is `carrot repl`, the session model, the meta-commands, and the editor, `spec/scripts.md` is
    single-file scripts, the shebang, the inline manifest, and the binary cache, `spec/packages.md` is path, git, and
