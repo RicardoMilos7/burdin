@@ -82,7 +82,8 @@ mod tests {
         let file = dir.canonicalize().unwrap().join("json").join("src").join("json.ct");
         let text = path_text(&file);
         assert_eq!(portable_path(&text), "<packages>/json/src/json.ct");
-        assert_eq!(resolve_portable("<packages>/json/src/json.ct"), file);
+        // The path as the compiler names files: without the extended-length prefix Windows gives a canonical one.
+        assert_eq!(resolve_portable("<packages>/json/src/json.ct"), PathBuf::from(&text));
         assert_eq!(portable_path("/elsewhere/main.ct"), "/elsewhere/main.ct");
         assert_eq!(portable_path("<std>/list.ct"), "<std>/list.ct");
         assert_eq!(resolve_portable("/elsewhere/main.ct"), PathBuf::from("/elsewhere/main.ct"));
