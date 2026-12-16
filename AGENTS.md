@@ -169,6 +169,9 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
   all lint warnings before committing so `carrot_test_driver check_lint` stays green.
 - **Update the docs with the code.** The relevant `spec/*.md` changes in the same
   milestone as the behavior, and so does the website (next rule).
+- **Document every public item in `std` and official packages with runnable examples.** Every public item (functions,
+  types, enums, methods, interfaces) added or modified in `std/` or `packages/*/` must have a `///` doc comment and
+  at least one runnable ``` doc example so `target/carrot_test_driver check_std_docs` and `carrot doc` stay green.
 - **Every change needs website documentation.** The website in `website/` (Astro, published to GitHub
   Pages) is the user-facing documentation: the guides, the reference, and the examples in `website/src/content/docs/`.
   Every user-visible change (new syntax, semantics, standard-library APIs, CLI commands/flags, diagnostics, package
@@ -191,6 +194,8 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
   website documentation"), and `bun run check:examples` passes.
 - Modified `.ct` files are formatted with `carrot fmt` (`carrot fmt --check` passes).
 - Modified packages pass `carrot lint` with no warnings.
+- Public items in `std/` and `packages/*/` have `///` doc comments with runnable examples (`check_std_docs` passes for
+  `std`).
 - The suite passes in debug and release.
 - The closing comment names the test paths and the exact command(s) that pass, plus any manual verification.
 
