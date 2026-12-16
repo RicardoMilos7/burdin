@@ -11,9 +11,9 @@
 //!    renamed `carrot.cgu.<name>`, so it is defined once in the linked program and cannot collide with a library
 //!    symbol. A private `unnamed_addr` constant (a string literal, a vtable) has no identity, so every unit keeps its
 //!    own copy instead, and the units that do not use it drop it.
-//! 3. Each function with a body is owned by exactly one unit. The units are contiguous runs of the module's
-//!    functions in module order, balanced by instruction count; global variables, the module's inline assembly,
-//!    and the appending globals (`llvm.global_ctors`) belong to the first unit.
+//! 3. Each function with a body is owned by exactly one unit, chosen by a stable hash of its name (`assign`), so an
+//!    edit to one function leaves every other unit, and its cached object, as it was; global variables, the
+//!    module's inline assembly, and the appending globals (`llvm.global_ctors`) belong to the first unit.
 //! 4. Each unit starts from a copy of the whole module (written once as bitcode, read once per unit) and turns what
 //!    it does not own into declarations. In a release build a small function owned elsewhere stays visible as an
 //!    `available_externally` definition until the optimizer has had the chance to inline it, so splitting costs
@@ -59,27 +59,38 @@ pub fn unit_count(instructions: usize, functions: usize, requested: Option<usize
     wanted.clamp(1, MAX_UNITS.max(requested.unwrap_or(0))).min(functions.max(1))
 }
 
-/// Assigns each function (by its weight, in module order) to one of `units` contiguous runs of roughly equal total
-/// weight. Every unit gets at least one function when there are enough functions.
-pub fn assign(weights: &[usize], units: usize) -> Vec<usize> {
-    let units = units.clamp(1, weights.len().max(1));
-    let total: usize = weights.iter().map(|w| w.max(&1)).sum();
-    let mut owners = Vec::with_capacity(weights.len());
-    let mut unit = 0;
-    let mut seen = 0;
-    for (index, weight) in weights.iter().enumerate() {
-        // Move to the next unit once this one has its share (and is not empty), or when every later unit still
-        // needs a function and only that many are left.
-        let remaining_functions = weights.len() - index;
-        let later_units = units - unit - 1;
-        let has_share = seen * units >= (unit + 1) * total;
-        if later_units > 0 && owners.last() == Some(&unit) && (has_share || remaining_functions <= later_units) {
-            unit += 1;
-        }
-        owners.push(unit);
-        seen += weight.max(&1);
+/// Assigns each function to one of `units` units by a hash of its symbol name, so the unit a function lands in does not
+/// depend on any other function (issue #1483). An edit that grows or shrinks one function, or adds one, changes only
+/// the unit that owns it, and every other unit's module, and so its entry in the [`ObjectCache`], stays the same.
+/// (Runs of functions in module order, balanced by instruction count, moved every later boundary instead.) Units no
+/// function hashes to are dropped and the others renumbered in order, so every unit owns at least one function.
+pub fn assign<N: AsRef<[u8]>>(names: &[N], units: usize) -> Vec<usize> {
+    let units = units.clamp(1, names.len().max(1));
+    let mut owners: Vec<usize> =
+        names.iter().map(|name| (stable_hash(name.as_ref()) % units as u64) as usize).collect();
+    let mut used = vec![false; units];
+    owners.iter().for_each(|&unit| used[unit] = true);
+    let mut renumber = vec![0; units];
+    let mut next = 0;
+    for (unit, used) in used.into_iter().enumerate() {
+        renumber[unit] = next;
+        next += usize::from(used);
     }
+    owners.iter_mut().for_each(|unit| *unit = renumber[*unit]);
     owners
+}
+
+/// FNV-1a, then a final mix: the same on every run, platform, and build of the compiler (unlike `std`'s hasher, which
+/// is seeded per process), so that the split, and with it the object cache, is reproducible.
+fn stable_hash(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^ (h >> 33)
 }
 
 /// The instructions in `function`'s body.
@@ -147,11 +158,11 @@ fn prepare(module: &Module<'_>, units: usize, prefix: &str) -> Plan {
         }
     }
     let weights: Vec<usize> = defined.iter().map(|f| instruction_count(*f)).collect();
-    let assigned = assign(&weights, units);
+    let names: Vec<Vec<u8>> = defined.iter().map(|f| f.get_name().to_bytes().to_vec()).collect();
+    let assigned = assign(&names, units);
     let mut owners = HashMap::new();
     let mut small = HashSet::new();
-    for ((function, unit), weight) in defined.iter().zip(&assigned).zip(&weights) {
-        let name = function.get_name().to_bytes().to_vec();
+    for ((name, unit), weight) in names.into_iter().zip(&assigned).zip(&weights) {
         if *weight <= IMPORT_INSTRUCTIONS {
             small.insert(name.clone());
         }
@@ -337,9 +348,11 @@ fn emit_unit(
     if let LibraryCode::Build { layer, .. } = library_code {
         separate_functions(&module, layer);
     }
-    module
-        .verify()
-        .map_err(|e| format!("LLVM verification of codegen unit {index} failed:\n{}", e.to_string_lossy()))?;
+    if crate::verify_ir() {
+        module
+            .verify()
+            .map_err(|e| format!("LLVM verification of codegen unit {index} failed:\n{}", e.to_string_lossy()))?;
+    }
     let key = cache.map(|c| {
         let unit = module.write_bitcode_to_memory();
         let triple = module.get_triple();
@@ -385,15 +398,30 @@ mod tests {
     }
 
     #[test]
-    fn units_are_contiguous_balanced_and_never_empty() {
-        let owners = assign(&[10, 10, 10, 10], 2);
-        assert_eq!(owners, vec![0, 0, 1, 1]);
-        let owners = assign(&[100, 1, 1, 1], 4);
-        assert_eq!(owners, vec![0, 1, 2, 3]);
-        let owners = assign(&[1; 10], 3);
-        assert!(owners.windows(2).all(|w| w[1] == w[0] || w[1] == w[0] + 1), "{owners:?}");
-        assert_eq!(*owners.last().unwrap(), 2);
-        assert_eq!(assign(&[5, 5], 8), vec![0, 1]);
-        assert_eq!(assign(&[], 4), Vec::<usize>::new());
+    fn units_are_chosen_by_name_and_never_empty() {
+        let names: Vec<String> = (0..200).map(|i| format!("main.f{i}")).collect();
+        let owners = assign(&names, 8);
+        assert_eq!(owners.len(), names.len());
+        let units = owners.iter().max().unwrap() + 1;
+        assert_eq!(units, 8, "200 functions fill 8 units");
+        for unit in 0..units {
+            let count = owners.iter().filter(|&&u| u == unit).count();
+            assert!((10..=45).contains(&count), "unit {unit} owns {count} of 200 functions");
+        }
+        assert_eq!(assign(&["a", "b"], 8).iter().max(), Some(&1), "at most one unit per function, none empty");
+        assert_eq!(assign(&Vec::<&str>::new(), 4), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn adding_a_function_moves_no_other_function() {
+        // Issue #1483: with runs balanced by size, a function added (or grown) early shifted every later boundary,
+        // and every later unit missed the object cache.
+        let before: Vec<String> = (0..100).map(|i| format!("module{}.f{i}", i % 7)).collect();
+        let mut after = before.clone();
+        after.insert(3, "module0.new_function".to_string());
+        let (old, new) = (assign(&before, 6), assign(&after, 6));
+        let new_without: Vec<usize> = new.iter().enumerate().filter(|(i, _)| *i != 3).map(|(_, &u)| u).collect();
+        assert_eq!(old, new_without);
+        assert_eq!(assign(&before, 6), old, "the split is the same on every run");
     }
 }

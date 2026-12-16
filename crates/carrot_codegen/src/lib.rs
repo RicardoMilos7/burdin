@@ -346,6 +346,14 @@ fn target_machine(level: OptLevel) -> Result<TargetMachine, String> {
         .ok_or_else(|| format!("LLVM cannot create a target machine for {}", triple.as_str().to_string_lossy()))
 }
 
+/// Whether the generated LLVM IR is run through LLVM's verifier before it is optimized: always in a compiler built
+/// with debug assertions (the `dev` and `ci` profiles, so every test run checks it), and on request with
+/// `CARROT_VERIFY_IR=1` otherwise. The verifier walks the whole module and every codegen unit, which a release
+/// compiler does not pay for on every build (issue #1483).
+pub fn verify_ir() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("CARROT_VERIFY_IR").is_some_and(|v| v != "0")
+}
+
 /// The number of threads `jobs` asks for: itself, or the machine's parallelism for 0.
 pub fn resolve_jobs(jobs: usize) -> usize {
     if jobs > 0 { jobs } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) }
@@ -473,7 +481,9 @@ pub fn emit_object_timed(
     if let Some(path) = &opts.pgo_ir {
         module.print_to_file(path).map_err(|e| e.to_string())?;
     }
-    module.verify().map_err(|e| format!("LLVM module verification failed:\n{}", e.to_string_lossy()))?;
+    if verify_ir() {
+        module.verify().map_err(|e| format!("LLVM module verification failed:\n{}", e.to_string_lossy()))?;
+    }
     // The runtime and the glue are generated whole, and most programs use a small part of them: what nothing
     // reaches goes before the backend spends time on it, in both profiles.
     // In the libraries' archive, code after a `return` another platform's branch folded to goes first: it can be all
