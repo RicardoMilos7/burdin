@@ -37,7 +37,7 @@ use checks41.check_codegen_opt
 use checks42.check_inspect
 use checks43.check_target
 use checks44.check_bindgen
-use checks45.check_packages
+use checks45.{check_lockfiles, check_packages}
 use checks46.check_features
 use checks47.check_watch
 use checks48.check_tui
@@ -397,6 +397,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     if name == "check_packages" {
         return check_packages(args)
     }
+    if name == "check_lockfiles" {
+        return check_lockfiles(args)
+    }
     if name == "check_features" {
         return check_features(args)
     }
@@ -423,6 +426,7 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println("check_deps                      dependency and license audit (issue #449)")
         println("bench_regression                compiler benchmark regression check (issue #446)")
         println("check_source_tests                test items in std and the official packages (#940, #941)")
+        println("check_lockfiles                 committed carrot.lock files are current (#1520)")
         println("check_html                      html package fixtures and sanitizer corpus (#1309)")
         println("check_markdown                  markdown package against CommonMark/GFM (#545)")
         println("check_template                  template package cases and escaping corpus (#546)")

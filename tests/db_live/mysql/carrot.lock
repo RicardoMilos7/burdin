@@ -6,28 +6,28 @@ version = 1
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:e1d4263cefc374487bd9d008aa3e167bb829eccb89850971fcbb4ec71b2722b6"
+checksum = "sha256:27e831d19595db10d1f944314781a8b3054c73fe0b4d2087ea4b69f5deec90c5"
 dependencies = []
 
 [[package]]
 name = "db"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:09aea4a42e533bec2373e311e74a412850a7b2e9f4479d7171588009ae8b578f"
+checksum = "sha256:162bff5e9be945ee29c0c06b936f07bdad77040a4852cb88b473acc8da00fee0"
 dependencies = []
 
 [[package]]
 name = "dbnet"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9aeb4c80278f3aeb20ac4537ab74ce632816f5151322aef5eade5198adf0504e"
+checksum = "sha256:d49f1c21af8e820b512131b0446073b4a49f92cdf2f94b0a8a830ffd4a8f4a28"
 dependencies = ["crypto", "db", "tls"]
 
 [[package]]
 name = "mysql"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:7d62e63ef9865634f322f5166e98e91605a2443aa5bda3fed9d4ce6645d7bcda"
+checksum = "sha256:5ea52e70cb66ce86a261a9df3b7183a551052dd5c192ef0f5ff12e92c3625de4"
 dependencies = ["crypto", "db", "dbnet"]
 
 [[package]]
@@ -44,5 +44,5 @@ dependencies = []
 name = "tls"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:034cfc855e0ae0492a2b46551a6673f8f1f63f5a38cc92dfbc8ee0c83b34f899"
+checksum = "sha256:c05bd73a81b7a5bc7ba7b9d4950717b024c04d46b8890a0bbd5c2c47f245ecca"
 dependencies = ["openssl_link"]

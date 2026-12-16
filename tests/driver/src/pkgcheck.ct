@@ -16,11 +16,13 @@ use crypto.{sha256}
 
 use harness.{
     ProcOut,
+    base_name,
     find_carrot,
     head_text,
     is_dir,
     is_file,
     join_path,
+    parent_dir,
     read_bytes,
     read_text,
     repo_root,
@@ -32,7 +34,7 @@ use harness.{
 }
 
 /// The checksum of a package tree (PKG7): `sha256:` and the SHA-256 of every file's path, a NUL, its
-/// length, a NUL, and its bytes, by path (`.git` and `target` entries excluded).
+/// length, a NUL, and its bytes, by path (top-level `.git` and `target`, and package `carrot.lock` files excluded).
 struct PkgTestWork {
     carrot: String,
     root: String,
@@ -53,11 +55,23 @@ fn tree_checksum(directory: str): String {
                     Option.Some(at) => { first = rel.get(0, at).unwrap().to_string() }
                     Option.None => {}
                 }
-                if first.as_str() == ".git" || first.as_str() == "target" {
+                if first.as_str() == ".git" || first.as_str() == "target" || rel.as_str() == "carrot.lock" {
                     continue
                 }
                 let full = join_path(directory, rel.as_str())
-                if is_file(full.as_str()) {
+                let is_lock = base_name(rel.as_str()).as_str() == "carrot.lock"
+                let mut skip_lock = false
+                if is_lock {
+                    if rel.as_str() == "carrot.lock" {
+                        skip_lock = true
+                    } else {
+                        let parent = join_path(directory, parent_dir(rel.as_str()).as_str())
+                        if is_file(join_path(parent.as_str(), "carrot.toml").as_str()) {
+                            skip_lock = true
+                        }
+                    }
+                }
+                if is_file(full.as_str()) && !skip_lock {
                     files.push(rel)
                 }
             }

@@ -20,7 +20,7 @@ dependencies = []
 name = "http"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:169616c4055c33daa320aa534efbce7a55c7965dbfe8c2825f11b7c9bf99b638"
+checksum = "sha256:32509fdb2bccd6aecad7794a68280cf8f471bd12e713a58b355c169280c1cb50"
 dependencies = ["quic", "tls"]
 
 [[package]]
@@ -34,7 +34,7 @@ dependencies = []
 name = "jwt"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:e1473bbe4ec2f509358c1132b5549228998e363f1e2b3ae42619193c45918375"
+checksum = "sha256:94c88332bac6319b0dd4c6ffdc6c0fd9c9b34888efcac34476ca62fafaa0f88f"
 dependencies = ["crypto", "json", "x509"]
 
 [[package]]
@@ -51,7 +51,7 @@ dependencies = []
 name = "quic"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:5cd2c359c81c5cedf44e4cb8eb41af9b9f6480c7d701b040ce43aec280e77885"
+checksum = "sha256:18a4d0e01752edc60b254264c9ae7645f067dc095b542adf56b45c88b377d52b"
 dependencies = ["crypto"]
 
 [[package]]
@@ -65,12 +65,12 @@ dependencies = ["openssl_link"]
 name = "url"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:d8c51c48c75b51b78555a887b3bac63fccbaa8dc4c0de21cf985522afff75810"
+checksum = "sha256:caf9524102930d21d4294b33adc58b3fc9c1f092d1f2d87e369be26cd400d388"
 dependencies = ["json"]
 
 [[package]]
 name = "x509"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:084ddeed8b24cf29b0f06ce409c50c8da7b5702aeed462144afd05d8c8b4a2ca"
+checksum = "sha256:e6a2f0453a426958ea120006ce54203c446a5c00c1a74bc9ae9438fc928fac34"
 dependencies = ["charset", "crypto"]

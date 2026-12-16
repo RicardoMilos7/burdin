@@ -401,6 +401,11 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_packages
 
+      # Every committed `carrot.lock` under packages/, tests/, and benches/ is current (issue #1520).
+      - name: Check committed lockfiles
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_lockfiles
+
       # Libraries (issue #1000, spec/library.md): the `[lib]` table, static and shared artifacts, their C header, and
       # the C programs that link them (the C programs run on Linux; every platform checks the artifacts and manifests).
       - name: Check libraries
@@ -1109,6 +1114,11 @@ jobs:
       - name: Check carrot add and carrot.lock
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_packages
+
+      # Every committed `carrot.lock` under packages/, tests/, and benches/ is current (issue #1520).
+      - name: Check committed lockfiles
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_lockfiles
 
       # Libraries (issue #1000, spec/library.md): the `[lib]` table, static and shared artifacts, their C header, and
       # the C programs that link them (the C programs run on Linux; every platform checks the artifacts and manifests).
@@ -1886,6 +1896,11 @@ jobs:
       - name: Check carrot add and carrot.lock
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_packages
+
+      # Every committed `carrot.lock` under packages/, tests/, and benches/ is current (issue #1520).
+      - name: Check committed lockfiles
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_lockfiles
 
       # Libraries (issue #1000, spec/library.md): the `[lib]` table, static and shared artifacts, their C header, and
       # the C programs that link them (the C programs run on Linux; every platform checks the artifacts and manifests).

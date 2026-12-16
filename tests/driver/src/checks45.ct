@@ -10,6 +10,9 @@ use harness.{
     head_text,
     is_dir,
     is_file,
+    join_path,
+    parent_dir,
+    read_bytes,
     read_text,
     repo_root,
     report_problems,
@@ -18,6 +21,7 @@ use harness.{
     strip_cr,
     temp_dir,
     which,
+    write_bytes,
     write_text,
 }
 use pkgcheck.{copy_all, same_snapshot, snapshot_of, tree_checksum}
@@ -1241,6 +1245,119 @@ fn check_packages(_args: &List<String>): i32 {
     }
 
     println("Checked `carrot add` and carrot.lock ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+/// Committed lockfiles that are stale on purpose (fixtures for tests of stale lockfiles), by repository-relative
+/// path. Add a fixture here rather than refreshing it when its staleness is what it tests (issue #1520).
+fn stale_lockfile_fixture45(rel: str): bool {
+    let names = List<String>.new()
+    for name in names.iter() {
+        if rel == name.as_str() {
+            return true
+        }
+    }
+    false
+}
+
+fn lockfile_walk_skip45(rel: str): bool {
+    for part in rel.split("/") {
+        if part.as_str() == "target" || part.as_str() == ".git" {
+            return true
+        }
+    }
+    false
+}
+
+fn find_lockfiles45(base: str, area: str, out: &mut List<String>) {
+    match fs.walk(base) {
+        Result.Ok(entries) => {
+            let mut sorted = entries
+            sorted.sort()
+            for entry in sorted.iter() {
+                let rel = entry.replace("\\", "/")
+                if lockfile_walk_skip45(rel.as_str()) {
+                    continue
+                }
+                if rel.as_str() == "carrot.lock" || rel.ends_with("/carrot.lock") {
+                    out.push(format("{}/{}", area, rel))
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn same_bytes45(a: &List<u8>, b: &List<u8>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// `check_lockfiles` (issue #1520): every committed `carrot.lock` under `packages/`, `tests/`, and `benches/` is
+/// current. Resolution runs with `carrot vendor`, which syncs the lockfile from the pinned graph without compiling;
+/// a stale lockfile is restored and reported with the `carrot update` command that refreshes it.
+fn check_lockfiles(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit45(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let envs = List<String>.from([
+        format("CARROT_HOME={}/home", work.path()),
+        format("CARROT_PACKAGES={}/packages", root),
+    ])
+    let mut locks = List<String>.new()
+    for area in ["packages", "tests", "benches"] {
+        let base = join_path(root.as_str(), area)
+        if is_dir(base.as_str()) {
+            find_lockfiles45(base.as_str(), area, &mut locks)
+        }
+    }
+    locks.sort()
+    checker.check(!locks.is_empty(), "no committed carrot.lock files were found")
+    for rel in locks.iter() {
+        if stale_lockfile_fixture45(rel.as_str()) {
+            continue
+        }
+        let lock_path = join_path(root.as_str(), rel.as_str())
+        let dir_rel = parent_dir(rel.as_str())
+        let dir_path = join_path(root.as_str(), dir_rel.as_str())
+        let before = read_bytes(lock_path.as_str())
+        let args = List<String>.from(["vendor".to_string(), dir_path.clone()])
+        let synced = run_command(carrot.as_str(), &args, root.as_str(), &envs, "", 1800)
+        if synced.code != Option.Some(0) {
+            checker.problem(
+                format(
+                    "{}: cannot resolve its graph: {}",
+                    rel,
+                    head_text(err45(&synced).as_str(), 400),
+                ).as_str(),
+            )
+            continue
+        }
+        let after = read_bytes(lock_path.as_str())
+        if !same_bytes45(&before, &after) {
+            write_bytes(lock_path.as_str(), before.as_slice())
+            checker.problem(
+                format("{} is not current; run `carrot update {}` to refresh it", rel, dir_rel).as_str(),
+            )
+        } else {
+            checker.bump()
+        }
+    }
+    println("Checked committed lockfiles ({} files)", checker.checks)
     if report_problems(&checker.problems, true) == 1 {
         return 1
     }
