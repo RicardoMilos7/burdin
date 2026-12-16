@@ -90,32 +90,16 @@ pub type Summary = (Vec<usize>, bool);
 /// pass, which it has again: they are set instead of computed.
 ///
 /// The signatures are found by iterating in function order, each function reading the summaries of the ones before it
-/// in the same pass (Gauss-Seidel). To use several threads without changing the result (issue #1485), each pass first
-/// summarizes every function in parallel from the signatures as the pass found them. Those are then applied in order;
-/// a function that calls one whose summary changed earlier in the same pass is summarized again, on this thread, from
-/// the signatures as they are by then, which is what the sequential pass would see.
+/// in the same pass (Gauss-Seidel).
 pub(crate) fn fixpoint(
     sigs: &mut LazyVec<'static, Signature>,
     functions: &LazyVec<'static, tir::Function>,
     checked: &[usize],
-    callees: &[Vec<usize>],
     replay: &[Option<&[Summary]>],
-    workers: usize,
 ) -> Vec<Vec<Summary>> {
-    let position: std::collections::HashMap<usize, usize> = checked.iter().enumerate().map(|(k, &i)| (i, k)).collect();
-    let live: Vec<usize> = (0..checked.len()).filter(|&k| replay[k].is_none()).collect();
     let mut history: Vec<Vec<Summary>> = vec![Vec::new(); checked.len()];
     // The summary of one function can feed the next, so iterate until nothing changes.
     for pass in 0..=checked.len() {
-        let speculative = {
-            let shared = crate::par::Shared::new((&*sigs, functions));
-            crate::par::map(live.len(), workers, |n| {
-                let (sigs, functions) = shared.get();
-                summarize(sigs, &functions[checked[live[n]]])
-            })
-        };
-        let mut guesses = speculative.into_iter();
-        let mut changed_now = vec![false; checked.len()];
         let mut changed = false;
         for k in 0..checked.len() {
             let i = checked[k];
@@ -123,10 +107,7 @@ pub(crate) fn fixpoint(
                 // What the earlier run found in this pass; past its last pass, the summary stayed what it was.
                 Some(earlier) => earlier[pass.min(earlier.len() - 1)].clone(),
                 None => {
-                    let guess = guesses.next().expect("one guess per function summarized");
-                    let stale =
-                        changed && callees[k].iter().any(|f| position.get(f).is_some_and(|&j| j < k && changed_now[j]));
-                    let summary = if stale { summarize(sigs, &functions[i]) } else { guess };
+                    let summary = summarize(sigs, &functions[i]);
                     history[k].push(summary.clone());
                     summary
                 }
@@ -134,7 +115,6 @@ pub(crate) fn fixpoint(
             if sigs[i].ret_origins != summary || sigs[i].ret_through != through {
                 sigs[i].ret_origins = summary;
                 sigs[i].ret_through = through;
-                changed_now[k] = true;
                 changed = true;
             }
         }
@@ -157,11 +137,8 @@ pub(crate) fn report(
     functions: &LazyVec<'static, tir::Function>,
     enums: &LazyVec<'static, tir::EnumDef>,
     todo: &[usize],
-    workers: usize,
 ) -> Vec<Vec<carrot_diag::Diagnostic>> {
-    let shared = crate::par::Shared::new((sigs, functions, enums));
-    crate::par::map(todo.len(), workers, |k| {
-        let (sigs, functions, enums) = shared.get();
+    crate::map(todo.len(), |k| {
         let f = &functions[todo[k]];
         let mut found = Diagnostics::default();
         let origin = Analyzer::new(sigs, f, Some(&mut found)).body();

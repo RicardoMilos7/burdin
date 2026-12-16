@@ -1,14 +1,10 @@
 //! The memory checks of a type-checked program (spec/memory-rules.md): return origins, moves and drops,
 //! mutability and exclusivity, and borrows. Each check looks at one function body at a time, from signatures only,
-//! so the bodies of each phase are checked on several threads (`par.rs`, issue #1485) with the diagnostics of a run
-//! on one.
+//! and each phase checks the bodies in order.
 
 mod borrows;
 mod moves;
 mod origins;
-mod par;
-
-pub use par::set_jobs;
 
 use carrot_diag::{Diagnostic, Diagnostics, Span};
 use carrot_tir::{
@@ -17,6 +13,11 @@ use carrot_tir::{
 };
 
 pub use origins::Summary;
+
+/// `work(0)`, ..., `work(n - 1)`, in order.
+fn map<T>(n: usize, work: impl FnMut(usize) -> T) -> Vec<T> {
+    (0..n).map(work).collect()
+}
 
 /// What the checks need to know about the rest of the program: type definitions and callee signatures.
 #[derive(Clone, Copy)]
@@ -133,7 +134,6 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
     let Bodies { functions, closures, consts, structs, enums, signatures, any_ifaces } = bodies;
     let checked: Vec<usize> = functions.made().filter(|(_, f)| to_check(f)).map(|(i, _)| i).collect();
     let open: Vec<usize> = (0..closures.len()).filter(|&c| to_check(&closures[c].func)).collect();
-    let workers = par::workers(checked.len() + open.len() + consts.len());
     let keep = earlier.is_some();
     let mut fn_before: Vec<Option<Outcome>> = match &mut earlier {
         Some(e) => checked.iter().map(|&i| (e.outcome)(Body::Function(i))).collect(),
@@ -146,9 +146,8 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
     // What each body calls: the summaries its results read.
     let fn_callees: Vec<Vec<usize>> = {
         let todo: Vec<usize> = (0..checked.len()).filter(|&k| fn_before[k].is_none()).collect();
-        let shared = par::Shared::new(&*functions);
-        let mut found =
-            par::map(todo.len(), workers, |n| origins::callees_of(&shared.get()[checked[todo[n]]])).into_iter();
+        let shared = &*functions;
+        let mut found = map(todo.len(), |n| origins::callees_of(&shared[checked[todo[n]]])).into_iter();
         (0..checked.len())
             .map(|k| match &mut fn_before[k] {
                 Some(before) => std::mem::take(&mut before.callees),
@@ -192,7 +191,7 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
     let replay: Vec<Option<&[origins::Summary]>> = (0..checked.len())
         .map(|k| replayed[k].then(|| fn_before[k].as_ref().map(|b| b.summaries.as_slice())).flatten())
         .collect();
-    let histories = origins::fixpoint(signatures, functions, &checked, &fn_callees, &replay, workers);
+    let histories = origins::fixpoint(signatures, functions, &checked, &replay);
     for &i in &checked {
         functions[i].ret_origins = signatures[i].ret_origins.clone();
     }
@@ -216,7 +215,7 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
 
     let mut origin_found = {
         let todo: Vec<usize> = fn_todo.iter().map(|&k| checked[k]).collect();
-        origins::report(signatures, functions, enums, &todo, workers).into_iter()
+        origins::report(signatures, functions, enums, &todo).into_iter()
     };
     let mut fn_out: Vec<Outcome> = Vec::with_capacity(checked.len());
     for k in 0..checked.len() {
@@ -239,14 +238,14 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
 
     let defs = TypeDefs { structs, enums };
     let moved = {
-        let shared = par::Shared::new((Env { defs, sigs: signatures, any_ifaces, functions }, &*closures));
-        let fns = par::map(fn_todo.len(), workers, |n| {
-            let (env, _) = shared.get();
+        let shared = (Env { defs, sigs: signatures, any_ifaces, functions }, &*closures);
+        let fns = map(fn_todo.len(), |n| {
+            let (env, _) = shared;
             let mut diags = Diagnostics::default();
             (moves::check_function(&env.functions[checked[fn_todo[n]]], env, &mut diags), diags)
         });
-        let cls = par::map(cl_todo.len(), workers, |n| {
-            let (env, closures) = shared.get();
+        let cls = map(cl_todo.len(), |n| {
+            let (env, closures) = shared;
             let mut diags = Diagnostics::default();
             (moves::check_function(&closures[open[cl_todo[n]]].func, env, &mut diags), diags)
         });
@@ -264,14 +263,14 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
     cl_out.iter().for_each(|out| append(diags, &out.move_diags));
 
     let borrowed = {
-        let shared = par::Shared::new((Env { defs, sigs: signatures, any_ifaces, functions }, &*closures));
-        let fns = par::map(fn_todo.len(), workers, |n| {
-            let (env, _) = shared.get();
+        let shared = (Env { defs, sigs: signatures, any_ifaces, functions }, &*closures);
+        let fns = map(fn_todo.len(), |n| {
+            let (env, _) = shared;
             let mut diags = Diagnostics::default();
             (borrows::check(&env.functions[checked[fn_todo[n]]], env, &[], &mut diags), diags)
         });
-        let cls = par::map(cl_todo.len(), workers, |n| {
-            let (env, closures) = shared.get();
+        let cls = map(cl_todo.len(), |n| {
+            let (env, closures) = shared;
             let closure = &closures[open[cl_todo[n]]];
             let mut diags = Diagnostics::default();
             let outer: Vec<_> = closure.captures.iter().map(|c| c.local).collect();
@@ -294,9 +293,9 @@ pub fn check_bodies_reusing(bodies: Bodies<'_>, diags: &mut Diagnostics, mut ear
 
     // A constant's initializer is code the interpreter runs (`spec/const-eval.md`, CE2), so it follows the same
     // move and borrow rules as a function body that returns the value.
-    let shared = par::Shared::new((Env { defs, sigs: signatures, any_ifaces, functions }, consts));
-    for found in par::map(consts.len(), workers, |k| {
-        let (env, consts) = shared.get();
+    let shared = (Env { defs, sigs: signatures, any_ifaces, functions }, consts);
+    for found in map(consts.len(), |k| {
+        let (env, consts) = shared;
         let mut diags = Diagnostics::default();
         check_const(&consts[k], env, &mut diags);
         diags

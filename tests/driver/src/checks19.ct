@@ -367,48 +367,6 @@ fn check_parallel(_args: &List<String>): i32 {
         checker.problems.push("could not create the failing package".to_string())
     }
 
-    // Parallel memory checks (issue #1485): a use of a moved value in each of 160 bodies, more than enough for the
-    // checks to use several threads, is reported the same way, in the same order, with any number of them.
-    let moved_body = "let s = String.from(\"x\")\n    let t = s\n    let u = s\n    (t.len() + u.len()) as i32"
-    if make_par_package(format("{}/moved", work_path).as_str(), 160, moved_body) {
-        let mut outputs = List<String>.new()
-        for jobs in ["1", "3", "8"] {
-            let envs = List<String>.from([format("CARROT_JOBS={}", jobs)])
-            let result = run_command(
-                carrot.as_str(),
-                &List<String>.from(["build".to_string(), "moved".to_string()]),
-                work_path.as_str(),
-                &envs,
-                "",
-                1800,
-            )
-            checker.bump()
-            if result.code == Option.Some(0) {
-                checker.problems.push(format("CARROT_JOBS={}: the package with moved values compiled", jobs))
-            }
-            let text = strip_cr(result.stderr.as_str())
-            checker.bump()
-            let errors = count_lines_containing(text.as_str(), "error[E0100]")
-            if errors != 160 {
-                checker.problems.push(
-                    format("CARROT_JOBS={}: {} use-of-moved-value errors, expected one per body (160)", jobs, errors),
-                )
-            }
-            outputs.push(text)
-        }
-        for index in 1..outputs.len() {
-            checker.bump()
-            if outputs[index].as_str() != outputs[0].as_str() {
-                let detail = unified_diff(&text_lines(outputs[0].as_str()), &text_lines(outputs[index].as_str()))
-                checker.problems.push(
-                    format("the memory checks' diagnostics differ between one thread and several: {}", detail),
-                )
-            }
-        }
-    } else {
-        checker.problems.push("could not create the package with moved values".to_string())
-    }
-
     // Parallel code generation: the same program and the same bytes with any -j.
     let clean_removals = List<String>.from(["CARROT_JOBS".to_string(), "CARROT_CODEGEN_UNITS".to_string()])
     if make_codegen_package(format("{}/big", work_path), 16, 12) {

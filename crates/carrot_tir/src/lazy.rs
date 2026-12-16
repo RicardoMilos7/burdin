@@ -6,42 +6,76 @@ use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::ops::{Index, IndexMut};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Making an entry runs its library's decoder, which is not thread-safe: it shares `Rc` state with the other tables of
-/// the same library. The memory checks read the tables from several threads (issue #1485), so every entry is made
-/// while this lock is held, by one thread at a time. Reading an entry that is already made takes no lock. Taking the
-/// lock *before* a cell starts its initialization (not inside it) keeps two threads from each holding one cell
-/// half-made while waiting for the other's.
+/// the same library. While several threads read a program (the codegen units, issue #1483), every entry is made while
+/// this lock is held, by one thread at a time. Reading an entry that is already made takes no lock, and neither does
+/// making one while no other thread reads ([`SHARED`]), which is every phase but code generation. Taking the lock
+/// *before* a cell starts its initialization (not inside it) keeps two threads from each holding one cell half-made
+/// while waiting for the other's.
 static LOADING: Mutex<()> = Mutex::new(());
+
+/// How many [`ReadersGuard`]s are alive: while it is not zero, threads other than the one that made the guard may read
+/// the tables.
+static SHARED: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     /// How deep this thread is in making entries: a decoder that reads another lazy table takes the lock again.
     static LOAD_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Holds [`LOADING`] for this thread until dropped; nested holds on the same thread are free.
+/// Declares that other threads read the lazy tables until it is dropped: entries are made under the loading lock
+/// meanwhile. Make it before starting the threads and drop it after joining them; the thread that makes it must not
+/// change the tables in between.
+pub struct ReadersGuard(());
+
+/// Starts a [`ReadersGuard`].
+pub fn shared_readers() -> ReadersGuard {
+    SHARED.fetch_add(1, Ordering::SeqCst);
+    ReadersGuard(())
+}
+
+impl Drop for ReadersGuard {
+    fn drop(&mut self) {
+        SHARED.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Holds [`LOADING`] for this thread until dropped, while other threads read; nested holds on the same thread are free.
 struct LoadGuard {
     _held: Option<MutexGuard<'static, ()>>,
+    counted: bool,
 }
 
 impl LoadGuard {
     fn take() -> LoadGuard {
+        // The thread that started the readers, or the only one, makes entries without the lock. A reader thread starts
+        // after the guard (`std::thread::scope` orders it), so it always sees the count.
+        if SHARED.load(Ordering::Relaxed) == 0 {
+            return LoadGuard { _held: None, counted: false };
+        }
         let outermost = LOAD_DEPTH.with(|d| {
             d.set(d.get() + 1);
             d.get() == 1
         });
-        LoadGuard { _held: outermost.then(|| LOADING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) }
+        LoadGuard {
+            _held: outermost.then(|| LOADING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())),
+            counted: true,
+        }
     }
 }
 
 impl Drop for LoadGuard {
     fn drop(&mut self) {
-        LOAD_DEPTH.with(|d| d.set(d.get() - 1));
+        if self.counted {
+            LOAD_DEPTH.with(|d| d.set(d.get() - 1));
+        }
     }
 }
 
-/// The value of `cell`, made by `make` (under [`LOADING`]) when it is not made yet.
+/// The value of `cell`, made by `make` (under [`LOADING`] while other threads read) when it is not made yet.
 fn made_once<V>(cell: &OnceLock<V>, make: impl FnOnce() -> V) -> &V {
     if let Some(value) = cell.get() {
         return value;

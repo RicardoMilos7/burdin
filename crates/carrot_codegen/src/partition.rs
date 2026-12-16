@@ -194,6 +194,8 @@ pub(crate) fn emit(
     let next = AtomicUsize::new(0);
     let workers = crate::resolve_jobs(opts.jobs).clamp(1, plan.units);
     let shared = Shared((program, sources));
+    // The units' threads may make lazy entries of the program; meanwhile that happens under the loading lock.
+    let readers = tir::lazy::shared_readers();
     std::thread::scope(|scope| -> Result<(), String> {
         let mut handles = Vec::new();
         for worker in 0..workers {
@@ -225,6 +227,7 @@ pub(crate) fn emit(
         }
         Ok(())
     })?;
+    drop(readers);
     let mut emitted = Emitted { objects: paths, ..Default::default() };
     let mut keys = std::collections::HashSet::new();
     let mut compiled = std::collections::BTreeSet::new();
@@ -256,8 +259,8 @@ pub(crate) fn emit(
 /// Read-only access to the program for the units' threads.
 ///
 /// The typed program is not `Sync` as a type: its tables are [`carrot_tir::LazyVec`]s whose entries a library's
-/// decoder makes on first read, and the decoders hold `Rc` state. Sharing it is sound for the reasons the memory checks
-/// share it (`carrot_check`'s `par.rs`): the types inside it use `Arc`; an entry not made yet is made under
+/// decoder makes on first read, and the decoders hold `Rc` state. Sharing it is sound because nothing else is shared: the
+/// types inside it use `Arc`; while the threads run ([`tir::lazy::shared_readers`]) an entry not made yet is made under
 /// `carrot_tir`'s loading lock, one thread at a time, which is the only time the decoders' `Rc` state is touched; and
 /// the program is borrowed shared while the threads run, so nothing changes it.
 struct Shared<T>(T);
