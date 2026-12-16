@@ -149,6 +149,10 @@ Official packages today:
   `CARROT_LOG` `EnvFilter` with longest-prefix matching, task-propagating `Span`s (`Span.spawn`), sinks
   (`PrettySink`, `CompactSink`, `JsonSink`, `RollingFileSink`, `NonBlockingSink`, `MultiSink`, `MemorySink`), and
   compile-time level filtering (`level_enabled`) (issue #563; `packages/log/README.md`).
+- `metrics` — lock-free `Counter`, `Gauge`, and `Histogram` with labels, a `Registry` with Prometheus text
+  exposition and an `http.Handler`, OTLP protobuf export of metrics and `log` spans over HTTP and gRPC, and a
+  process-metrics collector for CPU, resident memory, and file descriptors (issue #564; `packages/metrics/README.md`,
+  `spec/metrics.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

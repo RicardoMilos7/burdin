@@ -1,0 +1,12 @@
+use process.{ProcessCollector, ProcessMetrics, process_metrics}
+
+// Metrics and OpenTelemetry export (issue #564).
+//
+// Provides lock-free counters, gauges, and histograms with labels, Prometheus
+// text exposition through the HTTP server, OTLP export over HTTP and gRPC, and
+// a process-metrics collector.
+
+use metric.{Counter, Gauge, Histogram, Label, label}
+use otlp.{MetricsError, OtlpExporter, OtlpProtocol}
+use registry.{PROMETHEUS_CONTENT_TYPE, PrometheusHandler, Registry}
+use tests

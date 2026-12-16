@@ -1,0 +1,336 @@
+use process.{ProcessCollector, process_metrics}
+use std.net.TcpListener
+
+// Unit and in-process server tests for `metrics` (issue #564).
+
+use grpc.{GrpcHandler, GrpcServer, Response, ServerContext, Status}
+use http.{Handler, HttpError, Server, ServerRequest, ServerResponse}
+use log
+
+use metric.{Counter, Gauge, Histogram, label}
+use otlp.{OtlpExporter}
+use registry.{PROMETHEUS_CONTENT_TYPE, Registry}
+
+priv struct Captured : Clone {
+    paths: List<String>,
+    content_types: List<String>,
+    bodies: List<List<u8>>,
+}
+
+priv struct CaptureHandler : Clone {
+    state: Shared<Mutex<Captured>>,
+}
+
+priv fn string_header(req: &ServerRequest, name: str): String {
+    match req.header(name) {
+        Option.Some(v) => v,
+        Option.None => String.new(),
+    }
+}
+
+CaptureHandler {
+    fn new(): CaptureHandler {
+        CaptureHandler {
+            state: Shared.new(Mutex.new(Captured {
+                    paths: List<String>.new(),
+                    content_types: List<String>.new(),
+                    bodies: List<List<u8>>.new(),
+                })),
+        }
+    }
+
+    fn dup(&self): CaptureHandler {
+        CaptureHandler { state: self.state.clone() }
+    }
+
+    fn captured(&self): Captured {
+        self.state
+            .get()
+            .lock(|st| {
+                Captured { paths: st.paths.clone(), content_types: st.content_types.clone(), bodies: st.bodies.clone() }
+            })
+    }
+}
+
+CaptureHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let path = req.path.clone()
+        let ctype = string_header(&req, "content-type")
+        let body = req.body_bytes()
+        self.state.get().lock(|st| {
+                st.paths.push(path)
+                st.content_types.push(ctype)
+                st.bodies.push(body)
+            })
+        Result.Ok(ServerResponse.empty(200))
+    }
+}
+
+priv struct CaptureGrpc : Clone {
+    paths: Shared<Mutex<List<String>>>,
+    bodies: Shared<Mutex<List<List<u8>>>>,
+}
+
+CaptureGrpc {
+    fn dup(&self): CaptureGrpc {
+        CaptureGrpc { paths: self.paths.clone(), bodies: self.bodies.clone() }
+    }
+
+    fn new(): CaptureGrpc {
+        CaptureGrpc {
+            paths: Shared.new(Mutex.new(List<String>.new())),
+            bodies: Shared.new(Mutex.new(List<List<u8>>.new())),
+        }
+    }
+}
+
+CaptureGrpc : GrpcHandler {
+    fn handle(&self, ctx: &ServerContext, requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let path = ctx.path.clone()
+        self.paths.get().lock(|p| { p.push(path) })
+        if requests.len() > 0 {
+            let body = requests[0].clone()
+            self.bodies.get().lock(|b| { b.push(body) })
+        }
+        let mut out = List<List<u8>>.new()
+        out.push(List<u8>.new())
+        Result.Ok(Response.new(out))
+    }
+}
+
+test "counter gauge and histogram update atomically" {
+    let c = Counter.new("requests_total", "Requests").label("method", "GET")
+    assert_eq(c.value(), 0)?
+    c.inc()
+    c.add(4)
+    assert_eq(c.value(), 5)?
+    assert_eq(c.name(), "requests_total")?
+    assert_eq(c.help(), "Requests")?
+    assert_eq(c.labels()[0].key.as_str(), "method")?
+
+    let g = Gauge.new("temperature", "Temperature")
+    assert_eq(g.value(), 0.0)?
+    g.set(10.5)
+    g.add(2.0)
+    g.sub(0.5)
+    g.inc()
+    g.dec()
+    assert_eq(g.value(), 12.0)?
+    g.set(-3.25)
+    assert_eq(g.value(), -3.25)?
+
+    let h = Histogram.with_buckets("size_bytes", "Size", List<f64>.from([10.0, 100.0]).as_slice())
+    h.observe(5.0)
+    h.observe(50.0)
+    h.observe(500.0)
+    assert_eq(h.count(), 3)?
+    assert_eq(h.sum(), 555.0)?
+    let counts = h.bucket_counts()
+    assert_eq(counts.len(), 2)?
+    assert_eq(counts[0], 1)?
+    assert_eq(counts[1], 1)?
+    assert_eq(h.bounds()[0], 10.0)?
+}
+
+test "metrics shared across tasks lose no updates" {
+    let counter = Counter.new("tasks_total", "Task increments")
+    let gauge = Gauge.new("task_balance", "Task balance")
+    let histogram = Histogram.new("task_latency", "Task latency")
+    task.scope(|s| {
+        s.spawn(|| {
+            let c = counter.clone()
+            let g = gauge.clone()
+            let h = histogram.clone()
+            let mut i: u64 = 0
+            while i < 500 {
+                c.inc()
+                g.add(1.0)
+                h.observe(0.5)
+                i = i + 1
+            }
+        })
+        s.spawn(|| {
+            let c = counter.clone()
+            let g = gauge.clone()
+            let h = histogram.clone()
+            let mut i: u64 = 0
+            while i < 500 {
+                c.inc()
+                g.add(1.0)
+                h.observe(0.5)
+                i = i + 1
+            }
+        })
+    })
+    assert_eq(counter.value(), 1000)?
+    assert_eq(gauge.value(), 1000.0)?
+    assert_eq(histogram.count(), 1000)?
+    assert_eq(histogram.sum(), 500.0)?
+}
+
+test "prometheus exposition includes help type labels and buckets" {
+    let registry = Registry.new()
+    let requests = registry.counter("http_requests_total", "Total HTTP requests").label("method", "GET")
+    requests.add(3)
+    let depth = registry.gauge_labeled(
+        "queue_depth",
+        "Queued jobs",
+        &List.from([label("queue", "default"), label("note", "a\"b\\c\nd")]),
+    )
+    depth.set(7.0)
+    let h = registry.histogram_labeled(
+        "request_seconds",
+        "Request latency",
+        &List.from([label("route", "/")]),
+    )
+    h.observe(0.001)
+    h.observe(0.2)
+    h.observe(30.0)
+
+    let text = registry.render_prometheus()
+    assert(text.contains("# HELP http_requests_total Total HTTP requests"))?
+    assert(text.contains("# TYPE http_requests_total counter"))?
+    assert(text.contains("http_requests_total{{method=\"GET\"}} 3"))?
+    assert(text.contains("# TYPE queue_depth gauge"))?
+    assert(text.contains("queue_depth{{queue=\"default\",note=\"a\\\"b\\\\c\\nd\"}} 7"))?
+    assert(text.contains("# TYPE request_seconds histogram"))?
+    assert(text.contains("request_seconds_bucket{{route=\"/\",le=\"0.005\"}} 1"))?
+    assert(text.contains("request_seconds_bucket{{route=\"/\",le=\"0.25\"}} 2"))?
+    assert(text.contains("request_seconds_bucket{{route=\"/\",le=\"+Inf\"}} 3"))?
+    assert(text.contains("request_seconds_sum{{route=\"/\"}} 30.201"))?
+    assert(text.contains("request_seconds_count{{route=\"/\"}} 3"))?
+    assert_eq(PROMETHEUS_CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")?
+}
+
+test "prometheus handler serves over the http server" {
+    let registry = Registry.new()
+    registry.counter("up_total", "Up checks").inc()
+    registry.gauge("inflight", "In-flight requests").set(2.0)
+    let server = Server.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr()
+    let shutdown = server.shutdown_handle()
+    let client = http.Client.new()
+
+    let (status, ctype, body) = task.scope(|s| {
+        s.spawn(|| {
+            let _ = server.serve(registry.prometheus_handler())
+        })
+        let response = client.get(format("http://{}/metrics", addr).as_str()).unwrap()
+        let status = response.status
+        let ctype = response.header("content-type").unwrap()
+        let mut response = response
+        let body = response.text().unwrap()
+        client.close_idle()
+        shutdown.shutdown()
+        (status, ctype, body)
+    })
+    assert_eq(status, 200)?
+    assert_eq(ctype.as_str(), PROMETHEUS_CONTENT_TYPE)?
+    assert(body.contains("up_total 1"))?
+    assert(body.contains("inflight 2"))?
+    assert(shutdown.wait_drained(Duration.from_secs(2)))?
+}
+
+test "otlp encodes metrics and spans and exports over http" {
+    let registry = Registry.new()
+    let c = registry.counter("otlp_requests_total", "Requests").label("method", "POST")
+    c.add(9)
+    let g = registry.gauge("otlp_temp", "Temperature").label("room", "lab")
+    g.set(21.5)
+    let h = registry.histogram("otlp_latency", "Latency").label("route", "/api")
+    h.observe(0.1)
+    h.observe(2.0)
+    let exporter = OtlpExporter.http("http://127.0.0.1:4318", "checkout")
+    let metrics_body = exporter.encode_metrics(&registry)
+    assert(metrics_body.len() > 0)?
+    let metrics_text = String.from_utf8_lossy(metrics_body.as_slice())
+    assert(metrics_text.contains("otlp_requests_total"))?
+    assert(metrics_text.contains("otlp_latency"))?
+    assert(metrics_text.contains("service.name"))?
+    assert(metrics_text.contains("checkout"))?
+
+    let span = log_root_span()
+    let trace_body = exporter.encode_span(&span)
+    let trace_text = String.from_utf8_lossy(trace_body.as_slice())
+    assert(trace_text.contains("request"))?
+    assert(trace_text.contains("req_id"))?
+    assert(trace_text.contains("carrot.log"))?
+
+    let capture = CaptureHandler.new()
+    let server = Server.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr()
+    let shutdown = server.shutdown_handle()
+    let live_http = OtlpExporter.http(format("http://{}", addr).as_str(), "checkout")
+    task.scope(|s| {
+        s.spawn(|| {
+            let _ = server.serve(capture.dup())
+        })
+        live_http.export_metrics(&registry).unwrap()
+        live_http.export_span(&span).unwrap()
+        live_http.close_idle()
+        shutdown.shutdown()
+    })
+    assert(shutdown.wait_drained(Duration.from_secs(2)))?
+    let seen = capture.captured()
+    assert_eq(seen.paths.len(), 2)?
+    assert_eq(seen.paths[0].as_str(), "/v1/metrics")?
+    assert_eq(seen.paths[1].as_str(), "/v1/traces")?
+    assert_eq(seen.content_types[0].as_str(), "application/x-protobuf")?
+    assert(seen.bodies[0].len() > 0)?
+    assert(seen.bodies[1].len() > 0)?
+}
+
+priv fn log_root_span(): log.Span {
+    let logger = log.Logger.new(log.EnvFilter.parse("info").unwrap(), log.MemorySink.new(log.FormatKind.Compact))
+    logger.span("request").str("req_id", "abc-123")
+}
+
+test "otlp exports metrics and spans over grpc" {
+    let registry = Registry.new()
+    registry.counter("grpc_requests_total", "Requests").add(2)
+    let span = log_root_span()
+    let capture = CaptureGrpc.new()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let addr = listener.local_addr().unwrap().to_string()
+    let exporter = OtlpExporter.grpc(addr.as_str(), "checkout")
+
+    let handler = capture.dup()
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut srv = GrpcServer.new()
+            srv.route(
+                "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export",
+                handler.dup(),
+            )
+            srv.route(
+                "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+                handler.dup(),
+            )
+            let _ = srv.serve_one(&listener)
+            let _ = srv.serve_one(&listener)
+        })
+        exporter.export_metrics(&registry).unwrap()
+        exporter.export_span(&span).unwrap()
+    })
+    let seen = capture.paths.get().lock(|p| { (*p).clone() })
+    assert_eq(seen.len(), 2)?
+    assert(seen.contains(&"/opentelemetry.proto.collector.metrics.v1.MetricsService/Export".to_string()))?
+    assert(seen.contains(&"/opentelemetry.proto.collector.trace.v1.TraceService/Export".to_string()))?
+    let bodies = capture.bodies.get().lock(|b| { (*b).clone() })
+    assert_eq(bodies.len(), 2)?
+}
+
+test "process collector exposes cpu memory and file descriptors" {
+    let snapshot = process_metrics()
+    assert(snapshot.cpu_seconds >= 0.0)?
+    assert(snapshot.resident_memory_bytes > 0)?
+    assert(snapshot.open_file_descriptors > 0)?
+
+    let registry = Registry.new()
+    let collector = ProcessCollector.new(&registry)
+    collector.refresh()
+    let text = registry.render_prometheus()
+    assert(text.contains("process_cpu_seconds"))?
+    assert(text.contains("process_resident_memory_bytes"))?
+    assert(text.contains("process_open_file_descriptors"))?
+}

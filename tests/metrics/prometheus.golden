@@ -1,0 +1,28 @@
+# HELP http_requests_total Total HTTP requests
+# TYPE http_requests_total counter
+http_requests_total{method="GET",status="200"} 4
+# HELP jobs_total Completed jobs
+# TYPE jobs_total counter
+jobs_total{queue="default"} 2
+# HELP queue_depth Queued jobs
+# TYPE queue_depth gauge
+queue_depth{queue="default"} 7
+# HELP temperature_celsius Current temperature
+# TYPE temperature_celsius gauge
+temperature_celsius -3.5
+# HELP request_seconds Request latency
+# TYPE request_seconds histogram
+request_seconds_bucket{route="/",le="0.005"} 1
+request_seconds_bucket{route="/",le="0.01"} 1
+request_seconds_bucket{route="/",le="0.025"} 1
+request_seconds_bucket{route="/",le="0.05"} 1
+request_seconds_bucket{route="/",le="0.1"} 1
+request_seconds_bucket{route="/",le="0.25"} 2
+request_seconds_bucket{route="/",le="0.5"} 2
+request_seconds_bucket{route="/",le="1"} 2
+request_seconds_bucket{route="/",le="2.5"} 2
+request_seconds_bucket{route="/",le="5"} 2
+request_seconds_bucket{route="/",le="10"} 2
+request_seconds_bucket{route="/",le="+Inf"} 3
+request_seconds_sum{route="/"} 30.201
+request_seconds_count{route="/"} 3

@@ -198,6 +198,7 @@ struct SpanFrame : Clone, Eq, Debug {
     target: String,
     level: Level,
     fields: List<Field>,
+    start_time_unix_nano: i64,
 }
 
 /// A structured log event emitted to a `Sink`.
@@ -739,6 +740,7 @@ Logger {
             target: target.to_string(),
             level: level,
             fields: fields,
+            start_time_unix_nano: time.SystemTime.now().unix_nanos(),
         })
         Span {
             stack: stack,
@@ -786,6 +788,11 @@ Span {
         self.stack.len()
     }
 
+    /// Returns a copy of the span's frames, from outermost to innermost.
+    fn frames(&self): List<SpanFrame> {
+        self.stack.clone()
+    }
+
     /// Creates a child span inheriting this span's stack and target.
     fn child(&self, name: str): Span {
         self.child_with(name, List<Field>.new())
@@ -803,6 +810,7 @@ Span {
             target: parent.target.clone(),
             level: parent.level,
             fields: fields,
+            start_time_unix_nano: time.SystemTime.now().unix_nanos(),
         })
         Span {
             stack: next_stack,

@@ -1,0 +1,17 @@
+# Known-answer vectors for the `metrics` package (issue #564).
+# Columns: kind	input1	input2	input3	expected
+counter_add	5	-	-	5
+counter_add	0	-	-	0
+counter_add	42	-	-	42
+gauge_add	1.5	2.25	-	3.75
+gauge_add	-4.5	1.0	-	-3.5
+gauge_add	0.0	0.5	-	0.5
+histogram_buckets	0.1,1.0	0.05,0.5,2.0	-	1,1
+histogram_buckets	1,2,5	0,1,2,3,6	-	2,1,1
+histogram_buckets	10,100	500,50,5,100	-	1,2
+prometheus_float	pos_inf	-	-	+Inf
+prometheus_float	neg_inf	-	-	-Inf
+prometheus_float	nan	-	-	NaN
+prometheus_float	zero	-	-	0
+label_escape	a"b\c	-	-	a\"b\\c
+label_escape	plain	-	-	plain

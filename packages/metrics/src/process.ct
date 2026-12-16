@@ -1,0 +1,321 @@
+// Process metrics collector: CPU time, resident memory, and open file descriptors (issue #564).
+
+use metric.Gauge
+use registry.Registry
+
+extern "C" {
+    priv fn getrusage(who: i32, usage: CPtr<CVoid>): i32
+    priv fn sysconf(name: i32): i64
+    priv fn GetCurrentProcess(): CPtr<CVoid>
+    priv fn GetProcessTimes(
+        process: CPtr<CVoid>,
+        creation: CPtr<FileTime>,
+        exit: CPtr<FileTime>,
+        kernel: CPtr<FileTime>,
+        user: CPtr<FileTime>,
+    ): i32
+    priv fn K32GetProcessMemoryInfo(
+        process: CPtr<CVoid>,
+        counters: CPtr<ProcessMemoryCounters>,
+        size: u32,
+    ): i32
+    priv fn GetProcessHandleCount(process: CPtr<CVoid>, count: CPtr<u32>): i32
+}
+
+priv struct TimevalLinux repr(C) {
+    tv_sec: i64,
+    tv_usec: i64,
+}
+
+priv struct RUsageLinux repr(C) {
+    ru_utime: TimevalLinux,
+    ru_stime: TimevalLinux,
+    ru_maxrss: i64,
+    ru_ixrss: i64,
+    ru_idrss: i64,
+    ru_isrss: i64,
+    ru_minflt: i64,
+    ru_majflt: i64,
+    ru_nswap: i64,
+    ru_inblock: i64,
+    ru_oublock: i64,
+    ru_msgsnd: i64,
+    ru_msgrcv: i64,
+    ru_nsignals: i64,
+    ru_nvcsw: i64,
+    ru_nivcsw: i64,
+}
+
+priv struct TimevalMac repr(C) {
+    tv_sec: i64,
+    tv_usec: i32,
+}
+
+priv struct RUsageMac repr(C) {
+    ru_utime: TimevalMac,
+    ru_stime: TimevalMac,
+    ru_maxrss: i64,
+    ru_ixrss: i64,
+    ru_idrss: i64,
+    ru_isrss: i64,
+    ru_minflt: i64,
+    ru_majflt: i64,
+    ru_nswap: i64,
+    ru_inblock: i64,
+    ru_oublock: i64,
+    ru_msgsnd: i64,
+    ru_msgrcv: i64,
+    ru_nsignals: i64,
+    ru_nvcsw: i64,
+    ru_nivcsw: i64,
+}
+
+priv struct FileTime repr(C) {
+    low: u32,
+    high: u32,
+}
+
+priv struct ProcessMemoryCounters repr(C) {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+/// A snapshot of the current process's CPU, memory, and file-descriptor use.
+///
+/// ```
+/// # use metrics
+/// let snapshot = metrics.process_metrics()
+/// assert(snapshot.cpu_seconds >= 0.0)
+/// ```
+struct ProcessMetrics : Copy, Clone, Debug {
+    /// Total user and system CPU time in seconds.
+    cpu_seconds: f64,
+    /// Current resident memory in bytes.
+    resident_memory_bytes: u64,
+    /// Number of open file descriptors (handles on Windows).
+    open_file_descriptors: u64,
+}
+
+priv fn count_fds(path: str): u64 {
+    match fs.read_dir(path) {
+        Result.Ok(names) => names.len() as u64,
+        Result.Err(_) => 0,
+    }
+}
+
+priv fn linux_metrics(): ProcessMetrics {
+    let mut cpu: f64 = 0.0
+    let mut usage = RUsageLinux {
+        ru_utime: TimevalLinux { tv_sec: 0, tv_usec: 0 },
+        ru_stime: TimevalLinux { tv_sec: 0, tv_usec: 0 },
+        ru_maxrss: 0,
+        ru_ixrss: 0,
+        ru_idrss: 0,
+        ru_isrss: 0,
+        ru_minflt: 0,
+        ru_majflt: 0,
+        ru_nswap: 0,
+        ru_inblock: 0,
+        ru_oublock: 0,
+        ru_msgsnd: 0,
+        ru_msgrcv: 0,
+        ru_nsignals: 0,
+        ru_nvcsw: 0,
+        ru_nivcsw: 0,
+    }
+    if unsafe { getrusage(0, (&mut usage) as CPtr<CVoid>) } == 0 {
+        let user_cpu = usage.ru_utime.tv_sec as f64 + (usage.ru_utime.tv_usec as f64) / 1_000_000.0
+        let sys_cpu = usage.ru_stime.tv_sec as f64 + (usage.ru_stime.tv_usec as f64) / 1_000_000.0
+        cpu = user_cpu + sys_cpu
+    }
+
+    let mut resident: u64 = 0
+    match io.read_to_string("/proc/self/statm") {
+        Result.Ok(text) => {
+            let mut parts = List<String>.new()
+            for part in text.split_whitespace() {
+                parts.push(part.to_string())
+            }
+            if parts.len() >= 2 {
+                match i64.parse(parts[1].as_str()) {
+                    Result.Ok(pages) => {
+                        let page_size = unsafe { sysconf(30) }
+                        let size: i64 = if page_size > 0 { page_size } else { 4096 }
+                        resident = (pages as u64) * (size as u64)
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+
+    ProcessMetrics {
+        cpu_seconds: cpu,
+        resident_memory_bytes: resident,
+        open_file_descriptors: count_fds("/proc/self/fd"),
+    }
+}
+
+priv fn macos_metrics(): ProcessMetrics {
+    let mut cpu: f64 = 0.0
+    let mut memory: u64 = 0
+    let mut usage = RUsageMac {
+        ru_utime: TimevalMac { tv_sec: 0, tv_usec: 0 },
+        ru_stime: TimevalMac { tv_sec: 0, tv_usec: 0 },
+        ru_maxrss: 0,
+        ru_ixrss: 0,
+        ru_idrss: 0,
+        ru_isrss: 0,
+        ru_minflt: 0,
+        ru_majflt: 0,
+        ru_nswap: 0,
+        ru_inblock: 0,
+        ru_oublock: 0,
+        ru_msgsnd: 0,
+        ru_msgrcv: 0,
+        ru_nsignals: 0,
+        ru_nvcsw: 0,
+        ru_nivcsw: 0,
+    }
+    if unsafe { getrusage(0, (&mut usage) as CPtr<CVoid>) } == 0 {
+        let user_cpu = usage.ru_utime.tv_sec as f64 + (usage.ru_utime.tv_usec as f64) / 1_000_000.0
+        let sys_cpu = usage.ru_stime.tv_sec as f64 + (usage.ru_stime.tv_usec as f64) / 1_000_000.0
+        cpu = user_cpu + sys_cpu
+        memory = usage.ru_maxrss as u64
+    }
+    ProcessMetrics {
+        cpu_seconds: cpu,
+        resident_memory_bytes: memory,
+        open_file_descriptors: count_fds("/dev/fd"),
+    }
+}
+
+priv fn file_time_to_seconds(ft: FileTime): f64 {
+    let ticks = ((ft.high as u64) << 32) | (ft.low as u64)
+    (ticks as f64) / 10_000_000.0
+}
+
+priv fn windows_metrics(): ProcessMetrics {
+    let process = unsafe { GetCurrentProcess() }
+    let mut creation = FileTime { low: 0, high: 0 }
+    let mut exit = FileTime { low: 0, high: 0 }
+    let mut kernel = FileTime { low: 0, high: 0 }
+    let mut user = FileTime { low: 0, high: 0 }
+    let mut cpu: f64 = 0.0
+    if unsafe {
+        GetProcessTimes(
+            process,
+            (&mut creation) as CPtr<FileTime>,
+            (&mut exit) as CPtr<FileTime>,
+            (&mut kernel) as CPtr<FileTime>,
+            (&mut user) as CPtr<FileTime>,
+        )
+    } !=
+        0 {
+        cpu = file_time_to_seconds(kernel) + file_time_to_seconds(user)
+    }
+    let mut counters = ProcessMemoryCounters {
+        cb: ProcessMemoryCounters.size() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    }
+    let mut memory: u64 = 0
+    if unsafe { K32GetProcessMemoryInfo(process, (&mut counters) as CPtr<ProcessMemoryCounters>, counters.cb) } != 0 {
+        memory = counters.working_set_size as u64
+    }
+    let mut handles: u32 = 0
+    let mut fds: u64 = 0
+    if unsafe { GetProcessHandleCount(process, &mut handles as CPtr<u32>) } != 0 {
+        fds = handles as u64
+    }
+    ProcessMetrics {
+        cpu_seconds: cpu,
+        resident_memory_bytes: memory,
+        open_file_descriptors: fds,
+    }
+}
+
+/// Reads the current process's CPU time, resident memory, and open file descriptors.
+///
+/// ```
+/// # use metrics
+/// let m = metrics.process_metrics()
+/// assert(m.resident_memory_bytes > 0)
+/// ```
+fn process_metrics(): ProcessMetrics {
+    if target.os == target.Os.Linux {
+        linux_metrics()
+    } else if target.os == target.Os.MacOs {
+        macos_metrics()
+    } else {
+        windows_metrics()
+    }
+}
+
+/// Registers process gauges in a registry and refreshes them from the operating system.
+///
+/// ```
+/// # use metrics
+/// let registry = metrics.Registry.new()
+/// let collector = metrics.ProcessCollector.new(&registry)
+/// collector.refresh()
+/// assert(registry.render_prometheus().contains("process_resident_memory_bytes"))
+/// ```
+struct ProcessCollector : Clone {
+    priv cpu: Gauge,
+    priv memory: Gauge,
+    priv fds: Gauge,
+}
+
+ProcessCollector {
+    /// Registers the process gauges and takes an initial snapshot.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let collector = metrics.ProcessCollector.new(&registry)
+    /// collector.refresh()
+    /// assert(registry.render_prometheus().contains("process_cpu_seconds"))
+    /// ```
+    fn new(registry: &Registry): ProcessCollector {
+        let collector = ProcessCollector {
+            cpu: registry.gauge("process_cpu_seconds", "Total user and system CPU time spent in seconds"),
+            memory: registry.gauge("process_resident_memory_bytes", "Resident memory size in bytes"),
+            fds: registry.gauge("process_open_file_descriptors", "Number of open file descriptors"),
+        }
+        collector.refresh()
+        collector
+    }
+
+    /// Updates all three process gauges to a fresh snapshot.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let collector = metrics.ProcessCollector.new(&registry)
+    /// collector.refresh()
+    /// assert(registry.render_prometheus().contains("process_open_file_descriptors"))
+    /// ```
+    fn refresh(&self) {
+        let m = process_metrics()
+        self.cpu.set(m.cpu_seconds)
+        self.memory.set(m.resident_memory_bytes as f64)
+        self.fds.set(m.open_file_descriptors as f64)
+    }
+}

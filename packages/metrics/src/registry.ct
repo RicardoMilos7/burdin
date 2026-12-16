@@ -1,0 +1,456 @@
+use std.sort.sort_by
+
+// Metric registry and Prometheus text exposition (issue #564).
+
+use http.{Handler, HttpError, Method, ServerRequest, ServerResponse}
+
+use metric.{Counter, Gauge, Histogram, Label}
+
+/// Content type of the Prometheus text exposition format.
+///
+/// ```
+/// # use metrics
+/// assert(metrics.PROMETHEUS_CONTENT_TYPE.starts_with("text/plain"))
+/// ```
+const PROMETHEUS_CONTENT_TYPE: str = "text/plain; version=0.0.4; charset=utf-8"
+
+priv struct RegistryState {
+    counters: List<Counter>,
+    gauges: List<Gauge>,
+    histograms: List<Histogram>,
+}
+
+/// A collection of counters, gauges, and histograms that renders Prometheus
+/// text exposition and feeds the OTLP metrics exporter.
+///
+/// Clones share the same registry state.
+///
+/// ```
+/// # use metrics
+/// let registry = metrics.Registry.new()
+/// let hits = registry.counter("hits_total", "Total hits")
+/// hits.add(3)
+/// assert(registry.render_prometheus().contains("hits_total 3"))
+/// ```
+struct Registry : Clone {
+    priv state: Shared<Mutex<RegistryState>>,
+}
+
+priv fn format_prom_float(value: f64): String {
+    if value.is_nan() {
+        return String.from("NaN")
+    }
+    if value.is_infinite() {
+        if value < 0.0 {
+            return String.from("-Inf")
+        }
+        return String.from("+Inf")
+    }
+    format("{}", value)
+}
+
+priv fn escape_label_value(value: str): String {
+    let mut out = String.new()
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+priv fn append_labels(out: &mut String, labels: &List<Label>) {
+    if labels.len() == 0 {
+        return
+    }
+    out.push('{')
+    let mut i: usize = 0
+    while i < labels.len() {
+        if i > 0 {
+            out.push(',')
+        }
+        let l = &labels[i]
+        out.push_str(l.key.as_str())
+        out.push_str("=\"")
+        out.push_str(escape_label_value(l.value.as_str()).as_str())
+        out.push('"')
+        i = i + 1
+    }
+    out.push('}')
+}
+
+priv fn append_histogram_labels(out: &mut String, labels: &List<Label>, bound: f64) {
+    out.push('{')
+    let mut i: usize = 0
+    while i < labels.len() {
+        if i > 0 {
+            out.push(',')
+        }
+        let l = &labels[i]
+        out.push_str(l.key.as_str())
+        out.push_str("=\"")
+        out.push_str(escape_label_value(l.value.as_str()).as_str())
+        out.push('"')
+        i = i + 1
+    }
+    if labels.len() > 0 {
+        out.push(',')
+    }
+    out.push_str("le=\"")
+    out.push_str(format_prom_float(bound).as_str())
+    out.push_str("\"}}")
+}
+
+Registry {
+    /// Creates an empty registry.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// assert_eq(registry.render_prometheus().len(), 0)
+    /// ```
+    fn new(): Registry {
+        Registry {
+            state: Shared.new(Mutex.new(RegistryState {
+                    counters: List<Counter>.new(),
+                    gauges: List<Gauge>.new(),
+                    histograms: List<Histogram>.new(),
+                })),
+        }
+    }
+
+    /// Registers `metric` and returns it.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let c = registry.register_counter(metrics.Counter.new("jobs_total", "Jobs").label("queue", "default"))
+    /// c.inc()
+    /// assert(registry.render_prometheus().contains("jobs_total{{queue=\"default\"}} 1"))
+    /// ```
+    fn register_counter(&self, metric: Counter): Counter {
+        let stored = metric.clone()
+        self.state.get().lock(|st| { st.counters.push(stored) })
+        metric
+    }
+
+    /// Creates and registers an unlabeled counter.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let c = registry.counter("requests_total", "Requests handled")
+    /// c.inc()
+    /// assert_eq(c.value(), 1)
+    /// ```
+    fn counter(&self, name: str, help: str): Counter {
+        self.register_counter(Counter.new(name, help))
+    }
+
+    /// Creates and registers a counter with `labels`.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let labels = List<metrics.Label>.from([metrics.label("method", "GET")])
+    /// let c = registry.counter_labeled("requests_total", "Requests handled", &labels)
+    /// c.inc()
+    /// assert_eq(c.labels().len(), 1)
+    /// ```
+    fn counter_labeled(&self, name: str, help: str, labels: &List<Label>): Counter {
+        let mut c = Counter.new(name, help)
+        for l in labels.iter() {
+            c = c.label(l.key.as_str(), l.value.as_str())
+        }
+        self.register_counter(c)
+    }
+
+    /// Registers `metric` and returns it.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let g = registry.register_gauge(metrics.Gauge.new("queue_depth", "Queued jobs").label("queue", "default"))
+    /// g.set(4.0)
+    /// assert_eq(g.value(), 4.0)
+    /// ```
+    fn register_gauge(&self, metric: Gauge): Gauge {
+        let stored = metric.clone()
+        self.state.get().lock(|st| { st.gauges.push(stored) })
+        metric
+    }
+
+    /// Creates and registers an unlabeled gauge.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let g = registry.gauge("queue_depth", "Queued jobs")
+    /// g.set(3.0)
+    /// assert_eq(g.value(), 3.0)
+    /// ```
+    fn gauge(&self, name: str, help: str): Gauge {
+        self.register_gauge(Gauge.new(name, help))
+    }
+
+    /// Creates and registers a gauge with `labels`.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let labels = List<metrics.Label>.from([metrics.label("queue", "default")])
+    /// let g = registry.gauge_labeled("queue_depth", "Queued jobs", &labels)
+    /// g.set(2.0)
+    /// assert_eq(g.labels().len(), 1)
+    /// ```
+    fn gauge_labeled(&self, name: str, help: str, labels: &List<Label>): Gauge {
+        let mut g = Gauge.new(name, help)
+        for l in labels.iter() {
+            g = g.label(l.key.as_str(), l.value.as_str())
+        }
+        self.register_gauge(g)
+    }
+
+    /// Registers `metric` and returns it.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let h = registry.register_histogram(metrics.Histogram.new("request_seconds", "Latency").label("route", "/"))
+    /// h.observe(0.1)
+    /// assert_eq(h.count(), 1)
+    /// ```
+    fn register_histogram(&self, metric: Histogram): Histogram {
+        let stored = metric.clone()
+        self.state.get().lock(|st| { st.histograms.push(stored) })
+        metric
+    }
+
+    /// Creates and registers an unlabeled histogram with default buckets.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let h = registry.histogram("request_seconds", "Request latency")
+    /// h.observe(0.5)
+    /// assert_eq(h.count(), 1)
+    /// ```
+    fn histogram(&self, name: str, help: str): Histogram {
+        self.register_histogram(Histogram.new(name, help))
+    }
+
+    /// Creates and registers a histogram with `labels` and default buckets.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let labels = List<metrics.Label>.from([metrics.label("route", "/health")])
+    /// let h = registry.histogram_labeled("request_seconds", "Request latency", &labels)
+    /// h.observe(0.01)
+    /// assert_eq(h.count(), 1)
+    /// ```
+    fn histogram_labeled(&self, name: str, help: str, labels: &List<Label>): Histogram {
+        let mut h = Histogram.new(name, help)
+        for l in labels.iter() {
+            h = h.label(l.key.as_str(), l.value.as_str())
+        }
+        self.register_histogram(h)
+    }
+
+    /// Creates and registers an unlabeled histogram with custom buckets.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let h = registry.histogram_with_buckets("size_bytes", "Payload size", List<f64>.from([100.0, 1000.0]).as_slice())
+    /// h.observe(500.0)
+    /// assert_eq(h.count(), 1)
+    /// ```
+    fn histogram_with_buckets(&self, name: str, help: str, bounds: [f64]): Histogram {
+        self.register_histogram(Histogram.with_buckets(name, help, bounds))
+    }
+
+    /// Renders every registered metric in the Prometheus text exposition format.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let requests = registry.counter("requests_total", "Requests handled").label("method", "GET")
+    /// requests.add(2)
+    /// let text = registry.render_prometheus()
+    /// assert(text.contains("# TYPE requests_total counter"))
+    /// assert(text.contains("requests_total{{method=\"GET\"}} 2"))
+    /// ```
+    fn render_prometheus(&self): String {
+        let counters = self.state.get().lock(|st| { st.counters.clone() })
+        let gauges = self.state.get().lock(|st| { st.gauges.clone() })
+        let histograms = self.state.get().lock(|st| { st.histograms.clone() })
+        let mut out = String.new()
+
+        let mut c_sorted = counters
+        c_sorted.sort_by(|a, b| a.name.cmp(&b.name))
+        let mut last_c = String.new()
+        for c in c_sorted.iter() {
+            let cur_c = c.name.clone()
+            if cur_c != last_c {
+                out.push_str("# HELP ")
+                out.push_str(c.name.as_str())
+                out.push(' ')
+                out.push_str(c.help.as_str())
+                out.push('\n')
+                out.push_str("# TYPE ")
+                out.push_str(c.name.as_str())
+                out.push_str(" counter\n")
+                last_c = cur_c
+            }
+            out.push_str(c.name.as_str())
+            let c_labels = c.labels()
+            append_labels(&mut out, &c_labels)
+            out.push(' ')
+            out.push_str(format("{}", c.value()).as_str())
+            out.push('\n')
+        }
+
+        let mut g_sorted = gauges
+        g_sorted.sort_by(|a, b| a.name.cmp(&b.name))
+        let mut last_g = String.new()
+        for g in g_sorted.iter() {
+            let cur_g = g.name.clone()
+            if cur_g != last_g {
+                out.push_str("# HELP ")
+                out.push_str(g.name.as_str())
+                out.push(' ')
+                out.push_str(g.help.as_str())
+                out.push('\n')
+                out.push_str("# TYPE ")
+                out.push_str(g.name.as_str())
+                out.push_str(" gauge\n")
+                last_g = cur_g
+            }
+            out.push_str(g.name.as_str())
+            let g_labels = g.labels()
+            append_labels(&mut out, &g_labels)
+            out.push(' ')
+            out.push_str(format_prom_float(g.value()).as_str())
+            out.push('\n')
+        }
+
+        let mut h_sorted = histograms
+        h_sorted.sort_by(|a, b| a.name.cmp(&b.name))
+        let mut last_h = String.new()
+        for h in h_sorted.iter() {
+            let cur_h = h.name.clone()
+            if cur_h != last_h {
+                out.push_str("# HELP ")
+                out.push_str(h.name.as_str())
+                out.push(' ')
+                out.push_str(h.help.as_str())
+                out.push('\n')
+                out.push_str("# TYPE ")
+                out.push_str(h.name.as_str())
+                out.push_str(" histogram\n")
+                last_h = cur_h
+            }
+            let h_labels = h.labels()
+            let inner = h.inner.get()
+            let mut cumulative: u64 = 0
+            let mut i: usize = 0
+            while i < inner.bounds.len() {
+                cumulative = cumulative + inner.buckets[i].load()
+                out.push_str(h.name.as_str())
+                out.push_str("_bucket")
+                append_histogram_labels(&mut out, &h_labels, inner.bounds[i])
+                out.push(' ')
+                out.push_str(format("{}", cumulative).as_str())
+                out.push('\n')
+                i = i + 1
+            }
+            out.push_str(h.name.as_str())
+            out.push_str("_bucket")
+            append_histogram_labels(&mut out, &h_labels, f64.INFINITY)
+            out.push(' ')
+            out.push_str(format("{}", inner.count.load()).as_str())
+            out.push('\n')
+
+            out.push_str(h.name.as_str())
+            out.push_str("_sum")
+            append_labels(&mut out, &h_labels)
+            out.push(' ')
+            out.push_str(format_prom_float(f64.from_bits(inner.sum_bits.load())).as_str())
+            out.push('\n')
+
+            out.push_str(h.name.as_str())
+            out.push_str("_count")
+            append_labels(&mut out, &h_labels)
+            out.push(' ')
+            out.push_str(format("{}", inner.count.load()).as_str())
+            out.push('\n')
+        }
+
+        out
+    }
+
+    /// Returns an HTTP handler that serves this registry at any path in Prometheus text format.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let handler = registry.prometheus_handler()
+    /// let _ = handler
+    /// ```
+    fn prometheus_handler(&self): PrometheusHandler {
+        PrometheusHandler.new(self)
+    }
+}
+
+/// HTTP handler serving a registry's Prometheus text exposition.
+///
+/// ```
+/// # use metrics
+/// let registry = metrics.Registry.new()
+/// registry.counter("up_total", "Up checks").inc()
+/// let handler = metrics.PrometheusHandler.new(&registry)
+/// let _ = handler
+/// ```
+struct PrometheusHandler : Clone {
+    priv registry: Registry,
+}
+
+PrometheusHandler {
+    /// Wraps `registry` in an HTTP handler.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let handler = metrics.PrometheusHandler.new(&registry)
+    /// let _ = handler
+    /// ```
+    fn new(registry: &Registry): PrometheusHandler {
+        PrometheusHandler { registry: (*registry).clone() }
+    }
+}
+
+PrometheusHandler : Handler {
+    /// Answers `GET` and `HEAD` with the Prometheus exposition text; other methods get `405`.
+    ///
+    /// ```
+    /// # use metrics
+    /// let registry = metrics.Registry.new()
+    /// let handler = metrics.PrometheusHandler.new(&registry)
+    /// let _ = handler
+    /// ```
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        match req.method {
+            Method.Get | Method.Head => {
+                let text = self.registry.render_prometheus()
+                Result.Ok(
+                    ServerResponse.text(200, text.as_str()).with_header("Content-Type", PROMETHEUS_CONTENT_TYPE),
+                )
+            }
+            _ => Result.Ok(ServerResponse.error(405, "method not allowed")),
+        }
+    }
+}

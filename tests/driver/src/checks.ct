@@ -71,6 +71,7 @@ use checks8.{
     check_grpc,
     check_http2,
     check_jwt,
+    check_metrics,
     check_mime,
     check_oauth,
     check_quic,
@@ -176,6 +177,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_grpc" {
         return check_grpc(args)
+    }
+    if name == "check_metrics" {
+        return check_metrics(args)
     }
     if name == "check_quic" {
         return check_quic(args)
@@ -421,6 +425,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println("check_semver                    semver package: versions, precedence, requirements, `||` (#575)")
         println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
         println("check_oauth                     oauth package: OAuth 2.0, PKCE, OIDC, loopback listener (#557)")
+        println(
+            "check_metrics                   metrics package: counters, gauges, histograms, Prometheus, OTLP (#564)",
+        )
         println("check_window                    window package: windows, input events, clipboard, raw handles (#623)")
         println("fuzz                            long lexer/parser fuzzing session (#288, #447)")
         return 0
