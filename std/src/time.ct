@@ -1150,6 +1150,97 @@ fn sleep(d: Duration) {
     }
 }
 
+/// Waits until a monotonic deadline. A deadline that has already passed returns immediately.
+///
+/// ```
+/// time.sleep_until(time.Instant.now())
+/// ```
+fn sleep_until(deadline: Instant) {
+    loop {
+        let remaining = deadline.duration_since(Instant.now())
+        if remaining.is_zero() {
+            return
+        }
+        sleep(remaining)
+    }
+}
+
+/// A one-shot timer whose countdown starts on construction. Waiting on it after expiry returns immediately.
+///
+/// ```
+/// let ready = time.Delay.new(time.Duration.zero())
+/// ready.wait()
+/// ```
+struct Delay {
+    priv deadline: Instant,
+}
+
+Delay {
+    /// Starts a timer that expires after `duration`. Panics if its deadline does not fit.
+    ///
+    /// ```
+    /// let ready = time.Delay.new(time.Duration.from_millis(1))
+    /// ready.wait()
+    /// ```
+    fn new(duration: Duration): Delay {
+        Delay { deadline: Instant.now().checked_add(duration).unwrap() }
+    }
+
+    /// Waits until this timer expires.
+    ///
+    /// ```
+    /// let ready = time.Delay.new(time.Duration.zero())
+    /// ready.wait()
+    /// ```
+    fn wait(&self) {
+        sleep_until(self.deadline)
+    }
+}
+
+/// A repeating monotonic timer. The first tick is one period after creation and later ticks stay on that schedule.
+///
+/// ```
+/// let mut timer = time.Interval.new(time.Duration.from_millis(1))
+/// assert(timer.tick() < timer.tick())
+/// ```
+struct Interval {
+    priv next: Instant,
+    priv period: Duration,
+}
+
+Interval {
+    /// Starts a timer with a positive period. Panics for a zero period or an unrepresentable deadline.
+    ///
+    /// ```
+    /// let mut timer = time.Interval.new(time.Duration.from_millis(1))
+    /// let _ = timer.tick()
+    /// ```
+    fn new(period: Duration): Interval {
+        if period.is_zero() {
+            panic("Interval: the period must be positive")
+        }
+        Interval { next: Instant.now().checked_add(period).unwrap(), period: period }
+    }
+
+    /// Waits for the next tick and returns its scheduled instant. When several ticks are due, returns the latest
+    /// one and skips earlier ones. Panics if the next deadline does not fit.
+    ///
+    /// ```
+    /// let mut timer = time.Interval.new(time.Duration.from_millis(1))
+    /// let tick = timer.tick()
+    /// assert(tick <= time.Instant.now())
+    /// ```
+    fn tick(&mut self): Instant {
+        sleep_until(self.next)
+        let now = Instant.now()
+        let lag = now.duration_since(self.next).as_nanos()
+        let remainder = Duration.from_nanos(lag % self.period.as_nanos())
+        let tick = now.checked_sub(remainder).unwrap()
+        self.next = tick.checked_add(self.period).unwrap()
+        tick
+    }
+}
+
 // Tests (issue #940). `carrot_test_driver check_source_tests` runs them. The doc examples above are run by
 // carrot_test_driver check_std_docs; these add the edges: empty and maximal values, the documented panics, and the calendar.
 

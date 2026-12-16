@@ -51,6 +51,7 @@ When these disagree, the repository's files win over any copy hosted elsewhere, 
 | Names and signatures of the standard library | [`spec/stdlib.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/stdlib.md) |
 | Tasks, the scheduler, scoped tasks, and panics in tasks | [`spec/tasks.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/tasks.md) |
 | `Channel<T>` and `select` | [`spec/channels.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/channels.md) |
+| Concurrency utilities (deadlines, cancellation, worker pools, synchronization, rate limiting, and retry) | [`spec/concurrency.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/concurrency.md) |
 | `Send`, `Sync`, atomics, `Mutex<T>`, and `RwLock<T>` | [`spec/shared.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/shared.md) |
 | Parallel iteration (`par_iter`, `par_sort`, `Producer`, thread backend) | [`spec/parallel.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/parallel.md) |
 | The reactor, sockets, name resolution, and timers | [`spec/io.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/io.md) |

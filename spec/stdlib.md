@@ -1798,6 +1798,9 @@ interface Clock { fn now(self): Instant   fn system_time(self): SystemTime }
 struct SystemClock { }                                          // zero-sized; the operating system's clocks
 struct ManualClock                                              // moves only when told to
 fn sleep(d: Duration)
+fn sleep_until(deadline: Instant)
+Delay { fn new(duration: Duration): Delay   fn wait(&self) }
+Interval { fn new(period: Duration): Interval   fn tick(&mut self): Instant }
 
 Duration {
     fn zero(): Duration                                  fn from_nanos(n: u64): Duration
@@ -2835,6 +2838,11 @@ The cells that are `no` are deliberate: deriving that interface on a struct that
 field, and the compile-fail test `m24_stdlib/interfaces_missing` pins each one. The cells that became `yes` in this
 issue are `Hash` for `str`/`String`/`List`/`Map`, `Default` for `List`/`Deque`/`PriorityHeap`, `Ord` for
 `Option`/`Result`, and `Eq`/`Debug` for `IoError` and `ParseIntError`.
+
+## Concurrency utilities (issue #605)
+
+[Concurrency utilities](concurrency.md) specifies operation deadlines, timers, cooperative cancellation, task
+groups and bounded worker pools, synchronization, broadcast and watch channels, rate limiting, and retry.
 
 ## Tasks and threads (issue #198)
 

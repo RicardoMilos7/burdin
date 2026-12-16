@@ -88,6 +88,48 @@ fn main() {
 }
 ```
 
+### Cancellation and task groups
+
+Pass a `task.CancellationToken` to `task.scope_with_token` to share a stop signal with its tasks.
+Inside a scoped task, `task.current_cancellation_token()` also gives nested scopes access to the signal.
+Tasks can check `is_cancelled()`, wait for the signal, or call `wait_timeout(duration)`. Cancelling wakes
+those waiters. The scope still joins every task before releasing its borrows.
+
+```carrot
+fn main() {
+    let stop = task.CancellationToken.new()
+    task.scope_with_token(&stop, |s| {
+        s.spawn(|| {
+            task.current_cancellation_token().unwrap().wait()
+            println("stopped")
+        })
+        stop.cancel()
+    })
+}
+```
+
+Use `concurrency.TaskGroup<T>` for several owned jobs. Each job gets the group's token.
+`join()` returns their results in submission order, and dropping the group cancels and joins its jobs.
+
+### Timeouts and timers
+
+`task.with_timeout(duration, operation)` and `task.with_deadline(instant, operation)` can wrap an
+owned operation that blocks an OS thread. Both return `Option.None` on expiry. An operation that
+has already started may keep running and perform side effects after expiry. Give it a cancellation
+token if it can stop cooperatively. To wait for a single channel, use `recv_timeout` or `recv_until`.
+They report a value, a closed and drained channel, or expiry through `TryRecv`.
+
+```carrot
+fn main() {
+    let result = task.with_timeout(time.Duration.from_secs(5), || 6 * 7)
+    assert_eq(result, Option.Some(42))
+}
+```
+
+Use `time.sleep_until(instant)` for a monotonic deadline and `time.Delay.new(duration)` to start a
+one-shot timer before waiting on it. `time.Interval.new(period)` starts a repeating timer.
+`tick()` returns the scheduled instant. It skips missed ticks and keeps future ticks aligned to the original schedule.
+
 ## Channels
 
 A `Channel<T>` carries values from one task to another. `send` queues a value, and `recv` takes the next one, waiting if
@@ -144,6 +186,30 @@ fn main() {
 }
 ```
 
+### Broadcast and watch channels
+
+Use `concurrency.Broadcast<T>` when each subscriber should receive every new message. It holds a bounded
+history. If a reader falls behind, its next event reports the number of overwritten messages, and the
+following call resumes from the oldest retained message.
+
+Use `concurrency.Watch<T>` for current state such as a configuration or status. A subscriber's
+`current()` reads the latest value and `changed()` waits for an update. Multiple publishes may coalesce
+into one update. Closing either publisher wakes its receivers.
+
+```carrot
+use std.concurrency.Watch
+
+fn main() {
+    let status = Watch.new(0)
+    let mut reader = status.subscribe()
+    status.send(1).unwrap()
+    status.send(2).unwrap()
+    status.close()
+    assert_eq(reader.changed(), Option.Some(2))
+    assert_eq(reader.changed(), Option.None)
+}
+```
+
 ## Shared state with Mutex
 
 When several tasks must change one value, put it in a `Mutex<T>`. `lock` takes a closure that receives the value by
@@ -169,6 +235,30 @@ fn main() {
 ```
 
 Each task adds its own amount under the lock, so the final total is the same on every run.
+
+### Bounded work and coordination
+
+`concurrency.WorkerPool.new(workers, capacity)` runs jobs on persistent scheduler tasks. Submitting to
+a full queue waits for room. Each job has a join handle. Close the pool to stop accepting work. The
+workers finish accepted jobs and dropping the pool joins them.
+
+```carrot
+fn main() {
+    let pool = concurrency.WorkerPool.new(2, 4)
+    let first = pool.submit(|| 6 * 7).unwrap()
+    let second = pool.submit(|| String.from("ready")).unwrap()
+    assert_eq(first.join(), 42)
+    assert_eq(second.join(), String.from("ready"))
+}
+```
+
+Use a `Semaphore` to bound concurrent access. A permit goes back to the semaphore when it is dropped.
+Use a reusable `Barrier` to wait for a fixed number of participants, and `OnceCell<T>` to initialize
+an immutable shared value once.
+
+A `TokenBucket` bounds request bursts and refills at a configured rate. `try_acquire()` checks for
+a token immediately and `acquire()` waits for one. `RetryPolicy` repeats a fallible operation up to
+a configured attempt count, with capped exponential backoff and jitter drawn from a supplied random generator.
 
 ## Threads for blocking work
 

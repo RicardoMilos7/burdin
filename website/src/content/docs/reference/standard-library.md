@@ -186,7 +186,11 @@ TCP sockets and their addresses. Inside a task, socket operations wait without b
   `thread.scope`, `thread.pool` (`ThreadPool` with `submit`, `scope`, `map`, `for_each`), `thread.ThreadLocal<T>`, and
   `thread.available_parallelism`. Both `JoinHandle` and `Thread` support `join`, `try_join`, and `join_timeout`.
   See [concurrency](/guide/concurrency/).
-- **Channels.** `Channel<T>` with `send` (which returns `Result<(), T>`), `recv`, and `select` over several channels.
+- **Channels.** `Channel<T>` with `send`, `recv`, timed receives, and `select` over several channels.
+- **Deadlines and cancellation.** `task.with_timeout`, `task.with_deadline`, `task.CancellationToken`,
+  and `task.scope_with_token`. `time.Delay` and `time.Interval` schedule monotonic timers.
+- **Concurrency utilities.** `concurrency.TaskGroup`, `WorkerPool`, `Semaphore`, `Barrier`, `OnceCell`,
+  `Broadcast`, `Watch`, `TokenBucket`, and `RetryPolicy`. See [concurrency](/guide/concurrency/).
 - **Parallel iteration.** `par_iter()`, `par_iter_mut()`, `par_into_iter()`, `par_range()`, and `par_producer()` start
   pipelines on the task pool. Use `on_threads(workers)` for blocking work. Pipelines support `flat_map`, fallible
   consumers, and `collect_into()` for `Map` and `Set`. Lists also have stable `par_sort`, `par_sort_by`, and

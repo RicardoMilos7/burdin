@@ -13,9 +13,11 @@
 // The `select` expression is rewritten by the parser into calls of the `__`-prefixed methods and functions below
 // (spec/channels.md, CH7); a program does not call them.
 
+use int.saturating_add
 use iter.{Iterable, Iterator}
 use marker.{Send, Sync}
 use option.take
+use reactor.{arm_waiter_timer, cancel_waiter_timer}
 use task.{
     Waiter,
     sched_bump,
@@ -29,7 +31,7 @@ use task.{
     waiter_notify,
 }
 use text.join
-use time.Duration
+use time.{Duration, Instant}
 
 /// What `try_send` reports: the value was queued, the channel is full, or it is closed. A value that was not queued
 /// comes back in the result.
@@ -360,6 +362,44 @@ Channel<T> {
     /// assert_eq(ch.recv(), Option.Some(String.from("hi")))
     /// ```
     fn recv(&self): Option<T> {
+        self.recv_before(Option.None).unwrap()
+    }
+
+    /// Waits up to `timeout` for the oldest value. `Empty` means the wait expired and `Closed` means
+    /// the channel has closed and drained. A zero duration checks the channel without waiting.
+    ///
+    /// ```
+    /// let ch = Channel<i32>.bounded(1)
+    /// match ch.recv_timeout(time.Duration.zero()) {
+    ///     TryRecv.Empty => {}
+    ///     _ => assert(false),
+    /// }
+    /// ```
+    fn recv_timeout(&self, timeout: Duration): TryRecv<T> {
+        let deadline = (__clock(1) as u64).saturating_add(timeout.as_nanos())
+        self.recv_until(Instant.from_start(Duration.from_nanos(deadline)))
+    }
+
+    /// Waits for the oldest value until a system monotonic deadline. A value or close already visible when
+    /// the channel is checked takes precedence over expiry.
+    ///
+    /// ```
+    /// let ch = Channel<i32>.unbounded()
+    /// ch.send(7).unwrap()
+    /// match ch.recv_until(time.Instant.now()) {
+    ///     TryRecv.Value(n) => assert_eq(n, 7),
+    ///     _ => assert(false),
+    /// }
+    /// ```
+    fn recv_until(&self, deadline: Instant): TryRecv<T> {
+        match self.recv_before(Option.Some(deadline.since_start().as_nanos())) {
+            Option.Some(Option.Some(value)) => TryRecv.Value(value),
+            Option.Some(Option.None) => TryRecv.Closed,
+            Option.None => TryRecv.Empty,
+        }
+    }
+
+    priv fn recv_before(&self, deadline: Option<u64>): Option<Option<T>> {
         let mut slot: Option<T> = Option.None
         unsafe {
             let h = self.head as CPtr<Head>
@@ -367,15 +407,25 @@ Channel<T> {
             let done = recv_ready(h, &mut slot)
             sched_unlock()
             if done {
-                return slot
+                return Option.Some(slot)
             }
             let waiter = waiter_new()
             let link = link_new(waiter, h, 0)
+            let mut expired = false
             loop {
                 sched_lock()
                 if recv_ready(h, &mut slot) {
                     sched_unlock()
                     break
+                }
+                let mut timer: CPtr<u8> = CPtr.null()
+                if let Option.Some(end) = deadline {
+                    if (__clock(1) as u64) >= end {
+                        expired = true
+                        sched_unlock()
+                        break
+                    }
+                    timer = arm_waiter_timer(waiter, end)
                 }
                 (*waiter).notified = 0
                 link_node(link)
@@ -383,11 +433,17 @@ Channel<T> {
                 sched_lock()
                 unlink(link)
                 sched_unlock()
+                if !timer.is_null() {
+                    cancel_waiter_timer(timer)
+                }
             }
             __dealloc(link as CPtr<u8>, Link.size(), 8)
             waiter_free(waiter)
+            if expired {
+                return Option.None
+            }
         }
-        slot
+        Option.Some(slot)
     }
 
     /// Like `send`, but never waits: a full channel returns the value in `Full`.

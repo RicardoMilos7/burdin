@@ -111,6 +111,8 @@ fn Channel<T>.unbounded(): Channel<T>
 Channel<T> {
     fn send(self, own value: T): Result<(), T> // Ok(()): queued. Err(value): the channel is closed
     fn recv(self): Option<T>                    // None: closed and empty
+    fn recv_timeout(&self, timeout: Duration): TryRecv<T>
+    fn recv_until(&self, deadline: Instant): TryRecv<T>
     fn try_send(self, own value: T): TrySend<T> // never waits
     fn try_recv(self): TryRecv<T>               // never waits
     fn close(self)
@@ -127,6 +129,9 @@ enum TryRecv<T> { Value(T), Empty, Closed }
 `send` waits while a bounded channel is full and the channel is open. `recv` waits while the channel is empty and open.
 `try_send` and `try_recv` never wait: `try_send` returns the value in `Full` or `Closed`, and `try_recv` tells an open,
 empty channel (`Empty`) from a closed one (`Closed`).
+
+The timed receive methods share the same queue and use a system monotonic deadline. See
+[concurrency utilities](concurrency.md#cu1-deadlines-and-timers) for timeout and closure precedence.
 
 `for v in ch` (and `for v in ch.iter()`) receives until the channel is closed and empty. The iterator holds its own
 handle, so the loop does not borrow `ch`, and it removes values from the channel like `recv` does.
@@ -198,8 +203,7 @@ value back); CH8 shows how a loop turns such an arm off.
 
 * **`default`** makes the `select` non-blocking: if no other arm can run, the `default` body runs at once, without waiting.
   It is never chosen when another arm can run. At most one `default` is allowed. A `default` that is not last still has
-  the lowest priority. (`select_default`.) There is no timeout arm in this milestone; a loop with `default` and
-  `task.yield()` polls.
+  the lowest priority. (`select_default`.) Use a timed receive for a deadline on one channel.
 * **Guards.** An arm may end its head with `if condition`. The condition is a `bool`, evaluated once, when the `select`
   starts, in source order with the other channel expressions. An arm whose condition is false is *switched off*: it
   cannot run and is not waited on. This is how a loop stops selecting on a channel that is closed (CH7: such an arm would
@@ -265,8 +269,8 @@ such method). `select` introduces no new error code (`select_type_errors`, `send
 
 * Channel operations serialize on the scheduler's one lock (CH10). A program with one very hot channel per task does not
   scale across workers yet.
-* `select` has no timeout arm, no rendezvous channels, and no "nil channel"; a guard switches an arm off. The deadline
-  arm belongs with timers, which the I/O milestone (2.4) brings.
+* `select` has no timeout arm, no rendezvous channels, and no "nil channel". A guard switches an arm off.
+  Timed receives and operation deadlines are described in [concurrency utilities](concurrency.md#cu1-deadlines-and-timers).
 * A `select` that uses a channel expression with a side effect evaluates it once, but clones its handle, so the handle count
   of the channel is one higher while the `select` runs.
 * Like the rest of stage 2, exercised so far only on Linux x86-64 (`tasks.md`, Known limits).
