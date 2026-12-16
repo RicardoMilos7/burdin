@@ -656,8 +656,8 @@ priv fn read_u64_le(buf: [u8], off: usize): u64 {
 
 /// Pumps all pending Win32 messages for `hwnd` using `PeekMessageW` and returns decoded `WindowEvent`s.
 fn poll_native_events(hwnd: u64): List<WindowEvent> {
-    let mut out = List<WindowEvent>.new()
     if os == Os.Windows {
+        let mut out = List<WindowEvent>.new()
         if hwnd == 0 {
             return out
         }
@@ -688,6 +688,7 @@ fn poll_native_events(hwnd: u64): List<WindowEvent> {
             }
             count = count + 1
         }
+        return out
     }
-    out
+    List<WindowEvent>.new()
 }
