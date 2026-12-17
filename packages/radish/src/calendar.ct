@@ -1,0 +1,337 @@
+//! Civil-date editing with independent cursor, draft, and committed selection.
+
+use datetime.{Date, Weekday}
+
+priv use editor_widget.text_input
+priv use events.{Input, Key}
+priv use tree.{Align, Element, Kind, Semantic, button, column, row, spacer, text}
+priv use widgets.dialog
+
+error enum DatePickerError : Copy, Clone, Eq, Debug {
+    InvertedRange "The first available date is after the last",
+    Unavailable "Choose a date in the available range",
+    InvalidText "Enter a date as YYYY-MM-DD",
+}
+
+enum DateEvent : Clone {
+    Open,
+    Edit(String),
+    MoveDays(i32),
+    Navigate(Date),
+    MoveMonth(i32),
+    Choose(Date),
+    AcceptText,
+    Clear,
+    Cancel,
+}
+
+enum DateChange : Copy, Clone, Eq, Debug {
+    Unchanged,
+    Committed(Option<Date>),
+}
+
+struct CalendarDay : Copy, Clone, Eq, Debug {
+    date: Option<Date>,
+    enabled: bool,
+    selected: bool,
+    focused: bool,
+    today: bool,
+}
+
+priv fn parse_draft(input: str): Result<Option<Date>, DatePickerError> {
+    let source = input.trim()
+    if source.is_empty() { return Result.Ok(Option.None) }
+    // Date.parse additionally accepts basic, ordinal and week dates.
+    if let Result.Ok(date) = Date.parse(source) {
+        if date.year >= 1 && date.year <= 9999 && date.to_string().as_str() == source {
+            return Result.Ok(Option.Some(date))
+        }
+    }
+    Result.Err(DatePickerError.InvalidText)
+}
+
+struct DatePicker {
+    priv selected: Option<Date>,
+    priv today: Date,
+    priv focus: Date,
+    priv preferred_day: u8,
+    priv lower: Option<Date>,
+    priv upper: Option<Date>,
+    priv restore_field: bool,
+    first_weekday: Weekday,
+    open: bool,
+    draft: String,
+    problem: Option<DatePickerError>,
+}
+
+priv fn bound(date: Date, lower: Option<Date>, upper: Option<Date>): Date {
+    let mut result = date
+    if let Option.Some(minimum) = lower {
+        if result < minimum { result = minimum }
+    }
+    if let Option.Some(maximum) = upper {
+        if result > maximum { result = maximum }
+    }
+    result
+}
+
+priv const WEEKDAYS: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+priv fn date_text(value: Option<Date>): String {
+    if let Option.Some(date) = value {
+        return date.to_string()
+    }
+    String.new()
+}
+
+DatePicker {
+    /// A civil date uses no clock or time zone. Pass today's date from the app
+    /// so independent tests don't depend on the machine's time or locale.
+    fn new(
+        today: Date,
+        selection: Option<Date> = Option.None,
+        lower: Option<Date> = Option.None,
+        upper: Option<Date> = Option.None,
+    ): Result<DatePicker, DatePickerError> {
+        let civil_low = Date.new(1, 1, 1).unwrap()
+        let civil_high = Date.new(9999, 12, 31).unwrap()
+        let requested_low = lower.unwrap_or(civil_low)
+        let requested_high = upper.unwrap_or(civil_high)
+        let bottom = if requested_low < civil_low { civil_low } else { requested_low }
+        let top = if requested_high > civil_high { civil_high } else { requested_high }
+        if bottom > top { return Result.Err(DatePickerError.InvertedRange) }
+        let lower = Option.Some(bottom)
+        let upper = Option.Some(top)
+        let focus = bound(selection.unwrap_or(today), lower, upper)
+        if let Option.Some(date) = selection {
+            if date != focus { return Result.Err(DatePickerError.Unavailable) }
+        }
+        Result.Ok(DatePicker {
+            selected: selection, today, focus, preferred_day: focus.day, lower, upper,
+            first_weekday: Weekday.Monday, restore_field: false, open: false, draft: date_text(selection), problem: Option.None,
+        })
+    }
+
+    fn selection(&self): Option<Date> {
+        self.selected
+    }
+
+    fn focused_date(&self): Date {
+        self.focus
+    }
+
+    fn available(&self, date: Date): bool {
+        bound(date, self.lower, self.upper) == date
+    }
+
+    /// The displayed month has 42 cells (six weeks). Leading and trailing
+    /// blanks never take keyboard focus or represent a selectable date.
+    fn days(&self): [CalendarDay; 42] {
+        let blank = CalendarDay { date: Option.None, enabled: false, selected: false, focused: false, today: false }
+        let mut result = [blank; 42]
+        let first = Date.new(self.focus.year, self.focus.month, 1).unwrap()
+        let first_day = first.weekday().number_from_monday() as usize
+        let view_day = self.first_weekday.number_from_monday() as usize
+        let start = (first_day + 7 - view_day) % 7
+        for offset in 0..(first.days_in_month() as usize) {
+            let date = Date.new(first.year, first.month, (offset + 1) as u8).unwrap()
+            result[start + offset] = CalendarDay {
+                date: Option.Some(date),
+                enabled: self.available(date),
+                selected: self.selected == Option.Some(date),
+                focused: self.focus == date,
+                today: self.today == date,
+            }
+        }
+        result
+    }
+
+    priv fn reset_draft(&mut self) {
+        self.focus = bound(self.selected.unwrap_or(self.today), self.lower, self.upper)
+        self.preferred_day = self.focus.day
+        self.draft = date_text(self.selected)
+        self.problem = Option.None
+    }
+
+    priv fn commit(&mut self, date: Option<Date>): DateChange {
+        if let Option.Some(candidate) = date {
+            if !self.available(candidate) {
+                self.problem = Option.Some(DatePickerError.Unavailable)
+                return DateChange.Unchanged
+            }
+        }
+        let changed = self.selected != date
+        self.selected = date
+        self.restore_field = self.open
+        self.open = false
+        self.reset_draft()
+        if changed { DateChange.Committed(date) } else { DateChange.Unchanged }
+    }
+
+    priv fn accept_text(&mut self): DateChange {
+        let parsed = parse_draft(self.draft.as_str())
+        match parsed {
+            Result.Ok(date) => self.commit(date),
+            Result.Err(problem) => {
+                self.problem = Option.Some(problem)
+                DateChange.Unchanged
+            }
+        }
+    }
+
+    fn update(&mut self, event: DateEvent): DateChange {
+        match event {
+            DateEvent.Open => {
+                if !self.open {
+                    self.reset_draft()
+                    self.restore_field = false
+                    self.open = true
+                }
+            }
+            DateEvent.Edit(value) => {
+                self.draft = value
+                self.problem = Option.None
+            }
+            DateEvent.MoveDays(days) => {
+                if let Result.Ok(next) = self.focus.add_days(days as i64) {
+                    self.focus = bound(next, self.lower, self.upper)
+                    self.preferred_day = self.focus.day
+                }
+            }
+            DateEvent.Navigate(date) => {
+                self.focus = bound(date, self.lower, self.upper)
+                self.preferred_day = self.focus.day
+            }
+            DateEvent.MoveMonth(months) => {
+                if let Result.Ok(month) = self.focus.add_months(months) {
+                    let day = self.preferred_day.min(month.days_in_month())
+                    let target = Date.new(month.year, month.month, day).unwrap()
+                    self.focus = bound(target, self.lower, self.upper)
+                }
+            }
+            DateEvent.Choose(date) => return self.commit(Option.Some(date)),
+            DateEvent.AcceptText => return self.accept_text(),
+            DateEvent.Clear => return self.commit(Option.None),
+            DateEvent.Cancel => {
+                self.restore_field = self.open
+                self.open = false
+                self.reset_draft()
+            }
+        }
+        DateChange.Unchanged
+    }
+}
+
+priv fn navigation(input: Input, date: Date): Option<DateEvent> {
+    if let Input.KeyDown(key, mods) = input {
+        if mods.ctrl || mods.alt || mods.meta || mods.shift { return Option.None }
+        let days = match key {
+            Key.Left => -1,
+            Key.Right => 1,
+            Key.Up => -7,
+            Key.Down => 7,
+            Key.PageUp => return Option.Some(DateEvent.MoveMonth(-1)),
+            Key.PageDown => return Option.Some(DateEvent.MoveMonth(1)),
+            _ => return Option.None,
+        }
+        if let Result.Ok(next) = date.add_days(days as i64) {
+            return Option.Some(DateEvent.Navigate(next))
+        }
+    }
+    Option.None
+}
+
+DatePicker {
+    /// An editable YYYY-MM-DD field and an explicit calendar button. Pressing
+    /// Enter validates the draft; an invalid date does not change the model.
+    fn field<M>(&self, label: str, map: Fn(DateEvent): M): Element<M> {
+        let routes = Shared.new(map)
+        let edits = routes.clone()
+        let keys = routes.clone()
+        let dispatch = routes.get()
+        let input = text_input<M>(self.draft.as_str(), "YYYY-MM-DD")
+            .named(label).key("date-text").autofocus(self.restore_field).grow()
+            .on_input(|value| {
+                let send = edits.get()
+                send(DateEvent.Edit(value))
+            }).on_event(|event: Input|: Option<M> {
+                if let Input.KeyDown(key, _) = event {
+                    let send = keys.get()
+                    if key == Key.Enter { return Option.Some(send(DateEvent.AcceptText)) }
+                    if key == Key.Escape { return Option.Some(send(DateEvent.Cancel)) }
+                }
+                Option.None
+            })
+        let mut children = List<Element<M>>.new()
+        children.push(row([input, button("Calendar").on_press(dispatch(DateEvent.Open)).key("date-open")])
+            .spacing(8.0).align_children(Align.Center))
+        if let Option.Some(reason) = self.problem {
+            let error_text = reason.to_string()
+            children.push(text<M>(error_text.as_str()).key("date-error").live_region())
+        }
+        Element<M>.group(Kind.Column, children).spacing(4.0)
+    }
+
+    /// Inline calendar, also used by the dialog. Weekday labels are in ISO
+    /// order, Monday first, regardless of `first_weekday`.
+    fn calendar<M>(
+        &self,
+        map: Fn(DateEvent): M,
+        weekdays: [str; 7] = WEEKDAYS,
+    ): Element<M> {
+        let routes = Shared.new(map)
+        let dispatch = routes.get()
+        let title = format("{} {}", self.focus.month_enum().name(), self.focus.year)
+        let first = self.first_weekday.number_from_monday() as usize - 1
+        let mut week_headers = List<Element<M>>.with_capacity(7)
+        for col in (0 as usize)..7 {
+            week_headers.push(text<M>(weekdays[(col + first) % 7]).width(34.0).height(24.0))
+        }
+        let cells = self.days()
+        let mut rows = List<Element<M>>.with_capacity(9)
+        rows.push(row([
+            button("‹").on_press(dispatch(DateEvent.MoveMonth(-1))).key("date-previous").named("Previous month"),
+            text<M>(title.as_str()).grow().live_region().key("date-month"),
+            button("›").on_press(dispatch(DateEvent.MoveMonth(1))).key("date-next").named("Next month"),
+        ]).spacing(5.0).align_children(Align.Center))
+        rows.push(Element<M>.group(Kind.Row, week_headers).spacing(5.0))
+        for week in (0 as usize)..6 {
+            let mut days = List<Element<M>>.with_capacity(7)
+            for column_index in (0 as usize)..7 {
+                let cell = cells[week * 7 + column_index]
+                if let Option.Some(date) = cell.date {
+                    let keys = routes.clone()
+                    let label = date.day.to_string()
+                    let name = format("{date}{}", if cell.today { ", today" } else { "" })
+                    let key = format("day-{date}")
+                    days.push(button(label.as_str()).on_press(dispatch(DateEvent.Choose(date)))
+                        .named(name.as_str()).semantic(Semantic.Cell(cell.selected))
+                        .key(key.as_str()).autofocus(cell.focused).disabled(!cell.enabled)
+                        .width(34.0).height(30.0)
+                        .on_event(|input: Input|: Option<M> {
+                            let send = keys.get()
+                            if let Option.Some(event) = navigation(input, date) { return Option.Some(send(event)) }
+                            Option.None
+                        }))
+                } else {
+                    days.push(spacer<M>().width(34.0).height(30.0))
+                }
+            }
+            rows.push(Element<M>.group(Kind.Row, days).spacing(5.0))
+        }
+        rows.push(row([
+            button("Clear date").on_press(dispatch(DateEvent.Clear)).key("date-clear"),
+            button("Cancel").on_press(dispatch(DateEvent.Cancel)).key("date-cancel"),
+        ]).spacing(8.0))
+        Element<M>.group(Kind.Column, rows).spacing(4.0).width(268.0)
+    }
+
+    /// Mount as a separate final child of the window's overlay stack so the
+    /// dialog can use the viewport rather than the field's own bounds.
+    fn popup<M>(&self, label: str, map: Fn(DateEvent): M): Option<Element<M>> {
+        if !self.open { return Option.None }
+        let dismiss = map(DateEvent.Cancel)
+        let body = self.calendar(map)
+        Option.Some(dialog(label, body, dismiss).key("date-dialog"))
+    }
+}
