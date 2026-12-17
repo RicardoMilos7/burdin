@@ -1,0 +1,154 @@
+//@ compile-fail
+
+fn main() {}
+
+fn write_before_read(values: &mut List<i32>, read: bool): i32 {
+    match read {
+        true => {
+            let first = &values[0]
+            values.push(0) //~ E0111
+            let copied = *first
+            copied
+        }
+        false => 0,
+    }
+}
+
+// This is a separate, still-conservative last-use case within the chosen arm.
+fn write_after_read_in_same_arm(values: &mut List<i32>, read: bool): i32 {
+    match read {
+        true => {
+            let first = &values[0]
+            let copied = *first
+            values.push(copied) //~ E0111
+            copied
+        }
+        false => 0,
+    }
+}
+
+fn hold_from_outside(values: &mut List<i32>, read: bool): i32 {
+    let first = &values[0]
+    match read {
+        true => {
+            let copied = *first
+            copied
+        }
+        false => {
+            values.push(0) //~ E0111
+            0
+        }
+    }
+}
+
+fn arm_result_keeps_loan(values: &mut List<i32>, read: bool): i32 {
+    let backup = 100
+    let held = match read {
+        true => {
+            let first = &values[0]
+            first
+        }
+        false => &backup,
+    }
+    values.push(0) //~ E0111
+    *held
+}
+
+fn assignment_keeps_loan(values: &mut List<i32>, read: bool): i32 {
+    let backup = 100
+    let mut held = &backup
+    match read {
+        true => {
+            let first = &values[0]
+            held = first
+        }
+        false => {}
+    }
+    values.push(0) //~ E0111
+    *held
+}
+
+fn capture_is_not_a_scalar_copy(values: &mut List<i32>, read: bool): i32 {
+    match read {
+        true => {
+            let first = &values[0]
+            let get = || *first
+            get()
+        }
+        false => {
+            values.push(0) //~ E0111
+            0
+        }
+    }
+}
+
+fn pattern_loan_remains_outside_body_suffix(values: &mut List<i32>): i32 {
+    match Option.Some(&values[0]) {
+        Option.Some(first) => {
+            let copied = *first
+            copied
+        }
+        Option.None => {
+            values.push(0) //~ E0111
+            0
+        }
+    }
+}
+
+fn reborrow_is_not_a_scalar_copy(values: &mut List<i32>, read: bool): i32 {
+    match read {
+        true => {
+            let first = &values[0]
+            let view = &*first
+            let copied = *view
+            copied
+        }
+        false => {
+            values.push(0) //~ E0111
+            0
+        }
+    }
+}
+
+fn guarded_match_stays_conservative(values: &mut List<i32>, read: bool, allow: bool): i32 {
+    match read {
+        true if allow => {
+            let first = &values[0]
+            let copied = *first
+            copied
+        }
+        _ => {
+            values.push(0) //~ E0111
+            0
+        }
+    }
+}
+
+fn match_in_a_loop_stays_conservative(values: &mut List<i32>) {
+    for i in 0..2 {
+        match i == 0 {
+            true => {
+                let first = &values[0]
+                let copied = *first
+                let _ = copied
+            }
+            false => { values.push(0) } //~ E0111
+        }
+    }
+}
+
+fn repeated_while_condition_stays_conservative(values: &mut List<i32>, read: bool) {
+    while match read {
+        true => {
+            let first = &values[0]
+            let copied = *first
+            copied > 0
+        }
+        false => {
+            values.push(0) //~ E0111
+            false
+        }
+    } {
+        break
+    }
+}

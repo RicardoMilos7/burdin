@@ -11,7 +11,9 @@
 
 use crate::Env;
 use carrot_diag::{Code, Diagnostics, Span};
+use carrot_tir::visit::Visit as _;
 use carrot_tir::{self as tir, BindMode, LocalId, Pat, Ty};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -51,6 +53,8 @@ struct Checker<'a> {
     skip_result_loan: bool,
     /// How many loops enclose the expression being checked.
     loop_depth: usize,
+    /// A while condition can be evaluated again before the match's usual enclosing statement is left.
+    in_while_condition: bool,
     /// The captured variables of the closure being checked: the only places a scoped task may borrow, because every
     /// local of the scope body is gone before the scope waits for its tasks.
     outer: &'a [LocalId],
@@ -85,6 +89,7 @@ pub(crate) fn check(
         stmt: 0,
         skip_result_loan: false,
         loop_depth: 0,
+        in_while_condition: false,
         outer,
         reported: Vec::new(),
         diags,
@@ -593,7 +598,10 @@ impl<'a> Checker<'a> {
                 }
             }
             K::While(cond, body) => {
+                let saved = self.in_while_condition;
+                self.in_while_condition = true;
                 self.expr(cond, Mode::Use);
+                self.in_while_condition = saved;
                 self.loop_block(body);
             }
             K::Loop(body) => self.loop_block(body),
@@ -631,7 +639,9 @@ impl<'a> Checker<'a> {
                 let mut used = Vec::new();
                 locals_used(scrutinee, &mut used);
                 // A failed guard can already have copied a view out of the pattern. Be conservative then.
-                let lookup = self.lookup_loan(scrutinee, start).filter(|_| arms.iter().all(|arm| arm.guard.is_none()));
+                let unguarded = arms.iter().all(|arm| arm.guard.is_none());
+                let lookup = self.lookup_loan(scrutinee, start).filter(|_| unguarded);
+                let isolate_local = unguarded && lookup.is_none() && self.loop_depth == 0 && !self.in_while_condition;
                 for arm in arms {
                     // A view binding holds the loans of the scrutinee, so a view copied out of the arm keeps the
                     // collection borrowed (`held = x`).
@@ -647,7 +657,11 @@ impl<'a> Checker<'a> {
                     let ignored = matches!(arm.pat, Pat::Wild)
                         || matches!(&arm.pat, Pat::Variant(_, fields) if fields.is_empty());
                     let suspended = lookup.filter(|_| ignored).map(|i| (i, self.loans.remove(i)));
+                    let body_start = self.loans.len();
                     self.expr(&arm.body, Mode::Use);
+                    if isolate_local && holders.is_empty() {
+                        self.end_arm_scalar_loans(&arm.body, body_start);
+                    }
                     if let Some((i, loan)) = suspended {
                         self.loans.insert(i, loan);
                     }
@@ -777,6 +791,42 @@ impl<'a> Checker<'a> {
         self.loans.truncate(next);
     }
 
+    /// End only loans confined to a source arm, never loans of the scrutinee, pattern, or an outer holder.
+    /// Leave liveness within the arm unchanged: all its statements were checked before this cleanup.
+    fn end_arm_scalar_loans(&mut self, body: &tir::Expr, start: usize) {
+        if !matches!(body.ty, Ty::Unit) && !plain_scalar(&body.ty) {
+            return;
+        }
+        let tir::ExprKind::Block(block) = &body.kind else { return };
+        if !self.loans[start..].iter().any(|loan| {
+            !loan.mutable
+                && !loan.pinned
+                && matches!(loan.holders.as_slice(), [id] if matches!(
+                    &self.locals[id.0].ty, Ty::Ref { mutable: false, inner } if plain_scalar(inner)
+                ))
+        }) {
+            return;
+        }
+        let confined = ArmScalarLoans::confined(block, self.locals);
+        if confined.0.is_empty() {
+            return;
+        }
+        let mut write = start;
+        for read in start..self.loans.len() {
+            let loan = &self.loans[read];
+            let can_end = !loan.pinned
+                && !loan.mutable
+                && matches!(loan.holders.as_slice(), [id] if confined.0.get(id).is_some_and(|(root, path, span)| {
+                    loan.root == *root && loan.path.as_slice() == path.as_slice() && loan.span == *span
+                }));
+            if !can_end {
+                self.loans.swap(write, read);
+                write += 1;
+            }
+        }
+        self.loans.truncate(write);
+    }
+
     fn call(&mut self, f: usize, args: &[tir::Expr], order: &[usize]) {
         // A call the compiler generated (an interpolated string's formatter) borrows for real, but the lens does
         // not show its internals.
@@ -902,6 +952,73 @@ impl Checker<'_> {
         }
         if repeated {
             self.error(task.span, None);
+        }
+    }
+}
+
+fn plain_scalar(ty: &Ty) -> bool {
+    matches!(ty, Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::Char)
+}
+
+/// Candidate source loans for an arm, keyed by their direct, immutable reference bindings. Every
+/// occurrence except a direct, by-value scalar copy disqualifies a binding. A naked dereference in
+/// other contexts is not enough: it may be reborrowed, passed by reference, or captured.
+#[derive(Default)]
+struct ArmScalarLoans(HashMap<LocalId, (LocalId, Vec<usize>, Span)>);
+
+impl ArmScalarLoans {
+    fn confined(block: &tir::Block, locals: &[tir::Local]) -> Self {
+        use tir::ExprKind as K;
+        let mut confined = Self::default();
+        for stmt in &block.stmts {
+            match stmt {
+                tir::Stmt::Let(pat, init, else_block) => {
+                    if else_block.is_none()
+                        && matches!(pat, Pat::Binding(_, BindMode::Copy))
+                        && plain_scalar(&init.ty)
+                        && matches!(&init.kind, K::DerefRef(inner) if matches!(inner.kind, K::Local(_)))
+                    {
+                        continue;
+                    }
+                    confined.expr(init);
+                    if let Some(other) = else_block {
+                        confined.block(other);
+                    } else if let Pat::Binding(id, BindMode::Copy | BindMode::Move) = pat
+                        && let K::Ref { place, mutable: false } = &init.kind
+                        && plain_scalar(&place.ty)
+                        && !locals[id.0].mutable
+                        && locals[id.0].span.lo != locals[id.0].span.hi
+                        && let Some((root, path, _)) = tir::place::tir_place(place)
+                    {
+                        confined.0.insert(*id, (root, path, place.span));
+                    }
+                }
+                tir::Stmt::Expr(e) => confined.expr(e),
+            }
+        }
+        if let Some(tail) = &block.tail {
+            confined.expr(tail);
+        }
+        confined
+    }
+}
+
+impl tir::visit::Visit for ArmScalarLoans {
+    fn expr(&mut self, e: &tir::Expr) {
+        use tir::ExprKind as K;
+        if self.0.is_empty() {
+            return;
+        }
+        match &e.kind {
+            K::Local(id) => {
+                self.0.remove(id);
+            }
+            K::Closure { captures, .. } => {
+                for capture in captures {
+                    self.0.remove(&capture.local);
+                }
+            }
+            _ => tir::visit::walk_expr(self, e),
         }
     }
 }

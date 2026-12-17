@@ -1,0 +1,55 @@
+fn copy_or_append(values: &mut List<i32>, copy_first: bool): i32 {
+    match copy_first {
+        true => {
+            let first = &values[0]
+            let copy = *first
+            copy
+        }
+        false => {
+            values.push(0)
+            0
+        }
+    }
+}
+
+test "a scalar copy ends its arm loan before a sibling can mutate" {
+    let mut values = List<i32>.new()
+    values.push(23)
+    assert_eq(copy_or_append(&mut values, true), 23)?
+    assert_eq(values.len(), 1)?
+    assert_eq(copy_or_append(&mut values, false), 0)?
+    assert_eq(values.len(), 2)?
+    assert_eq(values[1], 0)?
+}
+
+enum ArmChoice {
+    Read,
+    Append,
+}
+
+fn two_arm_copies(values: &mut List<i32>, choice: ArmChoice): i32 {
+    match choice {
+        ArmChoice.Read => {
+            let first = &values[0]
+            let left = *first
+            let second = &values[1]
+            let right = *second
+            left + right
+        }
+        ArmChoice.Append => {
+            values.push(40)
+            40
+        }
+    }
+}
+
+test "several confined scalar loans can expire at the end of an enum arm" {
+    let mut values = List<i32>.new()
+    values.push(9)
+    values.push(12)
+    assert_eq(two_arm_copies(&mut values, ArmChoice.Read), 21)?
+    assert_eq(values.len(), 2)?
+    assert_eq(two_arm_copies(&mut values, ArmChoice.Append), 40)?
+    assert_eq(values.len(), 3)?
+    assert_eq(values[2], 40)?
+}
