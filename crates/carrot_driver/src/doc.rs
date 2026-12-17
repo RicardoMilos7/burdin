@@ -223,8 +223,8 @@ fn document(target: &Path, args: &DocArgs) -> ExitCode {
         check_only: false,
         incremental: false,
         link_libs: &[],
-        // A library package has no `main`, and the `test` blocks are not part of the documented interface.
-        mode: EntryMode::Test,
+        // Check tests without requiring a main or changing assertions in the documented functions.
+        mode: EntryMode::Lint,
         diagnostics: &args.diagnostics,
         const_steps: args.const_steps,
         emit_deps: None,

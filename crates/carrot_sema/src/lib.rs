@@ -161,7 +161,8 @@ pub enum EntryMode {
     Bench,
     /// The `fuzz` targets of the entry package (`carrot fuzz`, `spec/fuzz.md`).
     Fuzz,
-    /// Check ordinary code with build assertions and test-only declarations with test assertions (`lint`, `fix`).
+    /// Analyze ordinary code with build assertions and test-only declarations with test assertions
+    /// (`lint`, `fix`, `doc` and the language server).
     Lint,
 }
 

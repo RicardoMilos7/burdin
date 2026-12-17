@@ -64,7 +64,8 @@ Tests: `positions_count_utf16_units_or_utf8_bytes_as_negotiated`,
 
 **LS4. One database per package.** A file belongs to the package of the nearest directory above it with a
 `carrot.toml`, or, with none, is a package of one file. Each package root has one query database (`spec/query.md`),
-loaded the way `carrot test` loads a package, so `test` blocks are checked. The workspace folders' packages are
+loaded with its `test` blocks and analyzed like `carrot lint` (LN1), so checking tests does not change what an
+assertion means in an ordinary function. The workspace folders' packages are
 discovered when the client is initialized (a folder's own `carrot.toml`, and those in its subdirectories up to four
 levels down, skipping hidden directories, `target`, and `node_modules`), and their query databases load lazily on demand
 when a file opens or is queried (issue #1099). Background analysis runs only for active packages (those with at least
@@ -144,7 +145,8 @@ every folder is analyzed alone; closing it clears its diagnostics. A package who
 `cannot load the package: ...` at the start of each of its open files, and is loaded again when the manifest changes.
 Tests: `every_error_of_a_file_is_published_with_its_code_and_span` (`broken-diagnostics.json`),
 `a_fix_clears_the_diagnostics_and_a_syntax_error_is_reported`, `rapid_edits_publish_once_for_the_latest_version`,
-`lints_are_published_unless_turned_off`, `closing_a_file_outside_any_package_clears_its_diagnostics`,
+`only_test_assertions_need_propagation_in_mixed_files`, `lints_are_published_unless_turned_off`,
+`closing_a_file_outside_any_package_clears_its_diagnostics`,
 `a_manifest_that_does_not_load_is_reported_until_it_is_fixed`.
 
 ## Navigation

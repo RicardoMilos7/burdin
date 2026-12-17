@@ -28,6 +28,29 @@ fn every_error_of_a_file_is_published_with_its_code_and_span() {
     assert_eq!(client.shutdown(), 0);
 }
 
+/// Adding a test in the editor should never turn an ordinary assertion into a discarded Result (#1585).
+#[test]
+fn only_test_assertions_need_propagation_in_mixed_files() {
+    let path = fresh_dir("assertion-context").join("main.ct");
+    let main = "fn main(): Result<()> {\n    assert(true)\n    Result.Ok(())\n}\n";
+    std::fs::write(&path, main).unwrap();
+    let mut client = Client::new(&[]);
+    let (uri, _) = client.open(&path);
+    assert!(client.diagnostics(&uri, |_| true).is_empty());
+
+    let mixed = format!("{main}\ntest \"actual\" {{\n    assert(true)\n}}\n");
+    client.change(&uri, 2, &mixed);
+    let errors = client.diagnostics(&uri, |p| p.get("version").as_i64() == Some(2));
+    assert_eq!(codes(&errors), ["E0306"]);
+    assert_eq!(line_char(errors[0].at(&["range", "start"])).0, 6);
+
+    let fixed = format!("{main}\ntest \"actual\" {{\n    assert(true)?\n}}\n");
+    client.change(&uri, 3, &fixed);
+    let errors = client.diagnostics(&uri, |p| p.get("version").as_i64() == Some(3));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(client.shutdown(), 0);
+}
+
 #[test]
 fn a_fix_clears_the_diagnostics_and_a_syntax_error_is_reported() {
     let root = fixture("broken");
