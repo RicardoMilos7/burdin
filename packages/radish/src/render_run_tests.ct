@@ -116,3 +116,55 @@ test "desktop auto falls back when the provider is unavailable, explicit GPU rep
     assert(runner.presentation.is_none())?
     assert(runner.adapter_info().is_none())?
 }
+
+priv use platform.Desktop
+priv use render.Renderer
+priv use render_run.Presenter
+
+#[
+    only_if(env: "CARROT_UI_TEST_GPU_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_CACHE_HOME"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "desktop adapter diagnostics observe only the current presenter across failure, retry and drop" {
+    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
+    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let program = Program<Model, i32>.new(Model { count: 0 }, 180.0, 100.0)
+    let host = Desktop.open("Adapter diagnostics", 180, 100).unwrap()
+    let metrics = host.metrics().unwrap()
+    let mut output = Presenter.new(host, RenderMode.Gpu)
+    let mut renderer = Renderer.new()
+    assert(output.adapter_info().is_none())?
+    let path = output.present(metrics, &mut renderer, &program.tree).unwrap()
+    assert_eq(path, Presentation.GpuReadback)?
+    let first = output.adapter_info().unwrap()
+    let preserved = first.clone()
+    assert_eq(output.adapter_info(), Option.Some(first.clone()))?
+    assert_eq(output.gpu_attempts, 1)?
+    // The GPU package rejects dimensions above its limit before allocation.
+    // Strict mode propagates failure without attempting a software frame.
+    let mut invalid = metrics
+    invalid.width = 1_000_000
+    invalid.height = 1
+    assert(output.present(invalid, &mut renderer, &program.tree).is_err())?
+    assert(output.adapter_info().is_none())?
+    assert(!output.presented())?
+    output.retry_gpu()
+    assert(output.adapter_info().is_none())?
+    let next = output.present(metrics, &mut renderer, &program.tree).unwrap()
+    assert_eq(next, Presentation.GpuReadback)?
+    assert_eq(output.gpu_attempts, 2)?
+    assert(output.adapter_info().is_some())?
+    // Both the retained render resources and the GPU owner precede the host.
+    drop(renderer)
+    drop(output)
+    // Owned adapter reports outlive the presenter. Read after release.
+    assert_eq(first, preserved)?
+}

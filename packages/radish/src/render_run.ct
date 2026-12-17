@@ -278,6 +278,7 @@ Presenter {
         if self.devices.is_empty() {
             self.gpu_attempts += 1
             let opened = DeviceWindow.open(&self.host, m)?
+            self.devices.reserve_exact(1)
             self.devices.push(opened)
         }
         let active = self.devices.first_mut().unwrap()
