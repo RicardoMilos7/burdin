@@ -27,6 +27,9 @@ channels. Annotations can add metadata or generate adapters, but the normal
 counter and event loop must not require them. The counter's test should drive
 the same update function as the desktop window and inspect the resulting tree.
 
+The [architecture comparison](radish-architecture-comparison.md) includes runnable counter and task
+prototypes, comparable reference pixels, and deliberately narrow CPU measurements.
+
 ## Desktop rendering
 
 Keep the desktop host behind a platform adapter. The existing Carrot `window`
