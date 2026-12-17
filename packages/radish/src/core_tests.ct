@@ -395,3 +395,25 @@ test "equal grid tracks avoid invalidation, changing a track reflows cells" {
     assert_eq(scene.measured, 1)?
     assert_eq(scene.nodes[2].bounds.x, 40.0)?
 }
+
+priv use std.sync.Shared
+
+priv fn memo_painter(revision: u64): Element<i32> {
+    let mut node = Element<i32>.new(Kind.Custom)
+    node.paint_handler = Option.Some(|_frame, _bounds, _hovered, _pressed, _focused| {})
+    node.memo(revision)
+}
+
+test "memoized custom drawing keeps a token for the lifetime of the retained callback" {
+    let mut scene = Tree<i32>.new(150.0, 40.0)
+    scene.rebuild(text<i32>("plain").memo(1))
+    assert(scene.nodes[0].element.paint_token.is_none())?
+    scene.rebuild(memo_painter(2))
+    let first = scene.nodes[0].element.paint_token.clone().unwrap()
+    scene.rebuild(memo_painter(2))
+    let same = scene.nodes[0].element.paint_token.clone().unwrap()
+    assert(Shared.ptr_eq(&first, &same))?
+    scene.rebuild(memo_painter(3))
+    let changed = scene.nodes[0].element.paint_token.clone().unwrap()
+    assert(!Shared.ptr_eq(&first, &changed))?
+}

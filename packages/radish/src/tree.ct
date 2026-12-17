@@ -264,6 +264,8 @@ struct Element<M> {
     stop: bool,
     drawing: Option<Shared<DisplayList>>,
     paint_handler: Option<Fn(&mut DisplayList, Rect, bool, bool, bool)>,
+    /// Stable paint identity only for explicitly memoized custom drawing.
+    paint_token: Option<Shared<u8>>,
     event_handler: Option<Fn(Input): Option<M>>,
     value_handler: Option<Fn(f64): M>,
     input_handler: Option<Fn(String): M>,
@@ -338,6 +340,7 @@ Element<M> {
             stop: false,
             drawing: Option.None,
             paint_handler: Option.None,
+            paint_token: Option.None,
             event_handler: Option.None,
             value_handler: Option.None,
             input_handler: Option.None,
@@ -580,6 +583,9 @@ Element<M> {
     fn memo(self, version: u64): Element<M> {
         let mut out = self
         out.revision = Option.Some(version)
+        if out.paint_handler.is_some() {
+            out.paint_token = Option.Some(Shared.new(0 as u8))
+        }
         out
     }
 
@@ -849,8 +855,7 @@ Element<M> {
     /// preserves the entire mounted span without calling the supplied closure.
     /// The builder replaces eager children and should be free of side effects.
     fn lazy_children(self, version: u64, build: FnOnce(): List<Element<M>>): Element<M> {
-        let mut out = self
-        out.revision = Option.Some(version)
+        let mut out = self.memo(version)
         out.deferred = Option.Some(build)
         out
     }
