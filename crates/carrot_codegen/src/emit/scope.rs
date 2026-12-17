@@ -134,34 +134,70 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// Drops the value at `local` + `path`, honoring the drop flags of every tracked path inside it (DR7).
     pub(super) fn drop_at(&mut self, id: tir::LocalId, path: &[usize], ty: &Ty) -> GenResult<()> {
         let Some(addr) = self.local_address(id, path)? else { return Ok(()) };
-        self.drop_at_address(id, path, ty, addr)
+        let mut bindings: Vec<(Vec<usize>, PointerValue<'ctx>)> = self
+            .flags
+            .iter()
+            .filter(|(p, _)| p.local == id && p.path.len() >= path.len() && p.path.starts_with(path))
+            .map(|(p, f)| (p.path[path.len()..].to_vec(), *f))
+            .collect();
+        if bindings.is_empty() {
+            return self.drop_value(addr, ty);
+        }
+        bindings.sort_by(|a, b| a.0.cmp(&b.0));
+        let rel_paths: Vec<Vec<usize>> = bindings.iter().map(|(path, _)| path.clone()).collect();
+        let glue = self.flagged_drop_glue(ty, &rel_paths);
+        let mut args: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> = Vec::with_capacity(bindings.len() + 1);
+        args.push(addr.into());
+        for (_, flag) in &bindings {
+            let alive = self.builder.build_load(self.cx.bool_type(), *flag, "init").map_err(llvm_err)?;
+            args.push(alive.into());
+        }
+        self.builder.build_call(glue, &args, "").map_err(llvm_err)?;
+        Ok(())
     }
 
-    /// Drops the value of type `ty` at `addr`, which is `local` + `path`; the flags of the tracked parts below
-    /// the path decide which parts are still initialized.
-    pub(super) fn drop_at_address(
+    /// The flag guarding `path`, when `flags` holds one for exactly that relative path.
+    fn flag_value(flags: &[(Vec<usize>, IntValue<'ctx>)], path: &[usize]) -> Option<IntValue<'ctx>> {
+        flags.iter().find(|(p, _)| p.as_slice() == path).map(|(_, value)| *value)
+    }
+
+    fn has_flag_at(flags: &[(Vec<usize>, IntValue<'ctx>)], path: &[usize]) -> bool {
+        flags.iter().any(|(p, _)| p.as_slice() == path)
+    }
+
+    fn has_inner_at(flags: &[(Vec<usize>, IntValue<'ctx>)], path: &[usize]) -> bool {
+        flags.iter().any(|(p, _)| p.len() > path.len() && p.starts_with(path))
+    }
+
+    /// The constant element indices (or fields) whose flags lie under `path`, for a flagged list's drop loop.
+    fn flagged_steps_at(flags: &[(Vec<usize>, IntValue<'ctx>)], path: &[usize]) -> Vec<usize> {
+        let mut steps: Vec<usize> = flags
+            .iter()
+            .filter(|(p, _)| p.len() > path.len() && p.starts_with(path))
+            .map(|(p, _)| p[path.len()])
+            .filter(|step| *step != tir::MOVED_DEREF)
+            .collect();
+        steps.sort_unstable();
+        steps.dedup();
+        steps
+    }
+
+    /// Drops the value of type `ty` at `addr`, honoring the flags in `flags`; `path` is relative to the value's
+    /// root. The gates of the tracked parts below the path decide which parts are still initialized.
+    pub(super) fn drop_at_flags(
         &mut self,
-        id: tir::LocalId,
+        flags: &[(Vec<usize>, IntValue<'ctx>)],
         path: &[usize],
         ty: &Ty,
         addr: PointerValue<'ctx>,
     ) -> GenResult<()> {
-        let flag = self.flag_for(id, path);
-        if !self.has_inner_flag(id, path) {
+        let flag = Self::flag_value(flags, path);
+        if !Self::has_inner_at(flags, path) {
             return match flag {
                 None => self.drop_value(addr, ty),
-                Some(flag) => {
-                    let alive = self.builder.build_load(self.cx.bool_type(), flag, "init").map_err(llvm_err)?;
-                    self.if_then(alive.into_int_value(), "drop", move |cg| cg.drop_value(addr, ty))
-                }
+                Some(cond) => self.if_then(cond, "drop", move |cg| cg.drop_value(addr, ty)),
             };
         }
-        let run = match flag {
-            None => None,
-            Some(flag) => {
-                Some(self.builder.build_load(self.cx.bool_type(), flag, "init").map_err(llvm_err)?.into_int_value())
-            }
-        };
         let emit = |cg: &mut Self| -> GenResult<()> {
             match ty {
                 _ if cg.list_info(ty).is_some() => {
@@ -175,15 +211,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     if let Some(elem_t) = cg.llvm_ty(&elem) {
                         // The indices whose elements have a drop flag or a flagged field: the other elements
                         // are still wholly initialized and drop unconditionally.
-                        let mut flagged: Vec<usize> = cg
-                            .flags
-                            .iter()
-                            .filter(|(p, _)| p.local == id && p.path.len() > path.len() && p.path.starts_with(path))
-                            .filter_map(|(p, _)| p.path.get(path.len()).copied())
-                            .filter(|step| *step != tir::MOVED_DEREF)
-                            .collect();
-                        flagged.sort_unstable();
-                        flagged.dedup();
+                        let flagged = Self::flagged_steps_at(flags, path);
                         let index = cg.alloca(cg.usize_ty.into(), "drop.i")?;
                         cg.builder.build_store(index, cg.usize_ty.const_zero()).map_err(llvm_err)?;
                         let header = cg.new_block("list.drop.cond");
@@ -209,7 +237,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                             cg.builder.position_at_end(hit);
                             let mut child = path.to_vec();
                             child.push(*step);
-                            cg.drop_at(id, &child, &elem)?;
+                            cg.drop_at_flags(flags, &child, &elem, p)?;
                             cg.builder.build_unconditional_branch(done).map_err(llvm_err)?;
                             cg.builder.position_at_end(next);
                         }
@@ -233,9 +261,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     for (i, fty) in cg.field_tys(ty).iter().enumerate() {
                         let mut child = path.to_vec();
                         child.push(i);
-                        if cg.needs_drop(fty) || cg.has_inner_flag(id, &child) || cg.flag_for(id, &child).is_some() {
+                        if cg.needs_drop(fty) || Self::has_inner_at(flags, &child) || Self::has_flag_at(flags, &child) {
                             let p = cg.builder.build_struct_gep(t, addr, i as u32, "").map_err(llvm_err)?;
-                            cg.drop_at_address(id, &child, fty, p)?;
+                            cg.drop_at_flags(flags, &child, fty, p)?;
                         }
                     }
                     Ok(())
@@ -261,10 +289,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                             let mut child = path.to_vec();
                             child.push(vi);
                             child.push(fi);
-                            if cg.needs_drop(fty) || cg.has_inner_flag(id, &child) || cg.flag_for(id, &child).is_some()
+                            if cg.needs_drop(fty)
+                                || Self::has_inner_at(flags, &child)
+                                || Self::has_flag_at(flags, &child)
                             {
                                 let p = cg.builder.build_struct_gep(vt, payload, fi as u32, "").map_err(llvm_err)?;
-                                cg.drop_at_address(id, &child, fty, p)?;
+                                cg.drop_at_flags(flags, &child, fty, p)?;
                             }
                         }
                         cg.builder.build_unconditional_branch(end).map_err(llvm_err)?;
@@ -279,13 +309,14 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     for i in 0..n {
                         let mut child = path.to_vec();
                         child.push(i as usize);
-                        if cg.needs_drop(&elem) || cg.has_inner_flag(id, &child) || cg.flag_for(id, &child).is_some() {
+                        if cg.needs_drop(&elem) || Self::has_inner_at(flags, &child) || Self::has_flag_at(flags, &child)
+                        {
                             let zero = cg.usize_ty.const_int(0, false);
                             let index = cg.usize_ty.const_int(i, false);
                             // SAFETY (LLVM): i < n.
                             let p = unsafe { cg.builder.build_in_bounds_gep(array_t, addr, &[zero, index], "") }
                                 .map_err(llvm_err)?;
-                            cg.drop_at_address(id, &child, &elem, p)?;
+                            cg.drop_at_flags(flags, &child, &elem, p)?;
                         }
                     }
                     Ok(())
@@ -305,7 +336,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     let mut child = path.to_vec();
                     child.push(tir::MOVED_DEREF);
                     if cg.llvm_ty(inner).is_some() {
-                        cg.drop_at_address(id, &child, inner, p)?;
+                        cg.drop_at_flags(flags, &child, inner, p)?;
                     }
                     let size = cg.usize_ty.const_int(cg.elem_size(inner), false);
                     let align = cg.value_align(inner);
@@ -315,7 +346,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 _ => cg.drop_value(addr, ty),
             }
         };
-        match run {
+        match flag {
             None => emit(self),
             Some(cond) => self.if_then(cond, "drop", emit),
         }

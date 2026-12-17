@@ -7,14 +7,6 @@ use carrot_tir::{self as tir, Ty};
 use inkwell::values::PointerValue;
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
-    pub(super) fn flag_for(&self, id: tir::LocalId, path: &[usize]) -> Option<PointerValue<'ctx>> {
-        self.flags.iter().find(|(p, _)| p.local == id && p.path.as_slice() == path).map(|(_, f)| *f)
-    }
-
-    pub(super) fn has_inner_flag(&self, id: tir::LocalId, path: &[usize]) -> bool {
-        self.flags.iter().any(|(p, _)| p.local == id && p.path.len() > path.len() && p.path.starts_with(path))
-    }
-
     /// Marks the place at `path` as moved: every flag at or inside it is cleared.
     pub(super) fn mark_moved(&mut self, id: tir::LocalId, path: &[usize]) {
         let zero = self.cx.bool_type().const_int(0, false);

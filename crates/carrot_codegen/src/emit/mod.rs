@@ -190,6 +190,10 @@ pub(crate) struct Codegen<'ctx, 'a> {
     glue: Vec<(Glue, String, Ty, FunctionValue<'ctx>)>,
     /// The glue already declared, by kind and structural key: finding one is a lookup, not a scan (issue #1483).
     glue_index: HashMap<(Glue, String), FunctionValue<'ctx>>,
+    /// Outlined drop-with-flags glue: one function per type and set of relative flag paths, taking the flag values
+    /// as `i1` parameters, so a drop site in a function is one call instead of a tree of flag checks and switches.
+    flagged_drops: HashMap<String, FunctionValue<'ctx>>,
+    pending_flagged_drops: Vec<(Ty, Vec<Vec<usize>>, FunctionValue<'ctx>)>,
     /// The structural key of each type a drop (`true`) or clone (`false`) glue was asked for. A key walks the type's
     /// variants, so a wide enum that every variant's payload drops would otherwise cost the square of its width.
     glue_keys: std::cell::RefCell<HashMap<(bool, Ty), String>>,
@@ -240,6 +244,13 @@ pub(crate) struct Codegen<'ctx, 'a> {
     /// `(loop index, collection)` pairs where the index is known to be in `0..collection.len()`: indexing that
     /// collection with that local needs no bounds check (issue #428).
     bounds_facts: Vec<(tir::LocalId, tir::LocalId)>,
+    /// The cleanup and return block of each distinct set of locals in scope at a `return` with no live
+    /// temporaries, keyed by the locals in declaration order. Every `return` with that same scope snapshot drops
+    /// the same locals in the same order, so it stores its value and branches to the shared block instead of
+    /// repeating the drop calls at each site.
+    return_cleanup: HashMap<Vec<tir::LocalId>, BasicBlock<'ctx>>,
+    /// Where a shared return block loads the returned value, allocated on first use.
+    return_slot: Option<PointerValue<'ctx>>,
     /// The capture record owned by the `FnOnce` closure body being generated, freed on every return path.
     return_env: Option<PointerValue<'ctx>>,
     /// The capture record of the `Fn`/`FnMut` closure body being generated, destroyed when a call consumes it.
@@ -361,6 +372,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             str_literals: HashMap::new(),
             glue: Vec::new(),
             glue_index: HashMap::new(),
+            flagged_drops: HashMap::new(),
+            pending_flagged_drops: Vec::new(),
             glue_keys: Default::default(),
             enum_tys: Default::default(),
             pending_glue: Vec::new(),
@@ -386,6 +399,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             debug_entry: None,
             dead_locals: HashSet::new(),
             bounds_facts: Vec::new(),
+            return_cleanup: HashMap::new(),
+            return_slot: None,
             return_env: None,
             return_consume: None,
             blackbox_asm: None,
