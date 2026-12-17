@@ -10,12 +10,26 @@ priv use tree.Element
 /// description; only update interprets application messages.
 interface App<M> {
     fn view(&self): Element<M>
-    fn update(&mut self, message: M)
+    /// Implement this for a synchronous app, or update_effect for an effectful one.
+    fn update(&mut self, message: M) {}
+
+    /// Called once before the first view. Initial work follows normal scheduling rules.
+    fn init_effect(&mut self): Effect<M> {
+        Effect<M>.none()
+    }
+
+    /// Override this *instead* of update to return work. The default keeps
+    /// existing synchronous apps source-compatible.
+    fn update_effect(&mut self, message: M): Effect<M> {
+        self.update(message)
+        Effect<M>.none()
+    }
 }
 
 /// A cancellable logical-clock message, independent of OS timer precision.
 struct Timer<M> {
     id: usize,
+    key: Option<String>,
     due: u64,
     period: u64,
     message: M,
@@ -36,7 +50,92 @@ interface Source<M> {
 /// State of a subscribed task or stream.
 struct Subscription<M> {
     id: usize,
+    key: Option<String>,
+    once: bool,
     source: any Source<M>,
+}
+
+priv enum Operation<M> {
+    Schedule(Option<String>, u64, u64, M),
+    Request(Option<String>, FnOnce(): any Source<M>),
+    CancelTimer(String),
+    CancelTask(String),
+}
+
+/// A typed description of work for the program, not a second update loop.
+/// Constructing an effect never starts a worker. Batches install in order;
+/// messages return later through the same bounded frame and clock as input.
+struct Effect<M> {
+    priv operations: List<Operation<M>>,
+}
+
+Effect<M> {
+    /// No pending work. The empty representation does not allocate.
+    fn none(): Effect<M> {
+        Effect<M> { operations: List<Operation<M>>.new() }
+    }
+
+    priv fn one(operation: Operation<M>): Effect<M> {
+        let mut effect = Effect<M>.none()
+        effect.operations.push(operation)
+        effect
+    }
+
+    /// Install effects in order, including nested batches. Replies may arrive in any order.
+    fn batch<const N: usize>(items: [Effect<M>; N]): Effect<M> {
+        let mut effect = Effect<M>.none()
+        for item in List<Effect<M>>.from<N>(items).into_iter() {
+            effect.operations.append(item.operations)
+        }
+        effect
+    }
+
+    /// Post once on a subsequent clock turn. Zero never runs recursively.
+    fn after(milliseconds: u64, message: M): Effect<M> {
+        Effect<M>.one(Operation.Schedule(Option.None, milliseconds, 0, message))
+    }
+
+    /// Replace the timer under this key. An identically named task is independent.
+    fn debounce(key: str, milliseconds: u64, message: M): Effect<M> {
+        Effect<M>.one(Operation.Schedule(Option.Some(String.from(key)), milliseconds, 0, message))
+    }
+
+    /// Periodic timer with missed ticks coalesced. Reusing the key resets its phase.
+    fn every(key: str, milliseconds: u64, message: M): Effect<M> {
+        let period = milliseconds.max(1)
+        Effect<M>.one(Operation.Schedule(Option.Some(String.from(key)), period, period, message))
+    }
+
+    /// Cancel only the named timer. Missing and already-fired keys are harmless.
+    fn cancel_timer(key: str): Effect<M> {
+        Effect<M>.one(Operation.CancelTimer(String.from(key)))
+    }
+
+    /// Accept at most the first reply of a nonblocking producer. Replacing the
+    /// key permanently discards the old reply, even if its producer finishes later.
+    fn request(key: str, source: any Source<M>): Effect<M> {
+        let launch: FnOnce(): any Source<M> = || source
+        Effect<M>.one(Operation.Request(Option.Some(String.from(key)), launch))
+    }
+
+    /// Suppress delivery. This does not forcibly interrupt a worker or undo its side effects.
+    fn cancel_task(key: str): Effect<M> {
+        Effect<M>.one(Operation.CancelTask(String.from(key)))
+    }
+}
+
+Effect<M> where M: Send {
+    /// Run one task. Return a typed success or failure message from the worker.
+    fn perform<F: FnOnce(): M + Send>(command: F): Effect<M> {
+        let launch: FnOnce(): any Source<M> = || start_command<M, F>(command)
+        Effect<M>.one(Operation.Request(Option.None, launch))
+    }
+
+    /// Replace the task under this key. Only the current request may update the model.
+    fn latest<F: FnOnce(): M + Send>(key: str, command: F): Effect<M> {
+        let launch: FnOnce(): any Source<M> = || start_command<M, F>(command)
+        Effect<M>.one(Operation.Request(Option.Some(String.from(key)), launch))
+    }
 }
 
 /// Model, view, scheduled work and frame invalidation for one window.
@@ -47,6 +146,8 @@ struct Program<A: App<M>, M: Clone> {
     timers: List<Timer<M>>,
     subscriptions: List<Subscription<M>>,
     next_token: usize,
+    priv timer_cursor: usize,
+    priv source_cursor: usize,
     frames: u64,
 }
 
@@ -58,22 +159,29 @@ where
     /// Create the first view immediately so it can be inspected before presentation.
     fn new(model: A, width: f64, height: f64): Program<A, M> {
         let mut tree = Tree<M>.new(width, height)
-        tree.rebuild(model.view())
-        Program<A, M> {
-            model,
+        let mut owner = model
+        let initial = owner.init_effect()
+        tree.rebuild(owner.view())
+        let mut program = Program<A, M> {
+            model: owner,
             tree,
             view_dirty: false,
             timers: List<Timer<M>>.new(),
             subscriptions: List<Subscription<M>>.new(),
             next_token: 1,
+            timer_cursor: 0,
+            source_cursor: 0,
             frames: 0,
         }
+        program.submit(initial)
+        program
     }
 
     /// Apply a message now. Multiple messages coalesce into one subsequent view.
     fn send(&mut self, message: M) {
-        self.model.update(message)
+        let effect = self.model.update_effect(message)
         self.view_dirty = true
+        self.submit(effect)
     }
 
     /// Route input, then interpret synthesized and direct messages in delivery order.
@@ -104,29 +212,74 @@ where
         true
     }
 
-    priv fn schedule(&mut self, delay: u64, period: u64, message: M): usize {
+    /// Install a description immediately. No reply is delivered until the
+    /// regular clock or frame pump runs. Useful for host-initiated work.
+    fn submit(&mut self, effect: Effect<M>) {
+        for operation in effect.operations.into_iter() {
+            match operation {
+                Operation.Schedule(key, delay, period, message) => {
+                    let _ = self.schedule(delay, period, message, key)
+                }
+                Operation.Request(key, launch) => {
+                    if key.is_some() {
+                        self.cancel_task(&key)
+                    }
+                    let _ = self.attach(launch(), key, true)
+                }
+                Operation.CancelTimer(key) => { self.cancel_timer(&Option.Some(key)) }
+                Operation.CancelTask(key) => { self.cancel_task(&Option.Some(key)) }
+            }
+        }
+    }
+
+    priv fn cancel_timer(&mut self, key: &Option<String>) {
+        for i in 0..self.timers.len() {
+            if self.timers[i].key == *key {
+                let _ = self.timers.remove(i)
+                return
+            }
+        }
+    }
+
+    priv fn cancel_task(&mut self, key: &Option<String>) {
+        for i in 0..self.subscriptions.len() {
+            if self.subscriptions[i].key == *key {
+                let _ = self.subscriptions.remove(i)
+                return
+            }
+        }
+    }
+
+    priv fn schedule(&mut self, delay: u64, period: u64, message: M, key: Option<String>): usize {
+        if key.is_some() {
+            self.cancel_timer(&key)
+        }
         let id = self.next_token
         self.next_token += 1
-        self.timers.push(Timer<M> { id, due: self.tree.now_ms.saturating_add(delay), period, message })
+        self.timers.push(Timer<M> { id, key, due: self.tree.now_ms.saturating_add(delay), period, message })
         id
     }
 
     /// Post a one-shot message after the requested interval.
     fn after(&mut self, milliseconds: u64, message: M): usize {
-        self.schedule(milliseconds, 0, message)
+        self.schedule(milliseconds, 0, message, Option.None)
     }
 
     /// Schedule a periodic message. Slow frames coalesce missed ticks without changing phase.
     fn every(&mut self, milliseconds: u64, message: M): usize {
         let period = if milliseconds == 0 { 1 as u64 } else { milliseconds }
-        self.schedule(period, period, message)
+        self.schedule(period, period, message, Option.None)
     }
 
     /// Subscribe to a stream. Closed streams release their resources during polling.
     fn listen(&mut self, source: any Source<M>): usize {
+        self.attach(source, Option.None, false)
+    }
+
+    priv fn attach(&mut self, source: any Source<M>, key: Option<String>, once: bool): usize {
         let id = self.next_token
         self.next_token += 1
-        self.subscriptions.push(Subscription<M> { id, source })
+        self.subscriptions.push(Subscription<M> { id, key, once, source })
         id
     }
 
@@ -179,9 +332,23 @@ where
         if self.tree.animations.advance(&mut self.tree.nodes, milliseconds as f64 / 1000.0, self.tree.reduced_motion) {
             self.tree.dirty = true
         }
+        // Only tokens live at entry are eligible this turn. A reply can
+        // cancel other work or enqueue more work, including zero-delay timers.
+        let cutoff = self.next_token
+        let start = self.timer_cursor
+        self.timer_cursor = 0
+        let left = self.deliver_due(start, cutoff, 64)
+        if left > 0 && start > 0 {
+            let _ = self.deliver_due(0, start, left)
+        }
+    }
+
+    priv fn deliver_due(&mut self, start: usize, end: usize, budget: usize): usize {
+        let mut left = budget
         let mut i: usize = 0
-        while i < self.timers.len() {
-            if self.timers[i].due > now {
+        while i < self.timers.len() && self.timers[i].id < end {
+            let id = self.timers[i].id
+            if id < start || self.timers[i].due > self.tree.now_ms {
                 i += 1
                 continue
             }
@@ -191,38 +358,77 @@ where
                 self.send(timer.message)
             } else {
                 let message = self.timers[i].message.clone()
-                let next = period - ((now - self.timers[i].due) % period)
-                self.timers[i].due = now.saturating_add(next)
+                let next = period - ((self.tree.now_ms - self.timers[i].due) % period)
+                self.timers[i].due = self.tree.now_ms.saturating_add(next)
                 self.send(message)
-                i += 1
+            }
+            left -= 1
+            if left == 0 {
+                self.timer_cursor = id + 1
+                break
+            }
+            // Effects can remove any earlier slot. IDs stay in increasing order.
+            i = (i + 1).min(self.timers.len())
+            while i > 0 && self.timers[i - 1].id > id {
+                i -= 1
             }
         }
+        left
     }
 
     /// Process at most budget ready messages. Empty producers never block the UI thread.
+    /// Rotate the starting point after a full budget so busy streams cannot starve peers.
     fn poll_sources(&mut self, budget: usize) {
+        let cutoff = self.next_token
         let mut left = budget
-        while left > 0 {
+        while left > 0 && !self.subscriptions.is_empty() {
             let before = left
-            let mut i: usize = 0
-            while i < self.subscriptions.len() && left > 0 {
-                let result = self.subscriptions[i].source.poll()
-                match result {
-                    Poll.Ready(message) => {
-                        self.send(message)
-                        left -= 1
-                        i += 1
-                    }
-                    Poll.Pending => { i += 1 }
-                    Poll.Closed => {
-                        let _ = self.subscriptions.remove(i)
-                    }
-                }
+            let start = self.source_cursor
+            self.source_cursor = 0
+            left = self.deliver_sources(start, cutoff, left)
+            if left > 0 && start > 0 {
+                left = self.deliver_sources(0, start, left)
             }
             if left == before {
                 break
             }
         }
+    }
+
+    priv fn deliver_sources(&mut self, start: usize, end: usize, budget: usize): usize {
+        let mut left = budget
+        let mut i: usize = 0
+        while i < self.subscriptions.len() && self.subscriptions[i].id < end {
+            let id = self.subscriptions[i].id
+            if id < start {
+                i += 1
+                continue
+            }
+            let result = self.subscriptions[i].source.poll()
+            match result {
+                Poll.Ready(message) => {
+                    // Retire first: an update may install another task under the same key.
+                    if self.subscriptions[i].once {
+                        let _ = self.subscriptions.remove(i)
+                    }
+                    self.send(message)
+                    left -= 1
+                    if left == 0 {
+                        self.source_cursor = id + 1
+                        break
+                    }
+                    i = (i + 1).min(self.subscriptions.len())
+                    while i > 0 && self.subscriptions[i - 1].id > id {
+                        i -= 1
+                    }
+                }
+                Poll.Pending => { i += 1 }
+                Poll.Closed => {
+                    let _ = self.subscriptions.remove(i)
+                }
+            }
+        }
+        left
     }
 }
 
@@ -234,16 +440,15 @@ priv use std.task
 // the worker still owns captures and the channel's final reference.
 priv struct CommandSource<M: Send> {
     worker: task.JoinHandle<M>,
-    delivered: bool,
+}
+
+priv fn start_command<M: Send, F: FnOnce(): M + Send>(command: F): any Source<M> {
+    CommandSource<M> { worker: task.spawn(command) }
 }
 
 CommandSource<M> : Source<M> where M: Send {
     fn poll(&mut self): Poll<M> {
-        if self.delivered {
-            return Poll.Closed
-        }
         if let Option.Some(message) = self.worker.try_join() {
-            self.delivered = true
             return Poll.Ready(message)
         }
         Poll.Pending
@@ -286,8 +491,7 @@ where
     /// Start a command on a task; its single reply is delivered by the next frame poll.
     /// Cancelling suppresses delivery; it does not forcibly interrupt user code.
     fn perform<F: FnOnce(): M + Send>(&mut self, command: F): usize {
-        let source: any Source<M> = CommandSource<M> { worker: task.spawn(command), delivered: false }
-        self.listen(source)
+        self.attach(start_command<M, F>(command), Option.None, true)
     }
 }
 

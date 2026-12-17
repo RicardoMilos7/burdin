@@ -1,0 +1,275 @@
+//! Exercise the real frame, editor and logical clock without sleeps or network I/O.
+
+priv use std.channel.{Channel, TryRecv}
+priv use std.task
+priv use std.time.Instant
+
+priv use app.{App, Effect, Poll, Program, Source}
+priv use driver.Driver
+priv use editor_widget.text_input
+priv use tree.{Element, column, text}
+
+priv enum SearchMsg : Clone, Eq, Debug {
+    Changed(String),
+    Submit,
+    Found(String),
+    Failed(String),
+    Tick,
+    Stop,
+    Again,
+}
+
+priv struct Reply {
+    channel: Channel<SearchMsg>,
+}
+
+Reply : Source<SearchMsg> {
+    fn poll(&mut self): Poll<SearchMsg> {
+        match self.channel.try_recv() {
+            TryRecv.Value(message) => Poll.Ready(message),
+            TryRecv.Empty => Poll.Pending,
+            TryRecv.Closed => Poll.Closed,
+        }
+    }
+}
+
+priv fn reply(key: str, channel: Channel<SearchMsg>): Effect<SearchMsg> {
+    let source: any Source<SearchMsg> = Reply { channel }
+    Effect<SearchMsg>.request(key, source)
+}
+
+priv struct Search {
+    query: String,
+    result: String,
+    ticks: usize,
+    requests: List<Channel<SearchMsg>>,
+}
+
+Search {
+    fn new(): Search {
+        Search { query: String.new(), result: String.new(), ticks: 0, requests: List<Channel<SearchMsg>>.new() }
+    }
+}
+
+Search : App<SearchMsg> {
+    fn view(&self): Element<SearchMsg> {
+        column([
+            text_input<SearchMsg>(self.query.as_str()).key("query").on_input(|s| SearchMsg.Changed(s)),
+            text<SearchMsg>(self.result.as_str()),
+        ])
+    }
+
+    fn init_effect(&mut self): Effect<SearchMsg> {
+        self.result = String.from("Ready")
+        Effect<SearchMsg>.after(5, SearchMsg.Tick)
+    }
+
+    fn update_effect(&mut self, message: SearchMsg): Effect<SearchMsg> {
+        match message {
+            SearchMsg.Changed(value) => {
+                self.query = value
+                // Invalidate results from the previous query immediately, even
+                // while waiting for the debounce timer to fire.
+                return Effect<SearchMsg>.batch([
+                    Effect<SearchMsg>.cancel_task("query"),
+                    Effect<SearchMsg>.debounce("query", 100, SearchMsg.Submit),
+                ])
+            }
+            SearchMsg.Submit => {
+                let channel = Channel<SearchMsg>.bounded(2)
+                self.requests.push(channel.clone())
+                return reply("query", channel)
+            }
+            SearchMsg.Found(value) => { self.result = value }
+            SearchMsg.Failed(reason) => { self.result = String.from("Error: {reason}") }
+            SearchMsg.Tick => { self.ticks += 1 }
+            SearchMsg.Stop => { return Effect<SearchMsg>.batch([
+                    Effect<SearchMsg>.cancel_timer("repeat"),
+                    Effect<SearchMsg>.cancel_task("query"),
+                ]) }
+            SearchMsg.Again => {
+                self.ticks += 1
+                return Effect<SearchMsg>.after(0, SearchMsg.Again)
+            }
+        }
+        Effect<SearchMsg>.none()
+    }
+}
+
+test "initial and update effects debounce real edits and retire completed requests" {
+    let mut driver = Driver<Search, SearchMsg>.new(Search.new(), 260.0, 100.0)
+    assert(driver.find_text("Ready").is_some())?
+    assert(driver.focus("query"))?
+    assert(driver.type_text("ca"))?
+    driver.advance(70)
+    assert_eq(driver.program.model.ticks, 1)?
+    assert(driver.type_text("rr"))?
+    driver.advance(70)
+    assert(driver.type_text("ot"))?
+    driver.advance(99)
+    assert_eq(driver.program.model.query.as_str(), "carrot")?
+    assert(driver.program.model.requests.is_empty())?
+    assert_eq(driver.program.next_delay_ms(500), 1)?
+    driver.advance(1)
+    assert_eq(driver.program.model.requests.len(), 1)?
+    assert(driver.program.model.requests[0].send(SearchMsg.Found(String.from("Carrot"))).is_ok())?
+    driver.advance(0)
+    assert(driver.find_text("Carrot").is_some())?
+    assert(driver.program.timers.is_empty())?
+    assert(driver.program.subscriptions.is_empty())?
+    assert_eq(driver.program.next_delay_ms(500), 500)?
+    assert(!driver.program.frame())?
+}
+
+test "replacement discards late replies and independently keyed failures reach update" {
+    let mut p = Program<Search, SearchMsg>.new(Search.new(), 200.0, 100.0)
+    p.advance(5)
+    p.send(SearchMsg.Submit)
+    p.send(SearchMsg.Submit)
+    assert_eq(p.subscriptions.len(), 1)?
+    let profile = Channel<SearchMsg>.bounded(1)
+    p.submit(Effect<SearchMsg>.batch([
+            Effect<SearchMsg>.debounce("query", 20, SearchMsg.Tick),
+            reply("profile", profile.clone()),
+        ]))
+    assert_eq(p.subscriptions.len(), 2)?
+    assert(p.model.requests[1].send(SearchMsg.Found(String.from("new"))).is_ok())?
+    assert(p.frame())?
+    assert_eq(p.model.result.as_str(), "new")?
+    assert(p.model.requests[0].send(SearchMsg.Found(String.from("stale"))).is_ok())?
+    assert(!p.frame())?
+    assert_eq(p.model.result.as_str(), "new")?
+    assert_eq(p.subscriptions.len(), 1)?
+    p.advance(20)
+    assert_eq(p.model.ticks, 2)?
+    assert(profile.send(SearchMsg.Failed(String.from("offline"))).is_ok())?
+    assert(p.frame())?
+    assert_eq(p.model.result.as_str(), "Error: offline")?
+    assert_eq(p.next_delay_ms(500), 500)?
+}
+
+test "typed background work starts only when submitted and replies via a normal frame" {
+    let mut p = Program<Search, SearchMsg>.new(Search.new(), 200.0, 100.0)
+    p.advance(5)
+    let query = String.from("carrot")
+    let job = Effect<SearchMsg>.latest("query", || SearchMsg.Found(query))
+    p.submit(Effect<SearchMsg>.batch([job, Effect<SearchMsg>.perform(|| SearchMsg.Tick)]))
+    let start = Instant.now()
+    while !p.subscriptions.is_empty() && start.elapsed().as_millis() < 5000 {
+        task.yield()
+        let _ = p.frame()
+    }
+    assert_eq(p.model.result.as_str(), "carrot")?
+    assert_eq(p.model.ticks, 2)?
+    assert_eq(p.next_delay_ms(500), 500)?
+}
+
+test "cancelling earlier or later timers from an update never skips a live neighbor" {
+    let mut p = Program<Search, SearchMsg>.new(Search.new(), 200.0, 100.0)
+    p.advance(5)
+    p.submit(Effect<SearchMsg>.batch([
+            Effect<SearchMsg>.every("repeat", 10, SearchMsg.Tick),
+            Effect<SearchMsg>.batch([
+                Effect<SearchMsg>.after(10, SearchMsg.Stop),
+                Effect<SearchMsg>.after(10, SearchMsg.Tick),
+            ]),
+        ]))
+    p.advance(35)
+    assert_eq(p.model.ticks, 3)?
+    assert(p.timers.is_empty())?
+    p.submit(Effect<SearchMsg>.batch([
+            Effect<SearchMsg>.after(0, SearchMsg.Stop),
+            Effect<SearchMsg>.every("repeat", 1, SearchMsg.Tick),
+            Effect<SearchMsg>.after(0, SearchMsg.Tick),
+        ]))
+    p.advance(10)
+    assert_eq(p.model.ticks, 4)?
+    assert(p.timers.is_empty())?
+    assert(p.frame())?
+    assert_eq(p.next_delay_ms(500), 500)?
+}
+
+test "a ready sibling can be cancelled before delivery and an update can reuse a retired key" {
+    let mut p = Program<Search, SearchMsg>.new(Search.new(), 200.0, 100.0)
+    p.advance(5)
+    let stop = Channel<SearchMsg>.bounded(1)
+    let stale = Channel<SearchMsg>.bounded(1)
+    let next = Channel<SearchMsg>.bounded(1)
+    assert(stop.send(SearchMsg.Stop).is_ok())?
+    assert(stale.send(SearchMsg.Failed(String.from("stale"))).is_ok())?
+    assert(next.send(SearchMsg.Tick).is_ok())?
+    p.submit(Effect<SearchMsg>.batch([reply("stop", stop), reply("query", stale), reply("next", next)]))
+    assert(p.frame())?
+    assert_eq(p.model.result.as_str(), "Ready")?
+    assert_eq(p.model.ticks, 2)?
+    assert(p.subscriptions.is_empty())?
+    let restart = Channel<SearchMsg>.bounded(1)
+    assert(restart.send(SearchMsg.Submit).is_ok())?
+    p.submit(reply("query", restart))
+    assert(p.frame())?
+    assert_eq(p.subscriptions.len(), 1)?
+    assert(p.model.requests[0].send(SearchMsg.Found(String.from("restarted"))).is_ok())?
+    assert(p.frame())?
+    assert_eq(p.model.result.as_str(), "restarted")?
+    assert(!p.frame())?
+    assert_eq(p.next_delay_ms(500), 500)?
+}
+
+priv struct Busy {
+    message: SearchMsg,
+}
+
+Busy : Source<SearchMsg> {
+    fn poll(&mut self): Poll<SearchMsg> {
+        Poll.Ready(self.message.clone())
+    }
+}
+
+test "zero-delay effects yield to the host and the scheduler rotates a full budget" {
+    let mut p = Program<Search, SearchMsg>.new(Search.new(), 200.0, 100.0)
+    p.advance(5)
+    p.send(SearchMsg.Again)
+    p.advance(0)
+    assert_eq(p.model.ticks, 3)?
+    assert_eq(p.timers.len(), 1)?
+    let id = p.timers[0].id
+    assert(p.cancel(id))?
+    for _ in 0..64 {
+        let _ = p.every(1, SearchMsg.Tick)
+    }
+    let _ = p.after(1, SearchMsg.Found(String.from("fair")))
+    p.advance(1)
+    assert_eq(p.model.ticks, 67)?
+    assert_eq(p.model.result.as_str(), "Ready")?
+    p.advance(1)
+    assert_eq(p.model.result.as_str(), "fair")?
+    assert_eq(p.model.ticks, 130)?
+    let stream: any Source<SearchMsg> = Busy { message: SearchMsg.Tick }
+    let token = p.listen(stream)
+    let peer = Channel<SearchMsg>.bounded(1)
+    assert(peer.send(SearchMsg.Found(String.from("peer"))).is_ok())?
+    p.submit(reply("query", peer))
+    p.poll_sources(1)
+    assert_eq(p.model.ticks, 131)?
+    p.poll_sources(1)
+    assert_eq(p.model.result.as_str(), "peer")?
+    assert(p.cancel(token))?
+    assert(p.subscriptions.is_empty())?
+}
+
+test "a query edit invalidates an old completion even during the debounce interval" {
+    let mut p = Program<Search, SearchMsg>.new(Search.new(), 200.0, 100.0)
+    p.advance(5)
+    p.send(SearchMsg.Submit)
+    p.send(SearchMsg.Changed(String.from("new")))
+    assert(p.model.requests[0].send(SearchMsg.Found(String.from("stale"))).is_ok())?
+    assert(p.frame())?
+    assert_eq(p.model.result.as_str(), "Ready")?
+    assert(p.subscriptions.is_empty())?
+    assert_eq(p.next_delay_ms(500), 100)?
+    p.submit(Effect<SearchMsg>.cancel_timer("query"))
+    p.advance(100)
+    assert_eq(p.model.requests.len(), 1)?
+    assert(!p.frame())?
+    assert_eq(p.next_delay_ms(500), 500)?
+}
