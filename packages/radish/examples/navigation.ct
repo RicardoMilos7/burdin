@@ -7,7 +7,6 @@ use radish.{
     Align,
     App,
     Driver,
-    Effect,
     Element,
     Justify,
     Key,
@@ -152,13 +151,6 @@ Catalog {
 }
 
 Catalog : App<ScreenMessage<Action>> {
-    fn init_effect(&mut self): Effect<ScreenMessage<Action>> {
-        Effect<ScreenMessage<Action>>.none()
-    }
-    fn update_effect(&mut self, incoming: ScreenMessage<Action>): Effect<ScreenMessage<Action>> {
-        self.update(incoming)
-        Effect<ScreenMessage<Action>>.none()
-    }
     fn view(&self): Element<ScreenMessage<Action>> {
         let screen = &self.pages.state
         let body = match screen.page {

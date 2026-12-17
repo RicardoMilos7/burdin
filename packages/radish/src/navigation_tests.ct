@@ -101,13 +101,6 @@ priv struct Form {
 }
 
 Form : App<ScreenMessage<Action>> {
-    fn init_effect(&mut self): Effect<ScreenMessage<Action>> {
-        Effect<ScreenMessage<Action>>.none()
-    }
-    fn update_effect(&mut self, incoming: ScreenMessage<Action>): Effect<ScreenMessage<Action>> {
-        self.update(incoming)
-        Effect<ScreenMessage<Action>>.none()
-    }
     fn view(&self): Element<ScreenMessage<Action>> {
         let place = self.nav.state.route
         let title = "Screen {place}"
@@ -285,11 +278,6 @@ Twin : App<ScreenMessage<Action>> {
                 let _ = self.right.push(99)
             }
         }
-    }
-
-    fn update_effect(&mut self, event: ScreenMessage<Action>): Effect<ScreenMessage<Action>> {
-        self.update(event)
-        Effect<ScreenMessage<Action>>.none()
     }
 }
 

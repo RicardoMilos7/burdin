@@ -202,18 +202,13 @@ This example keeps a draft in the parent so both pages can share it. For
 separate drafts on two copies of a screen, put the draft inside `S` instead.
 
 ```carrot
-use radish.{Effect, App, Driver, Element, ScreenMessage, ScreenStack, button, text_input, column}
+use radish.{App, Driver, Element, ScreenMessage, ScreenStack, button, column, text_input}
 
 enum Page : Copy, Clone { Edit, Preview }
 enum Action : Clone { Write(String), Preview, Back }
 struct Editor { pages: ScreenStack<Page>, draft: String }
 
 Editor : App<ScreenMessage<Action>> {
-    fn init_effect(&mut self): Effect<ScreenMessage<Action>> { Effect<ScreenMessage<Action>>.none() }
-    fn update_effect(&mut self, incoming: ScreenMessage<Action>): Effect<ScreenMessage<Action>> {
-        self.update(incoming)
-        Effect<ScreenMessage<Action>>.none()
-    }
     fn view(&self): Element<ScreenMessage<Action>> {
         let content = match self.pages.state {
             Page.Edit => column([
