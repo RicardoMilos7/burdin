@@ -1,8 +1,9 @@
+//! Two-pass logical layout. A clean subtree with unchanged constraints and
+//! clipping can be skipped entirely, including the descendant arrangement.
+
 priv use fonts.Font
 
 priv use retained.{Node, Tree}
-//! Two-pass logical layout. A clean subtree with unchanged constraints and
-//! clipping can be skipped entirely, including the descendant arrangement.
 priv use tree.{Align, Element, Justify, Kind, Limits, Rect, Track}
 
 priv fn clamp(value: f64, low: f64, high: f64): f64 {

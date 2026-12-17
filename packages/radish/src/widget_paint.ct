@@ -1,6 +1,7 @@
+//! Decorations recorded into the same display list for GPU and CPU rendering.
+
 priv use fonts.Font
 
-//! Decorations recorded into the same display list for GPU and CPU rendering.
 priv use editor.Editor
 priv use render_list.DisplayList
 priv use render_style.Theme

@@ -1,9 +1,10 @@
+//! Owned, UTF-8 text editing state. Selection offsets are byte positions, always
+//! snapped to extended grapheme boundaries by the public movement API.
+
 priv use unicode
 
 priv use fonts.Font
 
-//! Owned, UTF-8 text editing state. Selection offsets are byte positions, always
-//! snapped to extended grapheme boundaries by the public movement API.
 priv use events.{Key, Modifiers}
 
 /// A replacement delta, not a snapshot of the document. The before selection

@@ -1,9 +1,10 @@
+//! Bounded viewport shaping and hit testing for editor.ct. In particular a
+//! 1 MiB paragraph is never shaped in full just to paint one screenful.
+
 priv use unicode
 
 priv use fonts.Font
 
-//! Bounded viewport shaping and hit testing for editor.ct. In particular a
-//! 1 MiB paragraph is never shaped in full just to paint one screenful.
 priv use editor.Editor
 priv use tree.Rect
 

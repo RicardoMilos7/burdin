@@ -1,6 +1,7 @@
+//! An Elm-style owner: only the UI thread mutates the model and retained tree.
+
 priv use std.mem
 
-//! An Elm-style owner: only the UI thread mutates the model and retained tree.
 priv use events.Input
 priv use retained.Tree
 priv use tree.Element

@@ -1,8 +1,9 @@
+//! Declarative view values. The retained tree takes ownership of all labels and messages.
+
 priv use std.sync.Shared
 
 priv use animation.Motion
 priv use events.{Input, Key, Modifiers}
-//! Declarative view values. The retained tree takes ownership of all labels and messages.
 priv use render_list.DisplayList
 priv use render_style.Style
 priv use widgets.{Fit, Span}

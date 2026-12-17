@@ -1,3 +1,5 @@
+//! Flattened, keyed component tree. Entire subtrees occupy contiguous ranges.
+
 priv use std.mem
 
 priv use fonts.Font
@@ -5,7 +7,6 @@ priv use fonts.Font
 priv use animation.AnimationSet
 priv use editor.Editor
 priv use events.Pointer
-//! Flattened, keyed component tree. Entire subtrees occupy contiguous ranges.
 priv use tree.{Element, Kind, Rect}
 
 /// The identity transition of a mounted widget between two successful commits.

@@ -1,8 +1,9 @@
+//! Deterministic interaction driver. No display, wall clock or OS event queue
+//! is used. Each operation runs the real Program dispatch and frame paths.
+
 priv use app.{App, Program}
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.{Accessibility, Role, accessibility}
-//! Deterministic interaction driver. No display, wall clock or OS event queue
-//! is used. Each operation runs the real Program dispatch and frame paths.
 priv use render.Renderer
 priv use tree.Rect
 
