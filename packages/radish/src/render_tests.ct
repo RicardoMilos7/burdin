@@ -609,3 +609,62 @@ test "fractional glyphs shift coverage in quarter pixels, including translated a
     assert_eq(phase_alpha(&mut atlas, 0.4999, 1.0), phase_alpha(&mut atlas, 0.5001, 1.0))?
     assert_eq(atlas.glyphs(), 4)?
 }
+
+priv fn corner_scene(on: bool, background: u32): DisplayList {
+    let mut list = DisplayList.new(128, 96, background)
+    list.rect(0.0, 0.0, 128.0, 96.0, 0.0, 0x33445599)
+    list.rect(40.0, 30.0, 40.0, 26.0, 4.0, 0xff8800a0)
+    if on {
+        list.rect(0.0, 0.0, 8.0, 8.0, 0.0, 0xe7d9c0ff)
+        list.rect(120.0, 88.0, 8.0, 8.0, 0.0, 0x117760ff)
+    }
+    list
+}
+
+test "opposite corners skip untouched artwork while retaining accurate aggregate damage bounds" {
+    let backgrounds: [u32; 3] = [0x112233ff, 0x11223380, 0]
+    for bg in backgrounds {
+        let mut cpu = Software.new()
+        cpu.paint(corner_scene(false, bg))
+        for on in [true, false, true] {
+            cpu.paint(corner_scene(on, bg))
+            let mut reference = Software.new()
+            reference.paint(corner_scene(on, bg))
+            assert_eq(cpu.bytes().to_list(), reference.bytes().to_list())?
+            assert_eq(cpu.stats.damage, Scissor.new(0, 0, 128, 96))?
+            assert_eq(cpu.stats.damaged_area(2.0), 3072.0)?
+            assert_eq(cpu.stats.damage_regions, 2)?
+            assert_eq(cpu.stats.repainted_pixels, 128)?
+            assert_eq(cpu.stats.repainted_area(2.0), 32.0)?
+            assert_eq(cpu.stats.drawn, if on { 3 } else { 1 })?
+        }
+    }
+}
+
+test "merging disjoint damage restarts after bridges, caps fragmentation and never double blends" {
+    let mut cpu = Software.new()
+    for i in 0..5 {
+        let mut list = DisplayList.new(320, 40, 0x18202bff)
+        list.rect(0.0, 0.0, 320.0, 40.0, 0.0, 0x73452280)
+        if i == 1 {
+            // The first box only intersects the bounding union of the second and third.
+            list.rect(6.0, 6.0, 6.0, 6.0, 0.0, 0x10101080)
+            list.rect(0.0, 20.0, 30.0, 4.0, 0.0, 0x2288dd80)
+            list.rect(20.0, 0.0, 4.0, 30.0, 0.0, 0x77446680)
+        } else if i == 3 {
+            for j in 0..10 {
+                list.rect((j * 33) as f64, 0.0, 6.0, 6.0, 0.0, 0x77446680)
+            }
+        }
+        let mut fresh = Software.new()
+        fresh.paint(list.clone())
+        cpu.paint(list)
+        assert_eq(cpu.bytes().to_list(), fresh.bytes().to_list())?
+        assert_eq(cpu.stats.damage_regions, 1)?
+        if i == 1 || i == 2 {
+            assert_eq(cpu.stats.repainted_pixels, 900)?
+        } else if i > 2 {
+            assert_eq(cpu.stats.repainted_pixels, 303 * 6)?
+        }
+    }
+}

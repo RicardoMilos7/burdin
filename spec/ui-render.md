@@ -55,14 +55,21 @@ with platform, font installation and shaping library.
 **RD5. Damage.** A size or background change invalidates the target. Otherwise
 the compositor compares the previous and current commands, including image
 identity. An insertion or deletion keeps the matching suffix of commands
-outside the damage calculation. A single bounding scissor covers old and new
-extents of changes.
-Within that region the compositor clears to the background and replays *all*
-intersecting commands in original order. This also restores content behind a
-moved or deleted widget. No work is submitted for an unchanged frame.
-A partial GPU repaint uses an opaque quad when possible. For translucent
-backgrounds an unblended scissored draw replaces the damaged pixels in
-the same pass, even when deleting the final command leaves no sprites.
+outside the damage calculation. Old and new extents accumulate into at most
+eight disjoint rectangles without allocating. The compositor merges overlaps
+and nearby rectangles (at most 64 extra pixels plus one eighth of their combined
+area). Merging restarts the overlap check: a new bounding box can touch an
+earlier region. Exceeding eight regions collapses the frame to one bounding
+scissor, keeping the worst-case work bounded.
+
+Within each region the compositor clears to the background and replays *all*
+intersecting commands in original order. This restores content behind moved
+or deleted widgets without blending the same pixel twice. An unchanged frame
+submits no work. A partial GPU repaint uses opaque quads when possible. For
+translucent backgrounds, unblended scissored draws replace the damaged pixels
+in the same pass, even when deleting the final command leaves no sprites.
+The renderer clips each intersecting quad to each affected region, preserving
+its original texture coordinates, order and single render submission.
 
 **RD6. Layers.** Nodes marked `.memo(revision)` are eligible for a clipped
 software-composited layer, reused as an immutable texture on either backend.
@@ -117,7 +124,11 @@ readback have no swapchain status.
 
 **RD8. Measurements.** `RendererStats` exposes elapsed time, recorded and drawn
 commands, damage in physical pixels, nonempty GPU draws (`batches`),
-render submissions (`submissions`) and bytes of application texture uploads. `damaged_area(scale)` converts to square logical units.
+render submissions (`submissions`) and bytes of application texture uploads.
+`damage` and `damaged_area(scale)` describe the bounding box in physical pixels
+and square logical units respectively. `damage_regions`, `repainted_pixels`
+and `repainted_area(scale)` describe the actual, non-overlapping redraw work.
+`drawn` counts each source command once even when it spans several regions.
 Renderer timing is host time for recording and rendering or submission, not a
 GPU timestamp. The runner's inspector samples the wider frame including model
 work and presentation. Software counters do not imply a GPU driver is present.
@@ -148,6 +159,7 @@ carrot bench packages/radish render_memo_canvas --sample-count 15 --sample-time 
 carrot bench packages/radish software_300_tiles
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/alpha_damage.ct --release
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/sparse_damage.ct --release
 CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'
 CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 carrot test packages/radish --lib render_run
 ```

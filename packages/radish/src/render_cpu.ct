@@ -19,6 +19,10 @@ priv use render_list.{DisplayList, Quad, Scissor}
 struct RendererStats : Copy, Clone {
     elapsed: Duration,
     damage: Scissor,
+    /// Number of disjoint regions actually cleared and recomposited.
+    damage_regions: usize,
+    /// Union of those regions in physical pixels, excluding gaps between distant changes.
+    repainted_pixels: usize,
     commands: usize,
     drawn: usize,
     /// Nonempty ordered draw calls, each with a compatible texture binding.
@@ -44,6 +48,22 @@ RendererStats {
         let w = self.damage.right - self.damage.left
         let h = self.damage.bottom - self.damage.top
         (w as f64) * (h as f64) / (scale * scale)
+    }
+
+    /// The sum of the actual, non-overlapping redraw regions in logical square pixels.
+    /// Unlike damaged_area this excludes untouched gaps inside the bounding box.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut cpu = ui.Software.new()
+    /// cpu.paint(ui.DisplayList.new(64, 32, 0))
+    /// assert_eq(cpu.stats.repainted_area(2.0), 512.0)
+    /// ```
+    fn repainted_area(&self, scale: f64): f64 {
+        if self.repainted_pixels == 0 || !scale.is_finite() || scale <= 0.0 {
+            return 0.0
+        }
+        (self.repainted_pixels as f64) / (scale * scale)
     }
 }
 
@@ -83,12 +103,96 @@ priv fn changed(previous: &DisplayList, frame: &DisplayList, before: usize, afte
     false
 }
 
-// Include both the old and new extents: otherwise moving an opaque view leaves a ghost behind.
-fn damage(previous: &DisplayList, frame: &DisplayList): Scissor {
-    if previous.width != frame.width || previous.height != frame.height || previous.background != frame.background {
-        return Scissor.new(0, 0, frame.width, frame.height)
+// A fixed upper bound keeps changed-command matching linear and requires no frame allocation.
+// Clips must be disjoint or a translucent command will blend twice in their overlap.
+const MAX_REGIONS: usize = 8
+
+struct DamagePlan {
+    bounds: Scissor,
+    areas: [Scissor; MAX_REGIONS],
+    count: usize,
+    priv coarse: bool,
+}
+
+priv fn pixels(r: Scissor): usize {
+    if r.empty() {
+        return 0
     }
-    let mut dirty = Scissor.new(0, 0, 0, 0)
+    ((r.right - r.left) as usize) * ((r.bottom - r.top) as usize)
+}
+
+DamagePlan {
+    fn new(bounds: Scissor): DamagePlan {
+        DamagePlan {
+            bounds,
+            areas: [bounds; MAX_REGIONS],
+            count: if bounds.empty() { 0 } else { 1 },
+            coarse: false,
+        }
+    }
+
+    fn pixels(&self): usize {
+        let mut total: usize = 0
+        for i in 0..self.count {
+            total += pixels(self.areas[i])
+        }
+        total
+    }
+
+    priv fn collapse(&mut self) {
+        self.areas[0] = self.bounds
+        self.count = 1
+        self.coarse = true
+    }
+
+    priv fn add(&mut self, area: Scissor) {
+        if area.empty() {
+            return
+        }
+        self.bounds = self.bounds.union(area)
+        if self.coarse {
+            self.areas[0] = self.bounds
+            return
+        }
+        let mut pending = area
+        let mut i: usize = 0
+        while i < self.count {
+            let item = self.areas[i]
+            let joined = pending.union(item)
+            if joined == item {
+                return
+            }
+            // Merge overlaps and close neighbours if the extra fill is cheaper than
+            // another scissor. A larger union can meet an earlier region: restart.
+            let combined = pixels(pending) + pixels(item)
+            if !pending.intersect(item).empty() || pixels(joined) <= combined + 64 + combined / 8 {
+                self.count -= 1
+                self.areas[i] = self.areas[self.count]
+                pending = joined
+                i = 0
+            } else {
+                i += 1
+            }
+        }
+        if self.count == MAX_REGIONS {
+            self.collapse()
+            return
+        }
+        self.areas[self.count] = pending
+        self.count += 1
+    }
+}
+
+fn damage(previous: &DisplayList, frame: &DisplayList): Scissor {
+    plan_damage(previous, frame).bounds
+}
+
+// Include both the old and new extents: otherwise moving an opaque view leaves a ghost behind.
+fn plan_damage(previous: &DisplayList, frame: &DisplayList): DamagePlan {
+    if previous.width != frame.width || previous.height != frame.height || previous.background != frame.background {
+        return DamagePlan.new(Scissor.new(0, 0, frame.width, frame.height))
+    }
+    let mut dirty = DamagePlan.new(Scissor.new(0, 0, 0, 0))
     let mut before = previous.len()
     let mut after = frame.len()
     if before != after {
@@ -103,10 +207,10 @@ fn damage(previous: &DisplayList, frame: &DisplayList): Scissor {
     while i < before.max(after) {
         if i >= before || i >= after || changed(previous, frame, i, i) {
             if i < before {
-                dirty = dirty.union(previous.commands[i].extent())
+                dirty.add(previous.commands[i].extent())
             }
             if i < after {
-                dirty = dirty.union(frame.commands[i].extent())
+                dirty.add(frame.commands[i].extent())
             }
         }
         i += 1
@@ -276,6 +380,8 @@ Software {
             stats: RendererStats {
                 elapsed: Duration.from_micros(0),
                 damage: Scissor.new(0, 0, 0, 0),
+                damage_regions: 0,
+                repainted_pixels: 0,
                 commands: 0,
                 drawn: 0,
                 batches: 0,
@@ -285,7 +391,7 @@ Software {
         }
     }
 
-    /// Erase the damage rectangle and replay every overlapping command in order. With no damage
+    /// Erase each damaged region and replay overlapping commands in order. With no damage
     /// the retained image stays untouched. An invalid target resets the buffer to empty.
     ///
     /// ```
@@ -308,7 +414,8 @@ Software {
             *self = Software.new()
             return frame
         }
-        let dirty = damage(&self.last, &frame)
+        let plan = plan_damage(&self.last, &frame)
+        let dirty = plan.bounds
         let mut drawn: usize = 0
         if !dirty.empty() {
             let stride = (frame.width as usize) * 4
@@ -318,19 +425,37 @@ Software {
                 let img = Image.filled(frame.width as u32, frame.height as u32, fill).unwrap()
                 self.pixels = img.data
             } else {
-                clear_region(&mut self.pixels, stride, dirty, fill)
+                for region in 0..plan.count {
+                    clear_region(&mut self.pixels, stride, plan.areas[region], fill)
+                }
             }
             let mut i: usize = 0
             while i < frame.len() {
                 let q = frame.commands[i]
-                let area = dirty.intersect(q.extent())
-                if !area.empty() {
+                let bounds = dirty.intersect(q.extent())
+                if !bounds.empty() {
                     let color = unpack(q.color)
-                    match q.image {
-                        Option.None => fill_rect(&mut self.pixels, stride, area, q, color),
-                        Option.Some(slot) => blit(&mut self.pixels, stride, area, q, color, frame.images[slot].get()),
+                    let mut painted = false
+                    for region in 0..plan.count {
+                        let area = if plan.count == 1 { bounds } else { bounds.intersect(plan.areas[region]) }
+                        if !area.empty() {
+                            match q.image {
+                                Option.None => fill_rect(&mut self.pixels, stride, area, q, color),
+                                Option.Some(slot) => blit(
+                                    &mut self.pixels,
+                                    stride,
+                                    area,
+                                    q,
+                                    color,
+                                    frame.images[slot].get(),
+                                ),
+                            }
+                            painted = true
+                        }
                     }
-                    drawn = drawn + 1
+                    if painted {
+                        drawn += 1
+                    }
                 }
                 i = i + 1
             }
@@ -338,6 +463,8 @@ Software {
         self.stats = RendererStats {
             elapsed: start.elapsed(),
             damage: dirty,
+            damage_regions: plan.count,
+            repainted_pixels: plan.pixels(),
             commands: frame.len(),
             drawn: drawn,
             batches: 0,

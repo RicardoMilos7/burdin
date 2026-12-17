@@ -135,6 +135,12 @@ clipping and color changes. Check
 cost four bytes per physical pixel; set `renderer.layer_budget_bytes` to
 limit them, or set it to zero to compare direct drawing.
 
+If two cursor blinks are far apart, `renderer.stats.damaged_area(scale)` can
+span nearly the whole window. Check `renderer.stats.repainted_area(scale)`
+for the actual redraw and `renderer.stats.damage_regions` for the number of
+rectangles. Radish keeps up to eight disjoint regions before falling back to
+one bounding box. They still share one GPU submission.
+
 ## Repeat the performance probes
 
 From the repository root, use the same release compiler and GPU adapter for
@@ -144,6 +150,7 @@ compare pixels; a CPU timer around submission alone doesn't measure GPU work.
 ```shell
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/alpha_damage.ct --release
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/sparse_damage.ct --release
 carrot run packages/fonts/benchmarks/editor.ct --release
 ```
 
@@ -151,7 +158,10 @@ On one Linux cloud runner using Mesa's software Vulkan adapter, the atlas
 switch probe took **37.9 ms to 6.2 ms** per four frames after batching.
 The separate translucent damage probe took **8.13 ms to 2.29 ms** per
 eight frames when it reused the render target and repainted just the moving
-cursor's old and new area. These measure specific workloads, not a physical
+cursor's old and new area. For two tiny changes on opposite sides, the
+sparse probe repaints **288 pixels instead of 307,200**, reducing the Linux
+software Vulkan sample from **18.23 ms to 2.43 ms** per eight frames.
+These measure specific workloads, not a physical
 GPU or an entire application's frame time. The text probe measures shaping,
 caret hit-testing and selection separately from paint.
 

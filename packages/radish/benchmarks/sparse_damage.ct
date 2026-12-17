@@ -61,8 +61,11 @@ fn main(): Result<()> {
 
     let mut software = Software.new()
     let _ = cpu(&mut software, &a, &full)
+    assert_eq(software.stats.repainted_pixels, 307200)
     let reference = software.image().unwrap()
     let _ = cpu(&mut software, &a, &b)
+    assert_eq(software.stats.repainted_pixels, 288)
+    assert_eq(software.stats.drawn, 3)
     assert(compare_images(&reference, &software.image().unwrap(), 0).matches())
 
     let mut painter = GpuPainter.new()
@@ -70,6 +73,9 @@ fn main(): Result<()> {
     let pixels = device.read_rgba(&target)?
     let _ = gpu_frames(&mut painter, &mut device, &target, &queue, &a, &b)?
     assert_eq(painter.stats.submissions, 1)
+    assert_eq(painter.stats.damage_regions, 2)
+    assert_eq(painter.stats.repainted_pixels, 288)
+    assert_eq(painter.stats.drawn, 3)
     assert_eq(pixels, device.read_rgba(&target)?)
     let image = Image.from_raw(640, 480, ColorType.Rgba8, pixels).unwrap()
     assert(compare_images(&reference, &image, 2).matches())
