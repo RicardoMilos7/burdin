@@ -2,12 +2,12 @@
 //! inside the package, so a name that appears nowhere else in the package really is unused; an item without `priv` is part
 //! of the package's interface and is never reported.
 //!
-//! "Used" is by name, across every file, `test` and `bench` in the package: an item is used when its name appears in
+//! "Used" is by name, across every file and runner body in the package: an item is used when its name appears in
 //! a unit of code other than its own. A unit is an item, a method, or an `impl` header. The own type of a method is
 //! excluded too, so a type that only its own methods mention is dead. The check is conservative: a name that two
 //! items share counts as used.
 
-use crate::mentions::{Mentions, runner_bodies};
+use crate::mentions::Mentions;
 use crate::walk::item_span;
 use crate::{Ctx, Finding, Lint};
 use carrot_diag::Span;
@@ -70,10 +70,11 @@ pub fn check(cx: &Ctx, out: &mut Vec<Finding>) {
                 }
             }
         }
-        for body in runner_bodies(source.ast) {
-            let mut m = Mentions::default();
-            m.function(body);
-            units.push(Unit { owner_type: None, names: m.names });
+        // Runner bodies introduce no package-level candidates, so their references form one unit.
+        let mut runner_mentions = Mentions::default();
+        runner_mentions.runners(source.ast);
+        if !runner_mentions.names.is_empty() {
+            units.push(Unit { owner_type: None, names: runner_mentions.names });
         }
         for u in &source.ast.uses {
             let names = u.path.iter().chain(&u.items).chain(u.alias.iter()).map(|i| i.name.clone()).collect();

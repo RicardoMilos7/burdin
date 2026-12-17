@@ -7,12 +7,6 @@ use crate::walk::{Visit, walk_expr, walk_pattern, walk_type};
 use carrot_syntax::ast::*;
 use std::collections::HashSet;
 
-/// Count references in runner bodies even when that runner is not being type-checked.
-/// In particular, linting uses test mode: a benchmark-only import must still survive `lint --fix`.
-pub(crate) fn runner_bodies(file: &Tree) -> impl Iterator<Item = &FnDecl> {
-    file.tests.iter().map(|test| &test.body_func).chain(file.benches.iter().map(|bench| &bench.func))
-}
-
 #[derive(Default)]
 pub struct Mentions {
     pub names: HashSet<String>,
@@ -25,6 +19,33 @@ impl Mentions {
 
     fn path(&mut self, path: &[Ident]) {
         path.iter().for_each(|i| self.add(&i.name));
+    }
+
+    /// Count names even in runner bodies not type-checked by this invocation. In particular,
+    /// a benchmark-only import must survive `lint --fix`, which runs the front end in test mode.
+    pub fn runners(&mut self, file: &Tree) {
+        self.test_scope(&file.tests, &file.groups);
+        for bench in &file.benches {
+            self.function(&bench.func);
+        }
+        for fuzz in &file.fuzzes {
+            self.function(&fuzz.func);
+        }
+    }
+
+    fn test_scope(&mut self, tests: &[TestDecl], groups: &[TestGroupDecl]) {
+        for test in tests {
+            self.annotations(&test.annotations);
+            self.function(&test.body_func);
+        }
+        for group in groups {
+            self.annotations(&group.annotations);
+            // Group-local helpers, hooks and fixtures are items, not test bodies.
+            for item in &group.items {
+                self.item(item);
+            }
+            self.test_scope(&group.tests, &group.groups);
+        }
     }
 
     pub fn function(&mut self, f: &FnDecl) {

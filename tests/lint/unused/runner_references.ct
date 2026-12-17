@@ -1,0 +1,31 @@
+// #1574: all four names are used only by the nested group or fuzz target.
+priv use std.time.Duration as FuzzDelay
+priv use std.time.Instant as GroupClock
+
+priv fn group_only(): i32 {
+    42
+}
+
+priv fn fuzz_only(data: [u8]): usize {
+    data.len()
+}
+
+group "sample" {
+    group "subgroup" {
+        fn helper(): i32 {
+            group_only()
+        }
+
+        test "clock" {
+            let _ = GroupClock.now()
+            assert_eq(helper(), 42)?
+        }
+    }
+}
+
+fuzz example(data: [u8]) {
+    let _ = FuzzDelay.from_millis(1)
+    let _ = fuzz_only(data)
+}
+
+fn main() {}

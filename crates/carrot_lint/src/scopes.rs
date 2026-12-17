@@ -5,7 +5,7 @@
 //! checked by name against everything the file mentions (`mentions.rs`), so an import is reported only when its name
 //! appears nowhere in the file.
 
-use crate::mentions::{Mentions, runner_bodies};
+use crate::mentions::Mentions;
 use crate::walk::{FnOrigin, Visit, for_each_fn, walk_block, walk_expr};
 use crate::{Ctx, Finding, Lint, Source};
 use carrot_diag::Span;
@@ -34,9 +34,7 @@ fn imports(cx: &Ctx, source: &Source, out: &mut Vec<Finding>) {
     for item in &file.items {
         mentions.item(item);
     }
-    for body in runner_bodies(file) {
-        mentions.function(body);
-    }
+    mentions.runners(file);
     let text = cx.text(source.file);
     for decl in &file.uses {
         // A library root's `use` re-exports the name: it is part of the package's interface even when nothing here
