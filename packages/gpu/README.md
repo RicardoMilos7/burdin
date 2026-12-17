@@ -104,3 +104,14 @@ This reports the median of nine trials after warmup. Each trial performs
 128 serial round trips of 64 bytes: upload a changing sequence number,
 copy into a readback buffer, wait for mapping, verify it and unmap. Use
 `GL`, `Metal`, `Dx12` or `Auto` for other adapters.
+
+To measure a small damage repaint through large overlapping layers:
+
+```sh
+carrot run packages/gpu/benchmarks/damage.ct --release -- Vulkan
+```
+
+This submits eight adjacent 24 × 32 clips over four layers in a retained
+960 × 540 target, including an image and two translucent rounded panels.
+It times through queue completion and verifies every pixel against a full
+render inside the clips and transparent black everywhere else.

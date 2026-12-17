@@ -1,0 +1,70 @@
+// Redraw a small changed region through several much larger, overlapping
+// layers. Include queue completion in the measurement, not readback.
+use std.env
+use std.time.Instant
+
+use gpu.{Backend, Device, QuadBatch}
+
+priv fn layers(batch: &mut QuadBatch) {
+    batch.rect(0.0, 0.0, 960.0, 540.0, 0.0, 0x18202bff)
+    batch.image(16.0, 16.0, 928.0, 508.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.rect(32.0, 28.0, 896.0, 484.0, 24.0, 0x14372580)
+    batch.rect(48.0, 48.0, 864.0, 444.0, 16.0, 0xb7e5cd60)
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let name = if args.len() > 1 { args[1].as_str() } else { "Auto" }
+    let backend = match name {
+        "Auto" => Backend.Auto,
+        "Vulkan" => Backend.Vulkan,
+        "GL" => Backend.GL,
+        "Metal" => Backend.Metal,
+        "Dx12" => Backend.Dx12,
+        _ => panic("expected Auto, Vulkan, GL, Metal or Dx12"),
+    }
+    let mut device = Device.open(backend)?
+    let queue = device.queue()?
+    println("adapter {:?}", device.info())
+    let target = device.render_target(960, 540)?
+    let pixels: [u8; 16] = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]
+    let atlas = device.rgba_texture(2, 2, pixels[0..16])?
+    let mut batch = QuadBatch.new(4)
+    layers(&mut batch)
+    device.draw_batch(&target, &batch, &atlas, 0)?
+    let reference = device.read_rgba(&target)?
+    batch.clear()
+    device.draw_batch(&target, &batch, &atlas, 0)?
+    queue.on_submitted_work_done()?
+
+    let mut times = List<u64>.new()
+    for trial in 0..10 {
+        let start = Instant.now()
+        for i in 0..8 {
+            batch.clear()
+            batch.clip((384 + i * 24) as f32, 254.0, 24.0, 32.0)
+            layers(&mut batch)
+            device.append_batch(&target, &batch, &atlas)?
+        }
+        queue.on_submitted_work_done()?
+        let us = start.elapsed().as_micros()
+        if trial > 0 {
+            times.push(us)
+        }
+    }
+
+    // The eight adjacent clips straddle both edges between atlas texels.
+    let actual = device.read_rgba(&target)?
+    for y in 0..540 {
+        for x in 0..960 {
+            let at = (y * 960 + x) as usize * 4
+            let inside = x >= 384 && x < 576 && y >= 254 && y < 286
+            for i in at..at + 4 {
+                assert_eq(actual[i], if inside { reference[i] } else { 0 })
+            }
+        }
+    }
+    times.sort()
+    println("median of 9, 8 x 24x32 clips over 960x540 layers: {}us", times[4])
+    Result.Ok(())
+}
