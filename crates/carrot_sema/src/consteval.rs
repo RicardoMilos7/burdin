@@ -328,11 +328,19 @@ impl Globals {
     /// `fn first<T, const N: usize>(a: [T; N])` infers `N` from the argument.
     pub(crate) fn unify_len(&self, pattern: u64, actual: u64, bindings: &mut Vec<(String, Ty)>) {
         if pattern >= SYM_LEN
-            && actual < SYM_LEN
             && let Some(ConstExpr::Param(name)) = self.len_expr(pattern)
             && !bindings.iter().any(|(m, _)| *m == name)
         {
-            bindings.push((name, Ty::Const(i128::from(actual))));
+            // In a generic caller the argument's length can still be an
+            // expression. Preserve it until instantiation; its interned
+            // array-length index is not itself a const value (CG5–CG6).
+            let value = if actual < SYM_LEN {
+                Ty::Const(i128::from(actual))
+            } else {
+                let Some(expr) = self.len_expr(actual) else { return };
+                self.const_ty(expr)
+            };
+            bindings.push((name, value));
         }
     }
 
@@ -434,6 +442,22 @@ mod tests {
         assert!(a >= SYM_LEN);
         let env = vec![("N".to_string(), Ty::Const(-3))];
         assert_eq!(g.subst_len(a, &env), Some(3));
+    }
+
+    #[test]
+    fn a_forwarded_length_remains_symbolic_and_keeps_existing_bindings() {
+        let g = Globals::default();
+        let pattern = g.len_of(ConstExpr::Param("N".into())).unwrap();
+        let outer = ConstExpr::Param("M".into());
+        let plus_one = ConstExpr::Bin(ast::BinOp::Add, Box::new(outer.clone()), Box::new(ConstExpr::Lit(1)));
+        for expr in [outer, plus_one] {
+            let actual = g.len_of(expr.clone()).unwrap();
+            let mut bindings = Vec::new();
+            g.unify_len(pattern, actual, &mut bindings);
+            g.unify_len(pattern, 7, &mut bindings);
+            assert_eq!(bindings, vec![("N".to_string(), g.const_ty(expr))]);
+            assert_eq!(g.subst_len(pattern, &bindings), Some(actual));
+        }
     }
 
     #[test]

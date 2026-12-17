@@ -67,6 +67,11 @@ argument can also be written in a call's explicit list, like a type argument: `l
 (`arguments.md`, TA1; `tests/m07_generics/unit/src/explicit_type_args.ct`). A struct literal takes its arguments from its
 annotation.
 
+Inside a generic caller the argument's length may itself be symbolic. A parameter
+`[T; N]` can infer `N` from an argument of type `[T; M]` or `[T; R * C]`:
+the caller's expression is preserved until instantiation. This does not solve
+equations for a computed parameter length such as `[T; N + 1]` (CG5, CG8).
+
 A `str` const parameter is never inferred from a value argument: `route("/users")` does not give `PATH = "/users"`.
 That would make a string literal in a parameter position a compile-time value, which is the `comptime` parameter that
 decision 26 (`tests/README.md`) leaves out. The argument is written in the explicit list: `route<"/users">()`.
