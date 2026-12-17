@@ -1,7 +1,9 @@
+priv use graphics
 use std.fs
 
-use inspect_stats.{FrameSample, FrameStats}
 use tempfile
+
+use inspect_stats.{FrameSample, FrameStats}
 
 test "frame stats drop the oldest timing without losing lifetime counts" {
     let mut stats = FrameStats.new()
@@ -35,4 +37,29 @@ test "theme reload preserves the last valid palette and resets removed overrides
     assert(watcher.reload()?)?
     assert_eq(watcher.current.accent, original)?
     assert_eq(watcher.current.spacing, 10.0)?
+}
+
+priv use inspect_overlay.inspect_at
+priv use render_cpu.Software
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.{Kind, button, row}
+
+test "inspector picks a visible widget and paints its outline" {
+    let mut scene = Tree<i32>.new(120.0, 40.0)
+    scene.rebuild(row([button("First").on_press(1).key("first"), button("Second").on_press(2).key("second")]))
+    scene.layout()
+    let button = scene.nodes[1].bounds
+    let node = inspect_at(&scene, button.x + button.width * 0.5, button.y + button.height * 0.5).unwrap()
+    assert_eq(node.kind, Kind.Button)?
+    assert_eq(node.key.as_str(), "first")?
+    assert_eq(node.accessible_name.as_str(), "First")?
+    assert(inspect_at(&scene, -1.0, 0.0).is_none())?
+    let mut list = DisplayList.new(120, 40, 0x000000ff)
+    node.highlight(&mut list, 0xff00ffff)
+    assert_eq(list.len(), 4)?
+    let mut software = Software.new()
+    software.paint(list)
+    let image = software.image().unwrap()
+    assert_eq(image.get_pixel(button.x as u32, button.y as u32).unwrap(), graphics.Rgba.rgb(255, 0, 255))?
 }

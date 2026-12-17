@@ -1,0 +1,66 @@
+// Dev-only node inspection and highlight paint. Neither changes application state.
+priv use render_list.DisplayList
+priv use render_style.Style
+priv use retained.Tree
+priv use tree.{Kind, Rect}
+
+/// Read-only snapshot of the topmost visible node under the inspector pointer.
+struct InspectedNode : Clone, Debug {
+    id: usize,
+    parent: usize,
+    kind: Kind,
+    key: String,
+    label: String,
+    accessible_name: String,
+    hint: String,
+    bounds: Rect,
+    visible: Rect,
+    style: Style,
+    enabled: bool,
+    focused: bool,
+}
+
+InspectedNode {
+    /// Outline the node at the end of a display list. Coordinates are logical pixels.
+    /// The caller sets the viewport scale on the list before applying the overlay.
+    fn highlight(&self, list: &mut DisplayList, color: u32) {
+        let r = self.visible
+        if r.width <= 0.0 || r.height <= 0.0 {
+            return
+        }
+        let line = 1.0.min(r.width * 0.5).min(r.height * 0.5)
+        list.rect(r.x, r.y, r.width, line, 0.0, color)
+        list.rect(r.x, r.y + r.height - line, r.width, line, 0.0, color)
+        list.rect(r.x, r.y + line, line, r.height - line * 2.0, 0.0, color)
+        list.rect(r.x + r.width - line, r.y + line, line, r.height - line * 2.0, 0.0, color)
+    }
+}
+
+/// Inspect the frontmost painted node intersecting the logical pointer. Nodes clipped out by an
+/// ancestor do not obscure nodes that actually paint at the point.
+fn inspect_at<M>(tree: &Tree<M>, x: f64, y: f64): Option<InspectedNode> {
+    let mut at = tree.nodes.len()
+    while at > 0 {
+        at = at - 1
+        let n = &tree.nodes[at]
+        let visible = n.bounds.intersection(n.clip)
+        if visible.contains(x, y) {
+            let name = if n.element.accessible_name.is_empty() { &n.element.label } else { &n.element.accessible_name }
+            return Option.Some(InspectedNode {
+                id: n.id,
+                parent: n.parent,
+                kind: n.element.kind,
+                key: n.element.key_name.clone(),
+                label: n.element.label.clone(),
+                accessible_name: name.as_str().to_string(),
+                hint: n.element.hint.clone(),
+                bounds: n.bounds,
+                visible,
+                style: n.element.style,
+                enabled: n.element.enabled,
+                focused: n.focused,
+            })
+        }
+    }
+    Option.None
+}
