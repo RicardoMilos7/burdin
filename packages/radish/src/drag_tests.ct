@@ -1,0 +1,193 @@
+priv use data_list.VirtualList
+priv use drag.{Drag, DragHover, DragId, DragTarget, Reorder, drag_scroll_delta, keyboard_reorder, list_insertion}
+priv use events.{Input, Key, Modifiers}
+priv use tree.Rect
+
+priv fn id(key: u64): DragId {
+    DragId { scope: 7, key }
+}
+
+priv fn zone(key: u64): DragTarget {
+    let outer = Rect.new(4.0, 0.0, 80.0, 50.0)
+    let inner = Rect.new(0.0, 8.0, 70.0, 88.0)
+    DragTarget.new(id(key), Rect.new(0.0, 0.0, 100.0, 100.0), outer.intersection(inner))
+}
+
+// Not Copy or Clone. Hovering must borrow this payload, never duplicate it.
+priv struct Card {
+    title: String,
+    lane: u64,
+}
+
+priv fn card(): Card {
+    Card { title: "Keep me".to_string(), lane: 8 }
+}
+
+priv fn allows(value: &Card): bool {
+    value.lane == 8
+}
+
+test "drag enters, updates, switches, leaves and emits one owned payload" {
+    let mut gesture = Drag<Card>.new()
+    let a = zone(1)
+    let b = zone(2)
+    assert_eq(gesture.hover(a, 4.0, 8.0, allows), DragHover.Idle)?
+    assert(gesture.begin(id(42), card()))?
+    assert(!gesture.begin(id(99), card()))?
+    assert_eq(gesture.source(), Option.Some(id(42)))?
+    assert_eq(gesture.hover(a, 4.0, 8.0, allows), DragHover.Enter(a.id))?
+    assert_eq(gesture.hover(a, 6.0, 9.0, allows), DragHover.Update(a.id))?
+    assert_eq(gesture.hover(b, 6.0, 9.0, allows), DragHover.Switch(a.id, b.id))?
+    assert_eq(gesture.leave(), DragHover.Leave(b.id))?
+    assert_eq(gesture.leave(), DragHover.Idle)?
+    assert_eq(gesture.hover(a, 6.0, 9.0, allows), DragHover.Enter(a.id))?
+    let sent = gesture.drop_at(a, 6.0, 9.0, allows).unwrap()
+    assert_eq(sent.source, id(42))?
+    assert_eq(sent.target, a.id)?
+    assert_eq(sent.payload.title.as_str(), "Keep me")?
+    assert(gesture.drop_at(a, 6.0, 9.0, allows).is_none())?
+    assert(!gesture.cancel())?
+    assert(gesture.target().is_none())?
+}
+
+test "drag checks nested clips, enabled state, compatibility, scope and release identity" {
+    let mut gesture = Drag<Card>.new()
+    let a = zone(1)
+    let mut blocked = a
+    blocked.enabled = false
+    let mut other = a
+    other.id.scope = 8
+    assert(gesture.begin(id(42), card()))?
+    assert_eq(gesture.hover(a, 4.0, 8.0, allows), DragHover.Enter(a.id))?
+    assert_eq(gesture.hover(a, 70.0, 8.0, allows), DragHover.Leave(a.id))?
+    assert_eq(gesture.hover(a, 4.0, 50.0, allows), DragHover.Idle)?
+    assert_eq(gesture.hover(a, 3.0, 8.0, allows), DragHover.Idle)?
+    assert_eq(gesture.hover(a, 8.0, 7.0, allows), DragHover.Idle)?
+    assert_eq(gesture.hover(a, 6.0, 9.0, |item| item.lane == 10), DragHover.Idle)?
+    assert_eq(gesture.hover(blocked, 6.0, 9.0, allows), DragHover.Idle)?
+    assert_eq(gesture.hover(other, 6.0, 9.0, allows), DragHover.Idle)?
+    assert_eq(gesture.hover(zone(42), 6.0, 9.0, allows), DragHover.Idle)?
+    assert_eq(gesture.hover(a, 6.0, 9.0, allows), DragHover.Enter(a.id))?
+    assert(gesture.drop_at(blocked, 6.0, 9.0, allows).is_none())?
+    assert(gesture.begin(id(42), card()))?
+    let _ = gesture.hover(a, 6.0, 9.0, allows)
+    assert(gesture.drop_at(zone(2), 6.0, 9.0, allows).is_none())?
+    assert(gesture.begin(id(42), card()))?
+    let _ = gesture.hover(a, 6.0, 9.0, allows)
+    assert(gesture.drop_at(a, 6.0, 9.0, |item| item.lane != 8).is_none())?
+    assert(gesture.begin(id(42), card()))?
+    let _ = gesture.hover(a, 6.0, 9.0, allows)
+    assert(gesture.drop_at(a, 0.0, 9.0, allows).is_none())?
+}
+
+test "drag cancellation is idempotent on escape, blur, modal change or source deletion" {
+    let mut gesture = Drag<Card>.new()
+    for cause in 0..4 {
+        assert(gesture.begin(id(42), card()))?
+        let _ = gesture.hover(zone(1), 8.0, 8.0, allows)
+        assert(!gesture.cancel_input(&Input.Down(8.0, 8.0)))?
+        assert(!gesture.cancel_input(&Input.KeyDown(Key.Enter, Modifiers.none())))?
+        assert(!gesture.reconcile(7, |source| source.key == 42))?
+        let cancelled = match cause {
+            0 => gesture.cancel_input(&Input.KeyDown(Key.Escape, Modifiers.none())),
+            1 => gesture.cancel_input(&Input.Blur),
+            2 => gesture.reconcile(9, |_| true),
+            _ => gesture.reconcile(7, |_| false),
+        }
+        assert(cancelled)?
+        assert(!gesture.cancel())?
+        assert(gesture.target().is_none())?
+        assert(gesture.source().is_none())?
+        assert(gesture.drop_at(zone(1), 8.0, 8.0, allows).is_none())?
+    }
+}
+
+priv fn key_at(index: usize): u64 {
+    1000 + index as u64
+}
+
+priv fn position(key: u64): Option<usize> {
+    if key < 1000 {
+        return Option.None
+    }
+    Option.Some((key - 1000) as usize)
+}
+
+test "drag reorders after virtual unmount, resolving current stable keys rather than old indices" {
+    let mut rows = VirtualList.fixed(100000, 20.0, 100.0)
+    let mut gesture = Drag<Card>.new()
+    let source = id(key_at(1))
+    assert(gesture.begin(source, card()))?
+    let old = list_insertion(&rows, 7, 91.0, key_at).unwrap()
+    assert(rows.scroll_to(1000000.0))?
+    assert(rows.window().first > 1)?
+    assert(!gesture.reconcile(7, |s| position(s.key).is_some()))?
+    let marker = list_insertion(&rows, 7, 91.0, |index| {
+        if index != 50004 {
+            panic("queried an unrelated row")
+        }
+        key_at(index)
+    }).unwrap()
+    assert_eq(marker.marker_y, 100.0)?
+    assert(marker.after)?
+    let area = Rect.new(0.0, 0.0, 100.0, 100.0)
+    let target = DragTarget.new(marker.target, area, area)
+    let _ = gesture.hover(target, 5.0, 91.0, allows)
+    let drop = gesture.drop_at(target, 5.0, 91.0, allows).unwrap()
+    assert(old.reorder(&drop).is_none())?
+    let action = marker.reorder(&drop).unwrap()
+    assert_eq(action.resolve(7, rows.len(), position).unwrap(), (1, 50004))?
+    // The logical source changed position before update received the message.
+    let moved = action.resolve(7, rows.len(), |key| if key == 1001 { Option.Some(8) } else { position(key) })
+    assert_eq(moved.unwrap(), (8, 50004))?
+    assert(action.resolve(7, rows.len(), |key| if key == 1001 { Option.None } else { position(key) }).is_none())?
+    assert(action.resolve(7, rows.len(), |key| if key == 51004 { Option.None } else { position(key) }).is_none())?
+    assert(action.resolve(7, 10, position).is_none())?
+    assert(action.resolve(8, rows.len(), position).is_none())?
+}
+
+test "drag virtual insertion boundaries, bounded clock ticks and keyboard parity" {
+    let heights = [10.0, 40.0, 20.0, 30.0]
+    let mut rows = VirtualList.variable(heights[0..4], 60.0)
+    assert(list_insertion(&rows, 7, -0.1, key_at).is_none())?
+    assert(list_insertion(&rows, 7, 60.0, key_at).is_none())?
+    assert(!list_insertion(&rows, 7, 29.99, key_at).unwrap().after)?
+    let marker = list_insertion(&rows, 7, 30.0, key_at).unwrap()
+    assert(marker.after)?
+    assert_eq(marker.marker_y, 50.0)?
+    let down = keyboard_reorder(&rows, id(1000), 0, Key.Down, key_at).unwrap()
+    let mut pointer = Drag<Card>.new()
+    assert(pointer.begin(id(1000), card()))?
+    let target = zone(marker.target.key)
+    let _ = pointer.hover(target, 5.0, 30.0, allows)
+    let message = pointer.drop_at(target, 5.0, 30.0, allows).unwrap()
+    assert_eq(down, marker.reorder(&message).unwrap())?
+    assert_eq(down.resolve(7, 4, position).unwrap(), (0, 1))?
+    let up = keyboard_reorder(&rows, id(1003), 3, Key.Home, key_at).unwrap()
+    assert_eq(up.resolve(7, 4, position).unwrap(), (3, 0))?
+    assert(keyboard_reorder(&rows, id(1000), 1, Key.Down, key_at).is_none())?
+    assert(keyboard_reorder(&rows, id(1000), 0, Key.Up, key_at).is_none())?
+    assert(keyboard_reorder(&rows, id(1003), 3, Key.Enter, key_at).is_none())?
+    let before = Reorder { source: id(1000), target: id(1001), after: false }
+    assert(before.resolve(7, 4, position).is_none())?
+    let after = Reorder { source: id(1001), target: id(1000), after: true }
+    assert(after.resolve(7, 4, position).is_none())?
+    assert_eq(drag_scroll_delta(&rows, 0.0, 50), 0.0)?
+    assert_eq(drag_scroll_delta(&rows, 45.0, 0), 0.0)?
+    assert_eq(drag_scroll_delta(&rows, 30.0, 50), 0.0)?
+    let delta = drag_scroll_delta(&rows, 59.0, u64.MAX)
+    assert(delta > 0.0 && delta <= 24.0)?
+    assert(rows.scroll_by(delta))?
+    assert_eq(list_insertion(&rows, 7, 59.0, key_at).unwrap().target, id(1003))?
+    assert_eq(drag_scroll_delta(&rows, 0.0, 50), -delta)?
+    let last = rows.max_offset()
+    assert(rows.scroll_to(last))?
+    assert_eq(drag_scroll_delta(&rows, 59.0, 50), 0.0)?
+    rows.resize(140.0)
+    let bottom = list_insertion(&rows, 7, 125.0, key_at).unwrap()
+    assert_eq(bottom.target, id(1003))?
+    assert(bottom.after)?
+    assert_eq(bottom.marker_y, 100.0)?
+    rows.set_count(0)
+    assert(list_insertion(&rows, 7, 0.0, key_at).is_none())?
+}

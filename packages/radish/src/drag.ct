@@ -1,0 +1,326 @@
+//! Model-owned, typed in-app drags. Begin on Input.Drag, not Input.Down:
+//! the existing pointer gesture threshold keeps ordinary clicks intact.
+priv use data_list.VirtualList
+priv use events.{Input, Key}
+priv use tree.Rect
+
+/// A logical application key in an input scope. Do not use a mounted node
+/// ID or a row index; both may be recycled while the list scrolls.
+///
+/// ```
+/// # use radish.DragId
+/// assert(DragId { scope: 1, key: 42 } != DragId { scope: 2, key: 42 })
+/// ```
+struct DragId : Copy, Clone, Eq, Debug {
+    scope: u64,
+    key: u64,
+}
+
+/// A candidate drop target in logical window coordinates. Use the effective
+/// clip from *all* enclosing viewports and the topmost active input scope.
+struct DragTarget : Copy, Clone, Debug {
+    id: DragId,
+    bounds: Rect,
+    clip: Rect,
+    enabled: bool,
+}
+
+DragTarget {
+    /// Build an enabled target. Its hit area is the intersection of its
+    /// logical bounds and inherited clip, with right and bottom excluded.
+    fn new(id: DragId, bounds: Rect, clip: Rect): DragTarget {
+        DragTarget { id, bounds, clip, enabled: true }
+    }
+}
+
+/// A change of compatible target. Switch means leave the old ID and then
+/// enter the new one; Update never triggers another enter.
+enum DragHover : Copy, Clone, Eq, Debug {
+    Idle,
+    Enter(DragId),
+    Update(DragId),
+    Leave(DragId),
+    Switch(DragId, DragId),
+}
+
+/// A successful drop owns the original typed payload. Wrap this in an Elm
+/// message and let update decide what to do with it.
+struct DragDrop<P> : Clone, Debug {
+    source: DragId,
+    target: DragId,
+    payload: P,
+}
+
+/// One active gesture. The payload is not copied on pointer moves or
+/// retained in the view tree. A release consumes the gesture, even on a miss.
+///
+/// ```
+/// # use radish.{Drag, DragHover, DragId, DragTarget, Rect}
+/// let mut drag = Drag<String>.new()
+/// let source = DragId { scope: 1, key: 17 }
+/// let destination = DragId { scope: 1, key: 28 }
+/// let bounds = Rect.new(4.0, 0.0, 64.0, 20.0)
+/// let target = DragTarget.new(destination, bounds, bounds)
+/// assert(drag.begin(source, "card".to_string()))
+/// assert_eq(drag.hover(target, 6.0, 2.0, |s| !s.is_empty()), DragHover.Enter(destination))
+/// let action = drag.drop_at(target, 6.0, 2.0, |s| !s.is_empty()).unwrap()
+/// assert_eq(action.payload.as_str(), "card")
+/// assert(drag.source().is_none())
+/// ```
+struct Drag<P> {
+    priv origin: Option<DragId>,
+    priv over: Option<DragId>,
+    priv payload: Option<P>,
+}
+
+Drag<P> {
+    /// Start idle. No mounted row or OS handle is retained.
+    fn new(): Drag<P> {
+        Drag<P> { origin: Option.None, over: Option.None, payload: Option.None }
+    }
+
+    /// The active logical source, including while its row is offscreen.
+    fn source(&self): Option<DragId> {
+        self.origin
+    }
+
+    /// The currently accepted target, or None outside a compatible site.
+    fn target(&self): Option<DragId> {
+        self.over
+    }
+
+    /// Start once, after a drag threshold or an explicit keyboard gesture.
+    /// A second begin cannot replace the payload mid-gesture.
+    fn begin(&mut self, source: DragId, payload: P): bool {
+        if self.origin.is_some() {
+            return false
+        }
+        self.origin = Option.Some(source)
+        self.payload = Option.Some(payload)
+        true
+    }
+
+    priv fn accepts<F: FnOnce(&P): bool>(&self, target: DragTarget, x: f64, y: f64, compatible: F): bool {
+        let source = self.origin orelse return false
+        if !target.enabled
+            || source.scope != target.id.scope
+            || source == target.id
+            || !x.is_finite()
+            || !y.is_finite()
+            || !target.bounds.contains(x, y)
+            || !target.clip.contains(x, y) {
+            return false
+        }
+        self.payload.is_some_and(compatible)
+    }
+
+    /// Re-evaluate the topmost target on movement or after scrolling.
+    /// Ineligible candidates clear a previous hover, rather than letting
+    /// a drag fall through a disabled control or a modal boundary.
+    fn hover<F: FnOnce(&P): bool>(
+        &mut self,
+        target: DragTarget,
+        x: f64,
+        y: f64,
+        compatible: F,
+    ): DragHover {
+        if !self.accepts(target, x, y, compatible) {
+            return self.leave()
+        }
+        let previous = self.over
+        self.over = Option.Some(target.id)
+        if let Option.Some(id) = previous {
+            if id == target.id {
+                return DragHover.Update(id)
+            }
+            return DragHover.Switch(id, target.id)
+        }
+        DragHover.Enter(target.id)
+    }
+
+    /// Move outside all targets without cancelling the drag.
+    fn leave(&mut self): DragHover {
+        match self.over.take() {
+            Option.Some(id) => DragHover.Leave(id),
+            Option.None => DragHover.Idle,
+        }
+    }
+
+    /// Require the last hovered identity *and* a fresh hit and compatibility
+    /// check. A recycled row, disabled target or duplicate release emits no action.
+    fn drop_at<F: FnOnce(&P): bool>(
+        &mut self,
+        target: DragTarget,
+        x: f64,
+        y: f64,
+        compatible: F,
+    ): Option<DragDrop<P>> {
+        if self.over != Option.Some(target.id) {
+            let _ = self.cancel()
+            return Option.None
+        }
+        let valid = self.accepts(target, x, y, compatible)
+        self.over = Option.None
+        let source = self.origin.take() orelse return Option.None
+        let payload = self.payload.take() orelse return Option.None
+        if valid {
+            return Option.Some(DragDrop<P> { source, target: target.id, payload })
+        }
+        Option.None
+    }
+
+    /// Dismiss without a drop. Only the first cancellation reports a change.
+    fn cancel(&mut self): bool {
+        self.over = Option.None
+        self.payload = Option.None
+        self.origin.take().is_some()
+    }
+
+    /// Cancel on focus loss or Escape. Other input is left to the application.
+    fn cancel_input(&mut self, input: &Input): bool {
+        match *input {
+            Input.Blur | Input.KeyDown(Key.Escape, _) => self.cancel(),
+            _ => false,
+        }
+    }
+
+    /// Recheck the logical source after a model or scope change. Query
+    /// application data here, never the transient window of mounted rows.
+    fn reconcile<F: FnOnce(DragId): bool>(&mut self, active_scope: u64, exists: F): bool {
+        let source = self.origin orelse return false
+        if source.scope != active_scope {
+            return self.cancel()
+        }
+        if !exists(source) {
+            return self.cancel()
+        }
+        false
+    }
+}
+
+/// A stable, deferred insertion intent. No list is mutated by the gesture.
+struct Reorder : Copy, Clone, Eq, Debug {
+    source: DragId,
+    target: DragId,
+    after: bool,
+}
+
+Reorder {
+    /// Resolve both keys against the *current* model. Return (remove index,
+    /// insert index after removal), or None for stale, out-of-scope or no-op
+    /// moves. An indexed lookup avoids scanning a virtualized data set.
+    ///
+    /// ```
+    /// # use radish.{DragId, Reorder}
+    /// let source = DragId { scope: 4, key: 42 }
+    /// let target = DragId { scope: 4, key: 91 }
+    /// let action = Reorder { source, target, after: true }
+    /// let indices = action.resolve(4, 10, |key| Option.Some(if key == 42 { 1 } else { 6 }))
+    /// assert_eq(indices.unwrap(), (1, 6))
+    /// ```
+    fn resolve<F: Fn(u64): Option<usize>>(self, scope: u64, count: usize, locate: F): Option<(usize, usize)> {
+        if self.source.scope != scope || self.target.scope != scope || self.source == self.target {
+            return Option.None
+        }
+        let from = locate(self.source.key) orelse return Option.None
+        let anchor = locate(self.target.key) orelse return Option.None
+        if from >= count || anchor >= count || from == anchor {
+            return Option.None
+        }
+        // anchor < count ensures +1 cannot overflow, including at usize.MAX.
+        let slot = if self.after { anchor + 1 } else { anchor }
+        let to = if slot > from { slot - 1 } else { slot }
+        if to == from {
+            return Option.None
+        }
+        Option.Some((from, to))
+    }
+}
+
+/// A noninteractive insertion hint. The marker is in viewport coordinates;
+/// draw it as an overlay, not a hit-testable row.
+struct ListInsertion : Copy, Clone, Debug {
+    target: DragId,
+    after: bool,
+    marker_y: f64,
+}
+
+ListInsertion {
+    /// Turn a matching drop into a typed reorder message. Reject a marker
+    /// still referring to a previously hovered row.
+    fn reorder<P>(self, action: &DragDrop<P>): Option<Reorder> {
+        if self.target != action.target || action.source.scope != self.target.scope || action.source == self.target {
+            return Option.None
+        }
+        Option.Some(Reorder { source: action.source, target: self.target, after: self.after })
+    }
+}
+
+/// Hit a virtual row by its midpoint; blank space below the last row appends.
+/// Recompute after each scroll. Only the candidate's application key is read.
+///
+/// ```
+/// # use radish.{VirtualList, list_insertion}
+/// let list = VirtualList.fixed(100000, 20.0, 100.0)
+/// let marker = list_insertion(&list, 3, 10.0, |i| i as u64 + 500).unwrap()
+/// assert(marker.after)
+/// assert_eq(marker.marker_y, 20.0)
+/// ```
+fn list_insertion<F: Fn(usize): u64>(
+    rows: &VirtualList,
+    scope: u64,
+    y: f64,
+    key_at: F,
+): Option<ListInsertion> {
+    if rows.is_empty() || !y.is_finite() || y < 0.0 || y >= rows.height() {
+        return Option.None
+    }
+    let row = rows.row_at(y) orelse (rows.len() - 1)
+    let top = rows.top(row) - rows.offset()
+    let height = rows.row_height(row)
+    let after = y >= top + height * 0.5
+    let target = DragId { scope, key: key_at(row) }
+    Option.Some(ListInsertion { target, after, marker_y: if after { top + height } else { top } })
+}
+
+/// Translate navigation into the same message as a pointer drop. The focused
+/// index is only a hint: the logical key must still match at that position.
+fn keyboard_reorder<F: Fn(usize): u64>(
+    rows: &VirtualList,
+    source: DragId,
+    focused: usize,
+    key: Key,
+    key_at: F,
+): Option<Reorder> {
+    if focused >= rows.len() || key_at(focused) != source.key {
+        return Option.None
+    }
+    let to = rows.navigate(Option.Some(focused), key) orelse return Option.None
+    if to == focused {
+        return Option.None
+    }
+    let target = DragId { scope: source.scope, key: key_at(to) }
+    if target == source {
+        return Option.None
+    }
+    Option.Some(Reorder { source, target, after: to > focused })
+}
+
+/// A clock-driven edge scroll in logical pixels, capped at 480 px/s and
+/// 50 ms per tick. Apply through VirtualList.scroll_by and hit-test again.
+/// Returning zero at the limits lets the caller stop scheduling ticks.
+fn drag_scroll_delta(rows: &VirtualList, y: f64, elapsed_ms: u64): f64 {
+    let h = rows.height()
+    if elapsed_ms == 0 || !y.is_finite() || y < 0.0 || y >= h {
+        return 0.0
+    }
+    let band = (h * 0.5).min(24.0)
+    let step = (elapsed_ms.min(50) as f64) * 0.48
+    if y < band {
+        return -(step * (1.0 - y / band)).min(rows.offset())
+    }
+    if y > h - band {
+        return (step * (1.0 - (h - y) / band)).min((rows.max_offset() - rows.offset()).max(0.0))
+    }
+    0.0
+}
