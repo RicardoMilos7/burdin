@@ -120,3 +120,73 @@ For a calendar, navigate, dismiss, and verify that no update ran. Reopen,
 accept a date with the keyboard, and assert exactly one committed value.
 Size the view like a real form rather than assuming every label fits a
 wide desktop window.
+
+## Open documents with the same title
+
+Use `keyed_tabs` when pages have stable IDs but their labels or order can
+change. Each header describes a title and a typed activation message. The
+selected ID belongs to the model; the body builder runs once for that ID.
+An empty strip, `None`, or a selection whose ID was removed builds no body.
+If you want to choose a replacement after closing a document, do it in
+your update function.
+
+```carrot
+use radish.{App, Driver, Element, TabHeader, keyed_tabs, text}
+
+enum Document : Copy, Clone {
+    Garden,
+    Pantry,
+}
+
+Document {
+    fn id(self): str {
+        match self {
+            Document.Garden => "garden",
+            Document.Pantry => "pantry",
+        }
+    }
+}
+
+struct Notebook {
+    selected: Option<Document>,
+}
+
+Notebook : App<Document> {
+    fn view(&self): Element<Document> {
+        let headers = List<TabHeader<Document>>.from([
+            TabHeader.new("garden", "Untitled", Document.Garden),
+            TabHeader.new("pantry", "Untitled", Document.Pantry),
+        ])
+        let selected = match self.selected {
+            Option.Some(doc) => Option.Some(doc.id()),
+            Option.None => Option.None,
+        }
+        keyed_tabs(selected, headers, || match self.selected {
+            Option.Some(Document.Garden) => text<Document>("Garden plans"),
+            Option.Some(Document.Pantry) => text<Document>("Pantry inventory"),
+            Option.None => text<Document>("Choose a draft"),
+        }).unwrap()
+    }
+
+    fn update(&mut self, document: Document) {
+        self.selected = Option.Some(document)
+    }
+}
+
+fn main() {
+    let mut d = Driver<Notebook, Document>.new(Notebook { selected: Option.None }, 360.0, 180.0)
+    assert(d.find_text("Garden plans").is_none())
+    assert(d.click("pantry"))
+    assert(d.find_text("Pantry inventory").is_some())
+    assert(d.find_text("Garden plans").is_none())
+}
+```
+
+Titles are also the tabs' accessible names. Give documents distinct names
+when it makes them easier to tell apart, but keep the IDs independent of
+those names. The same header keeps its focus when its title changes or it
+moves. Arrow keys move between headers; Space or Enter selects a page.
+A different page gets its own mounted editor and undo history even if
+both views use the local key `"editor"`. Keep drafts you need to restore
+in the model, and explicitly cancel any work that should stop when a
+page closes. For fixed, inexpensive bodies, `tab` and `tabs` still work.

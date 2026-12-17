@@ -187,9 +187,19 @@ focus, a timed message and a zero-size viewport.
 ## UI8. Compound widgets
 
 Radish widgets are view values. `radio_group` consumes label/message choices.
-`tabs(index, [tab(title, msg, body), ...])` mounts one body; state which must
-survive switching tabs belongs in the model. `split(name, ratio, a, b)` lays
-out resizable panes with a draggable handle and honors compatible min/max
+`tabs(index, [tab(title, msg, body), ...])` takes already constructed bodies
+and mounts only one. For dynamic header metadata, `keyed_tabs` accepts
+owned `TabHeader` values with stable IDs independent of titles. It rejects
+empty or duplicate IDs before calling the single body builder. Only a
+present selected ID builds a body; `None` or an absent ID leaves all headers
+unselected until the model chooses another page. Header IDs retain focus
+across rename and reorder. A selected body's retained state is scoped by
+its tab ID: a new selection cannot inherit the previous body's local
+editor state. Both APIs use the tab list and selected-tab roles. State
+and work that must survive switching tabs belong in the model.
+
+`split(name, ratio, a, b)` lays out resizable panes with a draggable handle
+and honors compatible min/max
 constraints. Set `.vertical()` to stack the panes. Attach `.on_change` to feed
 the normalized ratio back into the model. Arrow keys, Home and End work when
 the handle is focused.
