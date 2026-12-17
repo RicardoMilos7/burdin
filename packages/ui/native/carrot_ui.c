@@ -1,0 +1,319 @@
+// ui's optional desktop host. All calls except explicitly marked native
+// callbacks run on the process main thread. The event loop is owned by ui.
+#include "sdl_abi.h"
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+typedef HMODULE Library;
+static Library open_library(const char *name) {
+    // Look in the app directory or the system/user-approved DLL directories,
+    // never implicitly in the current directory.
+    return LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+}
+#define UI_SYMBOL(lib, name) GetProcAddress(lib, name)
+#define UI_UNLOAD(lib) FreeLibrary(lib)
+#define UI_SDL_LIBRARY "SDL3.dll"
+#else
+#include <dlfcn.h>
+typedef void *Library;
+static Library open_library(const char *name) { return dlopen(name, RTLD_LOCAL | RTLD_NOW); }
+#define UI_SYMBOL(lib, name) dlsym(lib, name)
+#define UI_UNLOAD(lib) dlclose(lib)
+#ifdef __APPLE__
+#define UI_SDL_LIBRARY "libSDL3.dylib"
+#else
+#define UI_SDL_LIBRARY "libSDL3.so.0"
+#endif
+#endif
+
+static Sdl sdl;
+static char error_buffer[512];
+static int fail(const char *error) {
+    snprintf(error_buffer, sizeof(error_buffer), "%s", error && *error ? error : "Desktop operation failed");
+    return 0;
+}
+static int sdl_error(void) { return fail(sdl.GetError()); }
+const char *carrot_ui_error(void) { return error_buffer; }
+
+// SDL stays loaded, but the video subsystem is reference-counted. Loader
+// failure does not poison later attempts to start a desktop session.
+static bool load_sdl(void) {
+    if (sdl.GetVersion) return true;
+    Library lib = open_library(UI_SDL_LIBRARY);
+    if (!lib) return fail("Cannot load " UI_SDL_LIBRARY " (install SDL 3.2 or newer)");
+    Sdl api = {0};
+#define UI_LOAD(result, name, parameters) do { \
+    void (*fn)(void) = (void (*)(void))UI_SYMBOL(lib, "SDL_" #name); \
+    if (!fn) { UI_UNLOAD(lib); return fail("Missing SDL_" #name); } \
+    memcpy(&api.name, &fn, sizeof(fn)); \
+} while (0);
+    UI_SDL_FUNCTIONS(UI_LOAD)
+    UI_SDL_METAL(UI_LOAD)
+#undef UI_LOAD
+    int version = api.GetVersion();
+    if (version < 3002000 || version >= 4000000) {
+        UI_UNLOAD(lib);
+        return fail("Unsupported SDL ABI (expected SDL 3.2 or newer, major version 3)");
+    }
+    api.SetMainReady();
+    sdl = api;
+    return true;
+}
+
+typedef struct Host {
+    struct Host *next;
+    Window *window;
+    uint32_t id, parent;
+    void *metal;
+    bool editing;
+} Host;
+
+static Host *hosts;
+static Host *lookup(uint32_t id) {
+    for (Host *h = hosts; h; h = h->next)
+        if (h->id == id) return h;
+    fail("Window closed or unknown");
+    return NULL;
+}
+
+uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
+    if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
+        return fail("Window size must be between 1 and 32768 per axis");
+    Host *parent = modal_parent ? lookup(modal_parent) : NULL;
+    if (modal_parent && !parent) return 0;
+    if (!load_sdl()) return 0;
+    if (!sdl.IsMainThread()) return fail("Open desktop windows on the main thread");
+    Host *h = calloc(1, sizeof(*h));
+    if (!h) return fail("Cannot allocate desktop host");
+    if (!hosts && !sdl.InitSubSystem(UI_VIDEO)) {
+        free(h);
+        return sdl_error();
+    }
+    h->window = sdl.CreateWindow(title, width, height, UI_HIDPI | UI_RESIZABLE | UI_HIDDEN);
+    if (!h->window || !(h->id = sdl.GetWindowID(h->window))) goto failed;
+    if (parent) {
+        if (!sdl.SetWindowParent(h->window, parent->window) ||
+            !sdl.SetWindowModal(h->window, true)) goto failed;
+        h->parent = parent->id;
+    }
+    if (!sdl.ShowWindow(h->window)) goto failed;
+    h->next = hosts;
+    hosts = h;
+    return h->id;
+failed:
+    sdl_error();
+    if (h->window) sdl.DestroyWindow(h->window);
+    if (!hosts) sdl.QuitSubSystem(UI_VIDEO);
+    free(h);
+    return 0;
+}
+
+void carrot_ui_release_metal(uint32_t id) {
+#ifdef __APPLE__
+    Host *h = lookup(id);
+    if (h && h->metal) {
+        sdl.Metal_DestroyView(h->metal);
+        h->metal = NULL;
+    }
+#else
+    (void)id;
+#endif
+}
+
+void carrot_ui_close(uint32_t id) {
+    Host *h = lookup(id);
+    if (!h) return;
+    // SDL destroys modal children with the parent. Release our records and
+    // platform resources first. Later drops of a stale ID are harmless.
+    for (;;) {
+        Host *child = hosts;
+        while (child && child->parent != id) child = child->next;
+        if (!child) break;
+        carrot_ui_close(child->id);
+    }
+    carrot_ui_release_metal(id);
+    Host **link = &hosts;
+    while (*link != h) link = &(*link)->next;
+    *link = h->next;
+    sdl.DestroyWindow(h->window);
+    free(h);
+    if (!hosts) sdl.QuitSubSystem(UI_VIDEO);
+}
+
+// Return Win32, Wayland, Xlib or CAMetalLayer. Unknown drivers (e.g. SDL's
+// dummy test driver) have no GPU surface and can still render in software.
+int carrot_ui_native(uint32_t id, uint64_t *a, uint64_t *b) {
+    Host *h = lookup(id);
+    if (!h) return 0;
+#ifdef __APPLE__
+    if (!h->metal) h->metal = sdl.Metal_CreateView(h->window);
+    *a = h->metal ? (uintptr_t)sdl.Metal_GetLayer(h->metal) : 0;
+    *b = 0;
+    if (*a) return 4;
+    carrot_ui_release_metal(id);
+#else
+    uint32_t p = sdl.GetWindowProperties(h->window);
+#define POINTER(name) (uintptr_t)sdl.GetPointerProperty(p, "SDL.window." name, NULL)
+#ifdef _WIN32
+    *a = POINTER("win32.hwnd");
+    *b = POINTER("win32.instance");
+    if (*a && *b) return 1;
+#else
+    *a = POINTER("wayland.display");
+    *b = POINTER("wayland.surface");
+    if (*a && *b) return 2;
+    *a = POINTER("x11.display");
+    *b = (uint64_t)sdl.GetNumberProperty(p, "SDL.window.x11.window", 0);
+    if (*a && *b) return 3;
+#endif
+#undef POINTER
+#endif
+    return fail("The selected video driver has no supported GPU surface");
+}
+
+int carrot_ui_metrics(uint32_t id, double *out) {
+    Host *h = lookup(id);
+    if (!h) return 0;
+    Window *w = h->window;
+    int x = 0, y = 0, pw, ph, ww, wh;
+    if (!sdl.GetWindowSizeInPixels(w, &pw, &ph) || !sdl.GetWindowSize(w, &ww, &wh))
+        return sdl_error();
+    sdl.GetWindowPosition(w, &x, &y);
+    float scale = sdl.GetWindowDisplayScale(w);
+    out[0] = pw;
+    out[1] = ph;
+    out[2] = scale > 0 ? scale : 1;
+    out[3] = x;
+    out[4] = y;
+    out[5] = ww;
+    out[6] = wh;
+    out[7] = !!(sdl.GetWindowFlags(w) & UI_MAXIMIZED);
+    return 1;
+}
+
+int carrot_ui_restore(uint32_t id, int x, int y, int maximized) {
+    Host *h = lookup(id);
+    if (!h) return 0;
+    // A monitor saved last session may no longer be present. Keep the
+    // compositor's placement in that case, not an unreachable title bar.
+    SRect title = {x, y, 32, 24}, bounds;
+    uint32_t display = sdl.GetDisplayForRect(&title);
+    if (display && sdl.GetDisplayUsableBounds(display, &bounds) &&
+        x >= bounds.x && y >= bounds.y &&
+        (int64_t)x + 32 <= (int64_t)bounds.x + bounds.w &&
+        (int64_t)y + 24 <= (int64_t)bounds.y + bounds.h)
+        sdl.SetWindowPosition(h->window, x, y);
+    if (maximized && !sdl.MaximizeWindow(h->window)) return sdl_error();
+    return 1;
+}
+
+int carrot_ui_title(uint32_t id, const char *title) {
+    Host *h = lookup(id);
+    return h && (sdl.SetWindowTitle(h->window, title) || sdl_error());
+}
+
+int carrot_ui_edit(uint32_t id, int enabled, double x, double y, double w, double h) {
+    Host *host = lookup(id);
+    if (!host) return 0;
+    Window *window = host->window;
+    if (enabled) {
+        float density = sdl.GetWindowPixelDensity(window);
+        double ratio = density > 0 ? sdl.GetWindowDisplayScale(window) / density : 1;
+        SRect rect = {(int)(x * ratio), (int)(y * ratio), (int)(w * ratio), (int)(h * ratio)};
+        sdl.SetTextInputArea(window, &rect, 0);
+    }
+    if (host->editing == !!enabled) return 1;
+    if (!(enabled ? sdl.StartTextInput(window) : sdl.StopTextInput(window))) return sdl_error();
+    host->editing = !!enabled;
+    return 1;
+}
+
+int carrot_ui_dark(void) { return hosts && sdl.GetSystemTheme() == UI_DARK; }
+
+int carrot_ui_present(uint32_t id, int width, int height, const uint8_t *rgba, size_t length) {
+    Host *h = lookup(id);
+    if (!h) return 0;
+    if (!rgba || width <= 0 || height <= 0 || width > INT_MAX / 4 ||
+        (uint64_t)width * height * 4 != length)
+        return fail("Expected one RGBA8 pixel per device pixel");
+    int w, y;
+    if (!sdl.GetWindowSizeInPixels(h->window, &w, &y)) return sdl_error();
+    if (w != width || y != height) return fail("Surface resized before presentation");
+    Surface *dst = sdl.GetWindowSurface(h->window);
+    if (!dst) return sdl_error();
+    // Wrap, don't copy, the Carrot buffer. SDL performs the one format
+    // conversion into the actual platform surface. No pointer is retained.
+    Surface *src = sdl.CreateSurfaceFrom(width, height, UI_RGBA32, (void *)rgba, width * 4);
+    if (!src) return sdl_error();
+    bool ok = sdl.SetSurfaceBlendMode(src, 0) && sdl.BlitSurface(src, NULL, dst, NULL);
+    if (!ok) sdl_error();
+    sdl.DestroySurface(src);
+    return ok && (sdl.UpdateWindowSurface(h->window) || sdl_error());
+}
+
+// Return one event and copy numeric fields to the caller's stack. Text is
+// borrowed until the next event pump. Unknown events are ignored by Carrot.
+static const char *event_string;
+const char *carrot_ui_event_text(void) { return event_string ? event_string : ""; }
+
+uint32_t carrot_ui_next(int wait_ms, double *out) {
+    HostEvent ev = {0};
+    event_string = NULL;
+    if (!hosts) return 0;
+    bool received = wait_ms ? sdl.WaitEventTimeout(&ev, wait_ms) : sdl.PollEvent(&ev);
+    if (!received) return 0;
+    uint32_t type = ev.window.type;
+    if (type == UI_QUIT || type == UI_THEME) return type;
+    if (type < UI_EXPOSED || type > UI_DROP_TEXT) return 1;
+    Host *h = lookup(ev.window.id);
+    if (!h) return 1;
+    out[0] = ev.window.id;
+    double density = sdl.GetWindowPixelDensity(h->window);
+    if (!(density > 0)) density = 1;
+    switch (type) {
+    case UI_KEYDOWN: case UI_KEYUP:
+        out[1] = ev.key.scan;
+        out[2] = ev.key.mod;
+        out[3] = ev.key.repeat;
+        out[4] = ev.key.key;
+        break;
+    case UI_PREEDIT:
+        out[1] = ev.edit.start;
+        out[2] = ev.edit.length;
+        // fall through
+    case UI_TEXT:
+        event_string = ev.edit.text;
+        break;
+    case UI_MOVE:
+        out[1] = ev.motion.x * density;
+        out[2] = ev.motion.y * density;
+        break;
+    case UI_DOWN: case UI_UP:
+        out[1] = ev.button.x * density;
+        out[2] = ev.button.y * density;
+        out[3] = ev.button.button;
+        break;
+    case UI_SCROLL: {
+        double sign = ev.wheel.direction ? -1 : 1;
+        out[1] = ev.wheel.mouse_x * density;
+        out[2] = ev.wheel.mouse_y * density;
+        out[3] = ev.wheel.x * sign;
+        out[4] = ev.wheel.y * sign;
+        break;
+    }
+    case UI_DROP_FILE: case UI_DROP_TEXT:
+        event_string = ev.drop.data;
+        out[1] = ev.drop.x * density;
+        out[2] = ev.drop.y * density;
+        break;
+    }
+    return type;
+}
