@@ -1,0 +1,134 @@
+use window.RawWindowHandle
+
+use drawing.Texture
+use ffi
+use gpu.{Device, GpuError, Handle, checked, handle, invalid}
+
+/// A presentation destination. The native host must outlive the surface.
+/// Render to a texture first; presentation never reads it back to the CPU.
+///
+/// ```
+/// use gpu.Device
+/// use window.RawWindowHandle
+/// if let Result.Ok(device) = Device.open() {
+///     let headless = RawWindowHandle.Headless { id: 1 }
+///     assert(unsafe { device.surface(&headless, 32, 32) }.is_err())
+/// }
+/// ```
+struct Surface {
+    priv handle: Handle,
+}
+
+Device {
+    priv unsafe fn native_surface(
+        &self,
+        platform: i32,
+        display: u64,
+        window: u64,
+        width: u32,
+        height: u32,
+    ): Result<Surface, GpuError> {
+        let surface = ffi.cgp_surface(self.handle.ptr, platform, display, window, width, height)
+        Result.Ok(Surface { handle: handle(surface, "Device.surface")? })
+    }
+
+    /// Create a surface for an actual Win32, Xlib, XCB or Wayland window.
+    /// The caller must supply valid handles from the same host, keep both
+    /// the window and display alive, and honor the host's UI thread rules.
+    /// Do not pass synthetic window IDs. On macOS use metal_surface instead.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// use window.RawWindowHandle
+    /// if let Result.Ok(device) = Device.open() {
+    ///     let raw = RawWindowHandle.Headless { id: 7 }
+    ///     assert(unsafe { device.surface(&raw, 640, 480) }.is_err())
+    /// }
+    /// ```
+    unsafe fn surface(&self, raw: &RawWindowHandle, width: u32, height: u32): Result<Surface, GpuError> {
+        match *raw {
+            RawWindowHandle.Win32 { hwnd, hinstance } => self.native_surface(1, hinstance, hwnd, width, height),
+            RawWindowHandle.Xlib { display, window, visual_id: _ } => self.native_surface(
+                3,
+                display,
+                window,
+                width,
+                height,
+            ),
+            RawWindowHandle.Xcb { connection, window, visual_id: _ } => self.native_surface(
+                4,
+                connection,
+                window as u64,
+                width,
+                height,
+            ),
+            RawWindowHandle.Wayland { display, surface } => self.native_surface(5, display, surface, width, height),
+            RawWindowHandle.AppKit { ns_window: _, ns_view: _ } => Result.Err(
+                invalid("Device.surface", "pass the view's CAMetalLayer to Device.metal_surface"),
+            ),
+            RawWindowHandle.Headless { id: _ } => Result.Err(
+                invalid("Device.surface", "headless windows have no native surface; use Device.render_target"),
+            ),
+        }
+    }
+
+    /// Create a macOS surface. The caller must supply a live CAMetalLayer
+    /// (not an NSView) and retain it until the surface drops.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() {
+    ///     assert(unsafe { device.metal_surface(0, 100, 100) }.is_err())
+    /// }
+    /// ```
+    unsafe fn metal_surface(&self, layer: u64, width: u32, height: u32): Result<Surface, GpuError> {
+        self.native_surface(2, 0, layer, width, height)
+    }
+}
+
+Surface {
+    /// Change the drawable size in physical pixels. A zero dimension
+    /// suspends presentation until the next nonzero resize.
+    ///
+    /// ```
+    /// use gpu.{Device, Surface}
+    /// fn minimize(s: &mut Surface, d: &mut Device) {
+    ///     let _ = s.resize(d, 0, 0)
+    /// }
+    /// ```
+    fn resize(&mut self, device: &mut Device, width: u32, height: u32): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_resize(self.handle.ptr, device.handle.ptr, width, height) }, "Surface.resize")
+    }
+
+    /// Present a matching-size target, retrying an outdated swapchain once.
+    ///
+    /// ```
+    /// use gpu.{Device, Surface, Texture}
+    /// fn show(s: &mut Surface, d: &mut Device, t: &Texture) {
+    ///     let _ = s.present(d, t)
+    /// }
+    /// ```
+    fn present(&mut self, device: &mut Device, target: &Texture): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_present(self.handle.ptr, device.handle.ptr, target.handle.ptr) }, "Surface.present")
+    }
+
+    /// Borrow the native surface without retaining it. Never release it manually.
+    ///
+    /// ```
+    /// use gpu.Surface
+    /// fn inspect(s: &Surface) {
+    ///     let _ = unsafe { s.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+test "headless handles are rejected without entering native presentation" {
+    if let Result.Ok(device) = Device.open() {
+        let fake = RawWindowHandle.Headless { id: 1 }
+        assert(unsafe { device.surface(&fake, 100, 100) }.is_err())?
+        assert(unsafe { device.metal_surface(0, 100, 100) }.is_err())?
+    }
+}

@@ -38,4 +38,9 @@ void *cgp_submitted(void *queue);
 int32_t cgp_draw(void *device, void *target, void *atlas, const void *instances,
                  size_t count, uint32_t background, int32_t clear);
 
+void *cgp_surface(void *device, int32_t platform, uint64_t display, uint64_t window,
+                  uint32_t width, uint32_t height);
+int32_t cgp_resize(void *surface, void *device, uint32_t width, uint32_t height);
+int32_t cgp_present(void *surface, void *device, void *target);
+
 #endif

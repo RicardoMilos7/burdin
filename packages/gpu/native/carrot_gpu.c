@@ -150,6 +150,8 @@ typedef struct Object {
     uint32_t width, height, flags;
     WGPUTextureFormat format;
     WGPURenderPipeline blit;
+    WGPUBindGroup source;
+    uint64_t source_id;
     WGPUTextureView view;
     uint8_t *mapping;
 } Object;
@@ -198,6 +200,7 @@ void cgp_release(void *handle) {
     if (!obj || DEC(obj->refs)) return;
     if (obj->mapping) p.BufferUnmap(obj->raw);
     if (obj->view) p.TextureViewRelease(obj->view);
+    if (obj->source) p.BindGroupRelease(obj->source);
     if (obj->blit) p.RenderPipelineRelease(obj->blit);
     release_raw(obj->kind, obj->raw);
     release_context(obj->ctx);
@@ -877,4 +880,180 @@ int32_t cgp_draw(void *device, void *target, void *atlas, const void *instances,
     p.RenderPassEncoderEnd(pass);
     p.RenderPassEncoderRelease(pass);
     return finish_submit(ctx, encoder);
+}
+
+// Only unsafe constructors pass platform handles. Refuse obviously
+// synthetic, headless and wrong-platform handles before calling the driver.
+static WGPUSurface native_surface(Context *ctx, int platform, uint64_t display, uint64_t window) {
+    WGPUSurfaceDescriptor desc = WGPU_SURFACE_DESCRIPTOR_INIT;
+    if (!window) return fail("missing native window");
+#if defined(_WIN32)
+    if (platform != 1) return fail("expected a Win32 HWND");
+    WGPUSurfaceSourceWindowsHWND win = WGPU_SURFACE_SOURCE_WINDOWS_HWND_INIT;
+    win.hinstance = (void *)(uintptr_t)display;
+    win.hwnd = (void *)(uintptr_t)window;
+    desc.nextInChain = &win.chain;
+#elif defined(__APPLE__)
+    (void)display;
+    if (platform != 2) return fail("expected a CAMetalLayer");
+    WGPUSurfaceSourceMetalLayer metal = WGPU_SURFACE_SOURCE_METAL_LAYER_INIT;
+    metal.layer = (void *)(uintptr_t)window;
+    desc.nextInChain = &metal.chain;
+#else
+    if (!display) return fail("missing native display connection");
+    WGPUSurfaceSourceXlibWindow xlib = WGPU_SURFACE_SOURCE_XLIB_WINDOW_INIT;
+    WGPUSurfaceSourceXCBWindow xcb = WGPU_SURFACE_SOURCE_XCB_WINDOW_INIT;
+    WGPUSurfaceSourceWaylandSurface wayland = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;
+    switch (platform) {
+    case 3:
+        xlib.display = (void *)(uintptr_t)display;
+        xlib.window = window;
+        desc.nextInChain = &xlib.chain;
+        break;
+    case 4:
+        xcb.connection = (void *)(uintptr_t)display;
+        xcb.window = (uint32_t)window;
+        desc.nextInChain = &xcb.chain;
+        break;
+    case 5:
+        wayland.display = (void *)(uintptr_t)display;
+        wayland.surface = (void *)(uintptr_t)window;
+        desc.nextInChain = &wayland.chain;
+        break;
+    default: return fail("expected an Xlib, XCB or Wayland window");
+    }
+#endif
+    return p.InstanceCreateSurface(ctx->instance, &desc);
+}
+
+static int configure(Object *surface, uint32_t width, uint32_t height) {
+    Context *ctx = surface->ctx;
+    if (!width || !height) {
+        if (surface->width && surface->height) p.SurfaceUnconfigure(surface->raw);
+        surface->width = width;
+        surface->height = height;
+        return 1;
+    }
+    if (width > ctx->limits.maxTextureDimension2D || height > ctx->limits.maxTextureDimension2D) {
+        fail("surface dimensions exceed device limits");
+        return 0;
+    }
+    WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
+    if (p.SurfaceGetCapabilities(surface->raw, ctx->adapter, &caps) != WGPUStatus_Success) {
+        fail("adapter cannot present to this window");
+        return 0;
+    }
+    WGPUSurfaceConfiguration cfg = WGPU_SURFACE_CONFIGURATION_INIT;
+    cfg.width = width;
+    cfg.height = height;
+    cfg.device = ctx->device;
+    const WGPUTextureFormat preferred[] = {
+        WGPUTextureFormat_BGRA8Unorm, WGPUTextureFormat_RGBA8Unorm,
+        WGPUTextureFormat_BGRA8UnormSrgb, WGPUTextureFormat_RGBA8UnormSrgb
+    };
+    for (size_t i = 0; i < COUNT(preferred) && cfg.format == WGPUTextureFormat_Undefined; ++i)
+        for (size_t j = 0; j < caps.formatCount; ++j)
+            if (caps.formats[j] == preferred[i]) cfg.format = preferred[i];
+    if (caps.presentModeCount) cfg.presentMode = caps.presentModes[0];
+    for (size_t i = 0; i < caps.presentModeCount; ++i)
+        if (caps.presentModes[i] == WGPUPresentMode_Fifo) cfg.presentMode = WGPUPresentMode_Fifo;
+    if (caps.alphaModeCount) cfg.alphaMode = caps.alphaModes[0];
+    for (size_t i = 0; i < caps.alphaModeCount; ++i)
+        if (caps.alphaModes[i] == WGPUCompositeAlphaMode_Opaque) cfg.alphaMode = WGPUCompositeAlphaMode_Opaque;
+    int supported = cfg.format != WGPUTextureFormat_Undefined && caps.presentModeCount && caps.alphaModeCount &&
+                    (caps.usages & WGPUTextureUsage_RenderAttachment) != 0;
+    p.SurfaceCapabilitiesFreeMembers(caps);
+    if (!supported) { fail("surface lacks an RGBA8/BGRA8 presentation mode on this adapter"); return 0; }
+    if (!surface->blit || surface->format != cfg.format) {
+        int srgb = cfg.format == WGPUTextureFormat_BGRA8UnormSrgb || cfg.format == WGPUTextureFormat_RGBA8UnormSrgb;
+        WGPURenderPipeline pipe = ui_pipeline(ctx, cfg.format, blit_shader, srgb ? "fs_srgb" : "fs", NULL);
+        if (!pipe) return 0;
+        if (surface->source) { p.BindGroupRelease(surface->source); surface->source = NULL; }
+        if (surface->blit) p.RenderPipelineRelease(surface->blit);
+        surface->blit = pipe;
+        surface->format = cfg.format;
+    }
+    p.SurfaceConfigure(surface->raw, &cfg);
+    surface->width = width;
+    surface->height = height;
+    return healthy(ctx);
+}
+
+void *cgp_surface(void *device, int32_t platform, uint64_t display, uint64_t window, uint32_t width, uint32_t height) {
+    Context *ctx = ((Object *)device)->ctx;
+    WGPUSurface raw = native_surface(ctx, platform, display, window);
+    if (!raw) return NULL;
+    Object *surface = wrap(ctx, SURFACE, raw);
+    if (surface && !configure(surface, width, height)) { cgp_release(surface); return NULL; }
+    return surface;
+}
+int32_t cgp_resize(void *surface, void *device, uint32_t width, uint32_t height) {
+    return same_device(((Object *)device)->ctx, surface) && configure(surface, width, height);
+}
+
+static int bind_source(Object *surface, Object *texture) {
+    if (surface->source && surface->source_id == texture->id) return 1;
+    WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+    entry.binding = 0;
+    entry.textureView = texture->view;
+    WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = p.RenderPipelineGetBindGroupLayout(surface->blit, 0);
+    desc.entryCount = 1;
+    desc.entries = &entry;
+    WGPUBindGroup fresh = p.DeviceCreateBindGroup(surface->ctx->device, &desc);
+    p.BindGroupLayoutRelease(desc.layout);
+    if (!healthy(surface->ctx) || !fresh) { if (fresh) p.BindGroupRelease(fresh); return 0; }
+    if (surface->source) p.BindGroupRelease(surface->source);
+    surface->source = fresh;
+    surface->source_id = texture->id;
+    return 1;
+}
+
+static int blit_to_view(Object *dst, WGPUTextureView view) {
+    Context *ctx = dst->ctx;
+    WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
+    WGPURenderPassEncoder pass = begin_color(encoder, view, 0, 1, NULL);
+    p.RenderPassEncoderSetPipeline(pass, dst->blit);
+    p.RenderPassEncoderSetBindGroup(pass, 0, dst->source, 0, NULL);
+    p.RenderPassEncoderDraw(pass, 3, 1, 0, 0);
+    p.RenderPassEncoderEnd(pass);
+    p.RenderPassEncoderRelease(pass);
+    return finish_submit(ctx, encoder);
+}
+
+int32_t cgp_present(void *surface, void *device, void *target) {
+    Object *dst = surface, *src = target;
+    Context *ctx = ((Object *)device)->ctx;
+    if (!same_device(ctx, dst) || !same_device(ctx, src) || !healthy(ctx)) return 0;
+    if (!dst->width || !dst->height) return 1; // suspended while minimized
+    if (dst->width != src->width || dst->height != src->height || src->flags > 2 || src->flags == 1) {
+        fail("present requires a color render target of the same physical size as the surface");
+        return 0;
+    }
+    if (!bind_source(dst, src)) return 0;
+    WGPUSurfaceTexture frame = WGPU_SURFACE_TEXTURE_INIT;
+    p.SurfaceGetCurrentTexture(dst->raw, &frame);
+    if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Outdated ||
+        frame.status == WGPUSurfaceGetCurrentTextureStatus_Lost) {
+        if (frame.texture) p.TextureRelease(frame.texture);
+        if (!configure(dst, dst->width, dst->height) || !bind_source(dst, src)) return 0;
+        frame = WGPU_SURFACE_TEXTURE_INIT;
+        p.SurfaceGetCurrentTexture(dst->raw, &frame);
+    }
+    if ((frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
+         frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !frame.texture) {
+        if (frame.texture) p.TextureRelease(frame.texture);
+        fail(frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout ? "surface frame timed out" :
+             "surface frame unavailable; resize or recreate the window surface");
+        return 0;
+    }
+    WGPUTextureView view = p.TextureCreateView(frame.texture, NULL);
+    int ok = blit_to_view(dst, view);
+    p.TextureViewRelease(view);
+    if (ok && p.SurfacePresent(dst->raw) != WGPUStatus_Success) {
+        fail("presentation failed; resize or recreate the window surface");
+        ok = 0;
+    }
+    p.TextureRelease(frame.texture);
+    return ok;
 }

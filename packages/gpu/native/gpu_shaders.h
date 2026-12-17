@@ -39,3 +39,20 @@ static const char quad_shader[] =
     "  }\n"
     "  return vec4f(color.rgb * color.a, color.a);\n"
     "}\n";
+
+// Presentation is a 1:1 texture load. If a surface exposes only sRGB
+// attachments, invert the output transfer function before hardware encoding.
+static const char blit_shader[] =
+    "@group(0) @binding(0) var source: texture_2d<f32>;\n"
+    "@vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {\n"
+    "  let xy = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));\n"
+    "  return vec4f(xy[n], 0, 1);\n"
+    "}\n"
+    "@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    "  return textureLoad(source, vec2i(p.xy), 0);\n"
+    "}\n"
+    "@fragment fn fs_srgb(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    "  let c = textureLoad(source, vec2i(p.xy), 0);\n"
+    "  let hi = pow((c.rgb + 0.055) / 1.055, vec3f(2.4));\n"
+    "  return vec4f(select(hi, c.rgb / 12.92, c.rgb <= vec3f(0.04045)), c.a);\n"
+    "}\n";
