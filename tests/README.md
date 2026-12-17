@@ -9,7 +9,8 @@ Stage 1 starts at `m12_closures`, stage 2 starts at `s2_tasks`, and stage 3 star
 ## Layout
 
 `tests/simd/` contains the portable SIMD package's Python-generated integer known
-answers, all supported types and lane counts, IEEE edge cases, and panic cases.
+answers, all supported types and lane counts, IEEE edge cases, and panic cases. `tests/dns/` holds the DNS package's
+wire known answers, name/config/cache/Happy Eyeballs fixtures, and resolv.conf samples.
 `carrot_test_driver check_simd` (or `python3 tests/check_simd.py`) runs them in debug,
 release, and both interpreter profiles, checks six targets' vector IR and assembly,
 the implicit official package pin, and all ten scalar/SIMD example programs.
@@ -65,6 +66,9 @@ tests/
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
                        `Serialize`/`Deserialize` derives (spec/serialization.md); the format packages' own cases are
                        `test` items in `packages/<name>/src/<name>.ct` (see "Tests in the sources")
+  s3_dns/              stage 3: the conformance case of the `dns` package (`s3_dns/fixtures`): the wire codec, name
+                       presentation, resolv.conf samples, TTL cache, Happy Eyeballs order, and in-process UDP/TCP
+                       lookups from `tests/dns/` (spec/dns.md)
   s3_http/             stage 3: the conformance case of the `http` package (`s3_http/client`, a package that depends on
                        it with `http = true`), run against a scripted server in the same program (spec/http-client.md)
   s3_math/             stage 3: the `math` package (spec/math.md): `compile_shape` (E0003 for mismatched matrix

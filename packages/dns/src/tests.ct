@@ -1,0 +1,826 @@
+// Unit and in-process client/server tests for the `dns` package (issue #552; spec/dns.md). The fixture-driven
+// known-answer cases are in `tests/dns/` and run by `carrot_test_driver check_dns`.
+
+use std.encoding.{base64_url_decode, hex_decode, hex_encode}
+use std.fs
+use std.net.{TcpListener, UdpSocket}
+use std.task
+use std.time.{Duration, Instant}
+
+use tls.{ServerConfig, TlsStream, TrustStore}
+
+use dns.{
+    Cache,
+    DnsError,
+    DnsMessage,
+    DnsName,
+    DnsQuestion,
+    DnsRecord,
+    IpAddr,
+    Ipv4Addr,
+    Ipv6Addr,
+    RCode,
+    RData,
+    RecordClass,
+    RecordType,
+    Resolver,
+    ResolverConfig,
+    ServerAddr,
+    SvcParam,
+    SvcbRecord,
+    Transport,
+    happy_eyeballs_order,
+    reverse_name,
+}
+
+// The test certificate from the `tls` package documentation (self-signed EC P-256, SAN localhost,
+// example.test, and 127.0.0.1), valid until 2126. It exists only to exercise the in-process DoT and DoH tests.
+priv const CERT_PEM: str = "-----BEGIN CERTIFICATE-----\nMIIBczCCARigAwIBAgIBCDAKBggqhkjOPQQDAjAUMRIwEAYDVQQDDAlsb2NhbGhv\nc3QwIBcNMjUxMTIxMTYwMDQ1WhgPMjEyNjEwMjgxNjAwNDVaMBQxEjAQBgNVBAMM\nCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLNTRhI9deSqQkH/\nNiFLg+Fe/zaKJC7lI8UTOi2V68Uc3izmbXb5WUJ8AqS+A6igo5a2sQwa94QknXaZ\n83d2N1+jWTBXMAwGA1UdEwEB/wQCMAAwHQYDVR0OBBYEFOcIZAeKeTy0tqIDOlRa\nDO1kZAnzMCgGA1UdEQQhMB+CCWxvY2FsaG9zdIIMZXhhbXBsZS50ZXN0hwR/AAAB\nMAoGCCqGSM49BAMCA0kAMEYCIQDEfYToC6DvEmFBBk0+z914XNS5Vl0O/qrhwl5I\nOvX3UAIhAM64DLHDSAdQc1r4kNgrRuoIGxh+XzAM8JpUn60qQ4DQ\n-----END CERTIFICATE-----\n"
+priv const KEY_PEM: str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg1tyNCLqQEA/R2tKM\n+KnOalrrIjLeUShT6y4KcwRTObehRANCAASzU0YSPXXkqkJB/zYhS4PhXv82iiQu\n5SPFEzotlevFHN4s5m12+VlCfAKkvgOooKOWtrEMGveEJJ12mfN3djdf\n-----END PRIVATE KEY-----\n"
+
+priv fn check(cond: bool) {
+    if !cond {
+        panic("check failed")
+    }
+}
+
+priv fn check_eq<T: Eq>(a: &T, b: &T) {
+    if *a != *b {
+        panic("check_eq failed")
+    }
+}
+
+priv fn bytes_of_hex(text: str): List<u8> {
+    hex_decode(text).unwrap()
+}
+
+priv fn response_for(query: &DnsMessage, addr: Ipv4Addr, ttl: u32): DnsMessage {
+    let mut response = DnsMessage {
+        id: query.id,
+        flags: 0x8180,
+        questions: query.questions.clone(),
+        answers: List<DnsRecord>.new(),
+        authority: List<DnsRecord>.new(),
+        additional: List<DnsRecord>.new(),
+    }
+    let name = if query.questions.len() > 0 { query.questions[0].name.clone() } else { DnsName.root() }
+    response.answers.push(
+        DnsRecord {
+            name: name,
+            rtype: RecordType.A,
+            class: RecordClass.In,
+            ttl: ttl,
+            data: RData.A(addr),
+        },
+    )
+    response
+}
+
+priv fn tls_accept(listener: &TcpListener): TlsStream {
+    let (tcp, _) = listener.accept().unwrap()
+    let server = ServerConfig.from_pem(CERT_PEM, KEY_PEM).unwrap()
+    TlsStream.accept(tcp, &server).unwrap()
+}
+
+priv fn framed(wire: [u8]): List<u8> {
+    let mut out = List<u8>.new()
+    out.push((wire.len() >> 8) as u8)
+    out.push(wire.len() as u8)
+    out.extend_from_slice(wire)
+    out
+}
+
+priv fn tls_read_exact(stream: &mut TlsStream, count: usize): List<u8> {
+    let mut out = List<u8>.new()
+    while out.len() < count {
+        let want = count - out.len()
+        let n = stream.recv(&mut out, want).unwrap()
+        if n == 0 {
+            break
+        }
+    }
+    out
+}
+
+/// Reads one HTTP/1.1 request from `stream`, returning `(method, target, body)`.
+priv fn read_http_request(stream: &mut TlsStream): (String, String, List<u8>) {
+    let mut buf = List<u8>.new()
+    loop {
+        let n = stream.recv(&mut buf, 4096).unwrap()
+        if n == 0 {
+            break
+        }
+        let text = String.from_utf8_lossy(buf.as_slice())
+        match text.find_str("\r\n\r\n") {
+            Option.Some(head_end) => {
+                let head = text[0..head_end]
+                let first_end = match head.find_str("\r\n") {
+                    Option.Some(at) => at,
+                    Option.None => head.len(),
+                }
+                let first = head[0..first_end]
+                let parts: List<String> = first.split_whitespace().collect()
+                let method = if parts.len() > 0 { parts[0].clone() } else { String.new() }
+                let target = if parts.len() > 1 { parts[1].clone() } else { String.new() }
+                let mut content_length: usize = 0
+                for line in head.split("\r\n") {
+                    let lower = line.to_lowercase()
+                    match lower.strip_prefix("content-length:") {
+                        Option.Some(value) => { content_length = usize.parse(value.trim()).unwrap_or(0) }
+                        Option.None => {}
+                    }
+                }
+                let body_start = head_end + 4
+                if buf.len() >= body_start + content_length {
+                    let mut body = List<u8>.new()
+                    let mut i = body_start
+                    while i < body_start + content_length {
+                        body.push(buf[i])
+                        i = i + 1
+                    }
+                    return (method, target, body)
+                }
+            }
+            Option.None => {}
+        }
+    }
+    (String.new(), String.new(), List<u8>.new())
+}
+
+priv fn tls_send(stream: &mut TlsStream, data: [u8]) {
+    let _ = stream.send_all(data).unwrap()
+}
+
+priv fn write_doh_response(stream: &mut TlsStream, query_wire: [u8]) {
+    let query = DnsMessage.decode(query_wire).unwrap()
+    let response = response_for(&query, Ipv4Addr.new(203, 0, 113, 77), 30)
+    let wire = response.encode().unwrap()
+    let head = format(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        wire.len(),
+    )
+    tls_send(stream, head.as_bytes())
+    tls_send(stream, wire.as_slice())
+    let _ = stream.close()
+}
+
+priv fn doh_query_from_request(method: str, target: str, body: List<u8>): List<u8> {
+    if method.as_str() == "POST" {
+        return body
+    }
+    match target.find_str("dns=") {
+        Option.Some(at) => {
+            let rest = target[at + 4..target.len()]
+            let end = match rest.find('&') {
+                Option.Some(e) => e,
+                Option.None => rest.len(),
+            }
+            base64_url_decode(rest[0..end]).unwrap()
+        }
+        Option.None => List<u8>.new(),
+    }
+}
+
+// ----- names, compression, and wire bytes -------------------------------------------------------------------------
+
+test "names parse format compare and escape" {
+    let a = DnsName.parse("Example.COM.").unwrap()
+    let b = DnsName.parse("example.com").unwrap()
+    assert_eq(a, b)?
+    assert_eq(a.to_text().as_str(), "Example.COM")?
+    assert_eq(DnsName.root().to_text().as_str(), ".")?
+    assert(DnsName.root().is_root())?
+    assert_eq(DnsName.parse("www.example.com").unwrap().label_count(), 3)?
+    assert_eq(DnsName.parse("www.example.com").unwrap().wire_len(), 17)?
+    assert(DnsName.parse("www.example.com").unwrap().is_subdomain_of(&b))?
+    assert(!b.is_subdomain_of(&DnsName.parse("www.example.com").unwrap()))?
+
+    // Escaped dot and byte escapes.
+    let escaped = DnsName.parse("a\\.b.example").unwrap()
+    assert_eq(escaped.label_count(), 2)?
+    assert_eq(escaped.to_text().as_str(), "a\\.b.example")?
+    let binary = DnsName.parse("\\000\\255.example").unwrap()
+    assert_eq(binary.to_text().as_str(), "\\000\\255.example")?
+    assert_eq(binary.wire_len(), 2 + 1 + 7 + 1 + 1)?
+
+    // Rejections.
+    assert(DnsName.parse("").is_err())?
+    assert(DnsName.parse("a..b").is_err())?
+    assert(DnsName.parse(".a").is_err())?
+    assert(DnsName.parse("a\\").is_err())?
+    assert(DnsName.parse("a\\999").is_err())?
+    let long_label = DnsName.parse(format("{}.com", "a".repeat(64)).as_str())
+    assert(long_label.is_err())?
+    let long_name = DnsName.parse(
+        format(
+            "{}.{}.{}.{}.com",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(63),
+        ).as_str(),
+    )
+    assert(long_name.is_err())?
+
+    let labels = List<String>.from(["www".to_string(), "example".to_string(), "com".to_string()])
+    assert_eq(DnsName.from_labels(&labels).unwrap(), DnsName.parse("www.example.com").unwrap())?
+    let suffix = DnsName.parse("example.com").unwrap()
+    assert_eq(DnsName.parse("host").unwrap().with_suffix(&suffix).to_text().as_str(), "host.example.com")?
+    assert_eq(format("{}", b).as_str(), "example.com")?
+}
+
+test "query known answer and compression round trip" {
+    let query = DnsMessage.query(0x1234, DnsName.parse("example.com").unwrap(), RecordType.A)
+    let wire = query.encode().unwrap()
+    assert_eq(hex_encode(wire.as_slice()).as_str(), "123401000001000000000000076578616d706c6503636f6d0000010001")?
+    assert_eq(DnsMessage.decode(wire.as_slice()).unwrap(), query)?
+    assert_eq(query.encode_uncompressed().unwrap(), wire)?
+
+    // A response with two names sharing example.com, compressed by the second record.
+    let mut msg = DnsMessage.query(0xabcd, DnsName.parse("www.example.com").unwrap(), RecordType.A)
+    msg.set_response(true)
+    msg.set_recursion_available(true)
+    msg.answers.push(
+        DnsRecord {
+            name: DnsName.parse("www.example.com").unwrap(),
+            rtype: RecordType.Cname,
+            class: RecordClass.In,
+            ttl: 120,
+            data: RData.Cname(DnsName.parse("host.example.com").unwrap()),
+        },
+    )
+    msg.answers.push(
+        DnsRecord {
+            name: DnsName.parse("host.example.com").unwrap(),
+            rtype: RecordType.A,
+            class: RecordClass.In,
+            ttl: 60,
+            data: RData.A(Ipv4Addr.new(192, 0, 2, 5)),
+        },
+    )
+    let compressed = msg.encode().unwrap()
+    let plain = msg.encode_uncompressed().unwrap()
+    assert(compressed.len() < plain.len())?
+    let mut saw_pointer = false
+    for byte in compressed.iter() {
+        if (byte & 0xc0) == 0xc0 {
+            saw_pointer = true
+        }
+    }
+    assert(saw_pointer)?
+    assert_eq(DnsMessage.decode(compressed.as_slice()).unwrap(), msg)?
+    assert_eq(DnsMessage.decode(plain.as_slice()).unwrap(), msg)?
+
+    // A compression pointer inside RDATA decodes to the full name.
+    let mut manual = List<u8>.new()
+    manual.extend_from_slice(bytes_of_hex("000181800001000100000000").as_slice())
+    manual.extend_from_slice(bytes_of_hex("076578616d706c6503636f6d0000010001").as_slice())
+    manual.extend_from_slice(bytes_of_hex("c00c000100010000003c0004c0000201").as_slice())
+    let decoded = DnsMessage.decode(manual.as_slice()).unwrap()
+    assert(decoded.is_response())?
+    assert(decoded.recursion_available())?
+    assert_eq(decoded.answers.len(), 1)?
+    assert_eq(decoded.answers[0].name, DnsName.parse("example.com").unwrap())?
+    let answer_data = decoded.answers[0].data.clone()
+    match answer_data {
+        RData.A(addr) => check_eq(&addr, &Ipv4Addr.new(192, 0, 2, 1)),
+        _ => check(false),
+    }
+}
+
+test "malformed wire messages are rejected" {
+    // Shorter than the header.
+    assert(DnsMessage.decode(bytes_of_hex("0000").as_slice()).is_err())?
+    // A pointer loop in the question name.
+    assert(DnsMessage.decode(bytes_of_hex("000000000001000000000000c00c00010001").as_slice()).is_err())?
+    // A pointer past the end.
+    assert(DnsMessage.decode(bytes_of_hex("000000000001000000000000c0ff00010001").as_slice()).is_err())?
+    // A label running past the message.
+    assert(DnsMessage.decode(bytes_of_hex("000000000001000000000000076578").as_slice()).is_err())?
+    // An extended label type.
+    assert(DnsMessage.decode(bytes_of_hex("0000000000010000000000004162").as_slice()).is_err())?
+    // Trailing bytes after a complete question.
+    assert(DnsMessage.decode(bytes_of_hex("000000000001000000000000000001000100").as_slice()).is_err())?
+    // RDATA shorter than A requires.
+    assert(DnsMessage.decode(bytes_of_hex("00008180000100010000000000000100010000003c0003c00002").as_slice()).is_err())?
+    // RDATA longer than the message.
+    assert(DnsMessage.decode(bytes_of_hex("00008180000100010000000000000100010000003c00ff").as_slice()).is_err())?
+    // Name ending somewhere other than the root.
+    assert(
+        DnsMessage.decode(bytes_of_hex("000081800000000100000000c00c000100010000003c0004c0000201").as_slice()).is_err(),
+    )?
+}
+
+test "all record types round trip" {
+    let name = DnsName.parse("example.com").unwrap()
+    let mut msg = DnsMessage.query(0x0042, name, RecordType.Any)
+    msg.set_response(true)
+    let svcb_params = List<SvcParam>.from(
+        [
+            SvcParam { key: 1, value: List.from([104, 50, 0]) },
+            SvcParam { key: 4, value: List.from([192, 0, 2, 10, 192, 0, 2, 11]) },
+        ],
+    )
+    let records = List<DnsRecord>.from(
+        [
+            DnsRecord {
+                name: DnsName.parse("a.example.com").unwrap(),
+                rtype: RecordType.A,
+                class: RecordClass.In,
+                ttl: 300,
+                data: RData.A(Ipv4Addr.new(192, 0, 2, 1)),
+            },
+            DnsRecord {
+                name: DnsName.parse("aaaa.example.com").unwrap(),
+                rtype: RecordType.Aaaa,
+                class: RecordClass.In,
+                ttl: 300,
+                data: RData.Aaaa(Ipv6Addr.parse("2001:db8::1").unwrap()),
+            },
+            DnsRecord {
+                name: DnsName.parse("example.com").unwrap(),
+                rtype: RecordType.Ns,
+                class: RecordClass.In,
+                ttl: 3600,
+                data: RData.Ns(DnsName.parse("ns1.example.com").unwrap()),
+            },
+            DnsRecord {
+                name: DnsName.parse("www.example.com").unwrap(),
+                rtype: RecordType.Cname,
+                class: RecordClass.In,
+                ttl: 60,
+                data: RData.Cname(DnsName.parse("example.com").unwrap()),
+            },
+            DnsRecord {
+                name: DnsName.parse("1.2.0.192.in-addr.arpa").unwrap(),
+                rtype: RecordType.Ptr,
+                class: RecordClass.In,
+                ttl: 600,
+                data: RData.Ptr(DnsName.parse("host.example.com").unwrap()),
+            },
+            DnsRecord {
+                name: DnsName.parse("example.com").unwrap(),
+                rtype: RecordType.Mx,
+                class: RecordClass.In,
+                ttl: 300,
+                data: RData.Mx { preference: 10, exchange: DnsName.parse("mail.example.com").unwrap() },
+            },
+            DnsRecord {
+                name: DnsName.parse("example.com").unwrap(),
+                rtype: RecordType.Txt,
+                class: RecordClass.In,
+                ttl: 30,
+                data: RData.Txt(
+                    List.from(
+                        [
+                            String.from("v=spf1 include:_spf.example.com ~all").to_utf8(),
+                            String.from("part two").to_utf8(),
+                        ],
+                    ),
+                ),
+            },
+            DnsRecord {
+                name: DnsName.parse("_http._tcp.example.com").unwrap(),
+                rtype: RecordType.Srv,
+                class: RecordClass.In,
+                ttl: 120,
+                data: RData.Srv {
+                    priority: 10,
+                    weight: 5,
+                    port: 8080,
+                    target: DnsName.parse("web.example.com").unwrap(),
+                },
+            },
+            DnsRecord {
+                name: DnsName.parse("example.com").unwrap(),
+                rtype: RecordType.Soa,
+                class: RecordClass.In,
+                ttl: 900,
+                data: RData.Soa {
+                    mname: DnsName.parse("ns1.example.com").unwrap(),
+                    rname: DnsName.parse("hostmaster.example.com").unwrap(),
+                    serial: 2026121701,
+                    refresh: 7200,
+                    retry: 3600,
+                    expire: 1209600,
+                    minimum: 300,
+                },
+            },
+            DnsRecord {
+                name: DnsName.parse("example.com").unwrap(),
+                rtype: RecordType.Caa,
+                class: RecordClass.In,
+                ttl: 3600,
+                data: RData.Caa { flags: 0, tag: "issue".to_string(), value: "letsencrypt.org".to_string() },
+            },
+            DnsRecord {
+                name: DnsName.parse("example.com").unwrap(),
+                rtype: RecordType.Svcb,
+                class: RecordClass.In,
+                ttl: 300,
+                data: RData.Svcb(
+                    SvcbRecord {
+                        priority: 1,
+                        target: DnsName.parse("svc.example.com").unwrap(),
+                        params: svcb_params,
+                    },
+                ),
+            },
+            DnsRecord {
+                name: DnsName.parse("example.com").unwrap(),
+                rtype: RecordType.Https,
+                class: RecordClass.In,
+                ttl: 300,
+                data: RData.Https(
+                    SvcbRecord {
+                        priority: 0,
+                        target: DnsName.parse("svc.example.com").unwrap(),
+                        params: List<SvcParam>.new(),
+                    },
+                ),
+            },
+            DnsRecord {
+                name: DnsName.parse("example.com").unwrap(),
+                rtype: RecordType.Unknown(65280),
+                class: RecordClass.In,
+                ttl: 10,
+                data: RData.Unknown(List.from([1, 2, 3, 4])),
+            },
+        ],
+    )
+    for r in records.iter() {
+        msg.answers.push(r.clone())
+    }
+    let wire = msg.encode().unwrap()
+    let decoded = DnsMessage.decode(wire.as_slice()).unwrap()
+    assert_eq(decoded, msg)?
+    let plain = msg.encode_uncompressed().unwrap()
+    assert_eq(DnsMessage.decode(plain.as_slice()).unwrap(), msg)?
+    assert_eq(decoded.answers.len(), 13)?
+    assert_eq(RecordType.from_u16(65), RecordType.Https)?
+    assert_eq(RecordType.Unknown(65000).to_text().as_str(), "TYPE65000")?
+    assert_eq(RecordClass.from_u16(1), RecordClass.In)?
+    assert_eq(RCode.from_u16(3).to_text().as_str(), "NXDOMAIN")?
+    assert_eq(RecordType.Mx.to_u16(), 15)?
+    assert_eq(RecordType.A.to_text().as_str(), "A")?
+}
+
+// ----- addresses and Happy Eyeballs -------------------------------------------------------------------------------
+
+test "addresses render parse and happy eyeballs" {
+    assert_eq(Ipv4Addr.parse("192.0.2.1").unwrap().to_u32(), Ipv4Addr.new(192, 0, 2, 1).to_u32())?
+    assert(Ipv4Addr.parse("192.0.2").is_none())?
+    assert(Ipv4Addr.parse("192.0.2.256").is_none())?
+    assert_eq(Ipv6Addr.parse("::").unwrap().to_text().as_str(), "::")?
+    assert_eq(Ipv6Addr.parse("::1").unwrap().to_text().as_str(), "::1")?
+    assert_eq(Ipv6Addr.parse("2001:0db8:0000:0000:0000:0000:0000:0001").unwrap().to_text().as_str(), "2001:db8::1")?
+    assert_eq(Ipv6Addr.parse("2001:db8:0:0:1:0:0:1").unwrap().to_text().as_str(), "2001:db8::1:0:0:1")?
+    assert_eq(Ipv6Addr.parse("::ffff:192.0.2.1").unwrap().to_text().as_str(), "::ffff:c000:201")?
+    assert(Ipv6Addr.parse("2001:db8::1::2").is_none())?
+    assert(Ipv6Addr.parse("1:2:3:4:5:6:7:8:9").is_none())?
+
+    let v4a = IpAddr.V4(Ipv4Addr.new(192, 0, 2, 1))
+    let v4b = IpAddr.V4(Ipv4Addr.new(192, 0, 2, 2))
+    let v6a = IpAddr.V6(Ipv6Addr.parse("2001:db8::1").unwrap())
+    let v6b = IpAddr.V6(Ipv6Addr.parse("2001:db8::2").unwrap())
+    let ordered = happy_eyeballs_order(&List.from([v6a, v6b, v4a, v4b]))
+    assert_eq(ordered[0], v6a)?
+    assert_eq(ordered[1], v4a)?
+    assert_eq(ordered[2], v6b)?
+    assert_eq(ordered[3], v4b)?
+    let ordered4 = happy_eyeballs_order(&List.from([v4a, v4b, v6a]))
+    assert_eq(ordered4[0], v4a)?
+    assert_eq(ordered4[1], v6a)?
+    assert_eq(ordered4[2], v4b)?
+    assert_eq(v4a.to_text().as_str(), "192.0.2.1")?
+    assert(v6a.is_v6())?
+    assert(v4a.is_v4())?
+    assert_eq(reverse_name(&v4a).to_text().as_str(), "1.2.0.192.in-addr.arpa")?
+    let rev6 = reverse_name(&v6a).to_text()
+    assert(rev6.ends_with("ip6.arpa"))?
+    assert(rev6.starts_with("1.0."))?
+    assert(rev6.contains("8.b.d.0.1.0.0.2."))?
+}
+
+// ----- configuration ---------------------------------------------------------------------------------------------
+
+test "resolv conf parsing and files" {
+    let text = "# primary\nnameserver 192.0.2.53\nnameserver 192.0.2.54 ; backup\nnameserver not-an-ip\ndomain first.test\nsearch one.test two.test # trailing\noptions ndots:3 timeout:2 attempts:4 rotate use-vc unknown\nsortlist 192.0.2.0\n"
+    let config = ResolverConfig.parse(text)
+    assert_eq(config.nameservers.len(), 2)?
+    assert_eq(config.nameservers[0].host.as_str(), "192.0.2.53")?
+    assert_eq(config.nameservers[1].host.as_str(), "192.0.2.54")?
+    assert_eq(config.search.len(), 2)?
+    assert_eq(config.search[0].as_str(), "one.test")?
+    assert_eq(config.search[1].as_str(), "two.test")?
+    assert_eq(config.ndots, 3)?
+    assert_eq(config.timeout.as_secs(), 2)?
+    assert_eq(config.attempts, 4)?
+    assert(config.rotate)?
+    assert(config.use_vc)?
+
+    let domain_only = ResolverConfig.parse("domain example.test\n")
+    assert_eq(domain_only.search.len(), 1)?
+    assert_eq(domain_only.nameservers[0].host.as_str(), "127.0.0.1")?
+    assert(domain_only.nameservers[0].port == 53)?
+
+    let server = ServerAddr.parse("[2001:db8::1]:853").unwrap()
+    assert_eq(server.host.as_str(), "2001:db8::1")?
+    assert_eq(server.port, 853)?
+    assert_eq(server.to_text().as_str(), "[2001:db8::1]:853")?
+    assert(ServerAddr.parse("").is_err())?
+    assert(ServerAddr.parse("1.2.3.4:notaport").is_err())?
+
+    fs.write("custom.conf", "nameserver 198.51.100.53\noptions timeout:1\n".as_bytes()).unwrap()
+    let loaded = ResolverConfig.from_file("custom.conf").unwrap()
+    assert_eq(loaded.nameservers[0].host.as_str(), "198.51.100.53")?
+    assert_eq(loaded.timeout.as_secs(), 1)?
+    assert_eq(ResolverConfig.system().nameservers.len() > 0, true)?
+}
+
+// ----- TTL cache -------------------------------------------------------------------------------------------------
+
+priv fn example_a_message(ttl1: u32, ttl2: u32): DnsMessage {
+    let question = DnsQuestion.new(DnsName.parse("cache.example").unwrap(), RecordType.A)
+    let mut msg = DnsMessage.query(1, question.name.clone(), RecordType.A)
+    msg.answers.push(
+        DnsRecord {
+            name: question.name.clone(),
+            rtype: RecordType.A,
+            class: RecordClass.In,
+            ttl: ttl1,
+            data: RData.A(Ipv4Addr.new(192, 0, 2, 1)),
+        },
+    )
+    msg.answers.push(
+        DnsRecord {
+            name: question.name.clone(),
+            rtype: RecordType.A,
+            class: RecordClass.In,
+            ttl: ttl2,
+            data: RData.A(Ipv4Addr.new(192, 0, 2, 2)),
+        },
+    )
+    msg
+}
+
+test "cache decrements ttl expires and evicts" {
+    let t0 = Instant.from_start(Duration.zero())
+    let t5 = Instant.from_start(Duration.from_secs(5))
+    let t10 = Instant.from_start(Duration.from_secs(10))
+    let _t20 = Instant.from_start(Duration.from_secs(20))
+    let question = DnsQuestion.new(DnsName.parse("cache.example").unwrap(), RecordType.A)
+    let msg = example_a_message(10, 30)
+    let mut cache = Cache.new(16)
+    assert(cache.insert(&question, &msg, t0))?
+    assert_eq(cache.len(), 1)?
+    assert(cache.get(&question, t5).unwrap().answers[0].ttl == 5)?
+    assert(cache.get(&question, t5).unwrap().answers[1].ttl == 25)?
+    assert(cache.get(&question, t10).is_none())?
+    assert_eq(cache.len(), 0)?
+
+    // Zero TTL is not cached; empty messages are not cached.
+    assert(!cache.insert(&question, &example_a_message(0, 30), t0))?
+    assert(!cache.insert(&question, &DnsMessage.query(1, question.name.clone(), RecordType.A), t0))?
+
+    // The smallest max_entries evicts the entry that expires first.
+    let mut small = Cache.new(2)
+    let q1 = DnsQuestion.new(DnsName.parse("one.example").unwrap(), RecordType.A)
+    let q2 = DnsQuestion.new(DnsName.parse("two.example").unwrap(), RecordType.A)
+    let q3 = DnsQuestion.new(DnsName.parse("three.example").unwrap(), RecordType.A)
+    let m1 = DnsMessage.query(1, q1.name.clone(), RecordType.A)
+    let mut m1v = m1
+    m1v.answers.push(
+        DnsRecord {
+            name: q1.name.clone(),
+            rtype: RecordType.A,
+            class: RecordClass.In,
+            ttl: 5,
+            data: RData.A(Ipv4Addr.new(192, 0, 2, 1)),
+        },
+    )
+    let mut m2v = DnsMessage.query(2, q2.name.clone(), RecordType.A)
+    m2v.answers.push(
+        DnsRecord {
+            name: q2.name.clone(),
+            rtype: RecordType.A,
+            class: RecordClass.In,
+            ttl: 60,
+            data: RData.A(Ipv4Addr.new(192, 0, 2, 2)),
+        },
+    )
+    let mut m3v = DnsMessage.query(3, q3.name.clone(), RecordType.A)
+    m3v.answers.push(
+        DnsRecord {
+            name: q3.name.clone(),
+            rtype: RecordType.A,
+            class: RecordClass.In,
+            ttl: 30,
+            data: RData.A(Ipv4Addr.new(192, 0, 2, 3)),
+        },
+    )
+    assert(small.insert(&q1, &m1v, t0))?
+    assert(small.insert(&q2, &m2v, t0))?
+    assert(small.insert(&q3, &m3v, t0))?
+    assert_eq(small.len(), 2)?
+    assert(small.get(&q1, t0).is_none())?
+    assert(small.get(&q2, t0).is_some())?
+    assert(small.get(&q3, t0).is_some())?
+    let t30 = Instant.from_start(Duration.from_secs(30))
+    assert_eq(small.remove_expired(t30), 1)?
+    assert_eq(small.len(), 1)?
+    small.clear()
+    assert_eq(small.len(), 0)?
+}
+
+// ----- in-process networking -------------------------------------------------------------------------------------
+
+test "resolver udp query retries and caches" {
+    let mut socket = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let port = socket.local_addr().unwrap().port()
+    let mut config = ResolverConfig.new()
+    config.nameservers.push(ServerAddr.new("127.0.0.1", port))
+    config.timeout = Duration.from_millis(150)
+    config.attempts = 2
+    let resolver = Resolver.new(config)
+    let name = DnsName.parse("udp.example").unwrap()
+
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut buf = List<u8>.new()
+            let _ = socket.recv_from(&mut buf, 4096).unwrap()
+            // Drop the first attempt, then answer the retry.
+            let mut buf2 = List<u8>.new()
+            let (_, from2) = socket.recv_from(&mut buf2, 4096).unwrap()
+            let query = DnsMessage.decode(buf2.as_slice()).unwrap()
+            let response = response_for(&query, Ipv4Addr.new(192, 0, 2, 7), 60)
+            let wire = response.encode().unwrap()
+            let target = from2.to_text()
+            let _ = socket.send_to(wire.as_slice(), target.as_str()).unwrap()
+        })
+        let first = resolver.lookup_a(&name).unwrap()
+        check_eq(&first.len(), &1)
+        check_eq(&first[0], &Ipv4Addr.new(192, 0, 2, 7))
+        // The second lookup comes from the TTL cache; the server has finished.
+        let second = resolver.lookup_a(&name).unwrap()
+        check_eq(&second[0], &Ipv4Addr.new(192, 0, 2, 7))
+        check_eq(&resolver.cache_len(), &1)
+        resolver.clear_cache()
+        check_eq(&resolver.cache_len(), &0)
+    })
+}
+
+test "resolver falls back to tcp on truncation" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let mut socket = UdpSocket.bind(format("127.0.0.1:{}", port).as_str()).unwrap()
+    let mut config = ResolverConfig.new()
+    config.nameservers.push(ServerAddr.new("127.0.0.1", port))
+    config.timeout = Duration.from_millis(500)
+    config.attempts = 1
+    let resolver = Resolver.new(config)
+    let name = DnsName.parse("tcp.example").unwrap()
+
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut buf = List<u8>.new()
+            let (_, from) = socket.recv_from(&mut buf, 4096).unwrap()
+            let query = DnsMessage.decode(buf.as_slice()).unwrap()
+            let mut truncated = DnsMessage {
+                id: query.id,
+                flags: 0x8380,
+                questions: query.questions.clone(),
+                answers: List<DnsRecord>.new(),
+                authority: List<DnsRecord>.new(),
+                additional: List<DnsRecord>.new(),
+            }
+            truncated.set_truncated(true)
+            let wire = truncated.encode().unwrap()
+            let target = from.to_text()
+            let _ = socket.send_to(wire.as_slice(), target.as_str()).unwrap()
+
+            let (mut tcp, _) = listener.accept().unwrap()
+            let mut header = List<u8>.new()
+            tcp.read_exact(&mut header, 2).unwrap()
+            let length = ((header[0] as usize) << 8) | (header[1] as usize)
+            let mut body = List<u8>.new()
+            tcp.read_exact(&mut body, length).unwrap()
+            let query2 = DnsMessage.decode(body.as_slice()).unwrap()
+            let response = response_for(&query2, Ipv4Addr.new(198, 51, 100, 9), 90)
+            let answer = formatted_wire(response.encode().unwrap().as_slice())
+            tcp.write_all(answer.as_slice()).unwrap()
+            let _ = tcp.close()
+        })
+        let found = resolver.lookup_a(&name).unwrap()
+        check_eq(&found.len(), &1)
+        check_eq(&found[0], &Ipv4Addr.new(198, 51, 100, 9))
+    })
+}
+
+priv fn formatted_wire(wire: [u8]): List<u8> {
+    framed(wire)
+}
+
+test "resolver reports timeout on a silent server" {
+    let mut socket = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let port = socket.local_addr().unwrap().port()
+    let mut config = ResolverConfig.new()
+    config.nameservers.push(ServerAddr.new("127.0.0.1", port))
+    config.timeout = Duration.from_millis(40)
+    config.attempts = 1
+    let resolver = Resolver.new(config)
+    let name = DnsName.parse("silent.example").unwrap()
+
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut buf = List<u8>.new()
+            let _ = socket.recv_from(&mut buf, 4096)
+        })
+        match resolver.lookup_a(&name) {
+            Result.Ok(_) => check(false),
+            Result.Err(e) => check(e.is_timeout()),
+        }
+    })
+}
+
+test "dns over tls in process" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let mut config = ResolverConfig.new()
+    config.nameservers.push(ServerAddr.new("127.0.0.1", port))
+    config.timeout = Duration.from_secs(3)
+    config.attempts = 1
+    let mut resolver = Resolver.new(config)
+    resolver.insecure_skip_verify().unwrap()
+    resolver.transport = Transport.Tls { server_name: "localhost".to_string(), port: port }
+    let name = DnsName.parse("dot.example").unwrap()
+
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut stream = tls_accept(&listener)
+            let header = tls_read_exact(&mut stream, 2)
+            let length = ((header[0] as usize) << 8) | (header[1] as usize)
+            let body = tls_read_exact(&mut stream, length)
+            let query = DnsMessage.decode(body.as_slice()).unwrap()
+            let response = response_for(&query, Ipv4Addr.new(203, 0, 113, 5), 45)
+            let wire = response.encode().unwrap()
+            let frame = framed(wire.as_slice())
+            tls_send(&mut stream, frame.as_slice())
+            let _ = stream.close()
+        })
+        let found = resolver.lookup_a(&name).unwrap()
+        check_eq(&found.len(), &1)
+        check_eq(&found[0], &Ipv4Addr.new(203, 0, 113, 5))
+        check(resolver.cache_len() == 1)
+    })
+}
+
+test "dns over https get and post in process" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let url = format("https://127.0.0.1:{}/dns-query", port)
+    let name = DnsName.parse("doh.example").unwrap()
+
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut handled: usize = 0
+            while handled < 2 {
+                let mut stream = tls_accept(&listener)
+                let (method, target, body) = read_http_request(&mut stream)
+                let wire = doh_query_from_request(method.as_str(), target.as_str(), body)
+                write_doh_response(&mut stream, wire.as_slice())
+                handled = handled + 1
+            }
+        })
+        let mut config = ResolverConfig.new()
+        config.timeout = Duration.from_secs(3)
+        config.attempts = 1
+        let mut getter = Resolver.new(config.clone())
+        getter.insecure_skip_verify().unwrap()
+        getter.transport = Transport.doh(url.as_str())
+        let got = getter.lookup_a(&name).unwrap()
+        check_eq(&got[0], &Ipv4Addr.new(203, 0, 113, 77))
+
+        let mut poster = Resolver.new(config)
+        poster.insecure_skip_verify().unwrap()
+        poster.transport = Transport.doh_post(url.as_str())
+        let posted = poster.lookup_a(&name).unwrap()
+        check_eq(&posted[0], &Ipv4Addr.new(203, 0, 113, 77))
+    })
+}
+
+test "resolver trust builds a verified client configuration" {
+    let mut resolver = Resolver.new(ResolverConfig.new())
+    let mut store = TrustStore.empty()
+    store.add_pem(CERT_PEM).unwrap()
+    resolver.trust(&store).unwrap()
+    assert_eq(resolver.cache_len(), 0)?
+    assert_eq(Transport.dot("dns.example"), Transport.Tls { server_name: "dns.example".to_string(), port: 853 })?
+}
+
+test "error helpers" {
+    let timeout = DnsError.Timeout { server: "127.0.0.1:53".to_string(), attempts: 2 }
+    assert(timeout.is_timeout())?
+    assert(!DnsError.NoNameservers.is_timeout())?
+    assert(format("{}", DnsError.NoNameservers).contains("no DNS nameservers"))?
+}

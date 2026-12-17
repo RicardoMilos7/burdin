@@ -8,6 +8,9 @@ reduction order, and the aggregate ABI are defined by
 [`spec/simd.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/simd.md).
 See the [SIMD guide](/guide/simd/) for examples.
 
+The DNS package's wire format, record codec, resolver configuration, cache, transports, and Happy Eyeballs ordering are
+defined by [`spec/dns.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/dns.md).
+
 The guide explains Carrot with examples. The exact rules are in the repository, and they are the final word. The
 conformance tests are the most precise statement of behavior, and the specification files explain each area in prose with
 rule numbers.

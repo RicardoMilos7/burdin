@@ -70,6 +70,7 @@ use checks8.{
     check_charset,
     check_checksum,
     check_console,
+    check_dns,
     check_graphics,
     check_grpc,
     check_http2,
@@ -195,6 +196,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_semver" {
         return check_semver(args)
+    }
+    if name == "check_dns" {
+        return check_dns(args)
     }
     if name == "check_jwt" {
         return check_jwt(args)
@@ -443,6 +447,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
         )
         println("check_simd                      portable vectors: oracle, interpreter, six targets, examples (#1343)")
         println("check_semver                    semver package: versions, precedence, requirements, `||` (#575)")
+        println(
+            "check_dns                       dns package: codec, resolv.conf, cache, DoT/DoH, Happy Eyeballs (#552)",
+        )
         println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
         println("check_oauth                     oauth package: OAuth 2.0, PKCE, OIDC, loopback listener (#557)")
         println(

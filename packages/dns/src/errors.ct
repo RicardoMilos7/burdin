@@ -1,0 +1,60 @@
+// Errors returned by the DNS codec, resolver configuration, cache, and resolver (issue #552; spec/dns.md).
+
+/// Every failure a DNS operation reports. A parsing, transport, or protocol failure is a value, never a panic.
+///
+/// ```carrot
+/// # use dns.{DnsError}
+/// let e = DnsError.Name("empty label".to_string())
+/// assert(format("{}", e).contains("invalid DNS name"))
+/// ```
+error enum DnsError : Clone, Debug {
+    /// A domain name is not valid text: an empty label, a label longer than 63 bytes, a name longer than 255 wire
+    /// bytes, or a bad escape.
+    Name(String) "invalid DNS name: {0}",
+    /// A wire message is malformed at `offset`.
+    Wire { offset: usize, reason: String } "malformed DNS message at byte {offset}: {reason}",
+    /// An encoded message or record does not fit the DNS size limits.
+    TooLarge { size: usize } "DNS message or record is too large ({size} bytes)",
+    /// A DNS server returned a response with a non-zero RCODE.
+    Rcode { code: u16, name: String } "DNS server returned {name} (RCODE {code})",
+    /// A lookup succeeded with no records of the requested type.
+    NoRecords { name: String, rtype: String } "no {rtype} records for {name}",
+    /// A resolver has no nameserver configured.
+    NoNameservers "no DNS nameservers configured",
+    /// Every attempt to query the server timed out.
+    Timeout { server: String, attempts: u32 } "DNS query to {server} timed out after {attempts} attempts",
+    /// A socket operation failed.
+    Io { op: String, server: String, reason: String } "I/O error while {op} the DNS server {server}: {reason}",
+    /// A DNS over TLS connection or exchange failed.
+    Tls { server: String, reason: String } "TLS error with the DNS server {server}: {reason}",
+    /// A DNS over HTTPS request failed.
+    Http { url: String, reason: String } "DNS over HTTPS request to {url} failed: {reason}",
+    /// A DNS over HTTPS server returned a status other than 200.
+    HttpStatus { url: String, status: u16 } "DNS over HTTPS server {url} returned HTTP status {status}",
+    /// A UDP response was truncated and the TCP fallback failed.
+    Truncated "the DNS response is truncated and TCP fallback failed",
+    /// A response carried a different transaction ID than the query.
+    WrongId { expected: u16, got: u16 } "DNS response ID mismatch: expected {expected}, got {got}",
+    /// A response was not marked as a response.
+    NotResponse "the DNS packet is a query, not a response",
+}
+
+DnsError {
+    /// Whether this error is a timeout: a DNS attempt timed out, or a transport reported a timed-out I/O operation.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsError}
+    /// assert(DnsError.Timeout { server: "127.0.0.1:53".to_string(), attempts: 2 }.is_timeout())
+    /// assert(!DnsError.NoNameservers.is_timeout())
+    /// ```
+    fn is_timeout(&self): bool {
+        match *self {
+            DnsError.Timeout { server: _, attempts: _ } => true,
+            DnsError.Io { op: _, server: _, reason } => reason == "timed out",
+            DnsError.Tls { server: _, reason } => reason == "timed out",
+            DnsError.Http { url: _, reason } => reason == "timed out",
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+}

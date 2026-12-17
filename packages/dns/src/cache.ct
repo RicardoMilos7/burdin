@@ -1,0 +1,256 @@
+// A TTL-respecting resolver cache (issue #552; spec/dns.md, DNS9).
+
+use std.time.{Duration, Instant}
+
+use message.{DnsMessage, DnsQuestion, DnsRecord, RecordClass, RecordType}
+use name.DnsName
+
+/// The lookup key of one question.
+priv struct QueryKey : Clone, Eq, Hash {
+    name: DnsName,
+    rtype: RecordType,
+    class: RecordClass,
+}
+
+priv struct CacheEntry : Clone {
+    message: DnsMessage,
+    stored: Instant,
+    ttl: u32,
+    expires: Instant,
+}
+
+/// A cache of complete DNS responses keyed by question. A record's time to live counts down with the caller's clock,
+/// and an expired entry is never returned. An entry expires when the smallest TTL in any of its records does.
+///
+/// ```carrot
+/// # use dns.{Cache, DnsMessage, DnsName, DnsQuestion, DnsRecord, RData, Ipv4Addr, RecordClass, RecordType}
+/// # use std.time.Instant
+/// let now = Instant.from_start(Duration.from_secs(100))
+/// let question = DnsQuestion.new(DnsName.parse("example.com").unwrap(), RecordType.A)
+/// let mut message = DnsMessage.query(1, question.name.clone(), question.rtype)
+/// message.answers.push(DnsRecord {
+///     name: question.name.clone(), rtype: RecordType.A, class: RecordClass.In, ttl: 60,
+///     data: RData.A(Ipv4Addr.new(192, 0, 2, 1)),
+/// })
+/// let mut cache = Cache.new(16)
+/// cache.insert(&question, &message, now)
+/// assert_eq(cache.len(), 1)
+/// ```
+struct Cache {
+    priv entries: Map<QueryKey, CacheEntry>,
+    priv max_entries: usize,
+}
+
+priv fn key_of(question: &DnsQuestion): QueryKey {
+    QueryKey { name: question.name.clone(), rtype: question.rtype, class: question.class }
+}
+
+/// The smallest TTL among the records in `message`, or `None` when it has no records.
+priv fn minimum_ttl(message: &DnsMessage): Option<u32> {
+    let mut seen = false
+    let mut min_ttl: u32 = 0
+    for r in message.answers.iter() {
+        if !seen || r.ttl < min_ttl {
+            min_ttl = r.ttl
+            seen = true
+        }
+    }
+    for r in message.authority.iter() {
+        if !seen || r.ttl < min_ttl {
+            min_ttl = r.ttl
+            seen = true
+        }
+    }
+    for r in message.additional.iter() {
+        if !seen || r.ttl < min_ttl {
+            min_ttl = r.ttl
+            seen = true
+        }
+    }
+    if seen {
+        Option.Some(min_ttl)
+    } else {
+        Option.None
+    }
+}
+
+priv fn age_records(records: &mut List<DnsRecord>, elapsed: u32) {
+    let mut i: usize = 0
+    while i < records.len() {
+        let ttl = records[i].ttl
+        records[i].ttl = if ttl > elapsed { ttl - elapsed } else { 0 }
+        i = i + 1
+    }
+}
+
+priv fn oldest_key(entries: &Map<QueryKey, CacheEntry>): Option<QueryKey> {
+    let mut victim: Option<QueryKey> = Option.None
+    let mut victim_expires: Option<Instant> = Option.None
+    for (k, v) in entries.iter() {
+        let earlier = match victim_expires {
+            Option.Some(current) => v.expires < current,
+            Option.None => true,
+        }
+        if earlier {
+            victim = Option.Some((*k).clone())
+            victim_expires = Option.Some(v.expires)
+        }
+    }
+    victim
+}
+
+Cache {
+    /// A cache that holds at most `max_entries` responses; 0 means no limit.
+    ///
+    /// ```carrot
+    /// # use dns.Cache
+    /// assert_eq(Cache.new(32).len(), 0)
+    /// ```
+    fn new(max_entries: usize): Cache {
+        Cache { entries: Map<QueryKey, CacheEntry>.new(), max_entries: max_entries }
+    }
+
+    /// How many responses are cached, including ones whose TTL has run out but have not been pruned yet.
+    ///
+    /// ```carrot
+    /// # use dns.Cache
+    /// let mut cache = Cache.new(4)
+    /// cache.clear()
+    /// assert_eq(cache.len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.entries.len()
+    }
+
+    /// Drops every cached response.
+    ///
+    /// ```carrot
+    /// # use dns.Cache
+    /// let mut cache = Cache.new(4)
+    /// cache.clear()
+    /// assert_eq(cache.len(), 0)
+    /// ```
+    fn clear(&mut self) {
+        self.entries.clear()
+    }
+
+    /// Stores `message` for `question` at time `now`, if it has records with a positive TTL. Returns whether it was
+    /// stored. The entry expires after the smallest TTL in its records.
+    ///
+    /// ```carrot
+    /// # use dns.{Cache, DnsMessage, DnsName, DnsQuestion, RData, DnsRecord, Ipv4Addr, RecordClass, RecordType}
+    /// # use std.time.Instant
+    /// let now = Instant.from_start(Duration.zero())
+    /// let question = DnsQuestion.new(DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// let mut message = DnsMessage.query(1, question.name.clone(), RecordType.A)
+    /// message.answers.push(DnsRecord {
+    ///     name: question.name.clone(),
+    ///     rtype: RecordType.A,
+    ///     class: RecordClass.In,
+    ///     ttl: 30,
+    ///     data: RData.A(Ipv4Addr.new(192, 0, 2, 1)),
+    /// })
+    /// let mut cache = Cache.new(16)
+    /// assert(cache.insert(&question, &message, now))
+    /// assert_eq(cache.get(&question, now).unwrap().answers[0].ttl, 30)
+    /// ```
+    fn insert(&mut self, question: &DnsQuestion, message: &DnsMessage, now: Instant): bool {
+        let ttl = match minimum_ttl(message) {
+            Option.Some(value) => value,
+            Option.None => return false,
+        }
+        if ttl == 0 {
+            return false
+        }
+        let key = key_of(question)
+        let already = self.entries.contains_key(&key)
+        if !already && self.max_entries > 0 && self.entries.len() >= self.max_entries {
+            let _ = self.remove_expired(now)
+            if self.entries.len() >= self.max_entries {
+                let victim = oldest_key(&self.entries)
+                match victim {
+                    Option.Some(k) => {
+                        let _ = self.entries.remove(&k)
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        let expires = match now.checked_add(Duration.from_secs(ttl as u64)) {
+            Option.Some(at) => at,
+            Option.None => now,
+        }
+        self.entries.insert(
+            key,
+            CacheEntry { message: (*message).clone(), stored: now, ttl: ttl, expires: expires },
+        )
+        true
+    }
+
+    /// Returns the cached response for `question` at time `now`, with all record TTLs reduced by the whole seconds
+    /// since it was stored. Returns `None` when there is no entry or its TTL has run out; an expired entry is removed.
+    ///
+    /// ```carrot
+    /// # use dns.{Cache, DnsMessage, DnsName, DnsQuestion, DnsRecord, RData, Ipv4Addr, RecordClass, RecordType}
+    /// # use std.time.Instant
+    /// let t0 = Instant.from_start(Duration.zero())
+    /// let t1 = Instant.from_start(Duration.from_secs(5))
+    /// let question = DnsQuestion.new(DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// let mut message = DnsMessage.query(1, question.name.clone(), RecordType.A)
+    /// message.answers.push(DnsRecord {
+    ///     name: question.name.clone(), rtype: RecordType.A, class: RecordClass.In, ttl: 10,
+    ///     data: RData.A(Ipv4Addr.new(192, 0, 2, 1)),
+    /// })
+    /// let mut cache = Cache.new(16)
+    /// cache.insert(&question, &message, t0)
+    /// assert_eq(cache.get(&question, t1).unwrap().answers[0].ttl, 5)
+    /// assert(cache.get(&question, Instant.from_start(Duration.from_secs(10))).is_none())
+    /// ```
+    fn get(&mut self, question: &DnsQuestion, now: Instant): Option<DnsMessage> {
+        let key = key_of(question)
+        let mut maybe: Option<CacheEntry> = Option.None
+        match self.entries.get(&key) {
+            Option.Some(entry) => { maybe = Option.Some((*entry).clone()) }
+            Option.None => {}
+        }
+        let entry = match maybe {
+            Option.Some(e) => e,
+            Option.None => return Option.None,
+        }
+        let elapsed = now.duration_since(entry.stored).as_secs()
+        if elapsed >= entry.ttl as u64 {
+            let _ = self.entries.remove(&key)
+            return Option.None
+        }
+        let mut message = entry.message
+        let age = elapsed as u32
+        age_records(&mut message.answers, age)
+        age_records(&mut message.authority, age)
+        age_records(&mut message.additional, age)
+        Option.Some(message)
+    }
+
+    /// Removes every entry whose TTL has run out at `now` and returns how many were removed.
+    ///
+    /// ```carrot
+    /// # use dns.Cache
+    /// # use std.time.Instant
+    /// let now = Instant.from_start(Duration.zero())
+    /// assert_eq(Cache.new(4).remove_expired(now), 0)
+    /// ```
+    fn remove_expired(&mut self, now: Instant): usize {
+        let mut dead = List<QueryKey>.new()
+        for (k, v) in self.entries.iter() {
+            if now >= v.expires {
+                dead.push((*k).clone())
+            }
+        }
+        let mut removed: usize = 0
+        for k in dead.iter() {
+            if self.entries.remove(&k).is_some() {
+                removed = removed + 1
+            }
+        }
+        removed
+    }
+}
