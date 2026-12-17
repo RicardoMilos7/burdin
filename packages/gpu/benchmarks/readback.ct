@@ -1,0 +1,45 @@
+// End-to-end queue upload, copy, submission, host mapping and validation.
+// The first trial is a warmup. See packages/gpu/README.md for the command.
+use std.env
+use std.time.Instant
+
+use gpu.{Backend, BufferUsage, Device, MapMode}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let name = if args.len() > 1 { args[1].as_str() } else { "Auto" }
+    let backend = match name {
+        "Auto" => Backend.Auto,
+        "Vulkan" => Backend.Vulkan,
+        "GL" => Backend.GL,
+        "Metal" => Backend.Metal,
+        "Dx12" => Backend.Dx12,
+        _ => panic("expected Auto, Vulkan, GL, Metal or Dx12"),
+    }
+    let device = Device.open(backend)?
+    println("adapter {:?}", device.info())
+    let queue = device.queue()?
+    let src = device.buffer(64, BufferUsage.storage())?
+    let mut dst = device.buffer(64, BufferUsage.readback())?
+    let mut elapsed = List<u64>.new()
+    for trial in 0..10 {
+        let start = Instant.now()
+        for i in 0..128 {
+            let bytes: [u32; 16] = [i as u32; 16]
+            queue.write_u32(&src, 0, bytes[0..16])?
+            let mut encoder = device.command_encoder()?
+            encoder.copy_buffer(&src, 0, &dst, 0, 64)?
+            queue.submit(encoder.finish()?)?
+            dst.map_async(MapMode.Read)?
+            assert_eq(dst.mapped_u32()[15], i as u32)
+            dst.unmap()?
+        }
+        let us = start.elapsed().as_micros()
+        if trial > 0 {
+            elapsed.push(us)
+        }
+    }
+    elapsed.sort()
+    println("median of 9, 128 x 64B round trips: {}us", elapsed[4])
+    Result.Ok(())
+}

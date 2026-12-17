@@ -93,3 +93,14 @@ rectangles submitted individually with the same four frames submitted in
 one batch each. Uploading compares 16 full 512 × 512 RGBA8 writes with 16
 strided 16 × 16 writes from the same page. This is a headless comparison of
 two ways to use the API, not a window frame rate or a GPU-only timestamp.
+
+To measure upload, submission and mapping latency rather than throughput:
+
+```sh
+carrot run packages/gpu/benchmarks/readback.ct --release -- Vulkan
+```
+
+This reports the median of nine trials after warmup. Each trial performs
+128 serial round trips of 64 bytes: upload a changing sequence number,
+copy into a readback buffer, wait for mapping, verify it and unmap. Use
+`GL`, `Metal`, `Dx12` or `Auto` for other adapters.
