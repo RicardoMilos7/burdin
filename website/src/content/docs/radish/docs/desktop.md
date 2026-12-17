@@ -162,3 +162,23 @@ a rewritten manifest can agree. Verify before signing, not after.
   environment. Staging checks binary headers, not provider authenticity,
   ABI compatibility or transitive dependencies. The result is unsigned;
   installers, signing and store submission are separate steps.
+
+
+## Keep unsaved work on close
+
+A window can opt into a close guard. Leave it unguarded for immediate closure.
+For a document, prompt only when its current revision is dirty. Use the guard's
+request and save-attempt identifiers to associate an asynchronous reply with
+the same window and revision. If a save fails or the document changes while
+saving, keep the window open rather than discarding the newer draft. A desktop
+window the OS has already destroyed cannot be reopened by the guard.
+
+Try the [Field Notes screenshot](../../#dui-screens-title), or run the native
+sample from the repository root:
+
+```shell
+carrot run packages/radish/examples/unsaved_note.ct
+```
+
+Edit the example note and request close to exercise Save, Discard, and Cancel.
+The headless tests use their own temporary files.

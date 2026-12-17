@@ -37,7 +37,7 @@ def main():
         print(f"PASS headless {name}: {actual}", flush=True)
 
     examples = ROOT / "packages" / "radish" / "examples"
-    for demo in ("multiple_windows.ct", "commands.ct", "filters.ct", "reorder.ct", "dual_search.ct", "inspector.ct", "search-effects"):
+    for demo in ("multiple_windows.ct", "commands.ct", "filters.ct", "reorder.ct", "dual_search.ct", "inspector.ct", "unsaved_note.ct", "search-effects"):
         run("test", examples / demo)
     with tempfile.TemporaryDirectory(prefix="radish-examples-") as work:
         for source in sorted(examples.glob("*.ct")):

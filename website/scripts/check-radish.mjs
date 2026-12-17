@@ -13,7 +13,7 @@ for (const path of ['docs', 'docs/migration', 'docs/testing', 'docs/full-stack',
 const carrot = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8');
 assert.match(carrot, /Explore Radish, the desktop UI framework/);
 
-const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'filters', 'reorder', 'dual-search', 'inspector'];
+const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'filters', 'reorder', 'dual-search', 'inspector', 'unsaved-note'];
 for (const name of captures) {
     assert.ok(html.includes('/radish/' + name + '.png'));
     const bytes = readFileSync(new URL('../dist/radish/' + name + '.png', import.meta.url));
