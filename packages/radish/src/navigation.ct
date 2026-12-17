@@ -246,17 +246,21 @@ ScreenStack<S> {
         }
         // Key the wrapper, not the app's root. Two equal routes with the
         // same local keys must never share retained controls or capture.
-        let mut root = stack([screen]).align_children(Align.Stretch).key(token.scope().as_str())
+        // Map just the application's subtree. The wrapper already emits
+        // visit-tagged messages; it needs no second list or event adapter.
+        let child = screen.map<ScreenMessage<M>>(|message| token.wrap(message))
+        let mut root = stack([child]).align_children(Align.Stretch)
+        root.key_name = token.scope()
         if self.can_back() {
-            root = root.on_event(|event: Input|: Option<M> {
+            root = root.on_event(|event: Input|: Option<ScreenMessage<M>> {
                 if let Input.KeyDown(Key.Left, mods) = event {
                     if mods.alt && !mods.shift && !mods.ctrl && !mods.meta {
-                        return Option.Some(back.clone())
+                        return Option.Some(token.wrap(back.clone()))
                     }
                 }
                 Option.None
             })
         }
-        root.map<ScreenMessage<M>>(|message| token.wrap(message))
+        root
     }
 }
