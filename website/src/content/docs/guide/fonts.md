@@ -100,3 +100,26 @@ string yourself. A system face can discover missing scripts on demand. For repea
 primary font and call `font.add_fallback(bytes)` on the mutable font before handing it to a cache. Select a face
 covering the whole grapheme, not only its first character. If a fallback face is taller, use the shaped run's
 ascent and descent to size that line.
+
+## Place a caret and highlight a selection
+
+Measure the full line once. Measuring every prefix separately can change kerning or break a ligature,
+and a selected part of a mixed-direction line may need **two separate highlight rectangles**.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    let map = Font.fallback(16.0).carets("A אב 12")
+    let offset = map.hit_test(69.0)
+    println("source byte {offset}")
+    for region in map.selection(0, 4) {
+        println("highlight x={region.x} width={region.width}")
+    }
+}
+```
+
+All x positions are relative to the **left** of the line. Use `map.x_at(offset)` for the start of the following
+grapheme or `map.x_before(offset)` for the end of the preceding one. They may differ at a change of direction.
+The map never places a caret inside a grapheme. A ligature spanning several graphemes gets evenly spaced
+internal caret positions.

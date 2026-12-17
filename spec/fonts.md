@@ -76,3 +76,16 @@ tailoring or a complete fallback search for every combining mark. A supplied fac
 
 The run's ascent and descent are the maximum metrics of the primary and selected fallback faces. The font's
 `line_height` remains the primary face's line height, so discovering a fallback does not change unrelated lines.
+
+## FONT7. Carets and selection geometry
+
+`font.carets(text)` shapes the line in context, never sums independently shaped prefixes. It maps glyph advances
+to extended grapheme cells and stores those cells in logical and visual order. A ligature advance spanning multiple
+graphemes is divided evenly; multiple glyphs belonging to one grapheme share a cell. Mid-scalar and mid-grapheme
+offsets snap to the start, out-of-range offsets saturate. At a bidirectional boundary `x_at` prefers the following
+grapheme's leading edge and `x_before` the preceding grapheme's trailing edge. The two can be far apart.
+
+`hit_test` binary searches the visually ordered cells, then picks the nearest logical edge, breaking ties towards
+the trailing edge. `selection` takes either ordering of the source offsets, expands partially covered graphemes and
+returns left-to-right intervals, coalescing visually adjacent ones. A nonempty logical range may require multiple
+intervals. Empty and purely zero-width selections produce none. Positions are relative to the left of the line.

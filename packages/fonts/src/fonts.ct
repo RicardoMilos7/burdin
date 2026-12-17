@@ -6,6 +6,8 @@ priv use unicode
 priv use bitmap.{mono_bitmap, mono_glyph}
 priv use face.Face
 use cache.GlyphCache
+use caret.{CaretMap, SelectionSpan}
+priv use caret.collect_carets
 
 /// Errors opening explicit font data. System discovery instead falls back to the embedded face.
 ///
@@ -311,6 +313,19 @@ Font {
             result.width += advance
             i += 1
         }
+    }
+
+    /// Shape once and retain grapheme-safe geometry for pointer hits, carets and selections.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let map = Font.fallback(16.0).carets("a👩‍💻")
+    /// assert_eq(map.width, 30.0)
+    /// assert_eq(map.hit_test(29.0), 12)
+    /// ```
+    fn carets(&self, text: str): CaretMap {
+        let shaped = self.shape(text)
+        collect_carets(text, &shaped)
     }
 
     /// Rasterize a glyph from this face without changing the shaped advance. Whitespace has an empty bitmap.

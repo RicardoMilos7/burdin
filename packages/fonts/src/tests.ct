@@ -130,3 +130,50 @@ test "available system script fallback keeps original glyph ids stable" {
         assert(line.ascent >= latin.ascent)?
     }
 }
+
+test "caret map snaps to graphemes rather than scalar or UTF-8 boundaries" {
+    let font = Font.fallback(16.0)
+    let empty = font.carets("")
+    assert_eq(empty.hit_test(99.0), 0)?
+    assert_eq(empty.x_at(1), 0.0)?
+    assert_eq(empty.x_before(1), 0.0)?
+    assert(empty.selection(0, 1).is_empty())?
+    let map = font.carets("a👩‍💻e\u{301}")
+    assert_eq(map.width, 40.0)?
+    assert_eq(map.hit_test(-30.0), 0)?
+    assert_eq(map.hit_test(19.0), 1)?
+    assert_eq(map.hit_test(21.0), 12)?
+    assert_eq(map.hit_test(99.0), 15)?
+    assert_eq(map.x_at(9), 10.0)?
+    assert_eq(map.x_at(12), 30.0)?
+    assert_eq(map.x_at(100), 40.0)?
+    let partial = map.selection(3, 10)
+    assert_eq(partial.len(), 1)?
+    assert_eq(partial[0].x, 10.0)?
+    assert_eq(partial[0].width, 20.0)?
+    assert(map.selection(10, 10).is_empty())?
+}
+
+test "direction changes can have dual carets and disjoint selection rectangles" {
+    let font = Font.fallback(16.0)
+    let map = font.carets("A אב 12")
+    assert_eq(map.x_at(2), 70.0)?
+    assert_eq(map.x_before(2), 20.0)?
+    assert_eq(map.hit_test(69.0), 2)?
+    assert_eq(map.hit_test(61.0), 4)?
+    assert_eq(map.hit_test(29.0), 8)?
+    let parts = map.selection(4, 0)
+    assert_eq(parts.len(), 2)?
+    assert_eq(parts[0].x, 0.0)?
+    assert_eq(parts[0].width, 20.0)?
+    assert_eq(parts[1].x, 60.0)?
+    assert_eq(parts[1].width, 10.0)?
+    let whole = map.selection(0, 9)
+    assert_eq(whole.len(), 1)?
+    assert_eq(whole[0].width, map.width)?
+    let rtl = font.carets("אב")
+    assert_eq(rtl.hit_test(-10.0), 4)?
+    assert_eq(rtl.hit_test(100.0), 0)?
+    assert_eq(rtl.x_at(0), 20.0)?
+    assert_eq(rtl.x_at(4), 0.0)?
+}

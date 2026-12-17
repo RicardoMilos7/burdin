@@ -25,3 +25,7 @@ bitmaps with `clear()`.
 `font.shape_in(text, unicode.Direction.RightToLeft)` sets an explicit paragraph direction. `font.add_fallback(bytes)`
 registers a supplementary native face at the same size, returning `Result<(), FontError>`. A mixed run may have
 larger ascent or descent than the primary line metrics. Each id still rasterizes with the original root font.
+
+`font.carets(text): CaretMap` builds a reusable per-line map. Its `width`, `ascent`, and `descent` match the shaped
+line. `x_at(offset)` and `x_before(offset)` convert a byte offset to downstream and upstream caret positions.
+`hit_test(x)` returns a byte offset. `selection(start, end)` returns visual `SelectionSpan` values (`x`, `width`).
