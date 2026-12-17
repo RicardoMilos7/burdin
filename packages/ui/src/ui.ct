@@ -2,6 +2,8 @@
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
 use app.{App, Derived, Poll, Program, Source, Subscription, Timer}
 use editor.{Editor, Revision}
+use editor_view.{EditorLine, EditorView}
+use editor_widget.{text_area, text_input}
 use events.{Input, Key, Modifiers, Pointer}
 use inspect_overlay.{InspectedNode, inspect_at}
 use inspect_stats.{FrameSample, FrameStats}

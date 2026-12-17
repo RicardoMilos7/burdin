@@ -84,3 +84,130 @@ bench "edit_and_undo_middle_of_1_mib" {
     }
     black_box(buffer.text.len())
 }
+
+priv use app.{App, Program}
+priv use editor_widget.{text_area, text_input}
+priv use events.Input
+priv use retained.Tree
+priv use tree.{Element, Rect, column, text}
+
+priv enum Edit : Clone {
+    Replace(String),
+}
+
+priv struct Document {
+    value: String,
+}
+
+Document : App<Edit> {
+    fn view(&self): Element<Edit> {
+        text_input<Edit>(self.value.as_str(), "Name")
+            .key("name")
+            .on_input(|value| Edit.Replace(value))
+            .validate(|s| !s.contains("!"))
+    }
+    fn update(&mut self, message: Edit) {
+        match message {
+            Edit.Replace(value) => { self.value = value }
+        }
+    }
+}
+
+test "IME preedit is transient and candidate geometry follows the retained selection" {
+    let mut p = Program<Document, Edit>.new(Document { value: String.new() }, 180.0, 40.0)
+    let id = p.tree.nodes[0].id
+    assert(p.tree.focus(id))?
+    let initial = p.tree.ime_rect().unwrap()
+    assert_eq(initial.x, 8.0)?
+    assert(p.tree.nodes[0].editor().unwrap().viewport(Rect.new(0.0, 0.0, 80.0, 24.0), 16.0).placeholder)?
+    let _ = p.dispatch(Input.Preedit("ab".to_string()))
+    assert(p.model.value.is_empty())?
+    assert_eq(p.tree.ime_rect().unwrap().x, 28.0)?
+    let _ = p.dispatch(Input.Text("é".to_string()))
+    assert(p.frame())?
+    assert_eq(p.model.value.as_str(), "é")?
+    assert_eq(p.tree.nodes[0].id, id)?
+    assert_eq(p.tree.ime_rect().unwrap().x, 18.0)?
+    assert(p.tree.nodes[0].editor().unwrap().preedit.is_empty())?
+    let _ = p.dispatch(Input.Text("!".to_string()))
+    assert_eq(p.model.value.as_str(), "é")?
+    let mut cmd = Modifiers.none()
+    cmd.meta = true
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('a'), cmd))
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('x'), cmd))
+    assert_eq(p.tree.clipboard.as_str(), "é")?
+    assert(p.tree.clipboard_changed)?
+    assert(p.model.value.is_empty())?
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('v'), cmd))
+    assert_eq(p.model.value.as_str(), "é")?
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('z'), cmd))
+    assert(p.model.value.is_empty())?
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('y'), cmd))
+    assert_eq(p.model.value.as_str(), "é")?
+    let _ = p.dispatch(Input.Blur)
+    assert(p.tree.ime_rect().is_none())?
+}
+
+test "pointer selection in read-only text, composited password display and disabled export" {
+    let mut tree = Tree<i32>.new(160.0, 120.0)
+    tree.rebuild(column([text<i32>("abcde").allow_selection(), text_input<i32>("xy🇪🇸").password()]))
+    let _ = tree.dispatch(Input.Down(1.0, 8.0))
+    let _ = tree.dispatch(Input.Move(29.0, 8.0))
+    let _ = tree.dispatch(Input.Up(29.0, 8.0))
+    let mut cmd = Modifiers.none()
+    cmd.ctrl = true
+    let _ = tree.dispatch(Input.KeyDown(Key.Letter('c'), cmd))
+    assert_eq(tree.clipboard.as_str(), "abc")?
+    assert(tree.ime_rect().is_none())?
+    let _ = tree.dispatch(Input.Text("ignored".to_string()))
+    assert_eq(tree.nodes[1].element.label.as_str(), "abcde")?
+    assert_eq(tree.nodes[2].element.label.as_str(), "•••")?
+    assert(tree.next_focus(false))?
+    let _ = tree.dispatch(Input.KeyDown(Key.Letter('a'), cmd))
+    let _ = tree.dispatch(Input.KeyDown(Key.Letter('c'), cmd))
+    assert_eq(tree.clipboard.as_str(), "abc")?
+    let area = tree.nodes[2].editor_area()
+    let view = tree.nodes[2].editor().unwrap().viewport(area, 16.0)
+    assert_eq(view.lines[0].text.as_str(), "•••")?
+    assert_eq(view.selection.len(), 1)?
+}
+
+test "line wrapping, RTL hit testing and visual rows around a large document caret" {
+    let area = Rect.new(10.0, 10.0, 50.0, 60.0)
+    let mut buffer = Editor.new("one two\nend", true)
+    buffer.select(1, 6)
+    let view = buffer.viewport(area, 16.0)
+    assert_eq(view.lines.len(), 3)?
+    assert_eq(view.lines[0].text.as_str(), "one ")?
+    assert_eq(view.lines[1].text.as_str(), "two")?
+    assert_eq(view.lines[2].text.as_str(), "end")?
+    assert_eq(view.selection.len(), 2)?
+    assert_eq(view.caret.x, 30.0)?
+    assert_eq(view.caret.y, 30.0)?
+    let rtl = Editor.new("שלום", false)
+    let right = rtl.viewport(area, 16.0)
+    assert(right.lines[0].rtl)?
+    assert_eq(rtl.offset_at(area, 60.0, 20.0), 0)?
+    assert_eq(rtl.offset_at(area, 10.0, 20.0), rtl.text.len())?
+    let huge = "abcdefghijklmno\n".repeat(65536)
+    let mut large = Editor.new(huge.as_str(), true)
+    large.reveal(area)
+    let partial = large.viewport(area, 16.0)
+    assert(partial.lines.len() <= 3)?
+    assert_eq(partial.last, large.text.len())?
+    assert(partial.caret.height > 0.0)?
+}
+
+test "multiline Enter, Backspace and soft wrapping stay on grapheme boundaries" {
+    let mut tree = Tree<String>.new(90.0, 100.0)
+    tree.rebuild(text_area<String>("e\u{301}👩‍💻").on_input(|value| value))
+    assert(tree.next_focus(false))?
+    let bare = Modifiers.none()
+    let changed = tree.dispatch(Input.KeyDown(Key.Enter, bare)).unwrap()
+    assert_eq(changed.as_str(), "e\u{301}👩‍💻\n")?
+    let _ = tree.dispatch(Input.KeyDown(Key.Backspace, bare))
+    let changed = tree.dispatch(Input.KeyDown(Key.Backspace, bare)).unwrap()
+    assert_eq(changed.as_str(), "e\u{301}")?
+    let _ = tree.dispatch(Input.KeyDown(Key.Backspace, bare))
+    assert(tree.nodes[0].element.label.is_empty())?
+}

@@ -364,6 +364,8 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
     tree.nodes[index].bounds = rect
     tree.nodes[index].clip = clip
     tree.nodes[index].layout_dirty = false
+    let system = tree.system_fonts
+    tree.nodes[index].configure_editor(system)
     let end = tree.nodes[index].end
     if end == index + 1 {
         return

@@ -3,6 +3,7 @@ priv use std.mem
 priv use fonts.Font
 
 priv use animation.AnimationSet
+priv use editor.Editor
 priv use events.Pointer
 //! Flattened, keyed component tree. Entire subtrees occupy contiguous ranges.
 priv use tree.{Element, Kind, Rect}
@@ -30,6 +31,7 @@ struct Node<M> {
     end: usize,
     ordinal: usize,
     element: Element<M>,
+    editing: List<Editor>,
     bounds: Rect,
     clip: Rect,
     hovered: bool,
@@ -53,6 +55,7 @@ Node<M> {
             end: 0,
             ordinal,
             element,
+            editing: List<Editor>.new(),
             bounds: empty,
             clip: empty,
             hovered: false,
@@ -134,6 +137,8 @@ struct Tree<M> {
     pointer: Pointer,
     now_ms: u64,
     queued: List<M>,
+    clipboard: String,
+    clipboard_changed: bool,
     measured: usize,
     arranged: usize,
     memo_hits: usize,
@@ -181,6 +186,8 @@ Tree<M> {
             pointer: Pointer.new(),
             now_ms: 0,
             queued: List<M>.new(),
+            clipboard: String.new(),
+            clipboard_changed: false,
             measured: 0,
             arranged: 0,
             memo_hits: 0,
@@ -296,10 +303,12 @@ Tree<M> {
         let mut limit = start
         if retain {
             node.carry(&old[previous])
+            node.editing = mem.take(&mut old[previous].editing)
             old[previous].id = 0
             start = previous + 1
             limit = old[previous].end
         }
+        node.attach_editor()
         self.changes.push(Change { id, phase, kind: node.element.kind })
         self.nodes.push(node)
         if !children.is_empty() || start < limit {
@@ -373,6 +382,7 @@ Tree<M> {
             }
             let mut node = Node<M>.fresh(old[i].id, owner, slot, element)
             node.carry(&old[i])
+            node.editing = mem.take(&mut old[i].editing)
             node.layout_dirty = old[i].layout_dirty
             node.end = base + (old[i].end - start)
             old[i].id = 0

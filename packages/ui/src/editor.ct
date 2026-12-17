@@ -1,5 +1,7 @@
 priv use unicode
 
+priv use fonts.Font
+
 //! Owned, UTF-8 text editing state. Selection offsets are byte positions, always
 //! snapped to extended grapheme boundaries by the public movement API.
 priv use events.{Key, Modifiers}
@@ -32,6 +34,9 @@ struct Editor {
     history_bytes: usize,
     first: usize,
     preferred_column: Option<usize>,
+    face: Font,
+    native_face: bool,
+    font_size: f64,
 }
 
 priv fn normalize(text: str, multiline: bool): String {
@@ -103,6 +108,9 @@ Editor {
             history_bytes: 0,
             first: 0,
             preferred_column: Option.None,
+            face: Font.fallback(16.0),
+            native_face: false,
+            font_size: 16.0,
         }
     }
 

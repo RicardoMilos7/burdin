@@ -186,6 +186,7 @@ Tree<M> {
 
     priv fn blur_focus(&mut self) {
         if let Option.Some(i) = self.index_of(self.focus_id) {
+            let _ = self.edit(i, &Input.Blur)
             self.nodes[i].focused = false
             self.dirty = true
         }
@@ -213,6 +214,8 @@ Tree<M> {
             self.blur_focus()
             self.focus_id = id
             self.nodes[index].focused = true
+            let system = self.system_fonts
+            self.nodes[index].configure_editor(system)
             self.dirty = true
             let mut parent = self.nodes[index].parent
             loop {
@@ -374,6 +377,7 @@ Tree<M> {
                 self.pointer.dragging = true
             }
             if self.pointer.dragging {
+                let _ = self.edit(i, &Input.Drag(x, y))
                 let drag = self.route(i, &Input.Drag(x, y))
                 if drag.is_some() {
                     return drag
@@ -413,6 +417,7 @@ Tree<M> {
                 }
                 current = self.nodes[current].parent
             }
+            let _ = self.edit(i, event)
             let message = self.route(i, event)
             if message.is_some() {
                 return message
@@ -495,6 +500,7 @@ Tree<M> where M: Clone {
                 self.pointer.last_x = x
                 self.pointer.last_y = y
                 if double {
+                    let _ = self.edit(i, &Input.DoubleClick(x, y))
                     let result = self.route(i, &Input.DoubleClick(x, y))
                     if result.is_some() {
                         return result
@@ -524,6 +530,9 @@ Tree<M> where M: Clone {
                 return result
             }
             let kind = self.nodes[i].element.kind
+            if !self.nodes[i].editing.is_empty() && key != Key.Tab && !(key == Key.Enter && kind == Kind.Input) {
+                return self.edit(i, event)
+            }
             if key == Key.Enter || key == Key.Space {
                 return self.activate(self.focus_id)
             }
@@ -580,7 +589,11 @@ Tree<M> where M: Clone {
             }
             _ => {
                 if let Option.Some(index) = self.index_of(self.focus_id) {
-                    return self.route(index, &input)
+                    let result = self.route(index, &input)
+                    if result.is_some() {
+                        return result
+                    }
+                    return self.edit(index, &input)
                 }
                 Option.None
             }

@@ -1,0 +1,308 @@
+priv use unicode
+
+priv use fonts.Font
+
+//! Bounded viewport shaping and hit testing for editor.ct. In particular a
+//! 1 MiB paragraph is never shaped in full just to paint one screenful.
+priv use editor.Editor
+priv use tree.Rect
+
+/// One visual row in logical coordinates, including inline composition text.
+struct EditorLine {
+    text: String,
+    x: f64,
+    y: f64,
+    height: f64,
+    rtl: bool,
+    start: usize,
+    end: usize,
+}
+
+/// Visible-only geometry shared by the renderer, IME candidate positioning,
+/// pointer selection and the headless driver.
+struct EditorView {
+    lines: List<EditorLine>,
+    selection: List<Rect>,
+    preedit: List<Rect>,
+    caret: Rect,
+    placeholder: bool,
+    last: usize,
+}
+
+priv fn visible(text: str, secret: bool): String {
+    if secret {
+        return "•".repeat(unicode.grapheme_boundaries(text).len() - 1)
+    }
+    text.to_string()
+}
+
+priv fn width_of(face: &Font, text: str, secret: bool): f64 {
+    if secret {
+        return face.measure("•") * ((unicode.grapheme_boundaries(text).len() - 1) as f64)
+    }
+    face.measure(text)
+}
+
+priv fn edge(origin: f64, width: f64, offset: f64, rtl: bool): f64 {
+    if rtl {
+        origin + width - offset
+    } else {
+        origin + offset
+    }
+}
+
+priv fn span(first: f64, last: f64, y: f64, height: f64): Rect {
+    Rect.new(first.min(last), y, (first - last).abs(), height)
+}
+
+// Find a fitting grapheme boundary with logarithmically many shaping calls,
+// then prefer a legal UAX #14 line opportunity. The hard line index bounds
+// the search across CRLF, and the budget bounds work on very long lines.
+priv fn fit(text: str, start: usize, end: usize, width: f64, face: &Font, secret: bool, wrap: bool): usize {
+    if start >= end {
+        return end
+    }
+    let mut stops = List<usize>.new()
+    stops.push(start)
+    let mut cursor = start
+    let mut total = 0.0
+    let advance = face.measure("M").max(0.1)
+    while cursor < end && stops.len() <= 8192 {
+        let next = unicode.next_grapheme(text, cursor).min(end)
+        total += advance * (unicode.display_width(text[cursor..next]).max(1) as f64)
+        cursor = next
+        stops.push(cursor)
+        if total > width * 3.0 + advance {
+            break
+        }
+    }
+    let mut low: usize = 1
+    let mut high = stops.len()
+    while low + 1 < high {
+        let mid = low + (high - low) / 2
+        if width_of(face, text[start..stops[mid]], secret) <= width {
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    let last = stops[low]
+    if last == end || !wrap || secret {
+        return last
+    }
+    let tail = if low + 1 < stops.len() { stops[low + 1] } else { last }
+    let breaks = unicode.line_breaks(text[start..tail])
+    let mut i = breaks.len()
+    while i > 0 {
+        i -= 1
+        let point = start + breaks[i]
+        if point > start
+            && point <= last
+            && unicode.next_grapheme(text, unicode.previous_grapheme(text, point)) == point {
+            return point
+        }
+    }
+    last
+}
+
+Editor {
+    /// Switch native shaping on or off for this editor and its hit tests.
+    fn configure_font(&mut self, system: bool, size: f64) {
+        if self.native_face == system && self.font_size == size {
+            return
+        }
+        self.native_face = system
+        self.font_size = size
+        self.face = if system { Font.system(size) } else { Font.fallback(size) }
+    }
+
+    /// Build only the rows intersecting a logical rectangle. Read-only text
+    /// shares exactly the same line-breaking and selection geometry.
+    fn viewport(&self, area: Rect, size: f64): EditorView {
+        if self.font_size == size {
+            return self.build_view(area, &self.face)
+        }
+        let face = if self.native_face { Font.system(size) } else { Font.fallback(size) }
+        self.build_view(area, &face)
+    }
+
+    priv fn build_view(&self, area: Rect, face: &Font): EditorView {
+        let mut view = EditorView {
+            lines: List<EditorLine>.new(),
+            selection: List<Rect>.new(),
+            preedit: List<Rect>.new(),
+            caret: Rect.new(area.x, area.y, 0.0, 0.0),
+            placeholder: self.text.is_empty() && self.preedit.is_empty() && !self.placeholder.is_empty(),
+            last: self.first,
+        }
+        if area.width <= 0.0 || area.height <= 0.0 {
+            return view
+        }
+        let text = self.text.as_str()
+        let line_height = face.line_height().ceil().max(1.0)
+        let mut pos = self.first.min(text.len())
+        let mut row = self.line_at(pos)
+        let mut y = area.y
+        if !self.multiline {
+            y += ((area.height - line_height) / 2.0).max(0.0)
+        }
+        let (lo, hi) = self.selection()
+        let mut caret_drawn = false
+        while y < area.y + area.height && row < self.line_starts.len() {
+            let (_, hard_end) = self.line_range(row)
+            let end = fit(text, pos, hard_end, area.width, face, self.secret, self.multiline)
+            let raw = text[pos..end]
+            let active = !caret_drawn && self.cursor >= pos && self.cursor <= end
+            let rtl = !self.secret && unicode.is_rtl(raw)
+            let mut shown = visible(raw, self.secret)
+            let mut preedit_width = 0.0
+            if view.placeholder {
+                shown = self.placeholder.clone()
+            } else if active && !self.preedit.is_empty() {
+                let mut value = visible(text[pos..self.cursor], self.secret)
+                let preview = visible(self.preedit.as_str(), self.secret)
+                preedit_width = face.measure(preview.as_str())
+                value.push_str(preview.as_str())
+                value.push_str(visible(text[self.cursor..end], self.secret).as_str())
+                shown = value
+            }
+            let width = face.measure(shown.as_str())
+            let x = if rtl { area.x + area.width - width } else { area.x }
+            if lo < end && hi > pos {
+                let a = width_of(face, text[pos..lo.max(pos)], self.secret)
+                let b = width_of(face, text[pos..hi.min(end)], self.secret)
+                let selection = span(edge(x, width, a, rtl), edge(x, width, b, rtl), y, line_height)
+                view.selection.push(selection.intersection(area))
+            }
+            if active {
+                let before = width_of(face, text[pos..self.cursor], self.secret)
+                let after = before + preedit_width
+                let left = edge(x, width, before, rtl)
+                let right = edge(x, width, after, rtl)
+                if preedit_width > 0.0 {
+                    view.preedit.push(span(left, right, y + line_height - 1.5, 1.5).intersection(area))
+                }
+                let caret_x = right.min(area.x + area.width - 1.5).max(area.x)
+                view.caret = Rect.new(caret_x, y, 1.5, line_height).intersection(area)
+                caret_drawn = true
+            }
+            view.lines.push(EditorLine { text: shown, x, y, height: line_height, rtl, start: pos, end })
+            view.last = end
+            if !self.multiline || end == text.len() {
+                break
+            }
+            if end == hard_end {
+                row += 1
+                if row >= self.line_starts.len() {
+                    break
+                }
+                pos = self.line_starts[row]
+            } else {
+                pos = end
+            }
+            y += line_height
+        }
+        view
+    }
+
+    /// Nearest source grapheme boundary at a pointer position in the viewport.
+    fn offset_at(&self, area: Rect, x: f64, y: f64): usize {
+        let view = self.viewport(area, self.font_size)
+        if view.lines.is_empty() || view.placeholder {
+            return self.first
+        }
+        let mut row: usize = 0
+        while row + 1 < view.lines.len() && y >= view.lines[row].y + view.lines[row].height {
+            row += 1
+        }
+        let line = &view.lines[row]
+        let raw = self.text.as_str()[line.start..line.end]
+        let advance = width_of(&self.face, raw, self.secret)
+        let relative = if line.rtl { line.x + advance - x } else { x - line.x }
+        if relative <= 0.0 {
+            return line.start
+        }
+        if relative >= advance {
+            return line.end
+        }
+        let stops = unicode.grapheme_boundaries(raw)
+        let mut low: usize = 0
+        let mut high = stops.len() - 1
+        while low + 1 < high {
+            let mid = low + (high - low) / 2
+            let w = width_of(&self.face, raw[0..stops[mid]], self.secret)
+            if w < relative {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        let a = width_of(&self.face, raw[0..stops[low]], self.secret)
+        let b = width_of(&self.face, raw[0..stops[high]], self.secret)
+        if relative - a < b - relative {
+            line.start + stops[low]
+        } else {
+            line.start + stops[high]
+        }
+    }
+
+    /// Scroll the least necessary distance to keep the caret in the viewport.
+    /// A jump to the end of a large file starts at nearby hard lines rather
+    /// than laying out the entire prefix.
+    fn reveal(&mut self, area: Rect) {
+        if area.width <= 0.0 || area.height <= 0.0 {
+            return
+        }
+        if self.cursor >= self.first {
+            let current = self.viewport(area, self.font_size)
+            if current.caret.width > 0.0 {
+                return
+            }
+        }
+        let rows = ((area.height / self.face.line_height().ceil().max(1.0)).floor() as usize).max(1)
+        let line = self.line_at(self.cursor)
+        let mut start = self.line_starts[line.saturating_sub(rows - 1)]
+        if self.cursor - start > 4096 {
+            let mut probe = self.cursor
+            let cols = ((area.width / self.face.measure("M").max(1.0)) as usize).max(1)
+            let budget = rows.saturating_mul(cols).min(8192)
+            for _ in 0..budget {
+                if probe <= start {
+                    break
+                }
+                probe = unicode.previous_grapheme(self.text.as_str(), probe)
+            }
+            start = probe.max(start)
+        }
+        self.first = start
+        while self.first < self.cursor {
+            let view = self.viewport(area, self.font_size)
+            if view.caret.width > 0.0 || view.lines.is_empty() {
+                break
+            }
+            if self.multiline && view.lines.len() > 1 {
+                self.first = view.lines[1].start.min(self.cursor)
+            } else if self.multiline {
+                let end = view.lines[0].end
+                self.first = if end > self.first { end } else { unicode.next_grapheme(self.text.as_str(), end) }
+            } else {
+                // Binary search the suffix rather than measuring every possible
+                // horizontal scroll position from the start of the field.
+                let visible_text = self.text.as_str()[self.first..self.cursor]
+                let stops = unicode.grapheme_boundaries(visible_text)
+                let mut lo: usize = 0
+                let mut hi = stops.len() - 1
+                while lo + 1 < hi {
+                    let mid = lo + (hi - lo) / 2
+                    let w = width_of(&self.face, visible_text[stops[mid]..visible_text.len()], self.secret)
+                    if w > area.width {
+                        lo = mid
+                    } else {
+                        hi = mid
+                    }
+                }
+                self.first += stops[hi]
+            }
+        }
+    }
+}

@@ -103,3 +103,36 @@ nodes, Shift+Tab reverses, and a focus scope bounds the cycle. Buttons support
 Enter, Space and explicit shortcut chords. Sliders map pointer and key changes
 through `on_change`. Accessible actions use the same `Tree.focus(id)` and
 `Tree.activate(id)` paths as ordinary controls.
+
+## UI6. Text fields
+
+`text_input<Msg>(value.as_str(), "Name").on_input(|s| Msg.Edit(s))` binds a
+single-line field to model text. `text_area` preserves line endings and wraps
+to the available width. Give repeated fields sibling keys; their selection,
+composition and history follow that identity, not a row number. Replacing the
+model text from outside the widget resets the editor to the replacement.
+`.validate(|s| ...)` runs before committing an edit. A rejected edit changes
+neither value nor undo history. `.password()` masks paint and the mounted label
+and refuses copy and cut. The model still owns sensitive text; do not log it.
+`text<Msg>("Read me").allow_selection()` opts a label into selection and copy.
+
+The editor stores byte offsets at extended grapheme boundaries. A binary-searched
+line index supports jumps in long documents. Text edits record only replacement
+deltas and prior selections, keeping at most 256 records and a soft 4 MiB limit
+(the most recent operation remains undoable). Ctrl/Command+A/C/X/V/Z/Y and
+Shift+Command+Z use the same path in headless and desktop operation. Hosts import
+clipboard contents into `tree.clipboard` before paste, and export only when
+`tree.clipboard_changed` has been set by a successful cut or copy.
+
+`Input.Preedit` changes the inline composition and candidate anchor without
+sending a model message. `Input.Text` commits. `Tree.ime_rect()` returns the
+clipped logical caret for the focused editable widget. `editor.viewport(area,
+font_size)` returns only visible rows, selection boxes, composition underlines
+and the caret. Wrapping prefers Unicode line opportunities, falling back to
+graphemes where a word exceeds the available width. A logical line with a
+right-to-left base direction reverses hit testing and visual arrow movement.
+
+Run `carrot test packages/ui editor_tests` for field, IME, validation, password,
+selection and document-size regressions. `carrot bench packages/ui
+edit_and_undo_middle_of_1_mib --release` includes creating and indexing 1 MiB
+and ten complete insertion/undo pairs at the document midpoint.
