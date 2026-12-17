@@ -7,6 +7,33 @@ priv use render_list.DisplayList
 priv use render_style.Style
 priv use widgets.{Fit, Span}
 
+/// Optional semantic role overrides for compound controls. Selection is expressed
+/// by the first bool; TreeItem also carries optional expansion state and level, while
+/// ComboBox carries expansion alone. Automatic uses the element's own Kind.
+enum Semantic : Copy, Clone, Eq, Debug {
+    Automatic,
+    ListItem(bool),
+    RowGroup,
+    Row,
+    Cell(bool),
+    ColumnHeader,
+    TreeItem(bool, Option<bool>, usize),
+    ComboOption(bool),
+    ComboBox(bool),
+    MenuBar,
+    MenuItem,
+}
+
+Element<M> {
+    /// Override a compound widget's accessible role and semantic state without
+    /// changing how its underlying primitives are painted or laid out.
+    fn semantic(self, hint: Semantic): Element<M> {
+        let mut out = self
+        out.semantic_hint = hint
+        out
+    }
+}
+
 /// The semantic kind also participates in identity. Replacing a button with a label resets its state.
 ///
 /// ```
@@ -241,6 +268,7 @@ struct Element<M> {
     accelerator: Option<(Key, Modifiers)>,
     focus_scope: bool,
     focus_on_mount: bool,
+    semantic_hint: Semantic,
 }
 
 Element<M> {
@@ -313,6 +341,7 @@ Element<M> {
             accelerator: Option.None,
             focus_scope: kind == Kind.Dialog,
             focus_on_mount: false,
+            semantic_hint: Semantic.Automatic,
         }
     }
 

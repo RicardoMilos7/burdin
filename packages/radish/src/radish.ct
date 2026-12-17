@@ -62,6 +62,7 @@ use tree.{
     Kind,
     Limits,
     Rect,
+    Semantic,
     Track,
     button,
     checkbox,
