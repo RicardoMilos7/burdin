@@ -1,11 +1,9 @@
 //! Bounded tooltip layout in physical pixels. The original description remains
 //! intact for accessibility; only the visible preview can be shortened.
-priv use unicode
-
 priv use render_text.TextAtlas
+priv use text_overflow.{fit_tail, preview_end, separator}
 
 priv const ROW_LIMIT: usize = 6
-priv const BYTE_LIMIT: usize = 4096
 
 struct TipLine : Copy, Clone {
     start: usize,
@@ -19,11 +17,6 @@ struct TooltipLayout {
     width: f64,
     height: f64,
     tail: String,
-}
-
-priv fn separator(ch: char): bool {
-    let cp = ch as u32
-    (cp >= 10 && cp <= 13) || cp == 0x85 || cp == 0x2028 || cp == 0x2029
 }
 
 TooltipLayout {
@@ -55,7 +48,7 @@ TooltipLayout {
                 return layout
             }
         }
-        let limit = if text.len() > BYTE_LIMIT { unicode.previous_grapheme(text, BYTE_LIMIT + 1) } else { text.len() }
+        let limit = preview_end(text)
         let mut at: usize = 0
         while at < limit && layout.count < ROW_LIMIT {
             let line = atlas.fit_line(text[at..limit], size, width)
@@ -83,15 +76,7 @@ TooltipLayout {
         }
         let last = self.lines[self.count - 1]
         let raw = text[last.start..last.end]
-        let cut = atlas.fit_line(raw, size, width - mark)
-        let mut tail = "…".to_string()
-        if cut.width + mark <= width && cut.end > 0 {
-            let combined = format("{}…", raw[0..cut.end].trim_end())
-            let (w, line_height) = atlas.metrics(combined.as_str(), size)
-            if w <= width && self.height - last.height + line_height <= height {
-                tail = combined
-            }
-        }
+        let tail = fit_tail(atlas, raw, size, width, height - (self.height - last.height), mark)
         let (w, line_height) = atlas.metrics(tail.as_str(), size)
         if self.height - last.height + line_height <= height {
             self.tail = tail

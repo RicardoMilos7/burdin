@@ -6,6 +6,7 @@ priv use render_list.DisplayList
 priv use render_style.Theme
 priv use render_text.TextAtlas
 priv use retained.Node
+priv use text_overflow.shortened_label
 priv use tree.{Kind, Rect}
 
 // Retain the antialiased vector glyph rather than re-rasterizing a path on every frame.
@@ -190,7 +191,15 @@ fn paint_control<M>(
         return
     }
     let text = el.label.as_str()
-    if text.contains("\n") {
+    let preview = if el.plain_preview() {
+        let scale = frame.device_scale()
+        shortened_label(atlas, text, size * scale, area.width * scale)
+    } else {
+        Option.None
+    }
+    if let Option.Some(line) = preview {
+        let _ = atlas.line(frame, line.as_str(), area.x, area.y, area.width, area.height, align, size, ink)
+    } else if text.contains("\n") {
         let line_height = (size * 1.25).ceil().max(1.0)
         let mut y = area.y - node.scroll_y
         for line in text.split("\n") {

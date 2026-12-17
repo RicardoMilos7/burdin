@@ -4,6 +4,7 @@
 priv use fonts.Font
 
 priv use retained.{Node, Tree}
+priv use text_overflow.first_line_end
 priv use tree.{Align, Element, Justify, Kind, Limits, Rect, Track}
 
 priv fn clamp(value: f64, low: f64, high: f64): f64 {
@@ -41,7 +42,15 @@ priv fn size_with_face<M>(element: &Element<M>, face: &Font): (f64, f64) {
     let line_height = face.line_height().ceil().max(1.0)
     let mut width = 0.0
     let mut height = line_height
-    if element.kind == Kind.Text || element.kind == Kind.RichText {
+    if element.plain_preview() {
+        let text = element.label.as_str()
+        let end = first_line_end(text)
+        width = if end < text.len() {
+            face.measure(format("{}…", text[0..end].trim_end()).as_str())
+        } else {
+            face.measure(text)
+        }
+    } else if element.kind == Kind.Text || element.kind == Kind.RichText {
         height = 0.0
         for line in element.label.split("\n") {
             width = width.max(face.measure(line))

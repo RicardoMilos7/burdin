@@ -1,0 +1,198 @@
+priv use std.env
+
+priv use fonts.Font
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, Image, compare_images}
+
+priv use editor_widget.{text_area, text_input}
+priv use platform_access.accessibility
+priv use render.Renderer
+priv use render_text.TextAtlas
+priv use retained.Tree
+priv use text_overflow.{first_line_end, shortened_label}
+priv use tree.{Align, Element, column, text}
+priv use widgets.{Span, rich_text}
+
+test "ellipsize keeps fitting labels, whole graphemes, and the visual trailing edge of RTL text" {
+    let mut atlas = TextAtlas.new()
+    assert(shortened_label(&mut atlas, "Open", 16.0, 40.0).is_none())?
+    assert_eq(shortened_label(&mut atlas, "Open", 16.0, 9.0).unwrap().as_str(), "")?
+    assert_eq(shortened_label(&mut atlas, "Open", 16.0, 10.0).unwrap().as_str(), "…")?
+    assert_eq(shortened_label(&mut atlas, "Row\r\nNext", 16.0, 100.0).unwrap().as_str(), "Row…")?
+    assert_eq(shortened_label(&mut atlas, "Row\u{2028}Next", 16.0, 100.0).unwrap().as_str(), "Row…")?
+    for cluster in ["e\u{301}", "👩‍💻", "🇪🇸"] {
+        let repeated = cluster.repeat(4)
+        let width = atlas.metrics(cluster, 24.0).0 + atlas.metrics("…", 24.0).0
+        let label = shortened_label(&mut atlas, repeated.as_str(), 24.0, width).unwrap()
+        assert_eq(label.as_str(), format("{}…", cluster).as_str())?
+        assert(atlas.metrics(label.as_str(), 24.0).0 <= width)?
+    }
+    let hebrew = shortened_label(&mut atlas, "אבגדה", 24.0, 63.0).unwrap()
+    assert_eq(hebrew.as_str(), "אבג…")?
+    let run = Font.fallback(24.0).shape(hebrew.as_str())
+    assert_eq(run.glyphs[0].id, '…' as u32)?
+    assert_eq(run.glyphs[3].id, 'א' as u32)?
+    let digits = shortened_label(&mut atlas, "123 שלום", 16.0, 40.0).unwrap()
+    let rtl = Font.fallback(16.0).shape(digits.as_str())
+    assert_eq(rtl.width, 40.0)?
+    assert_eq(rtl.glyphs[0].id, '…' as u32)?
+    assert_eq(rtl.glyphs[1].id, '1' as u32)?
+    assert_eq(rtl.glyphs[3].id, '3' as u32)?
+    assert_eq(shortened_label(&mut atlas, "123 file", 16.0, 40.0).unwrap().as_str(), "123…")?
+}
+
+test "ellipsize bounds layout and paint before shaping a long string or a giant grapheme" {
+    let mut atlas = TextAtlas.new()
+    let big = "x".repeat(1048576)
+    assert_eq(first_line_end(big.as_str()), 4096)?
+    assert_eq(shortened_label(&mut atlas, big.as_str(), 16.0, 40.0).unwrap().as_str(), "xxx…")?
+    let mut scene = Tree<i32>.new(40.0, 20.0)
+    scene.rebuild(text<i32>(big.as_str()).ellipsize())
+    assert_eq(scene.nodes[0].natural_width, 40970.0)?
+    let crossing = format("{}e\u{301}x", "a".repeat(4095))
+    assert_eq(first_line_end(crossing.as_str()), 4095)?
+    let giant = format("a{}", "\u{301}".repeat(8192))
+    assert_eq(first_line_end(giant.as_str()), 0)?
+    assert_eq(shortened_label(&mut atlas, giant.as_str(), 16.0, 100.0).unwrap().as_str(), "…")?
+}
+
+test "ellipsize uses the selected face at its actual physical pixel size" {
+    let mut atlas = TextAtlas.new()
+    atlas.use_system_fonts(true)
+    let raw = "Wide WWW and narrow iii"
+    for pixels in [13.5, 21.25, 32.0] {
+        let full = atlas.metrics(raw, pixels).0
+        assert(shortened_label(&mut atlas, raw, pixels, full).is_none())?
+        let room = atlas.metrics("Wide W…", pixels).0
+        let short = shortened_label(&mut atlas, raw, pixels, room).unwrap()
+        assert(short.as_str().ends_with("…"))?
+        assert(atlas.metrics(short.as_str(), pixels).0 <= room)?
+    }
+}
+
+test "ellipsize maps and remeasures without changing accessible names, live text or keyed identity" {
+    let raw = "First line\nSecond line"
+    let mut tree = Tree<i32>.new(120.0, 90.0)
+    tree.rebuild(column([text<i32>(raw).key("title").live_region()]))
+    let id = tree.nodes[1].id
+    assert_eq(tree.nodes[1].bounds.height, 40.0)?
+    let before = accessibility(&tree)
+    let label = text<i32>(raw).key("title").live_region().ellipsize().map<i32>(|n| n + 1)
+    tree.rebuild(column([label]))
+    assert_eq(tree.nodes[1].id, id)?
+    assert_eq(tree.nodes[1].bounds.height, 20.0)?
+    let after = accessibility(&tree)
+    assert_eq(after.get(id).unwrap().name.as_str(), raw)?
+    assert_eq(after.get(id).unwrap().value.as_str(), raw)?
+    assert(after.get(id).unwrap().live)?
+    assert(after.announcements(&before).is_empty())?
+    tree.resize(4.0, 90.0)
+    assert(accessibility(&tree).announcements(&after).is_empty())?
+    tree.rebuild(column([text<i32>(raw).key("title").ellipsize().ellipsize(false)]))
+    assert_eq(tree.nodes[1].bounds.height, 40.0)?
+}
+
+priv fn image_of(view: Element<i32>): Image {
+    let mut scene = Tree<i32>.new(42.0, 24.0)
+    scene.rebuild(view)
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 42, 24, 1.0)
+    renderer.image().unwrap()
+}
+
+test "ellipsize does not alter rich text, selectable labels, editors or password masks" {
+    for label in [
+        rich_text<i32, 1>([Span.new("Overflow")]).ellipsize(),
+        text<i32>("Overflow").allow_selection().ellipsize(),
+        text_input<i32>("Overflow").ellipsize(),
+        text_area<i32>("Overflow").ellipsize(),
+        text_input<i32>("Overflow").password().ellipsize(),
+    ] {
+        assert(!label.plain_preview())?
+    }
+    let password = image_of(text_input<i32>("Secret").password().ellipsize())
+    let masked = image_of(text_input<i32>("Hidden").password())
+    assert(compare_images(&password, &masked, 0).matches())?
+    let short = image_of(text<i32>("OK").ellipsize())
+    let plain = image_of(text<i32>("OK"))
+    assert(compare_images(&short, &plain, 0).matches())?
+}
+
+test "ellipsize repaints an unchanged keyed label and paints no partial mark below its width" {
+    let mut scene = Tree<i32>.new(42.0, 24.0)
+    let mut renderer = Renderer.new()
+    scene.rebuild(text<i32>("abcdef").key("file"))
+    renderer.paint(&scene, 42, 24, 1.0)
+    let clipped = renderer.image().unwrap()
+    let id = scene.nodes[0].id
+    scene.rebuild(text<i32>("abcdef").key("file").ellipsize())
+    renderer.paint(&scene, 42, 24, 1.0)
+    let preview = renderer.image().unwrap()
+    let expected = image_of(text<i32>("abc…"))
+    assert_eq(scene.nodes[0].id, id)?
+    assert(!compare_images(&preview, &clipped, 0).matches())?
+    assert(compare_images(&preview, &expected, 0).matches())?
+    scene.rebuild(text<i32>("abcdef").key("file"))
+    renderer.paint(&scene, 42, 24, 1.0)
+    assert(compare_images(&renderer.image().unwrap(), &clipped, 0).matches())?
+    let tiny = image_of(column([text<i32>("abcdef").ellipsize().width(9.0)]))
+    let blank = image_of(column([text<i32>("").width(9.0)]))
+    assert(compare_images(&tiny, &blank, 0).matches())?
+}
+
+// Compare the actual rendering against explicit, independently chosen lines.
+priv fn sample(trim: bool): Tree<i32> {
+    let latin = if trim { "abcdef" } else { "abc…" }
+    let hebrew = if trim { "אבגדה" } else { "אבג…" }
+    let joined = if trim { "👩‍💻👩‍💻👩‍💻" } else { "👩‍💻…" }
+    let accent = if trim { "e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}" } else { "e\u{301}e\u{301}e\u{301}…" }
+    let mut tree = Tree<i32>.new(42.0, 96.0)
+    tree.set_scale(1.5)
+    tree.rebuild(column([
+            text<i32>(latin).ellipsize(trim).height(24.0),
+            text<i32>(hebrew).ellipsize(trim).mirrored().height(24.0),
+            text<i32>(joined).ellipsize(trim).height(24.0),
+            text<i32>(accent).ellipsize(trim).height(24.0),
+        ]).align_children(Align.Stretch))
+    tree
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "ellipsize matches four explicit lines at fractional DPI on CPU and GPU" {
+    let mut reference = Renderer.new()
+    reference.paint(&sample(false), 63, 144, 1.5)
+    let expected = reference.image().unwrap()
+    let live = sample(true)
+    let mut actual = Renderer.new()
+    actual.paint(&live, 63, 144, 1.5)
+    assert(compare_images(&actual.image().unwrap(), &expected, 0).matches())?
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => {
+            let target = device.render_target(63, 144)?
+            actual.draw_gpu(&live, 63, 144, 1.5, &mut device, &target)?
+            let pixels = Image.from_raw(63, 144, ColorType.Rgba8, device.read_rgba(&target)?)?
+            let target_ref = device.render_target(63, 144)?
+            reference.draw_gpu(&sample(false), 63, 144, 1.5, &mut device, &target_ref)?
+            let fixed = Image.from_raw(63, 144, ColorType.Rgba8, device.read_rgba(&target_ref)?)?
+            assert(compare_images(&pixels, &fixed, 0).matches())?
+            assert(compare_images(&pixels, &expected, 2).matches())?
+        }
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+        }
+    }
+}

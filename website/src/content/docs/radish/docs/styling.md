@@ -35,6 +35,31 @@ In particular, changing the fill or foreground can reduce contrast, even when
 the theme's original palette had sufficient contrast. Keep a distinct focus
 indicator and don't use color as the only signal for a selected value.
 
+### Keep a label on one line
+
+Ordinary labels clip at their edges. Opt in to `.ellipsize()` for a file
+name or title that needs to signal more text. Give it a width or let its
+parent constrain it:
+
+```carrot
+use radish.{Element, text}
+
+fn file_name(name: str): Element<i32> {
+    text<i32>(name).width(160.0).ellipsize().tooltip(name)
+}
+```
+
+Radish fits whole characters, including joined emoji and combining marks,
+using the selected font at the window's scale. The ellipsis goes at the
+end of the text, on the left for a right-to-left line. A box narrower
+than the ellipsis shows no glyph.
+
+This is a bounded preview: it stops at the first hard line break or 4 KiB
+of source text, whichever comes first. Screen readers and live announcements
+still receive the complete label. Use `.ellipsize(false)` to switch back.
+Rich text, selectable labels, editors and password fields keep their own
+display rules.
+
 ### Add a hint
 
 Use a tooltip for extra context, not the only explanation of a required

@@ -124,6 +124,16 @@ neither value nor undo history. `.password()` masks paint and the mounted label
 and refuses copy and cut. The model still owns sensitive text; do not log it.
 `text<Msg>("Read me").allow_selection()` opts a label into selection and copy.
 
+`text<Msg>(label).ellipsize()` opts a nonselectable plain label into a
+single-line preview. Layout and paint shape at most the first 4096 bytes
+of source, stopping before a split grapheme or hard line break. When the
+preview is shortened, the shaped logical suffix U+2026 appears at the
+visual trailing edge. Width is checked at the active font and device scale.
+If the mark cannot fit, no partial glyph is drawn. The original label,
+accessible name and live text stay intact. The default is off. Rich text,
+editors, selectable and secret content are unaffected. Regressions and the
+CPU/GPU reference are in `text_overflow_tests.ct`.
+
 The editor stores byte offsets at extended grapheme boundaries. A binary-searched
 line index supports jumps in long documents. Text edits record only replacement
 deltas and prior selections, keeping at most 256 records and a soft 4 MiB limit

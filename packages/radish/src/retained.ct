@@ -143,6 +143,7 @@ priv fn same_measure<M>(a: &Element<M>, b: &Element<M>): bool {
         && a.justify_items == b.justify_items
         && a.align_items == b.align_items
         && a.rtl == b.rtl
+        && a.plain_preview() == b.plain_preview()
         && a.split_vertical == b.split_vertical
         && (a.kind != Kind.Split || a.value == b.value)
         && (a.kind != Kind.Menu || a.dismiss_message.is_some() == b.dismiss_message.is_some())

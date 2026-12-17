@@ -85,6 +85,7 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         checked: item.checked,
         selectable: item.selectable,
         live: item.live,
+        ellipsis: item.ellipsis,
         value: item.value,
         style: item.style,
         motion: item.motion,

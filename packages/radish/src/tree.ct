@@ -240,6 +240,8 @@ struct Element<M> {
     checked: bool,
     selectable: bool,
     live: bool,
+    /// Opt-in single-line preview for plain, nonselectable labels.
+    ellipsis: bool,
     value: f64,
     style: Style,
     motion: Motion,
@@ -319,6 +321,7 @@ Element<M> {
             checked: false,
             selectable: false,
             live: false,
+            ellipsis: false,
             value: 0.0,
             style: Style.new(),
             motion: Motion.None,
@@ -855,6 +858,29 @@ fn image<M>(resource: str, width: f64, height: f64): Element<M> {
 }
 
 Element<M> {
+    /// Show one line of plain text with a trailing ellipsis when it overflows.
+    /// Off by default. Only the preview is shortened; accessibility and live
+    /// announcements retain the full label. Preview shaping stops at the first
+    /// hard break or 4 KiB of source text, whichever comes first, without
+    /// splitting a grapheme. If the ellipsis cannot fit, no glyph is painted.
+    /// Ignored for rich text, selectable labels and editors.
+    ///
+    /// ```
+    /// # use radish.{Tree, accessibility, text}
+    /// let mut scene = Tree<i32>.new(80.0, 24.0)
+    /// scene.rebuild(text<i32>("Market inventory").ellipsize().live_region())
+    /// assert_eq(accessibility(&scene).nodes[0].name.as_str(), "Market inventory")
+    /// ```
+    fn ellipsize(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.ellipsis = enabled
+        out
+    }
+
+    priv fn plain_preview(&self): bool {
+        self.ellipsis && self.kind == Kind.Text && !self.selectable && !self.secret
+    }
+
     /// Announce label changes through the accessibility bridge.
     fn live_region(self, enabled: bool = true): Element<M> {
         let mut out = self
