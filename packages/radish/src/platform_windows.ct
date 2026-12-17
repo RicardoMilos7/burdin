@@ -363,7 +363,7 @@ where
         let mut i: usize = 0
         while i < self.panes.len() {
             if let Option.Some(host) = self.panes[i].desktop() {
-                if host.id == event.window_id {
+                if host.id() == event.window_id {
                     break
                 }
             }

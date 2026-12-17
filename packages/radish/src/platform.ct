@@ -139,10 +139,16 @@ enum NativeSurface : Clone, Copy, Debug {
 /// An SDL desktop host. Create, pump and drop it on the process main thread.
 /// Drop a GPU surface before the window, and modal windows before their parent.
 struct Desktop {
-    id: WindowId,
+    priv native_id: WindowId,
 }
 
 Desktop {
+    /// Non-owning ID for matching DesktopEvent.window_id. This cannot be
+    /// reassigned or used to construct another owner of the native window.
+    fn id(&self): WindowId {
+        self.native_id
+    }
+
     /// Open an independent resizable window or return a descriptive error.
     fn open(title: str, width: i32 = 800, height: i32 = 600): Result<Desktop, WindowError> {
         Desktop.create(title, width, height, 0)
@@ -171,11 +177,11 @@ Desktop {
         if raw == 0 {
             return Result.Err(WindowError.CreationFailed(last_error()))
         }
-        Result.Ok(Desktop { id: WindowId.new(raw as u64) })
+        Result.Ok(Desktop { native_id: WindowId.new(raw as u64) })
     }
 
     priv fn number(&self): u32 {
-        self.id.raw as u32
+        self.native_id.raw as u32
     }
 
     /// Update the title without recreating the GPU surface.

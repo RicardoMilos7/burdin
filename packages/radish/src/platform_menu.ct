@@ -198,7 +198,7 @@ MenuBar {
         if !self.valid() {
             return Result.Err(WindowError.BackendError("Invalid menu label, command ID or shortcut".to_string()))
         }
-        let id = host.id.raw as u32
+        let id = host.id().raw as u32
         checked(unsafe { carrot_ui_menu_begin(id) })?
         for section in self.sections {
             let heading = if os == Os.Windows {
@@ -221,7 +221,7 @@ MenuBar {
 
     /// Remove a menu and all registered shortcuts.
     fn uninstall(host: &Desktop) {
-        unsafe { carrot_ui_menu_clear(host.id.raw as u32) }
+        unsafe { carrot_ui_menu_clear(host.id().raw as u32) }
     }
 
     /// Update client-side state. Check IDs again because a native command

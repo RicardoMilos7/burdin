@@ -33,7 +33,7 @@ priv fn valid_text(value: str): Result<(), WindowError> {
 /// Read system appearance and accessibility preferences. Call on startup
 /// and on DesktopAction.Theme, rather than polling every frame.
 fn system_theme(host: &Desktop): Theme {
-    let flags = unsafe { carrot_ui_preferences(host.id.raw as u32) }
+    let flags = unsafe { carrot_ui_preferences(host.id().raw as u32) }
     Theme.preferences(host.dark(), (flags & 1) != 0, (flags & 2) != 0)
 }
 
@@ -47,13 +47,13 @@ fn notify(host: &Desktop, title: str, message: str): Result<(), WindowError> {
     }
     let name = CString.from(title)
     let body = CString.from(message)
-    checked(unsafe { carrot_ui_notify(host.id.raw as u32, name.as_ptr(), body.as_ptr()) })
+    checked(unsafe { carrot_ui_notify(host.id().raw as u32, name.as_ptr(), body.as_ptr()) })
 }
 
 /// Read UTF-8 text. An empty clipboard produces an empty string.
 fn clipboard_text(host: &Desktop): Result<String, WindowError> {
     unsafe {
-        let data = carrot_ui_text(host.id.raw as u32)
+        let data = carrot_ui_text(host.id().raw as u32)
         if data.is_null() {
             return Result.Err(WindowError.ClipboardError(last_error()))
         }
@@ -67,7 +67,7 @@ fn clipboard_text(host: &Desktop): Result<String, WindowError> {
 fn set_clipboard_text(host: &Desktop, text: str): Result<(), WindowError> {
     valid_text(text)?
     let encoded = CString.from(text)
-    if unsafe { carrot_ui_set_text(host.id.raw as u32, encoded.as_ptr()) } == 0 {
+    if unsafe { carrot_ui_set_text(host.id().raw as u32, encoded.as_ptr()) } == 0 {
         return Result.Err(WindowError.ClipboardError(last_error()))
     }
     Result.Ok(())
@@ -97,7 +97,7 @@ fn set_clipboard_image(host: &Desktop, image: &images.Image): Result<(), WindowE
     if data.is_empty() {
         return Result.Err(WindowError.ClipboardError("Empty clipboard image".to_string()))
     }
-    let status = unsafe { carrot_ui_set_image(host.id.raw as u32, (&data[0]) as CPtr<u8>, data.len()) }
+    let status = unsafe { carrot_ui_set_image(host.id().raw as u32, (&data[0]) as CPtr<u8>, data.len()) }
     if status == 0 {
         return Result.Err(WindowError.ClipboardError(last_error()))
     }
@@ -107,7 +107,7 @@ fn set_clipboard_image(host: &Desktop, image: &images.Image): Result<(), WindowE
 /// Decode a clipboard image with the images package's standard safety limits.
 fn clipboard_image(host: &Desktop): Result<images.Image, WindowError> {
     let mut length: usize = 0
-    let data = unsafe { carrot_ui_image(host.id.raw as u32, &mut length as CPtr<usize>) }
+    let data = unsafe { carrot_ui_image(host.id().raw as u32, &mut length as CPtr<usize>) }
     if unsafe { data.is_null() } {
         return Result.Err(WindowError.ClipboardError(last_error()))
     }
@@ -140,7 +140,7 @@ fn show_message(host: &Desktop, title: str, message: str, kind: MessageKind = Me
         MessageKind.Warning => 32,
         MessageKind.Error => 16,
     }
-    checked(unsafe { carrot_ui_message(host.id.raw as u32, style, name.as_ptr(), body.as_ptr()) })
+    checked(unsafe { carrot_ui_message(host.id().raw as u32, style, name.as_ptr(), body.as_ptr()) })
 }
 
 /// Choose an existing file or a destination. Neither operation reads or writes a file.
@@ -156,7 +156,7 @@ fn choose_file(host: &Desktop, request: u32, kind: FileDialog, location: str = "
     valid_text(location)?
     let start = CString.from(location)
     let save: i32 = if kind == FileDialog.Save { 1 } else { 0 }
-    checked(unsafe { carrot_ui_file_dialog(host.id.raw as u32, request, save, start.as_ptr()) })
+    checked(unsafe { carrot_ui_file_dialog(host.id().raw as u32, request, save, start.as_ptr()) })
 }
 
 /// Create or replace this window's system tray or status item. The icon is
@@ -171,7 +171,7 @@ fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), Wind
     checked(
         unsafe {
             carrot_ui_tray(
-                host.id.raw as u32,
+                host.id().raw as u32,
                 tip.as_ptr(),
                 (&image.data[0]) as CPtr<u8>,
                 image.data.len(),
@@ -187,12 +187,12 @@ fn tray_item(host: &Desktop, label: str, command: u32, enabled: bool = true): Re
     valid_text(label)?
     let name = CString.from(label)
     let active: i32 = if enabled { 1 } else { 0 }
-    checked(unsafe { carrot_ui_tray_item(host.id.raw as u32, name.as_ptr(), command, active) })
+    checked(unsafe { carrot_ui_tray_item(host.id().raw as u32, name.as_ptr(), command, active) })
 }
 
 /// Remove the tray icon early. Window teardown also removes it.
 fn hide_tray(host: &Desktop) {
-    unsafe { carrot_ui_hide_tray(host.id.raw as u32) }
+    unsafe { carrot_ui_hide_tray(host.id().raw as u32) }
 }
 
 test "image clipboard codec round trips pixels and rejects non-image data" {

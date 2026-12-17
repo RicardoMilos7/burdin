@@ -36,7 +36,7 @@ enum AccessStatus : Copy, Clone, Eq, Debug {
 
 /// Inspect the adapter without creating or marshaling a widget tree.
 fn accessibility_status(host: &Desktop): AccessStatus {
-    match unsafe { carrot_ui_access_status(host.id.raw as u32) } {
+    match unsafe { carrot_ui_access_status(host.id().raw as u32) } {
         1 => AccessStatus.Idle,
         2 => AccessStatus.Active,
         _ => AccessStatus.Unavailable,
@@ -119,7 +119,7 @@ fn update_accessibility<M>(host: &Desktop, tree: &Tree<M>, scale: f64): bool {
     if accessibility_status(host) != AccessStatus.Active {
         return false
     }
-    let id = host.id.raw as u32
+    let id = host.id().raw as u32
     let snapshot = accessibility(tree)
     if unsafe { carrot_ui_access_begin(id, snapshot.nodes.len(), snapshot.focus as u64) } == 0 {
         return false
