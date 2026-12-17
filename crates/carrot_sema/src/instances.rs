@@ -14,9 +14,9 @@ use carrot_tir::{self as tir, AdtRef, Ty};
 pub(crate) const MAX_TYPE_DEPTH: usize = 128;
 
 /// Backstop on total functions and types (instances included) to stop exponential branching at shallow depth
-/// (such as `tests/check/err_instance_limit.ct`). Kept well above what a large real program needs (the test
-/// build of `std`, issue #1145, has >12000).
-const MAX_ITEMS: usize = 50_000;
+/// (such as `tests/check/err_instance_limit.ct`). Kept well above what a large real program needs (the precompiled
+/// bundle of `std` and official packages plus `tests/driver` exceeds 50,000).
+const MAX_ITEMS: usize = 200_000;
 
 impl<'t> Sema<'t> {
     /// Makes the struct or enum for a generic type and these arguments, and registers the methods of its impl blocks.
