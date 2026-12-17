@@ -52,6 +52,43 @@ adapter, SDL3 version, scale, presentation mode, and which of these checks ran:
 Record each target's result separately. Use **not run** for a missing platform
 or provider, rather than marking it passed based on a cross-build.
 
+### Record desktop evidence so it can be repeated
+
+Start with the commit and the intended release artifact. Use a regular user
+account, start the staged application from outside the checkout, and keep
+the normal desktop compositor and input services enabled. If you override
+the window driver or renderer, record exactly what changed. Keep SDL's
+dummy driver and software-adapter runs as separate evidence.
+
+| Host | Distinct desktop evidence |
+| --- | --- |
+| Linux X11 | Start inside an X11 session; record the SDL driver, compositor and Vulkan adapter. Check direct presentation separately from readback. |
+| Linux Wayland | Start in a Wayland session and verify the app is not using Xwayland. Check scale changes, text input, chooser and clipboard independently of X11. |
+| macOS | Launch the staged app bundle from Finder. Record Apple silicon or Intel, the Metal adapter, VoiceOver version, and the change between built-in and external display scales when available. |
+| Windows | Launch the staged executable from Explorer. Record device and adapter type, DPI configuration, Windows build, and screen reader. Verify keyboard/system menu behavior and restore after minimize. |
+
+Run the same workflow on each available host:
+
+1. In the multi-window example, move focus between windows, trigger both
+   independent timers, then close one while its timer is pending. The
+   remaining window keeps running and receives only its own reply.
+2. In the unsaved note example, type and request close with the OS control.
+   Keep editing once, then request close again. Confirm that only an
+   intentional discard closes the window.
+3. In the navigation example, edit a packet, open its preview, and go Back.
+   The draft and focus on the preview button return. In an application
+   that combines navigation with menus or an active IME composition,
+   verify that the normal input handling takes priority over the shortcut.
+4. Run the native first-frame probe and record its presentation mode.
+   Then use the persistent GPU window example to check redraw after
+   minimize and restore. A first-frame result of `gpu-readback` is not
+   proof of direct presentation.
+
+For a failure, record just the commit, host details, exact command or input
+sequence, and expected versus actual result. Do not publish screenshots or
+logs containing private data. A software-adapter reproduction is useful
+but does not replace the failed hardware check.
+
 ## First-wave feature evidence
 
 This is evidence for the current development branch, not a claim of parity
