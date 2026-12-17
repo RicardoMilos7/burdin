@@ -2,7 +2,7 @@
 //! No display, screen reader or platform libraries are needed to inspect it.
 priv use events.{Input, Key, Modifiers}
 priv use retained.Tree
-priv use tree.{Element, Kind, Rect}
+priv use tree.{Element, Kind, Rect, Semantic}
 
 /// Semantic roles shared by the headless and native accessibility backends.
 enum Role : Copy, Clone, Eq, Debug {
@@ -31,6 +31,14 @@ enum Role : Copy, Clone, Eq, Debug {
     PasswordInput,
     MenuItem,
     Tab,
+    MenuBar,
+    ListItem,
+    RowGroup,
+    Row,
+    ColumnHeader,
+    Cell,
+    TreeItem,
+    ComboOption,
 }
 
 priv fn role_for(kind: Kind): Role {
@@ -72,6 +80,9 @@ struct AccessNode : Clone, Debug {
     number: Option<f64>,
     checked: Option<bool>,
     selected: Option<bool>,
+    expanded: Option<bool>,
+    /// One-based depth for a tree item. None for other roles.
+    level: Option<usize>,
     enabled: bool,
     focused: bool,
     live: bool,
@@ -95,6 +106,9 @@ struct MissingName : Clone, Eq, Debug {
 priv fn name_of<M>(element: &Element<M>): String {
     if !element.accessible_name.as_str().trim().is_empty() {
         return element.accessible_name.clone()
+    }
+    if element.secret {
+        return String.new()
     }
     // A user-entered value, glyph or resource path is not a name.
     match element.kind {
@@ -194,16 +208,56 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             _ => Option.None,
         }
         let owner = tree.nodes[node.parent].element.kind
+        let mut selected: Option<bool> = Option.None
+        let mut expanded: Option<bool> = Option.None
+        let mut level: Option<usize> = Option.None
+        // A virtual row may be painted as a styled label, but the platform
+        // needs its actual role and state. Hints never override privacy.
         let role = if el.secret {
             Role.PasswordInput
-        } else if el.kind == Kind.Button && owner == Kind.Tabs {
-            Role.Tab
-        } else if (el.kind == Kind.Button || el.kind == Kind.IconButton) && owner == Kind.Menu {
-            Role.MenuItem
         } else {
-            role_for(el.kind)
+            match el.semantic_hint {
+                Semantic.Automatic => {
+                    if el.kind == Kind.Button && owner == Kind.Tabs {
+                        selected = Option.Some(el.checked)
+                        Role.Tab
+                    } else if (el.kind == Kind.Button || el.kind == Kind.IconButton) && owner == Kind.Menu {
+                        Role.MenuItem
+                    } else if el.kind == Kind.Text && el.message.is_some() && !el.selectable {
+                        Role.Button
+                    } else {
+                        role_for(el.kind)
+                    }
+                }
+                Semantic.MenuBar => Role.MenuBar,
+                Semantic.MenuItem => Role.MenuItem,
+                Semantic.RowGroup => Role.RowGroup,
+                Semantic.Row => Role.Row,
+                Semantic.ColumnHeader => Role.ColumnHeader,
+                Semantic.Cell(active) => {
+                    selected = Option.Some(active)
+                    Role.Cell
+                }
+                Semantic.ListItem(active) => {
+                    selected = Option.Some(active)
+                    Role.ListItem
+                }
+                Semantic.TreeItem(active, open, depth) => {
+                    selected = Option.Some(active)
+                    expanded = open
+                    level = Option.Some(depth.max(1))
+                    Role.TreeItem
+                }
+                Semantic.ComboOption(active) => {
+                    selected = Option.Some(active)
+                    Role.ComboOption
+                }
+                Semantic.ComboBox(open) => {
+                    expanded = Option.Some(open)
+                    Role.ComboBox
+                }
+            }
         }
-        let selected = if role == Role.Tab { Option.Some(el.checked) } else { Option.None }
         let value = match el.kind {
             Kind.Text | Kind.RichText | Kind.Input | Kind.TextArea => {
                 if el.secret {
@@ -238,6 +292,8 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             number,
             checked,
             selected,
+            expanded,
+            level,
             enabled: active,
             focused,
             live: el.live && !el.secret,
@@ -259,6 +315,8 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
 enum AccessAction : Clone, Eq, Debug {
     Focus,
     Activate,
+    Expand,
+    Collapse,
     Increment,
     Decrement,
     SetText(String),
@@ -303,6 +361,25 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
             Option.None
         }
         AccessAction.Activate => tree.activate(id),
+        AccessAction.Expand | AccessAction.Collapse => {
+            let open = action == AccessAction.Expand
+            match tree.nodes[index].element.semantic_hint {
+                Semantic.TreeItem(_, Option.Some(current), _) => {
+                    if open == current || !tree.focus(id) {
+                        return Option.None
+                    }
+                    let key = if open { Key.Right } else { Key.Left }
+                    tree.dispatch(Input.KeyDown(key, Modifiers.none()))
+                }
+                Semantic.ComboBox(current) => {
+                    if open == current || tree.nodes[index].element.message.is_none() {
+                        return Option.None
+                    }
+                    tree.activate(id)
+                }
+                _ => Option.None,
+            }
+        }
         AccessAction.SetText(value) => {
             if (kind != Kind.Input && kind != Kind.TextArea)
                 || tree.nodes[index].editing.is_empty()

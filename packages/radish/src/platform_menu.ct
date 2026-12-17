@@ -7,7 +7,7 @@ priv use window.WindowError
 
 priv use events.Modifiers
 priv use platform.{Desktop, checked}
-priv use tree.{Element, Kind, button, column}
+priv use tree.{Element, Kind, Semantic, button, column}
 
 extern "C" {
     priv fn carrot_ui_menu_begin(id: u32): i32
@@ -255,9 +255,13 @@ MenuBar {
     fn view<M>(&self, wrap: Fn(MenuSignal): M): Element<M> {
         let mut titles = List<Element<M>>.new()
         for i in 0..self.sections.len() {
-            titles.push(button(self.sections[i].title.as_str()).on_press(wrap(MenuSignal.Toggle(i))))
+            titles.push(
+                button(self.sections[i].title.as_str())
+                    .on_press(wrap(MenuSignal.Toggle(i)))
+                    .semantic(Semantic.MenuItem),
+            )
         }
-        let header = Element<M>.group(Kind.Row, titles).scope().named("Menu bar")
+        let header = Element<M>.group(Kind.Row, titles).scope().named("Menu bar").semantic(Semantic.MenuBar)
         if let Option.Some(index) = self.opened {
             if index < self.sections.len() {
                 let section = &self.sections[index]
@@ -267,6 +271,7 @@ MenuBar {
                     entries.push(
                         button(caption.as_str())
                             .on_press(wrap(MenuSignal.Command(item.id)))
+                            .semantic(Semantic.MenuItem)
                             .named(item.label.as_str())
                             .disabled(!item.enabled),
                     )

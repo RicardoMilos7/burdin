@@ -11,6 +11,8 @@
     F(void, node_set_value, (accesskit_node *, const char *)) \
     F(void, node_set_disabled, (accesskit_node *)) \
     F(void, node_set_selected, (accesskit_node *, bool)) \
+    F(void, node_set_expanded, (accesskit_node *, bool)) \
+    F(void, node_set_level, (accesskit_node *, size_t)) \
     F(void, node_set_modal, (accesskit_node *)) \
     F(void, node_set_toggled, (accesskit_node *, accesskit_toggled)) \
     F(void, node_set_scroll_x, (accesskit_node *, double)) \
@@ -151,6 +153,8 @@ static void request_access(accesskit_action_request *request, void *token) {
     case ACCESSKIT_ACTION_SCROLL_DOWN: action = 8; break;
     case ACCESSKIT_ACTION_SCROLL_LEFT: action = 9; break;
     case ACCESSKIT_ACTION_SCROLL_RIGHT: action = 10; break;
+    case ACCESSKIT_ACTION_EXPAND: action = 11; break;
+    case ACCESSKIT_ACTION_COLLAPSE: action = 12; break;
     }
     if (action) post_value((uint32_t)(uintptr_t)token, UI_ACCESS_ACTION, action, request->target_node, value, number);
     ak.action_request_free(request);
@@ -262,12 +266,14 @@ static const accesskit_role roles[] = {
     ACCESSKIT_ROLE_MENU, ACCESSKIT_ROLE_TOOLTIP, ACCESSKIT_ROLE_DIALOG, ACCESSKIT_ROLE_TEXT_INPUT,
     ACCESSKIT_ROLE_MULTILINE_TEXT_INPUT, ACCESSKIT_ROLE_LIST, ACCESSKIT_ROLE_TABLE, ACCESSKIT_ROLE_TREE,
     ACCESSKIT_ROLE_COMBO_BOX, ACCESSKIT_ROLE_CANVAS, ACCESSKIT_ROLE_PASSWORD_INPUT,
-    ACCESSKIT_ROLE_MENU_ITEM, ACCESSKIT_ROLE_TAB
+    ACCESSKIT_ROLE_MENU_ITEM, ACCESSKIT_ROLE_TAB, ACCESSKIT_ROLE_MENU_BAR, ACCESSKIT_ROLE_LIST_ITEM,
+    ACCESSKIT_ROLE_ROW_GROUP, ACCESSKIT_ROLE_ROW, ACCESSKIT_ROLE_COLUMN_HEADER, ACCESSKIT_ROLE_CELL,
+    ACCESSKIT_ROLE_TREE_ITEM, ACCESSKIT_ROLE_LIST_BOX_OPTION
 };
 
 int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, uint32_t flags,
                           const char *name, const char *description, const char *value,
-                          double number, double x, double y, double w, double height) {
+                          double number, double x, double y, double w, double height, size_t level) {
     Host *h = lookup(id);
     if (!h || !h->access || !node || (unsigned)role >= sizeof(roles) / sizeof(*roles)) return 0;
     Access *a = h->access;
@@ -289,6 +295,12 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
     if (flags & 16) ak.node_set_toggled(n, (flags & 32) ? ACCESSKIT_TOGGLED_TRUE : ACCESSKIT_TOGGLED_FALSE);
     if (flags & (64 | 256)) ak.node_add_action(n, ACCESSKIT_ACTION_SET_VALUE);
     if (flags & 512) ak.node_set_selected(n, !!(flags & 1024));
+    if (level) ak.node_set_level(n, level);
+    if (flags & 2048) {
+        bool open = !!(flags & 4096);
+        ak.node_set_expanded(n, open);
+        if (flags & 8192) ak.node_add_action(n, open ? ACCESSKIT_ACTION_COLLAPSE : ACCESSKIT_ACTION_EXPAND);
+    }
     if (flags & 64) {
         ak.node_add_action(n, ACCESSKIT_ACTION_INCREMENT);
         ak.node_add_action(n, ACCESSKIT_ACTION_DECREMENT);

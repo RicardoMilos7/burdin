@@ -22,6 +22,7 @@ extern "C" {
         y: f64,
         width: f64,
         height: f64,
+        level: usize,
     ): i32
     priv fn carrot_ui_access_scroll(id: u32, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32)
     priv fn carrot_ui_access_commit(id: u32): i32
@@ -71,6 +72,14 @@ priv fn role_number(role: Role): i32 {
         Role.PasswordInput => 22,
         Role.MenuItem => 23,
         Role.Tab => 24,
+        Role.MenuBar => 25,
+        Role.ListItem => 26,
+        Role.RowGroup => 27,
+        Role.Row => 28,
+        Role.ColumnHeader => 29,
+        Role.Cell => 30,
+        Role.TreeItem => 31,
+        Role.ComboOption => 32,
     }
 }
 
@@ -98,6 +107,15 @@ priv fn properties(node: &AccessNode): u32 {
         flags = flags | 512
         if selected {
             flags = flags | 1024
+        }
+    }
+    if let Option.Some(open) = node.expanded {
+        flags = flags | 2048
+        if open {
+            flags = flags | 4096
+        }
+        if (node.role == Role.TreeItem && node.can_focus) || (node.role == Role.ComboBox && node.can_activate) {
+            flags = flags | 8192
         }
     }
     if node.can_edit {
@@ -147,6 +165,7 @@ fn update_accessibility<M>(host: &Desktop, tree: &Tree<M>, scale: f64): bool {
                 bounds.y * scale,
                 bounds.width * scale,
                 bounds.height * scale,
+                n.level.unwrap_or(0),
             )
         }
         if ok == 0 {

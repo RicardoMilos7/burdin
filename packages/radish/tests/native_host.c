@@ -143,18 +143,40 @@ static void test_callbacks(uint32_t id) {
     assert(queue_next(data, &text) == UI_ACCESS_ACTIVE);
     assert(carrot_ui_access_status(id) == 2);
     assert(carrot_ui_access_begin(id, 2, 8));
-    assert(!carrot_ui_access_node(id, 7, 9, 0, 0, "", "", "", 0, 0, 0, 0, 0));
-    assert(carrot_ui_access_node(id, 7, 0, 0, 0, "Group", "", "", 0, 0, 0, 64, 40));
+    assert(!carrot_ui_access_node(id, 7, 9, 0, 0, "", "", "", 0, 0, 0, 0, 0, 0));
+    assert(carrot_ui_access_node(id, 7, 0, 0, 0, "Group", "", "", 0, 0, 0, 64, 40, 0));
     assert(!carrot_ui_access_commit(id)); // Reject an incomplete frame.
-    assert(carrot_ui_access_node(id, 8, 1, 3, 54, "Enabled", "Setting", "", 0, 0, 0, 20, 12));
+    assert(carrot_ui_access_node(id, 8, 1, 3, 54, "Enabled", "Setting", "", 0, 0, 0, 20, 12, 0));
     assert(carrot_ui_access_commit(id));
     assert(carrot_ui_access_begin(id, 1, 0));
-    assert(carrot_ui_access_node(id, 9, 0, 1, 8, "Saving", "", "Saving", 0, 5, 6, 32, 10));
+    assert(carrot_ui_access_node(id, 9, 0, 1, 8, "Saving", "", "Saving", 0, 5, 6, 32, 10, 0));
     assert(carrot_ui_access_commit(id));
     assert(carrot_ui_access_begin(id, 2, 0));
-    assert(carrot_ui_access_node(id, 11, 0, 9, 0, "Notes", "", "", 0, 0, 0, 64, 40));
+    assert(carrot_ui_access_node(id, 11, 0, 9, 0, "Notes", "", "", 0, 0, 0, 64, 40, 0));
     carrot_ui_access_scroll(id, 0, 8, 0, 90, 1);
-    assert(carrot_ui_access_node(id, 12, 1, 15, 258, "Title", "", "Notes", 0, 0, 0, 55, 24));
+    assert(carrot_ui_access_node(id, 12, 1, 15, 258, "Title", "", "Notes", 0, 0, 0, 55, 24, 0));
+    assert(carrot_ui_access_commit(id));
+    assert(carrot_ui_access_begin(id, 1, 13));
+    uint32_t flags = 2 | 4 | 512 | 1024 | 2048 | 8192;
+    assert(carrot_ui_access_node(id, 13, 0, 31, flags, "Folder", "", "", 0, 0, 0, 55, 24, 3));
+    const char *path = getenv("CARROT_ACCESSKIT_LIBRARY");
+    Library library = open_library(path && *path ? path : AK_LIBRARY);
+    assert(library);
+    accesskit_opt_index (*level)(const accesskit_node *) =
+        (accesskit_opt_index (*)(const accesskit_node *))UI_SYMBOL(library, "accesskit_node_level");
+    accesskit_opt_bool (*selected)(const accesskit_node *) =
+        (accesskit_opt_bool (*)(const accesskit_node *))UI_SYMBOL(library, "accesskit_node_is_selected");
+    accesskit_opt_bool (*expanded)(const accesskit_node *) =
+        (accesskit_opt_bool (*)(const accesskit_node *))UI_SYMBOL(library, "accesskit_node_is_expanded");
+    bool (*supports)(const accesskit_node *, accesskit_action) =
+        (bool (*)(const accesskit_node *, accesskit_action))UI_SYMBOL(library, "accesskit_node_supports_action");
+    assert(level && selected && expanded && supports);
+    const accesskit_node *folder = h->access->entries[1].node;
+    assert(level(folder).has_value && level(folder).value == 3);
+    assert(selected(folder).has_value && selected(folder).value);
+    assert(expanded(folder).has_value && !expanded(folder).value);
+    assert(supports(folder, ACCESSKIT_ACTION_EXPAND) && !supports(folder, ACCESSKIT_ACTION_COLLAPSE));
+    UI_UNLOAD(library);
     assert(carrot_ui_access_commit(id));
 }
 

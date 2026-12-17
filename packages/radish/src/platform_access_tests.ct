@@ -1,7 +1,8 @@
 priv use editor_widget.text_input
+priv use events.{Input, Key}
 priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
 priv use retained.Tree
-priv use tree.{Element, Kind, button, checkbox, column, icon_button, scroll, slider, text}
+priv use tree.{Element, Kind, Semantic, button, checkbox, column, icon_button, scroll, slider, text}
 priv use widgets.{context_menu, tab, tabs}
 
 test "screen reader snapshot reports names values states bounds actions and stable ids" {
@@ -129,4 +130,48 @@ test "assistive scrolling respects viewport bounds" {
     assert(y > 0.0 && y <= limit)?
     let _ = access_action(&mut tree, id, AccessAction.ScrollUp)
     assert_eq(tree.nodes[0].scroll_y, 0.0)?
+}
+
+test "compound roles preserve selection, hierarchy, expansion and actionable identity" {
+    let mut tree = Tree<i32>.new(320.0, 400.0)
+    let branch = text<i32>("Folder")
+        .semantic(Semantic.TreeItem(true, Option.Some(false), 3))
+        .on_press(1)
+        .on_event(|input| match input {
+            Input.KeyDown(Key.Right, _) => Option.Some(2),
+            _ => Option.None,
+        })
+    let mut children = List<Element<i32>>.new()
+    children.push(branch)
+    children.push(text<i32>("Leaf").semantic(Semantic.TreeItem(false, Option.None, 4)))
+    children.push(text<i32>("Select").semantic(Semantic.ComboBox(false)).on_press(3))
+    children.push(text<i32>("Option").semantic(Semantic.ComboOption(true)).on_press(4))
+    children.push(text<i32>("Heading").semantic(Semantic.ColumnHeader).on_press(5))
+    children.push(text<i32>("Cell").semantic(Semantic.Cell(false)).on_press(6))
+    children.push(text<i32>("Item").semantic(Semantic.ListItem(true)))
+    children.push(text<i32>("Row").semantic(Semantic.Row))
+    children.push(text<i32>("Body").semantic(Semantic.RowGroup))
+    tree.rebuild(Element<i32>.group(Kind.Column, children))
+    let snapshot = accessibility(&tree)
+    let item = &snapshot.nodes[1]
+    assert_eq(item.role, Role.TreeItem)?
+    assert_eq(item.level, Option.Some(3))?
+    assert_eq(item.expanded, Option.Some(false))?
+    assert_eq(item.selected, Option.Some(true))?
+    assert(item.can_activate && item.can_focus)?
+    assert_eq(access_action(&mut tree, item.id, AccessAction.Expand), Option.Some(2))?
+    assert_eq(tree.focus_id, item.id)?
+    assert(access_action(&mut tree, item.id, AccessAction.Collapse).is_none())?
+    assert_eq(access_action(&mut tree, item.id, AccessAction.Activate), Option.Some(1))?
+    assert(snapshot.nodes[2].expanded.is_none())?
+    assert(access_action(&mut tree, snapshot.nodes[2].id, AccessAction.Expand).is_none())?
+    assert_eq(access_action(&mut tree, snapshot.nodes[3].id, AccessAction.Expand), Option.Some(3))?
+    assert_eq(snapshot.nodes[4].role, Role.ComboOption)?
+    assert_eq(snapshot.nodes[4].selected, Option.Some(true))?
+    assert_eq(snapshot.nodes[5].role, Role.ColumnHeader)?
+    assert_eq(snapshot.nodes[6].role, Role.Cell)?
+    assert_eq(snapshot.nodes[6].selected, Option.Some(false))?
+    assert_eq(snapshot.nodes[7].role, Role.ListItem)?
+    assert_eq(snapshot.nodes[8].role, Role.Row)?
+    assert_eq(snapshot.nodes[9].role, Role.RowGroup)?
 }
