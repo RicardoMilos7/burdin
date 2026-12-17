@@ -1,0 +1,313 @@
+//! An editable integer quantity with explicit commit and cancel. The model owns
+//! the draft, so a blur, keyed reorder or unrelated redraw cannot silently save it.
+priv use std.sync.Shared
+
+priv use editor_widget.text_input
+priv use events.{Input, Key}
+priv use tree.{Element, Kind, Semantic, button, text}
+
+/// Invalid configuration, external value or editable draft.
+enum SpinError : Copy, Clone, Eq, Debug {
+    EmptyLabel,
+    InvalidRange,
+    NonPositiveStep,
+    NotInteger,
+    OutOfRange,
+}
+
+/// Typed editor, button, keyboard and accessibility actions.
+enum SpinEvent : Clone, Debug {
+    Edit(String),
+    Commit,
+    Cancel,
+    Increment,
+    Decrement,
+    PageUp,
+    PageDown,
+    Minimum,
+    Maximum,
+    SetNumber(f64),
+}
+
+/// An inclusive i64 range. Any in-range integer is legal: step is a relative
+/// change, not a divisibility constraint. A final short step lands on the bound.
+///
+/// ```
+/// # use ui.{SpinBox, SpinEvent}
+/// let mut quantity = SpinBox.new("Quantity", 2, 1, 50).unwrap()
+/// assert(quantity.update(SpinEvent.Edit("12".to_string())).is_none())
+/// assert_eq(quantity.value(), 2)
+/// assert_eq(quantity.update(SpinEvent.Commit), Option.Some(12))
+/// let _ = quantity.view(180.0, |event| event)
+/// ```
+struct SpinBox {
+    enabled: bool,
+    priv label: String,
+    priv minimum: i64,
+    priv maximum: i64,
+    priv step: i64,
+    priv committed: i64,
+    priv draft: String,
+    priv parsed: Result<i64, SpinError>,
+    priv edited: bool,
+}
+
+SpinBox {
+    /// Require a non-empty accessible name, ordered bounds, an in-range initial
+    /// value and a positive step. A single-value range is valid.
+    fn new(label: str, value: i64, minimum: i64, maximum: i64, step: i64 = 1): Result<SpinBox, SpinError> {
+        if label.trim().is_empty() {
+            return Result.Err(SpinError.EmptyLabel)
+        }
+        if minimum > maximum {
+            return Result.Err(SpinError.InvalidRange)
+        }
+        if step <= 0 {
+            return Result.Err(SpinError.NonPositiveStep)
+        }
+        if value < minimum || value > maximum {
+            return Result.Err(SpinError.OutOfRange)
+        }
+        Result.Ok(SpinBox {
+            enabled: true,
+            label: label.to_string(),
+            minimum,
+            maximum,
+            step,
+            committed: value,
+            draft: format("{value}"),
+            parsed: Result.Ok(value),
+            edited: false,
+        })
+    }
+
+    /// The last committed integer; editing and validation never change it.
+    fn value(&self): i64 {
+        self.committed
+    }
+
+    /// The exact pending text, including an empty field or a single minus.
+    fn draft(&self): str {
+        self.draft.as_str()
+    }
+
+    /// A valid draft is a decimal i64 inside the configured inclusive range.
+    fn draft_value(&self): Result<i64, SpinError> {
+        self.parsed
+    }
+
+    /// Whether the current text differs from the canonical committed value.
+    fn editing(&self): bool {
+        self.edited
+    }
+
+    /// Replace the committed value and abandon any unfinished edit, even when
+    /// the number is unchanged. An out-of-range override preserves both.
+    fn set_value(&mut self, value: i64): Result<(), SpinError> {
+        if value < self.minimum || value > self.maximum {
+            return Result.Err(SpinError.OutOfRange)
+        }
+        self.committed = value
+        self.draft = format("{value}")
+        self.parsed = Result.Ok(value)
+        self.edited = false
+        Result.Ok(())
+    }
+
+    /// A valid draft is the basis for stepping. Invalid drafts must be fixed
+    /// or cancelled rather than silently discarded.
+    fn can_increment(&self): bool {
+        self.enabled && (self.parsed orelse self.maximum) < self.maximum
+    }
+
+    /// Whether a downward step would be available.
+    fn can_decrement(&self): bool {
+        self.enabled && (self.parsed orelse self.minimum) > self.minimum
+    }
+
+    priv fn publish(&mut self, next: i64): Option<i64> {
+        let changed = self.committed != next
+        if !changed && !self.edited {
+            return Option.None
+        }
+        if self.set_value(next).is_ok() && changed {
+            return Option.Some(next)
+        }
+        Option.None
+    }
+
+    priv fn adjust(&mut self, up: bool, count: usize): Option<i64> {
+        if (up && !self.can_increment()) || (!up && !self.can_decrement()) {
+            return Option.None
+        }
+        let mut next = self.parsed.unwrap()
+        // Repeated bounded additions also work when count * step exceeds i64.
+        for _ in 0..count {
+            next = if up {
+                next.saturating_add(self.step).min(self.maximum)
+            } else {
+                next.saturating_sub(self.step).max(self.minimum)
+            }
+        }
+        self.publish(next)
+    }
+
+    /// Return a value only on an actual committed change. Enter accepts a
+    /// valid draft, Escape restores the previous value, blur preserves text.
+    /// Invalid typing or paste is visible but never changes the committed value.
+    fn update(&mut self, event: SpinEvent): Option<i64> {
+        if !self.enabled {
+            return Option.None
+        }
+        match event {
+            SpinEvent.Edit(value) => {
+                self.parsed = match i64.parse(value.as_str()) {
+                    Result.Ok(n) => {
+                        if n < self.minimum || n > self.maximum {
+                            Result.Err(SpinError.OutOfRange)
+                        } else {
+                            Result.Ok(n)
+                        }
+                    }
+                    Result.Err(_) => Result.Err(SpinError.NotInteger),
+                }
+                let committed = self.committed
+                self.edited = value != format("{committed}")
+                self.draft = value
+                Option.None
+            }
+            SpinEvent.Commit => {
+                if let Result.Ok(n) = self.parsed {
+                    return self.publish(n)
+                }
+                Option.None
+            }
+            SpinEvent.Cancel => {
+                let current = self.committed
+                self.publish(current)
+            }
+            SpinEvent.Increment => self.adjust(true, 1),
+            SpinEvent.Decrement => self.adjust(false, 1),
+            SpinEvent.PageUp => self.adjust(true, 10),
+            SpinEvent.PageDown => self.adjust(false, 10),
+            SpinEvent.Minimum => {
+                let bound = self.minimum
+                self.publish(bound)
+            }
+            SpinEvent.Maximum => {
+                let bound = self.maximum
+                self.publish(bound)
+            }
+            SpinEvent.SetNumber(raw) => {
+                // Native range APIs use doubles. Never cast a fraction, NaN or
+                // 2^63 (the rounded double representation of i64.MAX) to i64.
+                if !raw.is_finite()
+                    || raw.floor() != raw
+                    || raw < -9223372036854775808.0
+                    || raw >= 9223372036854775808.0 {
+                    return Option.None
+                }
+                self.publish(raw as i64)
+            }
+        }
+    }
+
+    /// One keyboard tab stop and one spinbutton semantic node. Buttons also
+    /// expose individual pointer/assistive actions. Preserve Home/End caret
+    /// movement while editing and leave modified shortcuts to the editor.
+    fn view<M>(&self, width: f64, wrap: Fn(SpinEvent): M): Element<M> {
+        let w = if width.is_finite() { width.max(132.0) } else { 180.0 }
+        let title = self.label.as_str()
+        let up = self.can_increment()
+        let down = self.can_decrement()
+        let editing = self.edited
+        let valid = self.parsed.is_ok()
+        let alert = if valid { 0.0 } else { 20.0 }
+        let route = Shared.new(wrap)
+        let input = route.clone()
+        let keys = route.clone()
+        let number = route.clone()
+        let dispatch = route.get()
+        let mut parts = List<Element<M>>.with_capacity(4)
+        parts.push(
+            button("-")
+                .on_press(dispatch(SpinEvent.Decrement))
+                .key("decrease")
+                .named("Decrease {title}")
+                .tab_stop(false)
+                .disabled(!down)
+                .width(32.0)
+                .height(32.0),
+        )
+        let mut field = text_input<M>(self.draft.as_str())
+            .key("value")
+            .named(title)
+            .disabled(!self.enabled)
+            .semantic(Semantic.SpinButton(self.committed, self.minimum, self.maximum, self.step))
+            .width(w - 64.0 - alert)
+            .height(32.0)
+            .on_input(|value| {
+                let send = input.get()
+                send(SpinEvent.Edit(value))
+            })
+            .on_change(|raw| {
+                let send = number.get()
+                send(SpinEvent.SetNumber(raw))
+            })
+            .on_event(|event: Input|: Option<M> {
+                if let Input.KeyDown(key, mods) = event {
+                    if mods.ctrl || mods.alt || mods.meta || mods.shift {
+                        return Option.None
+                    }
+                    let send = keys.get()
+                    // Key events can arrive after an edit but before the next view.
+                    // Decide validity and limits in update, not from stale view data.
+                    if key == Key.Enter {
+                        return Option.Some(send(SpinEvent.Commit))
+                    }
+                    if key == Key.Escape {
+                        return Option.Some(send(SpinEvent.Cancel))
+                    }
+                    if key == Key.Up {
+                        return Option.Some(send(SpinEvent.Increment))
+                    }
+                    if key == Key.Down {
+                        return Option.Some(send(SpinEvent.Decrement))
+                    }
+                    if key == Key.PageUp {
+                        return Option.Some(send(SpinEvent.PageUp))
+                    }
+                    if key == Key.PageDown {
+                        return Option.Some(send(SpinEvent.PageDown))
+                    }
+                    if key == Key.Home && !editing && down {
+                        return Option.Some(send(SpinEvent.Minimum))
+                    }
+                    if key == Key.End && !editing && up {
+                        return Option.Some(send(SpinEvent.Maximum))
+                    }
+                }
+                Option.None
+            })
+        if !valid {
+            let low = self.minimum
+            let high = self.maximum
+            field = field.tooltip("Enter a whole number from {low} to {high}, or Escape to cancel")
+        }
+        parts.push(field)
+        if !valid {
+            parts.push(text<M>("!").key("invalid").named("Invalid {title}").live_region().width(alert).height(32.0))
+        }
+        parts.push(
+            button("+")
+                .on_press(dispatch(SpinEvent.Increment))
+                .key("increase")
+                .named("Increase {title}")
+                .tab_stop(false)
+                .disabled(!up)
+                .width(32.0)
+                .height(32.0),
+        )
+        Element<M>.group(Kind.Row, parts).width(w).height(32.0).disabled(!self.enabled)
+    }
+}

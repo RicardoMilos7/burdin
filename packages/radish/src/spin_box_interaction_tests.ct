@@ -1,0 +1,184 @@
+priv use app.App
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, check_accessibility}
+priv use spin_box.{SpinBox, SpinError, SpinEvent}
+priv use tree.{Element, column, text}
+
+priv struct Basket {
+    quantity: SpinBox,
+    messages: usize,
+    changes: usize,
+    flipped: bool,
+}
+
+Basket : App<SpinEvent> {
+    fn view(&self): Element<SpinEvent> {
+        let picker = self.quantity.view(180.0, |event| event).key("quantity")
+        let title = text<SpinEvent>("Order").key("title").height(20.0)
+        if self.flipped {
+            return column([picker, title])
+        }
+        column([title, picker])
+    }
+
+    fn update(&mut self, message: SpinEvent) {
+        self.messages += 1
+        if self.quantity.update(message).is_some() {
+            self.changes += 1
+        }
+    }
+}
+
+priv fn basket(): Driver<Basket, SpinEvent> {
+    let model = Basket {
+        quantity: SpinBox.new("Quantity", 2, -10, 10, 3).unwrap(),
+        messages: 0,
+        changes: 0,
+        flipped: false,
+    }
+    Driver<Basket, SpinEvent>.new(model, 180.0, 52.0)
+}
+
+priv fn command(): Modifiers {
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    mods
+}
+
+test "spin box pointer and keyboard share the same bounded fast and single-step changes" {
+    let mut d = basket()
+    assert(d.click("increase"))?
+    assert_eq(d.program.model.messages, 1)?
+    assert_eq(d.program.model.changes, 1)?
+    assert_eq(d.program.model.quantity.value(), 5)?
+    assert(d.click("decrease"))?
+    assert_eq(d.program.model.quantity.value(), 2)?
+    assert(d.focus("value"))?
+    let mods = Modifiers.none()
+    let _ = d.press(Key.Up, mods)
+    assert_eq(d.program.model.quantity.value(), 5)?
+    let _ = d.press(Key.Down, mods)
+    assert_eq(d.program.model.quantity.value(), 2)?
+    let _ = d.press(Key.PageUp, mods)
+    assert_eq(d.program.model.quantity.value(), 10)?
+    assert(!d.click("increase"))?
+    let _ = d.press(Key.PageDown, mods)
+    assert_eq(d.program.model.quantity.value(), -10)?
+    assert(!d.click("decrease"))?
+    let _ = d.press(Key.End, mods)
+    assert_eq(d.program.model.quantity.value(), 10)?
+    let _ = d.press(Key.Home, mods)
+    assert_eq(d.program.model.quantity.value(), -10)?
+    assert_eq(d.program.model.changes, 8)?
+}
+
+test "spin box paste preserves invalid input and cancellation emits no commit" {
+    let mut d = basket()
+    assert(d.focus("value"))?
+    let _ = d.press(Key.Letter('a'), command())
+    d.program.tree.clipboard = "1.5".to_string()
+    let _ = d.press(Key.Letter('v'), command())
+    assert_eq(d.program.model.quantity.draft(), "1.5")?
+    assert_eq(d.program.model.quantity.draft_value(), Result.Err(SpinError.NotInteger))?
+    assert(d.find_text("!").is_some())?
+    assert(!d.click("decrease") && !d.click("increase"))?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.quantity.value(), 2)?
+    let _ = d.input(Input.Blur)
+    assert_eq(d.program.model.quantity.draft(), "1.5")?
+    assert(d.focus("value"))?
+    let before = d.program.model.messages
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert_eq(d.program.model.messages, before + 1)?
+    assert_eq(d.program.model.changes, 0)?
+    assert_eq(d.program.model.quantity.draft(), "2")?
+    assert(d.find_text("!").is_none())?
+    let _ = d.press(Key.Letter('a'), command())
+    d.program.tree.clipboard = "-8".to_string()
+    let _ = d.press(Key.Letter('v'), command())
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.changes, 1)?
+    assert_eq(d.program.model.quantity.value(), -8)?
+}
+
+test "spin box retains the keyed editor on reorder and accepts an external replacement" {
+    let mut d = basket()
+    assert(d.focus("value"))?
+    let id = d.find_key("value").unwrap()
+    let _ = d.press(Key.Letter('a'), command())
+    let _ = d.type_text("-")
+    assert_eq(d.program.model.quantity.draft(), "-")?
+    d.program.model.flipped = true
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert_eq(d.find_key("value"), Option.Some(id))?
+    assert_eq(d.program.tree.focus_id, id)?
+    let _ = d.type_text("7")
+    assert_eq(d.program.model.quantity.draft(), "-7")?
+    assert_eq(d.program.model.quantity.value(), 2)?
+    assert(d.program.model.quantity.set_value(4).is_ok())?
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert_eq(d.find_key("value"), Option.Some(id))?
+    let i = d.program.tree.index_of(id).unwrap()
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().text.as_str(), "4")?
+    assert_eq(d.program.model.changes, 0)?
+}
+
+test "spin box commits the latest keyboard draft even before the next frame" {
+    let mut d = basket()
+    assert(d.focus("value"))?
+    let _ = d.press(Key.Letter('a'), command())
+    let _ = d.program.dispatch(Input.Text("7".to_string()))
+    let _ = d.program.dispatch(Input.KeyDown(Key.Enter, Modifiers.none()))
+    assert_eq(d.program.model.quantity.value(), 7)?
+    assert_eq(d.program.model.changes, 1)?
+    assert_eq(d.program.model.messages, 2)?
+}
+
+test "spin box exposes one numeric editor, actionable named buttons and a disabled state" {
+    let mut d = basket()
+    assert(check_accessibility(&d.program.tree).is_ok())?
+    let id = d.find_role(Role.SpinButton, "Quantity").unwrap()
+    let plus = d.find_role(Role.Button, "Increase Quantity").unwrap()
+    assert(d.find_role(Role.Button, "Decrease Quantity").is_some())?
+    let snapshot = d.semantics()
+    let field = snapshot.get(id).unwrap()
+    assert(field.can_edit && field.can_adjust && field.can_set_number && !field.can_activate)?
+    assert_eq(field.number, Option.Some(2.0))?
+    assert_eq(field.minimum, Option.Some(-10.0))?
+    assert_eq(field.maximum, Option.Some(10.0))?
+    assert_eq(field.step, Option.Some(3.0))?
+    assert_eq(field.value.as_str(), "2")?
+    let mut count = 0
+    for node in snapshot.nodes {
+        if node.role == Role.SpinButton {
+            count += 1
+        }
+    }
+    assert_eq(count, 1)?
+    let action = access_action(&mut d.program.tree, id, AccessAction.Increment).unwrap()
+    d.program.send(action)
+    assert(d.program.frame())?
+    assert_eq(d.program.model.quantity.value(), 5)?
+    let action = access_action(&mut d.program.tree, id, AccessAction.SetNumber(6.0)).unwrap()
+    d.program.send(action)
+    assert(d.program.frame())?
+    assert_eq(d.program.model.quantity.value(), 6)?
+    let action = access_action(&mut d.program.tree, plus, AccessAction.Activate).unwrap()
+    d.program.send(action)
+    assert(d.program.frame())?
+    assert_eq(d.program.model.quantity.value(), 9)?
+    assert_eq(d.program.model.changes, 3)?
+    d.program.model.quantity.enabled = false
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert(!d.focus("value"))?
+    assert(!d.click("decrease"))?
+    assert(access_action(&mut d.program.tree, id, AccessAction.Decrement).is_none())?
+    assert(access_action(&mut d.program.tree, id, AccessAction.SetNumber(3.0)).is_none())?
+    let disabled = d.semantics()
+    let field = disabled.get(id).unwrap()
+    assert(!field.enabled && !field.can_focus && !field.can_adjust && !field.can_edit)?
+}
