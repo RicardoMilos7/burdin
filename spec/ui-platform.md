@@ -89,3 +89,37 @@ events. The test exercises independent window lifetimes and actual
 software presentation. It rejects invalid extents, orphaned modals, stale
 windows and truncated or resized frame buffers. The dummy driver is **not**
 a test of native menus, assistive technology or GPU presentation.
+
+### First-frame probe
+
+From the repository root, with the Radish-enabled compiler and SDL3 on
+the library search path (Linux):
+
+```sh
+carrot build --release packages/radish/examples/first_frame.ct -o /tmp/radish-first
+strip -o /tmp/radish-first-stripped /tmp/radish-first
+python3 packages/radish/tools/first_frame.py /tmp/radish-first-stripped --gpu
+```
+
+Omit `--gpu` if no GPU provider is installed. Add `--native` to open
+actual desktop windows. The script does not install or download anything.
+It times one first launch, then 20 independent process launches per
+backend. A monotonic timer inside the application measures entry to
+`main` through return from presentation of a 640×480 text view. The
+external process measurement also includes launch and teardown. Neither
+measurement includes compositor scanout. The strict GPU probe fails
+rather than silently measuring a software fallback.
+
+Reference run on Debian 13 x86-64, AMD EPYC 9V74, release build, SDL
+3.2.10 dummy driver, stripped ELF **3,005,456 bytes** excluding providers:
+
+| Backend | First launch to frame | Median to frame | Median process |
+| --- | ---: | ---: | ---: |
+| Software | 31.21 ms | 26.66 ms | 29.31 ms |
+| wgpu-native v29.0.1.1, Vulkan lavapipe, readback | 102.81 ms | 99.26 ms | 113.89 ms |
+
+The first run may already have warm system and shader caches. These are
+headless regression baselines, **not** a hardware-GPU or native swapchain
+benchmark. The dummy driver has no surface for direct GPU presentation;
+the Vulkan path renders a texture, reads it back and presents it via SDL.
+Only the `gpu-surface` result measures direct presentation.
