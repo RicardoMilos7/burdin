@@ -152,7 +152,7 @@ where
             return 0
         }
         let mut delay = idle_ms
-        if !self.subscriptions.is_empty() {
+        if !self.subscriptions.is_empty() || self.tree.animations.running() {
             delay = delay.min(16)
         }
         for timer in self.timers {
@@ -165,6 +165,9 @@ where
     fn advance(&mut self, milliseconds: u64) {
         let now = self.tree.now_ms.saturating_add(milliseconds)
         self.tree.now_ms = now
+        if self.tree.animations.advance(&mut self.tree.nodes, milliseconds as f64 / 1000.0, self.tree.reduced_motion) {
+            self.tree.dirty = true
+        }
         let mut i: usize = 0
         while i < self.timers.len() {
             if self.timers[i].due > now {

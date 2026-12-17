@@ -1,5 +1,6 @@
 priv use std.sync.Shared
 
+priv use animation.Motion
 priv use events.{Input, Key, Modifiers}
 //! Declarative view values. The retained tree takes ownership of all labels and messages.
 priv use render_list.DisplayList
@@ -205,6 +206,7 @@ struct Element<M> {
     live: bool,
     value: f64,
     style: Style,
+    motion: Motion,
     children: List<Element<M>>,
     message: Option<M>,
     limits: Limits,
@@ -265,6 +267,7 @@ Element<M> {
             live: false,
             value: 0.0,
             style: Style.new(),
+            motion: Motion.None,
             children: List<Element<M>>.new(),
             message: Option.None,
             limits: Limits.new(0.0, 0.0, 1.0e12, 1.0e12),
@@ -773,6 +776,15 @@ Element<M> {
     fn tab_stop(self, enabled: bool = true): Element<M> {
         let mut out = self
         out.focusable = enabled
+        out
+    }
+}
+
+Element<M> {
+    /// Animate layout or style target changes for this identity. Fresh mounts start at rest.
+    fn transition(self, motion: Motion): Element<M> {
+        let mut out = self
+        out.motion = motion
         out
     }
 }

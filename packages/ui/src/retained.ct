@@ -2,6 +2,7 @@ priv use std.mem
 
 priv use fonts.Font
 
+priv use animation.AnimationSet
 priv use events.Pointer
 //! Flattened, keyed component tree. Entire subtrees occupy contiguous ranges.
 priv use tree.{Element, Kind, Rect}
@@ -124,6 +125,8 @@ struct Tree<M> {
     system_fonts: bool,
     font_cache: List<(f64, Font)>,
     dirty: bool,
+    animations: AnimationSet,
+    reduced_motion: bool,
     next_id: usize,
     focus_id: usize,
     hover_id: usize,
@@ -169,6 +172,8 @@ Tree<M> {
             system_fonts: false,
             font_cache: List<(f64, Font)>.new(),
             dirty: true,
+            animations: AnimationSet.new(),
+            reduced_motion: false,
             next_id: 1,
             focus_id: 0,
             hover_id: 0,
@@ -218,6 +223,7 @@ Tree<M> {
         if !unique_keys(&root) {
             return false
         }
+        self.animations.restore(&mut self.nodes)
         let count = self.nodes.len()
         let mut old = mem.replace(&mut self.nodes, List<Node<M>>.with_capacity(count))
         self.changes.clear()

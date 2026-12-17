@@ -461,10 +461,12 @@ Tree<M> {
 
     /// Recompute only invalidated measurements, then place children within the viewport.
     fn layout(&mut self) {
+        self.animations.restore(&mut self.nodes)
         self.measured = 0
         self.arranged = 0
         let mut i = self.nodes.len()
         if i == 0 {
+            self.animations.sync(&mut self.nodes, &self.changes, self.reduced_motion)
             return
         }
         while i > 0 {
@@ -485,5 +487,6 @@ Tree<M> {
         )
         let viewport = Rect.new(0.0, 0.0, self.width, self.height)
         place(self, 0, rect, viewport)
+        self.animations.sync(&mut self.nodes, &self.changes, self.reduced_motion)
     }
 }
