@@ -8,7 +8,7 @@ priv use data_list.VirtualList
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
 priv use render_style.Style
-priv use tree.{Element, Kind, Semantic, text}
+priv use tree.{Element, Kind, Semantic, checkbox, text}
 
 /// Column configuration. Width includes the resize handle at its trailing edge.
 struct TableColumn {
@@ -67,6 +67,15 @@ enum TableEvent : Clone, Debug {
     ResizeMove(f64),
     ResizeEnd,
 }
+
+/// Opt-in checkbox messages, separate from cell selection and editing.
+/// A source ID belongs to this table instance; resolve it against the live
+/// table before changing app-owned membership.
+enum TableCheckEvent : Copy, Clone, Eq, Debug {
+    Toggle(usize),
+}
+
+priv const CHECK_COLUMN_WIDTH: f64 = 52.0
 
 /// A generated editor message for one live draft. The enclosing
 /// `TableEvent.Draft` carries the session that produced it.
@@ -322,6 +331,14 @@ DataTable {
             return Option.Some(self.ids.slots[*index])
         }
         Option.None
+    }
+
+    /// Resolve a live insertion ID, even when the row is sorted, displaced,
+    /// or offscreen. A deleted ID returns None, including when its key was
+    /// subsequently reused. Check this before processing a TableCheckEvent.
+    fn row_by_source_id(&self, id: usize): Option<&TableRow> {
+        let source = self.ids.slot(id) orelse return Option.None
+        Option.Some(&self.rows[source])
     }
 
     priv fn insertion(&self, source: usize, column: usize): usize {
@@ -668,9 +685,22 @@ priv fn table_key(key: Key): bool {
 }
 
 DataTable {
-    priv fn headings<M>(&self, route: &Shared<Fn(TableEvent): M>): Element<M> {
-        let mut items = List<Element<M>>.with_capacity(self.columns.len() * 2)
+    priv fn headings<M>(&self, route: &Shared<Fn(TableEvent): M>, checks: Option<str> = Option.None): Element<M> {
+        let extra: usize = if checks.is_some() { 1 } else { 0 }
+        let mut items = List<Element<M>>.with_capacity(self.columns.len() * 2 + extra)
         let mut x = 0.0
+        if let Option.Some(title) = checks {
+            items.push(
+                text<M>(title)
+                    .named(title)
+                    .padding(4.0)
+                    .semantic(Semantic.ColumnHeader)
+                    .width(CHECK_COLUMN_WIDTH)
+                    .height(self.header)
+                    .at(0.0, 0.0),
+            )
+            x = CHECK_COLUMN_WIDTH
+        }
         for i in 0..self.columns.len() {
             let column = &self.columns[i]
             let title = column.title.as_str()
@@ -711,7 +741,13 @@ DataTable {
             items.push(grip.width(8.0).height(self.header).at(x + width, 0.0))
             x += column.width
         }
-        Element<M>.group(Kind.Row, items).semantic(Semantic.Row).width(x).height(self.header).shrink(0.0)
+        let mut row = Element<M>.group(Kind.Row, items).semantic(Semantic.Row).width(x).height(self.header).shrink(0.0)
+        if checks.is_some() {
+            // Mount a different header subtree when changing modes. The old
+            // unkeyed grips/headers must not inherit a different column's ID.
+            row = row.key("row-checks-header")
+        }
+        row
     }
 
     priv fn cell<M>(&self, source: usize, column: usize, route: &Shared<Fn(TableEvent): M>): Element<M> {
@@ -770,11 +806,32 @@ DataTable {
         })
     }
 
-    priv fn build_row<M>(&self, index: usize, route: &Shared<Fn(TableEvent): M>): Element<M> {
+    priv fn build_row<M>(
+        &self,
+        index: usize,
+        route: &Shared<Fn(TableEvent): M>,
+        check_column: bool,
+        leading: Option<Element<M>>,
+    ): Element<M> {
         let source = self.order[index]
         let h = self.viewport.row_height(index)
-        let mut cells = List<Element<M>>.with_capacity(self.columns.len())
+        let extra: usize = if check_column { 1 } else { 0 }
+        let mut cells = List<Element<M>>.with_capacity(self.columns.len() + extra)
         let mut x = 0.0
+        if check_column {
+            let mut item = Element<M>
+                .new(Kind.Row)
+                .semantic(Semantic.Cell(false))
+                .key("row-check-cell")
+                .width(CHECK_COLUMN_WIDTH)
+                .height(h)
+                .at(0.0, 0.0)
+            if let Option.Some(check) = leading {
+                item = item.child(check.width(CHECK_COLUMN_WIDTH).height(h))
+            }
+            cells.push(item)
+            x = CHECK_COLUMN_WIDTH
+        }
         for column in 0..self.columns.len() {
             let cell = self.cell(source, column, route)
             let width = self.columns[column].width
@@ -798,9 +855,61 @@ DataTable {
         let header = self.headings(&route)
         let width = header.preferred_width
         let wheel = route.clone()
-        let body = self.viewport.view(width, |index: usize| self.build_row(index, &route), |dy| {
+        let body = self.viewport.view(width, |index: usize| self.build_row(index, &route, false, Option.None), |dy| {
             send(&wheel, TableEvent.Scroll(dy))
         })
+        self.table_surface(header, body, width)
+    }
+
+    /// Add a leading checkbox column without changing TableEvent, data
+    /// column indices, or the selected cell. Supply a meaningful accessible
+    /// name per row. A check is actionable only while the center of its row
+    /// is visible. Neither the borrowed set nor its keys are retained in the
+    /// view. Choose a short heading for the fixed-width column (it is a label, not Select All).
+    ///
+    /// On a toggle, use row_by_source_id to check that its source ID is
+    /// still live. Scrub membership on deletion. If replacing the whole
+    /// table instance, drop its matching membership and queued events.
+    fn view_with_row_checks<M>(
+        &self,
+        checked: &Set<usize>,
+        name: Fn(&TableRow): String,
+        wrap: Fn(TableEvent): M,
+        toggle: Fn(TableCheckEvent): M,
+        heading: str = "Mark",
+    ): Element<M> {
+        let route = Shared.new(wrap)
+        let header = self.headings(&route, Option.Some(heading))
+        let width = header.preferred_width
+        let wheel = route.clone()
+        let offset = self.viewport.offset()
+        let bottom = offset + self.viewport.height()
+        let body = self.viewport.view(
+            width,
+            |index: usize| {
+                let center = self.viewport.top(index) + self.viewport.row_height(index) * 0.5
+                let action = if center >= offset && center < bottom {
+                    let source = self.order[index]
+                    let id = self.ids.slots[source]
+                    let label = name(&self.rows[source])
+                    let check = checkbox("", checked.contains(&id))
+                        .on_press(toggle(TableCheckEvent.Toggle(id)))
+                        .named(label.as_str())
+                        .key("check:{id}")
+                    Option.Some(check)
+                } else {
+                    // Overscan and clipped row edges retain their geometry, but
+                    // must not expose an invisible checkbox to Tab or AT.
+                    Option.None
+                }
+                self.build_row(index, &route, true, action)
+            },
+            |dy| { send(&wheel, TableEvent.Scroll(dy)) },
+        )
+        self.table_surface(header, body, width)
+    }
+
+    priv fn table_surface<M>(&self, header: Element<M>, body: Element<M>, width: f64): Element<M> {
         let rows = List<Element<M>>.from([header, body.semantic(Semantic.RowGroup)])
         Element<M>.group(Kind.Table, rows).width(width).height(self.header + self.viewport.height())
     }

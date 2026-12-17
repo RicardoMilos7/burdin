@@ -124,6 +124,82 @@ The headless checks exercise preedit and committed text through Radish's
 editor. Test an actual desktop IME before assuming every platform input
 method behaves the same way.
 
+## Mark rows for a batch action
+
+Use `view_with_row_checks` for a leading checkbox column. Name each checkbox
+for its record and keep marked insertion IDs in the app model. Space on the
+focused checkbox, a click, and assistive activation send the same typed
+toggle. Marking a row doesn't select a data cell or commit an edit.
+`DataTable.view` still has no checkbox column.
+
+```carrot
+use radish.{App, DataTable, Driver, Element, Key, Modifiers, Role, TableCheckEvent, TableColumn, TableEvent, TableRow}
+
+enum Msg : Clone {
+    Table(TableEvent),
+    Check(TableCheckEvent),
+}
+
+struct Packing {
+    table: DataTable,
+    marked: Set<usize>,
+}
+
+Packing : App<Msg> {
+    fn view(&self): Element<Msg> {
+        self.table.view_with_row_checks(
+            &self.marked,
+            |row| format("Mark {}", row.cells[0]),
+            Msg.Table,
+            Msg.Check,
+        )
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Table(event) => { let _ = self.table.update(event) }
+            Msg.Check(TableCheckEvent.Toggle(id)) => {
+                if self.table.row_by_source_id(id).is_none() {
+                    return
+                }
+                if !self.marked.remove(&id) {
+                    let _ = self.marked.insert(id)
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let columns = List<TableColumn>.from([TableColumn.new("Produce", 150.0)])
+    let mut table = DataTable.new(columns, 84.0)
+    assert(table.push(TableRow.new("red", ["Radishes"])))
+    assert(table.push(TableRow.new("gold", ["Squash"])))
+    let red = table.source_id("red").unwrap()
+    let mut d = Driver<Packing, Msg>.new(Packing { table, marked: Set<usize>.new() }, 240.0, 120.0)
+    let mark = d.find_role(Role.Checkbox, "Mark Radishes").unwrap()
+    assert(d.focus_id(mark))
+    assert(d.press(Key.Space, Modifiers.none()))
+    assert(d.program.model.marked.contains(&red))
+    assert(d.program.model.table.selected().is_none())
+    assert_eq(d.semantics().get(mark).unwrap().checked, Option.Some(true))
+    assert_eq(d.program.model.table.row_by_source_id(red).unwrap().key.as_str(), "red")
+}
+```
+
+Always check `row_by_source_id` before changing membership or resolving a
+marked record for a batch. Sorting and refreshing don't change the ID.
+When deleting a record, remove its mark by source ID. A record inserted
+later under the same key gets a new ID and starts unchecked. If you replace
+the whole table, reset its marks and discard queued messages for the old
+instance. Use domain keys, not table insertion IDs, if you need to save marks
+between sessions.
+
+Membership is borrowed while building the view, not copied. A checkbox
+is present when the center of its row is visible, even if the row is partly
+clipped. This feature marks individual records for batch work; it does
+not add Ctrl/Shift range selection, Select All, or a separate native protocol.
+
 ## Refresh a sorted table from a background effect
 
 Use `replace_row` when a reply updates a record that is already in the
