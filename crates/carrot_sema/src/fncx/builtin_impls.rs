@@ -113,11 +113,7 @@ impl FnCx<'_> {
         let Some(g) = ext.generic else {
             let f = ext.func?;
             self.check_unsafe_call(f, &name.name, name.span);
-            let sig = self.globals.sigs[f.0].clone();
-            let Some(checked) = self.args(&name.name, &sig.params, args, None, span) else {
-                return Some(error_expr(span));
-            };
-            return Some(super::mk(tir::ExprKind::Call(f, checked, Vec::new()), sig.ret, span));
+            return Some(self.resolved_call(f, &name.name, args, span, None));
         };
         let mut seed = Vec::new();
         self.globals.unify(&ext.recv, ty, &mut seed);

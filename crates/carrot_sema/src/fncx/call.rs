@@ -13,6 +13,12 @@ use carrot_syntax::ast;
 use carrot_tir::place::{Place, is_place_expr, place_mentions, place_root, places_overlap};
 use carrot_tir::{self as tir, AssertKind, Builtin, FloatTy, FuncId, IntTy, Method, ParamSig, Pat, Ty};
 
+/// Source arguments, defaults and inference must never consume the hidden
+/// caller location appended to a tracked signature by resolve (#1564).
+pub(super) fn call_params(sig: &tir::Signature) -> &[ParamSig] {
+    &sig.params[..sig.params.len() - usize::from(sig.track_caller)]
+}
+
 impl FnCx<'_> {
     pub(super) fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, expect: Option<&Ty>) -> tir::Expr {
         if let ast::ExprKind::Name { name, args: explicit } = &callee.kind
@@ -121,12 +127,7 @@ impl FnCx<'_> {
                         } else {
                             self.check_unsafe_call(f, &id.name, id.span);
                             let sig = &self.globals.sigs[f.0];
-                            let params = if sig.track_caller {
-                                sig.params[..sig.params.len() - 1].to_vec()
-                            } else {
-                                sig.params.clone()
-                            };
-                            (params, sig.ret.clone(), Callee::User(f))
+                            (call_params(sig).to_vec(), sig.ret.clone(), Callee::User(f))
                         }
                     }
                     Some(Global::Generic(g)) => {
@@ -269,10 +270,7 @@ impl FnCx<'_> {
         let kind = match target {
             Callee::User(f) => {
                 if self.globals.sigs[f.0].track_caller {
-                    checked.args.push(self.caller_loc_expr(span));
-                    if !checked.order.is_empty() {
-                        checked.order.push(checked.args.len() - 1);
-                    }
+                    checked.push_hidden(self.caller_loc_expr(span));
                 }
                 tir::ExprKind::Call(f, checked.args, checked.order)
             }
@@ -1965,10 +1963,7 @@ impl FnCx<'_> {
             };
             let mut checked = checked.with_receiver(recv);
             if track_caller {
-                checked.args.push(self.caller_loc_expr(span));
-                if !checked.order.is_empty() {
-                    checked.order.push(checked.args.len() - 1);
-                }
+                checked.push_hidden(self.caller_loc_expr(span));
             }
             return mk(tir::ExprKind::Call(f, checked.args, checked.order), ret, span);
         }
@@ -2334,10 +2329,7 @@ impl FnCx<'_> {
         };
         let mut checked = checked.with_receiver(recv);
         if track_caller {
-            checked.args.push(self.caller_loc_expr(span));
-            if !checked.order.is_empty() {
-                checked.order.push(checked.args.len() - 1);
-            }
+            checked.push_hidden(self.caller_loc_expr(span));
         }
         mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
     }
@@ -2348,6 +2340,27 @@ impl FnCx<'_> {
         let Ty::Struct(a) = &recv.ty else { return None };
         let (index, field) = self.globals.structs[a.id].fields.iter().enumerate().find(|(_, f)| f.name == name)?;
         self.globals.fn_call_sig(&field.ty, &self.bounds).map(|_| (index, field.ty.clone()))
+    }
+
+    /// Finish a resolved function call without a receiver. Generic associated
+    /// calls have already checked the written arguments for inference. Both
+    /// paths append the caller location only after filling visible defaults.
+    pub(super) fn resolved_call(
+        &mut self,
+        f: FuncId,
+        name: &str,
+        args: &[ast::Arg],
+        span: Span,
+        pre: Option<Vec<tir::Expr>>,
+    ) -> tir::Expr {
+        let sig = &self.globals.sigs[f.0];
+        let Some(mut checked) = self.args_pre_ordered(name, call_params(sig), args, None, span, pre) else {
+            return error_expr(span);
+        };
+        if sig.track_caller {
+            checked.push_hidden(self.caller_loc_expr(span));
+        }
+        mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret.clone(), span)
     }
 
     /// A function or constant found through a module path: `math.add(...)`, `sh.area(...)`.
@@ -2378,21 +2391,7 @@ impl FnCx<'_> {
                     return mk(tir::ExprKind::Call(parse_fn, vec![loc], Vec::new()), ret, span);
                 }
                 self.check_unsafe_call(f, &item.name, item.span);
-                let sig = &self.globals.sigs[f.0];
-                let track_caller = sig.track_caller;
-                let params =
-                    if track_caller { sig.params[..sig.params.len() - 1].to_vec() } else { sig.params.clone() };
-                let ret = sig.ret.clone();
-                let Some(mut checked) = self.args_ordered(&item.name, &params, args, None, span) else {
-                    return error_expr(span);
-                };
-                if track_caller {
-                    checked.args.push(self.caller_loc_expr(span));
-                    if !checked.order.is_empty() {
-                        checked.order.push(checked.args.len() - 1);
-                    }
-                }
-                mk(tir::ExprKind::Call(f, checked.args, checked.order), ret, span)
+                self.resolved_call(f, &item.name, args, span, None)
             }
             Some(Global::Generic(g)) => self.generic_call(g, item, args, explicit, span, expect),
             Some(Global::Extern(e)) => self.extern_call(item, e, args, span),
@@ -3059,10 +3058,7 @@ impl FnCx<'_> {
         {
             return self.generic_assoc_method_call(info, &name.name, explicit, args, None, span, expect);
         }
-        let sig = &self.globals.sigs[f.0];
-        let (params, ret) = (sig.params.clone(), sig.ret.clone());
-        let Some(checked) = self.args_ordered(&name.name, &params, args, None, span) else { return error_expr(span) };
-        mk(tir::ExprKind::Call(f, checked.args, checked.order), ret, span)
+        self.resolved_call(f, &name.name, args, span, None)
     }
 }
 
@@ -3074,6 +3070,15 @@ pub(super) struct CheckedArgs {
 }
 
 impl CheckedArgs {
+    /// Hidden arguments have no source position in a named argument list.
+    /// Always evaluate them after written arguments and omitted defaults.
+    pub(super) fn push_hidden(&mut self, value: tir::Expr) {
+        if !self.order.is_empty() {
+            self.order.push(self.args.len());
+        }
+        self.args.push(value);
+    }
+
     /// Prepends a method receiver, shifting any non-empty evaluation order so the receiver runs first.
     pub(super) fn with_receiver(mut self, recv: tir::Expr) -> Self {
         self.args.insert(0, recv);

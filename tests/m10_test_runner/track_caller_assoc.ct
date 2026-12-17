@@ -1,0 +1,53 @@
+//@ carrot-test passed=2 failed=0
+// Hidden caller locations never participate in argument matching or inference (#1564).
+
+#[track_caller]
+fn here(): u32 {
+    testing.caller().line
+}
+
+#[track_caller]
+fn stamp<T>(value: T, offset: u32 = 0): (T, u32) {
+    (value, here() + offset)
+}
+
+struct Factory {}
+
+Factory {
+    #[track_caller]
+    fn open(x: i32 = 7, y: i32 = 1): (i32, u32) {
+        (x * 10 + y, testing.caller().line)
+    }
+
+    #[track_caller]
+    fn forward<T>(value: T, offset: u32 = 0): (T, u32) {
+        stamp(value, offset)
+    }
+}
+
+struct Tagged<T> {
+    value: T,
+    line: u32,
+}
+
+Tagged<T> {
+    #[track_caller]
+    fn make(value: T, offset: u32 = 0): Tagged<T> {
+        Tagged<T> { value: value, line: here() + offset }
+    }
+}
+
+test "associated functions omit defaults and preserve named argument order" {
+    assert_eq(Factory.open(), (71, here()))?
+    assert_eq(Factory.open(9), (91, here()))?
+    assert_eq(Factory.open(y: 4, x: 8), (84, here()))?
+}
+
+test "inference and nested tracked calls forward the original caller location" {
+    assert_eq(stamp(5), (5, here()))?
+    assert_eq(Factory.forward(true), (true, here()))?
+    assert_eq(Factory.forward<i32>(offset: 3, value: 9), (9, here() + 3))?
+    assert_eq(Tagged.make(42).line, here())?
+    assert_eq(Tagged.make(offset: 2, value: true).line, here() + 2)?
+    assert_eq(Tagged<i32>.make(3, 5).line, here() + 5)?
+}
