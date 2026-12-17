@@ -122,3 +122,17 @@ test "color tiles interpolate premultiplied edges and include fractional padding
     assert(tight.store(1, edge_pair(), 3).is_none())?
     assert(tight.tiles.is_empty())?
 }
+
+test "color tiles also bound entry metadata and refresh LRU order on a hit" {
+    let mut cache = ColorCache.new(16384)
+    for i in 0..512 {
+        let _ = cache.store(i as u64, edge_pair(), 0).unwrap()
+    }
+    assert(cache.tiles.get(&0).is_some())?
+    let _ = cache.store(512, edge_pair(), 0).unwrap()
+    assert_eq(cache.tiles.len(), 512)?
+    assert_eq(cache.tiles.total_weight(), 4096)?
+    assert(cache.tiles.contains_key(&0))?
+    assert(!cache.tiles.contains_key(&1))?
+    assert(cache.tiles.contains_key(&512))?
+}

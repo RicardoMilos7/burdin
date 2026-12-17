@@ -46,7 +46,7 @@ fn check_fallback() {
 
 priv fn line(atlas: &mut TextAtlas, offset: f64, tint: u32): DisplayList {
     let mut frame = DisplayList.new(64, 40, 0xffffffff)
-    frame.translate(offset, 0.0)
+    frame.translate(offset, offset)
     frame.scale(1.25)
     // 25.6 logical pixels at 1.25 scale selects the supplied 32px face.
     let width = atlas.text(&mut frame, "👩‍💻", 8.0, 22.4, 25.6, tint)
@@ -62,21 +62,31 @@ priv fn paint(frame: &DisplayList): Image {
 
 priv fn compare_gpu(atlas: &mut TextAtlas) {
     let backend = match env.get("CARROT_UI_TEST_BACKEND") {
-        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.Some(name) => match name.as_str() {
+            "auto" => Backend.Auto,
+            "gl" => Backend.GL,
+            "vulkan" => Backend.Vulkan,
+            "metal" => Backend.Metal,
+            "dx12" => Backend.Dx12,
+            _ => panic("unknown CARROT_UI_TEST_BACKEND: {name}"),
+        }
         Option.None => Backend.Auto,
     }
     let mut device = Device.open(backend).unwrap()
+    if backend != Backend.Auto {
+        assert_eq(device.info().backend, backend)
+    }
     let target = device.render_target(64, 40).unwrap()
     let mut gpu = GpuPainter.new()
-    for offset in [0.0, 0.25, 0.5, 0.75, 0.0] {
-        let frame = line(atlas, offset, 0x112233ff)
+    for (offset, alpha) in [(0.0, 255 as u32), (0.25, 255), (0.5, 255), (0.75, 255), (0.0, 255), (0.75, 128)] {
+        let frame = line(atlas, offset, 0x11223300 | alpha)
         let reference = paint(&frame)
         gpu.paint(frame, &mut device, &target).unwrap()
         let bytes = device.read_rgba(&target).unwrap()
         let actual = Image.from_raw(64, 40, ColorType.Rgba8, bytes).unwrap()
         let diff = compare_images(&actual, &reference, 2)
         if !diff.matches() {
-            println("phase {offset}: {diff:?}")
+            println("phase {offset}, alpha {alpha}: {diff:?}")
         }
         assert(diff.matches())
     }
@@ -116,6 +126,15 @@ fn check_renderer(font: Font, require_gpu: bool) {
         assert_eq(paint(&frame).get_pixel(40, 19).unwrap(), Rgba.rgb(edge, edge, 255))
     }
     assert(compare_images(&image, &paint(&first), 0).matches())
+    // Both Latin glyphs must draw from the same tinted coverage shelf,
+    // around the untinted fallback tile, even on the first mixed frame.
+    let mut mixed = DisplayList.new(72, 36, 0xffffffff)
+    assert_eq(atlas.text(&mut mixed, "A👩‍💻A", 0.0, 24.0, 32.0, 0x112233ff), 72.0)
+    assert_eq(mixed.images.len(), 2)
+    let sample = paint(&mixed)
+    assert_eq(sample.get_pixel(5, 2).unwrap(), Rgba.rgb(17, 34, 51))
+    assert_eq(sample.get_pixel(25, 2).unwrap(), Rgba.rgb(255, 0, 0))
+    assert_eq(sample.get_pixel(57, 2).unwrap(), Rgba.rgb(17, 34, 51))
     if require_gpu {
         compare_gpu(&mut atlas)
     }

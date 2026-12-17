@@ -52,8 +52,14 @@ The tiny original test faces are generated from rectangles and a ZWJ ligature by
 `python3 tests/s3_fonts/color/generate.py` with FontTools 4.61. No other font or download is needed.
 The fixture tests channel order, transparency, overlap, primary and fallback face slots, output limits
 and unchanged caret/selection geometry. Setting `CARROT_UI_REQUIRE_GPU=1` additionally requires the
-Radish renderer to match GPU readback to the software image within two bytes per channel. Select
-`CARROT_UI_TEST_BACKEND=vulkan` or `CARROT_UI_TEST_BACKEND=gl` for an explicit provider.
+Radish renderer to match GPU readback to the software image within 2 levels per 8-bit channel. Use
+`CARROT_UI_TEST_BACKEND=vulkan`, `gl`, `metal` or `dx12` to require one specific backend.
+
+Verified on Linux x86-64 (FreeType 2.13.3, HarfBuzz 10.2.0) using the original scalable COLR v0 fixture.
+Both Vulkan and GL on Mesa llvmpipe (LLVM 19.1.7) matched the CPU reference exactly for all six
+64×40 frames, including quarter-pixel translation at 1.25× scale and text at half opacity. These were
+software adapters, not physical GPU tests. Other platforms, bitmap-only emoji strikes, SVG and COLR v1
+paint graphs are not covered by this result.
 
 ### Reproducible captures
 
