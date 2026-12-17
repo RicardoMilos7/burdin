@@ -191,10 +191,14 @@ indices, and dereferences do not make it a smaller place). Two elements of one a
 separate places even though they are different fields of different elements.
 
 **EX3** Each call is checked on its own. A `mut` borrow ends when the call returns, unless the call's result is a reference derived
-from that argument (RF5).
+from that argument (RF5). A method on a temporary receiver consumes or mutates the temporary, not the places read
+to compute it: `Label.new("row {i}").key("{i}")` may read `i` twice. Those reads still conflict with an exclusive
+argument of the method, as in `Label.new(i).swap(&mut i)`.
 Tests (allowed): `m06_conventions/unit/src/exclusivity_ok`, `m06_conventions/unit/src/disjoint_field_borrows`.
+Test (temporary receiver): `m06_conventions/unit/src/exclusivity_temporary_receiver`.
 Tests (E0110): `exclusivity_same_twice`, `exclusivity_arg_reads_value`, `exclusivity_mut_and_read`, `exclusivity_same_field`,
-`exclusivity_struct_and_field`, `exclusivity_through_index`, `exclusivity_through_heap` (all in `m06_conventions`).
+`exclusivity_struct_and_field`, `exclusivity_through_index`, `exclusivity_through_heap`, `exclusivity_receiver_alias`
+(all in `m06_conventions`).
 
 ## 5. References and borrows (RF)
 

@@ -129,10 +129,8 @@ bench "mount_and_reverse_10000_keyed_rows" {
     let mut second = List<Element<i32>>.with_capacity(10000)
     for i in 0..10000 {
         let j = 9999 - i
-        let a = text<i32>("Row {i}")
-        first.push(a.key("{i}"))
-        let b = text<i32>("Row {j}")
-        second.push(b.key("{j}"))
+        first.push(text<i32>("Row {i}").key("{i}"))
+        second.push(text<i32>("Row {j}").key("{j}"))
     }
     scene.rebuild(scroll(Element<i32>.group(Kind.Column, first)))
     scene.rebuild(scroll(Element<i32>.group(Kind.Column, second)))

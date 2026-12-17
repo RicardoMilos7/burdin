@@ -1,0 +1,26 @@
+struct Label {
+    text: String,
+}
+
+Label {
+    fn new(text: str): Label {
+        Label { text: text.to_string() }
+    }
+
+    fn key(self, key: str): Label {
+        Label.new("{self.text}:{key}")
+    }
+
+    fn append(&mut self, suffix: str): String {
+        self.text.push_str(suffix)
+        self.text.clone()
+    }
+}
+
+test "a receiver computed from a read does not borrow its inputs exclusively" {
+    let i = 5
+    let mut rows = List<Label>.new()
+    rows.push(Label.new("row {i}").key("{i}"))
+    assert_eq(rows[0].text.as_str(), "row 5:5")?
+    assert_eq(Label.new("row {i}").append(":{i}").as_str(), "row 5:5")?
+}

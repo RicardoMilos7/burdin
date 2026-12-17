@@ -1,0 +1,46 @@
+//@ compile-fail
+
+struct Label {
+    n: i32,
+}
+
+Label {
+    fn new(n: i32): Label {
+        Label { n: n }
+    }
+
+    fn add(&mut self, amount: i32) {
+        self.n += amount
+    }
+
+    fn swap(self, target: &mut i32) {
+        *target = self.n
+    }
+}
+
+fn main() {
+    let mut label = Label.new(7)
+    label.add(label.n) //~ E0110
+    let mut i = 1
+    Label.new(i).swap(&mut i) //~ E0110
+}
+
+struct Owned {
+    text: String,
+}
+
+Owned {
+    fn identity(self): Owned {
+        self
+    }
+
+    fn key(self, key: str): Owned {
+        self
+    }
+}
+
+// A consuming chain still moves the local, even though its result is a temporary.
+fn moved_receiver() {
+    let owned = Owned { text: "row".to_string() }
+    let _ = owned.identity().key(owned.text.as_str()) //~ E0100
+}
