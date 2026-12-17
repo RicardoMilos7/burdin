@@ -9,5 +9,6 @@ fn main(): Result<()> {
     let result = fs.metadata("settings/second")
     println(result.is_ok().to_string())
     fs.remove_file("settings/second")?
-    fs.remove_dir("settings")
+    fs.remove_dir("settings")?
+    Result.Ok(())
 }

@@ -107,11 +107,27 @@ impl FnCx<'_> {
             K::Break { label, value } => self.jump(label.as_ref(), true, value.as_deref(), span),
             K::Continue(label) => self.jump(label.as_ref(), false, None, span),
             K::Return(value) => {
-                let hint = (!self.open_closure_return()).then(|| self.ret.clone());
-                let value = value.as_ref().map(|operand| self.expr(operand, hint.as_ref()));
-                let ret = hint.unwrap_or_else(|| {
-                    self.bind_closure_return(value.as_ref().map_or(&Ty::Unit, |operand| &operand.ty))
-                });
+                let open = self.open_closure_return();
+                // The declared return type still guides a constructor in an early return (for example
+                // `Result.Err` needs its error side from `Result<_, DeError>`), but an open generic
+                // closure binds its result from the value's own concrete type, not from the callee's
+                // unresolved parameter.
+                let hint = self.ret.clone();
+                let value = value.as_ref().map(|operand| self.expr(operand, Some(&hint)));
+                let ret = if open {
+                    let value_ty = value.as_ref().map_or(Ty::Unit, |operand| operand.ty.clone());
+                    if self.globals.ty_has_param(&value_ty) && self.globals.ty_has_param(&hint) {
+                        // A constructor in the return position (for example `Result.Err`) takes its
+                        // outer shape from the contextual result, but a still-open callee parameter in
+                        // that shape is not evidence for the closure's result: leave it open for the
+                        // tail or a later concrete exit to supply.
+                        hint
+                    } else {
+                        self.bind_closure_return(&value_ty)
+                    }
+                } else {
+                    hint
+                };
                 let value = match value {
                     Some(v) => {
                         if self.infer_returns {

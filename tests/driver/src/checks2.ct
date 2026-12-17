@@ -241,7 +241,9 @@ fn find_summary_counts(text: str): (String, String, String) {
                         c.push(line.as_bytes()[k] as char)
                         k = k + 1
                     }
-                    if !line.get(k, line.len()).unwrap().starts_with(" ignored") {
+                    let ignored_suffix = line.get(k, line.len()).unwrap().starts_with(" ignored")
+                    let skipped_suffix = line.get(k, line.len()).unwrap().starts_with(" skipped")
+                    if !ignored_suffix && !skipped_suffix {
                         c = String.new()
                     }
                 }

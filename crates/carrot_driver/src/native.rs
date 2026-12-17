@@ -17,14 +17,18 @@ struct Native {
 const PACKAGES: &[Native] = include!(concat!(env!("OUT_DIR"), "/native.rs"));
 
 /// Add each required object once, before the manifest's system libraries. A workspace contains canonical package
-/// directories; an explicit path dependency shadowing an official name is not that package.
+/// directories; an explicit path dependency shadowing an official name is not that package. The entry package
+/// itself may be a copied official package (the source-test harness copies it to a temporary directory).
 pub(crate) fn append_objects(
     objects: &mut Vec<PathBuf>,
     loaded: &package::Workspace,
     dir: &Path,
 ) -> Result<(), String> {
     for native in PACKAGES {
-        if !loaded.packages.iter().any(|p| p.name == native.name && is_official(native.name, p.dir.as_deref())) {
+        let used = loaded.packages.iter().enumerate().any(|(i, p)| {
+            p.name == native.name && (i == loaded.entry_package || is_official(native.name, p.dir.as_deref()))
+        });
+        if !used {
             continue;
         }
         let stem = format!("carrot_{}", native.name);

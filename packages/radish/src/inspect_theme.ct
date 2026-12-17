@@ -1,8 +1,9 @@
 //! Explicit, development-only TOML theme hot reload for the UI inspector.
 priv use std.fs.{File, metadata}
 
-use render_style.Theme
 use toml.{Value, parse}
+
+use render_style.Theme
 
 priv const THEME_LIMIT: usize = 65536
 

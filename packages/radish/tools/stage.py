@@ -367,7 +367,9 @@ if __name__ == "__main__":
     parser.add_argument("--sha256", help="trusted digest of bundle.json for --verify")
     parser.add_argument("source", type=Path, help="input manifest, or staged directory for --verify")
     parser.add_argument("output", nargs="?", type=Path, help="new directory when staging")
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        parser.error("--verify takes one directory" if args.verify else "expected MANIFEST NEW_DIRECTORY")
     try:
         if args.verify:
             require(args.output is None, "--verify takes one directory")
