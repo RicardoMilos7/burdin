@@ -124,7 +124,6 @@ use window.WindowError
 fn open_image(host: &Desktop, request: u32): Result<(), WindowError> {
     let filters = List<FileFilter>.from([
         FileFilter.new("Images", "png;jpg;jpeg")?,
-        FileFilter.new("All files", "*")?,
     ])
     choose_file_filtered(host, request, FileDialog.Open, filters.as_slice())
 }
@@ -144,6 +143,11 @@ leading dots (`tar.gz;zip` is valid), or `*` on its own. The picker accepts
 32 filters at most and 255 UTF-8 bytes per label and pattern. A platform
 can let the user ignore these hints. Verify the file's actual contents
 before decoding and apply your own save and overwrite policy.
+
+For example, SDL 3.2.28's macOS backend combines all the groups instead
+of showing separate choices. It treats `tar.gz` as `gz` and skips the
+extension restriction if any filter is `*`. Omit the wildcard if you want
+the picker to suggest just the formats your app supports.
 
 ```shell
 carrot run packages/radish/examples/file_picker.ct

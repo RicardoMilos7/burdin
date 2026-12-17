@@ -118,7 +118,6 @@ fn main() {
     let filters = List<FileFilter>.from([
         FileFilter.new("Carrot source", "ct").unwrap(),
         FileFilter.new("Text documents", "txt;md").unwrap(),
-        FileFilter.new("All files", "*").unwrap(),
     ])
     let app = Program<Picker, Message>.new(picker(), 540.0, 240.0)
     let mut runner = Runner<Picker, Message>.open(app, "Choose a file").unwrap()
