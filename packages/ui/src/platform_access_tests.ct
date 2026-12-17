@@ -1,0 +1,77 @@
+priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
+priv use retained.Tree
+priv use tree.{Element, Kind, button, checkbox, column, icon_button, slider, text}
+
+test "screen reader snapshot reports names values states bounds actions and stable ids" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    tree.rebuild(column([
+            icon_button("+", "Increment").on_press(1).key("plus"),
+            checkbox("Enabled", true).on_press(2).disabled(),
+            slider<i32>("Volume", 0.4).on_change(|position| (position * 100.0) as i32),
+        ]))
+    assert(check_accessibility(&tree).is_ok())?
+    let id = tree.nodes[1].id
+    assert(access_action(&mut tree, id, AccessAction.Focus).is_none())?
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.focus, id)?
+    let plus = snapshot.get(id).unwrap()
+    assert_eq(plus.name.as_str(), "Increment")?
+    assert_eq(plus.role, Role.Button)?
+    assert(plus.focused && plus.can_activate && plus.can_focus)?
+    assert(plus.bounds.width > 0.0 && plus.bounds.height > 0.0)?
+    assert_eq(plus.parent, 0)?
+    assert_eq(snapshot.nodes[2].checked, Option.Some(true))?
+    assert(!snapshot.nodes[2].enabled && !snapshot.nodes[2].can_activate)?
+    assert_eq(snapshot.nodes[3].number, Option.Some(0.4))?
+    assert(snapshot.nodes[3].can_adjust)?
+    assert_eq(access_action(&mut tree, id, AccessAction.Activate), Option.Some(1))?
+    assert(access_action(&mut tree, snapshot.nodes[2].id, AccessAction.Activate).is_none())?
+    assert_eq(access_action(&mut tree, snapshot.nodes[3].id, AccessAction.Increment), Option.Some(45))?
+    tree.rebuild(text<i32>("Removed"))
+    assert(access_action(&mut tree, id, AccessAction.Activate).is_none())?
+    assert_eq(plus.name.as_str(), "Increment")?
+}
+
+test "unnamed focusable elements fail even if they contain typed text or a pictogram" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    tree.rebuild(Element<i32>.new(Kind.Input, "Current value").key("email"))
+    let failure = check_accessibility(&tree).unwrap_err()
+    assert_eq(failure.key.as_str(), "email")?
+    tree.rebuild(icon_button("+", " ").on_press(1))
+    assert(check_accessibility(&tree).is_err())?
+    tree.rebuild(button("  ").on_press(1).named("Open"))
+    assert(check_accessibility(&tree).is_ok())?
+}
+
+test "live regions only announce changed text and ignore keyed moves" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    let mut status = text<i32>("Saving").key("status")
+    status.live = true
+    tree.rebuild(column([status, text<i32>("Title").key("title")]))
+    let before = accessibility(&tree)
+    let mut same = text<i32>("Saving").key("status")
+    same.live = true
+    tree.rebuild(column([text<i32>("Other").key("title"), same]))
+    let moved = accessibility(&tree)
+    assert(moved.announcements(&before).is_empty())?
+    let mut done = text<i32>("Saved").key("status")
+    done.live = true
+    tree.rebuild(column([text<i32>("Other").key("title"), done]))
+    let after = accessibility(&tree)
+    let announcements = after.announcements(&moved)
+    assert_eq(announcements.len(), 1)?
+    assert_eq(announcements[0].as_str(), "Saved")?
+    assert(after.announcements(&after).is_empty())?
+}
+
+test "only the front modal is exposed to assistive technology" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    let mut dialog = column([button("Confirm").on_press(2)])
+    dialog.kind = Kind.Dialog
+    tree.rebuild(column([button("Behind").on_press(1), dialog]))
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes.len(), 2)?
+    assert_eq(snapshot.nodes[0].role, Role.Dialog)?
+    assert_eq(snapshot.nodes[1].name.as_str(), "Confirm")?
+    assert(access_action(&mut tree, snapshot.nodes[1].id, AccessAction.Activate).is_some())?
+}

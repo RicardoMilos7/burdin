@@ -1,0 +1,266 @@
+//! Accessibility is a projection of the retained tree, not of rendered pixels.
+//! No display, screen reader or platform libraries are needed to inspect it.
+priv use events.{Input, Key, Modifiers}
+priv use retained.Tree
+priv use tree.{Element, Kind, Rect}
+
+/// Semantic roles shared by the headless and native accessibility backends.
+enum Role : Copy, Clone, Eq, Debug {
+    Group,
+    Label,
+    Button,
+    Checkbox,
+    Radio,
+    Switch,
+    Slider,
+    Progress,
+    Image,
+    ScrollView,
+    Splitter,
+    TabList,
+    Menu,
+    Tooltip,
+    Dialog,
+    TextInput,
+    MultilineTextInput,
+    ListView,
+    Table,
+    TreeView,
+    ComboBox,
+    Canvas,
+}
+
+priv fn role_for(kind: Kind): Role {
+    match kind {
+        Kind.Text | Kind.RichText => Role.Label,
+        Kind.Button | Kind.IconButton => Role.Button,
+        Kind.Checkbox => Role.Checkbox,
+        Kind.Radio => Role.Radio,
+        Kind.Toggle => Role.Switch,
+        Kind.Slider => Role.Slider,
+        Kind.Progress => Role.Progress,
+        Kind.Image => Role.Image,
+        Kind.Scroll => Role.ScrollView,
+        Kind.Split => Role.Splitter,
+        Kind.Tabs => Role.TabList,
+        Kind.Menu => Role.Menu,
+        Kind.Tooltip => Role.Tooltip,
+        Kind.Dialog => Role.Dialog,
+        Kind.Input => Role.TextInput,
+        Kind.TextArea => Role.MultilineTextInput,
+        Kind.ListView => Role.ListView,
+        Kind.Table => Role.Table,
+        Kind.TreeView => Role.TreeView,
+        Kind.ComboBox => Role.ComboBox,
+        Kind.Canvas => Role.Canvas,
+        Kind.Row | Kind.Column | Kind.Grid | Kind.Wrap | Kind.Stack | Kind.Custom | Kind.Spacer => Role.Group,
+    }
+}
+
+/// A widget's semantic state. Parent is a snapshot index (the root points
+/// to itself); use the stable id, not an array index, in deferred actions.
+struct AccessNode : Clone, Debug {
+    id: usize,
+    parent: usize,
+    role: Role,
+    name: String,
+    description: String,
+    value: String,
+    number: Option<f64>,
+    checked: Option<bool>,
+    enabled: bool,
+    focused: bool,
+    live: bool,
+    can_focus: bool,
+    can_activate: bool,
+    can_adjust: bool,
+    bounds: Rect,
+    clip: Rect,
+}
+
+/// A focused control without a name. The key helps find it after reordering.
+struct MissingName : Clone, Eq, Debug {
+    id: usize,
+    kind: Kind,
+    key: String,
+}
+
+priv fn name_of<M>(element: &Element<M>): String {
+    if !element.accessible_name.as_str().trim().is_empty() {
+        return element.accessible_name.clone()
+    }
+    // A user-entered value, glyph or resource path is not a name.
+    match element.kind {
+        Kind.Input | Kind.TextArea | Kind.Image | Kind.IconButton | Kind.Canvas => String.new(),
+        _ => element.label.clone(),
+    }
+}
+
+/// Require a meaningful name on every focusable element (including disabled
+/// controls which may be enabled in the next frame). In a test, call
+/// `check_accessibility(&tree).unwrap()` to fail on the first missing name.
+fn check_accessibility<M>(tree: &Tree<M>): Result<(), MissingName> {
+    let mut i: usize = 0
+    while i < tree.nodes.len() {
+        let n = &tree.nodes[i]
+        if n.element.focusable && name_of(&n.element).as_str().trim().is_empty() {
+            return Result.Err(MissingName { id: n.id, kind: n.element.kind, key: n.element.key_name.clone() })
+        }
+        i += 1
+    }
+    Result.Ok(())
+}
+
+/// A fully owned snapshot, safe to retain across the next tree commit.
+struct Accessibility {
+    nodes: List<AccessNode>,
+    focus: usize,
+    indices: Map<usize, usize>,
+}
+
+Accessibility {
+    /// Return the current node for a stable element ID.
+    fn get(&self, id: usize): Option<&AccessNode> {
+        if let Option.Some(index) = self.indices.get(&id) {
+            return Option.Some(&self.nodes[*index])
+        }
+        Option.None
+    }
+
+    /// New or changed live-region text in tree order. A keyed reorder, focus
+    /// change or unchanged frame does not repeat an announcement.
+    fn announcements(&self, previous: &Accessibility): List<String> {
+        let mut result = List<String>.new()
+        let mut i: usize = 0
+        while i < self.nodes.len() {
+            let item = &self.nodes[i]
+            i += 1
+            if !item.live {
+                continue
+            }
+            if let Option.Some(old) = previous.get(item.id) {
+                if old.live && old.name == item.name && old.value == item.value {
+                    continue
+                }
+            }
+            if !item.value.is_empty() {
+                result.push(item.value.clone())
+            } else if !item.name.is_empty() {
+                result.push(item.name.clone())
+            }
+        }
+        result
+    }
+}
+
+/// Project the foremost modal subtree, or the whole tree when there is no
+/// modal. Hidden background controls cannot steal assistive-technology focus.
+fn accessibility<M>(tree: &Tree<M>): Accessibility {
+    let mut result = Accessibility { nodes: List<AccessNode>.new(), focus: 0, indices: Map<usize, usize>.new() }
+    if tree.nodes.is_empty() {
+        return result
+    }
+    let mut start: usize = 0
+    let mut i = tree.nodes.len()
+    while i > 0 {
+        i -= 1
+        if tree.nodes[i].element.kind == Kind.Dialog && tree.nodes[i].element.enabled {
+            start = i
+            break
+        }
+    }
+    let end = tree.nodes[start].end
+    result.nodes = List<AccessNode>.with_capacity(end - start)
+    let mut ancestor = start
+    let mut enabled = true
+    while ancestor > 0 {
+        ancestor = tree.nodes[ancestor].parent
+        enabled = enabled && tree.nodes[ancestor].element.enabled
+    }
+    i = start
+    while i < end {
+        let node = &tree.nodes[i]
+        let el = &node.element
+        let root = i == start
+        let parent: usize = if root { 0 } else { node.parent - start }
+        let active = el.enabled && (if root { enabled } else { result.nodes[parent].enabled })
+        let focusable = active && el.focusable
+        let focused = focusable && node.focused
+        if focused {
+            result.focus = node.id
+        }
+        let number = match el.kind {
+            Kind.Progress | Kind.Slider | Kind.Split => Option.Some(el.value),
+            _ => Option.None,
+        }
+        let value = match el.kind {
+            Kind.Text | Kind.RichText | Kind.Input | Kind.TextArea => el.label.clone(),
+            Kind.Progress | Kind.Slider | Kind.Split => el.value.to_string(),
+            _ => String.new(),
+        }
+        let checked = match el.kind {
+            Kind.Checkbox | Kind.Toggle | Kind.Radio => Option.Some(el.checked),
+            _ => Option.None,
+        }
+        result.indices.insert(node.id, i - start)
+        result.nodes.push(AccessNode {
+            id: node.id,
+            parent,
+            role: role_for(el.kind),
+            name: name_of(el),
+            description: el.hint.clone(),
+            value,
+            number,
+            checked,
+            enabled: active,
+            focused,
+            live: el.live,
+            can_focus: focusable,
+            can_activate: active && (el.message.is_some() || (el.focusable && el.event_handler.is_some())),
+            can_adjust: focusable && el.value_handler.is_some() && (el.kind == Kind.Slider || el.kind == Kind.Split),
+            bounds: node.bounds,
+            clip: node.clip,
+        })
+        i += 1
+    }
+    result
+}
+
+/// Commands supported by the native adapter. Requests can race with a model
+/// update, so the tree checks identity and availability again at dispatch.
+enum AccessAction : Copy, Clone, Eq, Debug {
+    Focus,
+    Activate,
+    Increment,
+    Decrement,
+}
+
+/// Invoke the same focus, activation and keyboard paths as user input.
+/// Pass any returned message to the application update function.
+fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction): Option<M> {
+    if id == 0 {
+        return Option.None
+    }
+    match action {
+        AccessAction.Focus => {
+            let _ = tree.focus(id)
+            Option.None
+        }
+        AccessAction.Activate => tree.activate(id),
+        AccessAction.Increment | AccessAction.Decrement => {
+            if let Option.Some(index) = tree.index_of(id) {
+                let kind = tree.nodes[index].element.kind
+                if (kind != Kind.Slider && kind != Kind.Split) || tree.nodes[index].element.value_handler.is_none() {
+                    return Option.None
+                }
+            } else {
+                return Option.None
+            }
+            if !tree.focus(id) {
+                return Option.None
+            }
+            let key = if action == AccessAction.Increment { Key.Right } else { Key.Left }
+            tree.dispatch(Input.KeyDown(key, Modifiers.none()))
+        }
+    }
+}
