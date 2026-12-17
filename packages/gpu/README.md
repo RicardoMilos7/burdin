@@ -60,6 +60,12 @@ For partial redraw, `device.draw_region(&target, &batch, textures.as_slice(), ba
 replaces just that rectangle, even for a transparent background. It also
 clips the entire batch to the rectangle, preserving everything outside it.
 
+When two changes are far apart, use `device.draw_regions(&target, &batch,
+textures.as_slice(), background, regions)?` with up to eight disjoint
+`Region` values. For multiple regions, set `batch.clip` per item so each
+clip fits a single region. The GPU clears only those areas and paints
+the clipped items once without redrawing the gap.
+
 ## Go lower level
 
 1. Create a shader with `device.shader(wgsl)`. Double WGSL braces in Carrot

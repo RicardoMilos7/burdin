@@ -141,6 +141,14 @@ not accumulate translucent backgrounds. Replacement and composition
 share a pass, scissor and submission. Only the replacement runs if the
 batch is empty.
 
+**GPU10c.** `Device.draw_regions` replaces one to eight nonempty, disjoint
+`Region` rectangles in the same pass, then draws each atlas run once. For
+a single region a scissor clips every quad as in GPU10b. With multiple
+regions the caller clips each quad to one rectangle; to span several,
+repeat the quad with the appropriate clip per rectangle. An out-of-bounds
+or overlapping rectangle, or a clip outside the supplied regions, fails
+before any submission. Adjacent half-open edges are disjoint.
+
 **GPU11.** Native presentation takes handles from the [window](window.md)
 package. Construction is unsafe because external host lifetimes cannot be
 derived from numeric handles. See GB6. Rendering remains offscreen until
