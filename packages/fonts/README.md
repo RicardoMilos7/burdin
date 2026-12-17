@@ -57,8 +57,9 @@ Radish renderer to match GPU readback to the software image within 2 levels per 
 
 Verified on Linux x86-64 (FreeType 2.13.3, HarfBuzz 10.2.0) using the original scalable COLR v0 fixture.
 Both Vulkan and GL on Mesa llvmpipe (LLVM 19.1.7) matched the CPU reference exactly for all six
-64×40 frames, including quarter-pixel translation at 1.25× scale and text at half opacity. These were
-software adapters, not physical GPU tests. Other platforms, bitmap-only emoji strikes, SVG and COLR v1
+64×40 frames, including quarter-pixel translation at 1.25× scale and text at half opacity. A seventh
+frame with Latin masks and a retained color glyph on a resized 72×36 target also matched exactly.
+These were software adapters, not physical GPU tests. Other platforms, bitmap-only strikes, SVG and COLR v1
 paint graphs are not covered by this result.
 
 ### Reproducible captures

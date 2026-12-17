@@ -60,9 +60,9 @@ priv fn paint(frame: &DisplayList): Image {
     cpu.image().unwrap()
 }
 
-priv fn compare_gpu(atlas: &mut TextAtlas) {
+priv fn compare_gpu(atlas: &mut TextAtlas, mixed: DisplayList) {
     let backend = match env.get("CARROT_UI_TEST_BACKEND") {
-        Option.Some(name) => match name.as_str() {
+        Option.Some(name) => match name.to_ascii_lowercase().as_str() {
             "auto" => Backend.Auto,
             "gl" => Backend.GL,
             "vulkan" => Backend.Vulkan,
@@ -90,6 +90,14 @@ priv fn compare_gpu(atlas: &mut TextAtlas) {
         }
         assert(diff.matches())
     }
+    // Reuse the painter after resizing, with the older retained color tile
+    // between two glyphs from the shared coverage shelf.
+    let next = device.render_target(72, 36).unwrap()
+    let reference = paint(&mixed)
+    gpu.paint(mixed, &mut device, &next).unwrap()
+    let bytes = device.read_rgba(&next).unwrap()
+    let actual = Image.from_raw(72, 36, ColorType.Rgba8, bytes).unwrap()
+    assert(compare_images(&actual, &reference, 2).matches())
 }
 
 fn check_renderer(font: Font, require_gpu: bool) {
@@ -142,7 +150,7 @@ fn check_renderer(font: Font, require_gpu: bool) {
     let _ = atlas.text(&mut nested, "👩‍💻", 0.0, 24.0 / 1.85, 32.0 / 1.85, 0x112233ff)
     assert_eq(paint(&nested).get_pixel(5, 2).unwrap(), Rgba.rgb(255, 0, 0))
     if require_gpu {
-        compare_gpu(&mut atlas)
+        compare_gpu(&mut atlas, mixed)
     }
     atlas.set_color_budget(0)
     assert_eq(atlas.color_bytes(), 0)
