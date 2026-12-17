@@ -29,7 +29,7 @@ use crate::session::{
     MethodTemplate, NamedSrc, PendingAssoc, Sema, Start, Templates,
 };
 use crate::{Edition, EntryMode};
-use carrot_ctlib::codec::{Context, DResult, Decode, Decoder, Encode, Encoder, Leaked, Parts};
+use carrot_ctlib::codec::{Context, DResult, Decode, Decoder, Encode, EncodedParts, Encoder, Leaked, Parts};
 use carrot_ctlib::format::Error;
 use carrot_diag::{FileId, SourceMap};
 use carrot_syntax::ast;
@@ -396,15 +396,21 @@ impl Declaration for ast::FnDecl {
 /// How many kinds of declaration there are.
 const KINDS: usize = 9;
 
+/// The number a declaration reference names: a declaration of a file, or one the compiler made.
+#[derive(Clone, Copy)]
+enum DeclNum {
+    /// The module, the item, and the number in it ([`Declaration`]).
+    File(usize, usize, usize),
+    /// Its place in the kind's table of declarations in no file.
+    Made(usize),
+}
+
 /// The writing side: the bytes, the number of every declaration a reference can name, and the declarations that are in
 /// no file, written out.
 pub(crate) struct Out {
     e: Encoder,
-    /// By kind and address: the module, the item, and the number in it ([`Declaration`]). A declaration that is in no
-    /// file is numbered under the module after the last, by its place in `made`.
-    numbers: HashMap<(usize, usize), (usize, usize, usize)>,
-    /// How many modules there are: the module a declaration that is in no file is numbered under.
-    modules: usize,
+    /// By kind and address: the number of the declaration.
+    numbers: HashMap<(usize, usize), DeclNum>,
     made: [Vec<Vec<u8>>; KINDS],
 }
 
@@ -414,11 +420,14 @@ pub(crate) struct In<'a, 't> {
     decls: &'a Rc<Named<'t>>,
 }
 
-/// The declarations of the library's files, and the ones that are in none.
-struct Named<'t> {
+/// The declarations of the library's files, and the ones that are in none. Kept with the state read, so the next save
+/// can copy the parts that were not made and keep the numbering of the declarations that are in no file.
+pub(crate) struct Named<'t> {
     asts: Vec<&'t ast::File>,
     made: [Parts; KINDS],
     context: Context,
+    /// The declarations in no file that this run has decoded so far, by kind and address, and their place in `made`.
+    made_ptrs: RefCell<HashMap<(usize, usize), usize>>,
 }
 
 /// A value that refers to the library's syntax trees, or holds one that does.
@@ -433,31 +442,66 @@ impl<'t, T: Declaration + Encode + Decode + 'static> Snap<'t> for &'t T {
         let n = match out.numbers.get(&key) {
             Some(&n) => n,
             None => {
-                let n = (out.modules, out.made[T::KIND].len(), 0);
+                let item = out.made[T::KIND].len();
+                let n = DeclNum::Made(item);
                 out.numbers.insert(key, n);
                 let decl = out.e.apart(|e| (**self).encode(e));
                 out.made[T::KIND].push(decl);
                 n
             }
         };
-        n.encode(&mut out.e);
+        match n {
+            DeclNum::File(module, item, inner) => {
+                out.e.uint(0);
+                module.encode(&mut out.e);
+                item.encode(&mut out.e);
+                inner.encode(&mut out.e);
+            }
+            DeclNum::Made(item) => {
+                out.e.uint(1);
+                item.encode(&mut out.e);
+            }
+        }
     }
     fn get(input: &mut In<'_, 't>) -> DResult<Self> {
-        let (module, item, n) = <(usize, usize, usize)>::decode(input.d)?;
-        let (decls, made) = (input.decls, &input.decls.made[T::KIND]);
-        match decls.asts.get(module) {
-            Some(file) => file.item(item).and_then(|item| T::find(item, n)),
-            None => (item < made.len()).then(|| decls.context.leak::<T>(made.get(item))),
+        match input.d.tag()? {
+            0 => {
+                let (module, item, n) = <(usize, usize, usize)>::decode(input.d)?;
+                input
+                    .decls
+                    .asts
+                    .get(module)
+                    .and_then(|file| file.item(item))
+                    .and_then(|item| T::find(item, n))
+                    .ok_or(Error::Malformed("a declaration number is out of range"))
+            }
+            1 => {
+                let index = usize::decode(input.d)?;
+                if index >= input.decls.made[T::KIND].len() {
+                    return Err(Error::Malformed("a declaration number is out of range"));
+                }
+                let decl: &'static T = input.decls.context.leak::<T>(input.decls.made[T::KIND].get(index));
+                input.decls.made_ptrs.borrow_mut().entry((T::KIND, decl as *const T as usize)).or_insert(index);
+                Ok(decl)
+            }
+            _ => Err(Error::Malformed("a declaration mark is neither 0 nor 1")),
         }
-        .ok_or(Error::Malformed("a declaration number is out of range"))
     }
 }
 
 /// A table whose entries are read one by one.
 impl<'t, T: Snap<'t> + 't> Snap<'t> for LazyVec<'t, T> {
     fn put(&self, out: &mut Out) {
+        let origin = self.origin().and_then(|origin| origin.downcast_ref::<EncodedParts>());
+        let copy = origin.filter(|source| out.e.can_copy(source.context()));
         let parts: Vec<Vec<u8>> = (0..self.len())
             .map(|i| {
+                if !self.is_made(i)
+                    && let Some(source) = copy
+                    && let Some(bytes) = source.get(i)
+                {
+                    return bytes.to_vec();
+                }
                 let outer = out.e.begin_apart();
                 self[i].put(out);
                 out.e.end_apart(outer)
@@ -468,8 +512,9 @@ impl<'t, T: Snap<'t> + 't> Snap<'t> for LazyVec<'t, T> {
     fn get(input: &mut In<'_, 't>) -> DResult<Self> {
         let parts = input.d.parts()?;
         let (context, decls) = (input.d.context(), input.decls.clone());
+        let origin = Rc::new(EncodedParts::new(parts, context.clone()));
         let load = move |i| context.read(parts.get(i), |d| T::get(&mut In { d, decls: &decls }));
-        Ok(LazyVec::new(parts.len(), Rc::new(load)))
+        Ok(LazyVec::new(parts.len(), Rc::new(load)).with_origin(origin))
     }
 }
 
@@ -713,24 +758,41 @@ pub(crate) fn save(sema: &Sema) -> Vec<u8> {
         sources: _,
         // A program on top of the library reads its own ([`Sema::settle`]).
         declared_files: _,
+        snapshot_source,
     } = sema;
-    let mut numbers = HashMap::new();
+    let mut numbers: HashMap<(usize, usize), DeclNum> = HashMap::new();
     for (m, ast) in module_asts.iter().enumerate() {
         // An item decoded alone is a value of its own, so both are named.
         for (i, item) in ast.items.iter().enumerate().chain(ast.items_alone()) {
             macro_rules! number {
                 ($($t:ident)*) => {$(
                     for (n, d) in (0..).map_while(|n| ast::$t::find(item, n)).enumerate() {
-                        numbers.insert((ast::$t::KIND, d as *const _ as usize), (m, i, n));
+                        numbers.insert((ast::$t::KIND, d as *const _ as usize), DeclNum::File(m, i, n));
                     }
                 )*};
             }
             number!(FnDecl StructDecl EnumDecl InterfaceDecl ImplBlock ConstDecl TypeAliasDecl AnnotationDecl ExternFnDecl);
         }
     }
-    let mut e = Encoder::with_table(NO_FILE);
+    let source = snapshot_source.as_ref();
+    let mut e = match source {
+        Some(source) => Encoder::with_table_of(NO_FILE, &source.context),
+        None => Encoder::with_table(NO_FILE),
+    };
     e.files = Some(globals.modules.iter().enumerate().map(|(i, m)| (m.file.0, i as u32)).collect());
-    let mut out = Out { e, numbers, modules: module_asts.len(), made: Default::default() };
+    // The declarations the compiler made keep their place, and their numbering starts after them.
+    let mut made: [Vec<Vec<u8>>; KINDS] = Default::default();
+    if let Some(source) = source.filter(|source| e.can_copy(&source.context)) {
+        for (kind, decls) in made.iter_mut().enumerate() {
+            for i in 0..source.made[kind].len() {
+                decls.push(source.made[kind].get(i).to_vec());
+            }
+        }
+        for (&(kind, ptr), &item) in source.made_ptrs.borrow().iter() {
+            numbers.insert((kind, ptr), DeclNum::Made(item));
+        }
+    }
+    let mut out = Out { e, numbers, made };
     globals.encode(&mut out.e);
     tpl.put(&mut out);
     src.put(&mut out);
@@ -830,9 +892,14 @@ pub(crate) fn load<'t>(
     for _ in 0..KINDS {
         made.push(d.parts().ok()?);
     }
-    let decls = Rc::new(Named { asts: module_asts.clone(), made: made.try_into().ok()?, context: d.context() });
+    let decls = Rc::new(Named {
+        asts: module_asts.clone(),
+        made: made.try_into().ok()?,
+        context: d.context(),
+        made_ptrs: Default::default(),
+    });
     let mut input = In { d: &mut d, decls: &decls };
-    let sema = read(&mut input, module_asts, mode, traces, sources).ok()?;
+    let sema = read(&mut input, module_asts, mode, traces, sources, decls.clone()).ok()?;
     d.at_end().then_some(sema)
 }
 
@@ -849,6 +916,7 @@ fn read<'t>(
     mode: EntryMode,
     traces: bool,
     sources: &'t SourceMap,
+    source: Rc<Named<'t>>,
 ) -> DResult<Sema<'t>> {
     let globals = Decode::decode(input.d)?;
     let tpl = Snap::get(input)?;
@@ -1010,5 +1078,6 @@ fn read<'t>(
         mode,
         traces,
         sources,
+        snapshot_source: Some(source),
     })
 }

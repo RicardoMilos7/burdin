@@ -323,6 +323,9 @@ pub(crate) struct Sema<'t> {
     pub(crate) frozen: tir::LazyVec<'static, Option<FrozenBody>>,
     /// The closures the frozen bodies create, by the closure ids those bodies use: the first closures of every pass.
     pub(crate) frozen_closures: Vec<tir::Closure>,
+    /// The declarations and encoding context of the state this Sema was read from (CL12), so the next save copies what
+    /// was not made and keeps the numbering of the declarations the compiler made.
+    pub(crate) snapshot_source: Option<std::rc::Rc<crate::snapshot::Named<'t>>>,
 }
 
 /// Where one round of the declaration phases starts, in each table they walk (`spec/ctlib.md`, CL11).
@@ -580,6 +583,7 @@ impl<'t> Sema<'t> {
             frozen_in: Vec::new(),
             frozen: Default::default(),
             frozen_closures: Vec::new(),
+            snapshot_source: None,
         }
     }
 

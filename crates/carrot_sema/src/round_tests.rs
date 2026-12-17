@@ -264,6 +264,110 @@ fn a_damaged_snapshot_is_refused() {
     }
 }
 
+/// A state written from a read state copies the parts that were not made and writes the made ones again; the copied
+/// state reads back to the same program as one written in full (CL12), also under other file ids, and a damaged copy
+/// is refused.
+#[test]
+fn a_snapshot_with_copied_parts_reads_back_to_the_same_state() {
+    let lib = format!(
+        "{LIB}\ninterface Label {{\n    fn label(self): i32 {{ 7 }}\n}}\n\nstruct Labeled: Label {{\n    x: i32\n}}\n"
+    );
+    let main = "use std.lib\n\nfn main() {\n    let l = lib.Labeled { x: 1 }\n    let p = lib.Pair { a: 1, b: 2 }\n    \
+                let h = lib.Holder<i32> { value: lib.BASE }\n    let _ = l.label() + p.sum() + h.get() + lib.add(lib.apply(1))\n}\n";
+    let writer = files_with(&lib, main);
+    let wpackages = packages(&writer);
+    let mut cache = CheckCache::disabled();
+    let sema = check_library(&wpackages, &writer.sources, &mut cache).expect("the library checks");
+    let full: &'static [u8] = Box::leak(snapshot::save(&sema).into_boxed_slice());
+    let loaded =
+        snapshot::load(full, vec![&writer.lib_ast], vec![writer.lib_file], EntryMode::Build, false, &writer.sources)
+            .expect("the snapshot reads back");
+    // Make one entry in a table written by `Encode`, and leave the rest untouched.
+    let _ = &loaded.globals.sigs[0];
+    let copied = Box::leak(snapshot::save(&loaded).into_boxed_slice());
+    assert_eq!(loaded.globals.sigs.made().count(), 1, "saving made the other signatures");
+    assert_eq!(loaded.globals.structs.made().count(), 0, "saving decoded the structs");
+    assert_eq!(loaded.tpl.structs.made().count(), 0, "saving decoded the struct templates");
+    assert_eq!(loaded.fn_items.made().count(), 0, "saving decoded the function items");
+    assert!(!loaded.globals.prelude.is_made(), "saving decoded the prelude");
+    assert!(loaded.globals.modules.iter().all(|m| !m.names.is_made()), "saving decoded a module's names");
+
+    let mut program = |sema| {
+        let mut diags = Diagnostics::default();
+        let program =
+            program_round(sema, &wpackages, (1, 0), EntryMode::Build, &mut diags, &mut cache).expect("the program");
+        assert_eq!(errors(&diags), Vec::<String>::new());
+        format!("{program:?}")
+    };
+    let written = program(
+        snapshot::load(full, vec![&writer.lib_ast], vec![writer.lib_file], EntryMode::Build, false, &writer.sources)
+            .expect("the full state reads back"),
+    );
+    let read = program(
+        snapshot::load(copied, vec![&writer.lib_ast], vec![writer.lib_file], EntryMode::Build, false, &writer.sources)
+            .expect("the copied state reads back"),
+    );
+    assert_eq!(read, written);
+
+    // The same state under other file ids, saved again from what was read and checked against a library checked there.
+    let reader = files_after(3, &lib, main);
+    let rpackages = packages(&reader);
+    let loaded =
+        snapshot::load(copied, vec![&reader.lib_ast], vec![reader.lib_file], EntryMode::Build, false, &reader.sources)
+            .expect("the copied state reads back with other file ids");
+    let copied_reader = Box::leak(snapshot::save(&loaded).into_boxed_slice());
+    assert_eq!(loaded.globals.sigs.made().count(), 0, "saving decoded the reader's signatures");
+    assert_eq!(loaded.tpl.structs.made().count(), 0, "saving decoded the reader's templates");
+    let mut diags = Diagnostics::default();
+    let own = program_round(
+        check_library(&rpackages, &reader.sources, &mut cache).expect("the reader's library checks"),
+        &rpackages,
+        (1, 0),
+        EntryMode::Build,
+        &mut diags,
+        &mut cache,
+    )
+    .expect("the reader's program");
+    assert_eq!(errors(&diags), Vec::<String>::new());
+    let mut diags = Diagnostics::default();
+    let read = program_round(
+        snapshot::load(
+            copied_reader,
+            vec![&reader.lib_ast],
+            vec![reader.lib_file],
+            EntryMode::Build,
+            false,
+            &reader.sources,
+        )
+        .expect("the reader's copied state reads back"),
+        &rpackages,
+        (1, 0),
+        EntryMode::Build,
+        &mut diags,
+        &mut cache,
+    )
+    .expect("the reader's program from the copied state");
+    assert_eq!(errors(&diags), Vec::<String>::new());
+    assert_eq!(format!("{read:?}"), format!("{own:?}"));
+
+    for cut in [0, 1, copied.len() / 3, copied.len() / 2, copied.len() - 1] {
+        let part: &'static [u8] = Box::leak(copied[..cut].to_vec().into_boxed_slice());
+        assert!(
+            snapshot::load(
+                part,
+                vec![&reader.lib_ast],
+                vec![reader.lib_file],
+                EntryMode::Build,
+                false,
+                &reader.sources
+            )
+            .is_none(),
+            "a copied state cut at {cut} of {} was read",
+            copied.len()
+        );
+    }
+}
+
 /// The names of the functions whose code a library archive holds, by index.
 fn precompiled(program: &carrot_tir::Program) -> Vec<(usize, String)> {
     let library = program.precompiled.as_ref().expect("the program is checked on top of a library");

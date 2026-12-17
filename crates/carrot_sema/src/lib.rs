@@ -473,8 +473,9 @@ fn library_rounds<'a>(
                     keep_state,
                 );
                 count += 1;
-                if round_trip {
-                    // Continue from the bytes, not from the state that wrote them: what a later run does.
+                if round_trip || count < keys.len() {
+                    // Continue from the bytes, not from the state that wrote them: what a later run does, and what
+                    // lets the next save copy the entries this round did not read.
                     sema = load(count, state).expect("a library's state reads back");
                 }
                 sema.library_keys = keys[..count].to_vec();

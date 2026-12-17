@@ -31,6 +31,9 @@ pub struct Encoder {
     /// With a table, an `Rc<str>` is its number in it. Then a value refers to nothing written before it, and can be
     /// read on its own ([`Encoder::lazy`]).
     table: Option<StrTable>,
+    /// The context of the parts this encoder may write back as their old bytes: what was seeded from
+    /// [`Encoder::with_table_of`], when later parts can refer to the strings and files it already numbered.
+    reuse: Option<Context>,
 }
 
 /// The strings of everything written with one table, by number.
@@ -85,6 +88,7 @@ impl Encoder {
             shared: Default::default(),
             shared_strs: Default::default(),
             table: None,
+            reuse: None,
         }
     }
 
@@ -120,7 +124,24 @@ impl Encoder {
                 table.number(&String::from_utf8_lossy(read.strs.get(i)));
             }
         }
-        Encoder { table: Some(table), ..Encoder::new(file) }
+        let reuse = context.table.as_ref().map(|_| context.clone());
+        Encoder { table: Some(table), reuse, ..Encoder::new(file) }
+    }
+
+    /// Whether a part written with `source` can be copied into this encoder as it is: its strings keep their numbers
+    /// in this encoder's table, its spans keep their file and base, and every file it names keeps its index.
+    pub fn can_copy(&self, source: &Context) -> bool {
+        let Some(seed) = &self.reuse else { return false };
+        let (Some(a), Some(b)) = (&seed.table, &source.table) else { return false };
+        if !std::rc::Rc::ptr_eq(a, b) || self.file != source.file || self.base != source.base {
+            return false;
+        }
+        match &self.files {
+            Some(files) => {
+                source.files.iter().enumerate().all(|(i, file)| files.get(&file.0).copied() == Some(i as u32))
+            }
+            None => source.files.is_empty(),
+        }
     }
 
     /// Writes a part whose spans in the file of `anchor` are relative to where `anchor` starts. Gives its bytes and
@@ -268,6 +289,57 @@ pub struct Context {
     base: u32,
     files: std::rc::Rc<[FileId]>,
     table: Option<std::rc::Rc<Table>>,
+}
+
+/// The entries of an encoded [`carrot_tir::LazyVec`], kept so an entry that was never made can be written back as
+/// the bytes it was read from.
+#[derive(Clone)]
+pub struct EncodedParts {
+    parts: Parts,
+    context: Context,
+}
+
+impl EncodedParts {
+    pub fn new(parts: Parts, context: Context) -> Self {
+        EncodedParts { parts, context }
+    }
+
+    pub fn len(&self) -> usize {
+        self.parts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    pub fn get(&self, index: usize) -> Option<&'static [u8]> {
+        (index < self.parts.len()).then(|| self.parts.get(index))
+    }
+
+    pub fn context(&self) -> &Context {
+        &self.context
+    }
+}
+
+/// The bytes of an encoded [`carrot_tir::Lazy`], kept so a value that was never made can be written back as it was.
+#[derive(Clone)]
+pub struct EncodedValue {
+    bytes: &'static [u8],
+    context: Context,
+}
+
+impl EncodedValue {
+    pub fn new(bytes: &'static [u8], context: Context) -> Self {
+        EncodedValue { bytes, context }
+    }
+
+    pub fn bytes(&self) -> &'static [u8] {
+        self.bytes
+    }
+
+    pub fn context(&self) -> &Context {
+        &self.context
+    }
 }
 
 impl Context {
@@ -854,7 +926,18 @@ impl<T: Decode + 'static> Decode for &'static T {
 /// The entries of a table that is read entry by entry.
 impl<T: Encode> Encode for carrot_tir::LazyVec<'_, T> {
     fn encode(&self, e: &mut Encoder) {
-        e.list(self.len(), |e, i| self[i].encode(e));
+        let origin = self.origin().and_then(|origin| origin.downcast_ref::<EncodedParts>());
+        let copy = origin.filter(|source| e.can_copy(source.context()));
+        e.list(self.len(), |e, i| {
+            if !self.is_made(i)
+                && let Some(source) = copy
+                && let Some(bytes) = source.get(i)
+            {
+                e.buf.extend_from_slice(bytes);
+            } else {
+                self[i].encode(e);
+            }
+        });
     }
 }
 
@@ -873,7 +956,10 @@ impl<T: Decode> Decode for carrot_tir::LazyVec<'_, T> {
         }
         let parts = d.parts()?;
         let context = d.context();
-        Ok(carrot_tir::LazyVec::new(parts.len(), std::rc::Rc::new(move |i| context.read(parts.get(i), T::decode))))
+        let origin = std::rc::Rc::new(EncodedParts::new(parts, context.clone()));
+        let read = context;
+        Ok(carrot_tir::LazyVec::new(parts.len(), std::rc::Rc::new(move |i| read.read(parts.get(i), T::decode)))
+            .with_origin(origin))
     }
 }
 
@@ -897,6 +983,13 @@ impl<K: Decode + std::hash::Hash + Eq, V: Decode> Decode for carrot_tir::LazyMap
 
 impl<T: Encode> Encode for carrot_tir::Lazy<T> {
     fn encode(&self, e: &mut Encoder) {
+        if !self.is_made()
+            && let Some(source) = self.origin().and_then(|origin| origin.downcast_ref::<EncodedValue>())
+            && e.can_copy(source.context())
+        {
+            e.bytes(source.bytes());
+            return;
+        }
         let bytes = e.apart(|e| T::encode(self, e));
         e.bytes(&bytes);
     }
@@ -914,7 +1007,8 @@ impl<T: Decode + 'static> Decode for carrot_tir::Lazy<T> {
         let bytes = d.bytes()?;
         let bytes = d.lazy_slice(bytes).ok_or(Error::Malformed("a part needs bytes that stay"))?;
         let context = d.context();
-        Ok(carrot_tir::Lazy::new(std::rc::Rc::new(move || context.read(bytes, T::decode))))
+        let origin = std::rc::Rc::new(EncodedValue::new(bytes, context.clone()));
+        Ok(carrot_tir::Lazy::new(std::rc::Rc::new(move || context.read(bytes, T::decode))).with_origin(origin))
     }
 }
 

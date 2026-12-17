@@ -126,22 +126,31 @@ one a run reads. Plain data is written with the codec (CL7), each type's fields 
 `codec_struct!`, `codec_enum!`, and `codec_tuple_struct!` (`carrot_ctlib::tir_codec` for the typed tree); a value an
 `Rc` shares is written once and shared again when read. A declaration of a syntax tree is named by its module, its
 item, and its number inside that item; one the compiler made itself (a derived impl) is written in full in a table of
-its own.
+its own and named by its place in that table.
 
 What is read is what is used. The tables a program looks into by id (functions, signatures, types, interfaces, generic
 declarations, constants, frozen bodies, methods per type) are lists whose entries are decoded when first read
 (`carrot_tir::LazyVec`), and the ones it looks into by key are sorted by the key's hash and searched without decoding the
 others (`carrot_tir::LazyMap`). The bytes stay for the run.
 
+Saving a state after another library round writes an entry that was never decoded back as the bytes it was read from,
+so the later state copies the earlier libraries' untouched tables instead of decoding and encoding them again. The new
+string table starts with the old one's (strings are only appended), copied parts keep their file indices, and the table
+of declarations the compiler made keeps the earlier entries in place; the bytes of a copied part are checked again when
+it is read.
+
 A constant of `std` or of an official package is known to evaluate, so a run that generates no code
 (`carrot check`, a language server) evaluates one only when an evaluation reads it (`spec/query.md`, QL3).
 
 A file is written to a temporary name and renamed into place, and a missing, damaged, or mismatched one is made again
-(CL3). `CARROT_SNAPSHOT_ROUNDTRIP=1` makes a run that writes a state continue from what it wrote, so a run of the
-conformance suite with it and an empty cache checks every program against states that were read back.
+(CL3). A round that has another library after it continues from the state it just wrote, so the next save finds the
+earlier libraries' tables encoded and copies them. `CARROT_SNAPSHOT_ROUNDTRIP=1` also continues from the last state
+written, so a run of the conformance suite with it and an empty cache checks every program against states that were
+read back.
 Tests: `crates/carrot_sema/src/round_tests.rs` checks that rounds check what one round checks, that a program with errors
 gets the errors of one round, that a state read back gives the program the state that wrote it, also under other file
-ids, and that a damaged one is refused.
+ids, that a state written from copied untouched parts reads back to the same program as one written in full, also under
+other file ids, and that a damaged one is refused.
 
 **CL13. Which packages, in which order, under which key.** `std`, the official packages, and the program's
 dependencies (path, git, registry, and workspace packages) are libraries. The package being built is not, nor is one
