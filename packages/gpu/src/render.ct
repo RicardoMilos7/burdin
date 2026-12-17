@@ -710,3 +710,47 @@ test "indexed vertices, scissor, depth and stencil" {
         assert_eq(pixels[4 * 18 + 1], 255)?
     }
 }
+
+test "validate bound input ranges, strip formats and pipeline switches before recording" {
+    if let Result.Ok(device) = Device.open() {
+        let source = "
+            @vertex fn vs(@location(0) pos: vec2f) -> @builtin(position) vec4f {{
+                return vec4f(pos, 0.0, 1.0);
+            }}
+            @fragment fn fs() -> @location(0) vec4f {{ return vec4f(0, 1, 0, 1); }}"
+        let shader = device.shader(source)?
+        let vertices = device.buffer(64, BufferUsage.vertex())?
+        let indices = device.buffer(12, BufferUsage.index())?
+        let target = device.render_target(8, 8)?
+        let mut config = RenderConfig.new()
+        config.stride = 16
+        config.attributes.push(VertexAttribute.new(0, VertexFormat.Float32x2, 0))
+        let direct = device.render_pipeline(&shader, &config)?
+        config.per_instance = true
+        config.topology = Topology.TriangleStrip
+        config.strip_index = Option.Some(IndexFormat.Uint32)
+        let instanced = device.render_pipeline(&shader, &config)?
+        config.attributes.push(VertexAttribute.new(0, VertexFormat.Float32x2, 8))
+        assert(device.render_pipeline(&shader, &config).is_err())?
+
+        let mut pass = device.command_encoder()?.begin_render(&target)?
+        // Three vertices, last one without the optional eight padding bytes.
+        pass.set_vertex_buffer(&vertices, 8, 40)?
+        pass.set_index_buffer(&indices, IndexFormat.Uint16)?
+        pass.set_pipeline(&direct)?
+        assert(pass.draw(4).is_err())?
+        assert(pass.draw(3, 1, 1).is_err())?
+        assert(pass.draw(2, 1, u32.MAX).is_err())?
+        pass.draw(3)?
+        pass.set_pipeline(&instanced)?
+        assert(pass.draw_indexed(3).is_err())?
+        pass.set_index_buffer(&indices, IndexFormat.Uint32)?
+        assert(pass.draw_indexed(3, 3, 0, 0, 1).is_err())?
+        assert(pass.draw(4, 4).is_err())?
+        pass.draw_indexed(3, 3)?
+        pass.set_pipeline(&direct)?
+        assert(pass.draw(4).is_err())?
+        pass.draw(2, 1, 1)?
+        device.queue()?.submit(pass.end()?.finish()?)?
+    }
+}

@@ -89,8 +89,11 @@ attachment and optionally a matching-sized depth/stencil attachment. Depth
 clears are in [0,1] and stencil clears in [0,255]. The pipeline color and
 depth formats must match the pass. The supported vertex input model is one
 interleaved per-vertex or per-instance stream, or procedural vertices. Vertex
-attributes must fit their stride. Index data is 16- or 32-bit. Draws support
-instancing, first vertex/index, first instance and signed base vertex. Scissor
+attributes have unique locations and must fit their stride. Direct vertex
+ranges and all instance ranges must fit the bound byte slice through the
+last attribute. Index data is 16- or 32-bit. Indexed strip draws require
+the matching strip index format in the pipeline. Draws support instancing,
+first vertex/index, first instance and signed base vertex. Scissor
 and viewport must fit the target. Stencil write/test modes use the pass's
 8-bit stencil reference. Synchronization and shader-specific layout checks
 that depend on the driver remain the caller's responsibility.
