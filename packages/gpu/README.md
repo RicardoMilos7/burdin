@@ -82,7 +82,7 @@ the clipped items once without redrawing the gap.
 For GPU-generated work, combine `BufferUsage.storage()` with
 `BufferUsage.indirect()`. A compute pass can write dispatch or draw
 arguments for the following pass in the same submission. The
-[headless example](examples/headless.ct) compares a direct triangle with
+[headless example](https://github.com/RicardoMilos7/carrot/blob/main/packages/gpu/examples/headless.ct) compares a direct triangle with
 two GPU-generated draws without a CPU round trip between passes.
 
 See the [guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/guide/gpu.md),
