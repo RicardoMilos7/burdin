@@ -44,6 +44,7 @@ const docs = page === 'docs';
                         <nav class="radish-docs-nav" aria-label="Radish documentation">
                             <a href={fromRadish('docs/')} aria-current={Astro.url.pathname.replace(/\/$/, '') === fromRadish('docs/').replace(/\/$/, '') ? 'page' : undefined}>Get started</a>
                             <a href={fromRadish('docs/migration/')} aria-current={Astro.url.pathname.includes('/docs/migration') ? 'page' : undefined}>Migrate to Radish</a>
+                            <a href={fromRadish('docs/desktop/')} aria-current={Astro.url.pathname.includes('/docs/desktop') ? 'page' : undefined}>Run on the desktop</a>
                             <a href={fromRadish('docs/testing/')} aria-current={Astro.url.pathname.includes('/docs/testing') ? 'page' : undefined}>Test and capture</a>
                         </nav>
                         <article data-pagefind-body>
