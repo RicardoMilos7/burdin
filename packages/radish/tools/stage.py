@@ -2,6 +2,7 @@
 """Stage a Radish desktop application using only explicitly named local files.
 
 Usage: python packages/radish/tools/stage.py app.json NEW_DIRECTORY
+       python packages/radish/tools/stage.py --verify DIRECTORY [--sha256 DIGEST]
 See spec/ui-platform.md for the manifest, supported targets and limitations.
 """
 
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import tempfile
 import unicodedata
 
@@ -82,6 +84,19 @@ def portable(path):
                 f"unsafe destination: {path!r}")
 
 
+def reserve(paths, dest):
+    """Check file and parent names using the same rules when staging and verifying."""
+    portable(dest)
+    parts = dest.split("/")
+    for index in range(1, len(parts) + 1):
+        part = "/".join(parts[:index])
+        folded = unicodedata.normalize("NFD", part.casefold())
+        directory = index < len(parts)
+        if folded in paths:
+            require(directory and paths[folded] == (part, True), f"conflicting destination: {dest}")
+        paths[folded] = (part, directory)
+
+
 def check_binary(path, system, arch, library):
     """Check target and file type without loading or running foreign code."""
     machine = MACHINES[system][arch]
@@ -148,12 +163,7 @@ def launcher(system, name, providers):
     return ("\n".join(lines) + "\n").encode()
 
 
-def plan(manifest):
-    manifest = manifest.resolve(strict=True)
-    base = manifest.parent
-    data = json.loads(manifest.read_text(encoding="utf-8"), object_pairs_hook=unique)
-    fields(data, "manifest", ("name", "identifier", "version", "target", "executable", "providers"),
-           ("assets", "notices", "libraries"))
+def layout(data):
     name = text(data["name"], "name")
     require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,62}", name), "name must be a portable app slug")
     portable(name)
@@ -165,42 +175,21 @@ def plan(manifest):
     require(system in MACHINES and arch in MACHINES[system], f"unsupported target: {data['target']}")
     providers = data["providers"]
     fields(providers, "providers", ("sdl3",), PINS)
-    files = {}
-    paths = {}
-
-    def add(dest, source, executable=False):
-        portable(dest)
-        parts = dest.split("/")
-        for index in range(1, len(parts) + 1):
-            part = "/".join(parts[:index])
-            folded = unicodedata.normalize("NFD", part.casefold())
-            directory = index < len(parts)
-            if folded in paths:
-                require(directory and paths[folded] == (part, True), f"conflicting destination: {dest}")
-            paths[folded] = (part, directory)
-        files[dest] = (source, executable)
-
     if system == "macos":
         contents = f"{name}.app/Contents"
         binary, lib, resources = f"{contents}/MacOS/{name}", f"{contents}/Frameworks", f"{contents}/Resources"
         entry = f"{contents}/MacOS/run"
-        add(f"{contents}/Info.plist", plistlib.dumps({
-            "CFBundleName": name, "CFBundleExecutable": "run", "CFBundleIdentifier": identifier,
-            "CFBundlePackageType": "APPL", "CFBundleVersion": version, "CFBundleShortVersionString": version,
-        }))
+        require(name.casefold() != "run", "conflicting destination: macOS launcher is named run")
     elif system == "windows":
         binary, lib, resources, entry = f"{name}.exe", "", "resources", "run.cmd"
     else:
         binary, lib, resources, entry = f"bin/{name}", "lib", "resources", "run"
 
-    exe = local_file(base, data["executable"], "executable")
-    check_binary(exe, system, arch, False)
-    add(binary, exe, True)
-    add(entry, launcher(system, name, providers), True)
-    report = {key: data[key] for key in ("name", "version", "identifier", "target")}
-    report.update(entrypoint=entry, resources=resources, providers={}, libraries={}, files={})
+    return system, arch, binary, lib, resources, entry
 
-    def add_runtime(group, key, filename, runtime):
+
+def runtimes(data, system, lib, resources):
+    def metadata(group, key, filename, runtime):
         fields(runtime, key, ("file", "version", "license"))
         declared = text(runtime["version"], f"{key}.version")
         if group == "providers":
@@ -209,18 +198,12 @@ def plan(manifest):
                         "sdl3 requires 3.2.0 or newer in 3.x")
             else:
                 require(declared == PINS[key], f"{key} requires version {PINS[key]}")
-        source = local_file(base, runtime["file"], f"{key}.file")
-        check_binary(source, system, arch, True)
-        notice = local_file(base, runtime["license"], f"{key}.license")
-        require(notice.stat().st_size, f"empty license for {key}")
         path = f"{lib}/{filename}" if lib else filename
         license_path = f"{resources}/licenses/{key}.txt"
-        add(path, source)
-        add(license_path, notice)
-        report[group][key] = {"version": declared, "file": path, "license": license_path}
+        return group, key, {"version": declared, "file": path, "license": license_path}
 
-    for key, runtime in providers.items():
-        add_runtime("providers", key, PROVIDERS[system][key], runtime)
+    for key, runtime in data["providers"].items():
+        yield metadata("providers", key, PROVIDERS[system][key], runtime)
     libraries = data.get("libraries", {})
     require(isinstance(libraries, dict), "libraries must be an object")
     suffix = {"linux": r"\.so(?:\.[0-9]+)*", "macos": r"\.dylib", "windows": r"\.dll"}[system]
@@ -228,7 +211,45 @@ def plan(manifest):
         require(re.fullmatch(r"[a-zA-Z0-9_.+-]+" + suffix, filename, flags=re.I), f"invalid library: {filename}")
         require(filename.casefold() not in {p.casefold() for p in PROVIDERS[system].values()},
                 f"{filename} is reserved for providers")
-        add_runtime("libraries", filename, filename, runtime)
+        yield metadata("libraries", filename, filename, runtime)
+
+
+def plan(manifest):
+    manifest = manifest.resolve(strict=True)
+    base = manifest.parent
+    data = json.loads(manifest.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    fields(data, "manifest", ("name", "identifier", "version", "target", "executable", "providers"),
+           ("assets", "notices", "libraries"))
+    system, arch, binary, lib, resources, entry = layout(data)
+    name = data["name"]
+    files = {}
+    paths = {}
+
+    def add(dest, source, executable=False):
+        reserve(paths, dest)
+        files[dest] = (source, executable)
+
+    if system == "macos":
+        add(f"{name}.app/Contents/Info.plist", plistlib.dumps({
+            "CFBundleName": name, "CFBundleExecutable": "run", "CFBundleIdentifier": data["identifier"],
+            "CFBundlePackageType": "APPL", "CFBundleVersion": data["version"], "CFBundleShortVersionString": data["version"],
+        }))
+    exe = local_file(base, data["executable"], "executable")
+    check_binary(exe, system, arch, False)
+    add(binary, exe, True)
+    add(entry, launcher(system, name, data["providers"]), True)
+    report = {key: data[key] for key in ("name", "version", "identifier", "target")}
+    report.update(entrypoint=entry, resources=resources, providers={}, libraries={}, files={})
+
+    for group, key, metadata in runtimes(data, system, lib, resources):
+        runtime = data[group][key]
+        source = local_file(base, runtime["file"], f"{key}.file")
+        check_binary(source, system, arch, True)
+        notice = local_file(base, runtime["license"], f"{key}.license")
+        require(notice.stat().st_size, f"empty license for {key}")
+        add(metadata["file"], source)
+        add(metadata["license"], notice)
+        report[group][key] = metadata
 
     for group, dest in (("assets", "assets"), ("notices", "licenses")):
         inputs = data.get(group, {})
@@ -264,16 +285,101 @@ def stage(manifest, output):
     return report
 
 
+def inventory(root):
+    """Walk physical entries, never paths supplied by the bundle manifest."""
+    files, directories = {}, set()
+    pending = [root]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        relative = path.relative_to(root).as_posix()
+        require(not stat.S_ISLNK(info.st_mode)
+                and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                f"link or reparse point: {relative}")
+        if stat.S_ISDIR(info.st_mode):
+            if path != root:
+                directories.add(relative)
+            pending.extend(path.iterdir())
+        else:
+            require(path != root, "expected a staged directory")
+            require(stat.S_ISREG(info.st_mode), f"not a regular file: {relative}")
+            require(info.st_nlink == 1, f"hard link: {relative}")
+            files[relative] = path
+    return files, directories
+
+
+def valid_digest(value, label):
+    require(isinstance(value, str) and re.fullmatch(r"[0-9A-Fa-f]{64}", value), f"invalid SHA-256: {label}")
+    return value.lower()
+
+
+def verify(root, expected_sha256=None):
+    """Check an immutable staged tree. Only an independent digest pins the manifest."""
+    files, directories = inventory(root)
+    require("bundle.json" in files, "missing bundle.json")
+    raw = files.pop("bundle.json").read_bytes()
+    if expected_sha256 is not None:
+        require(hashlib.sha256(raw).hexdigest() == valid_digest(expected_sha256, "bundle.json"),
+                "bundle.json SHA-256 mismatch")
+    report = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    fields(report, "bundle.json", ("name", "identifier", "version", "target", "providers", "libraries",
+                                  "entrypoint", "resources", "files"))
+    system, arch, binary, lib, resources, entry = layout(report)
+    require(report["entrypoint"] == entry and report["resources"] == resources, "incorrect bundle layout")
+    require(isinstance(report["files"], dict), "files must be an object")
+    paths, digests = {}, {}
+    for dest, digest in report["files"].items():
+        reserve(paths, dest)
+        digests[dest] = valid_digest(digest, dest)
+    required = {binary, entry}
+    if system == "macos":
+        required.add(f"{report['name']}.app/Contents/Info.plist")
+    libraries = set()
+    for group, key, metadata in runtimes(report, system, lib, resources):
+        require(report[group][key] == metadata, f"incorrect file or license path: {key}")
+        libraries.add(metadata["file"])
+        required.update((metadata["file"], metadata["license"]))
+    for dest in sorted(required | digests.keys() | files.keys()):
+        require(dest in digests, f"unlisted file: {dest}")
+        require(dest in files, f"missing file: {dest}")
+        require(dest in required or dest.startswith((f"{resources}/assets/", f"{resources}/licenses/")),
+                f"unexpected file: {dest}")
+    expected_dirs = {name for name, directory in paths.values() if directory}
+    require(directories == expected_dirs, f"unexpected directories: {sorted(directories - expected_dirs)}")
+    for dest, path in files.items():
+        digest = hashlib.sha256()
+        with path.open("rb") as src:
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                digest.update(block)
+        require(digest.hexdigest() == digests[dest], f"SHA-256 mismatch: {dest}")
+        if dest == binary or dest in libraries:
+            check_binary(path, system, arch, dest in libraries)
+        if dest.startswith(f"{resources}/licenses/"):
+            require(path.stat().st_size, f"empty license or notice: {dest}")
+        if os.name != "nt" and system != "windows" and dest in (binary, entry):
+            require(path.stat().st_mode & stat.S_IXUSR, f"not executable: {dest}")
+    return report
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("--verify", action="store_true", help="check a staged directory without running it")
+    parser.add_argument("--sha256", help="trusted digest of bundle.json for --verify")
+    parser.add_argument("source", type=Path, help="input manifest, or staged directory for --verify")
+    parser.add_argument("output", nargs="?", type=Path, help="new directory when staging")
     args = parser.parse_args()
     try:
-        result = stage(args.manifest, args.output)
+        if args.verify:
+            require(args.output is None, "--verify takes one directory")
+            result = verify(args.source, args.sha256)
+            print(f"Verified {result['target']}: {len(result['files'])} files")
+        else:
+            require(args.output is not None and args.sha256 is None, "expected MANIFEST NEW_DIRECTORY")
+            result = stage(args.source, args.output)
+            print(f"Staged {result['target']}: {args.output / result['entrypoint']}")
+            print("bundle.json SHA-256:", hashlib.sha256((args.output / "bundle.json").read_bytes()).hexdigest())
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
-    print(f"Staged {result['target']}: {args.output / result['entrypoint']}")
     for key in ("sdl3", "wgpu", "accesskit"):
         runtime = result["providers"].get(key)
         print(f"{key}: " + (runtime["version"] if runtime else "not bundled (optional)"))

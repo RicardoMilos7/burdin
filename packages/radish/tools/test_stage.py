@@ -107,6 +107,7 @@ class Staging(unittest.TestCase):
                     again = self.root / ("copy-" + self.data["target"])
                     self.build(again)
                     self.assertEqual(first, (again / "bundle.json").read_bytes())
+                    self.assertEqual(stage.verify(again, hashlib.sha256(first).hexdigest()), report)
 
     def test_relative_paths_symlink_escape_and_existing_output(self):
         outside = self.root / "private"
@@ -138,6 +139,9 @@ class Staging(unittest.TestCase):
         self.data["assets"] = {}
         self.data["notices"] = {"SDL3.txt": "greeting"}
         self.rejected("conflicting destination")
+        self.fixture("macos")
+        self.data["name"] = "RUN"
+        self.rejected("macOS launcher")
 
     def test_required_and_optional_providers(self):
         providers = self.data["providers"]
@@ -152,6 +156,118 @@ class Staging(unittest.TestCase):
         self.assertEqual(list(report["providers"]), ["sdl3"])
         self.assertEqual(report["libraries"]["libaux.so.3"]["file"], "lib/libaux.so.3")
         self.assertTrue((self.out / "resources/licenses/libaux.so.3.txt").exists())
+        self.assertEqual(stage.verify(self.out), report)
+
+    def test_verify_changed_missing_extra_and_empty_directories(self):
+        report = self.build()
+        asset = self.out / "resources/assets/icons/greeting.txt"
+        asset.write_bytes(b"HELLO")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch: .*greeting"):
+            stage.verify(self.out)
+        asset.unlink()
+        with self.assertRaisesRegex(ValueError, "missing file: .*greeting"):
+            stage.verify(self.out)
+        asset.write_bytes(b"hello")
+        extra = self.out / "unexpected"
+        extra.write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "unlisted file: unexpected"):
+            stage.verify(self.out)
+        extra.unlink()
+        extra.mkdir()
+        with self.assertRaisesRegex(ValueError, "unexpected directories"):
+            stage.verify(self.out)
+        extra.rmdir()
+        self.assertEqual(stage.verify(self.out), report)
+        (self.out / "bundle.json").unlink()
+        with self.assertRaisesRegex(ValueError, "missing bundle.json"):
+            stage.verify(self.out)
+
+    def test_verify_manifest_structure_and_portable_aliases(self):
+        report = self.build()
+        manifest = self.out / "bundle.json"
+
+        def reject(pattern, **changes):
+            manifest.write_text(json.dumps({**report, **changes}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, pattern):
+                stage.verify(self.out)
+
+        reject("incorrect bundle layout", entrypoint="../run")
+        reject("incorrect bundle layout", resources="bin")
+        reject("unknown extra", extra=True)
+        reject("files must be an object", files=[])
+        reject("invalid SHA-256", files={**report["files"], "run": "not-a-digest"})
+        sdl = report["providers"]["sdl3"]
+        reject("incorrect file or license path", providers={"sdl3": {**sdl, "file": "../outside"}})
+        reject("requires", providers={"sdl3": {**sdl, "version": "3.1.0"}})
+        for key in ("bin/Field", "run", sdl["file"], sdl["license"]):
+            reject("unlisted file", files={path: digest for path, digest in report["files"].items() if path != key})
+        for key in ("../outside", "/outside", "C:/outside", "resources/assets/x\\y"):
+            reject("unsafe destination", files={**report["files"], key: "0" * 64})
+        for left, right in (("foo", "FOO"), ("icons/other", "Icons/first"), ("café", "cafe\u0301"), ("x", "x/y")):
+            reject("conflicting destination", files={**report["files"], "resources/assets/" + left: "0" * 64,
+                                                    "resources/assets/" + right: "0" * 64})
+        manifest.write_text('{"name":"First","name":"Second"}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "duplicate key"):
+            stage.verify(self.out)
+
+    def test_verify_rechecks_target_and_allowed_locations(self):
+        report = self.build()
+        manifest = self.out / "bundle.json"
+
+        def replace(name, data, pattern):
+            path = self.out / name
+            old = path.read_bytes() if path.exists() else None
+            path.write_bytes(data)
+            report["files"][name] = hashlib.sha256(data).hexdigest()
+            manifest.write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, pattern):
+                stage.verify(self.out)
+            if old is not None:
+                path.write_bytes(old)
+                report["files"][name] = hashlib.sha256(old).hexdigest()
+
+        replace("bin/Field", header("linux", arm=True), "expected a thin")
+        replace("lib/libSDL3.so.0", header("linux"), "expected a thin")
+        replace("resources/licenses/sdl3.txt", b"", "empty license")
+        replace("lib/extra.so", header("linux", library=True), "unexpected file")
+
+    def test_verify_rejects_links_including_the_manifest_and_root(self):
+        self.build()
+        alias = self.root / "alias"
+        try:
+            alias.symlink_to(self.out, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"host cannot create symlinks: {error}")
+        with self.assertRaisesRegex(ValueError, "link or reparse point"):
+            stage.verify(alias)
+        for name in ("resources/assets", "bin/Field", "bundle.json"):
+            path = self.out / name
+            original = self.root / "moved"
+            path.rename(original)
+            path.symlink_to(original, target_is_directory=original.is_dir())
+            with self.assertRaisesRegex(ValueError, "link or reparse point"):
+                stage.verify(self.out)
+            path.unlink()
+            original.rename(path)
+
+    def test_verify_rejects_hard_links(self):
+        self.build()
+        try:
+            os.link(self.out / "bundle.json", self.root / "alias")
+        except OSError as error:
+            self.skipTest(f"host cannot create hard links: {error}")
+        with self.assertRaisesRegex(ValueError, "hard link"):
+            stage.verify(self.out)
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable bits and named pipes")
+    def test_verify_rejects_lost_executable_bit_and_special_files(self):
+        self.build()
+        (self.out / "run").chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "not executable: run"):
+            stage.verify(self.out)
+        os.mkfifo(self.out / "pipe")
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            stage.verify(self.out)
 
     def test_headers_mismatches_and_incomplete_inputs(self):
         executable = header("linux")
@@ -237,6 +353,24 @@ class Staging(unittest.TestCase):
         result = subprocess.run(args, cwd=self.root, capture_output=True, text=True, check=True)
         self.assertIn("sdl3: 3.2.10", result.stdout)
         self.assertIn("wgpu: not bundled (optional)", result.stdout)
+        manifest = self.out / "bundle.json"
+        trusted = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        self.assertIn("bundle.json SHA-256: " + trusted, result.stdout)
+        verify = [sys.executable, stage.__file__, "--verify", self.out, "--sha256", trusted.upper()]
+        result = subprocess.run(verify, cwd=self.root, capture_output=True, text=True, check=True)
+        self.assertIn("Verified linux-x86_64", result.stdout)
+        # A changed manifest remains internally consistent: only the
+        # independently retained digest detects the substitution.
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        stage.verify(self.out)
+        for cmd, error in ((verify, "bundle.json SHA-256 mismatch"),
+                           (verify[:-1] + ["xyz"], "invalid SHA-256"),
+                           (verify + ["extra"], "one directory"),
+                           (args + ["--sha256", trusted], "expected MANIFEST")):
+            result = subprocess.run(cmd, cwd=self.root, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

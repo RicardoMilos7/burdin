@@ -130,6 +130,7 @@ omit it to keep the window open.
 
 ```shell
 python3 packages/radish/tools/stage.py target/greeting/app.json dist/greeting
+python3 packages/radish/tools/stage.py --verify dist/greeting
 launcher="$PWD/dist/greeting/run"
 (cd /tmp && "$launcher" --smoke)
 ```
@@ -138,6 +139,13 @@ The launcher sets `RADISH_RESOURCES` to an absolute path. The example
 joins it with `assets/greeting.txt` instead of assuming a working directory.
 Relative input files must stay inside the manifest directory, including
 through symlinks. Use an explicit absolute path for another local file.
+
+The verification step reads the staged folder without running the app. It
+rejects changed, missing or extra files, links and conflicting paths. If
+you copy the folder to another machine, keep the printed `bundle.json`
+SHA-256 separately and add `--sha256 DIGEST` to the verification command
+there, replacing `DIGEST` with that value. Otherwise a changed file and
+a rewritten manifest can agree. Verify before signing, not after.
 
 - **Other targets:** choose `linux`, `windows` or `macos` followed by
   `-x86_64` or `-aarch64`. Supply matching native files. Use `run.cmd` on

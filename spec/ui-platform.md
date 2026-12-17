@@ -198,12 +198,28 @@ then renames it into place. It refuses to overwrite an existing destination.
 `bundle.json` records the app, target, entry point, runtime versions,
 license paths and SHA-256 of every staged file except itself. The manifest
 contains no build path or timestamp. For the same inputs the file contents
-are repeatable; this is not an archive, signature or integrity guarantee.
-Review notices, launch on each target, then apply platform-specific
-packaging and signing to a copy. Signing may change the digests.
+are repeatable. Save the printed `bundle.json` SHA-256 separately from the
+bundle if it will be copied or transported.
+
+`python packages/radish/tools/stage.py --verify DIRECTORY [--sha256 DIGEST]`
+checks a stationary, unsigned staging tree offline without executing it or
+requiring the original inputs. It rechecks the layout, provider declarations,
+binary headers, notices, file digests and, on POSIX hosts for non-Windows
+targets, owner-execute bits on the app and launcher. Extra or missing files,
+empty extra directories, portable path collisions, symbolic and hard links,
+reparse points and non-regular files fail verification. Do not modify the
+directory during verification.
+
+Without a trusted digest this is an internal consistency check only: a
+changed file and matching replacement manifest can agree. `--sha256` checks
+the exact manifest bytes against the independently retained digest. Neither
+mode signs a bundle or establishes who built it. Review notices, launch on
+each target, then apply platform-specific packaging and signing to a copy.
+Signing may change the digests.
 
 `python packages/radish/tools/test_stage.py` exercises the six target
-layouts with fake headers and checks rejected inputs and deterministic
-output. `tests/check_radish_native.sh` additionally launches a real staged
+layouts with fake headers and checks rejected inputs, deterministic
+output and verification of damaged or altered bundles.
+`tests/check_radish_native.sh` additionally launches a real staged
 Linux app with SDL's dummy driver. These do not certify a native window,
 physical GPU or screen-reader session on any desktop.
