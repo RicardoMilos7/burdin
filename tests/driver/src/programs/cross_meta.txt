@@ -1,4 +1,13 @@
-fn main() {
-    let result = metadata("x")
+use std.fs
+
+fn main(): Result<()> {
+    fs.create_dir("settings")?
+    let mut file = fs.File.create("settings/first")?
+    file.sync_all()?
+    file.close()?
+    fs.rename("settings/first", "settings/second")?
+    let result = fs.metadata("settings/second")
     println(result.is_ok().to_string())
+    fs.remove_file("settings/second")?
+    fs.remove_dir("settings")
 }

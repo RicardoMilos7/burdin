@@ -61,22 +61,36 @@ are `IoError.InvalidInput`.
   descriptor is close-on-exec. On Windows the C runtime creates it with `_S_IREAD | _S_IWRITE` in binary mode, and
   the per-user temporary directory's access list keeps other users out.
 - **TMP3. Directories are private.** A temporary directory is created by one `mkdir` with mode `0700` on Linux and
-  macOS (`_mkdir` on Windows), which fails when the name exists, so the directory is always new and empty.
+  macOS (`_wmkdir` on Windows), which fails when the name exists, so the directory is always new and empty.
 - **TMP4. Removal on drop.** Dropping a `TempFile` closes it and removes it; dropping a `TempDir` removes it and
   everything in it. A failure there is discarded, as `Drop` cannot report it: `close` does the same work and reports
   it. `keep` closes the file (or forgets the directory) and leaves it on disk, returning its path. On Windows a file
   cannot be removed while it is mapped (`mmap.md`), so drop a map of a temporary file before the file.
 - **TMP5. Persisting by atomic rename.** `persist(to)` gives the file the name `to` by one rename that replaces a
-  file already there (`rename`, `MoveFileExA` with `MOVEFILE_REPLACE_EXISTING`): a reader of `to` sees the old file or
+  file already there (`rename`, `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`): a reader of `to` sees the old file or
   the whole new one, never a mix. `persist_noclobber(to)` fails with `AlreadyExists` when `to` exists, in the same
-  atomic step (`renameat2` with `RENAME_NOREPLACE` on Linux, `renamex_np` with `RENAME_EXCL` on macOS, `MoveFileExA`
+  atomic step (`renameat2` with `RENAME_NOREPLACE` on Linux, `renamex_np` with `RENAME_EXCL` on macOS, `MoveFileExW`
   without replacement on Windows), so two processes persisting to one name cannot both succeed. On success the
-  `TempFile` names `to`, stays open at the same position, and is no longer removed on drop; on failure nothing
-  changed. A rename does not cross file systems: create the file with `new_in` beside its final place. A rename makes
-  no data durable by itself; `sync_all` before `persist` does. On Windows, where an open file cannot be renamed, the
-  handle is closed, the file renamed, and reopened under whichever name it has afterwards.
+  `TempFile` names `to`, stays open at the same position, and is no longer removed on drop. A failed rename leaves the
+  source and destination names unchanged. A rename does not cross file systems: create the file with `new_in` beside
+  its final place. A rename makes no data durable by itself; `sync_all` before `persist` does. On Windows the CRT
+  descriptor is closed before the move and reopened under the name the file has afterward. A failed reopen after
+  a successful move is an error, but the destination already contains the complete file. Test the result and check
+  the path before retrying a write. If the move itself failed, its error takes priority over a failed reopen.
 - **TMP6. I/O.** `TempFile` is a `Read`, `Write`, and `Seek` over the unbuffered descriptor (`rw.ct`), like
   `fs.File`; `sync_all` and `set_len` behave as `File`'s do.
+
+### UTF-8 settings paths on Windows
+
+Create the settings directory with `fs.create_dir_all`, read with
+`fs.read` or `fs.File.open`, and create the temporary file in that same
+directory. These operations, both ways of persisting, and single-file cleanup
+use checked UTF-8 to UTF-16 conversion and the Win32 wide-path APIs. A name
+with an embedded NUL fails rather than acting on its prefix. Descriptor I/O
+remains binary, and synchronization still happens before the atomic move.
+The code does not depend on the user's active ANSI code page or fall back to a
+different directory. This does not change directory enumeration or legacy
+text-only convenience calls.
 
 ## Tests
 
@@ -89,3 +103,9 @@ are `IoError.InvalidInput`.
 | TMP6 | `packages/tempfile/src/tests.ct` (`a temp file round-trips its bytes ...`, `set_len truncates and extends`) |
 
 `target/carrot_test_driver check_tempfile` runs them all; CI runs it on Linux, macOS, and Windows.
+
+Run `carrot test packages/tempfile --lib "Windows settings transaction"` on
+Windows to exercise nested directories and filenames containing BMP and
+supplementary characters, existing-destination replacement, no-clobber,
+invalid-path rejection and cleanup. A Windows cross-build does not run
+this filesystem check.

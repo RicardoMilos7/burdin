@@ -157,3 +157,79 @@ test "temp dir keep and close" {
     closed.close().unwrap()
     assert(!fs.exists(closed_path.as_str()))?
 }
+
+#[only_if(os: "windows")]
+test "Windows settings transaction preserves Unicode names, failed replacements and cleanup" {
+    // Use supplementary characters as well as BMP characters. None of the
+    // legacy single-byte Windows code pages can represent this full path.
+    let root = TempDir.new().unwrap().keep()
+    let parent = Path.new(root.as_str()).join("設定🌱")
+    let nested = parent.join("草稿😀")
+    let dir = nested.as_str()
+    fs.create_dir_all(dir).unwrap()
+    fs.create_dir_all(dir).unwrap()
+    assert(fs.metadata(dir).unwrap().is_dir())?
+    // canonicalize uses the independent CreateFileW and final-path APIs.
+    // Without this check consistently using the wrong ANSI spelling could
+    // make the write and read agree on the wrong real directory.
+    let resolved = fs.canonicalize(dir).unwrap()
+    assert_eq(name_of(resolved.as_str()).as_str(), "草稿😀")?
+    assert_eq(name_of(fs.canonicalize(parent.as_str()).unwrap().as_str()).as_str(), "設定🌱")?
+
+    let dest = nested.join("書類🥕.bin")
+    let target = dest.as_str()
+    let old = "previous complete bytes".as_bytes()
+    let next = "new complete bytes".as_bytes()
+    fs.write(target, old).unwrap()
+    let mut draft = TempFile.new_in(dir).unwrap()
+    let from = draft.path().to_string()
+    draft.write_all(next).unwrap()
+    draft.sync_all().unwrap()
+
+    // Neither code path may replace the existing file when its target
+    // contains a NUL, even if truncating it would be a valid existing name.
+    let invalid = format("{}\0ignored", target)
+    assert_eq(fs.File.open(invalid.as_str()).err().unwrap().os_code(), Option.Some(123))?
+    assert_eq(fs.metadata(invalid.as_str()).err().unwrap().os_code(), Option.Some(123))?
+    assert_eq(draft.persist(invalid.as_str()).err().unwrap().os_code(), Option.Some(123))?
+    assert_eq(draft.persist_noclobber(invalid.as_str()).err().unwrap().os_code(), Option.Some(123))?
+    assert_eq(draft.persist_noclobber(target).err().unwrap().kind(), IoErrorKind.AlreadyExists)?
+    assert_eq(fs.read(target).unwrap(), old.to_list())?
+    assert_eq(draft.path(), from.as_str())?
+    assert_eq(draft.seek(SeekFrom.Current(0)).unwrap(), next.len() as u64)?
+
+    draft.persist(target).unwrap()
+    assert_eq(draft.path(), target)?
+    assert_eq(draft.seek(SeekFrom.Current(0)).unwrap(), next.len() as u64)?
+    drop(draft)
+    assert_eq(fs.read(target).unwrap(), next.to_list())?
+    assert_eq(name_of(fs.canonicalize(target).unwrap().as_str()).as_str(), "書類🥕.bin")?
+    assert_eq(fs.metadata(from.as_str()).err().unwrap().kind(), IoErrorKind.NotFound)?
+
+    let fresh = nested.join("別名🌶.bin")
+    let mut draft = TempFile.new_in(dir).unwrap()
+    let from = draft.path().to_string()
+    draft.write_all(old).unwrap()
+    draft.sync_all().unwrap()
+    draft.persist_noclobber(fresh.as_str()).unwrap()
+    drop(draft)
+    assert_eq(fs.read(fresh.as_str()).unwrap(), old.to_list())?
+    assert_eq(name_of(fs.canonicalize(fresh.as_str()).unwrap().as_str()).as_str(), "別名🌶.bin")?
+    assert_eq(fs.metadata(from.as_str()).err().unwrap().kind(), IoErrorKind.NotFound)?
+
+    let dropped = TempFile.new_in(dir).unwrap()
+    let path = dropped.path().to_string()
+    drop(dropped)
+    assert_eq(fs.metadata(path.as_str()).err().unwrap().kind(), IoErrorKind.NotFound)?
+    let closed = TempFile.new_in(dir).unwrap()
+    let path = closed.path().to_string()
+    closed.close().unwrap()
+    assert_eq(fs.metadata(path.as_str()).err().unwrap().kind(), IoErrorKind.NotFound)?
+
+    // Remove known entries, not an unrelated directory tree or enumerator.
+    fs.remove_file(fresh.as_str()).unwrap()
+    fs.remove_file(target).unwrap()
+    fs.remove_dir(dir).unwrap()
+    fs.remove_dir(parent.as_str()).unwrap()
+    fs.remove_dir(root.as_str()).unwrap()
+}

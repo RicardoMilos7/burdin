@@ -10,7 +10,7 @@ use std.random.Random
 use std.rw.{Read, Seek, SeekFrom, Write}
 use std.target.{Os, os}
 
-use sys.{create_new, file_error, last_os_error, os_error}
+use sys.{create_new, file_error, last_os_error, os_error, rename_windows_noclobber}
 
 extern "C" {
     // POSIX `mkdir`; the mode is `mode_t` (a 32-bit integer on Linux, 16 bits on macOS, where the value fits).
@@ -19,8 +19,6 @@ extern "C" {
     priv fn renameat2(old_dir: i32, old: CPtr<CChar>, new_dir: i32, new: CPtr<CChar>, flags: u32): i32
     // macOS: the same with `RENAME_EXCL`.
     priv fn renamex_np(old: CPtr<CChar>, new: CPtr<CChar>, flags: u32): i32
-    // Windows: `MoveFileExA` without `MOVEFILE_REPLACE_EXISTING` fails when the destination exists.
-    priv fn MoveFileExA(old: CPtr<CChar>, new: CPtr<CChar>, flags: u32): i32
 }
 
 /// `AT_FDCWD` on Linux: a relative path is read from the working directory.
@@ -187,7 +185,7 @@ priv fn plain_part(text: str): bool {
     true
 }
 
-/// `mkdir` with mode `0700` on Linux and macOS; the C runtime's `_mkdir` on Windows.
+/// `mkdir` with mode `0700` on Linux and macOS; the C runtime's `_wmkdir` on Windows.
 priv fn make_private_dir(path: str): Result<(), IoError> {
     if os == Os.Windows {
         return create_dir(path)
@@ -238,6 +236,9 @@ TempFile {
     /// appear with less than the whole contents after a crash.
     fn sync_all(&self): Result<(), IoError> {
         let fd = self.fd
+        if fd < 0 {
+            return Result.Err(IoError.InvalidInput)
+        }
         match __file_sync(fd) {
             Result.Ok(()) => Result.Ok(()),
             Result.Err(_) => Result.Err(file_error(self.path.as_str(), true)),
@@ -247,6 +248,9 @@ TempFile {
     /// Sets the file's length, removing the bytes past `size` or adding zero bytes.
     fn set_len(&mut self, size: u64): Result<(), IoError> {
         let fd = self.fd
+        if fd < 0 {
+            return Result.Err(IoError.InvalidInput)
+        }
         match __file_set_len(fd, size) {
             Result.Ok(()) => Result.Ok(()),
             Result.Err(_) => Result.Err(file_error(self.path.as_str(), true)),
@@ -255,8 +259,9 @@ TempFile {
 
     /// Gives the file the name `to` by one atomic rename, replacing a file already there (TMP5). Readers of `to`
     /// see the old file or the whole new one, never a mix. On success the file stays open at the same position and
-    /// is no longer removed on drop; on failure nothing changed and the file is still temporary. `to` must be on the
-    /// same file system as the temporary file, so create it with `TempFile.new_in` next to its final place.
+    /// is no longer removed on drop. A failed rename leaves it temporary. On Windows, if reopening after a successful
+    /// rename fails, the error is reported and the complete file still lives at `to`. `to` must be on the same file
+    /// system as the temporary file, so create it with `TempFile.new_in` next to its final place.
     ///
     /// ```
     /// use tempfile.{TempDir, TempFile}
@@ -266,7 +271,7 @@ TempFile {
     /// let mut file = TempFile.new_in(dir.path()).unwrap()
     /// file.write("x = 1".as_bytes()).unwrap()
     /// file.persist(target.as_str()).unwrap()
-    /// assert_eq(io.read_to_string(target.as_str()).unwrap(), String.from("x = 1"))
+    /// assert_eq(fs.read(target.as_str()).unwrap(), "x = 1".as_bytes().to_list())
     /// ```
     fn persist(&mut self, to: str): Result<(), IoError> {
         self.move_to(to, true)
@@ -274,7 +279,7 @@ TempFile {
 
     /// Like `persist`, but fails with `IoErrorKind.AlreadyExists` when `to` exists, atomically: two processes that
     /// persist to the same name cannot both succeed (`renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
-    /// on macOS, `MoveFileExA` without replacement on Windows).
+    /// on macOS, `MoveFileExW` without replacement on Windows).
     fn persist_noclobber(&mut self, to: str): Result<(), IoError> {
         self.move_to(to, false)
     }
@@ -292,7 +297,9 @@ TempFile {
         me.kept = true
         let fd = me.fd
         me.fd = -1
-        let _ = __file_close(fd)
+        if fd >= 0 {
+            let _ = __file_close(fd)
+        }
         remove_file(me.path.as_str())
     }
 
@@ -305,23 +312,41 @@ TempFile {
             self.kept = true
             return Result.Ok(())
         }
+        if self.fd < 0 {
+            return Result.Err(IoError.InvalidInput)
+        }
         let position = match __file_seek(self.fd, 0, 1) {
             Result.Ok(at) => at,
             Result.Err(_) => return Result.Err(file_error(self.path.as_str(), false)),
         }
-        let _ = __file_close(self.fd)
+        let fd = self.fd
         self.fd = -1
+        if __file_close(fd).is_err() {
+            return Result.Err(file_error(self.path.as_str(), true))
+        }
         let moved = rename_file(self.path.as_str(), to, replace)
         if moved.is_ok() {
             self.path = to.to_string()
             self.kept = true
         }
+        let reopened = self.reopen(position)
+        // A failed recovery must not overwrite the move error. In particular
+        // callers should still get AlreadyExists for a refused noclobber.
+        match moved {
+            Result.Ok(()) => reopened,
+            Result.Err(err) => Result.Err(err),
+        }
+    }
+
+    priv fn reopen(&mut self, position: i64): Result<(), IoError> {
         match __file_open(self.path.as_str(), true, true, false, false, false, false) {
             Result.Ok(fd) => self.fd = fd,
             Result.Err(_) => return Result.Err(file_error(self.path.as_str(), true)),
         }
-        let _ = __file_seek(self.fd, position, 0)
-        moved
+        match __file_seek(self.fd, position, 0) {
+            Result.Ok(_) => Result.Ok(()),
+            Result.Err(_) => Result.Err(file_error(self.path.as_str(), false)),
+        }
     }
 }
 
@@ -330,14 +355,11 @@ priv fn rename_file(from: str, to: str, replace: bool): Result<(), IoError> {
     if replace {
         return rename(from, to)
     }
+    if os == Os.Windows {
+        return rename_windows_noclobber(from, to)
+    }
     let old = CString.from(from)
     let new = CString.from(to)
-    if os == Os.Windows {
-        if unsafe { MoveFileExA(old.as_ptr(), new.as_ptr(), 0) } == 0 {
-            return Result.Err(os_error(to, last_os_error(), true))
-        }
-        return Result.Ok(())
-    }
     let status = if os == Os.MacOs {
         unsafe { renamex_np(old.as_ptr(), new.as_ptr(), MACOS_EXCL) }
     } else {
@@ -352,6 +374,9 @@ priv fn rename_file(from: str, to: str, replace: bool): Result<(), IoError> {
 TempFile : Read {
     fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         let fd = self.fd
+        if fd < 0 {
+            return Result.Err(IoError.InvalidInput)
+        }
         match __file_read(fd, *buf, max) {
             Result.Ok(n) => Result.Ok(n),
             Result.Err(_) => Result.Err(file_error(self.path.as_str(), false)),
@@ -362,6 +387,9 @@ TempFile : Read {
 TempFile : Write {
     fn write(&mut self, data: [u8]): Result<usize, IoError> {
         let fd = self.fd
+        if fd < 0 {
+            return Result.Err(IoError.InvalidInput)
+        }
         match __file_write(fd, data) {
             Result.Ok(n) => Result.Ok(n),
             Result.Err(_) => Result.Err(file_error(self.path.as_str(), true)),
@@ -382,6 +410,9 @@ TempFile : Seek {
             SeekFrom.Current(d) => (d, 1),
         }
         let fd = self.fd
+        if fd < 0 {
+            return Result.Err(IoError.InvalidInput)
+        }
         match __file_seek(fd, offset, whence) {
             Result.Ok(position) => Result.Ok(position as u64),
             Result.Err(_) => Result.Err(IoError.Seek),

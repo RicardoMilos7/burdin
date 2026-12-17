@@ -508,7 +508,7 @@ fn check_cross(_args: &List<String>): i32 {
             &removals,
         )
         checker.check(
-            linux_ir.contains("@lstat(") && !linux_ir.contains("@_stat64"),
+            linux_ir.contains("@lstat(") && !linux_ir.contains("@_wstat64"),
             "linux: the metadata call is not `lstat`",
         )
         let intel_mac = declared37(
@@ -543,7 +543,23 @@ fn check_cross(_args: &List<String>): i32 {
             &base_envs,
             &removals,
         )
-        checker.check(windows_ir.contains("@_stat64("), "windows: the metadata call is not `_stat64`")
+        for symbol in [
+            "_wstat64",
+            "GetFileAttributesW",
+            "_wmkdir",
+            "_wopen",
+            "_commit",
+            "_wunlink",
+            "_wrmdir",
+            "MoveFileExW",
+            "MultiByteToWideChar",
+        ] {
+            let call = format("@{}(", symbol)
+            checker.check(
+                windows_ir.contains(call.as_str()),
+                format("windows: missing settings path call {}", symbol).as_str(),
+            )
+        }
         let x86_linux = declared37(
             &mut checker,
             carrot.as_str(),

@@ -47,7 +47,7 @@ XC5. The generated runtime is the target's. It reads the operating system's stru
 are tables per platform (`crates/carrot_codegen/src/platform.rs`), not the host's headers: `struct stat`
 (glibc x86-64 and arm64 differ; macOS and Windows are the same on both architectures), `struct dirent`,
 `struct addrinfo`, the socket option numbers, the `errno` values that mean "try again", and the `open` flags. The
-file-metadata symbol is `lstat` on Linux and arm64 macOS, `lstat$INODE64` on Intel macOS, and `_stat64` on Windows.
+file-metadata symbol is `lstat` on Linux and arm64 macOS, `lstat$INODE64` on Intel macOS, and `_wstat64` on Windows. The Windows entry point accepts UTF-16 and retains the `_stat64` structure layout.
 Unit tests check the host's table against the host's C headers; the other tables follow the same headers and are
 checked by the cross build's IR (`carrot_test_driver check_cross`), not by running the program.
 

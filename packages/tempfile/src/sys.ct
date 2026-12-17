@@ -9,6 +9,7 @@ use std.target.{Os, os}
 use linux.errno.__errno_location
 use linux.files.open
 use macos.errno.__error
+use windows.fs.MoveFileExW
 use windows.types.GetLastError
 
 /// `O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC` on Linux.
@@ -77,4 +78,66 @@ priv fn create_new(path: str): Result<i32, IoError> {
         return Result.Err(os_error(path, last_os_error(), true))
     }
     Result.Ok(fd)
+}
+
+extern "C" {
+    priv fn MultiByteToWideChar(
+        code_page: u32,
+        flags: u32,
+        src: CPtr<CChar>,
+        bytes: i32,
+        dest: CPtr<u16>,
+        units: i32,
+    ): i32
+}
+
+// Same checked CP_UTF8 conversion as the Windows runtime path primitives.
+// Only the Windows noclobber call uses this buffer; it cannot be shared
+// with a libc malloc/free or with the CRT's descriptor ownership.
+priv struct WidePath {
+    ptr: CPtr<u16>,
+    bytes: usize,
+}
+
+WidePath : Drop {
+    fn drop(&mut self) {
+        unsafe { __dealloc(self.ptr as CPtr<u8>, self.bytes, 2) }
+    }
+}
+
+priv fn wide_path(path: str): Result<WidePath, IoError> {
+    if path.contains("\0") {
+        return Result.Err(os_error(path, 123, true)) // ERROR_INVALID_NAME
+    }
+    // Include the terminator in the signed length passed to Windows.
+    if path.len() >= i32.MAX as usize {
+        return Result.Err(os_error(path, 206, true)) // ERROR_FILENAME_EXCED_RANGE
+    }
+    let text = CString.from(path)
+    let length = path.len() as i32 + 1
+    let count = unsafe { MultiByteToWideChar(65001, 8, text.as_ptr(), length, CPtr.null(), 0) }
+    if count == 0 {
+        return Result.Err(os_error(path, last_os_error(), true))
+    }
+    let bytes = count as usize * 2
+    let ptr = unsafe { __try_alloc(bytes, 2) as CPtr<u16> }
+    if unsafe { ptr.is_null() } {
+        return Result.Err(os_error(path, 8, true)) // ERROR_NOT_ENOUGH_MEMORY
+    }
+    let wide = unsafe { WidePath { ptr, bytes } }
+    // Capture the Win32 error before either owned conversion buffer drops.
+    if unsafe { MultiByteToWideChar(65001, 8, text.as_ptr(), length, ptr, count) } == 0 {
+        return Result.Err(os_error(path, last_os_error(), true))
+    }
+    Result.Ok(wide)
+}
+
+priv fn rename_windows_noclobber(from: str, to: str): Result<(), IoError> {
+    let old = wide_path(from)?
+    let new = wide_path(to)?
+    // No replace and no copy/delete emulation across volumes.
+    if unsafe { MoveFileExW(old.ptr, new.ptr, 0) } == 0 {
+        return Result.Err(os_error(to, last_os_error(), true))
+    }
+    Result.Ok(())
 }

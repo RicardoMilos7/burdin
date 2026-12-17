@@ -1682,7 +1682,7 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
 - `metadata` reads the entry itself and does not follow a symbolic link (`lstat` on Unix), so `kind` is the entry's
   kind. `mode` is the system's mode bits: the `S_IFMT` file-kind bits agree between Unix and Windows for `File`,
   `Dir`, and `Symlink`, and the permission bits are the system's. `modified` and `accessed` are seconds since the
-  Unix epoch. On Windows the CRT's `_stat64` follows a link, so a link's size and times may describe its target,
+  Unix epoch. On Windows the CRT's `_wstat64` follows a link, so a link's size and times may describe its target,
   while `kind` is still `Symlink` when the entry is a reparse point.
 - `canonicalize` returns an absolute path with `.`, `..`, and every symbolic link resolved, using the system's
   separators. The path must exist. On Unix it is `realpath`. On Windows the path is opened without access rights,
