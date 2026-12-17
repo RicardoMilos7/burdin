@@ -355,7 +355,7 @@ Tree<M> {
                     return result
                 }
             }
-            if i == 0 || self.nodes[i].element.stop {
+            if i == 0 || i == self.modal_index || self.nodes[i].element.stop {
                 break
             }
             i = self.nodes[i].parent
@@ -497,7 +497,7 @@ Tree<M> where M: Clone {
                 if let Option.Some(value) = self.nodes[i].element.message {
                     return Option.Some(value.clone())
                 }
-                if i == 0 || self.nodes[i].element.stop {
+                if i == 0 || i == self.modal_index || self.nodes[i].element.stop {
                     break
                 }
                 i = self.nodes[i].parent
@@ -546,6 +546,26 @@ Tree<M> where M: Clone {
             return Option.None
         }
         let modal = self.modal()
+        let focused = self.index_of(self.focus_id)
+        if let Option.Some(i) = focused {
+            if !self.nodes[i].editing.is_empty() {
+                // Commit/candidate keys belong to the platform IME, not an app shortcut or popup.
+                if !self.nodes[i].editing[0].preedit.is_empty() {
+                    if key == Key.Escape {
+                        return self.edit(i, event)
+                    }
+                    return Option.None
+                }
+                if mods.ctrl || mods.meta {
+                    if let Key.Letter(ch) = key {
+                        match ch.to_ascii_lowercase() {
+                            'a' | 'c' | 'v' | 'x' | 'z' | 'y' => return self.edit(i, event),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
         if key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some() {
             return self.nodes[modal].element.dismiss_message.clone()
         }
@@ -556,7 +576,7 @@ Tree<M> where M: Clone {
                 }
             }
         }
-        if let Option.Some(i) = self.index_of(self.focus_id) {
+        if let Option.Some(i) = focused {
             let result = self.route(i, event)
             if result.is_some() {
                 return result
@@ -597,6 +617,12 @@ Tree<M> where M: Clone {
                     || self.nodes[parent].element.focus_scope {
                     let _ = self.focus_in(parent, previous)
                 }
+            }
+        } else if self.enabled_at(modal) {
+            // A root or modal command handler also works before the first focusable control is selected.
+            let result = self.route(modal, event)
+            if result.is_some() {
+                return result
             }
         }
         if key == Key.Tab {

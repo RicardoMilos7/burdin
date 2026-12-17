@@ -89,7 +89,7 @@ priv use app.{App, Program}
 priv use editor_widget.{text_area, text_input}
 priv use events.Input
 priv use retained.Tree
-priv use tree.{Element, Rect, column, text}
+priv use tree.{Element, Rect, button, column, text}
 
 priv enum Edit : Clone {
     Replace(String),
@@ -256,4 +256,32 @@ test "a long single paragraph reveals only visible rows at the end" {
     assert_eq(view.last, 1048576)?
     assert(view.caret.height > 0.0)?
     assert(view.lines.len() <= 5)?
+}
+
+test "root shortcuts work before focus and respect editor chords and IME composition" {
+    let mut scene = Tree<i32>.new(220.0, 100.0)
+    let mut ctrl = Modifiers.none()
+    ctrl.ctrl = true
+    let bare = Modifiers.none()
+    let content = column([text_input<i32>("abc"), button("All").on_press(9).shortcut(Key.Letter('a'), ctrl)])
+    scene.rebuild(content.on_event(|event| match event {
+            Input.KeyDown(_, _) => Option.Some(8),
+            _ => Option.None,
+        }))
+    assert_eq(scene.focus_id, 0)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('k'), ctrl)), Option.Some(8))?
+    assert(scene.next_focus(false))?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('a'), ctrl)), Option.None)?
+    let mut cmd = bare
+    cmd.meta = true
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('c'), cmd)), Option.None)?
+    assert_eq(scene.clipboard.as_str(), "abc")?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Down, bare)), Option.Some(8))?
+    let _ = scene.dispatch(Input.Preedit("候".to_string()))
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Down, bare)), Option.None)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, bare)), Option.None)?
+    assert_eq(scene.nodes[1].editor().unwrap().preedit.as_str(), "候")?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Escape, bare)), Option.None)?
+    assert(scene.nodes[1].editor().unwrap().preedit.is_empty())?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, bare)), Option.Some(8))?
 }
