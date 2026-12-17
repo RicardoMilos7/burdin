@@ -83,7 +83,7 @@ test "context click opens a clamped, keyboard scoped menu and focus returns afte
     assert_eq(scene.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())), Option.Some(7))?
 }
 
-test "autofocus is mount-only and does not steal focus on later renders" {
+test "steady autofocus does not steal focus on later renders" {
     let mut scene = Tree<i32>.new(180.0, 120.0)
     scene.rebuild(column([opener(), button("Other").on_press(2)]))
     assert(scene.next_focus(false))?
@@ -147,4 +147,17 @@ test "tooltip delay wakes exactly once, paints outside the control and clears on
     assert(!app.frame())?
     let _ = app.dispatch(Input.Move(190.0, 90.0))
     assert(app.tree.tooltip_target().is_none())?
+}
+
+test "an autofocus rising edge selects a mounted row but memo reuse stays passive" {
+    let mut scene = Tree<i32>.new(180.0, 120.0)
+    scene.rebuild(column([button("A").on_press(1).autofocus(), button("B").on_press(2)]))
+    let a = scene.nodes[1].id
+    let b = scene.nodes[2].id
+    assert_eq(scene.focus_id, a)?
+    scene.rebuild(column([button("A").on_press(1), button("B").on_press(2).autofocus().memo(1)]))
+    assert_eq(scene.focus_id, b)?
+    assert(scene.focus(a))?
+    scene.rebuild(column([button("A").on_press(1), button("B").on_press(2).autofocus().memo(1)]))
+    assert_eq(scene.focus_id, a)?
 }

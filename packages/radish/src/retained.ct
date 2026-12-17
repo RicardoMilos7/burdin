@@ -37,6 +37,7 @@ struct Node<M> {
     hovered: bool,
     pressed: bool,
     focused: bool,
+    focus_requested: bool,
     return_focus: usize,
     scroll_x: f64,
     scroll_y: f64,
@@ -49,6 +50,7 @@ struct Node<M> {
 
 Node<M> {
     priv fn fresh(id: usize, parent: usize, ordinal: usize, element: Element<M>): Node<M> {
+        let focus_requested = element.focus_on_mount
         let empty = Rect.new(0.0, 0.0, 0.0, 0.0)
         Node<M> {
             id,
@@ -62,6 +64,7 @@ Node<M> {
             hovered: false,
             pressed: false,
             focused: false,
+            focus_requested,
             return_focus: 0,
             scroll_x: 0.0,
             scroll_y: 0.0,
@@ -77,6 +80,7 @@ Node<M> {
         self.bounds = before.bounds
         self.clip = before.clip
         self.return_focus = before.return_focus
+        self.focus_requested = self.element.focus_on_mount && !before.element.focus_on_mount
         self.hovered = before.hovered && self.element.enabled
         self.pressed = before.pressed && self.element.enabled
         self.focused = before.focused && self.element.enabled && self.element.focusable
@@ -274,14 +278,14 @@ Tree<M> {
         let mut requested: usize = 0
         for i in 0..self.nodes.len() {
             if requested == 0
-                && self.nodes[i].element.focus_on_mount
-                && self.nodes[i].id >= first_new_id
+                && self.nodes[i].focus_requested
                 && self.nodes[i].element.focusable
                 && i >= modal
                 && i < self.nodes[modal].end
                 && self.enabled_at(i) {
                 requested = self.nodes[i].id
             }
+            self.nodes[i].focus_requested = false
             if self.nodes[i].focused || self.nodes[i].hovered || self.nodes[i].pressed {
                 if !self.enabled_at(i) || i < modal || i >= self.nodes[modal].end {
                     self.nodes[i].focused = false
@@ -424,6 +428,7 @@ Tree<M> {
             }
             let mut node = Node<M>.fresh(old[i].id, owner, slot, element)
             node.carry(&old[i])
+            node.focus_requested = false
             node.editing = mem.take(&mut old[i].editing)
             node.layout_dirty = old[i].layout_dirty
             node.end = base + (old[i].end - start)

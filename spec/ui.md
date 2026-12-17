@@ -175,7 +175,7 @@ center-aligned stack. For a context menu, map `Input.ContextMenu(x,y)` to
 model state and mount `context_menu(x,y,items,dismiss_message)` there instead.
 Only the top modal subtree accepts input. Escape and outside presses request
 dismissal; unmount restores the preceding focus if the widget still exists.
-`.autofocus()` requests keyboard focus only on first mount. A `.tooltip(text)`
+`.autofocus()` requests focus on mount or a false-to-true edge. A `.tooltip(text)`
 appears at the end of `tree.tooltip_delay` milliseconds of uninterrupted
 hover, without keeping the window awake while idle.
 

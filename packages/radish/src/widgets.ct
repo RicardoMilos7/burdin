@@ -211,8 +211,8 @@ fn dialog<M>(title: str, body: Element<M>, dismiss: M): Element<M> {
 }
 
 Element<M> {
-    /// Request keyboard focus when this identity is first mounted. An existing
-    /// keyed field does not steal focus on later updates or sibling reordering.
+    /// Request focus on mount or a false-to-true edge. A continuously enabled
+    /// field does not steal focus on later updates or sibling reordering.
     fn autofocus(self, enabled: bool = true): Element<M> {
         let mut out = self
         out.focus_on_mount = enabled
