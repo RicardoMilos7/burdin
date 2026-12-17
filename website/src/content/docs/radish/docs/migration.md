@@ -1,6 +1,6 @@
 ---
 title: Migrate a UI to Radish
-description: Translate state, views, events, and effects from Elm, iced, React, SwiftUI, and Qt into Carrot.
+description: Translate state, views, events, and effects from Elm, web-based desktop apps, and native UI toolkits into Carrot.
 ---
 
 Port the model and one user flow first. Radish's package name is `radish`.
@@ -79,6 +79,46 @@ another turn. The frame pump polls ready sources with a bounded budget, then
 rebuilds the view if needed. Advance the test clock to control timers. Real
 workers remain asynchronous, so wait for the reply with a bounded deadline
 or inject a controllable `Source` through `Effect.request`.
+
+## Port a web-based desktop app
+
+In [Electron's process model](https://www.electronjs.org/docs/latest/tutorial/process-model),
+a renderer typically reaches privileged app operations through a preload and
+IPC. [Tauri commands](https://v2.tauri.app/develop/calling-rust/) give a web
+frontend a typed backend operation to invoke. Neither mechanism is required
+for an ordinary Radish view. A native button emits a message; the app can
+return a typed effect, then handle its result on the UI thread.
+
+Start with a narrow vertical slice, such as loading and saving one settings
+record. Keep the existing storage or remote service and its authorization
+rules. Port the display and input to Radish elements, replace the in-process
+handoff with a message and an owned task, and test both the success and
+failure paths. The [Harvest Sync guide](../full-stack/) demonstrates that
+boundary with a separate HTTP service and SQLite.
+
+Radish does not embed a browser or run DOM or CSS components. A screen that
+depends on web editing, HTML previews, CSS layout, or extension APIs is not
+a drop-in port. Keep that screen in its existing host until there's a tested
+replacement. The [desktop guide](../desktop/) covers offline bundle staging;
+signing, installers and automatic updates are separate work.
+
+## Port a native component
+
+- **GPUI:** If a view is a [rendered entity](https://docs.rs/gpui/latest/gpui/),
+  start by moving the durable fields into an app model. Translate a listener
+  that mutates an entity into a typed message and update case. A child can
+  keep its own message type; map its element tree into the parent rather than
+  sharing references to both view models.
+- **Slint:** Translate the input fields a component exposes into model values
+  or arguments to a view function. Turn [callbacks](https://docs.slint.dev/latest/docs/slint/reference/language/callbacks/)
+  into messages. Compute display-only values in the view, and model two-way
+  edits as a value plus a message such as `DateChanged` or `QuantityChanged`.
+  Existing `.slint` definitions need rewriting, not a file extension change.
+
+Start with an editable form or list so you test focus, scroll and stable
+identity early. In the [typed forms guide](../forms/), an invalid draft does
+not replace a committed value. Use the same distinction if the original
+component validated on Enter or blur.
 
 ## Port in order
 
