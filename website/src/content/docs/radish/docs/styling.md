@@ -200,6 +200,13 @@ changes to pause a notice the user is reading or using. Schedule the next
 `expire(now_ms)` for `next_deadline()`; no polling is necessary when that
 returns `None`.
 
+Run `carrot run packages/radish/examples/undo_notice.ct` for a native demo.
+It gives Undo no deadline, so a user can reach it at their own pace. To
+regenerate the [gallery screenshot](../../#dui-screens-title), add
+`-- website/public/radish/undo-notice.png` to the command from the repository
+root. It captures the same model after the headless driver removes a row.
+
+
 ## Anchor a filter panel to a button
 
 Use a popover for controls that belong to a particular widget, such as a
