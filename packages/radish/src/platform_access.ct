@@ -280,6 +280,20 @@ Element<M> {
     }
 }
 
+priv fn description_of<M>(element: &Element<M>): String {
+    if element.kind == Kind.Input || element.kind == Kind.TextArea {
+        if let Option.Some(problem) = element.field_error.clone() {
+            let mut detail = problem.get().as_str().to_string()
+            if !element.hint.is_empty() {
+                detail.push('\n')
+                detail.push_str(element.hint.as_str())
+            }
+            return detail
+        }
+    }
+    element.hint.clone()
+}
+
 /// Project the foremost modal subtree, or the whole tree when there is no
 /// modal. Hidden background controls cannot steal assistive-technology focus.
 fn accessibility<M>(tree: &Tree<M>): Accessibility {
@@ -360,7 +374,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             parent,
             role,
             name: name_of(el).to_string(),
-            description: el.hint.clone(),
+            description: description_of(el),
             value,
             number: projection.number,
             minimum: projection.minimum,

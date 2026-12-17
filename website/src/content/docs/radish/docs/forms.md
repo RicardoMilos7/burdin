@@ -8,6 +8,88 @@ what the rest of the app can use. An empty draft or the first digit in a date
 isn't necessarily an error. Radish's numeric and date controls keep that
 draft local and report a typed change when it is accepted.
 
+## Explain a validation error on the field
+
+Use `.validate` to reject drafts the editor must never accept, or keep an
+editable draft and check it on submit. For the second case, put the same
+app-authored error text in `.validation_error(detail)` and a separate keyed,
+visible status. Neither setting changes the editor's focus, caret, selection
+or draft. An empty error clears the metadata and leaves the ordinary tooltip
+intact.
+
+```carrot
+use radish.{App, Driver, Element, button, column, text, text_input}
+
+enum Msg : Clone { Edit(String), Save }
+
+struct Profile {
+    draft: String,
+    saved: String,
+    invalid: bool,
+}
+
+Profile : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let detail = if self.invalid { "Enter a display name." } else { "" }
+        column([
+            text_input<Msg>(self.draft.as_str(), "e.g. Alex")
+                .key("name")
+                .named("Display name")
+                .tooltip("Shown on packing labels.")
+                .validation_error(detail)
+                .on_input(Msg.Edit),
+            text<Msg>(detail).key("name-error").live_region(self.invalid),
+            button("Save").on_press(Msg.Save).key("save"),
+        ]).padding(12.0).spacing(8.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Edit(value) => {
+                self.draft = value
+                self.invalid = false
+            }
+            Msg.Save => {
+                self.invalid = self.draft.as_str().trim().is_empty()
+                if !self.invalid {
+                    self.saved = self.draft.as_str().trim().to_string()
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let profile = Profile { draft: String.new(), saved: String.new(), invalid: false }
+    let mut d = Driver<Profile, Msg>.new(profile, 320.0, 150.0)
+    let field = d.find_key("name").unwrap()
+    assert(d.click("save"))
+    assert(d.program.model.saved.is_empty())
+    assert(d.find_text("Enter a display name.").is_some())
+    let invalid = d.semantics()
+    assert_eq(invalid.get(field).unwrap().description.as_str(), "Enter a display name.\nShown on packing labels.")
+
+    assert(d.focus_id(field))
+    assert(d.type_text("Alex"))
+    assert(d.click("save"))
+    assert_eq(d.program.model.saved.as_str(), "Alex")
+    assert_eq(d.find_key("name"), Option.Some(field))
+    assert_eq(d.semantics().get(field).unwrap().description.as_str(), "Shown on packing labels.")
+}
+```
+
+The field keeps its accessible name and value. Its description includes the
+error first and the regular hint second, so the explanation stays with the
+field when users return to it. Only the separate status is marked live in
+this example. Radish's headless snapshot does not repeat an unchanged live
+message. Never include a password or other private field contents in a
+message. Use a short explanation: the field description takes no more than
+512 UTF-8 bytes of error text and stops before an embedded NUL.
+
+The native bridge passes the field description and live text to the available
+accessibility adapter. It does not set a separate platform invalid property.
+Check what actual assistive technology presents on each platform.
+
 ## Accept only a valid quantity
 
 Give a spin box an accessible label, inclusive bounds and an optional

@@ -232,6 +232,8 @@ struct Element<M> {
     key_name: String,
     accessible_name: String,
     hint: String,
+    /// App-authored validation detail for an editable field. Set with validation_error.
+    field_error: Option<Shared<String>>,
     placeholder: String,
     secret: bool,
     validator: Option<Fn(str): bool>,
@@ -313,6 +315,7 @@ Element<M> {
             key_name: String.new(),
             accessible_name: String.new(),
             hint: String.new(),
+            field_error: Option.None,
             placeholder: String.new(),
             secret: false,
             validator: Option.None,

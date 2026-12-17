@@ -77,6 +77,7 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         key_name: item.key_name,
         accessible_name: item.accessible_name,
         hint: item.hint,
+        field_error: item.field_error,
         placeholder: item.placeholder,
         secret: item.secret,
         validator: item.validator,
