@@ -111,7 +111,6 @@ pub(crate) fn check_default_const(
     want: &Ty,
     closures: std::rc::Rc<std::cell::RefCell<Vec<tir::Closure>>>,
     sources: &SourceMap,
-    traces: bool,
     diags: &mut Diagnostics,
 ) -> tir::Const {
     let mut cx = FnCx::new(
@@ -125,7 +124,6 @@ pub(crate) fn check_default_const(
         closures,
         sources,
         item.name.clone(),
-        traces,
     );
     // Evaluated at compile time, so it may not name a static (`spec/globals.md`, GL1).
     cx.const_init = true;
@@ -146,7 +144,6 @@ pub(crate) fn check_default_const(
 /// Checks the initializer of a constant against its declared type. Any expression of a materializable type is
 /// allowed: the interpreter evaluates it after the memory checks (`spec/const-eval.md`, CE2). The closures it
 /// creates go to the program's list, because the engine may call them.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_const(
     globals: &Globals,
     decl: &ast::ConstDecl,
@@ -154,22 +151,10 @@ pub(crate) fn check_const(
     ty: &Ty,
     closures: std::rc::Rc<std::cell::RefCell<Vec<tir::Closure>>>,
     sources: &SourceMap,
-    traces: bool,
     diags: &mut Diagnostics,
 ) -> tir::Const {
-    let mut cx = FnCx::new(
-        globals,
-        diags,
-        Ty::Unit,
-        None,
-        module,
-        false,
-        false,
-        closures,
-        sources,
-        decl.name.name.clone(),
-        traces,
-    );
+    let mut cx =
+        FnCx::new(globals, diags, Ty::Unit, None, module, false, false, closures, sources, decl.name.name.clone());
     // The initializer is evaluated at compile time, so it may not name a static (`spec/globals.md`, GL1).
     cx.const_init = true;
     let value = cx.expr(&decl.value, Some(ty));
@@ -235,10 +220,9 @@ pub(crate) fn check_function(
     sig: &Signature,
     closures: std::rc::Rc<std::cell::RefCell<Vec<tir::Closure>>>,
     sources: &SourceMap,
-    traces: bool,
     diags: &mut Diagnostics,
 ) -> tir::Function {
-    check_function_with(globals, item, sig, closures, sources, traces, diags, false).0
+    check_function_with(globals, item, sig, closures, sources, diags, false).0
 }
 
 /// The types a function with `impl Interface` as its return type returns: its tail and every `return`, with the
@@ -248,23 +232,20 @@ pub(crate) fn infer_return(
     item: &FnItem,
     sig: &Signature,
     sources: &SourceMap,
-    traces: bool,
     diags: &mut Diagnostics,
 ) -> Vec<Ty> {
     let closures = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    check_function_with(globals, item, sig, closures, sources, traces, diags, true).1
+    check_function_with(globals, item, sig, closures, sources, diags, true).1
 }
 
 /// Checks one function body. With `infer`, the result is not declared, and the second value is the types the body
 /// returns (the tail and each `return`, without `!`).
-#[allow(clippy::too_many_arguments)]
 fn check_function_with(
     globals: &Globals,
     item: &FnItem,
     sig: &Signature,
     closures: std::rc::Rc<std::cell::RefCell<Vec<tir::Closure>>>,
     sources: &SourceMap,
-    traces: bool,
     diags: &mut Diagnostics,
     infer: bool,
 ) -> (tir::Function, Vec<Ty>) {
@@ -290,7 +271,6 @@ fn check_function_with(
         closures,
         sources,
         f.name.name.clone(),
-        traces,
     );
     cx.ret_span = f.ret.as_ref().map(|r| r.span);
     cx.origin = globals.instance_origins.get(&item.name).copied();

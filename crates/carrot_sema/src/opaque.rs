@@ -187,7 +187,7 @@ impl Sema<'_> {
         if !item.check_body {
             return Vec::new();
         }
-        crate::fncx::infer_return(&self.globals, item, &self.globals.sigs[fi], self.sources, self.traces, diags)
+        crate::fncx::infer_return(&self.globals, item, &self.globals.sigs[fi], self.sources, diags)
     }
 
     /// A return type for a diagnostic: an `impl` type names its concrete type, which is what tells two apart.

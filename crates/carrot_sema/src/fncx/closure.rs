@@ -231,7 +231,6 @@ impl FnCx<'_> {
             closures,
             self.sources,
             self.fn_name.clone(),
-            self.traces,
         );
         child.subst = subst;
         child.bounds = bounds;

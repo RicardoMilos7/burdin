@@ -140,8 +140,6 @@ struct FnCx<'a> {
     sources: &'a SourceMap,
     /// The name of the function being checked, as a trace frame records it (`spec/debug.md`, DBG3).
     fn_name: String,
-    /// Record the source location of a dynamic-error conversion (a debug build; `spec/errors.md`, ERR7).
-    traces: bool,
     /// Set while checking a place that will be written: the left side of `=`, the operand of `&mut`, and the
     /// argument of a `mut` parameter. An index expression then lowers to `index_mut` (`spec/operators.md`, OP10).
     write_place: bool,
@@ -187,7 +185,6 @@ impl<'a> FnCx<'a> {
         closures: Rc<RefCell<Vec<tir::Closure>>>,
         sources: &'a SourceMap,
         fn_name: String,
-        traces: bool,
     ) -> Self {
         FnCx {
             globals,
@@ -214,7 +211,6 @@ impl<'a> FnCx<'a> {
             capture: None,
             sources,
             fn_name,
-            traces,
             write_place: false,
             reflect_loop_barrier: None,
             reflect: Default::default(),
@@ -1001,8 +997,7 @@ impl<'a> FnCx<'a> {
         if !self.globals.implements_error(&e.ty, &self.bounds) {
             return e;
         }
-        let helper = if self.traces { self.globals.error_at } else { self.globals.error_plain };
-        let Some(helper) = helper else { return e };
+        let Some(helper) = self.globals.error_at else { return e };
         let any = self.globals.any_iface(iface, Vec::new());
         let span = e.span;
         // A symbolic body has no code, so it registers neither a vtable nor a type identity.
@@ -1015,19 +1010,21 @@ impl<'a> FnCx<'a> {
             }
         };
         let boxed = mk(tir::ExprKind::BoxAny { value: Box::new(e), vtable }, Ty::Any(any), span);
-        let args = if self.traces {
-            let (path, line, col) = self.location(span);
-            vec![
-                boxed,
-                mk(tir::ExprKind::Str(self.fn_name.clone()), Ty::Str, span),
-                mk(tir::ExprKind::Str(path), Ty::Str, span),
-                mk(tir::ExprKind::Int(i128::from(line)), Ty::Int(IntTy::I32), span),
-                mk(tir::ExprKind::Int(i128::from(col)), Ty::Int(IntTy::I32), span),
-            ]
-        } else {
-            vec![boxed]
-        };
-        mk(tir::ExprKind::Call(helper, args, Vec::new()), error_ty, span)
+        self.trace_call(helper, boxed, error_ty, span, span)
+    }
+
+    /// Keep the complete location in checked bodies, whichever build first checks a library. Only the finished
+    /// program decides whether these private helper calls will record a frame (`spec/errors.md`, ERR7).
+    fn trace_call(&self, helper: tir::FuncId, value: tir::Expr, ty: Ty, span: Span, at: Span) -> tir::Expr {
+        let (path, line, col) = self.location(at);
+        let args = vec![
+            value,
+            mk(tir::ExprKind::Str(self.fn_name.clone()), Ty::Str, span),
+            mk(tir::ExprKind::Str(path), Ty::Str, span),
+            mk(tir::ExprKind::Int(i128::from(line)), Ty::Int(IntTy::I32), span),
+            mk(tir::ExprKind::Int(i128::from(col)), Ty::Int(IntTy::I32), span),
+        ];
+        mk(tir::ExprKind::Call(helper, args, Vec::new()), ty, span)
     }
 
     /// Like `expect_ty`, but a `String` argument is borrowed where a `str` is expected.

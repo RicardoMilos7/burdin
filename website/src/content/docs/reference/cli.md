@@ -39,6 +39,10 @@ $ carrot build -o hello hello.ct
 $ carrot check .
 ```
 
+Development, release, and test builds for the same target reuse the checked libraries when the dependencies and
+features are unchanged. Switching to `--release` still compiles optimized library code, but does not check the
+libraries again. Release builds still omit error trace frames.
+
 ### Profiling allocations
 
 `carrot run --profile-alloc` installs the tracking allocation profiler as the default allocator (implying `-g` for

@@ -6,6 +6,7 @@ use crate::globals::Globals;
 use crate::session::{FnHeader, FnItem, NOT_FROZEN, Sema};
 use carrot_diag::{Diagnostics, Span};
 use carrot_syntax::ast;
+use carrot_tir::visit::VisitMut;
 use carrot_tir::{self as tir, FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -102,7 +103,6 @@ impl Sema<'_> {
                     &self.globals.const_tys[i],
                     closures.clone(),
                     self.sources,
-                    self.traces,
                     diags,
                 ))
             });
@@ -153,7 +153,6 @@ impl Sema<'_> {
                 ty,
                 closures.clone(),
                 self.sources,
-                self.traces,
                 diags,
             )));
         }
@@ -180,17 +179,8 @@ impl Sema<'_> {
                 checked_default_spans.insert(span_key(default.span));
                 let sink = Rc::new(RefCell::new(Vec::new()));
                 let param_name = ps.name.as_deref().unwrap_or("");
-                let _ = check_default_const(
-                    &self.globals,
-                    item,
-                    param_name,
-                    default,
-                    &ps.ty,
-                    sink,
-                    self.sources,
-                    self.traces,
-                    diags,
-                );
+                let _ =
+                    check_default_const(&self.globals, item, param_name, default, &ps.ty, sink, self.sources, diags);
             }
         }
 
@@ -324,7 +314,6 @@ impl Sema<'_> {
                     &self.globals.sigs[i],
                     sink.clone(),
                     self.sources,
-                    self.traces,
                     diags,
                 ))
             };
@@ -479,7 +468,7 @@ impl Sema<'_> {
                 }
             }
         }
-        let consts: Vec<tir::Const> = checked
+        let mut consts: Vec<tir::Const> = checked
             .consts
             .into_iter()
             .enumerate()
@@ -492,8 +481,25 @@ impl Sema<'_> {
         // A library round leaves what earlier rounds froze as it is, for the rounds after it.
         if !self.library {
             self.strip_unused_frozen_closures(&checked.used_frozen, &consts, &mut closures);
+            // Specialize only the finished program (including an archive's program), never the state we freeze.
+            let mut strip = StripTraces(&self.globals);
+            if !self.traces {
+                for (_, f) in functions.made_mut() {
+                    strip.block(&mut f.body);
+                }
+                for c in &mut closures {
+                    strip.block(&mut c.func.body);
+                }
+                for c in &mut consts {
+                    strip.expr(&mut c.value);
+                }
+            }
             for i in checked.used_frozen {
-                if let Some(frozen) = self.frozen[i].take() {
+                if let Some(mut frozen) = self.frozen[i].take() {
+                    // Do not decode a lazy body just to find out it has no trace sites.
+                    if !self.traces && frozen.direct_fns.iter().any(|&id| strip.is_helper(id)) {
+                        strip.block(&mut frozen.func.body);
+                    }
                     functions.set(i, *frozen.func);
                 }
             }
@@ -728,6 +734,34 @@ fn settle_function(f: &mut tir::Function) {
     f.no_const_conds = !tir::visit::has_const_conds(&f.body);
 }
 
+/// Lower the private calls emitted by `FnCx::trace_call` for a build without traces. Creation still boxes its
+/// argument, and propagation passes the same owned error through; only the location literals disappear.
+struct StripTraces<'a>(&'a Globals);
+
+impl StripTraces<'_> {
+    fn is_helper(&self, id: tir::FuncId) -> bool {
+        Some(id) == self.0.error_at || Some(id) == self.0.error_frame
+    }
+}
+
+impl VisitMut for StripTraces<'_> {
+    fn expr(&mut self, e: &mut tir::Expr) {
+        tir::visit::walk_expr_mut(self, e);
+        let tir::ExprKind::Call(id, args, order) = &mut e.kind else { return };
+        // All four generated location literals share the whole call's span, unlike explicit arguments in std.
+        // The snapshot codec remaps their file ids and offsets together with the call.
+        if !self.is_helper(*id) || !order.is_empty() || args.len() != 5 || args[1..].iter().any(|a| a.span != e.span) {
+            return;
+        }
+        if Some(*id) == self.0.error_frame {
+            *e = args.swap_remove(0);
+        } else if let Some(plain) = self.0.error_plain {
+            *id = plain;
+            args.truncate(1);
+        }
+    }
+}
+
 /// Discovers dependency functions reachable from checked bodies (`spec/check.md`, CK13), mirroring codegen's
 /// reachability walker (`carrot_codegen::emit::reach`) plus compile-time `ConstCond` expressions.
 struct DemandWalker<'a> {
@@ -922,6 +956,13 @@ impl<'a> DemandWalker<'a> {
         match &e.kind {
             K::Call(f, args, _) => {
                 self.enqueue(*f);
+                // A checked conversion may become a plain one in the final program. Record both dependencies,
+                // including in the edges replayed from a frozen library body.
+                if Some(*f) == self.globals.error_at
+                    && let Some(plain) = self.globals.error_plain
+                {
+                    self.enqueue(plain);
+                }
                 self.all(args);
             }
             K::Block(b) => self.block(b),
@@ -1097,6 +1138,37 @@ pub(crate) fn closure_ids(b: &tir::Block) -> Vec<usize> {
 mod tests {
     use crate::{Edition, EntryMode, Module, Package, check};
     use carrot_diag::{Diagnostics, SourceMap};
+
+    #[test]
+    fn lowering_trace_calls_keeps_the_value_and_leaves_explicit_calls_alone() {
+        use carrot_diag::{FileId, Span};
+        use carrot_tir::visit::VisitMut;
+        use carrot_tir::{Expr, ExprKind, FuncId, Ty};
+
+        let globals = crate::globals::Globals {
+            error_at: Some(FuncId(1)),
+            error_plain: Some(FuncId(2)),
+            error_frame: Some(FuncId(3)),
+            ..Default::default()
+        };
+        let span = Span::new(FileId(0), 0, 20);
+        let value = Expr { kind: ExprKind::Unit, ty: Ty::Unit, span };
+        let call = |id, arg: Expr, location| {
+            let mut args = vec![arg];
+            args.extend(vec![Expr { span: location, ..value.clone() }; 4]);
+            Expr { kind: ExprKind::Call(FuncId(id), args, Vec::new()), ty: Ty::Unit, span }
+        };
+        let mut strip = super::StripTraces(&globals);
+        let mut generated = call(3, call(1, value.clone(), span), span);
+        strip.expr(&mut generated);
+        let ExprKind::Call(FuncId(2), args, _) = generated.kind else { panic!("expected a plain conversion") };
+        assert_eq!(args.len(), 1);
+        assert!(matches!(args[0].kind, ExprKind::Unit));
+
+        let mut explicit = call(3, value.clone(), Span::new(FileId(0), 6, 9));
+        strip.expr(&mut explicit);
+        assert!(matches!(explicit.kind, ExprKind::Call(FuncId(3), _, _)));
+    }
 
     fn check_with_dep(dep_src: &str, app_src: &str, dep_as_root: bool) -> (carrot_tir::Program, Diagnostics) {
         let mut sources = SourceMap::default();

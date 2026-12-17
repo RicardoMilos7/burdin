@@ -55,7 +55,7 @@ pub struct Chain {
 /// The chain of `packages`. A package is in it when it is marked as a library and everything it depends on is. `std`
 /// comes first, then the packages that come with the compiler, then the program's dependencies, each after the ones
 /// it depends on and by name among those that could come next, so programs that use the same packages share them.
-pub fn chain(packages: &[Described<'_>], traces: bool) -> Chain {
+pub fn chain(packages: &[Described<'_>]) -> Chain {
     // Functions are told apart by their qualified names, so two packages of one name cannot both be libraries.
     let unique = |name: &str| packages.iter().filter(|p| p.name == name).count() == 1;
     let candidate = |p: &Described<'_>| p.library != Library::No && !p.is_root && unique(p.name);
@@ -80,7 +80,6 @@ pub fn chain(packages: &[Described<'_>], traces: bool) -> Chain {
                 hasher.update(MAGIC);
                 hasher.update(compiler_identity().as_bytes());
                 hasher.update(carrot_tir::target::current().triple().as_bytes());
-                hasher.update(&[u8::from(traces)]);
             }
         }
         hasher.update(content.as_bytes());
@@ -358,8 +357,8 @@ pub fn store(path: &Path, write: impl FnOnce(&Path) -> Result<(), String>) -> Re
 /// otherwise by name. A release ships the bundle; [`make_bundle`] says when a run makes one.
 ///
 /// Its index is the file `official-<key>.bundle` beside the libraries, under the key of `std`, which covers the
-/// compiler, the target, and whether traces are recorded. The libraries of the chain are ordinary `.ctlib` files, but
-/// only the last one holds a checked state: the state of them all.
+/// compiler and the target. The libraries of the chain are ordinary `.ctlib` files, but only the last one holds a
+/// checked state: the state of them all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bundle {
     pub layers: Vec<BundleLayer>,

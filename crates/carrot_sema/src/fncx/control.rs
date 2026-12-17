@@ -5,7 +5,7 @@ use crate::globals::Globals;
 use crate::types::compatible;
 use carrot_diag::{Code, Span};
 use carrot_syntax::ast;
-use carrot_tir::{self as tir, FnKind, FnSig, IntTy, LocalId, LocalKind, Pat, Ty};
+use carrot_tir::{self as tir, FnKind, FnSig, LocalId, LocalKind, Pat, Ty};
 
 /// Which kind of `for` loop a non-literal-range iterable produces.
 enum ForKind {
@@ -643,21 +643,13 @@ impl FnCx<'_> {
     /// - anything else is E0212.
     fn convert_error(&mut self, value: tir::Expr, from: &Ty, to: &Ty, span: Span, propagate: bool) -> tir::Expr {
         if from == to {
-            if !(propagate && self.traces && self.globals.is_error_ty(to)) {
+            if !(propagate && self.globals.is_error_ty(to)) {
                 return value;
             }
             let Some(frame) = self.globals.error_frame else { return value };
             // A propagation frame points at the `?` itself, not at the start of the operand expression.
             let at = if span.hi > span.lo { carrot_diag::Span::new(span.file, span.hi - 1, span.hi) } else { span };
-            let (path, line, col) = self.location(at);
-            let args = vec![
-                value,
-                mk(tir::ExprKind::Str(self.fn_name.clone()), Ty::Str, span),
-                mk(tir::ExprKind::Str(path), Ty::Str, span),
-                mk(tir::ExprKind::Int(i128::from(line)), Ty::Int(IntTy::I32), span),
-                mk(tir::ExprKind::Int(i128::from(col)), Ty::Int(IntTy::I32), span),
-            ];
-            return mk(tir::ExprKind::Call(frame, args, Vec::new()), to.clone(), span);
+            return self.trace_call(frame, value, to.clone(), span, at);
         }
         // The enclosing function's return type did not resolve; its own diagnostic is enough.
         if matches!(from, Ty::Error) || matches!(to, Ty::Error) {
