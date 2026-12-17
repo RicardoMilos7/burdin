@@ -7,7 +7,7 @@ priv use data_list.VirtualList
 priv use editor_widget.text_input
 priv use events.{Input, Key}
 priv use render_style.Style
-priv use tree.{Element, Kind, text}
+priv use tree.{Element, Kind, Semantic, text}
 
 /// A stable selection key, a readable label and availability.
 struct Choice {
@@ -266,11 +266,16 @@ ComboBox {
         let index = self.matches[i]
         let choice = &self.choices[index]
         let label = choice.label.as_str()
-        let suffix = if self.selected == Option.Some(index) { ", selected" } else { "" }
+        let selected = self.selected == Option.Some(index)
         let dispatch = route.get()
         let message = dispatch(ComboEvent.Select(choice.key.clone()))
         let row = text<M>(label).key(choice.key.as_str())
-        let mut item = row.named("{label}{suffix}").on_press(message).disabled(!choice.enabled).padding(4.0)
+        let mut item = row
+            .named(label)
+            .semantic(Semantic.ComboOption(selected))
+            .on_press(message)
+            .disabled(!choice.enabled)
+            .padding(4.0)
         if self.highlighted == Option.Some(i) {
             item = item.styled(self.highlight_style)
         }
@@ -297,7 +302,13 @@ ComboBox {
                 field.width(w - 26.0).height(30.0).at(0.0, 0.0),
                 close.width(26.0).height(30.0).at(w - 26.0, 0.0),
             ])
-            let mut editor = Element<M>.group(Kind.ComboBox, items).key("search").named(title).width(w).height(30.0)
+            let mut editor = Element<M>
+                .group(Kind.ComboBox, items)
+                .key("search")
+                .named(title)
+                .semantic(Semantic.ComboBox(true))
+                .width(w)
+                .height(30.0)
             editor.focusable = false
             parts.push(editor)
         } else {
@@ -307,8 +318,10 @@ ComboBox {
                 title
             }
             let display = Element<M>.new(Kind.ComboBox, current)
+            let name = if self.selected.is_some() { format("{title}: {current}") } else { title.to_string() }
             let control = display
-                .named("{title}: {current}")
+                .named(name.as_str())
+                .semantic(Semantic.ComboBox(self.open))
                 .on_press(dispatch(ComboEvent.Toggle))
                 .autofocus(self.restore_focus)
             parts.push(control.width(w).height(30.0))

@@ -4,7 +4,7 @@ priv use std.sync.Shared
 priv use data_list.VirtualList
 priv use events.{Input, Key}
 priv use render_style.Style
-priv use tree.{Element, Kind, text}
+priv use tree.{Element, Kind, Semantic, text}
 
 /// A globally unique key, a readable label and whether the node can request children.
 struct TreeEntry {
@@ -313,11 +313,11 @@ TreeView {
             parts.push(arrow.width(20.0).height(h).at(left, 0.0))
         }
         let selected = self.selected == Option.Some(source)
-        let status = if selected { ", selected" } else { "" }
-        let level = item.depth + 1
+        let expanded = if item.data.branch { Option.Some(item.expanded) } else { Option.None }
+        let hint = Semantic.TreeItem(selected, expanded, item.depth + 1)
         let message = dispatch(TreeEvent.Select(item.data.key.clone()))
         let label = text<M>(title)
-        let mut row = label.named("{title}, level {level}{status}").on_press(message)
+        let mut row = label.named(title).semantic(hint).on_press(message)
         if selected {
             row = row.styled(self.selection_style).autofocus()
         }

@@ -1,7 +1,7 @@
 //! A clipped window on an arbitrarily large vertical list. Fixed rows need no per-row allocation.
 //! A Fenwick tree indexes variable heights so an edit or a scroll does not walk the preceding rows.
 priv use events.{Input, Key}
-priv use tree.{Element, Kind}
+priv use tree.{Element, Kind, Semantic}
 
 /// Half-open range of rows to build (including overscan) and the top of the first row in logical pixels.
 ///
@@ -317,6 +317,10 @@ VirtualList {
             let mut element = row(i)
             if element.key_name.is_empty() {
                 element.key_name = i.to_string()
+            }
+            // Do not turn a button, editor or caller-supplied role into a generic list item.
+            if element.semantic_hint == Semantic.Automatic && element.kind == Kind.Text && !element.focusable {
+                element.semantic_hint = Semantic.ListItem(false)
             }
             elements.push(element.width(w).height(h).at(0.0, y))
             y += h

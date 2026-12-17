@@ -70,3 +70,33 @@ test "data tree maps disclosure clicks and hierarchy keys to typed messages" {
     let _ = model.update(event)
     assert_eq(model.selected().unwrap().key.as_str(), "a")?
 }
+
+priv use platform_access.{Role, accessibility}
+
+test "data tree projects branch expansion, leaf selection and one-based depth separately from names" {
+    let mut model = root()
+    let _ = model.update(TreeEvent.Toggle("root".to_string()))
+    assert(model.supply("root", List<TreeEntry>.from([TreeEntry.new("a", "One")])))?
+    let _ = model.update(TreeEvent.Select("a".to_string()))
+    let mut tree = Tree<TreeEvent>.new(180.0, 120.0)
+    tree.rebuild(model.view(180.0, |event: TreeEvent| event))
+    let snapshot = accessibility(&tree)
+    let mut items: usize = 0
+    for node in snapshot.nodes {
+        if node.role == Role.TreeItem {
+            items += 1
+            if node.name.as_str() == "Source" {
+                assert_eq(node.expanded, Option.Some(true))?
+                assert_eq(node.level, Option.Some(1))?
+                assert_eq(node.selected, Option.Some(false))?
+            } else if node.name.as_str() == "One" {
+                assert_eq(node.expanded, Option.None)?
+                assert_eq(node.level, Option.Some(2))?
+                assert_eq(node.selected, Option.Some(true))?
+            } else {
+                assert_eq(node.name.as_str(), "Readme")?
+            }
+        }
+    }
+    assert_eq(items, 3)?
+}

@@ -8,7 +8,7 @@ priv use data_list.VirtualList
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
 priv use render_style.Style
-priv use tree.{Element, Kind, text}
+priv use tree.{Element, Kind, Semantic, text}
 
 /// Column configuration. Width includes the resize handle at its trailing edge.
 struct TableColumn {
@@ -398,7 +398,17 @@ DataTable {
             } else {
                 ""
             }
-            let mut heading = text<M>("{title}{symbol}").padding(4.0)
+            let order = if self.sort_column == Option.Some(i) {
+                if self.descending {
+                    ", sorted descending"
+                } else {
+                    ", sorted ascending"
+                }
+            } else {
+                ""
+            }
+            let heading_label = text<M>("{title}{symbol}").padding(4.0)
+            let mut heading = heading_label.named("{title}{order}").semantic(Semantic.ColumnHeader)
             if column.sortable {
                 heading = heading.on_press(send(route, TableEvent.Sort(i)))
             }
@@ -416,7 +426,7 @@ DataTable {
             items.push(grip.width(8.0).height(self.header).at(x + width, 0.0))
             x += column.width
         }
-        Element<M>.group(Kind.Row, items).width(x).height(self.header).shrink(0.0)
+        Element<M>.group(Kind.Row, items).semantic(Semantic.Row).width(x).height(self.header).shrink(0.0)
     }
 
     priv fn cell<M>(&self, source: usize, column: usize, route: &Shared<Fn(TableEvent): M>): Element<M> {
@@ -440,9 +450,11 @@ DataTable {
             }
         }
         let selected = self.selected == Option.Some(source) && self.column == column
-        let status = if selected { ", selected" } else { "" }
         let label = text<M>(value).padding(4.0)
-        let mut item = label.named("{title}: {value}{status}").on_press(send(route, TableEvent.Select(source, column)))
+        let mut item = label
+            .named("{title}: {value}")
+            .semantic(Semantic.Cell(selected))
+            .on_press(send(route, TableEvent.Select(source, column)))
         if selected {
             item = item.styled(self.selection_style).autofocus()
         }
@@ -472,7 +484,7 @@ DataTable {
             cells.push(cell.width(width).height(h).at(x, 0.0))
             x += width
         }
-        Element<M>.group(Kind.Row, cells).key(self.rows[source].key.as_str())
+        Element<M>.group(Kind.Row, cells).semantic(Semantic.Row).key(self.rows[source].key.as_str())
     }
 
     /// Build the visible table and wrap its events in the application's message type. Click a heading to
@@ -492,7 +504,7 @@ DataTable {
         let body = self.viewport.view(width, |index: usize| self.build_row(index, &route), |dy| {
             send(&wheel, TableEvent.Scroll(dy))
         })
-        let rows = List<Element<M>>.from([header, body])
+        let rows = List<Element<M>>.from([header, body.semantic(Semantic.RowGroup)])
         Element<M>.group(Kind.Table, rows).width(width).height(self.header + self.viewport.height())
     }
 }

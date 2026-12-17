@@ -2,7 +2,7 @@ priv use graphics.{ColorType, Image, Rgba, compare_images}
 
 priv use data_list.VirtualList
 priv use events.Input
-priv use platform_access.accessibility
+priv use platform_access.{Role, accessibility}
 priv use render.Renderer
 priv use render_style.Style
 priv use retained.Tree
@@ -43,6 +43,7 @@ test "data large scroll renders the correct window and accessibility tree at log
     let snapshot = accessibility(&scene)
     let first = snapshot.get(scene.nodes[1].id).unwrap()
     assert_eq(first.name.as_str(), "Row 50001")?
+    assert_eq(first.role, Role.ListItem)?
     assert_eq(first.bounds.height, 2.0)?
     renderer.paint(&scene, 8, 4, 1.0)
     let actual = renderer.image().unwrap()

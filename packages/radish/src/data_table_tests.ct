@@ -102,3 +102,32 @@ test "data table maps pointer resize, header sort, keyboard editing and scroll t
     let last = app.tree.find_key("mad").unwrap()
     assert_eq(app.tree.nodes[last].bounds.y, 58.0)?
 }
+
+priv use platform_access.{Role, accessibility}
+
+test "data table exposes real headers, rows, cells, sort order and selection without duplicating state in names" {
+    let mut table = cities()
+    assert(table.sort(0, false))?
+    assert(table.update(TableEvent.Select(2, 0)))?
+    let mut app = Program<Sheet, TableEvent>.new(Sheet { table }, 300.0, 86.0)
+    assert(app.frame())?
+    let snapshot = accessibility(&app.tree)
+    let first = app.tree.find_key("bcn").unwrap()
+    let record = snapshot.get(app.tree.nodes[first].id).unwrap()
+    assert_eq(record.role, Role.Row)?
+    assert_eq(snapshot.nodes[record.parent].role, Role.RowGroup)?
+    let name = snapshot.get(app.tree.nodes[first + 1].id).unwrap()
+    assert_eq(name.role, Role.Cell)?
+    assert_eq(name.name.as_str(), "City: Barcelona")?
+    assert_eq(name.selected, Option.Some(true))?
+    assert(name.can_activate)?
+    let country = snapshot.get(app.tree.nodes[first + 2].id).unwrap()
+    assert_eq(country.selected, Option.Some(false))?
+    let mut found = false
+    for node in snapshot.nodes {
+        if node.role == Role.ColumnHeader && node.name.as_str() == "City, sorted ascending" {
+            found = node.can_activate
+        }
+    }
+    assert(found)?
+}

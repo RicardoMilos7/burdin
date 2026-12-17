@@ -92,3 +92,40 @@ test "data combo maps pointer, editor text, filtered keyboard selection and reop
     assert_eq(app.model.city.query(), "")?
     assert_eq(app.model.city.highlighted().unwrap().key.as_str(), "b")?
 }
+
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+
+test "data select distinguishes disabled, committed and highlighted options in the accessibility tree" {
+    let mut city = cities()
+    city.searchable = false
+    assert(city.select("l"))?
+    let mut app = Program<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+    assert(app.frame())?
+    let closed = accessibility(&app.tree)
+    let trigger = closed.nodes[1].id
+    assert_eq(closed.nodes[1].role, Role.ComboBox)?
+    assert_eq(closed.nodes[1].expanded, Option.Some(false))?
+    let open = access_action(&mut app.tree, trigger, AccessAction.Expand).unwrap()
+    app.send(open)
+    app.send(ComboEvent.Navigate(Key.Down))
+    assert(app.frame())?
+    let snapshot = accessibility(&app.tree)
+    assert_eq(snapshot.get(trigger).unwrap().expanded, Option.Some(true))?
+    let l = app.tree.find_key("l").unwrap()
+    let m = app.tree.find_key("m").unwrap()
+    let s = app.tree.find_key("s").unwrap()
+    let first = snapshot.get(app.tree.nodes[l].id).unwrap()
+    assert_eq(first.role, Role.ComboOption)?
+    assert_eq(first.name.as_str(), "León")?
+    assert_eq(first.selected, Option.Some(true))?
+    let disabled = snapshot.get(app.tree.nodes[m].id).unwrap()
+    assert(!disabled.enabled && !disabled.can_activate)?
+    assert(access_action(&mut app.tree, disabled.id, AccessAction.Activate).is_none())?
+    let candidate = snapshot.get(app.tree.nodes[s].id).unwrap()
+    assert_eq(candidate.selected, Option.Some(false))?
+    assert_eq(app.model.city.highlighted().unwrap().key.as_str(), "s")?
+    let select = access_action(&mut app.tree, candidate.id, AccessAction.Activate).unwrap()
+    app.send(select)
+    assert(app.frame())?
+    assert_eq(app.model.city.selected().unwrap().key.as_str(), "s")?
+}
