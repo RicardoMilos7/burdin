@@ -267,10 +267,11 @@ test "nested scroll bounds, keyboard reveal and typed continuous changes" {
 
 priv use std.channel.Channel
 priv use std.task
+priv use std.time.Instant
 
 priv use app.Derived
 
-test "derived values, streams and detached commands are delivered on frame polls" {
+test "derived values, streams and joined commands are delivered on frame polls" {
     let mut derived = Derived<i32, i32>.new(4, |k| *k * 2)
     assert(!derived.refresh(4, |_| 0))?
     assert_eq(derived.value, 8)?
@@ -289,10 +290,8 @@ test "derived values, streams and detached commands are delivered on frame polls
     assert(p.cancel(token))?
     assert(stream.send(CounterMsg.Plus).is_err())?
     let _ = p.perform(|| CounterMsg.Minus)
-    for _ in 0..10000 {
-        if p.subscriptions.is_empty() {
-            break
-        }
+    let start = Instant.now()
+    while !p.subscriptions.is_empty() && start.elapsed().as_millis() < 5000 {
         task.yield()
         let _ = p.frame()
     }

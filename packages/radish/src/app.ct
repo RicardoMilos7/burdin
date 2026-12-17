@@ -228,6 +228,27 @@ where
 priv use std.channel.{Channel, TryRecv}
 priv use std.task
 
+// Read task results only once the task has actually terminated. Publishing a
+// channel value just before worker teardown can let the UI/test finish while
+// the worker still owns captures and the channel's final reference.
+priv struct CommandSource<M: Send> {
+    worker: task.JoinHandle<M>,
+    delivered: bool,
+}
+
+CommandSource<M> : Source<M> where M: Send {
+    fn poll(&mut self): Poll<M> {
+        if self.delivered {
+            return Poll.Closed
+        }
+        if let Option.Some(message) = self.worker.try_join() {
+            self.delivered = true
+            return Poll.Ready(message)
+        }
+        Poll.Pending
+    }
+}
+
 // Keep Send on the bridge rather than the UI model. Local-only programs never
 // need to make their messages or widget resources transferable.
 priv struct Receiver<M: Send> {
@@ -264,14 +285,8 @@ where
     /// Start a command on a task; its single reply is delivered by the next frame poll.
     /// Cancelling suppresses delivery; it does not forcibly interrupt user code.
     fn perform<F: FnOnce(): M + Send>(&mut self, command: F): usize {
-        let inbox = Channel<M>.bounded(1)
-        let sender = inbox.clone()
-        let _ = task.spawn(|| {
-            let message = command()
-            let _ = sender.send(message)
-            sender.close()
-        })
-        self.subscribe(inbox)
+        let source: any Source<M> = CommandSource<M> { worker: task.spawn(command), delivered: false }
+        self.listen(source)
     }
 }
 

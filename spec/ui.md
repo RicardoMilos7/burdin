@@ -84,8 +84,8 @@ monotonic milliseconds, use `next_delay_ms(idle_budget)` to bound its wait,
 and only present at its next display opportunity. `after` and `every` return
 cancellable tokens. Missed repeated timer intervals coalesce to one message.
 
-`perform` starts a detached command whose single reply returns over a bounded
-channel. `subscribe` consumes a dedicated channel; close it to signal end of
+`perform` starts a command and non-blockingly joins its task before delivering
+the result. `subscribe` consumes a dedicated channel; close it to signal end of
 stream. `cancel(token)` stops receiving and closes that channel, waking blocked
 producers. It never interrupts arbitrary running user code. The channel bridge
 requires `M: Send`; the model, view and callbacks remain on the UI thread.
