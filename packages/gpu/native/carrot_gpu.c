@@ -115,6 +115,11 @@ static int loaded(void) {
 
 // A context outlives every handle created on its device. Carrot owners may
 // drop in any order. Resources hold the context, not one another.
+typedef struct Scope {
+    char message[ERROR_SIZE];
+    struct Scope *previous;
+} Scope;
+
 typedef struct {
     Counter refs;
     WGPUInstance instance;
@@ -124,7 +129,7 @@ typedef struct {
     WGPULimits limits;
     char validation[ERROR_SIZE];
     char lost[ERROR_SIZE];
-    uint32_t scopes;
+    Scope *scope;
     WGPURenderPipeline quads;
     WGPUSampler nearest;
     WGPUBuffer instances;
@@ -137,7 +142,7 @@ typedef struct {
 typedef enum {
     INSTANCE, ADAPTER, DEVICE, QUEUE, TEXTURE, VIEW, SAMPLER, BUFFER, SHADER,
     BIND_LAYOUT, BIND_GROUP, PIPE_LAYOUT, COMPUTE_PIPE, RENDER_PIPE,
-    ENCODER, COMPUTE_PASS, RENDER_PASS, COMMANDS, SURFACE
+    ENCODER, COMPUTE_PASS, RENDER_PASS, COMMANDS, SURFACE, BINDINGS
 } Kind;
 
 typedef struct Object {
@@ -161,6 +166,11 @@ typedef struct Object {
 
 static void release_context(Context *ctx) {
     if (!ctx || DEC(ctx->refs)) return;
+    while (ctx->scope) {
+        Scope *scope = ctx->scope;
+        ctx->scope = scope->previous;
+        free(scope);
+    }
     if (ctx->paint) p.BindGroupRelease(ctx->paint);
     if (ctx->atlas) p.TextureViewRelease(ctx->atlas);
     if (ctx->viewport) p.BufferRelease(ctx->viewport);
@@ -174,6 +184,7 @@ static void release_context(Context *ctx) {
     free(ctx);
 }
 
+static void release_bindings(void *raw);
 static void release_raw(Kind kind, void *raw) {
     if (!raw) return;
     switch (kind) {
@@ -195,6 +206,7 @@ static void release_raw(Kind kind, void *raw) {
     case RENDER_PASS: p.RenderPassEncoderRelease(raw); break;
     case COMMANDS: p.CommandBufferRelease(raw); break;
     case SURFACE: p.SurfaceRelease(raw); break;
+    case BINDINGS: release_bindings(raw); break;
     }
 }
 
@@ -236,9 +248,31 @@ static void on_lost(WGPUDevice const *dev, WGPUDeviceLostReason reason, WGPUStri
     if (!ctx->lost[0]) strcpy(ctx->lost, "device lost");
 }
 
+// The pinned provider completes error-scope pops inline. Drain at checked
+// boundaries so that an invalid native object never escapes as a successful
+// Carrot owner, even while the application has an open validation scope.
+static void scope_result(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView msg,
+                         void *data, void *unused) {
+    (void)unused;
+    Context *ctx = data;
+    if (status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError)
+        copy_view(ctx->validation, ERROR_SIZE, msg);
+}
+static void drain(Context *ctx, int renew) {
+    WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.callback = scope_result;
+    cb.userdata1 = ctx;
+    p.DevicePopErrorScope(ctx->device, cb);
+    if (ctx->validation[0] && !ctx->scope->message[0])
+        memcpy(ctx->scope->message, ctx->validation, ERROR_SIZE);
+    if (renew) p.DevicePushErrorScope(ctx->device, WGPUErrorFilter_Validation);
+}
+
 static int healthy(Context *ctx) {
     if (!ctx) return 1;
     if (ctx->lost[0]) { fail(ctx->lost); return 0; }
+    if (ctx->scope) drain(ctx, 1);
     if (!ctx->validation[0]) return 1;
     fail(ctx->validation);
     ctx->validation[0] = 0;
@@ -1192,4 +1226,216 @@ int32_t cgp_submit(void *queue, void *commands) {
     WGPUCommandBuffer raw = cmd->raw;
     p.QueueSubmit(ctx->queue, 1, &raw);
     return healthy(ctx);
+}
+
+int32_t cgp_push_scope(void *device) {
+    Context *ctx = ((Object *)device)->ctx;
+    if (!healthy(ctx)) return 0;
+    Scope *scope = calloc(1, sizeof *scope);
+    if (!scope) { fail("out of memory opening error scope"); return 0; }
+    scope->previous = ctx->scope;
+    ctx->scope = scope;
+    p.DevicePushErrorScope(ctx->device, WGPUErrorFilter_Validation);
+    return 1;
+}
+int32_t cgp_pop_scope(void *device) {
+    Context *ctx = ((Object *)device)->ctx;
+    Scope *scope = ctx->scope;
+    if (!scope) { fail("no open validation scope"); return -1; }
+    drain(ctx, 0);
+    ctx->validation[0] = 0;
+    int has_error = scope->message[0] != 0;
+    if (has_error) fail(scope->message);
+    ctx->scope = scope->previous;
+    free(scope);
+    return has_error;
+}
+const char *cgp_lost(void *device) {
+    Context *ctx = ((Object *)device)->ctx;
+    return ctx->lost[0] ? ctx->lost : NULL;
+}
+float cgp_timestamp_period(void *raw_queue) { return p.QueueGetTimestampPeriod(raw_queue); }
+
+void *cgp_shader(void *device, const uint8_t *source, size_t count) {
+    Context *ctx = ((Object *)device)->ctx;
+    WGPUShaderModule module = shader(ctx, (const char *)source, count);
+    return module ? wrap(ctx, SHADER, module) : NULL;
+}
+
+void *cgp_layout(void *device, const void *bindings, size_t count) {
+    Context *ctx = ((Object *)device)->ctx;
+    if (count > ctx->limits.maxBindingsPerBindGroup) return fail("too many bind group entries");
+    WGPUBindGroupLayoutEntry *entries = calloc(count ? count : 1, sizeof *entries);
+    if (!entries) return fail("out of memory allocating layout");
+    for (size_t i = 0; i < count; ++i) {
+        // Matches Binding's repr(C) layout. Avoid type-punning Carrot memory.
+        uint32_t args[3];
+        memcpy(args, (const uint8_t *)bindings + i * sizeof args, sizeof args);
+        WGPUBindGroupLayoutEntry e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        e.binding = args[0];
+        e.visibility = args[2];
+        switch (args[1]) {
+        case 0: e.buffer.type = WGPUBufferBindingType_Uniform; break;
+        case 1: e.buffer.type = WGPUBufferBindingType_Storage; break;
+        case 2: e.buffer.type = WGPUBufferBindingType_ReadOnlyStorage; break;
+        case 3:
+            e.texture.sampleType = WGPUTextureSampleType_Float;
+            e.texture.viewDimension = WGPUTextureViewDimension_2D;
+            break;
+        case 4: e.sampler.type = WGPUSamplerBindingType_Filtering; break;
+        default: free(entries); return fail("unknown binding type");
+        }
+        entries[i] = e;
+    }
+    WGPUBindGroupLayoutDescriptor desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    desc.entries = entries;
+    desc.entryCount = count;
+    WGPUBindGroupLayout raw = p.DeviceCreateBindGroupLayout(ctx->device, &desc);
+    free(entries);
+    return wrap(ctx, BIND_LAYOUT, raw);
+}
+void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count) {
+    Context *ctx = ((Object *)device)->ctx;
+    if (count > ctx->limits.maxBindGroups) return fail("pipeline layout exceeds bind group limit");
+    WGPUBindGroupLayout *groups = calloc(count ? count : 1, sizeof *groups);
+    if (!groups) return fail("out of memory allocating pipeline layout");
+    for (size_t i = 0; i < count; ++i) {
+        Object *obj = layouts[i];
+        if (!same_device(ctx, obj)) { free(groups); return NULL; }
+        groups[i] = obj->raw;
+    }
+    WGPUPipelineLayoutDescriptor desc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    desc.bindGroupLayouts = groups;
+    desc.bindGroupLayoutCount = count;
+    WGPUPipelineLayout raw = p.DeviceCreatePipelineLayout(ctx->device, &desc);
+    free(groups);
+    return wrap(ctx, PIPE_LAYOUT, raw);
+}
+
+// Builders retain each added resource until the driver has consumed the
+// descriptor. The resulting bind group then holds its own native references.
+typedef struct Slot {
+    WGPUBindGroupEntry entry;
+    Object *resource;
+    struct Slot *next;
+} Slot;
+typedef struct { Slot *head; size_t count; } Bindings;
+static void release_bindings(void *raw) {
+    Bindings *list = raw;
+    while (list->head) {
+        Slot *slot = list->head;
+        list->head = slot->next;
+        cgp_release(slot->resource);
+        free(slot);
+    }
+    free(list);
+}
+void *cgp_bindings(void *layout) {
+    Object *group = layout;
+    Object *out = wrap(group->ctx, BINDINGS, calloc(1, sizeof(Bindings)));
+    if (out) out->parent = retain(group);
+    return out;
+}
+int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offset, uint64_t size) {
+    Object *desc = builder, *obj = resource;
+    if (!same_device(desc->ctx, obj)) return 0;
+    Bindings *list = desc->raw;
+    if (list->count >= desc->ctx->limits.maxBindingsPerBindGroup) {
+        fail("too many bind group entries"); return 0;
+    }
+    for (Slot *prev = list->head; prev; prev = prev->next) {
+        if (prev->entry.binding == binding) { fail("duplicate binding index"); return 0; }
+    }
+    WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+    entry.binding = binding;
+    if (obj->kind == BUFFER) {
+        if (!(obj->usage & (WGPUBufferUsage_Storage | WGPUBufferUsage_Uniform)) ||
+            offset >= obj->size || !range_ok(obj, offset, size) || ((offset | size) & 3)) {
+            fail("expected an aligned, nonempty storage or uniform buffer range");
+            return 0;
+        }
+        entry.buffer = obj->raw;
+        entry.offset = offset;
+        entry.size = size ? size : obj->size - offset;
+    } else if (obj->kind == VIEW) {
+        if (!(obj->usage & WGPUTextureUsage_TextureBinding)) { fail("texture is not sampleable"); return 0; }
+        entry.textureView = obj->raw;
+    } else entry.sampler = obj->raw;
+    Slot *slot = calloc(1, sizeof *slot);
+    if (!slot) { fail("out of memory adding binding"); return 0; }
+    slot->entry = entry;
+    slot->resource = retain(obj);
+    slot->next = list->head;
+    list->head = slot;
+    ++list->count;
+    return 1;
+}
+void *cgp_bind_group(void *builder) {
+    Object *obj = builder;
+    Bindings *list = obj->raw;
+    WGPUBindGroupEntry *entries = calloc(list->count ? list->count : 1, sizeof *entries);
+    if (!entries) return fail("out of memory creating bind group");
+    size_t i = 0;
+    for (Slot *slot = list->head; slot; slot = slot->next) entries[i++] = slot->entry;
+    WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = obj->parent->raw;
+    desc.entryCount = list->count;
+    desc.entries = entries;
+    WGPUBindGroup raw = p.DeviceCreateBindGroup(obj->ctx->device, &desc);
+    free(entries);
+    return wrap(obj->ctx, BIND_GROUP, raw);
+}
+
+void *cgp_compute_pipeline(void *device, void *shader_handle, const uint8_t *entry, size_t count, void *layout) {
+    Context *ctx = ((Object *)device)->ctx;
+    Object *module = shader_handle;
+    if (!same_device(ctx, module) || (layout && !same_device(ctx, layout))) return NULL;
+    WGPUComputePipelineDescriptor desc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    desc.compute.module = module->raw;
+    desc.compute.entryPoint = str_view((const char *)entry, count);
+    if (layout) desc.layout = cgp_raw(layout);
+    return wrap(ctx, COMPUTE_PIPE, p.DeviceCreateComputePipeline(ctx->device, &desc));
+}
+void *cgp_pipeline_group(void *pipeline, uint32_t index) {
+    Object *obj = pipeline;
+    if (index >= obj->ctx->limits.maxBindGroups) return fail("bind group index exceeds device limit");
+    WGPUBindGroupLayout raw = obj->kind == COMPUTE_PIPE ?
+        p.ComputePipelineGetBindGroupLayout(obj->raw, index) : p.RenderPipelineGetBindGroupLayout(obj->raw, index);
+    return wrap(obj->ctx, BIND_LAYOUT, raw);
+}
+void *cgp_compute_pass(void *encoder) {
+    Object *cmd = encoder;
+    Object *pass = wrap(cmd->ctx, COMPUTE_PASS, p.CommandEncoderBeginComputePass(cmd->raw, NULL));
+    if (pass) pass->parent = retain(cmd);
+    return pass;
+}
+int32_t cgp_pipeline(void *pass, void *pipeline) {
+    Object *record = pass, *pipe = pipeline;
+    if (!same_device(record->ctx, pipe)) return 0;
+    if (record->kind == COMPUTE_PASS) p.ComputePassEncoderSetPipeline(record->raw, pipe->raw);
+    else p.RenderPassEncoderSetPipeline(record->raw, pipe->raw);
+    record->flags |= 1;
+    return healthy(record->ctx);
+}
+int32_t cgp_group(void *pass, uint32_t index, void *group) {
+    Object *record = pass, *obj = group;
+    if (!same_device(record->ctx, obj)) return 0;
+    if (index >= record->ctx->limits.maxBindGroups) { fail("bind group index exceeds device limit"); return 0; }
+    if (record->kind == COMPUTE_PASS) p.ComputePassEncoderSetBindGroup(record->raw, index, obj->raw, 0, NULL);
+    else p.RenderPassEncoderSetBindGroup(record->raw, index, obj->raw, 0, NULL);
+    return healthy(record->ctx);
+}
+int32_t cgp_dispatch(void *pass, uint32_t x, uint32_t y, uint32_t z) {
+    Object *record = pass;
+    uint32_t max = record->ctx->limits.maxComputeWorkgroupsPerDimension;
+    if (!(record->flags & 1)) { fail("set a compute pipeline before dispatch"); return 0; }
+    if (x > max || y > max || z > max) { fail("dispatch exceeds device workgroup limits"); return 0; }
+    p.ComputePassEncoderDispatchWorkgroups(record->raw, x, y, z);
+    return healthy(record->ctx);
+}
+int32_t cgp_end(void *pass) {
+    Object *record = pass;
+    if (record->kind == COMPUTE_PASS) p.ComputePassEncoderEnd(record->raw);
+    else p.RenderPassEncoderEnd(record->raw);
+    return healthy(record->ctx);
 }

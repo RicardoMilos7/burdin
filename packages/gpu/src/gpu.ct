@@ -5,6 +5,19 @@ priv use std.time.{Duration, sleep}
 priv use ffi
 use commands.{Buffer, BufferUsage, CommandBuffer, CommandEncoder, MapMode}
 use drawing.{QuadBatch, Sampler, Texture, TextureFormat, TextureView}
+use pipelines.{
+    BindGroup,
+    BindGroupBuilder,
+    BindGroupLayout,
+    Binding,
+    BindingType,
+    ComputePass,
+    ComputePipeline,
+    PipelineLayout,
+    ShaderModule,
+    ShaderStage,
+    timestamp_period,
+}
 use presentation.Surface
 
 /// A provider, validation or device error with the failing operation.

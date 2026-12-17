@@ -118,7 +118,11 @@ enum MapMode : Copy, Clone, Eq, Debug {
 struct Buffer {
     priv handle: Handle,
     priv bytes: u64,
+    // Keep typed aliases as fields: __slice_raw then borrows this Buffer
+    // directly rather than a temporary cast. GPU mappings are word aligned.
     priv mapping: CPtr<u8>,
+    priv floats: CPtr<f32>,
+    priv words: CPtr<u32>,
 }
 
 /// A recording that cannot be submitted until it is finished.
@@ -160,7 +164,15 @@ Device {
             return Result.Err(invalid("Device.buffer", "size must be a nonzero multiple of four bytes"))
         }
         let owner = unsafe { handle(ffi.cgp_buffer(self.handle.ptr, size, usage.flags), "Device.buffer") }?
-        Result.Ok(Buffer { handle: owner, bytes: size, mapping: unsafe { CPtr.null() } })
+        Result.Ok(
+            Buffer {
+                handle: owner,
+                bytes: size,
+                mapping: unsafe { CPtr.null() },
+                floats: unsafe { CPtr.null() },
+                words: unsafe { CPtr.null() },
+            },
+        )
     }
 
     /// Start recording a one-shot command buffer.
@@ -218,7 +230,11 @@ Buffer {
             unsafe { ffi.cgp_map(self.handle.ptr, if mode == MapMode.Write { 1 } else { 0 }) },
             "Buffer.map_async",
         )?
-        unsafe { self.mapping = ffi.cgp_mapped(self.handle.ptr) }
+        unsafe {
+            self.mapping = ffi.cgp_mapped(self.handle.ptr)
+            self.floats = self.mapping as CPtr<f32>
+            self.words = self.mapping as CPtr<u32>
+        }
         if !self.is_mapped() {
             return Result.Err(invalid("Buffer.map_async", "no mapped range returned"))
         }
@@ -273,7 +289,11 @@ Buffer {
     #[track_caller]
     fn unmap(&mut self): Result<(), GpuError> {
         let status = unsafe { ffi.cgp_unmap(self.handle.ptr) }
-        unsafe { self.mapping = CPtr.null() }
+        unsafe {
+            self.mapping = CPtr.null()
+            self.floats = CPtr.null()
+            self.words = CPtr.null()
+        }
         checked(status, "Buffer.unmap")
     }
 }
@@ -555,5 +575,41 @@ CommandBuffer {
     /// ```
     unsafe fn raw_handle(&self): CPtr<CVoid> {
         ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+Buffer {
+    /// Read mapped words as native-endian f32 values, without copying.
+    ///
+    /// ```
+    /// use gpu.Buffer
+    /// fn inspect(b: &Buffer) {
+    ///     if b.is_mapped() {
+    ///         println("{}", b.mapped_f32().len())
+    ///     }
+    /// }
+    /// ```
+    fn mapped_f32(&self): [f32] {
+        if !self.is_mapped() {
+            panic("Buffer.mapped_f32 requires a live mapping")
+        }
+        unsafe { __slice_raw(self.floats, self.bytes as usize / 4) }
+    }
+
+    /// Read mapped words as native-endian u32 values, without copying.
+    ///
+    /// ```
+    /// use gpu.Buffer
+    /// fn inspect(b: &Buffer) {
+    ///     if b.is_mapped() {
+    ///         println("{}", b.mapped_u32().len())
+    ///     }
+    /// }
+    /// ```
+    fn mapped_u32(&self): [u32] {
+        if !self.is_mapped() {
+            panic("Buffer.mapped_u32 requires a live mapping")
+        }
+        unsafe { __slice_raw(self.words, self.bytes as usize / 4) }
     }
 }

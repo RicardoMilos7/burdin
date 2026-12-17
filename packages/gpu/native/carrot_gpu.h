@@ -54,4 +54,22 @@ int32_t cgp_copy_texture(void *encoder, void *src, void *dst);
 void *cgp_finish(void *encoder);
 int32_t cgp_submit(void *queue, void *commands);
 
+int32_t cgp_push_scope(void *device);
+int32_t cgp_pop_scope(void *device);
+const char *cgp_lost(void *device);
+float cgp_timestamp_period(void *raw_queue);
+void *cgp_shader(void *device, const uint8_t *source, size_t count);
+void *cgp_layout(void *device, const void *bindings, size_t count);
+void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count);
+void *cgp_bindings(void *layout);
+int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offset, uint64_t size);
+void *cgp_bind_group(void *builder);
+void *cgp_compute_pipeline(void *device, void *shader, const uint8_t *entry, size_t count, void *layout);
+void *cgp_pipeline_group(void *pipeline, uint32_t index);
+void *cgp_compute_pass(void *encoder);
+int32_t cgp_pipeline(void *pass, void *pipeline);
+int32_t cgp_group(void *pass, uint32_t index, void *group);
+int32_t cgp_dispatch(void *pass, uint32_t x, uint32_t y, uint32_t z);
+int32_t cgp_end(void *pass);
+
 #endif

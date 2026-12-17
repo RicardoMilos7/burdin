@@ -64,4 +64,27 @@ extern "C" {
     priv fn cgp_copy_texture(encoder: CPtr<CVoid>, src: CPtr<CVoid>, dst: CPtr<CVoid>): i32
     priv fn cgp_finish(encoder: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_submit(queue: CPtr<CVoid>, commands: CPtr<CVoid>): i32
+    priv fn cgp_push_scope(device: CPtr<CVoid>): i32
+    priv fn cgp_pop_scope(device: CPtr<CVoid>): i32
+    priv fn cgp_lost(device: CPtr<CVoid>): CPtr<CChar>
+    priv fn cgp_timestamp_period(raw_queue: CPtr<CVoid>): f32
+    priv fn cgp_shader(device: CPtr<CVoid>, source: CPtr<u8>, count: usize): CPtr<CVoid>
+    priv fn cgp_layout(device: CPtr<CVoid>, bindings: CPtr<CVoid>, count: usize): CPtr<CVoid>
+    priv fn cgp_pipeline_layout(device: CPtr<CVoid>, layouts: CPtr<CPtr<CVoid>>, count: usize): CPtr<CVoid>
+    priv fn cgp_bindings(layout: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_bind(builder: CPtr<CVoid>, binding: u32, resource: CPtr<CVoid>, offset: u64, size: u64): i32
+    priv fn cgp_bind_group(builder: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_compute_pipeline(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        entry: CPtr<u8>,
+        count: usize,
+        layout: CPtr<CVoid>,
+    ): CPtr<CVoid>
+    priv fn cgp_pipeline_group(pipeline: CPtr<CVoid>, index: u32): CPtr<CVoid>
+    priv fn cgp_compute_pass(encoder: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_pipeline(pass: CPtr<CVoid>, pipeline: CPtr<CVoid>): i32
+    priv fn cgp_group(pass: CPtr<CVoid>, index: u32, group: CPtr<CVoid>): i32
+    priv fn cgp_dispatch(pass: CPtr<CVoid>, x: u32, y: u32, z: u32): i32
+    priv fn cgp_end(pass: CPtr<CVoid>): i32
 }
