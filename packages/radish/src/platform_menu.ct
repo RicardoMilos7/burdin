@@ -86,7 +86,9 @@ MenuCommand {
         flags
     }
 
-    priv fn caption(&self, native: bool): String {
+    /// Display the label and its actual keyboard binding. Native menus use
+    /// platform spacing, escaping and (on AppKit) a separate key equivalent.
+    fn caption(&self, native: bool = false): String {
         let mut label = if native && os == Os.Windows {
             self.label.as_str().replace("&", "&&")
         } else {
@@ -143,7 +145,7 @@ struct MenuBar : Clone, Debug {
     opened: Option<usize>,
 }
 
-priv fn valid_label(value: str): bool {
+fn valid_label(value: str): bool {
     !value.trim().is_empty() && !value.contains("\0") && !value.contains("\n") && !value.contains("\t")
 }
 
@@ -195,6 +197,12 @@ MenuBar {
     /// leaves the previous menu installed. Client menus also register their
     /// accelerators so shortcuts work while no submenu is open.
     fn install(&self, host: &Desktop): Result<MenuPlacement, WindowError> {
+        self.attach(host, true)
+    }
+
+    /// When a command palette owns routing, install native clicks and captions
+    /// but leave physical keys in the active tree's modal/editor/IME scope.
+    fn attach(&self, host: &Desktop, accelerators: bool): Result<MenuPlacement, WindowError> {
         if !self.valid() {
             return Result.Err(WindowError.BackendError("Invalid menu label, command ID or shortcut".to_string()))
         }
@@ -209,8 +217,9 @@ MenuBar {
             let title = CString.from(heading.as_str())
             checked(unsafe { carrot_ui_menu_section(id, title.as_ptr()) })?
             for item in section.commands {
-                let name = CString.from(item.caption(true).as_str())
-                let code = item.key.unwrap_or('\0') as u32
+                let native = accelerators || os != Os.MacOs
+                let name = CString.from(item.caption(native).as_str())
+                let code = if accelerators { item.key.unwrap_or('\0') as u32 } else { 0 as u32 }
                 let enabled: i32 = if item.enabled { 1 } else { 0 }
                 checked(unsafe { carrot_ui_menu_item(id, name.as_ptr(), item.id, code, item.bits(), enabled) })?
             }
