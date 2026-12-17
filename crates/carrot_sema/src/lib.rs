@@ -338,7 +338,7 @@ fn run_check<'a>(
 }
 
 /// The chain of the libraries among `packages` (`spec/ctlib.md`, CL13).
-fn library_chain(packages: &[Package], traces: bool, sources: &SourceMap) -> library::Chain {
+fn library_chain(packages: &[Package], sources: &SourceMap) -> library::Chain {
     let described: Vec<library::Described> = packages
         .iter()
         .map(|p| library::Described {
@@ -357,7 +357,7 @@ fn library_chain(packages: &[Package], traces: bool, sources: &SourceMap) -> lib
                 .collect(),
         })
         .collect();
-    library::chain(&described, traces)
+    library::chain(&described)
 }
 
 /// The packages with the libraries first, in the order of their chain, the new index of each package, and the chain.
@@ -365,10 +365,9 @@ fn library_chain(packages: &[Package], traces: bool, sources: &SourceMap) -> lib
 /// because what comes before a library depends only on the chain.
 fn libraries_first<'a>(
     packages: &[Package<'a>],
-    traces: bool,
     sources: &SourceMap,
 ) -> Option<(Vec<Package<'a>>, Vec<usize>, library::Chain)> {
-    let chain = library_chain(packages, traces, sources);
+    let chain = library_chain(packages, sources);
     if chain.order.is_empty() {
         return None;
     }
@@ -566,7 +565,7 @@ fn run_rounds<'a>(
     cache: &mut CheckCache,
 ) -> Option<Program> {
     let sema_start = std::time::Instant::now();
-    let (reordered, new_index, chain) = libraries_first(packages, traces, sources)?;
+    let (reordered, new_index, chain) = libraries_first(packages, sources)?;
     let mut library_cache = cache.detached();
     let (sema, count) =
         library_rounds(&reordered, &chain, chain.keys.len(), traces, sources, memory, &mut library_cache)?;
@@ -591,7 +590,7 @@ pub fn library_program(
     memory: MemoryCheck,
     diags: &mut Diagnostics,
 ) -> Option<Program> {
-    let (reordered, _, chain) = libraries_first(packages, traces, sources)?;
+    let (reordered, _, chain) = libraries_first(packages, sources)?;
     let mut cache = CheckCache::disabled();
     if layer >= chain.keys.len() {
         return None;

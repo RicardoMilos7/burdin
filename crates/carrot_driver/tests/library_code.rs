@@ -206,6 +206,81 @@ fn the_archive_is_made_once_and_gives_the_same_program() {
 }
 
 #[test]
+fn debug_and_release_share_checked_libraries_but_not_error_traces() {
+    // Exercise both orders: a library first checked without traces must retain every location for a later build.
+    for release_first in [false, true] {
+        let dir = workspace(if release_first { "release-first" } else { "debug-first" });
+        if release_first {
+            // With identical optimization and overflow settings, only debug-assertions (ERR7) separates archives.
+            let manifest = fs::read_to_string(dir.0.join("app/carrot.toml")).unwrap();
+            dir.write(
+                "app/carrot.toml",
+                &format!("{manifest}\n[profile.release]\nopt-level = 0\noverflow-checks = true\n"),
+            );
+        }
+        dir.write(
+            "base/src/base.ct",
+            r#"fn read(): Result<i32, IoError> {
+    Result.Err(IoError.Read { path: "cfg".to_string(), kind: IoErrorKind.NotFound, os_code: Option.None })
+}
+
+fn load(): Result<i32> {
+    let n = read().context("loading")?
+    Result.Ok(n)
+}
+"#,
+        );
+        dir.write(
+            "middle/src/middle.ct",
+            "use base.load\n\nfn fetch(): Result<i32> {\n    let n = load()?\n    Result.Ok(n)\n}\n",
+        );
+        dir.write(
+            "app/src/main.ct",
+            r#"use middle.fetch
+
+fn main() {
+    match fetch() {
+        Result.Ok(_) => println("ok"),
+        Result.Err(e) => {
+            println("{e}")
+            for f in e.frames {
+                println("{f.func} {f.line}:{f.col}")
+            }
+        }
+    }
+}
+"#,
+        );
+        let exe = dir.0.join(format!("out{}", std::env::consts::EXE_SUFFIX));
+        for (i, release) in [release_first, !release_first].into_iter().enumerate() {
+            let mut args = vec!["build", "-v", "app", "-o", exe.to_str().expect("a UTF-8 path")];
+            if release {
+                args.push("--release");
+            }
+            let out = dir.carrot(&args, false);
+            let log = text(&out.stderr);
+            assert!(out.status.success(), "{log}");
+            assert_eq!(made(&log), ["std", "base", "middle"], "{log}");
+            assert_eq!(dir.archives().len(), 3 * (i + 1), "{log}");
+            if i == 1 {
+                // Only main.ct is parsed. The library ASTs and their checked bodies come from the first build.
+                assert!(log.contains("  parse (1 files):"), "{log}");
+            }
+            let mut libraries: Vec<_> = fs::read_dir(dir.0.join("home/cache/std/libraries"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.ends_with(".ctlib"))
+                .map(|name| name.split_once('-').unwrap().0.to_string())
+                .collect();
+            libraries.sort();
+            assert_eq!(libraries, ["base", "middle", "std"], "{log}");
+            let frames = if release { "" } else { "load 6:13\nload 6:38\nfetch 4:19\n" };
+            assert_eq!(run(&exe), format!("loading: cannot read cfg: not found\n{frames}"), "{log}");
+        }
+    }
+}
+
+#[test]
 fn a_test_build_has_an_archive_with_the_checking_allocator() {
     let dir = TempDir::new("test");
     fs::write(dir.0.join("main.ct"), TESTS).expect("write the tests");

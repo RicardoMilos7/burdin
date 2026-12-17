@@ -165,8 +165,12 @@ all of them, whichever a program uses (CL17).
 
 The key of a library is a SHA-256 of the key before it in the chain and its own content: its name, edition,
 dependencies, and each module's path, file, and text. The first key covers the format of the state, the compiler's
-identity (CL17), the target, and whether error traces are recorded. Enabled features are covered by the modules, which
-include the generated ones.
+identity (CL17), and the target. Enabled features are covered by the modules, which include the generated ones.
+
+Development, release, and test builds share the same checked state. A checked body keeps the location of each dynamic
+error conversion and propagation (`spec/errors.md`, ERR7) in calls to the private trace helpers. When materializing a
+program or a library for code generation without traces, the compiler replaces a creation with the plain conversion
+and a propagation with its error value. The stored body is unchanged.
 
 **The cache.** The files are in `<cache>/std/libraries`, where `<cache>` is the directory `spec/query.md` (QL11) gives:
 one for every package and program of the user. Runs at the same time may write the same file; each leaves a whole one. A
@@ -198,8 +202,9 @@ embeds, and the libraries whose private bodies it holds a copy of. An archive th
 is made again. A library that does not compile on its own has a `.code` file that says so.
 
 An archive's key covers the compiler and LLVM, the first key of the chain, the optimization level, the overflow checks
-and debug assertions, which allocator the runtime has (a `carrot test` build uses the checking allocator,
-`spec/allocators.md`, AL9), the library's content, and the *interface* hashes of the libraries before it (CL16).
+and debug assertions (which also select error traces), which allocator the runtime has (a `carrot test` build uses
+the checking allocator, `spec/allocators.md`, AL9), the library's content, and the *interface* hashes of the libraries
+before it (CL16).
 
 A build that cannot make or store an archive compiles that library's functions itself, and `-v` says why.
 `CARROT_NO_LIBRARY_CODE=1` always does that, and so does every build that needs the whole module

@@ -177,7 +177,7 @@ struct Layout {
 
 impl Layout {
     /// The chain of the libraries among the packages, whose files `file` gives the path and the text of.
-    fn library_chain<'a>(&'a self, traces: bool, file: impl Fn(FileId) -> (&'a str, &'a str)) -> library::Chain {
+    fn library_chain<'a>(&'a self, file: impl Fn(FileId) -> (&'a str, &'a str)) -> library::Chain {
         let described: Vec<library::Described> = (self.packages.iter().enumerate())
             .map(|(index, package)| library::Described {
                 name: &package.name,
@@ -195,7 +195,7 @@ impl Layout {
                     .collect(),
             })
             .collect();
-        library::chain(&described, traces)
+        library::chain(&described)
     }
 }
 
@@ -343,7 +343,7 @@ impl Db {
 
     /// The chain of the program's libraries (`spec/ctlib.md`, CL13).
     fn library_chain(&self) -> library::Chain {
-        self.layout.library_chain(!self.options.release, |file| {
+        self.layout.library_chain(|file| {
             let file = &self.files[file.0 as usize];
             (&file.path, &file.text)
         })
@@ -395,7 +395,7 @@ impl Db {
             let Some(deps) = deps else { return };
             planned.packages[first + offset].deps = deps;
         }
-        let chain = planned.library_chain(!self.options.release, |file| {
+        let chain = planned.library_chain(|file| {
             let file = &self.files[file.0 as usize];
             (&file.path, &file.text)
         });
@@ -947,7 +947,7 @@ impl Libraries {
 
     /// The libraries of the program, in the order of their chain.
     pub fn layers(&self, sources: &SourceMap) -> Vec<Layer> {
-        let chain = self.layout.library_chain(!self.options.release, |file| {
+        let chain = self.layout.library_chain(|file| {
             let file = sources.get(file);
             (&file.path, &file.text)
         });
