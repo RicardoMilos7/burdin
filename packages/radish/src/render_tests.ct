@@ -531,3 +531,35 @@ test "coalesced texture patches require the exact predecessor and replacement" {
     next.images[0] = Shared.new(Image.filled(4, 4, Rgba.rgb(255, 0, 0)).unwrap())
     assert(next.texture_patch(&start, 0).is_none())?
 }
+
+test "retained damage matches a fresh compositing pass through fractional motion and icon insertion" {
+    let a = Shared.new(Image.filled(6, 4, Rgba.new(16, 200, 80, 175)).unwrap())
+    let b = Shared.new(Image.filled(2, 2, Rgba.rgb(29, 66, 88)).unwrap())
+    let mut retained = Software.new()
+    for step in 0..48 {
+        let mut frame = DisplayList.new(60, 32, 0x112233ff)
+        frame.save()
+        frame.clip(2.0, 3.0, 55.0, 27.0)
+        frame.scale(1.25)
+        if step % 4 == 2 || step % 4 == 3 {
+            frame.image(b.clone(), 1.0, 3.0, 3.0, 3.0)
+        }
+        let x = 6.0 + ((step / 4) as f64) * 0.25
+        frame.rect(x, 6.25, 16.5, 12.75, 4.0, 0xff2266ba)
+        frame.rect(12.0, 4.0, 15.0, 9.0, 2.0, 0x88aa33b0)
+        frame.image(a.clone(), 34.0, 6.0, 9.5, 8.5)
+        frame.restore()
+        retained.paint(frame.clone())
+        let mut fresh = Software.new()
+        fresh.paint(frame)
+        assert(compare_images(&fresh.image().unwrap(), &retained.image().unwrap(), 0).matches())?
+        if step % 4 == 2 {
+            assert_eq(retained.stats.drawn, 1)?
+            assert_eq(retained.stats.damage.right, 5)?
+        }
+        if step % 2 == 1 {
+            assert_eq(retained.stats.drawn, 0)?
+            assert(retained.stats.damage.empty())?
+        }
+    }
+}

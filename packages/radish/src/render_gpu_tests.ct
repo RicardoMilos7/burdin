@@ -48,9 +48,50 @@ priv fn labels(atlas: &mut TextAtlas, value: str): DisplayList {
     list
 }
 
+priv fn shifted_icons(
+    a: Shared<Image>,
+    b: Shared<Image>,
+    x: f64,
+    added: bool,
+): DisplayList {
+    let mut frame = DisplayList.new(64, 40, 0x221133ff)
+    if added {
+        frame.image(Shared.new(Image.filled(2, 2, Rgba.rgb(29, 66, 88)).unwrap()), 2.0, 3.0, 5.0, 5.0)
+        frame.image(Shared.new(Image.filled(1, 1, Rgba.rgb(90, 77, 99)).unwrap()), 8.0, 3.0, 5.0, 5.0)
+    }
+    frame.image(a, x, 20.0, 12.0, 12.0)
+    frame.image(b, x + 20.0, 20.0, 12.0, 12.0)
+    frame
+}
+
+priv fn check_rebinding(device: &mut Device, target: &Texture) {
+    let mut context = GpuPainter.new()
+    let mut software = Software.new()
+    let a = Shared.new(Image.filled(8, 8, Rgba.rgb(17, 200, 80)).unwrap())
+    let b = Shared.new(Image.filled(4, 4, Rgba.rgb(80, 90, 220)).unwrap())
+    // After slot moves a fresh target forces both preserved handles to be sampled.
+    let other = device.render_target(64, 40).unwrap()
+    for i in 0..5 {
+        let added = i == 1 || i == 2
+        let frame = shifted_icons(a.clone(), b.clone(), 20.0, added)
+        software.paint(frame.clone())
+        let out = if i == 2 || i == 3 { &other } else { target }
+        context.paint(frame, device, out).unwrap()
+        if i == 1 || i == 3 {
+            assert_eq(context.stats.damage.right, 13)
+            assert_eq(context.stats.damage.bottom, 8)
+            assert_eq(context.stats.damage, software.stats.damage)
+        }
+        let bytes: usize = if i == 0 { 320 } else if added { 20 } else { 0 }
+        assert_eq(context.stats.uploaded_bytes, bytes)
+        compare_frame(&*device, out, software.image().unwrap())
+    }
+}
+
 priv fn verify_gpu(device: &mut Device) {
     println("device: {:?}", device.info())
     let target = device.render_target(64, 40).unwrap()
+    check_rebinding(device, &target)
     let mut context = GpuPainter.new()
     let mut software = Software.new()
     let icon = Shared.new(Image.filled(3, 3, Rgba.new(16, 200, 80, 145)).unwrap())

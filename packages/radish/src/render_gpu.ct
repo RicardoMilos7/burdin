@@ -41,6 +41,19 @@ priv fn emit(batch: &mut QuadBatch, q: Quad, frame: &DisplayList, clip: Scissor)
     }
 }
 
+// Rotate two adjacent runs in linear time without cloning non-copy GPU handles.
+priv fn reverse(textures: &mut List<Texture>, start: usize, end: usize) {
+    let mut left = start
+    let mut right = end
+    while left < right {
+        right -= 1
+        if left < right {
+            textures.swap(left, right)
+        }
+        left += 1
+    }
+}
+
 /// A retained drawing context for one GPU target. Surfaces present the target directly;
 /// readback is only needed for screenshot tests or hosts without native presentation.
 ///
@@ -98,15 +111,26 @@ GpuPainter {
             let white: [u8; 4] = [255; 4]
             self.textures.push(device.rgba_texture(1, 1, white[0..4])?)
         }
+        // Preserve the longest identical trailing run. A newly inserted icon should not
+        // re-upload every glyph page and picture that follows it, or duplicate GPU resources.
+        let mut before = self.previous.images.len()
+        let mut after = frame.images.len()
+        if before != after {
+            while before > 0
+                && after > 0
+                && Shared<Image>.ptr_eq(&self.previous.images[before - 1], &frame.images[after - 1]) {
+                before -= 1
+                after -= 1
+            }
+        }
         let mut i: usize = 0
-        while i < frame.images.len() {
+        while i < after {
             let slot = i + 1
             let src = frame.images[i].get()
-            if slot >= self.textures.len() {
+            if i >= before {
                 self.textures.push(device.rgba_texture(src.width(), src.height(), src.as_bytes())?)
                 self.stats.uploaded_bytes += src.as_bytes().len()
-            } else if i >= self.previous.images.len()
-                || !Shared<Image>.ptr_eq(&self.previous.images[i], &frame.images[i]) {
+            } else if !Shared<Image>.ptr_eq(&self.previous.images[i], &frame.images[i]) {
                 if let Option.Some(area) = frame.texture_patch(&self.previous, i) {
                     let bytes = src.as_bytes()
                     let stride = src.width() * 4
@@ -133,6 +157,20 @@ GpuPainter {
                 }
             }
             i += 1
+        }
+        let kept = frame.images.len() - after
+        if kept > 0 && after > before {
+            // Uploaded additions currently follow the preserved suffix: rotate them in front.
+            let start = before + 1
+            let middle = start + kept
+            let end = frame.images.len() + 1
+            reverse(&mut self.textures, start, middle)
+            reverse(&mut self.textures, middle, end)
+            reverse(&mut self.textures, start, end)
+        } else if kept > 0 && after < before {
+            for j in 0..kept {
+                self.textures.swap(after + j + 1, before + j + 1)
+            }
         }
         self.textures.truncate(frame.images.len() + 1)
         Result.Ok(())
