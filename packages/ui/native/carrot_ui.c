@@ -73,6 +73,7 @@ static bool load_sdl(void) {
 typedef struct Mail Mail;
 typedef struct Access Access;
 typedef struct MenuItem MenuItem;
+typedef struct NativeMenu NativeMenu;
 
 typedef struct Host {
     struct Host *next;
@@ -86,6 +87,7 @@ typedef struct Host {
     Tray *tray;
     TrayMenu *tray_menu;
     MenuItem *tray_actions;
+    NativeMenu *menu, *pending_menu;
 } Host;
 
 static Host *hosts;
@@ -100,6 +102,7 @@ static Host *lookup(uint32_t id) {
 #include "host_access.h"
 #include "host_system.h"
 #include "host_preferences.h"
+#include "host_menu.h"
 
 uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
     if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
@@ -162,6 +165,7 @@ void carrot_ui_close(uint32_t id) {
         carrot_ui_close(child->id);
     }
     carrot_ui_release_metal(id);
+    clear_menu(h);
     clear_tray(h);
     clear_notification(h);
     access_close(h);
@@ -314,6 +318,8 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
         double scale = sdl.GetWindowDisplayScale(h->window);
         out[5] = scale > 0 ? scale : 1;
     }
+    if (type == UI_FOCUS) focus_menu(h);
+    if (type == UI_KEYDOWN && menu_key(h, &ev, out)) return UI_COMMAND;
     switch (type) {
     case UI_KEYDOWN: case UI_KEYUP:
         out[1] = ev.key.scan;

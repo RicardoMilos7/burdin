@@ -57,6 +57,23 @@ static void test_events(uint32_t id) {
     assert(push(&e));
     assert(carrot_ui_next(100, fields) == UI_TEXT);
     assert(!strcmp(carrot_ui_event_text(), "mañana"));
+#if defined(__linux__)
+    assert(carrot_ui_menu_begin(id));
+    assert(carrot_ui_menu_section(id, "File"));
+    assert(carrot_ui_menu_item(id, "Save", 12, 's', 2, 1));
+    assert(carrot_ui_menu_item(id, "Print", 17, 'p', 2, 0));
+    assert(carrot_ui_menu_commit(id));
+    e.key = (SDL_KeyboardEvent){.type = SDL_EVENT_KEY_DOWN, .windowID = id,
+        .scancode = SDL_SCANCODE_S, .key = SDLK_S, .mod = SDL_KMOD_CTRL};
+    assert(push(&e));
+    assert(carrot_ui_next(100, fields) == UI_COMMAND && fields[1] == 12);
+    e.key.key = SDLK_P;
+    e.key.scancode = SDL_SCANCODE_P;
+    assert(push(&e));
+    assert(carrot_ui_next(100, fields) == UI_KEYDOWN);
+    carrot_ui_menu_clear(id);
+    assert(!lookup(id)->menu);
+#endif
     UI_UNLOAD(lib);
 }
 #endif
