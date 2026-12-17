@@ -285,9 +285,11 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
         }
         0x100 => DesktopAction.Quit,
         0x108 => DesktopAction.Theme,
-        0x204 | 0x20b => DesktopAction.Redraw,
+        0x204 => DesktopAction.Redraw,
         0x205 => DesktopAction.Moved,
-        0x206 | 0x207 | 0x214 => DesktopAction.Resize,
+        // Metal view changes, minimizing, maximizing and restoring all
+        // invalidate the drawable size, even without a window resize.
+        0x206 | 0x207 | 0x208 | 0x209 | 0x20a | 0x20b | 0x214 => DesktopAction.Resize,
         0x20d => DesktopAction.Input(Input.Move(-1.0, -1.0)),
         0x20e | 0x20f => DesktopAction.Focused(tag == 0x20e),
         0x210 => DesktopAction.Close,
@@ -394,6 +396,16 @@ test "native accessibility events round trip stable identifiers beyond float pre
         assert_eq(id, expected as usize)?
         assert_eq(action, AccessAction.Activate)?
     } else {
+        assert(false)?
+    }
+}
+
+test "Metal, minimize, maximize and restore events refresh drawable size" {
+    let events: [u32; 4] = [0x208, 0x209, 0x20a, 0x20b]
+    for i in 0..events.len() {
+        if let Option.Some(DesktopAction.Resize) = decode(events[i], [0.0; 8]) {
+            continue
+        }
         assert(false)?
     }
 }

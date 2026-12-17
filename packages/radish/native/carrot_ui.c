@@ -238,8 +238,10 @@ int carrot_ui_metrics(uint32_t id, double *out) {
         }
     }
     float scale = sdl.GetWindowDisplayScale(w);
-    out[0] = pw;
-    out[1] = ph;
+    // SDL can keep reporting the previous framebuffer size while minimized.
+    // Suspend presentation until a restore/resize refreshes these metrics.
+    out[0] = (flags & UI_MINIMIZED) ? 0 : pw;
+    out[1] = (flags & UI_MINIMIZED) ? 0 : ph;
     out[2] = scale > 0 ? scale : 1;
     out[3] = h->placement.x;
     out[4] = h->placement.y;
@@ -345,7 +347,7 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
     if (!h) return 1;
     out[0] = ev.window.id;
     if (type == UI_FOCUS || type == UI_BLUR || type == UI_MOVED ||
-        type == UI_RESIZED || type == UI_PIXELS || type == UI_SCALE) access_window(h);
+        (type >= UI_RESIZED && type <= UI_RESTORED) || type == UI_SCALE) access_window(h);
     double density = 1;
     if ((type >= UI_MOVE && type <= UI_SCROLL) || type == UI_DROP_FILE || type == UI_DROP_TEXT) {
         density = sdl.GetWindowPixelDensity(h->window);

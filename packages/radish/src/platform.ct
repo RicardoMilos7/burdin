@@ -194,6 +194,7 @@ Desktop {
     }
 
     /// Query the current native size, position, scale and maximized state.
+    /// A minimized desktop reports zero drawable pixels but retains its saved placement.
     fn metrics(&self): Result<DesktopMetrics, WindowError> {
         let mut fields: [f64; 8] = [0.0; 8]
         checked(unsafe { carrot_ui_metrics(self.number(), (&mut fields[0]) as CPtr<f64>) })?

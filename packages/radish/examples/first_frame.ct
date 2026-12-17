@@ -25,6 +25,14 @@ fn main() {
     let app = Program<Hello, i32>.new(Hello { title: "Hello, Radish".to_string() }, 640.0, 480.0)
     let mut runner = Runner<Hello, i32>.open(app, "Hello", mode).unwrap()
     assert(runner.step(0).unwrap())
+    // A swapchain timeout is not a displayed frame. Let the presenter's
+    // normal retry cadence run, including the wait in the measurement.
+    while runner.presentation.is_none() {
+        if start.elapsed().as_millis() >= 10_000 {
+            panic("No first frame was presented within 10 seconds")
+        }
+        assert(runner.step(250).unwrap())
+    }
     let elapsed = start.elapsed().as_micros()
     let path = match runner.presentation.unwrap() {
         Presentation.Software => "software",

@@ -3,6 +3,7 @@ priv use platform_access.{Role, accessibility, check_accessibility}
 priv use platform_menu.{MenuBar, MenuCommand, MenuSection, MenuSignal}
 priv use platform_windows.{WindowApp, WindowSet}
 priv use render.Renderer
+priv use render_run.{Presentation, RenderMode}
 priv use retained.Tree
 priv use tree.{Element, button, column, text}
 
@@ -106,4 +107,30 @@ test "client menu does not trap Tab and restores focus after dismissing its popu
     let _ = bar.update(escape)
     tree.rebuild(menu_window(&bar))
     assert_eq(tree.focus_id, title)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "desktop WindowSet presents each pane, allows independent closure and exits after the final window" {
+    let mut group = WindowSet<SharedCount, i32>.new(SharedCount { value: 0, last: 0 })
+    group.open(1, "Primary", 200, 80, 0, RenderMode.Software).unwrap()
+    group.open(2, "Inspector", 240, 100, 0, RenderMode.Software).unwrap()
+    assert(group.presentation(1).is_none())?
+    assert(group.step(0).unwrap())?
+    assert_eq(group.presentation(1), Option.Some(Presentation.Software))?
+    assert_eq(group.presentation(2), Option.Some(Presentation.Software))?
+    // No application updates: don't throw away the last successful paths.
+    assert(group.step(0).unwrap())?
+    assert_eq(group.presentation(2), Option.Some(Presentation.Software))?
+    assert(group.close(1))?
+    group.send(2, 3)
+    assert(group.step(0).unwrap())?
+    assert_eq(group.tree(2).unwrap().nodes[1].element.label.as_str(), "Count 3")?
+    assert(group.close(2))?
+    assert(!group.step(0).unwrap())?
 }

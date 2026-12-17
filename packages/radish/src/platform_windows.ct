@@ -41,7 +41,18 @@ Pane<M> where M: Clone {
         Option.None
     }
 
+    priv fn surface_changed(&mut self, focus_only: bool = false) {
+        if let Option.Some(mut output) = self.output.take() {
+            if !focus_only || (output.surface_status().is_some() && !output.presented()) {
+                output.surface_changed()
+                self.tree.dirty = true
+            }
+            self.output = Option.Some(output)
+        }
+    }
+
     priv fn configure(&mut self, metrics: DesktopMetrics) {
+        self.surface_changed()
         self.metrics = metrics
         self.tree.set_scale(metrics.scale)
         self.tree.resize(metrics.logical_width(), metrics.logical_height())
@@ -83,21 +94,27 @@ Pane<M> where M: Clone {
     }
 
     priv fn present(&mut self): Result<()> {
-        if !self.tree.dirty {
-            return Result.Ok(())
-        }
         let m = self.metrics
+        let mut draw = false
         if let Option.Some(output) = self.output {
-            let _ = update_accessibility(output.desktop(), &self.tree, m.scale)
-            output.desktop().edit(self.tree.ime_rect())?
+            if self.tree.dirty {
+                let _ = update_accessibility(output.desktop(), &self.tree, m.scale)
+                output.desktop().edit(self.tree.ime_rect())?
+            }
+            // A GPU timeout can require a retry without a new tree update.
+            draw = output.should_present(self.tree.dirty)
         }
-        if m.width > 0 && m.height > 0 {
-            if let Option.Some(mut output) = mem.replace(&mut self.output, Option.None) {
+        if draw && m.width > 0 && m.height > 0 {
+            if let Option.Some(mut output) = self.output.take() {
                 let shown = output.present(m, &mut self.renderer, &self.tree)
+                let presented = output.presented()
                 // Keep the host alive on a failed presentation, especially
                 // when it is a parent with outstanding modal GPU surfaces.
                 self.output = Option.Some(output)
-                self.presentation = Option.Some(shown?)
+                let path = shown?
+                if presented {
+                    self.presentation = Option.Some(path)
+                }
             }
         }
         self.tree.dirty = false
@@ -347,8 +364,8 @@ where
         }
     }
 
-    /// Rebuild shared-model views once after a batch and present only dirty
-    /// native trees. Headless views remain available for inspection.
+    /// Rebuild shared-model views once after a batch and present dirty native
+    /// trees or deferred retries. Headless views remain available for inspection.
     fn frame(&mut self): Result<()> {
         if self.changed {
             for i in 0..self.panes.len() {
@@ -394,12 +411,14 @@ where
                 let metrics = self.panes[i].desktop().unwrap().metrics()?
                 self.panes[i].configure(metrics)
             }
-            DesktopAction.Redraw => self.panes[i].tree.dirty = true,
+            DesktopAction.Redraw => self.panes[i].surface_changed(),
             DesktopAction.Close => {
                 let _ = self.close(key)
             }
             DesktopAction.Focused(focused) => {
-                if !focused {
+                if focused {
+                    self.panes[i].surface_changed(true)
+                } else {
                     let _ = self.dispatch(key, Input.Blur)?
                 }
             }
@@ -429,8 +448,9 @@ where
         let mut delay = if self.changed { 0 as u64 } else { max_wait_ms.min(1000) }
         let mut count: usize = 0
         for i in 0..self.panes.len() {
-            if self.panes[i].output.is_some() {
+            if let Option.Some(output) = self.panes[i].output {
                 count += 1
+                delay = output.next_delay_ms(delay)
             }
             if self.panes[i].tree.dirty {
                 delay = 0

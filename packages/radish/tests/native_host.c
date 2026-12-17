@@ -34,6 +34,10 @@ _Static_assert(UI_RGBA32 == (int)SDL_PIXELFORMAT_RGBA32, "RGBA32");
 _Static_assert(UI_MAXIMIZED == SDL_WINDOW_MAXIMIZED, "maximized");
 _Static_assert(UI_MINIMIZED == SDL_WINDOW_MINIMIZED, "minimized");
 _Static_assert(UI_FULLSCREEN == SDL_WINDOW_FULLSCREEN, "fullscreen");
+_Static_assert(UI_METAL_PIXELS == (int)SDL_EVENT_WINDOW_METAL_VIEW_RESIZED, "Metal resize");
+_Static_assert(UI_MINIMIZE == (int)SDL_EVENT_WINDOW_MINIMIZED, "minimize");
+_Static_assert(UI_MAXIMIZE == (int)SDL_EVENT_WINDOW_MAXIMIZED, "maximize");
+_Static_assert(UI_RESTORED == (int)SDL_EVENT_WINDOW_RESTORED, "restore");
 _Static_assert(UI_SCALE == (int)SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, "scale");
 _Static_assert(UI_KEYDOWN == (int)SDL_EVENT_KEY_DOWN, "key");
 _Static_assert(UI_SCROLL == (int)SDL_EVENT_MOUSE_WHEEL, "wheel");
@@ -244,8 +248,10 @@ static void test_placement(uint32_t id) {
     assert(m[5] == 64 && m[6] == 40 && m[7] == 1);
     fake_flags = UI_MINIMIZED;
     assert(carrot_ui_metrics(id, m) && m[5] == 64 && m[6] == 40 && m[7] == 1);
+    assert(m[0] == 0 && m[1] == 0);
     fake_flags = 0;
     assert(carrot_ui_metrics(id, m) && m[5] == 1600 && m[6] == 900 && m[7] == 0);
+    assert(m[0] == 1600 && m[1] == 900);
     sdl = saved;
     assert(carrot_ui_metrics(id, m) && m[5] == 64 && m[6] == 40);
 }
