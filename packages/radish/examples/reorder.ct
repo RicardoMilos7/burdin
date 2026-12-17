@@ -9,6 +9,7 @@ use radish.{
     Effect,
     Element,
     Input,
+    Justify,
     Key,
     Program,
     Reorder,
@@ -95,6 +96,15 @@ fn crop(key: u64): str {
     }
 }
 
+fn delivery(key: u64): str {
+    match (key - 1001) % 4 {
+        0 => "North Market",
+        1 => "Riverside Co-op",
+        2 => "Station Square",
+        _ => "Market Hall",
+    }
+}
+
 fn label(value: str, size: f64, color: u32): Element<ReorderEvent> {
     let mut style = Style.new().foreground(color)
     style.font_size = size
@@ -112,15 +122,17 @@ Queue {
     fn tile(&self, i: usize, selected: bool, dragging: bool): Element<ReorderEvent> {
         let key = self.items.key_at(i)
         let name = crop(key)
+        let destination = delivery(key)
         let rank = i + 1
         let background: u32 = if dragging { 0xffdbe3ff } else if selected { 0xffedf1ff } else { 0xffffffff }
         let detail = if dragging { "Moving" } else if selected { "Selected" } else { "" }
         row([
-            label("{rank}", 15.0, 0x7b5862ff).width(68.0),
-            label(name, 17.0, 0x34202bff).width(236.0),
-            label("Crate {key}", 15.0, 0x725b64ff).width(158.0),
+            label("{rank}", 15.0, 0x7b5862ff).width(84.0),
+            label(name, 17.0, 0x34202bff).width(265.0),
+            label("#{key}", 15.0, 0x725b64ff).width(161.0),
+            label(destination, 15.0, 0x725b64ff).width(210.0),
             label(detail, 14.0, 0x9f1239ff),
-        ]).align_children(Align.Center).padding(12.0).named("{name}, crate {key}, position {rank}").styled(Style.new().background(background))
+        ]).align_children(Align.Center).padding(12.0).named("{name}, crate {key}, {destination}, position {rank}").styled(Style.new().background(background))
     }
 
     // This is the only place where a gesture can change the order.
@@ -141,11 +153,23 @@ Queue : App<ReorderEvent> {
             .view(
                 &self.items,
                 "Packing order",
-                600.0,
+                844.0,
                 |i, selected, dragging| self.tile(i, selected, dragging),
                 |event| event,
             )
             .key("queue")
+        let title = row([
+            label("Harvest queue", 30.0, 0x34202bff),
+            label("{count} crates", 15.0, 0x9f1239ff),
+        ]).width(844.0).height(40.0).align_children(Align.Center).justify(Justify.SpaceBetween)
+        let columns = row([
+            label("", 13.0, 0x70535fff).width(12.0),
+            label("ORDER", 13.0, 0x70535fff).width(84.0),
+            label("PRODUCE", 13.0, 0x70535fff).width(265.0),
+            label("CRATE", 13.0, 0x70535fff).width(161.0),
+            label("DELIVERY", 13.0, 0x70535fff).width(210.0),
+            label("STATE", 13.0, 0x70535fff),
+        ]).height(18.0)
         let index = self.items.locate(self.list.selected() orelse 0)
         let can_up = (index orelse 0) > 0
         let can_down = (index orelse count) + 1 < count
@@ -169,11 +193,12 @@ Queue : App<ReorderEvent> {
         ]).align_children(Align.Center).spacing(14.0)
         column([
             label("RADISH    /    PACKING HOUSE", 13.0, 0xb71943ff).height(18.0),
-            label("Harvest queue", 30.0, 0x34202bff).height(42.0),
+            title,
+            columns,
             list,
             controls,
             label(self.status.as_str(), 15.0, 0x704452ff).live_region().key("status").height(24.0),
-        ]).padding(24.0).spacing(12.0).styled(Style.new().background(0xfff6f8ff))
+        ]).padding(28.0).spacing(10.0).styled(Style.new().background(0xfff6f8ff))
     }
 
     fn update_effect(&mut self, event: ReorderEvent): Effect<ReorderEvent> {
@@ -213,7 +238,7 @@ fn sync(program: &mut Program<Queue, ReorderEvent>) {
 }
 
 fn headless(count: usize): Driver<Queue, ReorderEvent> {
-    let mut driver = Driver<Queue, ReorderEvent>.new(Queue.new(count), 648.0, 506.0)
+    let mut driver = Driver<Queue, ReorderEvent>.new(Queue.new(count), 900.0, 532.0)
     sync(&mut driver.program)
     let _ = driver.program.frame()
     driver
@@ -230,7 +255,7 @@ fn main(): Result<()> {
         images.save(&driver.screenshot().unwrap(), args[1].as_str())?
         return Result.Ok(())
     }
-    let program = Program<Queue, ReorderEvent>.new(Queue.new(100000), 648.0, 506.0)
+    let program = Program<Queue, ReorderEvent>.new(Queue.new(100000), 900.0, 532.0)
     let mut runner = Runner<Queue, ReorderEvent>.open(program, "Radish · Harvest queue")?
     sync(&mut runner.program)
     while runner.step()? {
@@ -248,7 +273,7 @@ fn viewport(d: &Driver<Queue, ReorderEvent>): Rect {
 }
 
 // Compare the marker and the white rows above and below it without sampling
-// font-dependent pixels. The two middle rows straddle y=192 in this viewport.
+// font-dependent pixels. The four marker rows straddle y=192 in this viewport.
 fn marker_matches(image: &Image, area: Rect): bool {
     let mut actual = Image.new(16, 16, ColorType.Rgba8).unwrap()
     let mut expected = Image.new(16, 16, ColorType.Rgba8).unwrap()
@@ -332,7 +357,11 @@ test "harvest drag scrolls on the clock and keeps its capture through a 50000-ro
     let to = if current.after { anchor } else { anchor - 1 }
     let window = d.program.model.list.rows.window()
     assert(window.end - window.first <= 9)?
-    assert(d.program.tree.nodes.len() < 64)?
+    // One list, one marker, one capture surface and six nodes per built
+    // row (a group plus five labels), regardless of the data set size.
+    let list = d.program.tree.find_key("queue").unwrap()
+    let mounted = d.program.tree.nodes[list].end - list
+    assert_eq(mounted, 3 + 6 * (window.end - window.first))?
     assert_eq(d.program.tree.capture_id, surface)?
     let _ = d.input(Input.Up(x, y))
     assert_eq(d.program.model.moves, 1)?

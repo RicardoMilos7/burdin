@@ -10,6 +10,7 @@ using it as a key can move focus or selection to the wrong item after sorting.
 | Control | Use it for | Keep in your model |
 | --- | --- | --- |
 | `VirtualList` | Many fixed- or variable-height rows | Items, IDs, and row data; pass visible indices to a view builder |
+| `ReorderList` | Reorder virtual rows by dragging or using the keyboard | Ordered item keys and a reverse index |
 | `DataTable` | Sortable columns, resize grips, selection and editing | Rows and columns; handle edits when the table emits them |
 | `TreeView` | Hierarchies that load on expansion | Root IDs and child-loading results |
 | `ComboBox` | A searchable selection of typed options | The selected key, not the filtered row index |
@@ -40,6 +41,26 @@ For asynchronous branches, start the fetch when the tree requests an
 expansion. Deliver success or failure as a typed message with the branch ID.
 Avoid doing the fetch in the view: a loading placeholder should not block
 scrolling, and asking for the same branch twice should not start two tasks.
+
+## Reorder by key
+
+In the harvest queue, drag a crate to the red line or select it with the
+arrow keys and press **Alt + Up** or **Alt + Down**. Escape cancels a drag.
+Run the native example from the repository root, or pass a path to capture
+the [mid-drag frame](../../#dui-screens-title) without opening a window:
+
+```shell
+carrot run packages/radish/examples/reorder.ct
+carrot run packages/radish/examples/reorder.ct -- reorder.png
+```
+
+Implement `ReorderItems` on your data and give the list a unique key. Keep
+buttons and editors outside its passive rows. After each frame, forward
+the event from `observe` so the list sees clipping and lost capture. Send
+`Tick` events while `scrolling()` is true. When `update` returns a `Reorder`,
+call `resolve` against the current data, remove the source, insert it at the
+returned destination, and send `ReorderEvent.Refresh`. The source keeps its
+identity even when it scrolls off screen.
 
 ## Measure the workloads you care about
 
