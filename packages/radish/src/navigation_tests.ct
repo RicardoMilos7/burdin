@@ -69,3 +69,180 @@ test "navigation bounds history without recycling IDs or accepting old visits" {
     assert(!none.back())?
     assert_eq(none.state.as_str(), "second")?
 }
+
+priv use app.{App, Effect}
+priv use driver.Driver
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action}
+priv use retained.Tree
+priv use tree.{Element, Kind, button, column, stack, text}
+priv use widgets.dialog
+
+priv enum Action : Clone, Eq, Debug {
+    Edit(String),
+    Push,
+    Replace,
+    Back,
+    Override,
+}
+
+priv fn alt(): Modifiers {
+    let mut chord = Modifiers.none()
+    chord.alt = true
+    chord
+}
+
+priv struct Form {
+    nav: ScreenStack<Draft>,
+    overrides: usize,
+}
+
+Form : App<ScreenMessage<Action>> {
+    fn init_effect(&mut self): Effect<ScreenMessage<Action>> {
+        Effect<ScreenMessage<Action>>.none()
+    }
+    fn update_effect(&mut self, incoming: ScreenMessage<Action>): Effect<ScreenMessage<Action>> {
+        self.update(incoming)
+        Effect<ScreenMessage<Action>>.none()
+    }
+    fn view(&self): Element<ScreenMessage<Action>> {
+        let place = self.nav.state.route
+        let title = "Screen {place}"
+        let page = column([
+            text<Action>(title.as_str()).key("title"),
+            text_input<Action>(self.nav.state.text.as_str()).key("draft").named("Local text").on_input(Action.Edit),
+            button("Open").on_press(Action.Push).key("open"),
+            button("Replace").on_press(Action.Replace).key("replace"),
+        ]).key("page")
+        self.nav.view(page, Action.Back)
+    }
+
+    fn update(&mut self, event: ScreenMessage<Action>) {
+        let action = self.nav.accept(event) orelse return
+        match action {
+            Action.Edit(value) => { self.nav.state.text = value }
+            Action.Override => { self.overrides += 1 }
+            Action.Push => {
+                let _ = self.nav.push(draft(2), "open")
+            }
+            Action.Replace => {
+                let _ = self.nav.replace(draft(3))
+            }
+            Action.Back => {
+                let _ = self.nav.back()
+            }
+        }
+    }
+}
+
+priv fn fixture(): Driver<Form, ScreenMessage<Action>> {
+    Driver<Form, ScreenMessage<Action>>.new(Form { nav: ScreenStack<Draft>.new(draft(1)), overrides: 0 }, 300.0, 190.0)
+}
+
+test "navigation isolates active controls, back restores keyed focus and the durable draft" {
+    let mut d = fixture()
+    let root = d.program.model.nav.id()
+    let first = d.find_key("open").unwrap()
+    let retired = d.program.tree.activate(first).unwrap()
+    assert(d.focus("draft"))?
+    assert(d.type_text("radish"))?
+    assert(d.click("open"))?
+    assert(d.find_role(Role.Label, "Screen 1").is_none())?
+    assert(d.find_role(Role.Label, "Screen 2").is_some())?
+    assert(d.program.model.nav.state.text.is_empty())?
+    assert(d.program.tree.index_of(first).is_none())?
+    assert(d.program.tree.activate(first).is_none())?
+    assert(access_action(&mut d.program.tree, first, AccessAction.Activate).is_none())?
+    let second = d.find_key("open").unwrap()
+    assert(second != first)?
+    let (x, y) = d.point(second).unwrap()
+    let hit = d.program.tree.hit_test(x, y).unwrap()
+    assert_eq(d.program.tree.nodes[hit].id, second)?
+    assert(d.click("replace"))?
+    assert(d.find_role(Role.Label, "Screen 3").is_some())?
+    assert(d.find_role(Role.Label, "Screen 2").is_none())?
+    assert(d.program.tree.activate(second).is_none())?
+    assert(d.press(Key.Left, alt()))?
+    assert_eq(d.program.model.nav.id(), root)?
+    assert_eq(d.program.model.nav.state.text.as_str(), "radish")?
+    let live = d.find_key("open").unwrap()
+    assert(live != first)?
+    assert_eq(d.program.tree.focus_id, live)?
+    d.program.send(retired)
+    let _ = d.program.frame()
+    let _ = d.press(Key.Left, alt())
+    assert_eq(d.program.model.nav.id(), root)?
+    assert(!d.program.model.nav.can_back())?
+}
+
+test "navigation yields to composition, modal scope, explicit shortcuts and other modifiers" {
+    let mut pages = ScreenStack<i32>.new(0)
+    let _ = pages.push(1)
+    let mut tree = Tree<ScreenMessage<Action>>.new(320.0, 200.0)
+    let field = text_input<Action>("").key("field").autofocus().on_input(Action.Edit)
+    tree.rebuild(pages.view(field, Action.Back))
+    assert(tree.focus_id != 0)?
+    let _ = tree.dispatch(Input.Preedit("中".to_string()))
+    assert(tree.dispatch(Input.KeyDown(Key.Left, alt())).is_none())?
+    let _ = tree.dispatch(Input.Preedit(String.new()))
+    let mut shifted = alt()
+    shifted.shift = true
+    assert(tree.dispatch(Input.KeyDown(Key.Left, shifted)).is_none())?
+    let back = tree.dispatch(Input.KeyDown(Key.Left, alt())).unwrap()
+    assert_eq(pages.accept(back), Option.Some(Action.Back))?
+    let priority = button("Override").on_press(Action.Override).shortcut(Key.Left, alt())
+    tree.rebuild(pages.view(priority, Action.Back))
+    let captured = tree.dispatch(Input.KeyDown(Key.Left, alt())).unwrap()
+    assert_eq(pages.accept(captured), Option.Some(Action.Override))?
+    let modal = dialog("Confirm", button("Wait").on_press(Action.Override), Action.Override)
+    tree.rebuild(pages.view(stack([button("Behind").on_press(Action.Push), modal]), Action.Back))
+    assert(tree.dispatch(Input.KeyDown(Key.Left, alt())).is_none())?
+    let dismissed = tree.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())).unwrap()
+    assert_eq(pages.accept(dismissed), Option.Some(Action.Override))?
+    assert(pages.can_back())?
+}
+
+test "navigation resolves deferred return controls and ignores disabled or missing keys" {
+    let mut pages = ScreenStack<i32>.new(0)
+    let mut tree = Tree<ScreenMessage<Action>>.new(260.0, 160.0)
+    let _ = pages.push(1, "go")
+    assert(pages.back())?
+    let item = Element<Action>
+        .new(Kind.Column)
+        .lazy_children(3, || List.from([button("Go").on_press(Action.Push).key("go")]))
+    let view = pages.view(item, Action.Back)
+    assert(view.children[0].deferred.is_some())?
+    tree.rebuild(view)
+    assert_eq(tree.focus_id, tree.nodes[tree.find_key("go").unwrap()].id)?
+    let _ = pages.push(1, "go")
+    assert(pages.back())?
+    let disabled = column([button("Go").on_press(Action.Push).key("go")]).disabled()
+    tree.rebuild(pages.view(disabled, Action.Back))
+    assert_eq(tree.focus_id, 0)?
+    let _ = pages.push(1, "removed")
+    assert(pages.back())?
+    tree.rebuild(pages.view(button("Other").on_press(Action.Push), Action.Back))
+    assert_eq(tree.focus_id, 0)?
+}
+
+test "navigation scopes scheduled replies and cancel targets just the outgoing visit" {
+    let mut d = fixture()
+    let stale = d.program.model.nav.effect(Effect<Action>.after(4, Action.Override))
+    d.program.submit(stale)
+    assert(d.click("open"))?
+    d.advance(4)
+    assert_eq(d.program.model.overrides, 0)?
+    let repeat = d.program.model.nav.effect(Effect<Action>.every("poll", 5, Action.Override))
+    d.program.submit(repeat)
+    d.advance(5)
+    assert_eq(d.program.model.overrides, 1)?
+    let cancel = d.program.model.nav.cancel_effects<Action>()
+    assert(d.press(Key.Left, alt()))?
+    let current = d.program.model.nav.effect(Effect<Action>.after(3, Action.Override))
+    d.program.submit(current)
+    d.program.submit(cancel)
+    d.advance(10)
+    assert_eq(d.program.model.overrides, 2)?
+    assert(d.program.timers.is_empty())?
+}

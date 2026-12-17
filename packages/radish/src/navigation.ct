@@ -5,7 +5,7 @@ priv use std.mem
 
 priv use app.Effect
 priv use events.{Input, Key}
-priv use tree.{Element, stack}
+priv use tree.{Align, Element, stack}
 
 /// Stable until this entry is replaced, popped, or evicted. Back restores
 /// the original identity even when two entries have the same route.
@@ -217,7 +217,7 @@ ScreenStack<S> {
         }
         // Key the wrapper, not the app's root. Two equal routes with the
         // same local keys must never share retained controls or capture.
-        let mut root = stack([screen]).key(token.scope().as_str())
+        let mut root = stack([screen]).align_children(Align.Stretch).key(token.scope().as_str())
         if self.can_back() {
             root = root.on_event(|event: Input|: Option<M> {
                 if let Input.KeyDown(Key.Left, mods) = event {
