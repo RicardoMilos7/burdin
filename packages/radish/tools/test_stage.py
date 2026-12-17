@@ -20,7 +20,8 @@ def header(system, arm=False, library=False):
     data = bytearray(128)
     if system == "linux":
         data[:7] = b"\x7fELF\x02\x01\x01"
-        struct.pack_into("<HH", data, 16, 3 if library else 2, 183 if arm else 62)
+        struct.pack_into("<HH", data, 16, 3, 183 if arm else 62)
+        struct.pack_into("<Q", data, 24, 0 if library else 0x1234)
     elif system == "macos":
         struct.pack_into("<IIII", data, 0, 0xFEEDFACF, 0x0100000C if arm else 0x01000007,
                          0, 6 if library else 2)
@@ -127,7 +128,7 @@ class Staging(unittest.TestCase):
 
     def test_collision_and_escape_attempts(self):
         for path in ("../escape", "/absolute", "C:/file", "x\\..\\y", "file:stream", "a//b",
-                     ".", "a/..", "name.", "nul.txt", "LPT1", "x/COM².ext", "x/ /file", ""):
+                     ".", "a/..", "name.", "nul.txt", "LPT1", "x/COM².ext", "x/ /file", "CONOUT$", ""):
             with self.subTest(path=path):
                 self.data["assets"] = {path: "greeting"}
                 self.rejected("unsafe destination")
@@ -153,10 +154,15 @@ class Staging(unittest.TestCase):
         self.assertTrue((self.out / "resources/licenses/libaux.so.3.txt").exists())
 
     def test_headers_mismatches_and_incomplete_inputs(self):
+        executable = header("linux")
+        struct.pack_into("<H", executable, 16, 2)  # ET_EXEC, not PIE
+        (self.app / "built").write_bytes(executable)
+        self.build(self.root / "fixed-address")
         for system in ("macos", "windows", "linux"):
             for name in ("built", "wgpu"):
                 with self.subTest(system=system, file=name):
-                    for invalid in (b"not a binary", header(system, arm=True, library=name == "wgpu")):
+                    for invalid in (b"not a binary", header(system, arm=True, library=name == "wgpu"),
+                                    header(system, library=name != "wgpu")):
                         self.fixture(system)
                         (self.app / name).write_bytes(invalid)
                         self.rejected("expected a thin")

@@ -77,7 +77,7 @@ def portable(path):
     for part in path.split("/"):
         require(part and not part.endswith((".", " "))
                 and not re.search(r'[<>:"\\|?*\x00-\x1f]', part)
-                and not re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]",
+                and not re.fullmatch(r"CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]",
                                      part.split(".")[0].rstrip(), re.I),
                 f"unsafe destination: {path!r}")
 
@@ -88,9 +88,16 @@ def check_binary(path, system, arch, library):
     with path.open("rb") as source:
         header = source.read(64)
         if system == "linux":
+            # A position-independent executable and an ordinary shared
+            # object are both ET_DYN. Require an entry point for the app,
+            # and a non-runnable object for the bundled libraries.
+            kind = int.from_bytes(header[16:18], "little")
+            entry = int.from_bytes(header[24:32], "little")
+            shared = kind == 3 and entry == 0
+            program = kind in (2, 3) and entry != 0
             ok = (len(header) == 64 and header.startswith(b"\x7fELF\x02\x01\x01")
                   and int.from_bytes(header[18:20], "little") == machine
-                  and int.from_bytes(header[16:18], "little") in ((3,) if library else (2, 3)))
+                  and (shared if library else program))
         elif system == "macos":
             ok = (len(header) >= 32 and header.startswith(b"\xcf\xfa\xed\xfe")
                   and int.from_bytes(header[4:8], "little") == machine
@@ -101,7 +108,7 @@ def check_binary(path, system, arch, library):
             pe = source.read(26)
             ok = (header.startswith(b"MZ") and offset >= 64 and len(pe) == 26 and pe.startswith(b"PE\0\0")
                   and int.from_bytes(pe[4:6], "little") == machine and pe[24:26] == b"\x0b\x02"
-                  and bool(pe[23] & 0x20) == library)
+                  and pe[22] & 0x02 and bool(pe[23] & 0x20) == library)
     kind = "shared library" if library else "executable"
     require(ok, f"expected a thin {system}-{arch} {kind}: {path}")
 

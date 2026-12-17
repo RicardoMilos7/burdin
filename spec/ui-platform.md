@@ -172,7 +172,9 @@ destination paths use portable, slash-separated components. Empty, absolute,
 traversing, drive-qualified, reserved, duplicate and case/normalization-
 colliding destinations are rejected. The tool checks the target header
 of each executable and library (64-bit little-endian ELF, thin Mach-O or
-PE32+). Header checks do **not** authenticate an input, verify a declared
+PE32+). On Linux an executable must have an entry point; supply ordinary
+non-runnable shared objects for providers, not dual-use executables.
+Header checks do **not** authenticate an input, verify a declared
 version, infer dependencies or guarantee ABI compatibility.
 
 | Target | Launcher relative to output | Executable | Libraries | Resources |
