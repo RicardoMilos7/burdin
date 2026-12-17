@@ -1,0 +1,46 @@
+struct Rows {
+    items: List<String>,
+}
+
+Rows {
+    fn row(&self, index: usize): Option<&String> {
+        self.items.get(index)
+    }
+
+    fn reveal(&mut self) {
+        self.items.push(String.from("revealed"))
+    }
+}
+
+test "a loop Bool block can read a row and then mutate the collection" {
+    let mut rows = Rows { items: List<String>.from([String.from("alpha")]) }
+    for i in 0..(1 as usize) {
+        let matched = {
+            let row = rows.row(i).unwrap()
+            row.as_str().starts_with("a")
+        }
+        if matched {
+            rows.reveal()
+            break
+        }
+    }
+    assert_eq(rows.items.len(), 2)?
+    assert_eq(rows.items[0].as_str(), "alpha")?
+    assert_eq(rows.items[1].as_str(), "revealed")?
+}
+
+test "a fresh shared loan ends after the Bool block in each loop iteration" {
+    let mut values = [1, 2, 3]
+    for i in 0..(3 as usize) {
+        let is_positive = {
+            let value = &values[i]
+            *value > 0
+        }
+        if is_positive {
+            values[i] += 10
+        }
+    }
+    assert_eq(values[0], 11)?
+    assert_eq(values[1], 12)?
+    assert_eq(values[2], 13)?
+}

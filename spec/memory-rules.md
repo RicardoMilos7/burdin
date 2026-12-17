@@ -234,11 +234,17 @@ reference binding in the arm's block, used only to copy out primitive scalars di
 borrow ends after the final such copy statement completes, not between copies, and does not affect sibling arms.
 Loans from outside the arm or its pattern, references used in other expressions or in nested blocks, and captured
 or exported views keep the ordinary rules.
+Inside a loop, a Bool initializer block with one new, immutable shared reference and a closed built-in read as
+its tail can end that reference's loan at the closing brace. This applies to a direct shared borrow or a shared
+receiver view obtained via `getter(index).unwrap()` with a single checked receiver origin. Only the new loan held
+solely by that block-local binding ends. The surrounding collection iteration, earlier loans, mutable loans,
+and any potentially exported, captured, or task-pinned views keep their ordinary lifetimes.
 Tests: `m06_conventions/unit/src/borrow_ends_at_last_use`, `m06_conventions/unit/src/temporary_lookup`,
 `m06_conventions/option_lookup_loan`, `m06_conventions/unit/src/temporary_if_condition`,
 `m06_conventions/temporary_if_condition_conflicts`, `m06_conventions/unit/src/match_arm_scalar_loans`,
 `m06_conventions/match_arm_scalar_loan_conflicts`,
-`m06_conventions/unit/src/shared_map_lookup`, `m06_conventions/shared_map_lookup_conflicts`.
+`m06_conventions/unit/src/shared_map_lookup`, `m06_conventions/shared_map_lookup_conflicts`,
+`m06_conventions/unit/src/loop_bool_block_loan`, `m06_conventions/loop_bool_block_loan_conflicts`.
 
 **RF3 Conflicts.** While a shared borrow of `P` is live, an overlapping place may not be assigned, moved, borrowed with `&mut`,
 or passed as `mut`. While a mutable borrow of `P` is live, an overlapping place may not be read, assigned, borrowed, or moved

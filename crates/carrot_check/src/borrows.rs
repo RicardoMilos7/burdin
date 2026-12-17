@@ -403,6 +403,7 @@ impl<'a> Checker<'a> {
                 }
                 self.attach_holders(pat, init, start);
                 if else_block.is_none() {
+                    self.end_loop_bool_local_loan(pat, init, start);
                     self.mark_shared_map_lookup(pat, init, start);
                 }
             }
@@ -875,6 +876,101 @@ impl<'a> Checker<'a> {
             K::Unary(_, arg) => scalar(&arg.ty) && read(arg),
             _ => false,
         }
+    }
+
+    /// A nested Bool initializer can finish a shared lexical loan even though every statement in
+    /// the loop has the same top-level index. Keep this a closed read, not general scope-based liveness.
+    fn end_loop_bool_local_loan(&mut self, dest: &Pat, init: &tir::Expr, start: usize) {
+        use tir::ExprKind as K;
+        if self.loop_depth == 0
+            || self.in_while_condition
+            || init.ty != Ty::Bool
+            || !matches!(dest, Pat::Binding(_, BindMode::Copy))
+        {
+            return;
+        }
+        let K::Block(block) = &init.kind else { return };
+        // A source block closes at its own right brace, not a synthesized match or temporary wrapper.
+        if block.close.file != init.span.file
+            || block.close.hi != init.span.hi
+            || block.close.hi.saturating_sub(block.close.lo) != 1
+        {
+            return;
+        }
+        let [tir::Stmt::Let(Pat::Binding(holder, BindMode::Copy), binding, None)] = block.stmts.as_slice() else {
+            return;
+        };
+        let local = &self.locals[holder.0];
+        if local.mutable
+            || local.kind != tir::LocalKind::Owned
+            || binding.ty != local.ty
+            || !matches!(&local.ty, Ty::Ref { mutable: false, inner } if !inner.is_second_class())
+            || !block.tail.as_ref().is_some_and(|tail| tail.ty == Ty::Bool && self.closed_condition_read(tail))
+        {
+            return;
+        }
+        let Some(place) = self.loop_bool_view_source(binding) else { return };
+        let Some((root, path, _)) = tir::place::tir_place(place) else { return };
+        let Some(fresh) = self.loans.get(start..) else { return };
+        let mut exact = fresh.iter().enumerate().filter(|(_, loan)| {
+            !loan.mutable
+                && !loan.pinned
+                && loan.span == place.span
+                && loan.root == root
+                && loan.path == path
+                && loan.holders.as_slice() == [*holder]
+        });
+        // The block and its non-dropping tail are done. Leave outer, unrelated, ambiguous, task,
+        // and multiply-held loans alone; no other loop borrower changes its statement index.
+        if let Some((index, _)) = exact.next()
+            && exact.next().is_none()
+        {
+            self.loans.remove(start + index);
+        }
+    }
+
+    /// The precise source of an ordinary shared view or a receiver view from `getter(index).unwrap()`.
+    /// Use the checked signature (RF5), not the callee body: a caller's cached checks depend only on
+    /// the callee's signature and return-origin summary. The recognized Option unwrap cannot capture
+    /// or extend the view. No opaque use of the named reference is allowed in the Bool tail.
+    fn loop_bool_view_source<'e>(&self, value: &'e tir::Expr) -> Option<&'e tir::Expr> {
+        use tir::ExprKind as K;
+        if let K::Ref { place, mutable: false } = &value.kind {
+            return self.closed_condition_read(place).then_some(place.as_ref());
+        }
+        let K::Call(unwrap, args, _) = &value.kind else { return None };
+        let [lookup, caller] = args.as_slice() else { return None };
+        if caller.ty != Ty::Str
+            || !matches!(caller.kind, K::Str(_) | K::Local(_))
+            || self.env.defs.option_payload(&lookup.ty) != Some(&value.ty)
+            || self.env.defs.needs_drop(&lookup.ty)
+            || !self
+                .env
+                .functions
+                .get(unwrap.0)
+                .is_some_and(|f| f.name.starts_with("std.option.ext.Option<T>.unwrap<") && f.name.ends_with('>'))
+        {
+            return None;
+        }
+        let K::Call(getter, args, _) = &lookup.kind else { return None };
+        let [receiver, index] = args.as_slice() else { return None };
+        let sig = self.env.sigs.get(getter.0)?;
+        let [self_param, index_param] = sig.params.as_slice() else { return None };
+        if !sig.has_self
+            || sig.ret != lookup.ty
+            || sig.ret_through
+            || sig.ret_origins.as_slice() != [0]
+            || self_param.own
+            || self_param.exclusive
+            || index_param.exclusive
+            || receiver.ty.is_second_class()
+            || !matches!(index.ty, Ty::Int(_))
+            || !self.closed_condition_read(receiver)
+            || !self.closed_condition_read(index)
+        {
+            return None;
+        }
+        Some(receiver)
     }
 
     /// Ends temporaries created after a proven evaluation boundary, preserving any holders and scoped-task loans.
