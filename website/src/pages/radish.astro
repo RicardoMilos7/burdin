@@ -6,6 +6,7 @@ const description = 'Radish is the Elm-style, GPU-capable desktop UI framework b
 const captures = [
     { file: 'tasks', group: 'apps', doc: 'testing', title: 'Persisted tasks', alt: 'A Radish task list with one completed task, two unchecked tasks, and an Add task button.' },
     { file: 'form', group: 'apps', doc: 'forms', title: 'Form validation', alt: 'A Radish profile form with the display name Alex, a Ready to save message, and a Save profile button.' },
+    { file: 'navigation', group: 'apps', doc: '#navigate-between-screens', title: 'Navigate back to a draft', alt: 'Field Library shows the French Breakfast seed packet after returning from a preview, with the planting note preserved and Preview note focused.' },
     { file: 'browser', group: 'apps', doc: 'testing', title: 'Async file browser', alt: 'A Radish file browser showing notes.txt and todo.txt, loaded on a background task.' },
     { file: 'delivery-date', group: 'controls', doc: 'forms', title: 'Keyboard calendar', alt: 'Radish date dialog for December 2026. Early dates are disabled, and the focused delivery date is outlined.' },
     { file: 'harvest-sync', group: 'projects', doc: 'full-stack', title: 'Harvest Sync · HTTP and SQLite', alt: 'Harvest Sync rendered by Radish after recording three tasks through the local HTTP service and completing one.' },
@@ -18,7 +19,7 @@ const captures = [
     { file: 'chart', group: 'apps', doc: 'rendering', title: 'Chart canvas', alt: 'Four light red bars at different heights, rendered on a dark radish-colored canvas.' },
 ];
 const captureGroups = [
-    { id: 'apps', label: '01', title: 'Everyday screens', summary: 'Forms, saved tasks, async loading and custom charts.' },
+    { id: 'apps', label: '01', title: 'Everyday screens', summary: 'Forms, screen history, saved tasks, async loading and charts.' },
     { id: 'controls', label: '02', title: 'Controls in motion', summary: 'An editable calendar, anchored panels, Undo and 100,000-row reordering.' },
     { id: 'projects', label: '03', title: 'Larger apps and tooling', summary: 'Independent child views, protected drafts, a local inspector and a real service.' },
 ];
@@ -92,7 +93,7 @@ const guides = [
                             <figure>
                                 <img src={base + 'radish/' + capture.file + '.png'} width="900" height="532" alt={capture.alt} loading="lazy" decoding="async" />
                                 <figcaption>
-                                    <a href={base + 'radish/docs/' + capture.doc + '/'}>{capture.title} <span aria-hidden="true">↗</span></a>
+                                    <a href={base + 'radish/docs/' + (capture.doc.startsWith('#') ? capture.doc : capture.doc + '/')}>{capture.title} <span aria-hidden="true">↗</span></a>
                                 </figcaption>
                             </figure>
                         ))}

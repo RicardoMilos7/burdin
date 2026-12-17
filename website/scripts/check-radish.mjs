@@ -16,7 +16,10 @@ assert.match(carrot, /Explore Radish, the desktop UI framework/);
 for (const group of ['apps', 'controls', 'projects']) {
     assert.ok(html.includes(`id="gallery-${group}"`), `missing Radish screenshot group: ${group}`);
 }
-const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'filters', 'reorder', 'dual-search', 'inspector', 'unsaved-note', 'undo-notice'];
+assert.ok(html.includes('/radish/docs/#navigate-between-screens'), 'missing navigation guide link');
+const start = readFileSync(new URL('../dist/radish/docs/index.html', import.meta.url), 'utf8');
+assert.ok(start.includes('id="navigate-between-screens"'), 'missing navigation guide section');
+const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'filters', 'reorder', 'navigation', 'dual-search', 'inspector', 'unsaved-note', 'undo-notice'];
 for (const name of captures) {
     assert.ok(html.includes('/radish/' + name + '.png'));
     const bytes = readFileSync(new URL('../dist/radish/' + name + '.png', import.meta.url));
