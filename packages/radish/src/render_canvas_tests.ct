@@ -86,3 +86,47 @@ test "picture replay preserves sprite identities and image fit clips outside the
     assert_eq(result.get_pixel(39, 14).unwrap(), Rgba.white())?
     assert_eq(result.get_pixel(39, 15).unwrap(), Rgba.transparent())?
 }
+
+priv use app.App
+priv use driver.Driver
+priv use tree.Element
+
+priv struct Palette {
+    selected: i32,
+}
+
+Palette : App<i32> {
+    fn view(&self): Element<i32> {
+        let badge = Badge { label: "Teal".to_string() }
+        custom<Badge, i32>(badge, Limits.new(0.0, 0.0, 8.0, 4.0)).key("teal")
+    }
+    fn update(&mut self, value: i32) {
+        self.selected = value
+    }
+}
+
+test "custom activation matches stored layout, accessible state and a full RGBA fixture" {
+    let mut driver = Driver<Palette, i32>.new(Palette { selected: 0 }, 8.0, 4.0)
+    driver.renderer.theme.background = 0
+    assert(driver.click("teal"))?
+    assert_eq(driver.program.model.selected, 7)?
+    let layout = driver.layout_snapshot()
+    let semantics = driver.semantics_snapshot()
+    assert_snapshot(layout.trim(), @r#"1:1 Custom "teal" [0,0,8,4] clip [0,0,8,4]"#, display: true)
+    assert_snapshot(
+        semantics.trim(),
+        @r#"1:1 Group "Teal" value="" enabled=true focused=true checked=None"#,
+        display: true,
+    )
+    let rows = ["........", ".TTTTTT.", ".TTTTTT.", "........"]
+    let mut reference = Image.filled(8, 4, Rgba.transparent()).unwrap()
+    for y in 0..rows.len() {
+        let row = rows[y].as_bytes()
+        for x in 0..row.len() {
+            if row[x] == 84 {
+                reference.set_pixel(x as u32, y as u32, Rgba.rgb(17, 170, 255))
+            }
+        }
+    }
+    assert(driver.matches(&reference, 1))?
+}
