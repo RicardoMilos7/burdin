@@ -365,7 +365,7 @@ test "password rendering never paints a raw input or leaks it through accessibil
     let first = renderer.image().unwrap()
     renderer.paint(&b, 120, 40, 1.0)
     assert(compare_images(&first, &renderer.image().unwrap(), 0).matches())?
-    assert_eq(accessibility(&a).nodes[0].value.as_str(), "•••")?
+    assert(accessibility(&a).nodes[0].value.is_empty())?
 }
 
 test "recycled frames clear all state and consumed layers retain immutable pixels" {
