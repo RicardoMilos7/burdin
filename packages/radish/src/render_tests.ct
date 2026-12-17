@@ -563,3 +563,16 @@ test "retained damage matches a fresh compositing pass through fractional motion
         }
     }
 }
+
+test "atlas metrics agree with shaped paint at two scales without rasterizing during measurement" {
+    let mut atlas = TextAtlas.new()
+    let (width, height) = atlas.metrics("Open", 16.0)
+    assert_eq(width, 40.0)?
+    assert(height >= 16.0)?
+    assert_eq(atlas.glyphs(), 0)?
+    let mut frame = DisplayList.new(100, 50, 0)
+    frame.scale(2.0)
+    let (physical, tall) = atlas.metrics("Open", 32.0)
+    assert(tall >= 32.0)?
+    assert_eq(atlas.text(&mut frame, "Open", 0.0, 16.0, 16.0, 0xffffffff), physical / 2.0)?
+}

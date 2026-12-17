@@ -180,6 +180,26 @@ TextAtlas {
         i
     }
 
+    /// Measure one line using the same cached font and shaping as painting. Both values use
+    /// the units of the requested size. Fallback glyphs can increase the nominal line height.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut atlas = ui.TextAtlas.new()
+    /// let (width, height) = atlas.metrics("Open", 16.0)
+    /// assert_eq(width, 40.0)
+    /// assert(height >= 16.0)
+    /// assert_eq(atlas.glyphs(), 0)
+    /// ```
+    fn metrics(&mut self, text: str, size: f64): (f64, f64) {
+        let pixels = if size.is_finite() { size.clamp(1.0, 512.0) } else { 16.0 }
+        let face = self.face(pixels)
+        let shaped = self.faces[face].runs.shape(text)
+        let run = shaped.get()
+        let height = self.faces[face].runs.font().line_height().max(pixels).max(run.ascent + run.descent)
+        (run.width, height)
+    }
+
     priv fn lookup(&mut self, face: usize, glyph: u32): Slot {
         let key = ((face as u64) << 32) | (glyph as u64)
         if let Option.Some(cached) = self.slots.get(&key) {
