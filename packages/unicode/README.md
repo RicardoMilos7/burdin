@@ -1,7 +1,7 @@
 # unicode
 
 Use `use unicode` to navigate UTF-8 by grapheme, measure terminal columns or determine paragraph direction.
-See the [guide](../../website/src/content/docs/guide/unicode.md) and [rules](../../spec/unicode.md).
+See the [guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/guide/unicode.md) and [rules](https://github.com/RicardoMilos7/carrot/blob/main/spec/unicode.md).
 
 The checked-in tables use Unicode 15.1.0. No build step or runtime downloads are needed. To regenerate from
 [the UCD distribution](https://www.unicode.org/Public/15.1.0/ucd/), unpack UCD.zip and run from the repository root:
@@ -14,7 +14,7 @@ carrot run tests/s3_unicode/vectors
 
 The generator accepts the corresponding Debian unicode-data tree too. The conformance fixture checks every
 GraphemeBreakTest.txt boundary and cursor step. Derived data and vectors are covered by the
-[Unicode license](LICENSE-UNICODE.txt).
+[Unicode license](https://github.com/RicardoMilos7/carrot/blob/main/packages/unicode/LICENSE-UNICODE.txt).
 
 The same fixture also checks the complete WordBreakTest.txt, SentenceBreakTest.txt and LineBreakTest.txt sets,
 including ordered byte offsets for punctuation, numbers, hard breaks and combining sequences.
@@ -25,7 +25,7 @@ do not depend on a locale. These functions can change byte lengths, unlike a cur
 
 `carrot run tests/s3_unicode/bidi` checks all BidiCharacterTest.txt rows and all requested directions in BidiTest.txt
 against the resolved levels and L2 permutation. The generator stores test data column-wise by input length before
-zlib compression; only the test program depends on `compress`. See [the bidi rules](../../spec/unicode.md#uni6-bidirectional-layout).
+zlib compression; only the test program depends on `compress`. See [the bidi rules](https://github.com/RicardoMilos7/carrot/blob/main/spec/unicode.md#uni6-bidirectional-layout).
 
 For default collation, also obtain `allkeys.txt` and `CollationTest.zip` from the
 [matching UCA release](https://www.unicode.org/Public/UCA/15.1.0/). Keep the ZIP compressed:

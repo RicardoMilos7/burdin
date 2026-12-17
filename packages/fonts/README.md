@@ -1,7 +1,7 @@
 # fonts
 
-See the [guide](../../website/src/content/docs/guide/fonts.md), [API](../../docs/packages/fonts.md) and
-[coordinate conventions](../../spec/fonts.md). The package depends on the official `unicode` package.
+See the [guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/guide/fonts.md), [API](https://github.com/RicardoMilos7/carrot/blob/main/docs/packages/fonts.md) and
+[coordinate conventions](https://github.com/RicardoMilos7/carrot/blob/main/spec/fonts.md). The package depends on the official `unicode` package.
 
 `Font.fallback` embeds Carrot Mono, a compact set of grayscale masks derived from DejaVu Sans Mono and DejaVu
 Sans 2.37. The checked-in data needs no build dependencies. A maintainer can regenerate it with Pillow 13
@@ -12,7 +12,7 @@ python3 packages/fonts/generate_fallback.py /path/to/DejaVuSansMono.ttf
 carrot test packages/fonts
 ```
 
-See [LICENSE-DEJAVU.txt](LICENSE-DEJAVU.txt) for the font license and required notice.
+See [LICENSE-DEJAVU.txt](https://github.com/RicardoMilos7/carrot/blob/main/packages/fonts/LICENSE-DEJAVU.txt) for the font license and required notice.
 
 ## Native fonts
 
@@ -32,7 +32,7 @@ CARROT_FONTS_REQUIRE_NATIVE=1 carrot run tests/s3_fonts/vectors
 
 The test fonts are not bundled in applications. Reproduce the TrueType subsets and original CFF fixture with
 `python3 tests/s3_fonts/vectors/generate.py /path/to/noto` and FontTools 4.61. See
-[the fixture notice](../../tests/s3_fonts/vectors/LICENSE-NOTO.txt) for the exact font versions and license.
+[the fixture notice](https://github.com/RicardoMilos7/carrot/blob/main/tests/s3_fonts/vectors/LICENSE-NOTO.txt) for the exact font versions and license.
 
 For a warm-cache CPU microbenchmark run `carrot run --release packages/fonts/benchmarks/cache.ct`. It compares
 the same positioned line with and without a per-font `GlyphCache`; it does not measure text layout or GPU uploads.

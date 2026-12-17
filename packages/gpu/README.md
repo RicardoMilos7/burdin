@@ -85,9 +85,9 @@ arguments for the following pass in the same submission. The
 [headless example](examples/headless.ct) compares a direct triangle with
 two GPU-generated draws without a CPU round trip between passes.
 
-See the [guide](../../website/src/content/docs/guide/gpu.md),
-[API rules](../../spec/gpu.md), [backend matrix](../../spec/gpu-backends.md),
-[provider licenses](native/README.md) and [full example](examples/headless.ct).
+See the [guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/guide/gpu.md),
+[API rules](https://github.com/RicardoMilos7/carrot/blob/main/spec/gpu.md), [backend matrix](https://github.com/RicardoMilos7/carrot/blob/main/spec/gpu-backends.md),
+[provider licenses](https://github.com/RicardoMilos7/carrot/blob/main/packages/gpu/native/README.md) and [full example](https://github.com/RicardoMilos7/carrot/blob/main/packages/gpu/examples/headless.ct).
 
 ## Measure batching and atlas uploads
 
