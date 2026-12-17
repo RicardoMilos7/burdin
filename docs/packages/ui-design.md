@@ -90,3 +90,21 @@ it is not a desktop input-to-present latency or GPU measurement.
 
 Repeat with
 `carrot bench packages/radish software_300_tiles --release --sample-count 10 --warmup 150 --sample-time 100`.
+
+### GPU batching and atlas uploads
+
+On Linux with Mesa llvmpipe/lavapipe (LLVM 19.1.7), the release-mode
+`packages/gpu/benchmarks/quad_batch.ct` probe recorded these medians from nine
+alternating paired samples. Each pair checked equivalent output, waited for
+queue completion, and used a warm provider.
+
+| API-path comparison | Vulkan | GL |
+| --- | ---: | ---: |
+| 4 frames × 64 rounded quads, individual submits → one batch per frame | 309.9 → 6.1 ms | 218.8 → 6.2 ms |
+| 16 atlas updates, 512×512 transfers → dirty 16×16 regions | 4.74 → 1.15 ms | 22.91 → 0.19 ms |
+
+These tests isolate submission and upload overhead on software GPU adapters.
+They are not ratios for an entire Radish application and do not predict
+hardware frame rates. Run either path with
+`carrot run packages/gpu/benchmarks/quad_batch.ct --release -- Vulkan`
+or replace `Vulkan` with `GL` on a compatible machine.
