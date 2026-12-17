@@ -30,6 +30,7 @@ interface App<M> {
 struct Timer<M> {
     id: usize,
     key: Option<String>,
+    priv scope: String,
     due: u64,
     period: u64,
     message: M,
@@ -51,6 +52,7 @@ interface Source<M> {
 struct Subscription<M> {
     id: usize,
     key: Option<String>,
+    priv scope: String,
     once: bool,
     source: any Source<M>,
 }
@@ -60,24 +62,81 @@ priv enum Operation<M> {
     Request(Option<String>, FnOnce(): any Source<M>),
     CancelTimer(String),
     CancelTask(String),
+    CancelScope,
+}
+
+// A scope is a path of length-prefixed UTF-8 components. Keeping the key
+// separate means no spelling of a root key can collide with a mapped key.
+// An empty path is reserved for direct Program calls and unscoped effects.
+priv fn child_path(name: str, nested: str): String {
+    let size = name.len()
+    let mut result = String.from("{size}:{name}")
+    result.push_str(nested)
+    result
+}
+
+priv struct Scoped<M> {
+    scope: String,
+    action: Operation<M>,
+}
+
+// This wrapper and its mapper stay on the UI thread. Only the original
+// command crosses the task boundary, so the parent type needn't be Send.
+priv struct MappedSource<M, N> {
+    source: any Source<M>,
+    route: Shared<Fn(M): N>,
+}
+
+MappedSource<M, N> : Source<N> {
+    fn poll(&mut self): Poll<N> {
+        match self.source.poll() {
+            Poll.Ready(value) => {
+                let lift = self.route.get()
+                Poll.Ready(lift(value))
+            }
+            Poll.Pending => Poll.Pending,
+            Poll.Closed => Poll.Closed,
+        }
+    }
+}
+
+priv fn mapped_source<M, N>(source: any Source<M>, route: Shared<Fn(M): N>): any Source<N> {
+    MappedSource<M, N> { source, route }
+}
+
+priv fn map_action<M, N>(action: Operation<M>, route: &Shared<Fn(M): N>): Operation<N> {
+    match action {
+        Operation.Schedule(key, delay, period, message) => {
+            let lift = route.get()
+            Operation.Schedule(key, delay, period, lift(message))
+        }
+        Operation.Request(key, launch) => {
+            let owner = (*route).clone()
+            let start: FnOnce(): any Source<N> = || mapped_source(launch(), owner)
+            Operation.Request(key, start)
+        }
+        Operation.CancelTimer(key) => Operation.CancelTimer(key),
+        Operation.CancelTask(key) => Operation.CancelTask(key),
+        Operation.CancelScope => Operation.CancelScope,
+    }
 }
 
 /// A typed description of work for the program, not a second update loop.
 /// Constructing an effect never starts a worker. Batches install in order;
 /// messages return later through the same bounded frame and clock as input.
 struct Effect<M> {
-    priv operations: List<Operation<M>>,
+    priv operations: List<Scoped<M>>,
 }
 
 Effect<M> {
     /// No pending work. The empty representation does not allocate.
     fn none(): Effect<M> {
-        Effect<M> { operations: List<Operation<M>>.new() }
+        Effect<M> { operations: List<Scoped<M>>.new() }
     }
 
     priv fn one(operation: Operation<M>): Effect<M> {
         let mut effect = Effect<M>.none()
-        effect.operations.push(operation)
+        effect.operations.push(Scoped<M> { scope: String.new(), action: operation })
         effect
     }
 
@@ -87,6 +146,44 @@ Effect<M> {
         for item in List<Effect<M>>.from<N>(items).into_iter() {
             effect.operations.append(item.operations)
         }
+        effect
+    }
+
+    /// Lift child work into its parent's message type. Use a stable scope per
+    /// instance for every batch, including cancellations. Tasks start only on
+    /// submission. The mapper receives replies on the UI thread, not on workers.
+    ///
+    /// ```
+    /// # use radish.Effect
+    /// let child = Effect<i32>.debounce("filter", 100, 1)
+    /// let parent = child.map<String>("left", |n| "Left {n}".to_string())
+    /// ```
+    fn map<N>(self, scope: str, lift: Fn(M): N): Effect<N> {
+        if self.operations.is_empty() {
+            return Effect<N>.none()
+        }
+        let route = Shared.new(lift)
+        let mut items = List<Scoped<N>>.with_capacity(self.operations.len())
+        for item in self.operations.into_iter() {
+            items.push(Scoped<N> {
+                scope: child_path(scope, item.scope.as_str()),
+                action: map_action(item.action, &route),
+            })
+        }
+        Effect<N> { operations: items }
+    }
+
+    /// Return this when removing a child. Drops delivery of all of its pending
+    /// work, including anonymous timers, commands and nested child scopes.
+    /// Future work can reuse the same scope. This doesn't forcibly stop tasks.
+    ///
+    /// ```
+    /// # use radish.Effect
+    /// let cleanup = Effect<i32>.cancel_scope("left")
+    /// ```
+    fn cancel_scope(scope: str): Effect<M> {
+        let mut effect = Effect<M>.none()
+        effect.operations.push(Scoped<M> { scope: child_path(scope, ""), action: Operation.CancelScope })
         effect
     }
 
@@ -215,71 +312,101 @@ where
     /// Install a description immediately. No reply is delivered until the
     /// regular clock or frame pump runs. Useful for host-initiated work.
     fn submit(&mut self, effect: Effect<M>) {
-        for operation in effect.operations.into_iter() {
-            match operation {
+        for item in effect.operations.into_iter() {
+            match item.action {
                 Operation.Schedule(key, delay, period, message) => {
-                    let _ = self.schedule(delay, period, message, key)
+                    let _ = self.schedule(delay, period, message, key, item.scope)
                 }
                 Operation.Request(key, launch) => {
                     if key.is_some() {
-                        self.cancel_task(&key)
+                        self.cancel_task(&key, item.scope.as_str())
                     }
-                    let _ = self.attach(launch(), key, true)
+                    let _ = self.attach(launch(), key, true, item.scope)
                 }
-                Operation.CancelTimer(key) => { self.cancel_timer(&Option.Some(key)) }
-                Operation.CancelTask(key) => { self.cancel_task(&Option.Some(key)) }
+                Operation.CancelTimer(key) => { self.cancel_timer(&Option.Some(key), item.scope.as_str()) }
+                Operation.CancelTask(key) => { self.cancel_task(&Option.Some(key), item.scope.as_str()) }
+                Operation.CancelScope => { self.discard_scope(item.scope.as_str()) }
             }
         }
     }
 
-    priv fn cancel_timer(&mut self, key: &Option<String>) {
+    // Compact in token order. Cancellation from inside update may remove
+    // many siblings of the triggering item; the pump resumes by ascending ID.
+    priv fn discard_scope(&mut self, path: str) {
+        let mut kept: usize = 0
         for i in 0..self.timers.len() {
-            if self.timers[i].key == *key {
+            let remove = self.timers[i].scope.as_str().starts_with(path)
+            if !remove {
+                if i != kept {
+                    self.timers.swap(kept, i)
+                }
+                kept += 1
+            }
+        }
+        self.timers.truncate(kept)
+        kept = 0
+        for i in 0..self.subscriptions.len() {
+            let remove = self.subscriptions[i].scope.as_str().starts_with(path)
+            if !remove {
+                if i != kept {
+                    self.subscriptions.swap(kept, i)
+                }
+                kept += 1
+            }
+        }
+        self.subscriptions.truncate(kept)
+    }
+
+    priv fn cancel_timer(&mut self, key: &Option<String>, scope: str) {
+        for i in 0..self.timers.len() {
+            let same = self.timers[i].key == *key && self.timers[i].scope.as_str() == scope
+            if same {
                 let _ = self.timers.remove(i)
                 return
             }
         }
     }
 
-    priv fn cancel_task(&mut self, key: &Option<String>) {
+    priv fn cancel_task(&mut self, key: &Option<String>, scope: str) {
         for i in 0..self.subscriptions.len() {
-            if self.subscriptions[i].key == *key {
+            let same = self.subscriptions[i].key == *key && self.subscriptions[i].scope.as_str() == scope
+            if same {
                 let _ = self.subscriptions.remove(i)
                 return
             }
         }
     }
 
-    priv fn schedule(&mut self, delay: u64, period: u64, message: M, key: Option<String>): usize {
+    priv fn schedule(&mut self, delay: u64, period: u64, message: M, key: Option<String>, scope: String): usize {
         if key.is_some() {
-            self.cancel_timer(&key)
+            self.cancel_timer(&key, scope.as_str())
         }
         let id = self.next_token
         self.next_token += 1
-        self.timers.push(Timer<M> { id, key, due: self.tree.now_ms.saturating_add(delay), period, message })
+        self.timers.push(Timer<M> { id, key, scope, due: self.tree.now_ms.saturating_add(delay), period, message })
         id
     }
 
     /// Post a one-shot message after the requested interval.
     fn after(&mut self, milliseconds: u64, message: M): usize {
-        self.schedule(milliseconds, 0, message, Option.None)
+        self.schedule(milliseconds, 0, message, Option.None, String.new())
     }
 
     /// Schedule a periodic message. Slow frames coalesce missed ticks without changing phase.
     fn every(&mut self, milliseconds: u64, message: M): usize {
         let period = if milliseconds == 0 { 1 as u64 } else { milliseconds }
-        self.schedule(period, period, message, Option.None)
+        self.schedule(period, period, message, Option.None, String.new())
     }
 
     /// Subscribe to a stream. Closed streams release their resources during polling.
     fn listen(&mut self, source: any Source<M>): usize {
-        self.attach(source, Option.None, false)
+        self.attach(source, Option.None, false, String.new())
     }
 
-    priv fn attach(&mut self, source: any Source<M>, key: Option<String>, once: bool): usize {
+    priv fn attach(&mut self, source: any Source<M>, key: Option<String>, once: bool, scope: String): usize {
         let id = self.next_token
         self.next_token += 1
-        self.subscriptions.push(Subscription<M> { id, key, once, source })
+        self.subscriptions.push(Subscription<M> { id, key, scope, once, source })
         id
     }
 
@@ -492,7 +619,7 @@ where
     /// Start a command on a task; its single reply is delivered by the next frame poll.
     /// Cancelling suppresses delivery; it does not forcibly interrupt user code.
     fn perform<F: FnOnce(): M + Send>(&mut self, command: F): usize {
-        self.attach(start_command<M, F>(command), Option.None, true)
+        self.attach(start_command<M, F>(command), Option.None, true, String.new())
     }
 }
 

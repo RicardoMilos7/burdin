@@ -117,6 +117,64 @@ query. Clearing the field cancels both the timer and the reply. Task and timer
 keys are independent. Cancelling a task doesn't roll back its side effects or
 forcibly stop a worker already running.
 
+### Give each child its own work
+
+Map a child's initial and update effects with a stable instance name and a
+message constructor, for example `child.init_effect().map<Msg>("left", Msg.Left)`.
+Two instances can now both use a timer called `"save"` without replacing one
+another. This headless example closes the left side before the timers fire.
+
+```carrot
+use radish.{App, Effect, Element, Program, text}
+
+enum Msg : Clone {
+    Left(i32),
+    Right(i32),
+    CloseLeft,
+}
+
+struct Parent {
+    total: i32,
+}
+
+Parent : App<Msg> {
+    fn view(&self): Element<Msg> {
+        text<Msg>("Changes: {self.total}")
+    }
+
+    fn init_effect(&mut self): Effect<Msg> {
+        Effect<Msg>.batch([
+            Effect<i32>.debounce("save", 10, 1).map<Msg>("left", Msg.Left),
+            Effect<i32>.debounce("save", 10, 2).map<Msg>("right", Msg.Right),
+        ])
+    }
+
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Left(n) => { self.total += n }
+            Msg.Right(n) => { self.total += n }
+            Msg.CloseLeft => return Effect<Msg>.cancel_scope("left"),
+        }
+        Effect<Msg>.none()
+    }
+}
+
+fn main() {
+    let mut p = Program<Parent, Msg>.new(Parent { total: 0 }, 240.0, 80.0)
+    p.send(Msg.CloseLeft)
+    p.advance(10)
+    assert_eq(p.model.total, 2)
+}
+```
+
+When removing an instance, **return `Effect.cancel_scope` in the same update**.
+Removing a view alone doesn't cancel work. Cancellation also covers anonymous
+commands, one-shot timers and nested scopes, but leaves siblings and new work
+submitted later untouched. If the child stays mounted, map its normal
+`cancel_task` or `cancel_timer` effect with the same instance name to stop
+only the chosen key. Use the model's stable ID, not its position in a list.
+The original task runs on its worker; only the UI thread wraps its reply.
+
 ## Drawing and testing
 
 Use logical pixels for layout and input; the desktop host reports its scale for
