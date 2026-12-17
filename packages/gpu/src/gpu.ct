@@ -664,3 +664,32 @@ test "enumerated adapters retain instance and report real backend" {
         }
     }
 }
+
+test "resource, pipeline and draw validation point to the caller rather than the wrapper" {
+    if let Result.Ok(mut device) = Device.open() {
+        match device.render_target(0, 8) {
+            Result.Err(err) => assert(err.message.contains("gpu.ct:"))?,
+            Result.Ok(_) => assert(false)?,
+        }
+        let shader = device.shader("@compute @workgroup_size(1) fn main() {{ return; }}")?
+        match device.compute_pipeline(&shader, "") {
+            Result.Err(err) => assert(err.message.contains("gpu.ct:"))?,
+            Result.Ok(_) => assert(false)?,
+        }
+        let target = device.render_target(8, 8)?
+        let mut pass = device.command_encoder()?.begin_render(&target)?
+        match pass.draw(3) {
+            Result.Err(err) => assert(err.message.contains("gpu.ct:"))?,
+            Result.Ok(_) => assert(false)?,
+        }
+        drop(pass.end()?)
+        let batch = QuadBatch.new()
+        match device.append_batch(&target, &batch, &target) {
+            Result.Err(err) => {
+                assert_eq(err.operation.as_str(), "Device.append_batch")?
+                assert(err.message.contains("gpu.ct:"))?
+            }
+            Result.Ok(_) => assert(false)?,
+        }
+    }
+}

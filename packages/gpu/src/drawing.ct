@@ -129,6 +129,7 @@ Device {
         unsafe { ffi.cgp_id(self.handle.ptr) }
     }
 
+    #[track_caller]
     priv fn allocate_texture(&self, width: u32, height: u32, format: TextureFormat, kind: u32): Result<
         Texture,
         GpuError,
@@ -180,7 +181,10 @@ Device {
     /// ```
     #[track_caller]
     fn rgba_texture(&self, width: u32, height: u32, bytes: [u8]): Result<Texture, GpuError> {
-        if width == 0 || height == 0 || bytes.len() % 4 != 0 || bytes.len() / 4 != width as usize * height as usize {
+        if width == 0
+            || height == 0
+            || bytes.len() % 4 != 0
+            || (bytes.len() / 4) as u64 != width as u64 * height as u64 {
             return Result.Err(invalid("Device.rgba_texture", "expected four RGBA bytes per pixel"))
         }
         let tex = self.allocate_texture(width, height, TextureFormat.Rgba8Unorm, 1)?
@@ -457,7 +461,7 @@ Device {
                 if clear { 1 } else { 0 },
             )
         }
-        checked(status, "Device.draw_batch")
+        checked(status, if clear { "Device.draw_batch" } else { "Device.append_batch" })
     }
 
     /// Clear then draw the entire batch in one GPU draw. Supply a 1x1 white image for a solid-only batch.
@@ -475,6 +479,7 @@ Device {
     ///     }
     /// }
     /// ```
+    #[track_caller]
     fn draw_batch(&mut self, target: &Texture, batch: &QuadBatch, atlas: &Texture, background: u32): Result<
         (),
         GpuError,

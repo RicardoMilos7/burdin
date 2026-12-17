@@ -266,6 +266,7 @@ Device {
         Result.Ok(PipelineLayout { handle: owner })
     }
 
+    #[track_caller]
     priv unsafe fn compute(&self, shader: &ShaderModule, entry: str, layout: CPtr<CVoid>): Result<
         ComputePipeline,
         GpuError,
@@ -305,6 +306,7 @@ Device {
     ///     let _ = device.compute_pipeline_with_layout(shader, layout)
     /// }
     /// ```
+    #[track_caller]
     fn compute_pipeline_with_layout(&self, shader: &ShaderModule, layout: &PipelineLayout, entry: str = "main"): Result<
         ComputePipeline,
         GpuError,

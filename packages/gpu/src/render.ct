@@ -298,6 +298,7 @@ RenderConfig {
 }
 
 Device {
+    #[track_caller]
     priv unsafe fn graphics(&self, shader: &ShaderModule, config: &RenderConfig, layout: CPtr<CVoid>): Result<
         RenderPipeline,
         GpuError,
@@ -510,6 +511,7 @@ RenderPass {
     ///     let _ = pass.set_index_buffer(data, kind)
     /// }
     /// ```
+    #[track_caller]
     fn set_index_buffer(&mut self, buffer: &Buffer, format: IndexFormat, offset: u64 = 0, size: u64 = 0): Result<
         (),
         GpuError,
@@ -586,6 +588,7 @@ RenderPass {
     ///     let _ = pass.draw(3)
     /// }
     /// ```
+    #[track_caller]
     fn draw(&mut self, vertices: u32, instances: u32 = 1, first_vertex: u32 = 0, first_instance: u32 = 0): Result<
         (),
         GpuError,
