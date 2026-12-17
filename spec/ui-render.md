@@ -37,8 +37,12 @@ The high-contrast palette disables automatic elevation.
 
 **RD4. Text.** The `fonts` package shapes complete lines into positioned runs.
 The recorder retains fractional glyph origins, advances and baselines; it does
-not infer a character count from a glyph index. Horizontal placement, including the
-current translation and scale, selects one of four quarter-pixel coverage masks.
+not infer a character count from a glyph index. For nearest sampling only,
+a glyph baseline within 1e-9 of an exact physical half-pixel uses the earlier
+row. This prevents scale roundoff from shifting individual glyph masks between
+software and GPU; it does not change layout, advances or non-tied baselines.
+Horizontal placement, including the current translation and scale, selects
+one of four quarter-pixel coverage masks.
 Only phases actually used enter the atlas. Fractional masks carry the final
 column's coverage into an extra texel; integer-aligned glyphs use the original
 bitmap. Both backends sample the same grayscale masks, not LCD color channels.
