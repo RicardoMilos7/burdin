@@ -149,5 +149,7 @@ refreshes or edits that move records a long distance.
 
 Reference run on a Linux x86-64 development VM: the median of seven paired
 release runs went from **375.9 ms** with the previous full sort on every
-edit to **0.056 ms** with the incremental update. This measures a single
+edit to **0.056 ms** with the incremental update. A second paired run
+measured **0.061 ms** after adding the stable row identities used for safe
+deletion, about 17 ns more per edit. These numbers cover a single
 unchanged-position edit sequence, not overall UI performance.
