@@ -66,6 +66,10 @@ desktop tests recorded separately.
 | Draw and present | Linux software rendering and Vulkan/GL pixel checks exercise the rendering paths. Vulkan readback with an SDL dummy host is verified separately. | A Linux native window with direct presentation and physical Linux, macOS and Windows GPU coverage. |
 | Support assistive technology | Semantic roles, actions, focus restoration and the AccessKit bridge have regression coverage. | Check VoiceOver, a Windows screen reader and AT-SPI on real desktops. |
 
+The palette, calendar and Harvest Sync examples also type-check for
+macOS arm64, Windows x64 and Linux arm64. Those checks do not start a
+native host or verify third-party driver behavior on those targets.
+
 Run the examples and offline fixtures with
 `python tests/check_radish_examples.py`. It builds actual
 desktop binaries; only the headless tests and loopback backend run without a
