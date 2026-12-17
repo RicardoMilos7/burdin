@@ -54,9 +54,9 @@ RendererStats {
     /// Unlike damaged_area this excludes untouched gaps inside the bounding box.
     ///
     /// ```
-    /// # use ui
-    /// let mut cpu = ui.Software.new()
-    /// cpu.paint(ui.DisplayList.new(64, 32, 0))
+    /// # use radish
+    /// let mut cpu = radish.Software.new()
+    /// cpu.paint(radish.DisplayList.new(64, 32, 0))
     /// assert_eq(cpu.stats.repainted_area(2.0), 512.0)
     /// ```
     fn repainted_area(&self, scale: f64): f64 {

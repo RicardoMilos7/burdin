@@ -106,13 +106,22 @@ for (const file of listFiles(snippetsDir, (p) => extname(p) === '.ct')) {
 	}
 }
 
-// Native examples require a desktop session or an explicit output directory; type-check them in website CI.
-for (const directory of [join(root, 'native-examples'), join(root, '..', 'packages', 'radish', 'examples')]) {
-	for (const file of listFiles(directory, (p) => extname(p) === '.ct')) {
-		const result = runCarrot(['check', file]);
-		if (result.status !== 0) fail(relative(root, file), outputOf(result));
-		else pass();
+// Desktop examples are checked but not run here. A package target is checked
+// as one unit; its internal modules are not standalone applications.
+const nativeExamples = listFiles(join(root, 'native-examples'), (p) => extname(p) === '.ct');
+const radishExamples = join(root, '..', 'packages', 'radish', 'examples');
+for (const entry of readdirSync(radishExamples, { withFileTypes: true })) {
+	const target = join(radishExamples, entry.name);
+	if (entry.isFile() && extname(target) === '.ct') {
+		nativeExamples.push(target);
+	} else if (entry.isDirectory() && readOptional(join(target, 'carrot.toml')) !== undefined) {
+		nativeExamples.push(target);
 	}
+}
+for (const target of nativeExamples.sort()) {
+	const result = runCarrot(['check', target]);
+	if (result.status !== 0) fail(relative(root, target), outputOf(result));
+	else pass();
 }
 
 // 3. Documentation: every ```carrot block (not marked `fragment`) must compile.
