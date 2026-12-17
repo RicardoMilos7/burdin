@@ -1,3 +1,4 @@
+priv use std.mem
 //! Upload only changed image slots. Never reorder translucent commands: flush only at texture
 //! boundaries; solid fills are compatible with whichever texture is already bound.
 
@@ -146,6 +147,12 @@ GpuPainter {
     /// }
     /// ```
     fn paint(&mut self, frame: DisplayList, device: &mut Device, target: &Texture): Result<(), GpuError> {
+        let _ = self.exchange(frame, device, target)?
+        Result.Ok(())
+    }
+
+    /// Paint and return spare display-list storage for reuse after a successful submission.
+    fn exchange(&mut self, frame: DisplayList, device: &mut Device, target: &Texture): Result<DisplayList, GpuError> {
         let start = Instant.now()
         if !frame.valid_size() || frame.width as u32 != target.width() || frame.height as u32 != target.height() {
             return Result.Err(
@@ -167,7 +174,7 @@ GpuPainter {
         }
         if dirty.empty() {
             self.stats.elapsed = start.elapsed()
-            return Result.Ok(())
+            return Result.Ok(frame)
         }
         if !same_device {
             self.invalidate()
@@ -211,11 +218,11 @@ GpuPainter {
             i += 1
         }
         self.submit(device, target, bound, clear, frame.background)?
-        self.previous = frame
+        let previous = mem.replace(&mut self.previous, frame)
         self.device_id = device.id()
         self.target_id = target.id()
         self.valid = true
         self.stats.elapsed = start.elapsed()
-        Result.Ok(())
+        Result.Ok(previous)
     }
 }

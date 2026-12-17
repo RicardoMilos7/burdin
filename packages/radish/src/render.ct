@@ -43,6 +43,7 @@ struct Renderer {
     priv check: Shared<Image>,
     priv software: Software,
     priv gpu: GpuPainter,
+    priv scratch: DisplayList,
 }
 
 Renderer {
@@ -65,6 +66,7 @@ Renderer {
             check: check_mark(),
             software,
             gpu: GpuPainter.new(),
+            scratch: DisplayList.new(0, 0, 0),
         }
     }
 
@@ -151,9 +153,9 @@ Renderer {
             }
         }
         let mut raster = Software.new()
-        raster.paint(local.clone())
-        let pixels = Shared.new(raster.image().unwrap())
-        self.layers.insert(root.id, Layer { source: local, image: pixels.clone() })
+        raster.paint(local)
+        let (source, pixels) = raster.into_layer().unwrap()
+        self.layers.insert(root.id, Layer { source, image: pixels.clone() })
         pixels
     }
 
@@ -170,7 +172,8 @@ Renderer {
     /// assert_eq(frame.len(), 2)
     /// ```
     fn record<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64): DisplayList {
-        let mut frame = DisplayList.new(width, height, self.theme.background)
+        let mut frame = mem.replace(&mut self.scratch, DisplayList.new(0, 0, 0))
+        frame.reset(width, height, self.theme.background)
         self.cache_hits = 0
         if !frame.valid_size() {
             return frame
@@ -235,7 +238,8 @@ Renderer {
     ): Result<(), GpuError> {
         let start = Instant.now()
         let frame = self.record(tree, width, height, scale)
-        self.gpu.paint(frame, device, target)?
+        self.scratch = self.gpu.exchange(frame, device, target)?
+        self.scratch.reset(0, 0, 0)
         self.stats = self.gpu.stats
         self.stats.elapsed = start.elapsed()
         Result.Ok(())
@@ -264,7 +268,8 @@ Renderer {
     fn paint<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64) {
         let start = Instant.now()
         let frame = self.record(tree, width, height, scale)
-        self.software.paint(frame)
+        self.scratch = self.software.exchange(frame)
+        self.scratch.reset(0, 0, 0)
         self.stats = self.software.stats
         self.stats.elapsed = start.elapsed()
     }

@@ -1,3 +1,4 @@
+priv use std.mem
 //! Straight RGBA8 software compositor. Texture samples use pixel centers and nearest filtering,
 //! matching the GPU quad shader. The previous frame survives so small changes need not repaint it.
 
@@ -93,6 +94,16 @@ priv fn over(dst: &mut List<u8>, i: usize, color: Rgba) {
         put(dst, i, color)
         return
     }
+    if dst[i + 3] == 255 {
+        // On an opaque target the output alpha is exactly one. This is the integer form of
+        // source-over rounded to the nearest byte, without a float divide for every glyph pixel.
+        let a = color.a as u32
+        let inverse = 255 - a
+        dst[i] = (((color.r as u32) * a + (dst[i] as u32) * inverse + 127) / 255) as u8
+        dst[i + 1] = (((color.g as u32) * a + (dst[i + 1] as u32) * inverse + 127) / 255) as u8
+        dst[i + 2] = (((color.b as u32) * a + (dst[i + 2] as u32) * inverse + 127) / 255) as u8
+        return
+    }
     let pixel = Rgba.new(dst[i], dst[i + 1], dst[i + 2], dst[i + 3])
     put(dst, i, blend(BlendMode.SourceOver, color, pixel))
 }
@@ -125,21 +136,40 @@ priv fn fill_rect(dst: &mut List<u8>, stride: usize, area: Scissor, q: Quad, col
         clear_region(dst, stride, area, color)
         return
     }
+    // Split each scanline into two short edge runs and a solid interior. For a common
+    // opaque control the SDF and alpha blend are needed only around the four corners.
+    let x0 = q.x.ceil().clamp(area.left as f64, area.right as f64) as i32
+    let x1 = (q.x + q.width).floor().clamp(area.left as f64, area.right as f64) as i32
+    let inner0 = (q.x + q.radius).ceil().clamp(area.left as f64, area.right as f64) as i32
+    let inner1 = (q.x + q.width - q.radius).floor().clamp(area.left as f64, area.right as f64) as i32
     let mut y = area.top
     while y < area.bottom {
+        let row = y as f64
+        let solid = row >= q.y && row + 1.0 <= q.y + q.height
+        let middle = row >= q.y + q.radius && row + 1.0 <= q.y + q.height - q.radius
+        let first = if middle { x0 } else { inner0 }
+        let last = if middle { x1 } else { inner1 }
         let mut x = area.left
         let mut i = (y as usize) * stride + (x as usize) * 4
         while x < area.right {
-            let mut pixel = color
-            if q.radius > 0.0 {
-                let amount = coverage(q, (x as f64) + 0.5, (y as f64) + 0.5)
-                pixel.a = (amount * (color.a as f64)).round() as u8
+            if color.a == 255 && solid && x >= first && x < last {
+                while x < last {
+                    put(dst, i, color)
+                    x += 1
+                    i += 4
+                }
+            } else {
+                let mut pixel = color
+                if q.radius > 0.0 {
+                    let amount = coverage(q, (x as f64) + 0.5, row + 0.5)
+                    pixel.a = (amount * (color.a as f64)).round() as u8
+                }
+                over(dst, i, pixel)
+                x += 1
+                i += 4
             }
-            over(dst, i, pixel)
-            i = i + 4
-            x = x + 1
         }
-        y = y + 1
+        y += 1
     }
 }
 
@@ -227,10 +257,15 @@ Software {
     /// assert_eq(cpu.stats.drawn, 0)
     /// ```
     fn paint(&mut self, frame: DisplayList) {
+        let _ = self.exchange(frame)
+    }
+
+    /// Paint and return spare display-list storage. Pass it to DisplayList.reset before re-recording.
+    fn exchange(&mut self, frame: DisplayList): DisplayList {
         let start = Instant.now()
         if !frame.valid_size() {
             *self = Software.new()
-            return
+            return frame
         }
         let dirty = damage(&self.last, &frame)
         let mut drawn: usize = 0
@@ -266,7 +301,19 @@ Software {
             drawn: drawn,
             batches: 0,
         }
-        self.last = frame
+        mem.replace(&mut self.last, frame)
+    }
+
+    /// Consume the rasterizer to recover its display list and immutable layer without copying
+    /// either buffer. An unpainted or invalid surface produces None.
+    fn into_layer(self): Option<(DisplayList, Shared<Image>)> {
+        if !self.last.valid_size() {
+            return Option.None
+        }
+        let image = Image
+            .from_raw(self.last.width as u32, self.last.height as u32, ColorType.Rgba8, self.pixels)
+            .unwrap()
+        Option.Some((self.last, Shared.new(image)))
     }
 
     /// Borrow tightly packed rows of straight-alpha RGBA8 pixels until the next paint.

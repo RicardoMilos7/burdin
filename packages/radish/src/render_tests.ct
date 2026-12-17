@@ -367,3 +367,26 @@ test "password rendering never paints a raw input or leaks it through accessibil
     assert(compare_images(&first, &renderer.image().unwrap(), 0).matches())?
     assert_eq(accessibility(&a).nodes[0].value.as_str(), "•••")?
 }
+
+test "recycled frames clear all state and consumed layers retain immutable pixels" {
+    let mut cpu = Software.new()
+    let mut frame = DisplayList.new(22, 18, 0)
+    frame.save()
+    frame.scale(2.0)
+    frame.clip(3.0, 3.0, 1.0, 1.0)
+    frame.image(Shared.new(Image.filled(1, 1, Rgba.white()).unwrap()), 3.0, 3.0, 1.0, 1.0)
+    cpu.paint(frame)
+    let mut spare = cpu.exchange(DisplayList.new(22, 18, 0))
+    spare.reset(12, 14, 0x110055ff)
+    spare.restore()
+    assert_eq(spare.device_scale(), 1.0)?
+    assert_eq(spare.images.len(), 0)?
+    assert_eq(spare.len(), 0)?
+    spare.rect(11.0, 12.0, 1.0, 1.0, 0.0, 0xffffffff)
+    cpu.paint(spare)
+    let (source, layer) = cpu.into_layer().unwrap()
+    assert_eq(source.width, 12)?
+    assert_eq(layer.get().get_pixel(11, 12).unwrap(), Rgba.white())?
+    assert_eq(layer.get().get_pixel(0, 0).unwrap(), Rgba.rgb(17, 0, 85))?
+    assert(Software.new().into_layer().is_none())?
+}
