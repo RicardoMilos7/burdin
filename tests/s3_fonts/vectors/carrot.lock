@@ -13,7 +13,7 @@ dependencies = []
 name = "fonts"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:bc83468d414dbda7a174f6c0b2865f24f03b5b3266b9a7ce2162cfd5c0500d6e"
+checksum = "sha256:3fac14eb90bfd4d32a8b7f5cc2c39599cef6593812ac10103a0922de2be06673"
 dependencies = ["collections", "unicode"]
 
 [[package]]
@@ -39,7 +39,7 @@ dependencies = []
 name = "tempfile"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:cd41efc5208abeae16fce396c336f05d3007efb55ff48a5137ab65321bc08757"
+checksum = "sha256:e20d4c74afdc74cbafa3d5b17d5a3a69f6c7f965ce4866fcf5b03d7a71dabf18"
 dependencies = ["linux", "macos", "windows"]
 
 [[package]]
