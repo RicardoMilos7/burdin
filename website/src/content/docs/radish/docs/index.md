@@ -194,6 +194,98 @@ only B resets. Closing B cancels any pending filter for B. The last command
 reproduces the two searches on a logical clock and saves a 900 × 532 PNG
 without opening a window.
 
+## Navigate between screens
+
+Put the route and its durable data in a `ScreenStack<S>`. Build **only**
+the active page from `pages.state`, then use `pages.view` to tag its messages.
+This example keeps a draft in the parent so both pages can share it. For
+separate drafts on two copies of a screen, put the draft inside `S` instead.
+
+```carrot
+use radish.{Effect, App, Driver, Element, ScreenMessage, ScreenStack, button, text_input, column}
+
+enum Page : Copy, Clone { Edit, Preview }
+enum Action : Clone { Write(String), Preview, Back }
+struct Editor { pages: ScreenStack<Page>, draft: String }
+
+Editor : App<ScreenMessage<Action>> {
+    fn init_effect(&mut self): Effect<ScreenMessage<Action>> { Effect<ScreenMessage<Action>>.none() }
+    fn update_effect(&mut self, incoming: ScreenMessage<Action>): Effect<ScreenMessage<Action>> {
+        self.update(incoming)
+        Effect<ScreenMessage<Action>>.none()
+    }
+    fn view(&self): Element<ScreenMessage<Action>> {
+        let content = match self.pages.state {
+            Page.Edit => column([
+                text_input<Action>(self.draft.as_str()).key("draft").on_input(Action.Write),
+                button("Preview").on_press(Action.Preview).key("show"),
+            ]),
+            Page.Preview => button("Back to draft").on_press(Action.Back).key("return"),
+        }
+        self.pages.view(content, Action.Back)
+    }
+
+    fn update(&mut self, incoming: ScreenMessage<Action>) {
+        let message = self.pages.accept(incoming) orelse return
+        match message {
+            Action.Write(value) => { self.draft = value }
+            Action.Preview => { let _ = self.pages.push(Page.Preview, "show") }
+            Action.Back => { let _ = self.pages.back() }
+        }
+    }
+}
+
+fn main() {
+    let model = Editor { pages: ScreenStack<Page>.new(Page.Edit, 8), draft: String.new() }
+    let mut d = Driver<Editor, ScreenMessage<Action>>.new(model, 400.0, 180.0)
+    assert(d.focus("draft"))
+    assert(d.type_text("Plant in April"))
+    assert(d.click("show"))
+    assert(d.find_key("draft").is_none())
+    assert(d.click("return"))
+    assert_eq(d.program.model.draft.as_str(), "Plant in April")
+    assert_eq(d.program.tree.focus_id, d.find_key("show").unwrap())
+}
+```
+
+- **History:** `push` saves the current state and its optional return key.
+  `replace` changes the current entry without adding a step. `back` returns
+  false at the root. `reset` discards all entries. The limit counts previous
+  screens only, defaults to 64, and evicts the oldest first. Choose 0 to
+  disable history or `usize.MAX` to keep all previous entries.
+- **Identity:** `pages.id()` stays with one entry, even on Back. Opening the same
+  route twice gives two IDs. Pass every `ScreenMessage` through `accept`:
+  input and delayed replies from a previous visit are stale, even if its
+  entry is visible again. Give independent stacks their own parent message
+  variants, keys and [effect scopes](#reuse-a-child-view).
+- **Focus:** use a screen-wide unique control key such as `"show"`, not a
+  retained node ID. Only the current screen participates in layout, paint,
+  hit tests or accessibility. Back remounts it and requests focus if the
+  target is present, enabled, focusable and inside the active modal scope.
+  Avoid another autofocus request before that target. Keep any draft or
+  selection you need in the model; old controls are not kept alive.
+- **Keyboard:** when history exists, an unhandled **Alt + Left** sends your
+  Back action. An explicit shortcut, a composing editor or a modal wins.
+  Keep an ordinary Back button too. This is in-app navigation, not browser
+  history or OS deep linking.
+- **Effects:** use `pages.effect(work)` for a child effect. Before navigating
+  away, capture `pages.cancel_effects<Action>()` and return it from
+  `update_effect` to stop delivery from that visit. Dropping stale messages
+  doesn't stop a repeating timer or an underlying worker by itself.
+
+### Try the native packet notebook
+
+Open a packet, type a planting note and select **Preview note**. **Compare
+variety** replaces that preview. Press **Alt + Left** once to return to the
+draft and again to focus the packet you opened. The last command captures
+the returned draft as a 900 × 532 PNG without a window.
+
+```shell
+carrot run packages/radish/examples/navigation.ct
+carrot test packages/radish/examples/navigation.ct
+carrot run packages/radish/examples/navigation.ct -- navigation.png
+```
+
 ## Drawing and testing
 
 Use logical pixels for layout and input; the desktop host reports its scale for
