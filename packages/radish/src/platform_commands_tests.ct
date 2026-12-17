@@ -249,3 +249,35 @@ test "client menu and a custom managed shortcut each dispatch exactly one curren
     assert_eq(list.update(selected), Option.Some(100))?
     assert(tree.queued.is_empty())?
 }
+
+test "palette refinements preserve order and broaden again after deletion or Unicode composition" {
+    let mut list = registry()
+    list.register(AppCommand.new(42, "Cafe", 5).group("View")).unwrap()
+    let _ = list.update(CommandEvent.Open)
+    let _ = list.update(CommandEvent.Filter("file".to_string()))
+    assert_eq(list.match_count(), 2)?
+    let _ = list.update(CommandEvent.Filter("file pr".to_string()))
+    assert_eq(list.match_count(), 1)?
+    assert(list.selected_id().is_none())?
+    assert(list.set_enabled(80, true))?
+    assert_eq(list.selected_id(), Option.Some(80 as u32))?
+    let _ = list.update(CommandEvent.Filter("FILE".to_string()))
+    assert_eq(list.match_count(), 2)?
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+    let _ = list.update(CommandEvent.Filter("cafe".to_string()))
+    assert_eq(list.selected_id(), Option.Some(42 as u32))?
+    let _ = list.update(CommandEvent.Filter("cafe\u{301}".to_string()))
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+    let _ = list.update(CommandEvent.Filter("stras".to_string()))
+    let _ = list.update(CommandEvent.Filter("  STRASSE ".to_string()))
+    assert_eq(list.match_count(), 1)?
+    assert(list.remove(71))?
+    let _ = list.update(CommandEvent.Filter("strassen".to_string()))
+    assert_eq(list.match_count(), 0)?
+    list.register(AppCommand.new(82, "Strassenbahn", 6)).unwrap()
+    let _ = list.update(CommandEvent.Filter("strassenb".to_string()))
+    assert_eq(list.selected_id(), Option.Some(82 as u32))?
+    let _ = list.update(CommandEvent.Filter("".to_string()))
+    assert_eq(list.match_count(), 4)?
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+}

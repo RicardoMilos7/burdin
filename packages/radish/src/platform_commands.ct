@@ -337,11 +337,25 @@ CommandPalette<M> where M: Clone {
         }
     }
 
-    priv fn refresh(&mut self) {
-        self.matches.clear()
-        for i in 0..self.normalized.len() {
-            if self.needle.is_empty() || self.normalized[i].as_str().contains(self.needle.as_str()) {
-                self.matches.push(i)
+    priv fn refresh(&mut self, narrow: bool = false) {
+        if narrow {
+            // A stricter normalized query cannot add a previously hidden
+            // row. Compact the old candidates in order, without allocating.
+            let mut count: usize = 0
+            for i in 0..self.matches.len() {
+                let index = self.matches[i]
+                if self.normalized[index].as_str().contains(self.needle.as_str()) {
+                    self.matches[count] = index
+                    count += 1
+                }
+            }
+            self.matches.truncate(count)
+        } else {
+            self.matches.clear()
+            for i in 0..self.normalized.len() {
+                if self.needle.is_empty() || self.normalized[i].as_str().contains(self.needle.as_str()) {
+                    self.matches.push(i)
+                }
             }
         }
         self.viewport.set_count(self.matches.len())
@@ -402,9 +416,13 @@ CommandPalette<M> where M: Clone {
         match event {
             CommandEvent.Dismiss => self.opened = false,
             CommandEvent.Filter(value) => {
-                self.needle = folded(value.as_str().trim())
+                let next = folded(value.as_str().trim())
+                // Check containment after folding and NFC: typing an accent
+                // can change the last character *instead of* appending one.
+                let narrow = self.matches.len() < self.normalized.len() && next.as_str().contains(self.needle.as_str())
+                self.needle = next
                 self.query = value
-                self.refresh()
+                self.refresh(narrow)
             }
             CommandEvent.Navigate(key) => self.navigate(key),
             CommandEvent.Scroll(delta) => {
