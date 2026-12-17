@@ -222,6 +222,8 @@ pub(crate) struct Sema<'t> {
     pub(crate) generic_fn_bounds: Vec<(usize, &'t ast::FnDecl, usize)>,
     /// Generic impls whose associated bindings name `Self`: resolved again after the instance exists.
     pub(crate) pending_assoc: tir::LazyVec<'t, PendingAssoc<'t>>,
+    /// Inherited methods waiting for concrete interface arguments; drained by signature resolution.
+    pub(crate) pending_defaults: Vec<crate::impls::PendingDefaults<'t>>,
     /// Every `Drop::drop` method and where it was declared, to check its signature once all are known.
     pub(crate) drop_checks: Vec<(FuncId, Span)>,
     /// Declare and check the entry package's `test` or `bench` items: what `carrot test` and `carrot bench` build.
@@ -521,6 +523,7 @@ impl<'t> Sema<'t> {
             export_srcs: Vec::new(),
             generic_fn_bounds: Vec::new(),
             pending_assoc: Default::default(),
+            pending_defaults: Vec::new(),
             drop_checks: Vec::new(),
             mode,
             test_functions: 0..0,
@@ -652,7 +655,9 @@ impl<'t> Sema<'t> {
             loop {
                 sig_diags = Diagnostics::default();
                 self.resolve_all(&mut sig_diags);
-                if !self.drain(file, &mut alloc_diags) {
+                // A default method with a newly resolved interface argument needs its signature resolved too.
+                let made_defaults = self.resolve_pending_defaults(&mut alloc_diags, &mut sig_diags);
+                if !self.drain(file, &mut alloc_diags) && !made_defaults {
                     break;
                 }
             }
@@ -684,6 +689,9 @@ impl<'t> Sema<'t> {
                 &mut body_diags,
             );
             if !self.drain(file, &mut alloc_diags) {
+                // The declarations and bodies are at a fixed point. Only failed arguments can still
+                // be waiting; a later library round must not inherit those pending defaults.
+                self.pending_defaults.clear();
                 // The `any` types the last bodies wrote have not been checked by a pass's resolution: no pass follows.
                 self.globals.check_any_uses_from(uses_before_bodies, &mut body_diags);
                 break checked;

@@ -99,6 +99,28 @@ fn main() {
 }
 ```
 
+A generic interface can take an instantiated type such as `Envelope<i32>`. Its default methods use that concrete
+type without needing an override:
+
+```carrot
+struct Envelope<T> {
+    payload: T
+}
+
+interface Relay<M> {
+    fn echo(&self, message: M): M { message }
+}
+
+struct Form {}
+Form: Relay<Envelope<i32>> {}
+
+fn main() {
+    let form = Form {}
+    let reply = form.echo(Envelope<i32> { payload: 7 })
+    println("{reply.payload}")
+}
+```
+
 ## Generic types
 
 Structs and enums take type parameters the same way. Methods of a generic type are written in a block with the same

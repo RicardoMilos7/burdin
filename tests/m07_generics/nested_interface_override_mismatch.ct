@@ -1,0 +1,26 @@
+//@ compile-fail
+
+struct Envelope<T> {
+    payload: T,
+}
+
+interface Relay<M> {
+    fn echo(&self, value: M): M {
+        value
+    }
+    fn retain(&self, value: M): M {
+        value
+    }
+}
+
+struct Wrong {}
+Wrong : Relay<Envelope<i32>> {
+    fn echo(&self, value: Envelope<bool>): Envelope<bool> { //~ E0003
+        value
+    }
+}
+
+struct Arity {}
+Arity : Relay<Envelope<i32>, bool> {} //~ E0003
+
+fn main() {}

@@ -193,7 +193,7 @@ impl<'t> Sema<'t> {
                     reject_assoc_bindings(imp, diags);
                 }
                 let iface = kind.user_interface().map(|i| (i, iface_args));
-                self.register_methods(imp, module, iface, &self_ty, MethodScope::plain(), diags);
+                self.register_methods(imp, module, iface, &self_ty, MethodScope::plain(), false, diags);
             }
         }
     }
@@ -1433,9 +1433,22 @@ impl MethodScope<'_> {
     }
 }
 
+/// An impl's inherited methods that cannot be created until its interface arguments have instances.
+pub(crate) struct PendingDefaults<'t> {
+    imp: &'t ast::ImplBlock,
+    module: usize,
+    iface: usize,
+    self_ty: Ty,
+    subst: Vec<(String, Ty)>,
+    bounds: Vec<(String, Vec<Bound>)>,
+    check_body: bool,
+    on_demand: bool,
+}
+
 impl<'t> Sema<'t> {
     /// Registers the methods of an impl block for one type, and the default methods of its interface that the
     /// block does not override.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn register_methods(
         &mut self,
         imp: &'t ast::ImplBlock,
@@ -1443,6 +1456,7 @@ impl<'t> Sema<'t> {
         iface: Option<(usize, Vec<Ty>)>,
         self_ty: &Ty,
         scope: MethodScope,
+        on_demand: bool,
         diags: &mut Diagnostics,
     ) {
         let Some(key) = adt_key(self_ty) else { return };
@@ -1457,51 +1471,111 @@ impl<'t> Sema<'t> {
         for m in &imp.methods {
             self.add_method(key, self_ty, m, module, &scope, defer, diags);
         }
-        if let Some((i, args)) = iface {
-            // A symbolic instance exists only while a generic body is checked against its bounds; its calls go
-            // through the bound's methods, not through copies of the interface's defaults.
-            if scope.symbolic {
-                return;
-            }
-            // The iteration protocol's defaults are instantiated on demand at each call (fncx::iterate): a
-            // default that returns an adapter of `Self` would otherwise instantiate adapters without end.
-            if Some(i) == self.globals.iterator_iface {
-                return;
-            }
-            // The parallel-iteration defaults are on demand too (spec/parallel.md, PR13): a `std` source such as
-            // `ParRange` would otherwise instantiate every consumer, and its helpers, in every program.
-            if self.globals.parallel_ifaces.contains(&i) {
-                return;
-            }
-            let interface: &'t ast::InterfaceDecl = self.tpl.ifaces[i];
-            let iface_module = self.globals.interfaces[i].module;
-            let params = self.globals.interfaces[i].params.clone();
-            let iface_bounds = self.globals.interfaces[i].bounds.clone();
-            // A default method is written in the interface's module: only `Self`, the interface's parameters,
-            // and the method's own parameters are names in it. The impl's parameters are not, so they cannot
-            // shadow them; their bounds still join the environment last, for the types the impl substituted.
-            let subst: Vec<(String, Ty)> = params.iter().cloned().zip(args.iter().cloned()).collect();
-            let mut bounds: Vec<(String, Vec<Bound>)> = Vec::new();
-            for (p, bs) in params.iter().zip(&iface_bounds) {
-                let bs: Vec<Bound> = bs.iter().map(|b| self.globals.subst_bound(b, &subst)).collect();
-                bounds.push((p.clone(), bs));
-            }
-            bounds.extend(scope.bounds.iter().cloned());
-            let defaults: Vec<&'t ast::FnDecl> = interface
+        let Some((iface, args)) = iface else { return };
+        // Symbolic calls go through bounds. Iteration defaults are also on demand: eagerly adding
+        // an adapter of Self would instantiate adapters without end.
+        if scope.symbolic || Some(iface) == self.globals.iterator_iface || self.globals.parallel_ifaces.contains(&iface)
+        {
+            return;
+        }
+        if args.iter().any(crate::resolve::ty_has_error) {
+            if self.tpl.ifaces[iface]
                 .methods
                 .iter()
-                .filter(|im| im.has_body && !imp.methods.iter().any(|m| m.name.name == im.decl.name.name))
-                .map(|im| &im.decl)
-                .collect();
-            let default_scope = MethodScope {
-                subst: &subst,
-                bounds: &bounds,
-                free: &[],
-                symbolic: scope.symbolic,
-                check_body: scope.check_body,
+                .any(|im| im.has_body && !imp.methods.iter().any(|m| m.name.name == im.decl.name.name))
+            {
+                self.pending_defaults.push(PendingDefaults {
+                    imp,
+                    module,
+                    iface,
+                    self_ty: self_ty.clone(),
+                    subst: scope.subst.to_vec(),
+                    bounds: scope.bounds.to_vec(),
+                    check_body: scope.check_body,
+                    on_demand,
+                });
+            }
+            return;
+        }
+        self.register_default_methods(imp, iface, &args, self_ty, scope.bounds, scope.check_body, diags);
+    }
+
+    /// Fills in defaults whose interface arguments were unresolved at declaration or receiver instantiation.
+    /// Re-resolve written arguments in the impl's module and with its bindings, not the interface's module.
+    pub(crate) fn resolve_pending_defaults(&mut self, diags: &mut Diagnostics, retry_diags: &mut Diagnostics) -> bool {
+        let first = self.fn_items.len();
+        for pending in std::mem::take(&mut self.pending_defaults) {
+            let Some(ast::TypeKind::Path(segments)) = pending.imp.interface.as_ref().map(|ty| &ty.kind) else {
+                continue;
             };
-            for decl in defaults {
-                self.add_method(key, self_ty, decl, iface_module, &default_scope, false, diags);
+            let Some(segment) = segments.last() else { continue };
+            let requests_before = self.globals.requests.borrow().len();
+            let mut found = Diagnostics::default();
+            let args = self.resolve_iface_args(
+                pending.iface,
+                Some(segment),
+                &pending.subst,
+                &pending.bounds,
+                pending.module,
+                pending.imp.span,
+                &mut found,
+            );
+            if args.iter().any(crate::resolve::ty_has_error) || self.globals.requests.borrow().len() != requests_before
+            {
+                // A cached alias can be unresolved without this lookup requesting anything: the pass
+                // that resolved the alias queued its instances already. Keep the default until the
+                // checker as a whole settles, and report these diagnostics only on its final pass.
+                retry_diags.absorb(found);
+                self.pending_defaults.push(pending);
+                continue;
+            }
+            diags.absorb(found);
+            let before = self.fn_items.len();
+            self.register_default_methods(
+                pending.imp,
+                pending.iface,
+                &args,
+                &pending.self_ty,
+                &pending.bounds,
+                pending.check_body,
+                diags,
+            );
+            if pending.on_demand {
+                self.on_demand_fns.extend((before..self.fn_items.len()).filter(|&i| !self.fn_items[i].symbolic));
+            }
+        }
+        self.fn_items.len() != first
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_default_methods(
+        &mut self,
+        imp: &ast::ImplBlock,
+        iface: usize,
+        args: &[Ty],
+        self_ty: &Ty,
+        impl_bounds: &[(String, Vec<Bound>)],
+        check_body: bool,
+        diags: &mut Diagnostics,
+    ) {
+        let Some(key) = adt_key(self_ty) else { return };
+        let interface: &'t ast::InterfaceDecl = self.tpl.ifaces[iface];
+        let info = &self.globals.interfaces[iface];
+        let iface_module = info.module;
+        // A default is written in the interface's module. Impl parameters cannot shadow its names,
+        // but their bounds still apply to the types the impl substituted.
+        let subst: Vec<(String, Ty)> = info.params.iter().cloned().zip(args.iter().cloned()).collect();
+        let mut bounds: Vec<(String, Vec<Bound>)> = info
+            .params
+            .iter()
+            .zip(&info.bounds)
+            .map(|(p, bs)| (p.clone(), bs.iter().map(|b| self.globals.subst_bound(b, &subst)).collect()))
+            .collect();
+        bounds.extend_from_slice(impl_bounds);
+        let scope = MethodScope { subst: &subst, bounds: &bounds, free: &[], symbolic: false, check_body };
+        for method in &interface.methods {
+            if method.has_body && !imp.methods.iter().any(|m| m.name.name == method.decl.name.name) {
+                self.add_method(key, self_ty, &method.decl, iface_module, &scope, false, diags);
             }
         }
     }

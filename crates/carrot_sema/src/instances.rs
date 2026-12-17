@@ -132,8 +132,9 @@ impl<'t> Sema<'t> {
             .map(|(is_enum, id)| if is_enum { self.globals.enum_pkg[id] } else { self.globals.struct_pkg[id] });
         for imp in &impls {
             let before = self.fn_items.len();
-            self.apply_impl(imp, args.clone(), &ty, diags);
-            if owner.is_some_and(|owner| owner != self.globals.package_of(imp.module)) {
+            let on_demand = owner.is_some_and(|owner| owner != self.globals.package_of(imp.module));
+            self.apply_impl(imp, args.clone(), &ty, on_demand, diags);
+            if on_demand {
                 self.on_demand_fns.extend((before..self.fn_items.len()).filter(|&i| !self.fn_items[i].symbolic));
             }
         }
@@ -141,7 +142,7 @@ impl<'t> Sema<'t> {
 
     /// Gives the instance `ty` of a generic type with the arguments `args` the methods of one impl block, when the
     /// block is for that instance.
-    fn apply_impl(&mut self, imp: &ImplTemplate<'t>, args: Vec<Ty>, ty: &Ty, diags: &mut Diagnostics) {
+    fn apply_impl(&mut self, imp: &ImplTemplate<'t>, args: Vec<Ty>, ty: &Ty, on_demand: bool, diags: &mut Diagnostics) {
         let (params, adt_bounds) = {
             let g = &self.globals.generic_adts[imp.template];
             (g.params.clone(), g.bounds.clone())
@@ -191,7 +192,7 @@ impl<'t> Sema<'t> {
             (i, args)
         });
         let scope = MethodScope { subst: &isubst, bounds: &env, free: &imp.free, symbolic, check_body };
-        self.register_methods(imp.decl, imp.module, iface, ty, scope, diags);
+        self.register_methods(imp.decl, imp.module, iface, ty, scope, on_demand, diags);
     }
 
     /// Gives the instances an earlier round made (`spec/ctlib.md`, CL11) the methods of the impl blocks this round
@@ -214,10 +215,11 @@ impl<'t> Sema<'t> {
             };
             for imp in impls.iter().filter(|imp| imp.template == template) {
                 let before = self.fn_items.len();
-                self.apply_impl(imp, args.clone(), &ty, diags);
                 // The block's body is checked on its pattern's instance; on an instance only the library asked for,
                 // it is code the program has when it calls it.
-                if imp.args != args {
+                let on_demand = imp.args != args;
+                self.apply_impl(imp, args.clone(), &ty, on_demand, diags);
+                if on_demand {
                     let added = before..self.fn_items.len();
                     self.on_demand_fns.extend(added.filter(|&i| !self.fn_items[i].symbolic));
                 }

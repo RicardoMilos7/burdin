@@ -1,0 +1,83 @@
+// An inherited method keeps the concrete argument even when resolving its impl asks for a new generic instance.
+struct Envelope<T> {
+    payload: T,
+}
+
+enum Event<T> {
+    Changed(T),
+}
+
+interface Relay<M> {
+    fn echo(&self, value: M): M {
+        value
+    }
+
+    fn tagged<T>(&self, value: M, tag: T): (M, T) {
+        (self.echo(value), tag)
+    }
+}
+
+struct Form {}
+Form : Relay<Envelope<i32>> {}
+
+struct Override {}
+Override : Relay<Envelope<i32>> {
+    fn echo(&self, value: Envelope<i32>): Envelope<i32> {
+        Envelope<i32> { payload: value.payload + 10 }
+    }
+}
+
+struct Route {}
+Route : Relay<Envelope<Event<i32>>> {}
+
+struct Generic<T> {
+    tag: T,
+}
+Generic<T> : Relay<Envelope<T>> {}
+
+fn by_bound<R: Relay<Envelope<i32>>>(relay: &R, value: Envelope<i32>): Envelope<i32> {
+    relay.echo(value)
+}
+
+test "default interface methods use their instantiated message argument" {
+    let form = Form {}
+    let one = form.echo(Envelope<i32> { payload: 1 })
+    assert_eq(one.payload, 1)?
+    let (two, tagged) = form.tagged(Envelope<i32> { payload: 2 }, true)
+    assert_eq(two.payload, 2)?
+    assert(tagged)?
+    let three = by_bound(&form, Envelope<i32> { payload: 3 })
+    assert_eq(three.payload, 3)?
+    let override = Override {}
+    let (changed, original) = override.tagged(Envelope<i32> { payload: 4 }, 4)
+    assert_eq(changed.payload, 14)?
+    assert_eq(original, 4)?
+}
+
+test "defaults work for nested struct and enum arguments" {
+    let route = Route {}
+    let incoming = Envelope<Event<i32>> { payload: Event<i32>.Changed(4) }
+    let out = route.echo(incoming)
+    let .Changed(id) = out.payload
+    assert_eq(id, 4)?
+}
+
+test "a concrete generic receiver registers its inherited method after its message type" {
+    let model = Generic<bool> { tag: false }
+    let out = model.echo(Envelope<bool> { payload: true })
+    assert(out.payload)?
+}
+
+// Resolving an alias can queue several instances before the impl's lookup sees anything but Error.
+type MessageAlias = Envelope<Envelope<i32>>
+
+struct UsesAlias {}
+UsesAlias : Relay<MessageAlias> {}
+
+test "default methods wait for nested types named through an alias" {
+    let relay = UsesAlias {}
+    let inner = Envelope<i32> { payload: 7 }
+    let outer = MessageAlias { payload: inner }
+    let answer = relay.echo(outer)
+    assert_eq(answer.payload.payload, 7)?
+}

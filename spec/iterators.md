@@ -529,9 +529,14 @@ standard ones included:
    nothing fixes is E0003 at the call.
 5. A closure argument to such a method takes its parameter types from the closure bound, as a generic function's
    argument does.
+6. The interface's arguments can themselves be instantiated structs or enums, as in
+   `Form: Relay<Envelope<Message>>`. An inherited method uses those types in its signature and body just as an
+   explicitly written implementation would. This also works through type aliases and when a generic receiver
+   is specialized at a call (issue #1596).
 
 Tests: `tests/m13_iterators/unit/src/generic_bound_default_methods.ct` (rules 4 and 5, with `map`, `zip`, `flat_map`, and `max`
 on an `Iterator<i32>` parameter), `generic_interface_requires.ct` (rules 1 and 2 and default methods that use a bound of
 their parameter), `generic_interface_unmet` (E0141), `generic_interface_arity` (E0003), and
-`generic_method_uninferred` (E0003 at the call). The unit test `generics::tests::a_bound_provides_its_generic_methods_with_the_arguments_substituted`
+`generic_method_uninferred` (E0003 at the call), `m07_generics/unit/src/nested_interface_default.ct` (rule 6), and
+`m07_generics/nested_interface_override_mismatch.ct` (E0003 for an incompatible override). The unit test `generics::tests::a_bound_provides_its_generic_methods_with_the_arguments_substituted`
 covers the lookup.
