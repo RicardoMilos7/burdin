@@ -288,6 +288,7 @@ test "data table retired pointer keyboard and accessibility targets cannot reach
     let mut app = Program<Sheet, TableEvent>.new(Sheet { table: t }, 300.0, 86.0)
     assert(app.frame())?
     let row = app.tree.find_key("mad").unwrap()
+    let passive_row = app.tree.nodes[row].id
     let old_cell = app.tree.nodes[row + 1].id
     assert(app.tree.focus(old_cell))?
     let keyboard = app.tree.dispatch(Input.KeyDown(Key.Down, Modifiers.none())).unwrap()
@@ -303,6 +304,7 @@ test "data table retired pointer keyboard and accessibility targets cannot reach
     // The retained tree still describes the old row. Even an action created
     // at this point must address its retired source ID, not the reused key.
     let old_view = access_action(&mut app.tree, old_cell, AccessAction.Activate).unwrap()
+    assert(access_action(&mut app.tree, passive_row, AccessAction.Activate).is_none())?
     assert(!app.model.table.update(press))?
     assert(!app.model.table.update(keyboard))?
     assert(!app.model.table.update(assistive))?
@@ -321,6 +323,9 @@ test "data table retired pointer keyboard and accessibility targets cannot reach
     assert(new_cell != old_cell)?
     assert(app.tree.index_of(old_cell).is_none())?
     assert(access_action(&mut app.tree, old_cell, AccessAction.Activate).is_none())?
+    assert(access_action(&mut app.tree, passive_row, AccessAction.Activate).is_none())?
+    let _ = access_action(&mut app.tree, passive_row, AccessAction.Focus)
+    assert(app.tree.focus_id != passive_row)?
     assert(app.tree.dispatch(Input.Up(40.0, 40.0)).is_none())?
     let fresh = access_action(&mut app.tree, new_cell, AccessAction.Activate).unwrap()
     assert(app.model.table.update(fresh))?
