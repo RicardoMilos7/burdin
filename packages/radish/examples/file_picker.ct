@@ -1,0 +1,105 @@
+// Pick a path with the menu, Ctrl/Cmd+O, a button, or a file drop.
+// This example displays the path only; it never reads or writes a file.
+use radish.{
+    App,
+    DesktopAction,
+    DialogResult,
+    Element,
+    FileDialog,
+    MenuBar,
+    MenuCommand,
+    MenuPlacement,
+    MenuSection,
+    MenuSignal,
+    Program,
+    Runner,
+    button,
+    choose_file,
+    column,
+    text,
+}
+
+enum Message : Clone {
+    Menu(MenuSignal),
+    Answer(DialogResult),
+}
+
+struct Picker {
+    menu: MenuBar,
+    client_menu: bool,
+    request: bool,
+    busy: bool,
+    status: String,
+}
+
+Picker : App<Message> {
+    fn view(&self): Element<Message> {
+        let open = Message.Menu(MenuSignal.Command(1))
+        let action = button("Choose a file…").on_press(open).disabled(self.busy)
+        let status = text<Message>(self.status.as_str()).live_region()
+        let content = column([action, status]).padding(16.0).spacing(12.0)
+        if self.client_menu {
+            let bar = self.menu.view<Message>(|signal| Message.Menu(signal))
+            return column([bar, content])
+        }
+        content
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Menu(signal) => {
+                if self.menu.update(signal) == Option.Some(1 as u32) && !self.busy {
+                    self.busy = true
+                    self.request = true
+                }
+            }
+            Message.Answer(answer) => {
+                self.busy = false
+                self.status = match answer {
+                    DialogResult.Selected(path) => path,
+                    DialogResult.Cancelled => "Cancelled".to_string(),
+                    DialogResult.Failed(reason) => format("Could not choose a file: {}", reason),
+                }
+            }
+        }
+    }
+}
+
+fn service(action: DesktopAction): Option<Message> {
+    match action {
+        DesktopAction.Command(id) => Option.Some(Message.Menu(MenuSignal.Command(id))),
+        DesktopAction.File(1, answer) => Option.Some(Message.Answer(answer)),
+        DesktopAction.Files(paths) => {
+            if !paths.is_empty() {
+                return Option.Some(Message.Answer(DialogResult.Selected(paths[0].clone())))
+            }
+            Option.None
+        }
+        _ => Option.None,
+    }
+}
+
+fn main() {
+    let open = MenuCommand.new("Open…", 1).primary('o')
+    let model = Picker {
+        menu: MenuBar.new().section(MenuSection.new("File").item(open)),
+        client_menu: false,
+        request: false,
+        busy: false,
+        status: "Drop a file here or choose one.".to_string(),
+    }
+    let app = Program<Picker, Message>.new(model, 540.0, 240.0)
+    let mut runner = Runner<Picker, Message>.open(app, "Choose a file").unwrap()
+    let placement = runner.program.model.menu.install(runner.desktop()).unwrap()
+    runner.program.model.client_menu = placement == MenuPlacement.Client
+    runner.on_service(service)
+    while runner.step().unwrap() {
+        // The native operation belongs in the shell, not view or update.
+        if runner.program.model.request {
+            runner.program.model.request = false
+            if let Result.Err(reason) = choose_file(runner.desktop(), 1, FileDialog.Open) {
+                runner.program.send(Message.Answer(DialogResult.Failed(format("{:?}", reason))))
+            }
+        }
+    }
+}
