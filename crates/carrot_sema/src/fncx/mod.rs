@@ -1303,7 +1303,6 @@ mod clone_mismatch_tests {
                 Rc::default(),
                 &sources,
                 "own".into(),
-                false,
             );
             cx.subst = subst;
             assert!(cx.report_written_ref_clone_mismatch(&call, &want, None));
