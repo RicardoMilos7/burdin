@@ -1,0 +1,126 @@
+// A normal conformance run is display-independent. Set CARROT_UI_REQUIRE_GPU=1
+// to additionally require actual GPU readback; its failure must not be skipped.
+priv use std.env
+
+priv use fonts.Font
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, Image, Rgba, compare_images}
+priv use radish.{
+    DisplayList,
+    Editor,
+    GpuPainter,
+    Key,
+    Modifiers,
+    Renderer,
+    Software,
+    TextAtlas,
+    Tree,
+    accessibility,
+    text,
+}
+
+fn check_fallback() {
+    let value = "A👩‍💻A"
+    let mut editor = Editor.new(value)
+    editor.select(1, 1)
+    assert(editor.navigate(Key.Right, Modifiers.none()))
+    assert_eq(editor.cursor, 12)
+    let mut select = Modifiers.none()
+    select.shift = true
+    assert(editor.navigate(Key.Left, select))
+    assert_eq(editor.selection(), (1 as usize, 12 as usize))
+    assert_eq(editor.copy().unwrap().as_str(), "👩‍💻")
+    let mut tree = Tree<i32>.new(120.0, 36.0)
+    tree.rebuild(text<i32>(value))
+    let mut renderer = Renderer.new()
+    renderer.paint(&tree, 120, 36, 1.0)
+    let before = renderer.image().unwrap()
+    renderer.set_color_budget(4096)
+    renderer.paint(&tree, 120, 36, 1.0)
+    let after = renderer.image().unwrap()
+    assert_eq(renderer.color_bytes(), 0)
+    assert(compare_images(&before, &after, 0).matches())
+    let labels = accessibility(&tree)
+    assert_eq(labels.nodes[0].name.as_str(), value)
+}
+
+priv fn line(atlas: &mut TextAtlas, offset: f64, tint: u32): DisplayList {
+    let mut frame = DisplayList.new(64, 40, 0xffffffff)
+    frame.translate(offset, 0.0)
+    frame.scale(1.25)
+    // 25.6 logical pixels at 1.25 scale selects the supplied 32px face.
+    let width = atlas.text(&mut frame, "👩‍💻", 8.0, 22.4, 25.6, tint)
+    assert_eq(width, 25.6)
+    frame
+}
+
+priv fn paint(frame: &DisplayList): Image {
+    let mut cpu = Software.new()
+    cpu.paint((*frame).clone())
+    cpu.image().unwrap()
+}
+
+priv fn compare_gpu(atlas: &mut TextAtlas) {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    let mut device = Device.open(backend).unwrap()
+    let target = device.render_target(64, 40).unwrap()
+    let mut gpu = GpuPainter.new()
+    for offset in [0.0, 0.25, 0.5, 0.75, 0.0] {
+        let frame = line(atlas, offset, 0x112233ff)
+        let reference = paint(&frame)
+        gpu.paint(frame, &mut device, &target).unwrap()
+        let bytes = device.read_rgba(&target).unwrap()
+        let actual = Image.from_raw(64, 40, ColorType.Rgba8, bytes).unwrap()
+        let diff = compare_images(&actual, &reference, 2)
+        if !diff.matches() {
+            println("phase {offset}: {diff:?}")
+        }
+        assert(diff.matches())
+    }
+}
+
+fn check_renderer(font: Font, require_gpu: bool) {
+    let mut atlas = TextAtlas.with_font(font)
+    let gray = line(&mut atlas, 0.0, 0x112233ff)
+    let expected = paint(&gray)
+    assert_eq(expected.get_pixel(15, 6).unwrap(), Rgba.rgb(17, 34, 51))
+    atlas.set_color_budget(28 * 28 * 4 - 1)
+    let too_small = line(&mut atlas, 0.0, 0x112233ff)
+    assert_eq(atlas.color_bytes(), 0)
+    assert(compare_images(&expected, &paint(&too_small), 0).matches())
+
+    // Enough for exactly one physical glyph, including its extra phase column.
+    let limit: usize = 29 * 28 * 4
+    atlas.set_color_budget(limit)
+    let first = line(&mut atlas, 0.0, 0x112233ff)
+    let repeat = line(&mut atlas, 0.0, 0x334455ff)
+    assert(Shared<Image>.ptr_eq(&first.images[0], &repeat.images[0]))
+    assert_eq(atlas.color_bytes(), 28 * 28 * 4)
+    let image = paint(&first)
+    assert_eq(image.get_pixel(15, 6).unwrap(), Rgba.rgb(255, 0, 0))
+    assert_eq(image.get_pixel(17, 23).unwrap(), Rgba.rgb(0, 255, 0))
+    assert_eq(image.get_pixel(37, 23).unwrap(), Rgba.rgb(0, 0, 255))
+    assert_eq(image.get_pixel(28, 22).unwrap(), Rgba.rgb(128, 128, 255))
+    assert_eq(image.get_pixel(35, 31).unwrap(), Rgba.rgb(255, 127, 127))
+    let translucent = line(&mut atlas, 0.0, 0x00ff0080)
+    assert_eq(paint(&translucent).get_pixel(15, 6).unwrap(), Rgba.rgb(255, 127, 127))
+    let expected_edge = [191 as u8, 127, 64]
+    for i in 0..3 {
+        let frame = line(&mut atlas, (i + 1) as f64 * 0.25, 0x112233ff)
+        assert_eq(atlas.color_bytes(), limit)
+        assert_eq(atlas.glyphs(), 1)
+        let edge = expected_edge[i as usize]
+        assert_eq(paint(&frame).get_pixel(40, 19).unwrap(), Rgba.rgb(edge, edge, 255))
+    }
+    assert(compare_images(&image, &paint(&first), 0).matches())
+    if require_gpu {
+        compare_gpu(&mut atlas)
+    }
+    atlas.set_color_budget(0)
+    assert_eq(atlas.color_bytes(), 0)
+    let restored = line(&mut atlas, 0.0, 0x112233ff)
+    assert(compare_images(&expected, &paint(&restored), 0).matches())
+}

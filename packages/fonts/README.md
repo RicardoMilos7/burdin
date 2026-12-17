@@ -48,9 +48,12 @@ the embedded C bridge. From the repository root, require real native color outpu
 CARROT_FONTS_REQUIRE_COLOR=1 carrot run tests/s3_fonts/color
 ```
 
-The tiny original test face is generated from rectangles and a ZWJ ligature by
+The tiny original test faces are generated from rectangles and a ZWJ ligature by
 `python3 tests/s3_fonts/color/generate.py` with FontTools 4.61. No other font or download is needed.
-It tests channel order, transparency, overlap, bounds and unchanged caret/selection geometry.
+The fixture tests channel order, transparency, overlap, primary and fallback face slots, output limits
+and unchanged caret/selection geometry. Setting `CARROT_UI_REQUIRE_GPU=1` additionally requires the
+Radish renderer to match GPU readback to the software image within two bytes per channel. Select
+`CARROT_UI_TEST_BACKEND=vulkan` or `CARROT_UI_TEST_BACKEND=gl` for an explicit provider.
 
 ### Reproducible captures
 

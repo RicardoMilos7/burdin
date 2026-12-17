@@ -37,22 +37,33 @@ outlines = {
     "highlight": (544, 128, 800, 224),
     "base": (704, -128, 960, -64),
 }
-font = FontBuilder(1024, isTTF=True)
-font.setupGlyphOrder(list(outlines))
-font.setupCharacterMap({
-    32: "space", 65: "A", 0x1F469: "woman", 0x200D: "joiner", 0x1F4BB: "laptop",
-})
-font.setupGlyf({key: box(rect) for key, rect in outlines.items()})
 metrics = {name: (1024, rect[0] if rect else 0) for name, rect in outlines.items()}
 metrics.update({"joiner": (0, 0), "space": (512, 0), "A": (640, 64)})
-font.setupHorizontalMetrics(metrics)
-font.setupHorizontalHeader(ascent=832, descent=-192)
-font.setupNameTable({
-    "familyName": "Carrot Test Color", "styleName": "Regular",
-    "psName": "CarrotTestColor", "fullName": "Carrot Test Color",
+out = Path(__file__).parent / "src" / "data"
+out.mkdir(parents=True, exist_ok=True)
+
+
+def face(name, order, cmap):
+    builder = FontBuilder(1024, isTTF=True)
+    builder.setupGlyphOrder(order)
+    builder.setupCharacterMap(cmap)
+    builder.setupGlyf({key: box(outlines[key]) for key in order})
+    builder.setupHorizontalMetrics({key: metrics[key] for key in order})
+    builder.setupHorizontalHeader(ascent=832, descent=-192)
+    builder.setupNameTable({
+        "familyName": name, "styleName": "Regular",
+        "psName": name.replace(" ", ""), "fullName": name,
+    })
+    builder.setupOS2(sTypoAscender=832, sTypoDescender=-192, usWinAscent=832, usWinDescent=192)
+    builder.setupPost()
+    builder.font["head"].created = builder.font["head"].modified = 3800000000
+    builder.font.recalcTimestamp = False
+    return builder
+
+
+font = face("Carrot Test Color", list(outlines), {
+    32: "space", 65: "A", 0x1F469: "woman", 0x200D: "joiner", 0x1F4BB: "laptop",
 })
-font.setupOS2(sTypoAscender=832, sTypoDescender=-192, usWinAscent=832, usWinDescent=192)
-font.setupPost()
 font.setupCPAL([[
     (1, 0, 0, 1), (0, 1, 0, 1), (0, 0, 1, 1),
     (1, 1, 1, 128 / 255), (1, 0, 0, 128 / 255),
@@ -64,6 +75,8 @@ addOpenTypeFeaturesFromString(
     font.font,
     "languagesystem DFLT dflt; feature liga { sub woman joiner laptop by tech; } liga;",
 )
-font.font["head"].created = font.font["head"].modified = 3800000000
-font.font.recalcTimestamp = False
-font.save(Path(__file__).parent / "src" / "data" / "color.ttf")
+font.save(out / "color.ttf")
+
+# Exercise the color face as a fallback too. The primary has only Latin.
+plain = face("Carrot Test Plain", [".notdef", "space", "A"], {32: "space", 65: "A"})
+plain.save(out / "plain.ttf")

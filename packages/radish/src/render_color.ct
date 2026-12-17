@@ -1,0 +1,124 @@
+//! One immutable, byte-accounted texture per color glyph and subpixel phase.
+//! These bypass the white coverage shelves: a tint must not recolor an emoji.
+priv use collections.LruCache
+priv use fonts.ColorBitmap
+priv use graphics.{ColorType, Image}
+
+priv use render_list.DisplayList
+
+priv struct ColorTile : Clone {
+    image: Shared<Image>,
+    left: i32,
+    top: i32,
+}
+
+ColorTile {
+    fn paint(&self, frame: &mut DisplayList, x: f64, baseline: f64, scale: f64, tint: u32) {
+        let id = frame.texture(self.image.clone())
+        let w = self.image.get().width() as f64
+        let h = self.image.get().height() as f64
+        // Preserve the text opacity but not its foreground RGB.
+        let opacity = 0xffffff00 | (tint & 255)
+        frame.sprite(
+            id,
+            0.0,
+            0.0,
+            w,
+            h,
+            x + self.left as f64 / scale,
+            baseline - self.top as f64 / scale,
+            w / scale,
+            h / scale,
+            opacity,
+        )
+    }
+}
+
+priv struct ColorCache {
+    limit: usize,
+    tiles: LruCache<u64, ColorTile>,
+}
+
+ColorCache {
+    fn new(limit: usize): ColorCache {
+        ColorCache { limit, tiles: LruCache<u64, ColorTile>.with_limits(512, limit) }
+    }
+
+    fn store(&mut self, key: u64, bitmap: ColorBitmap, phase: u32): Option<ColorTile> {
+        let width = bitmap.width + if phase == 0 { 0 } else { 1 }
+        let bytes = width * bitmap.height * 4
+        if bytes > self.limit {
+            return Option.None
+        }
+        let left = bitmap.left
+        let top = bitmap.top
+        let image = if phase == 0 {
+            Image.from_raw(width as u32, bitmap.height as u32, ColorType.Rgba8, bitmap.rgba).unwrap()
+        } else {
+            shifted(&bitmap, phase)
+        }
+        let tile = ColorTile { image: Shared.new(image), left, top }
+        let _ = self.tiles.put_weighted(key, tile.clone(), bytes)
+        Option.Some(tile)
+    }
+}
+
+// Interpolate in premultiplied space, storing straight RGBA. A transparent
+// neighbor contributes no RGB, and the trailing texel keeps the right edge.
+priv fn shifted(bitmap: &ColorBitmap, phase: u32): Image {
+    let width = bitmap.width + 1
+    let mut image = Image.new(width as u32, bitmap.height as u32, ColorType.Rgba8).unwrap()
+    for y in 0..bitmap.height {
+        for x in 0..width {
+            let src = (y * bitmap.width + x) * 4
+            let dst = (y * width + x) * 4
+            let a = if x < bitmap.width { bitmap.rgba[src + 3] as u32 * (4 - phase) } else { 0 }
+            let b = if x > 0 { bitmap.rgba[src - 1] as u32 * phase } else { 0 }
+            let alpha = a + b
+            let coverage = (alpha + 2) / 4
+            if coverage > 0 {
+                for c in 0..3 {
+                    let i = c as usize
+                    let right = if a > 0 { bitmap.rgba[src + i] as u32 * a } else { 0 }
+                    let left = if b > 0 { bitmap.rgba[src - 4 + i] as u32 * b } else { 0 }
+                    image.data[dst + i] = ((right + left + alpha / 2) / alpha) as u8
+                }
+                image.data[dst + 3] = coverage as u8
+            }
+        }
+    }
+    image
+}
+
+priv use graphics.Rgba
+
+priv fn edge_pair(): ColorBitmap {
+    ColorBitmap {
+        width: 2,
+        height: 1,
+        left: -1,
+        top: 1,
+        rgba: List<u8>.from([255, 0, 0, 128, 0, 0, 255, 255]),
+    }
+}
+
+test "color tiles interpolate premultiplied edges and include fractional padding in eviction" {
+    let mut cache = ColorCache.new(12)
+    let first = cache.store(1, edge_pair(), 2).unwrap()
+    assert_eq(first.left, -1)?
+    assert_eq(first.top, 1)?
+    assert_eq(first.image.get().width(), 3)?
+    assert_eq(first.image.get().get_pixel(0, 0).unwrap(), Rgba.new(255, 0, 0, 64))?
+    assert_eq(first.image.get().get_pixel(1, 0).unwrap(), Rgba.new(85, 0, 170, 192))?
+    assert_eq(first.image.get().get_pixel(2, 0).unwrap(), Rgba.new(0, 0, 255, 128))?
+    assert_eq(cache.tiles.total_weight(), 12)?
+    let second = cache.store(2, edge_pair(), 0).unwrap()
+    assert_eq(cache.tiles.total_weight(), 8)?
+    assert(!cache.tiles.contains_key(&1))?
+    assert_eq(second.image.get().width(), 2)?
+    // Evicting the cache must not invalidate a retained display-list tile.
+    assert_eq(first.image.get().get_pixel(0, 0).unwrap(), Rgba.new(255, 0, 0, 64))?
+    let mut tight = ColorCache.new(8)
+    assert(tight.store(1, edge_pair(), 3).is_none())?
+    assert(tight.tiles.is_empty())?
+}

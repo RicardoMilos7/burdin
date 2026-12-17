@@ -66,6 +66,38 @@ carrot run packages/radish/examples/chart.ct
 carrot run packages/radish/examples/chart.ct -- harvest.png
 ```
 
+## Keep the colors in a native glyph
+
+Call `renderer.set_color_budget(1048576)` to let a window retain up to
+1 MiB of native RGBA glyphs. This is opt-in: zero uses only the ordinary
+tinted coverage masks. Color glyphs keep their own RGB and honor the text
+opacity. A face without supported color output still uses its mask at the
+same advance, so changing the budget doesn't move carets.
+
+For a custom drawing, pin a face at the **physical** size you need:
+
+```carrot
+use fonts.Font
+use radish.{DisplayList, TextAtlas}
+
+fn main() {
+    let mut atlas = TextAtlas.with_font(Font.system(32.0))
+    let _ = atlas.set_color_budget(1048576)
+    let mut frame = DisplayList.new(80, 48, 0xffffffff)
+    frame.scale(1.25)
+    let _ = atlas.text(&mut frame, "👩‍💻", 8.0, 22.4, 25.6, 0x232327ff)
+    assert(atlas.color_bytes() <= 1048576)
+}
+```
+
+Here 25.6 logical pixels at 1.25× select the 32-pixel face. Use
+`Font.from_bytes` instead of `Font.system` for reproducible artwork.
+The [native font path](../../../guide/fonts/#draw-a-native-color-glyph)
+targets FreeType's COLR v0/CPAL renderer, not bitmap-only emoji strikes,
+SVG or COLR v1 paint graphs. The cache counts up to 512 color tiles,
+including padding for fractional placement. It excludes coverage pages,
+provider scratch and images still held by older frames.
+
 ## Handle input without changing the model during paint
 
 A widget measures a preferred size and receives a local allocation. Its

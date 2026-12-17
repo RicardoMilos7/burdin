@@ -4,7 +4,12 @@
 priv use fonts.{Bitmap, Font, LayoutCache}
 priv use graphics.{ColorType, Image}
 
+priv use render_color.{ColorCache, ColorTile}
 priv use render_list.{DisplayList, Scissor}
+
+priv fn glyph_key(face: usize, glyph: u32, phase: u32): u64 {
+    ((face as u64) << 34) | ((glyph as u64) << 2) | (phase as u64)
+}
 
 priv struct Face {
     pixels: f64,
@@ -126,6 +131,8 @@ Page {
 /// ```
 struct TextAtlas {
     priv system: bool,
+    priv pinned: bool,
+    priv colors: ColorCache,
     priv faces: List<Face>,
     priv slots: Map<u64, Slot>,
     priv pages: List<Page>,
@@ -139,7 +146,65 @@ TextAtlas {
     /// assert_eq(radish.TextAtlas.new().glyphs(), 0)
     /// ```
     fn new(): TextAtlas {
-        TextAtlas { system: false, faces: List<Face>.new(), slots: Map<u64, Slot>.new(), pages: List<Page>.new() }
+        TextAtlas {
+            system: false,
+            pinned: false,
+            colors: ColorCache.new(0),
+            faces: List<Face>.new(),
+            slots: Map<u64, Slot>.new(),
+            pages: List<Page>.new(),
+        }
+    }
+
+    /// Pin one supplied face at its physical pixel size. Other sizes use the
+    /// embedded face. Switching to system fonts removes this override.
+    ///
+    /// ```
+    /// # use fonts.Font
+    /// # use radish.TextAtlas
+    /// let mut atlas = TextAtlas.with_font(Font.fallback(24.0))
+    /// assert_eq(atlas.metrics("AB", 24.0).0, 30.0)
+    /// ```
+    fn with_font(font: Font): TextAtlas {
+        let mut atlas = TextAtlas.new()
+        let pixels = font.pixel_size()
+        atlas.faces.push(Face { pixels, runs: LayoutCache.new(font, 256, 262144) })
+        atlas.pinned = true
+        atlas
+    }
+
+    /// Opt in to native color glyphs. Cap resident RGBA bytes across all
+    /// cached faces and phases, with at most 512 tiles. Zero (the default)
+    /// keeps grayscale masks. Older frames retain their own immutable images.
+    /// Return true if the budget changed and a redraw is needed.
+    ///
+    /// ```
+    /// # use radish.TextAtlas
+    /// let mut atlas = TextAtlas.new()
+    /// atlas.set_color_budget(1048576)
+    /// assert_eq(atlas.color_bytes(), 0)
+    /// ```
+    fn set_color_budget(&mut self, bytes: usize): bool {
+        if self.colors.limit != bytes {
+            self.colors = ColorCache.new(bytes)
+            // Misses include ordinary masks; a larger budget can turn them
+            // into color glyphs. Never reuse those classifications.
+            self.slots.clear()
+            self.pages.clear()
+            return true
+        }
+        false
+    }
+
+    /// Current resident straight RGBA8 tile bytes, excluding coverage pages,
+    /// native face scratch and references held by display lists.
+    ///
+    /// ```
+    /// # use radish.TextAtlas
+    /// assert_eq(TextAtlas.new().color_bytes(), 0)
+    /// ```
+    fn color_bytes(&self): usize {
+        self.colors.tiles.total_weight()
     }
 
     /// Switch all future lines to the system face or back to the embedded test face.
@@ -153,6 +218,8 @@ TextAtlas {
     fn use_system_fonts(&mut self, enabled: bool) {
         if enabled != self.system {
             self.system = enabled
+            self.pinned = false
+            self.colors.tiles.clear()
             self.faces.clear()
             self.slots.clear()
             self.pages.clear()
@@ -169,7 +236,7 @@ TextAtlas {
     /// assert_eq(atlas.glyphs(), 2)
     /// ```
     fn glyphs(&self): usize {
-        self.slots.len()
+        self.slots.len() + self.colors.tiles.len()
     }
 
     priv fn face(&mut self, pixels: f64): usize {
@@ -206,8 +273,20 @@ TextAtlas {
         (run.width, height)
     }
 
+    priv fn color_tile(&mut self, face: usize, glyph: u32, phase: u32): Option<ColorTile> {
+        let key = glyph_key(face, glyph, phase)
+        if self.slots.contains_key(&key) {
+            return Option.None
+        }
+        if let Option.Some(hit) = self.colors.tiles.get(&key) {
+            return Option.Some((*hit).clone())
+        }
+        let bitmap = self.faces[face].runs.font().rasterize_color(glyph, self.colors.limit) orelse return Option.None
+        self.colors.store(key, bitmap, phase)
+    }
+
     priv fn lookup(&mut self, face: usize, glyph: u32, phase: u32): Slot {
-        let key = ((face as u64) << 34) | ((glyph as u64) << 2) | (phase as u64)
+        let key = glyph_key(face, glyph, phase)
         if let Option.Some(cached) = self.slots.get(&key) {
             return *cached
         }
@@ -242,8 +321,9 @@ TextAtlas {
         // Never evict a page still being assembled. Frames own the final immutable copies.
         if self.pages.len() > 24 || self.faces.len() > 16 || self.slots.len() > 8192 {
             self.pages.clear()
-            self.faces.clear()
+            self.faces.truncate(if self.pinned { 1 } else { 0 })
             self.slots.clear()
+            self.colors.tiles.clear()
         }
     }
 
@@ -298,12 +378,18 @@ TextAtlas {
                 let (physical_x, _) = frame.device_point(gx, gy)
                 let fraction = physical_x - physical_x.floor()
                 let phase = ((fraction * 4.0 + 0.5) as u32) & 3
+                // Keep both paths on the same side of the nearest-sampling
+                // half-pixel tie, even across CPU f64 and GPU f32 conversion.
+                let shift = if phase == 2 { -fraction } else if phase == 3 { -1.0 } else { 0.0 }
+                if self.colors.limit > 0 {
+                    if let Option.Some(tile) = self.color_tile(face, glyph.id, phase) {
+                        tile.paint(frame, gx + shift / scale, gy, scale, color)
+                        i += 1
+                        continue
+                    }
+                }
                 let slot = self.lookup(face, glyph.id, phase)
                 if slot.width > 0 {
-                    // With nearest sampling the first pixel center must address texel zero.
-                    // A half-pixel origin lies on a sampling tie: use the integer boundary
-                    // there so CPU f64 and GPU f32 never disagree on the first covered pixel.
-                    let shift = if phase == 2 { -fraction } else if phase == 3 { -1.0 } else { 0.0 }
                     let id = self.pages[slot.page].bind(frame)
                     let w = slot.width as f64
                     let h = slot.height as f64

@@ -5,10 +5,18 @@ use std.env
 
 use fonts.{ColorBitmap, Font, FontError}
 
+use render.{check_fallback, check_renderer}
+
+priv fn enabled(name: str): bool {
+    let value = env.get(name) orelse return false
+    value.as_str() == "1"
+}
+
 priv fn require_color() {
-    if let Option.Some(value) = env.get("CARROT_FONTS_REQUIRE_COLOR") {
-        assert(value.as_str() != "1", "HarfBuzz and a COLR v0 FreeType renderer are required")
-    }
+    assert(
+        !enabled("CARROT_FONTS_REQUIRE_COLOR") && !enabled("CARROT_UI_REQUIRE_GPU"),
+        "HarfBuzz and a COLR v0 FreeType renderer are required",
+    )
 }
 
 priv fn pixel(bitmap: &ColorBitmap, x: usize, y: usize): (u8, u8, u8, u8) {
@@ -16,7 +24,7 @@ priv fn pixel(bitmap: &ColorBitmap, x: usize, y: usize): (u8, u8, u8, u8) {
     (bitmap.rgba[offset], bitmap.rgba[offset + 1], bitmap.rgba[offset + 2], bitmap.rgba[offset + 3])
 }
 
-priv fn check_face(font: &Font) {
+priv fn check_face(font: &Font): bool {
     let text = "A👩‍💻A"
     let run = font.shape(text)
     assert_eq(run.glyphs.len(), 3)
@@ -35,7 +43,7 @@ priv fn check_face(font: &Font) {
         font.rasterize_color(id, 28 * 28 * 4)
         orelse {
             require_color()
-            return
+            return false
         }
     assert_eq(image.width, 28)
     assert_eq(image.height, 28)
@@ -62,16 +70,27 @@ priv fn check_face(font: &Font) {
     for i in 0..text.len() + 1 {
         assert_eq(before.x_at(i), after.x_at(i))
     }
+    true
 }
 
 fn main() {
+    check_fallback()
     let mono = Font.fallback(16.0)
     let run = mono.shape("👩‍💻")
     assert_eq(run.glyphs.len(), 1)
     assert(mono.rasterize_color(run.glyphs[0].id).is_none())
     assert(!mono.rasterize(run.glyphs[0].id).coverage.is_empty())
     match Font.from_bytes(embed("data/color.ttf"), 32.0) {
-        Result.Ok(font) => check_face(&font),
+        Result.Ok(font) => {
+            if check_face(&font) {
+                let mut family = Font.from_bytes(embed("data/plain.ttf"), 32.0).unwrap()
+                assert(!family.has_glyph('👩'))
+                family.add_fallback(embed("data/color.ttf")).unwrap()
+                assert(family.has_glyph('👩'))
+                assert(check_face(&family))
+                check_renderer(family, enabled("CARROT_UI_REQUIRE_GPU"))
+            }
+        }
         Result.Err(FontError.BackendUnavailable) => require_color(),
         Result.Err(err) => panic("cannot load original COLR fixture: {err}"),
     }

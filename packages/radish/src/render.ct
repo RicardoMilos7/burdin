@@ -115,6 +115,33 @@ Renderer {
         }
     }
 
+    /// Allow native color glyphs up to this resident tile budget. A zero
+    /// budget restores grayscale-only rendering. Request a new frame after
+    /// changing the budget on a running window.
+    ///
+    /// ```
+    /// # use radish.Renderer
+    /// let mut renderer = Renderer.new()
+    /// renderer.set_color_budget(1048576)
+    /// assert_eq(renderer.color_bytes(), 0)
+    /// ```
+    fn set_color_budget(&mut self, bytes: usize) {
+        if self.atlas.set_color_budget(bytes) {
+            self.layers.clear()
+            self.layer_cache_bytes = 0
+        }
+    }
+
+    /// Number of RGBA glyph bytes retained by this renderer’s atlas.
+    ///
+    /// ```
+    /// # use radish.Renderer
+    /// assert_eq(Renderer.new().color_bytes(), 0)
+    /// ```
+    fn color_bytes(&self): usize {
+        self.atlas.color_bytes()
+    }
+
     /// Register or replace a named image. A widget key has priority over the image resource name.
     ///
     /// ```
