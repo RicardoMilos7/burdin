@@ -1,0 +1,35 @@
+priv use tree.{Align, Kind, Rect, Track, button, checkbox, column, grid, row, text}
+
+priv enum CounterMsg : Clone, Eq, Debug {
+    Plus,
+    Minus,
+}
+
+test "view builders move typed messages into nested arrays and retain semantics" {
+    let view = column(
+        [
+            text<CounterMsg>("Count: 0"),
+            row(
+                [button("-").on_press(CounterMsg.Minus), button("+").on_press(CounterMsg.Plus).key("increment")],
+            ).spacing(8.0),
+        ],
+    ).padding(16.0)
+    assert_eq(view.kind, Kind.Column)?
+    assert_eq(view.inset, 16.0)?
+    assert_eq(view.children[1].gap, 8.0)?
+    assert_eq(view.children[1].children[1].key_name.as_str(), "increment")?
+    assert_eq(&view.children[1].children[1].message, &Option.Some(CounterMsg.Plus))?
+    let g = grid([Track.Auto, Track.Fraction(1.0)], [checkbox("Enabled", true).on_press(1)]).align_children(
+        Align.Center,
+    )
+    assert(g.children[0].checked)?
+    assert_eq(g.tracks.len(), 2)?
+}
+
+test "half-open clipped bounds share pixel edges" {
+    let a = Rect.new(0.0, 0.0, 8.3, 1.0).snap(1.5)
+    let b = Rect.new(8.3, 0.0, 8.3, 1.0).snap(1.5)
+    assert_eq(a.x + a.width, b.x)?
+    assert(!a.contains(b.x, 0.5))?
+    assert_eq(a.intersection(b).width, 0.0)?
+}

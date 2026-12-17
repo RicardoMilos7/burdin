@@ -1,0 +1,746 @@
+//! Declarative view values. The retained tree takes ownership of all labels and messages.
+priv use render_style.Style
+
+/// The semantic kind also participates in identity. Replacing a button with a label resets its state.
+///
+/// ```
+/// # use ui
+/// assert_eq(ui.text<i32>("Ready").kind, ui.Kind.Text)
+/// ```
+enum Kind : Copy, Clone, Eq, Debug {
+    Text,
+    RichText,
+    Button,
+    IconButton,
+    Checkbox,
+    Radio,
+    Toggle,
+    Slider,
+    Progress,
+    Image,
+    Column,
+    Row,
+    Wrap,
+    Stack,
+    Grid,
+    Scroll,
+    Split,
+    Tabs,
+    Menu,
+    Tooltip,
+    Dialog,
+    Input,
+    TextArea,
+    ListView,
+    Table,
+    TreeView,
+    ComboBox,
+    Canvas,
+    Custom,
+    Spacer,
+}
+
+/// Cross-axis positioning. Stretch fills the available cross-axis space.
+///
+/// ```
+/// # use ui
+/// let _ = ui.Align.Center
+/// ```
+enum Align : Copy, Clone, Eq, Debug {
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
+/// Distribution of unused space along the main axis.
+///
+/// ```
+/// # use ui
+/// let _ = ui.Justify.SpaceBetween
+/// ```
+enum Justify : Copy, Clone, Eq, Debug {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// A grid column with a fixed width, a share of the remaining width, or an intrinsic width.
+///
+/// ```
+/// # use ui
+/// let _ = ui.Track.Fraction(2.0)
+/// ```
+enum Track : Copy, Clone, Debug {
+    Fixed(f64),
+    Fraction(f64),
+    Auto,
+}
+
+/// A box in logical coordinates, including the top and left edges, excluding the bottom and right.
+///
+/// ```
+/// # use ui
+/// let r = ui.Rect.new(0.0, 0.0, 10.0, 12.0)
+/// assert(!r.contains(10.0, 4.0))
+/// ```
+struct Rect : Copy, Clone, Debug {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+Rect {
+    /// Make a rectangle, treating negative extents as empty.
+    ///
+    /// ```
+    /// # use ui
+    /// assert_eq(ui.Rect.new(3.0, 2.0, -1.0, 1.0).width, 0.0)
+    /// ```
+    fn new(x: f64, y: f64, width: f64, height: f64): Rect {
+        Rect { x, y, width: width.max(0.0), height: height.max(0.0) }
+    }
+    /// Test a point against the half-open bounds.
+    ///
+    /// ```
+    /// # use ui
+    /// assert(ui.Rect.new(0.0, 0.0, 3.0, 2.0).contains(2.0, 1.0))
+    /// ```
+    fn contains(self, x: f64, y: f64): bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+    /// Clip to another box; disjoint boxes produce an empty rectangle.
+    ///
+    /// ```
+    /// # use ui
+    /// let r = ui.Rect.new(0.0, 0.0, 9.0, 8.0)
+    /// assert_eq(r.intersection(ui.Rect.new(8.0, 0.0, 5.0, 8.0)).width, 1.0)
+    /// ```
+    fn intersection(self, other: Rect): Rect {
+        let x = self.x.max(other.x)
+        let y = self.y.max(other.y)
+        Rect.new(
+            x,
+            y,
+            (self.x + self.width).min(other.x + other.width) - x,
+            (self.y + self.height).min(other.y + other.height) - y,
+        )
+    }
+    /// Snap edges, rather than sizes, so adjacent boxes share a physical-pixel edge.
+    ///
+    /// ```
+    /// # use ui
+    /// assert_eq(ui.Rect.new(1.3, 0.0, 3.0, 2.0).snap(2.0).x, 1.5)
+    /// ```
+    fn snap(self, scale: f64): Rect {
+        if scale <= 0.0 || !scale.is_finite() {
+            return self
+        }
+        let x = (self.x * scale).round() / scale
+        let y = (self.y * scale).round() / scale
+        Rect.new(
+            x,
+            y,
+            ((self.x + self.width) * scale).round() / scale - x,
+            ((self.y + self.height) * scale).round() / scale - y,
+        )
+    }
+}
+
+/// Minimum and maximum extents in logical pixels.
+///
+/// ```
+/// # use ui
+/// let _ = ui.Limits.new(16.0, 24.0, 80.0, 120.0)
+/// ```
+struct Limits : Copy, Clone, Debug {
+    min_width: f64,
+    min_height: f64,
+    max_width: f64,
+    max_height: f64,
+}
+
+Limits {
+    /// Normalize a min/max box. Minimum sizes override conflicting maxima.
+    ///
+    /// ```
+    /// # use ui
+    /// assert_eq(ui.Limits.new(10.0, 8.0, 4.0, 3.0).max_width, 10.0)
+    /// ```
+    fn new(min_width: f64, min_height: f64, max_width: f64, max_height: f64): Limits {
+        Limits {
+            min_width: min_width.max(0.0),
+            min_height: min_height.max(0.0),
+            max_width: max_width.max(min_width).max(0.0),
+            max_height: max_height.max(min_height).max(0.0),
+        }
+    }
+}
+
+/// A view is an owned value, not a handle into the retained tree. Keep mutable state in the app.
+///
+/// ```
+/// # use ui
+/// let view = ui.row([ui.button("−").on_press(-1), ui.button("+").on_press(1)]).spacing(8.0)
+/// assert_eq(view.children.len(), 2)
+/// ```
+struct Element<M> {
+    kind: Kind,
+    label: String,
+    key_name: String,
+    accessible_name: String,
+    hint: String,
+    enabled: bool,
+    focusable: bool,
+    checked: bool,
+    selectable: bool,
+    live: bool,
+    value: f64,
+    style: Style,
+    children: List<Element<M>>,
+    message: Option<M>,
+    limits: Limits,
+    preferred_width: f64,
+    preferred_height: f64,
+    flex_grow: f64,
+    flex_shrink: f64,
+    align_items: Align,
+    justify_items: Justify,
+    inset: f64,
+    gap: f64,
+    tracks: List<Track>,
+    position: Option<(f64, f64)>,
+    revision: Option<u64>,
+    rtl: bool,
+    stop: bool,
+}
+
+Element<M> {
+    /// Create a leaf or an empty container. Use the named constructors for built-in widgets.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column)
+    /// ```
+    fn new(kind: Kind, label: str = ""): Element<M> {
+        let focusable = match kind {
+            Kind.Button
+                | Kind.IconButton
+                | Kind.Checkbox
+                | Kind.Radio
+                | Kind.Toggle
+                | Kind.Slider
+                | Kind.Input
+                | Kind.TextArea
+                | Kind.ComboBox
+                | Kind.Tabs
+                | Kind.Split => true,
+            _ => false,
+        }
+        Element<M> {
+            kind,
+            label: label.to_string(),
+            key_name: String.new(),
+            accessible_name: String.new(),
+            hint: String.new(),
+            enabled: true,
+            focusable,
+            checked: false,
+            selectable: false,
+            live: false,
+            value: 0.0,
+            style: Style.new(),
+            children: List<Element<M>>.new(),
+            message: Option.None,
+            limits: Limits.new(0.0, 0.0, 1.0e12, 1.0e12),
+            preferred_width: -1.0,
+            preferred_height: -1.0,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            align_items: Align.Start,
+            justify_items: Justify.Start,
+            inset: 0.0,
+            gap: 0.0,
+            tracks: List<Track>.new(),
+            position: Option.None,
+            revision: Option.None,
+            rtl: false,
+            stop: false,
+        }
+    }
+
+    /// Build a container from a dynamic collection, moving its elements without cloning messages.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.group(ui.Kind.Column, List.from([ui.text<i32>("item")]))
+    /// ```
+    fn group(kind: Kind, children: List<Element<M>>): Element<M> {
+        let mut item = Element<M>.new(kind)
+        item.children = children
+        item
+    }
+
+    /// Set sibling-scoped identity. Keys should be unique, stable, and independent of display order.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).key("row:17")
+    /// ```
+    fn key(self, name: str): Element<M> {
+        let mut out = self
+        out.key_name = name.to_string()
+        out
+    }
+
+    /// Supply an accessible name independent of the visible label.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).named("Move up")
+    /// ```
+    fn named(self, name: str): Element<M> {
+        let mut out = self
+        out.accessible_name = name.to_string()
+        out
+    }
+
+    /// Describe a widget for a tooltip or accessibility hint.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).tooltip("Click to save")
+    /// ```
+    fn tooltip(self, description: str): Element<M> {
+        let mut out = self
+        out.hint = description.to_string()
+        out
+    }
+
+    /// Disable interaction without dropping this widget's identity.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).disabled()
+    /// ```
+    fn disabled(self, disabled: bool = true): Element<M> {
+        let mut out = self
+        out.enabled = !disabled
+        out
+    }
+
+    /// Emit this message on activation.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).on_press(23)
+    /// ```
+    fn on_press(self, message: M): Element<M> {
+        let mut out = self
+        out.message = Option.Some(message)
+        out.focusable = true
+        out
+    }
+
+    /// Inset all sides by the same number of logical pixels.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).padding(8.0)
+    /// ```
+    fn padding(self, amount: f64): Element<M> {
+        let mut out = self
+        out.inset = amount.max(0.0)
+        out
+    }
+
+    /// Add a gap between adjacent children.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).spacing(4.0)
+    /// ```
+    fn spacing(self, amount: f64): Element<M> {
+        let mut out = self
+        out.gap = amount.max(0.0)
+        out
+    }
+
+    /// Request a logical width subject to constraints.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).width(80.0)
+    /// ```
+    fn width(self, amount: f64): Element<M> {
+        let mut out = self
+        out.preferred_width = amount.max(0.0)
+        out
+    }
+
+    /// Request a logical height subject to constraints.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).height(32.0)
+    /// ```
+    fn height(self, amount: f64): Element<M> {
+        let mut out = self
+        out.preferred_height = amount.max(0.0)
+        out
+    }
+
+    /// Set minimum and maximum sizes.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).constrain(ui.Limits.new(2.0, 4.0, 20.0, 40.0))
+    /// ```
+    fn constrain(self, limits: Limits): Element<M> {
+        let mut out = self
+        out.limits = limits
+        out
+    }
+
+    /// Share positive free space with siblings in proportion to this weight.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).grow()
+    /// ```
+    fn grow(self, weight: f64 = 1.0): Element<M> {
+        let mut out = self
+        out.flex_grow = weight.max(0.0)
+        out
+    }
+
+    /// Share negative free space with siblings; zero prevents shrinking.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).shrink(0.0)
+    /// ```
+    fn shrink(self, weight: f64): Element<M> {
+        let mut out = self
+        out.flex_shrink = weight.max(0.0)
+        out
+    }
+
+    /// Position children along the cross axis.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).align_children(ui.Align.Center)
+    /// ```
+    fn align_children(self, alignment: Align): Element<M> {
+        let mut out = self
+        out.align_items = alignment
+        out
+    }
+
+    /// Distribute spare space along the main axis.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).justify(ui.Justify.SpaceBetween)
+    /// ```
+    fn justify(self, alignment: Justify): Element<M> {
+        let mut out = self
+        out.justify_items = alignment
+        out
+    }
+
+    /// Place absolutely inside the parent padding, outside normal flow.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).at(8.0, 4.0)
+    /// ```
+    fn at(self, x: f64, y: f64): Element<M> {
+        let mut out = self
+        out.position = Option.Some((x, y))
+        out
+    }
+
+    /// Override theme tokens for this widget.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).styled(ui.Style.new().background(0x288bdfff))
+    /// ```
+    fn styled(self, style: Style): Element<M> {
+        let mut out = self
+        out.style = style
+        out
+    }
+
+    /// Reuse a retained subtree on an equal revision. Bump the revision when any descendant input changes.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).memo(8)
+    /// ```
+    fn memo(self, version: u64): Element<M> {
+        let mut out = self
+        out.revision = Option.Some(version)
+        out
+    }
+
+    /// Mirror this layout and its descendants for right-to-left flow.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).mirrored()
+    /// ```
+    fn mirrored(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.rtl = enabled
+        out
+    }
+
+    /// Prevent pointer activation from bubbling to ancestors.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).stop_bubbling()
+    /// ```
+    fn stop_bubbling(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.stop = enabled
+        out
+    }
+
+    /// Append a child to an owned container.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Element
+    /// let _ = Element<i32>.new(ui.Kind.Column).child(ui.text<i32>("More"))
+    /// ```
+    fn child(self, nested: Element<M>): Element<M> {
+        let mut out = self
+        out.children.push(nested)
+        out
+    }
+}
+
+/// Stack children vertically.
+///
+/// ```
+/// # use ui
+/// let _ = ui.column([ui.text<i32>("A"), ui.text<i32>("B")])
+/// ```
+fn column<M, const N: usize>(items: [Element<M>; N]): Element<M> {
+    Element<M>.group(Kind.Column, List<Element<M>>.from<N>(items))
+}
+
+/// Arrange children horizontally.
+///
+/// ```
+/// # use ui
+/// let _ = ui.row([ui.text<i32>("A"), ui.text<i32>("B")])
+/// ```
+fn row<M, const N: usize>(items: [Element<M>; N]): Element<M> {
+    Element<M>.group(Kind.Row, List<Element<M>>.from<N>(items))
+}
+
+/// Layer children back to front.
+///
+/// ```
+/// # use ui
+/// let _ = ui.stack([ui.text<i32>("A"), ui.text<i32>("B")])
+/// ```
+fn stack<M, const N: usize>(items: [Element<M>; N]): Element<M> {
+    Element<M>.group(Kind.Stack, List<Element<M>>.from<N>(items))
+}
+
+/// Flow children into lines as space permits.
+///
+/// ```
+/// # use ui
+/// let _ = ui.wrap([ui.text<i32>("A"), ui.text<i32>("B")])
+/// ```
+fn wrap<M, const N: usize>(items: [Element<M>; N]): Element<M> {
+    Element<M>.group(Kind.Wrap, List<Element<M>>.from<N>(items))
+}
+
+/// Arrange children in a grid, filling columns before starting the next row.
+///
+/// ```
+/// # use ui
+/// let _ = ui.grid([ui.Track.Auto, ui.Track.Fraction(1.0)], [ui.text<i32>("x")])
+/// ```
+fn grid<M, const C: usize, const N: usize>(tracks: [Track; C], items: [Element<M>; N]): Element<M> {
+    let mut group = Element<M>.group(Kind.Grid, List<Element<M>>.from<N>(items))
+    group.tracks = List<Track>.from<C>(tracks)
+    group
+}
+
+/// Clip large content to a scrollable viewport.
+///
+/// ```
+/// # use ui
+/// let _ = ui.scroll(ui.text<i32>("Content")).height(50.0)
+/// ```
+fn scroll<M>(child: Element<M>): Element<M> {
+    Element<M>.new(Kind.Scroll).child(child)
+}
+
+/// A label. The message type may need spelling out inside an array.
+///
+/// ```
+/// # use ui
+/// assert_eq(ui.text<i32>("Hello").label.as_str(), "Hello")
+/// ```
+fn text<M>(label: str): Element<M> {
+    Element<M>.new(Kind.Text, label)
+}
+
+/// A pending button, checkbox, radio or toggle. The activation message determines its type.
+///
+/// ```
+/// # use ui
+/// let _ = ui.button("Save").on_press(1)
+/// ```
+struct Action {
+    kind: Kind,
+    label: String,
+    checked: bool,
+    name: String,
+}
+
+Action {
+    /// Finish an action with an owned, typed application message.
+    ///
+    /// ```
+    /// # use ui
+    /// let _ = ui.checkbox("Dark", false).on_press(7)
+    /// ```
+    fn on_press<M>(self, message: M): Element<M> {
+        let mut el = Element<M>.new(self.kind)
+        el.label = self.label
+        el.checked = self.checked
+        el.accessible_name = self.name
+        el.message = Option.Some(message)
+        el
+    }
+}
+
+/// A button activated by click, Space or Enter.
+///
+/// ```
+/// # use ui
+/// let _ = ui.button("Add").on_press(1)
+/// ```
+fn button(label: str): Action {
+    Action { kind: Kind.Button, label: label.to_string(), checked: false, name: String.new() }
+}
+
+/// An icon with an explicit accessible name.
+///
+/// ```
+/// # use ui
+/// let _ = ui.icon_button("+", "Increment").on_press(1)
+/// ```
+fn icon_button(icon: str, name: str): Action {
+    Action { kind: Kind.IconButton, label: icon.to_string(), checked: false, name: name.to_string() }
+}
+
+/// A checkbox controlled by the model.
+///
+/// ```
+/// # use ui
+/// let _ = ui.checkbox("Done", true).on_press(1)
+/// ```
+fn checkbox(label: str, checked: bool): Action {
+    Action { kind: Kind.Checkbox, label: label.to_string(), checked, name: String.new() }
+}
+
+/// A mutually exclusive choice; update the selected value in the model.
+///
+/// ```
+/// # use ui
+/// let _ = ui.radio("Compact", true).on_press(1)
+/// ```
+fn radio(label: str, checked: bool): Action {
+    Action { kind: Kind.Radio, label: label.to_string(), checked, name: String.new() }
+}
+
+/// A two-state switch controlled by the model.
+///
+/// ```
+/// # use ui
+/// let _ = ui.toggle("Enabled", false).on_press(1)
+/// ```
+fn toggle(label: str, checked: bool): Action {
+    Action { kind: Kind.Toggle, label: label.to_string(), checked, name: String.new() }
+}
+
+/// The normalized slider position is clamped to 0–1.
+///
+/// ```
+/// # use ui
+/// assert_eq(ui.slider<i32>("Volume", 0.75).value, 0.75)
+/// ```
+fn slider<M>(label: str, value: f64): Element<M> {
+    let mut item = Element<M>.new(Kind.Slider, label)
+    item.value = value.max(0.0).min(1.0)
+    item
+}
+
+/// Normalized read-only progress, optionally labeled.
+///
+/// ```
+/// # use ui
+/// let _ = ui.progress<i32>(0.6, "Updating")
+/// ```
+fn progress<M>(value: f64, label: str = ""): Element<M> {
+    let mut item = Element<M>.new(Kind.Progress, label)
+    item.value = value.max(0.0).min(1.0)
+    item
+}
+
+/// A flexible empty box.
+///
+/// ```
+/// # use ui
+/// let _ = ui.spacer<i32>()
+/// ```
+fn spacer<M>(): Element<M> {
+    Element<M>.new(Kind.Spacer).grow()
+}
+
+/// An image resource with logical dimensions. The resource name resolves through the renderer.
+///
+/// ```
+/// # use ui
+/// let _ = ui.image<i32>("logo", 32.0, 32.0).named("Brand logo")
+/// ```
+fn image<M>(resource: str, width: f64, height: f64): Element<M> {
+    Element<M>.new(Kind.Image, resource).width(width).height(height)
+}
