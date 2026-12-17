@@ -37,12 +37,15 @@ def main():
         print(f"PASS headless {name}: {actual}", flush=True)
 
     examples = ROOT / "packages" / "radish" / "examples"
-    for demo in ("multiple_windows.ct", "commands.ct"):
+    for demo in ("multiple_windows.ct", "commands.ct", "filters.ct", "search-effects"):
         run("test", examples / demo)
     with tempfile.TemporaryDirectory(prefix="radish-examples-") as work:
         for source in sorted(examples.glob("*.ct")):
             run("build", source, "-o", Path(work) / (source.stem + EXE))
             print(f"PASS native build: {source.name}", flush=True)
+
+        run("build", examples / "search-effects", "-o", Path(work) / ("search-effects" + EXE))
+        print("PASS native build: search-effects", flush=True)
 
         harvest = examples / "harvest-sync"
         app = Path(work) / ("harvest-sync" + EXE)

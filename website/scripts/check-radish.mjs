@@ -13,7 +13,8 @@ for (const path of ['docs', 'docs/migration', 'docs/testing', 'docs/full-stack',
 const carrot = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8');
 assert.match(carrot, /Explore Radish, the desktop UI framework/);
 
-for (const name of ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date']) {
+const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'filters'];
+for (const name of captures) {
     assert.ok(html.includes('/radish/' + name + '.png'));
     const bytes = readFileSync(new URL('../dist/radish/' + name + '.png', import.meta.url));
     assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
@@ -57,4 +58,4 @@ assert.equal(theme.attributes.get('aria-pressed'), 'false');
 assert.equal(stage.dataset.style, 'day');
 assert.equal(document.documentElement.dataset.theme, 'light');
 assert.equal(main.night, false);
-console.log('Radish: 9 real PNG screenshots and day/night control verified');
+console.log(`Radish: ${captures.length} real PNG screenshots and day/night control verified`);
