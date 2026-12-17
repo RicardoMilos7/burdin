@@ -1,6 +1,6 @@
-priv use unicode
-
 //! Embedded Carrot Mono at 24 ppem. Direct base masks and a sparse zero-run encoded extension.
+
+priv use unicode
 
 priv use fonts.Bitmap
 

@@ -1,7 +1,7 @@
-use bidi.{BidiLine, BidiRun, Direction, bidi_line, mirrored}
-use casing.{case_fold, lowercase, titlecase, uppercase}
 //! Unicode 15.1 text algorithms. All offsets are byte offsets in the original UTF-8 input.
 
+use bidi.{BidiLine, BidiRun, Direction, bidi_line, mirrored}
+use casing.{case_fold, lowercase, titlecase, uppercase}
 use collation.{CollationKey, CollationStrength, Collator}
 use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
 use line.{is_mandatory_break, line_breaks}

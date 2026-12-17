@@ -1,7 +1,7 @@
+//! Single-line shaping and grayscale glyph masks. Raster origins use a y-down baseline.
+
 priv use std.fs
 priv use unicode
-
-//! Single-line shaping and grayscale glyph masks. Raster origins use a y-down baseline.
 
 priv use bitmap.{mono_bitmap, mono_glyph, mono_supports}
 priv use face.Face

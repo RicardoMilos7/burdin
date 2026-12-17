@@ -1,6 +1,6 @@
-priv use std.hash.Hasher
-
 //! An optional per-face coverage cache. The renderer may upload returned bytes into its own GPU atlas.
+
+priv use std.hash.Hasher
 
 priv use collections.LruCache
 

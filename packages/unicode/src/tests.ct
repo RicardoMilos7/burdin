@@ -1,7 +1,7 @@
-use bidi.{Direction, bidi_line, mirrored}
-use casing.{case_fold, lowercase, titlecase, uppercase}
 //! Boundary cases for UI input and layout; full conformance vectors live in tests/s3_unicode.
 
+use bidi.{Direction, bidi_line, mirrored}
+use casing.{case_fold, lowercase, titlecase, uppercase}
 use collation.{CollationKey, CollationStrength, Collator}
 use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
 use line.{is_mandatory_break, line_breaks}

@@ -18,5 +18,5 @@ dependencies = ["collections", "unicode"]
 name = "unicode"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:e1889737e879df031eb9ceeb1ae2cafb8fc3e0eba1d6fccd047d277bebbe5d21"
+checksum = "sha256:776277eb9609d58de9873d790fc3c04f0505fbca2737d548b8544c35e877d4b0"
 dependencies = []

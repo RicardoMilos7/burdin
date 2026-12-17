@@ -1,6 +1,6 @@
-priv use unicode
-
 //! Owned native handle. All C pointers are confined to this module.
+
+priv use unicode
 
 priv use bitmap.empty_bitmap
 priv use fonts.{Bitmap, FontError, Glyph, GlyphRun}
