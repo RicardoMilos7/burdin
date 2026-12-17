@@ -184,8 +184,8 @@ TextAtlas {
     /// the units of the requested size. Fallback glyphs can increase the nominal line height.
     ///
     /// ```
-    /// # use ui
-    /// let mut atlas = ui.TextAtlas.new()
+    /// # use radish
+    /// let mut atlas = radish.TextAtlas.new()
     /// let (width, height) = atlas.metrics("Open", 16.0)
     /// assert_eq(width, 40.0)
     /// assert(height >= 16.0)
