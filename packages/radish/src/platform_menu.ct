@@ -7,7 +7,7 @@ priv use window.WindowError
 
 priv use events.Modifiers
 priv use platform.{Desktop, checked}
-priv use tree.{Element, Kind, Semantic, button, column}
+priv use tree.{Align, Element, Kind, Semantic, button, column}
 
 extern "C" {
     priv fn carrot_ui_menu_begin(id: u32): i32
@@ -261,7 +261,9 @@ MenuBar {
                     .semantic(Semantic.MenuItem),
             )
         }
-        let header = Element<M>.group(Kind.Row, titles).scope().named("Menu bar").semantic(Semantic.MenuBar)
+        // The title row must not capture Tab: keyboard users need to be
+        // able to reach the rest of the window while the menu is closed.
+        let header = Element<M>.group(Kind.Row, titles).named("Menu bar").semantic(Semantic.MenuBar)
         if let Option.Some(index) = self.opened {
             if index < self.sections.len() {
                 let section = &self.sections[index]
@@ -276,11 +278,21 @@ MenuBar {
                             .disabled(!item.enabled),
                     )
                 }
-                let commands = Element<M>.group(Kind.Column, entries).scope().named(section.title.as_str())
+                // Use the ordinary menu scope for Escape, outside clicks,
+                // assistive focus, arrow navigation and focus restoration.
+                let commands = Element<M>
+                    .group(Kind.Menu, entries)
+                    .align_children(Align.Stretch)
+                    .spacing(2.0)
+                    .padding(4.0)
+                    .scope()
+                    .named(section.title.as_str())
+                    .on_dismiss(wrap(MenuSignal.Dismiss))
                 return column([header, commands])
             }
         }
-        header
+        // Keep the title row at the same path while a popup is mounted.
+        column([header])
     }
 }
 

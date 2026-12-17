@@ -101,9 +101,9 @@ priv fn key(code: KeyCode): Key {
 // SDL shortcuts follow the active keyboard layout. Physical USB scancodes
 // still identify navigation keys, including keypad Enter.
 priv fn sdl_key(scan: u32, symbol: u32): Key {
-    if symbol >= 97 && symbol <= 122 {
+    if (symbol >= 97 && symbol <= 122) || (symbol >= 65 && symbol <= 90) {
         if let Option.Some(ch) = symbol.to_char() {
-            return Key.Letter(ch)
+            return Key.Letter(ch.to_ascii_lowercase())
         }
     }
     match scan {
@@ -363,6 +363,7 @@ test "native input keeps fractional coordinates and scroll sign at high DPI" {
     }
     assert(decode(0x402, [3.0, 30.0, 100.0, 3.0, 0.0, 1.0, 0.0, 0.0]).is_none())?
     assert_eq(sdl_key(20, 97), Key.Letter('a'))?
+    assert_eq(sdl_key(20, 65), Key.Letter('a'))?
     assert_eq(sdl_key(88, 0), Key.Enter)?
 }
 

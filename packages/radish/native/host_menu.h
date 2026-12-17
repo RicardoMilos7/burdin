@@ -231,8 +231,10 @@ static bool menu_key(Host *h, HostEvent *ev, double *out) {
     uint32_t bits = ev->key.mod;
     uint32_t mods = ((bits & 3) ? 1 : 0) | ((bits & 0xC0) ? 2 : 0) |
                     ((bits & 0x300) ? 4 : 0) | ((bits & 0xC00) ? 8 : 0);
+    uint32_t symbol = ev->key.key;
+    if (symbol >= 'A' && symbol <= 'Z') symbol += 'a' - 'A';
     for (Shortcut *key = h->menu->keys; key; key = key->next) {
-        if (key->symbol == ev->key.key && key->mods == mods) {
+        if (key->symbol == symbol && key->mods == mods) {
             out[1] = key->command;
             return true;
         }

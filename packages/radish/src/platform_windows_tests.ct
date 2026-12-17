@@ -1,7 +1,9 @@
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.{Role, accessibility, check_accessibility}
+priv use platform_menu.{MenuBar, MenuCommand, MenuSection, MenuSignal}
 priv use platform_windows.{WindowApp, WindowSet}
 priv use render.Renderer
+priv use retained.Tree
 priv use tree.{Element, button, column, text}
 
 priv struct SharedCount {
@@ -71,4 +73,37 @@ test "a modal blocks its owner but not unrelated windows and closes descendants 
     assert(group.tree(2).is_some())?
     assert(!group.close(1))?
     assert(!group.dispatch(4, Input.Up(1.0, 1.0)).unwrap())?
+}
+
+priv fn menu_window(bar: &MenuBar): Element<MenuSignal> {
+    let menu = bar.view<MenuSignal>(|signal| signal)
+    column([menu, button("Body").on_press(MenuSignal.Command(2)).key("body")])
+}
+
+test "client menu does not trap Tab and restores focus after dismissing its popup" {
+    let section = MenuSection.new("File").item(MenuCommand.new("Save", 1))
+    let mut bar = MenuBar.new().section(section)
+    let mut tree = Tree<MenuSignal>.new(320.0, 180.0)
+    tree.rebuild(menu_window(&bar))
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    let title = tree.focus_id
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.get(title).unwrap().role, Role.MenuItem)?
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    let body = tree.nodes[tree.find_key("body").unwrap()].id
+    assert_eq(tree.focus_id, body)?
+    assert(tree.focus(title))?
+    let toggle = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(toggle, MenuSignal.Toggle(0))?
+    let _ = bar.update(toggle)
+    tree.rebuild(menu_window(&bar))
+    let open = accessibility(&tree)
+    assert_eq(open.nodes[0].role, Role.Menu)?
+    assert_eq(open.get(open.focus).unwrap().name.as_str(), "Save")?
+    assert(!tree.focus(body))?
+    let escape = tree.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())).unwrap()
+    assert_eq(escape, MenuSignal.Dismiss)?
+    let _ = bar.update(escape)
+    tree.rebuild(menu_window(&bar))
+    assert_eq(tree.focus_id, title)?
 }

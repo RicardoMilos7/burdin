@@ -71,6 +71,9 @@ static void test_events(uint32_t id) {
         .scancode = SDL_SCANCODE_S, .key = SDLK_S, .mod = SDL_KMOD_CTRL};
     assert(push(&e));
     assert(carrot_ui_next(100, fields) == UI_COMMAND && fields[1] == 12);
+    e.key.key = 'S';
+    assert(push(&e));
+    assert(carrot_ui_next(100, fields) == UI_COMMAND && fields[1] == 12);
     e.key.key = SDLK_P;
     e.key.scancode = SDL_SCANCODE_P;
     assert(push(&e));
