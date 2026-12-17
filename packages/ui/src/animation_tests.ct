@@ -1,0 +1,203 @@
+priv use animation.{Animation, Easing, Motion, Timeline, lerp, mix_rgba}
+priv use app.{App, Program}
+priv use events.Input
+priv use render_style.Style
+priv use tree.{Element, button, stack, text}
+
+test "animation easing follows time even for non-linear Bezier x coordinates" {
+    assert_eq(Easing.Linear.sample(-1.0), 0.0)?
+    assert_eq(Easing.EaseOut.sample(1.1), 1.0)?
+    assert_eq(Easing.EaseIn.sample(0.5), 0.125)?
+    assert_eq(Easing.EaseOut.sample(0.5), 0.875)?
+    assert_eq(Easing.EaseInOut.sample(0.5), 0.5)?
+    let curve = Easing.Bezier(0.25, 0.1, 0.25, 1.0)
+    assert((curve.sample(0.5) - 0.8024034).abs() < 0.000001)?
+    assert_eq(curve.sample(0.0), 0.0)?
+    assert_eq(curve.sample(1.0), 1.0)?
+    let faded: u32 = 0xff000080
+    assert_eq(mix_rgba(0xff0000ff, 0x0000ff00, 0.5), faded)?
+}
+
+test "animation clocks are deterministic across frame partitions and deliver the settled frame once" {
+    for motion in [Motion.tween(1.0), Motion.spring(3.0, 0.5), Motion.spring(3.0, 1.0), Motion.spring(3.0, 1.8)] {
+        let mut one = Timeline.new(motion)
+        let mut many = Timeline.new(motion)
+        assert(!one.advance(0.0))?
+        assert(!one.advance(-1.0))?
+        assert(one.advance(0.25))?
+        for _ in 0..25 {
+            assert(many.advance(0.01))?
+        }
+        assert((one.progress() - many.progress()).abs() < 0.000000001)?
+        assert(many.advance(10.0))?
+        assert(!many.running())?
+        assert_eq(many.progress(), 1.0)?
+        assert(!many.advance(1.0))?
+    }
+    let mut spring = Timeline.new(Motion.spring(2.0, 0.3))
+    spring.advance(0.25)
+    assert(spring.progress() > 1.0)?
+    assert(spring.advance(0.0, true))?
+    assert_eq(spring.progress(), 1.0)?
+    assert(!Timeline.new(Motion.tween(0.0)).running())?
+    assert(!Timeline.new(Motion.spring(-1.0, 1.0)).running())?
+    assert(!Timeline.new(Motion.spring(3.0, 0.0)).running())?
+}
+
+priv struct Point : Clone {
+    x: f64,
+    y: f64,
+}
+
+priv fn interpolate(a: Point, b: Point, t: f64): Point {
+    Point { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) }
+}
+
+test "animation of user values can be interrupted without a discontinuity" {
+    let a = Point { x: 0.0, y: 1.0 }
+    let b = Point { x: 8.0, y: 5.0 }
+    let mut path = Animation<Point>.new(a, b, Motion.tween(1.0, Easing.Linear), interpolate)
+    path.advance(0.25)
+    assert_eq(path.value().x, 2.0)?
+    assert_eq(path.value().y, 2.0)?
+    path.retarget(Point { x: 10.0, y: 6.0 }, Motion.spring())
+    assert_eq(path.value().x, 2.0)?
+    assert_eq(path.value().y, 2.0)?
+    path.advance(1.0, true)
+    assert_eq(path.value().x, 10.0)?
+    assert_eq(path.value().y, 6.0)?
+    assert(!path.running())?
+}
+
+priv struct Moving {
+    x: i32,
+}
+
+Moving : App<i32> {
+    fn view(&self): Element<i32> {
+        if self.x < 0 {
+            return stack([text<i32>("gone")])
+        }
+        let fill: u32 = if self.x == 0 { 0x000000ff } else { 0xffffffff }
+        let style = Style.new().background(fill).rounded(self.x as f64 / 10.0)
+        let child = button("Go").on_press(100).key("go").width(60.0).height(32.0).at(self.x as f64, 0.0)
+        stack([child.styled(style).transition(Motion.tween(1.0, Easing.Linear))])
+    }
+
+    fn update(&mut self, message: i32) {
+        self.x = message
+    }
+}
+
+test "animation drives layout style hit testing and invalidation from synthetic input" {
+    let mut app = Program<Moving, i32>.new(Moving { x: 0 }, 250.0, 80.0)
+    assert(app.frame())?
+    assert(!app.tree.animations.running())?
+    let id = app.tree.nodes[1].id
+    app.dispatch(Input.Down(10.0, 10.0))
+    app.dispatch(Input.Up(10.0, 10.0))
+    assert_eq(app.model.x, 100)?
+    assert(app.frame())?
+    assert(app.tree.animations.running())?
+    assert_eq(app.tree.nodes[1].bounds.x, 0.0)?
+    app.advance(500)
+    assert(app.frame())?
+    assert_eq(app.tree.nodes[1].id, id)?
+    assert_eq(app.tree.nodes[1].bounds.x, 50.0)?
+    assert_eq(app.tree.nodes[1].clip.x, 50.0)?
+    assert_eq(app.tree.hit_test(55.0, 12.0), Option.Some(1))?
+    assert(app.tree.hit_test(5.0, 12.0) != Option.Some(1 as usize))?
+    let gray: u32 = 0x808080ff
+    assert_eq(app.tree.nodes[1].element.style.fill, Option.Some(gray))?
+    assert_eq(app.tree.nodes[1].element.style.radius, Option.Some(5.0))?
+    app.send(100)
+    assert(app.frame())?
+    app.advance(250)
+    assert_eq(app.tree.nodes[1].bounds.x, 75.0)?
+    app.send(0)
+    assert(app.frame())?
+    assert_eq(app.tree.nodes[1].bounds.x, 75.0)?
+    app.advance(500)
+    assert_eq(app.tree.nodes[1].bounds.x, 37.5)?
+    app.advance(500)
+    assert(app.frame())?
+    assert_eq(app.tree.nodes[1].bounds.x, 0.0)?
+    assert(!app.tree.animations.running())?
+    app.advance(100)
+    assert(!app.frame())?
+}
+
+test "animation immediately honors reduced motion and forgets an unmounted widget" {
+    let mut app = Program<Moving, i32>.new(Moving { x: 0 }, 250.0, 80.0)
+    app.send(100)
+    app.frame()
+    app.advance(250)
+    assert_eq(app.tree.nodes[1].bounds.x, 25.0)?
+    app.tree.reduced_motion = true
+    app.advance(0)
+    assert_eq(app.tree.nodes[1].bounds.x, 100.0)?
+    assert(!app.tree.animations.running())?
+    app.send(0)
+    app.frame()
+    assert_eq(app.tree.nodes[1].bounds.x, 0.0)?
+    assert(!app.tree.animations.running())?
+    app.tree.reduced_motion = false
+    app.send(100)
+    app.frame()
+    assert(app.tree.animations.running())?
+    let old = app.tree.nodes[1].id
+    app.send(-1)
+    app.frame()
+    assert(!app.tree.animations.running())?
+    app.advance(500)
+    assert(!app.frame())?
+    app.send(100)
+    app.frame()
+    assert(app.tree.nodes[1].id != old)?
+    assert_eq(app.tree.nodes[1].bounds.x, 100.0)?
+    assert(!app.tree.animations.running())?
+}
+
+priv use retained.Tree
+
+priv fn tile(key: str, x: f64, duration: f64): Element<i32> {
+    text<i32>("Tile").key(key).at(x, 0.0).width(20.0).transition(Motion.tween(duration, Easing.Linear))
+}
+
+test "animation follows stable IDs through keyed moves, partial completion and a relayout" {
+    let mut scene = Tree<i32>.new(250.0, 60.0)
+    scene.rebuild(stack([tile("a", 0.0, 1.0), tile("b", 50.0, 0.5)]))
+    let a = scene.nodes[1].id
+    let b = scene.nodes[2].id
+    scene.rebuild(stack([tile("b", 100.0, 0.5), tile("a", 80.0, 1.0)]))
+    assert_eq(scene.nodes[1].id, b)?
+    assert_eq(scene.nodes[2].id, a)?
+    scene.animations.advance(&mut scene.nodes, 0.25, false)
+    assert_eq(scene.nodes[1].bounds.x, 75.0)?
+    assert_eq(scene.nodes[2].bounds.x, 20.0)?
+    scene.resize(260.0, 80.0)
+    assert_eq(scene.nodes[1].bounds.x, 75.0)?
+    scene.animations.advance(&mut scene.nodes, 0.25, false)
+    assert_eq(scene.nodes[1].bounds.x, 100.0)?
+    assert_eq(scene.nodes[2].bounds.x, 40.0)?
+    assert(scene.animations.running())?
+    scene.rebuild(stack([tile("a", 80.0, 1.0)]))
+    assert_eq(scene.nodes[1].id, a)?
+    scene.animations.advance(&mut scene.nodes, 0.5, false)
+    assert_eq(scene.nodes[1].bounds.x, 80.0)?
+    assert(!scene.animations.running())?
+}
+
+test "animation reversing before its first tick and disabling a motion both return to idle" {
+    let mut scene = Tree<i32>.new(250.0, 60.0)
+    scene.rebuild(stack([tile("x", 0.0, 1.0)]))
+    scene.rebuild(stack([tile("x", 50.0, 1.0)]))
+    scene.rebuild(stack([tile("x", 0.0, 1.0)]))
+    assert(!scene.animations.running())?
+    scene.rebuild(stack([tile("x", 50.0, 1.0)]))
+    scene.animations.advance(&mut scene.nodes, 0.25, false)
+    assert_eq(scene.nodes[1].bounds.x, 12.5)?
+    scene.rebuild(stack([tile("x", 100.0, 0.0)]))
+    assert_eq(scene.nodes[1].bounds.x, 100.0)?
+    assert(!scene.animations.running())?
+}
