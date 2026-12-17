@@ -454,3 +454,25 @@ test "the layer budget bounds retained bytes and a disabled cache still produces
     assert_eq(renderer.cache_hits, 0)?
     assert(compare_images(&renderer.image().unwrap(), &cached, 1).matches())?
 }
+
+bench "render_text_48_labels_then_16_counters" {
+    let mut atlas = TextAtlas.new()
+    let mut lines = List<String>.new()
+    for i in 0..48 {
+        lines.push(format("Metric {}", i))
+    }
+    let mut frame = DisplayList.new(800, 600, 0)
+    for count in 0..17 {
+        frame.reset(800, 600, 0)
+        for i in 0..lines.len() {
+            let x = ((i / 24) * 400) as f64
+            let y = ((i % 24) * 24) as f64
+            let _ = atlas.line(&mut frame, lines[i].as_str(), x, y, 360.0, 24.0, 0.0, 16.0, 0xffffffff)
+        }
+        let label = format("Latest: {}", count)
+        let _ = atlas.line(&mut frame, label.as_str(), 0.0, 576.0, 800.0, 24.0, 0.0, 16.0, 0xffffffff)
+        atlas.finish(&mut frame)
+        black_box(frame.len())
+    }
+    assert_eq(frame.images.len(), 1)
+}

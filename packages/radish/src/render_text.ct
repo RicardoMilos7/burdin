@@ -1,34 +1,14 @@
 //! Shaped glyphs are placements, not characters. Keep subpixel origins until the backend samples a pixel.
 //! Each mutable shelf has an immutable front image, shared by every frame until a glyph is added.
 
-priv use fonts.{Bitmap, Font, GlyphRun}
+priv use fonts.{Bitmap, Font, LayoutCache}
 priv use graphics.{ColorType, Image}
 
 priv use render_list.DisplayList
 
 priv struct Face {
     pixels: f64,
-    font: Font,
-    runs: Map<String, Shared<GlyphRun>>,
-}
-
-Face {
-    priv fn shape(&mut self, text: str): Shared<GlyphRun> {
-        // Long editor lines should not evict ordinary UI labels or pin unbounded source text.
-        if text.len() > 1024 {
-            return Shared.new(self.font.shape(text))
-        }
-        let key = String.from(text)
-        if let Option.Some(cached) = self.runs.get(&key) {
-            return (*cached).clone()
-        }
-        if self.runs.len() >= 256 {
-            self.runs.clear()
-        }
-        let result = Shared.new(self.font.shape(text))
-        self.runs.insert(key, result.clone())
-        result
-    }
+    runs: LayoutCache,
 }
 
 priv struct Slot : Copy, Clone {
@@ -188,7 +168,8 @@ TextAtlas {
             i += 1
         }
         let font = if self.system { Font.system(pixels) } else { Font.fallback(pixels) }
-        self.faces.push(Face { pixels, font, runs: Map<String, Shared<GlyphRun>>.new() })
+        // Keep the most frequently reused labels hot while bounding UTF-8 and glyph storage.
+        self.faces.push(Face { pixels, runs: LayoutCache.new(font, 256, 262144) })
         i
     }
 
@@ -197,7 +178,7 @@ TextAtlas {
         if let Option.Some(cached) = self.slots.get(&key) {
             return *cached
         }
-        let mask = self.faces[face].font.rasterize(glyph)
+        let mask = self.faces[face].runs.font().rasterize(glyph)
         let mut slot = Slot { page: 0, x: 0, y: 0, width: 0, height: 0, left: 0, top: 0 }
         if mask.width > 0 && mask.height > 0 {
             let count = self.pages.len()
@@ -268,7 +249,7 @@ TextAtlas {
         let scale = frame.device_scale()
         let pixels = (size * scale).clamp(1.0, 512.0)
         let face = self.face(pixels)
-        let shaped = self.faces[face].shape(text)
+        let shaped = self.faces[face].runs.shape(text)
         let run = shaped.get()
         let advance = run.width / scale
         let left = x + (width - advance) * align
