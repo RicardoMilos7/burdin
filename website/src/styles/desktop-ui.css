@@ -1,39 +1,39 @@
-/* Radish site: a radish-and-leaf palette with a deep aubergine dark mode. */
+/* Radish site: original day/night palette. */
 html {
-    background: #fff6f0;
+    background: #fff0ee;
 }
 html[data-theme='dark'] {
-    background: #0d0812;
+    background: #28111c;
     color-scheme: dark;
 }
 body.radish-site {
-    --ui-bg: #fff6f0;
-    --ui-bg-deep: #ffe8df;
-    --ui-paper: #fffdfb;
-    --ui-surface: #ffece4;
-    --ui-surface-strong: #ffd9cb;
-    --ui-ink: #2c1020;
-    --ui-ink-strong: #1d0814;
-    --ui-muted: #654052;
-    --ui-line: #e6bdb3;
-    --ui-line-strong: #c88f87;
-    --ui-accent: #a3123c;
-    --ui-accent-strong: #7d0a2c;
-    --ui-accent-contrast: #fff8f3;
-    --ui-action-ink: #fff8f3;
-    --ui-glow: rgba(255, 118, 145, 0.45);
-    --ui-accent-2: #1f6249;
-    --ui-accent-2-contrast: #f4fff9;
-    --ui-accent-2-soft: #d9efe4;
-    --ui-amber: #8a4a06;
-    --ui-glow-a: rgba(255, 118, 145, 0.3);
-    --ui-glow-b: rgba(255, 194, 130, 0.35);
-    --ui-glow-c: rgba(143, 214, 176, 0.25);
-    --ui-shadow: rgba(74, 22, 42, 0.12);
-    --ui-shadow-strong: rgba(74, 22, 42, 0.22);
-    --ui-code-bg: #2a1320;
-    --ui-code-ink: #fff1f3;
-    --ui-selection: rgba(163, 18, 60, 0.18);
+    --ui-bg: #fff0ee;
+    --ui-bg-deep: #ffe5e2;
+    --ui-paper: #fff8f4;
+    --ui-surface: #ffece8;
+    --ui-surface-strong: #f8dce0;
+    --ui-ink: #341221;
+    --ui-ink-strong: #341221;
+    --ui-muted: #67404e;
+    --ui-line: #c999a3;
+    --ui-line-strong: #b07a86;
+    --ui-accent: #9a1840;
+    --ui-accent-strong: #7d1233;
+    --ui-accent-contrast: #fff8f2;
+    --ui-action-ink: #fff8f2;
+    --ui-glow: #f8a5ae;
+    --ui-accent-2: #9a1840;
+    --ui-accent-2-contrast: #fff8f2;
+    --ui-accent-2-soft: #fde2e6;
+    --ui-amber: #9a1840;
+    --ui-glow-a: rgba(248, 165, 174, 0.45);
+    --ui-glow-b: rgba(248, 165, 174, 0.28);
+    --ui-glow-c: rgba(201, 153, 163, 0.22);
+    --ui-shadow: #4a162a33;
+    --ui-shadow-strong: #4a162a4d;
+    --ui-code-bg: #28111c;
+    --ui-code-ink: #ffeef0;
+    --ui-selection: rgba(154, 24, 64, 0.18);
     color-scheme: light;
     margin: 0;
     min-height: 100dvh;
@@ -43,33 +43,33 @@ body.radish-site {
     transition: background-color 200ms ease, color 180ms ease;
 }
 html[data-theme='dark'] body.radish-site {
-    --ui-bg: #0d0812;
-    --ui-bg-deep: #130b1a;
-    --ui-paper: #191021;
-    --ui-surface: #23152e;
-    --ui-surface-strong: #2f1b3d;
-    --ui-ink: #fff2eb;
-    --ui-ink-strong: #fffaf6;
-    --ui-muted: #d0b4c4;
-    --ui-line: #42294e;
-    --ui-line-strong: #6e447e;
-    --ui-accent: #ff93b0;
-    --ui-accent-strong: #ffc0d0;
-    --ui-accent-contrast: #2a0814;
-    --ui-action-ink: #2a0814;
-    --ui-glow: rgba(255, 62, 116, 0.38);
-    --ui-accent-2: #8fe6b8;
-    --ui-accent-2-contrast: #082015;
-    --ui-accent-2-soft: #193a2a;
-    --ui-amber: #ffc78a;
-    --ui-glow-a: rgba(255, 62, 116, 0.24);
-    --ui-glow-b: rgba(255, 174, 98, 0.12);
-    --ui-glow-c: rgba(112, 232, 168, 0.1);
-    --ui-shadow: rgba(0, 0, 0, 0.38);
-    --ui-shadow-strong: rgba(0, 0, 0, 0.62);
-    --ui-code-bg: #140c1a;
-    --ui-code-ink: #fff2eb;
-    --ui-selection: rgba(255, 147, 176, 0.28);
+    --ui-bg: #28111c;
+    --ui-bg-deep: #220e17;
+    --ui-paper: #42192c;
+    --ui-surface: #361525;
+    --ui-surface-strong: #4d1f35;
+    --ui-ink: #ffeef0;
+    --ui-ink-strong: #ffeef0;
+    --ui-muted: #e4bac5;
+    --ui-line: #aa6579;
+    --ui-line-strong: #c47d91;
+    --ui-accent: #ff9bb3;
+    --ui-accent-strong: #ffbacb;
+    --ui-accent-contrast: #35091b;
+    --ui-action-ink: #35091b;
+    --ui-glow: #672542;
+    --ui-accent-2: #ff9bb3;
+    --ui-accent-2-contrast: #35091b;
+    --ui-accent-2-soft: #532037;
+    --ui-amber: #ff9bb3;
+    --ui-glow-a: rgba(103, 37, 66, 0.65);
+    --ui-glow-b: rgba(103, 37, 66, 0.4);
+    --ui-glow-c: rgba(170, 101, 121, 0.2);
+    --ui-shadow: #11020ca6;
+    --ui-shadow-strong: #11020ccc;
+    --ui-code-bg: #1f0c15;
+    --ui-code-ink: #ffeef0;
+    --ui-selection: rgba(255, 155, 179, 0.28);
     color-scheme: dark;
 }
 .radish-site ::selection {
