@@ -4,6 +4,7 @@ extern "C" {
     priv fn cgp_error(): CPtr<CChar>
     priv fn cgp_release(object: CPtr<CVoid>)
     priv fn cgp_raw(object: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_id(object: CPtr<CVoid>): usize
     priv fn cgp_instance(backend: i32, debug: i32): CPtr<CVoid>
     priv fn cgp_request_adapter(instance: CPtr<CVoid>, power: i32, fallback: i32): CPtr<CVoid>
     priv fn cgp_request_device(adapter: CPtr<CVoid>, features: u32, max_buffer_size: u64): CPtr<CVoid>
@@ -17,4 +18,23 @@ extern "C" {
     priv fn cgp_limit(object: CPtr<CVoid>, field: u32): u64
     priv fn cgp_queue(device: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_health(device: CPtr<CVoid>): i32
+    priv fn cgp_texture(device: CPtr<CVoid>, width: u32, height: u32, kind: u32): CPtr<CVoid>
+    priv fn cgp_view(texture: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_sampler(device: CPtr<CVoid>, linear: i32): CPtr<CVoid>
+    priv fn cgp_upload(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_download(device: CPtr<CVoid>, texture: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_unpack(staging: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_map(buffer: CPtr<CVoid>, write: i32): CPtr<CVoid>
+    priv fn cgp_mapped(buffer: CPtr<CVoid>): CPtr<u8>
+    priv fn cgp_unmap(buffer: CPtr<CVoid>): i32
+    priv fn cgp_submitted(queue: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_draw(
+        device: CPtr<CVoid>,
+        target: CPtr<CVoid>,
+        atlas: CPtr<CVoid>,
+        instances: CPtr<CVoid>,
+        count: usize,
+        background: u32,
+        clear: i32,
+    ): i32
 }

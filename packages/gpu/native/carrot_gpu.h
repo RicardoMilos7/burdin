@@ -8,6 +8,7 @@
 const char *cgp_error(void);
 void cgp_release(void *object);
 void *cgp_raw(void *object);
+size_t cgp_id(void *object);
 
 void *cgp_instance(int32_t backend, int32_t debug);
 void *cgp_request_adapter(void *instance, int32_t power, int32_t fallback);
@@ -23,5 +24,18 @@ uint32_t cgp_features(void *object);
 uint64_t cgp_limit(void *object, uint32_t field);
 void *cgp_queue(void *device);
 int32_t cgp_health(void *device);
+
+void *cgp_texture(void *device, uint32_t width, uint32_t height, uint32_t kind);
+void *cgp_view(void *texture);
+void *cgp_sampler(void *device, int32_t linear);
+int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count);
+void *cgp_download(void *device, void *texture);
+int32_t cgp_unpack(void *staging, uint8_t *bytes, size_t count);
+void *cgp_map(void *buffer, int32_t write);
+const uint8_t *cgp_mapped(void *buffer);
+int32_t cgp_unmap(void *buffer);
+void *cgp_submitted(void *queue);
+int32_t cgp_draw(void *device, void *target, void *atlas, const void *instances,
+                 size_t count, uint32_t background, int32_t clear);
 
 #endif

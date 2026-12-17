@@ -3,6 +3,7 @@
 // See spec/gpu-backends.md. No driver is required to build an application.
 #include "carrot_gpu.h"
 #include "wgpu.h"
+#include "gpu_shaders.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,6 +129,8 @@ typedef struct {
     WGPUSampler nearest;
     WGPUBuffer instances;
     WGPUBuffer viewport;
+    WGPUBindGroup paint;
+    WGPUTextureView atlas;
     uint64_t capacity;
 } Context;
 
@@ -143,14 +146,18 @@ typedef struct Object {
     void *raw;
     Context *ctx;
     struct Object *parent;
-    uint64_t size, usage;
+    uint64_t size, usage, id;
     uint32_t width, height, flags;
     WGPUTextureFormat format;
     WGPURenderPipeline blit;
+    WGPUTextureView view;
+    uint8_t *mapping;
 } Object;
 
 static void release_context(Context *ctx) {
     if (!ctx || DEC(ctx->refs)) return;
+    if (ctx->paint) p.BindGroupRelease(ctx->paint);
+    if (ctx->atlas) p.TextureViewRelease(ctx->atlas);
     if (ctx->viewport) p.BufferRelease(ctx->viewport);
     if (ctx->instances) p.BufferRelease(ctx->instances);
     if (ctx->nearest) p.SamplerRelease(ctx->nearest);
@@ -189,6 +196,8 @@ static void release_raw(Kind kind, void *raw) {
 void cgp_release(void *handle) {
     Object *obj = handle;
     if (!obj || DEC(obj->refs)) return;
+    if (obj->mapping) p.BufferUnmap(obj->raw);
+    if (obj->view) p.TextureViewRelease(obj->view);
     if (obj->blit) p.RenderPipelineRelease(obj->blit);
     release_raw(obj->kind, obj->raw);
     release_context(obj->ctx);
@@ -230,12 +239,26 @@ int32_t cgp_health(void *device) {
     return healthy(ctx);
 }
 
+// Do not use handle addresses as cache keys: allocators can reuse an
+// address immediately after releasing an atlas or recreating a device.
+static uint64_t next_id(void) {
+#ifdef _WIN32
+    static volatile LONG64 counter;
+    return (uint64_t)InterlockedIncrement64(&counter);
+#else
+    static _Atomic uint64_t counter;
+    return atomic_fetch_add(&counter, 1) + 1;
+#endif
+}
+size_t cgp_id(void *object) { return (size_t)((Object *)object)->id; }
+
 static Object *wrap(Context *ctx, Kind kind, void *raw) {
     if (!healthy(ctx)) { release_raw(kind, raw); return NULL; }
     if (!raw) return fail("wgpu-native returned no handle");
     Object *obj = calloc(1, sizeof *obj);
     if (!obj) { release_raw(kind, raw); return fail("out of memory allocating GPU handle"); }
     obj->refs = 1;
+    obj->id = next_id();
     obj->kind = kind;
     obj->raw = raw;
     obj->ctx = ctx;
@@ -496,4 +519,362 @@ void *cgp_request_device(void *adapter, uint32_t required, uint64_t max_buffer) 
     job->required = required;
     job->max_buffer = max_buffer;
     return start_request(job);
+}
+
+static int same_device(Context *ctx, Object *other) {
+    if (other->ctx == ctx) return 1;
+    fail("resource belongs to a different device");
+    return 0;
+}
+
+static WGPUStringView str_view(const char *text, size_t n) {
+    WGPUStringView view = { text, n };
+    return view;
+}
+static WGPUShaderModule shader(Context *ctx, const char *code, size_t n) {
+    WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
+    source.code = str_view(code, n);
+    WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    desc.nextInChain = &source.chain;
+    WGPUShaderModule module = p.DeviceCreateShaderModule(ctx->device, &desc);
+    if (!healthy(ctx)) { if (module) p.ShaderModuleRelease(module); return NULL; }
+    return module;
+}
+
+static WGPUBuffer buffer_new(Context *ctx, uint64_t size, WGPUBufferUsage usage) {
+    WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+    desc.size = size;
+    desc.usage = usage;
+    return p.DeviceCreateBuffer(ctx->device, &desc);
+}
+static Object *buffer_object(Context *ctx, uint64_t size, WGPUBufferUsage usage) {
+    if (!size || size > ctx->limits.maxBufferSize) return fail("invalid buffer size or device limit exceeded");
+    Object *obj = wrap(ctx, BUFFER, buffer_new(ctx, size, usage));
+    if (obj) { obj->size = size; obj->usage = usage; }
+    return obj;
+}
+static void mapped(WGPUMapAsyncStatus status, WGPUStringView msg, void *data, void *unused) {
+    (void)unused;
+    Job *job = data;
+    if (status != WGPUMapAsyncStatus_Success) copy_view(job->error, ERROR_SIZE, msg);
+    complete(job, status == WGPUMapAsyncStatus_Success);
+}
+void *cgp_map(void *buffer, int32_t write) {
+    Object *obj = buffer;
+    if (obj->mapping || (obj->size & 3)) return fail("buffer already mapped or size not aligned to four bytes");
+    if (!(obj->usage & (write ? WGPUBufferUsage_MapWrite : WGPUBufferUsage_MapRead)))
+        return fail("buffer was not created with the requested map usage");
+    Job *job = new_job(obj);
+    if (!job) return NULL;
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowProcessEvents;
+    cb.callback = mapped;
+    cb.userdata1 = job;
+    p.BufferMapAsync(obj->raw, write ? WGPUMapMode_Write : WGPUMapMode_Read, 0, (size_t)obj->size, cb);
+    return job;
+}
+const uint8_t *cgp_mapped(void *buffer) {
+    Object *obj = buffer;
+    // Called only after a successful map job; a second read reuses the same
+    // pointer rather than requesting an overlapping range from wgpu.
+    if (!obj->mapping) {
+        if (obj->usage & WGPUBufferUsage_MapWrite)
+            obj->mapping = p.BufferGetMappedRange(obj->raw, 0, (size_t)obj->size);
+        else obj->mapping = (uint8_t *)p.BufferGetConstMappedRange(obj->raw, 0, (size_t)obj->size);
+    }
+    return obj->mapping;
+}
+int32_t cgp_unmap(void *buffer) {
+    Object *obj = buffer;
+    if (!obj->mapping) { fail("buffer is not mapped"); return 0; }
+    p.BufferUnmap(obj->raw);
+    obj->mapping = NULL;
+    return healthy(obj->ctx);
+}
+
+static void submitted(WGPUQueueWorkDoneStatus status, WGPUStringView msg, void *data, void *unused) {
+    (void)unused;
+    Job *job = data;
+    if (status != WGPUQueueWorkDoneStatus_Success) copy_view(job->error, ERROR_SIZE, msg);
+    complete(job, status == WGPUQueueWorkDoneStatus_Success);
+}
+void *cgp_submitted(void *queue) {
+    Object *obj = queue;
+    Job *job = new_job(obj);
+    if (!job) return NULL;
+    WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowProcessEvents;
+    cb.callback = submitted;
+    cb.userdata1 = job;
+    p.QueueOnSubmittedWorkDone(obj->raw, cb);
+    return job;
+}
+
+static const WGPUTextureFormat formats[] = {
+    WGPUTextureFormat_RGBA8Unorm, WGPUTextureFormat_RGBA8Unorm, WGPUTextureFormat_BGRA8Unorm,
+    WGPUTextureFormat_Depth24Plus, WGPUTextureFormat_Depth24PlusStencil8
+};
+static WGPUExtent3D extent(Object *tex) {
+    WGPUExtent3D size = { tex->width, tex->height, 1 };
+    return size;
+}
+void *cgp_texture(void *device, uint32_t width, uint32_t height, uint32_t kind) {
+    Context *ctx = ((Object *)device)->ctx;
+    uint32_t max = ctx->limits.maxTextureDimension2D;
+    if (!width || !height || width > max || height > max || kind >= COUNT(formats))
+        return fail("invalid format, empty texture, or texture dimensions exceed device limits");
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.format = formats[kind];
+    desc.dimension = WGPUTextureDimension_2D;
+    desc.size.width = width;
+    desc.size.height = height;
+    desc.size.depthOrArrayLayers = 1;
+    desc.usage = kind == 1 ? 0 : WGPUTextureUsage_RenderAttachment;
+    if (kind < 3) desc.usage |= WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+    Object *obj = wrap(ctx, TEXTURE, p.DeviceCreateTexture(ctx->device, &desc));
+    if (!obj) return NULL;
+    obj->width = width;
+    obj->height = height;
+    obj->format = desc.format;
+    obj->flags = kind;
+    obj->usage = desc.usage;
+    obj->view = p.TextureCreateView(obj->raw, NULL);
+    if (!healthy(ctx) || !obj->view) { cgp_release(obj); return NULL; }
+    return obj;
+}
+void *cgp_view(void *texture) {
+    Object *tex = texture;
+    p.TextureViewAddRef(tex->view);
+    Object *view = wrap(tex->ctx, VIEW, tex->view);
+    if (view) { view->format = tex->format; view->usage = tex->usage; }
+    return view;
+}
+static WGPUSampler sampler_new(Context *ctx, int linear) {
+    WGPUSamplerDescriptor desc = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    desc.magFilter = desc.minFilter = linear ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+    return p.DeviceCreateSampler(ctx->device, &desc);
+}
+void *cgp_sampler(void *device, int32_t linear) {
+    Context *ctx = ((Object *)device)->ctx;
+    return wrap(ctx, SAMPLER, sampler_new(ctx, linear));
+}
+int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count) {
+    Context *ctx = ((Object *)device)->ctx;
+    Object *tex = texture;
+    if (!same_device(ctx, tex)) return 0;
+    if (tex->flags != 1 || count != (size_t)tex->width * tex->height * 4) {
+        fail("upload requires a straight RGBA8 texture and exactly four bytes per pixel");
+        return 0;
+    }
+    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dst.texture = tex->raw;
+    WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    layout.bytesPerRow = tex->width * 4;
+    layout.rowsPerImage = tex->height;
+    WGPUExtent3D size = extent(tex);
+    p.QueueWriteTexture(ctx->queue, &dst, bytes, count, &layout, &size);
+    return healthy(ctx);
+}
+
+static int finish_submit(Context *ctx, WGPUCommandEncoder encoder) {
+    WGPUCommandBuffer cmd = p.CommandEncoderFinish(encoder, NULL);
+    p.CommandEncoderRelease(encoder);
+    if (!healthy(ctx) || !cmd) { if (cmd) p.CommandBufferRelease(cmd); return 0; }
+    p.QueueSubmit(ctx->queue, 1, &cmd);
+    p.CommandBufferRelease(cmd);
+    return healthy(ctx);
+}
+
+// Row alignment is a GPU copy constraint, not part of the caller's image.
+static uint32_t pitch(uint32_t width) { return (width * 4 + 255) & ~255u; }
+void *cgp_download(void *device, void *texture) {
+    Context *ctx = ((Object *)device)->ctx;
+    Object *tex = texture;
+    if (!same_device(ctx, tex)) return NULL;
+    if (tex->flags >= 3) return fail("readback requires a color texture");
+    uint32_t row = pitch(tex->width);
+    Object *out = buffer_object(ctx, (uint64_t)row * tex->height, WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead);
+    if (!out) return NULL;
+    out->width = tex->width;
+    out->height = tex->height;
+    out->flags = tex->flags;
+    WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    src.texture = tex->raw;
+    WGPUTexelCopyBufferInfo dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    dst.buffer = out->raw;
+    dst.layout.bytesPerRow = row;
+    dst.layout.rowsPerImage = tex->height;
+    WGPUExtent3D size = extent(tex);
+    WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
+    p.CommandEncoderCopyTextureToBuffer(encoder, &src, &dst, &size);
+    if (!finish_submit(ctx, encoder)) { cgp_release(out); return NULL; }
+    return out;
+}
+
+static uint8_t unpremultiply(uint8_t value, uint8_t alpha) {
+    if (!alpha) return 0;
+    unsigned n = (value * 255u + alpha / 2u) / alpha;
+    return (uint8_t)(n > 255 ? 255 : n);
+}
+int32_t cgp_unpack(void *staging, uint8_t *bytes, size_t count) {
+    Object *obj = staging;
+    if (count != (size_t)obj->width * obj->height * 4) { fail("incorrect readback size"); return 0; }
+    const uint8_t *data = cgp_mapped(staging);
+    if (!data) { fail("readback mapping unavailable"); return 0; }
+    for (uint32_t y = 0; y < obj->height; ++y) {
+        const uint8_t *src = data + (size_t)y * pitch(obj->width);
+        uint8_t *dst = bytes + (size_t)y * obj->width * 4;
+        if (obj->flags == 1) { memcpy(dst, src, (size_t)obj->width * 4); continue; }
+        uint32_t r = obj->flags == 2 ? 2 : 0;
+        for (uint32_t x = 0; x < obj->width; ++x, src += 4, dst += 4) {
+            uint8_t a = src[3];
+            dst[0] = unpremultiply(src[r], a);
+            dst[1] = unpremultiply(src[1], a);
+            dst[2] = unpremultiply(src[2 - r], a);
+            dst[3] = a;
+        }
+    }
+    return cgp_unmap(staging);
+}
+
+// Solid fills, rounded rects, glyphs and images share a single instanced
+// draw. Reuse the pipeline, sampler, bind group and geometrically grown VBO.
+static WGPUBlendState source_over(void) {
+    WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
+    blend.color.operation = blend.alpha.operation = WGPUBlendOperation_Add;
+    blend.color.srcFactor = blend.alpha.srcFactor = WGPUBlendFactor_One;
+    blend.color.dstFactor = blend.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
+    return blend;
+}
+
+static WGPURenderPipeline ui_pipeline(Context *ctx, WGPUTextureFormat format, const char *code,
+                                      const char *fragment, const WGPUVertexBufferLayout *vertices) {
+    WGPUShaderModule module = shader(ctx, code, WGPU_STRLEN);
+    if (!module) return NULL;
+    WGPUBlendState blend = source_over();
+    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+    color.format = format;
+    color.blend = vertices ? &blend : NULL;
+    WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+    fs.module = module;
+    fs.entryPoint = str_view(fragment, WGPU_STRLEN);
+    fs.targetCount = 1;
+    fs.targets = &color;
+    WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    desc.vertex.module = module;
+    desc.vertex.entryPoint = str_view("vs", WGPU_STRLEN);
+    desc.vertex.bufferCount = vertices ? 1 : 0;
+    desc.vertex.buffers = vertices;
+    desc.fragment = &fs;
+    WGPURenderPipeline pipe = p.DeviceCreateRenderPipeline(ctx->device, &desc);
+    p.ShaderModuleRelease(module);
+    if (!healthy(ctx)) { if (pipe) p.RenderPipelineRelease(pipe); return NULL; }
+    return pipe;
+}
+
+#define QUAD_BYTES 64u
+static int prepare_quads(Context *ctx, Object *atlas, uint64_t bytes) {
+    if (bytes > ctx->limits.maxBufferSize) { fail("quad batch exceeds device buffer limit"); return 0; }
+    if (!ctx->quads) {
+        WGPUVertexAttribute attrs[6];
+        for (uint32_t i = 0; i < COUNT(attrs); ++i) {
+            attrs[i] = WGPU_VERTEX_ATTRIBUTE_INIT;
+            attrs[i].shaderLocation = i;
+            attrs[i].offset = i < 3 ? i * 16 : 48 + (i - 3) * 4;
+            attrs[i].format = i < 3 ? WGPUVertexFormat_Float32x4 : i == 3 ? WGPUVertexFormat_Float32 : WGPUVertexFormat_Uint32;
+        }
+        WGPUVertexBufferLayout layout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+        layout.stepMode = WGPUVertexStepMode_Instance;
+        layout.arrayStride = QUAD_BYTES;
+        layout.attributeCount = COUNT(attrs);
+        layout.attributes = attrs;
+        ctx->quads = ui_pipeline(ctx, formats[0], quad_shader, "fs", &layout);
+        if (!ctx->quads) return 0;
+    }
+    if (!ctx->nearest) ctx->nearest = sampler_new(ctx, 0);
+    if (!ctx->viewport) ctx->viewport = buffer_new(ctx, 16, WGPUBufferUsage_CopyDst | WGPUBufferUsage_Uniform);
+    if (!healthy(ctx) || !ctx->nearest || !ctx->viewport) return 0;
+    if (bytes > ctx->capacity) {
+        uint64_t n = ctx->capacity ? ctx->capacity : 4096;
+        while (n < bytes) n *= 2;
+        if (n > ctx->limits.maxBufferSize) n = bytes;
+        WGPUBuffer fresh = buffer_new(ctx, n, WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex);
+        if (!healthy(ctx) || !fresh) { if (fresh) p.BufferRelease(fresh); return 0; }
+        if (ctx->instances) p.BufferRelease(ctx->instances);
+        ctx->instances = fresh;
+        ctx->capacity = n;
+    }
+    if (ctx->atlas != atlas->view) {
+        WGPUBindGroupEntry entries[3];
+        for (unsigned i = 0; i < COUNT(entries); ++i) {
+            entries[i] = WGPU_BIND_GROUP_ENTRY_INIT;
+            entries[i].binding = i;
+        }
+        entries[0].buffer = ctx->viewport;
+        entries[0].size = 16;
+        entries[1].textureView = atlas->view;
+        entries[2].sampler = ctx->nearest;
+        WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        desc.layout = p.RenderPipelineGetBindGroupLayout(ctx->quads, 0);
+        desc.entryCount = COUNT(entries);
+        desc.entries = entries;
+        WGPUBindGroup fresh = p.DeviceCreateBindGroup(ctx->device, &desc);
+        p.BindGroupLayoutRelease(desc.layout);
+        if (!healthy(ctx) || !fresh) { if (fresh) p.BindGroupRelease(fresh); return 0; }
+        if (ctx->paint) p.BindGroupRelease(ctx->paint);
+        if (ctx->atlas) p.TextureViewRelease(ctx->atlas);
+        ctx->paint = fresh;
+        ctx->atlas = atlas->view;
+        p.TextureViewAddRef(ctx->atlas);
+    }
+    return 1;
+}
+static WGPUColor premultiplied(uint32_t rgba) {
+    double a = (rgba & 255) / 255.0;
+    WGPUColor color = { (rgba >> 24) * a / 255, ((rgba >> 16) & 255) * a / 255,
+                        ((rgba >> 8) & 255) * a / 255, a };
+    return color;
+}
+
+static WGPURenderPassEncoder begin_color(WGPUCommandEncoder encoder, WGPUTextureView view,
+                                         uint32_t rgba, int clear, const WGPURenderPassDepthStencilAttachment *depth) {
+    WGPURenderPassColorAttachment attachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    attachment.view = view;
+    attachment.loadOp = clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
+    attachment.storeOp = WGPUStoreOp_Store;
+    attachment.clearValue = premultiplied(rgba);
+    WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachmentCount = 1;
+    desc.colorAttachments = &attachment;
+    desc.depthStencilAttachment = depth;
+    return p.CommandEncoderBeginRenderPass(encoder, &desc);
+}
+
+int32_t cgp_draw(void *device, void *target, void *atlas, const void *instances, size_t count,
+                 uint32_t background, int32_t clear) {
+    Context *ctx = ((Object *)device)->ctx;
+    Object *dst = target, *src = atlas;
+    if (!same_device(ctx, dst) || !same_device(ctx, src)) return 0;
+    if (dst->flags != 0 || src->flags != 1 || count > UINT32_MAX) {
+        fail("expected RGBA8 render target and straight RGBA8 atlas");
+        return 0;
+    }
+    size_t bytes = count * QUAD_BYTES;
+    if (count) {
+        if (!prepare_quads(ctx, src, bytes)) return 0;
+        float viewport[4] = { (float)dst->width, (float)dst->height, 0, 0 };
+        p.QueueWriteBuffer(ctx->queue, ctx->viewport, 0, viewport, sizeof viewport);
+        p.QueueWriteBuffer(ctx->queue, ctx->instances, 0, instances, bytes);
+    }
+    WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
+    WGPURenderPassEncoder pass = begin_color(encoder, dst->view, background, clear, NULL);
+    if (count) {
+        p.RenderPassEncoderSetPipeline(pass, ctx->quads);
+        p.RenderPassEncoderSetBindGroup(pass, 0, ctx->paint, 0, NULL);
+        p.RenderPassEncoderSetVertexBuffer(pass, 0, ctx->instances, 0, bytes);
+        p.RenderPassEncoderDraw(pass, 6, (uint32_t)count, 0, 0);
+    }
+    p.RenderPassEncoderEnd(pass);
+    p.RenderPassEncoderRelease(pass);
+    return finish_submit(ctx, encoder);
 }

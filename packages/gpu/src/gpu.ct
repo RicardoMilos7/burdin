@@ -3,6 +3,7 @@ priv use std.build
 priv use std.time.{Duration, sleep}
 
 priv use ffi
+use drawing.{QuadBatch, Sampler, Texture, TextureFormat, TextureView}
 
 /// A provider, validation or device error with the failing operation.
 ///

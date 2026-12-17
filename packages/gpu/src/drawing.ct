@@ -1,0 +1,545 @@
+use ffi
+use gpu.{Device, GpuError, Handle, Queue, checked, handle, invalid, wait}
+
+/// Portable two-dimensional color and depth formats.
+///
+/// ```
+/// use gpu.TextureFormat
+/// assert(TextureFormat.Rgba8Unorm != TextureFormat.Depth24Plus)
+/// ```
+enum TextureFormat : Copy, Clone, Eq, Debug {
+    Rgba8Unorm,
+    Bgra8Unorm,
+    Depth24Plus,
+    Depth24PlusStencil8,
+}
+
+/// A 2D color or depth attachment, or a straight-alpha image/atlas.
+///
+/// ```
+/// use gpu.Device
+/// if let Result.Ok(mut device) = Device.open() {
+///     if let Result.Ok(tex) = device.render_target(8, 8) { assert_eq(tex.width(), 8) }
+/// }
+/// ```
+struct Texture {
+    priv handle: Handle,
+    priv w: u32,
+    priv h: u32,
+    priv kind: TextureFormat,
+}
+
+/// An independently owned reference suitable for a texture binding.
+///
+/// ```
+/// use gpu.Device
+/// if let Result.Ok(mut device) = Device.open() {
+///     if let Result.Ok(tex) = device.render_target(8, 8) { let _ = tex.view() }
+/// }
+/// ```
+struct TextureView {
+    priv handle: Handle,
+}
+
+/// Clamp-to-edge sampler.
+///
+/// ```
+/// use gpu.Device
+/// if let Result.Ok(mut device) = Device.open() {
+///     let _ = device.sampler(true)
+/// }
+/// ```
+struct Sampler {
+    priv handle: Handle,
+}
+
+Texture {
+    /// Width in physical pixels.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(tex) = device.render_target(8, 8) { assert_eq(tex.width(), 8) }
+    /// }
+    /// ```
+    fn width(&self): u32 {
+        self.w
+    }
+
+    /// Height in physical pixels.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(tex) = device.render_target(8, 8) { assert_eq(tex.height(), 8) }
+    /// }
+    /// ```
+    fn height(&self): u32 {
+        self.h
+    }
+
+    /// The attachment's texel format.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(tex) = device.render_target(8, 8) { println("{:?}", tex.format()) }
+    /// }
+    /// ```
+    fn format(&self): TextureFormat {
+        self.kind
+    }
+
+    /// A process-unique identity for renderer caches. Not a native address.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(tex) = device.render_target(8, 8) { assert(tex.id() > 0) }
+    /// }
+    /// ```
+    fn id(&self): usize {
+        unsafe { ffi.cgp_id(self.handle.ptr) }
+    }
+
+    /// Reference the entire texture for a bind group.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(tex) = device.render_target(8, 8) { let _ = tex.view() }
+    /// }
+    /// ```
+    fn view(&self): Result<TextureView, GpuError> {
+        Result.Ok(TextureView { handle: handle(unsafe { ffi.cgp_view(self.handle.ptr) }, "Texture.view")? })
+    }
+}
+
+Device {
+    /// A process-unique identity for caches; does not expose a native address.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     assert(device.id() > 0)
+    /// }
+    /// ```
+    fn id(&self): usize {
+        unsafe { ffi.cgp_id(self.handle.ptr) }
+    }
+
+    priv fn allocate_texture(&self, width: u32, height: u32, format: TextureFormat, kind: u32): Result<
+        Texture,
+        GpuError,
+    > {
+        let ptr = unsafe { handle(ffi.cgp_texture(self.handle.ptr, width, height, kind), "Device.texture") }?
+        Result.Ok(Texture { handle: ptr, w: width, h: height, kind: format })
+    }
+
+    /// Create a sampleable render target or a depth/stencil attachment.
+    ///
+    /// ```
+    /// use gpu.{Device, TextureFormat}
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     let _ = device.texture(8, 8, TextureFormat.Depth24Plus)
+    /// }
+    /// ```
+    fn texture(&self, width: u32, height: u32, format: TextureFormat): Result<Texture, GpuError> {
+        let kind: u32 = match format {
+            TextureFormat.Rgba8Unorm => 0,
+            TextureFormat.Bgra8Unorm => 2,
+            TextureFormat.Depth24Plus => 3,
+            TextureFormat.Depth24PlusStencil8 => 4,
+        }
+        self.allocate_texture(width, height, format, kind)
+    }
+
+    /// Allocate an RGBA8 target for drawing with premultiplied source-over blending.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     let _ = device.render_target(320, 240)
+    /// }
+    /// ```
+    fn render_target(&self, width: u32, height: u32): Result<Texture, GpuError> {
+        self.texture(width, height, TextureFormat.Rgba8Unorm)
+    }
+
+    /// Upload a tightly packed, straight-alpha RGBA8 image, top row first.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     let white: [u8; 4] = [255, 255, 255, 255]
+    ///     let _ = device.rgba_texture(1, 1, white[0..4])
+    /// }
+    /// ```
+    fn rgba_texture(&self, width: u32, height: u32, bytes: [u8]): Result<Texture, GpuError> {
+        if width == 0 || height == 0 || bytes.len() % 4 != 0 || bytes.len() / 4 != width as usize * height as usize {
+            return Result.Err(invalid("Device.rgba_texture", "expected four RGBA bytes per pixel"))
+        }
+        let tex = self.allocate_texture(width, height, TextureFormat.Rgba8Unorm, 1)?
+        self.update_rgba(&tex, bytes)?
+        Result.Ok(tex)
+    }
+
+    /// Update an existing straight-alpha image without rebuilding its bind group.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     let pixel: [u8; 4] = [0, 0, 0, 255]
+    ///     if let Result.Ok(tex) = device.rgba_texture(1, 1, pixel[0..4]) {
+    ///         let _ = device.update_rgba(&tex, pixel[0..4])
+    ///     }
+    /// }
+    /// ```
+    fn update_rgba(&self, texture: &Texture, bytes: [u8]): Result<(), GpuError> {
+        if bytes.len() == 0 {
+            return Result.Err(invalid("Device.update_rgba", "empty upload"))
+        }
+        let status = unsafe { ffi.cgp_upload(self.handle.ptr, texture.handle.ptr, &bytes[0] as CPtr<u8>, bytes.len()) }
+        checked(status, "Device.update_rgba")
+    }
+
+    /// Read a color texture to straight-alpha RGBA8, with padding and channel order removed.
+    /// This waits for the GPU. Use surface presentation instead on the frame path.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(tex) = device.render_target(8, 8) { let _ = device.read_rgba(&tex) }
+    /// }
+    /// ```
+    fn read_rgba(&self, texture: &Texture): Result<List<u8>, GpuError> {
+        let staging = unsafe { handle(ffi.cgp_download(self.handle.ptr, texture.handle.ptr), "Device.read_rgba") }?
+        let _ = wait(unsafe { ffi.cgp_map(staging.ptr, 0) }, "Device.read_rgba.map")?
+        let mut bytes = List<u8>.new()
+        let count = texture.w as usize * texture.h as usize * 4
+        bytes.resize(count, 0)
+        checked(unsafe { ffi.cgp_unpack(staging.ptr, &mut bytes[0] as CPtr<u8>, count) }, "Device.read_rgba")?
+        Result.Ok(bytes)
+    }
+
+    /// Create a nearest or bilinear sampler, clamped to image edges.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     let _ = device.sampler(false)
+    /// }
+    /// ```
+    fn sampler(&self, linear: bool = false): Result<Sampler, GpuError> {
+        let ptr = unsafe { handle(ffi.cgp_sampler(self.handle.ptr, if linear { 1 } else { 0 }), "Device.sampler") }?
+        Result.Ok(Sampler { handle: ptr })
+    }
+}
+
+Queue {
+    /// Park this task until all previously submitted queue work completes.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(q) = device.queue() { let _ = q.on_submitted_work_done() }
+    /// }
+    /// ```
+    fn on_submitted_work_done(&self): Result<(), GpuError> {
+        let _ = wait(unsafe { ffi.cgp_submitted(self.handle.ptr) }, "Queue.on_submitted_work_done")?
+        Result.Ok(())
+    }
+}
+
+// One native vertex record per instance. The shader expands its corners.
+// All fields are initialized, including the final padding word.
+priv struct Quad : Copy repr(C) {
+    bounds: [f32; 4],
+    uv: [f32; 4],
+    clip: [f32; 4],
+    radius: f32,
+    tint: u32,
+    textured: u32,
+    padding: u32,
+}
+
+priv const QUAD_LAYOUT: () = if Quad.size() == 64 {} else {
+    panic("quad stride must be 64 bytes")
+}
+
+/// A reusable, painter-ordered list of solid and textured quads. Coordinates
+/// are physical pixels, top left origin. Colors use straight 0xRRGGBBAA.
+///
+/// ```
+/// use gpu.QuadBatch
+/// let mut batch = QuadBatch.new()
+/// batch.rect(1.0, 1.0, 6.0, 6.0, 2.0, 0xff0000ff)
+/// assert_eq(batch.len(), 1)
+/// ```
+struct QuadBatch {
+    priv items: List<Quad>,
+    priv clip_bounds: [f32; 4],
+}
+
+priv fn unclipped(): [f32; 4] {
+    [0.0, 0.0, 1.0e30, 1.0e30]
+}
+
+QuadBatch {
+    /// Create an empty batch with optional preallocation.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// assert_eq(QuadBatch.new(100).len(), 0)
+    /// ```
+    fn new(capacity: usize = 0): QuadBatch {
+        let _ = QUAD_LAYOUT
+        QuadBatch { items: List<Quad>.with_capacity(capacity), clip_bounds: unclipped() }
+    }
+
+    /// Number of queued instances.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// assert_eq(QuadBatch.new().len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.items.len()
+    }
+
+    /// Reset the clip and discard queued instances, retaining storage.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// let mut batch = QuadBatch.new()
+    /// batch.clear()
+    /// assert_eq(batch.len(), 0)
+    /// ```
+    fn clear(&mut self) {
+        self.items.clear()
+        self.reset_clip()
+    }
+
+    /// Replace the clip for subsequent commands. Test pixel centers in a half-open rectangle.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// let mut batch = QuadBatch.new()
+    /// batch.clip(0.0, 0.0, 16.0, 16.0)
+    /// ```
+    fn clip(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        self.clip_bounds = [x, y, x + width, y + height]
+    }
+
+    /// Stop clipping subsequent commands to a custom rectangle.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// let mut batch = QuadBatch.new()
+    /// batch.reset_clip()
+    /// ```
+    fn reset_clip(&mut self) {
+        self.clip_bounds = unclipped()
+    }
+
+    /// Add a solid fill. Positive radii use a one-pixel antialiased edge.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// let mut batch = QuadBatch.new()
+    /// batch.rect(1.0, 1.0, 6.0, 6.0, 2.0, 0xff0000ff)
+    /// ```
+    fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, radius: f32, rgba: u32) {
+        if width <= 0.0 || height <= 0.0 || rgba & 255 == 0 {
+            return
+        }
+        self.items.push(Quad {
+            bounds: [x, y, width, height],
+            uv: [0.0, 0.0, 0.0, 0.0],
+            clip: self.clip_bounds,
+            radius: radius,
+            tint: rgba,
+            textured: 0,
+            padding: 0,
+        })
+    }
+
+    /// Nearest sampling from normalized atlas UV edges, multiplied by a tint.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// let mut batch = QuadBatch.new()
+    /// batch.image(0.0, 0.0, 32.0, 32.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    /// ```
+    fn image(&mut self, x: f32, y: f32, width: f32, height: f32, u0: f32, v0: f32, u1: f32, v1: f32, tint: u32) {
+        if width <= 0.0 || height <= 0.0 || tint & 255 == 0 {
+            return
+        }
+        self.items.push(Quad {
+            bounds: [x, y, width, height],
+            uv: [u0, v0, u1, v1],
+            clip: self.clip_bounds,
+            radius: 0.0,
+            tint: tint,
+            textured: 1,
+            padding: 0,
+        })
+    }
+}
+
+Device {
+    priv fn paint(
+        &mut self,
+        target: &Texture,
+        batch: &QuadBatch,
+        atlas: &Texture,
+        background: u32,
+        clear: bool,
+    ): Result<(), GpuError> {
+        let status = unsafe {
+            let ptr: CPtr<CVoid> = if batch.len() == 0 { CPtr.null() } else { &batch.items[0] as CPtr<CVoid> }
+            ffi.cgp_draw(
+                self.handle.ptr,
+                target.handle.ptr,
+                atlas.handle.ptr,
+                ptr,
+                batch.len(),
+                background,
+                if clear { 1 } else { 0 },
+            )
+        }
+        checked(status, "Device.draw_batch")
+    }
+
+    /// Clear then draw the entire batch in one GPU draw. Supply a 1x1 white image for a solid-only batch.
+    ///
+    /// ```
+    /// use gpu.{Device, QuadBatch}
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     let white: [u8; 4] = [255, 255, 255, 255]
+    ///     if let Result.Ok(atlas) = device.rgba_texture(1, 1, white[0..4]) {
+    ///         if let Result.Ok(dst) = device.render_target(8, 8) {
+    ///             let mut batch = QuadBatch.new()
+    ///             batch.rect(1.0, 1.0, 4.0, 4.0, 1.0, 0xff0000ff)
+    ///             let _ = device.draw_batch(&dst, &batch, &atlas, 0x000000ff)
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    fn draw_batch(&mut self, target: &Texture, batch: &QuadBatch, atlas: &Texture, background: u32): Result<
+        (),
+        GpuError,
+    > {
+        self.paint(target, batch, atlas, background, true)
+    }
+
+    /// Load the existing color attachment and draw on top, e.g. for damage repaint or a different atlas.
+    ///
+    /// ```
+    /// use gpu.{Device, QuadBatch}
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     let white: [u8; 4] = [255, 255, 255, 255]
+    ///     if let Result.Ok(atlas) = device.rgba_texture(1, 1, white[0..4]) {
+    ///         if let Result.Ok(dst) = device.render_target(8, 8) {
+    ///             let mut batch = QuadBatch.new()
+    ///             batch.rect(1.0, 1.0, 4.0, 4.0, 1.0, 0xff0000ff)
+    ///             let _ = device.append_batch(&dst, &batch, &atlas)
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    fn append_batch(&mut self, target: &Texture, batch: &QuadBatch, atlas: &Texture): Result<(), GpuError> {
+        self.paint(target, batch, atlas, 0, false)
+    }
+}
+
+Texture {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(tex) = device.render_target(8, 8) { let _ = unsafe { tex.raw_handle() } }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+TextureView {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(tex) = device.render_target(1, 1) {
+    ///         if let Result.Ok(view) = tex.view() { let _ = unsafe { view.raw_handle() } }
+    ///     }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+Sampler {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(mut device) = Device.open() {
+    ///     if let Result.Ok(s) = device.sampler() { let _ = unsafe { s.raw_handle() } }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+test "quad batching preserves visual order, clip state and storage layout" {
+    let mut batch = QuadBatch.new()
+    batch.clip(1.0, 2.0, 3.0, 4.0)
+    batch.rect(0.0, 0.0, 9.0, 9.0, 2.0, 0xff0000ff)
+    batch.reset_clip()
+    batch.image(0.0, 0.0, 8.0, 8.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.rect(0.0, 0.0, 0.0, 1.0, 0.0, 0xffffffff)
+    assert_eq(batch.len(), 2)?
+    assert_eq(Quad.size(), 64)?
+    assert_eq(batch.items[0].clip[2], 4.0)?
+    assert_eq(batch.items[1].textured, 1)?
+    batch.clear()
+    assert_eq(batch.len(), 0)?
+}
+
+test "textured quad upload, clip, append and unaligned readback" {
+    if let Result.Ok(mut device) = Device.open() {
+        let target = device.render_target(5, 3)?
+        let white: [u8; 4] = [255, 255, 255, 255]
+        let cyan: [u8; 4] = [0, 255, 255, 255]
+        let atlas = device.rgba_texture(1, 1, white[0..4])?
+        assert(device.update_rgba(&atlas, white[0..3]).is_err())?
+        device.update_rgba(&atlas, cyan[0..4])?
+        let mut batch = QuadBatch.new()
+        batch.clip(0.0, 0.0, 2.0, 2.0)
+        batch.rect(0.0, 0.0, 5.0, 3.0, 0.0, 0xff0000ff)
+        device.draw_batch(&target, &batch, &atlas, 0x0000ffff)?
+        batch.clear()
+        batch.image(2.0, 1.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+        device.append_batch(&target, &batch, &atlas)?
+        device.queue()?.on_submitted_work_done()?
+        let pixels = device.read_rgba(&target)?
+        assert_eq(pixels.len(), 60)?
+        for y in 0..3 {
+            for x in 0..5 {
+                let index = (y * 5 + x) as usize * 4
+                let red = x < 2 && y < 2
+                let image = x >= 2 && x < 4 && y >= 1
+                assert_eq(pixels[index], if red { 255 } else { 0 })?
+                assert_eq(pixels[index + 1], if image { 255 } else { 0 })?
+                assert_eq(pixels[index + 2], if red { 0 } else { 255 })?
+                assert_eq(pixels[index + 3], 255)?
+            }
+        }
+    }
+}
