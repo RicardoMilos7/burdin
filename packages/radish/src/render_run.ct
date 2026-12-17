@@ -4,7 +4,7 @@
 priv use std.mem
 priv use std.time.Instant
 
-priv use gpu.{Backend, Device, FrameStatus, Surface, Texture}
+priv use gpu.{AdapterInfo, Backend, Device, FrameStatus, Surface, Texture}
 priv use window.WindowError
 
 priv use app.{App, Program}
@@ -153,7 +153,9 @@ DeviceWindow {
 /// }
 /// ```
 struct Presenter {
-    priv device: Option<DeviceWindow>,
+    // Zero or one. Borrow the live owner for drawing and diagnostics without
+    // moving it out and back per frame or borrowing an Option match binding.
+    priv devices: List<DeviceWindow>,
     priv host: Desktop,
     priv mode: RenderMode,
     priv started: Instant,
@@ -167,7 +169,7 @@ struct Presenter {
 Presenter : Drop {
     fn drop(&mut self) {
         // Device surfaces may borrow the window and its display. Fix the destruction order explicitly.
-        self.device = Option.None
+        self.devices.clear()
     }
 }
 
@@ -175,7 +177,7 @@ Presenter {
     /// Wrap an open desktop. Device selection is lazy, on the first nonempty frame.
     fn new(host: Desktop, mode: RenderMode = RenderMode.Auto): Presenter {
         Presenter {
-            device: Option.None,
+            devices: List<DeviceWindow>.new(),
             host,
             mode,
             started: Instant.now(),
@@ -190,6 +192,16 @@ Presenter {
     /// The native host stays alive until after the GPU surface has dropped.
     fn desktop(&self): &Desktop {
         &self.host
+    }
+
+    /// Query the current device, without opening another one. None before
+    /// GPU initialization, while using software or after a device is retired.
+    /// A live adapter alone is not proof of a successfully presented frame.
+    fn adapter_info(&self): Option<AdapterInfo> {
+        if let Option.Some(active) = self.devices.first() {
+            return Option.Some(active.device.info())
+        }
+        Option.None
     }
 
     /// On the next requested frame, retry an unavailable GPU without waiting for the backoff.
@@ -244,7 +256,7 @@ Presenter {
                 Result.Err(reason) => {
                     self.surface_changed()
                     renderer.release_gpu()
-                    self.device = Option.None
+                    self.devices.clear()
                     // SAFETY: both a failed attempt and any cached surface have been dropped.
                     unsafe { self.host.release_surface() }
                     if self.mode != RenderMode.Auto {
@@ -263,15 +275,13 @@ Presenter {
     }
 
     priv fn try_gpu<M>(&mut self, m: DesktopMetrics, renderer: &mut Renderer, tree: &Tree<M>): Result<Presentation> {
-        let mut device = match mem.replace(&mut self.device, Option.None) {
-            Option.Some(active) => active,
-            Option.None => {
-                self.gpu_attempts += 1
-                DeviceWindow.open(&self.host, m)?
-            }
+        if self.devices.is_empty() {
+            self.gpu_attempts += 1
+            let opened = DeviceWindow.open(&self.host, m)?
+            self.devices.push(opened)
         }
-        let (path, status) = device.draw(&self.host, m, renderer, tree)?
-        self.device = Option.Some(device)
+        let active = self.devices.first_mut().unwrap()
+        let (path, status) = active.draw(&self.host, m, renderer, tree)?
         self.pacing.observe(status, self.started.elapsed().as_millis())
         Result.Ok(path)
     }
@@ -360,6 +370,12 @@ where
         self.output.surface_status()
     }
 
+    /// Information about this window's actual live GPU adapter. Inspect
+    /// presentation separately: a software adapter can still run GPU commands.
+    fn adapter_info(&self): Option<AdapterInfo> {
+        self.output.adapter_info()
+    }
+
     /// Number of attempts to open a GPU device during this window's lifetime.
     fn gpu_attempts(&self): usize {
         self.output.gpu_attempts
@@ -393,7 +409,7 @@ where
         }
         self.closed = true
         self.renderer.release_gpu()
-        self.output.device = Option.None
+        self.output.devices.clear()
         // SAFETY: no presentation surface is live and the loop is stopped.
         unsafe { self.output.host.release() }
         if let Option.Some(wrap) = self.close_message {

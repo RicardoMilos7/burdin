@@ -25,8 +25,13 @@ priv fn check_window(mode: RenderMode, path: Presentation) {
     let _ = env.set("SDL_VIDEODRIVER", "dummy")
     let program = Program<Model, i32>.new(Model { count: 0 }, 180.0, 100.0)
     let mut runner = Runner<Model, i32>.open(program, "Counter", mode).unwrap()
+    assert(runner.adapter_info().is_none())
+    assert_eq(runner.gpu_attempts(), 0)
     assert(runner.step(0).unwrap())
     assert_eq(runner.presentation, Option.Some(path))
+    let original = runner.adapter_info()
+    assert_eq(original.is_some(), path != Presentation.Software)
+    assert_eq(runner.adapter_info(), original)
     assert(runner.surface_status().is_none())
     assert_eq(runner.fallback_reason.is_some(), mode == RenderMode.Auto && path == Presentation.Software)
     assert_eq(runner.stats.frames, 1)
@@ -38,6 +43,7 @@ priv fn check_window(mode: RenderMode, path: Presentation) {
     assert(runner.step(0).unwrap())
     assert_eq(runner.program.tree.nodes[0].element.label.as_str(), "Count: 1")
     assert_eq(runner.stats.frames, 2)
+    assert_eq(runner.adapter_info(), original)
     runner.set_theme(Theme.preferences(true, true, true))
     runner.handle(DesktopAction.Theme).unwrap()
     assert(runner.step(0).unwrap())
@@ -60,6 +66,7 @@ priv fn check_window(mode: RenderMode, path: Presentation) {
         assert_eq(runner.presentation, Option.Some(Presentation.Software))
     }
     runner.handle(DesktopAction.Close).unwrap()
+    assert(runner.adapter_info().is_none())
     assert(!runner.step(0).unwrap())
     runner.run().unwrap()
 }
@@ -107,4 +114,5 @@ test "desktop auto falls back when the provider is unavailable, explicit GPU rep
     let mut runner = Runner<Model, i32>.open(program, "GPU required", RenderMode.Gpu).unwrap()
     assert(runner.step(0).is_err())?
     assert(runner.presentation.is_none())?
+    assert(runner.adapter_info().is_none())?
 }
