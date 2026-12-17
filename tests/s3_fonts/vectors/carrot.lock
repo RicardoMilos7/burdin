@@ -13,17 +13,45 @@ dependencies = []
 name = "fonts"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:716c162a85cc71102b2874b4263670b59f8a164afcc216e376b139bf4aad30a8"
+checksum = "sha256:ef62801ffd8a20b71f0048d26b6043f7aa17bc7d3055b15baabde8325ac42c23"
 dependencies = ["collections", "unicode"]
 
 [[package]]
 name = "fonts_vectors"
 version = "0.1.0"
-dependencies = ["fonts"]
+dependencies = ["fonts", "tempfile"]
+
+[[package]]
+name = "linux"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:5df09f945020a51173feeea9ac68a3ce31d538d27e63ad8c459d1ae8e96430e9"
+dependencies = []
+
+[[package]]
+name = "macos"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:213b43c9fcd57aca5e54a293567ff8707f5ff912729f3486ef469fb0ff09ce04"
+dependencies = []
+
+[[package]]
+name = "tempfile"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:cd41efc5208abeae16fce396c336f05d3007efb55ff48a5137ab65321bc08757"
+dependencies = ["linux", "macos", "windows"]
 
 [[package]]
 name = "unicode"
 version = "0.1.0"
 source = "official"
 checksum = "sha256:e1889737e879df031eb9ceeb1ae2cafb8fc3e0eba1d6fccd047d277bebbe5d21"
+dependencies = []
+
+[[package]]
+name = "windows"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:858ddede25d7f15d4ae09f745d7adcb83a65a2fc85d003e292cb27d1e8547a91"
 dependencies = []

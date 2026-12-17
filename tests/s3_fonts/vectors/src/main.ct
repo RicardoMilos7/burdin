@@ -2,8 +2,26 @@
 //> fonts: ok
 
 use std.env
+use std.fs
 
 use fonts.{Font, FontError}
+use tempfile.TempDir
+
+priv fn check_file() {
+    // Use a private scratch directory, not the current directory or a platform-specific font path.
+    let dir = TempDir.new().unwrap()
+    let path = dir.join("Latin Font.ttf")
+    assert(Font.open(path.as_str(), 24.0).is_err())
+    fs.write(path.as_str(), embed("data/latin.ttf")).unwrap()
+    let font = Font.open(path.as_str(), 24.0).unwrap()
+    // Loading owns the bytes; replacing the original cannot alter the live face.
+    fs.write(path.as_str(), "not a valid face".as_bytes()).unwrap()
+    assert(Font.open(path.as_str(), 24.0).is_err())
+    dir.close().unwrap()
+    let run = font.shape("fi")
+    assert(run.glyphs.len() == 1 && run.glyphs[0].id != 0)
+    assert(font.rasterize(run.glyphs[0].id).width > 0)
+}
 
 priv fn check_native(latin: &Font) {
     // The test face is intentionally tiny. These exercise cmap, hmtx, GPOS kerning and a GSUB ligature.
@@ -106,6 +124,7 @@ fn main() {
     assert(Font.from_bytes("this is not a valid sfnt".as_bytes(), 24.0).is_err())
     match Font.from_bytes(embed("data/latin.ttf"), 24.0) {
         Result.Ok(latin) => {
+            check_file()
             check_native(&latin)
             check_family()
         }

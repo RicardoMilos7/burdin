@@ -52,3 +52,6 @@ to 16 total faces and 256 MiB. The optional bounded `GlyphCache` uses the offici
 `carrot run --release packages/fonts/benchmarks/layout.ct` compares repeated shaping with returning a shared
 run from a warm, byte-bounded layout cache. It reports five samples each for embedded, native and mixed-script
 labels; these isolate text layout, without glyph uploads or presentation.
+
+`carrot run --release packages/fonts/benchmarks/wrap.ct` stresses wrapping a long run of regional indicators.
+It measures fitting 2,000 flags from 4,096 pairs at an intentionally extreme width, not normal UI frame time.

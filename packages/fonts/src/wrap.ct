@@ -57,7 +57,10 @@ priv fn next_stop(text: str, pos: usize): usize {
     if bytes[pos] < 128 && bytes[pos] != 13 && (pos + 1 == text.len() || bytes[pos + 1] < 128) {
         return pos + 1
     }
-    unicode.next_grapheme(text, pos)
+    // Every caller starts at a known cluster boundary. Looking only at the suffix resets
+    // regional-indicator parity after a complete flag, avoiding repeated backward scans
+    // over the entire prefix when a paragraph contains thousands of adjacent flags.
+    pos + unicode.next_grapheme(text[pos..text.len()], 0)
 }
 
 priv fn fit(font: &Font, text: str, width: f64): WrappedLine {

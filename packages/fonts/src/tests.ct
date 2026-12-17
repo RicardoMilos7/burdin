@@ -1,3 +1,5 @@
+use unicode
+
 use fonts.{Bitmap, Font, GlyphCache, LayoutCache}
 
 priv fn total(mask: &Bitmap): usize {
@@ -279,4 +281,20 @@ test "embedded UI labels, password bullets and navigation symbols have genuine m
     let scaled = Font.fallback(16.0)
     let bullet = scaled.shape("•")
     assert(total(&scaled.rasterize(bullet.glyphs[0].id)) > 0)?
+}
+
+test "long flag sequences retain paired regional indicators when wrapping from known boundaries" {
+    let font = Font.fallback(16.0)
+    let text = "🇪🇸".repeat(4096)
+    let row = font.fit_line(text.as_str(), 40000.0)
+    assert_eq(row.end, 16000)?
+    assert_eq(row.width, 40000.0)?
+    let mixed = "🇦🇧🇨🇩🇪e\u{301}👩‍💻क्‍ष"
+    let rows = font.wrap(mixed, 1.0)
+    let stops = unicode.grapheme_boundaries(mixed)
+    assert_eq(rows.len() + 1, stops.len())?
+    for (i, line) in rows.iter().enumerate() {
+        assert_eq(line.start, stops[i])?
+        assert_eq(line.end, stops[i + 1])?
+    }
 }
