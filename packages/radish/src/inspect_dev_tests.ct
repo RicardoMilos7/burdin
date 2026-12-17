@@ -6,7 +6,7 @@ priv use inspect_overlay.inspect_at
 priv use platform_access.{Role, accessibility}
 priv use popover.popover
 priv use retained.Tree
-priv use tree.{Element, Kind, button, column, stack}
+priv use tree.{Element, Kind, Semantic, button, column, stack}
 
 priv fn shortcut(): Modifiers {
     Modifiers { ctrl: true, shift: true, alt: false, meta: false }
@@ -27,6 +27,7 @@ test "inspector picks disabled descendants, never copies a password and obeys th
     scene.rebuild(stack([group]))
     let secret = inspect_at(&scene, 2.0, 2.0).unwrap()
     assert_eq(secret.kind, Kind.Input)?
+    assert_eq(secret.role, Role.PasswordInput)?
     assert(secret.label.is_empty())?
     assert(secret.accessible_name.is_empty())?
     assert(!secret.enabled)?
@@ -38,6 +39,10 @@ test "inspector picks disabled descendants, never copies a password and obeys th
     let draft = inspect_at(&scene, 2.0, 2.0).unwrap()
     assert(draft.label.is_empty())?
     assert_eq(draft.accessible_name.as_str(), "Search")?
+    scene.rebuild(control("Cell").semantic(Semantic.Cell(true)))
+    let picked = inspect_at(&scene, 2.0, 2.0).unwrap()
+    assert_eq(picked.role, Role.Cell)?
+    assert_eq(picked.role, accessibility(&scene).nodes[0].role)?
     let anchor = control("Open").at(10.0, 10.0)
     let overlay = popover("Open", control("Inside"), 3)
     let behind = control("Background").at(0.0, 0.0).width(320.0).height(200.0)

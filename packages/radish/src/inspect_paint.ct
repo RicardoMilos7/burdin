@@ -2,7 +2,6 @@
 //! no timer drives repaint, and no rendering or projection runs when not enabled.
 priv use inspect_dev.Inspector
 priv use inspect_overlay.InspectedNode
-priv use platform_access.accessibility
 priv use render_cpu.RendererStats
 priv use render_list.DisplayList
 priv use render_style.Theme
@@ -114,16 +113,14 @@ Panel {
             item.style.radius orelse theme.radius,
         )
         self.field(frame, atlas, 166.0, "Style", style.as_str())
-        let snapshot = accessibility(tree)
-        if let Option.Some(access) = snapshot.get(item.id) {
-            // Display names and role, never text input values or the live clipboard.
-            let name = short(item.accessible_name.as_str())
-            let role = format("{:?}  {}", access.role, name)
-            let focus = if access.focused { "focused" } else { "not focused" }
-            let enabled = if access.enabled { "enabled" } else { "disabled" }
-            self.field(frame, atlas, 188.0, "Access", role.as_str())
-            self.field(frame, atlas, 210.0, "State", format("{}  /  {}", enabled, focus).as_str())
-        }
+        // Project only this control's role. Do not clone a whole accessibility snapshot
+        // or touch unrelated editable values while the pointer moves.
+        let name = short(item.accessible_name.as_str())
+        let role = format("{:?}  {}", item.role, name)
+        let focus = if item.focused { "focused" } else { "not focused" }
+        let enabled = if item.enabled { "enabled" } else { "disabled" }
+        self.field(frame, atlas, 188.0, "Access", role.as_str())
+        self.field(frame, atlas, 210.0, "State", format("{}  /  {}", enabled, focus).as_str())
     }
 }
 
@@ -184,7 +181,8 @@ Inspector {
         frame.rect(x + 1.0, y + 1.0, width - 2.0, height - 2.0, 11.0, 0x281d27ff)
         frame.clip(x + 8.0, y + 8.0, width - 16.0, height - 16.0)
         frame.rect(x + 16.0, y + 19.0, 8.0, 8.0, 4.0, ACCENT)
-        card.draw(frame, atlas, 31.0, 13.0, "RADISH  /  INSPECTOR", VALUE, 13.0)
+        let heading = if width < 260.0 { "INSPECTOR" } else { "RADISH  /  INSPECTOR" }
+        card.draw(frame, atlas, 31.0, 13.0, heading, VALUE, 13.0)
         card.draw(frame, atlas, width - 73.0, 13.0, if self.pinned { "PINNED" } else { "PICK" }, MINT, 13.0)
         if let Option.Some(item) = selected {
             card.details(frame, atlas, theme, tree, item)
@@ -200,11 +198,13 @@ Inspector {
         }
         frame.rect(x + 16.0, y + 242.0, width - 32.0, 1.0, 0.0, 0x634853ff)
         let timing = if self.frames > 0 {
-            format("Frame {}    {:.2} ms    {} rebuilds", self.frames, self.elapsed_us as f64 / 1000.0, self.rebuilds)
+            let unit = if self.rebuilds == 1 { "rebuild" } else { "rebuilds" }
+            format("Frame {}    {:.2} ms    {} {}", self.frames, self.elapsed_us as f64 / 1000.0, self.rebuilds, unit)
         } else {
             format("Headless    {} commands    {} drawn", stats.commands, stats.drawn)
         }
-        let damage = format("{} regions    {} px repainted", stats.damage_regions, stats.repainted_pixels)
+        let unit = if stats.damage_regions == 1 { "region" } else { "regions" }
+        let damage = format("{} {}    {} px repainted", stats.damage_regions, unit, stats.repainted_pixels)
         card.draw(frame, atlas, 16.0, 251.0, timing.as_str(), VALUE, 13.0)
         card.draw(frame, atlas, 16.0, 273.0, damage.as_str(), if self.show_damage { MINT } else { DIM }, 13.0)
         card.draw(frame, atlas, 16.0, 301.0, "Tab  browse    D  damage    Esc  exit", MINT, 13.0)

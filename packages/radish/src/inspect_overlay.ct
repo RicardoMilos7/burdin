@@ -1,4 +1,5 @@
 // Dev-only node inspection and highlight paint. Neither changes application state.
+priv use platform_access.Role
 priv use render_list.DisplayList
 priv use render_style.Style
 priv use retained.Tree
@@ -9,6 +10,8 @@ struct InspectedNode : Clone, Debug {
     id: usize,
     parent: usize,
     kind: Kind,
+    /// Semantic role including compound control hints, not just the painted primitive.
+    role: Role,
     key: String,
     label: String,
     accessible_name: String,
@@ -67,20 +70,14 @@ Tree<M> {
         // Values typed into a field are not labels and must never end up in a debug overlay.
         let private = el.secret || el.kind == Kind.Input || el.kind == Kind.TextArea || el.kind == Kind.ComboBox
         let label = if private { String.new() } else { el.label.clone() }
-        let name = if !el.accessible_name.as_str().trim().is_empty() {
-            el.accessible_name.clone()
-        } else if el.kind == Kind.Image || el.kind == Kind.IconButton || el.kind == Kind.Canvas {
-            String.new()
-        } else {
-            label.clone()
-        }
         Option.Some(InspectedNode {
             id: n.id,
             parent: n.parent,
             kind: el.kind,
+            role: el.inspected_role(self.nodes[n.parent].element.kind),
             key: el.key_name.clone(),
             label,
-            accessible_name: name,
+            accessible_name: el.inspected_name().to_string(),
             hint: el.hint.clone(),
             bounds: n.bounds,
             visible,

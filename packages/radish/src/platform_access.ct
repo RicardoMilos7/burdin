@@ -181,48 +181,22 @@ Accessibility {
     }
 }
 
-/// Project the foremost modal subtree, or the whole tree when there is no
-/// modal. Hidden background controls cannot steal assistive-technology focus.
-fn accessibility<M>(tree: &Tree<M>): Accessibility {
-    let mut result = Accessibility { nodes: List<AccessNode>.new(), focus: 0, indices: Map<usize, usize>.new() }
-    if tree.nodes.is_empty() {
-        return result
-    }
-    // Use the exact modal scope used by hit testing and focus traversal.
-    let start = tree.modal_index
-    let end = tree.nodes[start].end
-    result.nodes = List<AccessNode>.with_capacity(end - start)
-    result.indices.reserve(end - start)
-    let mut ancestor = start
-    let mut enabled = true
-    while ancestor > 0 {
-        ancestor = tree.nodes[ancestor].parent
-        enabled = enabled && tree.nodes[ancestor].element.enabled
-    }
-    let mut i = start
-    while i < end {
-        let node = &tree.nodes[i]
-        if node.popover_hidden() {
-            i = node.end
-            continue
-        }
-        let el = &node.element
-        let root = i == start
-        let parent: usize = if root {
-            0
-        } else if result.nodes.len() == i - start {
-            node.parent - start
-        } else {
-            // Hidden panels remove contiguous ranges from the accessibility projection.
-            let parent_id = tree.nodes[node.parent].id
-            *result.indices.get(&parent_id).unwrap()
-        }
-        let active = el.enabled && (if root { enabled } else { result.nodes[parent].enabled })
-        let focusable = active && el.focusable
-        let focused = focusable && node.focused
-        if focused {
-            result.focus = node.id
-        }
+// Resolve role hints without allocating an accessibility tree or copying an editor's value.
+// The developer inspector and full platform projection intentionally use the same mapping.
+priv struct Projection {
+    role: Role,
+    number: Option<f64>,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    step: Option<f64>,
+    selected: Option<bool>,
+    expanded: Option<bool>,
+    level: Option<usize>,
+}
+
+Element<M> {
+    priv fn access_projection(&self, owner: Kind): Projection {
+        let el = self
         let mut number = match el.kind {
             Kind.Progress | Kind.Slider | Kind.Split => Option.Some(el.value),
             _ => Option.None,
@@ -230,7 +204,6 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         let mut minimum = if number.is_some() { Option.Some(0.0) } else { Option.None }
         let mut maximum = if number.is_some() { Option.Some(1.0) } else { Option.None }
         let mut step = if el.kind == Kind.Slider || el.kind == Kind.Split { Option.Some(0.05) } else { Option.None }
-        let owner = tree.nodes[node.parent].element.kind
         let mut selected: Option<bool> = Option.None
         let mut expanded: Option<bool> = Option.None
         let mut level: Option<usize> = Option.None
@@ -288,6 +261,65 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
                 }
             }
         }
+        Projection { role, number, minimum, maximum, step, selected, expanded, level }
+    }
+
+    priv fn inspected_role(&self, owner: Kind): Role {
+        self.access_projection(owner).role
+    }
+
+    priv fn inspected_name(&self): str {
+        if self.kind == Kind.ComboBox && self.accessible_name.as_str().trim().is_empty() {
+            return ""
+        }
+        name_of(self)
+    }
+}
+
+/// Project the foremost modal subtree, or the whole tree when there is no
+/// modal. Hidden background controls cannot steal assistive-technology focus.
+fn accessibility<M>(tree: &Tree<M>): Accessibility {
+    let mut result = Accessibility { nodes: List<AccessNode>.new(), focus: 0, indices: Map<usize, usize>.new() }
+    if tree.nodes.is_empty() {
+        return result
+    }
+    // Use the exact modal scope used by hit testing and focus traversal.
+    let start = tree.modal_index
+    let end = tree.nodes[start].end
+    result.nodes = List<AccessNode>.with_capacity(end - start)
+    result.indices.reserve(end - start)
+    let mut ancestor = start
+    let mut enabled = true
+    while ancestor > 0 {
+        ancestor = tree.nodes[ancestor].parent
+        enabled = enabled && tree.nodes[ancestor].element.enabled
+    }
+    let mut i = start
+    while i < end {
+        let node = &tree.nodes[i]
+        if node.popover_hidden() {
+            i = node.end
+            continue
+        }
+        let el = &node.element
+        let root = i == start
+        let parent: usize = if root {
+            0
+        } else if result.nodes.len() == i - start {
+            node.parent - start
+        } else {
+            // Hidden panels remove contiguous ranges from the accessibility projection.
+            let parent_id = tree.nodes[node.parent].id
+            *result.indices.get(&parent_id).unwrap()
+        }
+        let active = el.enabled && (if root { enabled } else { result.nodes[parent].enabled })
+        let focusable = active && el.focusable
+        let focused = focusable && node.focused
+        if focused {
+            result.focus = node.id
+        }
+        let projection = el.access_projection(tree.nodes[node.parent].element.kind)
+        let role = projection.role
         let mut value = match el.kind {
             Kind.Text | Kind.RichText | Kind.Input | Kind.TextArea => {
                 if el.secret {
@@ -326,14 +358,14 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             name: name_of(el).to_string(),
             description: el.hint.clone(),
             value,
-            number,
-            minimum,
-            maximum,
-            step,
+            number: projection.number,
+            minimum: projection.minimum,
+            maximum: projection.maximum,
+            step: projection.step,
             checked,
-            selected,
-            expanded,
-            level,
+            selected: projection.selected,
+            expanded: projection.expanded,
+            level: projection.level,
             enabled: active,
             focused,
             live: el.live && !el.secret,
