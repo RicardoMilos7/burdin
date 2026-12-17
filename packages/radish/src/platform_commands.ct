@@ -149,6 +149,9 @@ CommandPalette<M> where M: Clone {
     /// viewport, not a row count. The search field is always visible.
     fn new(height: f64 = 168.0): CommandPalette<M> {
         let primary = MenuCommand.new("Commands", 1).primary('k')
+        let mut rows = VirtualList.fixed(0, 28.0, height.max(28.0))
+        // No offscreen options in a screen reader's active result list.
+        rows.overscan = 0
         CommandPalette<M> {
             commands: List<AppCommand<M>>.new(),
             ids: Map<u32, usize>.new(),
@@ -159,7 +162,7 @@ CommandPalette<M> where M: Clone {
             query: String.new(),
             needle: String.new(),
             cursor: Option.None,
-            viewport: VirtualList.fixed(0, 28.0, height.max(28.0)),
+            viewport: rows,
             opened: false,
             section: Option.None,
             highlight: Style.new().background(0x2858cfff).foreground(0xffffffff),
@@ -503,7 +506,7 @@ CommandPalette<M> where M: Clone {
 
     /// Wrap the ordinary application view on every frame, even when closed,
     /// so the invoking control keeps its identity. The overlay uses only the
-    /// configured visible rows plus a one-row overdraw on each side.
+    /// rows that intersect the configured result viewport.
     fn view<T>(&self, content: Element<T>, width: f64, wrap: Fn(CommandEvent): T): Element<T> {
         let mut layers = List<Element<T>>.with_capacity(2)
         layers.push(content)

@@ -171,3 +171,81 @@ test "palette pointer hit uses the displayed command ID and visible accessible n
     }
     assert(clicked && !list.is_open())?
 }
+
+priv use graphics.{ColorType, Image, Rgba, compare_images}
+
+priv use render.Renderer
+
+// A fixed 8×84 RGBA reference for the right edge of a 132px-wide palette.
+// It covers all three result rows but not platform-dependent glyph pixels.
+priv fn result_band(frame: &Image, selected: usize): bool {
+    let mut actual = Image.new(8, 84, ColorType.Rgba8).unwrap()
+    let mut expected = Image.new(8, 84, ColorType.Rgba8).unwrap()
+    for y in 0..84 {
+        let color = if (y as usize) / 28 == selected { Rgba.rgb(40, 88, 207) } else { Rgba.rgb(255, 255, 255) }
+        for x in 0..8 {
+            let tx = x as u32
+            let ty = y as u32
+            actual.set_pixel(tx, ty, frame.get_pixel(100 + tx, 92 + ty).unwrap())
+            expected.set_pixel(tx, ty, color)
+        }
+    }
+    compare_images(&actual, &expected, 1).matches()
+}
+
+test "ten thousand commands mount only three visible rows in a narrow palette and match the RGBA reference" {
+    let mut list = CommandPalette<i32>.new(84.0)
+    for i in 1..10001 {
+        let label = format("Go {}", i)
+        list.register(AppCommand.new(i as u32, label.as_str(), i as i32).group("Tools")).unwrap()
+    }
+    let _ = list.update(CommandEvent.Open)
+    let mut tree = Tree<CommandEvent>.new(132.0, 204.0)
+    tree.rebuild(scene(&list, 132.0))
+    let snapshot = accessibility(&tree)
+    assert_eq(list.match_count(), 10000)?
+    assert_eq(snapshot.nodes[0].bounds.width, 132.0)?
+    let mut count: usize = 0
+    for node in snapshot.nodes {
+        if node.role == Role.ComboOption {
+            assert_eq(node.bounds.x, 16.0)?
+            assert_eq(node.bounds.width, 100.0)?
+            assert_eq(node.clip.height, 28.0)?
+            assert_eq(node.selected, Option.Some(count == 0))?
+            count += 1
+        }
+    }
+    assert_eq(count, 3)?
+    let mut renderer = Renderer.new()
+    renderer.paint(&tree, 132, 204, 1.0)
+    assert(result_band(&renderer.image().unwrap(), 0))?
+    let down = tree.dispatch(Input.KeyDown(Key.Down, Modifiers.none())).unwrap()
+    let _ = list.update(down)
+    tree.rebuild(scene(&list, 132.0))
+    renderer.paint(&tree, 132, 204, 1.0)
+    assert(result_band(&renderer.image().unwrap(), 1))?
+    let _ = list.update(CommandEvent.Navigate(Key.End))
+    tree.rebuild(scene(&list, 132.0))
+    let last = accessibility(&tree)
+    assert_eq(list.selected_id(), Option.Some(10000 as u32))?
+    assert_eq(last.nodes.last().unwrap().name.as_str(), "Tools: Go 10000")?
+    assert_eq(last.nodes.last().unwrap().selected, Option.Some(true))?
+    assert_eq(last.nodes.last().unwrap().clip.height, 28.0)?
+}
+
+test "client menu and a custom managed shortcut each dispatch exactly one current application action" {
+    let mut list = registry()
+    let title = list.client_menu<CommandEvent>(|event| event)
+    let mut tree = Tree<CommandEvent>.new(320.0, 210.0)
+    tree.rebuild(list.view<CommandEvent>(title, 320.0, |event| event))
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    let show = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(show, CommandEvent.Menu(MenuSignal.Toggle(0)))?
+    let _ = list.update(show)
+    let menu = list.client_menu<CommandEvent>(|event| event)
+    tree.rebuild(list.view<CommandEvent>(menu, 320.0, |event| event))
+    let selected = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(selected, CommandEvent.Menu(MenuSignal.Command(12)))?
+    assert_eq(list.update(selected), Option.Some(100))?
+    assert(tree.queued.is_empty())?
+}
