@@ -1,0 +1,91 @@
+// Explicitly opt into the SDL dummy display: routine package tests never open a real window.
+priv use app.{App, Program}
+priv use events.Input
+priv use platform_events.DesktopAction
+priv use render_run.{Presentation, RenderMode, Runner}
+priv use render_style.Theme
+priv use tree.{Element, button}
+
+priv struct Model {
+    count: i32,
+}
+
+Model : App<i32> {
+    fn view(&self): Element<i32> {
+        let count = self.count
+        button("Count: {count}").on_press(1)
+    }
+    fn update(&mut self, by: i32) {
+        self.count += by
+    }
+}
+
+priv fn check_window(mode: RenderMode, path: Presentation) {
+    let program = Program<Model, i32>.new(Model { count: 0 }, 180.0, 100.0)
+    let mut runner = Runner<Model, i32>.open(program, "Counter", mode).unwrap()
+    assert(runner.step(0).unwrap())
+    assert_eq(runner.presentation, Option.Some(path))
+    assert_eq(runner.fallback_reason.is_some(), mode == RenderMode.Auto && path == Presentation.Software)
+    assert_eq(runner.stats.frames, 1)
+    assert(runner.program.tree.system_fonts)
+    runner.handle(DesktopAction.Input(Input.Down(40.0, 35.0))).unwrap()
+    runner.handle(DesktopAction.Input(Input.Up(40.0, 35.0))).unwrap()
+    assert_eq(runner.program.model.count, 1)
+    assert(runner.step(0).unwrap())
+    assert_eq(runner.program.tree.nodes[0].element.label.as_str(), "Count: 1")
+    assert_eq(runner.stats.frames, 2)
+    runner.set_theme(Theme.dark())
+    runner.handle(DesktopAction.Theme).unwrap()
+    assert(runner.step(0).unwrap())
+    assert(runner.renderer.theme.is_dark)
+    let _ = runner.program.after(0, 10)
+    assert(runner.step(0).unwrap())
+    assert_eq(runner.program.model.count, 11)
+    runner.handle(DesktopAction.Close).unwrap()
+    assert(!runner.step(0).unwrap())
+    runner.run().unwrap()
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "desktop runner software presents, coalesces updates, handles timers and closes" {
+    check_window(RenderMode.Software, Presentation.Software)
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_GPU_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_CACHE_HOME"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+]
+test "desktop runner uses GPU plus readback on a dummy host without a native swapchain" {
+    check_window(RenderMode.Gpu, Presentation.GpuReadback)
+}
+
+priv use std.env
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "desktop auto falls back when the provider is unavailable, explicit GPU reports the failure" {
+    let _ = env.set("CARROT_WGPU_LIBRARY", "missing-carrot-ui-test-provider")
+    check_window(RenderMode.Auto, Presentation.Software)
+    let program = Program<Model, i32>.new(Model { count: 0 }, 160.0, 100.0)
+    let mut runner = Runner<Model, i32>.open(program, "GPU required", RenderMode.Gpu).unwrap()
+    assert(runner.step(0).is_err())?
+    assert(runner.presentation.is_none())?
+}

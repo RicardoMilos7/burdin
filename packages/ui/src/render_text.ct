@@ -132,6 +132,7 @@ Page {
 /// assert_eq(width, 60.0)
 /// ```
 struct TextAtlas {
+    priv system: bool,
     priv faces: List<Face>,
     priv slots: Map<u64, Slot>,
     priv pages: List<Page>,
@@ -145,7 +146,24 @@ TextAtlas {
     /// assert_eq(ui.TextAtlas.new().glyphs(), 0)
     /// ```
     fn new(): TextAtlas {
-        TextAtlas { faces: List<Face>.new(), slots: Map<u64, Slot>.new(), pages: List<Page>.new() }
+        TextAtlas { system: false, faces: List<Face>.new(), slots: Map<u64, Slot>.new(), pages: List<Page>.new() }
+    }
+
+    /// Switch all future lines to the system face or back to the embedded test face.
+    /// Existing display lists keep the pages of the original face.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut atlas = ui.TextAtlas.new()
+    /// atlas.use_system_fonts(true)
+    /// ```
+    fn use_system_fonts(&mut self, enabled: bool) {
+        if enabled != self.system {
+            self.system = enabled
+            self.faces.clear()
+            self.slots.clear()
+            self.pages.clear()
+        }
     }
 
     /// Number of cached glyphs, including whitespace with no bitmap.
@@ -169,7 +187,8 @@ TextAtlas {
             }
             i += 1
         }
-        self.faces.push(Face { pixels, font: Font.fallback(pixels), runs: Map<String, Shared<GlyphRun>>.new() })
+        let font = if self.system { Font.system(pixels) } else { Font.fallback(pixels) }
+        self.faces.push(Face { pixels, font, runs: Map<String, Shared<GlyphRun>>.new() })
         i
     }
 

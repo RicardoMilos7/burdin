@@ -175,6 +175,7 @@ Renderer {
         if !frame.valid_size() {
             return frame
         }
+        self.atlas.use_system_fonts(tree.system_fonts)
         frame.scale(scale)
         let dpi = frame.device_scale()
         let mut previous = mem.replace(&mut self.layers, Map<usize, Layer>.new())
