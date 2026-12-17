@@ -1,0 +1,71 @@
+//! Headless navigation invariants, independent of any window or system font.
+priv use navigation.{ScreenMessage, ScreenStack}
+
+priv struct Draft {
+    route: i32,
+    text: String,
+}
+
+priv fn draft(route: i32): Draft {
+    Draft { route, text: String.new() }
+}
+
+test "navigation restores non-clone state and identifies visits independently of equal routes" {
+    let mut nav = ScreenStack<Draft>.new(draft(1))
+    let root = nav.id()
+    let initial = nav.tag("edit".to_string())
+    assert(!nav.back())?
+    assert_eq(nav.accept(initial).unwrap().as_str(), "edit")?
+    nav.state.text.push_str("saved in model")
+    let old = nav.tag(9)
+    let next = nav.push(draft(1), "open")
+    assert(next != root)?
+    assert_eq(nav.state.route, 1)?
+    assert(nav.state.text.is_empty())?
+    assert(nav.accept(old).is_none())?
+    let from_second = nav.tag(7)
+    let replaced = nav.replace(draft(3))
+    assert(next != replaced)?
+    assert_eq(nav.history_len(), 1)?
+    assert(nav.accept(from_second).is_none())?
+    let removed = nav.tag(6)
+    assert(nav.back())?
+    assert_eq(nav.id(), root)?
+    assert_eq(nav.state.text.as_str(), "saved in model")?
+    assert(nav.accept(removed).is_none())?
+    assert(!nav.can_back())?
+}
+
+test "navigation bounds history without recycling IDs or accepting old visits" {
+    let mut nav = ScreenStack<i32>.new(10, 2)
+    let root = nav.id()
+    let mut last = root
+    for i in 1..101 {
+        let next = nav.push(i)
+        assert(next.value > last.value)?
+        last = next
+        assert(nav.history_len() <= 2)?
+    }
+    assert(nav.back())?
+    assert_eq(nav.state, 99)?
+    assert(nav.back())?
+    assert_eq(nav.state, 98)?
+    assert(!nav.back())?
+    let stamp = nav.tag(22)
+    let before = nav.id()
+    let _ = nav.push(44)
+    assert(nav.back())?
+    assert_eq(nav.id(), before)?
+    assert(nav.accept(stamp).is_none())?
+    let live = nav.tag(55)
+    nav.clear_history()
+    assert_eq(nav.accept(live), Option.Some(55))?
+    let _ = nav.push(44)
+    let new_root = nav.reset(10)
+    assert(new_root != root)?
+    assert(!nav.back())?
+    let mut none = ScreenStack<String>.new("first".to_string(), 0)
+    let _ = none.push("second".to_string())
+    assert(!none.back())?
+    assert_eq(none.state.as_str(), "second")?
+}
