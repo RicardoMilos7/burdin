@@ -119,6 +119,7 @@ the outline.
 | Left / Right | Inspect the parent or first visible descendant. |
 | Home / End | Jump to the first or last visible node. |
 | Space or Enter | Pin or unpin the selection. |
+| T | Switch between widget details and the hierarchy, keeping the same selection. |
 | D | Outline the previous frame’s redraw regions. |
 | Escape | Hide the overlay and give input back to the application. |
 | Ctrl+Shift+I or Cmd+Shift+I | Toggle an installed inspector. |
@@ -128,6 +129,21 @@ the view instead of updating the model. Hidden or removed selections
 are unavailable; a replacement with the same key cannot inherit a pin.
 Use `runner.enable_inspector(false)` to uninstall it completely.
 
+### Follow a widget through the tree
+
+Pin **Apply settings** in the example below and press **T**. The highlighted
+row shows the same button as the outline. Press **Left** to inspect its
+parent, then **T** again to check that container's bounds. If a dialog opens,
+navigation stays inside it.
+
+<img src="../../inspector-tree.png" width="900" height="532" loading="lazy" alt="Garden reminders with the Apply settings button outlined and its row highlighted in the Radish widget tree" />
+
+Each row shows a stable ID, the widget kind, and the accessibility role if
+it differs from the kind. Indentation shows the nesting. This is a small
+window around the selection, not a full tree dump: at most eight visible
+rows are drawn. The tree pane never uses application labels, keys or editor
+contents for its rows.
+
 ### Try it on a real view
 
 From the repository root, run one of these commands:
@@ -136,15 +152,17 @@ From the repository root, run one of these commands:
 carrot run packages/radish/examples/inspector.ct
 carrot run packages/radish/examples/inspector.ct -- --theme dev-theme.toml
 carrot run packages/radish/examples/inspector.ct -- --capture inspector.png
+carrot run packages/radish/examples/inspector.ct -- --capture-tree inspector-tree.png
 ```
 
 The first opens Garden reminders. Pick **Apply settings**, hit Escape,
 then try the same button in the app. The second watches the file you name
 at most twice a second. Edit a token from the [theme example](#reload-a-development-theme);
 valid edits change the running view without resetting its model, while
-invalid edits keep the previous theme. Only the third command writes a PNG.
-It uses the [headless driver](../testing/) and system fonts to reproduce
-the [inspector screenshot](../../#dui-screens-title) without a window.
+invalid edits keep the previous theme. Only the last two commands write
+PNGs. They use the [headless driver](../testing/) and system fonts to
+reproduce the [details card](../../#dui-screens-title) and widget tree
+without a window.
 
 For a test, assign `driver.renderer.inspector = Option.Some(Inspector.new())`
 before sending input. The driver uses the same picker and display list as

@@ -19,11 +19,15 @@ struct Inspector : Copy, Clone {
     visible: bool,
     pinned: bool,
     show_damage: bool,
+    /// Show nearby widgets in the active modal scope instead of the details card.
+    show_tree: bool,
     priv target: usize,
     priv pointer: Option<(f64, f64)>,
     priv pointer_down: bool,
     priv held_toggle: bool,
     priv held_exit: bool,
+    priv held_tree: bool,
+    priv held_damage: bool,
     priv frames: u64,
     priv rebuilds: u64,
     priv elapsed_us: u64,
@@ -36,11 +40,14 @@ Inspector {
             visible: true,
             pinned: false,
             show_damage: false,
+            show_tree: false,
             target: 0,
             pointer: Option.None,
             pointer_down: false,
             held_toggle: false,
             held_exit: false,
+            held_tree: false,
+            held_damage: false,
             frames: 0,
             rebuilds: 0,
             elapsed_us: 0,
@@ -140,6 +147,8 @@ Inspector {
                 }
                 self.held_toggle = false
                 self.held_exit = false
+                self.held_tree = false
+                self.held_damage = false
                 return false
             }
             Input.Up(_, _) => {
@@ -148,17 +157,30 @@ Inspector {
                 return captured || self.visible
             }
             Input.KeyDown(Key.Letter(ch), mods) => {
-                if (mods.ctrl || mods.meta) && mods.shift && !mods.alt && ch.to_ascii_lowercase() == 'i' {
+                let letter = ch.to_ascii_lowercase()
+                if (mods.ctrl || mods.meta) && mods.shift && !mods.alt && letter == 'i' {
                     if !self.held_toggle && tree.capture_id == 0 {
                         self.visible = !self.visible
                         self.held_toggle = true
                     }
                     return true
                 }
+                if (self.held_tree && letter == 't') || (self.held_damage && letter == 'd') {
+                    return true
+                }
             }
             Input.KeyUp(Key.Letter(ch), _) => {
-                if self.held_toggle && ch.to_ascii_lowercase() == 'i' {
+                let letter = ch.to_ascii_lowercase()
+                if self.held_toggle && letter == 'i' {
                     self.held_toggle = false
+                    return true
+                }
+                if self.held_tree && letter == 't' {
+                    self.held_tree = false
+                    return true
+                }
+                if self.held_damage && letter == 'd' {
+                    self.held_damage = false
                     return true
                 }
             }
@@ -218,8 +240,15 @@ Inspector {
                         }
                     }
                     Key.Letter(ch) => {
-                        if ch.to_ascii_lowercase() == 'd' && !mods.ctrl && !mods.meta && !mods.alt {
-                            self.show_damage = !self.show_damage
+                        if !mods.ctrl && !mods.meta && !mods.alt {
+                            let letter = ch.to_ascii_lowercase()
+                            if letter == 'd' {
+                                self.show_damage = !self.show_damage
+                                self.held_damage = true
+                            } else if letter == 't' {
+                                self.show_tree = !self.show_tree
+                                self.held_tree = true
+                            }
                         }
                     }
                     _ => {}
@@ -256,6 +285,7 @@ Renderer {
             if inspector.visible != before.visible
                 || inspector.pinned != before.pinned
                 || inspector.target != before.target
+                || inspector.show_tree != before.show_tree
                 || inspector.show_damage != before.show_damage {
                 tree.dirty = true
             }

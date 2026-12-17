@@ -1,4 +1,4 @@
-// Explicit development entry point. No disk I/O unless --theme or --capture is supplied.
+// Explicit development entry point. Only watch a file or capture a PNG on request.
 use std.env
 use std.time.Instant
 
@@ -84,6 +84,12 @@ test "the developer overlay consumes clicks without changing reminder settings" 
     assert(driver.click("apply"))?
     assert(!driver.program.model.applied)?
     assert(driver.renderer.inspector.unwrap().pinned)?
+    assert(driver.press(Key.Letter('t'), Modifiers.none()))?
+    assert(driver.renderer.inspector.unwrap().show_tree)?
+    assert(driver.press(Key.Left, Modifiers.none()))?
+    assert_eq(driver.renderer.inspector.unwrap().selected(&driver.program.tree).unwrap().key.as_str(), "preferences")?
+    assert(driver.press(Key.Letter('t'), Modifiers.none()))?
+    assert(!driver.renderer.inspector.unwrap().show_tree)?
     assert(driver.press(Key.Escape, Modifiers.none()))?
     assert(driver.click("weather"))?
     assert(driver.program.model.weather)?
@@ -93,7 +99,7 @@ test "the developer overlay consumes clicks without changing reminder settings" 
 
 fn main(): Result<()> {
     let args = env.args()
-    if args.len() == 3 && args[1].as_str() == "--capture" {
+    if args.len() == 3 && (args[1].as_str() == "--capture" || args[1].as_str() == "--capture-tree") {
         let mut driver = Driver<Reminders, Msg>.new(Reminders.new(), 900.0, 532.0)
         driver.program.tree.use_system_fonts(true)
         driver.renderer.theme.accent = 0xb42046ff
@@ -103,11 +109,14 @@ fn main(): Result<()> {
         if !driver.click("apply") {
             panic("Apply button was not visible")
         }
+        if args[1].as_str() == "--capture-tree" {
+            let _ = driver.press(Key.Letter('t'), Modifiers.none())
+        }
         images.save(&driver.screenshot().unwrap(), args[2].as_str())?
         return Result.Ok(())
     }
     if args.len() != 1 && (args.len() != 3 || args[1].as_str() != "--theme") {
-        println("Usage: inspector [--theme file.toml | --capture output.png]")
+        println("Usage: inspector [--theme file.toml | --capture output.png | --capture-tree tree.png]")
         return Result.Ok(())
     }
     let app = Program<Reminders, Msg>.new(Reminders.new(), 900.0, 532.0)

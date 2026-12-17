@@ -5,6 +5,8 @@ priv use render_style.Style
 priv use retained.Tree
 priv use tree.{Kind, Rect}
 
+const INSPECTOR_ROWS: usize = 8
+
 /// Read-only snapshot of the topmost visible node under the inspector pointer.
 struct InspectedNode : Clone, Debug {
     id: usize,
@@ -57,15 +59,61 @@ Tree<M> {
         Option.None
     }
 
-    priv fn inspect_node(&self, index: usize): Option<InspectedNode> {
+    priv fn inspect_visible(&self, index: usize): bool {
         if index >= self.nodes.len() || index < self.modal_index || index >= self.nodes[self.modal_index].end {
+            return false
+        }
+        let visible = self.nodes[index].bounds.intersection(self.nodes[index].clip)
+        visible.width > 0.0 && visible.height > 0.0
+    }
+
+    // A constant-size window over the current tree. No application strings or
+    // indices survive this paint. Missing rows use nodes.len() as the sentinel.
+    priv fn inspect_rows(&self, selected: Option<usize>, capacity: usize): [usize; INSPECTOR_ROWS] {
+        let mut rows = [self.nodes.len(); INSPECTOR_ROWS]
+        let limit = capacity.min(INSPECTOR_ROWS)
+        if self.nodes.is_empty() || limit == 0 {
+            return rows
+        }
+        let root = self.modal_index
+        let end = self.nodes[root].end
+        let mut center = selected orelse root
+        if !self.inspect_visible(center) {
+            center = root
+        }
+        // Leave room for the selected widget. At the bottom, fill unused rows
+        // with predecessors. Bound scans even across thousands of clipped siblings.
+        let before = (limit / 2).max(limit.saturating_sub(end - center))
+        let mut at = center
+        let mut found: usize = 0
+        while at > root && found < before && center - at < 4 * INSPECTOR_ROWS {
+            at -= 1
+            if self.inspect_visible(at) {
+                found += 1
+            }
+        }
+        let mut count: usize = 0
+        for _ in 0..(8 * INSPECTOR_ROWS) {
+            if at >= end || count >= limit {
+                break
+            }
+            if self.inspect_visible(at) {
+                rows[count] = at
+                count += 1
+                at += 1
+            } else {
+                at = self.nodes[at].end
+            }
+        }
+        rows
+    }
+
+    priv fn inspect_node(&self, index: usize): Option<InspectedNode> {
+        if !self.inspect_visible(index) {
             return Option.None
         }
         let n = &self.nodes[index]
         let visible = n.bounds.intersection(n.clip)
-        if visible.width <= 0.0 || visible.height <= 0.0 {
-            return Option.None
-        }
         let el = &n.element
         // Values typed into a field are not labels and must never end up in a debug overlay.
         let private = el.secret || el.kind == Kind.Input || el.kind == Kind.TextArea || el.kind == Kind.ComboBox

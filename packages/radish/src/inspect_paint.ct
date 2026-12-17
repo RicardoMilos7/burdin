@@ -1,7 +1,7 @@
 //! Local, display-list-only development controls. No application widget is mounted,
 //! no timer drives repaint, and no rendering or projection runs when not enabled.
 priv use inspect_dev.Inspector
-priv use inspect_overlay.InspectedNode
+priv use inspect_overlay.{INSPECTOR_ROWS, InspectedNode}
 priv use render_cpu.RendererStats
 priv use render_list.DisplayList
 priv use render_style.Theme
@@ -38,8 +38,8 @@ priv fn geometry(rect: Rect): String {
     format("{:.1}, {:.1}    {:.1} x {:.1}", rect.x, rect.y, rect.width, rect.height)
 }
 
-priv fn path<M>(tree: &Tree<M>, id: usize): String {
-    let mut at = tree.index_of(id) orelse return String.new()
+priv fn path<M>(tree: &Tree<M>, index: usize): String {
+    let mut at = index
     let mut label = format("{:?}", tree.nodes[at].element.kind)
     for _ in 0..3 {
         if at <= tree.modal_index {
@@ -98,11 +98,12 @@ Panel {
         atlas: &mut TextAtlas,
         theme: &Theme,
         tree: &Tree<M>,
+        index: usize,
         item: &InspectedNode,
     ) {
         let title = format("{:?}  #{}    {}", item.kind, item.id, short(item.key.as_str()))
         self.draw(frame, atlas, 16.0, 42.0, title.as_str(), VALUE, 18.0)
-        self.draw(frame, atlas, 16.0, 69.0, path(tree, item.id).as_str(), DIM, 13.0)
+        self.draw(frame, atlas, 16.0, 69.0, path(tree, index).as_str(), DIM, 13.0)
         self.field(frame, atlas, 100.0, "Bounds", geometry(item.bounds).as_str())
         self.field(frame, atlas, 122.0, "Visible", geometry(item.visible).as_str())
         let colors = format("{}  /  {}", rgba(item.style.fill), rgba(item.style.ink))
@@ -122,6 +123,55 @@ Panel {
         self.field(frame, atlas, 188.0, "Access", role.as_str())
         self.field(frame, atlas, 210.0, "State", format("{}  /  {}", enabled, focus).as_str())
     }
+
+    priv fn hierarchy<M>(
+        &self,
+        frame: &mut DisplayList,
+        atlas: &mut TextAtlas,
+        tree: &Tree<M>,
+        selected: Option<usize>,
+    ) {
+        let capacity = ((self.height - 50.0) / 24.0) as usize
+        let rows = tree.inspect_rows(selected, capacity)
+        if rows[0] == tree.nodes.len() {
+            self.draw(frame, atlas, 16.0, 42.0, "No visible widgets", DIM, 13.0)
+            return
+        }
+        for row in 0..INSPECTOR_ROWS {
+            let index = rows[row]
+            if index >= tree.nodes.len() {
+                break
+            }
+            let node = &tree.nodes[index]
+            let current = selected == Option.Some(index)
+            let y = 43.0 + (row as f64) * 24.0
+            if current {
+                frame.rect(self.x + 12.0, self.y + y - 1.0, self.width - 24.0, 22.0, 4.0, 0x583043ff)
+                frame.rect(self.x + 12.0, self.y + y, 3.0, 20.0, 1.5, ACCENT)
+            }
+            // Limit indentation and parent walks even for deeply nested views.
+            let mut left = 22.0
+            let mut parent = index
+            for _ in 0..5 {
+                if parent <= tree.modal_index {
+                    break
+                }
+                frame.rect(self.x + left, self.y + y, 1.0, 20.0, 0.0, 0x755768ff)
+                left += 12.0
+                parent = tree.nodes[parent].parent
+            }
+            // Deliberately use only type, ID and role, never an editor value,
+            // application label, hint, key or an accessibility snapshot.
+            let kind = format("{:?}", node.element.kind)
+            let role = format("{:?}", node.element.inspected_role(tree.nodes[node.parent].element.kind))
+            let label = if kind == role {
+                format("#{}  {}", node.id, kind)
+            } else {
+                format("#{}  {}   /   {}", node.id, kind, role)
+            }
+            self.draw(frame, atlas, left, y, label.as_str(), if current { MINT } else { VALUE }, 13.0)
+        }
+    }
 }
 
 Inspector {
@@ -139,11 +189,13 @@ Inspector {
                 outline(frame, area, MINT)
             }
         }
-        if let Option.Some(item) = self.selected(tree) {
-            self.card(frame, atlas, theme, tree, stats, Option.Some(&item))
-        } else {
-            self.card(frame, atlas, theme, tree, stats, Option.None)
+        let mut selected = self.current(tree)
+        if let Option.Some(index) = selected {
+            if !tree.inspect_visible(index) {
+                selected = Option.None
+            }
         }
+        self.card(frame, atlas, theme, tree, stats, selected)
     }
 
     priv fn card<M>(
@@ -153,14 +205,16 @@ Inspector {
         theme: &Theme,
         tree: &Tree<M>,
         stats: RendererStats,
-        selected: Option<&InspectedNode>,
+        selected: Option<usize>,
     ) {
         let mut left = false
         let mut top = true
-        if let Option.Some(item) = selected {
-            item.highlight(frame, ACCENT)
-            left = item.visible.x + item.visible.width * 0.5 > tree.width * 0.5
-            top = item.visible.y + item.visible.height * 0.5 > tree.height * 0.5
+        if let Option.Some(index) = selected {
+            let node = &tree.nodes[index]
+            let visible = node.bounds.intersection(node.clip)
+            outline(frame, visible, ACCENT)
+            left = visible.x + visible.width * 0.5 > tree.width * 0.5
+            top = visible.y + visible.height * 0.5 > tree.height * 0.5
         }
         // Tiny test surfaces and very small windows keep just the selection outline.
         if tree.width < 244.0 || tree.height < 146.0 {
@@ -176,11 +230,27 @@ Inspector {
         frame.rect(x + 1.0, y + 1.0, width - 2.0, height - 2.0, 11.0, 0x281d27ff)
         frame.clip(x + 8.0, y + 8.0, width - 16.0, height - 16.0)
         frame.rect(x + 16.0, y + 19.0, 8.0, 8.0, 4.0, ACCENT)
-        let heading = if width < 260.0 { "INSPECTOR" } else { "RADISH  /  INSPECTOR" }
+        let heading = if self.show_tree {
+            if width < 260.0 {
+                "WIDGETS"
+            } else {
+                "RADISH  /  WIDGET TREE"
+            }
+        } else {
+            if width < 260.0 {
+                "INSPECTOR"
+            } else {
+                "RADISH  /  INSPECTOR"
+            }
+        }
         card.draw(frame, atlas, 31.0, 13.0, heading, VALUE, 13.0)
         card.draw(frame, atlas, width - 73.0, 13.0, if self.pinned { "PINNED" } else { "PICK" }, MINT, 13.0)
-        if let Option.Some(item) = selected {
-            card.details(frame, atlas, theme, tree, item)
+        if self.show_tree {
+            card.hierarchy(frame, atlas, tree, selected)
+        } else if let Option.Some(index) = selected {
+            if let Option.Some(item) = tree.inspect_node(index) {
+                card.details(frame, atlas, theme, tree, index, &item)
+            }
         } else {
             let state = if self.pinned { "Selection unavailable" } else { "Point to a widget" }
             card.draw(frame, atlas, 16.0, 42.0, state, VALUE, 18.0)
@@ -190,6 +260,7 @@ Inspector {
             card.draw(frame, atlas, 16.0, 138.0, "D toggles the last redraw regions.", DIM, 13.0)
             card.draw(frame, atlas, 16.0, 160.0, "Esc returns input to the app.", DIM, 13.0)
             card.draw(frame, atlas, 16.0, 182.0, "Ctrl/Cmd + Shift + I reopens.", DIM, 13.0)
+            card.draw(frame, atlas, 16.0, 204.0, "T switches to the widget tree.", DIM, 13.0)
         }
         frame.rect(x + 16.0, y + 242.0, width - 32.0, 1.0, 0.0, 0x634853ff)
         let timing = if self.frames > 0 {
@@ -202,7 +273,12 @@ Inspector {
         let damage = format("{} {}    {} px repainted", stats.damage_regions, unit, stats.repainted_pixels)
         card.draw(frame, atlas, 16.0, 251.0, timing.as_str(), VALUE, 13.0)
         card.draw(frame, atlas, 16.0, 273.0, damage.as_str(), if self.show_damage { MINT } else { DIM }, 13.0)
-        card.draw(frame, atlas, 16.0, 301.0, "Tab  browse    D  damage    Esc  exit", MINT, 13.0)
+        let shortcuts = if self.show_tree {
+            "Tab  browse    T  details    Esc  exit"
+        } else {
+            "Tab  browse    D  damage    Esc  exit"
+        }
+        card.draw(frame, atlas, 16.0, 301.0, shortcuts, MINT, 13.0)
         frame.restore()
     }
 }

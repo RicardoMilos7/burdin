@@ -369,3 +369,86 @@ test "inspector only collects visible frames and clears stale regions when hidde
     renderer.paint(&scene, 0, 0, 1.0)
     assert(renderer.inspector_regions().is_empty())?
 }
+
+test "inspector hierarchy windows follow the selected row, clip and live modal scope" {
+    let mut scene = Tree<i32>.new(800.0, 480.0)
+    assert_eq(scene.inspect_rows(Option.None, 8)[0], 0)?
+    let mut children = List<Element<i32>>.new()
+    for i in 0..12 {
+        children.push(control(format("Row {}", i).as_str()))
+    }
+    scene.rebuild(Element<i32>.group(Kind.Column, children))
+    let window = scene.inspect_rows(Option.Some(7), 200)
+    assert_eq(window.len(), 8)?
+    assert_eq(window[0], 3)?
+    assert_eq(window[4], 7)?
+    assert_eq(window[7], 10)?
+    let short = scene.inspect_rows(Option.Some(12), 3)
+    assert_eq(short[0], 10)?
+    assert_eq(short[2], 12)?
+    assert_eq(short[3], scene.nodes.len())?
+    let mut offscreen = List<Element<i32>>.new()
+    for _ in 0..128 {
+        offscreen.push(Element<i32>.new(Kind.Spacer).width(4.0).height(4.0).at(10.0, 600.0))
+    }
+    offscreen.push(control("Visible"))
+    scene.rebuild(Element<i32>.group(Kind.Stack, offscreen))
+    let only = scene.inspect_rows(scene.find_key("Visible"), 8)
+    assert_eq(only[0], scene.find_key("Visible").unwrap())?
+    assert_eq(only[1], scene.nodes.len())?
+    let panel = popover("Open", control("Inside"), 3)
+    scene.rebuild(stack([control("Open"), panel, control("Behind")]))
+    let active = scene.inspect_rows(scene.find_key("Behind"), 8)
+    assert_eq(active[0], scene.modal_index)?
+    assert_eq(active[2], scene.find_key("Inside").unwrap())?
+    assert_eq(active[3], scene.nodes.len())?
+}
+
+test "inspector tree toggle is repeat safe and drawing it never changes app state" {
+    let mut driver = Driver<Counter, i32>.new(Counter { clicks: 0 }, 800.0, 480.0)
+    let layout = driver.layout_snapshot()
+    let access = driver.semantics_snapshot()
+    driver.renderer.inspector = Option.Some(Inspector.new())
+    assert(driver.input(Input.Move(20.0, 20.0)))?
+    assert(driver.input(keydown(Key.Letter('t'))))?
+    assert(!driver.input(keydown(Key.Letter('T'))))?
+    assert(driver.renderer.inspector.unwrap().show_tree)?
+    let tree = driver.screenshot().unwrap()
+    assert_eq(tree.get_pixel(443, 187).unwrap(), Rgba.rgb(255, 82, 122))?
+    assert_eq(tree.get_pixel(450, 187).unwrap(), Rgba.rgb(88, 48, 67))?
+    assert_eq(driver.program.model.clicks, 0)?
+    assert_eq(driver.layout_snapshot(), layout)?
+    assert_eq(driver.semantics_snapshot(), access)?
+    let _ = driver.input(Input.KeyUp(Key.Letter('t'), Modifiers.none()))
+    assert(driver.press(Key.Letter('t'), Modifiers.none()))?
+    assert(!driver.renderer.inspector.unwrap().show_tree)?
+    assert(driver.input(keydown(Key.Letter('d'))))?
+    assert(!driver.input(keydown(Key.Letter('d'))))?
+    assert(driver.renderer.inspector.unwrap().show_damage)?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    assert(driver.renderer.inspect_input(&mut driver.program.tree, &Input.KeyUp(Key.Letter('d'), Modifiers.none())))?
+    assert(driver.click("ok"))?
+    assert_eq(driver.program.model.clicks, 1)?
+}
+
+priv fn password_hierarchy(value: str): Image {
+    let mut tree = Tree<i32>.new(800.0, 480.0)
+    tree.rebuild(column([text_input<i32>(value).password().key(value).named(value), control("OK")]))
+    let mut renderer = Renderer.new()
+    renderer.inspector = Option.Some(Inspector.new())
+    let _ = renderer.inspect_input(&mut tree, &Input.Move(6.0, 6.0))
+    let _ = renderer.inspect_input(&mut tree, &keydown(Key.Letter('t')))
+    renderer.paint(&tree, 800, 480, 1.0)
+    renderer.image().unwrap()
+}
+
+test "inspector hierarchy paints identical pixels for different editor values, keys and names" {
+    let first = password_hierarchy("first")
+    let second = password_hierarchy("not the same value")
+    // Only compare the entire inspector card; the password mask itself must change.
+    for y in 134..468 {
+        for x in 430..788 {
+            assert_eq(first.get_pixel(x as u32, y as u32), second.get_pixel(x as u32, y as u32))?
+        }
+    }
+}
