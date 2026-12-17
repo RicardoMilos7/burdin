@@ -136,3 +136,19 @@ Run `carrot test packages/ui editor_tests` for field, IME, validation, password,
 selection and document-size regressions. `carrot bench packages/ui
 edit_and_undo_middle_of_1_mib --release` includes creating and indexing 1 MiB
 and ten complete insertion/undo pairs at the document midpoint.
+
+## UI7. Deterministic interaction
+
+`Driver<A,M>.new(model, width, height)` constructs a headless Radish session.
+There is no native window or OS message queue. `find_text`, `find_role` and
+`find_key` return stable IDs; `bounds(id)` and `semantics().get(id)` observe the
+current frame rather than retaining stale geometry. Use `click(key)` or
+`click_id(id)`, `hover(key)`, `drag(x,y,end_x,end_y)`, `focus(key)`,
+`press(key, modifiers)`, `type_text(text)` and `scroll(key,dx,dy)` to run actual
+input routing, including capture and focus. `advance(milliseconds)` drives the
+same clock as the desktop host. The public `program` and `renderer` permit
+model assertions and image registration before a screenshot.
+
+For a concrete fixture run `carrot test packages/ui "headless driver"`. Its
+counter verifies role lookup, keyed clicks, disabled controls, keyboard input,
+focus, a timed message and a zero-size viewport.

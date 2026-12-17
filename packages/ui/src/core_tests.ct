@@ -317,3 +317,31 @@ test "multiline text metrics, opt-in system fonts and disabling an active ancest
     assert_eq(scene.focus_id, 0)?
     assert_eq(scene.hover_id, 0)?
 }
+
+priv use driver.Driver
+priv use platform_access.Role
+
+test "headless driver shares semantic IDs, dispatch and layout and ignores hidden or disabled targets" {
+    let mut driver = Driver<Counter, CounterMsg>.new(Counter { count: 0 }, 250.0, 100.0)
+    let id = driver.find_key("increment").unwrap()
+    assert_eq(driver.find_role(Role.Button, "+"), Option.Some(id))?
+    assert_eq(driver.find_text("+"), Option.Some(id))?
+    assert_eq(driver.bounds(id).unwrap().y, 20.0)?
+    let minus = driver.find_role(Role.Button, "-").unwrap()
+    assert(!driver.click_id(minus))?
+    assert(driver.click("increment"))?
+    assert(driver.find_text("Count: 1").is_some())?
+    assert_eq(driver.semantics().focus, id)?
+    assert(driver.click_id(minus))?
+    assert_eq(driver.program.model.count, 0)?
+    assert(driver.focus("increment"))?
+    assert(driver.press(Key.Space, Modifiers.none()))?
+    assert_eq(driver.program.model.count, 1)?
+    let _ = driver.program.after(100, CounterMsg.Minus)
+    driver.advance(99)
+    assert_eq(driver.program.model.count, 1)?
+    driver.advance(1)
+    assert_eq(driver.program.model.count, 0)?
+    driver.resize(0.0, 0.0, 2.0)
+    assert(!driver.click_id(id))?
+}
