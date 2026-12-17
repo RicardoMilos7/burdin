@@ -115,7 +115,13 @@ For a text field wider than its scroll view, check the caret as well as
 the field. Tab into an empty 160-pixel field inside a 128-pixel viewport.
 `driver.program.tree.ime_rect()` should return a visible rectangle. Repeat
 with the cursor at the end of a long value. A positive field clip alone
-doesn’t show whether the insertion point is on screen.
+doesn’t show whether the insertion point is on screen. Scroll horizontally
+until the caret disappears while the field stays visible. The view should
+stay put until you explicitly refocus the field with Tab, Shift+Tab or
+assistive Focus. After refocusing, check that `ime_rect()` has a visible
+rectangle again and that the vertical scroll offset and editor state did not
+change. While composing, Tab still belongs to the IME; use assistive Focus to
+test the reveal without disturbing preedit.
 
 ## Find a control inside a repeated child
 

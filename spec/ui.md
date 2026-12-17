@@ -127,9 +127,13 @@ retain their command-specific reveal behavior. See `resize_focus_tests.ct`.
 
 An explicit focus request, including Tab, Shift+Tab or assistive Focus that
 cycles to the current ID, also reveals a fully hidden control through the
-same ordinary scroll ancestors. It neither blurs the control nor resets
-selection or IME composition. During preedit, Tab still belongs to the
-input method, not focus traversal. See `refocus_tests.ct`.
+same ordinary scroll ancestors. If a wider editable field remains visible
+but its shaped caret is entirely clipped horizontally, explicit refocus can
+pan it horizontally without changing vertical browsing. Passive scrolling,
+resizing a partially visible control and already-visible carets do not trigger
+that adjustment. Refocus neither blurs the control nor resets selection or IME
+composition. During preedit, Tab still belongs to the input method, not focus
+traversal. See `refocus_tests.ct` and `caret_refocus_tests.ct`.
 
 ## UI6. Text fields
 

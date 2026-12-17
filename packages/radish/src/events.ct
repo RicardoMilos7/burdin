@@ -95,7 +95,24 @@ Element<M> {
 }
 
 priv use retained.Tree
-priv use tree.{Kind, Semantic}
+priv use tree.{Kind, Rect, Semantic}
+
+// Keep preferred alignment if the shaped caret fits. Otherwise reveal it
+// with the smallest pan that also fills the opening with the oversized field.
+priv fn caret_pan(bounds: Rect, viewport: Rect, caret: Rect, preferred: f64): f64 {
+    if viewport.width <= 0.0 {
+        return 0.0
+    }
+    let start = caret.x - viewport.x
+    let end = start + caret.width - viewport.width
+    if start >= preferred && end <= preferred {
+        return preferred
+    }
+    let left = bounds.x - viewport.x
+    let right = bounds.x + bounds.width - viewport.x - viewport.width
+    let pan = if caret.width > viewport.width { start } else { start.min(0.0) + end.max(0.0) }
+    pan.max(left).min(right)
+}
 
 /// Deterministic gesture state. Times are supplied by the owning event loop.
 struct Pointer : Copy, Clone, Debug {
@@ -221,17 +238,7 @@ Tree<M> {
                 if parent < self.modal_index || self.nodes[index].id != self.focus_id {
                     return
                 }
-                // Keep the normal edge alignment when the shaped caret fits.
-                // Otherwise reveal it with the smallest pan that also fills
-                // the opening with the field, not just a sliver at one edge.
-                let start = caret.x - viewport.x
-                let end = start + caret.width - viewport.width
-                if viewport.width <= 0.0 {
-                    dx = 0.0
-                } else if start < dx || end > dx {
-                    let pan = if caret.width > viewport.width { start } else { start.min(0.0) + end.max(0.0) }
-                    dx = pan.max(left).min(right)
-                }
+                dx = caret_pan(bounds, viewport, caret, dx)
             }
         }
         // A command taller than the opening cannot show both edges. Align its
@@ -242,6 +249,67 @@ Tree<M> {
             (bounds.y - viewport.y).min(0.0) + (bounds.y + bounds.height - viewport.y - viewport.height).max(0.0)
         }
         let _ = self.scroll_by(parent, dx, dy)
+    }
+
+    // The field is still visible, but its horizontally clipped insertion
+    // point may not be. This is only for an explicit request to the same ID.
+    priv fn reveal_refocused_caret(&mut self, index: usize, id: usize) {
+        let mut bounds = self.nodes[index].bounds
+        if self.nodes[index].clip.width >= bounds.width || self.nodes[index].editing.is_empty() {
+            return
+        }
+        let modal = self.modal_index
+        let mut at = index
+        let mut shaped: Option<Rect> = Option.None
+        while at > modal {
+            at = self.nodes[at].parent
+            let kind = self.nodes[at].element.kind
+            if kind == Kind.ListView
+                || kind == Kind.TreeView
+                || kind == Kind.Table
+                || self.nodes[at].element.popover.is_some() {
+                break
+            }
+            if kind != Kind.Scroll {
+                continue
+            }
+            let view = self.nodes[at].scroll_viewport()
+            if view.width <= 0.0 || view.height <= 0.0 {
+                break
+            }
+            if bounds.width <= view.width {
+                continue
+            }
+            let caret = match shaped {
+                Option.Some(rect) => rect,
+                Option.None => self.nodes[index].editable_caret() orelse return,
+            }
+            let clip = self.nodes[index].clip
+            let hidden_x = caret.x + caret.width <= clip.x || caret.x >= clip.x + clip.width
+            let visible_y = caret.y + caret.height > clip.y && caret.y < clip.y + clip.height
+            if !hidden_x || !visible_y || clip.width <= 0.0 || clip.height <= 0.0 {
+                return
+            }
+            let dx = caret_pan(bounds, view, caret, 0.0)
+            shaped = Option.Some(caret)
+            if dx == 0.0 || !self.scroll_by(at, dx, 0.0) {
+                continue
+            }
+            if self.focus_id != id || self.modal_index != modal {
+                break
+            }
+            let next = self.nodes[index].bounds
+            // Scrolling normally translates the same shaped caret. Only an
+            // actual size change (e.g. fractional snapping) needs reshaping.
+            shaped = if bounds.width == next.width && bounds.height == next.height {
+                Option.Some(
+                    Rect.new(caret.x + (next.x - bounds.x), caret.y + (next.y - bounds.y), caret.width, caret.height),
+                )
+            } else {
+                Option.None
+            }
+            bounds = next
+        }
     }
 
     // Resize can leave the same focused command below the new lower edge.
@@ -259,7 +327,8 @@ Tree<M> {
 
     /// Focus a live, enabled, focusable ID and reveal it inside scroll ancestors.
     /// In an ordinary scroll view, requesting the current ID brings a fully
-    /// hidden target back without blurring the editor or changing selection.
+    /// hidden target back. It can also pan horizontally to reveal the hidden
+    /// caret of an oversized field, without blurring or changing selection.
     ///
     /// ```
     /// # use radish.{Tree, button, column, scroll, text}
@@ -318,7 +387,12 @@ Tree<M> {
         } else {
             // A one-control scope can cycle back to the current ID after
             // scrolling. Reveal only on this explicit request, not on wheel.
-            self.reveal_hidden_focus(index, id)
+            let clip = self.nodes[index].clip
+            if clip.width > 0.0 && clip.height > 0.0 {
+                self.reveal_refocused_caret(index, id)
+            } else {
+                self.reveal_hidden_focus(index, id)
+            }
         }
         true
     }
