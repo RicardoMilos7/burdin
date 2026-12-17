@@ -38,6 +38,8 @@ _Static_assert(UI_METAL_PIXELS == (int)SDL_EVENT_WINDOW_METAL_VIEW_RESIZED, "Met
 _Static_assert(UI_MINIMIZE == (int)SDL_EVENT_WINDOW_MINIMIZED, "minimize");
 _Static_assert(UI_MAXIMIZE == (int)SDL_EVENT_WINDOW_MAXIMIZED, "maximize");
 _Static_assert(UI_RESTORED == (int)SDL_EVENT_WINDOW_RESTORED, "restore");
+_Static_assert(UI_CLOSE == (int)SDL_EVENT_WINDOW_CLOSE_REQUESTED, "close request");
+_Static_assert(UI_DESTROYED == (int)SDL_EVENT_WINDOW_DESTROYED, "forced destruction");
 _Static_assert(UI_SCALE == (int)SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, "scale");
 _Static_assert(UI_KEYDOWN == (int)SDL_EVENT_KEY_DOWN, "key");
 _Static_assert(UI_SCROLL == (int)SDL_EVENT_MOUSE_WHEEL, "wheel");
@@ -56,6 +58,10 @@ static void test_events(uint32_t id) {
     assert(carrot_ui_next(100, fields) == UI_SCROLL);
     assert(fields[0] == id && fields[1] == 18 && fields[2] == 33);
     assert(fields[3] == 2.5 && fields[4] == -4);
+    e.window = (SDL_WindowEvent){.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED, .windowID = id};
+    assert(push(&e));
+    assert(carrot_ui_next(100, fields) == UI_CLOSE);
+    assert(fields[0] == id && carrot_ui_title(id, "Still editing"));
     e.key = (SDL_KeyboardEvent){.type = SDL_EVENT_KEY_DOWN, .windowID = id,
         .scancode = SDL_SCANCODE_Q, .mod = SDL_KMOD_SHIFT, .repeat = true};
     assert(push(&e));
@@ -244,6 +250,31 @@ static void test_modal_lifetime(void) {
     sdl = saved;
 }
 
+static void already_destroyed(Window *w) {
+    (void)w;
+    assert(!"SDL_DestroyWindow called twice");
+}
+
+static void test_forced_destruction(void) {
+    uint32_t id = carrot_ui_open("Forced close", 64, 40, 0);
+    assert(id);
+    double fields[8] = {0};
+    while (carrot_ui_next(0, fields)) {}
+    Sdl saved = sdl;
+    sdl.DestroyWindow(lookup(id)->window); // host no longer owns a live SDL handle
+    sdl.DestroyWindow = already_destroyed;
+    uint32_t event = 0;
+    for (int i = 0; i < 32 && event != UI_DESTROYED; ++i)
+        event = carrot_ui_next(0, fields);
+    assert(event == UI_DESTROYED && fields[0] == id);
+    assert(!carrot_ui_title(id, "cannot reopen"));
+    assert(!carrot_ui_metrics(id, fields));
+    carrot_ui_close(id);
+    carrot_ui_close(id);
+    assert(!hosts);
+    sdl = saved;
+}
+
 static uint64_t fake_flags;
 static uint64_t test_flags(Window *window) { (void)window; return fake_flags; }
 static bool test_size(Window *window, int *w, int *h) {
@@ -316,6 +347,7 @@ int main(void) {
     assert(next);
     carrot_ui_close(next);
     test_modal_lifetime();
+    test_forced_destruction();
     puts("desktop host: ok");
     return 0;
 }

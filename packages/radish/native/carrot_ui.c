@@ -96,9 +96,15 @@ typedef struct Host {
 } Host;
 
 static Host *hosts;
-static Host *lookup(uint32_t id) {
+static Host *find_host(uint32_t id) {
     for (Host *h = hosts; h; h = h->next)
         if (h->id == id) return h;
+    return NULL;
+}
+
+static Host *lookup(uint32_t id) {
+    Host *h = find_host(id);
+    if (h && h->window) return h;
     fail("Window closed or unknown");
     return NULL;
 }
@@ -153,7 +159,7 @@ failed:
 
 void carrot_ui_release_metal(uint32_t id) {
 #ifdef __APPLE__
-    Host *h = lookup(id);
+    Host *h = find_host(id);
     if (h && h->metal) {
         sdl.Metal_DestroyView(h->metal);
         h->metal = NULL;
@@ -164,8 +170,14 @@ void carrot_ui_release_metal(uint32_t id) {
 }
 
 void carrot_ui_close(uint32_t id) {
-    Host *h = lookup(id);
+    Host *h = find_host(id);
     if (!h) return;
+    // SDL can destroy a window (and all modal descendants) before we
+    // dequeue the notification. Never query an expired window pointer.
+    if (!sdl.GetWindowFromID(id)) {
+        h->window = NULL;
+        h->notifying = false;
+    }
     carrot_ui_release_metal(id);
     clear_menu(h);
     clear_tray(h);
@@ -179,7 +191,8 @@ void carrot_ui_close(uint32_t id) {
     h->retired = true;
     while (h && h->retired && !h->children) {
         Host *parent = h->parent;
-        sdl.DestroyWindow(h->window);
+        Window *live = sdl.GetWindowFromID(h->id);
+        if (live && live == h->window) sdl.DestroyWindow(live);
         free(h);
         if (parent) --parent->children;
         h = parent;
@@ -346,6 +359,13 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
     Host *h = lookup(ev.window.id);
     if (!h) return 1;
     out[0] = ev.window.id;
+    if (type == UI_DESTROYED) {
+        if (sdl.GetWindowFromID(h->id)) return 1; // stale notification
+        // Keep the generation and ancillary resources until the presenter
+        // releases its GPU surface, but reject all further window operations.
+        h->window = NULL;
+        return type;
+    }
     if (type == UI_FOCUS || type == UI_BLUR || type == UI_MOVED ||
         (type >= UI_RESIZED && type <= UI_RESTORED) || type == UI_SCALE) access_window(h);
     double density = 1;

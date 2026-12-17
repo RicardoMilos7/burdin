@@ -45,7 +45,7 @@ use platform_access.{
 use platform_bridge.{AccessStatus, accessibility_status, update_accessibility}
 use platform_commands.{AppCommand, CommandError, CommandEvent, CommandPalette}
 use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal}
-use platform_events.{DesktopAction, DesktopEvent, DialogResult, WindowInput, next_event}
+use platform_events.{DesktopAction, DesktopEvent, DesktopSignal, DialogResult, WindowInput, next_event, next_signal}
 use platform_system.{
     FileDialog,
     MessageKind,

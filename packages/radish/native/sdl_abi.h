@@ -35,7 +35,7 @@ enum {
     UI_QUIT = 0x100, UI_THEME = 0x108, UI_EXPOSED = 0x204, UI_MOVED = 0x205,
     UI_RESIZED = 0x206, UI_PIXELS = 0x207, UI_METAL_PIXELS = 0x208,
     UI_MINIMIZE = 0x209, UI_MAXIMIZE = 0x20a, UI_RESTORED = 0x20b, UI_LEAVE = 0x20d,
-    UI_FOCUS = 0x20e, UI_BLUR = 0x20f, UI_CLOSE = 0x210, UI_SCALE = 0x214,
+    UI_FOCUS = 0x20e, UI_BLUR = 0x20f, UI_CLOSE = 0x210, UI_SCALE = 0x214, UI_DESTROYED = 0x219,
     UI_KEYDOWN = 0x300, UI_KEYUP = 0x301, UI_PREEDIT = 0x302, UI_TEXT = 0x303,
     UI_MOVE = 0x400, UI_DOWN = 0x401, UI_UP = 0x402, UI_SCROLL = 0x403,
     UI_DROP_FILE = 0x1000, UI_DROP_TEXT = 0x1001,
@@ -64,6 +64,7 @@ typedef void (*TrayCallback)(void *, TrayEntry *);
     F(Window *, CreateWindow, (const char *, int, int, uint64_t)) \
     F(void, DestroyWindow, (Window *)) \
     F(uint32_t, GetWindowID, (Window *)) \
+    F(Window *, GetWindowFromID, (uint32_t)) \
     F(uint64_t, GetWindowFlags, (Window *)) \
     F(uint32_t, GetWindowProperties, (Window *)) \
     F(void *, GetPointerProperty, (uint32_t, const char *, void *)) \

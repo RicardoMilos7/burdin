@@ -8,12 +8,13 @@ priv use gpu.{Backend, Device, FrameStatus, Surface, Texture}
 priv use window.WindowError
 
 priv use app.{App, Program}
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use events.{Input, Key}
 priv use inspect_stats.{FrameSample, FrameStats}
 priv use platform.{Desktop, DesktopMetrics, NativeSurface}
 priv use platform_access.access_action
 priv use platform_bridge.update_accessibility
-priv use platform_events.{DesktopAction, next_event}
+priv use platform_events.{DesktopAction, DesktopSignal, next_signal}
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
 priv use render.Renderer
 priv use render_style.Theme
@@ -299,6 +300,9 @@ struct Runner<A: App<M>, M: Clone> {
     priv started: Instant,
     priv elapsed_ms: u64,
     priv closed: bool,
+    priv guard: Option<Fn(&A): CloseGuard>,
+    priv close_message: Option<Fn(CloseEvent): M>,
+    priv close_serial: u64,
 }
 
 Runner<A, M>
@@ -334,6 +338,9 @@ where
             started: Instant.now(),
             elapsed_ms: 0,
             closed: false,
+            guard: Option.None,
+            close_message: Option.None,
+            close_serial: 0,
         })
     }
 
@@ -372,10 +379,74 @@ where
         self.services = Option.Some(handler)
     }
 
-    /// Route one logical desktop action. A close request stops the loop without another presentation.
+    /// Opt into a model-owned close guard. The first callback reads its
+    /// current state; the second wraps close events as application messages.
+    /// Return the ticket from CloseGuard.update through your save effect.
+    fn on_close(&mut self, guard: Fn(&A): CloseGuard, message: Fn(CloseEvent): M) {
+        self.guard = Option.Some(guard)
+        self.close_message = Option.Some(message)
+    }
+
+    priv fn finish(&mut self) {
+        if self.closed {
+            return
+        }
+        self.closed = true
+        self.renderer.release_gpu()
+        self.output.device = Option.None
+        // SAFETY: no presentation surface is live and the loop is stopped.
+        unsafe { self.output.host.release() }
+        if let Option.Some(wrap) = self.close_message {
+            self.program.send(wrap(CloseEvent.Destroyed(1)))
+        }
+    }
+
+    priv fn settle_close(&mut self) {
+        if !self.closed {
+            if let Option.Some(read) = self.guard {
+                if read(&self.program.model).phase() == ClosePhase.Accepted {
+                    self.finish()
+                }
+            }
+        }
+    }
+
+    /// Ask to close. Without a guard this immediately stops the event loop.
+    fn request_close(&mut self) {
+        if self.closed {
+            return
+        }
+        if let Option.Some(read) = self.guard {
+            if read(&self.program.model).phase() == ClosePhase.Idle {
+                if let Option.Some(wrap) = self.close_message {
+                    self.close_serial += 1
+                    self.program.send(wrap(CloseEvent.request(1, self.close_serial)))
+                }
+            }
+            self.settle_close()
+        } else {
+            self.finish()
+        }
+    }
+
+    /// Forced destruction bypasses the guard and never presents another frame.
+    fn handle_signal(&mut self, signal: DesktopSignal): Result<()> {
+        match signal {
+            DesktopSignal.Action(action) => self.handle(action),
+            DesktopSignal.Destroyed => {
+                self.finish()
+                Result.Ok(())
+            }
+        }
+    }
+
+    /// Route one logical desktop action. Close and Quit are requests.
     fn handle(&mut self, action: DesktopAction): Result<()> {
+        if self.closed {
+            return Result.Ok(())
+        }
         match action {
-            DesktopAction.Close | DesktopAction.Quit => { self.closed = true }
+            DesktopAction.Close | DesktopAction.Quit => { self.request_close() }
             DesktopAction.Redraw => {
                 self.output.surface_changed()
                 self.program.tree.dirty = true
@@ -435,6 +506,7 @@ where
                 }
             }
         }
+        self.settle_close()
         Result.Ok(())
     }
 
@@ -449,6 +521,7 @@ where
     /// Pump up to 128 events and present at most one dirty frame. Pass zero for non-blocking
     /// integration with another main-thread loop. False indicates that the user closed the window.
     fn step(&mut self, max_wait_ms: u64 = 250): Result<bool> {
+        self.settle_close()
         if self.closed {
             return Result.Ok(false)
         }
@@ -456,16 +529,28 @@ where
         let mut wait = delay as i32
         let mut count: usize = 0
         while count < 128 {
-            let pending = next_event(wait)
+            let pending = next_signal(wait)
+            // Native destruction has already happened. Never advance a due
+            // timer or apply its save result before retiring this window.
+            if let Option.Some((id, DesktopSignal.Destroyed)) = pending {
+                if id == self.output.host.id() {
+                    self.finish()
+                    return Result.Ok(false)
+                }
+            }
             if count == 0 {
                 let now = self.started.elapsed().as_millis()
                 self.program.tree.reduced_motion = self.renderer.theme.reduced_motion
                 self.program.advance(now.saturating_sub(self.elapsed_ms))
                 self.elapsed_ms = now
+                self.settle_close()
+                if self.closed {
+                    return Result.Ok(false)
+                }
             }
-            if let Option.Some(event) = pending {
-                if event.window_id.raw == 0 || event.window_id == self.output.host.id() {
-                    self.handle(event.action)?
+            if let Option.Some((id, signal)) = pending {
+                if id.raw == 0 || id == self.output.host.id() {
+                    self.handle_signal(signal)?
                     if self.closed {
                         return Result.Ok(false)
                     }
@@ -479,6 +564,10 @@ where
         let start = Instant.now()
         let rebuild = self.program.view_dirty || self.program.frames == 0
         let changed = self.program.frame()
+        self.settle_close()
+        if self.closed {
+            return Result.Ok(false)
+        }
         let m = self.metrics
         if changed {
             let _ = update_accessibility(&self.output.host, &self.program.tree, m.scale)

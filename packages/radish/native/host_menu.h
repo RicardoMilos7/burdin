@@ -102,10 +102,15 @@ static void focus_menu(Host *h) {
 static void clear_menu(Host *h) {
     if (h->menu) {
 #ifdef _WIN32
-        HWND hwnd = native_hwnd(h);
-        menu_hooks.remove(hwnd, menu_proc, 1);
-        SetMenu(hwnd, NULL);
-        DrawMenuBar(hwnd);
+        if (h->window) {
+            HWND hwnd = native_hwnd(h);
+            menu_hooks.remove(hwnd, menu_proc, 1);
+            SetMenu(hwnd, NULL);
+            DrawMenuBar(hwnd);
+        } else {
+            // Windows already destroyed the attached menu with its HWND.
+            h->menu->root = NULL;
+        }
 #elif defined(__APPLE__)
         if (get_object(app_object(), "mainMenu") == h->menu->root)
             set_object(app_object(), "setMainMenu:", main_menu);

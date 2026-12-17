@@ -165,6 +165,9 @@ Desktop {
 
     /// Open a child which prevents input to this window while it is alive.
     fn modal(&self, title: str, width: i32, height: i32): Result<Desktop, WindowError> {
+        if self.number() == 0 {
+            return Result.Err(WindowError.InvalidHandle)
+        }
         Desktop.create(title, width, height, self.number())
     }
 
@@ -250,6 +253,15 @@ Desktop {
         }
     }
 
+    /// Retire a host without dropping its owner. All GPU surfaces borrowing
+    /// this window must be released first. Later drops are harmless.
+    unsafe fn release(&mut self) {
+        if self.number() != 0 {
+            carrot_ui_close(self.number())
+            self.native_id = WindowId.new(0)
+        }
+    }
+
     /// Remove the Metal view when switching to CPU presentation. No GPU
     /// surface backed by this window may be live at this point.
     unsafe fn release_surface(&self) {
@@ -259,7 +271,7 @@ Desktop {
 
 Desktop : Drop {
     fn drop(&mut self) {
-        unsafe { carrot_ui_close(self.number()) }
+        unsafe { self.release() }
     }
 }
 

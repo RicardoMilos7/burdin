@@ -111,6 +111,9 @@ CloseGuard {
             }
         } else if self.stage == ClosePhase.Saving {
             self.edited = true
+        } else if self.stage == ClosePhase.Prompt || self.stage == ClosePhase.Failed {
+            // Do not discard a new revision from a queued click on the old prompt.
+            self.retry(ClosePhase.Prompt)
         } else if self.stage == ClosePhase.Accepted {
             self.stage = ClosePhase.Idle
         }

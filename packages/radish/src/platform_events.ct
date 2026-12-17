@@ -46,6 +46,13 @@ enum DesktopAction : Clone, Debug {
     Quit,
 }
 
+/// Lifecycle-aware input for guarded hosts. Existing exhaustive DesktopAction
+/// matches stay valid: only this additive path distinguishes a forced teardown.
+enum DesktopSignal : Clone, Debug {
+    Action(DesktopAction),
+    Destroyed,
+}
+
 /// One item from the process-wide queue. Theme and Quit have WindowId(0).
 struct DesktopEvent : Clone, Debug {
     window_id: WindowId,
@@ -163,6 +170,18 @@ WindowInput {
             line_height,
             touch: Option.None,
         }
+    }
+
+    /// Preserve the distinction between a close request and destruction.
+    /// Forward the result to Runner.handle_signal or WindowSet.handle_signal.
+    fn translate_signal(&mut self, event: &WindowEvent): Option<DesktopSignal> {
+        if let WindowEvent.Destroyed = *event {
+            return Option.Some(DesktopSignal.Destroyed)
+        }
+        if let Option.Some(action) = self.translate(event) {
+            return Option.Some(DesktopSignal.Action(action))
+        }
+        Option.None
     }
 
     /// Convert one window event. Text and IME commits are not synthesized
@@ -345,9 +364,9 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
     Option.Some(action)
 }
 
-/// Wait for a desktop event for at most `wait_ms` milliseconds. Pass zero to
-/// drain pending input without blocking. Unsupported events are consumed.
-fn next_event(wait_ms: i32 = 0): Option<DesktopEvent> {
+/// Wait for lifecycle-aware input for at most `wait_ms` milliseconds. Do not
+/// mix this and next_event on the same queue. Zero is a non-blocking poll.
+fn next_signal(wait_ms: i32 = 0): Option<(WindowId, DesktopSignal)> {
     let mut wait = wait_ms.max(0)
     loop {
         let mut data: [f64; 8] = [0.0; 8]
@@ -355,10 +374,40 @@ fn next_event(wait_ms: i32 = 0): Option<DesktopEvent> {
         if tag == 0 {
             return Option.None
         }
+        let id = WindowId.new(data[0] as u64)
+        if tag == 0x219 {
+            return Option.Some((id, DesktopSignal.Destroyed))
+        }
         if let Option.Some(action) = decode(tag, data) {
-            return Option.Some(DesktopEvent { window_id: WindowId.new(data[0] as u64), action })
+            return Option.Some((id, DesktopSignal.Action(action)))
         }
         wait = 0
+    }
+}
+
+/// Compatibility queue for unguarded hosts: either kind of close ends the
+/// window. Use next_signal when a close request may be vetoed.
+fn next_event(wait_ms: i32 = 0): Option<DesktopEvent> {
+    let (window_id, signal) = next_signal(wait_ms) orelse return Option.None
+    let action = match signal {
+        DesktopSignal.Action(value) => value,
+        DesktopSignal.Destroyed => DesktopAction.Close,
+    }
+    Option.Some(DesktopEvent { window_id, action })
+}
+
+test "close guard distinguishes requests and destruction without changing legacy input" {
+    let mut adapter = WindowInput.new()
+    if let Option.Some(DesktopSignal.Action(DesktopAction.Close)) = adapter.translate_signal(
+        &WindowEvent.CloseRequested,
+    ) {} else {
+        assert(false)?
+    }
+    if let Option.Some(DesktopSignal.Destroyed) = adapter.translate_signal(&WindowEvent.Destroyed) {} else {
+        assert(false)?
+    }
+    if let Option.Some(DesktopAction.Close) = adapter.translate(&WindowEvent.Destroyed) {} else {
+        assert(false)?
     }
 }
 

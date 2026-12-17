@@ -3,14 +3,14 @@
 priv use std.mem
 priv use std.time.Instant
 
-priv use window.WindowError
+priv use window.{WindowError, WindowId}
 
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use events.{Input, Key}
 priv use platform.{Desktop, DesktopMetrics, WindowState}
 priv use platform_access.{AccessAction, access_action}
 priv use platform_bridge.update_accessibility
-priv use platform_events.{DesktopAction, DesktopEvent, next_event}
+priv use platform_events.{DesktopAction, DesktopSignal, next_signal}
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
 priv use render.Renderer
 priv use render_run.{Presentation, Presenter, RenderMode}
@@ -494,31 +494,43 @@ where
         Result.Ok(())
     }
 
-    priv fn receive(&mut self, event: DesktopEvent): Result<()> {
-        if let DesktopAction.Quit = event.action {
+    priv fn native_index(&self, id: WindowId): Option<usize> {
+        for i in 0..self.panes.len() {
+            if let Option.Some(host) = self.panes[i].desktop() {
+                if host.id() == id {
+                    return Option.Some(i)
+                }
+            }
+        }
+        Option.None
+    }
+
+    /// Route one native signal by OS window ID. A destroyed host cannot wait
+    /// for a save, even if the corresponding document has a pending prompt.
+    fn handle_signal(&mut self, id: WindowId, signal: DesktopSignal): Result<()> {
+        let action = match signal {
+            DesktopSignal.Action(value) => value,
+            DesktopSignal.Destroyed => {
+                if let Option.Some(index) = self.native_index(id) {
+                    let key = self.panes[index].key
+                    let _ = self.close(key)
+                }
+                return Result.Ok(())
+            }
+        }
+        if let DesktopAction.Quit = action {
             self.request_quit()
             return Result.Ok(())
         }
-        if let DesktopAction.Theme = event.action {
+        if let DesktopAction.Theme = action {
             for i in 0..self.panes.len() {
                 self.panes[i].set_system_theme()
             }
             return Result.Ok(())
         }
-        let mut i: usize = 0
-        while i < self.panes.len() {
-            if let Option.Some(host) = self.panes[i].desktop() {
-                if host.id() == event.window_id {
-                    break
-                }
-            }
-            i += 1
-        }
-        if i == self.panes.len() {
-            return Result.Ok(())
-        }
+        let i = self.native_index(id) orelse return Result.Ok(())
         let key = self.panes[i].key
-        match event.action {
+        match action {
             DesktopAction.Resize | DesktopAction.Moved => {
                 let metrics = self.panes[i].desktop().unwrap().metrics()?
                 self.panes[i].configure(metrics)
@@ -545,7 +557,7 @@ where
             }
             DesktopAction.File(_, _) | DesktopAction.Files(_) | DesktopAction.Command(_) => {
                 if let Option.Some(handler) = self.services {
-                    if let Option.Some(message) = handler(key, event.action) {
+                    if let Option.Some(message) = handler(key, action) {
                         self.send(key, message)
                     }
                 }
@@ -577,15 +589,15 @@ where
         }
         let mut wait = delay as i32
         for i in 0..128 {
-            let event = next_event(wait)
+            let event = next_signal(wait)
             if i == 0 {
                 let now = self.started.elapsed().as_millis()
                 let delta = now.saturating_sub(self.elapsed)
                 self.advance(delta)
                 self.elapsed = now
             }
-            if let Option.Some(item) = event {
-                self.receive(item)?
+            if let Option.Some((id, signal)) = event {
+                self.handle_signal(id, signal)?
             } else {
                 break
             }
