@@ -125,6 +125,12 @@ or a target that was already hidden before resizing. The walk stops at
 the active modal and at model-owned lists, trees and tables. Modal menus
 retain their command-specific reveal behavior. See `resize_focus_tests.ct`.
 
+An explicit focus request, including Tab, Shift+Tab or assistive Focus that
+cycles to the current ID, also reveals a fully hidden control through the
+same ordinary scroll ancestors. It neither blurs the control nor resets
+selection or IME composition. During preedit, Tab still belongs to the
+input method, not focus traversal. See `refocus_tests.ct`.
+
 ## UI6. Text fields
 
 `text_input<Msg>(value.as_str(), "Name").on_input(|s| Msg.Edit(s))` binds a

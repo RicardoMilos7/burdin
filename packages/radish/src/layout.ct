@@ -682,7 +682,7 @@ Tree<M> {
         Option.None
     }
 
-    priv fn reveal_resized_focus(&mut self, index: usize, id: usize) {
+    priv fn reveal_hidden_focus(&mut self, index: usize, id: usize) {
         // Layout preserves arena indices but can close a popover and move focus.
         if self.focus_id != id || self.nodes[index].id != id || self.width <= 0.0 || self.height <= 0.0 {
             return
@@ -740,7 +740,7 @@ Tree<M> {
             self.layout()
             self.reveal_menu_focus()
             if let Option.Some((index, id)) = focus {
-                self.reveal_resized_focus(index, id)
+                self.reveal_hidden_focus(index, id)
             }
         }
     }

@@ -104,6 +104,13 @@ focused button **before** resizing. Radish preserves that browsing position
 rather than jumping back to the button. For a virtual list, update the
 viewport in your model instead.
 
+Now replace the second button with a noninteractive label. Tab to the
+remaining button, then scroll it off screen. Pressing Tab or Shift+Tab
+again explicitly asks for focus. The same button should come back into
+view, just as it does for `AccessAction.Focus`. During IME composition,
+Tab belongs to the input method. Use `AccessAction.Focus` to check that
+the selection and preedit survive refocusing the same field.
+
 ## Find a control inside a repeated child
 
 `find_key("street")` returns the first match in the whole window. When two

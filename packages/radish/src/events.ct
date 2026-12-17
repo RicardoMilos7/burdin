@@ -236,6 +236,20 @@ Tree<M> {
     }
 
     /// Focus a live, enabled, focusable ID and reveal it inside scroll ancestors.
+    /// In an ordinary scroll view, requesting the current ID brings a fully
+    /// hidden target back without blurring the editor or changing selection.
+    ///
+    /// ```
+    /// # use radish.{Tree, button, column, scroll, text}
+    /// let mut tree = Tree<i32>.new(128.0, 32.0)
+    /// let undo = button("Undo").on_press(1).height(32.0)
+    /// tree.rebuild(scroll(column([undo, text<i32>("Details").height(32.0)])))
+    /// let _ = tree.next_focus(false)
+    /// let id = tree.focus_id
+    /// let _ = tree.scroll_by(0, 0.0, 32.0)
+    /// assert(tree.focus(id))
+    /// assert_eq(tree.nodes[0].scroll_y, 0.0)
+    /// ```
     fn focus(&mut self, id: usize): bool {
         if id == 0 {
             self.blur_focus()
@@ -275,8 +289,14 @@ Tree<M> {
                 }
                 parent = self.nodes[parent].parent
             }
-        } else if self.nodes[modal].modal_menu() && self.nodes[modal].scroll_surface() {
-            self.reveal_in(modal, index)
+        } else if self.nodes[modal].modal_menu() {
+            if self.nodes[modal].scroll_surface() {
+                self.reveal_in(modal, index)
+            }
+        } else {
+            // A one-control scope can cycle back to the current ID after
+            // scrolling. Reveal only on this explicit request, not on wheel.
+            self.reveal_hidden_focus(index, id)
         }
         true
     }
