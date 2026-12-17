@@ -106,7 +106,7 @@ for start in range(0, len(props), 64 * 8):
 
 # Length-prefixed UTF-8 test input and expected byte offsets, including the
 # cursor sentinel at zero (LB2 forbids a line break there, unlike GB1/WB1).
-for name in ["Grapheme"]:
+for name in ["Grapheme", "Word", "Sentence", "Line"]:
     data = bytearray()
     for (record,) in rows("auxiliary/" + name + "BreakTest"):
         offsets = [0]

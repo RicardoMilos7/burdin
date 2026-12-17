@@ -15,3 +15,6 @@ carrot run tests/s3_unicode/vectors
 The generator accepts the corresponding Debian unicode-data tree too. The conformance fixture checks every
 GraphemeBreakTest.txt boundary and cursor step. Derived data and vectors are covered by the
 [Unicode license](LICENSE-UNICODE.txt).
+
+The same fixture also checks the complete WordBreakTest.txt, SentenceBreakTest.txt and LineBreakTest.txt sets,
+including ordered byte offsets for punctuation, numbers, hard breaks and combining sequences.

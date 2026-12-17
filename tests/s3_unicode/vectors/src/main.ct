@@ -1,5 +1,5 @@
 //@ run
-//> grapheme=1187 failures=0
+//> grapheme=1187 word=1826 sentence=512 line=10274 failures=0
 
 use unicode
 
@@ -7,7 +7,7 @@ priv fn read16(data: [u8], at: usize): usize {
     (data[at] as usize) | ((data[at + 1] as usize) << 8)
 }
 
-priv fn check_vectors(data: [u8]): (usize, usize) {
+priv fn check_vectors(data: [u8], kind: u8): (usize, usize) {
     let mut at: usize = 0
     let mut cases: usize = 0
     let mut failures: usize = 0
@@ -17,7 +17,12 @@ priv fn check_vectors(data: [u8]): (usize, usize) {
         at += 4
         let text = String.from_utf8(data[at..at + size].to_list()).unwrap()
         at += size
-        let got = unicode.grapheme_boundaries(text.as_str())
+        let got = match kind {
+            0 => unicode.grapheme_boundaries(text.as_str()),
+            1 => unicode.word_boundaries(text.as_str()),
+            2 => unicode.sentence_boundaries(text.as_str()),
+            _ => unicode.line_breaks(text.as_str()),
+        }
         let mut ok = got.len() == count
         let mut i: usize = 0
         while i < count {
@@ -26,7 +31,7 @@ priv fn check_vectors(data: [u8]): (usize, usize) {
             if i >= got.len() || got[i] != expected {
                 ok = false
             }
-            if i > 0 && i < got.len() {
+            if kind == 0 && i > 0 && i < got.len() {
                 ok = ok && unicode.previous_grapheme(text.as_str(), got[i]) == got[i - 1]
                 ok = ok && unicode.next_grapheme(text.as_str(), got[i - 1]) == got[i]
             }
@@ -36,7 +41,7 @@ priv fn check_vectors(data: [u8]): (usize, usize) {
         if !ok {
             failures += 1
             if failures < 10 {
-                println("failed vector {cases}")
+                println("failed vector {kind}:{cases}")
             }
         }
     }
@@ -44,8 +49,12 @@ priv fn check_vectors(data: [u8]): (usize, usize) {
 }
 
 fn main() {
-    let (grapheme, failures) = check_vectors(embed("data/grapheme.bin"))
-    println("grapheme={grapheme} failures={failures}")
+    let (grapheme, gf) = check_vectors(embed("data/grapheme.bin"), 0)
+    let (word, wf) = check_vectors(embed("data/word.bin"), 1)
+    let (sentence, sf) = check_vectors(embed("data/sentence.bin"), 2)
+    let (line, lf) = check_vectors(embed("data/line.bin"), 3)
+    let failures = gf + wf + sf + lf
+    println("grapheme={grapheme} word={word} sentence={sentence} line={line} failures={failures}")
     if failures > 0 {
         panic("Unicode segmentation mismatch")
     }

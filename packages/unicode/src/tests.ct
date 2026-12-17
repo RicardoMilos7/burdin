@@ -1,6 +1,9 @@
 //! Boundary cases for UI input and layout; full conformance vectors live in tests/s3_unicode.
 
 use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
+use line.{is_mandatory_break, line_breaks}
+use sentence.sentence_boundaries
+use word.word_boundaries
 
 test "cursor motion is total even at invalid byte offsets and moves one grapheme" {
     let empty = grapheme_boundaries("")
@@ -42,4 +45,34 @@ test "paragraph direction skips isolates, neutral characters and later paragraph
     assert(!is_rtl("!\u{2067}אבג\u{2069} xyz"))?
     assert(!is_rtl("123\nع"))?
     assert(!is_rtl(""))?
+}
+
+test "default words include punctuation, numbers, contractions and whitespace" {
+    let stops = word_boundaries("don't  3.14!")
+    assert_eq(stops.len(), 5)?
+    assert_eq(stops[1], 5)?
+    assert_eq(stops[2], 7)?
+    assert_eq(stops[3], 11)?
+    assert_eq(stops[4], 12)?
+    assert_eq(word_boundaries("").len(), 1)?
+}
+
+test "sentences and line breaks keep mandatory breaks distinct from opportunities" {
+    let stops = sentence_boundaries("One. Two!\r\nLast.")
+    assert_eq(stops.len(), 4)?
+    assert_eq(stops[1], 5)?
+    assert_eq(stops[2], 11)?
+    let text = "a b\r\nc\u{A0}d"
+    let wraps = line_breaks(text)
+    assert_eq(wraps.len(), 4)?
+    assert_eq(wraps[1], 2)?
+    assert_eq(wraps[2], 5)?
+    assert(!is_mandatory_break(text, 2))?
+    assert(!is_mandatory_break(text, 4))?
+    assert(is_mandatory_break(text, 5))?
+    assert(!is_mandatory_break(text, 7))?
+    assert(is_mandatory_break(text, text.len()))?
+    assert(!is_mandatory_break(text, 100))?
+    assert_eq(line_breaks("").len(), 1)?
+    assert_eq(sentence_boundaries("").len(), 1)?
 }

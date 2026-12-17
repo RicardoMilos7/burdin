@@ -1,0 +1,98 @@
+//! Default sentence boundaries (UAX #29 SB1–SB998).
+
+priv use data.prop
+
+priv const CR: u8 = 1
+priv const LF: u8 = 2
+priv const SEP: u8 = 3
+priv const EXTEND: u8 = 4
+priv const FORMAT: u8 = 5
+priv const SPACE: u8 = 6
+priv const LOWER: u8 = 7
+priv const UPPER: u8 = 8
+priv const LETTER: u8 = 9
+priv const NUMBER: u8 = 10
+priv const PERIOD: u8 = 11
+priv const CONTINUE: u8 = 12
+priv const TERM: u8 = 13
+priv const CLOSE: u8 = 14
+
+priv fn separator(kind: u8): bool {
+    kind >= CR && kind <= SEP
+}
+
+priv fn terminal(kind: u8): bool {
+    kind == PERIOD || kind == TERM
+}
+
+// SB8: an abbreviation before lowercase text can span punctuation or digits.
+priv fn lowercase_follows(suffix: str): bool {
+    for ch in suffix.chars() {
+        let kind = prop(ch, 3)
+        if kind == LOWER {
+            return true
+        }
+        if kind == UPPER || kind == LETTER || separator(kind) || terminal(kind) {
+            break
+        }
+    }
+    false
+}
+
+/// Default sentence boundaries, including trailing spaces and paragraph terminators in the preceding sentence.
+///
+/// ```
+/// use unicode
+/// let stops = unicode.sentence_boundaries("One. Two!")
+/// assert_eq(stops[1], 5)
+/// ```
+fn sentence_boundaries(text: str): List<usize> {
+    let mut breaks = List<usize>.new()
+    let mut raw: u8 = 0
+    let mut prior: u8 = 0
+    let mut left: u8 = 0
+    // Nonzero exactly for a suffix SATerm Close* Sp* after removing ignored characters.
+    let mut end: u8 = 0
+    let mut spaced = false
+    for (at, ch) in text.char_indices() {
+        let right = prop(ch, 3)
+        let ignored = right == EXTEND || right == FORMAT
+        let split = if at == 0 {
+            true
+        } else if raw == CR && right == LF {
+            false
+        } else if separator(raw) {
+            true
+        } else if ignored || end == 0 {
+            false
+        } else if left == PERIOD && right == NUMBER {
+            false
+        } else if (prior == UPPER || prior == LOWER) && left == PERIOD && right == UPPER {
+            false
+        } else if terminal(right) || right == CONTINUE || right == SPACE || separator(right) {
+            false
+        } else if !spaced && right == CLOSE {
+            false
+        } else {
+            end != PERIOD || !lowercase_follows(text[at..text.len()])
+        }
+        if split {
+            breaks.push(at)
+        }
+        if !ignored {
+            prior = left
+            left = right
+            if terminal(right) {
+                end = right
+                spaced = false
+            } else if right == SPACE {
+                spaced = true
+            } else if right != CLOSE || spaced {
+                end = 0
+            }
+        }
+        raw = right
+    }
+    breaks.push(text.len())
+    breaks
+}

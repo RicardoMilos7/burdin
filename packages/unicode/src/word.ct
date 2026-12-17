@@ -1,0 +1,135 @@
+//! Default word boundaries (UAX #29 WB1–WB999). No dictionary or locale tailoring.
+
+priv use data.prop
+
+priv const CR: u8 = 1
+priv const LF: u8 = 2
+priv const NEWLINE: u8 = 3
+priv const EXTEND: u8 = 4
+priv const ZWJ: u8 = 5
+priv const RI: u8 = 6
+priv const FORMAT: u8 = 7
+priv const KATAKANA: u8 = 8
+priv const HEBREW: u8 = 9
+priv const LETTER: u8 = 10
+priv const SINGLE: u8 = 11
+priv const DOUBLE: u8 = 12
+priv const MID_BOTH: u8 = 13
+priv const MID_LETTER: u8 = 14
+priv const MID_NUMBER: u8 = 15
+priv const NUMBER: u8 = 16
+priv const CONNECT: u8 = 17
+priv const SPACE: u8 = 18
+
+priv fn newline(kind: u8): bool {
+    kind == CR || kind == LF || kind == NEWLINE
+}
+
+priv fn ignore(kind: u8): bool {
+    kind == ZWJ || kind == EXTEND || kind == FORMAT
+}
+
+priv fn letter(kind: u8): bool {
+    kind == LETTER || kind == HEBREW
+}
+
+priv fn middle_letter(kind: u8): bool {
+    kind == MID_LETTER || kind == MID_BOTH || kind == SINGLE
+}
+
+priv fn middle_number(kind: u8): bool {
+    kind == MID_NUMBER || kind == MID_BOTH || kind == SINGLE
+}
+
+priv fn ahead(rest: str): u8 {
+    for ch in rest.chars() {
+        let kind = prop(ch, 2)
+        if !ignore(kind) {
+            return kind
+        }
+    }
+    0
+}
+
+priv fn word_pair(prior: u8, left: u8, right: u8, odd_ri: bool, rest: str): bool {
+    let a = letter(left)
+    let b = letter(right)
+    if a && b {
+        return true
+    }
+    if a && middle_letter(right) && letter(ahead(rest)) {
+        return true
+    }
+    if letter(prior) && middle_letter(left) && b {
+        return true
+    }
+    if left == HEBREW && (right == SINGLE || (right == DOUBLE && ahead(rest) == HEBREW)) {
+        return true
+    }
+    if prior == HEBREW && left == DOUBLE && right == HEBREW {
+        return true
+    }
+    if (left == NUMBER && (right == NUMBER || b)) || (a && right == NUMBER) {
+        return true
+    }
+    if prior == NUMBER && middle_number(left) && right == NUMBER {
+        return true
+    }
+    if left == NUMBER && middle_number(right) && ahead(rest) == NUMBER {
+        return true
+    }
+    if left == KATAKANA && right == KATAKANA {
+        return true
+    }
+    if right == CONNECT && (a || left == NUMBER || left == KATAKANA || left == CONNECT) {
+        return true
+    }
+    if left == CONNECT && (b || right == NUMBER || right == KATAKANA) {
+        return true
+    }
+    left == RI && right == RI && odd_ri
+}
+
+/// Default word boundaries, in bytes. Punctuation and whitespace are spans too; the offsets cover all input.
+///
+/// ```
+/// use unicode
+/// let stops = unicode.word_boundaries("don't stop")
+/// assert_eq(stops[1], 5)
+/// assert_eq(stops[2], 6)
+/// ```
+fn word_boundaries(text: str): List<usize> {
+    let mut breaks = List<usize>.new()
+    let mut prior: u8 = 0
+    let mut left: u8 = 0
+    let mut raw: u8 = 0
+    let mut odd_ri = false
+    for (at, ch) in text.char_indices() {
+        let right = prop(ch, 2)
+        // WB3–WB3d precede ignoring format and extension characters (WB4).
+        let split = if at == 0 {
+            true
+        } else if raw == CR && right == LF {
+            false
+        } else if newline(raw) || newline(right) {
+            true
+        } else if raw == ZWJ && (prop(ch, 1) & 4) != 0 {
+            false
+        } else if (raw == SPACE && right == SPACE) || ignore(right) {
+            false
+        } else {
+            !word_pair(prior, left, right, odd_ri, text[at + ch.len_utf8()..text.len()])
+        }
+        if split {
+            breaks.push(at)
+        }
+        if at == 0 || !ignore(right) || newline(raw) {
+            prior = left
+            left = right
+            odd_ri = right == RI && !odd_ri
+        }
+        raw = right
+    }
+    breaks.push(text.len())
+    breaks
+}

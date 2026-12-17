@@ -6,7 +6,7 @@ version = 1
 name = "unicode"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:acc7dc2a61ce9bebad82a8af0cd4abe09d53d66f98f6168073382e619814b37a"
+checksum = "sha256:abc5db260b0f2208dee4e1b3ce055d11413c1db872a8e80e46e35783946575ed"
 dependencies = []
 
 [[package]]

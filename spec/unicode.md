@@ -24,3 +24,13 @@ terminal convention, not a cursor position in a shaped proportional font.
 
 `is_rtl` implements P2–P3 of [UAX #9](https://www.unicode.org/reports/tr9/tr9-49.html) on the first paragraph:
 the first strong R/AL character outside an isolate means right-to-left. L or no strong character means left-to-right.
+
+## UNI3. Words, sentences and lines
+
+`word_boundaries` and `sentence_boundaries` apply the default UAX #29 rules, not a locale-specific dictionary.
+Word spans include punctuation and spaces. Sentence spans include trailing spaces and paragraph terminators.
+`line_breaks` uses [UAX #14](https://www.unicode.org/reports/tr14/tr14-51.html), including the numerical-expression
+tailoring in the official test vectors. A leading zero is a sentinel for slicing, not permission to break at the
+start of a nonempty string. Breaks include the end of the string and both soft and mandatory positions.
+`is_mandatory_break` tests the end of input or a position following BK/CR/LF/NL except inside CRLF; out-of-range
+and mid-scalar offsets are false. None of these algorithms computes actual line widths or hyphenates text.
