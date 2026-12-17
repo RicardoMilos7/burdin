@@ -1,0 +1,75 @@
+//@ compile-fail
+
+// A named holder is live through its last use, even when the condition takes another temporary view.
+fn named() {
+    let mut entries = List<String>.new()
+    entries.push("left".to_string())
+    let kept = entries[0].as_str()
+    if entries[0].as_str().starts_with("le") {
+        let _ = entries.remove(0) //~ E0111
+        assert(kept.starts_with("le"))
+    }
+}
+
+// An if-let pattern keeps its own exclusive loan in the Some arm.
+fn pattern() {
+    let mut entries = List<i32>.new()
+    entries.push(1)
+    if let Option.Some(kept) = entries.first_mut() {
+        if *kept > 0 {
+            entries.push(2) //~ E0111
+            *kept += 1
+        }
+    }
+}
+
+fn ready(): bool {
+    true
+}
+
+// Unknown calls and unsafe blocks are outside the closed-read proof.
+fn open_call() {
+    let mut entries = List<String>.new()
+    entries.push("left".to_string())
+    if entries[0].as_str().starts_with("le") && ready() {
+        let _ = entries.remove(0) //~ E0111
+    }
+}
+
+fn unsafe_block() {
+    let mut entries = List<String>.new()
+    entries.push("left".to_string())
+    if unsafe { entries[0].as_str().starts_with("le") } {
+        let _ = entries.remove(0) //~ E0111
+    }
+}
+
+// Ending temporary loans at a branch does not change the analysis of the condition's second operand.
+fn within_condition() {
+    let mut entries = List<String>.new()
+    entries.push("left".to_string())
+    if entries[0].as_str().starts_with("le")
+        && {
+            let _ = entries.remove(0) //~ E0111
+            true
+        } {}
+}
+
+struct Deferred<T> {
+    view: T,
+}
+
+Deferred<T> : Drop {
+    fn drop(&mut self) {}
+}
+
+// A drop-bearing aggregate temporary is not a plain view. It can outlive evaluation of the bool.
+fn deferred_drop() {
+    let mut entries = List<String>.new()
+    entries.push("left".to_string())
+    if (Deferred<str> { view: entries[0].as_str() }).view.starts_with("le") {
+        let _ = entries.remove(0) //~ E0111
+    }
+}
+
+fn main() {}

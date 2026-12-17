@@ -580,7 +580,13 @@ impl<'a> Checker<'a> {
             // A compile-time assertion reads only constants, and its value is `()`.
             K::ConstAssert { cond, .. } => self.expr(cond, Mode::Use),
             K::If(cond, then, other) => {
+                let before = self.loans.len();
                 self.expr(cond, Mode::Use);
+                // Both branches start after the whole condition, not after an individual &&/|| operand.
+                // Only this condition's anonymous temporary loans can end here (RF2).
+                if self.loans.len() > before && cond.ty == Ty::Bool && self.closed_condition_read(cond) {
+                    self.end_unheld_loans(before);
+                }
                 self.block(then);
                 if let Some(other) = other {
                     self.expr(other, Mode::Use);
@@ -718,6 +724,59 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Proves a plain boolean condition only reads places or non-dropping views through built-in operations.
+    /// Reject unknown calls, blocks (which include lowered unsafe blocks), aggregates, raw pointers and open
+    /// types. In particular an owned temporary may still run its destructor after a branch (DR5).
+    fn closed_condition_read(&self, e: &tir::Expr) -> bool {
+        use tir::{ExprKind as K, Method as M};
+        if matches!(
+            e.ty,
+            Ty::Error
+                | Ty::Never
+                | Ty::Param(_)
+                | Ty::Const(_)
+                | Ty::Projection { .. }
+                | Ty::TryFromError { .. }
+                | Ty::FieldOf { .. }
+                | Ty::Fn { .. }
+                | Ty::Any(_)
+                | Ty::CPtr(_)
+        ) {
+            return false;
+        }
+        let read = |e: &tir::Expr| self.closed_condition_read(e);
+        // Comparisons of aggregates can call user implementations, even when the operator is a built-in node.
+        let scalar =
+            |ty: &Ty| matches!(ty, Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Str | Ty::String);
+        match &e.kind {
+            K::Unit | K::Bool(_) | K::Int(_) | K::Float(_) | K::Char(_) | K::Str(_) | K::Bytes(_) | K::Local(_) => true,
+            K::Const(_) => !self.env.defs.needs_drop(&e.ty),
+            K::Field(base, _) | K::Deref(base) | K::DerefRef(base) | K::StringAsStr(base) => read(base),
+            K::Index(base, index) => read(base) && read(index),
+            K::Slice { base, lo, hi, .. } => read(base) && read(lo) && read(hi),
+            K::Ref { place, .. } => read(place),
+            K::Method(M::AsStr | M::AsBytes | M::AsSlice | M::Len | M::StartsWith | M::ListIsEmpty, args) => {
+                !self.env.defs.needs_drop(&e.ty) && args.iter().all(read)
+            }
+            K::Binary(_, l, r) => scalar(&l.ty) && scalar(&r.ty) && read(l) && read(r),
+            K::Unary(_, arg) => scalar(&arg.ty) && read(arg),
+            _ => false,
+        }
+    }
+
+    /// Ends temporaries created after a proven evaluation boundary, preserving any holders and scoped-task loans.
+    /// Compact only the suffix: earlier loans and the retained loans' order must not change.
+    fn end_unheld_loans(&mut self, start: usize) {
+        let mut next = start;
+        for i in start..self.loans.len() {
+            if self.loans[i].pinned || !self.loans[i].holders.is_empty() {
+                self.loans.swap(next, i);
+                next += 1;
+            }
+        }
+        self.loans.truncate(next);
+    }
+
     fn call(&mut self, f: usize, args: &[tir::Expr], order: &[usize]) {
         // A call the compiler generated (an interpolated string's formatter) borrows for real, but the lens does
         // not show its internals.
@@ -770,14 +829,7 @@ impl<'a> Checker<'a> {
                 self.add_loan(arg, mutable);
             }
         } else if !sig.ret.is_second_class() && !self.env.is_scoped_spawn(f) {
-            let mut i = loans_before;
-            while i < self.loans.len() {
-                if self.loans[i].holders.is_empty() && !self.loans[i].pinned {
-                    self.loans.remove(i);
-                } else {
-                    i += 1;
-                }
-            }
+            self.end_unheld_loans(loans_before);
         }
         self.suppress_events = saved;
     }

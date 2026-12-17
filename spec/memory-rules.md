@@ -213,13 +213,20 @@ Tests: `m06_conventions/unit/src/references_basic`.
 **RF2 Liveness.** A borrow is live from where it is created to the last use of the reference or of any value derived
 from it. It is not tied to a scope. Stage 0 computes liveness per top-level statement, so a use anywhere inside a loop
 keeps the loan live for the whole loop; that is conservative, not a full CFG analysis.
+For a plain boolean `if` whose condition consists only of known built-in reads, views, and scalar predicates,
+a temporary loan created in the condition and held by no binding or task ends once the **whole** condition
+has been evaluated, before either branch. This also applies to such an `if` inside a loop; it changes
+neither the evaluation of `&&` and `||` operands nor the liveness of existing or named loans. Conditions
+with opaque calls, blocks, raw pointers, or owned temporaries with cleanup that can run later retain
+conservative statement-level liveness. Pattern bindings in `if let` are checked as matches, not boolean conditions.
 When an unguarded match consumes a fresh `Option<&mut T>`, its exclusive loan is inactive in the `None`
 or wildcard arm, including the `else` of `if let`. This applies only to a single unambiguous loan with no
 other holder. For example, an absent `Map.get_mut` or `List.get_mut` lookup can insert a missing key or grow
 an empty list. A binding in a successful arm and any view copied out of that arm still keep the element
 borrowed through their last use.
 Tests: `m06_conventions/unit/src/borrow_ends_at_last_use`, `m06_conventions/unit/src/temporary_lookup`,
-`m06_conventions/option_lookup_loan`.
+`m06_conventions/option_lookup_loan`, `m06_conventions/unit/src/temporary_if_condition`,
+`m06_conventions/temporary_if_condition_conflicts`.
 
 **RF3 Conflicts.** While a shared borrow of `P` is live, an overlapping place may not be assigned, moved, borrowed with `&mut`,
 or passed as `mut`. While a mutable borrow of `P` is live, an overlapping place may not be read, assigned, borrowed, or moved

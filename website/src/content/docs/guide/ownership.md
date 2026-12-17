@@ -166,6 +166,22 @@ fn main() {
 A reference lasts only as long as it is used. Once `r` has been read for the last time, `&mut x` may follow. That is
 why the example above compiles.
 
+A temporary view used only by a built-in boolean condition can end before either arm of an `if` runs:
+
+```carrot
+fn main() {
+    let mut entries = List<String>.new()
+    entries.push("left".to_string())
+    if entries[0].as_str().starts_with("le") {
+        let removed = entries.remove(0)
+        println(removed)
+    }
+}
+```
+
+The temporary `str` does not keep the list borrowed after the condition. A named view used later, or a view bound
+by `if let`, still keeps its source borrowed.
+
 ## One writer or many readers
 
 While a borrow is live, the value it refers to cannot be changed in a way that would invalidate the borrow. A read-only
