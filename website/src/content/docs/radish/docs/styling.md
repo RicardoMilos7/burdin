@@ -247,6 +247,20 @@ regenerate the [gallery screenshot](../../#dui-screens-title), add
 root. It captures the same model after the headless driver removes a row.
 
 
+## Open a menu at the pointer
+
+Use `context_menu(x, y, commands, Msg.Dismiss)` for a list of actions at a
+context click. Put it last in a `stack`. Pass buttons as direct children so
+each command keeps its menu-item role. In `update`, remove the menu after
+handling a command or receiving `Dismiss` from Escape or an outside press.
+
+In a short window, commands keep their height. Scroll over the menu or use
+the arrow keys to reveal another command, then press Enter to activate it.
+For a quick keyboard check, open the menu and press Up: focus wraps from
+the first enabled command to the last, even if it started offscreen.
+Assistive scroll actions use the same viewport. This also applies to
+`MenuBar.view` in the client area. The system handles native menu bars.
+
 ## Anchor a filter panel to a button
 
 Use a popover for controls that belong to a particular widget, such as a

@@ -416,9 +416,25 @@ priv fn flex_line<M>(
     }
     let available = if horizontal { area.width } else { area.height }
     let space = available - ((indices.len() - 1) as f64) * gap
-    let remainder = distribute(&tree.nodes, indices, &mut sizes, horizontal, space)
+    // Keep command rows directly under their menu for keyboard and accessibility
+    // semantics. Only an overflowing modal menu bypasses ordinary flex shrink.
+    let mut scrolling = false
+    let mut origin = 0.0
+    if !horizontal && tree.nodes[parent].modal_menu() {
+        let content = extent(&sizes, gap)
+        let limit = (content - clip.height).max(0.0)
+        let y = tree.nodes[parent].scroll_y.clamp(0.0, limit)
+        tree.nodes[parent].content_width = clip.width
+        tree.nodes[parent].content_height = content
+        tree.nodes[parent].scroll_y = y
+        if limit > 0.0 {
+            scrolling = true
+            origin = clip.y - area.y - y
+        }
+    }
+    let remainder = if scrolling { 0.0 } else { distribute(&tree.nodes, indices, &mut sizes, horizontal, space) }
     let (offset, extra) = spacing(justify, indices.len(), remainder)
-    let mut pos = offset
+    let mut pos = origin + offset
     for k in 0..indices.len() {
         let idx = indices[k]
         let (low, high) = main_limit(tree.nodes[idx].element.limits, !horizontal)
@@ -549,10 +565,15 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
     let system = tree.system_fonts
     tree.nodes[index].configure_editor(system)
     let end = tree.nodes[index].end
+    let kind = tree.nodes[index].element.kind
+    if kind == Kind.Menu && (end == index + 1 || !tree.nodes[index].modal_menu()) {
+        tree.nodes[index].content_width = 0.0
+        tree.nodes[index].content_height = 0.0
+        tree.nodes[index].scroll_y = 0.0
+    }
     if end == index + 1 {
         return
     }
-    let kind = tree.nodes[index].element.kind
     let inset = tree.nodes[index].element.inset
     let align = tree.nodes[index].element.align_items
     let rtl = tree.nodes[index].element.rtl
@@ -647,6 +668,7 @@ Tree<M> {
             self.height = h
             self.dirty = true
             self.layout()
+            self.reveal_menu_focus()
         }
     }
 

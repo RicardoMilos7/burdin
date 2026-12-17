@@ -217,6 +217,17 @@ fn menu<M, const N: usize>(items: [Element<M>; N]): Element<M> {
 
 /// A dismissible menu anchored at the context-click position. Placement clamps
 /// it to its parent's content box, including right and bottom edge clicks.
+/// Rows retain their height when the menu overflows. Scroll within the menu or
+/// move focus with the arrow keys to bring another command into view.
+///
+/// ```
+/// # use radish.{Input, Key, Modifiers, Tree, button, context_menu, stack}
+/// let commands = [button("Copy").on_press(1), button("Paste").on_press(2)]
+/// let mut tree = Tree<i32>.new(160.0, 48.0)
+/// tree.rebuild(stack([context_menu(12.0, 8.0, commands, 0)]))
+/// let _ = tree.dispatch(Input.KeyDown(Key.Up, Modifiers.none()))
+/// assert_eq(tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(2))
+/// ```
 fn context_menu<M, const N: usize>(x: f64, y: f64, items: [Element<M>; N], dismiss: M): Element<M> {
     menu<M, N>(items).scope().at(x, y).on_dismiss(dismiss)
 }
@@ -259,9 +270,29 @@ Node<M> {
         Rect.new(x, box.y, gap, box.height)
     }
 
+    priv fn modal_menu(&self): bool {
+        self.element.kind == Kind.Menu && self.element.dismiss_message.is_some()
+    }
+
     priv fn modal_surface(&self): bool {
-        (self.element.kind == Kind.Dialog && !self.popover_hidden())
-            || (self.element.kind == Kind.Menu && self.element.dismiss_message.is_some())
+        (self.element.kind == Kind.Dialog && !self.popover_hidden()) || self.modal_menu()
+    }
+
+    // A menu can sit inside a clipped application scroller. Its rows should
+    // move within the visible opening, not scroll the covered application.
+    priv fn scroll_viewport(&self): Rect {
+        let b = self.bounds
+        let pad = self.element.inset
+        let inner = Rect.new(b.x + pad, b.y + pad, b.width - 2.0 * pad, b.height - 2.0 * pad)
+        if self.modal_menu() {
+            inner.intersection(self.clip)
+        } else {
+            inner
+        }
+    }
+
+    priv fn scroll_surface(&self): bool {
+        self.element.kind == Kind.Scroll || (self.modal_menu() && self.content_height > self.scroll_viewport().height)
     }
 }
 

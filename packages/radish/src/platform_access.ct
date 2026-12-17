@@ -346,10 +346,10 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             Kind.Checkbox | Kind.Toggle | Kind.Radio => Option.Some(el.checked),
             _ => Option.None,
         }
-        let scroll = if el.kind == Kind.Scroll {
-            let pad = 2.0 * el.inset
-            let xmax = (node.content_width - (node.bounds.width - pad).max(0.0)).max(0.0)
-            let ymax = (node.content_height - (node.bounds.height - pad).max(0.0)).max(0.0)
+        let scroll = if node.scroll_surface() {
+            let viewport = node.scroll_viewport()
+            let xmax = (node.content_width - viewport.width).max(0.0)
+            let ymax = (node.content_height - viewport.height).max(0.0)
             Option.Some((node.scroll_x, node.scroll_y, xmax, ymax))
         } else {
             Option.None
@@ -501,8 +501,13 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
             Option.None
         }
         AccessAction.ScrollUp | AccessAction.ScrollDown | AccessAction.ScrollLeft | AccessAction.ScrollRight => {
-            let dx = tree.nodes[index].bounds.width * 0.8
-            let dy = tree.nodes[index].bounds.height * 0.8
+            let viewport = if tree.nodes[index].modal_menu() {
+                tree.nodes[index].scroll_viewport()
+            } else {
+                tree.nodes[index].bounds
+            }
+            let dx = viewport.width * 0.8
+            let dy = viewport.height * 0.8
             let _ = match action {
                 AccessAction.ScrollUp => tree.scroll_by(index, 0.0, -dy),
                 AccessAction.ScrollDown => tree.scroll_by(index, 0.0, dy),

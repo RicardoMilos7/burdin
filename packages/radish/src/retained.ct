@@ -145,6 +145,7 @@ priv fn same_measure<M>(a: &Element<M>, b: &Element<M>): bool {
         && a.rtl == b.rtl
         && a.split_vertical == b.split_vertical
         && (a.kind != Kind.Split || a.value == b.value)
+        && (a.kind != Kind.Menu || a.dismiss_message.is_some() == b.dismiss_message.is_some())
         && a.style.font_size == b.style.font_size
         && a.limits.min_width == b.limits.min_width
         && a.limits.min_height == b.limits.min_height
