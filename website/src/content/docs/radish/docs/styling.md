@@ -42,6 +42,32 @@ Calling `runner.set_theme(theme)` pins an application theme. If you derive a
 custom palette, preserve the user's high-contrast and reduced-motion choices
 instead of substituting a fixed set of accessibility flags.
 
+## Animate a change in the model
+
+Attach a motion policy to a stable key. The first mount starts at its
+destination; later view updates animate the geometry or explicit style
+values. Inherited theme tokens switch discretely rather than animating.
+Removing the element stops its transition. The desktop runner snaps
+transitions when reduced motion is enabled.
+
+```carrot
+use radish.{Easing, Element, Motion, Style, text}
+
+fn status(ready: bool): Element<i32> {
+    let fill: u32 = if ready { 0x126052ff } else { 0x9a2043ff }
+    text<i32>(if ready { "Ready" } else { "Working…" })
+        .key("status")
+        .styled(Style.new().background(fill).foreground(0xffffffff))
+        .transition(Motion.tween(0.18, Easing.EaseOut))
+}
+```
+
+For a custom value, `Animation<T>` takes an interpolation function.
+`Motion.spring(hz, damping_ratio)` offers spring motion; a damping ratio of
+1 avoids overshoot. Motion durations use seconds. To test a whole view with
+a [headless driver](../testing/#drive-a-real-radish-model), advance the
+driver's clock in milliseconds.
+
 ## Reload a development theme
 
 [Run an app](../desktop/) in development, then poll a chosen local file from a
