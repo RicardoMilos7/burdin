@@ -44,7 +44,7 @@ priv fn folded(value: str): String {
 /// A single-selection control. Set `searchable` to false for an ordinary select without an editor.
 ///
 /// ```
-/// # use ui.{Choice, ComboBox}
+/// # use radish.{Choice, ComboBox}
 /// let mut city = ComboBox.new("City")
 /// assert(city.push(Choice.new("mad", "Madrid")))
 /// assert(city.select("mad"))

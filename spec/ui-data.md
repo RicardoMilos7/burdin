@@ -5,7 +5,7 @@ The data widgets in `ui` (#677) are ordinary Elm model values. A view builds a b
 `update` is the only place that changes selection, coordinates, text or expansion.
 
 ```carrot
-use ui.{App, ComboBox, ComboEvent, Element}
+use radish.{App, ComboBox, ComboEvent, Element}
 
 enum Message : Clone {
     Choose(ComboEvent),
@@ -79,12 +79,12 @@ overscan become elements.
 Run the following from the repository root:
 
 ```sh
-carrot test --lib packages/ui data_
-carrot test --release --lib packages/ui data_
-carrot bench packages/ui data_scroll --sample-count 20 --sample-time 15
+carrot test --lib packages/radish data_
+carrot test --release --lib packages/radish data_
+carrot bench packages/radish data_scroll --sample-count 20 --sample-time 15
 ```
 
-`packages/ui/src/data_tests.ct` compares the variable window with a linear oracle. The table, tree and
+`packages/radish/src/data_tests.ct` compares the variable window with a linear oracle. The table, tree and
 combo tests use synthetic input, including a real column drag, an editor commit and delayed child loading.
 `data_visual_tests.ct` scrolls a 100,000-row list to row 50,001, checks the retained and accessibility trees,
 and compares all pixels of the new software frame to an independent 8×4 reference at tolerance one.

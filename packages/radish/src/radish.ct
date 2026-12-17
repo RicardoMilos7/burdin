@@ -1,7 +1,11 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
 use app.{App, Derived, Poll, Program, Source, Subscription, Timer}
+use data_combo.Choice as ComboChoice
+use data_combo.{ComboBox, ComboEvent}
 use data_list.{RowWindow, VirtualList}
+use data_table.{DataTable, TableColumn, TableEvent, TableRow}
+use data_tree.{TreeEntry, TreeEvent, TreeView}
 use driver.Driver
 use editor.{Editor, Revision}
 use editor_view.{EditorLine, EditorView}

@@ -42,7 +42,7 @@ priv struct Item {
 /// Virtual tree with on-demand children and persistent selection by key. No data fetch happens during rendering.
 ///
 /// ```
-/// # use ui.{TreeEntry, TreeEvent, TreeView}
+/// # use radish.{TreeEntry, TreeEvent, TreeView}
 /// let mut folders = TreeView.new(200.0)
 /// assert(folders.push(TreeEntry.new("docs", "Documents", true)))
 /// let request = folders.update(TreeEvent.Toggle("docs".to_string()))

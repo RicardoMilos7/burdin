@@ -73,7 +73,7 @@ priv struct Draft {
 /// Virtualized text table. Keep it in the model; the view only builds the header and visible body rows.
 ///
 /// ```
-/// # use ui.{DataTable, TableColumn, TableRow}
+/// # use radish.{DataTable, TableColumn, TableRow}
 /// let mut cities = DataTable.new(List<TableColumn>.from([TableColumn.new("City", 160.0)]), 120.0)
 /// assert(cities.push(TableRow.new("mad", ["Madrid"])))
 /// assert_eq(cities.len(), 1)
@@ -479,7 +479,7 @@ DataTable {
     /// sort, drag its divider to resize, and press Enter or double-click to edit. Escape cancels the draft.
     ///
     /// ```
-    /// # use ui.{DataTable, TableColumn, TableEvent}
+    /// # use radish.{DataTable, TableColumn, TableEvent}
     /// let table = DataTable.new(List<TableColumn>.from([TableColumn.new("City", 160.0)]), 120.0)
     /// let view = table.view(|event: TableEvent| event)
     /// assert_eq(view.children.len(), 2)
