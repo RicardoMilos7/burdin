@@ -93,6 +93,50 @@ software presentation. It rejects invalid extents, orphaned modals, stale
 windows and truncated or resized frame buffers. The dummy driver is **not**
 a test of native menus, assistive technology or GPU presentation.
 
+### Local release diagnostics
+
+Use [the desktop doctor](../packages/radish/examples/doctor.ct) to check a
+particular runtime. Unlike a benchmark it draws one small sample, reports the
+observed path and exits. The default binary checks an in-memory software
+frame with built-in text. It opens no window or GPU device, writes no files,
+installs nothing, and sends no telemetry or network requests. The compiler
+may use its normal build cache. Native providers may use system caches when
+you opt into them.
+
+```sh
+carrot run packages/radish/examples/doctor.ct
+carrot run packages/radish/examples/doctor.ct -- --gpu
+carrot run packages/radish/examples/doctor.ct -- --window software
+carrot run packages/radish/examples/doctor.ct -- --window auto
+carrot run packages/radish/examples/doctor.ct -- --window gpu
+```
+
+- **No flag** and **`--gpu`** check the size and non-uniform content of the
+  offscreen RGBA frame. The latter requires a working GPU provider, device,
+  render target and readback. Neither checks SDL or native presentation;
+  their scale of 1 is synthetic.
+- Only **`--window`** opens a desktop host. It defaults to `auto`. Use
+  `software` to isolate SDL 3.2+ and the display session. Use `gpu` to
+  disallow raster fallback. If `auto` succeeds with software, read the
+  reported GPU failure and check the staged provider and driver. The window
+  probe waits for a first presented frame, not just a device or a window;
+  a closed or persistently hidden window is not a successful result.
+- `GpuReadback` means GPU commands rendered a texture and SDL blitted its
+  pixels; `GpuSurface` means direct presentation. Neither proves physical
+  hardware. A CPU adapter such as lavapipe still runs GPU commands. A
+  non-CPU report can include virtual devices. The doctor queries
+  `Runner.adapter_info()` on the live presenter, never an unrelated second
+  device. `Presenter.adapter_info()` also works through
+  `windows.presenter(key)` in multi-window apps. The owned report is absent
+  before device initialization, after retirement and on software frames.
+- Framebuffer dimensions and scale come from SDL. AccessKit is optional:
+  an idle adapter is installed but no assistive client is active. An
+  unavailable adapter can also indicate an unsupported window backend.
+  Check the loader names and pins in [offline staging](#offline-staging-1584).
+- Exit codes: **0** for a successful check (including an identified Auto
+  fallback) or help, **1** for runtime failure, **2** for invalid arguments.
+  Output is local. Review device names and provider error paths before sharing.
+
 ### First-frame probe
 
 From the repository root, with the Radish-enabled compiler and SDL3 on
