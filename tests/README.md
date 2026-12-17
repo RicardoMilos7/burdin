@@ -509,6 +509,7 @@ checks both. A machine-applicable suggestion is one `carrot fix` applies on its 
 | E0002 | At edition 2027, deleting `own` | machine-applicable | `edition2027/convention_errors` |
 | E0003 | Removing the parentheses from a call of a constant that takes no arguments (`target.os()` to `target.os`, issue #398) | machine-applicable | `m20_const/suggest_target_fact_call.ct` |
 | E0003 | At edition 2027, the `&` or `&mut` an argument is missing, the borrow of the right kind in place of the wrong one, or removing the `&` from an argument for a parameter that takes a value (BP3) | machine-applicable | `edition2027/call_site_errors` |
+| E0003 | Dereference a cloned shared reference before cloning when the exact owned referent type is expected and implements `Clone` | maybe-incorrect | `edition2027/ref_clone_mismatch` |
 | E0005 | `mut` on the binding an assignment writes | machine-applicable | `m06_conventions/suggest_mut_on_assigned_binding.ct` |
 | E0100 | `.clone()` at the move, when the moved value's type is `Clone` | maybe-incorrect | `m05_ownership/suggest_clone_before_move.ct` |
 | E0113 | `mut` on the binding a `mut` argument or `&mut` borrows | machine-applicable | `m06_conventions/suggest_mut_on_borrowed_binding`, `edition2027/exclusive_args` |

@@ -766,7 +766,19 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn mismatch_with(&mut self, span: Span, expected: &Ty, found: &Ty, origin: Option<(Span, &str)>) {
         let snippet = self.span_snippet(span);
-        let (generated, edition) = (self.generated, self.edition());
+        // From edition 2027 a reference is written and read explicitly (BP3, BP13).
+        let explicit = !self.generated && self.edition() >= crate::Edition::E2027;
+        let d = self.type_mismatch_diagnostic(span, expected, found, origin);
+        Self::attach_type_conversion_hints(span, snippet.as_deref(), expected, found, explicit, d);
+    }
+
+    fn type_mismatch_diagnostic(
+        &mut self,
+        span: Span,
+        expected: &Ty,
+        found: &Ty,
+        origin: Option<(Span, &str)>,
+    ) -> &mut carrot_diag::Diagnostic {
         let d = self.diags.error(Code::TYPE_MISMATCH, span, format!("expected `{expected}`, found `{found}`"));
         d.label(span, format!("found `{found}`"));
         if let Some((origin_span, origin_msg)) = origin
@@ -774,10 +786,7 @@ impl<'a> FnCx<'a> {
         {
             d.label(origin_span, origin_msg.to_string());
         }
-        // From edition 2027 a reference is written and read explicitly (`spec/reference-parameters.md`, BP3, BP13), so
-        // the one name that stands for the wrong side of a `&` is the one `&` or `*` that fixes it.
-        let explicit = !generated && edition >= crate::Edition::E2027;
-        Self::attach_type_conversion_hints(span, snippet.as_deref(), expected, found, explicit, d);
+        d
     }
 
     pub(super) fn span_snippet(&self, span: Span) -> Option<String> {
@@ -888,9 +897,69 @@ impl<'a> FnCx<'a> {
             && !self.globals.opaque_unresolved(want)
             && !self.globals.opaque_unresolved(&e.ty)
         {
-            self.report_mismatch_with(e.span, want, &e.ty, origin);
+            self.report_expr_mismatch_with(&e, want, origin);
         }
         e
+    }
+
+    /// Report a contextual mismatch while the original typed expression is still available.
+    fn report_expr_mismatch_with(&mut self, e: &tir::Expr, want: &Ty, origin: Option<(Span, &str)>) {
+        if !self.report_written_ref_clone_mismatch(e, want, origin) {
+            self.report_mismatch_with(e.span, want, &e.ty, origin);
+        }
+    }
+
+    /// Cloning a shared reference retains its type. Only a written built-in Clone with an exact owned
+    /// expectation can be fixed by cloning the referent instead, rather than trying another clone of the handle.
+    fn report_written_ref_clone_mismatch(&mut self, e: &tir::Expr, want: &Ty, origin: Option<(Span, &str)>) -> bool {
+        if self.generated || want.is_second_class() || matches!(want, Ty::Error | Ty::Never | Ty::CPtr(_)) {
+            return false;
+        }
+        let tir::ExprKind::Method(tir::Method::Clone, args) = &e.kind else { return false };
+        let [recv] = args.as_slice() else { return false };
+        let Ty::Ref { mutable: false, inner } = &recv.ty else { return false };
+        if inner.as_ref() != want
+            || recv.ty != e.ty
+            || recv.span.file != e.span.file
+            || recv.span.lo != e.span.lo
+            || recv.span.lo == recv.span.hi
+            || recv.span.hi >= e.span.hi
+        {
+            return false;
+        }
+        let suffix_span = Span::new(e.span.file, recv.span.hi, e.span.hi);
+        if !self
+            .span_snippet(suffix_span)
+            .is_some_and(|s| s.chars().filter(|c| !c.is_whitespace()).eq(".clone()".chars()))
+        {
+            return false;
+        }
+        // A concrete instance knows more than the generic source it points to. Its actual type
+        // being Clone doesn't prove the source has the required bound, so do not edit that source.
+        let generic_instance = !self.symbolic && !self.subst.is_empty();
+        let cloneable = (!generic_instance && !self.globals.ty_has_param(want))
+            .then(|| self.globals.is_clone_in(want, &self.bounds));
+        let d = self.type_mismatch_diagnostic(e.span, want, &e.ty, origin);
+        match cloneable {
+            Some(true) => {
+                let at = |pos, replacement: &str| carrot_diag::Edit {
+                    span: Span::new(recv.span.file, pos, pos),
+                    replacement: replacement.to_string(),
+                };
+                d.suggest_edits(
+                    "clone the value behind the reference",
+                    vec![at(recv.span.lo, "(*"), at(recv.span.hi, ")")],
+                    carrot_diag::Applicability::MaybeIncorrect,
+                );
+            }
+            Some(false) => {
+                d.help("this clones the reference, not the value it points to; the value does not implement `Clone`");
+            }
+            None => {
+                d.help("this clones the reference, not the value it points to");
+            }
+        }
+        true
     }
 
     /// Whether `found` is a type parameter whose closure bound provides `want`: `F: FnOnce(): V` passed where a
@@ -1175,4 +1244,59 @@ fn replace_infer(ty: &ast::Type, vars: &mut Vec<(String, Span)>) -> ast::Type {
         }
     };
     ast::Type { kind, span: ty.span }
+}
+
+#[cfg(test)]
+mod clone_mismatch_tests {
+    use super::*;
+
+    #[test]
+    fn a_clone_edit_is_not_inferred_from_a_generic_specialization() {
+        // The instance sees String and a source span in an unbounded generic function. Type
+        // information that makes the edit compile in an ordinary String function is not enough here.
+        for (source, symbolic, subst, want, edits) in [
+            ("fn own(r: &String): String { r.clone() }", false, vec![], Ty::String, 1),
+            (
+                "fn own<T>(r: &T): T { r.clone() }",
+                true,
+                vec![("T".into(), Ty::Param("T".into()))],
+                Ty::Param("T".into()),
+                0,
+            ),
+            ("fn own<T>(r: &T): T { r.clone() }", false, vec![("T".into(), Ty::String)], Ty::String, 0),
+        ] {
+            let mut sources = SourceMap::default();
+            let file = sources.add("own.ct".into(), source.into());
+            let lo = source.find("r.clone()").unwrap() as u32;
+            let receiver_ty = Ty::Ref { mutable: false, inner: Box::new(want.clone()) };
+            let r = mk(tir::ExprKind::Local(LocalId(0)), receiver_ty.clone(), Span::new(file, lo, lo + 1));
+            let call = mk(tir::ExprKind::Method(tir::Method::Clone, vec![r]), receiver_ty, Span::new(file, lo, lo + 9));
+            let globals = Globals::default();
+            let mut diags = Diagnostics::default();
+            let mut cx = FnCx::new(
+                &globals,
+                &mut diags,
+                want.clone(),
+                None,
+                0,
+                false,
+                symbolic,
+                Rc::default(),
+                &sources,
+                "own".into(),
+                false,
+            );
+            cx.subst = subst;
+            assert!(cx.report_written_ref_clone_mismatch(&call, &want, None));
+            drop(cx);
+            let mut emitted = diags.iter();
+            let diagnostic = emitted.next().unwrap();
+            assert!(emitted.next().is_none());
+            assert_eq!(diagnostic.code, Code::TYPE_MISMATCH);
+            assert_eq!(diagnostic.suggestions.len(), edits, "{source}");
+            if edits == 0 {
+                assert_eq!(diagnostic.help, ["this clones the reference, not the value it points to"]);
+            }
+        }
+    }
 }

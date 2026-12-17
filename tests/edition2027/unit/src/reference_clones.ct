@@ -1,0 +1,9 @@
+test "cloning a reference keeps the view and cloning the referent owns the String" {
+    let original = String.from("clipboard")
+    let borrowed = &original
+    let same: &String = borrowed.clone()
+    let mut owned: String = (*borrowed).clone()
+    owned.push_str("!")
+    assert_eq(same.as_str(), "clipboard")?
+    assert_eq(owned.as_str(), "clipboard!")?
+}

@@ -312,7 +312,14 @@ fn check_function_with(
             format!("expected `{ret}` because of return type")
         };
         let origin = cx.ret_span.map(|s| (s, origin_msg.as_str()));
-        cx.report_mismatch_with(span, &ret, &body_ty, origin);
+        if let Some(tail) = body.tail.as_deref()
+            && tail.span == span
+            && tail.ty == body_ty
+        {
+            cx.report_expr_mismatch_with(tail, &ret, origin);
+        } else {
+            cx.report_mismatch_with(span, &ret, &body_ty, origin);
+        }
     }
     let mut candidates = std::mem::take(&mut cx.returned);
     if body_ty != Ty::Never {
