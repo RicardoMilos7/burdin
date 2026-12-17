@@ -1,19 +1,51 @@
-for (const stage of document.querySelectorAll<HTMLElement>('[data-desktop-ui]')) {
-    const theme = stage.querySelector<HTMLButtonElement>('[data-ui-theme]');
-    const label = stage.querySelector<HTMLElement>('[data-ui-theme-label]');
+const root = document.documentElement;
+const stages = document.querySelectorAll<HTMLElement>('[data-desktop-ui]');
+const buttons = document.querySelectorAll<HTMLButtonElement>('[data-radish-theme]');
+const savedTheme = (): string | null => {
+    try {
+        return localStorage.getItem('carrot-theme');
+    } catch {
+        return null;
+    }
+};
+const systemTheme = (): 'dark' | 'light' =>
+    matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 
-    function setTheme(night: boolean, save = false) {
-        stage.dataset.style = night ? 'night' : 'day';
-        document.documentElement.dataset.theme = night ? 'dark' : 'light';
-        stage.closest('main')?.toggleAttribute('data-ui-night', night);
-        theme?.setAttribute('aria-pressed', String(night));
-        if (label) label.textContent = night ? 'Switch to Day' : 'Switch to Night';
-        if (save) {
-            try { localStorage.setItem('carrot-desktop-ui', night ? 'night' : 'day'); } catch { /* Optional. */ }
+function applyTheme(theme: 'dark' | 'light', save = false) {
+    const night = theme === 'dark';
+    root.dataset.theme = theme;
+    for (const stage of stages) stage.dataset.style = night ? 'night' : 'day';
+    for (const button of buttons) button.setAttribute('aria-pressed', String(night));
+    if (save) {
+        try {
+            localStorage.setItem('carrot-theme', theme);
+        } catch {
+            /* Optional. */
         }
     }
-
-    try { setTheme(localStorage.getItem('carrot-desktop-ui') === 'night'); } catch { setTheme(false); }
-    theme?.removeAttribute('disabled');
-    theme?.addEventListener('click', () => setTheme(stage.dataset.style !== 'night', true));
 }
+
+const initial = root.dataset.theme;
+const start: 'dark' | 'light' =
+    initial === 'dark' || initial === 'light'
+        ? initial
+        : savedTheme() === 'dark' || savedTheme() === 'light'
+          ? (savedTheme() as 'dark' | 'light')
+          : systemTheme();
+applyTheme(start);
+
+for (const button of buttons) {
+    button.addEventListener('click', () => {
+        applyTheme(root.dataset.theme === 'dark' ? 'light' : 'dark', true);
+    });
+}
+
+window.addEventListener('storage', (event) => {
+    if (event.key !== 'carrot-theme') return;
+    applyTheme(event.newValue === 'dark' || event.newValue === 'light' ? event.newValue : systemTheme());
+});
+
+const media = matchMedia('(prefers-color-scheme: dark)');
+media.addEventListener('change', () => {
+    if (savedTheme() === null) applyTheme(systemTheme());
+});

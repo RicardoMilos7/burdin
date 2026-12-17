@@ -1,13 +1,43 @@
 ---
 title: Get started with Radish
-description: Declarative Carrot views, typed messages, retained layout, and headless rendering.
+description: Build desktop interfaces from declarative Carrot views, typed messages, retained layout, and headless rendering.
 ---
 
-Radish, imported as `radish`, builds desktop interfaces from ordinary Carrot values. The
-application owns its model, a view describes the model, and a typed message is a
-request to update it. Native window handles, render resources, and focus belong
-to the runtime, not to the model. The desktop framework is still under
-development.
+Radish, imported as `radish`, builds desktop interfaces from ordinary Carrot
+values. The application owns its model, a view describes the model, and a
+typed message is a request to update it. Native window handles, render
+resources, and focus belong to the runtime, not to the model.
+
+> **Radish is under development.** The concepts and examples here run today,
+> but platform integration is still advancing. Check
+> [support status](./status/) before relying on a feature for release.
+
+## How Radish fits together
+
+| Piece | Your job | Radish's job |
+| --- | --- | --- |
+| Model | Hold durable data in an ordinary Carrot value. | Keep the model alive between frames. |
+| View | Return an owned `Element<Msg>` that describes the interface. | Reconcile the description with the retained tree. |
+| Message | Define a typed enum for user intent. | Route input to the right element and deliver `Msg`. |
+| Update | Mutate the model and return any `Effect<Msg>`. | Run effects, lay out, paint, and handle the window. |
+
+Start with the [counter](#start-with-a-view), then add effects, screen
+navigation, and a native window as you need them.
+
+## Documentation map
+
+| Guide | What it covers |
+| --- | --- |
+| **Get started** | Views, child composition, effects, navigation, and testing. |
+| [Migrate a UI](./migration/) | Map Elm, React, SwiftUI, iced, Qt, GPUI, or Slint concepts onto Radish. |
+| [Build typed forms](./forms/) | Drafts versus committed values, validation, spin boxes, dates, disclosures, and tabs. |
+| [Lists, tables, trees and selectors](./data/) | Virtual rows, Find, marked rows, sorted refreshes, deletion, and reordering. |
+| [Style and inspect](./styling/) | Theme tokens, local styles, motion, the inspector, popovers, menus, and notices. |
+| [Drawing and custom widgets](./rendering/) | Canvas drawing, color glyphs, custom widgets, caching, and performance probes. |
+| [Test and capture](./testing/) | Headless drivers, accessibility assertions, image comparison, and snapshot baselines. |
+| [Run on the desktop](./desktop/) | Render modes, SDL3, GPU providers, file dialogs, drag and drop, and app staging. |
+| [Connect to a service](./full-stack/) | Harvest Sync: a typed client, background HTTP requests, and SQLite. |
+| [Support status](./status/) | What automated checks cover and what still needs real desktop hardware. |
 
 ## Start with a view
 
@@ -36,9 +66,54 @@ fn main() {
 
 The counter's description owns its strings and messages. Give siblings stable,
 unique keys when items can move or disappear. An array index is usually the
-wrong key for a reorderable list; use the ID of the model item. Keys preserve
-identity and state, but they do not prevent an updated label or geometry from
-reaching the screen.
+wrong key for a reorderable list; use the ID of the model item instead.
+
+> **Keys preserve identity, not content.** A stable key keeps focus and
+> widget state across rebuilds, but Radish still delivers an updated label or
+> geometry to the screen.
+
+### Handle messages in an app
+
+An `App` pairs that view with the model field it reads and the update function
+that handles each message. The same model runs in a native window or in a
+headless `Driver`:
+
+```carrot
+use radish.{App, Driver, Element, button, column, row, text}
+
+enum Msg : Clone { Decrement, Increment }
+struct Counter { count: i64 }
+
+Counter : App<Msg> {
+    fn view(&self): Element<Msg> {
+        column([
+            text<Msg>("Count: {self.count}").key("count"),
+            row([
+                button("−").on_press(Msg.Decrement).key("down"),
+                button("+").on_press(Msg.Increment).key("up"),
+            ]).spacing(8.0),
+        ]).padding(16.0).spacing(8.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Decrement => { self.count -= 1 }
+            Msg.Increment => { self.count += 1 }
+        }
+    }
+}
+
+fn main() {
+    let mut d = Driver<Counter, Msg>.new(Counter { count: 0 }, 320.0, 180.0)
+    assert(d.click("up"))
+    assert_eq(d.program.model.count, 1)
+    assert(d.find_text("Count: 1").is_some())
+}
+```
+
+The view stays pure: it reads `self.count` and returns descriptions, while
+`update` is the only place that changes the model. Start with this shape and
+add effects or extra screens when the app needs them.
 
 ## Reuse a child view
 
@@ -80,16 +155,26 @@ child's update. Use a distinct, stable root key for each instance. Both editors
 can reuse `"street"` and `"save"` inside their own subtrees; moving the two
 roots preserves the focused editor, its selection and its undo history.
 
-Pass a pure message constructor to `map`. Already-stored button and dismissal
-messages are converted immediately. Input, slider and custom callbacks run
-only when triggered; returning `None` still bubbles. Mapping doesn't force a
-lazy child builder. When memoizing a child, change the revision if the routing
-changes, just as you would for a changed label or callback.
+Keep these rules in mind when composing views:
+
+- **Pure constructors map directly.** Pass a message constructor to `map`.
+  Already-stored button and dismissal messages are converted immediately.
+- **Lazy callbacks run on trigger.** Input, slider and custom callbacks run
+  only when triggered; returning `None` still bubbles.
+- **Child builders stay lazy.** Mapping doesn't force a lazy child builder.
+- **Memoized routing needs a revision.** When memoizing a child, change the
+  revision if the routing changes, just as you would for a changed label or
+  callback.
 
 ## Open a window
 
 The native counter uses the same view and handles the same messages. Run it
-from the repository root with `carrot run website/native-examples/radish-counter.ct`.
+from the repository root with:
+
+```shell
+carrot run website/native-examples/radish-counter.ct
+```
+
 It needs SDL3 for desktop windows. Automatic mode tries the GPU provider and
 uses software if it cannot initialize; headless tests need neither provider.
 
@@ -113,9 +198,11 @@ In `Catalog.edit`, each keystroke first cancels delivery from the previous
 search, then replaces a 180 ms debounce timer. Replacing the timer alone would
 still let an older reply overwrite the new query while the user types. When
 the timer fires, `Effect.latest` launches one search with an owned copy of the
-query. Clearing the field cancels both the timer and the reply. Task and timer
-keys are independent. Cancelling a task doesn't roll back its side effects or
-forcibly stop a worker already running.
+query. Clearing the field cancels both the timer and the reply.
+
+> **Cancellation stops delivery, not side effects.** Task and timer keys are
+> independent. Cancelling a task doesn't roll back its side effects or
+> forcibly stop a worker already running.
 
 ### Give each child its own work
 
@@ -243,6 +330,8 @@ fn main() {
 }
 ```
 
+What the stack guarantees:
+
 - **History:** `push` saves the current state and its optional return key.
   `replace` changes the current entry without adding a step. `back` returns
   false at the root. `reset` discards all entries. The limit counts previous
@@ -305,12 +394,14 @@ carrot test packages/radish
 The development inspector can inspect a visible widget, outline its bounds,
 and record a bounded window of frame timings. Theme reload is opt-in: select a
 small TOML file and check it on a development timer, not every frame. Invalid
-edits keep the last valid theme.
+edits keep the last valid theme. See [Style and inspect](./styling/) for the
+inspector and theme workflow.
 
-The automatic desktop renderer is intended to try the native GPU provider and
-fall back to software if it is unavailable. Use the headless renderer for
-deterministic tests. A pass there does not establish that GPU presentation,
-accessibility, or IME works on a particular desktop.
+> **Software tests are the baseline, not the whole story.** The automatic
+> desktop renderer tries the native GPU provider and falls back to software if
+> it is unavailable. Use the headless renderer for deterministic tests, but
+> remember that a pass there does not establish that GPU presentation,
+> accessibility, or IME works on a particular desktop.
 
 To load, save, and refresh durable data without blocking the window, try
 [Harvest Sync](./full-stack/), a desktop client and Carrot HTTP service.

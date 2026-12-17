@@ -3,30 +3,91 @@ import RadishLayout from '../components/RadishLayout.astro';
 const base = import.meta.env.BASE_URL;
 const title = 'Radish';
 const description = 'Radish is the Elm-style, GPU-capable desktop UI framework built in Carrot.';
+const radish = (path = '') => base + 'radish/' + path;
 const guideHref = (doc: string) => {
     const [page, anchor] = doc.split('#');
-    return base + 'radish/docs/' + (page ? page + '/' : '') + (anchor ? '#' + anchor : '');
+    return radish('docs/' + (page ? page + '/' : '') + (anchor ? '#' + anchor : ''));
 };
-const captures = [
-    { file: 'tasks', group: 'apps', doc: 'testing', title: 'Persisted tasks', alt: 'A Radish task list with one completed task, two unchecked tasks, and an Add task button.' },
-    { file: 'form', group: 'apps', doc: 'forms', title: 'Form validation', alt: 'A Radish profile form with the display name Alex, a Ready to save message, and a Save profile button.' },
-    { file: 'navigation', group: 'apps', doc: '#navigate-between-screens', title: 'Navigate back to a draft', alt: 'Field Library shows the French Breakfast seed packet after returning from a preview, with the planting note preserved and Preview note focused.' },
-    { file: 'browser', group: 'apps', doc: 'testing', title: 'Async file browser', alt: 'A Radish file browser showing notes.txt and todo.txt, loaded on a background task.' },
-    { file: 'find-commands', group: 'controls', doc: 'data#find-a-record-by-name', title: 'Find records and recent commands', alt: 'The Market directory matches STRASSE to Straße on the left. In the open command palette on the right, Open map and Show hours are marked Recent.' },
-    { file: 'delivery-date', group: 'controls', doc: 'forms', title: 'Keyboard calendar', alt: 'Radish date dialog for December 2026. Early dates are disabled, and the focused delivery date is outlined.' },
-    { file: 'harvest-sync', group: 'projects', doc: 'full-stack', title: 'Harvest Sync · HTTP and SQLite', alt: 'Harvest Sync rendered by Radish after recording three tasks through the local HTTP service and completing one.' },
-    { file: 'undo-notice', group: 'controls', doc: 'styling', title: 'Undo without a dialog', alt: 'A market shortlist with two remaining tasks and a Task removed notice offering Undo and Dismiss.' },
-    { file: 'unsaved-note', group: 'projects', doc: 'desktop', title: 'Guard unsaved work', alt: 'A garden journal with a centered Unsaved changes dialog and separate Cancel, Discard and Save actions.' },
-    { file: 'inspector', group: 'projects', doc: 'styling', title: 'Local layout inspector', alt: 'Garden reminders with Apply settings pinned beside an inspector showing the button’s bounds, role, style and repaint information.' },
-    { file: 'dual-search', group: 'projects', doc: 'testing', title: 'Two independent search views', alt: 'Radish Compare produce app with two side-by-side search panes, each showing a different query and four results.' },
-    { file: 'reorder', group: 'controls', doc: 'data', title: 'Drag to reorder a virtual list', alt: 'Rainbow carrots highlighted in a 100,000-crate harvest queue, with a red insertion line between Butterhead lettuce and Golden beets.' },
-    { file: 'filters', group: 'controls', doc: 'styling', title: 'Anchored filters', alt: 'A harvest planner showing five crops, with Ready to pick selected in a filter panel below the Filter crops button.' },
-    { file: 'chart', group: 'apps', doc: 'rendering', title: 'Chart canvas', alt: 'Four light red bars at different heights, rendered on a dark radish-colored canvas.' },
+const highlights = [
+    'Typed messages',
+    'Retained layout',
+    'Stable keys',
+    'Software renderer',
+    'Headless tests',
+    'GPU ready',
 ];
-const captureGroups = [
-    { id: 'apps', label: '01', title: 'Everyday screens', summary: 'Forms, screen history, saved tasks, async loading and charts.' },
-    { id: 'controls', label: '02', title: 'Controls in motion', summary: 'Find and recent commands, an editable calendar, anchored panels, Undo and virtual reordering.' },
-    { id: 'projects', label: '03', title: 'Larger apps and tooling', summary: 'Independent child views, protected drafts, a local inspector and a real service.' },
+const principles = [
+    {
+        number: '01',
+        title: 'Own your state.',
+        copy: 'The app model holds the data. A view is an owned description, and only update handles messages.',
+    },
+    {
+        number: '02',
+        title: 'Keep what didn’t change.',
+        copy: 'Stable keys preserve focus and identity. The software renderer tracks damage instead of repainting every tile.',
+    },
+    {
+        number: '03',
+        title: 'Pick the right backend.',
+        copy: 'Desktop, GPU, and headless paths have separate checks. Start with headless tests; verify native behavior on your target OS.',
+    },
+];
+const featured = [
+    {
+        file: 'find-commands',
+        tag: 'Controls · Capture',
+        doc: 'data#find-a-record-by-name',
+        title: 'Find records and recent commands',
+        desc: 'A tree finder that folds accents and casing sits beside a keyboard palette with recent commands.',
+        alt: 'The Market directory matches STRASSE to Straße on the left. In the open command palette on the right, Open map and Show hours are marked Recent.',
+        wide: true,
+    },
+    {
+        file: 'tasks',
+        tag: 'App · Capture',
+        doc: 'testing',
+        title: 'Persisted tasks',
+        desc: 'A small app that saves and restores its model from JSON.',
+        alt: 'A Radish task list with one completed task, two unchecked tasks, and an Add task button.',
+        wide: false,
+    },
+    {
+        file: 'navigation',
+        tag: 'Screen history · Capture',
+        doc: '#navigate-between-screens',
+        title: 'Navigate back to a draft',
+        desc: 'Focus and the planting note survive a trip to the preview screen and back.',
+        alt: 'Field Library shows the French Breakfast seed packet after returning from a preview, with the planting note preserved and Preview note focused.',
+        wide: false,
+    },
+    {
+        file: 'harvest-sync',
+        tag: 'Full stack · Capture',
+        doc: 'full-stack',
+        title: 'Harvest Sync · HTTP and SQLite',
+        desc: 'Three tasks recorded through a local HTTP service, one completed, persisted in SQLite.',
+        alt: 'Harvest Sync rendered by Radish after recording three tasks through the local HTTP service and completing one.',
+        wide: true,
+    },
+    {
+        file: 'delivery-date',
+        tag: 'Forms · Capture',
+        doc: 'forms',
+        title: 'Keyboard calendar',
+        desc: 'A date dialog with disabled early dates and a clearly outlined focused day.',
+        alt: 'Radish date dialog for December 2026. Early dates are disabled, and the focused delivery date is outlined.',
+        wide: false,
+    },
+    {
+        file: 'unsaved-note',
+        tag: 'Desktop · Capture',
+        doc: 'desktop',
+        title: 'Guard unsaved work',
+        desc: 'A centered confirmation dialog with separate Cancel, Discard and Save actions.',
+        alt: 'A garden journal with a centered Unsaved changes dialog and separate Cancel, Discard and Save actions.',
+        wide: true,
+    },
 ];
 const guides = [
     { href: 'radish/docs', tag: '01 / START', title: 'Build your first view', desc: 'A counter, a typed message, and the same model in a headless test.' },
@@ -37,79 +98,116 @@ const guides = [
 ---
 
 <RadishLayout {title} {description}>
-    <div data-pagefind-body>
+    <div data-pagefind-body class="dui-home">
         <section class="dui-hero" aria-labelledby="dui-title">
             <div class="dui-intro">
                 <p class="dui-eyebrow"><span aria-hidden="true"></span> CARROT / DESKTOP UI <span class="dui-stage">IN DEVELOPMENT</span></p>
                 <h1 id="dui-title">{title}<span>.</span></h1>
-                <p class="dui-heading">Native interfaces.<br />One model.</p>
+                <p class="dui-heading"><span>Native interfaces.</span><span>One model.</span></p>
                 <p class="dui-lede">Build desktop apps with Carrot values and typed messages. The framework reconciles your view into a retained tree, with GPU rendering and a software path for headless tests.</p>
                 <div class="dui-actions">
-                    <a class="dui-primary" href={base + 'radish/docs/'}>Read the guide <span aria-hidden="true">↗</span></a>
-                    <button class="dui-theme" type="button" data-ui-theme aria-pressed="false" disabled>
-                        <span aria-hidden="true">◐</span> <span data-ui-theme-label>Switch to Night</span>
-                    </button>
+                    <a class="dui-primary" href={radish('docs/')}>Read the guide <span aria-hidden="true">↗</span></a>
+                    <a class="dui-secondary" href={radish('examples/')}>See it in action</a>
                 </div>
+                <dl class="dui-facts" aria-label="Radish at a glance">
+                    <div><dt>Rendering</dt><dd>GPU + software</dd></div>
+                    <div><dt>Testing</dt><dd>Headless pixels</dd></div>
+                    <div><dt>Model</dt><dd>Typed values</dd></div>
+                </dl>
             </div>
 
             <figure class="dui-capture">
                 <div class="dui-window">
                     <div class="dui-window-chrome">
                         <span class="dui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                        <span>counter.ct</span><span class="dui-native">CARROT RENDER</span>
+                        <span>counter.ct</span>
+                        <span class="dui-native">CARROT RENDER</span>
                     </div>
-                    <img class="dui-capture-day" src={base + 'radish/counter-day.png'} width="900" height="532" alt="The Carrot counter app in its light palette, showing count 6, minus and plus buttons, and a half-filled progress indicator." />
-                    <img class="dui-capture-night" src={base + 'radish/counter-night.png'} width="900" height="532" alt="The same Carrot counter app in its dark palette, rendered by the framework." />
+                    <img class="dui-capture-day" src={radish('counter-day.png')} width="900" height="532" alt="The Carrot counter app in its light palette, showing count 6, minus and plus buttons, and a half-filled progress indicator." />
+                    <img class="dui-capture-night" src={radish('counter-night.png')} width="900" height="532" alt="The same Carrot counter app in its dark palette, rendered by the framework." />
                 </div>
                 <figcaption>Captured from the framework’s software renderer. Both palettes use the same Carrot program.</figcaption>
             </figure>
         </section>
 
-        <section class="dui-band" aria-label="Framework architecture">
-            <div><p>01</p><h2>Own your state.</h2><p>The app model holds the data. A view is an owned description, and only update handles messages.</p></div>
-            <div><p>02</p><h2>Keep what didn’t change.</h2><p>Stable keys preserve focus and identity. The software renderer tracks damage instead of repainting every tile.</p></div>
-            <div><p>03</p><h2>Pick the right backend.</h2><p>Desktop, GPU, and headless paths have separate checks. Start with headless tests; verify native behavior on your target OS.</p></div>
+        <section class="dui-highlights" aria-label="Framework highlights">
+            <ul>
+                {highlights.map((item) => <li>{item}</li>)}
+            </ul>
+        </section>
+
+        <section class="dui-band-section" aria-labelledby="dui-principles-title">
+            <header class="dui-section-head">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> 01 / THE MODEL</p>
+                <div class="dui-section-heading">
+                    <h2 id="dui-principles-title">Small ideas,<br />every frame.</h2>
+                    <p>Radish keeps the data flow honest and the rendering path observable, from the first message to the last pixel.</p>
+                </div>
+            </header>
+            <div class="dui-band">
+                {principles.map((item) => (
+                    <article class="dui-band-card">
+                        <p class="dui-band-number">{item.number}</p>
+                        <h3>{item.title}</h3>
+                        <p>{item.copy}</p>
+                    </article>
+                ))}
+            </div>
+            <p class="dui-band-more">
+                <a class="dui-text-link" href={radish('architecture/')}>Explore the architecture <span aria-hidden="true">↗</span></a>
+            </p>
         </section>
 
         <section class="dui-gallery" aria-labelledby="dui-gallery-title">
-            <div>
-                <p class="dui-eyebrow"><span aria-hidden="true"></span> FROM THE FRAMEBUFFER</p>
+            <div class="dui-gallery-copy">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> 02 / THE RENDERER</p>
                 <h2 id="dui-gallery-title">Real controls.<br />Real pixels.</h2>
                 <p>A checkbox, slider, progress bar, and action buttons, captured from the actual widget tree. No simulated JavaScript controls.</p>
-                <a class="dui-text-link" href={base + 'radish/docs/testing/'}>How captures and tests work ↗</a>
+                <a class="dui-text-link" href={radish('docs/testing/')}>How captures and tests work <span aria-hidden="true">↗</span></a>
             </div>
-            <figure><img src={base + 'radish/controls.png'} width="900" height="532" loading="lazy" decoding="async" alt="A rendered Carrot settings panel with a selected checkbox, slider, progress bar, and Apply and Cancel buttons." /><figcaption>Settings controls · Carrot headless capture</figcaption></figure>
+            <figure class="dui-gallery-figure">
+                <div class="dui-gallery-frame">
+                    <img src={radish('controls.png')} width="900" height="532" loading="lazy" decoding="async" alt="A rendered Carrot settings panel with a selected checkbox, slider, progress bar, and Apply and Cancel buttons." />
+                </div>
+                <figcaption>Settings controls · Carrot headless capture</figcaption>
+            </figure>
         </section>
 
-        <section class="dui-screens" aria-labelledby="dui-screens-title">
-            <p class="dui-eyebrow"><span aria-hidden="true"></span> EXAMPLE SCREENSHOTS</p>
-            <h2 id="dui-screens-title">From a form to a connected app.</h2>
-            {captureGroups.map((group) => (
-                <section class="dui-screens-group" aria-labelledby={'gallery-' + group.id}>
-                    <header class="dui-screens-header">
-                        <span aria-hidden="true">{group.label}</span>
-                        <div>
-                            <h3 id={'gallery-' + group.id}>{group.title}</h3>
-                            <p>{group.summary}</p>
+        <section class="dui-screens" id="dui-screens-title" aria-labelledby="dui-screens-heading">
+            <header class="dui-section-head">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> 03 / IN PRACTICE</p>
+                <div class="dui-section-heading">
+                    <h2 id="dui-screens-heading">From a form<br />to a connected app.</h2>
+                    <p>Every image below is a real software capture from a running Carrot program, not a mockup.</p>
+                </div>
+            </header>
+            <div class="dui-screens-grid">
+                {featured.map((capture) => (
+                    <figure id={'capture-' + capture.file} class:list={['dui-shot', { 'dui-shot-wide': capture.wide }]}>
+                        <div class="dui-shot-frame">
+                            <img src={radish(capture.file + '.png')} width="900" height="532" alt={capture.alt} loading="lazy" decoding="async" />
+                            <span class="dui-shot-tag">{capture.tag}</span>
                         </div>
-                    </header>
-                    <div class="dui-screens-grid">
-                        {captures.filter((capture) => capture.group === group.id).map((capture) => (
-                            <figure id={'capture-' + capture.file}>
-                                <img src={base + 'radish/' + capture.file + '.png'} width="900" height="532" alt={capture.alt} loading="lazy" decoding="async" />
-                                <figcaption>
-                                    <a href={guideHref(capture.doc)}>{capture.title} <span aria-hidden="true">↗</span></a>
-                                </figcaption>
-                            </figure>
-                        ))}
-                    </div>
-                </section>
-            ))}
+                        <figcaption>
+                            <a href={guideHref(capture.doc)}>{capture.title} <span aria-hidden="true">↗</span></a>
+                            <p>{capture.desc}</p>
+                        </figcaption>
+                    </figure>
+                ))}
+            </div>
+            <p class="dui-screens-more">
+                <a class="dui-text-link" href={radish('examples/')}>Browse every capture <span aria-hidden="true">↗</span></a>
+            </p>
         </section>
 
         <section class="dui-library" aria-labelledby="dui-guides">
-            <p class="dui-eyebrow"><span aria-hidden="true"></span> THE RADISH HANDBOOK</p>
-            <h2 id="dui-guides">Go from model to window.</h2>
+            <header class="dui-section-head">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> 04 / THE HANDBOOK</p>
+                <div class="dui-section-heading">
+                    <h2 id="dui-guides">Go from model<br />to window.</h2>
+                    <p>Four focused paths through the guide, each built around runnable Carrot programs.</p>
+                </div>
+            </header>
             <div class="dui-guide-grid">
                 {guides.map((guide) => (
                     <a href={base + guide.href + '/'}>
@@ -119,6 +217,18 @@ const guides = [
                         <span aria-hidden="true" class="dui-guide-arrow">↗</span>
                     </a>
                 ))}
+            </div>
+        </section>
+
+        <section class="dui-cta" aria-labelledby="dui-cta-title">
+            <div>
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> START BUILDING</p>
+                <h2 id="dui-cta-title">Put a window on your model.</h2>
+                <p>Start with a typed view and a headless test, then run the same program on the desktop.</p>
+            </div>
+            <div class="dui-cta-actions">
+                <a class="dui-primary" href={radish('docs/')}>Read the guide <span aria-hidden="true">↗</span></a>
+                <a class="dui-secondary" href={radish('architecture/')}>See how it works</a>
             </div>
         </section>
     </div>
