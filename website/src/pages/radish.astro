@@ -3,11 +3,16 @@ import RadishLayout from '../components/RadishLayout.astro';
 const base = import.meta.env.BASE_URL;
 const title = 'Radish';
 const description = 'Radish is the Elm-style, GPU-capable desktop UI framework built in Carrot.';
+const guideHref = (doc: string) => {
+    const [page, anchor] = doc.split('#');
+    return base + 'radish/docs/' + (page ? page + '/' : '') + (anchor ? '#' + anchor : '');
+};
 const captures = [
     { file: 'tasks', group: 'apps', doc: 'testing', title: 'Persisted tasks', alt: 'A Radish task list with one completed task, two unchecked tasks, and an Add task button.' },
     { file: 'form', group: 'apps', doc: 'forms', title: 'Form validation', alt: 'A Radish profile form with the display name Alex, a Ready to save message, and a Save profile button.' },
     { file: 'navigation', group: 'apps', doc: '#navigate-between-screens', title: 'Navigate back to a draft', alt: 'Field Library shows the French Breakfast seed packet after returning from a preview, with the planting note preserved and Preview note focused.' },
     { file: 'browser', group: 'apps', doc: 'testing', title: 'Async file browser', alt: 'A Radish file browser showing notes.txt and todo.txt, loaded on a background task.' },
+    { file: 'find-commands', group: 'controls', doc: 'data#find-a-record-by-name', title: 'Find records and recent commands', alt: 'The Market directory matches STRASSE to Straße on the left. In the open command palette on the right, Open map and Show hours are marked Recent.' },
     { file: 'delivery-date', group: 'controls', doc: 'forms', title: 'Keyboard calendar', alt: 'Radish date dialog for December 2026. Early dates are disabled, and the focused delivery date is outlined.' },
     { file: 'harvest-sync', group: 'projects', doc: 'full-stack', title: 'Harvest Sync · HTTP and SQLite', alt: 'Harvest Sync rendered by Radish after recording three tasks through the local HTTP service and completing one.' },
     { file: 'undo-notice', group: 'controls', doc: 'styling', title: 'Undo without a dialog', alt: 'A market shortlist with two remaining tasks and a Task removed notice offering Undo and Dismiss.' },
@@ -20,7 +25,7 @@ const captures = [
 ];
 const captureGroups = [
     { id: 'apps', label: '01', title: 'Everyday screens', summary: 'Forms, screen history, saved tasks, async loading and charts.' },
-    { id: 'controls', label: '02', title: 'Controls in motion', summary: 'An editable calendar, anchored panels, Undo and 100,000-row reordering.' },
+    { id: 'controls', label: '02', title: 'Controls in motion', summary: 'Find and recent commands, an editable calendar, anchored panels, Undo and virtual reordering.' },
     { id: 'projects', label: '03', title: 'Larger apps and tooling', summary: 'Independent child views, protected drafts, a local inspector and a real service.' },
 ];
 const guides = [
@@ -90,10 +95,10 @@ const guides = [
                     </header>
                     <div class="dui-screens-grid">
                         {captures.filter((capture) => capture.group === group.id).map((capture) => (
-                            <figure>
+                            <figure id={'capture-' + capture.file}>
                                 <img src={base + 'radish/' + capture.file + '.png'} width="900" height="532" alt={capture.alt} loading="lazy" decoding="async" />
                                 <figcaption>
-                                    <a href={base + 'radish/docs/' + (capture.doc.startsWith('#') ? capture.doc : capture.doc + '/')}>{capture.title} <span aria-hidden="true">↗</span></a>
+                                    <a href={guideHref(capture.doc)}>{capture.title} <span aria-hidden="true">↗</span></a>
                                 </figcaption>
                             </figure>
                         ))}

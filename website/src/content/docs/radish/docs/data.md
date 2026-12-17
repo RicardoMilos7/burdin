@@ -50,6 +50,19 @@ not filter the tree, open branches, or load children. A match scrolls into
 view and is announced while focus stays in the field. Enter selects it;
 Escape clears the query without changing the selection.
 
+In the [Market directory screenshot](../../#capture-find-commands), Radish
+matches `STRASSE` with `Straße` without hiding the other records. The frame
+also shows a [palette with recent commands](../styling/#show-recently-used-commands).
+The palette has keyboard focus while it is open, not the Find field.
+
+Reproduce this 900 × 532 software capture from the repository root. It
+uses the real Radish widgets and headless input, not a browser demo or a
+native window:
+
+```sh
+carrot run packages/radish/examples/find_commands.ct -- website/public/radish/find-commands.png
+```
+
 ```carrot
 use radish.{App, Driver, Effect, Element, Key, Modifiers, TreeEntry, TreeEvent, TreeFind, TreeFindEvent, TreeView}
 

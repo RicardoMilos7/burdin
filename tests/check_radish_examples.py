@@ -39,7 +39,7 @@ def main():
     examples = ROOT / "packages" / "radish" / "examples"
     demos = (
         "doctor.ct", "multiple_windows.ct", "commands.ct", "filters.ct", "file_picker.ct",
-        "reorder.ct", "navigation.ct", "dual_search.ct", "inspector.ct",
+        "reorder.ct", "navigation.ct", "dual_search.ct", "find_commands.ct", "inspector.ct",
         "preferences.ct", "unsaved_note.ct", "undo_notice.ct", "search-effects",
     )
     for demo in demos:

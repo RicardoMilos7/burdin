@@ -368,7 +368,10 @@ original order. Pass an empty slice to clear the list.
 
 Record IDs on **success**, not when somebody presses Enter or starts a
 request. For async actions, update the list from the completion message.
-The framework does not write a history file.
+The framework does not write a history file. In the
+[Market directory screenshot](../../#capture-find-commands), Open map
+and Show hours appear above the other results for an empty query. The palette has focus,
+so the visible tree cannot receive keyboard input until the palette closes.
 
 ```carrot
 use radish.{AppCommand, CommandEvent, CommandPalette}
