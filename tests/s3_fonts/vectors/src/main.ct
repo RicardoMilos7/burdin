@@ -39,6 +39,31 @@ priv fn check_mask_budget() {
     assert(cache.get(narrow).coverage.len() == cap)
 }
 
+priv fn joining_form(font: &Font, text: str): u32 {
+    let run = font.shape(text)
+    let mut id: u32 = 0
+    for glyph in run.glyphs {
+        if glyph.advance > 0.0 {
+            assert(id == 0)
+            id = glyph.id
+        }
+    }
+    assert(id != 0 && run.width == font.measure(text))
+    assert(font.carets(text).width == run.width)
+    id
+}
+
+priv fn check_joiners(font: &Font) {
+    // At either edge a ZWJ changes the contextual form of SEEN, even though X9 omits it from visual order.
+    let isolated = joining_form(font, "س")
+    let initial = joining_form(font, "س\u{200d}")
+    let final_form = joining_form(font, "\u{200d}س")
+    let medial = joining_form(font, "\u{200d}س\u{200d}")
+    assert(isolated != initial && isolated != final_form && isolated != medial)
+    assert(initial != final_form && initial != medial && final_form != medial)
+    assert(joining_form(font, "\u{200c}س\u{200c}") == isolated)
+}
+
 priv fn check_native(latin: &Font) {
     // The test face is intentionally tiny. These exercise cmap, hmtx, GPOS kerning and a GSUB ligature.
     assert(latin.is_native())
@@ -70,6 +95,7 @@ priv fn check_native(latin: &Font) {
 
     // RTL glyph order and lam-alef shaping. Clusters must be original UTF-8 bytes.
     let arabic = Font.from_bytes(embed("data/arabic.ttf"), 24.0).unwrap()
+    check_joiners(&arabic)
     let rtl = arabic.shape("سلام")
     assert(rtl.glyphs.len() == 3)
     assert(rtl.glyphs[0].cluster == 6 && rtl.glyphs[1].cluster == 2 && rtl.glyphs[2].cluster == 0)
@@ -119,6 +145,7 @@ priv fn check_family() {
     assert(font.add_fallback("not a font".as_bytes()).is_err())
     font.add_fallback(embed("data/arabic.ttf")).unwrap()
     assert(font.has_glyph('س'))
+    check_joiners(&font)
     let before = font.shape("سلام")
     let mask_before = font.rasterize(before.glyphs[0].id)
     assert(mask_before.width > 0)

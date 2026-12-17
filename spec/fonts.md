@@ -72,6 +72,8 @@ multi-scalar grapheme, a missing nominal mark triggers a whole-grapheme shaping 
 to compose accents before looking for a fallback. If the probe still contains a missing glyph, the first loaded
 face that shapes the complete cluster is used; system families can also try discovering the missing scalar.
 Joiners, variation selectors and directional controls do not independently require glyph coverage.
+A leading join control uses the first script's face, including when that script needs a fallback. This keeps
+the controls required for the initial, medial and final forms of Arabic letters in the same shaping item.
 Common and inherited script characters join an adjacent script when possible. A change of face or strong script
 starts a shaping item. RTL items are visited in reverse order, but each item is always supplied to HarfBuzz as a
 logical UTF-8 slice. Cluster offsets are rebased to the original input. The deterministic face reverses clusters,

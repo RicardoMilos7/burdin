@@ -137,6 +137,12 @@ Face {
             let end = span.start + stops[i + 1]
             let mut chars = text[start..end].chars()
             let scalar = chars.next().unwrap() as u32
+            // A leading join control belongs to the first actual script. Selecting the primary
+            // face for it alone would sever the connection to an Arabic fallback face.
+            if items.is_empty() && (scalar == 0x200C || scalar == 0x200D) && i + 2 < stops.len() {
+                i += 1
+                continue
+            }
             let key = unsafe { carrot_fonts_item(self.handle, scalar, prior) }
             let mut slot = (key & 0xFFFFFFFF) as u32
             // A face covering the base can still lack the accent, vowel sign or next joined
@@ -167,7 +173,8 @@ Face {
                 }
             }
             if !extend {
-                items.push(Item { start: start, end: end, slot: slot, script: script })
+                let item_start = if items.is_empty() { span.start } else { start }
+                items.push(Item { start: item_start, end: end, slot: slot, script: script })
             }
             i += 1
         }

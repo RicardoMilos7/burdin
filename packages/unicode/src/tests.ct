@@ -208,3 +208,20 @@ test "DUCET implicit primaries put assigned siniform and Han before reserved sca
     assert(order.key("\u{2ebf0}") < order.key("\u{378}"))?
     assert(order.key("\u{18d7f}") > order.key("\u{3400}"))?
 }
+
+test "join controls remain available to shapers without reappearing in visual order" {
+    let text = "\u{200d}س\u{200d}"
+    let line = bidi_line(text, Direction.Auto)
+    assert_eq(line.levels[0], 255)?
+    assert_eq(line.levels[2], 255)?
+    assert_eq(line.visual.len(), 1)?
+    assert_eq(line.visual[0], 1)?
+    assert_eq(line.runs.len(), 1)?
+    assert_eq(line.runs[0].start, 0)?
+    assert_eq(line.runs[0].end, text.len())?
+    let mixed = "A\u{202b}\u{200d}س\u{200c}\u{202c}B"
+    let spans = bidi_line(mixed, Direction.Auto)
+    assert_eq(spans.runs.len(), 3)?
+    let middle = spans.runs[1]
+    assert_eq(mixed[middle.start..middle.end], "\u{200d}س\u{200c}")?
+}

@@ -109,7 +109,8 @@ pointer hits and painting agree. A `LayoutCache` also provides `shape_in` and `m
 opposite directions separate even if the UTF-8 bytes are identical.
 
 Source offsets may decrease across an RTL passage. Keep the original text for editing; never reverse the
-string yourself. A system face can discover missing scripts on demand. For repeatable results load your own
+string yourself. Preserve leading and trailing joiners too: a zero-width joiner can change an Arabic
+letter's form without adding a visible character. A system face can discover missing scripts on demand. For repeatable results load your own
 primary font and call `font.add_fallback(bytes)` on the mutable font before handing it to a cache. A face that
 contains a letter may lack its accent. In that case the shaper tries the whole grapheme on another face
 rather than separating the accent from its base. If a fallback face is taller, use the shaped run's ascent

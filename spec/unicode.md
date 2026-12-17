@@ -64,7 +64,9 @@ sequence resolves weak types, bracket pairs (including canonical equivalents, wi
 remaining scalar indices; `offsets` maps logical indices to UTF-8 bytes, including an end sentinel. `base_level`
 is the first paragraph's base. For shaping, use `runs`: each `BidiRun` gives a logical half-open byte range and a
 level; odd levels are RTL. The list is already in visual order. A layout engine must not reverse the scalar order
-inside a run: combining placement (L3) and glyph mirroring (L4) belong to the shaper. For renderers that need
+inside a run: combining placement (L3) and glyph mirroring (L4) belong to the shaper. X9 still omits ZWJ
+and ZWNJ from visual order, but adjacent join controls remain in a shaping slice, including leading and
+trailing controls that change Arabic contextual forms. For renderers that need
 a mirrored code point, `mirrored` applies BidiMirroring.txt, returning its input if no mapping is defined.
 This API does not choose a wrapping width or carry prior paragraph context across independently supplied lines.
 

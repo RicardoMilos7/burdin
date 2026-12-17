@@ -593,6 +593,10 @@ priv fn reorder(nodes: [Node], visible: &mut List<usize>) {
     }
 }
 
+priv fn joining_control(code: u32): bool {
+    code == 0x200C || code == 0x200D
+}
+
 priv fn paragraph(nodes: &mut List<Node>, direction: Direction, output: &mut BidiLine) {
     match_isolates(nodes)
     let base: u8 = match direction {
@@ -614,10 +618,23 @@ priv fn paragraph(nodes: &mut List<Node>, direction: Direction, output: &mut Bid
     let mut logical = List<BidiRun>.new()
     for i in visible.as_slice() {
         let level = nodes[i].level
-        let start = output.offsets[origin + i]
-        let end = output.offsets[origin + i + 1]
+        // X9 removes ZWJ and ZWNJ for reordering, not for contextual shaping. At run edges
+        // retain adjacent controls in exactly one source slice, without swallowing formats
+        // such as explicit embedding delimiters or extending across a paragraph boundary.
+        let mut after = i + 1
+        while after < nodes.len() && joining_control(nodes[after].code) {
+            after += 1
+        }
+        let end = output.offsets[origin + after]
         if logical.is_empty() || logical[logical.len() - 1].level != level {
-            logical.push(BidiRun { start: start, end: end, level: level })
+            let previous = if logical.is_empty() { output.offsets[origin] } else { logical[logical.len() - 1].end }
+            let mut first = i
+            while first > 0
+                && joining_control(nodes[first - 1].code)
+                && output.offsets[origin + first - 1] >= previous {
+                first -= 1
+            }
+            logical.push(BidiRun { start: output.offsets[origin + first], end: end, level: level })
         } else {
             let last = logical.len() - 1
             logical[last].end = end
