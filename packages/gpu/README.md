@@ -56,6 +56,10 @@ The GPU switches bindings in painter's order without another upload or
 submission. Adjacent images from one atlas and intervening solid fills
 share a draw. Slots are checked before the target is cleared.
 
+For partial redraw, `device.draw_region(&target, &batch, textures.as_slice(), background, x, y, w, h)?`
+replaces just that rectangle, even for a transparent background. It also
+clips the entire batch to the rectangle, preserving everything outside it.
+
 ## Go lower level
 
 1. Create a shader with `device.shader(wgsl)`. Double WGSL braces in Carrot

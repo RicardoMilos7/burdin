@@ -128,6 +128,14 @@ draw per run, in order, within one render pass and one submission. If
 `clear` is false, load the target first. The single-texture methods reject
 images assigned to a nonzero slot.
 
+**GPU10b.** `Device.draw_region` replaces a nonempty in-bounds rectangle
+with a straight 0xRRGGBBAA background and composites the ordered batch
+within it. Pixels outside the rectangle are unchanged. The unblended
+replacement draw can erase pixels to fully transparent black and does
+not accumulate translucent backgrounds. Replacement and composition
+share a pass, scissor and submission. Only the replacement runs if the
+batch is empty.
+
 **GPU11.** Native presentation takes handles from the [window](window.md)
 package. Construction is unsafe because external host lifetimes cannot be
 derived from numeric handles. See GB6. Rendering remains offscreen until

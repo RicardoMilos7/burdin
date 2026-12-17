@@ -56,3 +56,17 @@ static const char blit_shader[] =
     "  let hi = pow((c.rgb + 0.055) / 1.055, vec3f(2.4));\n"
     "  return vec4f(select(hi, c.rgb / 12.92, c.rgb <= vec3f(0.04045)), c.a);\n"
     "}\n";
+
+// A scissored, unblended draw replaces old pixels even for alpha zero.
+// Share the viewport's uniform allocation and queue write with the quads.
+static const char replace_shader[] =
+    "struct Data { viewport: vec2f, background: u32, pad: u32 }\n"
+    "@group(0) @binding(0) var<uniform> data: Data;\n"
+    "@vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {\n"
+    "  let xy = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));\n"
+    "  return vec4f(xy[n], 0, 1);\n"
+    "}\n"
+    "@fragment fn fs() -> @location(0) vec4f {\n"
+    "  let c = unpack4x8unorm(data.background).wzyx;\n"
+    "  return vec4f(c.rgb * c.a, c.a);\n"
+    "}\n";

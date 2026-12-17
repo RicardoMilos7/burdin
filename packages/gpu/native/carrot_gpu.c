@@ -135,6 +135,8 @@ typedef struct {
     char lost[ERROR_SIZE];
     Scope *scope;
     WGPURenderPipeline quads;
+    WGPURenderPipeline replace;
+    WGPUBindGroup replacement;
     WGPUSampler nearest;
     WGPUBuffer instances;
     WGPUBuffer viewport;
@@ -186,6 +188,8 @@ static void release_context(Context *ctx) {
         ctx->scope = scope->previous;
         free(scope);
     }
+    if (ctx->replacement) p.BindGroupRelease(ctx->replacement);
+    if (ctx->replace) p.RenderPipelineRelease(ctx->replace);
     if (ctx->viewport) p.BufferRelease(ctx->viewport);
     if (ctx->instances) p.BufferRelease(ctx->instances);
     if (ctx->nearest) p.SamplerRelease(ctx->nearest);
@@ -919,6 +923,36 @@ static WGPURenderPipeline ui_pipeline(Context *ctx, WGPUTextureFormat format, co
     return pipe;
 }
 
+typedef struct { float width, height; uint32_t background, pad; } PaintUniform;
+_Static_assert(sizeof(PaintUniform) == 16, "paint uniform layout");
+
+static int prepare_viewport(Context *ctx) {
+    if (ctx->viewport) return 1;
+    WGPUBuffer viewport = buffer_new(ctx, sizeof(PaintUniform), WGPUBufferUsage_CopyDst | WGPUBufferUsage_Uniform);
+    if (!healthy(ctx) || !viewport) { if (viewport) p.BufferRelease(viewport); return 0; }
+    ctx->viewport = viewport;
+    return 1;
+}
+
+static int prepare_replacement(Context *ctx) {
+    if (ctx->replacement) return 1;
+    if (!ctx->replace) ctx->replace = ui_pipeline(ctx, formats[0], replace_shader, "fs", NULL);
+    if (!ctx->replace) return 0;
+    WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+    entry.binding = 0;
+    entry.buffer = ctx->viewport;
+    entry.size = sizeof(PaintUniform);
+    WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = p.RenderPipelineGetBindGroupLayout(ctx->replace, 0);
+    desc.entryCount = 1;
+    desc.entries = &entry;
+    WGPUBindGroup fresh = p.DeviceCreateBindGroup(ctx->device, &desc);
+    p.BindGroupLayoutRelease(desc.layout);
+    if (!healthy(ctx) || !fresh) { if (fresh) p.BindGroupRelease(fresh); return 0; }
+    ctx->replacement = fresh;
+    return 1;
+}
+
 #define QUAD_BYTES 64u
 static int prepare_quads(Context *ctx, uint64_t bytes) {
     if (bytes > ctx->limits.maxBufferSize) { fail("quad batch exceeds device buffer limit"); return 0; }
@@ -938,9 +972,11 @@ static int prepare_quads(Context *ctx, uint64_t bytes) {
         ctx->quads = ui_pipeline(ctx, formats[0], quad_shader, "fs", &layout);
         if (!ctx->quads) return 0;
     }
-    if (!ctx->nearest) ctx->nearest = sampler_new(ctx, 0);
-    if (!ctx->viewport) ctx->viewport = buffer_new(ctx, 16, WGPUBufferUsage_CopyDst | WGPUBufferUsage_Uniform);
-    if (!healthy(ctx) || !ctx->nearest || !ctx->viewport) return 0;
+    if (!ctx->nearest) {
+        WGPUSampler sampler = sampler_new(ctx, 0);
+        if (!healthy(ctx) || !sampler) { if (sampler) p.SamplerRelease(sampler); return 0; }
+        ctx->nearest = sampler;
+    }
     if (bytes > ctx->capacity) {
         uint64_t n = ctx->capacity ? ctx->capacity : 4096;
         while (n < bytes) n *= 2;
@@ -964,7 +1000,7 @@ static int prepare_paint(Context *ctx, Object *atlas) {
         entries[i].binding = i;
     }
     entries[0].buffer = ctx->viewport;
-    entries[0].size = 16;
+    entries[0].size = sizeof(PaintUniform);
     entries[1].textureView = atlas->view;
     entries[2].sampler = ctx->nearest;
     WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
@@ -1007,14 +1043,21 @@ static AtlasRun run_at(const void *runs, size_t i) {
     return run;
 }
 
-int32_t cgp_draw_runs(void *device, void *target, void *const *atlases, size_t atlas_count,
-                      const void *runs, size_t run_count, const void *instances, size_t count,
-                      uint32_t background, int32_t clear) {
+int32_t cgp_paint(void *device, void *target, void *const *atlases, size_t atlas_count,
+                  const void *runs, size_t run_count, const void *instances, size_t count,
+                  uint32_t background, int32_t clear, const uint32_t *region) {
     Context *ctx = ((Object *)device)->ctx;
     Object *dst = target;
     if (!same_device(ctx, dst)) return 0;
+    if (region && (clear || !region[2] || !region[3] || region[0] > dst->width || region[1] > dst->height ||
+                   region[2] > dst->width - region[0] || region[3] > dst->height - region[1])) {
+        fail("expected nonempty damage rectangle within the render target");
+        return 0;
+    }
+    AtlasRun single = {0, 0};
+    if (!run_count) { runs = &single; run_count = 1; }
     if (dst->flags != 0 || count > UINT32_MAX || count > SIZE_MAX / QUAD_BYTES ||
-        !run_count || run_count > SIZE_MAX / sizeof(AtlasRun)) {
+        run_count > SIZE_MAX / sizeof(AtlasRun)) {
         fail("expected RGBA8 render target and valid quad batch");
         return 0;
     }
@@ -1032,16 +1075,27 @@ int32_t cgp_draw_runs(void *device, void *target, void *const *atlases, size_t a
         previous = run.start;
     }
     size_t bytes = count * QUAD_BYTES;
+    if ((count || region) && !prepare_viewport(ctx)) return 0;
+    if (region && !prepare_replacement(ctx)) return 0;
     if (count) {
         if (!prepare_quads(ctx, bytes)) return 0;
         for (size_t i = 0; i < run_count; ++i)
             if (!prepare_paint(ctx, atlases[run_at(runs, i).slot])) return 0;
-        float viewport[4] = { (float)dst->width, (float)dst->height, 0, 0 };
-        p.QueueWriteBuffer(ctx->queue, ctx->viewport, 0, viewport, sizeof viewport);
         p.QueueWriteBuffer(ctx->queue, ctx->instances, 0, instances, bytes);
+    }
+    if (count || region) {
+        PaintUniform data = { (float)dst->width, (float)dst->height, background, 0 };
+        p.QueueWriteBuffer(ctx->queue, ctx->viewport, 0, &data, sizeof data);
     } else if (!clear) return 1;
     WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
     WGPURenderPassEncoder pass = begin_color(encoder, dst->view, background, clear, NULL);
+    if (region) {
+        // Leave the scissor in force for the quads as well as the replacement.
+        p.RenderPassEncoderSetScissorRect(pass, region[0], region[1], region[2], region[3]);
+        p.RenderPassEncoderSetPipeline(pass, ctx->replace);
+        p.RenderPassEncoderSetBindGroup(pass, 0, ctx->replacement, 0, NULL);
+        p.RenderPassEncoderDraw(pass, 3, 1, 0, 0);
+    }
     if (count) {
         p.RenderPassEncoderSetPipeline(pass, ctx->quads);
         p.RenderPassEncoderSetVertexBuffer(pass, 0, ctx->instances, 0, bytes);
@@ -1060,8 +1114,7 @@ int32_t cgp_draw_runs(void *device, void *target, void *const *atlases, size_t a
 
 int32_t cgp_draw(void *device, void *target, void *atlas, const void *instances, size_t count,
                  uint32_t background, int32_t clear) {
-    AtlasRun single = {0, 0};
-    return cgp_draw_runs(device, target, &atlas, 1, &single, 1, instances, count, background, clear);
+    return cgp_paint(device, target, &atlas, 1, NULL, 0, instances, count, background, clear, NULL);
 }
 
 // Only unsafe constructors pass platform handles. Refuse obviously
