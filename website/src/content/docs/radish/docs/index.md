@@ -40,6 +40,52 @@ wrong key for a reorderable list; use the ID of the model item. Keys preserve
 identity and state, but they do not prevent an updated label or geometry from
 reaching the screen.
 
+## Reuse a child view
+
+An address editor shouldn't need to know whether it's editing a billing or
+shipping address. Let it emit its own `Field` messages. The parent uses
+`Element.map` to wrap them in `Form.Billing` or `Form.Shipping`.
+
+```carrot
+use radish.{Element, Tree, button, column, row, text_input}
+
+enum Field : Clone {
+    Edited(String),
+    Save,
+}
+enum Form : Clone {
+    Billing(Field),
+    Shipping(Field),
+}
+
+fn address(value: str): Element<Field> {
+    column([
+        text_input<Field>(value).on_input(Field.Edited).key("street"),
+        button("Save").on_press(Field.Save).key("save"),
+    ])
+}
+
+fn main() {
+    let mut tree = Tree<Form>.new(480.0, 200.0)
+    tree.rebuild(row([
+            address("Oak Road").map<Form>(Form.Billing).key("billing"),
+            address("New Street").map<Form>(Form.Shipping).key("shipping"),
+        ]))
+    assert(tree.find_key("shipping").is_some())
+}
+```
+
+The parent matches on `Form` and forwards the inner message to the corresponding
+child's update. Use a distinct, stable root key for each instance. Both editors
+can reuse `"street"` and `"save"` inside their own subtrees; moving the two
+roots preserves the focused editor, its selection and its undo history.
+
+Pass a pure message constructor to `map`. Already-stored button and dismissal
+messages are converted immediately. Input, slider and custom callbacks run
+only when triggered; returning `None` still bubbles. Mapping doesn't force a
+lazy child builder. When memoizing a child, change the revision if the routing
+changes, just as you would for a changed label or callback.
+
 ## Open a window
 
 The native counter uses the same view and handles the same messages. Run it
