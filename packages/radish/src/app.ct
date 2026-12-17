@@ -312,10 +312,169 @@ where
     /// Install a description immediately. No reply is delivered until the
     /// regular clock or frame pump runs. Useful for host-initiated work.
     fn submit(&mut self, effect: Effect<M>) {
+        if !effect.operations.is_empty() {
+            let mut work = self.take_work()
+            work.submit(self.tree.now_ms, effect)
+            self.restore_work(work)
+        }
+    }
+
+    // Program's public timers and subscriptions predate WindowSet. Move the
+    // list headers, not their allocations, for a shared scheduling turn.
+    // Idle frames and synchronous messages never enter this path.
+    priv fn take_work(&mut self): EffectQueue<M> {
+        EffectQueue<M> {
+            timers: mem.take(&mut self.timers),
+            subscriptions: mem.take(&mut self.subscriptions),
+            next_token: self.next_token,
+            timer_cursor: self.timer_cursor,
+            source_cursor: self.source_cursor,
+        }
+    }
+
+    priv fn restore_work(&mut self, work: EffectQueue<M>) {
+        self.timers = work.timers
+        self.subscriptions = work.subscriptions
+        self.next_token = work.next_token
+        self.timer_cursor = work.timer_cursor
+        self.source_cursor = work.source_cursor
+    }
+
+    priv fn schedule(&mut self, delay: u64, period: u64, message: M): usize {
+        let mut work = self.take_work()
+        let id = work.schedule(self.tree.now_ms, delay, period, message, Option.None, String.new())
+        self.restore_work(work)
+        id
+    }
+
+    /// Post a one-shot message after the requested interval.
+    fn after(&mut self, milliseconds: u64, message: M): usize {
+        self.schedule(milliseconds, 0, message)
+    }
+
+    /// Schedule a periodic message. Slow frames coalesce missed ticks without changing phase.
+    fn every(&mut self, milliseconds: u64, message: M): usize {
+        let period = if milliseconds == 0 { 1 as u64 } else { milliseconds }
+        self.schedule(period, period, message)
+    }
+
+    /// Subscribe to a stream. Closed streams release their resources during polling.
+    fn listen(&mut self, source: any Source<M>): usize {
+        self.attach(source, false)
+    }
+
+    priv fn attach(&mut self, source: any Source<M>, once: bool): usize {
+        let mut work = self.take_work()
+        let id = work.attach(source, Option.None, once, String.new())
+        self.restore_work(work)
+        id
+    }
+
+    /// Cancel either kind of timer or unsubscribe a task/stream by its live token.
+    fn cancel(&mut self, id: usize): bool {
+        for i in 0..self.timers.len() {
+            if self.timers[i].id == id {
+                let _ = self.timers.remove(i)
+                return true
+            }
+        }
+        for i in 0..self.subscriptions.len() {
+            if self.subscriptions[i].id == id {
+                let _ = self.subscriptions.remove(i)
+                return true
+            }
+        }
+        false
+    }
+
+    /// Time until the next timer or background poll; never exceed the platform's idle budget.
+    fn next_delay_ms(&self, idle_ms: u64): u64 {
+        if self.view_dirty || self.tree.dirty {
+            return 0
+        }
+        let mut delay = idle_ms
+        if !self.subscriptions.is_empty() || self.tree.animations.running() {
+            delay = delay.min(16)
+        }
+        if self.tree.capture_id == 0 && self.tree.hinted_node().is_some() {
+            let elapsed = self.tree.now_ms.saturating_sub(self.tree.hover_since)
+            if elapsed < self.tree.tooltip_delay {
+                delay = delay.min(self.tree.tooltip_delay - elapsed)
+            }
+        }
+        for timer in self.timers {
+            delay = delay.min(timer.due.saturating_sub(self.tree.now_ms))
+        }
+        delay
+    }
+
+    /// Advance the deterministic UI clock by a delta. Called by both the OS loop and tests.
+    fn advance(&mut self, milliseconds: u64) {
+        let now = self.tree.now_ms.saturating_add(milliseconds)
+        let before_tooltip = self.tree.now_ms.saturating_sub(self.tree.hover_since) < self.tree.tooltip_delay
+        self.tree.now_ms = now
+        if before_tooltip && self.tree.tooltip_target().is_some() {
+            self.tree.dirty = true
+        }
+        if self.tree.animations.advance(&mut self.tree.nodes, milliseconds as f64 / 1000.0, self.tree.reduced_motion) {
+            self.tree.position_panels(true)
+            self.tree.dirty = true
+        }
+        if !self.timers.is_empty() {
+            let mut work = self.take_work()
+            let count = work.advance(now, &mut self.model, 64, |owner: &mut A, msg: M| owner.update_effect(msg))
+            self.restore_work(work)
+            self.view_dirty = self.view_dirty || count != 0
+        }
+    }
+
+    /// Process at most budget ready messages. Empty producers never block the UI thread.
+    /// Rotate the starting point after a full budget so busy streams cannot starve peers.
+    fn poll_sources(&mut self, budget: usize) {
+        if budget != 0 && !self.subscriptions.is_empty() {
+            let mut work = self.take_work()
+            let now = self.tree.now_ms
+            let count = work.poll(now, &mut self.model, budget, |owner: &mut A, msg: M| owner.update_effect(msg))
+            self.restore_work(work)
+            self.view_dirty = self.view_dirty || count != 0
+        }
+    }
+}
+
+// One allocation-free idle queue per live window. Timer and task keys,
+// child scopes and fair delivery cursors belong to this queue only.
+struct EffectQueue<M> {
+    priv timers: List<Timer<M>>,
+    priv subscriptions: List<Subscription<M>>,
+    priv next_token: usize,
+    priv timer_cursor: usize,
+    priv source_cursor: usize,
+}
+
+EffectQueue<M> where M: Clone {
+    fn new(): EffectQueue<M> {
+        EffectQueue<M> {
+            timers: List<Timer<M>>.new(),
+            subscriptions: List<Subscription<M>>.new(),
+            next_token: 1,
+            timer_cursor: 0,
+            source_cursor: 0,
+        }
+    }
+
+    fn next_delay_ms(&self, now: u64, idle: u64): u64 {
+        let mut delay = if self.subscriptions.is_empty() { idle } else { idle.min(16) }
+        for timer in self.timers {
+            delay = delay.min(timer.due.saturating_sub(now))
+        }
+        delay
+    }
+
+    fn submit(&mut self, now: u64, effect: Effect<M>) {
         for item in effect.operations.into_iter() {
             match item.action {
                 Operation.Schedule(key, delay, period, message) => {
-                    let _ = self.schedule(delay, period, message, key, item.scope)
+                    let _ = self.schedule(now, delay, period, message, key, item.scope)
                 }
                 Operation.Request(key, launch) => {
                     if key.is_some() {
@@ -377,30 +536,22 @@ where
         }
     }
 
-    priv fn schedule(&mut self, delay: u64, period: u64, message: M, key: Option<String>, scope: String): usize {
+    priv fn schedule(
+        &mut self,
+        now: u64,
+        delay: u64,
+        period: u64,
+        message: M,
+        key: Option<String>,
+        scope: String,
+    ): usize {
         if key.is_some() {
             self.cancel_timer(&key, scope.as_str())
         }
         let id = self.next_token
         self.next_token += 1
-        self.timers.push(Timer<M> { id, key, scope, due: self.tree.now_ms.saturating_add(delay), period, message })
+        self.timers.push(Timer<M> { id, key, scope, due: now.saturating_add(delay), period, message })
         id
-    }
-
-    /// Post a one-shot message after the requested interval.
-    fn after(&mut self, milliseconds: u64, message: M): usize {
-        self.schedule(milliseconds, 0, message, Option.None, String.new())
-    }
-
-    /// Schedule a periodic message. Slow frames coalesce missed ticks without changing phase.
-    fn every(&mut self, milliseconds: u64, message: M): usize {
-        let period = if milliseconds == 0 { 1 as u64 } else { milliseconds }
-        self.schedule(period, period, message, Option.None, String.new())
-    }
-
-    /// Subscribe to a stream. Closed streams release their resources during polling.
-    fn listen(&mut self, source: any Source<M>): usize {
-        self.attach(source, Option.None, false, String.new())
     }
 
     priv fn attach(&mut self, source: any Source<M>, key: Option<String>, once: bool, scope: String): usize {
@@ -410,85 +561,54 @@ where
         id
     }
 
-    /// Cancel either kind of timer or unsubscribe a task/stream by its live token.
-    fn cancel(&mut self, id: usize): bool {
-        for i in 0..self.timers.len() {
-            if self.timers[i].id == id {
-                let _ = self.timers.remove(i)
-                return true
-            }
-        }
-        for i in 0..self.subscriptions.len() {
-            if self.subscriptions[i].id == id {
-                let _ = self.subscriptions.remove(i)
-                return true
-            }
-        }
-        false
-    }
-
-    /// Time until the next timer or background poll; never exceed the platform's idle budget.
-    fn next_delay_ms(&self, idle_ms: u64): u64 {
-        if self.view_dirty || self.tree.dirty {
+    fn advance<A, F: Fn(&mut A, M): Effect<M>>(
+        &mut self,
+        now: u64,
+        model: &mut A,
+        budget: usize,
+        update: F,
+    ): usize {
+        if budget == 0 || self.timers.is_empty() {
             return 0
-        }
-        let mut delay = idle_ms
-        if !self.subscriptions.is_empty() || self.tree.animations.running() {
-            delay = delay.min(16)
-        }
-        if self.tree.capture_id == 0 && self.tree.hinted_node().is_some() {
-            let elapsed = self.tree.now_ms.saturating_sub(self.tree.hover_since)
-            if elapsed < self.tree.tooltip_delay {
-                delay = delay.min(self.tree.tooltip_delay - elapsed)
-            }
-        }
-        for timer in self.timers {
-            delay = delay.min(timer.due.saturating_sub(self.tree.now_ms))
-        }
-        delay
-    }
-
-    /// Advance the deterministic UI clock by a delta. Called by both the OS loop and tests.
-    fn advance(&mut self, milliseconds: u64) {
-        let now = self.tree.now_ms.saturating_add(milliseconds)
-        let before_tooltip = self.tree.now_ms.saturating_sub(self.tree.hover_since) < self.tree.tooltip_delay
-        self.tree.now_ms = now
-        if before_tooltip && self.tree.tooltip_target().is_some() {
-            self.tree.dirty = true
-        }
-        if self.tree.animations.advance(&mut self.tree.nodes, milliseconds as f64 / 1000.0, self.tree.reduced_motion) {
-            self.tree.position_panels(true)
-            self.tree.dirty = true
         }
         // Only tokens live at entry are eligible this turn. A reply can
         // cancel other work or enqueue more work, including zero-delay timers.
         let cutoff = self.next_token
         let start = self.timer_cursor
         self.timer_cursor = 0
-        let left = self.deliver_due(start, cutoff, 64)
+        let mut left = self.deliver_due(start, cutoff, budget, now, model, &update)
         if left > 0 && start > 0 {
-            let _ = self.deliver_due(0, start, left)
+            left = self.deliver_due(0, start, left, now, model, &update)
         }
+        budget - left
     }
 
-    priv fn deliver_due(&mut self, start: usize, end: usize, budget: usize): usize {
+    priv fn deliver_due<A, F: Fn(&mut A, M): Effect<M>>(
+        &mut self,
+        start: usize,
+        end: usize,
+        budget: usize,
+        now: u64,
+        model: &mut A,
+        update: &F,
+    ): usize {
         let mut left = budget
         let mut i: usize = 0
         while i < self.timers.len() && self.timers[i].id < end {
             let id = self.timers[i].id
-            if id < start || self.timers[i].due > self.tree.now_ms {
+            if id < start || self.timers[i].due > now {
                 i += 1
                 continue
             }
             let period = self.timers[i].period
             if period == 0 {
                 let timer = self.timers.remove(i)
-                self.send(timer.message)
+                self.submit(now, update(model, timer.message))
             } else {
                 let message = self.timers[i].message.clone()
-                let next = period - ((self.tree.now_ms - self.timers[i].due) % period)
-                self.timers[i].due = self.tree.now_ms.saturating_add(next)
-                self.send(message)
+                let next = period - ((now - self.timers[i].due) % period)
+                self.timers[i].due = now.saturating_add(next)
+                self.submit(now, update(model, message))
             }
             left -= 1
             if left == 0 {
@@ -504,26 +624,39 @@ where
         left
     }
 
-    /// Process at most budget ready messages. Empty producers never block the UI thread.
-    /// Rotate the starting point after a full budget so busy streams cannot starve peers.
-    fn poll_sources(&mut self, budget: usize) {
+    fn poll<A, F: Fn(&mut A, M): Effect<M>>(
+        &mut self,
+        now: u64,
+        model: &mut A,
+        budget: usize,
+        update: F,
+    ): usize {
         let cutoff = self.next_token
         let mut left = budget
         while left > 0 && !self.subscriptions.is_empty() {
             let before = left
             let start = self.source_cursor
             self.source_cursor = 0
-            left = self.deliver_sources(start, cutoff, left)
+            left = self.deliver_sources(start, cutoff, left, now, model, &update)
             if left > 0 && start > 0 {
-                left = self.deliver_sources(0, start, left)
+                left = self.deliver_sources(0, start, left, now, model, &update)
             }
             if left == before {
                 break
             }
         }
+        budget - left
     }
 
-    priv fn deliver_sources(&mut self, start: usize, end: usize, budget: usize): usize {
+    priv fn deliver_sources<A, F: Fn(&mut A, M): Effect<M>>(
+        &mut self,
+        start: usize,
+        end: usize,
+        budget: usize,
+        now: u64,
+        model: &mut A,
+        update: &F,
+    ): usize {
         let mut left = budget
         let mut i: usize = 0
         while i < self.subscriptions.len() && self.subscriptions[i].id < end {
@@ -539,7 +672,7 @@ where
                     if self.subscriptions[i].once {
                         let _ = self.subscriptions.remove(i)
                     }
-                    self.send(message)
+                    self.submit(now, update(model, message))
                     left -= 1
                     if left == 0 {
                         self.source_cursor = id + 1
@@ -619,7 +752,7 @@ where
     /// Start a command on a task; its single reply is delivered by the next frame poll.
     /// Cancelling suppresses delivery; it does not forcibly interrupt user code.
     fn perform<F: FnOnce(): M + Send>(&mut self, command: F): usize {
-        self.attach(start_command<M, F>(command), Option.None, true, String.new())
+        self.attach(start_command<M, F>(command), true)
     }
 }
 
