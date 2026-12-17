@@ -1,0 +1,132 @@
+# GPU rendering and compute (`gpu`)
+
+Issues #625, #1350. Provider selection, native ABI and driver assumptions are in
+[GPU backends](gpu-backends.md). See the [package guide](../packages/gpu/README.md)
+and [executable example](../packages/gpu/examples/headless.ct).
+
+## Owners and setup
+
+**GPU1.** `use gpu` loads one official package (PKG15–PKG18). The public API does
+not expose WebGPU descriptor types, function pointers, or callback data.
+`Device.open(Backend.Auto)` abbreviates `Instance.new`, `request_adapter` and
+`request_device`. A program may instead enumerate adapters, select the backend,
+request low power, require software, and inspect `Adapter.info()`, `features()`
+and `limits()` before requesting a device. Unavailable requirements are errors,
+not silent downgrades. The device reports the features and limits actually
+enabled. Zero for the requested maximum buffer size selects provider defaults.
+
+**GPU2.** An owning value is not Copy. The last owner of a native resource
+releases it exactly once. A queue, encoder, pass, mapped buffer, image, view,
+sampler, shader, group, layout, pipeline or surface keeps its device alive.
+Objects belonging to distinct devices cannot be used together. `Device.id()`
+and `Texture.id()` are process-local cache keys, not raw handles. Recreating a
+device replays its original selection, feature and limit requests. It replaces
+the old device only on success. Rebuild device-local caches and surfaces after
+a change of identity. Old resources are still independently droppable.
+
+**GPU3.** Failures return `Result<_, GpuError>` with the operation and diagnostic.
+Validation failures include the Carrot call site on tracked operations. Shader
+diagnostics include provider WGSL source positions when available. Nested
+`push_error_scope()` / `pop_error_scope()` pairs collect the first *provider*
+validation error in each scope without suppressing the immediate failure.
+An empty scope yields `None`; popping a nonexistent scope is an error. Local
+preflight checks do not enter a driver error scope. The first device-lost
+callback is sticky; use `lost_message()`, `poll()` and `recreate()` to recover.
+
+## Data movement
+
+**GPU4.** `BufferUsage` combines storage, uniform, vertex, index and indirect
+roles. These roles include copy source and destination. Staging uses either
+`upload()` (map write + copy source) or `readback()` (map read + copy
+destination), never both, and never shader or drawing roles. A nonzero size,
+offsets for queue writes and buffer copies, and their byte counts must be
+multiples of four. Ranges are checked without overflowing offset + size.
+`map_async(&mut self, mode)` waits for exclusive host access. Calling
+`mapped_range()`, `mapped_f32()` or `mapped_u32()` before mapping or after
+unmapping panics. The returned read-only slice borrows the buffer: unmapping,
+writing or dropping the buffer with an outstanding view is E0111 (RF2).
+`write_mapped` checks the mode and byte bounds. A mapped buffer cannot be
+recorded in a copy. A staging buffer referenced by an unsubmitted copy cannot
+be mapped until the commands are submitted or discarded. Drop also unmaps.
+
+**GPU5.** `Device.texture` supports RGBA8 and BGRA8 render targets and
+Depth24Plus or Depth24PlusStencil8 attachments. Width and height must be
+positive and at most the device's maximum 2D dimension. `rgba_texture` and
+`update_rgba` take tightly packed, top-row-first straight RGBA8, four bytes per
+pixel. `Texture.view()` creates an independent whole-texture view. Samplers
+clamp to the edge and use nearest or linear filtering. Buffer/texture copies
+use rows of `Texture.row_pitch()` bytes (width × 4 rounded up to 256). Raw
+texture copies do not change alpha convention. `read_rgba` explicitly waits
+for a staging copy, strips row padding and converts premultiplied targets to
+straight RGBA8. Transparent target pixels read back black. Readback is not
+part of normal presentation.
+
+## Pipelines and commands
+
+**GPU6.** `Device.shader` accepts WGSL. A compute entry defaults to `main`.
+Graphics defaults to `vs` and `fs`. The basic constructors infer group layouts;
+`bind_group_layout` on a pipeline returns a compatible layout. Explicit
+`Binding` entries name slots, types and shader stages. Pipeline layouts order
+groups by index. A group builder retains buffers, texture views and samplers
+until `finish()`, rejects duplicate slots, checks offsets/sizes, and passes
+the complete group to provider validation. Layouts and pipelines are reusable.
+
+**GPU7.** A command encoder is a one-shot owner. Beginning a pass consumes the
+encoder; ending the pass returns it. This prevents recording a second pass or
+a copy while a pass is open. Finishing the encoder consumes it and returns a
+command buffer; `Queue.submit` consumes the command buffer. Submitting does
+not wait for completion. Explicitly call `Queue.on_submitted_work_done()`
+when host synchronization is required. Queue uploads, buffer copies, whole
+color-texture copies and passes are ordered on the device queue.
+
+**GPU8.** A compute pass selects its pipeline and groups before dispatch.
+Dispatch dimensions count workgroups, not shader invocations, and must not
+exceed the selected device limits. A render pass clears or loads a color
+attachment and optionally a matching-sized depth/stencil attachment. Depth
+clears are in [0,1] and stencil clears in [0,255]. The pipeline color and
+depth formats must match the pass. The supported vertex input model is one
+interleaved per-vertex or per-instance stream, or procedural vertices. Vertex
+attributes must fit their stride. Index data is 16- or 32-bit. Draws support
+instancing, first vertex/index, first instance and signed base vertex. Scissor
+and viewport must fit the target. Stencil write/test modes use the pass's
+8-bit stencil reference. Synchronization and shader-specific layout checks
+that depend on the driver remain the caller's responsibility.
+
+## Quad fast path and presentation
+
+**GPU9.** `QuadBatch` records in painter's order. Each nonempty, nontransparent
+quad contributes one initialized 64-byte instance. `clear()` retains storage
+and resets the clip. Clips replace the current rectangle for subsequent items,
+using half-open bounds and pixel centers with a top-left origin. Colors are
+straight 0xRRGGBBAA in the image's numeric color space. Positive radii are
+clamped to half the smaller dimension. Rounded edges use coverage
+`clamp(0.5 - signed_distance, 0, 1)`. Image UV coordinates are normalized
+edges. Nearest atlas samples are multiplied by the tint. The shader emits
+premultiplied color with source-over blending. The render target is RGBA8.
+
+**GPU10.** `draw_batch` clears, then draws a nonempty batch with one instanced
+draw of six procedural vertices. `append_batch` loads existing attachment
+contents. Both require a straight-alpha image, even for an all-solid batch
+(a one-pixel white image suffices). The device reuses its pipeline, sampler,
+viewport uniform and growing instance buffer. The most recent atlas binding
+is cached; updating that texture does not invalidate the binding.
+
+**GPU11.** Native presentation takes handles from the [window](window.md)
+package. Construction is unsafe because external host lifetimes cannot be
+derived from numeric handles. See GB6. Rendering remains offscreen until
+`Surface.present` draws a matching-size target onto the acquired frame. This
+does not transfer pixels to the CPU. Resize uses physical pixels, not logical
+units. A zero width or height suspends presentation. An outdated or lost
+swapchain is reconfigured once before returning an error. A lost *device*
+requires recreation and new resources.
+
+## Verification
+
+Run `python3 tests/check_gpu.py` with the provider configured (GB8). It
+compiles [both borrow conflicts](../tests/gpu/), executes the package and
+documentation tests, then reruns library tests with the provider environment.
+The example checks WGSL matrix multiplication against `math.Matrix` (absolute
+tolerance 1e-5), shared-memory reduction, staging, an 8×8 triangle and a
+textured quad with a clipped overlay. Golden files store one row of eight
+RGBA words per line, one byte of tolerance per channel. All sample centers
+miss the triangle's sloped edge. See [the fixture notes](../tests/gpu/README.md).
