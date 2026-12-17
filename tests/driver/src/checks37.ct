@@ -775,6 +775,11 @@ fn check_cross(_args: &List<String>): i32 {
                 && lonely_err.contains(variable37("CARROT_SYSROOT", absent).as_str()),
             format("no-linker error: {}", lonely_err).as_str(),
         )
+        // #1572: --emit is additive. The object survives a failing link; it does not prevent the attempt.
+        checker.check(
+            lonely_err.contains("`--emit obj` writes an object file but does not skip linking"),
+            format("no-linker error misstates --emit behavior: {}", lonely_err).as_str(),
+        )
         checker.check(
             is_file(format("{}/lonely.o", work_path).as_str()),
             "the object of a build whose link failed was not kept",

@@ -3396,7 +3396,8 @@ fn cross_compiler() -> Result<String, String> {
         .ok_or_else(|| {
             format!(
                 "cannot link for `{triple}`: no cross linker was found; set {specific} (or CARROT_CC) to a clang \
-                 driver, and {} to the target's system root; `--emit obj` stops before the link",
+                 driver, and {} to the target's system root; `--emit obj` writes an object file but does not skip \
+                 linking",
                 platform::variable("CARROT_SYSROOT")
             )
         })
