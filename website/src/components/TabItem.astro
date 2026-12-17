@@ -1,4 +1,8 @@
-<details name="platform">
-	<summary>{Astro.props.label}</summary>
+---
+const { label, os } = Astro.props;
+---
+
+<details name="platform" data-os={os}>
+	<summary>{label}</summary>
 	<slot />
 </details>

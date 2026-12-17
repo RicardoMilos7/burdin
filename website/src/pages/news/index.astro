@@ -1,0 +1,38 @@
+---
+import Layout from '../../components/Layout.astro';
+import { formatDate, getNews, isoDate } from '../../lib/news';
+
+const entries = await getNews();
+const base = import.meta.env.BASE_URL;
+const title = 'News';
+const description = 'Release notes, new packages, and milestones from the Carrot compiler and standard library.';
+---
+
+<Layout news id="news" frontmatter={{ title, description }}>
+	<header class="news-hero">
+		<p class="eyebrow">Updates from the project</p>
+		<h1>News</h1>
+		<p class="lede">{description}</p>
+	</header>
+	{
+		entries.length === 0 ? (
+			<p class="news-empty">No updates yet. Check back soon.</p>
+		) : (
+			<div class="news-grid">
+				{entries.map((entry, index) => (
+					<a class:list={['news-card', { featured: index === 0 }]} href={base + 'news/' + entry.id + '/'}>
+						<div class="news-meta">
+							<time datetime={isoDate(entry.data.date)}>{formatDate(entry.data.date)}</time>
+							{entry.data.author && <span>By {entry.data.author}</span>}
+						</div>
+						<h2>{entry.data.title}</h2>
+						<p>{entry.data.description}</p>
+						<span class="news-more">
+							Read the update <span aria-hidden="true">→</span>
+						</span>
+					</a>
+				))}
+			</div>
+		)
+	}
+</Layout>
