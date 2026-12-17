@@ -580,7 +580,9 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
             let mut bounds = Rect.new(area.x + x, area.y + y, width, height)
             if tree.nodes[child].modal_surface() {
                 let w = width.min(area.width)
-                let h = height.min(area.height)
+                // A narrower modal can wrap its action row after measuring.
+                // Clamp height only after resolving that final width.
+                let h = height_for_width(&tree.nodes, child, w).min(area.height)
                 bounds = Rect.new(area.x + clamp(x, 0.0, area.width - w), area.y + clamp(y, 0.0, area.height - h), w, h)
             }
             place(tree, child, mirror(bounds, area, rtl), child_clip)

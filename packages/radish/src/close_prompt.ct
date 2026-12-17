@@ -1,0 +1,76 @@
+//! A reusable, non-blocking modal for the model-owned desktop close policy.
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use tree.{Align, Element, Justify, Kind, button, column, text, wrap}
+priv use widgets.dialog
+
+/// Localizable labels for a Save / Discard / Cancel prompt. Store these in
+/// the model once, not inside view. Use CloseGuard directly for custom views.
+struct ClosePrompt {
+    question: String,
+    saving: String,
+    failed: String,
+    save: String,
+    discard: String,
+    cancel: String,
+}
+
+ClosePrompt {
+    fn new(): ClosePrompt {
+        ClosePrompt {
+            question: "Save changes?".to_string(),
+            saving: "Saving…".to_string(),
+            failed: "Save failed. Try again.".to_string(),
+            save: "Save".to_string(),
+            discard: "Discard".to_string(),
+            cancel: "Cancel".to_string(),
+        }
+    }
+
+    /// Wrap the underlying view on *every* frame to preserve its identity
+    /// and restore focus after Cancel. Width is the available logical width,
+    /// title is the document name. Cancel is the default, never Discard.
+    fn view<M>(
+        &self,
+        guard: &CloseGuard,
+        content: Element<M>,
+        title: str,
+        width: f64,
+        message: Fn(CloseEvent): M,
+    ): Element<M> {
+        let mut layers = List<Element<M>>.with_capacity(2)
+        layers.push(content)
+        if let Option.Some(ticket) = guard.ticket() {
+            let w = width.min(392.0).max(1.0)
+            let inner = (w - 32.0).max(1.0)
+            let cancel = button(self.cancel.as_str())
+                .on_press(message(CloseEvent.Cancel(ticket)))
+                .key("close-cancel")
+                .autofocus()
+            let pending = guard.phase() == ClosePhase.Saving
+            let actions = if pending {
+                // Cancellation abandons the close, not a running file write.
+                wrap([cancel])
+            } else {
+                let save = button(self.save.as_str()).on_press(message(CloseEvent.Save(ticket))).key("close-save")
+                let discard = button(self.discard.as_str())
+                    .on_press(message(CloseEvent.Discard(ticket)))
+                    .key("close-discard")
+                wrap([cancel, discard, save])
+            }
+            let status = match guard.phase() {
+                ClosePhase.Failed => self.failed.as_str(),
+                ClosePhase.Saving => self.saving.as_str(),
+                _ => self.question.as_str(),
+            }
+            let controls = actions.width(inner).spacing(8.0).justify(Justify.End)
+            let body = column([text<M>(status).live_region(), controls])
+                .width(inner)
+                .spacing(14.0)
+                .align_children(Align.Stretch)
+            let left = ((width - w) / 2.0).max(0.0)
+            let dismiss = message(CloseEvent.Cancel(ticket))
+            layers.push(dialog(title, body, dismiss).width(w).key("close-prompt").at(left, 12.0).scope())
+        }
+        Element<M>.group(Kind.Stack, layers).align_children(Align.Stretch)
+    }
+}

@@ -1,0 +1,81 @@
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use close_prompt.ClosePrompt
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
+priv use retained.Tree
+priv use tree.{Element, button}
+
+priv fn scene(prompt: &ClosePrompt, guard: &CloseGuard, width: f64): Element<CloseEvent> {
+    let content = button("Edit").on_press(CloseEvent.request(1, 1)).key("draft")
+    prompt.view<CloseEvent>(guard, content, "Note", width, |event| event)
+}
+
+test "close prompt traps focus, has safe defaults and restores the original editor" {
+    let prompt = ClosePrompt.new()
+    let mut guard = CloseGuard.new(true)
+    let mut tree = Tree<CloseEvent>.new(400.0, 240.0)
+    tree.rebuild(scene(&prompt, &guard, 400.0))
+    let editor = tree.nodes[tree.find_key("draft").unwrap()].id
+    assert(tree.focus(editor))?
+    let _ = guard.update(CloseEvent.request(1, 1))
+    let current = guard.ticket().unwrap()
+    tree.rebuild(scene(&prompt, &guard, 400.0))
+    assert(check_accessibility(&tree).is_ok())?
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes[0].role, Role.Dialog)?
+    assert_eq(snapshot.nodes[0].name.as_str(), "Note")?
+    assert_eq(snapshot.get(snapshot.focus).unwrap().name.as_str(), "Cancel")?
+    assert(!tree.focus(editor))?
+    let enter = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(enter, CloseEvent.Cancel(current))?
+    let tab = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert(tab.is_none())?
+    let escape = tree.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())).unwrap()
+    assert_eq(escape, CloseEvent.Cancel(current))?
+    let _ = guard.update(escape)
+    tree.rebuild(scene(&prompt, &guard, 400.0))
+    assert_eq(tree.focus_id, editor)?
+    assert_eq(guard.phase(), ClosePhase.Idle)?
+    assert(guard.dirty())?
+}
+
+test "close prompt hides destructive actions while saving and announces a localized failure" {
+    let mut prompt = ClosePrompt.new()
+    prompt.failed = "Error al guardar".to_string()
+    prompt.save = "Guardar".to_string()
+    let mut guard = CloseGuard.new(true)
+    let mut tree = Tree<CloseEvent>.new(214.0, 310.0)
+    let _ = guard.update(CloseEvent.request(1, 1))
+    tree.rebuild(scene(&prompt, &guard, 214.0))
+    let first = guard.ticket().unwrap()
+    let id = tree.nodes[tree.find_key("close-save").unwrap()].id
+    let snapshot = accessibility(&tree)
+    let node = snapshot.get(id).unwrap()
+    assert_eq(node.name.as_str(), "Guardar")?
+    assert_eq(node.clip.width, node.bounds.width)?
+    assert_eq(node.clip.height, node.bounds.height)?
+    let save = access_action(&mut tree, id, AccessAction.Activate).unwrap()
+    assert_eq(guard.update(save), Option.Some(first))?
+    tree.rebuild(scene(&prompt, &guard, 214.0))
+    assert(tree.find_key("close-save").is_none())?
+    assert(tree.find_key("close-discard").is_none())?
+    assert(tree.find_key("close-cancel").is_some())?
+    assert(access_action(&mut tree, id, AccessAction.Activate).is_none())?
+    let _ = guard.update(CloseEvent.Failed(first))
+    tree.rebuild(scene(&prompt, &guard, 214.0))
+    let updated = accessibility(&tree)
+    let mut announced = false
+    for item in updated.nodes {
+        if item.value.as_str() == "Error al guardar" {
+            announced = item.live
+        }
+    }
+    assert(announced)?
+    let i = tree.find_key("close-discard").unwrap()
+    let box = tree.nodes[i].clip
+    let _ = tree.dispatch(Input.Down(box.x + 2.0, box.y + 2.0))
+    let event = tree.dispatch(Input.Up(box.x + 2.0, box.y + 2.0)).unwrap()
+    assert_eq(event, CloseEvent.Discard(guard.ticket().unwrap()))?
+    let _ = guard.update(event)
+    assert_eq(guard.phase(), ClosePhase.Accepted)?
+}
