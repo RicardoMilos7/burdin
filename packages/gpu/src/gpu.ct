@@ -19,6 +19,19 @@ use pipelines.{
     timestamp_period,
 }
 use presentation.Surface
+use render.{
+    BlendMode,
+    Compare,
+    CullMode,
+    IndexFormat,
+    RenderConfig,
+    RenderPass,
+    RenderPipeline,
+    StencilMode,
+    Topology,
+    VertexAttribute,
+    VertexFormat,
+}
 
 /// A provider, validation or device error with the failing operation.
 ///

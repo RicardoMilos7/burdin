@@ -87,4 +87,47 @@ extern "C" {
     priv fn cgp_group(pass: CPtr<CVoid>, index: u32, group: CPtr<CVoid>): i32
     priv fn cgp_dispatch(pass: CPtr<CVoid>, x: u32, y: u32, z: u32): i32
     priv fn cgp_end(pass: CPtr<CVoid>): i32
+    priv fn cgp_render_pipeline(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+    ): CPtr<CVoid>
+    priv fn cgp_render_pass(
+        encoder: CPtr<CVoid>,
+        color: CPtr<CVoid>,
+        depth: CPtr<CVoid>,
+        clear: u32,
+        depth_clear: f32,
+        stencil_clear: u32,
+        load: i32,
+    ): CPtr<CVoid>
+    priv fn cgp_vertex(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, offset: u64, size: u64): i32
+    priv fn cgp_index(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, wide: i32, offset: u64, size: u64): i32
+    priv fn cgp_scissor(pass: CPtr<CVoid>, x: u32, y: u32, width: u32, height: u32): i32
+    priv fn cgp_viewport(
+        pass: CPtr<CVoid>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        near_value: f32,
+        far_value: f32,
+    ): i32
+    priv fn cgp_stencil(pass: CPtr<CVoid>, value: u32): i32
+    priv fn cgp_vertices(
+        pass: CPtr<CVoid>,
+        count: u32,
+        instances: u32,
+        first: u32,
+        first_instance: u32,
+        base: i32,
+        indexed: i32,
+    ): i32
 }

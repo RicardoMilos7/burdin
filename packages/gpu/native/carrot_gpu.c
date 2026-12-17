@@ -153,7 +153,7 @@ typedef struct Object {
     struct Object *parent;
     uint64_t size, usage, id;
     uint32_t width, height, flags;
-    WGPUTextureFormat format;
+    WGPUTextureFormat format, depth_format;
     WGPURenderPipeline blit;
     WGPUBindGroup source;
     uint64_t source_id;
@@ -1413,7 +1413,14 @@ int32_t cgp_pipeline(void *pass, void *pipeline) {
     Object *record = pass, *pipe = pipeline;
     if (!same_device(record->ctx, pipe)) return 0;
     if (record->kind == COMPUTE_PASS) p.ComputePassEncoderSetPipeline(record->raw, pipe->raw);
-    else p.RenderPassEncoderSetPipeline(record->raw, pipe->raw);
+    else {
+        if (record->format != pipe->format || record->depth_format != pipe->depth_format) {
+            fail("pipeline color or depth format does not match the render pass");
+            return 0;
+        }
+        p.RenderPassEncoderSetPipeline(record->raw, pipe->raw);
+        record->flags = (record->flags & ~4u) | pipe->flags;
+    }
     record->flags |= 1;
     return healthy(record->ctx);
 }
@@ -1437,5 +1444,193 @@ int32_t cgp_end(void *pass) {
     Object *record = pass;
     if (record->kind == COMPUTE_PASS) p.ComputePassEncoderEnd(record->raw);
     else p.RenderPassEncoderEnd(record->raw);
+    return healthy(record->ctx);
+}
+
+// Render pipeline descriptors. The Carrot layer packs enums into a private
+// repr(C) record rather than exposing the ABI-dependent WebGPU structs.
+typedef struct {
+    uint32_t color, depth, write, compare, stencil, blend, topology, cull, step, strip;
+    uint64_t stride;
+} RenderOptions;
+typedef struct { uint32_t location, format; uint64_t offset; } VertexAttribute;
+_Static_assert(sizeof(RenderOptions) == 48, "RenderOptions layout");
+_Static_assert(sizeof(VertexAttribute) == 16, "VertexAttribute layout");
+
+void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const uint8_t *vertex,
+                          size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                          const void *options, const void *attributes, size_t count) {
+    Context *ctx = ((Object *)device)->ctx;
+    Object *module = shader_handle;
+    if (!same_device(ctx, module) || (layout && !same_device(ctx, layout))) return NULL;
+    RenderOptions opt;
+    memcpy(&opt, options, sizeof opt);
+    static const WGPUVertexFormat vertex_formats[] = {
+        WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3,
+        WGPUVertexFormat_Float32x4, WGPUVertexFormat_Unorm8x4, WGPUVertexFormat_Uint32, WGPUVertexFormat_Sint32
+    };
+    static const uint32_t widths[] = {4, 8, 12, 16, 4, 4, 4};
+    if (count > ctx->limits.maxVertexAttributes || opt.stride > ctx->limits.maxVertexBufferArrayStride ||
+        opt.stride % 4 || (count && !opt.stride)) return fail("invalid vertex stride or attribute count");
+    if (opt.color > 2 || (opt.depth && opt.depth != 3 && opt.depth != 4) || (opt.stencil && opt.depth != 4))
+        return fail("expected color format, and Depth24PlusStencil8 when stencil is enabled");
+    if (opt.strip && opt.topology != WGPUPrimitiveTopology_LineStrip && opt.topology != WGPUPrimitiveTopology_TriangleStrip)
+        return fail("strip index format requires a strip topology");
+    WGPUVertexAttribute *attrs = count ? calloc(count, sizeof *attrs) : NULL;
+    if (count && !attrs) return fail("out of memory allocating vertex layout");
+    for (size_t i = 0; i < count; ++i) {
+        VertexAttribute a;
+        memcpy(&a, (const uint8_t *)attributes + i * sizeof a, sizeof a);
+        if (a.format >= COUNT(vertex_formats) || a.offset % 4 || a.offset >= opt.stride ||
+            widths[a.format] > opt.stride - a.offset || a.location >= ctx->limits.maxVertexAttributes) {
+            free(attrs); return fail("vertex attribute outside stride or device limits");
+        }
+        attrs[i] = WGPU_VERTEX_ATTRIBUTE_INIT;
+        attrs[i].format = vertex_formats[a.format];
+        attrs[i].offset = a.offset;
+        attrs[i].shaderLocation = a.location;
+    }
+    WGPUVertexBufferLayout vbo = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+    vbo.stepMode = opt.step ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex;
+    vbo.arrayStride = opt.stride;
+    vbo.attributeCount = count;
+    vbo.attributes = attrs;
+    WGPUBlendState blend = source_over();
+    if (opt.blend == 2) blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+    color.format = formats[opt.color];
+    if (opt.blend) color.blend = &blend;
+    WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+    fs.module = module->raw;
+    fs.entryPoint = str_view((const char *)fragment, fragment_len);
+    fs.targetCount = 1;
+    fs.targets = &color;
+    WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    desc.vertex.module = module->raw;
+    desc.vertex.entryPoint = str_view((const char *)vertex, vertex_len);
+    desc.vertex.bufferCount = count ? 1 : 0;
+    desc.vertex.buffers = count ? &vbo : NULL;
+    desc.fragment = &fs;
+    desc.primitive.topology = (WGPUPrimitiveTopology)opt.topology;
+    desc.primitive.cullMode = (WGPUCullMode)opt.cull;
+    desc.primitive.stripIndexFormat = (WGPUIndexFormat)opt.strip;
+    if (layout) desc.layout = cgp_raw(layout);
+    WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+    if (opt.depth) {
+        depth.format = formats[opt.depth];
+        depth.depthWriteEnabled = opt.write ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+        depth.depthCompare = (WGPUCompareFunction)opt.compare;
+        if (opt.stencil == 1) {
+            depth.stencilFront.compare = WGPUCompareFunction_Always;
+            depth.stencilFront.passOp = WGPUStencilOperation_Replace;
+        } else if (opt.stencil == 2) {
+            depth.stencilFront.compare = WGPUCompareFunction_Equal;
+            depth.stencilWriteMask = 0;
+        }
+        depth.stencilBack = depth.stencilFront;
+        desc.depthStencil = &depth;
+    }
+    WGPURenderPipeline pipeline = p.DeviceCreateRenderPipeline(ctx->device, &desc);
+    free(attrs);
+    Object *obj = wrap(ctx, RENDER_PIPE, pipeline);
+    if (obj) {
+        obj->format = color.format;
+        obj->depth_format = opt.depth ? depth.format : WGPUTextureFormat_Undefined;
+        obj->flags = count ? 4 : 0;
+    }
+    return obj;
+}
+
+void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
+                      float depth_clear, uint32_t stencil_clear, int32_t load) {
+    Object *cmd = encoder, *dst = color, *z = depth;
+    if (!same_device(cmd->ctx, dst) || (z && !same_device(cmd->ctx, z))) return NULL;
+    if (!(dst->usage & WGPUTextureUsage_RenderAttachment) || dst->flags >= 3)
+        return fail("expected a renderable color attachment");
+    WGPURenderPassDepthStencilAttachment ds = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    if (z) {
+        if (z->flags < 3 || z->width != dst->width || z->height != dst->height ||
+            !(depth_clear >= 0.0f && depth_clear <= 1.0f) || stencil_clear > 255)
+            return fail("invalid depth attachment dimensions, format or clear value");
+        ds.view = z->view;
+        ds.depthLoadOp = load ? WGPULoadOp_Load : WGPULoadOp_Clear;
+        ds.depthStoreOp = WGPUStoreOp_Store;
+        ds.depthClearValue = depth_clear;
+        if (z->flags == 4) {
+            ds.stencilLoadOp = ds.depthLoadOp;
+            ds.stencilStoreOp = WGPUStoreOp_Store;
+            ds.stencilClearValue = stencil_clear;
+        }
+    }
+    Object *pass = wrap(cmd->ctx, RENDER_PASS, begin_color(cmd->raw, dst->view, clear, !load, z ? &ds : NULL));
+    if (pass) {
+        pass->parent = retain(cmd);
+        pass->width = dst->width;
+        pass->height = dst->height;
+        pass->format = dst->format;
+        pass->depth_format = z ? z->format : WGPUTextureFormat_Undefined;
+    }
+    return pass;
+}
+int32_t cgp_vertex(void *pass, void *buffer, uint64_t offset, uint64_t size) {
+    Object *record = pass, *obj = buffer;
+    if (!same_device(record->ctx, obj)) return 0;
+    if (!(obj->usage & WGPUBufferUsage_Vertex) || offset >= obj->size || !range_ok(obj, offset, size) ||
+        ((offset | size) % 4)) { fail("expected nonempty aligned vertex buffer range"); return 0; }
+    p.RenderPassEncoderSetVertexBuffer(record->raw, 0, obj->raw, offset, size ? size : obj->size - offset);
+    record->flags |= 2;
+    return healthy(record->ctx);
+}
+int32_t cgp_index(void *pass, void *buffer, int32_t wide, uint64_t offset, uint64_t size) {
+    Object *record = pass, *obj = buffer;
+    uint32_t stride = wide ? 4 : 2;
+    if (!same_device(record->ctx, obj)) return 0;
+    if (!(obj->usage & WGPUBufferUsage_Index) || offset >= obj->size || !range_ok(obj, offset, size) ||
+        ((offset | size) % stride)) { fail("expected nonempty aligned index buffer range"); return 0; }
+    if (!size) size = obj->size - offset;
+    p.RenderPassEncoderSetIndexBuffer(record->raw, obj->raw,
+                                      wide ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, offset, size);
+    record->size = size / stride;
+    return healthy(record->ctx);
+}
+int32_t cgp_scissor(void *pass, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+    Object *record = pass;
+    if (x > record->width || y > record->height || width > record->width - x || height > record->height - y) {
+        fail("scissor extends outside the color attachment"); return 0;
+    }
+    p.RenderPassEncoderSetScissorRect(record->raw, x, y, width, height);
+    return healthy(record->ctx);
+}
+int32_t cgp_viewport(void *pass, float x, float y, float width, float height, float near_value, float far_value) {
+    Object *record = pass;
+    if (!(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= record->width && y + height <= record->height &&
+          near_value >= 0 && near_value <= 1 && far_value >= 0 && far_value <= 1)) {
+        fail("invalid viewport bounds or depth range"); return 0;
+    }
+    p.RenderPassEncoderSetViewport(record->raw, x, y, width, height, near_value, far_value);
+    return healthy(record->ctx);
+}
+int32_t cgp_stencil(void *pass, uint32_t value) {
+    Object *record = pass;
+    if (value > 255 || record->depth_format != WGPUTextureFormat_Depth24PlusStencil8) {
+        fail("stencil reference requires an 8-bit stencil attachment and value"); return 0;
+    }
+    p.RenderPassEncoderSetStencilReference(record->raw, value);
+    return healthy(record->ctx);
+}
+int32_t cgp_vertices(void *pass, uint32_t count, uint32_t instances, uint32_t first,
+                     uint32_t first_instance, int32_t base, int32_t indexed) {
+    Object *record = pass;
+    if (!(record->flags & 1)) { fail("set a render pipeline before drawing"); return 0; }
+    if ((record->flags & 4) && !(record->flags & 2)) { fail("missing vertex buffer"); return 0; }
+    if (first > UINT32_MAX - count || first_instance > UINT32_MAX - instances) {
+        fail("draw range overflows u32"); return 0;
+    }
+    if (indexed) {
+        if (!record->size || (uint64_t)first + count > record->size) {
+            fail("missing or too small index buffer"); return 0;
+        }
+        p.RenderPassEncoderDrawIndexed(record->raw, count, instances, first, base, first_instance);
+    } else p.RenderPassEncoderDraw(record->raw, count, instances, first, first_instance);
     return healthy(record->ctx);
 }
