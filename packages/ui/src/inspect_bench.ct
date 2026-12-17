@@ -1,0 +1,34 @@
+priv use render_cpu.Software
+priv use render_list.DisplayList
+
+priv fn tiles(cursor: i32): DisplayList {
+    let mut list = DisplayList.new(640, 480, 0x182439ff)
+    for y in 0..15 {
+        for x in 0..20 {
+            let at = y * 20 + x
+            let color: u32 = if at == cursor { 0x7cc4ffff } else { 0x374963ff }
+            list.rect((x * 32 + 3) as f64, (y * 32 + 3) as f64, 26.0, 26.0, 3.0, color)
+        }
+    }
+    list
+}
+
+bench "software_300_tiles_then_16_idle_frames" {
+    let mut renderer = Software.new()
+    renderer.paint(tiles(1))
+    for _ in 0..16 {
+        renderer.paint(tiles(1))
+        assert_eq(renderer.stats.drawn, 0)
+    }
+    black_box(renderer.stats)
+}
+
+bench "software_300_tiles_then_16_local_edits" {
+    let mut renderer = Software.new()
+    renderer.paint(tiles(1))
+    for i in 1..17 {
+        renderer.paint(tiles(i + 1))
+        assert(renderer.stats.drawn <= 3)
+    }
+    black_box(renderer.stats)
+}

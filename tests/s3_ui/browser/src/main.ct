@@ -1,0 +1,72 @@
+//@ run
+//> browser=2 first=notes.txt
+use std.fs
+use std.task
+
+use tempfile.TempDir
+use ui.{App, Element, Kind, Program, text}
+
+enum Msg : Clone {
+    Files(List<String>),
+    Failed(String),
+}
+
+struct Browser {
+    files: List<String>,
+    status: String,
+    pending: bool,
+}
+
+Browser : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let mut rows = List<Element<Msg>>.new()
+        rows.push(text<Msg>(self.status.as_str()).key("status"))
+        for file in self.files {
+            let row = text<Msg>(file.as_str())
+            rows.push(row.key(file.as_str()))
+        }
+        Element<Msg>.group(Kind.Column, rows).spacing(4.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        self.pending = false
+        match message {
+            Msg.Files(files) => {
+                self.files = files
+                self.status = String.from("Loaded")
+            }
+            Msg.Failed(reason) => { self.status = reason }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let dir = TempDir.new()?
+    fs.write(dir.join("notes.txt").as_str(), "a".as_bytes())?
+    fs.write(dir.join("todo.txt").as_str(), "b".as_bytes())?
+    let root = dir.path().to_string()
+    let mut app = Program<Browser, Msg>.new(
+        Browser {
+            files: List<String>.new(),
+            status: String.from("Loading"),
+            pending: true,
+        },
+        320.0,
+        180.0,
+    )
+    let _ = app.perform(|| match fs.read_dir(root.as_str()) {
+        Result.Ok(mut names) => {
+            names.sort()
+            Msg.Files(names)
+        }
+        Result.Err(e) => Msg.Failed(format("{}", e)),
+    })
+    let start = Instant.now()
+    while app.model.pending && start.elapsed().as_secs() < 5 {
+        let _ = app.frame()
+        task.yield()
+    }
+    assert_eq(app.model.status.as_str(), "Loaded")
+    println("browser={app.model.files.len()} first={app.model.files[0]}")
+    Result.Ok(())
+}
