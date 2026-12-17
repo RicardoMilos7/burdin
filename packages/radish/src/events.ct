@@ -51,6 +51,7 @@ enum Input : Clone, Debug {
     Leave,
     Drag(f64, f64),
     DoubleClick(f64, f64),
+    ContextMenu(f64, f64),
     Activate,
 }
 
@@ -135,17 +136,18 @@ Pointer {
 Tree<M> {
     /// Hit test from front to back. Returns the current array index, not the stable ID.
     fn hit_test(&self, x: f64, y: f64): Option<usize> {
-        let mut i = self.nodes.len()
-        while i > 0 {
+        if self.nodes.is_empty() {
+            return Option.None
+        }
+        let modal = self.modal()
+        let mut i = self.nodes[modal].end
+        while i > modal {
             i -= 1
             if self.nodes[i].clip.contains(x, y) {
                 if self.enabled_at(i) {
                     return Option.Some(i)
                 }
                 return Option.None
-            }
-            if self.nodes[i].element.kind == Kind.Dialog {
-                break
             }
         }
         Option.None
@@ -166,10 +168,14 @@ Tree<M> {
     }
 
     priv fn modal(&self): usize {
+        self.modal_index
+    }
+
+    priv fn find_modal(&self): usize {
         let mut i = self.nodes.len()
         while i > 0 {
             i -= 1
-            if self.nodes[i].element.kind == Kind.Dialog && self.nodes[i].element.enabled {
+            if self.nodes[i].modal_surface() && self.enabled_at(i) {
                 return i
             }
         }
@@ -330,6 +336,7 @@ Tree<M> {
             }
         }
         self.hover_id = id
+        self.hover_since = self.now_ms
         if let Option.Some(i) = target {
             self.nodes[i].hovered = true
             if let Option.Some(message) = self.route(i, &Input.Enter) {
@@ -363,9 +370,19 @@ Tree<M> {
         Option.None
     }
 
-    priv fn slide(&self, index: usize, x: f64): Option<M> {
+    priv fn slide(&self, index: usize, x: f64, y: f64): Option<M> {
         let bounds = self.nodes[index].bounds
-        let value = (x - bounds.x) / bounds.width.max(1.0)
+        let element = &self.nodes[index].element
+        let pad = element.inset
+        let half_gap = if element.kind == Kind.Split { element.gap / 2.0 } else { 0.0 }
+        let inset = pad + half_gap
+        let mut value = (x - bounds.x - inset) / (bounds.width - 2.0 * inset).max(1.0)
+        if element.rtl {
+            value = 1.0 - value
+        }
+        if element.kind == Kind.Split && element.split_vertical {
+            value = (y - bounds.y - inset) / (bounds.height - 2.0 * inset).max(1.0)
+        }
         self.change_value(index, value)
     }
 
@@ -384,7 +401,7 @@ Tree<M> {
                 }
             }
             if self.nodes[i].element.kind == Kind.Slider || self.nodes[i].element.kind == Kind.Split {
-                return self.slide(i, x)
+                return self.slide(i, x, y)
             }
             return self.route(i, event)
         }
@@ -423,7 +440,7 @@ Tree<M> {
                 return message
             }
             if self.nodes[i].element.kind == Kind.Slider || self.nodes[i].element.kind == Kind.Split {
-                return self.slide(i, x)
+                return self.slide(i, x, y)
             }
         } else {
             self.blur_focus()
@@ -517,6 +534,9 @@ Tree<M> where M: Clone {
             return Option.None
         }
         let modal = self.modal()
+        if key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some() {
+            return self.nodes[modal].element.dismiss_message.clone()
+        }
         for i in modal..self.nodes[modal].end {
             if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
                 if key == target && mods == required && self.enabled_at(i) {
@@ -577,9 +597,23 @@ Tree<M> where M: Clone {
     fn dispatch(&mut self, input: Input): Option<M> {
         match input.clone() {
             Input.Move(x, y) => self.handle_move(x, y, &input),
-            Input.Down(x, y) => self.handle_down(x, y, &input),
+            Input.Down(x, y) => {
+                if !self.nodes.is_empty() {
+                    let modal = self.modal()
+                    if self.nodes[modal].modal_surface() && !self.nodes[modal].clip.contains(x, y) {
+                        return self.nodes[modal].element.dismiss_message.clone()
+                    }
+                }
+                self.handle_down(x, y, &input)
+            }
             Input.Up(x, y) => self.handle_up(x, y, &input),
             Input.Scroll(x, y, dx, dy) => self.handle_wheel(x, y, dx, dy, &input),
+            Input.ContextMenu(x, y) => {
+                if let Option.Some(i) = self.hit_test(x, y) {
+                    return self.route(i, &input)
+                }
+                Option.None
+            }
             Input.KeyDown(key, mods) => self.handle_key(key, mods, &input),
             Input.Blur => {
                 self.release()

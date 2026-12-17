@@ -155,6 +155,12 @@ where
         if !self.subscriptions.is_empty() || self.tree.animations.running() {
             delay = delay.min(16)
         }
+        if self.tree.capture_id == 0 && self.tree.hinted_node().is_some() {
+            let elapsed = self.tree.now_ms.saturating_sub(self.tree.hover_since)
+            if elapsed < self.tree.tooltip_delay {
+                delay = delay.min(self.tree.tooltip_delay - elapsed)
+            }
+        }
         for timer in self.timers {
             delay = delay.min(timer.due.saturating_sub(self.tree.now_ms))
         }
@@ -164,7 +170,11 @@ where
     /// Advance the deterministic UI clock by a delta. Called by both the OS loop and tests.
     fn advance(&mut self, milliseconds: u64) {
         let now = self.tree.now_ms.saturating_add(milliseconds)
+        let before_tooltip = self.tree.now_ms.saturating_sub(self.tree.hover_since) < self.tree.tooltip_delay
         self.tree.now_ms = now
+        if before_tooltip && self.tree.tooltip_target().is_some() {
+            self.tree.dirty = true
+        }
         if self.tree.animations.advance(&mut self.tree.nodes, milliseconds as f64 / 1000.0, self.tree.reduced_motion) {
             self.tree.dirty = true
         }

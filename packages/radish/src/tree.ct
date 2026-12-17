@@ -5,6 +5,7 @@ priv use events.{Input, Key, Modifiers}
 //! Declarative view values. The retained tree takes ownership of all labels and messages.
 priv use render_list.DisplayList
 priv use render_style.Style
+priv use widgets.{Fit, Span}
 
 /// The semantic kind also participates in identity. Replacing a button with a label resets its state.
 ///
@@ -210,6 +211,12 @@ struct Element<M> {
     value: f64,
     style: Style,
     motion: Motion,
+    fit_mode: Fit,
+    spans: List<Span>,
+    border_width: f64,
+    border_color: u32,
+    split_vertical: bool,
+    dismiss_message: Option<M>,
     children: List<Element<M>>,
     message: Option<M>,
     limits: Limits,
@@ -233,6 +240,7 @@ struct Element<M> {
     input_handler: Option<Fn(String): M>,
     accelerator: Option<(Key, Modifiers)>,
     focus_scope: bool,
+    focus_on_mount: bool,
 }
 
 Element<M> {
@@ -275,6 +283,12 @@ Element<M> {
             value: 0.0,
             style: Style.new(),
             motion: Motion.None,
+            fit_mode: Fit.Fill,
+            spans: List<Span>.new(),
+            border_width: 0.0,
+            border_color: 0,
+            split_vertical: false,
+            dismiss_message: Option.None,
             children: List<Element<M>>.new(),
             message: Option.None,
             limits: Limits.new(0.0, 0.0, 1.0e12, 1.0e12),
@@ -298,6 +312,7 @@ Element<M> {
             input_handler: Option.None,
             accelerator: Option.None,
             focus_scope: kind == Kind.Dialog,
+            focus_on_mount: false,
         }
     }
 
@@ -389,7 +404,7 @@ Element<M> {
     /// ```
     fn padding(self, amount: f64): Element<M> {
         let mut out = self
-        out.inset = amount.max(0.0)
+        out.inset = amount.max(0.0) + out.border_width
         out
     }
 

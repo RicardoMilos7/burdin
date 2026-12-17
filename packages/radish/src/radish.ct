@@ -75,3 +75,5 @@ use tree.{
     toggle,
     wrap,
 }
+
+use widgets.{Choice, Fit, Span, Tab, choice, context_menu, dialog, menu, radio_group, rich_text, split, tab, tabs}

@@ -37,6 +37,7 @@ struct Node<M> {
     hovered: bool,
     pressed: bool,
     focused: bool,
+    return_focus: usize,
     scroll_x: f64,
     scroll_y: f64,
     natural_width: f64,
@@ -61,6 +62,7 @@ Node<M> {
             hovered: false,
             pressed: false,
             focused: false,
+            return_focus: 0,
             scroll_x: 0.0,
             scroll_y: 0.0,
             natural_width: 0.0,
@@ -74,6 +76,7 @@ Node<M> {
     priv fn carry(&mut self, before: &Node<M>) {
         self.bounds = before.bounds
         self.clip = before.clip
+        self.return_focus = before.return_focus
         self.hovered = before.hovered && self.element.enabled
         self.pressed = before.pressed && self.element.enabled
         self.focused = before.focused && self.element.enabled && self.element.focusable
@@ -108,6 +111,8 @@ priv fn same_measure<M>(a: &Element<M>, b: &Element<M>): bool {
         && a.justify_items == b.justify_items
         && a.align_items == b.align_items
         && a.rtl == b.rtl
+        && a.split_vertical == b.split_vertical
+        && (a.kind != Kind.Split || a.value == b.value)
         && a.style.font_size == b.style.font_size
         && a.limits.min_width == b.limits.min_width
         && a.limits.min_height == b.limits.min_height
@@ -132,6 +137,9 @@ struct Tree<M> {
     reduced_motion: bool,
     next_id: usize,
     focus_id: usize,
+    modal_index: usize,
+    hover_since: u64,
+    tooltip_delay: u64,
     hover_id: usize,
     capture_id: usize,
     pointer: Pointer,
@@ -181,6 +189,9 @@ Tree<M> {
             reduced_motion: false,
             next_id: 1,
             focus_id: 0,
+            modal_index: 0,
+            hover_since: 0,
+            tooltip_delay: 500,
             hover_id: 0,
             capture_id: 0,
             pointer: Pointer.new(),
@@ -232,6 +243,14 @@ Tree<M> {
         }
         self.animations.restore(&mut self.nodes)
         let count = self.nodes.len()
+        let previous_focus = self.focus_id
+        let first_new_id = self.next_id
+        let mut previous_modal: usize = 0
+        let mut restore_focus: usize = 0
+        if count > 0 && self.nodes[self.modal_index].modal_surface() {
+            previous_modal = self.nodes[self.modal_index].id
+            restore_focus = self.nodes[self.modal_index].return_focus
+        }
         let mut old = mem.replace(&mut self.nodes, List<Node<M>>.with_capacity(count))
         self.changes.clear()
         self.memo_hits = 0
@@ -246,8 +265,23 @@ Tree<M> {
         self.focus_id = 0
         self.hover_id = 0
         self.capture_id = 0
+        self.modal_index = self.find_modal()
         let modal = self.modal()
+        let active = self.nodes[modal].modal_surface()
+        if active && self.nodes[modal].id >= first_new_id {
+            self.nodes[modal].return_focus = previous_focus
+        }
+        let mut requested: usize = 0
         for i in 0..self.nodes.len() {
+            if requested == 0
+                && self.nodes[i].element.focus_on_mount
+                && self.nodes[i].id >= first_new_id
+                && self.nodes[i].element.focusable
+                && i >= modal
+                && i < self.nodes[modal].end
+                && self.enabled_at(i) {
+                requested = self.nodes[i].id
+            }
             if self.nodes[i].focused || self.nodes[i].hovered || self.nodes[i].pressed {
                 if !self.enabled_at(i) || i < modal || i >= self.nodes[modal].end {
                     self.nodes[i].focused = false
@@ -267,6 +301,14 @@ Tree<M> {
         }
         self.dirty = true
         self.layout()
+        if requested != 0 {
+            let _ = self.focus(requested)
+        } else if previous_modal != 0 && !self.index_of(previous_modal).is_some() && restore_focus != 0 {
+            let _ = self.focus(restore_focus)
+        }
+        if active && self.focus_id == 0 {
+            let _ = self.focus_in(modal, false)
+        }
         true
     }
 
