@@ -4,6 +4,7 @@ for (const stage of document.querySelectorAll<HTMLElement>('[data-desktop-ui]'))
 
     function setTheme(night: boolean, save = false) {
         stage.dataset.style = night ? 'night' : 'day';
+        document.documentElement.dataset.theme = night ? 'dark' : 'light';
         stage.closest('main')?.toggleAttribute('data-ui-night', night);
         theme?.setAttribute('aria-pressed', String(night));
         if (label) label.textContent = night ? 'Switch to Day' : 'Switch to Night';

@@ -35,7 +35,7 @@ const stage = {
     closest: () => main,
     querySelector: (selector) => selector === '[data-ui-theme]' ? theme : label,
 };
-globalThis.document = { querySelectorAll: () => [stage] };
+globalThis.document = { documentElement: { dataset: {} }, querySelectorAll: () => [stage] };
 const saved = new Map();
 Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -48,11 +48,13 @@ assert.equal(label.textContent, 'Switch to Night');
 click();
 assert.equal(theme.attributes.get('aria-pressed'), 'true');
 assert.equal(stage.dataset.style, 'night');
+assert.equal(document.documentElement.dataset.theme, 'dark');
 assert.equal(main.night, true);
 assert.equal(saved.get('carrot-desktop-ui'), 'night');
 assert.equal(label.textContent, 'Switch to Day');
 click();
 assert.equal(theme.attributes.get('aria-pressed'), 'false');
 assert.equal(stage.dataset.style, 'day');
+assert.equal(document.documentElement.dataset.theme, 'light');
 assert.equal(main.night, false);
 console.log('Radish: 7 real PNG screenshots and day/night control verified');
