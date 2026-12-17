@@ -16,6 +16,7 @@ priv use render_style.Theme
 priv use render_text.TextAtlas
 priv use retained.{Node, Tree}
 priv use tree.{Kind, Rect}
+priv use widget_paint.{paint_details, paint_overlay}
 
 priv struct Layer {
     source: DisplayList,
@@ -154,10 +155,13 @@ Renderer {
                     &el.label
                 }
                 if let Option.Some(image) = self.images.get(key) {
-                    frame.image((*image).clone(), r.x, r.y, r.width, r.height)
+                    let pixels = image.get()
+                    let dest = el.fit_mode.rect(r, pixels.width() as f64, pixels.height() as f64)
+                    frame.image((*image).clone(), dest.x, dest.y, dest.width, dest.height)
                 }
             }
         }
+        paint_details(frame, &mut self.atlas, &self.theme, node)
         frame.restore()
     }
 
@@ -256,6 +260,7 @@ Renderer {
             self.paint_node(&mut frame, node)
             i += 1
         }
+        paint_overlay(&mut frame, &mut self.atlas, &self.theme, tree)
         self.atlas.finish(&mut frame)
         frame
     }

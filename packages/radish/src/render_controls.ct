@@ -114,6 +114,10 @@ fn paint_control<M>(
     let mut label = true
     match el.kind {
         Kind.Button | Kind.IconButton | Kind.Tabs | Kind.Menu => {
+            if (el.kind == Kind.Menu || el.kind == Kind.Tabs) && el.label.is_empty() {
+                box(frame, rect, radius, style.fill orelse theme.surface)
+                return
+            }
             let fill = style.control_fill(theme, node.hovered, node.pressed, el.enabled)
             let mut background = rect
             let mut curve = radius
@@ -158,9 +162,10 @@ fn paint_control<M>(
             label = el.kind == Kind.Text || el.kind == Kind.RichText
         }
     }
-    if !label || area.width <= 0.0 || area.height <= 0.0 {
+    if !label || (el.kind == Kind.RichText && !el.spans.is_empty()) || area.width <= 0.0 || area.height <= 0.0 {
         return
     }
+    frame.save()
     frame.clip(area.x, area.y, area.width, area.height)
     let size = style.text_size(theme)
     if let Option.Some(editor) = node.editor() {
@@ -181,6 +186,7 @@ fn paint_control<M>(
         if node.focused && !editor.readonly {
             box(frame, view.caret, 0.0, ink)
         }
+        frame.restore()
         return
     }
     let text = el.label.as_str()
@@ -199,4 +205,5 @@ fn paint_control<M>(
     } else {
         let _ = atlas.line(frame, text, area.x, area.y, area.width, area.height, align, size, ink)
     }
+    frame.restore()
 }
