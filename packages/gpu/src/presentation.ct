@@ -20,6 +20,7 @@ struct Surface {
 }
 
 Device {
+    #[track_caller]
     priv unsafe fn native_surface(
         &self,
         platform: i32,
@@ -45,6 +46,7 @@ Device {
     ///     assert(unsafe { device.surface(&raw, 640, 480) }.is_err())
     /// }
     /// ```
+    #[track_caller]
     unsafe fn surface(&self, raw: &RawWindowHandle, width: u32, height: u32): Result<Surface, GpuError> {
         match *raw {
             RawWindowHandle.Win32 { hwnd, hinstance } => self.native_surface(1, hinstance, hwnd, width, height),
@@ -81,6 +83,7 @@ Device {
     ///     assert(unsafe { device.metal_surface(0, 100, 100) }.is_err())
     /// }
     /// ```
+    #[track_caller]
     unsafe fn metal_surface(&self, layer: u64, width: u32, height: u32): Result<Surface, GpuError> {
         self.native_surface(2, 0, layer, width, height)
     }
@@ -96,6 +99,7 @@ Surface {
     ///     let _ = s.resize(d, 0, 0)
     /// }
     /// ```
+    #[track_caller]
     fn resize(&mut self, device: &mut Device, width: u32, height: u32): Result<(), GpuError> {
         checked(unsafe { ffi.cgp_resize(self.handle.ptr, device.handle.ptr, width, height) }, "Surface.resize")
     }
@@ -108,6 +112,7 @@ Surface {
     ///     let _ = s.present(d, t)
     /// }
     /// ```
+    #[track_caller]
     fn present(&mut self, device: &mut Device, target: &Texture): Result<(), GpuError> {
         checked(unsafe { ffi.cgp_present(self.handle.ptr, device.handle.ptr, target.handle.ptr) }, "Surface.present")
     }

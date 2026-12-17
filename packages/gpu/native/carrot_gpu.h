@@ -43,4 +43,15 @@ void *cgp_surface(void *device, int32_t platform, uint64_t display, uint64_t win
 int32_t cgp_resize(void *surface, void *device, uint32_t width, uint32_t height);
 int32_t cgp_present(void *surface, void *device, void *target);
 
+void *cgp_buffer(void *device, uint64_t size, uint32_t usage);
+int32_t cgp_write(void *queue, void *buffer, uint64_t offset, const void *data, size_t count);
+int32_t cgp_write_map(void *buffer, uint64_t offset, const uint8_t *data, size_t count);
+void *cgp_encoder(void *device);
+int32_t cgp_copy_buffer(void *encoder, void *src, uint64_t src_offset,
+                        void *dst, uint64_t dst_offset, uint64_t count);
+int32_t cgp_copy_pixels(void *encoder, void *texture, void *buffer, uint64_t offset, int32_t upload);
+int32_t cgp_copy_texture(void *encoder, void *src, void *dst);
+void *cgp_finish(void *encoder);
+int32_t cgp_submit(void *queue, void *commands);
+
 #endif

@@ -110,6 +110,7 @@ Texture {
     ///     if let Result.Ok(tex) = device.render_target(8, 8) { let _ = tex.view() }
     /// }
     /// ```
+    #[track_caller]
     fn view(&self): Result<TextureView, GpuError> {
         Result.Ok(TextureView { handle: handle(unsafe { ffi.cgp_view(self.handle.ptr) }, "Texture.view")? })
     }
@@ -144,6 +145,7 @@ Device {
     ///     let _ = device.texture(8, 8, TextureFormat.Depth24Plus)
     /// }
     /// ```
+    #[track_caller]
     fn texture(&self, width: u32, height: u32, format: TextureFormat): Result<Texture, GpuError> {
         let kind: u32 = match format {
             TextureFormat.Rgba8Unorm => 0,
@@ -162,6 +164,7 @@ Device {
     ///     let _ = device.render_target(320, 240)
     /// }
     /// ```
+    #[track_caller]
     fn render_target(&self, width: u32, height: u32): Result<Texture, GpuError> {
         self.texture(width, height, TextureFormat.Rgba8Unorm)
     }
@@ -175,6 +178,7 @@ Device {
     ///     let _ = device.rgba_texture(1, 1, white[0..4])
     /// }
     /// ```
+    #[track_caller]
     fn rgba_texture(&self, width: u32, height: u32, bytes: [u8]): Result<Texture, GpuError> {
         if width == 0 || height == 0 || bytes.len() % 4 != 0 || bytes.len() / 4 != width as usize * height as usize {
             return Result.Err(invalid("Device.rgba_texture", "expected four RGBA bytes per pixel"))
@@ -195,6 +199,7 @@ Device {
     ///     }
     /// }
     /// ```
+    #[track_caller]
     fn update_rgba(&self, texture: &Texture, bytes: [u8]): Result<(), GpuError> {
         if bytes.len() == 0 {
             return Result.Err(invalid("Device.update_rgba", "empty upload"))
@@ -212,6 +217,7 @@ Device {
     ///     if let Result.Ok(tex) = device.render_target(8, 8) { let _ = device.read_rgba(&tex) }
     /// }
     /// ```
+    #[track_caller]
     fn read_rgba(&self, texture: &Texture): Result<List<u8>, GpuError> {
         let staging = unsafe { handle(ffi.cgp_download(self.handle.ptr, texture.handle.ptr), "Device.read_rgba") }?
         let _ = wait(unsafe { ffi.cgp_map(staging.ptr, 0) }, "Device.read_rgba.map")?
@@ -230,6 +236,7 @@ Device {
     ///     let _ = device.sampler(false)
     /// }
     /// ```
+    #[track_caller]
     fn sampler(&self, linear: bool = false): Result<Sampler, GpuError> {
         let ptr = unsafe { handle(ffi.cgp_sampler(self.handle.ptr, if linear { 1 } else { 0 }), "Device.sampler") }?
         Result.Ok(Sampler { handle: ptr })
@@ -245,6 +252,7 @@ Queue {
     ///     if let Result.Ok(q) = device.queue() { let _ = q.on_submitted_work_done() }
     /// }
     /// ```
+    #[track_caller]
     fn on_submitted_work_done(&self): Result<(), GpuError> {
         let _ = wait(unsafe { ffi.cgp_submitted(self.handle.ptr) }, "Queue.on_submitted_work_done")?
         Result.Ok(())
@@ -388,6 +396,7 @@ QuadBatch {
 }
 
 Device {
+    #[track_caller]
     priv fn paint(
         &mut self,
         target: &Texture,
@@ -448,6 +457,7 @@ Device {
     ///     }
     /// }
     /// ```
+    #[track_caller]
     fn append_batch(&mut self, target: &Texture, batch: &QuadBatch, atlas: &Texture): Result<(), GpuError> {
         self.paint(target, batch, atlas, 0, false)
     }

@@ -154,6 +154,9 @@ typedef struct Object {
     uint64_t source_id;
     WGPUTextureView view;
     uint8_t *mapping;
+    // Keep staging buffers alive and unmapped until submit or encoder drop.
+    struct Object **staging;
+    size_t staged, reserved, pending;
 } Object;
 
 static void release_context(Context *ctx) {
@@ -198,6 +201,11 @@ static void release_raw(Kind kind, void *raw) {
 void cgp_release(void *handle) {
     Object *obj = handle;
     if (!obj || DEC(obj->refs)) return;
+    for (size_t i = 0; i < obj->staged; ++i) {
+        --obj->staging[i]->pending;
+        cgp_release(obj->staging[i]);
+    }
+    free(obj->staging);
     if (obj->mapping) p.BufferUnmap(obj->raw);
     if (obj->view) p.TextureViewRelease(obj->view);
     if (obj->source) p.BindGroupRelease(obj->source);
@@ -564,6 +572,7 @@ static void mapped(WGPUMapAsyncStatus status, WGPUStringView msg, void *data, vo
 }
 void *cgp_map(void *buffer, int32_t write) {
     Object *obj = buffer;
+    if (obj->pending) return fail("submit or discard commands referencing this buffer before mapping");
     if (obj->mapping || (obj->size & 3)) return fail("buffer already mapped or size not aligned to four bytes");
     if (!(obj->usage & (write ? WGPUBufferUsage_MapWrite : WGPUBufferUsage_MapRead)))
         return fail("buffer was not created with the requested map usage");
@@ -1056,4 +1065,131 @@ int32_t cgp_present(void *surface, void *device, void *target) {
     }
     p.TextureRelease(frame.texture);
     return ok;
+}
+
+// Buffer and command primitives. wgpu-native treats queue submission of
+// an invalid or mapped command buffer as fatal; validate before the call.
+void *cgp_buffer(void *device, uint64_t size, uint32_t usage) {
+    if (!usage || (usage & ~511u) || size % 4) return fail("invalid usage or unaligned buffer size");
+    if ((usage & WGPUBufferUsage_MapRead) && (usage & ~(WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst)))
+        return fail("readback buffers only support map-read and copy-destination");
+    if ((usage & WGPUBufferUsage_MapWrite) && (usage & ~(WGPUBufferUsage_MapWrite | WGPUBufferUsage_CopySrc)))
+        return fail("upload buffers only support map-write and copy-source");
+    return buffer_object(((Object *)device)->ctx, size, usage);
+}
+
+static int range_ok(Object *obj, uint64_t offset, uint64_t count) {
+    return offset <= obj->size && count <= obj->size - offset;
+}
+int32_t cgp_write(void *queue, void *buffer, uint64_t offset, const void *data, size_t count) {
+    Object *obj = buffer;
+    Context *ctx = ((Object *)queue)->ctx;
+    if (!same_device(ctx, obj)) return 0;
+    if (obj->mapping || !(obj->usage & WGPUBufferUsage_CopyDst) || (offset | count) % 4 || !range_ok(obj, offset, count)) {
+        fail("expected unmapped copy destination and an aligned, in-bounds range");
+        return 0;
+    }
+    if (count) p.QueueWriteBuffer(ctx->queue, obj->raw, offset, data, count);
+    return healthy(ctx);
+}
+int32_t cgp_write_map(void *buffer, uint64_t offset, const uint8_t *data, size_t count) {
+    Object *obj = buffer;
+    if (!obj->mapping || !(obj->usage & WGPUBufferUsage_MapWrite) || !range_ok(obj, offset, count)) {
+        fail("expected writable mapping and an in-bounds byte range");
+        return 0;
+    }
+    if (count) memcpy(obj->mapping + offset, data, count);
+    return 1;
+}
+
+void *cgp_encoder(void *device) {
+    Context *ctx = ((Object *)device)->ctx;
+    return wrap(ctx, ENCODER, p.DeviceCreateCommandEncoder(ctx->device, NULL));
+}
+static int stage(Object *encoder, Object *buffer) {
+    if (!(buffer->usage & (WGPUBufferUsage_MapRead | WGPUBufferUsage_MapWrite))) return 1;
+    if (buffer->mapping) { fail("cannot copy a mapped buffer"); return 0; }
+    if (encoder->staged == encoder->reserved) {
+        size_t n = encoder->reserved ? encoder->reserved * 2 : 4;
+        if (n < encoder->reserved || n > SIZE_MAX / sizeof(Object *)) { fail("too many copies"); return 0; }
+        Object **list = realloc(encoder->staging, n * sizeof *list);
+        if (!list) { fail("out of memory tracking staging buffers"); return 0; }
+        encoder->reserved = n;
+        encoder->staging = list;
+    }
+    ++buffer->pending;
+    encoder->staging[encoder->staged++] = retain(buffer);
+    return 1;
+}
+int32_t cgp_copy_buffer(void *encoder, void *src, uint64_t src_offset, void *dst,
+                        uint64_t dst_offset, uint64_t count) {
+    Object *cmd = encoder, *a = src, *b = dst;
+    if (!same_device(cmd->ctx, a) || !same_device(cmd->ctx, b)) return 0;
+    if (a == b || a->mapping || b->mapping || !(a->usage & WGPUBufferUsage_CopySrc) ||
+        !(b->usage & WGPUBufferUsage_CopyDst) || (count | src_offset | dst_offset) % 4 ||
+        !range_ok(a, src_offset, count) || !range_ok(b, dst_offset, count)) {
+        fail("copy requires distinct unmapped buffers with compatible usage and aligned in-bounds ranges");
+        return 0;
+    }
+    if (!count) return 1;
+    if (!stage(cmd, a) || !stage(cmd, b)) return 0;
+    p.CommandEncoderCopyBufferToBuffer(cmd->raw, a->raw, src_offset, b->raw, dst_offset, count);
+    return healthy(cmd->ctx);
+}
+int32_t cgp_copy_pixels(void *encoder, void *texture, void *buffer, uint64_t offset, int32_t upload) {
+    Object *cmd = encoder, *tex = texture, *buf = buffer;
+    if (!same_device(cmd->ctx, tex) || !same_device(cmd->ctx, buf)) return 0;
+    uint32_t row = pitch(tex->width);
+    uint64_t bytes = (uint64_t)(tex->height - 1) * row + (uint64_t)tex->width * 4;
+    if (tex->flags >= 3 || !(buf->usage & (upload ? WGPUBufferUsage_CopySrc : WGPUBufferUsage_CopyDst)) ||
+        offset % 4 || !range_ok(buf, offset, bytes)) {
+        fail("texture copy requires a color texture, compatible usage, and enough room for aligned rows");
+        return 0;
+    }
+    if (!stage(cmd, buf)) return 0;
+    WGPUTexelCopyTextureInfo image = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    image.texture = tex->raw;
+    WGPUTexelCopyBufferInfo data = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    data.buffer = buf->raw;
+    data.layout.offset = offset;
+    data.layout.bytesPerRow = row;
+    data.layout.rowsPerImage = tex->height;
+    WGPUExtent3D size = extent(tex);
+    if (upload) p.CommandEncoderCopyBufferToTexture(cmd->raw, &data, &image, &size);
+    else p.CommandEncoderCopyTextureToBuffer(cmd->raw, &image, &data, &size);
+    return healthy(cmd->ctx);
+}
+int32_t cgp_copy_texture(void *encoder, void *src, void *dst) {
+    Object *cmd = encoder, *a = src, *b = dst;
+    if (!same_device(cmd->ctx, a) || !same_device(cmd->ctx, b)) return 0;
+    if (a == b || a->format != b->format || a->width != b->width || a->height != b->height || a->flags >= 3) {
+        fail("texture copy needs distinct matching-size color textures of the same format");
+        return 0;
+    }
+    WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    from.texture = a->raw;
+    to.texture = b->raw;
+    WGPUExtent3D size = extent(a);
+    p.CommandEncoderCopyTextureToTexture(cmd->raw, &from, &to, &size);
+    return healthy(cmd->ctx);
+}
+void *cgp_finish(void *encoder) {
+    Object *cmd = encoder;
+    Object *out = wrap(cmd->ctx, COMMANDS, p.CommandEncoderFinish(cmd->raw, NULL));
+    if (out) {
+        out->staged = cmd->staged;
+        out->staging = cmd->staging;
+        cmd->staging = NULL;
+        cmd->staged = 0;
+    }
+    return out;
+}
+int32_t cgp_submit(void *queue, void *commands) {
+    Object *cmd = commands;
+    Context *ctx = ((Object *)queue)->ctx;
+    if (!same_device(ctx, cmd) || !healthy(ctx)) return 0;
+    WGPUCommandBuffer raw = cmd->raw;
+    p.QueueSubmit(ctx->queue, 1, &raw);
+    return healthy(ctx);
 }

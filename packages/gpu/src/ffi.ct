@@ -42,4 +42,26 @@ extern "C" {
     >
     priv fn cgp_resize(surface: CPtr<CVoid>, device: CPtr<CVoid>, width: u32, height: u32): i32
     priv fn cgp_present(surface: CPtr<CVoid>, device: CPtr<CVoid>, target: CPtr<CVoid>): i32
+    priv fn cgp_buffer(device: CPtr<CVoid>, size: u64, usage: u32): CPtr<CVoid>
+    priv fn cgp_write(queue: CPtr<CVoid>, buffer: CPtr<CVoid>, offset: u64, data: CPtr<CVoid>, count: usize): i32
+    priv fn cgp_write_map(buffer: CPtr<CVoid>, offset: u64, data: CPtr<u8>, count: usize): i32
+    priv fn cgp_encoder(device: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_copy_buffer(
+        encoder: CPtr<CVoid>,
+        src: CPtr<CVoid>,
+        src_offset: u64,
+        dst: CPtr<CVoid>,
+        dst_offset: u64,
+        count: u64,
+    ): i32
+    priv fn cgp_copy_pixels(
+        encoder: CPtr<CVoid>,
+        texture: CPtr<CVoid>,
+        buffer: CPtr<CVoid>,
+        offset: u64,
+        upload: i32,
+    ): i32
+    priv fn cgp_copy_texture(encoder: CPtr<CVoid>, src: CPtr<CVoid>, dst: CPtr<CVoid>): i32
+    priv fn cgp_finish(encoder: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_submit(queue: CPtr<CVoid>, commands: CPtr<CVoid>): i32
 }

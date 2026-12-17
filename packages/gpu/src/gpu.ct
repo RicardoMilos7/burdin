@@ -3,6 +3,7 @@ priv use std.build
 priv use std.time.{Duration, sleep}
 
 priv use ffi
+use commands.{Buffer, BufferUsage, CommandBuffer, CommandEncoder, MapMode}
 use drawing.{QuadBatch, Sampler, Texture, TextureFormat, TextureView}
 use presentation.Surface
 
@@ -28,14 +29,22 @@ GpuError : Display {
 
 GpuError : Error {}
 
+#[track_caller]
 priv fn invalid(operation: str, message: str): GpuError {
-    GpuError { operation: operation.to_string(), message: message.to_string() }
+    let site = testing.caller()
+    GpuError {
+        operation: operation.to_string(),
+        message: format("{} ({}:{}:{})", message, site.file, site.line, site.col),
+    }
 }
 
+#[track_caller]
 priv fn failed(operation: str): GpuError {
-    GpuError { operation: operation.to_string(), message: unsafe { CStr.to_string(ffi.cgp_error()) } }
+    let message = unsafe { CStr.to_string(ffi.cgp_error()) }
+    invalid(operation, message.as_str())
 }
 
+#[track_caller]
 priv fn checked(status: i32, operation: str): Result<(), GpuError> {
     if status == 0 {
         return Result.Err(failed(operation))
@@ -55,6 +64,7 @@ Handle : Drop {
     }
 }
 
+#[track_caller]
 priv fn handle(ptr: CPtr<CVoid>, operation: str): Result<Handle, GpuError> {
     if unsafe { ptr.is_null() } {
         return Result.Err(failed(operation))
@@ -74,6 +84,7 @@ Job : Drop {
 
 // GPU callbacks complete a heap-owned job. Poll without waiting in the
 // driver, then park the calling task instead of spinning or blocking a worker.
+#[track_caller]
 priv fn wait(ptr: CPtr<CVoid>, operation: str): Result<Job, GpuError> {
     if unsafe { ptr.is_null() } {
         return Result.Err(failed(operation))
@@ -91,6 +102,7 @@ priv fn wait(ptr: CPtr<CVoid>, operation: str): Result<Job, GpuError> {
     }
 }
 
+#[track_caller]
 priv fn requested(ptr: CPtr<CVoid>, operation: str): Result<Handle, GpuError> {
     let job = unsafe { wait(ptr, operation) }?
     handle(unsafe { ffi.cgp_take(job.ptr) }, operation)
@@ -272,6 +284,7 @@ Instance {
     /// use gpu.{Instance, Power}
     /// if let Result.Ok(instance) = Instance.new() { let _ = instance.request_adapter(Power.Low, true) }
     /// ```
+    #[track_caller]
     fn request_adapter(&self, power: Power = Power.High, fallback: bool = false): Result<Adapter, GpuError> {
         let raw = unsafe {
             ffi.cgp_request_adapter(
@@ -304,6 +317,7 @@ Adapter {
     ///     if let Result.Ok(adapter) = instance.request_adapter() { let _ = adapter.request_device() }
     /// }
     /// ```
+    #[track_caller]
     fn request_device(&self, required: Features = Features.none(), max_buffer_size: u64 = 0): Result<Device, GpuError> {
         if max_buffer_size > self.limits().max_buffer_size {
             return Result.Err(invalid("Adapter.request_device", "requested max_buffer_size exceeds adapter limits"))
@@ -342,6 +356,7 @@ Device {
     /// use gpu.Device
     /// if let Result.Ok(device) = Device.open() { let _ = device.queue() }
     /// ```
+    #[track_caller]
     fn queue(&self): Result<Queue, GpuError> {
         Result.Ok(Queue { handle: handle(unsafe { ffi.cgp_queue(self.handle.ptr) }, "Device.queue")? })
     }
@@ -352,6 +367,7 @@ Device {
     /// use gpu.Device
     /// if let Result.Ok(device) = Device.open() { let _ = device.poll() }
     /// ```
+    #[track_caller]
     fn poll(&self): Result<(), GpuError> {
         checked(unsafe { ffi.cgp_health(self.handle.ptr) }, "Device.poll")
     }
