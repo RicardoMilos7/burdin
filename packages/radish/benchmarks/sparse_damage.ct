@@ -1,0 +1,99 @@
+// Two independently blinking corner indicators on a static 640×480 dashboard.
+// The background is hidden by the backdrop; varying its color forces a full redraw
+// with exactly the same visible result and command stream as the retained path.
+use std.time.Instant
+
+use gpu.{Device, Queue, Texture}
+use graphics.{ColorType, Image, compare_images}
+
+use radish.{DisplayList, GpuPainter, Software}
+
+priv fn dashboard(indicator: u32): DisplayList {
+    let mut list = DisplayList.new(640, 480, 0x18202bff)
+    list.rect(0.0, 0.0, 640.0, 480.0, 0.0, 0xe7eeedff)
+    for row in 0..15 {
+        for col in 0..20 {
+            let x = (col * 32 + 3) as f64
+            let y = (row * 30 + 18) as f64
+            list.rect(x, y, 26.0, 24.0, 0.0, 0x356853ff)
+        }
+    }
+    list.rect(0.0, 0.0, 12.0, 12.0, 0.0, indicator)
+    list.rect(628.0, 468.0, 12.0, 12.0, 0.0, indicator)
+    list
+}
+
+priv fn cpu(software: &mut Software, a: &DisplayList, b: &DisplayList): u64 {
+    let start = Instant.now()
+    for _ in 0..4 {
+        software.paint((*a).clone())
+        software.paint((*b).clone())
+    }
+    start.elapsed().as_micros()
+}
+
+priv fn gpu_frames(
+    painter: &mut GpuPainter,
+    device: &mut Device,
+    target: &Texture,
+    queue: &Queue,
+    a: &DisplayList,
+    b: &DisplayList,
+): Result<u64> {
+    let start = Instant.now()
+    for _ in 0..4 {
+        painter.paint((*a).clone(), device, target)?
+        painter.paint((*b).clone(), device, target)?
+    }
+    queue.on_submitted_work_done()?
+    Result.Ok(start.elapsed().as_micros())
+}
+
+fn main(): Result<()> {
+    let mut device = Device.open()?
+    println("adapter {:?}", device.info())
+    let queue = device.queue()?
+    let target = device.render_target(640, 480)?
+    let a = dashboard(0x005833ff)
+    let b = dashboard(0xd67a46ff)
+    let mut full = b.clone()
+    full.background = 0x000000ff
+
+    let mut software = Software.new()
+    let _ = cpu(&mut software, &a, &full)
+    let reference = software.image().unwrap()
+    let _ = cpu(&mut software, &a, &b)
+    assert(compare_images(&reference, &software.image().unwrap(), 0).matches())
+
+    let mut painter = GpuPainter.new()
+    let _ = gpu_frames(&mut painter, &mut device, &target, &queue, &a, &full)?
+    let pixels = device.read_rgba(&target)?
+    let _ = gpu_frames(&mut painter, &mut device, &target, &queue, &a, &b)?
+    assert_eq(painter.stats.submissions, 1)
+    assert_eq(pixels, device.read_rgba(&target)?)
+    let image = Image.from_raw(640, 480, ColorType.Rgba8, pixels).unwrap()
+    assert(compare_images(&reference, &image, 2).matches())
+
+    let mut cpu_full = List<u64>.new()
+    let mut cpu_retained = List<u64>.new()
+    let mut gpu_full = List<u64>.new()
+    let mut gpu_retained = List<u64>.new()
+    for i in 0..9 {
+        for j in 0..2 {
+            if (i + j) % 2 == 0 {
+                cpu_full.push(cpu(&mut software, &a, &full))
+                gpu_full.push(gpu_frames(&mut painter, &mut device, &target, &queue, &a, &full)?)
+            } else {
+                cpu_retained.push(cpu(&mut software, &a, &b))
+                gpu_retained.push(gpu_frames(&mut painter, &mut device, &target, &queue, &a, &b)?)
+            }
+        }
+    }
+    cpu_full.sort()
+    gpu_full.sort()
+    cpu_retained.sort()
+    gpu_retained.sort()
+    println("median of 9, 8 frames: CPU full={}us retained={}us", cpu_full[4], cpu_retained[4])
+    println("median of 9, 8 frames: GPU full={}us retained={}us", gpu_full[4], gpu_retained[4])
+    Result.Ok(())
+}
