@@ -6,6 +6,7 @@ The first launch is reported separately; it is not necessarily a cold cache.
 """
 
 import argparse
+import math
 import os
 from pathlib import Path
 import statistics
@@ -13,7 +14,11 @@ import subprocess
 import time
 
 
-def measure(binary: Path, gpu: bool, native: bool, count: int) -> None:
+def p95(samples: list[float]) -> float:
+    return sorted(samples)[math.ceil(len(samples) * 0.95) - 1]
+
+
+def measure(binary: Path, gpu: bool, native: bool, count: int, strict_surface: bool) -> float:
     env = os.environ.copy()
     env["RADISH_STARTUP_GPU"] = "1" if gpu else "0"
     if native:
@@ -34,14 +39,19 @@ def measure(binary: Path, gpu: bool, native: bool, count: int) -> None:
         )
         wall.append((time.perf_counter_ns() - start) / 1e6)
         name, micros = result.stdout.strip().split()
-        expected = {"gpu-surface", "gpu-readback"} if gpu else {"software"}
+        expected = {"software"}
+        if gpu:
+            expected = {"gpu-surface"} if strict_surface else {"gpu-surface", "gpu-readback"}
         if (backend and backend != name) or name not in expected:
             raise SystemExit(f"Unexpected or unstable presentation backend: {name}")
         backend = name
         app.append(int(micros) / 1000)
     print(f"{backend}, first launch: main-to-first-frame {app[0]:.2f} ms, process {wall[0]:.2f} ms")
-    print(f"{backend}, median of {count}: main-to-first-frame {statistics.median(app[1:]):.2f} ms, "
-          f"process {statistics.median(wall[1:]):.2f} ms")
+    frame_median = statistics.median(app[1:])
+    print(f"{backend}, {count} warm runs: main-to-first-frame median {frame_median:.2f} ms, "
+          f"p95 {p95(app[1:]):.2f} ms; process median {statistics.median(wall[1:]):.2f} ms, "
+          f"p95 {p95(wall[1:]):.2f} ms")
+    return frame_median
 
 
 def main() -> None:
@@ -49,15 +59,32 @@ def main() -> None:
     parser.add_argument("executable", type=Path)
     parser.add_argument("--gpu", action="store_true", help="also measure the strict GPU path")
     parser.add_argument("--native", action="store_true", help="open real desktop windows")
+    parser.add_argument("--require-surface", action="store_true", help="reject GPU readback; implies --native and --gpu")
+    parser.add_argument("--enforce-budgets", action="store_true", help="verify the release size and native first-frame budgets")
     parser.add_argument("--runs", type=int, default=20, help="timed launches after the first")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
+    if args.enforce_budgets and args.runs < 20:
+        parser.error("--enforce-budgets requires at least 20 timed launches")
+    if args.enforce_budgets or args.require_surface:
+        args.native = args.gpu = args.require_surface = True
     binary = args.executable.resolve(strict=True)
-    print(f"executable bytes: {binary.stat().st_size}")
-    measure(binary, False, args.native, args.runs)
-    if args.gpu:
-        measure(binary, True, args.native, args.runs)
+    size = binary.stat().st_size
+    print(f"executable bytes: {size}")
+    software = measure(binary, False, args.native, args.runs, False)
+    gpu = measure(binary, True, args.native, args.runs, args.require_surface) if args.gpu else None
+    if args.enforce_budgets:
+        failures = [
+            label for label, measured, budget in (
+                ("stripped executable", size, 10 * 1024 * 1024),
+                ("software median", software, 100),
+                ("direct GPU median", gpu, 500),
+            ) if measured >= budget
+        ]
+        if failures:
+            raise SystemExit("Release budget exceeded: " + ", ".join(failures))
+        print("PASS stripped-size and native first-frame release budgets")
 
 
 if __name__ == "__main__":

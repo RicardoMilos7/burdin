@@ -105,9 +105,12 @@ python3 packages/radish/tools/first_frame.py /tmp/radish-first-stripped --gpu
 ```
 
 Omit `--gpu` if no GPU provider is installed. Add `--native` to open
-actual desktop windows. The script does not install or download anything.
+actual desktop windows. Add `--require-surface` to reject GPU readback. On a
+release target with a stripped binary and real desktop, use `--enforce-budgets`
+to require a direct GPU surface and fail if either median or the executable size
+misses its target. The script does not install or download anything.
 It times one first launch, then 20 independent process launches per
-backend. A monotonic timer inside the application measures entry to
+backend, reporting the median and 95th percentile. A monotonic timer inside the application measures entry to
 `main` through return from presentation of a 640×480 text view. The
 external process measurement also includes launch and teardown. Neither
 measurement includes compositor scanout. The strict GPU probe fails
