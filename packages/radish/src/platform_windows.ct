@@ -7,7 +7,7 @@ priv use window.WindowError
 
 priv use events.{Input, Key}
 priv use platform.{Desktop, DesktopMetrics, WindowState}
-priv use platform_access.access_action
+priv use platform_access.{AccessAction, access_action}
 priv use platform_bridge.update_accessibility
 priv use platform_events.{DesktopAction, DesktopEvent, next_event}
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
@@ -318,6 +318,22 @@ where
         Result.Ok(false)
     }
 
+    /// Dispatch an assistive request by window key and stable widget ID.
+    /// Returns false for a missing target or a window blocked by a modal.
+    /// The widget may still decline an unsupported action.
+    fn assist(&mut self, key: usize, id: usize, action: AccessAction): bool {
+        if self.child(key).is_some() {
+            return false
+        }
+        let index = self.index(key) orelse return false
+        if self.panes[index].tree.index_of(id).is_none() {
+            return false
+        }
+        let direct = access_action(&mut self.panes[index].tree, id, action)
+        self.flush(index, direct)
+        true
+    }
+
     /// Invalidate all views after editing the model directly.
     fn invalidate(&mut self) {
         self.changed = true
@@ -394,10 +410,7 @@ where
                 let _ = self.dispatch(key, Input.Text(value))?
             }
             DesktopAction.Access(id, action) => {
-                if self.child(key).is_none() {
-                    let direct = access_action(&mut self.panes[i].tree, id, action)
-                    self.flush(i, direct)
-                }
+                let _ = self.assist(key, id, action)
             }
             DesktopAction.File(_, _) | DesktopAction.Files(_) | DesktopAction.Command(_) => {
                 if let Option.Some(handler) = self.services {

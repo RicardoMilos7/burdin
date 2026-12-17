@@ -1,0 +1,79 @@
+priv use graphics.{ColorType, Image, Rgba, compare_images}
+
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, accessibility, check_accessibility}
+priv use platform_windows.{WindowApp, WindowSet}
+priv use render.Renderer
+priv use render_style.Style
+priv use tree.{Element, button, stack, text}
+
+priv struct Beacon {
+    on: bool,
+}
+
+Beacon : WindowApp<i32> {
+    fn view(&self, key: usize): Element<i32> {
+        if key != 2 {
+            return button("Switch on").on_press(1)
+        }
+        let name = if self.on { "Ready" } else { "Idle" }
+        let color: u32 = if self.on { 0x00ff00ff } else { 0xff0000ff }
+        let lamp = text<i32>("").named(name).live_region().key("status").width(4.0).height(2.0).at(1.0, 1.0)
+        stack([lamp.styled(Style.new().background(color))])
+    }
+
+    fn update(&mut self, key: usize, message: i32) {
+        self.on = key == 1 && message == 1
+    }
+}
+
+// Fixed 8×4 reference: transparent background, four green pixels across
+// each middle row. No system font, window server or GPU is involved.
+priv fn reference(): Image {
+    let rows = ["........", ".GGGG...", ".GGGG...", "........"]
+    let mut image = Image.new(8, 4, ColorType.Rgba8).unwrap()
+    for y in 0..rows.len() {
+        for x in 0..rows[y].len() {
+            if rows[y].as_bytes()[x] == 71 {
+                image.set_pixel(x as u32, y as u32, Rgba.new(0, 255, 0, 255))
+            }
+        }
+    }
+    image
+}
+
+test "modal-aware assistive input updates another window's live region and matches the RGBA reference" {
+    let mut group = WindowSet<Beacon, i32>.new(Beacon { on: false })
+    assert(group.mount(1, 180, 60))?
+    assert(group.mount(2, 8, 4))?
+    group.frame().unwrap()
+    let control = group.tree(1).unwrap().nodes[0].id
+    let before = accessibility(group.tree(2).unwrap())
+    assert_eq(before.nodes[1].name.as_str(), "Idle")?
+    assert(group.mount(3, 120, 40, 1))?
+    assert(!group.assist(1, control, AccessAction.Activate))?
+    assert(!group.model.on)?
+    assert(group.close(3))?
+    assert(group.dispatch(1, Input.KeyDown(Key.Tab, Modifiers.none())).unwrap())?
+    assert_eq(group.tree(1).unwrap().focus_id, control)?
+    assert(group.assist(1, control, AccessAction.Activate))?
+    group.frame().unwrap()
+    assert(group.model.on)?
+    let view = group.tree(2).unwrap()
+    check_accessibility(view).unwrap()
+    let after = accessibility(view)
+    let status = after.get(before.nodes[1].id).unwrap()
+    assert_eq(status.role, Role.Label)?
+    assert_eq(status.bounds.x, 1.0)?
+    assert_eq(status.bounds.width, 4.0)?
+    let announcements = after.announcements(&before)
+    assert_eq(announcements.len(), 1)?
+    assert_eq(announcements[0].as_str(), "Ready")?
+    assert(after.announcements(&after).is_empty())?
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0
+    renderer.paint(view, 8, 4, 1.0)
+    let actual = renderer.image().unwrap()
+    let expected = reference()
+    assert(compare_images(&actual, &expected, 1).matches())?
+}
