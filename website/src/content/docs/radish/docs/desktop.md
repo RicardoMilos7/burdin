@@ -158,6 +158,36 @@ of Windows, macOS and Linux, try Open and Save as, change the file type if
 the platform offers a selector, and cancel and reopen the dialog. Check
 that each completed request updates only the original window.
 
+## Pick a workspace folder
+
+Use `choose_folder` to open a workspace or choose an export directory. It
+accepts an optional starting location, which the system picker may ignore:
+
+```carrot
+use radish.{Desktop, choose_folder}
+use window.WindowError
+
+fn pick_workspace(host: &Desktop, request: u32, previous: str): Result<(), WindowError> {
+    choose_folder(host, request, previous)
+}
+```
+
+Call from the desktop loop. The folder picker returns one path via
+`DesktopAction.File(request, answer)`, with the same `Selected`, `Cancelled`
+and `Failed` results as the file picker. Give folder and file requests
+different IDs if they can overlap in the same window. If a request returns
+`WindowError.UnsupportedPlatform`, the SDL library lacks the folder picker
+entry point and no answer will arrive. If the native picker reports an
+error after the request starts, handle `DialogResult.Failed` instead.
+Your app must still check the selected directory before opening a workspace
+or writing exports.
+
+In the `file_picker.ct` example above, choose **Open folder…** to display
+the selected path. On each desktop platform, try selecting a directory
+with a non-ASCII name, cancelling and reopening, and closing the requesting
+window while its picker is open. The example never uses the returned path
+to read or write anything.
+
 ## Stage an app with its assets
 
 To try the offline staging tool, build the small greeting app and give it

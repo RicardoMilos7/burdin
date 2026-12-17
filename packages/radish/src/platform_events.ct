@@ -21,7 +21,7 @@ extern "C" {
     priv fn carrot_ui_event_text(): CPtr<CChar>
 }
 
-/// An asynchronous file chooser answer. Cancellation is not an error.
+/// An asynchronous file or folder chooser answer. Cancellation is not an error.
 enum DialogResult : Clone, Eq, Debug {
     Selected(String),
     Cancelled,
@@ -33,6 +33,7 @@ enum DialogResult : Clone, Eq, Debug {
 enum DesktopAction : Clone, Debug {
     Input(Input),
     Access(usize, AccessAction),
+    /// A file or folder chooser answered the request with this ID.
     File(u32, DialogResult),
     Command(u32),
     Redraw,

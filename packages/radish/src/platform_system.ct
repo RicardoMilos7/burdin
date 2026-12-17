@@ -18,6 +18,7 @@ extern "C" {
     priv fn carrot_ui_image(id: u32, size: CPtr<usize>): CPtr<u8>
     priv fn carrot_ui_message(id: u32, style: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
     priv fn carrot_ui_file_dialog(id: u32, request: u32, save: i32, location: CPtr<CChar>): i32
+    priv fn carrot_ui_folder_dialog(id: u32, request: u32, location: CPtr<CChar>): i32
     priv fn carrot_ui_filtered_dialog(
         id: u32,
         request: u32,
@@ -291,6 +292,33 @@ fn choose_file_filtered(
     )
 }
 
+/// Ask the platform to select one folder. Call on the desktop thread.
+/// An empty location uses the platform default. The answer arrives as
+/// `DesktopAction.File(request, result)`, just like a file picker.
+/// The result does not guarantee that your app can access the directory.
+///
+/// `UnsupportedPlatform` means the SDL library has no folder picker
+/// entry point. If SDL starts the request but cannot show a dialog,
+/// it reports `DialogResult.Failed` through the normal event.
+///
+/// ```
+/// use radish.{Desktop, choose_folder}
+/// use window.WindowError
+///
+/// fn pick_workspace(host: &Desktop, request: u32): Result<(), WindowError> {
+///     choose_folder(host, request)
+/// }
+/// ```
+fn choose_folder(host: &Desktop, request: u32, location: str = ""): Result<(), WindowError> {
+    valid_text(location)?
+    let start = CString.from(location)
+    let status = unsafe { carrot_ui_folder_dialog(host.id().raw as u32, request, start.as_ptr()) }
+    if status < 0 {
+        return Result.Err(WindowError.UnsupportedPlatform(last_error()))
+    }
+    checked(status)
+}
+
 /// Create or replace this window's system tray or status item. The icon is
 /// copied, and subsequent tray actions arrive as DesktopAction.Command.
 fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), WindowError> {
@@ -393,4 +421,25 @@ test "file filters reject a retired host and keep empty-list behavior without sh
     assert(expected != closed)?
     assert_eq(choose_file_filtered(&host, 4, FileDialog.Save, empty.as_slice()).unwrap_err(), closed)?
     assert_eq(choose_file_filtered(&host, 5, FileDialog.Open, filters.as_slice()).unwrap_err(), closed)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "folder picker rejects a retired host and rejects an embedded null before dispatch" {
+    let mut host = Desktop.open("Folder picker", 64, 40).unwrap()
+    // The test has no GPU surface. Retire it before invoking either
+    // picker so even a failing regression cannot open a desktop dialog.
+    unsafe { host.release() }
+    let invalid = "bad\0folder"
+    assert_eq(
+        choose_folder(&host, 1, invalid).unwrap_err(),
+        choose_file(&host, 1, FileDialog.Open, invalid).unwrap_err(),
+    )?
+    let closed = choose_file(&host, 2, FileDialog.Open).unwrap_err()
+    assert_eq(choose_folder(&host, 2).unwrap_err(), closed)?
+    assert_eq(choose_folder(&host, 3, "/tmp/Workspace").unwrap_err(), closed)?
 }

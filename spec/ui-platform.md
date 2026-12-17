@@ -79,6 +79,22 @@ window generation token; a late answer is not forwarded to another window.
 Applications distinguish overlapping requests within one window by ID.
 The platform's selected-filter index is deliberately not required.
 
+## Asynchronous folder selection (#1606)
+
+`choose_folder(host, request, location = "")` requests one folder using
+SDL's `SDL_ShowOpenFolderDialog` with multiple selection disabled. A
+nonempty starting location is a platform hint; the call rejects an embedded
+NUL. The request owns its copy until the same callback used by file dialogs
+posts `DesktopAction.File(request, answer)`. No new action, filter type or
+`FileDialog` variant is needed. Use distinct request IDs within each window
+when more than one request can be pending.
+
+If an SDL runtime does not export the folder entry point, the request returns
+`WindowError.UnsupportedPlatform` immediately, without affecting other
+desktop services or queuing an answer. An error reported from SDL's callback
+is still `DialogResult.Failed`. A retired window receives neither answer.
+The selected path is not proof of existence, permission or suitability.
+
 ## Licences
 
 SDL3 uses the zlib licence. The GPU package pins wgpu-native (MIT or
