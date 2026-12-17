@@ -390,3 +390,52 @@ test "recycled frames clear all state and consumed layers retain immutable pixel
     assert_eq(layer.get().get_pixel(0, 0).unwrap(), Rgba.rgb(17, 0, 85))?
     assert(Software.new().into_layer().is_none())?
 }
+
+priv use app.App
+priv use driver.Driver
+priv use tree.Element
+
+priv struct SwitchModel {
+    clicks: i32,
+}
+
+SwitchModel : App<i32> {
+    fn view(&self): Element<i32> {
+        button("").on_press(1).key("go").named("Go").styled(Style.new().rounded(0.0))
+    }
+    fn update(&mut self, message: i32) {
+        self.clicks += message
+    }
+}
+
+test "visual driver checks layout, accessibility, tolerance and the model through the same input" {
+    let mut driver = Driver<SwitchModel, i32>.new(SwitchModel { clicks: 0 }, 12.0, 10.0)
+    let id = driver.find_key("go").unwrap()
+    assert_eq(driver.find_role(Role.Button, "Go").unwrap(), id)?
+    let (x, y) = driver.point(id).unwrap()
+    assert(driver.input(Input.Down(x, y)))?
+    let layout = driver.layout_snapshot()
+    let semantics = driver.semantics_snapshot()
+    assert_snapshot(layout.trim(), @r#"1:1 Button "go" [0,0,12,10] clip [0,0,12,10]"#, display: true)
+    assert_snapshot(
+        semantics.trim(),
+        @r#"1:1 Button "Go" value="" enabled=true focused=true checked=None"#,
+        display: true,
+    )
+    let mut reference = pressed_fixture()
+    assert(driver.matches(&reference))?
+    reference.set_pixel(0, 0, Rgba.rgb(21, 56, 152))
+    let changed = driver.compare(&reference).unwrap()
+    assert_eq(changed.differing_pixels, 1)?
+    assert(driver.matches(&reference, 1))?
+    assert_eq(driver.renderer.stats.drawn, 0)?
+    assert(driver.input(Input.Up(x, y)))?
+    assert_eq(driver.program.model.clicks, 1)?
+    assert(!driver.matches(&reference, 1))?
+    driver.resize(12.0, 10.0, 1.5)
+    assert_eq(driver.screenshot().unwrap().width(), 18)?
+    assert(!driver.matches(&reference, 255))?
+    driver.resize(0.0, 0.0, 1.0)
+    assert(driver.screenshot().is_none())?
+    assert(!driver.matches(&reference, 255))?
+}
