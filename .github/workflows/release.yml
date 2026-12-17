@@ -352,6 +352,7 @@ jobs:
           CARROT_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -eu
+          mkdir -p target
           installed/bin/carrot build tests/driver -o target/carrot_test_driver
           target/carrot_test_driver check_release
 
