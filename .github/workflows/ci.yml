@@ -565,7 +565,7 @@ jobs:
       # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
       - name: Check the headless UI package
         if: matrix.part == 'tools-pkg-native'
-        run: target/ci/carrot test packages/ui
+        run: target/ci/carrot test packages/radish
       - name: Check the Unicode package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/unicode
@@ -1308,7 +1308,7 @@ jobs:
       # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
       - name: Check the headless UI package
         if: matrix.part == 'tools-pkg-native'
-        run: target/ci/carrot test packages/ui
+        run: target/ci/carrot test packages/radish
       - name: Check the Unicode package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/unicode
@@ -2118,7 +2118,7 @@ jobs:
       # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
       - name: Check the headless UI package
         if: matrix.part == 'tools-pkg-native'
-        run: target/ci/carrot test packages/ui
+        run: target/ci/carrot test packages/radish
       - name: Check the Unicode package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/unicode

@@ -23,7 +23,7 @@ FrameStats {
     /// An empty inspector with no wall-clock dependency.
     ///
     /// ```
-    /// # use ui.{FrameSample, FrameStats}
+    /// # use radish.{FrameSample, FrameStats}
     /// let mut stats = FrameStats.new()
     /// stats.record(FrameSample { elapsed: Duration.from_millis(4), rebuilt: 1, damaged_area: 40.0 })
     /// assert_eq(stats.mean_millis(), 4.0)

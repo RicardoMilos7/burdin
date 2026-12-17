@@ -1,6 +1,6 @@
 //@ run
 //> form=accepted redraws=3
-use ui.{App, Element, Input, Program, button, column, text, text_input}
+use radish.{App, Element, Input, Program, button, column, text, text_input}
 
 enum Msg : Clone {
     Name(String),

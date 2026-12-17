@@ -1,6 +1,6 @@
 // A host for an existing event loop. The app-level runner owns this loop
 // for normal applications; this smoke test deliberately exits after one frame.
-use ui.{Desktop, WindowState}
+use radish.{Desktop, WindowState}
 
 fn main() {
     let host = Desktop.open("Carrot", 640, 480).unwrap()

@@ -9,8 +9,8 @@ priv use render_style.Style
 /// The semantic kind also participates in identity. Replacing a button with a label resets its state.
 ///
 /// ```
-/// # use ui
-/// assert_eq(ui.text<i32>("Ready").kind, ui.Kind.Text)
+/// # use radish
+/// assert_eq(radish.text<i32>("Ready").kind, radish.Kind.Text)
 /// ```
 enum Kind : Copy, Clone, Eq, Debug {
     Text,
@@ -48,8 +48,8 @@ enum Kind : Copy, Clone, Eq, Debug {
 /// Cross-axis positioning. Stretch fills the available cross-axis space.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.Align.Center
+/// # use radish
+/// let _ = radish.Align.Center
 /// ```
 enum Align : Copy, Clone, Eq, Debug {
     Start,
@@ -61,8 +61,8 @@ enum Align : Copy, Clone, Eq, Debug {
 /// Distribution of unused space along the main axis.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.Justify.SpaceBetween
+/// # use radish
+/// let _ = radish.Justify.SpaceBetween
 /// ```
 enum Justify : Copy, Clone, Eq, Debug {
     Start,
@@ -76,8 +76,8 @@ enum Justify : Copy, Clone, Eq, Debug {
 /// A grid column with a fixed width, a share of the remaining width, or an intrinsic width.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.Track.Fraction(2.0)
+/// # use radish
+/// let _ = radish.Track.Fraction(2.0)
 /// ```
 enum Track : Copy, Clone, Debug {
     Fixed(f64),
@@ -88,8 +88,8 @@ enum Track : Copy, Clone, Debug {
 /// A box in logical coordinates, including the top and left edges, excluding the bottom and right.
 ///
 /// ```
-/// # use ui
-/// let r = ui.Rect.new(0.0, 0.0, 10.0, 12.0)
+/// # use radish
+/// let r = radish.Rect.new(0.0, 0.0, 10.0, 12.0)
 /// assert(!r.contains(10.0, 4.0))
 /// ```
 struct Rect : Copy, Clone, Debug {
@@ -103,8 +103,8 @@ Rect {
     /// Make a rectangle, treating negative extents as empty.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.Rect.new(3.0, 2.0, -1.0, 1.0).width, 0.0)
+    /// # use radish
+    /// assert_eq(radish.Rect.new(3.0, 2.0, -1.0, 1.0).width, 0.0)
     /// ```
     fn new(x: f64, y: f64, width: f64, height: f64): Rect {
         Rect { x, y, width: width.max(0.0), height: height.max(0.0) }
@@ -112,8 +112,8 @@ Rect {
     /// Test a point against the half-open bounds.
     ///
     /// ```
-    /// # use ui
-    /// assert(ui.Rect.new(0.0, 0.0, 3.0, 2.0).contains(2.0, 1.0))
+    /// # use radish
+    /// assert(radish.Rect.new(0.0, 0.0, 3.0, 2.0).contains(2.0, 1.0))
     /// ```
     fn contains(self, x: f64, y: f64): bool {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
@@ -121,9 +121,9 @@ Rect {
     /// Clip to another box; disjoint boxes produce an empty rectangle.
     ///
     /// ```
-    /// # use ui
-    /// let r = ui.Rect.new(0.0, 0.0, 9.0, 8.0)
-    /// assert_eq(r.intersection(ui.Rect.new(8.0, 0.0, 5.0, 8.0)).width, 1.0)
+    /// # use radish
+    /// let r = radish.Rect.new(0.0, 0.0, 9.0, 8.0)
+    /// assert_eq(r.intersection(radish.Rect.new(8.0, 0.0, 5.0, 8.0)).width, 1.0)
     /// ```
     fn intersection(self, other: Rect): Rect {
         let x = self.x.max(other.x)
@@ -138,8 +138,8 @@ Rect {
     /// Snap edges, rather than sizes, so adjacent boxes share a physical-pixel edge.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.Rect.new(1.3, 0.0, 3.0, 2.0).snap(2.0).x, 1.5)
+    /// # use radish
+    /// assert_eq(radish.Rect.new(1.3, 0.0, 3.0, 2.0).snap(2.0).x, 1.5)
     /// ```
     fn snap(self, scale: f64): Rect {
         if scale <= 0.0 || !scale.is_finite() {
@@ -159,8 +159,8 @@ Rect {
 /// Minimum and maximum extents in logical pixels.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.Limits.new(16.0, 24.0, 80.0, 120.0)
+/// # use radish
+/// let _ = radish.Limits.new(16.0, 24.0, 80.0, 120.0)
 /// ```
 struct Limits : Copy, Clone, Debug {
     min_width: f64,
@@ -173,8 +173,8 @@ Limits {
     /// Normalize a min/max box. Minimum sizes override conflicting maxima.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.Limits.new(10.0, 8.0, 4.0, 3.0).max_width, 10.0)
+    /// # use radish
+    /// assert_eq(radish.Limits.new(10.0, 8.0, 4.0, 3.0).max_width, 10.0)
     /// ```
     fn new(min_width: f64, min_height: f64, max_width: f64, max_height: f64): Limits {
         Limits {
@@ -189,8 +189,8 @@ Limits {
 /// A view is an owned value, not a handle into the retained tree. Keep mutable state in the app.
 ///
 /// ```
-/// # use ui
-/// let view = ui.row([ui.button("−").on_press(-1), ui.button("+").on_press(1)]).spacing(8.0)
+/// # use radish
+/// let view = radish.row([radish.button("−").on_press(-1), radish.button("+").on_press(1)]).spacing(8.0)
 /// assert_eq(view.children.len(), 2)
 /// ```
 struct Element<M> {
@@ -239,9 +239,9 @@ Element<M> {
     /// Create a leaf or an empty container. Use the named constructors for built-in widgets.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column)
     /// ```
     fn new(kind: Kind, label: str = ""): Element<M> {
         let focusable = match kind {
@@ -304,9 +304,9 @@ Element<M> {
     /// Build a container from a dynamic collection, moving its elements without cloning messages.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.group(ui.Kind.Column, List.from([ui.text<i32>("item")]))
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.group(radish.Kind.Column, List.from([radish.text<i32>("item")]))
     /// ```
     fn group(kind: Kind, children: List<Element<M>>): Element<M> {
         let mut item = Element<M>.new(kind)
@@ -317,9 +317,9 @@ Element<M> {
     /// Set sibling-scoped identity. Keys should be unique, stable, and independent of display order.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).key("row:17")
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).key("row:17")
     /// ```
     fn key(self, name: str): Element<M> {
         let mut out = self
@@ -330,9 +330,9 @@ Element<M> {
     /// Supply an accessible name independent of the visible label.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).named("Move up")
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).named("Move up")
     /// ```
     fn named(self, name: str): Element<M> {
         let mut out = self
@@ -343,9 +343,9 @@ Element<M> {
     /// Describe a widget for a tooltip or accessibility hint.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).tooltip("Click to save")
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).tooltip("Click to save")
     /// ```
     fn tooltip(self, description: str): Element<M> {
         let mut out = self
@@ -356,9 +356,9 @@ Element<M> {
     /// Disable interaction without dropping this widget's identity.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).disabled()
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).disabled()
     /// ```
     fn disabled(self, disabled: bool = true): Element<M> {
         let mut out = self
@@ -369,9 +369,9 @@ Element<M> {
     /// Emit this message on activation.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).on_press(23)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).on_press(23)
     /// ```
     fn on_press(self, message: M): Element<M> {
         let mut out = self
@@ -383,9 +383,9 @@ Element<M> {
     /// Inset all sides by the same number of logical pixels.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).padding(8.0)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).padding(8.0)
     /// ```
     fn padding(self, amount: f64): Element<M> {
         let mut out = self
@@ -396,9 +396,9 @@ Element<M> {
     /// Add a gap between adjacent children.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).spacing(4.0)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).spacing(4.0)
     /// ```
     fn spacing(self, amount: f64): Element<M> {
         let mut out = self
@@ -409,9 +409,9 @@ Element<M> {
     /// Request a logical width subject to constraints.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).width(80.0)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).width(80.0)
     /// ```
     fn width(self, amount: f64): Element<M> {
         let mut out = self
@@ -422,9 +422,9 @@ Element<M> {
     /// Request a logical height subject to constraints.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).height(32.0)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).height(32.0)
     /// ```
     fn height(self, amount: f64): Element<M> {
         let mut out = self
@@ -435,9 +435,9 @@ Element<M> {
     /// Set minimum and maximum sizes.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).constrain(ui.Limits.new(2.0, 4.0, 20.0, 40.0))
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).constrain(radish.Limits.new(2.0, 4.0, 20.0, 40.0))
     /// ```
     fn constrain(self, limits: Limits): Element<M> {
         let mut out = self
@@ -448,9 +448,9 @@ Element<M> {
     /// Share positive free space with siblings in proportion to this weight.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).grow()
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).grow()
     /// ```
     fn grow(self, weight: f64 = 1.0): Element<M> {
         let mut out = self
@@ -461,9 +461,9 @@ Element<M> {
     /// Share negative free space with siblings; zero prevents shrinking.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).shrink(0.0)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).shrink(0.0)
     /// ```
     fn shrink(self, weight: f64): Element<M> {
         let mut out = self
@@ -474,9 +474,9 @@ Element<M> {
     /// Position children along the cross axis.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).align_children(ui.Align.Center)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).align_children(radish.Align.Center)
     /// ```
     fn align_children(self, alignment: Align): Element<M> {
         let mut out = self
@@ -487,9 +487,9 @@ Element<M> {
     /// Distribute spare space along the main axis.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).justify(ui.Justify.SpaceBetween)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).justify(radish.Justify.SpaceBetween)
     /// ```
     fn justify(self, alignment: Justify): Element<M> {
         let mut out = self
@@ -500,9 +500,9 @@ Element<M> {
     /// Place absolutely inside the parent padding, outside normal flow.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).at(8.0, 4.0)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).at(8.0, 4.0)
     /// ```
     fn at(self, x: f64, y: f64): Element<M> {
         let mut out = self
@@ -513,9 +513,9 @@ Element<M> {
     /// Override theme tokens for this widget.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).styled(ui.Style.new().background(0x288bdfff))
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).styled(radish.Style.new().background(0x288bdfff))
     /// ```
     fn styled(self, style: Style): Element<M> {
         let mut out = self
@@ -526,9 +526,9 @@ Element<M> {
     /// Reuse a retained subtree on an equal revision. Bump the revision when any descendant input changes.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).memo(8)
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).memo(8)
     /// ```
     fn memo(self, version: u64): Element<M> {
         let mut out = self
@@ -539,9 +539,9 @@ Element<M> {
     /// Mirror this layout and its descendants for right-to-left flow.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).mirrored()
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).mirrored()
     /// ```
     fn mirrored(self, enabled: bool = true): Element<M> {
         let mut out = self
@@ -552,9 +552,9 @@ Element<M> {
     /// Prevent pointer activation from bubbling to ancestors.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).stop_bubbling()
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).stop_bubbling()
     /// ```
     fn stop_bubbling(self, enabled: bool = true): Element<M> {
         let mut out = self
@@ -565,9 +565,9 @@ Element<M> {
     /// Append a child to an owned container.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Element
-    /// let _ = Element<i32>.new(ui.Kind.Column).child(ui.text<i32>("More"))
+    /// # use radish
+    /// # use radish.Element
+    /// let _ = Element<i32>.new(radish.Kind.Column).child(radish.text<i32>("More"))
     /// ```
     fn child(self, nested: Element<M>): Element<M> {
         let mut out = self
@@ -579,8 +579,8 @@ Element<M> {
 /// Stack children vertically.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.column([ui.text<i32>("A"), ui.text<i32>("B")])
+/// # use radish
+/// let _ = radish.column([radish.text<i32>("A"), radish.text<i32>("B")])
 /// ```
 fn column<M, const N: usize>(items: [Element<M>; N]): Element<M> {
     Element<M>.group(Kind.Column, List<Element<M>>.from<N>(items))
@@ -589,8 +589,8 @@ fn column<M, const N: usize>(items: [Element<M>; N]): Element<M> {
 /// Arrange children horizontally.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.row([ui.text<i32>("A"), ui.text<i32>("B")])
+/// # use radish
+/// let _ = radish.row([radish.text<i32>("A"), radish.text<i32>("B")])
 /// ```
 fn row<M, const N: usize>(items: [Element<M>; N]): Element<M> {
     Element<M>.group(Kind.Row, List<Element<M>>.from<N>(items))
@@ -599,8 +599,8 @@ fn row<M, const N: usize>(items: [Element<M>; N]): Element<M> {
 /// Layer children back to front.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.stack([ui.text<i32>("A"), ui.text<i32>("B")])
+/// # use radish
+/// let _ = radish.stack([radish.text<i32>("A"), radish.text<i32>("B")])
 /// ```
 fn stack<M, const N: usize>(items: [Element<M>; N]): Element<M> {
     Element<M>.group(Kind.Stack, List<Element<M>>.from<N>(items))
@@ -609,8 +609,8 @@ fn stack<M, const N: usize>(items: [Element<M>; N]): Element<M> {
 /// Flow children into lines as space permits.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.wrap([ui.text<i32>("A"), ui.text<i32>("B")])
+/// # use radish
+/// let _ = radish.wrap([radish.text<i32>("A"), radish.text<i32>("B")])
 /// ```
 fn wrap<M, const N: usize>(items: [Element<M>; N]): Element<M> {
     Element<M>.group(Kind.Wrap, List<Element<M>>.from<N>(items))
@@ -619,8 +619,8 @@ fn wrap<M, const N: usize>(items: [Element<M>; N]): Element<M> {
 /// Arrange children in a grid, filling columns before starting the next row.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.grid([ui.Track.Auto, ui.Track.Fraction(1.0)], [ui.text<i32>("x")])
+/// # use radish
+/// let _ = radish.grid([radish.Track.Auto, radish.Track.Fraction(1.0)], [radish.text<i32>("x")])
 /// ```
 fn grid<M, const C: usize, const N: usize>(tracks: [Track; C], items: [Element<M>; N]): Element<M> {
     let mut group = Element<M>.group(Kind.Grid, List<Element<M>>.from<N>(items))
@@ -631,8 +631,8 @@ fn grid<M, const C: usize, const N: usize>(tracks: [Track; C], items: [Element<M
 /// Clip large content to a scrollable viewport.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.scroll(ui.text<i32>("Content")).height(50.0)
+/// # use radish
+/// let _ = radish.scroll(radish.text<i32>("Content")).height(50.0)
 /// ```
 fn scroll<M>(child: Element<M>): Element<M> {
     Element<M>.new(Kind.Scroll).child(child)
@@ -641,8 +641,8 @@ fn scroll<M>(child: Element<M>): Element<M> {
 /// A label. The message type may need spelling out inside an array.
 ///
 /// ```
-/// # use ui
-/// assert_eq(ui.text<i32>("Hello").label.as_str(), "Hello")
+/// # use radish
+/// assert_eq(radish.text<i32>("Hello").label.as_str(), "Hello")
 /// ```
 fn text<M>(label: str): Element<M> {
     Element<M>.new(Kind.Text, label)
@@ -651,8 +651,8 @@ fn text<M>(label: str): Element<M> {
 /// A pending button, checkbox, radio or toggle. The activation message determines its type.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.button("Save").on_press(1)
+/// # use radish
+/// let _ = radish.button("Save").on_press(1)
 /// ```
 struct Action {
     kind: Kind,
@@ -665,8 +665,8 @@ Action {
     /// Finish an action with an owned, typed application message.
     ///
     /// ```
-    /// # use ui
-    /// let _ = ui.checkbox("Dark", false).on_press(7)
+    /// # use radish
+    /// let _ = radish.checkbox("Dark", false).on_press(7)
     /// ```
     fn on_press<M>(self, message: M): Element<M> {
         let mut el = Element<M>.new(self.kind)
@@ -681,8 +681,8 @@ Action {
 /// A button activated by click, Space or Enter.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.button("Add").on_press(1)
+/// # use radish
+/// let _ = radish.button("Add").on_press(1)
 /// ```
 fn button(label: str): Action {
     Action { kind: Kind.Button, label: label.to_string(), checked: false, name: String.new() }
@@ -691,8 +691,8 @@ fn button(label: str): Action {
 /// An icon with an explicit accessible name.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.icon_button("+", "Increment").on_press(1)
+/// # use radish
+/// let _ = radish.icon_button("+", "Increment").on_press(1)
 /// ```
 fn icon_button(icon: str, name: str): Action {
     Action { kind: Kind.IconButton, label: icon.to_string(), checked: false, name: name.to_string() }
@@ -701,8 +701,8 @@ fn icon_button(icon: str, name: str): Action {
 /// A checkbox controlled by the model.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.checkbox("Done", true).on_press(1)
+/// # use radish
+/// let _ = radish.checkbox("Done", true).on_press(1)
 /// ```
 fn checkbox(label: str, checked: bool): Action {
     Action { kind: Kind.Checkbox, label: label.to_string(), checked, name: String.new() }
@@ -711,8 +711,8 @@ fn checkbox(label: str, checked: bool): Action {
 /// A mutually exclusive choice; update the selected value in the model.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.radio("Compact", true).on_press(1)
+/// # use radish
+/// let _ = radish.radio("Compact", true).on_press(1)
 /// ```
 fn radio(label: str, checked: bool): Action {
     Action { kind: Kind.Radio, label: label.to_string(), checked, name: String.new() }
@@ -721,8 +721,8 @@ fn radio(label: str, checked: bool): Action {
 /// A two-state switch controlled by the model.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.toggle("Enabled", false).on_press(1)
+/// # use radish
+/// let _ = radish.toggle("Enabled", false).on_press(1)
 /// ```
 fn toggle(label: str, checked: bool): Action {
     Action { kind: Kind.Toggle, label: label.to_string(), checked, name: String.new() }
@@ -731,8 +731,8 @@ fn toggle(label: str, checked: bool): Action {
 /// The normalized slider position is clamped to 0–1.
 ///
 /// ```
-/// # use ui
-/// assert_eq(ui.slider<i32>("Volume", 0.75).value, 0.75)
+/// # use radish
+/// assert_eq(radish.slider<i32>("Volume", 0.75).value, 0.75)
 /// ```
 fn slider<M>(label: str, value: f64): Element<M> {
     let mut item = Element<M>.new(Kind.Slider, label)
@@ -743,8 +743,8 @@ fn slider<M>(label: str, value: f64): Element<M> {
 /// Normalized read-only progress, optionally labeled.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.progress<i32>(0.6, "Updating")
+/// # use radish
+/// let _ = radish.progress<i32>(0.6, "Updating")
 /// ```
 fn progress<M>(value: f64, label: str = ""): Element<M> {
     let mut item = Element<M>.new(Kind.Progress, label)
@@ -755,8 +755,8 @@ fn progress<M>(value: f64, label: str = ""): Element<M> {
 /// A flexible empty box.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.spacer<i32>()
+/// # use radish
+/// let _ = radish.spacer<i32>()
 /// ```
 fn spacer<M>(): Element<M> {
     Element<M>.new(Kind.Spacer).grow()
@@ -765,8 +765,8 @@ fn spacer<M>(): Element<M> {
 /// An image resource with logical dimensions. The resource name resolves through the renderer.
 ///
 /// ```
-/// # use ui
-/// let _ = ui.image<i32>("logo", 32.0, 32.0).named("Brand logo")
+/// # use radish
+/// let _ = radish.image<i32>("logo", 32.0, 32.0).named("Brand logo")
 /// ```
 fn image<M>(resource: str, width: f64, height: f64): Element<M> {
     Element<M>.new(Kind.Image, resource).width(width).height(height)

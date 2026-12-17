@@ -6,7 +6,7 @@ priv use tree.Rect
 /// A unit-time easing curve. Bézier x coordinates are clamped to [0, 1]; y can overshoot.
 ///
 /// ```
-/// # use ui.Easing
+/// # use radish.Easing
 /// assert_eq(Easing.EaseInOut.sample(0.5), 0.5)
 /// ```
 enum Easing : Copy, Clone, Debug {
@@ -26,7 +26,7 @@ Easing {
     /// Evaluate a curve, pinning the two endpoints exactly.
     ///
     /// ```
-    /// # use ui.Easing
+    /// # use radish.Easing
     /// assert_eq(Easing.EaseIn.sample(0.5), 0.125)
     /// ```
     fn sample(self, time: f64): f64 {
@@ -74,7 +74,7 @@ Easing {
 /// A reusable motion policy for a timeline, a typed animation or a widget transition.
 ///
 /// ```
-/// # use ui.{Easing, Motion}
+/// # use radish.{Easing, Motion}
 /// let fade = Motion.tween(0.18, Easing.EaseOut)
 /// ```
 enum Motion : Copy, Clone, Debug {
@@ -87,7 +87,7 @@ Motion {
     /// Travel to the destination in the given number of seconds.
     ///
     /// ```
-    /// # use ui.{Easing, Motion}
+    /// # use radish.{Easing, Motion}
     /// let _ = Motion.tween(0.25, Easing.Linear)
     /// ```
     fn tween(seconds: f64, easing: Easing = Easing.EaseInOut): Motion {
@@ -97,7 +97,7 @@ Motion {
     /// Natural frequency in cycles per second and damping ratio: below 1 bounces, 1 is critical, above 1 is overdamped.
     ///
     /// ```
-    /// # use ui.Motion
+    /// # use radish.Motion
     /// let _ = Motion.spring(3.0, 0.7)
     /// ```
     fn spring(frequency_hz: f64 = 3.0, damping_ratio: f64 = 1.0): Motion {
@@ -140,7 +140,7 @@ priv fn spring_response(t: f64, z: f64): (f64, f64) {
 /// A deterministic timeline advanced in seconds. Use one progress value for as many properties as needed.
 ///
 /// ```
-/// # use ui.{Motion, Timeline}
+/// # use radish.{Motion, Timeline}
 /// let mut clock = Timeline.new(Motion.tween(1.0))
 /// clock.advance(0.5)
 /// assert_eq(clock.progress(), 0.5)
@@ -156,7 +156,7 @@ Timeline {
     /// Start at zero, or at the target if the policy is instant or invalid.
     ///
     /// ```
-    /// # use ui.{Motion, Timeline}
+    /// # use radish.{Motion, Timeline}
     /// assert_eq(Timeline.new(Motion.None).progress(), 1.0)
     /// ```
     fn new(motion: Motion): Timeline {
@@ -167,7 +167,7 @@ Timeline {
     /// Normalized position. Springs and custom curves may overshoot.
     ///
     /// ```
-    /// # use ui.{Motion, Timeline}
+    /// # use radish.{Motion, Timeline}
     /// assert_eq(Timeline.new(Motion.spring()).progress(), 0.0)
     /// ```
     fn progress(&self): f64 {
@@ -177,7 +177,7 @@ Timeline {
     /// Whether this timeline needs another frame.
     ///
     /// ```
-    /// # use ui.{Motion, Timeline}
+    /// # use radish.{Motion, Timeline}
     /// assert(!Timeline.new(Motion.None).running())
     /// ```
     fn running(&self): bool {
@@ -188,7 +188,7 @@ Timeline {
     /// Reduced motion finishes immediately, even when the frame delta is zero.
     ///
     /// ```
-    /// # use ui.{Motion, Timeline}
+    /// # use radish.{Motion, Timeline}
     /// let mut t = Timeline.new(Motion.spring())
     /// assert(t.advance(0.0, true))
     /// assert(!t.running())
@@ -229,7 +229,7 @@ Timeline {
 /// Interpolate arbitrary cloneable application values with a user-supplied mixing function.
 ///
 /// ```
-/// # use ui.{Animation, Easing, Motion, lerp}
+/// # use radish.{Animation, Easing, Motion, lerp}
 /// let mut x = Animation<f64>.new(0.0, 10.0, Motion.tween(1.0, Easing.Linear), lerp)
 /// x.advance(0.25)
 /// assert_eq(x.value(), 2.5)
@@ -245,7 +245,7 @@ Animation<T> where T: Clone {
     /// Interpolate between two values. The third argument to the mixer is normalized progress, not seconds.
     ///
     /// ```
-    /// # use ui.{Animation, Motion, mix_rgba}
+    /// # use radish.{Animation, Motion, mix_rgba}
     /// let _ = Animation<u32>.new(0xff0000ff, 0x00ff00ff, Motion.spring(), mix_rgba)
     /// ```
     fn new(start: T, target: T, motion: Motion, mix: Fn(T, T, f64): T): Animation<T> {
@@ -255,7 +255,7 @@ Animation<T> where T: Clone {
     /// Read the current value without advancing time.
     ///
     /// ```
-    /// # use ui.{Animation, Motion, lerp}
+    /// # use radish.{Animation, Motion, lerp}
     /// assert_eq(Animation<f64>.new(0.0, 3.0, Motion.None, lerp).value(), 3.0)
     /// ```
     fn value(&self): T {
@@ -272,7 +272,7 @@ Animation<T> where T: Clone {
     /// Start another motion from exactly the value on screen, even during overshoot.
     ///
     /// ```
-    /// # use ui.{Animation, Motion, lerp}
+    /// # use radish.{Animation, Motion, lerp}
     /// let mut x = Animation<f64>.new(0.0, 1.0, Motion.tween(0.5), lerp)
     /// x.retarget(2.0, Motion.spring())
     /// assert_eq(x.value(), 0.0)
@@ -286,7 +286,7 @@ Animation<T> where T: Clone {
     /// Advance the frame clock; return true if a frame was produced.
     ///
     /// ```
-    /// # use ui.{Animation, Motion, lerp}
+    /// # use radish.{Animation, Motion, lerp}
     /// let mut x = Animation<f64>.new(0.0, 1.0, Motion.tween(0.5), lerp)
     /// assert(x.advance(0.25))
     /// ```
@@ -297,7 +297,7 @@ Animation<T> where T: Clone {
     /// Whether this value needs another frame.
     ///
     /// ```
-    /// # use ui.{Animation, Motion, lerp}
+    /// # use radish.{Animation, Motion, lerp}
     /// assert(!Animation<f64>.new(0.0, 1.0, Motion.None, lerp).running())
     /// ```
     fn running(&self): bool {
@@ -308,7 +308,7 @@ Animation<T> where T: Clone {
 /// Interpolate two scalar values. Progress outside [0, 1] extrapolates.
 ///
 /// ```
-/// # use ui.lerp
+/// # use radish.lerp
 /// assert_eq(lerp(2.0, 6.0, 0.5), 4.0)
 /// ```
 fn lerp(start: f64, target: f64, progress: f64): f64 {
@@ -318,7 +318,7 @@ fn lerp(start: f64, target: f64, progress: f64): f64 {
 /// Interpolate logical positions and sizes; never produce negative extents.
 ///
 /// ```
-/// # use ui.{Rect, mix_rect}
+/// # use radish.{Rect, mix_rect}
 /// let a = Rect.new(0.0, 0.0, 10.0, 20.0)
 /// assert_eq(mix_rect(a, Rect.new(20.0, 0.0, 20.0, 20.0), 0.5).width, 15.0)
 /// ```
@@ -333,7 +333,7 @@ priv fn channel(a: u32, b: u32, t: f64): u32 {
 /// Mix 0xRRGGBBAA colors in premultiplied-alpha space, returning straight alpha for the renderer.
 ///
 /// ```
-/// # use ui.mix_rgba
+/// # use radish.mix_rgba
 /// let faded: u32 = 0xff000080
 /// assert_eq(mix_rgba(0xff0000ff, 0x00000000, 0.5), faded)
 /// ```
@@ -448,7 +448,7 @@ Transition {
 /// that opt into a transition retain snapshots; only currently moving widgets are visited on a clock tick.
 ///
 /// ```
-/// # use ui.AnimationSet
+/// # use radish.AnimationSet
 /// assert(!AnimationSet.new().running())
 /// ```
 struct AnimationSet {
@@ -460,7 +460,7 @@ AnimationSet {
     /// An empty set, idle until a target changes.
     ///
     /// ```
-    /// # use ui.AnimationSet
+    /// # use radish.AnimationSet
     /// let _ = AnimationSet.new()
     /// ```
     fn new(): AnimationSet {
@@ -470,7 +470,7 @@ AnimationSet {
     /// Does the renderer need another frame?
     ///
     /// ```
-    /// # use ui.Tree
+    /// # use radish.Tree
     /// assert(!Tree<i32>.new(120.0, 40.0).animations.running())
     /// ```
     fn running(&self): bool {

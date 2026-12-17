@@ -21,6 +21,7 @@ use platform_access.{
     check_accessibility,
 }
 use platform_bridge.{AccessStatus, accessibility_status, update_accessibility}
+use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal}
 use platform_events.{DesktopAction, DesktopEvent, DialogResult, WindowInput, next_event}
 use platform_system.{
     FileDialog,

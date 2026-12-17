@@ -2,11 +2,11 @@
 
 **Decision.** The application, event dispatch, retained tree, accessibility
 semantics, layout and display list live in Carrot. The host is a transport,
-not another widget toolkit. A normal app uses `ui.run`; an embedding that
-already has a frame loop can open individual `ui.Desktop` windows:
+not another widget toolkit. A normal app uses `radish.run`; an embedding that
+already has a frame loop can open individual `radish.Desktop` windows:
 
 ```carrot
-use ui.Desktop
+use radish.Desktop
 
 fn main() {
     let host = Desktop.open("Carrot", 640, 480).unwrap()
@@ -16,7 +16,7 @@ fn main() {
 ```
 
 - **Window.** Use SDL 3.2+ through the private C11 bridge in
-  `packages/ui/native/carrot_ui.c`. Consume `window`'s IDs, event vocabulary
+  `packages/radish/native/carrot_ui.c`. Consume `window`'s IDs, event vocabulary
   and raw surface handles (#623). The host supplies real HWND, Xlib or
   Wayland handles, or an SDL-owned CAMetalLayer. Synthetic handles are
   never passed to a graphics driver. No extra GUI event loop (GTK, Qt,
@@ -76,7 +76,7 @@ process launches on a desktop, excluding build time). Report platform,
 provider, driver and cold start separately. Do not equate opening an SDL
 dummy window with drawing the first application frame.
 
-From `packages/ui` on Linux with SDL 3.2 installed:
+From `packages/radish` on Linux with SDL 3.2 installed:
 
 ```sh
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/native_host.c -ldl -o /tmp/ui-host

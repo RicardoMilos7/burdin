@@ -1,11 +1,11 @@
 # UI animation and transitions
 
-The `ui` package uses one logical frame clock for effects and motion (#680). Building a view is pure: it
+The `radish` package uses one logical frame clock for effects and motion (#680). Building a view is pure: it
 describes the next target, not a series of intermediate views. A transition belongs to the mounted widget,
 not to the temporary value the view function returns.
 
 ```carrot
-use ui.{Easing, Element, Motion, Style, button}
+use radish.{Easing, Element, Motion, Style, button}
 
 fn tab(selected: bool): Element<i32> {
     let fill: u32 = if selected { 0x375adfff } else { 0x292d34ff }
@@ -41,7 +41,7 @@ have negative extents. `retarget` samples the current value first, then starts t
 value, not the previous destination. A new spring starts from rest. Sampling is independent of ticking.
 
 ```carrot
-use ui.{Animation, Motion, lerp}
+use radish.{Animation, Motion, lerp}
 
 fn height_after_frame(): f64 {
     let mut height = Animation<f64>.new(32.0, 120.0, Motion.spring(4.0, 0.8), lerp)
@@ -71,10 +71,10 @@ standalone `advance(seconds, reduced_motion)` methods obey the same rule.
 
 ## Verification
 
-Run `carrot test --lib packages/ui animation` and `carrot test --release --lib packages/ui animation`.
-The tests in `packages/ui/src/animation_tests.ct` cover timing, generic values, interruption, delayed
+Run `carrot test --lib packages/radish animation` and `carrot test --release --lib packages/radish animation`.
+The tests in `packages/radish/src/animation_tests.ct` cover timing, generic values, interruption, delayed
 frames, keyed moves, unmounting and reduced motion. The headless regression in
-`packages/ui/src/animation_visual_tests.ct` sends a pointer click, advances 100 ms through a 200 ms
+`packages/radish/src/animation_visual_tests.ct` sends a pointer click, advances 100 ms through a 200 ms
 transition, and checks the retained geometry and accessibility snapshot. The software renderer paints
 the original and midpoint frames. The stored 8×4 reference is independent of fonts and a display server;
 every channel of every pixel must match within one RGBA8 level.

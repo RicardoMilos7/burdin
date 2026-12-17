@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 struct Native {
     name: &'static str,
+    source_name: &'static str,
     object: &'static [u8],
     sources: &'static [(&'static str, &'static [u8])],
 }
@@ -56,7 +57,7 @@ impl Native {
         for (file, bytes) in self.sources {
             write(&dir.join(file), bytes)?;
         }
-        let source = dir.join(format!("carrot_{}.c", self.name));
+        let source = dir.join(self.source_name);
         let mut command = std::process::Command::new(&cc);
         command.args(crate::cross_target_args(&cc, crate::cross_sysroot().as_deref()));
         if crate::is_msvc_style(&cc) {

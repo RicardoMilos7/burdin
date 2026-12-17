@@ -1,9 +1,9 @@
 // Rebuild the website's real framework screenshots from the repository root:
-// carrot run website/examples/ui-capture.ct -- website/public/radish
+// carrot run website/native-examples/radish-capture.ct -- website/public/radish
 use images.encode_png
 use std.fs
 use std.path.Path
-use ui.{App, Element, Program, Renderer, Style, Theme, Tree, button, checkbox, column, progress, row, slider, text}
+use radish.{App, Element, Program, Renderer, Style, Theme, Tree, button, checkbox, column, progress, row, slider, text}
 
 enum Msg : Clone { Decrement, Increment }
 

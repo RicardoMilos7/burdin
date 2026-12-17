@@ -125,9 +125,9 @@ Page {
 /// A reusable cache of shaped lines and glyph masks, keyed by face, physical size and glyph id.
 ///
 /// ```
-/// # use ui
-/// let mut labels = ui.TextAtlas.new()
-/// let mut frame = ui.DisplayList.new(96, 24, 0)
+/// # use radish
+/// let mut labels = radish.TextAtlas.new()
+/// let mut frame = radish.DisplayList.new(96, 24, 0)
 /// let width = labels.text(&mut frame, "Carrot", 0.0, 16.0, 16.0, 0xffffffff)
 /// assert_eq(width, 60.0)
 /// ```
@@ -142,8 +142,8 @@ TextAtlas {
     /// Start empty with the deterministic embedded face used in headless tests.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.TextAtlas.new().glyphs(), 0)
+    /// # use radish
+    /// assert_eq(radish.TextAtlas.new().glyphs(), 0)
     /// ```
     fn new(): TextAtlas {
         TextAtlas { system: false, faces: List<Face>.new(), slots: Map<u64, Slot>.new(), pages: List<Page>.new() }
@@ -153,8 +153,8 @@ TextAtlas {
     /// Existing display lists keep the pages of the original face.
     ///
     /// ```
-    /// # use ui
-    /// let mut atlas = ui.TextAtlas.new()
+    /// # use radish
+    /// let mut atlas = radish.TextAtlas.new()
     /// atlas.use_system_fonts(true)
     /// ```
     fn use_system_fonts(&mut self, enabled: bool) {
@@ -169,9 +169,9 @@ TextAtlas {
     /// Number of cached glyphs, including whitespace with no bitmap.
     ///
     /// ```
-    /// # use ui
-    /// let mut atlas = ui.TextAtlas.new()
-    /// let mut list = ui.DisplayList.new(80, 20, 0)
+    /// # use radish
+    /// let mut atlas = radish.TextAtlas.new()
+    /// let mut list = radish.DisplayList.new(80, 20, 0)
     /// let _ = atlas.text(&mut list, "abba", 0.0, 16.0, 16.0, 0xffffffff)
     /// assert_eq(atlas.glyphs(), 2)
     /// ```
@@ -237,9 +237,9 @@ TextAtlas {
     /// The returned width and all input dimensions are in local drawing units.
     ///
     /// ```
-    /// # use ui
-    /// let mut labels = ui.TextAtlas.new()
-    /// let mut frame = ui.DisplayList.new(128, 48, 0)
+    /// # use radish
+    /// let mut labels = radish.TextAtlas.new()
+    /// let mut frame = radish.DisplayList.new(128, 48, 0)
     /// frame.scale(2.0)
     /// assert_eq(labels.text(&mut frame, "Hi", 0.25, 16.0, 16.0, 0xffaa00ff), 20.0)
     /// ```

@@ -43,8 +43,8 @@ priv fn measure(value: &Value, key: str, minimum: f64, maximum: f64): Result<f64
 /// Overlays TOML tokens onto `base`. Unknown keys and nonfinite or unbounded dimensions are errors.
 ///
 /// ```
-/// # use ui
-/// let theme = ui.parse_theme("accent = 0xffca28ff\nspacing = 10.0\n", ui.Theme.dark()).unwrap()
+/// # use radish
+/// let theme = radish.parse_theme("accent = 0xffca28ff\nspacing = 10.0\n", radish.Theme.dark()).unwrap()
 /// assert_eq(theme.spacing, 10.0)
 /// ```
 fn parse_theme(source: str, base: Theme): Result<Theme, ThemeFileError> {
@@ -99,8 +99,8 @@ ThemeFile {
     /// Start with a default theme without reading a file.
     ///
     /// ```
-    /// # use ui
-    /// let watcher = ui.ThemeFile.new("dev-theme.toml", ui.Theme.dark())
+    /// # use radish
+    /// let watcher = radish.ThemeFile.new("dev-theme.toml", radish.Theme.dark())
     /// assert(watcher.current.is_dark)
     /// ```
     fn new(path: str, base: Theme): ThemeFile {

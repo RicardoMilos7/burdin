@@ -3,8 +3,8 @@
 /// Overrides inherited from the active theme when absent. Set a zero color for an explicit transparent fill.
 ///
 /// ```
-/// # use ui
-/// let style = ui.Style.new().background(0x295bdfff).foreground(0xffffffff).rounded(6.0)
+/// # use radish
+/// let style = radish.Style.new().background(0x295bdfff).foreground(0xffffffff).rounded(6.0)
 /// assert_eq(style.fill, Option.Some(0x295bdfff as u32))
 /// ```
 struct Style : Copy, Clone, Debug {
@@ -25,8 +25,8 @@ Style {
     /// Inherit all tokens from the theme.
     ///
     /// ```
-    /// # use ui
-    /// assert(ui.Style.new().fill.is_none())
+    /// # use radish
+    /// assert(radish.Style.new().fill.is_none())
     /// ```
     fn new(): Style {
         Style {
@@ -44,8 +44,8 @@ Style {
     /// Override the background color, including transparent black.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.Style.new().background(0).fill, Option.Some(0 as u32))
+    /// # use radish
+    /// assert_eq(radish.Style.new().background(0).fill, Option.Some(0 as u32))
     /// ```
     fn background(self, rgba: u32): Style {
         let mut result = self
@@ -56,8 +56,8 @@ Style {
     /// Set the text and icon color.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.Style.new().foreground(0x112233ff).ink, Option.Some(0x112233ff as u32))
+    /// # use radish
+    /// assert_eq(radish.Style.new().foreground(0x112233ff).ink, Option.Some(0x112233ff as u32))
     /// ```
     fn foreground(self, rgba: u32): Style {
         let mut result = self
@@ -68,8 +68,8 @@ Style {
     /// Set the corner radius in logical pixels.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.Style.new().rounded(6.0).radius, Option.Some(6.0))
+    /// # use radish
+    /// assert_eq(radish.Style.new().rounded(6.0).radius, Option.Some(6.0))
     /// ```
     fn rounded(self, radius: f64): Style {
         let mut result = self
@@ -81,8 +81,8 @@ Style {
 /// Semantic colors and logical-pixel measurements used throughout a frame.
 ///
 /// ```
-/// # use ui
-/// let mut theme = ui.Theme.dark()
+/// # use radish
+/// let mut theme = radish.Theme.dark()
 /// theme.accent = 0xffca28ff
 /// assert(theme.is_dark)
 /// ```
@@ -114,8 +114,8 @@ Theme {
     /// A light palette with dark text and a blue primary action.
     ///
     /// ```
-    /// # use ui
-    /// assert(!ui.Theme.light().is_dark)
+    /// # use radish
+    /// assert(!radish.Theme.light().is_dark)
     /// ```
     fn light(): Theme {
         Theme {
@@ -146,8 +146,8 @@ Theme {
     /// A dark palette with a bright primary action.
     ///
     /// ```
-    /// # use ui
-    /// assert(ui.Theme.dark().is_dark)
+    /// # use radish
+    /// assert(radish.Theme.dark().is_dark)
     /// ```
     fn dark(): Theme {
         let mut theme = Theme.light()
@@ -172,8 +172,8 @@ Theme {
     /// Apply a platform preference update. High contrast removes shadows and increases outline contrast.
     ///
     /// ```
-    /// # use ui
-    /// let t = ui.Theme.preferences(true, true, true)
+    /// # use radish
+    /// let t = radish.Theme.preferences(true, true, true)
     /// assert_eq(t.background, 0x000000ff as u32)
     /// assert(t.reduced_motion)
     /// ```
@@ -204,9 +204,9 @@ Style {
     /// Resolve a control's fill at paint time. Disabled wins over pressed, then hover, then resting.
     ///
     /// ```
-    /// # use ui
-    /// let t = ui.Theme.light()
-    /// assert_eq(ui.Style.new().control_fill(&t, true, false, true), t.hover)
+    /// # use radish
+    /// let t = radish.Theme.light()
+    /// assert_eq(radish.Style.new().control_fill(&t, true, false, true), t.hover)
     /// ```
     fn control_fill(&self, theme: &Theme, hovered: bool, pressed: bool, enabled: bool): u32 {
         if !enabled {
@@ -223,8 +223,8 @@ Style {
     /// The logical glyph size, with a non-positive override inheriting the theme's body size.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.Style.new().text_size(&ui.Theme.dark()), 16.0)
+    /// # use radish
+    /// assert_eq(radish.Style.new().text_size(&radish.Theme.dark()), 16.0)
     /// ```
     fn text_size(&self, theme: &Theme): f64 {
         if self.font_size > 0.0 {

@@ -1,7 +1,7 @@
 // A strict GPU surface smoke test, deliberately without a CPU fallback.
 // Run on a real desktop, or using xvfb-run with Vulkan software drivers.
 use gpu.{Device, QuadBatch}
-use ui.{Desktop, NativeSurface}
+use radish.{Desktop, NativeSurface}
 
 fn main() {
     // Drop order matters: surfaces and textures must go before the host.

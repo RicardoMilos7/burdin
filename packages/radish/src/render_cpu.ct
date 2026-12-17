@@ -10,9 +10,9 @@ priv use render_list.{DisplayList, Quad, Scissor}
 /// Per-frame measurements in physical pixels, excluding presentation and image readback.
 ///
 /// ```
-/// # use ui
-/// let mut cpu = ui.Software.new()
-/// cpu.paint(ui.DisplayList.new(8, 8, 0))
+/// # use radish
+/// let mut cpu = radish.Software.new()
+/// cpu.paint(radish.DisplayList.new(8, 8, 0))
 /// assert_eq(cpu.stats.damaged_area(2.0), 16.0)
 /// ```
 struct RendererStats : Copy, Clone {
@@ -27,8 +27,8 @@ RendererStats {
     /// Area of the redraw bounds in logical (device-independent) square pixels.
     ///
     /// ```
-    /// # use ui
-    /// let cpu = ui.Software.new()
+    /// # use radish
+    /// let cpu = radish.Software.new()
     /// assert_eq(cpu.stats.damaged_area(1.0), 0.0)
     /// ```
     fn damaged_area(&self, scale: f64): f64 {
@@ -181,9 +181,9 @@ priv fn blit(dst: &mut List<u8>, stride: usize, area: Scissor, q: Quad, color: R
 /// A retained, display-independent RGBA8 rendering target. Keep it across frames to reuse its storage.
 ///
 /// ```
-/// # use ui
-/// let mut cpu = ui.Software.new()
-/// cpu.paint(ui.DisplayList.new(8, 4, 0x112233ff))
+/// # use radish
+/// let mut cpu = radish.Software.new()
+/// cpu.paint(radish.DisplayList.new(8, 4, 0x112233ff))
 /// assert_eq(cpu.bytes().len(), 128)
 /// assert_eq(cpu.bytes()[0], 17)
 /// ```
@@ -197,8 +197,8 @@ Software {
     /// Create an empty, unallocated target.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.Software.new().bytes().len(), 0)
+    /// # use radish
+    /// assert_eq(radish.Software.new().bytes().len(), 0)
     /// ```
     fn new(): Software {
         Software {
@@ -218,9 +218,9 @@ Software {
     /// the retained image stays untouched. An invalid target resets the buffer to empty.
     ///
     /// ```
-    /// # use ui
-    /// let mut cpu = ui.Software.new()
-    /// let mut frame = ui.DisplayList.new(32, 32, 0)
+    /// # use radish
+    /// let mut cpu = radish.Software.new()
+    /// let mut frame = radish.DisplayList.new(32, 32, 0)
     /// frame.rect(0.0, 0.0, 3.0, 3.0, 0.0, 0xffffffff)
     /// cpu.paint(frame.clone())
     /// cpu.paint(frame)
@@ -272,9 +272,9 @@ Software {
     /// Borrow tightly packed rows of straight-alpha RGBA8 pixels until the next paint.
     ///
     /// ```
-    /// # use ui
-    /// let mut cpu = ui.Software.new()
-    /// cpu.paint(ui.DisplayList.new(2, 1, 0x10203040))
+    /// # use radish
+    /// let mut cpu = radish.Software.new()
+    /// cpu.paint(radish.DisplayList.new(2, 1, 0x10203040))
     /// assert_eq(cpu.bytes()[7], 64)
     /// ```
     fn bytes(&self): [u8] {
@@ -284,9 +284,9 @@ Software {
     /// Capture an owned image for tests or a static layer. Returns None for an invalid or unpainted surface.
     ///
     /// ```
-    /// # use ui
-    /// let mut cpu = ui.Software.new()
-    /// cpu.paint(ui.DisplayList.new(4, 4, 0))
+    /// # use radish
+    /// let mut cpu = radish.Software.new()
+    /// cpu.paint(radish.DisplayList.new(4, 4, 0))
     /// let layer = Shared.new(cpu.image().unwrap())
     /// assert_eq(layer.get().width(), 4)
     /// ```

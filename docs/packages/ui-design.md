@@ -89,4 +89,4 @@ number includes construction of the display lists and the initial full paint;
 it is not a desktop input-to-present latency or GPU measurement.
 
 Repeat with
-`carrot bench packages/ui software_300_tiles --release --sample-count 10 --warmup 150 --sample-time 100`.
+`carrot bench packages/radish software_300_tiles --release --sample-count 10 --warmup 150 --sample-time 100`.

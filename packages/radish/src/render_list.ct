@@ -6,8 +6,8 @@ priv use graphics.{Canvas, ColorType, Image, Paint, Path, Stroke, Transform}
 /// A half-open scissor in physical pixels. Display-list scissors are bounded by the viewport.
 ///
 /// ```
-/// # use ui
-/// assert(!ui.Scissor.new(0, 0, 40, 40).empty())
+/// # use radish
+/// assert(!radish.Scissor.new(0, 0, 40, 40).empty())
 /// ```
 struct Scissor : Copy, Clone, Eq, Debug {
     left: i32,
@@ -62,8 +62,8 @@ priv fn edge(value: f64): i32 {
 /// A physical-space rectangle or sprite after clipping and transformation.
 ///
 /// ```
-/// # use ui
-/// let mut frame = ui.DisplayList.new(2, 2, 0)
+/// # use radish
+/// let mut frame = radish.DisplayList.new(2, 2, 0)
 /// frame.rect(0.0, 0.0, 4.0, 4.0, 0.0, 0xffffffff)
 /// assert_eq(frame.commands[0].extent().right, 2)
 /// ```
@@ -112,8 +112,8 @@ Quad {
 /// A frame of clipped, ordered draw commands. Dimensions are physical pixels; scale the drawing space for DPI.
 ///
 /// ```
-/// # use ui
-/// let mut frame = ui.DisplayList.new(100, 40, 0xffffffff)
+/// # use radish
+/// let mut frame = radish.DisplayList.new(100, 40, 0xffffffff)
 /// frame.rect(10.0, 8.0, 80.0, 24.0, 6.0, 0x295bdfff)
 /// assert_eq(frame.len(), 1)
 /// ```
@@ -131,8 +131,8 @@ DisplayList {
     /// Start a new frame, clamping negative dimensions to zero.
     ///
     /// ```
-    /// # use ui
-    /// let frame = ui.DisplayList.new(1, 1, 0)
+    /// # use radish
+    /// let frame = radish.DisplayList.new(1, 1, 0)
     /// assert_eq(frame.background, 0)
     /// ```
     fn new(width: i32, height: i32, background: u32): DisplayList {
@@ -152,8 +152,8 @@ DisplayList {
     /// Reject zero-sized, minimized, or excessively large render targets before allocating.
     ///
     /// ```
-    /// # use ui
-    /// assert(!ui.DisplayList.new(0, 10, 0).valid_size())
+    /// # use radish
+    /// assert(!radish.DisplayList.new(0, 10, 0).valid_size())
     /// ```
     fn valid_size(&self): bool {
         valid_size(self.width, self.height)
@@ -162,8 +162,8 @@ DisplayList {
     /// Current ratio of physical pixels to local drawing units.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(10, 10, 0)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(10, 10, 0)
     /// frame.scale(1.5)
     /// assert_eq(frame.device_scale(), 1.5)
     /// ```
@@ -174,8 +174,8 @@ DisplayList {
     /// Check the current scissor before preparing an expensive shape.
     ///
     /// ```
-    /// # use ui
-    /// let frame = ui.DisplayList.new(10, 10, 0)
+    /// # use radish
+    /// let frame = radish.DisplayList.new(10, 10, 0)
     /// assert(!frame.visible(11.0, 0.0, 4.0, 4.0))
     /// ```
     fn visible(&self, x: f64, y: f64, width: f64, height: f64): bool {
@@ -190,8 +190,8 @@ DisplayList {
     /// Number of commands visible in the viewport.
     ///
     /// ```
-    /// # use ui
-    /// assert_eq(ui.DisplayList.new(1, 1, 0).len(), 0)
+    /// # use radish
+    /// assert_eq(radish.DisplayList.new(1, 1, 0).len(), 0)
     /// ```
     fn len(&self): usize {
         self.commands.len()
@@ -200,8 +200,8 @@ DisplayList {
     /// Push the current transform and clip. Restore them with `restore`.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(20, 20, 0)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
     /// frame.save()
     /// frame.translate(2.0, 3.0)
     /// frame.restore()
@@ -213,8 +213,8 @@ DisplayList {
     /// Pop one saved transform and clip. With no saved state this is a no-op.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(20, 20, 0)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
     /// frame.restore()
     /// ```
     fn restore(&mut self) {
@@ -226,8 +226,8 @@ DisplayList {
     /// Move the local origin by `(dx,dy)` logical pixels.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(20, 20, 0)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
     /// frame.translate(5.0, -2.0)
     /// ```
     fn translate(&mut self, dx: f64, dy: f64) {
@@ -238,8 +238,8 @@ DisplayList {
     /// Multiply subsequent coordinates by a positive zoom or DPI scale.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(20, 20, 0)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
     /// frame.scale(2.0)
     /// ```
     fn scale(&mut self, factor: f64) {
@@ -251,8 +251,8 @@ DisplayList {
     /// Intersect the device scissor with a rectangle in the current drawing space. A zero extent clips everything.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(20, 20, 0)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
     /// frame.clip(0.0, 0.0, 4.0, 4.0)
     /// frame.rect(10.0, 10.0, 1.0, 1.0, 0.0, 0xffffffff)
     /// assert_eq(frame.len(), 0)
@@ -269,8 +269,8 @@ DisplayList {
     /// Draw a straight-alpha `0xRRGGBBAA` rounded rectangle. Radius zero gives square corners.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(16, 8, 0)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(16, 8, 0)
     /// frame.rect(1.0, 1.0, 14.0, 6.0, 2.0, 0x2454caff)
     /// assert_eq(frame.len(), 1)
     /// ```
@@ -310,9 +310,9 @@ DisplayList {
     /// Register one immutable image in the frame and return its slot. Reuse the slot for sprite sheets.
     ///
     /// ```
-    /// # use ui
+    /// # use radish
     /// # use graphics
-    /// let mut frame = ui.DisplayList.new(2, 2, 0)
+    /// let mut frame = radish.DisplayList.new(2, 2, 0)
     /// let img = graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap()
     /// assert_eq(frame.texture(Shared.new(img)), 0)
     /// ```
@@ -338,9 +338,9 @@ DisplayList {
     /// Invalid slots or source rectangles are ignored.
     ///
     /// ```
-    /// # use ui
+    /// # use radish
     /// # use graphics
-    /// let mut frame = ui.DisplayList.new(8, 8, 0)
+    /// let mut frame = radish.DisplayList.new(8, 8, 0)
     /// let id = frame.texture(Shared.new(graphics.Image.filled(2, 2, graphics.Rgba.white()).unwrap()))
     /// frame.sprite(id, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 8.0, 8.0, 0xff0000ff)
     /// assert_eq(frame.len(), 1)
@@ -393,9 +393,9 @@ DisplayList {
     /// Paint a shared image or cached layer without cloning its pixels.
     ///
     /// ```
-    /// # use ui
+    /// # use radish
     /// # use graphics
-    /// let mut frame = ui.DisplayList.new(8, 8, 0)
+    /// let mut frame = radish.DisplayList.new(8, 8, 0)
     /// let layer = Shared.new(graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap())
     /// frame.image(layer.clone(), 0.0, 0.0, 8.0, 8.0)
     /// assert_eq(frame.len(), 1)
@@ -411,10 +411,10 @@ DisplayList {
     /// Both its clips and the destination scissor remain in force.
     ///
     /// ```
-    /// # use ui
-    /// let mut symbol = ui.DisplayList.new(8, 8, 0)
+    /// # use radish
+    /// let mut symbol = radish.DisplayList.new(8, 8, 0)
     /// symbol.rect(1.0, 1.0, 6.0, 6.0, 3.0, 0xff7700ff)
-    /// let mut frame = ui.DisplayList.new(24, 16, 0)
+    /// let mut frame = radish.DisplayList.new(24, 16, 0)
     /// frame.replay(&symbol, 4.0, 0.0, 2.0)
     /// assert_eq(frame.commands[0].x, 6.0)
     /// ```
@@ -460,9 +460,9 @@ DisplayList {
     /// Rasterize a filled vector path to a bounded texture using the graphics package.
     ///
     /// ```
-    /// # use ui
+    /// # use radish
     /// # use graphics
-    /// let mut frame = ui.DisplayList.new(16, 16, 0)
+    /// let mut frame = radish.DisplayList.new(16, 16, 0)
     /// frame.path(&graphics.Path.circle(8.0, 8.0, 6.0), &graphics.Paint.rgb(255, 0, 0))
     /// assert_eq(frame.len(), 1)
     /// ```
@@ -473,9 +473,9 @@ DisplayList {
     /// Stroke the outline of a path. Width is in local logical pixels.
     ///
     /// ```
-    /// # use ui
+    /// # use radish
     /// # use graphics
-    /// let mut frame = ui.DisplayList.new(10, 10, 0)
+    /// let mut frame = radish.DisplayList.new(10, 10, 0)
     /// frame.stroke(&graphics.Path.line(0.0, 0.0, 9.0, 9.0), &graphics.Paint.rgb(10, 20, 30), 1.0)
     /// ```
     fn stroke(&mut self, outline: &Path, paint: &Paint, width: f64) {

@@ -1,6 +1,6 @@
 //@ run
 //> counter=1 stable=true idle=true
-use ui.{App, Element, Input, Program, button, column, row, text}
+use radish.{App, Element, Input, Program, button, column, row, text}
 
 enum Msg : Clone {
     Decrement,

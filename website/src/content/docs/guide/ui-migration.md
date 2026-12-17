@@ -3,7 +3,7 @@ title: Migrate a UI to Radish
 description: Translate state, views, events, and effects from Elm, iced, React, SwiftUI, and Qt into Carrot.
 ---
 
-Port the model and one user flow first. Radish's package name is `ui`.
+Port the model and one user flow first. Radish's package name is `radish`.
 The [counter](../ui/) gives you a small view to rebuild before you bring over a window.
 
 | Coming from | Start with this mapping | Watch for this difference |
@@ -20,7 +20,7 @@ A button does not capture a mutable model reference. It describes a message.
 That one distinction removes a common source of coupling when porting callbacks.
 
 ```carrot
-use ui.{App, Element, button, column, text}
+use radish.{App, Element, button, column, text}
 
 enum Msg : Clone { Clear }
 struct Search { query: String }

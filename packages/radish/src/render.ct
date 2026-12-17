@@ -25,11 +25,11 @@ priv struct Layer {
 /// A new renderer uses the light theme, embedded fonts and no external images.
 ///
 /// ```
-/// # use ui
-/// # use ui.Tree
+/// # use radish
+/// # use radish.Tree
 /// let mut tree = Tree<i32>.new(80.0, 32.0)
-/// tree.rebuild(ui.button("Go").on_press(1))
-/// let mut renderer = ui.Renderer.new()
+/// tree.rebuild(radish.button("Go").on_press(1))
+/// let mut renderer = radish.Renderer.new()
 /// let pixels = renderer.draw(&tree, 80, 32, 1.0)
 /// assert_eq(pixels.len(), 80 * 32 * 4)
 /// ```
@@ -49,9 +49,9 @@ Renderer {
     /// Create a renderer without opening a native window, display server, or GPU.
     ///
     /// ```
-    /// # use ui
-    /// let mut renderer = ui.Renderer.new()
-    /// renderer.theme = ui.Theme.dark()
+    /// # use radish
+    /// let mut renderer = radish.Renderer.new()
+    /// renderer.theme = radish.Theme.dark()
     /// ```
     fn new(): Renderer {
         let software = Software.new()
@@ -71,11 +71,11 @@ Renderer {
     /// Register or replace a named image. A widget key has priority over the image resource name.
     ///
     /// ```
-    /// # use ui
+    /// # use radish
     /// # use graphics
-    /// let mut renderer = ui.Renderer.new()
+    /// let mut renderer = radish.Renderer.new()
     /// renderer.register_image("logo", graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap())
-    /// let view = ui.image<i32>("logo", 24.0, 24.0).named("Logo")
+    /// let view = radish.image<i32>("logo", 24.0, 24.0).named("Logo")
     /// ```
     fn register_image(&mut self, name: str, image: Image) {
         self.images.insert(name.to_string(), Shared.new(image))
@@ -84,8 +84,8 @@ Renderer {
     /// Remove a named image. In-flight frames keep their own handles until repaint.
     ///
     /// ```
-    /// # use ui
-    /// let mut renderer = ui.Renderer.new()
+    /// # use radish
+    /// let mut renderer = radish.Renderer.new()
     /// renderer.remove_image("logo")
     /// ```
     fn remove_image(&mut self, name: str) {
@@ -161,11 +161,11 @@ Renderer {
     /// The dimensions are physical pixels; a non-positive scale selects 1×.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Tree
+    /// # use radish
+    /// # use radish.Tree
     /// let mut scene = Tree<i32>.new(100.0, 40.0)
-    /// scene.rebuild(ui.text<i32>("Hi"))
-    /// let mut renderer = ui.Renderer.new()
+    /// scene.rebuild(radish.text<i32>("Hi"))
+    /// let mut renderer = radish.Renderer.new()
     /// let frame = renderer.record(&scene, 200, 80, 2.0)
     /// assert_eq(frame.len(), 2)
     /// ```
@@ -214,11 +214,11 @@ Renderer {
     /// remain unchanged between frames. Call `release_gpu` before drawing externally into it.
     ///
     /// ```
-    /// # use ui
+    /// # use radish
     /// # use gpu.Device
-    /// # use ui.Tree
+    /// # use radish.Tree
     /// fn paint(device: &mut Device): Result<()> {
-    ///     let mut renderer = ui.Renderer.new()
+    ///     let mut renderer = radish.Renderer.new()
     ///     let target = device.render_target(80, 40)?
     ///     renderer.draw_gpu(&Tree<i32>.new(80.0, 40.0), 80, 40, 1.0, device, &target)?
     ///     Result.Ok(())
@@ -244,8 +244,8 @@ Renderer {
     /// Release cached device images and force a full repaint on the next GPU frame.
     ///
     /// ```
-    /// # use ui
-    /// let mut renderer = ui.Renderer.new()
+    /// # use radish
+    /// let mut renderer = radish.Renderer.new()
     /// renderer.release_gpu()
     /// ```
     fn release_gpu(&mut self) {
@@ -255,9 +255,9 @@ Renderer {
     /// Repaint the software surface in place. Use `bytes` for direct native presentation.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Tree
-    /// let mut renderer = ui.Renderer.new()
+    /// # use radish
+    /// # use radish.Tree
+    /// let mut renderer = radish.Renderer.new()
     /// renderer.paint(&Tree<i32>.new(8.0, 4.0), 8, 4, 1.0)
     /// assert_eq(renderer.bytes().len(), 128)
     /// ```
@@ -272,8 +272,8 @@ Renderer {
     /// Borrow the most recent software frame as tightly packed, top-left RGBA8 rows.
     ///
     /// ```
-    /// # use ui
-    /// let renderer = ui.Renderer.new()
+    /// # use radish
+    /// let renderer = radish.Renderer.new()
     /// assert_eq(renderer.bytes().len(), 0)
     /// ```
     fn bytes(&self): [u8] {
@@ -283,8 +283,8 @@ Renderer {
     /// Capture the last software frame as a graphics image for pixel comparisons.
     ///
     /// ```
-    /// # use ui
-    /// let renderer = ui.Renderer.new()
+    /// # use radish
+    /// let renderer = radish.Renderer.new()
     /// assert(renderer.image().is_none())
     /// ```
     fn image(&self): Option<Image> {
@@ -294,9 +294,9 @@ Renderer {
     /// Produce an independent copy of the straight-alpha RGBA8 frame; invalid sizes return an empty list.
     ///
     /// ```
-    /// # use ui
-    /// # use ui.Tree
-    /// let mut renderer = ui.Renderer.new()
+    /// # use radish
+    /// # use radish.Tree
+    /// let mut renderer = radish.Renderer.new()
     /// let rgba = renderer.draw(&Tree<i32>.new(10.0, 8.0), 20, 16, 2.0)
     /// assert_eq(rgba.len(), 1280)
     /// ```

@@ -93,20 +93,25 @@ fn native_packages() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut registry = std::fs::File::create(out.join("native.rs")).unwrap();
     writeln!(registry, "&[").unwrap();
-    for name in ["gpu", "fonts", "ui"] {
+    for (name, stem) in [("gpu", "gpu"), ("fonts", "fonts"), ("radish", "ui")] {
         let dir = Path::new("../../packages").join(name).join("native");
         println!("cargo:rerun-if-changed={}", dir.display());
         if !dir.is_dir() {
             continue;
         }
-        let source = dir.join(format!("carrot_{name}.c"));
+        let source_name = format!("carrot_{stem}.c");
+        let source = dir.join(&source_name);
         let mut build = cc::Build::new();
         build.file(&source).std("c11").opt_level(2).debug(false).static_crt(true);
         if build.get_compiler().is_like_msvc() {
             build.flag("/Brepro");
         }
         let object = build.compile_intermediates().pop().unwrap();
-        writeln!(registry, "Native {{ name: {name:?}, object: include_bytes!({object:?}), sources: &[").unwrap();
+        writeln!(
+            registry,
+            "Native {{ name: {name:?}, source_name: {source_name:?}, object: include_bytes!({object:?}), sources: &["
+        )
+        .unwrap();
         let mut files = vec![source];
         for entry in dir.read_dir().unwrap() {
             let path = entry.unwrap().path();

@@ -23,8 +23,8 @@ priv use retained.Tree
 /// device or draw. Gpu reports errors rather than silently switching. Software never opens a device.
 ///
 /// ```
-/// # use ui
-/// assert(ui.RenderMode.Gpu != ui.RenderMode.Software)
+/// # use radish
+/// assert(radish.RenderMode.Gpu != radish.RenderMode.Software)
 /// ```
 enum RenderMode : Copy, Clone, Eq, Debug {
     Auto,
@@ -36,8 +36,8 @@ enum RenderMode : Copy, Clone, Eq, Debug {
 /// which cannot supply a compatible native surface, not the normal GPU frame path.
 ///
 /// ```
-/// # use ui
-/// assert(ui.Presentation.GpuSurface != ui.Presentation.GpuReadback)
+/// # use radish
+/// assert(radish.Presentation.GpuSurface != radish.Presentation.GpuReadback)
 /// ```
 enum Presentation : Copy, Clone, Eq, Debug {
     GpuSurface,
@@ -103,9 +103,9 @@ DeviceWindow {
 /// A failed GPU in Auto mode falls back for the lifetime of this presenter.
 ///
 /// ```
-/// # use ui
-/// fn attach(host: ui.Desktop): ui.Presenter {
-///     ui.Presenter.new(host, ui.RenderMode.Auto)
+/// # use radish
+/// fn attach(host: radish.Desktop): radish.Presenter {
+///     radish.Presenter.new(host, radish.RenderMode.Auto)
 /// }
 /// ```
 struct Presenter {
@@ -178,7 +178,7 @@ Presenter {
 /// before entering `run`. Keep the runner on the main thread. Its event pump owns one desktop window.
 ///
 /// ```
-/// # use ui.{App, Runner, RenderMode, Program}
+/// # use radish.{App, Runner, RenderMode, Program}
 /// fn launch<A: App<M>, M: Clone>(program: Program<A, M>): Result<()> {
 ///     let mut runner = Runner<A, M>.open(program, "Example", RenderMode.Auto)?
 ///     runner.run()
@@ -379,15 +379,15 @@ where
 /// Open one desktop window for an Elm application. For preconfigured timers and images use `Runner.open`.
 ///
 /// ```
-/// # use ui
-/// # use ui.{App, Element}
+/// # use radish
+/// # use radish.{App, Element}
 /// struct Counter { count: i32 }
 /// Counter : App<i32> {
-///     fn view(&self): Element<i32> { ui.button("+").on_press(1) }
+///     fn view(&self): Element<i32> { radish.button("+").on_press(1) }
 ///     fn update(&mut self, by: i32) { self.count += by }
 /// }
 /// fn show(): Result<()> {
-///     ui.run<Counter, i32>(Counter { count: 0 }, "Counter", 320, 200)
+///     radish.run<Counter, i32>(Counter { count: 0 }, "Counter", 320, 200)
 /// }
 /// ```
 fn run<A: App<M>, M: Clone>(

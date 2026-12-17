@@ -1,7 +1,7 @@
 //@ run
 //> chart bars=4 kept=0
 use graphics.Rgba
-use ui.{DisplayList, Software}
+use radish.{DisplayList, Software}
 
 priv fn draw(values: [u32]): DisplayList {
     let mut list = DisplayList.new(60, 32, 0x182439ff)

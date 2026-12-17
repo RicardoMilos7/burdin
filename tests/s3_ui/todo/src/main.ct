@@ -5,7 +5,7 @@ use std.io.read_to_string
 //> todo done=1 restored=2
 use json
 use tempfile.TempDir
-use ui.{App, Element, Kind, Program, checkbox, text}
+use radish.{App, Element, Kind, Program, checkbox, text}
 
 struct Item : Serialize, Deserialize {
     id: i64,

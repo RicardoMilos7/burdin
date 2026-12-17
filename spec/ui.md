@@ -10,7 +10,7 @@ needs an explicit type argument (`text<Msg>("Count")`) inside nested arrays.
 homogeneous in the application's message type, not in the widget kinds.
 
 ```carrot
-use ui.{button, column, row, text}
+use radish.{button, column, row, text}
 
 enum Msg : Clone { Increment, Decrement }
 
@@ -24,7 +24,7 @@ fn main() {
 }
 ```
 
-See `docs/packages/ui-design.md` for ownership, rejected models, and backend policy.
+See `docs/packages/radish-design.md` for ownership, rejected models, and backend policy.
 
 ## UI2. Geometry
 
@@ -34,7 +34,7 @@ boundary. Empty intersections have zero extent. Device-pixel snapping rounds edg
 independently, so an edge shared in logical space remains shared on fractional scales.
 
 The package's `core_tests.ct` and runnable declaration examples exercise UI1 and
-UI2 via `carrot test packages/ui`.
+UI2 via `carrot test packages/radish`.
 
 ## UI3. Identity and lifecycle
 
@@ -54,7 +54,7 @@ then removals child-first. Removed elements release their messages and owned sta
 activation messages. A matching version reuses the whole old span, even if the new
 view provided no children. Changing any input requires a new version. Clean spans
 keep measurement and layout caches; changed intrinsic inputs dirty ancestors.
-Use `carrot bench packages/ui mount_and_reverse_10000_keyed_rows --release` for
+Use `carrot bench packages/radish mount_and_reverse_10000_keyed_rows --release` for
 a full mount and reversed-key rebuild, including view construction and layout.
 
 ## UI4. Layout
@@ -132,8 +132,8 @@ and the caret. Wrapping prefers Unicode line opportunities, falling back to
 graphemes where a word exceeds the available width. A logical line with a
 right-to-left base direction reverses hit testing and visual arrow movement.
 
-Run `carrot test packages/ui editor_tests` for field, IME, validation, password,
-selection and document-size regressions. `carrot bench packages/ui
+Run `carrot test packages/radish editor_tests` for field, IME, validation, password,
+selection and document-size regressions. `carrot bench packages/radish
 edit_and_undo_middle_of_1_mib --release` includes creating and indexing 1 MiB
 and ten complete insertion/undo pairs at the document midpoint.
 
@@ -149,6 +149,6 @@ input routing, including capture and focus. `advance(milliseconds)` drives the
 same clock as the desktop host. The public `program` and `renderer` permit
 model assertions and image registration before a screenshot.
 
-For a concrete fixture run `carrot test packages/ui "headless driver"`. Its
+For a concrete fixture run `carrot test packages/radish "headless driver"`. Its
 counter verifies role lookup, keyed clicks, disabled controls, keyboard input,
 focus, a timed message and a zero-size viewport.

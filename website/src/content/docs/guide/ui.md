@@ -3,7 +3,7 @@ title: Get started with Radish
 description: Declarative Carrot views, typed messages, retained layout, and headless rendering.
 ---
 
-Radish, imported as `ui`, builds desktop interfaces from ordinary Carrot values. The
+Radish, imported as `radish`, builds desktop interfaces from ordinary Carrot values. The
 application owns its model, a view describes the model, and a typed message is a
 request to update it. Native window handles, render resources, and focus belong
 to the runtime, not to the model. The desktop framework is still under
@@ -12,7 +12,7 @@ development.
 ## Start with a view
 
 ```carrot
-use ui.{Element, Tree, button, column, row, text}
+use radish.{Element, Tree, button, column, row, text}
 
 enum Msg : Clone { Decrement, Increment }
 
@@ -40,6 +40,13 @@ wrong key for a reorderable list; use the ID of the model item. Keys preserve
 identity and state, but they do not prevent an updated label or geometry from
 reaching the screen.
 
+## Open a window
+
+The native counter uses the same view and handles the same messages. Run it
+from the repository root with `carrot run website/native-examples/radish-counter.ct`.
+It needs SDL3 for desktop windows. Automatic mode tries the GPU provider and
+uses software if it cannot initialize; headless tests need neither provider.
+
 ## Drawing and testing
 
 Use logical pixels for layout and input; the desktop host reports its scale for
@@ -52,7 +59,7 @@ text representations of the layout or accessibility tree.
 Run the package tests without opening a desktop window:
 
 ```shell
-carrot test packages/ui
+carrot test packages/radish
 ```
 
 The development inspector can inspect a visible widget, outline its bounds,

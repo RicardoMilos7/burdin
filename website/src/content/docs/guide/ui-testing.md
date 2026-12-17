@@ -12,12 +12,12 @@ model, send input to the retained tree, and assert on the next view and pixels.
 From a Carrot source checkout that contains Radish:
 
 ```shell
-carrot test packages/ui
+carrot test packages/radish
 carrot run tests/s3_ui/counter
 carrot run tests/s3_ui/todo
 carrot run tests/s3_ui/browser
 carrot run tests/s3_ui/chart
-carrot run website/examples/ui-capture.ct -- website/public/radish
+carrot run website/native-examples/radish-capture.ct -- website/public/radish
 ```
 
 The counter checks the message and update path, stable identity, and idle

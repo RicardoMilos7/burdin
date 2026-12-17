@@ -44,8 +44,8 @@ priv fn emit(batch: &mut QuadBatch, q: Quad, frame: &DisplayList, clip: Scissor)
 /// readback is only needed for screenshot tests or hosts without native presentation.
 ///
 /// ```
-/// # use ui
-/// let context = ui.GpuPainter.new()
+/// # use radish
+/// let context = radish.GpuPainter.new()
 /// assert_eq(context.stats.batches, 0)
 /// ```
 struct GpuPainter {
@@ -62,8 +62,8 @@ GpuPainter {
     /// Allocate no native resources until the first paint.
     ///
     /// ```
-    /// # use ui
-    /// let mut gpu = ui.GpuPainter.new()
+    /// # use radish
+    /// let mut gpu = radish.GpuPainter.new()
     /// gpu.invalidate()
     /// ```
     fn new(): GpuPainter {
@@ -81,8 +81,8 @@ GpuPainter {
     /// Discard this context's texture cache after a device loss or third-party drawing to the target.
     ///
     /// ```
-    /// # use ui
-    /// let mut gpu = ui.GpuPainter.new()
+    /// # use radish
+    /// let mut gpu = radish.GpuPainter.new()
     /// gpu.invalidate()
     /// ```
     fn invalidate(&mut self) {
@@ -136,12 +136,12 @@ GpuPainter {
     /// invalidates retained content so the next attempt cannot accidentally reuse a partial frame.
     ///
     /// ```
-    /// # use ui
+    /// # use radish
     /// # use gpu.Device
     /// fn draw(device: &mut Device): Result<()> {
-    ///     let mut context = ui.GpuPainter.new()
+    ///     let mut context = radish.GpuPainter.new()
     ///     let target = device.render_target(32, 16)?
-    ///     context.paint(ui.DisplayList.new(32, 16, 0xff0000ff), device, &target)?
+    ///     context.paint(radish.DisplayList.new(32, 16, 0xff0000ff), device, &target)?
     ///     Result.Ok(())
     /// }
     /// ```
