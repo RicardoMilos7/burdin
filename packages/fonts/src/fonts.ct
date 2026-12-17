@@ -1,4 +1,4 @@
-//! Single-line shaping and grayscale glyph masks. Raster origins use a y-down baseline.
+//! Single-line shaping, grayscale masks and optional native color glyphs. Raster origins use a y-down baseline.
 
 priv use std.fs
 priv use unicode
@@ -88,6 +88,28 @@ struct Bitmap {
     top: i32,
     /// Alpha coverage from 0 to 255. No stride padding or baked foreground color.
     coverage: List<u8>,
+}
+
+/// An owned native color glyph in straight (not premultiplied) sRGB RGBA8.
+/// Draw at the original baseline plus (left, -top), without tinting RGB.
+///
+/// ```
+/// use fonts.{ColorBitmap, Font}
+/// let face = Font.fallback(16.0)
+/// let picture: Option<ColorBitmap> = face.rasterize_color(face.shape("A").glyphs[0].id)
+/// assert(picture.is_none())
+/// ```
+struct ColorBitmap {
+    /// Number of columns.
+    width: usize,
+    /// Number of rows.
+    height: usize,
+    /// Horizontal bearing, positive to the right.
+    left: i32,
+    /// Vertical bearing, positive above the baseline.
+    top: i32,
+    /// Tightly packed R, G, B, A bytes in top-to-bottom order.
+    rgba: List<u8>,
 }
 
 /// A face at a fixed pixel size. Keep it alive while shaping and rasterizing its glyphs.
@@ -234,6 +256,16 @@ Font {
             return self.face.has_glyph(ch)
         }
         mono_supports(ch as u32)
+    }
+
+    /// The physical pixel size selected when this font was created.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert_eq(Font.fallback(18.5).pixel_size(), 18.5)
+    /// ```
+    fn pixel_size(&self): f64 {
+        self.size
     }
 
     /// The primary line height. A mixed run may have larger ascent or descent for fallback faces.
@@ -458,6 +490,25 @@ Font {
         let line = unicode.bidi_line(text, direction)
         let shaped = self.resolved(text, &line, true)
         collect_carets(text, &line, &shaped)
+    }
+
+    /// Ask FreeType for a color glyph, currently tested with COLR v0/CPAL.
+    /// A missing provider, unsupported glyph or output larger than max_bytes
+    /// (or 1024 pixels per edge) returns None. Use rasterize with the same
+    /// glyph id on a miss. This never changes shaping or caret positions.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(16.0)
+    /// let id = font.shape("A").glyphs[0].id
+    /// assert(font.rasterize_color(id, 4096).is_none())
+    /// assert(font.rasterize(id).width > 0)
+    /// ```
+    fn rasterize_color(&self, id: u32, max_bytes: usize = 4194304): Option<ColorBitmap> {
+        if !self.is_native() || max_bytes < 4 {
+            return Option.None
+        }
+        self.face.rasterize_color(id, max_bytes)
     }
 
     /// Rasterize a glyph from this face without changing the shaped advance. Whitespace has an empty bitmap.

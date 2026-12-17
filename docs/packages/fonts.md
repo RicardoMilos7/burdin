@@ -7,9 +7,11 @@ and [coordinate conventions](../../spec/fonts.md).
 | --- | --- |
 | `Font.fallback(size: f64): Font` | Embedded deterministic face at a pixel size |
 | `font.measure(text: str): f64` | Advance of a single line in pixels |
+| `font.pixel_size(): f64` | Physical size used to create this face |
 | `font.line_height(): f64` | Ascent plus descent |
 | `font.shape(text: str): GlyphRun` | Width, ascent, descent and positioned glyphs |
 | `font.rasterize(id: u32): Bitmap` | Owned 8-bit coverage and signed bearings |
+| `font.rasterize_color(id: u32, max_bytes: usize = 4194304): Option<ColorBitmap>` | Straight RGBA8 and signed bearings from an available native color glyph, or `None` |
 | `Font.system(size: f64): Font` | System sans-serif face, or the embedded mono face |
 | `Font.open(path: str, size: f64): Result<Font, FontError>` | First face from a file |
 | `Font.from_bytes(data: [u8], size: f64): Result<Font, FontError>` | First face from owned or embedded data |

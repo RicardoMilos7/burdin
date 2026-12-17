@@ -3,7 +3,7 @@
 priv use unicode
 
 priv use bitmap.empty_bitmap
-priv use fonts.{Bitmap, FontError, Glyph, GlyphRun}
+priv use fonts.{Bitmap, ColorBitmap, FontError, Glyph, GlyphRun}
 
 priv struct Info : Copy repr(C) {
     id: u32,
@@ -57,6 +57,12 @@ extern "C" {
         rtl: i32,
         shape: CPtr<Shape>,
     ): i32
+    priv fn carrot_fonts_color(
+        handle: CPtr<CVoid>,
+        id: u32,
+        limit: usize,
+        bounds: CPtr<i32>,
+    ): CPtr<u8>
     priv fn carrot_fonts_bitmap(handle: CPtr<CVoid>, id: u32, bounds: CPtr<i32>): CPtr<u8>
 }
 
@@ -243,6 +249,22 @@ Face {
                 }
             }
             result.width += out.width as f64 / 64.0
+        }
+    }
+
+    fn rasterize_color(&self, id: u32, limit: usize): Option<ColorBitmap> {
+        unsafe {
+            let mut bounds: [i32; 4] = [0, 0, 0, 0]
+            let data = carrot_fonts_color(self.handle, id, limit, (&mut bounds[0]) as CPtr<i32>)
+            if data.is_null() {
+                return Option.None
+            }
+            let width = bounds[0] as usize
+            let height = bounds[1] as usize
+            // The shim checks the byte limit and caps both edges at 1024.
+            // Copy before any other glyph call can reuse the face's scratch.
+            let rgba = __slice_raw(data, width * height * 4).to_list()
+            Option.Some(ColorBitmap { width, height, left: bounds[2], top: bounds[3], rgba })
         }
     }
 

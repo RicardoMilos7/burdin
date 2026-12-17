@@ -37,6 +37,21 @@ The test fonts are not bundled in applications. Reproduce the TrueType subsets a
 For a warm-cache CPU microbenchmark run `carrot run --release packages/fonts/benchmarks/cache.ct`. It compares
 the same positioned line with and without a per-font `GlyphCache`; it does not measure text layout or GPU uploads.
 
+### Optional color rasterization
+
+`Font.rasterize_color` uses the existing HarfBuzz/FreeType bridge. Its first verified path is FreeType's
+[default COLR v0 rendering](https://freetype.org/freetype2/docs/reference/ft2-glyph_retrieval.html#ft_load_color)
+and CPAL. It requests no bitmap-only strikes or external SVG renderer. Rebuild the compiler after changing
+the embedded C bridge. From the repository root, require real native color output with:
+
+```sh
+CARROT_FONTS_REQUIRE_COLOR=1 carrot run tests/s3_fonts/color
+```
+
+The tiny original test face is generated from rectangles and a ZWJ ligature by
+`python3 tests/s3_fonts/color/generate.py` with FontTools 4.61. No other font or download is needed.
+It tests channel order, transparency, overlap, bounds and unchanged caret/selection geometry.
+
 ### Reproducible captures
 
 For cross-machine screenshot comparisons, fix the output size and scale, choose `Font.fallback(24.0)` and

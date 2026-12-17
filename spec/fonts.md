@@ -44,6 +44,17 @@ Positions are scaled to 1/64 pixel before converting to Carrot `f64`. A missing 
 .notdef glyph. FreeType loads the outline without hinting or embedded strikes, with grayscale coverage. Unsupported
 pixel modes, invalid ids and empty glyphs produce empty masks. The bridge limits a coverage mask to 4096 per side.
 
+`pixel_size()` returns the physical size requested when opening the font, after fallback size validation.
+`rasterize_color(id, max_bytes)` opts in to the existing face's default FreeType color rendering for
+scalable COLR v0/CPAL glyphs. It uses the same slot and unhinted scale as `rasterize`. On success the
+owned `ColorBitmap` has signed left/top bearings and tightly packed straight-alpha sRGB RGBA8 rows.
+The bridge converts positive-pitch premultiplied BGRA8, zeroing transparent channels, before copying
+the result. A color output must fit both 1024 pixels per axis and the requested byte limit (default
+4 MiB). This output bound excludes the provider's own internal allocations and shared face scratch.
+Missing backends, grayscale glyphs, invalid slots, unsupported pixel modes and oversized results
+return `None`. The caller can still use `rasterize` on the original id; neither path reshapes the text.
+This contract excludes bitmap strike selection, SVG rendering and COLR v1 paint graphs.
+
 ## FONT4. Verification
 
 `tests/s3_fonts/vectors` embeds small, renamed Noto subsets and an original CFF fixture. It checks Latin kerning,

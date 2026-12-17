@@ -57,6 +57,20 @@ To select an exact face, use `Font.open(path, size)` or `Font.from_bytes(data, s
 its own copy. A nominal character lookup with `font.has_glyph(ch)` can help select a face covering a script.
 Do not assume that each Unicode character produces exactly one glyph: a ligature may represent several.
 
+## Draw a native color glyph
+
+After shaping, ask `font.rasterize_color(glyph.id)` for the face’s own colors.
+When present, draw its straight RGBA8 bytes at the same baseline, using
+`left` and `top` from the color result. Preserve RGB instead of multiplying
+by your foreground color. If the result is `None`, tint the ordinary
+`font.rasterize(glyph.id)` mask instead. Neither choice changes the source
+cluster or caret positions.
+
+This path targets **COLR v0 with CPAL** on a supporting FreeType build.
+It does not select bitmap-only emoji strikes or interpret SVG or COLR v1
+paint graphs. Each result is limited to 1024 pixels per edge and 4 MiB;
+pass a smaller byte limit as the second argument for constrained caches.
+
 ## Reuse coverage between frames
 
 When text stays visible, rasterizing each glyph again is unnecessary. A `GlyphCache` owns its font so ids
