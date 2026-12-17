@@ -35,6 +35,27 @@ In particular, changing the fill or foreground can reduce contrast, even when
 the theme's original palette had sufficient contrast. Keep a distinct focus
 indicator and don't use color as the only signal for a selected value.
 
+### Add a hint
+
+Use a tooltip for extra context, not the only explanation of a required
+action. Keep the button's name meaningful even when the hint is hidden.
+
+```carrot
+use radish.{Element, button}
+
+fn export_button(): Element<i32> {
+    button("Export CSV")
+        .on_press(2)
+        .tooltip("Save the filtered rows.\nHidden columns are excluded.")
+}
+```
+
+Hover for half a second to see the hint. Radish wraps the text to the
+available width and honors line breaks. It shows up to six lines, using an
+ellipsis when there isn't room for the rest. Assistive technology receives
+the full description. For interactive help, use an
+[anchored panel](#anchor-a-filter-panel-to-a-button) instead.
+
 ## Prefer platform settings
 
 The desktop runner follows system appearance by default. To preview

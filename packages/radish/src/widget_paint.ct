@@ -1,10 +1,13 @@
 //! Decorations recorded into the same display list for GPU and CPU rendering.
 
+priv use unicode
+
 priv use editor.Editor
 priv use render_list.DisplayList
 priv use render_style.Theme
 priv use render_text.TextAtlas
 priv use retained.{Node, Tree}
+priv use tooltip.TooltipLayout
 priv use tree.{Kind, Rect}
 
 priv fn fill(frame: &mut DisplayList, rect: Rect, color: u32) {
@@ -99,19 +102,48 @@ fn paint_overlay<M>(frame: &mut DisplayList, atlas: &mut TextAtlas, theme: &Them
         }
         let text = tree.nodes[index].element.hint.as_str()
         let size = theme.caption
-        // Measure with the exact cached face used by line(), including fractional device scales.
         let scale = frame.device_scale()
-        let (width, height) = atlas.metrics(text, size * scale)
-        let w = (width / scale + 16.0).ceil().min(tree.width)
-        let h = (height / scale + 10.0).ceil().min(tree.height)
-        let x = (anchor.x + anchor.width * 0.5 - w * 0.5).max(0.0).min(tree.width - w)
+        let width = (tree.width - 16.0).min(320.0) * scale
         let below = anchor.y + anchor.height + 5.0
-        let y = if below + h <= tree.height { below } else { (anchor.y - h - 5.0).max(0.0) }
+        let above = anchor.y - 5.0
+        let mut room = above.max(tree.height - below)
+        let mut layout = TooltipLayout.measure(atlas, text, size * scale, width, (room - 10.0) * scale)
+        if layout.count == 0 {
+            // A control can fill the window. In that case overlap it rather than
+            // losing the hint entirely, but never draw a partial line.
+            room = tree.height
+            layout = TooltipLayout.measure(atlas, text, size * scale, width, (room - 10.0) * scale)
+            if layout.count == 0 {
+                return
+            }
+        }
+        let w = (layout.width / scale + 16.0).ceil().min(tree.width)
+        let h = (layout.height / scale + 10.0).ceil().min(room)
+        let x = (anchor.x + anchor.width * 0.5 - w * 0.5).max(0.0).min(tree.width - w)
+        let y = if below + h <= tree.height {
+            below
+        } else if above >= h || above >= tree.height - below {
+            (above - h).max(0.0)
+        } else {
+            tree.height - h
+        }
         frame.save()
         frame.clip(0.0, 0.0, tree.width, tree.height)
         frame.rect(x, y, w, h, theme.radius, theme.text)
         frame.clip(x + 4.0, y, (w - 8.0).max(0.0), h)
-        let _ = atlas.line(frame, text, x + 8.0, y, w - 16.0, h, 0.0, size, theme.background)
+        let mut top = y + (h - layout.height / scale) * 0.5
+        for i in 0..layout.count {
+            let line = layout.lines[i]
+            let row = if i + 1 == layout.count && !layout.tail.is_empty() {
+                layout.tail.as_str()
+            } else {
+                text[line.start..line.end]
+            }
+            let align = if unicode.is_rtl(row) { 1.0 } else { 0.0 }
+            let height = line.height / scale
+            let _ = atlas.line(frame, row, x + 8.0, top, w - 16.0, height, align, size, theme.background)
+            top += height
+        }
         frame.restore()
     }
 }

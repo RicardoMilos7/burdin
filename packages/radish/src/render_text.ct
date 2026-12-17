@@ -1,7 +1,7 @@
 //! Shaped glyphs are placements, not characters. Preserve horizontal phases in the coverage atlas.
 //! Each mutable shelf has an immutable front image, shared by every frame until a glyph is added.
 
-priv use fonts.{Bitmap, Font, LayoutCache}
+priv use fonts.{Bitmap, Font, LayoutCache, WrappedLine}
 priv use graphics.{ColorType, Image}
 
 priv use render_color.{ColorCache, ColorTile}
@@ -276,6 +276,14 @@ TextAtlas {
         let run = shaped.get()
         let height = self.faces[face].runs.font().line_height().max(pixels).max(run.ascent + run.descent)
         (run.width, height)
+    }
+
+    // Wrap with the same face and physical size as metrics() and line(), including
+    // an explicitly pinned font. Only the next line, never the whole paragraph.
+    priv fn fit_line(&mut self, text: str, size: f64, width: f64): WrappedLine {
+        let pixels = if size.is_finite() { size.clamp(1.0, 512.0) } else { 16.0 }
+        let face = self.face(pixels)
+        self.faces[face].runs.font().fit_line(text, width)
     }
 
     priv fn color_tile(&mut self, face: usize, glyph: u32, phase: u32): Option<ColorTile> {

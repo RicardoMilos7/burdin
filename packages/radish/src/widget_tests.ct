@@ -170,6 +170,152 @@ test "an autofocus rising edge selects a mounted row but memo reuse stays passiv
     assert_eq(scene.focus_id, a)?
 }
 
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, Image, compare_images}
+
+priv use platform_access.accessibility
+priv use render_cpu.Software
+priv use render_gpu.GpuPainter
+priv use tooltip.TooltipLayout
+
+test "tooltip preserves grapheme clusters and recognizes soft, CRLF and Unicode line breaks" {
+    let mut atlas = TextAtlas.new()
+    let text = "one two\r\nlast\u{2028}line"
+    let layout = TooltipLayout.measure(&mut atlas, text, 16.0, 50.0, 300.0)
+    assert_eq(layout.count, 4)?
+    assert(layout.tail.is_empty())?
+    let expected = ["one", "two", "last", "line"]
+    for i in 0..layout.count {
+        let row = layout.lines[i]
+        assert_eq(text[row.start..row.end], expected[i])?
+    }
+    let cluster = "e\u{301}"
+    let joined = cluster.repeat(3)
+    let (width, _) = atlas.metrics(cluster, 16.0)
+    let narrow = TooltipLayout.measure(&mut atlas, joined.as_str(), 16.0, width, 300.0)
+    assert_eq(narrow.count, 3)?
+    for i in 0..narrow.count {
+        assert_eq(narrow.lines[i].start, i * cluster.len())?
+        assert_eq(narrow.lines[i].end, (i + 1) * cluster.len())?
+    }
+}
+
+test "tooltip bounds preview work and truncates only at a grapheme boundary" {
+    let mut atlas = TextAtlas.new()
+    let long = "a".repeat(1048576)
+    let layout = TooltipLayout.measure(&mut atlas, long.as_str(), 16.0, 64.0, 500.0)
+    assert_eq(layout.count, 6)?
+    assert(layout.lines[5].end <= 48)?
+    assert(layout.tail.as_str().ends_with("…"))?
+    assert(atlas.metrics(layout.tail.as_str(), 16.0).0 <= 64.0)?
+    let cluster = format("a{}", "\u{301}".repeat(4096))
+    let giant = TooltipLayout.measure(&mut atlas, cluster.as_str(), 16.0, 120.0, 100.0)
+    assert_eq(giant.count, 1)?
+    assert_eq(giant.tail.as_str(), "…")?
+    let (_, height) = atlas.metrics("one", 16.0)
+    let short = TooltipLayout.measure(&mut atlas, "one\ntwo", 16.0, 120.0, height)
+    assert_eq(short.count, 1)?
+    assert_eq(short.tail.as_str(), "one…")?
+    let tiny = TooltipLayout.measure(&mut atlas, "one\ntwo", 16.0, 1.0, 1.0)
+    assert_eq(tiny.count, 0)?
+}
+
+test "tooltip aligns RTL rows at the right edge and leaves the complete accessible description intact" {
+    let mut scene = Tree<i32>.new(132.0, 240.0)
+    scene.tooltip_delay = 0
+    let hint = "אב\nabcdefgh\nthird\nfourth\nfifth\nsixth\nseventh"
+    scene.rebuild(stack([button("A").on_press(1).width(32.0).height(20.0).tooltip(hint)]))
+    let _ = scene.dispatch(Input.Move(6.0, 6.0))
+    let mut atlas = TextAtlas.new()
+    let mut frame = DisplayList.new(132, 240, 0xffffffff)
+    paint_overlay(&mut frame, &mut atlas, &Theme.light(), &scene)
+    atlas.finish(&mut frame)
+    let panel = frame.commands[0]
+    assert_eq(panel.x, 0.0)?
+    assert_eq(panel.y, 25.0)?
+    assert(frame.commands[1].x > panel.width * 0.5)?
+    let snapshot = accessibility(&scene)
+    assert_eq(snapshot.get(scene.nodes[1].id).unwrap().description.as_str(), hint)?
+    scene.resize(8.0, 8.0)
+    let mut tiny = DisplayList.new(8, 8, 0xffffffff)
+    paint_overlay(&mut tiny, &mut atlas, &Theme.light(), &scene)
+    atlas.finish(&mut tiny)
+    assert_eq(tiny.len(), 0)?
+}
+
+// A two-line reference made from the same font but explicit lines and fixed
+// right and bottom anchors. No tooltip placement or wrapping code is shared.
+priv fn tooltip_reference(): Image {
+    let theme = Theme.light()
+    let mut atlas = TextAtlas.new()
+    let size = theme.caption
+    let (w1, h1) = atlas.metrics("Open", size * 1.5)
+    let (w2, h2) = atlas.metrics("File", size * 1.5)
+    let width = (w1.max(w2) / 1.5 + 16.0).ceil()
+    let height = ((h1 + h2) / 1.5 + 10.0).ceil()
+    let x = 134.0 - width
+    let y = 93.0 - height
+    let top = y + (height - (h1 + h2) / 1.5) * 0.5
+    let mut frame = DisplayList.new(201, 180, 0xffffffff)
+    frame.scale(1.5)
+    frame.rect(x, y, width, height, theme.radius, theme.text)
+    let _ = atlas.line(&mut frame, "Open", x + 8.0, top, width - 16.0, h1 / 1.5, 0.0, size, theme.background)
+    let _ = atlas.line(&mut frame, "File", x + 8.0, top + h1 / 1.5, width - 16.0, h2 / 1.5, 0.0, size, theme.background)
+    atlas.finish(&mut frame)
+    let mut software = Software.new()
+    software.paint(frame)
+    software.image().unwrap()
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "tooltip matches a two-line reference at the bottom right at fractional DPI on CPU and GPU" {
+    let mut scene = Tree<i32>.new(134.0, 120.0)
+    scene.set_scale(1.5)
+    scene.tooltip_delay = 0
+    let trigger = button("A").on_press(1).tooltip("Open\r\nFile").width(24.0).height(22.0).at(110.0, 98.0)
+    scene.rebuild(stack([trigger]))
+    let _ = scene.dispatch(Input.Move(120.0, 108.0))
+    assert_eq(scene.tooltip_target(), Option.Some(1))?
+    assert_eq(accessibility(&scene).get(scene.nodes[1].id).unwrap().description.as_str(), "Open\r\nFile")?
+    let mut frame = DisplayList.new(201, 180, 0xffffffff)
+    frame.scale(1.5)
+    let mut atlas = TextAtlas.new()
+    paint_overlay(&mut frame, &mut atlas, &Theme.light(), &scene)
+    atlas.finish(&mut frame)
+    let expected = tooltip_reference()
+    let mut cpu = Software.new()
+    cpu.paint(frame.clone())
+    assert(compare_images(&cpu.image().unwrap(), &expected, 1).matches())?
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => {
+            let target = device.render_target(201, 180)?
+            let mut gpu = GpuPainter.new()
+            gpu.paint(frame, &mut device, &target)?
+            let actual = Image.from_raw(201, 180, ColorType.Rgba8, device.read_rgba(&target)?)?
+            assert(compare_images(&actual, &expected, 2).matches())?
+        }
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+        }
+    }
+}
+
 test "menu bar arrows move between headers while Tab can leave the closed menu" {
     let mut scene = Tree<i32>.new(320.0, 100.0)
     let headers = row([button("File").on_press(1), button("Edit").on_press(2)]).semantic(Semantic.MenuBar)

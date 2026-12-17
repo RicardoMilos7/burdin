@@ -1,0 +1,103 @@
+//! Bounded tooltip layout in physical pixels. The original description remains
+//! intact for accessibility; only the visible preview can be shortened.
+priv use unicode
+
+priv use render_text.TextAtlas
+
+priv const ROW_LIMIT: usize = 6
+priv const BYTE_LIMIT: usize = 4096
+
+struct TipLine : Copy, Clone {
+    start: usize,
+    end: usize,
+    height: f64,
+}
+
+struct TooltipLayout {
+    lines: [TipLine; ROW_LIMIT],
+    count: usize,
+    width: f64,
+    height: f64,
+    tail: String,
+}
+
+priv fn separator(ch: char): bool {
+    let cp = ch as u32
+    (cp >= 10 && cp <= 13) || cp == 0x85 || cp == 0x2028 || cp == 0x2029
+}
+
+TooltipLayout {
+    priv fn add(&mut self, start: usize, end: usize, width: f64, height: f64) {
+        self.lines[self.count] = TipLine { start, end, height }
+        self.count += 1
+        self.width = self.width.max(width)
+        self.height += height
+    }
+
+    // Keep the common single-line case on the atlas's existing shaping cache.
+    // A long unbroken string or a single giant grapheme must not force an
+    // unbounded measurement just to display a few lines beside a control.
+    fn measure(atlas: &mut TextAtlas, text: str, size: f64, width: f64, height: f64): TooltipLayout {
+        let mut layout = TooltipLayout {
+            lines: [TipLine { start: 0, end: 0, height: 0.0 }; ROW_LIMIT],
+            count: 0,
+            width: 0.0,
+            height: 0.0,
+            tail: String.new(),
+        }
+        if width <= 0.0 || height <= 0.0 || text.is_empty() {
+            return layout
+        }
+        if text.len() <= 96 && !text.chars().any(|ch| separator(ch)) {
+            let (w, h) = atlas.metrics(text, size)
+            if w <= width && h <= height {
+                layout.add(0, text.len(), w, h)
+                return layout
+            }
+        }
+        let limit = if text.len() > BYTE_LIMIT { unicode.previous_grapheme(text, BYTE_LIMIT + 1) } else { text.len() }
+        let mut at: usize = 0
+        while at < limit && layout.count < ROW_LIMIT {
+            let line = atlas.fit_line(text[at..limit], size, width)
+            let part = text[at..(at + line.end)].trim_end()
+            let (w, h) = atlas.metrics(part, size)
+            if line.next == 0 || w > width || layout.height + h > height {
+                break
+            }
+            layout.add(at, at + part.len(), w, h)
+            at += line.next
+        }
+        if at < text.len() {
+            layout.truncate(atlas, text, size, width, height)
+        }
+        layout
+    }
+
+    priv fn truncate(&mut self, atlas: &mut TextAtlas, text: str, size: f64, width: f64, height: f64) {
+        let (mark, h) = atlas.metrics("…", size)
+        if mark > width || h > height {
+            return
+        }
+        if self.count == 0 {
+            self.add(0, 0, mark, h)
+        }
+        let last = self.lines[self.count - 1]
+        let raw = text[last.start..last.end]
+        let cut = atlas.fit_line(raw, size, width - mark)
+        let mut tail = "…".to_string()
+        if cut.width + mark <= width && cut.end > 0 {
+            let combined = format("{}…", raw[0..cut.end].trim_end())
+            let (w, line_height) = atlas.metrics(combined.as_str(), size)
+            if w <= width && self.height - last.height + line_height <= height {
+                tail = combined
+            }
+        }
+        let (w, line_height) = atlas.metrics(tail.as_str(), size)
+        if self.height - last.height + line_height <= height {
+            self.tail = tail
+            self.lines[self.count - 1].height = line_height
+            self.width = self.width.max(w)
+            self.height = self.height - last.height + line_height
+        }
+    }
+}
