@@ -65,6 +65,16 @@ Use `calendar(map, weekdays)` for an inline calendar and to supply localized
 weekday labels in Monday-first order. Set `first_weekday` independently of
 label order to control which column starts the week.
 
+From the repository root, run the sample as a native app:
+
+```shell
+carrot run packages/radish/examples/delivery_date.ct
+```
+
+Pass a PNG path after `--` to capture the actual calendar without opening a
+window. The [calendar in the Radish gallery](../../#dui-screens-title) was
+captured this way.
+
 ## Test the behavior that matters
 
 With a [headless driver](../testing/#drive-a-real-radish-model), submit an invalid

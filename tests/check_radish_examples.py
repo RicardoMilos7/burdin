@@ -37,7 +37,8 @@ def main():
         print(f"PASS headless {name}: {actual}", flush=True)
 
     examples = ROOT / "packages" / "radish" / "examples"
-    run("test", examples / "multiple_windows.ct")
+    for demo in ("multiple_windows.ct", "commands.ct"):
+        run("test", examples / demo)
     with tempfile.TemporaryDirectory(prefix="radish-examples-") as work:
         for source in sorted(examples.glob("*.ct")):
             run("build", source, "-o", Path(work) / (source.stem + EXE))
