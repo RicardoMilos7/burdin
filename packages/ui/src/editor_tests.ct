@@ -1,0 +1,86 @@
+priv use editor.Editor
+priv use events.{Key, Modifiers}
+
+test "grapheme-safe edits, bounded UTF-8 selection and reversible replacement" {
+    let mut buffer = Editor.new("a🇪🇸e\u{301}")
+    assert(buffer.erase(true))?
+    assert_eq(buffer.text.as_str(), "a🇪🇸")?
+    assert(buffer.undo())?
+    assert_eq(buffer.text.as_str(), "a🇪🇸e\u{301}")?
+    assert(buffer.redo())?
+    buffer.select(4, 99)
+    assert_eq(buffer.selection(), (1 as usize, 9 as usize))?
+    assert_eq(buffer.copy().unwrap().as_str(), "🇪🇸")?
+    assert(buffer.insert("b\r\nc"))?
+    assert_eq(buffer.text.as_str(), "abc")?
+    assert(!buffer.redo())?
+    assert(buffer.undo())?
+    assert_eq(buffer.copy().unwrap().as_str(), "🇪🇸")?
+}
+
+test "word and line navigation keeps selection direction and preferred grapheme column" {
+    let mut buffer = Editor.new("one two\r\nx\nthree\n", true)
+    assert_eq(buffer.line_starts.len(), 4)?
+    assert_eq(buffer.line_range(0), (0 as usize, 7 as usize))?
+    buffer.select(3, 3)
+    let bare = Modifiers.none()
+    assert(buffer.navigate(Key.Down, bare))?
+    assert_eq(buffer.cursor, 10)?
+    assert(buffer.navigate(Key.Down, bare))?
+    assert_eq(buffer.cursor, 14)?
+    let mut extend = bare
+    extend.shift = true
+    extend.ctrl = true
+    assert(buffer.navigate(Key.Left, extend))?
+    assert_eq(buffer.cursor, 11)?
+    assert_eq(buffer.copy().unwrap().as_str(), "thr")?
+    buffer.select_word(5)
+    assert_eq(buffer.copy().unwrap().as_str(), "two")?
+    assert(buffer.insert("a\nb"))?
+    assert_eq(buffer.line_starts.len(), 5)?
+    assert(buffer.undo())?
+    assert_eq(buffer.line_starts.len(), 4)?
+    assert_eq(buffer.line_range(2), (11 as usize, 16 as usize))?
+}
+
+test "passwords refuse clipboard export and validation rejects edits atomically" {
+    let mut buffer = Editor.new("1234")
+    buffer.secret = true
+    buffer.select_all()
+    assert(buffer.copy().is_none())?
+    assert(buffer.cut().is_none())?
+    assert_eq(buffer.text.as_str(), "1234")?
+    let validate: Fn(str): bool = |proposed| proposed.len() == 4 && !proposed.contains("x")
+    buffer.validator = Option.Some(validate)
+    assert(!buffer.insert("x000"))?
+    assert_eq(buffer.history.len(), 0)?
+    assert_eq(buffer.selection(), (0 as usize, 4 as usize))?
+    assert(buffer.insert("9876"))?
+    assert(!buffer.erase(true))?
+    assert_eq(buffer.cursor, buffer.anchor)?
+    assert_eq(buffer.text.as_str(), "9876")?
+}
+
+test "one-megabyte text edits retain deltas, not full undo snapshots" {
+    let document = "abcdefghijklmno\n".repeat(65536)
+    let mut buffer = Editor.new(document.as_str(), true)
+    assert_eq(buffer.text.len(), 1048576)?
+    buffer.select(524288, 524288)
+    assert(buffer.insert("x"))?
+    assert_eq(buffer.history_bytes, 1)?
+    assert_eq(buffer.line_range(32768), (524288 as usize, 524304 as usize))?
+    assert(buffer.undo())?
+    assert_eq(buffer.text.as_str(), document.as_str())?
+    assert_eq(buffer.line_starts.len(), 65537)?
+}
+
+bench "edit_and_undo_middle_of_1_mib" {
+    let document = "abcdefghijklmno\n".repeat(65536)
+    let mut buffer = Editor.new(document.as_str(), true)
+    for _ in 0..10 {
+        buffer.select(524288, 524288)
+        black_box(buffer.insert("x"))
+        black_box(buffer.undo())
+    }
+    black_box(buffer.text.len())
+}
