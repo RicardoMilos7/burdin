@@ -1,0 +1,114 @@
+// Run with CARROT_UI_REQUIRE_GPU=1 to require an adapter. Standard tests still exercise
+// software rendering on hosts deliberately configured without any native provider.
+priv use std.env
+
+priv use gpu.{Backend, Device, Texture}
+priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
+
+priv use render.Renderer
+priv use render_cpu.Software
+priv use render_gpu.GpuPainter
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.{button, checkbox, column, text}
+
+priv fn gpu_image(device: &Device, target: &Texture): Image {
+    let bytes = device.read_rgba(target).unwrap()
+    Image.from_raw(target.width(), target.height(), ColorType.Rgba8, bytes).unwrap()
+}
+
+priv fn compare_frame(device: &Device, target: &Texture, expected: Image) {
+    let actual = gpu_image(device, target)
+    let diff = compare_images(&actual, &expected, 2)
+    if !diff.matches() {
+        println("device {:?}: {:?}", device.info(), diff)
+    }
+    assert(diff.matches())
+}
+
+priv fn fixture(x: f64, icon: Shared<Image>): DisplayList {
+    let mut list = DisplayList.new(64, 40, 0x112233ff)
+    list.rect(1.7, 2.4, 22.8, 30.1, 7.0, 0xff9933c0)
+    list.image(icon.clone(), 32.0, 3.0, 12.0, 12.0)
+    list.save()
+    list.clip(8.0, 4.0, 24.0, 18.0)
+    list.rect(x, 6.0, 12.0, 17.0, 3.0, 0x1133aa99)
+    list.restore()
+    list.path(&Path.circle(42.0, 22.0, 8.0), &Paint.rgb(50, 180, 90))
+    list.image(icon, 2.0, 12.0, 12.0, 12.0)
+    list
+}
+
+priv fn verify_gpu(device: &mut Device) {
+    println("device: {:?}", device.info())
+    let target = device.render_target(64, 40).unwrap()
+    let mut context = GpuPainter.new()
+    let mut software = Software.new()
+    let icon = Shared.new(Image.filled(3, 3, Rgba.new(16, 200, 80, 145)).unwrap())
+    let list = fixture(2.0, icon.clone())
+    software.paint(list.clone())
+    context.paint(list.clone(), device, &target).unwrap()
+    assert_eq(context.stats.batches, 3)
+    compare_frame(&*device, &target, software.image().unwrap())
+    context.paint(list.clone(), device, &target).unwrap()
+    assert_eq(context.stats.batches, 0)
+    let mut moved = list.clone()
+    moved.commands[2].x = 15.0
+    software.paint(moved.clone())
+    context.paint(moved, device, &target).unwrap()
+    assert_eq(context.stats.damage.left, 8)
+    assert_eq(context.stats.damage.right, 27)
+    compare_frame(&*device, &target, software.image().unwrap())
+    let replacement = Shared.new(Image.filled(3, 3, Rgba.rgb(248, 180, 18)).unwrap())
+    let changed = fixture(15.0, replacement)
+    software.paint(changed.clone())
+    context.paint(changed.clone(), device, &target).unwrap()
+    compare_frame(&*device, &target, software.image().unwrap())
+    let new_target = device.render_target(64, 40).unwrap()
+    context.paint(changed.clone(), device, &new_target).unwrap()
+    assert_eq(context.stats.damaged_area(1.0), 2560.0)
+    compare_frame(&*device, &new_target, software.image().unwrap())
+    let invalid = device.render_target(1, 1).unwrap()
+    assert(context.paint(changed, device, &invalid).is_err())
+    let blank = DisplayList.new(64, 40, 0xff0022ff)
+    software.paint(blank.clone())
+    context.paint(blank, device, &new_target).unwrap()
+    compare_frame(&*device, &new_target, software.image().unwrap())
+
+    let mut scene = Tree<i32>.new(160.0, 112.0)
+    scene.rebuild(
+        column([text<i32>("Ready"), button("Next").on_press(1), checkbox("On", true).on_press(2)])
+            .padding(5.0)
+            .spacing(4.0),
+    )
+    let mut renderer = Renderer.new()
+    let output = device.render_target(160, 112).unwrap()
+    renderer.paint(&scene, 160, 112, 1.0)
+    renderer.draw_gpu(&scene, 160, 112, 1.0, device, &output).unwrap()
+    compare_frame(&*device, &output, renderer.image().unwrap())
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "GPU render target matches software: atlas switches, damage, alpha, paths, glyphs and controls" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => verify_gpu(&mut device),
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+            skip("No GPU adapter; use CARROT_UI_REQUIRE_GPU=1 to require the parity test")
+        }
+    }
+}

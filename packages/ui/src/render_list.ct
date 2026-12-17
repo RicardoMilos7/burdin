@@ -86,6 +86,18 @@ struct Quad : Copy, Clone, Eq {
 Quad {
     /// Pixel centers that can be affected by this command.
     fn extent(&self): Scissor {
+        // The shader expands rounded geometry by half a pixel before evaluating the SDF.
+        // Include neighboring pixel centers with fractional edge coverage in damage and CPU paint.
+        if self.radius > 0.0 {
+            return self.clip.intersect(
+                Scissor.new(
+                    edge(self.x.floor()),
+                    edge(self.y.floor()),
+                    edge(self.x + self.width),
+                    edge(self.y + self.height),
+                ),
+            )
+        }
         self.clip.intersect(
             Scissor.new(
                 edge(self.x - 0.5),
@@ -306,6 +318,14 @@ DisplayList {
     /// ```
     fn texture(&mut self, image: Shared<Image>): usize {
         let index = self.images.len()
+        // Coalesce nearby calls using the same atlas/icon without a full-frame linear search.
+        let mut i = index
+        while i > 0 && index - i < 8 {
+            i -= 1
+            if Shared<Image>.ptr_eq(&self.images[i], &image) {
+                return i
+            }
+        }
         if image.get().color_type() == ColorType.Rgba8 {
             self.images.push(image)
         } else {
@@ -408,9 +428,9 @@ DisplayList {
         self.clip(0.0, 0.0, drawing.width as f64, drawing.height as f64)
         if !self.state.clip.empty() {
             self.rect(0.0, 0.0, drawing.width as f64, drawing.height as f64, 0.0, drawing.background)
-            let offset = self.images.len()
+            let mut slots = List<usize>.with_capacity(drawing.images.len())
             for image in drawing.images.iter() {
-                let _ = self.texture(image.clone())
+                slots.push(self.texture(image.clone()))
             }
             let base = self.state
             for item in drawing.commands.iter() {
@@ -419,7 +439,7 @@ DisplayList {
                 self.clip(c.left as f64, c.top as f64, (c.right - c.left) as f64, (c.bottom - c.top) as f64)
                 match item.image {
                     Option.Some(slot) => self.sprite(
-                        offset + slot,
+                        slots[slot],
                         item.sx,
                         item.sy,
                         item.sw,

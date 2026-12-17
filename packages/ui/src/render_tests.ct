@@ -252,7 +252,7 @@ test "synthetic input controls focus, press and hover in the headless reference 
     let _ = scene.dispatch(Input.Down(6.0, 4.0))
     renderer.paint(&scene, 12, 10, 1.0)
     let target = &scene.nodes[0]
-    assert_eq(
+    assert_snapshot(
         format(
             "({:?}, {}, {}, {}, {})",
             target.element.kind,
@@ -261,8 +261,9 @@ test "synthetic input controls focus, press and hover in the headless reference 
             target.pressed,
             target.focused,
         ),
-        "(Button, 12, 10, true, true)".to_string(),
-    )?
+        @"(Button, 12, 10, true, true)",
+        display: true,
+    )
     assert(compare_images(&renderer.image().unwrap(), &pressed_fixture(), 1).matches())?
     assert_eq(scene.dispatch(Input.Up(6.0, 4.0)), Option.Some(7))?
     scene.rebuild(button("").on_press(7).key("go").disabled())

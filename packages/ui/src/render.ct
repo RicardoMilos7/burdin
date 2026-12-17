@@ -4,10 +4,12 @@
 priv use std.mem
 priv use std.time.Instant
 
+priv use gpu.{Device, GpuError, Texture}
 priv use graphics.Image
 
 priv use render_controls.{check_mark, paint_control}
 priv use render_cpu.{RendererStats, Software, damage}
+priv use render_gpu.GpuPainter
 priv use render_list.DisplayList
 priv use render_style.Theme
 priv use render_text.TextAtlas
@@ -40,6 +42,7 @@ struct Renderer {
     priv layers: Map<usize, Layer>,
     priv check: Shared<Image>,
     priv software: Software,
+    priv gpu: GpuPainter,
 }
 
 Renderer {
@@ -61,6 +64,7 @@ Renderer {
             layers: Map<usize, Layer>.new(),
             check: check_mark(),
             software,
+            gpu: GpuPainter.new(),
         }
     }
 
@@ -203,6 +207,48 @@ Renderer {
         }
         self.atlas.finish(&mut frame)
         frame
+    }
+
+    /// Paint a native GPU target without readback. The target must belong to `device` and
+    /// remain unchanged between frames. Call `release_gpu` before drawing externally into it.
+    ///
+    /// ```
+    /// # use ui
+    /// # use gpu.Device
+    /// # use ui.Tree
+    /// fn paint(device: &mut Device): Result<()> {
+    ///     let mut renderer = ui.Renderer.new()
+    ///     let target = device.render_target(80, 40)?
+    ///     renderer.draw_gpu(&Tree<i32>.new(80.0, 40.0), 80, 40, 1.0, device, &target)?
+    ///     Result.Ok(())
+    /// }
+    /// ```
+    fn draw_gpu<M>(
+        &mut self,
+        tree: &Tree<M>,
+        width: i32,
+        height: i32,
+        scale: f64,
+        device: &mut Device,
+        target: &Texture,
+    ): Result<(), GpuError> {
+        let start = Instant.now()
+        let frame = self.record(tree, width, height, scale)
+        self.gpu.paint(frame, device, target)?
+        self.stats = self.gpu.stats
+        self.stats.elapsed = start.elapsed()
+        Result.Ok(())
+    }
+
+    /// Release cached device images and force a full repaint on the next GPU frame.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut renderer = ui.Renderer.new()
+    /// renderer.release_gpu()
+    /// ```
+    fn release_gpu(&mut self) {
+        self.gpu.invalidate()
     }
 
     /// Repaint the software surface in place. Use `bytes` for direct native presentation.

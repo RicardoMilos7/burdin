@@ -1,0 +1,221 @@
+//! Upload only changed image slots. Never reorder translucent commands: flush only at texture
+//! boundaries; solid fills are compatible with whichever texture is already bound.
+
+priv use std.time.Instant
+
+priv use gpu.{Device, GpuError, QuadBatch, Texture}
+priv use graphics.Image
+
+priv use render_cpu.{RendererStats, Software, damage}
+priv use render_list.{DisplayList, Quad, Scissor}
+
+priv fn emit(batch: &mut QuadBatch, q: Quad, frame: &DisplayList, clip: Scissor) {
+    batch.clip(clip.left as f32, clip.top as f32, (clip.right - clip.left) as f32, (clip.bottom - clip.top) as f32)
+    let x = q.x as f32
+    let y = q.y as f32
+    let w = q.width as f32
+    let h = q.height as f32
+    if let Option.Some(id) = q.image {
+        let image = frame.images[id].get()
+        let iw = image.width() as f64
+        let ih = image.height() as f64
+        // Interpolated UVs at an exact texel boundary can round down by one ULP on a GPU.
+        // Bias ties toward floor(pixel-center) like the software sampler, by at most
+        // a quarter of one destination pixel even at extreme magnification.
+        let u = 0.0001.min(0.25 * q.sw / q.width)
+        let v = 0.0001.min(0.25 * q.sh / q.height)
+        batch.image(
+            x,
+            y,
+            w,
+            h,
+            ((q.sx + u) / iw) as f32,
+            ((q.sy + v) / ih) as f32,
+            ((q.sx + q.sw + u) / iw) as f32,
+            ((q.sy + q.sh + v) / ih) as f32,
+            q.color,
+        )
+    } else {
+        batch.rect(x, y, w, h, q.radius as f32, q.color)
+    }
+}
+
+/// A retained drawing context for one GPU target. Surfaces present the target directly;
+/// readback is only needed for screenshot tests or hosts without native presentation.
+///
+/// ```
+/// # use ui
+/// let context = ui.GpuPainter.new()
+/// assert_eq(context.stats.batches, 0)
+/// ```
+struct GpuPainter {
+    priv previous: DisplayList,
+    priv device_id: usize,
+    priv target_id: usize,
+    priv valid: bool,
+    priv batch: QuadBatch,
+    priv textures: List<Texture>,
+    stats: RendererStats,
+}
+
+GpuPainter {
+    /// Allocate no native resources until the first paint.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut gpu = ui.GpuPainter.new()
+    /// gpu.invalidate()
+    /// ```
+    fn new(): GpuPainter {
+        GpuPainter {
+            previous: DisplayList.new(0, 0, 0),
+            device_id: 0,
+            target_id: 0,
+            valid: false,
+            batch: QuadBatch.new(),
+            textures: List<Texture>.new(),
+            stats: Software.new().stats,
+        }
+    }
+
+    /// Discard this context's texture cache after a device loss or third-party drawing to the target.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut gpu = ui.GpuPainter.new()
+    /// gpu.invalidate()
+    /// ```
+    fn invalidate(&mut self) {
+        self.textures.clear()
+        self.previous = DisplayList.new(0, 0, 0)
+        self.valid = false
+    }
+
+    priv fn upload(&mut self, device: &Device, frame: &DisplayList): Result<(), GpuError> {
+        // Slot zero is the required placeholder for texture-free frames.
+        if self.textures.is_empty() {
+            let white: [u8; 4] = [255; 4]
+            self.textures.push(device.rgba_texture(1, 1, white[0..4])?)
+        }
+        let mut i: usize = 0
+        while i < frame.images.len() {
+            let slot = i + 1
+            let src = frame.images[i].get()
+            if slot >= self.textures.len() {
+                self.textures.push(device.rgba_texture(src.width(), src.height(), src.as_bytes())?)
+            } else if i >= self.previous.images.len()
+                || !Shared<Image>.ptr_eq(&self.previous.images[i], &frame.images[i]) {
+                if self.textures[slot].width() == src.width() && self.textures[slot].height() == src.height() {
+                    device.update_rgba(&self.textures[slot], src.as_bytes())?
+                } else {
+                    self.textures[slot] = device.rgba_texture(src.width(), src.height(), src.as_bytes())?
+                }
+            }
+            i += 1
+        }
+        self.textures.truncate(frame.images.len() + 1)
+        Result.Ok(())
+    }
+
+    priv fn submit(&mut self, device: &mut Device, target: &Texture, slot: usize, clear: bool, background: u32): Result<
+        (),
+        GpuError,
+    > {
+        if clear {
+            device.draw_batch(target, &self.batch, &self.textures[slot], background)?
+        } else {
+            device.append_batch(target, &self.batch, &self.textures[slot])?
+        }
+        self.stats.batches += 1
+        self.batch.clear()
+        Result.Ok(())
+    }
+
+    /// Composite into an RGBA8 render target of the same dimensions. Retain the target across
+    /// frames for clipped redraw; an unchanged frame issues no draw calls. A failed submission
+    /// invalidates retained content so the next attempt cannot accidentally reuse a partial frame.
+    ///
+    /// ```
+    /// # use ui
+    /// # use gpu.Device
+    /// fn draw(device: &mut Device): Result<()> {
+    ///     let mut context = ui.GpuPainter.new()
+    ///     let target = device.render_target(32, 16)?
+    ///     context.paint(ui.DisplayList.new(32, 16, 0xff0000ff), device, &target)?
+    ///     Result.Ok(())
+    /// }
+    /// ```
+    fn paint(&mut self, frame: DisplayList, device: &mut Device, target: &Texture): Result<(), GpuError> {
+        let start = Instant.now()
+        if !frame.valid_size() || frame.width as u32 != target.width() || frame.height as u32 != target.height() {
+            return Result.Err(
+                GpuError {
+                    operation: "GpuPainter.paint".to_string(),
+                    message: "invalid or mismatched target dimensions".to_string(),
+                },
+            )
+        }
+        let full = Scissor.new(0, 0, frame.width, frame.height)
+        let same_device = self.valid && self.device_id == device.id()
+        let mut dirty = if same_device && self.target_id == target.id() { damage(&self.previous, &frame) } else { full }
+        self.stats = RendererStats {
+            commands: frame.len(),
+            drawn: 0,
+            damage: dirty,
+            batches: 0,
+            elapsed: start.elapsed(),
+        }
+        if dirty.empty() {
+            self.stats.elapsed = start.elapsed()
+            return Result.Ok(())
+        }
+        if !same_device {
+            self.invalidate()
+        }
+        self.valid = false
+        self.batch.clear()
+        self.upload(&*device, &frame)?
+        // An opaque replacement quad can clear a scissor. A translucent clear cannot be
+        // implemented by source-over, so use a full render-pass clear for those frames.
+        if (frame.background & 255) != 255 {
+            dirty = full
+        }
+        self.stats.damage = dirty
+        let mut clear = dirty == full
+        if !clear {
+            self.batch.rect(
+                dirty.left as f32,
+                dirty.top as f32,
+                (dirty.right - dirty.left) as f32,
+                (dirty.bottom - dirty.top) as f32,
+                0.0,
+                frame.background,
+            )
+        }
+        let mut bound: usize = 0
+        let mut i: usize = 0
+        while i < frame.len() {
+            let q = frame.commands[i]
+            let clip = dirty.intersect(q.extent())
+            if !clip.empty() {
+                if let Option.Some(slot) = q.image {
+                    if bound != 0 && bound != slot + 1 {
+                        self.submit(device, target, bound, clear, frame.background)?
+                        clear = false
+                    }
+                    bound = slot + 1
+                }
+                emit(&mut self.batch, q, &frame, clip)
+                self.stats.drawn += 1
+            }
+            i += 1
+        }
+        self.submit(device, target, bound, clear, frame.background)?
+        self.previous = frame
+        self.device_id = device.id()
+        self.target_id = target.id()
+        self.valid = true
+        self.stats.elapsed = start.elapsed()
+        Result.Ok(())
+    }
+}
