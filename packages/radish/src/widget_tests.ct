@@ -245,6 +245,25 @@ test "tooltip aligns RTL rows at the right edge and leaves the complete accessib
     assert_eq(tiny.len(), 0)?
 }
 
+priv fn hint_dialog(hint: str): Element<i32> {
+    let body = button("Close").on_press(1).key("close")
+    let modal = dialog("Details", body, 9).at(8.0, 8.0).tooltip(hint)
+    stack([modal]).tooltip("Background help")
+}
+
+test "tooltip inheritance stops at the active dialog but includes its own description" {
+    let mut scene = Tree<i32>.new(300.0, 160.0)
+    scene.tooltip_delay = 0
+    scene.rebuild(hint_dialog(""))
+    let close = scene.find_key("close").unwrap()
+    let box = scene.nodes[close].clip
+    let _ = scene.dispatch(Input.Move(box.x + 4.0, box.y + 4.0))
+    assert_eq(scene.hover_id, scene.nodes[close].id)?
+    assert(scene.tooltip_target().is_none())?
+    scene.rebuild(hint_dialog("Dialog help"))
+    assert_eq(scene.tooltip_target(), Option.Some(scene.modal_index))?
+}
+
 // A two-line reference made from the same font but explicit lines and fixed
 // right and bottom anchors. No tooltip placement or wrapping code is shared.
 priv fn tooltip_reference(): Image {

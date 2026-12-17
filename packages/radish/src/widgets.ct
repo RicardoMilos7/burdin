@@ -276,12 +276,17 @@ Tree<M> {
 
     priv fn hinted_node(&self): Option<usize> {
         if let Option.Some(index) = self.index_of(self.hover_id) {
+            // Children can inherit a dialog's own hint, never the covered
+            // application's. Use the same scope for scheduling and paint.
+            if index < self.modal_index || index >= self.nodes[self.modal_index].end {
+                return Option.None
+            }
             let mut i = index
             loop {
                 if !self.nodes[i].element.hint.is_empty() {
                     return Option.Some(i)
                 }
-                if i == 0 || self.nodes[i].element.stop {
+                if i == self.modal_index || self.nodes[i].element.stop {
                     break
                 }
                 i = self.nodes[i].parent

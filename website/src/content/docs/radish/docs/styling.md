@@ -53,7 +53,8 @@ fn export_button(): Element<i32> {
 Hover for half a second to see the hint. Radish wraps the text to the
 available width and honors line breaks. It shows up to six lines, using an
 ellipsis when there isn't room for the rest. Assistive technology receives
-the full description. For interactive help, use an
+the full description. A child can inherit its parent's hint, but never a
+hint from behind an open dialog. For interactive help, use an
 [anchored panel](#anchor-a-filter-panel-to-a-button) instead.
 
 ## Prefer platform settings
