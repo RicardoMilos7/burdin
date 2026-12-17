@@ -40,6 +40,22 @@ fn main(): Result<()> {
 }
 ```
 
+## Install or bundle the window runtime
+
+Desktop apps use SDL 3.2 or newer in the 3.x series. Use a package from your
+platform or [SDL's official releases](https://github.com/libsdl-org/SDL/releases)
+that matches the architecture of the application.
+
+| Platform | Runtime file Radish looks for |
+| --- | --- |
+| Linux | `libSDL3.so.0` on the system library path, or a controlled development library path |
+| macOS | `libSDL3.dylib` on the app's library search path; bundled apps should set their own runtime path |
+| Windows | `SDL3.dll` next to the executable or in an approved DLL search directory; the current directory is not implicitly searched |
+
+A headless test does not need SDL. A desktop app with software rendering still
+uses SDL for the window. Bundle the runtime for the architecture you ship and
+verify the app without developer tools on its library path.
+
 ## Bring a GPU provider
 
 From the repository root, `packages/gpu/tools/provider.py` downloads only the
