@@ -120,8 +120,7 @@ Keep one renderer per window and retain the same target. On a repeated
 frame, inspect `renderer.stats.drawn` and `renderer.stats.batches`; both
 should be zero when every command and image is unchanged. GPU draws that
 switch textures still share one render submission (`renderer.stats.submissions`).
-Check
-`renderer.stats.uploaded_bytes` for unexpected image transfers and
+Check `renderer.stats.uploaded_bytes` for unexpected image transfers and
 `renderer.stats.damaged_area(scale)` for the logical area repainted.
 A small moving object can still cause a large redraw if it travels far:
 the damage rectangle covers both its old and new positions.
@@ -129,11 +128,32 @@ the damage rectangle covers both its old and new positions.
 Use `.memo(revision)` for a stable, expensive subtree. In particular,
 `canvas<Msg>(width, height, paint).memo(revision)` lets Radish skip calling
 `paint` entirely on an unchanged frame. Increment the revision whenever
-data captured by the callback changes; do not rely on paint for side effects. The renderer can also invalidate the layer for
-changes to interaction state, scale, clipping and colors. Check
+data captured by the callback changes; do not rely on paint for side effects.
+The renderer can also invalidate the layer for interaction state, scale,
+clipping and color changes. Check
 `renderer.cache_hits` before assuming memoization helped. Cached pixels
 cost four bytes per physical pixel; set `renderer.layer_budget_bytes` to
 limit them, or set it to zero to compare direct drawing.
+
+## Repeat the performance probes
+
+From the repository root, use the same release compiler and GPU adapter for
+both paths. The atlas and alpha-damage probes wait for GPU completion and
+compare pixels; a CPU timer around submission alone doesn't measure GPU work.
+
+```shell
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/alpha_damage.ct --release
+carrot run packages/fonts/benchmarks/editor.ct --release
+```
+
+On one Linux cloud runner using Mesa's software Vulkan adapter, the atlas
+switch probe took **37.9 ms to 6.2 ms** per four frames after batching.
+The separate translucent damage probe took **8.13 ms to 2.29 ms** per
+eight frames when it reused the render target and repainted just the moving
+cursor's old and new area. These measure specific workloads, not a physical
+GPU or an entire application's frame time. The text probe measures shaping,
+caret hit-testing and selection separately from paint.
 
 See [headless tests](../testing/) for image and semantics assertions and
 [desktop setup](../desktop/) for GPU selection and native presentation.
