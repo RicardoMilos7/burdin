@@ -53,6 +53,7 @@ test "inspector picks a visible widget and paints its outline" {
     let node = inspect_at(&scene, button.x + button.width * 0.5, button.y + button.height * 0.5).unwrap()
     assert_eq(node.kind, Kind.Button)?
     assert_eq(node.key.as_str(), "first")?
+    assert_snapshot(node.key.as_str(), display: true, @"first")
     assert_eq(node.accessible_name.as_str(), "First")?
     assert(inspect_at(&scene, -1.0, 0.0).is_none())?
     let mut list = DisplayList.new(120, 40, 0x000000ff)

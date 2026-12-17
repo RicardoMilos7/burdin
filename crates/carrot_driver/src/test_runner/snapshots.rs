@@ -257,7 +257,8 @@ pub(super) fn settle(
         };
         let mut nth = 0;
         for record in records {
-            let source_path = PathBuf::from(&record.file);
+            // Official package backtraces and snapshot records use names portable across installations.
+            let source_path = carrot_diag::resolve_portable(&record.file);
             let source =
                 sources.entry(source_path.clone()).or_insert_with(|| std::fs::read_to_string(&source_path).ok());
             let call = source.as_deref().and_then(|text| find_call(text, record.line, record.col));
