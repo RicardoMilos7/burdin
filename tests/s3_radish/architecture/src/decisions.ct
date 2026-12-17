@@ -1,4 +1,4 @@
-//@ carrot-test passed=7 failed=0
+//@ carrot-test passed=8 failed=0
 priv use std.channel.Channel
 priv use std.task
 
