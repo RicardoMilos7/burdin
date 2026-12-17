@@ -1,0 +1,65 @@
+// A changing list of labels, icons and path masks can alternate textures every few quads.
+// Time the real painter and wait once per four frames. No readback in the timed region.
+use std.time.Instant
+
+use gpu.{Device, Queue, Texture}
+use graphics.{ColorType, Image, Rgba, compare_images}
+
+use ui.{DisplayList, GpuPainter, Software}
+
+priv fn rows(a: Shared<Image>, b: Shared<Image>, active: bool): DisplayList {
+    let mut list = DisplayList.new(320, 192, 0x18202bff)
+    let tint: u32 = if active { 0xceeafaff } else { 0xeeffffff }
+    let odd = list.texture(a)
+    let even = list.texture(b)
+    for i in 0..64 {
+        let x = (i % 8 * 40 + 3) as f64
+        let y = (i / 8 * 24 + 3) as f64
+        let slot = if i % 2 == 0 { even } else { odd }
+        list.rect(x, y, 34.0, 18.0, 5.0, 0x334457ff)
+        list.sprite(slot, 0.0, 0.0, 4.0, 4.0, x + 3.0, y + 3.0, 12.0, 12.0, tint)
+    }
+    list
+}
+
+priv fn measure(
+    painter: &mut GpuPainter,
+    device: &mut Device,
+    target: &Texture,
+    queue: &Queue,
+    a: &DisplayList,
+    b: &DisplayList,
+): Result<u64> {
+    let start = Instant.now()
+    for _ in 0..2 {
+        painter.paint((*a).clone(), device, target)?
+        painter.paint((*b).clone(), device, target)?
+    }
+    queue.on_submitted_work_done()?
+    Result.Ok(start.elapsed().as_micros())
+}
+
+fn main(): Result<()> {
+    let mut device = Device.open()?
+    println("adapter {:?}", device.info())
+    let queue = device.queue()?
+    let target = device.render_target(320, 192)?
+    let one = Shared.new(Image.filled(4, 4, Rgba.rgb(249, 126, 54)).unwrap())
+    let two = Shared.new(Image.filled(4, 4, Rgba.rgb(80, 190, 135)).unwrap())
+    let a = rows(one.clone(), two.clone(), false)
+    let b = rows(one, two, true)
+    let mut painter = GpuPainter.new()
+    let _ = measure(&mut painter, &mut device, &target, &queue, &a, &b)?
+    let mut software = Software.new()
+    software.paint(b.clone())
+    let image = Image.from_raw(320, 192, ColorType.Rgba8, device.read_rgba(&target)?).unwrap()
+    assert(compare_images(&image, &software.image().unwrap(), 2).matches())
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    let mut samples = List<u64>.new()
+    for _ in 0..9 {
+        samples.push(measure(&mut painter, &mut device, &target, &queue, &a, &b)?)
+    }
+    samples.sort()
+    println("median of 9, 4 frames of 64 texture switches: {}us", samples[4])
+    Result.Ok(())
+}
