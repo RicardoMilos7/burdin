@@ -56,6 +56,7 @@ void *cgp_buffer(void *device, uint64_t size, uint32_t usage);
 int32_t cgp_write(void *queue, void *buffer, uint64_t offset, const void *data, size_t count);
 int32_t cgp_write_map(void *buffer, uint64_t offset, const uint8_t *data, size_t count);
 void *cgp_encoder(void *device);
+int32_t cgp_clear_buffer(void *encoder, void *buffer, uint64_t offset, uint64_t size);
 int32_t cgp_copy_buffer(void *encoder, void *src, uint64_t src_offset,
                         void *dst, uint64_t dst_offset, uint64_t count);
 int32_t cgp_copy_pixels(void *encoder, void *texture, void *buffer, uint64_t offset, int32_t upload);

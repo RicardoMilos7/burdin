@@ -81,6 +81,9 @@ command buffer; `Queue.submit` consumes the command buffer. Submitting does
 not wait for completion. Explicitly call `Queue.on_submitted_work_done()`
 when host synchronization is required. Queue uploads, buffer copies, whole
 color-texture copies and passes are ordered on the device queue.
+`CommandEncoder.clear_buffer` zeroes a nonempty, four-byte aligned range
+of an unmapped copy destination in that same order. Size zero means the
+remainder. Staging destinations follow the same pending rules as copies.
 
 **GPU8.** A compute pass selects its pipeline and groups before dispatch.
 Dispatch dimensions count workgroups, not shader invocations, and must not

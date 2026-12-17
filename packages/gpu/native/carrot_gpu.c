@@ -1348,6 +1348,20 @@ static int stage(Object *encoder, Object *buffer) {
     encoder->staging[encoder->staged++] = retain(buffer);
     return 1;
 }
+int32_t cgp_clear_buffer(void *encoder, void *buffer, uint64_t offset, uint64_t size) {
+    Object *cmd = encoder, *dst = buffer;
+    if (!same_device(cmd->ctx, dst)) return 0;
+    if (!(dst->usage & WGPUBufferUsage_CopyDst) || (offset | size) % 4 ||
+        offset >= dst->size || !range_ok(dst, offset, size)) {
+        fail("clear requires a nonempty aligned range in a copy destination");
+        return 0;
+    }
+    if (!stage(cmd, dst)) return 0;
+    // The pinned provider rejects zero-length clears. Expand the public
+    // remainder shorthand only after checking offset < dst->size.
+    p.CommandEncoderClearBuffer(cmd->raw, dst->raw, offset, size ? size : dst->size - offset);
+    return healthy(cmd->ctx);
+}
 int32_t cgp_copy_buffer(void *encoder, void *src, uint64_t src_offset, void *dst,
                         uint64_t dst_offset, uint64_t count) {
     Object *cmd = encoder, *a = src, *b = dst;

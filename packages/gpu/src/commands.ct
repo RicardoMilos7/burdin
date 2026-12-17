@@ -379,6 +379,23 @@ Texture {
 }
 
 CommandEncoder {
+    /// Zero an aligned byte range on the GPU. A size of zero selects the
+    /// remainder. Use this to reset counters between compute passes.
+    ///
+    /// ```
+    /// use gpu.{Buffer, CommandEncoder}
+    /// fn reset(encoder: &mut CommandEncoder, counters: &Buffer) {
+    ///     let _ = encoder.clear_buffer(counters)
+    /// }
+    /// ```
+    #[track_caller]
+    fn clear_buffer(&mut self, buffer: &Buffer, offset: u64 = 0, size: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_clear_buffer(self.handle.ptr, buffer.handle.ptr, offset, size) },
+            "CommandEncoder.clear_buffer",
+        )
+    }
+
     /// Copy an aligned byte range between distinct, unmapped buffers.
     ///
     /// ```
@@ -611,5 +628,41 @@ Buffer {
             panic("Buffer.mapped_u32 requires a live mapping")
         }
         unsafe { __slice_raw(self.words, self.bytes as usize / 4) }
+    }
+}
+
+test "buffer clears preserve neighbors, command order and pending mapping rules" {
+    if let Result.Ok(device) = Device.open() {
+        let queue = device.queue()?
+        let data = device.buffer(16, BufferUsage.storage())?
+        let upload = device.buffer(16, BufferUsage.upload())?
+        let mut result = device.buffer(16, BufferUsage.readback())?
+        let words: [u32; 4] = [10, 20, 30, 40]
+        queue.write_u32(&data, 0, words[0..4])?
+        let mut encoder = device.command_encoder()?
+        assert(encoder.clear_buffer(&upload).is_err())?
+        assert(encoder.clear_buffer(&data, 2).is_err())?
+        assert(encoder.clear_buffer(&data, 16).is_err())?
+        assert(encoder.clear_buffer(&data, 4, u64.MAX - 3).is_err())?
+        encoder.clear_buffer(&data, 4, 4)?
+        encoder.copy_buffer(&data, 0, &result, 0, 16)?
+        encoder.clear_buffer(&result, 12)?
+        let commands = encoder.finish()?
+        assert(result.map_async(MapMode.Read).is_err())?
+        queue.submit(commands)?
+        result.map_async(MapMode.Read)?
+        let mut next = device.command_encoder()?
+        assert(next.clear_buffer(&result).is_err())?
+        let expected: [u32; 4] = [10, 0, 30, 0]
+        for i in 0..expected.len() {
+            assert_eq(result.mapped_u32()[i], expected[i])?
+        }
+        result.unmap()?
+        next.clear_buffer(&result)?
+        assert(result.map_async(MapMode.Read).is_err())?
+        drop(next)
+        result.map_async(MapMode.Read)?
+        assert_eq(result.mapped_u32()[2], 30)?
+        result.unmap()?
     }
 }
