@@ -20,7 +20,10 @@ use radish.{
 }
 
 enum Message : Clone {
+    Installed(MenuPlacement),
     Menu(MenuSignal),
+    Started,
+    Dropped(String),
     Answer(DialogResult),
 }
 
@@ -39,7 +42,7 @@ Picker : App<Message> {
         let status = text<Message>(self.status.as_str()).live_region()
         let content = column([action, status]).padding(16.0).spacing(12.0)
         if self.client_menu {
-            let bar = self.menu.view<Message>(|signal| Message.Menu(signal))
+            let bar = self.menu.view<Message>(Message.Menu)
             return column([bar, content])
         }
         content
@@ -47,10 +50,17 @@ Picker : App<Message> {
 
     fn update(&mut self, message: Message) {
         match message {
+            Message.Installed(placement) => self.client_menu = placement == MenuPlacement.Client,
             Message.Menu(signal) => {
                 if self.menu.update(signal) == Option.Some(1 as u32) && !self.busy {
                     self.busy = true
                     self.request = true
+                }
+            }
+            Message.Started => self.request = false,
+            Message.Dropped(path) => {
+                if !self.busy {
+                    self.status = path
                 }
             }
             Message.Answer(answer) => {
@@ -71,7 +81,7 @@ fn service(action: DesktopAction): Option<Message> {
         DesktopAction.File(1, answer) => Option.Some(Message.Answer(answer)),
         DesktopAction.Files(paths) => {
             if !paths.is_empty() {
-                return Option.Some(Message.Answer(DialogResult.Selected(paths[0].clone())))
+                return Option.Some(Message.Dropped(paths[0].clone()))
             }
             Option.None
         }
@@ -91,12 +101,12 @@ fn main() {
     let app = Program<Picker, Message>.new(model, 540.0, 240.0)
     let mut runner = Runner<Picker, Message>.open(app, "Choose a file").unwrap()
     let placement = runner.program.model.menu.install(runner.desktop()).unwrap()
-    runner.program.model.client_menu = placement == MenuPlacement.Client
+    runner.program.send(Message.Installed(placement))
     runner.on_service(service)
     while runner.step().unwrap() {
         // The native operation belongs in the shell, not view or update.
         if runner.program.model.request {
-            runner.program.model.request = false
+            runner.program.send(Message.Started)
             if let Result.Err(reason) = choose_file(runner.desktop(), 1, FileDialog.Open) {
                 runner.program.send(Message.Answer(DialogResult.Failed(format("{:?}", reason))))
             }
