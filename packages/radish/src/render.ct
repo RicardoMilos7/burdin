@@ -144,7 +144,11 @@ Renderer {
         if lift <= 0.0 || (kind != Kind.Dialog && kind != Kind.Tooltip) {
             return
         }
-        let clip = tree.nodes[node.parent].clip
+        let clip = if node.element.popover.is_some() {
+            Rect.new(0.0, 0.0, tree.width, tree.height)
+        } else {
+            tree.nodes[node.parent].clip
+        }
         let r = node.bounds
         frame.save()
         frame.clip(clip.x, clip.y, clip.width, clip.height)
@@ -231,6 +235,10 @@ Renderer {
         local.scale(scale)
         let mut i = index
         while i < root.end {
+            if tree.nodes[i].element.popover.is_some() {
+                i = tree.nodes[i].end
+                continue
+            }
             if i != index {
                 self.elevation(&mut local, tree, i)
             }
@@ -254,6 +262,32 @@ Renderer {
         let saved = if canvas.is_some() { DisplayList.new(0, 0, 0) } else { source }
         self.layers.insert(root.id, Layer { source: saved, image: pixels.clone(), canvas })
         pixels
+    }
+
+    // Portals remain ordinary nodes for input and accessibility, but their pixels must not
+    // be captured by an ancestor's layer or obscured by a later non-modal sibling.
+    priv fn paint_panels<M>(&mut self, frame: &mut DisplayList, tree: &Tree<M>) {
+        for root in tree.popovers {
+            let item = &tree.nodes[root]
+            if item.popover_hidden() {
+                continue
+            }
+            let modal = tree.modal_index
+            if modal >= item.end && tree.nodes[modal].element.popover.is_none() {
+                continue
+            }
+            let mut i = root
+            while i < item.end {
+                let node = &tree.nodes[i]
+                if (i != root && node.element.popover.is_some()) || node.clip.width <= 0.0 || node.clip.height <= 0.0 {
+                    i = node.end
+                    continue
+                }
+                self.elevation(frame, tree, i)
+                self.paint_node(frame, node)
+                i += 1
+            }
+        }
     }
 
     /// Record a complete frame from the last committed layout in logical coordinates.
@@ -287,7 +321,7 @@ Renderer {
         while i < tree.nodes.len() {
             let node = &tree.nodes[i]
             let c = node.clip
-            if c.width <= 0.0 || c.height <= 0.0 || !frame.visible(c.x, c.y, c.width, c.height) {
+            if node.element.popover.is_some() || c.width <= 0.0 || c.height <= 0.0 || !frame.visible(c.x, c.y, c.width, c.height) {
                 i = node.end
                 continue
             }
@@ -310,6 +344,7 @@ Renderer {
             self.paint_node(&mut frame, node)
             i += 1
         }
+        self.paint_panels(&mut frame, tree)
         paint_overlay(&mut frame, &mut self.atlas, &self.theme, tree)
         self.atlas.finish(&mut frame)
         frame

@@ -254,7 +254,8 @@ Tree<M> {
 
     priv fn panel_rect(&mut self, panel: usize, viewport: Rect): Rect {
         let empty = Rect.new(0.0, 0.0, 0.0, 0.0)
-        if panel == 0 || self.nodes[panel].popover_closed || !self.nodes[panel].element.enabled {
+        if panel == 0 || self.nodes[panel].popover_closed || !self.nodes[panel].element.enabled
+            || !self.enabled_at(self.nodes[panel].parent) {
             return empty
         }
         let config = self.nodes[panel].element.popover.clone().unwrap()

@@ -226,3 +226,132 @@ test "popover oversized contents scroll to each keyboard focus target" {
     assert(scene.nodes[scroll].scroll_y > 0.0)?
     assert_eq(scene.nodes[last].clip.height, scene.nodes[last].bounds.height)?
 }
+
+test "popover key lookup refuses ambiguity and explicit IDs follow the same mounted anchor" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    let left = column([choice("Filter A", 3).key("filters")]).at(20.0, 10.0).key("a")
+    let right = column([choice("Filter B", 4).key("filters")]).at(180.0, 10.0).key("b")
+    scene.rebuild(stack([left, right, panel()]))
+    let selected = scene.nodes[scene.find_key("b").unwrap() + 1].id
+    assert_eq(scene.modal_index, 0)?
+    assert(scene.nodes[scene.find_key("panel").unwrap()].popover_hidden())?
+    let left = column([choice("Filter A", 3).key("filters")]).at(20.0, 10.0).key("a")
+    let right = column([choice("Filter B", 4).key("filters")]).at(180.0, 10.0).key("b")
+    let popup = Popover.for_id(selected).show(choice("Choose", 5), 7).key("panel")
+    scene.rebuild(stack([right, left, popup]))
+    assert_eq(scene.nodes[scene.modal_index].bounds.x, 180.0)?
+    assert_eq(scene.nodes[scene.modal_index].popover_anchor, selected)?
+    assert_eq(scene.dispatch(escape()), Option.Some(7))?
+    assert_eq(scene.focus_id, selected)?
+}
+
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, Image, Rgba, compare_images}
+
+priv use render.Renderer
+priv use render_style.Style
+
+priv fn tile(w: f64, h: f64, color: u32): Element<i32> {
+    Element<i32>.new(Kind.Spacer).width(w).height(h).styled(Style.new().background(color))
+}
+
+priv fn fixture(): Tree<i32> {
+    let mut scene = Tree<i32>.new(16.0, 12.0)
+    let trigger = tile(4.0, 2.0, 0x008877ff).at(2.0, 1.0).key("tile")
+    let panel = Popover.new("tile").gap(1.0).show(tile(6.0, 4.0, 0xff8800ff), 9).padding(0.0)
+    let inside = stack([trigger, panel]).width(16.0).height(20.0)
+    let scroller = scroll(inside).width(16.0).height(3.0).at(0.0, 0.0)
+    let behind = tile(16.0, 4.0, 0x2244aaff).at(0.0, 4.0)
+    scene.rebuild(stack([scroller, behind]).memo(1))
+    scene
+}
+
+priv fn reference(open: bool): Image {
+    let rows = [
+        "................",
+        "..TTTT..........",
+        "..TTTT..........",
+        "................",
+        "BBPPPPPPBBBBBBBB",
+        "BBPPPPPPBBBBBBBB",
+        "BBPPPPPPBBBBBBBB",
+        "BBPPPPPPBBBBBBBB",
+        "................",
+        "................",
+        "................",
+        "................",
+    ]
+    let mut image = Image.filled(16, 12, Rgba.white()).unwrap()
+    for y in 0..rows.len() {
+        let row = rows[y].as_bytes()
+        for x in 0..row.len() {
+            let color = match row[x] {
+                84 => Rgba.rgb(0, 136, 119),
+                80 => if open { Rgba.rgb(255, 136, 0) } else { Rgba.rgb(34, 68, 170) },
+                66 => Rgba.rgb(34, 68, 170),
+                _ => Rgba.white(),
+            }
+            image.set_pixel(x as u32, y as u32, color)
+        }
+    }
+    image
+}
+
+priv fn visual_renderer(): Renderer {
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0xffffffff
+    renderer.theme.elevation = 0.0
+    renderer
+}
+
+test "popover escapes a memoized scroll clip and closing it restores the stored RGBA reference" {
+    let mut scene = fixture()
+    let mut renderer = visual_renderer()
+    renderer.paint(&scene, 16, 12, 1.0)
+    assert(compare_images(&renderer.image().unwrap(), &reference(true), 1).matches())?
+    assert(scene.hit_test(4.0, 6.0).is_some())?
+    assert_eq(scene.dispatch(Input.Down(8.0, 10.0)), Option.Some(9))?
+    renderer.paint(&scene, 16, 12, 1.0)
+    assert_eq(renderer.cache_hits, 1)?
+    assert(compare_images(&renderer.image().unwrap(), &reference(false), 1).matches())?
+    assert_eq(renderer.stats.repainted_pixels, 24)?
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "popover GPU parity covers showing and dismissing across a cached scroller" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => {
+            let mut scene = fixture()
+            let mut renderer = visual_renderer()
+            let target = device.render_target(16, 12).unwrap()
+            for open in [true, false] {
+                if !open {
+                    assert_eq(scene.dispatch(escape()), Option.Some(9))?
+                }
+                renderer.draw_gpu(&scene, 16, 12, 1.0, &mut device, &target).unwrap()
+                let frame = Image.from_raw(16, 12, ColorType.Rgba8, device.read_rgba(&target).unwrap()).unwrap()
+                assert(compare_images(&frame, &reference(open), 2).matches())?
+            }
+        }
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+            skip("No GPU adapter; use CARROT_UI_REQUIRE_GPU=1 to require popover parity")
+        }
+    }
+}
