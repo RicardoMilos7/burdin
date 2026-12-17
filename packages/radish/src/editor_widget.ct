@@ -6,7 +6,7 @@ priv use unicode
 priv use editor.Editor
 priv use events.{Input, Key, Modifiers}
 priv use retained.{Node, Tree}
-priv use tree.{Element, Kind, Rect}
+priv use tree.{Element, Kind, Rect, Semantic}
 
 /// A controlled single-line text field. Use on_input to map edits into messages.
 fn text_input<M>(value: str, placeholder: str = ""): Element<M> {
@@ -106,6 +106,16 @@ Node<M> {
 }
 
 Editor {
+    // A single-line editor normally strips newlines. In a numeric field
+    // concatenating separate clipboard rows ("1\n2" -> "12") changes their
+    // meaning. Reject the entire insertion before changing text or history.
+    priv fn insert_fragment(&mut self, value: str, numeric: bool): bool {
+        if numeric && (value.contains("\r") || value.contains("\n")) {
+            return false
+        }
+        self.insert(value)
+    }
+
     priv fn key_edit(
         &mut self,
         key: Key,
@@ -113,6 +123,7 @@ Editor {
         clipboard: &mut String,
         exported: &mut bool,
         area: Rect,
+        numeric: bool,
     ): bool {
         if mods.ctrl || mods.meta {
             if let Key.Letter(ch) = key {
@@ -131,7 +142,7 @@ Editor {
                             return true
                         }
                     }
-                    'v' => return self.insert(clipboard.as_str()),
+                    'v' => return self.insert_fragment(clipboard.as_str(), numeric),
                     'z' => return if mods.shift { self.redo() } else { self.undo() },
                     'y' => return self.redo(),
                     _ => {}
@@ -156,19 +167,26 @@ Editor {
         false
     }
 
-    priv fn respond(&mut self, event: &Input, area: Rect, clipboard: &mut String, exported: &mut bool): bool {
+    priv fn respond(
+        &mut self,
+        event: &Input,
+        area: Rect,
+        clipboard: &mut String,
+        exported: &mut bool,
+        numeric: bool,
+    ): bool {
         let mut changed = false
         match (*event).clone() {
             Input.Text(value) => {
                 self.preedit.clear()
-                changed = self.insert(value.as_str())
+                changed = self.insert_fragment(value.as_str(), numeric)
             }
             Input.Preedit(value) => {
                 if !self.readonly {
                     self.preedit = value
                 }
             }
-            Input.KeyDown(key, mods) => { changed = self.key_edit(key, mods, clipboard, exported, area) }
+            Input.KeyDown(key, mods) => { changed = self.key_edit(key, mods, clipboard, exported, area, numeric) }
             Input.Down(x, y) => {
                 let pos = self.offset_at(area, x, y)
                 self.select(pos, pos)
@@ -222,7 +240,11 @@ Tree<M> {
         let area = self.nodes[index].editor_area()
         let mut clipboard = mem.take(&mut self.clipboard)
         let mut exported = false
-        let changed = self.nodes[index].editing[0].respond(event, area, &mut clipboard, &mut exported)
+        let numeric = match self.nodes[index].element.semantic_hint {
+            Semantic.SpinButton(_, _, _, _) => true,
+            _ => false,
+        }
+        let changed = self.nodes[index].editing[0].respond(event, area, &mut clipboard, &mut exported, numeric)
         self.clipboard = clipboard
         if exported {
             self.clipboard_changed = true

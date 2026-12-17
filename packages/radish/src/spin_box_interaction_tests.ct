@@ -182,3 +182,22 @@ test "spin box exposes one numeric editor, actionable named buttons and a disabl
     let field = disabled.get(id).unwrap()
     assert(!field.enabled && !field.can_focus && !field.can_adjust && !field.can_edit)?
 }
+
+test "spin box rejects multiple clipboard rows rather than joining digits into a new number" {
+    let mut d = basket()
+    assert(d.focus("value"))?
+    let _ = d.press(Key.Letter('a'), command())
+    d.program.tree.clipboard = "1\n0".to_string()
+    let _ = d.press(Key.Letter('v'), command())
+    assert_eq(d.program.model.messages, 0)?
+    assert_eq(d.program.model.quantity.draft(), "2")?
+    assert_eq(d.program.tree.clipboard.as_str(), "1\n0")?
+    let _ = d.type_text("0\r\n1")
+    assert_eq(d.program.model.messages, 0)?
+    assert_eq(d.program.model.quantity.draft(), "2")?
+    let _ = d.type_text("7")
+    assert_eq(d.program.model.quantity.draft(), "7")?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.quantity.value(), 7)?
+    assert_eq(d.program.model.changes, 1)?
+}
