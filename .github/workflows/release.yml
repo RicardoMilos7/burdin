@@ -221,7 +221,7 @@ jobs:
         run: |
           set -eu
           cargo build --release --locked -p carrot_driver
-          target/release/carrot build tests/driver -o target/carrot_test_driver
+          CARROT_PACKAGES=packages target/release/carrot build tests/driver -o target/carrot_test_driver
           target/carrot_test_driver build_release --target "${{ matrix.target }}" --out dist
 
       - name: Upload the archive and checksum
@@ -271,7 +271,7 @@ jobs:
         run: |
           set -eu
           cargo build --release --locked -p carrot_driver
-          target/release/carrot build tests/driver -o target/carrot_test_driver
+          CARROT_PACKAGES=packages target/release/carrot build tests/driver -o target/carrot_test_driver
           target/carrot_test_driver build_release --target x86_64-unknown-linux-gnu --verify-reproducible
 
   release:
