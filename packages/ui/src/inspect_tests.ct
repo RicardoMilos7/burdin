@@ -1,0 +1,38 @@
+use std.fs
+
+use inspect_stats.{FrameSample, FrameStats}
+use tempfile
+
+test "frame stats drop the oldest timing without losing lifetime counts" {
+    let mut stats = FrameStats.new()
+    assert_eq(stats.mean_millis(), 0.0)?
+    assert_eq(stats.max_millis(), 0.0)?
+    stats.record(FrameSample { elapsed: Duration.from_millis(80), rebuilt: 5, damaged_area: 120.0 })
+    assert_eq(stats.max_millis(), 80.0)?
+    for _ in 0..120 {
+        stats.record(FrameSample { elapsed: Duration.from_millis(4), rebuilt: 1, damaged_area: 20.0 })
+    }
+    assert_eq(stats.mean_millis(), 4.0)?
+    assert_eq(stats.max_millis(), 4.0)?
+    assert_eq(stats.frames, 121)?
+    assert_eq(stats.rebuilds, 125)?
+    assert_eq(stats.last.unwrap().damaged_area, 20.0)?
+}
+
+test "theme reload preserves the last valid palette and resets removed overrides" {
+    let dir = tempfile.TempDir.new()?
+    let path = dir.join("theme.toml")
+    let mut watcher = inspect_theme.ThemeFile.new(path.as_str(), render_style.Theme.dark())
+    let original = watcher.current.accent
+    fs.write(path.as_str(), "accent = 0x112233ff\nspacing = 12\n".as_bytes())?
+    assert(watcher.reload()?)?
+    assert_eq(watcher.current.accent, 0x112233ff as u32)?
+    assert(!watcher.reload()?)?
+    fs.write(path.as_str(), "spacing = -1\n".as_bytes())?
+    assert(watcher.reload().is_err())?
+    assert_eq(watcher.current.spacing, 12.0)?
+    fs.write(path.as_str(), "spacing = 10\n".as_bytes())?
+    assert(watcher.reload()?)?
+    assert_eq(watcher.current.accent, original)?
+    assert_eq(watcher.current.spacing, 10.0)?
+}

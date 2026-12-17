@@ -1,0 +1,135 @@
+// Explicit, development-only TOML theme hot reload for the UI inspector.
+use std.fs.metadata
+use std.io.read_to_string
+
+use render_style.Theme
+use toml.{Value, parse}
+
+/// Errors while loading or validating a development theme. A failed reload leaves the last theme intact.
+error enum ThemeFileError : Clone, Debug {
+    Read { message: String } "cannot read UI theme: {message}",
+    TooLarge "UI theme is larger than 64 KiB",
+    Syntax { message: String } "invalid UI theme TOML: {message}",
+    Token { key: String, expected: String } "invalid UI theme token {key}: {expected}",
+}
+
+priv fn invalid(key: str, expected: str): ThemeFileError {
+    ThemeFileError.Token { key: key.to_string(), expected: expected.to_string() }
+}
+
+priv fn color(value: &Value, key: str): Result<u32, ThemeFileError> {
+    let n = match *value {
+        Value.Int(n) => n,
+        _ => return Result.Err(invalid(key, "expected 0xRRGGBBAA")),
+    }
+    if n < 0 || n > 4294967295 {
+        return Result.Err(invalid(key, "expected 0xRRGGBBAA"))
+    }
+    Result.Ok(n as u32)
+}
+
+priv fn measure(value: &Value, key: str, minimum: f64, maximum: f64): Result<f64, ThemeFileError> {
+    let n = match *value {
+        Value.Int(n) => n as f64,
+        Value.Float(n) => n,
+        _ => return Result.Err(invalid(key, "expected a logical-pixel number")),
+    }
+    if !n.is_finite() || n < minimum || n > maximum {
+        return Result.Err(invalid(key, "logical-pixel number outside the allowed range"))
+    }
+    Result.Ok(n)
+}
+
+/// Overlays TOML tokens onto `base`. Unknown keys and nonfinite or unbounded dimensions are errors.
+///
+/// ```
+/// # use ui
+/// let theme = ui.parse_theme("accent = 0xffca28ff\nspacing = 10.0\n", ui.Theme.dark()).unwrap()
+/// assert_eq(theme.spacing, 10.0)
+/// ```
+fn parse_theme(source: str, base: Theme): Result<Theme, ThemeFileError> {
+    if source.len() > 65536 {
+        return Result.Err(ThemeFileError.TooLarge)
+    }
+    let entries = match parse(source) {
+        Result.Ok(Value.Table(entries)) => entries,
+        Result.Ok(_) => return Result.Err(invalid("document", "expected a table")),
+        Result.Err(e) => return Result.Err(ThemeFileError.Syntax { message: format("{}", e) }),
+    }
+    let mut t = base
+    for entry in entries {
+        let key = entry.key.as_str()
+        let value = &*entry.item.value
+        match key {
+            "background" => t.background = color(value, key)?,
+            "surface" => t.surface = color(value, key)?,
+            "text" => t.text = color(value, key)?,
+            "muted" => t.muted = color(value, key)?,
+            "border" => t.border = color(value, key)?,
+            "accent" => t.accent = color(value, key)?,
+            "on_accent" => t.on_accent = color(value, key)?,
+            "hover" => t.hover = color(value, key)?,
+            "active" => t.active = color(value, key)?,
+            "focus" => t.focus = color(value, key)?,
+            "disabled" => t.disabled = color(value, key)?,
+            "shadow" => t.shadow = color(value, key)?,
+            "caption" => t.caption = measure(value, key, 1.0, 256.0)?,
+            "body" => t.body = measure(value, key, 1.0, 256.0)?,
+            "heading" => t.heading = measure(value, key, 1.0, 256.0)?,
+            "spacing" => t.spacing = measure(value, key, 0.0, 256.0)?,
+            "radius" => t.radius = measure(value, key, 0.0, 256.0)?,
+            "elevation" => t.elevation = measure(value, key, 0.0, 256.0)?,
+            _ => return Result.Err(invalid(key, "unknown key")),
+        }
+    }
+    Result.Ok(t)
+}
+
+/// Poll an explicitly selected file at a development timer, not on every paint.
+/// Invalid edits never replace the last valid theme.
+struct ThemeFile {
+    priv path: String,
+    priv base: Theme,
+    priv last: String,
+    priv loaded: bool,
+    current: Theme,
+}
+
+ThemeFile {
+    /// Start with a default theme without reading a file.
+    ///
+    /// ```
+    /// # use ui
+    /// let watcher = ui.ThemeFile.new("dev-theme.toml", ui.Theme.dark())
+    /// assert(watcher.current.is_dark)
+    /// ```
+    fn new(path: str, base: Theme): ThemeFile {
+        ThemeFile { path: path.to_string(), base: base, last: String.new(), loaded: false, current: base }
+    }
+
+    /// Check the selected file. Returns true only after applying a different valid source.
+    fn reload(&mut self): Result<bool, ThemeFileError> {
+        let meta = match metadata(self.path.as_str()) {
+            Result.Ok(meta) => meta,
+            Result.Err(e) => return Result.Err(ThemeFileError.Read { message: format("{}", e) }),
+        }
+        if !meta.is_file() {
+            return Result.Err(ThemeFileError.Read { message: String.from("expected a regular file") })
+        }
+        if meta.size > 65536 {
+            return Result.Err(ThemeFileError.TooLarge)
+        }
+        let source = match read_to_string(self.path.as_str()) {
+            Result.Ok(source) => source,
+            Result.Err(e) => return Result.Err(ThemeFileError.Read { message: format("{}", e) }),
+        }
+        if self.loaded && self.last.as_str() == source.as_str() {
+            return Result.Ok(false)
+        }
+        let candidate = parse_theme(source.as_str(), self.base)?
+        self.current = candidate
+        self.last = source
+        self.loaded = true
+        Result.Ok(true)
+    }
+}
