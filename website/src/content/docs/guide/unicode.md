@@ -80,3 +80,31 @@ such as fullwidth lettering and ligatures. Use them only when those distinctions
 `uppercase`, `lowercase` and `titlecase` apply full default mappings, including expansions such as ß to SS
 and the contextual Greek final sigma. They are not locale-specific. Keep the original text for presentation
 and selections: byte offsets from transformed text may no longer correspond to the same part of the original.
+
+## Mixed directions
+
+A line of left-to-right text can contain right-to-left passages and numbers. To position these correctly,
+resolve the paragraph first. Each run below is a **logical byte slice**, but the runs are visited from the left
+of the display to the right.
+
+```carrot
+use unicode.{Direction, bidi_line}
+
+fn main() {
+    let text = "Total: מחיר 42"
+    let line = bidi_line(text, Direction.Auto)
+    for run in line.runs {
+        let span = text[run.start..run.end]
+        println("rtl={run.is_rtl()} text={span}")
+    }
+}
+```
+
+Pass a run's original slice and direction to the shaper. Reversing bytes would corrupt UTF-8; reversing
+individual characters could detach combining marks. For low-level layout, `line.levels` and `line.visual`
+use scalar indices. Map those back to byte positions with `line.offsets`. A level of 255 marks a formatting
+character omitted from visual order.
+
+`Direction.Auto` looks for the first strong character outside an isolate. To set a base direction explicitly,
+pass `Direction.LeftToRight` or `Direction.RightToLeft`. The function resolves one unwrapped line per paragraph;
+it does not decide where lines should wrap.

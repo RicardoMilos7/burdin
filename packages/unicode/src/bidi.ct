@@ -1,0 +1,681 @@
+//! Unicode Bidirectional Algorithm, UAX #9. Logical text is never rewritten.
+
+priv use data.prop
+priv use mapping.read32
+
+/// Paragraph direction. Auto uses the first strong character outside an isolate, defaulting to left-to-right.
+///
+/// ```
+/// use unicode.{Direction, bidi_line}
+/// assert_eq(bidi_line("123", Direction.RightToLeft).base_level, 1)
+/// ```
+enum Direction : Copy, Clone, Eq, Debug {
+    /// Resolve each paragraph using P2–P3.
+    Auto,
+    /// Set base level 0.
+    LeftToRight,
+    /// Set base level 1.
+    RightToLeft,
+}
+
+/// A directional shaping span. Runs occur in visual order; each range still slices the logical source.
+///
+/// ```
+/// use unicode.{Direction, bidi_line}
+/// let line = bidi_line("אב", Direction.Auto)
+/// assert(line.runs[0].is_rtl())
+/// ```
+struct BidiRun : Copy, Clone, Debug {
+    /// Inclusive UTF-8 start.
+    start: usize,
+    /// Exclusive UTF-8 end.
+    end: usize,
+    /// Resolved embedding level.
+    level: u8,
+}
+
+BidiRun {
+    /// Odd levels shape right-to-left. Do not reverse a logical substring before handing it to a shaper.
+    ///
+    /// ```
+    /// use unicode.{Direction, bidi_line}
+    /// assert(!bidi_line("abc", Direction.Auto).runs[0].is_rtl())
+    /// ```
+    fn is_rtl(self): bool {
+        self.level % 2 == 1
+    }
+}
+
+/// UAX #9 results for unwrapped text. All indices into levels and visual order count Unicode scalars, not bytes.
+/// The offsets table maps those indices back into the original UTF-8. Use runs to preserve shaping clusters.
+///
+/// ```
+/// use unicode.{Direction, bidi_line}
+/// let line = bidi_line("ab אב", Direction.Auto)
+/// assert_eq(line.visual[3], 4)
+/// assert_eq(line.offsets[4], 5)
+/// ```
+struct BidiLine {
+    /// Base embedding level of the first paragraph.
+    base_level: u8,
+    /// UTF-8 byte offset of each logical scalar, plus a final end sentinel.
+    offsets: List<usize>,
+    /// Resolved levels after L1. A value of 255 marks a control removed by X9.
+    levels: List<u8>,
+    /// Logical scalar indices in visual L2 order, excluding controls removed by X9.
+    visual: List<usize>,
+    /// Logical byte spans in left-to-right display order, ready for directional shaping.
+    runs: List<BidiRun>,
+}
+
+priv const L: u8 = 0
+priv const R: u8 = 1
+priv const AL: u8 = 2
+priv const EN: u8 = 3
+priv const ES: u8 = 4
+priv const ET: u8 = 5
+priv const AN: u8 = 6
+priv const CS: u8 = 7
+priv const NSM: u8 = 8
+priv const BN: u8 = 9
+priv const B: u8 = 10
+priv const S: u8 = 11
+priv const WS: u8 = 12
+priv const ON: u8 = 13
+priv const LRE: u8 = 14
+priv const LRO: u8 = 15
+priv const RLE: u8 = 16
+priv const RLO: u8 = 17
+priv const PDF: u8 = 18
+priv const LRI: u8 = 19
+priv const RLI: u8 = 20
+priv const FSI: u8 = 21
+priv const PDI: u8 = 22
+
+priv struct Node : Copy {
+    code: u32,
+    original: u8,
+    kind: u8,
+    explicit: u8,
+    level: u8,
+    mate: usize,
+    group: usize,
+}
+
+priv struct Status : Copy {
+    level: u8,
+    override_kind: u8,
+    isolate: bool,
+}
+
+priv struct LevelRun : Copy {
+    start: usize,
+    end: usize,
+    next: usize,
+    linked: bool,
+}
+
+priv fn isolate(kind: u8): bool {
+    kind == LRI || kind == RLI || kind == FSI
+}
+
+priv fn removed(kind: u8): bool {
+    kind == BN || (kind >= LRE && kind <= PDF)
+}
+
+priv fn strong(kind: u8): u8 {
+    if kind == L {
+        L
+    } else if kind == R || kind == EN || kind == AN {
+        R
+    } else {
+        ON
+    }
+}
+
+priv fn bracket_data(): [u8] {
+    embed("tables/brackets.bin")
+}
+
+priv fn bracket_record(code: u32, field: usize): u32 {
+    let table = bracket_data()
+    let mut lo: usize = 0
+    let mut hi = table.len() / 12
+    while lo < hi {
+        let middle = lo + (hi - lo) / 2
+        let key = read32(table, middle * 12)
+        if key == code {
+            return read32(table, middle * 12 + field)
+        }
+        if key < code {
+            lo = middle + 1
+        } else {
+            hi = middle
+        }
+    }
+    0
+}
+
+/// The Unicode mirrored counterpart for display at an odd embedding level, or the input when no counterpart
+/// is defined. A native shaper normally applies mirroring itself.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.mirrored('('), ')')
+/// ```
+fn mirrored(ch: char): char {
+    let target = bracket_record(ch as u32, 4)
+    if target == 0 {
+        ch
+    } else {
+        target.to_char().unwrap()
+    }
+}
+
+// BD9: pair isolate initiators before resolving direction, including unmatched and overflowing initiators.
+priv fn match_isolates(nodes: &mut List<Node>) {
+    let mut stack = List<usize>.new()
+    let mut i: usize = 0
+    while i < nodes.len() {
+        let kind = nodes[i].original
+        if isolate(kind) {
+            stack.push(i)
+        } else if kind == PDI {
+            if let Option.Some(open) = stack.pop() {
+                nodes[open].mate = i
+                nodes[i].mate = open
+            }
+        }
+        i += 1
+    }
+}
+
+// P2–P3, also used by X5c. Jump over whole nested isolates rather than searching their contents repeatedly.
+priv fn auto_level(nodes: [Node], start: usize, end: usize): u8 {
+    let mut i = start
+    while i < end && i < nodes.len() {
+        let item = nodes[i]
+        if item.original == L {
+            return 0
+        }
+        if item.original == R || item.original == AL {
+            return 1
+        }
+        if isolate(item.original) {
+            if item.mate == usize.MAX {
+                break
+            }
+            i = item.mate
+        }
+        i += 1
+    }
+    0
+}
+
+// X1–X9. Keep the explicit and final levels separate: resolving one isolating sequence must not change
+// the pre-implicit neighbouring levels used for the next sequence's sos and eos.
+priv fn explicit_levels(nodes: &mut List<Node>, base: u8): List<usize> {
+    let mut visible = List<usize>.with_capacity(nodes.len())
+    let mut stack = List<Status>.new()
+    stack.push(Status { level: base, override_kind: ON, isolate: false })
+    let mut overflow_isolate: usize = 0
+    let mut overflow_embedding: usize = 0
+    let mut valid_isolates: usize = 0
+    let mut i: usize = 0
+    while i < nodes.len() {
+        let kind = nodes[i].original
+        let mut current = stack[stack.len() - 1]
+        if kind == PDI {
+            if overflow_isolate > 0 {
+                overflow_isolate -= 1
+            } else if valid_isolates > 0 {
+                overflow_embedding = 0
+                while !stack[stack.len() - 1].isolate {
+                    let _ = stack.pop()
+                }
+                let _ = stack.pop()
+                valid_isolates -= 1
+                current = stack[stack.len() - 1]
+            }
+        }
+        if !removed(kind) {
+            visible.push(i)
+            nodes[i].explicit = if kind == B { base } else { current.level }
+            if kind != B && current.override_kind != ON {
+                nodes[i].kind = current.override_kind
+            }
+        }
+        if isolate(kind) || (kind >= LRE && kind <= RLO) {
+            let is_isolate = isolate(kind)
+            let odd =
+                kind == RLI
+                || kind == RLE
+                || kind == RLO
+                || (kind == FSI && auto_level(nodes.as_slice(), i + 1, nodes[i].mate) == 1)
+            let mut next = current.level + 1
+            if (next % 2 == 1) != odd {
+                next += 1
+            }
+            if next <= 125 && overflow_isolate == 0 && overflow_embedding == 0 {
+                let mode = if kind == LRO { L } else if kind == RLO { R } else { ON }
+                stack.push(Status { level: next, override_kind: mode, isolate: is_isolate })
+                if is_isolate {
+                    valid_isolates += 1
+                }
+            } else if is_isolate {
+                overflow_isolate += 1
+            } else if overflow_isolate == 0 {
+                overflow_embedding += 1
+            }
+        } else if kind == PDF && overflow_isolate == 0 {
+            if overflow_embedding > 0 {
+                overflow_embedding -= 1
+            } else if stack.len() > 1 && !current.isolate {
+                let _ = stack.pop()
+            }
+        }
+        i += 1
+    }
+    visible
+}
+
+// W1–W7. EN is resolved against the preceding strong class before AL is converted to R.
+priv fn weak(nodes: &mut List<Node>, seq: [usize], sos: u8) {
+    let mut previous = sos
+    for index in seq {
+        if nodes[index].kind == NSM {
+            nodes[index].kind = if isolate(previous) || previous == PDI { ON } else { previous }
+        }
+        previous = nodes[index].kind
+    }
+    let mut last_strong = sos
+    for index in seq {
+        let kind = nodes[index].kind
+        if kind == EN && last_strong == AL {
+            nodes[index].kind = AN
+        } else if kind <= AL {
+            last_strong = kind
+            if kind == AL {
+                nodes[index].kind = R
+            }
+        }
+    }
+    let mut i: usize = 1
+    while i + 1 < seq.len() {
+        let left = nodes[seq[i - 1]].kind
+        let middle = nodes[seq[i]].kind
+        let right = nodes[seq[i + 1]].kind
+        if left == right && ((middle == ES && left == EN) || (middle == CS && (left == EN || left == AN))) {
+            nodes[seq[i]].kind = left
+        }
+        i += 1
+    }
+    i = 0
+    while i < seq.len() {
+        if nodes[seq[i]].kind != ET {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < seq.len() && nodes[seq[i]].kind == ET {
+            i += 1
+        }
+        if (start > 0 && nodes[seq[start - 1]].kind == EN) || (i < seq.len() && nodes[seq[i]].kind == EN) {
+            let mut pos = start
+            while pos < i {
+                nodes[seq[pos]].kind = EN
+                pos += 1
+            }
+        }
+    }
+    last_strong = sos
+    for index in seq {
+        let kind = nodes[index].kind
+        if kind == ES || kind == ET || kind == CS {
+            nodes[index].kind = ON
+        } else if kind == R || kind == L {
+            last_strong = kind
+        } else if kind == EN && last_strong == L {
+            nodes[index].kind = L
+        }
+    }
+}
+
+priv struct Open : Copy {
+    close: u32,
+    index: usize,
+}
+
+priv fn canonical_close(code: u32): u32 {
+    if code == 0x232A {
+        0x3009
+    } else {
+        code
+    }
+}
+
+priv fn resolve_bracket(nodes: &mut List<Node>, seq: [usize], at: usize, kind: u8) {
+    nodes[seq[at]].kind = kind
+    let mut i = at + 1
+    while i < seq.len() && nodes[seq[i]].original == NSM {
+        nodes[seq[i]].kind = kind
+        i += 1
+    }
+}
+
+// BD16 and N0. Bounding the stack also bounds the number of enclosing pairs that inspect any one scalar.
+priv fn brackets(nodes: &mut List<Node>, seq: [usize], sos: u8, embedding: u8) {
+    let mut stack = List<Open>.new()
+    let mut paired = false
+    let mut i: usize = 0
+    while i < seq.len() {
+        let item = nodes[seq[i]]
+        if item.kind == ON && item.original == ON {
+            let pair = bracket_record(item.code, 8)
+            if pair >> 24 == 1 {
+                if stack.len() == 63 {
+                    // BD16 discards the entire list if the stack would overflow.
+                    return
+                }
+                stack.push(Open { close: canonical_close(pair & 0xFFFFFF), index: i })
+            } else if pair >> 24 == 2 {
+                let mut j = stack.len()
+                while j > 0 {
+                    j -= 1
+                    if stack[j].close == canonical_close(item.code) {
+                        let open = stack[j].index
+                        nodes[seq[open]].mate = i
+                        stack.truncate(j)
+                        paired = true
+                        break
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    if !paired {
+        return
+    }
+    // Process in opening order. Earlier bracket resolutions can establish the context for nested pairs.
+    let mut context = sos
+    i = 0
+    while i < seq.len() {
+        let item = nodes[seq[i]]
+        if item.original == ON && item.mate != usize.MAX {
+            let mut j = i + 1
+            let mut resolved = ON
+            while j < item.mate {
+                let direction = strong(nodes[seq[j]].kind)
+                if direction == embedding {
+                    resolved = embedding
+                    break
+                }
+                if direction != ON {
+                    resolved = context
+                }
+                j += 1
+            }
+            if resolved != ON {
+                resolve_bracket(nodes, seq, i, resolved)
+                resolve_bracket(nodes, seq, item.mate, resolved)
+            }
+        }
+        let current = strong(nodes[seq[i]].kind)
+        if current != ON {
+            context = current
+        }
+        i += 1
+    }
+}
+
+priv fn neutrals(nodes: &mut List<Node>, seq: [usize], sos: u8, eos: u8, embedding: u8) {
+    let mut previous = sos
+    let mut i: usize = 0
+    while i < seq.len() {
+        let direction = strong(nodes[seq[i]].kind)
+        if direction != ON {
+            previous = direction
+            i += 1
+            continue
+        }
+        let start = i
+        while i < seq.len() && strong(nodes[seq[i]].kind) == ON {
+            i += 1
+        }
+        let after = if i < seq.len() { strong(nodes[seq[i]].kind) } else { eos }
+        let resolved = if previous == after { previous } else { embedding }
+        let mut j = start
+        while j < i {
+            nodes[seq[j]].kind = resolved
+            j += 1
+        }
+    }
+}
+
+// I1–I2: every remaining character is now L, R, EN or AN.
+priv fn implicit_levels(nodes: &mut List<Node>, seq: [usize]) {
+    for index in seq {
+        let node = nodes[index]
+        let mut level = node.explicit
+        if level % 2 == 0 {
+            if node.kind == R {
+                level += 1
+            } else if node.kind != L {
+                level += 2
+            }
+        } else if node.kind != R {
+            level += 1
+        }
+        nodes[index].level = level
+    }
+}
+
+priv fn boundary_direction(a: u8, b: u8): u8 {
+    if a > b {
+        a % 2
+    } else {
+        b % 2
+    }
+}
+
+// BD13 and X10: collect level runs, then chain runs across matching isolates. The run graph has no cycles:
+// a link always points forward to an unvisited matching PDI.
+priv fn resolve_sequences(nodes: &mut List<Node>, visible: [usize], base: u8) {
+    let mut runs = List<LevelRun>.new()
+    let mut i: usize = 0
+    while i < visible.len() {
+        let start = i
+        let level = nodes[visible[i]].explicit
+        while i < visible.len() && nodes[visible[i]].explicit == level {
+            nodes[visible[i]].group = runs.len()
+            i += 1
+        }
+        runs.push(LevelRun { start: start, end: i, next: usize.MAX, linked: false })
+    }
+    i = 0
+    while i < runs.len() {
+        let last = nodes[visible[runs[i].end - 1]]
+        if isolate(last.original) && last.mate != usize.MAX {
+            let next = nodes[last.mate].group
+            if next > i {
+                runs[i].next = next
+                runs[next].linked = true
+            }
+        }
+        i += 1
+    }
+    let mut seq = List<usize>.new()
+    let mut first: usize = 0
+    while first < runs.len() {
+        let current = runs[first]
+        let mut run = first
+        first += 1
+        if current.linked {
+            continue
+        }
+        seq.clear()
+        let mut end = current.end
+        while run < runs.len() {
+            let part = runs[run]
+            let mut j = part.start
+            while j < part.end {
+                seq.push(visible[j])
+                j += 1
+            }
+            end = part.end
+            run = part.next
+        }
+        let initial = nodes[seq[0]]
+        let last = nodes[seq[seq.len() - 1]]
+        let previous = if current.start == 0 { base } else { nodes[visible[current.start - 1]].explicit }
+        let following = if end == visible.len() || isolate(last.original) { base } else { nodes[visible[end]].explicit }
+        let sos = boundary_direction(initial.explicit, previous)
+        let eos = boundary_direction(last.explicit, following)
+        weak(nodes, seq.as_slice(), sos)
+        brackets(nodes, seq.as_slice(), sos, initial.explicit % 2)
+        neutrals(nodes, seq.as_slice(), sos, eos, initial.explicit % 2)
+        implicit_levels(nodes, seq.as_slice())
+    }
+}
+
+// L1 uses original types. X9 controls are entirely absent from the line.
+priv fn reset_trailing(nodes: &mut List<Node>, visible: [usize], base: u8) {
+    let mut i = visible.len()
+    let mut trailing = true
+    while i > 0 {
+        i -= 1
+        let index = visible[i]
+        let kind = nodes[index].original
+        if kind == B || kind == S {
+            trailing = true
+        } else if kind != WS && !isolate(kind) && kind != PDI {
+            trailing = false
+        }
+        if trailing {
+            nodes[index].level = base
+        }
+    }
+}
+
+// L2: reverse maximal spans from the highest level down to the lowest odd level.
+priv fn reorder(nodes: [Node], visible: &mut List<usize>) {
+    let mut highest: u8 = 0
+    let mut lowest_odd: u8 = 255
+    for index in visible.as_slice() {
+        let level = nodes[index].level
+        if level > highest {
+            highest = level
+        }
+        if level % 2 == 1 && level < lowest_odd {
+            lowest_odd = level
+        }
+    }
+    while highest >= lowest_odd {
+        let mut i: usize = 0
+        while i < visible.len() {
+            if nodes[visible[i]].level < highest {
+                i += 1
+                continue
+            }
+            let mut start = i
+            while i < visible.len() && nodes[visible[i]].level >= highest {
+                i += 1
+            }
+            let mut end = i - 1
+            while start < end {
+                visible.swap(start, end)
+                start += 1
+                end -= 1
+            }
+        }
+        highest -= 1
+    }
+}
+
+priv fn paragraph(nodes: &mut List<Node>, direction: Direction, output: &mut BidiLine) {
+    match_isolates(nodes)
+    let base: u8 = match direction {
+        Direction.LeftToRight => 0,
+        Direction.RightToLeft => 1,
+        Direction.Auto => auto_level(nodes.as_slice(), 0, nodes.len()),
+    }
+    let origin = output.levels.len()
+    if origin == 0 {
+        output.base_level = base
+    }
+    let mut visible = explicit_levels(nodes, base)
+    resolve_sequences(nodes, visible.as_slice(), base)
+    reset_trailing(nodes, visible.as_slice(), base)
+    for node in nodes.as_slice() {
+        output.levels.push(node.level)
+    }
+    // Build logical spans before L2, preserving internal joiners and variation selectors for a shaper.
+    let mut logical = List<BidiRun>.new()
+    for i in visible.as_slice() {
+        let level = nodes[i].level
+        let start = output.offsets[origin + i]
+        let end = output.offsets[origin + i + 1]
+        if logical.is_empty() || logical[logical.len() - 1].level != level {
+            logical.push(BidiRun { start: start, end: end, level: level })
+        } else {
+            let last = logical.len() - 1
+            logical[last].end = end
+        }
+        nodes[i].group = logical.len() - 1
+    }
+    reorder(nodes.as_slice(), &mut visible)
+    let mut previous = usize.MAX
+    for index in visible {
+        output.visual.push(origin + index)
+        let group = nodes[index].group
+        if group != previous {
+            output.runs.push(logical[group])
+            previous = group
+        }
+    }
+}
+
+/// Resolve unwrapped text under UAX #9 through rule L2, independently for each paragraph. Use the resulting
+/// runs in visual order and send the original logical slice of each run to the text shaper.
+///
+/// ```
+/// use unicode.{Direction, bidi_line}
+/// let text = "abc אב"
+/// let line = bidi_line(text, Direction.Auto)
+/// let rtl = line.runs[1]
+/// assert(rtl.is_rtl())
+/// assert_eq(text[rtl.start..rtl.end], "אב")
+/// ```
+fn bidi_line(text: str, direction: Direction): BidiLine {
+    let mut output = BidiLine {
+        base_level: 0,
+        offsets: List<usize>.new(),
+        levels: List<u8>.new(),
+        visual: List<usize>.new(),
+        runs: List<BidiRun>.new(),
+    }
+    let mut nodes = List<Node>.new()
+    output.offsets.push(0)
+    for (at, ch) in text.char_indices() {
+        let kind = prop(ch, 5)
+        nodes.push(Node {
+            code: ch as u32,
+            original: kind,
+            kind: kind,
+            explicit: 255,
+            level: 255,
+            mate: usize.MAX,
+            group: 0,
+        })
+        output.offsets.push(at + ch.len_utf8())
+        if kind == B {
+            paragraph(&mut nodes, direction, &mut output)
+            nodes.clear()
+        }
+    }
+    if !nodes.is_empty() || text.is_empty() {
+        paragraph(&mut nodes, direction, &mut output)
+    }
+    output
+}

@@ -1,0 +1,112 @@
+use unicode.{Direction, bidi_line}
+
+//@ run
+//> characters=91707 classes=770241 failures=0
+
+use compress.zlib
+
+priv fn check(text: str, mode: u8, base: u8, levels: [u8], order: [u8]): bool {
+    let direction = if mode == 1 {
+        Direction.Auto
+    } else if mode == 2 {
+        Direction.LeftToRight
+    } else {
+        Direction.RightToLeft
+    }
+    let line = bidi_line(text, direction)
+    if base < 2 && line.base_level != base {
+        return false
+    }
+    if line.levels.len() != levels.len() || line.visual.len() != order.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < levels.len() {
+        if line.levels[i] != levels[i] {
+            return false
+        }
+        i += 1
+    }
+    i = 0
+    while i < order.len() {
+        if line.visual[i] != order[i] as usize {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn verify(compressed: [u8], label: str): (usize, usize) {
+    let payload = zlib.decompress(compressed).unwrap()
+    let data = payload.as_slice()
+    let mut alphabet: [char; 256] = [' '; 256]
+    let mut at: usize = 1
+    let mut index: usize = 0
+    while index < data[0] as usize {
+        let cp =
+            (data[at] as u32) |
+            ((data[at + 1] as u32) << 8) |
+            ((data[at + 2] as u32) << 16) |
+            ((data[at + 3] as u32) << 24)
+        alphabet[index] = cp.to_char().unwrap()
+        at += 4
+        index += 1
+    }
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+    let mut levels: [u8; 256] = [0; 256]
+    let mut order: [u8; 256] = [0; 256]
+    // Inputs with equal lengths are laid out column-wise to make the fixtures compress well.
+    while at < data.len() {
+        let n = data[at] as usize
+        let rows =
+            (data[at + 1] as usize) |
+            ((data[at + 2] as usize) << 8) |
+            ((data[at + 3] as usize) << 16) |
+            ((data[at + 4] as usize) << 24)
+        at += 5
+        let mut row: usize = 0
+        while row < rows {
+            let flags = data[at + row]
+            let mut text = String.new()
+            let mut kept: usize = 0
+            let mut i: usize = 0
+            while i < n {
+                let col = at + row + (i + 1) * rows
+                text.push(alphabet[data[col] as usize])
+                levels[i] = data[col + n * rows]
+                order[i] = data[col + 2 * n * rows]
+                if levels[i] != 255 {
+                    kept += 1
+                }
+                i += 1
+            }
+            let mut mode: u8 = 1
+            while mode <= 4 {
+                if (flags & mode) != 0 {
+                    cases += 1
+                    if !check(text.as_str(), mode, flags >> 3, levels[0..n], order[0..kept]) {
+                        failures += 1
+                        if failures <= 12 {
+                            println("{label}: length {n} row {row} mode {mode} failed")
+                        }
+                    }
+                }
+                mode *= 2
+            }
+            row += 1
+        }
+        at += (1 + n * 3) * rows
+    }
+    (cases, failures)
+}
+
+fn main() {
+    let (characters, a) = verify(embed("characters.zlib"), "BidiCharacterTest")
+    let (classes, b) = verify(embed("classes.zlib"), "BidiTest")
+    println("characters={characters} classes={classes} failures={a + b}")
+    if a + b > 0 {
+        panic("Unicode bidi conformance mismatch")
+    }
+}

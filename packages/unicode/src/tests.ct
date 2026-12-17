@@ -1,3 +1,4 @@
+use bidi.{Direction, bidi_line, mirrored}
 use casing.{case_fold, lowercase, titlecase, uppercase}
 //! Boundary cases for UI input and layout; full conformance vectors live in tests/s3_unicode.
 
@@ -109,4 +110,41 @@ test "full casing handles expansions, contextual final sigma and word titlecase"
     assert_eq(lowercase("Ο\u{301}Σ\u{301}"), String.from("ο\u{301}ς\u{301}"))?
     assert_eq(titlecase("ßETA dON'T 123abc"), String.from("Sseta Don't 123Abc"))?
     assert_eq(case_fold("Straße Σςσ"), String.from("strasse σσσ"))?
+}
+
+test "bidi produces visual runs of logical UTF-8 ranges without reversing combining marks" {
+    let text = "ab אב\u{5B0} xy"
+    let line = bidi_line(text, Direction.Auto)
+    assert_eq(line.base_level, 0)?
+    assert_eq(line.runs.len(), 3)?
+    assert(!line.runs[0].is_rtl())?
+    let rtl = line.runs[1]
+    assert(rtl.is_rtl())?
+    assert_eq(text[rtl.start..rtl.end], "אב\u{5B0}")?
+    assert_eq(line.offsets[line.offsets.len() - 1], text.len())?
+    assert_eq(line.visual[3], 5)?
+    assert_eq(mirrored('('), ')')?
+    assert_eq(mirrored('≤'), '≥')?
+    assert_eq(mirrored('X'), 'X')?
+}
+
+test "bidi handles paragraphs, isolated text and controls removed by X9" {
+    let empty = bidi_line("", Direction.RightToLeft)
+    assert_eq(empty.base_level, 1)?
+    assert_eq(empty.offsets.len(), 1)?
+    assert(empty.runs.is_empty())?
+    let nested = bidi_line("\u{2067}אב\u{2069} hi", Direction.Auto)
+    assert_eq(nested.base_level, 0)?
+    assert_eq(nested.visual[1], 2)?
+    let removed = bidi_line("a\u{202E}bc\u{202C}d", Direction.Auto)
+    assert_eq(removed.levels[1], 255)?
+    assert_eq(removed.levels[4], 255)?
+    assert_eq(removed.visual.len(), 4)?
+    assert_eq(removed.visual[1], 3)?
+    assert_eq(removed.visual[2], 2)?
+    let paragraphs = bidi_line("a\nאב", Direction.Auto)
+    assert_eq(paragraphs.levels[0], 0)?
+    assert_eq(paragraphs.levels[2], 1)?
+    assert_eq(paragraphs.visual[2], 3)?
+    assert_eq(paragraphs.visual[3], 2)?
 }

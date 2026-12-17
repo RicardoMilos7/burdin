@@ -22,7 +22,7 @@ default-ignorables have zero width. The cluster takes the maximum of the other s
 presentation, one otherwise. Pictographic emoji variation and keycap sequences have width two. This is a fixed
 terminal convention, not a cursor position in a shaped proportional font.
 
-`is_rtl` implements P2–P3 of [UAX #9](https://www.unicode.org/reports/tr9/tr9-49.html) on the first paragraph:
+`is_rtl` implements P2–P3 of [UAX #9](https://www.unicode.org/reports/tr9/tr9-48.html) on the first paragraph:
 the first strong R/AL character outside an isolate means right-to-left. L or no strong character means left-to-right.
 
 ## UNI3. Words, sentences and lines
@@ -51,3 +51,19 @@ every row of NormalizationTest.txt and all other assigned scalar values required
 the contextual Final_Sigma rule. Titlecasing maps the first cased character of each default word to titlecase
 and the rest to lowercase. `case_fold` uses the full default C/F mappings from CaseFolding.txt. Folding does not
 normalize; there are no Turkic, Lithuanian or other locale-specific tailorings.
+
+## UNI6. Bidirectional layout
+
+`bidi_line(text, direction)` treats each paragraph as one unwrapped line and implements UAX #9 through L2. A
+`Direction` is Auto (P2–P3), LeftToRight or RightToLeft. The implementation pairs isolates before resolving
+their direction; the explicit stack is limited to level 125 and uses overflow counters. Each isolating run
+sequence resolves weak types, bracket pairs (including canonical equivalents, with the BD16 stack limit of
+63), neutrals and implicit levels. Original types remain available for L1. L2 reorders indices, never the source.
+
+`BidiLine.levels` is indexed by logical scalar, with 255 for X9 removals. `visual` is the L2 permutation of
+remaining scalar indices; `offsets` maps logical indices to UTF-8 bytes, including an end sentinel. `base_level`
+is the first paragraph's base. For shaping, use `runs`: each `BidiRun` gives a logical half-open byte range and a
+level; odd levels are RTL. The list is already in visual order. A layout engine must not reverse the scalar order
+inside a run: combining placement (L3) and glyph mirroring (L4) belong to the shaper. For renderers that need
+a mirrored code point, `mirrored` applies BidiMirroring.txt, returning its input if no mapping is defined.
+This API does not choose a wrapping width or carry prior paragraph context across independently supplied lines.

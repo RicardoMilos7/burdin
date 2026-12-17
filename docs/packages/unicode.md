@@ -20,3 +20,6 @@ See the [guide](../../website/src/content/docs/guide/unicode.md) and [specificat
 | `lowercase(text: str): String`, `uppercase(text: str): String` | Full default case mappings |
 | `titlecase(text: str): String` | Default word titlecase |
 | `case_fold(text: str): String` | Full locale-independent case folding |
+| `bidi_line(text: str, direction: Direction): BidiLine` | Resolved levels, offsets, visual indices and logical shaping runs |
+| `BidiRun.is_rtl(): bool` | Direction for shaping the `start..end` UTF-8 span |
+| `mirrored(ch: char): char` | Mirrored counterpart if one exists |

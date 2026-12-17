@@ -22,3 +22,7 @@ including ordered byte offsets for punctuation, numbers, hard breaks and combini
 Normalization cases cover every row and the unchanged single-scalar ranges required by NormalizationTest.txt.
 The same command checks full default case folding against CaseFolding.txt. The package's default case mappings
 do not depend on a locale. These functions can change byte lengths, unlike a cursor operation.
+
+`carrot run tests/s3_unicode/bidi` checks all BidiCharacterTest.txt rows and all requested directions in BidiTest.txt
+against the resolved levels and L2 permutation. The generator stores test data column-wise by input length before
+zlib compression; only the test program depends on `compress`. See [the bidi rules](../../spec/unicode.md#uni6-bidirectional-layout).

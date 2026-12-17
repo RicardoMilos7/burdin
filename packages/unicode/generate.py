@@ -8,6 +8,7 @@ from pathlib import Path
 import bz2
 import struct
 import sys
+import zlib
 
 UCD = Path(sys.argv[1])
 HERE = Path(__file__).resolve().parent
@@ -231,7 +232,69 @@ unchanged = struct.pack("<H", len(ranges)) + b"".join(struct.pack("<II", *pair) 
 
 vectors = bytearray()
 for cp, seq in sorted(fold.items()):
-    source = chr(cp).encode()
+    original = chr(cp).encode()
     expected = "".join(chr(c) for c in seq).encode()
-    vectors.extend(bytes([len(source), len(expected)]) + source + expected)
+    vectors.extend(bytes([len(original), len(expected)]) + original + expected)
 (TESTS / "fold.bin").write_bytes(vectors)
+
+# Paired brackets for N0 and the mirroring mapping for L4. The pair's
+# high byte distinguishes opening (1) and closing (2) brackets.
+mirrors = {int(cp, 16): int(target, 16) for cp, target in rows("BidiMirroring")}
+brackets = {int(cp, 16): int(target, 16) | ((1 if kind == "o" else 2) << 24)
+            for cp, target, kind in rows("BidiBrackets")}
+bracket_table = bytearray()
+for cp in sorted(set(mirrors) | set(brackets)):
+    bracket_table.extend(struct.pack("<III", cp, mirrors.get(cp, cp), brackets.get(cp, 0)))
+(TABLES / "brackets.bin").write_bytes(bracket_table)
+
+# BidiCharacterTest.txt and BidiTest.txt have a small combined alphabet.
+# The latter permits any representative with the specified bidi class.
+representatives = dict(zip(BIDI, [
+    0x61, 0x5D0, 0x627, 0x31, 0x2B, 0x24, 0x661, 0x2C, 0x300, 0xAD, 0x2029, 0x9, 0x20,
+    0x21, 0x202A, 0x202D, 0x202B, 0x202E, 0x202C, 0x2066, 0x2067, 0x2068, 0x2069]))
+for bc, cp in representatives.items():
+    assert BIDI[props[8 * cp + 5]] == bc
+alphabet = {}
+
+def bidi_record(out, codes, mask, level, levels, order):
+    assert len(codes) == len(levels) and len(codes) < 256 and len(order) == len(levels) - levels.count(255)
+    record = out.setdefault(len(codes), bytearray())
+    record.append(mask | level << 3)
+    record.extend(alphabet.setdefault(c, len(alphabet)) for c in codes)
+    record.extend(levels)
+    record.extend(order)
+    record.extend(bytes([255]) * (len(codes) - len(order)))
+
+def bidi_levels(text):
+    return bytes(255 if item == "x" else int(item) for item in text.split())
+
+# The low three mask bits are auto, LTR, RTL. A paragraph level of 2
+# indicates that only levels and order, not the paragraph base, are given.
+characters = {}
+for codes, direction, level, levels, order in rows("BidiCharacterTest"):
+    bidi_record(characters, sequence(codes), (2, 4, 1)[int(direction)], int(level),
+                bidi_levels(levels), bytes(map(int, order.split())))
+classes = {}
+for line in source("BidiTest"):
+    content = line.partition("#")[0].strip()
+    if content.startswith("@Levels:"):
+        levels = bidi_levels(content.partition(":")[2])
+    elif content.startswith("@Reorder:"):
+        order = bytes(map(int, content.partition(":")[2].split()))
+    elif content and not content.startswith("@"):
+        values, mask = content.split(";")
+        bidi_record(classes, [representatives[c] for c in values.split()], int(mask, 16), 2, levels, order)
+dictionary = bytes([len(alphabet)]) + b"".join(struct.pack("<I", cp) for cp in alphabet)
+bidi_dir = TESTS.parents[2] / "bidi/src"
+bidi_dir.mkdir(parents=True, exist_ok=True)
+# Column-major groups of equal sequence length keep the complete corpora
+# small (~150 KiB total), without requiring separate files at test time.
+for path, groups in [("characters", characters), ("classes", classes)]:
+    payload = bytearray(dictionary)
+    for length, records_blob in sorted(groups.items()):
+        stride = 1 + length * 3
+        assert len(records_blob) % stride == 0
+        payload.extend(struct.pack("<BI", length, len(records_blob) // stride))
+        for column in range(stride):
+            payload.extend(records_blob[column::stride])
+    (bidi_dir / (path + ".zlib")).write_bytes(zlib.compress(payload, 9))
