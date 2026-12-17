@@ -213,6 +213,7 @@ fn run_shard(shard: usize) {
                                 carrot_query::EntryMode::Test => "test",
                                 carrot_query::EntryMode::Bench => "bench",
                                 carrot_query::EntryMode::Fuzz => "fuzz",
+                                carrot_query::EntryMode::Lint => "lint",
                             };
                             let output = Command::new(binary)
                                 .arg(command)
