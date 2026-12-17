@@ -83,6 +83,26 @@ priv fn rotated_images(
     true
 }
 
+// Every surviving image kept shared identity when a clipped strip scrolled one
+// item in one direction. The changed span is [first, end): the entering image is
+// the last one for a left shift (images move toward lower indices) and the first
+// one for a right shift.
+priv fn shifted_images(
+    before: &List<Shared<Image>>,
+    after: &List<Shared<Image>>,
+    first: usize,
+    end: usize,
+    left: bool,
+): bool {
+    for i in first..(end - 1) {
+        let (old, new) = if left { (i + 1, i) } else { (i, i + 1) }
+        if !Shared<Image>.ptr_eq(&before[old], &after[new]) {
+            return false
+        }
+    }
+    true
+}
+
 /// A retained drawing context for one GPU target. Surfaces present the target directly;
 /// readback is only needed for screenshot tests or hosts without native presentation.
 ///
@@ -165,6 +185,66 @@ GpuPainter {
         false
     }
 
+    // Upload only the entering edge image after every surviving handle in an
+    // equal-count one-item scroll is proven by shared identity. Do not move any
+    // texture until the whole remaining mapping is proven, and fall back to the
+    // ordinary path for a patch, a different permutation or a size change.
+    priv fn reuse_scroll(
+        &mut self,
+        frame: &DisplayList,
+        first: usize,
+        count: usize,
+        device: &Device,
+    ): Result<bool, GpuError> {
+        if count - first < 2 || !frame.patches.is_empty() {
+            return Result.Ok(false)
+        }
+        let mut end = count
+        while end > first + 1 && Shared<Image>.ptr_eq(&self.previous.images[end - 1], &frame.images[end - 1]) {
+            end -= 1
+        }
+        if end - first < 2 {
+            return Result.Ok(false)
+        }
+        let left = shifted_images(&self.previous.images, &frame.images, first, end, true)
+        let right = if left { false } else { shifted_images(&self.previous.images, &frame.images, first, end, false) }
+        if !left && !right {
+            return Result.Ok(false)
+        }
+        if left {
+            for i in first..(end - 1) {
+                self.textures.swap(i + 1, i + 2)
+            }
+            self.upload_entering(device, end, &frame.images[end - 1])?
+        } else {
+            let mut i = end - 1
+            while i > first {
+                self.textures.swap(i + 1, i)
+                i -= 1
+            }
+            self.upload_entering(device, first + 1, &frame.images[first])?
+        }
+        Result.Ok(true)
+    }
+
+    // Upload the entering image of a scroll into the slot its evicted predecessor
+    // held, using the same update/replacement paths as the ordinary upload loop.
+    priv fn upload_entering(
+        &mut self,
+        device: &Device,
+        slot: usize,
+        image: &Shared<Image>,
+    ): Result<(), GpuError> {
+        let src = image.get()
+        if self.textures[slot].width() == src.width() && self.textures[slot].height() == src.height() {
+            device.update_rgba(&self.textures[slot], src.as_bytes())?
+        } else {
+            self.textures[slot] = device.rgba_texture(src.width(), src.height(), src.as_bytes())?
+        }
+        self.stats.uploaded_bytes += src.as_bytes().len()
+        Result.Ok(())
+    }
+
     priv fn upload(&mut self, device: &Device, frame: &DisplayList): Result<(), GpuError> {
         // Slot zero is the required placeholder for texture-free frames.
         if self.textures.is_empty() {
@@ -181,6 +261,9 @@ GpuPainter {
                 first += 1
             }
             if first == after || self.reuse_rotation(frame, first, after) {
+                return Result.Ok(())
+            }
+            if self.reuse_scroll(frame, first, after, device)? {
                 return Result.Ok(())
             }
         } else {

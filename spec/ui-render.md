@@ -101,7 +101,12 @@ predecessor handles after paint.
 A single submission uploads ordered instances, changes texture bindings
 between compatible draw runs and encodes them into the same render pass.
 Solid fills may join an adjacent run. Inserting or removing earlier images
-retains identical trailing GPU handles even when their slot numbers change. Device
+retains identical trailing GPU handles even when their slot numbers change. An
+equal-count one-item scroll trims the unchanged prefix and suffix, proves every
+shifted survivor by shared immutable image identity in one direction, moves the
+existing texture handles and uploads only the entering edge image. Exact
+rotations, atlas patches, other permutations, size changes and invalidated
+devices use the rotation or ordinary upload fallback. Device
 identity changes discard texture handles. A different target forces a full
 repaint. An invalid target or backend error must not leave a partially drawn
 frame marked as reusable. A caller that writes externally to the target must
@@ -163,6 +168,7 @@ carrot bench packages/radish render_memo_canvas --sample-count 15 --sample-time 
 carrot bench packages/radish software_300_tiles
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/texture_reorder.ct --release
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/texture_scroll.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/alpha_damage.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/sparse_damage.ct --release
 CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'
@@ -238,6 +244,50 @@ Each table value is the median of five process medians in milliseconds.
 Vulkan before: 11.817, 11.188, 11.806, 11.319, 12.858; after: 8.699,
 9.151, 16.311, 9.322, 9.383. GL before: 15.242, 14.089, 20.486, 8.421,
 12.044; after: 4.108, 4.024, 3.564, 6.577, 4.266. No process was
+discarded. Compare revisions within each backend, not Vulkan against GL.
+
+### Measuring a one-item texture scroll
+
+`texture_scroll.ct` shows 24 of 25 retained 128 × 128 RGBA thumbnails in an
+equal-count strip with fixed unrelated prefix and suffix images. It shifts the
+visible window one tile left and then right on alternating frames. For each
+changed frame Radish verifies that every surviving image kept shared immutable
+identity, moves its existing GPU texture handles, and uploads only the entering
+edge image. A late identity mismatch, atlas patch, reordered span, size change
+or invalidated device uses the ordinary upload path; the test checks both
+directions against software, a fresh target with the same device, a different
+sized entering image, a late mismatch and an atlas patch.
+
+After warm-up, the slot-based path uploads 24 × 128 × 128 × 4 = 1,572,864
+source bytes per changed frame; the scroll path uploads 65,536, a 1.5 MiB → 64 KiB
+reduction. These are logical bytes recorded by the renderer, not measured
+memory-bus traffic. The benchmark measures 21 eight-frame samples per process,
+warming the renderer first and waiting on the queue once per sample; it reports
+median, p95, uploaded bytes, draws and submissions. Readback is outside timing.
+Build the same source with each version of the packages, alternate before/after
+process launches on the same host, and record adapter, backend and CPU thread
+count. It requires a software Vulkan adapter by default; set
+`CARROT_UI_TEST_BACKEND=gl` for a separate software GL run if the installed
+provider supports it. Do not substitute another backend silently. Neither path
+measures a physical GPU or a window swapchain.
+
+Reference release run on a shared Debian 13 x86-64 host (AMD EPYC 9V74,
+wgpu-native 29.0.1.1, llvmpipe LLVM 22.1.8, two raster threads). Each row
+combines five alternating before/after pairs with the same benchmark source
+and compiler:
+
+| Software adapter | Before | Scroll reuse | Median time change |
+| --- | ---: | ---: | ---: |
+| Vulkan | 3.786 ms | 3.200 ms | 15.5% lower |
+| GL (surfaceless EGL) | 8.538 ms | 3.003 ms | 64.8% lower |
+
+All pairs measured 12,582,912 → 524,288 source bytes per eight-frame sample
+(1,572,864 → 65,536 per changed frame), with 192 draws and eight submissions on
+both builds. Both image states matched the software reference at tolerance 2
+outside the timed samples. Each table value is the median of five process
+medians in milliseconds. Vulkan before: 3.786, 3.791, 3.736, 3.733, 3.811;
+after: 3.200, 3.190, 3.216, 3.227, 3.160. GL before: 8.538, 8.617, 7.869,
+8.621, 5.354; after: 2.965, 2.929, 3.003, 3.125, 3.016. No process was
 discarded. Compare revisions within each backend, not Vulkan against GL.
 
 ### Measuring translucent damage

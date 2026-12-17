@@ -184,6 +184,7 @@ LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --relea
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/alpha_damage.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/sparse_damage.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/texture_reorder.ct --release
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/texture_scroll.ct --release
 carrot run packages/fonts/benchmarks/editor.ct --release
 ```
 
@@ -202,6 +203,16 @@ release runs on Mesa llvmpipe, the median fell from **11.806 to 9.322 ms**
 with Vulkan and **14.089 to 4.108 ms** with GL. Both backends matched the
 software pixel reference outside the timed section. The probe defaults to
 Vulkan; set `CARROT_UI_TEST_BACKEND=gl` for a separate software GL run.
+
+The scroll probe shows 24 of 25 retained 128 × 128 thumbnails with fixed
+prefix and suffix images and shifts the visible window one tile in both
+directions. Per changed frame, source uploads fell from **1.5 MiB to 64 KiB**
+(12 MiB to 512 KiB per eight frames) with the same 192 draws and eight
+submissions. Across five paired release runs on Mesa llvmpipe, the median fell
+from **3.786 to 3.200 ms** with Vulkan (15.5% lower) and **8.538 to 3.003 ms**
+with GL (64.8% lower). The defaults use a software Vulkan adapter; set
+`CARROT_UI_TEST_BACKEND=gl` for the separate software GL run. These are
+software-adapter measurements, not a hardware or swapchain claim.
 
 The clipped-picture check displays one 16 × 16 thumbnail from a strip of
 32 distinct 256 × 256 RGBA images. On a cold frame, replay lowers texture

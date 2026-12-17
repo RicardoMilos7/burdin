@@ -1,0 +1,133 @@
+// Scroll a clipped strip of 24 visible thumbnails among 25 retained 128x128 images by one tile in both
+// directions. Fixed prefix and suffix images stay outside the changed span. No readback in the measured region.
+use std.time.Instant
+
+use gpu.{Backend, Device, Instance, Power, Queue, Texture}
+use graphics.{ColorType, Image, Rgba, compare_images}
+
+use radish.{DisplayList, GpuPainter, Software}
+
+priv const RETAINED: usize = 25
+priv const VISIBLE: usize = 24
+priv const FRAMES: usize = 8
+priv const WIDTH: i32 = 320
+priv const HEIGHT: i32 = 200
+
+priv fn photos(): List<Shared<Image>> {
+    let mut assets = List<Shared<Image>>.with_capacity(RETAINED)
+    for i in 0..RETAINED {
+        let color = Rgba.new(
+            ((47 + i * 13) % 256) as u8,
+            (217 - i * 3) as u8,
+            ((67 + i * 19) % 256) as u8,
+            (160 + i) as u8,
+        )
+        assets.push(Shared.new(Image.filled(128, 128, color).unwrap()))
+    }
+    assets
+}
+
+priv fn strip(
+    lead: Shared<Image>,
+    photos: &List<Shared<Image>>,
+    tail: Shared<Image>,
+    start: usize,
+): DisplayList {
+    let mut frame = DisplayList.new(WIDTH, HEIGHT, 0x201325ff)
+    frame.image(lead, 16.0, 1.0, 12.0, 10.0)
+    for i in 0..VISIBLE {
+        let x = (i % 8 * 38 + 3) as f64
+        let y = (i / 8 * 32 + 14) as f64
+        frame.rect(x, y, 34.0, 28.0, 3.0, 0x51394bff)
+        frame.image(photos[start + i].clone(), x + 1.0, y + 1.0, 32.0, 26.0)
+    }
+    frame.image(tail, 298.0, 186.0, 10.0, 10.0)
+    frame
+}
+
+priv struct Sample {
+    micros: u64,
+    bytes: usize,
+    draws: usize,
+    submits: usize,
+}
+
+priv fn measure(
+    painter: &mut GpuPainter,
+    device: &mut Device,
+    target: &Texture,
+    queue: &Queue,
+    a: &DisplayList,
+    b: &DisplayList,
+): Result<Sample> {
+    let mut bytes: usize = 0
+    let mut draws: usize = 0
+    let mut submits: usize = 0
+    let start = Instant.now()
+    for i in 0..FRAMES {
+        let frame = if i % 2 == 0 { (*b).clone() } else { (*a).clone() }
+        painter.paint(frame, device, target)?
+        bytes += painter.stats.uploaded_bytes
+        draws += painter.stats.batches
+        submits += painter.stats.submissions
+    }
+    queue.on_submitted_work_done()?
+    Result.Ok(Sample { micros: start.elapsed().as_micros(), bytes, draws, submits })
+}
+
+priv fn verify(frame: &DisplayList, device: &Device, target: &Texture): Result<()> {
+    let mut software = Software.new()
+    software.paint((*frame).clone())
+    let actual = Image.from_raw(WIDTH as u32, HEIGHT as u32, ColorType.Rgba8, device.read_rgba(target)?).unwrap()
+    assert(compare_images(&actual, &software.image().unwrap(), 2).matches())
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let arg = env.get("CARROT_UI_TEST_BACKEND").unwrap_or("vulkan".to_string())
+    let backend = match arg.as_str() {
+        "vulkan" => Backend.Vulkan,
+        "gl" => Backend.GL,
+        _ => panic("CARROT_UI_TEST_BACKEND must be vulkan or gl"),
+    }
+    let instance = Instance.new(backend)?
+    let adapter = instance.request_adapter(Power.Low, true)?
+    let mut device = adapter.request_device()?
+    let identity = device.info()
+    assert_eq(identity.backend, backend)
+    assert(identity.software)
+    println("adapter {:?}", identity)
+    let queue = device.queue()?
+    let target = device.render_target(WIDTH as u32, HEIGHT as u32)?
+    let lead = Shared.new(Image.filled(2, 2, Rgba.rgb(240, 189, 64)).unwrap())
+    let tail = Shared.new(Image.filled(1, 1, Rgba.rgb(90, 42, 120)).unwrap())
+    let assets = photos()
+    let a = strip(lead.clone(), &assets, tail.clone(), 0)
+    let b = strip(lead, &assets, tail, 1)
+    let mut painter = GpuPainter.new()
+    painter.paint(a.clone(), &mut device, &target)?
+    painter.paint(b.clone(), &mut device, &target)?
+    verify(&b, &device, &target)?
+    painter.paint(a.clone(), &mut device, &target)?
+    verify(&a, &device, &target)?
+    let mut times = List<u64>.new()
+    let mut last = Sample { micros: 0, bytes: 0, draws: 0, submits: 0 }
+    for _ in 0..21 {
+        let sample = measure(&mut painter, &mut device, &target, &queue, &a, &b)?
+        assert_eq(sample.submits, FRAMES)
+        times.push(sample.micros)
+        last = sample
+    }
+    times.sort()
+    println(
+        "texture scroll: median {}us, p95 {}us per {} changed frames; {} uploaded bytes ({} per frame), {} draws, {} submits",
+        times[10],
+        times[19],
+        FRAMES,
+        last.bytes,
+        last.bytes / FRAMES,
+        last.draws,
+        last.submits,
+    )
+    Result.Ok(())
+}

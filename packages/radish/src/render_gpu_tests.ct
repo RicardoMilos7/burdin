@@ -8,7 +8,7 @@ priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
 priv use render.Renderer
 priv use render_canvas.picture
 priv use render_cpu.Software
-priv use render_gpu.{GpuPainter, rotated_images}
+priv use render_gpu.{GpuPainter, rotated_images, shifted_images}
 priv use render_list.{DisplayList, Scissor}
 priv use render_text.TextAtlas
 priv use retained.Tree
@@ -127,6 +127,180 @@ test "one-image slot rotations require exact identities over the whole changed s
     assert(!rotated_images(&before, &mixed, 1, 4, false))?
     assert(!rotated_images(&before, &complex, 1, 4, true))?
     assert(!rotated_images(&before, &complex, 1, 4, false))?
+}
+
+test "one-item scrolls require every shifted survivor to keep its identity" {
+    let lead = Shared.new(Image.filled(1, 1, Rgba.black()).unwrap())
+    let a = Shared.new(Image.filled(1, 1, Rgba.white()).unwrap())
+    let b = Shared.new(Image.filled(1, 1, Rgba.rgb(192, 94, 128)).unwrap())
+    let c = Shared.new(Image.filled(1, 1, Rgba.rgb(60, 140, 20)).unwrap())
+    let d = Shared.new(Image.filled(1, 1, Rgba.rgb(10, 30, 200)).unwrap())
+    let tail = Shared.new(Image.filled(1, 1, Rgba.rgb(90, 42, 120)).unwrap())
+    let entering = Shared.new((*a.get()).clone())
+    let before = List<Shared<Image>>.from([
+        lead.clone(),
+        a.clone(),
+        b.clone(),
+        c.clone(),
+        d.clone(),
+        tail.clone(),
+    ])
+    let left = List<Shared<Image>>.from([
+        lead.clone(),
+        b.clone(),
+        c.clone(),
+        d.clone(),
+        entering.clone(),
+        tail.clone(),
+    ])
+    let right = List<Shared<Image>>.from([
+        lead.clone(),
+        entering.clone(),
+        a.clone(),
+        b.clone(),
+        c.clone(),
+        tail.clone(),
+    ])
+    let late = List<Shared<Image>>.from([
+        lead.clone(),
+        b.clone(),
+        c.clone(),
+        entering.clone(),
+        d.clone(),
+        tail,
+    ])
+    assert(shifted_images(&before, &left, 1, 5, true))?
+    assert(!shifted_images(&before, &left, 1, 5, false))?
+    assert(shifted_images(&before, &right, 1, 5, false))?
+    assert(!shifted_images(&before, &right, 1, 5, true))?
+    assert(!shifted_images(&before, &late, 1, 5, true))?
+    assert(!shifted_images(&before, &late, 1, 5, false))?
+}
+
+priv const SCROLL_RETAINED: usize = 25
+priv const SCROLL_VISIBLE: usize = 24
+priv const SCROLL_BYTES: usize = 128 * 128 * 4
+
+priv fn scroll_color(i: usize): Rgba {
+    Rgba.new(
+        ((47 + i * 13) % 256) as u8,
+        (217 - i * 3) as u8,
+        ((67 + i * 19) % 256) as u8,
+        (160 + i) as u8,
+    )
+}
+
+priv fn scroll_strip(
+    lead: Shared<Image>,
+    photos: &List<Shared<Image>>,
+    tail: Shared<Image>,
+    start: usize,
+): DisplayList {
+    let mut frame = DisplayList.new(320, 200, 0x201325ff)
+    frame.image(lead, 16.0, 1.0, 12.0, 10.0)
+    for i in 0..SCROLL_VISIBLE {
+        let x = (i % 8 * 38 + 3) as f64
+        let y = (i / 8 * 32 + 14) as f64
+        frame.rect(x, y, 34.0, 28.0, 3.0, 0x51394bff)
+        frame.image(photos[start + i].clone(), x + 1.0, y + 1.0, 32.0, 26.0)
+    }
+    frame.image(tail, 298.0, 186.0, 10.0, 10.0)
+    frame
+}
+
+priv fn check_texture_scroll(device: &mut Device) {
+    let lead = Shared.new(Image.filled(2, 2, Rgba.rgb(240, 189, 64)).unwrap())
+    let tail = Shared.new(Image.filled(1, 1, Rgba.rgb(90, 42, 120)).unwrap())
+    let mut photos = List<Shared<Image>>.with_capacity(SCROLL_RETAINED)
+    for i in 0..SCROLL_RETAINED {
+        photos.push(Shared.new(Image.filled(128, 128, scroll_color(i)).unwrap()))
+    }
+    let base = scroll_strip(lead.clone(), &photos, tail.clone(), 0)
+    let shifted = scroll_strip(lead.clone(), &photos, tail.clone(), 1)
+    let target = device.render_target(320, 200).unwrap()
+    let mut painter = GpuPainter.new()
+    let mut software = Software.new()
+    let cold = SCROLL_VISIBLE * SCROLL_BYTES + 20
+
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, cold)
+    assert_eq(painter.stats.submissions, 1)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    // Shift left: A0..A23 becomes A1..A24. Only the entering A24 is uploaded.
+    software.paint(shifted.clone())
+    painter.paint(shifted.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, SCROLL_BYTES)
+    assert_eq(painter.stats.submissions, 1)
+    let hot_draws = painter.stats.drawn
+    let hot_batches = painter.stats.batches
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    // Shift right: A1..A24 becomes A0..A23. Only the entering A0 is uploaded.
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, SCROLL_BYTES)
+    assert_eq(painter.stats.submissions, 1)
+    assert_eq(painter.stats.drawn, hot_draws)
+    assert_eq(painter.stats.batches, hot_batches)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    assert_eq(painter.stats.submissions, 0)
+
+    // A fresh target samples the moved handles without uploading them again.
+    let fresh = device.render_target(320, 200).unwrap()
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &fresh).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    assert_eq(painter.stats.repainted_pixels, 320 * 200)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+
+    // A different-sized entering image replaces the evicted edge texture.
+    let mut resized = List<Shared<Image>>.with_capacity(SCROLL_RETAINED)
+    for i in 0..SCROLL_RETAINED {
+        if i == SCROLL_RETAINED - 1 {
+            resized.push(Shared.new(Image.filled(64, 64, Rgba.rgb(25, 201, 166)).unwrap()))
+        } else {
+            resized.push(photos[i].clone())
+        }
+    }
+    let resized_shift = scroll_strip(lead.clone(), &resized, tail.clone(), 1)
+    software.paint(resized_shift.clone())
+    painter.paint(resized_shift.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, 64 * 64 * 4)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    // Restore the base frame, then fail the scroll proof at a late survivor.
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    compare_frame(&*device, &target, software.image().unwrap())
+    let mut late = shifted.clone()
+    late.images[23] = Shared.new(Image.filled(128, 128, Rgba.rgb(25, 201, 166)).unwrap())
+    software.paint(late.clone())
+    painter.paint(late.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, SCROLL_VISIBLE * SCROLL_BYTES)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    // A region-patched atlas generation uses the ordinary patch and upload path.
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    let mut mixed = shifted.clone()
+    let mut icon = (*lead.get()).clone()
+    icon.set_pixel(0, 0, Rgba.rgb(67, 174, 238))
+    mixed.update_texture(0, Shared.new(icon), Scissor.new(0, 0, 1, 1))
+    software.paint(mixed.clone())
+    painter.paint(mixed, device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, SCROLL_VISIBLE * SCROLL_BYTES + 4)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    painter.invalidate()
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, cold)
+    compare_frame(&*device, &target, software.image().unwrap())
 }
 
 priv fn check_texture_rotation(device: &mut Device) {
@@ -466,6 +640,7 @@ priv fn verify_gpu(device: &mut Device) {
     let target = device.render_target(64, 40).unwrap()
     check_rebinding(device, &target)
     check_texture_rotation(device)
+    check_texture_scroll(device)
     check_clipped_replay(device)
     check_sparse_damage(device, &target, 0)
     check_sparse_damage(device, &target, 0x11223380)
