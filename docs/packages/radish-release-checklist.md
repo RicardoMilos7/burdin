@@ -103,9 +103,14 @@ desktop tests recorded separately.
 | Draw and present | Linux software rendering and Vulkan/GL pixel checks exercise the rendering paths. Vulkan readback with an SDL dummy host is verified separately. | A Linux native window with direct presentation and physical Linux, macOS and Windows GPU coverage. |
 | Support assistive technology | Semantic roles, actions, focus restoration and the AccessKit bridge have regression coverage. | Check VoiceOver, a Windows screen reader and AT-SPI on real desktops. |
 
-The palette, calendar and Harvest Sync examples also type-check for
-macOS arm64, Windows x64 and Linux arm64. Those checks do not start a
-native host or verify third-party driver behavior on those targets.
+The folder picker, palette, navigation and preferences examples type-check
+for Windows x64 MSVC, macOS arm64 and Linux arm64. The folder picker and
+preferences also emit verified LLVM IR and target app objects on all three.
+The native bridge and SDL header test compile to separate objects; the
+Windows C check uses MinGW headers, not the MSVC SDK. The calendar and
+Harvest Sync examples have also been type-checked for those architectures.
+None of those cross-checks links or runs the app, opens a native host, or
+verifies the target's drivers and file chooser.
 
 Run the examples and offline fixtures with
 `python tests/check_radish_examples.py`. It builds actual

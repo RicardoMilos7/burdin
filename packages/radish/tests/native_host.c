@@ -1,10 +1,21 @@
 // cc -std=c11 -O2 tests/native_host.c -ldl -o host && SDL_VIDEODRIVER=dummy ./host
 // Add -DCARROT_CHECK_SDL_ABI -I/path/to/SDL/include to verify event layouts
 // and exercise injected SDL events through exactly the production loader.
+// These checks and their side effects must also run in optimized builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include "../native/carrot_ui.c"
+// Match the production loader: inspect the platform symbol in its generic
+// representation before copying it into the exact typed callback.
+#define LOAD_TEST_FN(out, library, name) do { \
+    void (*raw_test_symbol)(void) = (void (*)(void))UI_SYMBOL(library, name); \
+    _Static_assert(sizeof(out) == sizeof(raw_test_symbol), "function pointer representation"); \
+    memcpy(&(out), &raw_test_symbol, sizeof(out)); \
+} while (0)
 #ifdef CARROT_CHECK_SDL_ABI
 #include <SDL3/SDL.h>
 #define MATCH(field, real) _Static_assert(offsetof(HostEvent, field) == offsetof(SDL_Event, real), #field)
@@ -56,7 +67,8 @@ _Static_assert(_Generic(&SDL_ShowOpenFolderDialog, void (*)(FileSelection, void 
 static void test_events(uint32_t id) {
     Library lib = open_library(UI_SDL_LIBRARY);
     assert(lib);
-    bool (*push)(SDL_Event *) = (bool (*)(SDL_Event *))UI_SYMBOL(lib, "SDL_PushEvent");
+    bool (SDLCALL *push)(SDL_Event *) = NULL;
+    LOAD_TEST_FN(push, lib, "SDL_PushEvent");
     assert(push);
     double fields[8] = {0};
     while (carrot_ui_next(0, fields)) {}
@@ -365,14 +377,14 @@ static void test_callbacks(uint32_t id) {
     const char *path = getenv("CARROT_ACCESSKIT_LIBRARY");
     Library library = open_library(path && *path ? path : AK_LIBRARY);
     assert(library);
-    accesskit_opt_index (*level)(const accesskit_node *) =
-        (accesskit_opt_index (*)(const accesskit_node *))UI_SYMBOL(library, "accesskit_node_level");
-    accesskit_opt_bool (*selected)(const accesskit_node *) =
-        (accesskit_opt_bool (*)(const accesskit_node *))UI_SYMBOL(library, "accesskit_node_is_selected");
-    accesskit_opt_bool (*expanded)(const accesskit_node *) =
-        (accesskit_opt_bool (*)(const accesskit_node *))UI_SYMBOL(library, "accesskit_node_is_expanded");
-    bool (*supports)(const accesskit_node *, accesskit_action) =
-        (bool (*)(const accesskit_node *, accesskit_action))UI_SYMBOL(library, "accesskit_node_supports_action");
+    accesskit_opt_index (*level)(const accesskit_node *) = NULL;
+    accesskit_opt_bool (*selected)(const accesskit_node *) = NULL;
+    accesskit_opt_bool (*expanded)(const accesskit_node *) = NULL;
+    bool (*supports)(const accesskit_node *, accesskit_action) = NULL;
+    LOAD_TEST_FN(level, library, "accesskit_node_level");
+    LOAD_TEST_FN(selected, library, "accesskit_node_is_selected");
+    LOAD_TEST_FN(expanded, library, "accesskit_node_is_expanded");
+    LOAD_TEST_FN(supports, library, "accesskit_node_supports_action");
     assert(level && selected && expanded && supports);
     const accesskit_node *folder = h->access->entries[1].node;
     assert(level(folder).has_value && level(folder).value == 3);
@@ -387,8 +399,8 @@ static void test_callbacks(uint32_t id) {
     assert(supports(spin, ACCESSKIT_ACTION_INCREMENT) && supports(spin, ACCESSKIT_ACTION_DECREMENT));
     assert(supports(spin, ACCESSKIT_ACTION_SET_VALUE));
 #define CHECK_NUMBER(field, expected) do { \
-    accesskit_opt_double (*get)(const accesskit_node *) = \
-        (accesskit_opt_double (*)(const accesskit_node *))UI_SYMBOL(library, "accesskit_node_" #field); \
+    accesskit_opt_double (*get)(const accesskit_node *) = NULL; \
+    LOAD_TEST_FN(get, library, "accesskit_node_" #field); \
     assert(get && get(spin).has_value && get(spin).value == (expected)); \
 } while (0)
     CHECK_NUMBER(numeric_value, -4);
