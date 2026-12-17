@@ -6,6 +6,9 @@ extern "C" {
     priv fn cgp_raw(object: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_id(object: CPtr<CVoid>): usize
     priv fn cgp_instance(backend: i32, debug: i32): CPtr<CVoid>
+    priv fn cgp_enumerate(instance: CPtr<CVoid>): CPtr<CVoid>
+    priv fn cgp_adapter_count(list: CPtr<CVoid>): usize
+    priv fn cgp_adapter_take(list: CPtr<CVoid>, index: usize): CPtr<CVoid>
     priv fn cgp_request_adapter(instance: CPtr<CVoid>, power: i32, fallback: i32): CPtr<CVoid>
     priv fn cgp_request_device(adapter: CPtr<CVoid>, features: u32, max_buffer_size: u64): CPtr<CVoid>
     priv fn cgp_poll(job: CPtr<CVoid>): i32

@@ -200,6 +200,12 @@ fn main(): Result<()> {
             return Result.Ok(())
         }
     }
+    let choices = instance.enumerate_adapters()?
+    assert(choices.len() > 0)
+    for i in 0..choices.len() {
+        let found = choices[i].info()
+        assert(backend == Backend.Auto || found.backend == backend)
+    }
     let info = adapter.info()
     assert(info.backend != Backend.Auto)
     assert(backend == Backend.Auto || info.backend == backend)

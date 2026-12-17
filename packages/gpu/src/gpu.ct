@@ -308,6 +308,38 @@ Instance {
         )
     }
 
+    /// Enumerate adapters exposed by this instance's backends. Unlike
+    /// request_adapter, this returns an empty list when no adapters match.
+    ///
+    /// ```
+    /// use gpu.Instance
+    /// if let Result.Ok(instance) = Instance.new() {
+    ///     if let Result.Ok(adapters) = instance.enumerate_adapters() {
+    ///         for i in 0..adapters.len() { println("{:?}", adapters[i].info()) }
+    ///     }
+    /// }
+    /// ```
+    #[track_caller]
+    fn enumerate_adapters(&self): Result<List<Adapter>, GpuError> {
+        let list = requested(unsafe { ffi.cgp_enumerate(self.handle.ptr) }, "Instance.enumerate_adapters")?
+        let count = unsafe { ffi.cgp_adapter_count(list.ptr) }
+        let mut adapters = List<Adapter>.with_capacity(count)
+        for i in 0..count {
+            let item = unsafe { handle(ffi.cgp_adapter_take(list.ptr, i), "Instance.enumerate_adapters") }?
+            let identity = unsafe { info(item.ptr) }
+            adapters.push(Adapter {
+                handle: item,
+                selection: Selection {
+                    backend: identity.backend,
+                    validation: self.validation,
+                    power: Power.High,
+                    fallback: identity.software,
+                },
+            })
+        }
+        Result.Ok(adapters)
+    }
+
     /// Choose an adapter. Set fallback to require a software device.
     ///
     /// ```
@@ -619,5 +651,16 @@ test "recreation changes identity and rejects stale resources" {
         old_queue.write_buffer(&old_buffer, 0, "abcd".as_bytes())?
         let new_target = device.render_target(2, 2)?
         assert_eq(device.read_rgba(&new_target)?.len(), 16)?
+    }
+}
+
+test "enumerated adapters retain instance and report real backend" {
+    if let Result.Ok(instance) = Instance.new() {
+        let choices = instance.enumerate_adapters()?
+        drop(instance)
+        for i in 0..choices.len() {
+            assert(choices[i].info().backend != Backend.Auto)?
+            assert(choices[i].limits().max_buffer_size > 0)?
+        }
     }
 }

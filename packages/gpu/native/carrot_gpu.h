@@ -11,6 +11,9 @@ void *cgp_raw(void *object);
 size_t cgp_id(void *object);
 
 void *cgp_instance(int32_t backend, int32_t debug);
+void *cgp_enumerate(void *instance);
+size_t cgp_adapter_count(void *list);
+void *cgp_adapter_take(void *list, size_t index);
 void *cgp_request_adapter(void *instance, int32_t power, int32_t fallback);
 void *cgp_request_device(void *adapter, uint32_t features, uint64_t max_buffer_size);
 int32_t cgp_poll(void *job);

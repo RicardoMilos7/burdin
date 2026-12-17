@@ -146,7 +146,7 @@ typedef struct {
 typedef enum {
     INSTANCE, ADAPTER, DEVICE, QUEUE, TEXTURE, VIEW, SAMPLER, BUFFER, SHADER,
     BIND_LAYOUT, BIND_GROUP, PIPE_LAYOUT, COMPUTE_PIPE, RENDER_PIPE,
-    ENCODER, COMPUTE_PASS, RENDER_PASS, COMMANDS, SURFACE, BINDINGS
+    ENCODER, COMPUTE_PASS, RENDER_PASS, COMMANDS, SURFACE, BINDINGS, ADAPTER_LIST
 } Kind;
 
 typedef struct Object {
@@ -188,6 +188,13 @@ static void release_context(Context *ctx) {
     free(ctx);
 }
 
+typedef struct { size_t count; WGPUAdapter *items; } Adapters;
+static void release_adapters(Adapters *adapters) {
+    for (size_t i = 0; i < adapters->count; ++i)
+        if (adapters->items[i]) p.AdapterRelease(adapters->items[i]);
+    free(adapters->items);
+    free(adapters);
+}
 static void release_bindings(void *raw);
 static void release_raw(Kind kind, void *raw) {
     if (!raw) return;
@@ -211,6 +218,7 @@ static void release_raw(Kind kind, void *raw) {
     case COMMANDS: p.CommandBufferRelease(raw); break;
     case SURFACE: p.SurfaceRelease(raw); break;
     case BINDINGS: release_bindings(raw); break;
+    case ADAPTER_LIST: release_adapters(raw); break;
     }
 }
 
@@ -409,7 +417,7 @@ typedef struct {
     Counter refs, status;
     Object *owner, *result;
     char error[ERROR_SIZE];
-    int32_t power, fallback;
+    int32_t power, fallback, enumerate;
     uint32_t required;
     uint64_t max_buffer;
 } Job;
@@ -468,6 +476,39 @@ static void opened(WGPURequestDeviceStatus status, WGPUDevice dev, WGPUStringVie
     p.DeviceGetLimits(dev, &ctx->limits);
     job->result = wrap(ctx, DEVICE, dev);
     if (!job->result) snprintf(job->error, ERROR_SIZE, "%s", last_error);
+}
+
+static void enumerate_adapters(Job *job) {
+    Object *instance = job->owner;
+    Adapters *list = calloc(1, sizeof *list);
+    if (!list) { strcpy(job->error, "out of memory enumerating adapters"); return; }
+    size_t count = p.InstanceEnumerateAdapters(instance->raw, NULL, NULL);
+    if (count) {
+        // This provider uses the standard count-then-fill ABI. Keep some
+        // spare slots in case a second GPU comes online between queries.
+        if (count > SIZE_MAX / sizeof(WGPUAdapter) - 64 ||
+            !(list->items = calloc(count + 64, sizeof(WGPUAdapter)))) {
+            release_adapters(list);
+            strcpy(job->error, "out of memory allocating adapter list");
+            return;
+        }
+        list->count = p.InstanceEnumerateAdapters(instance->raw, NULL, list->items);
+    }
+    job->result = wrap(NULL, ADAPTER_LIST, list);
+    if (job->result) job->result->parent = retain(instance);
+    else snprintf(job->error, ERROR_SIZE, "%s", last_error);
+}
+size_t cgp_adapter_count(void *list) {
+    return ((Adapters *)cgp_raw(list))->count;
+}
+void *cgp_adapter_take(void *list, size_t index) {
+    Object *owner = list;
+    Adapters *adapters = owner->raw;
+    if (index >= adapters->count || !adapters->items[index]) return fail("invalid adapter index");
+    Object *obj = wrap(NULL, ADAPTER, adapters->items[index]);
+    adapters->items[index] = NULL;
+    if (obj) obj->parent = retain(owner->parent);
+    return obj;
 }
 
 static void choose_adapter(Job *job) {
@@ -544,7 +585,8 @@ static DWORD WINAPI run_request(void *ptr) {
 static void *run_request(void *ptr) {
 #endif
     Job *job = ptr;
-    if (job->owner->kind == INSTANCE) choose_adapter(job);
+    if (job->enumerate) enumerate_adapters(job);
+    else if (job->owner->kind == INSTANCE) choose_adapter(job);
     else open_device(job);
     complete(job, job->result != NULL);
     return 0;
@@ -563,6 +605,12 @@ static void *start_request(Job *job) {
     cgp_close_job(job);
     cgp_close_job(job);
     return fail("could not start GPU request thread");
+}
+void *cgp_enumerate(void *instance) {
+    Job *job = new_job(instance);
+    if (!job) return NULL;
+    job->enumerate = 1;
+    return start_request(job);
 }
 void *cgp_request_adapter(void *instance, int32_t power, int32_t fallback) {
     Job *job = new_job(instance);
