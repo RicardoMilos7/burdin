@@ -32,3 +32,6 @@ CARROT_FONTS_REQUIRE_NATIVE=1 carrot run tests/s3_fonts/vectors
 The test fonts are not bundled in applications. Reproduce the TrueType subsets and original CFF fixture with
 `python3 tests/s3_fonts/vectors/generate.py /path/to/noto` and FontTools 4.61. See
 [the fixture notice](../../tests/s3_fonts/vectors/LICENSE-NOTO.txt) for the exact font versions and license.
+
+For a warm-cache CPU microbenchmark run `carrot run --release packages/fonts/benchmarks/cache.ct`. It compares
+the same positioned line with and without a per-font `GlyphCache`; it does not measure text layout or GPU uploads.

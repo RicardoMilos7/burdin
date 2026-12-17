@@ -54,3 +54,25 @@ To select an exact face, use `Font.open(path, size)` or `Font.from_bytes(data, s
 `Result<Font, FontError>` rather than silently selecting a different face. A font loaded from bytes owns
 its own copy. A nominal character lookup with `font.has_glyph(ch)` can help select a face covering a script.
 Do not assume that each Unicode character produces exactly one glyph: a ligature may represent several.
+
+## Reuse coverage between frames
+
+When text stays visible, rasterizing each glyph again is unnecessary. A `GlyphCache` owns its font so ids
+cannot accidentally reuse masks from a previous font size. Its capacity counts glyphs, not bytes.
+
+```carrot
+use fonts.{Font, GlyphCache}
+
+fn main() {
+    let mut cache = GlyphCache.new(Font.system(18.0), 256)
+    let line = cache.font().shape("Hello")
+    for glyph in line.glyphs {
+        let mask = cache.get(glyph.id)
+        println("mask: {mask.width} x {mask.height}")
+    }
+    println("resident bytes: {cache.coverage_bytes()}")
+}
+```
+
+Consume or upload each borrowed mask before the next mutable cache access. Call `cache.clear()` to release
+its masks, or replace the cache when the font or scale changes.

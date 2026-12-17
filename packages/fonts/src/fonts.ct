@@ -5,6 +5,7 @@ priv use unicode
 
 priv use bitmap.{mono_bitmap, mono_glyph}
 priv use face.Face
+use cache.GlyphCache
 
 /// Errors opening explicit font data. System discovery instead falls back to the embedded face.
 ///

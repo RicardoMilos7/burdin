@@ -17,3 +17,7 @@ and [coordinate conventions](../../spec/fonts.md).
 | `font.has_glyph(ch: char): bool` | Nominal coverage for one Unicode scalar |
 
 For runtime library locations and the test command see the [package README](../../packages/fonts/README.md).
+
+`GlyphCache.new(font, capacity)` owns a face and a bounded LRU coverage cache. Shape with `cache.font().shape(text)`,
+then retrieve a borrowed bitmap with `cache.get(id)`. Inspect `len()` and `coverage_bytes()` or release cached
+bitmaps with `clear()`.

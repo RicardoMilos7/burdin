@@ -1,0 +1,95 @@
+//! An optional per-face coverage cache. The renderer may upload returned bytes into its own GPU atlas.
+
+priv use collections.LruCache
+
+priv use fonts.{Bitmap, Font}
+
+/// A bounded least-recently-used cache tied to one immutable font and pixel size. Hits borrow the exact mask;
+/// neither cloning nor re-rasterization is needed. A different face must use a different cache.
+///
+/// ```
+/// use fonts.{Font, GlyphCache}
+/// let mut cache = GlyphCache.new(Font.fallback(16.0), 128)
+/// let run = cache.font().shape("aa")
+/// let width = cache.get(run.glyphs[0].id).width
+/// assert_eq(cache.get(run.glyphs[1].id).width, width)
+/// assert_eq(cache.len(), 1)
+/// ```
+struct GlyphCache {
+    priv face: Font,
+    priv masks: LruCache<u32, Bitmap>,
+}
+
+GlyphCache {
+    /// Keep up to the requested number of masks. The minimum capacity is one.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache}
+    /// let cache = GlyphCache.new(Font.system(16.0), 256)
+    /// assert_eq(cache.len(), 0)
+    /// ```
+    fn new(font: Font, capacity: usize): GlyphCache {
+        let limit: usize = if capacity == 0 { 1 } else { capacity }
+        GlyphCache { face: font, masks: LruCache<u32, Bitmap>.new(limit) }
+    }
+
+    /// The originating font. Use this to measure and shape text before retrieving glyphs.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache}
+    /// let cache = GlyphCache.new(Font.fallback(16.0), 128)
+    /// assert_eq(cache.font().measure("A"), 10.0)
+    /// ```
+    fn font(&self): &Font {
+        &self.face
+    }
+
+    /// The cached mask or a newly rasterized mask on a miss. Returned data borrows the cache.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache}
+    /// let mut cache = GlyphCache.new(Font.fallback(24.0), 2)
+    /// let run = cache.font().shape("A")
+    /// assert_eq(cache.get(run.glyphs[0].id).width, 15)
+    /// ```
+    fn get(&mut self, id: u32): &Bitmap {
+        if !self.masks.contains_key(&id) {
+            let mask = self.face.rasterize(id)
+            let bytes = mask.coverage.len()
+            let _ = self.masks.put_weighted(id, mask, bytes)
+        }
+        self.masks.get(&id).unwrap()
+    }
+
+    /// Number of resident masks, including empty masks for whitespace.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache}
+    /// assert_eq(GlyphCache.new(Font.fallback(16.0), 8).len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.masks.len()
+    }
+
+    /// Resident coverage bytes, not including map or glyph metadata.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache}
+    /// assert_eq(GlyphCache.new(Font.fallback(16.0), 8).coverage_bytes(), 0)
+    /// ```
+    fn coverage_bytes(&self): usize {
+        self.masks.total_weight()
+    }
+
+    /// Drop all cached masks, retaining the font.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache}
+    /// let mut cache = GlyphCache.new(Font.fallback(16.0), 8)
+    /// cache.clear()
+    /// assert_eq(cache.coverage_bytes(), 0)
+    /// ```
+    fn clear(&mut self) {
+        self.masks.clear()
+    }
+}

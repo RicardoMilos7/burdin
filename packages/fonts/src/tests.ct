@@ -1,4 +1,4 @@
-use fonts.{Bitmap, Font}
+use fonts.{Bitmap, Font, GlyphCache}
 
 priv fn total(mask: &Bitmap): usize {
     let mut sum: usize = 0
@@ -61,4 +61,27 @@ test "system discovery returns a usable face and data errors do not silently sel
     assert(Font.from_bytes("this is not a font".as_bytes(), 20.0).is_err())?
     assert(Font.from_bytes("".as_bytes(), 16.0).is_err())?
     assert(Font.from_bytes("".as_bytes(), 0.0).is_err())?
+}
+
+test "glyph cache keeps recently used masks and releases coverage on eviction" {
+    let mut cache = GlyphCache.new(Font.fallback(24.0), 2)
+    let line = cache.font().shape("AB ")
+    let a = line.glyphs[0].id
+    let b = line.glyphs[1].id
+    let space = line.glyphs[2].id
+    assert_eq(cache.get(a).coverage.len(), 435)?
+    assert_eq(cache.get(space).coverage.len(), 0)?
+    assert_eq(cache.get(a).coverage.len(), 435)?
+    assert_eq(cache.coverage_bytes(), 435)?
+    assert_eq(cache.get(b).coverage.len(), 435)?
+    assert_eq(cache.len(), 2)?
+    assert_eq(cache.coverage_bytes(), 870)?
+    cache.clear()
+    assert_eq(cache.len(), 0)?
+    assert_eq(cache.coverage_bytes(), 0)?
+    let mut one = GlyphCache.new(Font.fallback(24.0), 0)
+    assert_eq(one.get(a).width, 15)?
+    assert_eq(one.get(space).width, 0)?
+    assert_eq(one.len(), 1)?
+    assert_eq(one.coverage_bytes(), 0)?
 }

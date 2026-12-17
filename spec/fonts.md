@@ -48,3 +48,10 @@ pixel modes, invalid ids and empty glyphs produce empty masks. The bridge limits
 ligatures and accent normalization, Arabic lam-alef and RTL cluster order, Indic conjuncts and reordering, and
 TrueType and CFF coverage. It also checks a deterministic embedded face on every platform. Set
 `CARROT_FONTS_REQUIRE_NATIVE=1` to fail when the two optional runtime libraries are missing.
+
+## FONT5. Coverage cache
+
+`GlyphCache.new(font, capacity)` owns exactly one immutable face and caches rasterized glyphs by id in a bounded
+`collections.LruCache`. At least one entry is retained. A hit returns a reference, avoiding both rasterization and
+a coverage copy. Misses evict least-recently-used entries as required. Empty masks count as entries but contribute
+zero coverage bytes. `clear()` releases all masks, retaining the face and its reusable native buffers.

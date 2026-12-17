@@ -1,0 +1,40 @@
+// Cost of issuing the same line's grayscale masks, without layout, shaping or GPU uploads.
+use std.time.Instant
+
+use fonts.{Font, GlyphCache}
+
+priv fn measure(font: Font) {
+    let native = font.is_native()
+    let line = font.shape("Save changes   Cancel   Close")
+    let mut cache = GlyphCache.new(font, 128)
+    for glyph in line.glyphs {
+        let _ = cache.get(glyph.id)
+    }
+    let count = line.glyphs.len() * 1000
+    for _ in 0..5 {
+        let start = Instant.now()
+        let mut direct: usize = 0
+        for _ in 0..1000 {
+            for glyph in line.glyphs {
+                let mask = cache.font().rasterize(glyph.id)
+                direct += mask.coverage.len()
+            }
+        }
+        let direct_us = start.elapsed().as_micros()
+        let cached_start = Instant.now()
+        let mut cached: usize = 0
+        for _ in 0..1000 {
+            for glyph in line.glyphs {
+                cached += cache.get(glyph.id).coverage.len()
+            }
+        }
+        let cached_us = cached_start.elapsed().as_micros()
+        assert(direct == cached && direct > 0)
+        println("native={native} masks={count} direct_us={direct_us} warm_us={cached_us} bytes={cached}")
+    }
+}
+
+fn main() {
+    measure(Font.fallback(18.0))
+    measure(Font.system(18.0))
+}
