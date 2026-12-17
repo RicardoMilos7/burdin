@@ -1,5 +1,5 @@
 priv use retained.Tree
-priv use tree.{Element, column, scroll, text, wrap}
+priv use tree.{Element, Track, column, grid, scroll, stack, text, wrap}
 
 priv fn chips(): Element<i32> {
     wrap([
@@ -41,6 +41,17 @@ test "wrapping inside a column scrolls vertically instead of expanding the horiz
     assert_eq(scene.nodes[0].content_width, 176.0)?
     assert(scene.scroll_by(0, 20.0, 0.0))?
     assert_eq(scene.nodes[0].scroll_x, 20.0)?
+}
+
+test "fractional grid cells and overlaid children allocate wrapped height before clipping" {
+    let mut scene = Tree<i32>.new(110.0, 140.0)
+    scene.rebuild(grid([Track.Fraction(1.0), Track.Fraction(1.0)], [chips(), text<i32>("B"), text<i32>("C")]))
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    assert_eq(scene.nodes[6].bounds.y, 48.0)?
+    scene.rebuild(stack([chips()]))
+    assert_eq(scene.nodes[1].bounds.height, 32.0)?
+    scene.rebuild(column([chips().height(16.0), text<i32>("next")]))
+    assert_eq(scene.nodes[5].bounds.y, 16.0)?
 }
 
 test "density and scrolling change placement without remeasuring text" {
