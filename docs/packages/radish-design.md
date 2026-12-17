@@ -1,4 +1,4 @@
-# Desktop UI design
+# Radish desktop UI design
 
 This is the design for [#271](https://github.com/RicardoMilos7/carrot/issues/271).
 It specifies the framework's intended contracts, not a list of supported features.
@@ -62,11 +62,11 @@ The native wrapper follows the official package policy: pin the ABI and audit
 the native boundary; don't download or execute arbitrary project code to
 select the software path. [wgpu-native](https://github.com/gfx-rs/wgpu-native)
 is MIT OR Apache-2.0. Any text backend or data distribution must carry the
-notices for the exact versions shipped. The windowless software renderer does not require SDL3 or wgpu-native; a
-desktop software window still uses its native host. Keep provider libraries
-outside the software-only executable. Track the release binary size and warm and cold
-startup of the smallest counter separately for software and GPU before setting
-a regression threshold.
+notices for the exact versions shipped. The windowless software renderer requires
+neither SDL3 nor wgpu-native. A desktop software window still uses its native
+host. Keep provider libraries outside the software-only executable.
+See [first-frame budgets and measurement instructions](../../spec/ui-platform.md#budgets-and-checks)
+and the [release checklist](radish-release-checklist.md) for what to verify on each target.
 
 ## Verification
 
