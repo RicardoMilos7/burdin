@@ -35,3 +35,40 @@ independently, so an edge shared in logical space remains shared on fractional s
 
 The package's `core_tests.ct` and runnable declaration examples exercise UI1 and
 UI2 via `carrot test packages/ui`.
+
+## UI3. Identity and lifecycle
+
+A mounted view is a flat `Tree<M>`. Its root has index zero and is its own parent.
+`Node.end` is exclusive; to visit direct children of `i`, start at `i + 1`,
+then advance by `nodes[child].end` until reaching `nodes[i].end`. `Node.id` is a
+stable token, not an array index. Zero represents no focused/captured/hovered node.
+
+A keyed child matches an old sibling of the same kind and key. Without a key, the
+sibling ordinal and kind must match. Changing a parent identity also replaces its
+children. `try_rebuild` rejects duplicate non-empty sibling keys before touching
+the live arena. `rebuild` treats them as a programmer error. `changes` is the
+lifecycle journal for this commit: mounts, moves and updates are in preorder,
+then removals child-first. Removed elements release their messages and owned state.
+
+`memo(version)` promises that equal versions imply equal inputs **including**
+activation messages. A matching version reuses the whole old span, even if the new
+view provided no children. Changing any input requires a new version. Clean spans
+keep measurement and layout caches; changed intrinsic inputs dirty ancestors.
+Use `carrot bench packages/ui mount_and_reverse_10000_keyed_rows --release` for
+a full mount and reversed-key rebuild, including view construction and layout.
+
+## UI4. Layout
+
+The viewport supplies the root's size. Descendants first measure bottom-up and
+then receive logical rectangles top-down. A row or column accounts for insets and
+gaps before distributing free space by grow weight, or shortages by shrink weight
+times base length. Saturated min/max constraints free their remainder for peers.
+Wrap flows into lines. A grid resolves fixed and auto columns before sharing the
+balance among fractional tracks. A stack overlays children in paint order.
+`.at(x, y)` removes a child from normal flow and positions it relative to the
+parent's content box. `.mirrored()` reflects child x coordinates locally.
+
+`scroll(child)` measures beyond the viewport, clips its content and retains
+bounded offsets by ID. `resize` and `set_scale` do not require a new view.
+`Tree.measured`, `Tree.arranged` and `Tree.memo_hits` expose actual work for
+regression tests. Geometry tests use the deterministic embedded font.

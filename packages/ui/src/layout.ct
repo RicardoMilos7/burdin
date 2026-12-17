@@ -1,0 +1,445 @@
+priv use fonts.Font
+
+priv use retained.{Node, Tree}
+//! Two-pass logical layout. A clean subtree with unchanged constraints and
+//! clipping can be skipped entirely, including the descendant arrangement.
+priv use tree.{Align, Element, Justify, Kind, Limits, Rect, Track}
+
+priv fn clamp(value: f64, low: f64, high: f64): f64 {
+    value.max(low).min(high)
+}
+
+priv fn equal(a: Rect, b: Rect): bool {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+priv fn cross_offset(align: Align, room: f64): f64 {
+    match align {
+        Align.Center => room / 2.0,
+        Align.End => room,
+        _ => 0.0,
+    }
+}
+
+priv fn spacing(justify: Justify, count: usize, room: f64): (f64, f64) {
+    if count == 0 || room <= 0.0 {
+        return (0.0, 0.0)
+    }
+    let n = count as f64
+    match justify {
+        Justify.Start => (0.0, 0.0),
+        Justify.Center => (room / 2.0, 0.0),
+        Justify.End => (room, 0.0),
+        Justify.SpaceBetween => (0.0, room / (n - 1.0).max(1.0)),
+        Justify.SpaceAround => (room / (2.0 * n), room / n),
+        Justify.SpaceEvenly => (room / (n + 1.0), room / (n + 1.0)),
+    }
+}
+
+priv fn leaf_size<M>(element: &Element<M>): (f64, f64) {
+    let font = if element.style.font_size > 0.0 { element.style.font_size } else { 16.0 }
+    let face = Font.fallback(font)
+    let width = face.measure(element.label.as_str())
+    let height = face.line_height().ceil()
+    match element.kind {
+        Kind.Text | Kind.RichText => (width, height),
+        Kind.Button | Kind.IconButton | Kind.Tabs | Kind.Menu => (width + 24.0, height + 12.0),
+        Kind.Checkbox | Kind.Toggle | Kind.Radio => (width + 32.0, height + 8.0),
+        Kind.Slider | Kind.Progress => (120.0, height + 4.0),
+        Kind.Input | Kind.ComboBox => (160.0, height + 12.0),
+        Kind.TextArea => (240.0, height * 4.0 + 12.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+priv fn natural<M>(nodes: &List<Node<M>>, index: usize): (f64, f64) {
+    let item = &nodes[index].element
+    let kind = item.kind
+    let pad = 2.0 * item.inset
+    let (initial_w, initial_h) = leaf_size(item)
+    let mut width = initial_w
+    let mut height = initial_h
+    let mut n: usize = 0
+    let mut child = index + 1
+    while child < nodes[index].end {
+        let c = &nodes[child]
+        if c.element.position.is_none() {
+            let gap = if n > 0 { item.gap } else { 0.0 }
+            if kind == Kind.Row || kind == Kind.Wrap || kind == Kind.Split {
+                width += gap + c.natural_width
+                height = height.max(c.natural_height)
+            } else if kind == Kind.Column || kind == Kind.ListView || kind == Kind.TreeView || kind == Kind.Table {
+                height += gap + c.natural_height
+                width = width.max(c.natural_width)
+            } else {
+                height = height.max(c.natural_height)
+                width = width.max(c.natural_width)
+            }
+            n += 1
+        }
+        child = c.end
+    }
+    if kind == Kind.Grid && !item.tracks.is_empty() {
+        let (cols, rows) = grid_tracks(nodes, index, -1.0)
+        width = extent(&cols, item.gap)
+        height = extent(&rows, item.gap)
+    }
+    let mut w = width + pad
+    let mut h = height + pad
+    if item.preferred_width >= 0.0 {
+        w = item.preferred_width
+    }
+    if item.preferred_height >= 0.0 {
+        h = item.preferred_height
+    }
+    let limits = item.limits
+    (clamp(w, limits.min_width, limits.max_width), clamp(h, limits.min_height, limits.max_height))
+}
+
+priv fn extent(values: &List<f64>, gap: f64): f64 {
+    let mut total = 0.0
+    for i in 0..values.len() {
+        if i > 0 {
+            total += gap
+        }
+        total += values[i]
+    }
+    total
+}
+
+priv fn grid_tracks<M>(nodes: &List<Node<M>>, index: usize, width: f64): (List<f64>, List<f64>) {
+    let item = &nodes[index].element
+    let n = item.tracks.len()
+    let mut cols = List<f64>.with_capacity(n)
+    let mut rows = List<f64>.new()
+    let mut weight = 0.0
+    for k in 0..n {
+        match item.tracks[k] {
+            Track.Fixed(value) => cols.push(value.max(0.0)),
+            Track.Fraction(value) => {
+                weight += value.max(0.0)
+                cols.push(0.0)
+            }
+            Track.Auto => cols.push(0.0),
+        }
+    }
+    let mut child = index + 1
+    let mut seq: usize = 0
+    while child < nodes[index].end {
+        let c = &nodes[child]
+        if c.element.position.is_none() {
+            let column = seq % n
+            if column == 0 {
+                rows.push(0.0)
+            }
+            let row = seq / n
+            rows[row] = rows[row].max(c.natural_height)
+            let auto = match item.tracks[column] {
+                Track.Auto => true,
+                Track.Fraction(_) => width < 0.0,
+                _ => false,
+            }
+            if auto {
+                cols[column] = cols[column].max(c.natural_width)
+            }
+            seq += 1
+        }
+        child = c.end
+    }
+    if width >= 0.0 && weight > 0.0 {
+        let unit = (width - extent(&cols, item.gap)).max(0.0) / weight
+        for k in 0..n {
+            if let Track.Fraction(value) = item.tracks[k] {
+                cols[k] = unit * value.max(0.0)
+            }
+        }
+    }
+    (cols, rows)
+}
+
+priv fn main_limit(limits: Limits, horizontal: bool): (f64, f64) {
+    if horizontal {
+        (limits.min_width, limits.max_width)
+    } else {
+        (limits.min_height, limits.max_height)
+    }
+}
+
+// Water-fill the unconstrained children. Freeze siblings at their limits and
+// redistribute their unused share rather than leaving a gap or an overflow.
+priv fn distribute<M>(
+    nodes: &List<Node<M>>,
+    indices: &List<usize>,
+    sizes: &mut List<f64>,
+    horizontal: bool,
+    space: f64,
+): f64 {
+    let mut remaining = space - extent(&*sizes, 0.0)
+    let growing = remaining > 0.0
+    let mut passes = sizes.len()
+    while passes > 0 && remaining.abs() > 0.000001 {
+        let mut weight = 0.0
+        for k in 0..indices.len() {
+            let item = &nodes[indices[k]].element
+            let (low, high) = main_limit(item.limits, horizontal)
+            if growing && sizes[k] < high {
+                weight += item.flex_grow
+            }
+            if !growing && sizes[k] > low {
+                weight += item.flex_shrink * sizes[k]
+            }
+        }
+        if weight <= 0.0 {
+            break
+        }
+        let mut used = 0.0
+        for k in 0..indices.len() {
+            let item = &nodes[indices[k]].element
+            let (low, high) = main_limit(item.limits, horizontal)
+            let mut factor = 0.0
+            if growing && sizes[k] < high {
+                factor = item.flex_grow
+            }
+            if !growing && sizes[k] > low {
+                factor = item.flex_shrink * sizes[k]
+            }
+            let size = clamp(sizes[k] + remaining * factor / weight, low, high)
+            used += size - sizes[k]
+            sizes[k] = size
+        }
+        remaining -= used
+        passes -= 1
+    }
+    remaining
+}
+
+priv fn mirror(rect: Rect, box: Rect, rtl: bool): Rect {
+    if !rtl {
+        return rect
+    }
+    Rect.new(box.x + box.width - (rect.x - box.x) - rect.width, rect.y, rect.width, rect.height)
+}
+
+priv fn flex_line<M>(
+    tree: &mut Tree<M>,
+    parent: usize,
+    indices: &List<usize>,
+    area: Rect,
+    clip: Rect,
+    horizontal: bool,
+) {
+    if indices.is_empty() {
+        return
+    }
+    let gap = tree.nodes[parent].element.gap
+    let align = tree.nodes[parent].element.align_items
+    let justify = tree.nodes[parent].element.justify_items
+    let rtl = tree.nodes[parent].element.rtl
+    let mut sizes = List<f64>.with_capacity(indices.len())
+    for k in 0..indices.len() {
+        let node = &tree.nodes[indices[k]]
+        sizes.push(if horizontal { node.natural_width } else { node.natural_height })
+    }
+    let available = if horizontal { area.width } else { area.height }
+    let space = available - ((indices.len() - 1) as f64) * gap
+    let remainder = distribute(&tree.nodes, indices, &mut sizes, horizontal, space)
+    let (offset, extra) = spacing(justify, indices.len(), remainder)
+    let mut pos = offset
+    for k in 0..indices.len() {
+        let idx = indices[k]
+        let (low, high) = main_limit(tree.nodes[idx].element.limits, !horizontal)
+        let cross = if horizontal { area.height } else { area.width }
+        let basis = if horizontal { tree.nodes[idx].natural_height } else { tree.nodes[idx].natural_width }
+        let desired = if align == Align.Stretch { cross } else { basis.min(cross) }
+        let size = clamp(desired, low, high)
+        let shift = cross_offset(align, cross - size)
+        let rect = if horizontal {
+            Rect.new(area.x + pos, area.y + shift, sizes[k], size)
+        } else {
+            Rect.new(area.x + shift, area.y + pos, size, sizes[k])
+        }
+        place(tree, idx, mirror(rect, area, rtl), clip)
+        pos += sizes[k] + gap + extra
+    }
+}
+
+priv fn flex<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rect, kind: Kind) {
+    let horizontal = kind == Kind.Row || kind == Kind.Split || kind == Kind.Wrap
+    let gap = tree.nodes[parent].element.gap
+    let mut indices = List<usize>.new()
+    let mut child = parent + 1
+    let mut used = 0.0
+    let mut top = area.y
+    let mut height = 0.0
+    while child < tree.nodes[parent].end {
+        if tree.nodes[child].element.position.is_none() {
+            if kind == Kind.Wrap {
+                let w = tree.nodes[child].natural_width
+                if !indices.is_empty() && used + gap + w > area.width {
+                    flex_line(tree, parent, &indices, Rect.new(area.x, top, area.width, height), clip, true)
+                    indices.clear()
+                    top += height + gap
+                    used = 0.0
+                    height = 0.0
+                }
+                if !indices.is_empty() {
+                    used += gap
+                }
+                used += w
+                height = height.max(tree.nodes[child].natural_height)
+            }
+            indices.push(child)
+        }
+        child = tree.nodes[child].end
+    }
+    let last = if kind == Kind.Wrap { Rect.new(area.x, top, area.width, height) } else { area }
+    flex_line(tree, parent, &indices, last, clip, horizontal)
+}
+
+priv fn arrange_grid<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rect) {
+    let (cols, rows) = grid_tracks(&tree.nodes, parent, area.width)
+    let rtl = tree.nodes[parent].element.rtl
+    let gap = tree.nodes[parent].element.gap
+    let mut left = area.x
+    let mut top = area.y
+    let mut child = parent + 1
+    let mut seq: usize = 0
+    while child < tree.nodes[parent].end {
+        if tree.nodes[child].element.position.is_none() {
+            let col = seq % cols.len()
+            let row = seq / cols.len()
+            let limits = tree.nodes[child].element.limits
+            let w = clamp(cols[col], limits.min_width, limits.max_width)
+            let h = clamp(rows[row], limits.min_height, limits.max_height)
+            let cell = Rect.new(left, top, w, h)
+            place(tree, child, mirror(cell, area, rtl), clip)
+            left += cols[col] + gap
+            if col + 1 == cols.len() {
+                top += rows[row] + gap
+                left = area.x
+            }
+            seq += 1
+        }
+        child = tree.nodes[child].end
+    }
+}
+
+priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Rect) {
+    let rect = requested.snap(tree.scale)
+    let clip = rect.intersection(ancestor)
+    if !tree.nodes[index].layout_dirty && equal(tree.nodes[index].bounds, rect) && equal(tree.nodes[index].clip, clip) {
+        return
+    }
+    tree.arranged += 1
+    tree.nodes[index].bounds = rect
+    tree.nodes[index].clip = clip
+    tree.nodes[index].layout_dirty = false
+    let end = tree.nodes[index].end
+    if end == index + 1 {
+        return
+    }
+    let kind = tree.nodes[index].element.kind
+    let inset = tree.nodes[index].element.inset
+    let align = tree.nodes[index].element.align_items
+    let rtl = tree.nodes[index].element.rtl
+    let area = Rect.new(rect.x + inset, rect.y + inset, rect.width - 2.0 * inset, rect.height - 2.0 * inset)
+    let child_clip = area.intersection(clip)
+    let flow =
+        kind == Kind.Column
+        || kind == Kind.Row
+        || kind == Kind.Wrap
+        || kind == Kind.Split
+        || kind == Kind.ListView
+        || kind == Kind.TreeView
+        || kind == Kind.Table
+    let grid = kind == Kind.Grid && !tree.nodes[index].element.tracks.is_empty()
+    if flow {
+        flex(tree, index, area, child_clip, kind)
+    } else if grid {
+        arrange_grid(tree, index, area, child_clip)
+    }
+    let mut child = index + 1
+    while child < end {
+        let width = tree.nodes[child].natural_width
+        let height = tree.nodes[child].natural_height
+        if let Option.Some((x, y)) = tree.nodes[child].element.position {
+            let bounds = Rect.new(area.x + x, area.y + y, width, height)
+            place(tree, child, mirror(bounds, area, rtl), child_clip)
+        } else if kind == Kind.Scroll {
+            let w = width.max(area.width)
+            let h = height.max(area.height)
+            let sx = clamp(tree.nodes[index].scroll_x, 0.0, w - area.width)
+            let sy = clamp(tree.nodes[index].scroll_y, 0.0, h - area.height)
+            tree.nodes[index].scroll_x = sx
+            tree.nodes[index].scroll_y = sy
+            tree.nodes[index].content_width = w
+            tree.nodes[index].content_height = h
+            let bounds = Rect.new(area.x - sx, area.y - sy, w, h)
+            place(tree, child, bounds, child_clip)
+        } else if !flow && !grid {
+            let limits = tree.nodes[child].element.limits
+            let w = if align == Align.Stretch { area.width } else { area.width.min(width) }
+            let h = if align == Align.Stretch { area.height } else { area.height.min(height) }
+            let cw = clamp(w, limits.min_width, limits.max_width)
+            let ch = clamp(h, limits.min_height, limits.max_height)
+            let x = area.x + cross_offset(align, area.width - cw)
+            let y = area.y + cross_offset(align, area.height - ch)
+            place(tree, child, mirror(Rect.new(x, y, cw, ch), area, rtl), child_clip)
+        }
+        child = tree.nodes[child].end
+    }
+}
+
+Tree<M> {
+    /// Re-layout after a viewport resize without rebuilding application state.
+    fn resize(&mut self, width: f64, height: f64) {
+        let w = width.max(0.0)
+        let h = height.max(0.0)
+        if self.width != w || self.height != h {
+            self.width = w
+            self.height = h
+            self.dirty = true
+            self.layout()
+        }
+    }
+
+    /// Set device pixels per logical pixel. Ignore zero and non-finite scales.
+    fn set_scale(&mut self, scale: f64) {
+        if scale > 0.0 && scale.is_finite() && self.scale != scale {
+            self.scale = scale
+            for i in 0..self.nodes.len() {
+                self.nodes[i].layout_dirty = true
+            }
+            self.dirty = true
+            self.layout()
+        }
+    }
+
+    /// Recompute only invalidated measurements, then place children within the viewport.
+    fn layout(&mut self) {
+        self.measured = 0
+        self.arranged = 0
+        let mut i = self.nodes.len()
+        if i == 0 {
+            return
+        }
+        while i > 0 {
+            i -= 1
+            if self.nodes[i].layout_dirty {
+                let (w, h) = natural(&self.nodes, i)
+                self.nodes[i].natural_width = w
+                self.nodes[i].natural_height = h
+                self.measured += 1
+            }
+        }
+        let limits = self.nodes[0].element.limits
+        let rect = Rect.new(
+            0.0,
+            0.0,
+            clamp(self.width, limits.min_width, limits.max_width),
+            clamp(self.height, limits.min_height, limits.max_height),
+        )
+        let viewport = Rect.new(0.0, 0.0, self.width, self.height)
+        place(self, 0, rect, viewport)
+    }
+}

@@ -1,9 +1,11 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
+use events.{Input, Key, Modifiers}
 use inspect_stats.{FrameSample, FrameStats}
 use inspect_theme.{ThemeFile, ThemeFileError, parse_theme}
 use render_cpu.{RendererStats, Software}
 use render_list.{DisplayList, Quad, Scissor}
 use render_style.{Style, Theme}
+use retained.{Change, Node, Phase, Tree}
 use tree.{
     Action,
     Align,

@@ -1,0 +1,50 @@
+//! Input values are independent of any desktop, device or native event loop.
+
+/// Logical keys shared by the headless driver and the platform adapter.
+enum Key : Copy, Clone, Eq, Debug {
+    Tab,
+    Enter,
+    Space,
+    Escape,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Backspace,
+    Delete,
+    PageUp,
+    PageDown,
+    Letter(char),
+    Other,
+}
+
+/// Modifier state at the time of a key event.
+struct Modifiers : Copy, Clone, Eq, Debug {
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    meta: bool,
+}
+
+Modifiers {
+    /// An unmodified input event.
+    fn none(): Modifiers {
+        Modifiers { shift: false, ctrl: false, alt: false, meta: false }
+    }
+}
+
+/// Positions and scroll deltas are in logical pixels; text is committed separately
+/// from physical key presses and transient composition.
+enum Input : Clone, Debug {
+    Move(f64, f64),
+    Down(f64, f64),
+    Up(f64, f64),
+    Scroll(f64, f64, f64, f64),
+    KeyDown(Key, Modifiers),
+    KeyUp(Key, Modifiers),
+    Text(String),
+    Preedit(String),
+    Blur,
+}
