@@ -70,6 +70,8 @@ test "navigation bounds history without recycling IDs or accepting old visits" {
     assert_eq(none.state.as_str(), "second")?
 }
 
+priv use graphics.Rgba
+
 priv use app.{App, Effect}
 priv use driver.Driver
 priv use editor_widget.text_input
@@ -109,12 +111,13 @@ Form : App<ScreenMessage<Action>> {
     fn view(&self): Element<ScreenMessage<Action>> {
         let place = self.nav.state.route
         let title = "Screen {place}"
+        let surface: u32 = if place == 1 { 0xfcefefff } else { 0xe8fbf6ff }
         let page = column([
             text<Action>(title.as_str()).key("title"),
             text_input<Action>(self.nav.state.text.as_str()).key("draft").named("Local text").on_input(Action.Edit),
             button("Open").on_press(Action.Push).key("open"),
             button("Replace").on_press(Action.Replace).key("replace"),
-        ]).key("page")
+        ]).key("page").background(surface)
         self.nav.view(page, Action.Back)
     }
 
@@ -327,4 +330,25 @@ test "navigation scopes isolate equal routes, local keys and timer names across 
     let root = d.program.model.left.reset(0)
     assert_eq(root.namespace, 10)?
     assert(root.value > replacement.value)?
+}
+
+test "navigation changes active pixels and releases stale capture even over an identical control" {
+    let mut d = fixture()
+    let old = d.find_key("open").unwrap()
+    let (x, y) = d.point(old).unwrap()
+    assert_eq(d.screenshot().unwrap().get_pixel(280, 170).unwrap(), Rgba.rgb(252, 239, 239))?
+    let _ = d.input(Input.Down(x, y))
+    assert_eq(d.program.tree.capture_id, old)?
+    // Navigate between the press and release, as a delayed command might.
+    let next = d.program.model.nav.tag(Action.Push)
+    d.program.send(next)
+    let _ = d.program.frame()
+    assert_eq(d.program.tree.capture_id, 0)?
+    let active = d.program.model.nav.id()
+    assert_eq(d.screenshot().unwrap().get_pixel(280, 170).unwrap(), Rgba.rgb(232, 251, 246))?
+    let _ = d.input(Input.Up(x, y))
+    assert_eq(d.program.model.nav.id(), active)?
+    assert_eq(d.program.model.nav.history_len(), 1)?
+    let _ = d.press(Key.Left, alt())
+    assert_eq(d.screenshot().unwrap().get_pixel(280, 170).unwrap(), Rgba.rgb(252, 239, 239))?
 }
