@@ -25,11 +25,22 @@ impl Codegen<'_, '_> {
         let mut done: Vec<bool> =
             (0..program.functions.len()).map(|i| reach.functions[i] && plan.owner[i] == Some(unit)).collect();
         loop {
-            while let Some((kind, ty, value)) = self.pending_glue.pop() {
-                match kind {
-                    Glue::Drop => self.drop_glue_body(value, &ty)?,
-                    Glue::Clone => self.clone_glue_body(value, &ty)?,
-                    Glue::Hash => self.hash_glue_body(value, &ty)?,
+            loop {
+                let mut any = false;
+                while let Some((kind, ty, value)) = self.pending_glue.pop() {
+                    match kind {
+                        Glue::Drop => self.drop_glue_body(value, &ty)?,
+                        Glue::Clone => self.clone_glue_body(value, &ty)?,
+                        Glue::Hash => self.hash_glue_body(value, &ty)?,
+                    }
+                    any = true;
+                }
+                while let Some((ty, paths, value)) = self.pending_flagged_drops.pop() {
+                    self.flagged_drop_body(value, &ty, &paths)?;
+                    any = true;
+                }
+                if !any {
+                    break;
                 }
             }
             let mut progress = false;
@@ -55,7 +66,7 @@ impl Codegen<'_, '_> {
                 self.compiled.push(i);
                 self.function(self.functions[i], f)?;
             }
-            if !progress && self.pending_glue.is_empty() {
+            if !progress && self.pending_glue.is_empty() && self.pending_flagged_drops.is_empty() {
                 break;
             }
         }

@@ -58,6 +58,49 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         f
     }
 
+    /// The outlined drop of a value whose flags are passed in: one function per type and sorted relative flag paths.
+    /// Each parameter after the value pointer is one `i1` flag, in the order of `paths`.
+    pub(super) fn flagged_drop_glue(&mut self, ty: &Ty, paths: &[Vec<usize>]) -> FunctionValue<'ctx> {
+        let key = format!("{}|{:?}", self.glue_key(true, ty), paths);
+        if let Some(&f) = self.flagged_drops.get(&key) {
+            return f;
+        }
+        let void = self.cx.void_type();
+        let ptr = self.cx.ptr_type(AddressSpace::default());
+        let mut params: Vec<inkwell::types::BasicMetadataTypeEnum<'ctx>> = Vec::with_capacity(paths.len() + 1);
+        params.push(ptr.into());
+        for _ in paths {
+            params.push(self.cx.bool_type().into());
+        }
+        let name = format!("carrot.drop.flagged.{}", self.flagged_drops.len());
+        let f = self.module.add_function(&name, void.fn_type(&params, false), Some(Linkage::Internal));
+        self.flagged_drops.insert(key, f);
+        self.pending_flagged_drops.push((ty.clone(), paths.to_vec(), f));
+        f
+    }
+
+    pub(super) fn flagged_drop_body(
+        &mut self,
+        value: FunctionValue<'ctx>,
+        ty: &Ty,
+        paths: &[Vec<usize>],
+    ) -> GenResult<()> {
+        self.start_glue(value)?;
+        let ptr = value.get_nth_param(0).expect("a flagged drop takes a value pointer").into_pointer_value();
+        let params: Vec<(Vec<usize>, IntValue<'ctx>)> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let flag =
+                    value.get_nth_param(i as u32 + 1).expect("a flagged drop takes one flag per path").into_int_value();
+                (path.clone(), flag)
+            })
+            .collect();
+        self.drop_at_flags(&params, &[], ty, ptr)?;
+        self.finish_glue()?;
+        Ok(())
+    }
+
     /// The identity of a type's drop glue: a user `Drop` method belongs to one type, and a type without one drops
     /// exactly what its (recursively keyed) fields drop, so identical shapes share their glue (issue #426).
     /// [`Codegen::drop_key`] (`for_drop`) or [`Codegen::structural_key`], made once per type.
@@ -293,11 +336,30 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.drop_value_inner(addr, ty, true)
     }
 
-    /// `drop_value` with the enum case chosen by `outline_enums`: call sites outline an enum drop to its shared
-    /// glue function (issue #1415 — inlining the per-variant switch at every drop site made wide enums'
-    /// functions grow with sites × variants), while the glue body itself (`outline_enums == false`) expands the
-    /// fields. Nested drops below the top value always outline, so a glue body stays flat.
-    fn drop_value_inner(&mut self, addr: PointerValue<'ctx>, ty: &Ty, outline_enums: bool) -> GenResult<()> {
+    /// Drops a value nested in a glue body: an enum still goes through its own shared glue (so a wide enum's
+    /// switch stays out of every enclosing drop body, issue #1415), while every other type expands in place, so
+    /// structurally equal structs keep sharing one drop-glue function (issue #426).
+    fn drop_nested_value(&mut self, addr: PointerValue<'ctx>, ty: &Ty) -> GenResult<()> {
+        if !self.needs_drop(ty) {
+            return Ok(());
+        }
+        if matches!(ty, Ty::Enum(_)) {
+            let glue = self.drop_glue(ty);
+            return self.builder.build_call(glue, &[addr.into()], "").map_err(llvm_err).map(|_| ());
+        }
+        self.drop_value_inner(addr, ty, false)
+    }
+
+    /// `drop_value` with the top-level case chosen by `outline`: call sites outline a struct, tuple, enum, array,
+    /// list, or map drop to its shared glue function (issue #1415 — inlining the per-variant switch at every drop
+    /// site made wide enums' functions grow with sites × variants, and the same applies to lists, maps, and
+    /// aggregate fields with drop glue), while a glue body (`outline == false`) expands the value. Nested enums
+    /// still outline through [`Self::drop_nested_value`], so a glue body stays flat and a drop site is one call.
+    fn drop_value_inner(&mut self, addr: PointerValue<'ctx>, ty: &Ty, outline: bool) -> GenResult<()> {
+        if outline && self.needs_drop(ty) && matches!(ty, Ty::Struct(_) | Ty::Tuple(_) | Ty::Enum(_) | Ty::Array(..)) {
+            let glue = self.drop_glue(ty);
+            return self.builder.build_call(glue, &[addr.into()], "").map_err(llvm_err).map(|_| ());
+        }
         let ptr_ty = self.cx.ptr_type(AddressSpace::default());
         match ty {
             Ty::Struct(_) if self.map_info(ty).is_some() => {
@@ -396,7 +458,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                         continue;
                     }
                     let f = self.builder.build_struct_gep(st, addr, i as u32, "").map_err(llvm_err)?;
-                    self.drop_value(f, fty)?;
+                    self.drop_nested_value(f, fty)?;
                 }
                 Ok(())
             }
@@ -408,18 +470,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                         continue;
                     }
                     let f = self.builder.build_struct_gep(st, addr, i as u32, "").map_err(llvm_err)?;
-                    self.drop_value(f, fty)?;
+                    self.drop_nested_value(f, fty)?;
                 }
                 Ok(())
             }
             Ty::Enum(a) => {
                 let id = a.id;
-                if outline_enums && self.needs_drop(ty) {
-                    // One outlined glue function per enum shape (its body also runs a `Drop` method, if any, in
-                    // the same order), instead of a fresh per-variant switch at this drop site.
-                    let glue = self.drop_glue(ty);
-                    return self.builder.build_call(glue, &[addr.into()], "").map_err(llvm_err).map(|_| ());
-                }
                 if let Some(m) = self.program.enums[id].drop_method {
                     self.builder.build_call(self.functions[m.0], &[addr.into()], "").map_err(llvm_err)?;
                 }
@@ -450,7 +506,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 // SAFETY (LLVM): i < n. The first index walks the array value from the pointer; the second
                 // selects the element.
                 let p = unsafe { self.builder.build_in_bounds_gep(array_t, addr, &[zero, i], "") }.map_err(llvm_err)?;
-                self.drop_value(p, &elem)?;
+                self.drop_nested_value(p, &elem)?;
                 let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
                 self.builder.build_store(index, next).map_err(llvm_err)?;
                 self.builder.build_unconditional_branch(header).map_err(llvm_err)?;

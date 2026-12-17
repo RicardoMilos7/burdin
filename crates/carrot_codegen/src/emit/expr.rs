@@ -328,6 +328,76 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     Some(v) => self.expr_mode(v, Mode::Move)?,
                     None => None,
                 };
+                let has_temps = self.temps.iter().any(|frame| !frame.is_empty());
+                if !has_temps {
+                    let scopes: Vec<Vec<tir::LocalId>> = self.scopes.clone();
+                    let ret = self.ret;
+                    let ret_ty = self.llvm_ty(ret);
+                    if let Some(t) = ret_ty {
+                        let slot = match self.return_slot {
+                            Some(slot) => slot,
+                            None => {
+                                let slot = self.entry_builder.build_alloca(t, "ret").map_err(llvm_err)?;
+                                self.return_slot = Some(slot);
+                                slot
+                            }
+                        };
+                        let value = self.need(v, ret);
+                        self.builder.build_store(slot, value).map_err(llvm_err)?;
+                    }
+                    // The cleanup blocks form a chain from the innermost scope outwards: each drops the locals of
+                    // one scope in reverse order and branches to the block for the outer scopes. A return with
+                    // the same outer scopes (and so the same drop sequence) shares those blocks instead of
+                    // repeating the drops at every site.
+                    let terminal = match self.return_cleanup.get(&Vec::new()) {
+                        Some(bb) => *bb,
+                        None => {
+                            let bb = self.new_block("ret.cleanup");
+                            let saved = self.builder.get_insert_block().expect("a return is inside a block");
+                            self.builder.position_at_end(bb);
+                            // A `FnOnce` body owns its capture record; every return path must free it. A
+                            // `Fn`/`FnMut` body destroys it on an early return only when the call consumed the
+                            // value (CL6/CL8).
+                            if let Some(env) = self.return_env {
+                                self.builder.build_call(self.rt.free, &[env.into()], "").map_err(llvm_err)?;
+                            } else if let Some((env, drop, consumed)) = self.return_consume {
+                                self.destroy_if_consumed(env, drop, consumed)?;
+                            }
+                            if let Some(t) = ret_ty {
+                                let slot = self.return_slot.expect("the return value was stored first");
+                                let value = self.builder.build_load(t, slot, "").map_err(llvm_err)?;
+                                self.builder.build_return(Some(&value)).map_err(llvm_err)?;
+                            } else {
+                                self.builder.build_return(None).map_err(llvm_err)?;
+                            }
+                            self.builder.position_at_end(saved);
+                            self.return_cleanup.insert(Vec::new(), bb);
+                            bb
+                        }
+                    };
+                    let mut prefix: Vec<tir::LocalId> = Vec::new();
+                    let mut current = terminal;
+                    for scope in &scopes {
+                        prefix.extend(scope.iter().copied());
+                        if let Some(bb) = self.return_cleanup.get(&prefix) {
+                            current = *bb;
+                            continue;
+                        }
+                        let bb = self.new_block("ret.cleanup");
+                        let saved = self.builder.get_insert_block().expect("a return is inside a block");
+                        self.builder.position_at_end(bb);
+                        for id in scope.iter().rev() {
+                            self.drop_local(*id)?;
+                        }
+                        self.builder.build_unconditional_branch(current).map_err(llvm_err)?;
+                        self.builder.position_at_end(saved);
+                        self.return_cleanup.insert(prefix.clone(), bb);
+                        current = bb;
+                    }
+                    self.builder.build_unconditional_branch(current).map_err(llvm_err)?;
+                    self.continue_dead();
+                    return Ok(None);
+                }
                 self.drop_scopes_above(0)?;
                 self.free_temps_from(0)?;
                 // A `FnOnce` body owns its capture record; every return path must free it. A `Fn`/`FnMut` body

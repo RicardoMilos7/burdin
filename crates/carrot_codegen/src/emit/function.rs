@@ -130,11 +130,22 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // SAFETY: nothing holds the stand-in but the places of functions nothing reaches.
         unsafe { unused.delete() };
         // Drop, clone, and hash glue may declare more glue for the types they contain; generate until there is none left.
-        while let Some((kind, ty, value)) = self.pending_glue.pop() {
-            match kind {
-                Glue::Drop => self.drop_glue_body(value, &ty)?,
-                Glue::Clone => self.clone_glue_body(value, &ty)?,
-                Glue::Hash => self.hash_glue_body(value, &ty)?,
+        loop {
+            let mut progress = false;
+            while let Some((kind, ty, value)) = self.pending_glue.pop() {
+                match kind {
+                    Glue::Drop => self.drop_glue_body(value, &ty)?,
+                    Glue::Clone => self.clone_glue_body(value, &ty)?,
+                    Glue::Hash => self.hash_glue_body(value, &ty)?,
+                }
+                progress = true;
+            }
+            while let Some((ty, paths, value)) = self.pending_flagged_drops.pop() {
+                self.flagged_drop_body(value, &ty, &paths)?;
+                progress = true;
+            }
+            if !progress {
+                break;
             }
         }
 
@@ -259,6 +270,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.function = Some(value);
         self.locals = &f.locals;
         self.ret = &f.ret;
+        self.return_cleanup.clear();
+        self.return_slot = None;
         self.return_env = None;
         self.return_consume = None;
         self.loops.clear();

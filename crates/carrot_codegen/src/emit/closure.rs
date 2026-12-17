@@ -108,6 +108,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.function = Some(value);
         self.locals = &clos.func.locals;
         self.ret = &clos.func.ret;
+        self.return_cleanup.clear();
+        self.return_slot = None;
         self.return_env = None;
         self.return_consume = None;
         self.loops.clear();
