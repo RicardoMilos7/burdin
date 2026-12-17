@@ -232,6 +232,57 @@ dropping onto a second window and cancelling a drag without releasing.
 Test the file manager on each desktop platform separately from synthetic
 SDL event tests.
 
+### Give an external drag a visual cue
+
+Register a separate `Runner.on_drop_preview` mapper to turn
+`DropPreview.Over(x, y)` and `DropPreview.Ended` into application messages.
+`WindowSet.on_drop_preview` also passes the application window key. The
+coordinates are logical pixels in that window. Use them to highlight a
+visible candidate region, not to accept the payload. Preview does not
+change pointer focus, select files, expose their names, or negotiate the
+native cursor. A text drag may produce exactly the same preview as a file
+drag.
+
+Use SDL's default compositor scale policy on Wayland for drag hit testing.
+With the nondefault `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1`, SDL 3.2.28
+scales ordinary pointer and drag positions differently. On a fractionally
+scaled display, the preview can be offset from the pointer. Leave the
+setting unset or set it to `0` when testing the cue. The injected DPI
+test checks Radish's coordinate conversion, not a real compositor.
+
+```carrot
+use radish.DropPreview
+
+fn drag_cue(event: DropPreview): bool {
+    match event {
+        DropPreview.Over(x, y) => x >= 0.0 && y >= 0.0,
+        DropPreview.Ended => false,
+    }
+}
+
+fn main() {
+    assert(drag_cue(DropPreview.Over(3.25, 8.5)))
+    assert(!drag_cue(DropPreview.Ended))
+}
+```
+
+`Ended` clears an active cue when the backend reports drop completion or
+cancellation. Radish also clears it when SDL reports a new drag beginning,
+or when the window is hidden, minimized or torn down. Some backends can
+reject a drag without reporting an end. In that case, the cue can remain
+until a later drag event that ends or resets it, or a window lifecycle
+change. The existing `DesktopAction.Files` message still carries the whole
+batch after the drop. Keep validating that batch in the app and retain an
+ordinary Open button. If SDL only reports completed drops, such as
+Windows' legacy `WM_DROPFILES` fallback, the app still imports files but
+never shows a preview.
+
+Run `carrot run packages/radish/examples/file_picker.ct` and move an
+external drag over the window. The banner reacts when the provider
+reports positions. The path list does not change until a file batch
+arrives. The dummy native fixture injects SDL events; use a real file
+manager to verify the behavior on each desktop.
+
 ## Stage an app with its assets
 
 To try the offline staging tool, build the small greeting app and give it

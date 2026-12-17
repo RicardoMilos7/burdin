@@ -2,6 +2,7 @@
 // callbacks run on the process main thread. The event loop is owned by ui.
 #include "sdl_abi.h"
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,6 +100,7 @@ typedef struct Host {
     NativeMenu *menu, *pending_menu;
     DropBatch *drop;
     DropStage drop_stage;
+    bool drop_preview, preview_hidden, preview_minimized;
 } Host;
 
 static Host *hosts;
@@ -364,7 +366,7 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
         pending = queue_next(out, &event_string);
         return pending ? pending : 1;
     }
-    if (type < UI_EXPOSED || type > UI_DROP_COMPLETE) return 1;
+    if (type < UI_SHOWN_EVENT || type > UI_DROP_POSITION) return 1;
     Host *h = lookup(ev.window.id);
     if (!h) return 1;
     out[0] = ev.window.id;
@@ -376,9 +378,28 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
         h->window = NULL;
         return type;
     }
+    if (type == UI_SHOWN_EVENT || type == UI_HIDDEN_EVENT) {
+        if (!h->drop_preview) return 1;
+        h->preview_hidden = type == UI_HIDDEN_EVENT;
+        // SDL's SHOWN transition clears both flags. A subsequent RESTORED
+        // can be suppressed if SDL has already cleared MINIMIZED.
+        if (!h->preview_hidden) h->preview_minimized = false;
+        return h->preview_hidden ? type : 1;
+    }
+    if (h->drop_preview) {
+        if (type == UI_MINIMIZE) h->preview_minimized = true;
+        if (type == UI_RESTORED || type == UI_MAXIMIZE) h->preview_minimized = false;
+    }
+    if (type == UI_DROP_POSITION) return drop_preview_position(h, &ev, out);
     if (type == UI_DROP_BEGIN || type == UI_DROP_FILE || type == UI_DROP_COMPLETE) {
         uint32_t framed = file_drop_event(h, &ev, out);
-        if (framed != UI_DROP_FILE) return framed;
+        if (framed != UI_DROP_FILE) {
+            // Opted-in consumers get an empty end/reset without affecting
+            // the completed batch delivered in the same pump call.
+            if (framed == 1 && h->drop_preview && type != UI_DROP_FILE &&
+                sdl.GetWindowFromID(h->id) == h->window) return type;
+            return framed;
+        }
     }
     if (type == UI_FOCUS || type == UI_BLUR || type == UI_MOVED ||
         (type >= UI_RESIZED && type <= UI_RESTORED) || type == UI_SCALE) access_window(h);

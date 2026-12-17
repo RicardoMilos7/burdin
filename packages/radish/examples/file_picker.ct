@@ -4,6 +4,7 @@ use radish.{
     App,
     DesktopAction,
     DialogResult,
+    DropPreview,
     Element,
     FileDialog,
     FileFilter,
@@ -15,6 +16,7 @@ use radish.{
     MenuSignal,
     Program,
     Runner,
+    Style,
     button,
     choose_file_filtered,
     choose_folder,
@@ -28,6 +30,7 @@ enum Message : Clone {
     Installed(MenuPlacement),
     Menu(MenuSignal),
     Started,
+    Preview(DropPreview),
     Dropped(List<String>),
     Answer(u32, DialogResult),
 }
@@ -43,6 +46,7 @@ struct Picker {
     request: Option<Request>,
     ticket: u32,
     busy: bool,
+    drag_here: bool,
     status: String,
     dropped: List<String>,
 }
@@ -58,7 +62,17 @@ Picker : App<Message> {
             button("Open folder…").on_press(folder).disabled(self.busy),
         ]).spacing(8.0)
         let status = text<Message>(self.status.as_str()).live_region()
-        let mut sections = List<Element<Message>>.from([actions, status])
+        // This example considers the window a candidate, not a promise
+        // to accept files. A text drag can produce the same preview.
+        let hint = if self.drag_here { "External drag over this window" } else { "Drop files here or use Open file" }
+        let fill: u32 = if self.drag_here { 0xffe2eaff } else { 0xf3eef0ff }
+        let cue = text<Message>(hint)
+            .key("drop-preview")
+            .named("Drop area")
+            .padding(8.0)
+            .height(34.0)
+            .styled(Style.new().background(fill).foreground(0x641f38ff).rounded(8.0))
+        let mut sections = List<Element<Message>>.from([actions, cue, status])
         if !self.dropped.is_empty() {
             let mut paths = List<Element<Message>>.with_capacity(self.dropped.len())
             for i in 0..self.dropped.len() {
@@ -90,12 +104,20 @@ Picker : App<Message> {
                         _ => return,
                     }
                     self.busy = true
+                    self.drag_here = false
                     self.ticket = self.ticket.wrapping_add(1)
                     self.request = Option.Some(request)
                 }
             }
             Message.Started => self.request = Option.None,
+            Message.Preview(preview) => {
+                self.drag_here = match preview {
+                    DropPreview.Over(x, y) => !self.busy && x >= 0.0 && y >= 0.0,
+                    DropPreview.Ended => false,
+                }
+            }
             Message.Dropped(paths) => {
+                self.drag_here = false
                 if !self.busy {
                     let count = paths.len()
                     self.status = if count == 1 {
@@ -146,6 +168,7 @@ fn picker(): Picker {
         request: Option.None,
         ticket: 0,
         busy: false,
+        drag_here: false,
         status: "Choose a file or folder, or drop files. Nothing will be written.".to_string(),
         dropped: List<String>.new(),
     }
@@ -156,11 +179,12 @@ fn main() {
         FileFilter.new("Carrot source", "ct").unwrap(),
         FileFilter.new("Text documents", "txt;md").unwrap(),
     ])
-    let app = Program<Picker, Message>.new(picker(), 540.0, 240.0)
+    let app = Program<Picker, Message>.new(picker(), 540.0, 290.0)
     let mut runner = Runner<Picker, Message>.open(app, "Choose a path").unwrap()
     let placement = runner.program.model.menu.install(runner.desktop()).unwrap()
     runner.program.send(Message.Installed(placement))
     runner.on_service(service)
+    runner.on_drop_preview(|event| Option.Some(Message.Preview(event)))
     while runner.step().unwrap() {
         // The native operation belongs in the shell, not view or update.
         if let Option.Some(request) = runner.program.model.request {
@@ -230,4 +254,20 @@ test "file picker displays the complete dropped batch" {
     assert_eq(model.dropped[0].as_str(), "/tmp/first file")?
     assert_eq(model.dropped[1].as_str(), "/tmp/campaña\nsecond file")?
     assert(service(DesktopAction.Files(List<String>.new())).is_none())?
+}
+
+test "file picker previews an external drag without showing payload paths or affecting imports" {
+    let mut model = picker()
+    model.update(Message.Preview(DropPreview.Over(20.0, 40.0)))
+    assert(model.drag_here && model.dropped.is_empty())?
+    assert(service(DesktopAction.DropText("not files".to_string())).is_none())?
+    model.update(Message.Preview(DropPreview.Ended))
+    assert(!model.drag_here && model.dropped.is_empty())?
+    model.update(Message.Preview(DropPreview.Over(40.0, 16.0)))
+    assert(model.drag_here)?
+    let paths = List<String>.from(["/tmp/one".to_string(), "/tmp/two".to_string()])
+    model.update(service(DesktopAction.Files(paths)).unwrap())
+    assert(!model.drag_here)?
+    assert_eq(model.status.as_str(), "Dropped 2 paths")?
+    assert_eq(model.dropped[1].as_str(), "/tmp/two")?
 }

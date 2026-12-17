@@ -14,7 +14,15 @@ priv use inspect_stats.{FrameSample, FrameStats}
 priv use platform.{Desktop, DesktopMetrics, NativeSurface}
 priv use platform_access.access_action
 priv use platform_bridge.update_accessibility
-priv use platform_events.{DesktopAction, DesktopSignal, next_signal}
+priv use platform_events.{
+    DesktopAction,
+    DesktopSignal,
+    DropCue,
+    DropPreview,
+    RoutedSignal,
+    enable_drop_preview,
+    next_routed_signal,
+}
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
 priv use render.Renderer
 priv use render_style.Theme
@@ -306,6 +314,8 @@ struct Runner<A: App<M>, M: Clone> {
     fallback_reason: Option<String>,
     follow_system_theme: bool,
     priv services: Option<Fn(DesktopAction): Option<M>>,
+    priv preview_handler: Option<Fn(DropPreview): Option<M>>,
+    priv preview: DropCue,
     priv output: Presenter,
     priv metrics: DesktopMetrics,
     priv started: Instant,
@@ -344,6 +354,8 @@ where
             fallback_reason: Option.None,
             follow_system_theme: true,
             services: Option.None,
+            preview_handler: Option.None,
+            preview: DropCue.new(),
             output: Presenter.new(host, mode),
             metrics,
             started: Instant.now(),
@@ -396,6 +408,24 @@ where
         self.services = Option.Some(handler)
     }
 
+    /// Listen for advisory external drag positions and their end. The
+    /// handler cannot inspect or accept a payload; keep Files in on_service.
+    fn on_drop_preview(&mut self, handler: Fn(DropPreview): Option<M>) {
+        if !self.closed {
+            enable_drop_preview(self.output.host.id())
+            self.preview_handler = Option.Some(handler)
+        }
+    }
+
+    priv fn preview_message(&mut self, event: DropPreview): Option<M> {
+        if let Option.Some(handler) = self.preview_handler {
+            if self.preview.accept(event) {
+                return handler(event)
+            }
+        }
+        Option.None
+    }
+
     /// Opt into a model-owned close guard. The first callback reads its
     /// current state; the second wraps close events as application messages.
     /// Return the ticket from CloseGuard.update through your save effect.
@@ -413,6 +443,10 @@ where
         self.output.devices.clear()
         // SAFETY: no presentation surface is live and the loop is stopped.
         unsafe { self.output.host.release() }
+        if let Option.Some(message) = self.preview_message(DropPreview.Ended) {
+            // Teardown clears the cue, but cannot start new work.
+            let _ = self.program.model.update_effect(message)
+        }
         if let Option.Some(wrap) = self.close_message {
             self.program.send(wrap(CloseEvent.Destroyed(1)))
         }
@@ -546,10 +580,10 @@ where
         let mut wait = delay as i32
         let mut count: usize = 0
         while count < 128 {
-            let pending = next_signal(wait)
+            let pending = next_routed_signal(wait, self.preview_handler.is_some())
             // Native destruction has already happened. Never advance a due
             // timer or apply its save result before retiring this window.
-            if let Option.Some((id, DesktopSignal.Destroyed)) = pending {
+            if let Option.Some(RoutedSignal.Destroyed(id)) = pending {
                 if id == self.output.host.id() {
                     self.finish()
                     return Result.Ok(false)
@@ -565,15 +599,26 @@ where
                     return Result.Ok(false)
                 }
             }
-            if let Option.Some((id, signal)) = pending {
-                if id.raw == 0 || id == self.output.host.id() {
-                    self.handle_signal(signal)?
-                    if self.closed {
-                        return Result.Ok(false)
+            match pending {
+                Option.Some(RoutedSignal.Live(id, action, preview)) => {
+                    if id == self.output.host.id() {
+                        if let Option.Some(event) = preview {
+                            if let Option.Some(message) = self.preview_message(event) {
+                                self.program.send(message)
+                            }
+                        }
+                    }
+                    if id.raw == 0 || id == self.output.host.id() {
+                        if let Option.Some(value) = action {
+                            self.handle(value)?
+                            if self.closed {
+                                return Result.Ok(false)
+                            }
+                        }
                     }
                 }
-            } else {
-                break
+                Option.Some(RoutedSignal.Destroyed(_)) => {}
+                Option.None => break,
             }
             wait = 0
             count += 1

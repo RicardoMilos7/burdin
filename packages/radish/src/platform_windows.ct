@@ -11,7 +11,15 @@ priv use events.Input
 priv use platform.{Desktop, DesktopMetrics, WindowState}
 priv use platform_access.{AccessAction, access_action}
 priv use platform_bridge.update_accessibility
-priv use platform_events.{DesktopAction, DesktopSignal, next_signal}
+priv use platform_events.{
+    DesktopAction,
+    DesktopSignal,
+    DropCue,
+    DropPreview,
+    RoutedSignal,
+    enable_drop_preview,
+    next_routed_signal,
+}
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
 priv use render.Renderer
 priv use render_run.{Presentation, Presenter, RenderMode}
@@ -49,6 +57,7 @@ priv struct Pane<M> {
     output: List<Presenter>,
     presentation: Option<Presentation>,
     wait_for_child: bool,
+    preview: DropCue,
     // Owned by this *instance*, not a global map of reusable application
     // keys. Removing the pane drops its sources and all nested scopes.
     work: EffectQueue<M>,
@@ -141,6 +150,7 @@ struct WindowSet<A: WindowApp<M>, M: Clone> {
     priv started: Instant,
     priv elapsed: u64,
     priv services: Option<Fn(usize, DesktopAction): Option<M>>,
+    priv preview_handler: Option<Fn(usize, DropPreview): Option<M>>,
     priv guard: Option<Fn(&A, usize): CloseGuard>,
     priv close_message: Option<Fn(CloseEvent): M>,
     priv close_serial: u64,
@@ -162,6 +172,7 @@ where
             started: Instant.now(),
             elapsed: 0,
             services: Option.None,
+            preview_handler: Option.None,
             guard: Option.None,
             close_message: Option.None,
             close_serial: 0,
@@ -257,7 +268,38 @@ where
         self.services = Option.Some(handler)
     }
 
+    /// Opt into advisory drag feedback for each live desktop window.
+    /// The mapper receives a stable app key, not a native window ID.
+    fn on_drop_preview(&mut self, handler: Fn(usize, DropPreview): Option<M>) {
+        for i in 0..self.panes.len() {
+            if let Option.Some(host) = self.panes[i].desktop() {
+                enable_drop_preview(host.id())
+            }
+        }
+        self.preview_handler = Option.Some(handler)
+    }
+
+    priv fn route_drop_preview(&mut self, key: usize, event: DropPreview) {
+        if self.preview_handler.is_none() {
+            return
+        }
+        let index = self.index(key) orelse return
+        if let DropPreview.Over(_, _) = event {
+            if self.child(key).is_some() {
+                return
+            }
+        }
+        if self.panes[index].preview.accept(event) {
+            if let Option.Some(handler) = self.preview_handler {
+                if let Option.Some(message) = handler(key, event) {
+                    self.send(key, message)
+                }
+            }
+        }
+    }
+
     priv fn add(&mut self, key: usize, parent: usize, m: DesktopMetrics, output: Option<Presenter>) {
+        self.route_drop_preview(parent, DropPreview.Ended)
         if let Option.Some(i) = self.index(parent) {
             let direct = self.panes[i].tree.dispatch(Input.Blur)
             self.flush(i, direct)
@@ -265,6 +307,9 @@ where
         let mut tree = Tree<M>.new(m.logical_width(), m.logical_height())
         let mut presenters = List<Presenter>.new()
         if let Option.Some(host) = output {
+            if self.preview_handler.is_some() {
+                enable_drop_preview(host.desktop().id())
+            }
             presenters.push(host)
             tree.use_system_fonts(true)
             tree.set_scale(m.scale)
@@ -282,6 +327,7 @@ where
             output: presenters,
             presentation: Option.None,
             wait_for_child: false,
+            preview: DropCue.new(),
             work: EffectQueue<M>.new(),
         }
         pane.work.submit(pane.tree.now_ms, initial)
@@ -427,7 +473,16 @@ where
             let _ = self.close(child)
         }
         if let Option.Some(i) = self.index(key) {
+            let preview_ended = self.panes[i].preview.accept(DropPreview.Ended)
             let _ = self.panes.remove(i)
+            if preview_ended {
+                if let Option.Some(handler) = self.preview_handler {
+                    if let Option.Some(message) = handler(key, DropPreview.Ended) {
+                        let _ = self.model.update_effect(key, message)
+                        self.changed = true
+                    }
+                }
+            }
             if let Option.Some(wrap) = self.close_message {
                 // Cleanup notification only: never launch new work for a
                 // removed generation, even if its reducer returns an effect.
@@ -681,9 +736,9 @@ where
         }
         let mut wait = delay as i32
         for i in 0..128 {
-            let event = next_signal(wait)
+            let event = next_routed_signal(wait, self.preview_handler.is_some())
             // An already-destroyed host must not receive a due timer.
-            if let Option.Some((id, DesktopSignal.Destroyed)) = event {
+            if let Option.Some(RoutedSignal.Destroyed(id)) = event {
                 self.handle_signal(id, DesktopSignal.Destroyed)?
             }
             if i == 0 {
@@ -693,10 +748,18 @@ where
                 self.elapsed = now
             }
             match event {
-                Option.Some((id, DesktopSignal.Action(action))) => {
-                    self.handle_signal(id, DesktopSignal.Action(action))?
+                Option.Some(RoutedSignal.Live(id, action, preview)) => {
+                    if let Option.Some(cue) = preview {
+                        if let Option.Some(index) = self.native_index(id) {
+                            let key = self.panes[index].key
+                            self.route_drop_preview(key, cue)
+                        }
+                    }
+                    if let Option.Some(value) = action {
+                        self.handle_signal(id, DesktopSignal.Action(value))?
+                    }
                 }
-                Option.Some((_, DesktopSignal.Destroyed)) => {}
+                Option.Some(RoutedSignal.Destroyed(_)) => {}
                 Option.None => break,
             }
             wait = 0

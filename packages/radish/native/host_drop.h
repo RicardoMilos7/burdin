@@ -80,3 +80,31 @@ static uint32_t file_drop_event(Host *h, const HostEvent *event, double *out) {
         return 1;
     }
 }
+
+// Preview is optional per live native window, independent of batch collection.
+// No polling or operating-system acceptance behavior changes when enabled.
+void carrot_ui_enable_drop_preview(uint32_t id) {
+    Host *h = lookup(id);
+    if (!h || h->drop_preview || sdl.GetWindowFromID(id) != h->window) return;
+    uint64_t flags = sdl.GetWindowFlags(h->window);
+    h->drop_preview = true;
+    h->preview_hidden = (flags & UI_HIDDEN) != 0;
+    h->preview_minimized = (flags & UI_MINIMIZED) != 0;
+}
+
+static uint32_t drop_preview_position(Host *h, const HostEvent *event, double *out) {
+    if (!h->drop_preview || h->preview_hidden || h->preview_minimized ||
+        sdl.GetWindowFromID(h->id) != h->window) return 1;
+    if (sdl.GetWindowFlags(h->window) & (UI_HIDDEN | UI_MINIMIZED)) return 1;
+    double x = event->drop.x;
+    double y = event->drop.y;
+    double density = sdl.GetWindowPixelDensity(h->window);
+    double scale = sdl.GetWindowDisplayScale(h->window);
+    if (!isfinite(x) || !isfinite(y) || !(density > 0) || !isfinite(density) ||
+        !(scale > 0) || !isfinite(scale)) return 1;
+    // Match the ordinary pointer path: first physical pixels, then logical.
+    out[1] = x * density;
+    out[2] = y * density;
+    out[5] = scale;
+    return UI_DROP_POSITION;
+}

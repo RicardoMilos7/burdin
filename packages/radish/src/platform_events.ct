@@ -22,6 +22,7 @@ extern "C" {
     priv fn carrot_ui_next(wait_ms: i32, fields: CPtr<f64>): u32
     priv fn carrot_ui_event_text(): CPtr<CChar>
     priv fn carrot_ui_event_drop_path(index: usize): CPtr<CChar>
+    priv fn carrot_ui_enable_drop_preview(window: u32)
 }
 
 // Keep the defensive count check paired with the native drop limit.
@@ -59,6 +60,51 @@ enum DesktopAction : Clone, Debug {
 enum DesktopSignal : Clone, Debug {
     Action(DesktopAction),
     Destroyed,
+}
+
+/// Advisory external drag feedback. Over carries logical, window-local
+/// coordinates, not the payload type, acceptance, or an OS cursor decision.
+/// Backends that only report completed drops send no preview.
+/// Ended reports a known end; a backend can reject a drag without reporting one.
+/// Use SDL's default compositor scale policy on Wayland.
+/// With `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1`, SDL 3.2.28 may report
+/// a different position for a drop preview and an ordinary pointer on a
+/// fractionally scaled display.
+enum DropPreview : Copy, Clone, Eq, Debug {
+    Over(f64, f64),
+    Ended,
+}
+
+priv struct DropCue {
+    position: Option<(f64, f64)>,
+}
+
+DropCue {
+    fn new(): DropCue {
+        DropCue { position: Option.None }
+    }
+
+    // Deduplicate stationary updates and end only a previously visible cue.
+    fn accept(&mut self, preview: DropPreview): bool {
+        let next = match preview {
+            DropPreview.Over(x, y) => {
+                if !x.is_finite() || !y.is_finite() {
+                    return false
+                }
+                Option.Some((x, y))
+            }
+            DropPreview.Ended => Option.None,
+        }
+        if self.position == next {
+            return false
+        }
+        self.position = next
+        true
+    }
+}
+
+priv fn enable_drop_preview(id: WindowId) {
+    unsafe { carrot_ui_enable_drop_preview(id.raw as u32) }
 }
 
 /// One item from the process-wide queue. Theme and Quit have WindowId(0).
@@ -397,9 +443,35 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
     Option.Some(action)
 }
 
-/// Wait for lifecycle-aware input for at most `wait_ms` milliseconds. Do not
-/// mix this and next_event on the same queue. Zero is a non-blocking poll.
-fn next_signal(wait_ms: i32 = 0): Option<(WindowId, DesktopSignal)> {
+// Each raw poll can carry two independent facts: the preview ends and a
+// file batch completed. Copy the batch before another poll can retire it.
+priv enum RoutedSignal {
+    Destroyed(WindowId),
+    Live(WindowId, Option<DesktopAction>, Option<DropPreview>),
+}
+
+priv fn decode_drop_preview(tag: u32, data: [f64; 8]): Option<DropPreview> {
+    if tag == 0x1004 {
+        let scale = data[5]
+        if !scale.is_finite() || scale <= 0.0 {
+            return Option.None
+        }
+        let x = data[1] / scale
+        let y = data[2] / scale
+        if x.is_finite() && y.is_finite() {
+            return Option.Some(DropPreview.Over(x, y))
+        }
+        return Option.None
+    }
+    match tag {
+        // Hidden, minimized, reset, empty completion, completed batch,
+        // or a payload delivered without waiting for another event.
+        0x203 | 0x209 | 0x1002 | 0x1003 | 0x20005 | 0x1000 | 0x1001 => Option.Some(DropPreview.Ended),
+        _ => Option.None,
+    }
+}
+
+priv fn next_routed_signal(wait_ms: i32, with_preview: bool): Option<RoutedSignal> {
     let mut wait = wait_ms.max(0)
     loop {
         let mut data: [f64; 8] = [0.0; 8]
@@ -409,12 +481,27 @@ fn next_signal(wait_ms: i32 = 0): Option<(WindowId, DesktopSignal)> {
         }
         let id = WindowId.new(data[0] as u64)
         if tag == 0x219 {
-            return Option.Some((id, DesktopSignal.Destroyed))
+            return Option.Some(RoutedSignal.Destroyed(id))
         }
-        if let Option.Some(action) = decode(tag, data) {
-            return Option.Some((id, DesktopSignal.Action(action)))
+        let action = decode(tag, data)
+        let preview = if with_preview && id.raw != 0 { decode_drop_preview(tag, data) } else { Option.None }
+        if action.is_some() || preview.is_some() {
+            return Option.Some(RoutedSignal.Live(id, action, preview))
         }
         wait = 0
+    }
+}
+
+/// Wait for lifecycle-aware input for at most `wait_ms` milliseconds. Do not
+/// mix this and next_event on the same queue. Zero is a non-blocking poll.
+fn next_signal(wait_ms: i32 = 0): Option<(WindowId, DesktopSignal)> {
+    let event = next_routed_signal(wait_ms, false) orelse return Option.None
+    match event {
+        RoutedSignal.Destroyed(id) => Option.Some((id, DesktopSignal.Destroyed)),
+        RoutedSignal.Live(id, action, _) => {
+            let value = action orelse return Option.None
+            Option.Some((id, DesktopSignal.Action(value)))
+        }
     }
 }
 
@@ -541,4 +628,35 @@ test "Metal, minimize, maximize and restore events refresh drawable size" {
         }
         assert(false)?
     }
+}
+
+test "native drag preview decodes only actual finite positions at the current display scale" {
+    // The native bridge multiplied the fractional input by density 1.5.
+    let mut data: [f64; 8] = [1.0, 6.375, -5.25, 0.0, 0.0, 2.0, 0.0, 0.0]
+    assert_eq(decode_drop_preview(0x1004, data), Option.Some(DropPreview.Over(3.1875, -2.625)))?
+    for tag in [0x203 as u32, 0x209, 0x1000, 0x1001, 0x1002, 0x1003, 0x20005] {
+        assert_eq(decode_drop_preview(tag, data), Option.Some(DropPreview.Ended))?
+    }
+    assert(decode_drop_preview(0x400, data).is_none())?
+    for invalid in [0.0, -1.0, f64.NAN, f64.INFINITY] {
+        data[5] = invalid
+        assert(decode_drop_preview(0x1004, data).is_none())?
+    }
+    data[5] = 1.25
+    data[2] = f64.NAN
+    assert(decode_drop_preview(0x1004, data).is_none())?
+    data[2] = 0.0
+    data[1] = 0.0
+    assert_eq(decode_drop_preview(0x1004, data), Option.Some(DropPreview.Over(0.0, 0.0)))?
+}
+
+test "advisory drag preview has no duplicate motion or end while idle" {
+    let mut cue = DropCue.new()
+    assert(!cue.accept(DropPreview.Ended))?
+    assert(!cue.accept(DropPreview.Over(f64.NAN, 10.0)))?
+    assert(cue.accept(DropPreview.Over(0.0, 0.0)))?
+    assert(!cue.accept(DropPreview.Over(0.0, 0.0)))?
+    assert(cue.accept(DropPreview.Over(0.5, 0.0)))?
+    assert(cue.accept(DropPreview.Ended))?
+    assert(!cue.accept(DropPreview.Ended))?
 }

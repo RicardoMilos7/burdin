@@ -57,6 +57,9 @@ _Static_assert(UI_SCROLL == (int)SDL_EVENT_MOUSE_WHEEL, "wheel");
 _Static_assert(UI_DROP_FILE == (int)SDL_EVENT_DROP_FILE, "drop");
 _Static_assert(UI_DROP_BEGIN == (int)SDL_EVENT_DROP_BEGIN, "drop begin");
 _Static_assert(UI_DROP_COMPLETE == (int)SDL_EVENT_DROP_COMPLETE, "drop complete");
+_Static_assert(UI_DROP_POSITION == (int)SDL_EVENT_DROP_POSITION, "drag position");
+_Static_assert(UI_SHOWN_EVENT == (int)SDL_EVENT_WINDOW_SHOWN, "window shown");
+_Static_assert(UI_HIDDEN_EVENT == (int)SDL_EVENT_WINDOW_HIDDEN, "window hidden");
 _Static_assert(UI_DROP_FILES == 0x20005, "private completed drop");
 _Static_assert(sizeof(SDL_DialogFileFilter) == 2 * sizeof(const char *), "file filter size");
 _Static_assert(offsetof(SDL_DialogFileFilter, name) == 0, "filter name");
@@ -137,6 +140,129 @@ static uint32_t push_drop(PushEvent push, SDL_EventType type, uint32_t id, const
     SDL_Event event = {.drop = {.type = type, .windowID = id, .data = path}};
     assert(push(&event));
     return carrot_ui_next(100, fields);
+}
+
+static uint32_t push_drop_position(PushEvent push, uint32_t id, float x, float y, double *fields) {
+    SDL_Event event = {.drop = {.type = SDL_EVENT_DROP_POSITION, .windowID = id, .x = x, .y = y}};
+    assert(push(&event));
+    return carrot_ui_next(100, fields);
+}
+
+// New dummy windows may deliver their first pixel-size, expose and focus
+// notifications before an already queued drag position.
+static void check_preview_generation(PushEvent push, uint32_t id, bool expected) {
+    SDL_Event event = {.drop = {.type = SDL_EVENT_DROP_POSITION, .windowID = id, .x = 1.25f, .y = 2.5f}};
+    assert(push(&event));
+    bool seen = false;
+    for (int i = 0; i < 32; ++i) {
+        double fields[8] = {0};
+        uint32_t tag = carrot_ui_next(20, fields);
+        if (!tag) {
+            assert(seen == expected);
+            return;
+        }
+        if (tag == UI_DROP_POSITION) {
+            assert(!seen && fields[0] == id);
+            seen = true;
+        }
+    }
+    assert(!"Unexpected event flood in preview generation test");
+}
+
+static uint32_t push_preview_window(PushEvent push, SDL_EventType type, uint32_t id, double *fields) {
+    SDL_Event event = {.window = {.type = type, .windowID = id}};
+    assert(push(&event));
+    return carrot_ui_next(100, fields);
+}
+
+static float preview_density(Window *window) { (void)window; return 1.5f; }
+static float preview_scale(Window *window) { (void)window; return 2.0f; }
+static float preview_bad_scale(Window *window) { (void)window; return 0.0f; }
+static uint64_t preview_live_flags;
+static uint64_t preview_flags(Window *window) { (void)window; return preview_live_flags; }
+
+static void test_drop_preview(uint32_t a, uint32_t b) {
+    Library lib = open_library(UI_SDL_LIBRARY);
+    assert(lib);
+    PushEvent push = NULL;
+    LOAD_TEST_FN(push, lib, "SDL_PushEvent");
+    assert(push);
+    double fields[8] = {0};
+    while (carrot_ui_next(0, fields)) {}
+    assert(push_drop_position(push, a, 1.0f, 2.0f, fields) == 1);
+    carrot_ui_enable_drop_preview(a);
+    assert(!lookup(b)->drop_preview);
+    assert(push_drop_position(push, b, 1.0f, 2.0f, fields) == 1);
+    carrot_ui_enable_drop_preview(b);
+
+    Sdl saved = sdl;
+    sdl.GetWindowPixelDensity = preview_density;
+    sdl.GetWindowDisplayScale = preview_scale;
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, a, NULL, fields) == UI_DROP_BEGIN);
+    assert(push_drop_position(push, a, 4.25f, -3.5f, fields) == UI_DROP_POSITION);
+    assert(fields[0] == a && fields[1] == 6.375 && fields[2] == -5.25 && fields[5] == 2);
+    assert(!carrot_ui_event_drop_path(0) && !*carrot_ui_event_text());
+    assert(push_drop_position(push, a, NAN, 1.0f, fields) == 1);
+    assert(push_drop_position(push, a, 1.0f, INFINITY, fields) == 1);
+    assert(push_drop_position(push, 0, 1.0f, 1.0f, fields) == 1);
+    sdl.GetWindowDisplayScale = preview_bad_scale;
+    assert(push_drop_position(push, a, 1.0f, 1.0f, fields) == 1);
+    sdl.GetWindowDisplayScale = preview_scale;
+
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, "/tmp/ordered one", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, b, NULL, fields) == UI_DROP_BEGIN);
+    assert(push_drop_position(push, b, 0.0f, 0.0f, fields) == UI_DROP_POSITION);
+    assert(fields[0] == b && fields[1] == 0 && fields[2] == 0);
+    assert(push_drop(push, SDL_EVENT_DROP_TEXT, b, "text, not paths", fields) == UI_DROP_TEXT);
+    assert(fields[0] == b && !strcmp(carrot_ui_event_text(), "text, not paths"));
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, b, NULL, fields) == UI_DROP_COMPLETE);
+    assert(!carrot_ui_event_drop_path(0));
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, "/tmp/ordered two", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, a, NULL, fields) == UI_DROP_FILES);
+    assert(fields[0] == a && fields[1] == 2);
+    assert(!strcmp(carrot_ui_event_drop_path(0), "/tmp/ordered one"));
+    assert(!strcmp(carrot_ui_event_drop_path(1), "/tmp/ordered two"));
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, a, NULL, fields) == UI_DROP_COMPLETE);
+    assert(!carrot_ui_event_drop_path(0));
+
+    assert(push_drop_position(push, a, 1.5f, 2.5f, fields) == UI_DROP_POSITION);
+    assert(push_preview_window(push, SDL_EVENT_WINDOW_HIDDEN, a, fields) == UI_HIDDEN_EVENT);
+    assert(push_drop_position(push, a, 1.5f, 2.5f, fields) == 1);
+    assert(push_drop_position(push, b, 1.5f, 2.5f, fields) == UI_DROP_POSITION);
+    assert(push_preview_window(push, SDL_EVENT_WINDOW_MINIMIZED, a, fields) == UI_MINIMIZE);
+    assert(push_drop_position(push, a, 1.5f, 2.5f, fields) == 1);
+    // Showing clears both suspensions, even if no RESTORED follows.
+    assert(push_preview_window(push, SDL_EVENT_WINDOW_SHOWN, a, fields) == 1);
+    assert(push_drop_position(push, a, 1.5f, 2.5f, fields) == UI_DROP_POSITION);
+    // Actual native flags still win if another visibility change is queued.
+    sdl.GetWindowFlags = preview_flags;
+    preview_live_flags = UI_HIDDEN;
+    assert(push_drop_position(push, a, 1.5f, 2.5f, fields) == 1);
+    preview_live_flags = UI_MINIMIZED;
+    assert(push_drop_position(push, a, 1.5f, 2.5f, fields) == 1);
+    sdl.GetWindowFlags = saved.GetWindowFlags;
+    assert(push_preview_window(push, SDL_EVENT_WINDOW_MINIMIZED, a, fields) == UI_MINIMIZE);
+    assert(push_preview_window(push, SDL_EVENT_WINDOW_RESTORED, a, fields) == UI_RESTORED);
+    assert(push_drop_position(push, a, 1.5f, 2.5f, fields) == UI_DROP_POSITION);
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, a, NULL, fields) == UI_DROP_BEGIN);
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, a, NULL, fields) == UI_DROP_COMPLETE);
+    sdl = saved;
+
+    uint32_t old = carrot_ui_open("Preview generation", 40, 40, 0);
+    assert(old);
+    while (carrot_ui_next(0, fields)) {}
+    carrot_ui_enable_drop_preview(old);
+    check_preview_generation(push, old, true);
+    carrot_ui_close(old);
+    uint32_t fresh = carrot_ui_open("New preview generation", 40, 40, 0);
+    assert(fresh && fresh != old);
+    while (carrot_ui_next(0, fields)) {}
+    check_preview_generation(push, old, false);
+    check_preview_generation(push, fresh, false);
+    carrot_ui_enable_drop_preview(fresh);
+    check_preview_generation(push, fresh, true);
+    carrot_ui_close(fresh);
+    UI_UNLOAD(lib);
 }
 
 static void test_drop_events(uint32_t a, uint32_t b) {
@@ -652,6 +778,7 @@ int main(void) {
 #ifdef CARROT_CHECK_SDL_ABI
     test_events(first);
     test_drop_events(first, second);
+    test_drop_preview(first, second);
 #endif
     test_services(first);
     test_dialog_filters(first);
