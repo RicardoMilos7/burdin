@@ -17,6 +17,10 @@ const {
 } = Astro.props;
 const repo = 'https://github.com/RicardoMilos7/carrot';
 const base = import.meta.env.BASE_URL;
+const docsChannel = __CARROT_DOCS_CHANNEL__;
+const releaseVersion = __CARROT_RELEASE_VERSION__;
+const stableBase = docsChannel === 'nightly' ? base.replace(/nightly\/$/, '') : base;
+const nightlyBase = stableBase + 'nightly/';
 const url = (slug: string) => base + slug + '/';
 const sections = [
 	['Docs', 'getting-started/introduction'],
@@ -112,6 +116,37 @@ const image = new URL(base + 'social.png', Astro.site).href;
 					<span>Search docs</span>
 					<kbd>/</kbd>
 				</button>
+				<select
+					id="version-select"
+					aria-label="Documentation version"
+					data-channel={docsChannel}
+					data-base={base}
+					data-stable-base={stableBase}
+					data-nightly-base={nightlyBase}
+				>
+					<option value="stable" selected={docsChannel === 'stable'}>
+						Stable (v{releaseVersion})
+					</option>
+					<option value="nightly" selected={docsChannel === 'nightly'}>
+						Nightly
+					</option>
+				</select>
+				<script is:inline>
+					const versionSelect = document.getElementById('version-select');
+					if (versionSelect) {
+						versionSelect.addEventListener('change', () => {
+							const target = versionSelect.value;
+							const currentBase = versionSelect.dataset.base || '/';
+							const targetBase =
+								target === 'nightly'
+									? versionSelect.dataset.nightlyBase || '/nightly/'
+									: versionSelect.dataset.stableBase || '/';
+							const path = window.location.pathname;
+							const rel = path.startsWith(currentBase) ? path.slice(currentBase.length) : '';
+							window.location.href = targetBase + rel + window.location.search + window.location.hash;
+						});
+					}
+				</script>
 				<button id="theme" aria-label="Toggle dark mode">
 					<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<circle cx="12" cy="12" r="9" />

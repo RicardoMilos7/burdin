@@ -66,18 +66,22 @@ jobs:
           if [ "$EVENT" = push ]; then
             tag=$REF_NAME
             case "$tag" in
-              v[0-9]*) ;;
-              *) echo "release tags must look like v1.2.3, not $tag" >&2; exit 1 ;;
-            esac
-            version=${tag#v}
-            # A nightly published by hand creates its own tag; rebuilding that tag must not be treated as stable.
-            case "$version" in
-              *-nightly.*) channel=nightly ;;
-              *) channel=stable ;;
+              nightly)
+                version=nightly
+                channel=nightly
+                ;;
+              v[0-9]*)
+                version=${tag#v}
+                case "$version" in
+                  *-nightly.*) channel=nightly ;;
+                  *) channel=stable ;;
+                esac
+                ;;
+              *) echo "release tags must look like v1.2.3 or nightly, not $tag" >&2; exit 1 ;;
             esac
             publish=true
           elif [ "$EVENT" = schedule ]; then
-            version="$manifest-nightly.$(date -u +%Y%m%d)"
+            version="nightly"
           else
             channel=$INPUT_CHANNEL
             version=$INPUT_VERSION
@@ -85,7 +89,7 @@ jobs:
               if [ "$channel" = stable ]; then
                 version=$manifest
               else
-                version="$manifest-nightly.$(date -u +%Y%m%d)"
+                version="nightly"
               fi
             fi
             if [ "$INPUT_PUBLISH" = true ]; then publish=true; fi
@@ -97,7 +101,13 @@ jobs:
           case "$version" in
             *[!0-9A-Za-z.+-]*|"") echo "invalid version: $version" >&2; exit 1 ;;
           esac
-          [ -n "$tag" ] || tag="v$version"
+          if [ -z "$tag" ]; then
+            if [ "$version" = nightly ]; then
+              tag="nightly"
+            else
+              tag="v$version"
+            fi
+          fi
           {
             echo "version=$version"
             echo "channel=$channel"

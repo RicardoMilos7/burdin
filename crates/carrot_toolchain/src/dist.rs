@@ -76,9 +76,10 @@ impl Source {
 
     /// A file of the release `version`.
     pub fn release_file(&self, version: &Version, file: &str) -> Location {
+        let tag = version.release_tag();
         match self {
-            Source::Root(root) => root.join(&format!("v{version}/{file}")),
-            Source::GitHub => Location::Url(format!("https://github.com/{REPO}/releases/download/v{version}/{file}")),
+            Source::Root(root) => root.join(&format!("{tag}/{file}")),
+            Source::GitHub => Location::Url(format!("https://github.com/{REPO}/releases/download/{tag}/{file}")),
         }
     }
 

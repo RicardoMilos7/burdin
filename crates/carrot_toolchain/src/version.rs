@@ -15,6 +15,9 @@ pub struct Version {
 
 impl Version {
     pub fn parse(text: &str) -> Option<Version> {
+        if text == "nightly" {
+            return Some(Version { major: 0, minor: 0, patch: 0, pre: "nightly".to_string() });
+        }
         let (core, pre) = match text.split_once('-') {
             Some((core, pre)) => (core, pre),
             None => (text, ""),
@@ -46,10 +49,21 @@ impl Version {
     pub fn is_stable(&self) -> bool {
         self.pre.is_empty()
     }
+
+    pub fn is_floating_nightly(&self) -> bool {
+        self.major == 0 && self.minor == 0 && self.patch == 0 && self.pre == "nightly"
+    }
+
+    pub fn release_tag(&self) -> String {
+        if self.is_floating_nightly() { "nightly".to_string() } else { format!("v{self}") }
+    }
 }
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_floating_nightly() {
+            return f.write_str("nightly");
+        }
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
         if !self.pre.is_empty() {
             write!(f, "-{}", self.pre)?;

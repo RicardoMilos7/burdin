@@ -205,6 +205,16 @@ footer a,
 	font-size: 0.88rem;
 	gap: 0.6rem;
 }
+#version-select {
+	background: var(--sl-color-gray-7);
+	color: var(--sl-color-text);
+	border: 1px solid var(--sl-color-hairline);
+	padding: 0.4rem 0.7rem;
+	border-radius: 2rem;
+	font: inherit;
+	font-size: 0.85rem;
+	cursor: pointer;
+}
 kbd {
 	margin-left: 2rem;
 	border: 1px solid var(--sl-color-gray-5);

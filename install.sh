@@ -138,8 +138,10 @@ if [ -z "$version" ]; then
     version=$(latest_version "$channel") \
         || die "cannot resolve the latest $channel release; set CARROT_VERSION"
 fi
-printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' \
-    || die "not a MAJOR.MINOR.PATCH version: $version"
+if [ "$version" != nightly ]; then
+    printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' \
+        || die "not a MAJOR.MINOR.PATCH version: $version"
+fi
 
 archive="carrot-$version-$target.tar.gz"
 if [ -n "${CARROT_RELEASE_DIR:-}" ]; then
@@ -149,7 +151,12 @@ elif [ -n "${CARROT_BASE_URL:-}" ]; then
     base=${CARROT_BASE_URL%/}
     fetch() { download "$base/$1" "$2"; }
 else
-    base="https://github.com/$REPO/releases/download/v$version"
+    if [ "$version" = nightly ]; then
+        release_tag="nightly"
+    else
+        release_tag="v$version"
+    fi
+    base="https://github.com/$REPO/releases/download/$release_tag"
     fetch() { download "$base/$1" "$2"; }
 fi
 

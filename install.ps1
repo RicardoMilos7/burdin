@@ -97,7 +97,7 @@ if (-not $Version) {
     if ($ReleaseDir) { Fail 'set CARROT_VERSION when installing from CARROT_RELEASE_DIR' }
     $Version = Get-LatestVersion $Channel
 }
-if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
+if ($Version -ne 'nightly' -and $Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
     Fail "not a MAJOR.MINOR.PATCH version: $Version"
 }
 
@@ -107,7 +107,8 @@ if ($ReleaseDir) {
 } elseif ($BaseUrl) {
     $base = $BaseUrl.TrimEnd('/')
 } else {
-    $base = "https://github.com/$Repo/releases/download/v$Version"
+    $releaseTag = if ($Version -eq 'nightly') { 'nightly' } else { "v$Version" }
+    $base = "https://github.com/$Repo/releases/download/$releaseTag"
 }
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("carrot-install-" + [guid]::NewGuid().ToString('N'))

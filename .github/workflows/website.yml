@@ -40,6 +40,8 @@ jobs:
       CARROT_SITE_BASE: /${{ github.event.repository.name }}/
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # The caches are keyed the same way as CI's, so a run here reuses what a compiler run already installed.
       - name: Cache cargo registry and target
@@ -128,12 +130,53 @@ jobs:
           CARROT: ${{ github.workspace }}/target/debug/carrot
         run: bun run check:examples
 
-      # The base path goes on at the end, so the pages are written for /<repo>/ (`scripts/apply-base.mjs`).
+      # On main, build nightly docs from main at /<repo>/nightly/ and keep stable docs at /<repo>/ built from the
+      # latest stable release tag (so new packages or changes on main only update nightly until a stable release).
+      - name: Resolve latest stable tag
+        id: stable
+        run: |
+          tag=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -v nightly | head -n 1 || true)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Latest stable tag: ${tag:-none}"
+
+      - name: Cache stable site
+        id: cache-stable
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.stable.outputs.tag != ''
+        uses: actions/cache@v4
+        with:
+          path: site-stable
+          key: website-stable-${{ steps.stable.outputs.tag }}-v1
+
+      - name: Build stable site from latest stable tag
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.stable.outputs.tag != '' && steps.cache-stable.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CARROT_SITE_BASE: /${{ github.event.repository.name }}/
+          CARROT_DOCS_CHANNEL: stable
+        run: |
+          set -eu
+          tag="${{ steps.stable.outputs.tag }}"
+          git worktree add ../stable-tree "$tag"
+          (
+            cd ../stable-tree
+            cargo build
+            cd website
+            bun install --frozen-lockfile
+            CARROT="$PWD/../target/debug/carrot" CARROT_PACKAGES="$PWD/../packages" bun run api-docs
+            bun run build:pages
+          )
+          rm -rf site-stable
+          cp -a ../stable-tree/website/dist site-stable
+          git worktree remove --force ../stable-tree
+
+      # The base path goes on at the end, so the pages are written for /<repo>/ or /<repo>/nightly/.
       # The token lets the build read the latest release without hitting GitHub's anonymous rate limit.
       - name: Build the site
         working-directory: website
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CARROT_SITE_BASE: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.stable.outputs.tag != '') && format('/{0}/nightly/', github.event.repository.name) || format('/{0}/', github.event.repository.name) }}
+          CARROT_DOCS_CHANNEL: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.stable.outputs.tag != '') && 'nightly' || 'stable' }}
         run: bun run build:pages
 
       - name: Check the links and theme
@@ -143,11 +186,25 @@ jobs:
       - name: Check documentation routes
         run: target/carrot_test_driver check_website
 
+      - name: Assemble stable and nightly site
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          set -eu
+          rm -rf site-out
+          mkdir -p site-out
+          if [ -d site-stable ]; then
+            cp -a site-stable/. site-out/
+            mkdir -p site-out/nightly
+            cp -a website/dist/. site-out/nightly/
+          else
+            cp -a website/dist/. site-out/
+          fi
+
       - name: Upload the site
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: website/dist
+          path: site-out
 
   deploy:
     needs: build
