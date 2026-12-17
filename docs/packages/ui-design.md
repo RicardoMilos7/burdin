@@ -78,3 +78,15 @@ a regression threshold.
 - Measure unchanged frames, localized edits, large virtual lists, and resize
   separately from cold startup. Use these measurements to decide where caching
   or batching is warranted rather than making a blanket performance claim.
+
+### Initial software measurement
+
+On one Linux x86-64 cloud runner, in release, the 640×480 software benchmark
+created and painted 300 tiles before processing another 16 frames. The median
+of ten samples was 2.61 ms for the unchanged frames (no quads redrawn) and
+2.88 ms for small edits (at most three intersecting quads per frame). Each
+number includes construction of the display lists and the initial full paint;
+it is not a desktop input-to-present latency or GPU measurement.
+
+Repeat with
+`carrot bench packages/ui software_300_tiles --release --sample-count 10 --warmup 150 --sample-time 100`.

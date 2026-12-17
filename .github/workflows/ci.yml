@@ -572,6 +572,12 @@ jobs:
       - name: Check Unicode segmentation vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check font fallback and shaping package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/fonts
+      - name: Check font fixtures
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_fonts/vectors
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
@@ -1309,6 +1315,12 @@ jobs:
       - name: Check Unicode segmentation vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check font fallback and shaping package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/fonts
+      - name: Check font fixtures
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_fonts/vectors
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
@@ -2113,6 +2125,12 @@ jobs:
       - name: Check Unicode segmentation vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check font fallback and shaping package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/fonts
+      - name: Check font fixtures
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_fonts/vectors
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
