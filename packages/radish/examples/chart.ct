@@ -4,8 +4,8 @@ use std.env
 use graphics.{Paint, Path}
 use images
 
-use ui
-use ui.{Align, App, DisplayList, Driver, Element, Justify, Rect, Style, TextAtlas}
+use radish
+use radish.{Align, App, DisplayList, Driver, Element, Justify, Rect, Style, TextAtlas}
 
 enum Period : Copy, Clone, Eq {
     Spring,
@@ -77,7 +77,7 @@ fn period_button(label: str, period: Period, current: Period): Element<Period> {
         style = style.background(0xe4ebe8ff).foreground(0x1e514bff)
     }
     style.hover = Option.Some(if period == current { 0x104a43ff } else { 0xd4e5e0ff })
-    ui.button(label).on_press(period).styled(style).height(36.0)
+    radish.button(label).on_press(period).styled(style).height(36.0)
 }
 
 Harvest : App<Period> {
@@ -90,16 +90,16 @@ Harvest : App<Period> {
         } else {
             "376 kg harvested  /  367 kg target"
         }
-        let heading = ui.column([
-                ui.text<Period>("Monthly harvest").styled(title),
-                ui.text<Period>(totals).styled(Style.new().foreground(0x536960ff)),
+        let heading = radish.column([
+                radish.text<Period>("Monthly harvest").styled(title),
+                radish.text<Period>(totals).styled(Style.new().foreground(0x536960ff)),
             ]).spacing(5.0)
-        let tabs = ui.row([
+        let tabs = radish.row([
                 period_button("Jan – Jun", Period.Spring, period),
                 period_button("Jul – Dec", Period.Autumn, period),
             ]).spacing(8.0)
-        let header = ui.row([heading, tabs]).align_children(Align.Center).justify(Justify.SpaceBetween)
-        let chart = ui.canvas<Period>(720.0, 340.0, |frame, area| plot(frame, area, period)).named(totals).grow()
+        let header = radish.row([heading, tabs]).align_children(Align.Center).justify(Justify.SpaceBetween)
+        let chart = radish.canvas<Period>(720.0, 340.0, |frame, area| plot(frame, area, period)).named(totals).grow()
         ui
             .column([header, chart])
             .align_children(Align.Stretch)
@@ -122,5 +122,5 @@ fn main(): Result<()> {
         images.save(&driver.screenshot().unwrap(), args[1].as_str()).unwrap()
         return Result.Ok(())
     }
-    ui.run<Harvest, Period>(model, "Radish · Harvest", 800, 500)
+    radish.run<Harvest, Period>(model, "Radish · Harvest", 800, 500)
 }

@@ -1,5 +1,5 @@
 // One update function, two independent window trees. Try clicking in either.
-use ui.{Element, WindowApp, WindowSet, button, column, text}
+use radish.{Element, WindowApp, WindowSet, button, column, text}
 
 struct Counter {
     count: i32,

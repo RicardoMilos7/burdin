@@ -16,8 +16,8 @@ struct WidgetState : Copy, Clone, Debug {
 /// and live for status updates. Never use a symbol or image filename as a readable name.
 ///
 /// ```
-/// # use ui
-/// let info = ui.WidgetInfo.new("Revenue trend")
+/// # use radish
+/// let info = radish.WidgetInfo.new("Revenue trend")
 /// assert(!info.focusable)
 /// ```
 struct WidgetInfo {
@@ -50,12 +50,12 @@ interface Widget<M> {
 /// The closure may capture owned model values and use every DisplayList operation.
 ///
 /// ```
-/// # use ui
-/// # use ui.{DisplayList, Rect}
-/// let chart = ui.canvas<i32>(100.0, 40.0, |frame: &mut DisplayList, area: Rect| {
+/// # use radish
+/// # use radish.{DisplayList, Rect}
+/// let chart = radish.canvas<i32>(100.0, 40.0, |frame: &mut DisplayList, area: Rect| {
 ///     frame.rect(0.0, 0.0, area.width / 2.0, area.height, 2.0, 0x295bdfff)
 /// }).named("Half complete")
-/// assert_eq(chart.kind, ui.Kind.Canvas)
+/// assert_eq(chart.kind, radish.Kind.Canvas)
 /// ```
 fn canvas<M>(width: f64, height: f64, draw: Fn(&mut DisplayList, Rect)): Element<M> {
     let mut el = Element<M>.new(Kind.Canvas).width(width.max(0.0)).height(height.max(0.0))
@@ -69,10 +69,10 @@ fn canvas<M>(width: f64, height: f64, draw: Fn(&mut DisplayList, Rect)): Element
 /// The intrinsic size is the drawing's extent. Larger allocations do not stretch the commands.
 ///
 /// ```
-/// # use ui
-/// let mut icon = ui.DisplayList.new(16, 16, 0)
+/// # use radish
+/// let mut icon = radish.DisplayList.new(16, 16, 0)
 /// icon.rect(2.0, 2.0, 12.0, 12.0, 6.0, 0xff7700ff)
-/// let view = ui.picture<i32>(Shared.new(icon)).named("Orange indicator")
+/// let view = radish.picture<i32>(Shared.new(icon)).named("Orange indicator")
 /// assert_eq(view.preferred_width, 16.0)
 /// ```
 fn picture<M>(drawing: Shared<DisplayList>): Element<M> {
