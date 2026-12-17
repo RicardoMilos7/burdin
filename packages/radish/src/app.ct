@@ -235,6 +235,38 @@ Effect<M> where M: Send {
     }
 }
 
+// Both Program and WindowSet drive this clock. Moving a panel or revealing
+// a tooltip invalidates the affected tree, not the application's model.
+Tree<M> {
+    priv fn visual_delay_ms(&self, idle: u64): u64 {
+        if self.dirty || idle == 0 {
+            return 0
+        }
+        let delay = if self.animations.running() { idle.min(16) } else { idle }
+        if self.capture_id == 0 && self.hover_id != 0 {
+            let elapsed = self.now_ms.saturating_sub(self.hover_since)
+            // Resolving a hovered ID may scan the tree. Skip that work after
+            // the deadline or when an earlier wake-up is already scheduled.
+            if elapsed < self.tooltip_delay && self.tooltip_delay - elapsed < delay && self.hinted_node().is_some() {
+                return self.tooltip_delay - elapsed
+            }
+        }
+        delay
+    }
+
+    priv fn advance_visual(&mut self, milliseconds: u64) {
+        let before_tooltip = self.now_ms.saturating_sub(self.hover_since) < self.tooltip_delay
+        self.now_ms = self.now_ms.saturating_add(milliseconds)
+        if before_tooltip && self.tooltip_target().is_some() {
+            self.dirty = true
+        }
+        if self.animations.advance(&mut self.nodes, milliseconds as f64 / 1000.0, self.reduced_motion) {
+            self.position_panels(true)
+            self.dirty = true
+        }
+    }
+}
+
 /// Model, view, scheduled work and frame invalidation for one window.
 struct Program<A: App<M>, M: Clone> {
     model: A,
@@ -392,35 +424,18 @@ where
         if self.view_dirty || self.tree.dirty {
             return 0
         }
-        let mut delay = idle_ms
-        if !self.subscriptions.is_empty() || self.tree.animations.running() {
-            delay = delay.min(16)
-        }
-        if self.tree.capture_id == 0 && self.tree.hinted_node().is_some() {
-            let elapsed = self.tree.now_ms.saturating_sub(self.tree.hover_since)
-            if elapsed < self.tree.tooltip_delay {
-                delay = delay.min(self.tree.tooltip_delay - elapsed)
-            }
-        }
+        let mut delay = if self.subscriptions.is_empty() { idle_ms } else { idle_ms.min(16) }
         for timer in self.timers {
             delay = delay.min(timer.due.saturating_sub(self.tree.now_ms))
         }
-        delay
+        self.tree.visual_delay_ms(delay)
     }
 
     /// Advance the deterministic UI clock by a delta. Called by both the OS loop and tests.
     fn advance(&mut self, milliseconds: u64) {
-        let now = self.tree.now_ms.saturating_add(milliseconds)
-        let before_tooltip = self.tree.now_ms.saturating_sub(self.tree.hover_since) < self.tree.tooltip_delay
-        self.tree.now_ms = now
-        if before_tooltip && self.tree.tooltip_target().is_some() {
-            self.tree.dirty = true
-        }
-        if self.tree.animations.advance(&mut self.tree.nodes, milliseconds as f64 / 1000.0, self.tree.reduced_motion) {
-            self.tree.position_panels(true)
-            self.tree.dirty = true
-        }
+        self.tree.advance_visual(milliseconds)
         if !self.timers.is_empty() {
+            let now = self.tree.now_ms
             let mut work = self.take_work()
             let count = work.advance(now, &mut self.model, 64, |owner: &mut A, msg: M| owner.update_effect(msg))
             self.restore_work(work)

@@ -89,10 +89,7 @@ Pane<M> where M: Clone {
 
     priv fn advance(&mut self, elapsed: u64) {
         self.tree.reduced_motion = self.renderer.theme.reduced_motion
-        self.tree.now_ms = self.tree.now_ms.saturating_add(elapsed)
-        if self.tree.animations.advance(&mut self.tree.nodes, elapsed as f64 / 1000.0, self.tree.reduced_motion) {
-            self.tree.dirty = true
-        }
+        self.tree.advance_visual(elapsed)
     }
 
     priv fn route(&mut self, input: Input): Result<Option<M>> {
@@ -666,12 +663,7 @@ where
                 delay = output.next_delay_ms(delay)
             }
             delay = self.panes[i].work.next_delay_ms(self.panes[i].tree.now_ms, delay)
-            if self.panes[i].tree.dirty {
-                delay = 0
-            }
-            if self.panes[i].tree.animations.running() {
-                delay = delay.min(16)
-            }
+            delay = self.panes[i].tree.visual_delay_ms(delay)
         }
         (delay, count)
     }

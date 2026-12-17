@@ -79,5 +79,7 @@ For a custom native loop, `step(max_wait_ms)` drives input, elapsed time,
 effects and presentation; it returns false once no native windows remain.
 Do not also advance the clock manually in that loop. For a host that drives
 the clock itself, `next_delay_ms(max_wait_ms)` caps a wait by the earliest
-timer, dirty view, animation or renderer retry. Pending tasks limit a wait
-to 16 ms; an idle set uses the requested limit up to one second.
+timer, dirty view, tooltip, animation or renderer retry. Pending tasks
+limit a wait to 16 ms; an idle set uses the requested limit up to one second.
+A tooltip only wakes the hovered window when its deadline arrives. A popover
+follows a moving anchor on animation ticks, without rebuilding the model.

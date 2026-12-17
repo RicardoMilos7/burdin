@@ -1,0 +1,105 @@
+//! Window sets share Program's visual deadlines without sharing redraws.
+priv use animation.{Easing, Motion}
+priv use events.Input
+priv use platform_windows.{WindowApp, WindowSet}
+priv use popover.Popover
+priv use tree.{Element, button, column, stack}
+
+priv struct Visual {
+    x: i32,
+}
+
+Visual : WindowApp<i32> {
+    fn view(&self, key: usize): Element<i32> {
+        if key == 1 {
+            return column([button("Save").on_press(0).tooltip("Save this file")])
+        }
+        let anchor = button("Filters")
+            .on_press(1)
+            .key("filters")
+            .width(64.0)
+            .height(24.0)
+            .at(self.x as f64, 10.0)
+            .transition(Motion.tween(1.0, Easing.Linear))
+        let option = button("All").on_press(2).width(90.0).height(24.0).key("all")
+        let panel = Popover.new("filters").show(column([option]), 3).key("panel")
+        stack([anchor, panel])
+    }
+
+    fn update(&mut self, key: usize, x: i32) {
+        self.x = x
+    }
+}
+
+test "window visual clock wakes a hovered pane exactly once without redrawing its idle peer" {
+    let mut group = WindowSet<Visual, i32>.new(Visual { x: 20 })
+    assert(group.mount(1, 320, 180))?
+    assert(group.mount(2, 320, 180))?
+    group.frame().unwrap()
+    assert_eq(group.next_delay_ms(1000), 1000)?
+    assert(group.dispatch(1, Input.Move(2.0, 2.0)).unwrap())?
+    group.frame().unwrap()
+    assert_eq(group.next_delay_ms(1000), 500)?
+    group.advance(499)
+    assert_eq(group.next_delay_ms(1000), 1)?
+    assert(!group.tree(1).unwrap().dirty)?
+    group.advance(1)
+    assert(group.tree(1).unwrap().dirty)?
+    assert(!group.tree(2).unwrap().dirty)?
+    assert_eq(group.tree(1).unwrap().tooltip_target(), Option.Some(1))?
+    assert_eq(group.next_delay_ms(1000), 0)?
+    group.frame().unwrap()
+    group.advance(250)
+    assert(!group.tree(1).unwrap().dirty)?
+    assert_eq(group.next_delay_ms(1000), 1000)?
+    assert(group.dispatch(1, Input.Move(280.0, 150.0)).unwrap())?
+    assert(group.tree(1).unwrap().tooltip_target().is_none())?
+}
+
+test "window visual clock keeps an anchored popover on the tweened trigger and returns to idle" {
+    let mut group = WindowSet<Visual, i32>.new(Visual { x: 20 })
+    assert(group.mount(1, 320, 180))?
+    assert(group.mount(2, 320, 180))?
+    group.frame().unwrap()
+    let anchor = group.tree(2).unwrap().find_key("filters").unwrap()
+    let panel = group.tree(2).unwrap().find_key("panel").unwrap()
+    let id = group.tree(2).unwrap().nodes[anchor].id
+    let focus = group.tree(2).unwrap().focus_id
+    assert(focus != 0)?
+    group.send(2, 120)
+    group.frame().unwrap()
+    assert_eq(group.tree(2).unwrap().nodes[panel].bounds.x, 20.0)?
+    assert_eq(group.next_delay_ms(1000), 16)?
+    group.advance(500)
+    assert(!group.tree(1).unwrap().dirty)?
+    assert(group.tree(2).unwrap().dirty)?
+    assert_eq(group.tree(2).unwrap().nodes[anchor].id, id)?
+    assert_eq(group.tree(2).unwrap().nodes[anchor].bounds.x, 70.0)?
+    assert_eq(group.tree(2).unwrap().nodes[panel].bounds.x, 70.0)?
+    assert_eq(group.tree(2).unwrap().focus_id, focus)?
+    group.frame().unwrap()
+    group.advance(500)
+    assert_eq(group.tree(2).unwrap().nodes[panel].bounds.x, 120.0)?
+    group.frame().unwrap()
+    assert_eq(group.next_delay_ms(1000), 1000)?
+    group.advance(500)
+    assert(!group.tree(2).unwrap().dirty)?
+}
+
+test "window visual clock honors a reduced-motion change mid-transition without waiting another tick" {
+    let mut group = WindowSet<Visual, i32>.new(Visual { x: 20 })
+    assert(group.mount(2, 320, 180))?
+    group.frame().unwrap()
+    let panel = group.tree(2).unwrap().find_key("panel").unwrap()
+    group.send(2, 120)
+    group.frame().unwrap()
+    group.advance(250)
+    assert_eq(group.tree(2).unwrap().nodes[panel].bounds.x, 45.0)?
+    if let Option.Some(renderer) = group.renderer(2) {
+        renderer.theme.reduced_motion = true
+    }
+    group.advance(0)
+    assert_eq(group.tree(2).unwrap().nodes[panel].bounds.x, 120.0)?
+    group.frame().unwrap()
+    assert_eq(group.next_delay_ms(1000), 1000)?
+}
