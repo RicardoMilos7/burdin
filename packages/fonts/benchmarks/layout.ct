@@ -1,0 +1,35 @@
+// Cost of shaping repeated labels versus a warm, bounded cache. No rasterization or rendering.
+use std.time.Instant
+
+use fonts.{Font, LayoutCache}
+
+priv fn measure(font: Font, text: str) {
+    let native = font.is_native()
+    let mut cache = LayoutCache.new(font, 128, 262144)
+    let _ = cache.shape(text)
+    let source = text.len()
+    for _ in 0..5 {
+        let start = Instant.now()
+        let mut direct: usize = 0
+        for _ in 0..5000 {
+            let line = cache.font().shape(text)
+            direct += line.glyphs.len()
+        }
+        let direct_us = start.elapsed().as_micros()
+        let cached_start = Instant.now()
+        let mut warm: usize = 0
+        for _ in 0..5000 {
+            let line = cache.shape(text)
+            warm += line.get().glyphs.len()
+        }
+        let warm_us = cached_start.elapsed().as_micros()
+        assert(warm == direct && warm > 0)
+        println("native={native} bytes={source} lines=5000 direct_us={direct_us} warm_us={warm_us} glyphs={warm}")
+    }
+}
+
+fn main() {
+    measure(Font.fallback(18.0), "Save changes")
+    measure(Font.system(18.0), "Save changes")
+    measure(Font.system(18.0), "Total: سلام 42 क्षि")
+}

@@ -47,3 +47,7 @@ not the machine-dependent `Font.system`. The latter performs bounded, lazy per-s
 For mixed-script labels use `font.add_fallback(bytes)` to provide a matching Arabic or Devanagari face. Glyph
 ids remain local to the root font and select the proper native slot during rasterization. The family is limited
 to 16 total faces and 256 MiB. The optional bounded `GlyphCache` uses the official `collections` package.
+
+`carrot run --release packages/fonts/benchmarks/layout.ct` compares repeated shaping with returning a shared
+run from a warm, byte-bounded layout cache. It reports five samples each for embedded, native and mixed-script
+labels; these isolate text layout, without glyph uploads or presentation.

@@ -89,3 +89,12 @@ grapheme's leading edge and `x_before` the preceding grapheme's trailing edge. T
 the trailing edge. `selection` takes either ordering of the source offsets, expands partially covered graphemes and
 returns left-to-right intervals, coalescing visually adjacent ones. A nonempty logical range may require multiple
 intervals. Empty and purely zero-width selections produce none. Positions are relative to the left of the line.
+
+## FONT8. Bounded repeated-label layout
+
+`LayoutCache.new(font, max_lines, max_bytes)` owns one immutable font family. Both limits are enforced by a
+weighted LRU. Each resident line costs its UTF-8 byte length plus the capacity of its glyph array in bytes;
+this is not a bound on allocator metadata, shared results held by callers or native font resources. An oversized
+line bypasses the cache without disturbing other entries. A zero limit disables retention. The lookup hashes
+borrowed UTF-8 and verifies the full source string on a candidate hit. Collisions can evict but cannot alias
+different text. A hit returns a shared immutable run; eviction and clearing never invalidate caller-held runs.

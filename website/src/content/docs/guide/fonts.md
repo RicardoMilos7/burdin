@@ -123,3 +123,22 @@ All x positions are relative to the **left** of the line. Use `map.x_at(offset)`
 grapheme or `map.x_before(offset)` for the end of the preceding one. They may differ at a change of direction.
 The map never places a caret inside a grapheme. A ligature spanning several graphemes gets evenly spaced
 internal caret positions.
+
+## Reuse label layouts
+
+A glyph cache saves rasterization work; a **layout cache** avoids shaping a repeated label. Set both a line
+count and a memory budget. Large lines that do not fit are returned normally but not retained.
+
+```carrot
+use fonts.{Font, LayoutCache}
+
+fn main() {
+    let mut labels = LayoutCache.new(Font.system(16.0), 256, 262144)
+    let width = labels.measure("Save changes")
+    let shared = labels.shape("Save changes")
+    println("width={width}, glyphs={shared.get().glyphs.len()}")
+}
+```
+
+The shared run stays valid after eviction. For many labels, keep one cache per face and pixel size.
+Use `labels.bytes()` to inspect retained source and glyph storage. Call `labels.clear()` to release it.

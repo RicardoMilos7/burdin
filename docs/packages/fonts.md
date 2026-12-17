@@ -29,3 +29,7 @@ larger ascent or descent than the primary line metrics. Each id still rasterizes
 `font.carets(text): CaretMap` builds a reusable per-line map. Its `width`, `ascent`, and `descent` match the shaped
 line. `x_at(offset)` and `x_before(offset)` convert a byte offset to downstream and upstream caret positions.
 `hit_test(x)` returns a byte offset. `selection(start, end)` returns visual `SelectionSpan` values (`x`, `width`).
+
+`LayoutCache.new(font, max_lines, max_bytes)` retains bounded shaped lines rather than coverage masks. Use
+`shape(text): Shared<GlyphRun>`, `measure(text): f64`, `font(): &Font`, `bytes()`, `len()` and `clear()`.
+A zero limit disables retention. The cached source and retained glyph capacity count toward the byte budget.

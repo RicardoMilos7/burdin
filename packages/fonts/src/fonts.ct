@@ -5,7 +5,7 @@ priv use unicode
 
 priv use bitmap.{mono_bitmap, mono_glyph}
 priv use face.Face
-use cache.GlyphCache
+use cache.{GlyphCache, LayoutCache}
 use caret.{CaretMap, SelectionSpan}
 priv use caret.collect_carets
 

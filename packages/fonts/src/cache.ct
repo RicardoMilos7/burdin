@@ -1,8 +1,10 @@
+priv use std.hash.Hasher
+
 //! An optional per-face coverage cache. The renderer may upload returned bytes into its own GPU atlas.
 
 priv use collections.LruCache
 
-priv use fonts.{Bitmap, Font}
+priv use fonts.{Bitmap, Font, Glyph, GlyphRun}
 
 /// A bounded least-recently-used cache tied to one immutable font and pixel size. Hits borrow the exact mask;
 /// neither cloning nor re-rasterization is needed. A different face must use a different cache.
@@ -91,5 +93,133 @@ GlyphCache {
     /// ```
     fn clear(&mut self) {
         self.masks.clear()
+    }
+}
+
+priv struct Line {
+    text: String,
+    run: Shared<GlyphRun>,
+}
+
+/// A bounded, per-font LRU of positioned lines. Hits share the glyph storage with the caller. A full UTF-8
+/// comparison after hashing prevents collisions from ever returning the wrong text.
+///
+/// ```
+/// use fonts.{Font, LayoutCache}
+/// let mut labels = LayoutCache.new(Font.fallback(16.0), 256, 262144)
+/// let run = labels.shape("Apply")
+/// assert_eq(labels.measure("Apply"), run.get().width)
+/// assert_eq(labels.len(), 1)
+/// ```
+struct LayoutCache {
+    priv face: Font,
+    priv lines: LruCache<u64, Line>,
+    priv budget: usize,
+}
+
+LayoutCache {
+    /// Retain at most the specified number of lines and payload bytes. Zero for either limit disables caching.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// let cache = LayoutCache.new(Font.system(16.0), 128, 65536)
+    /// assert_eq(cache.bytes(), 0)
+    /// ```
+    fn new(font: Font, max_lines: usize, max_bytes: usize): LayoutCache {
+        let budget = if max_lines > 0 { max_bytes } else { 0 }
+        LayoutCache { face: font, lines: LruCache<u64, Line>.with_limits(max_lines, max_bytes), budget: budget }
+    }
+
+    /// The originating font. Use it to rasterize the glyph ids of cached lines.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// let cache = LayoutCache.new(Font.fallback(16.0), 32, 32768)
+    /// assert_eq(cache.font().measure("A"), 10.0)
+    /// ```
+    fn font(&self): &Font {
+        &self.face
+    }
+
+    /// Shape a line on a miss. An oversized line bypasses the cache without evicting smaller labels.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// let mut cache = LayoutCache.new(Font.fallback(16.0), 32, 32768)
+    /// let a = cache.shape("Save")
+    /// let b = cache.shape("Save")
+    /// assert(Shared.ptr_eq(&a, &b))
+    /// ```
+    fn shape(&mut self, text: str): Shared<GlyphRun> {
+        if self.budget == 0 || text.len() > self.budget {
+            return Shared.new(self.face.shape(text))
+        }
+        let mut hash = Hasher.new()
+        hash.write_str(text)
+        let key = hash.finish()
+        if let Option.Some(entry) = self.lines.get(&key) {
+            if entry.text.as_str() == text {
+                return entry.run.clone()
+            }
+        }
+        let run = Shared.new(self.face.shape(text))
+        let capacity = run.get().glyphs.capacity()
+        // Check before multiplying so an impossible budget cannot wrap around.
+        if capacity <= (self.budget - text.len()) / Glyph.size() {
+            let weight = text.len() + capacity * Glyph.size()
+            let entry = Line { text: String.from(text), run: run.clone() }
+            let _ = self.lines.put_weighted(key, entry, weight)
+        }
+        run
+    }
+
+    /// Look up the shaped advance. Subsequent painting can reuse the same positioned run.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// let mut cache = LayoutCache.new(Font.fallback(16.0), 32, 32768)
+    /// assert_eq(cache.measure("Save"), 40.0)
+    /// ```
+    fn measure(&mut self, text: str): f64 {
+        if self.budget == 0 || text.len() > self.budget {
+            return self.face.measure(text)
+        }
+        self.shape(text).get().width
+    }
+
+    /// Number of retained lines.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// let cache = LayoutCache.new(Font.fallback(16.0), 32, 32768)
+    /// assert_eq(cache.len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.lines.len()
+    }
+
+    /// Retained UTF-8 bytes plus glyph allocation capacity. Excludes map metadata and caller-owned copies.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// let mut cache = LayoutCache.new(Font.fallback(16.0), 32, 32768)
+    /// let _ = cache.shape("A")
+    /// assert(cache.bytes() > 0 && cache.bytes() <= 32768)
+    /// ```
+    fn bytes(&self): usize {
+        self.lines.total_weight()
+    }
+
+    /// Release the cache's references. Already returned runs stay valid.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// let mut cache = LayoutCache.new(Font.fallback(16.0), 32, 32768)
+    /// let line = cache.shape("ABC")
+    /// cache.clear()
+    /// assert_eq(line.get().width, 30.0)
+    /// ```
+    fn clear(&mut self) {
+        self.lines.clear()
     }
 }
