@@ -269,6 +269,35 @@ test "popover side placement reflows at the available width and respects explici
     assert_eq(tree.nodes[apply].clip.height, 24.0)?
 }
 
+test "popover respects a horizontally scrollable body with an explicit width" {
+    let mut tree = Tree<i32>.new(136.0, 180.0)
+    tree.rebuild(stack([anchor(8.0, 108.0), popover("filters", actions().width(222.0), 9)]))
+    let panel = tree.modal_index
+    let apply = tree.find_key("Apply").unwrap()
+    // An explicit body width still has enough room for a single row.
+    assert_eq(tree.nodes[panel].bounds.height, 40.0)?
+    assert_eq(tree.nodes[panel].bounds.y, 138.0)?
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(tree.focus_id, tree.nodes[apply].id)?
+    assert(tree.nodes[panel + 1].scroll_x > 0.0)?
+    assert_eq(tree.nodes[apply].clip.width, 92.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+}
+
+test "popover uses its snapped width to resolve a line break at fractional DPI" {
+    let mut tree = Tree<i32>.new(300.0, 180.0)
+    tree.set_scale(1.25)
+    // A 208.2-wide panel snaps to 208, leaving 192 logical pixels for 192.2 of buttons.
+    let row = wrap([choice("Cancel", 2).width(92.1), choice("Apply", 3).width(92.1)]).spacing(8.0)
+    tree.rebuild(stack([anchor(8.0, 108.0), popover("filters", row, 9)]))
+    let panel = tree.modal_index
+    let apply = tree.find_key("Apply").unwrap()
+    assert_eq(tree.nodes[panel].bounds.width, 208.0)?
+    assert(tree.nodes[panel].bounds.y < 108.0)?
+    assert_eq(tree.nodes[apply].clip.height, tree.nodes[apply].bounds.height)?
+    assert_eq(tree.nodes[panel + 1].scroll_y, 0.0)?
+}
+
 test "popover key lookup refuses ambiguity and explicit IDs follow the same mounted anchor" {
     let mut scene = Tree<i32>.new(320.0, 180.0)
     let left = column([choice("Filter A", 3).key("filters")]).at(20.0, 10.0).key("a")

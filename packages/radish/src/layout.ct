@@ -292,6 +292,15 @@ priv fn child_width<M>(child: &Node<M>, available: f64, align: Align): f64 {
     clamp(desired, child.element.limits.min_width, child.element.limits.max_width)
 }
 
+// Measure and place a scroll body at the same width. A wrap's intrinsic single
+// line need not scroll horizontally, but an explicit width or minimum can opt in.
+priv fn scroll_width<M>(child: &Node<M>, available: f64): f64 {
+    if child.width_sensitive && child.element.preferred_width < 0.0 {
+        return available.max(child.element.limits.min_width)
+    }
+    child.natural_width.max(available)
+}
+
 priv fn row_height<M>(nodes: &List<Node<M>>, indices: &List<usize>, width: f64, gap: f64): f64 {
     let mut height = 0.0
     let mut responsive = false
@@ -363,7 +372,7 @@ priv fn height_for_width<M>(nodes: &List<Node<M>>, index: usize, width: f64): f6
         while child < node.end {
             let c = &nodes[child]
             if c.element.position.is_none() {
-                let w = child_width(c, room, item.align_items)
+                let w = if kind == Kind.Scroll { scroll_width(c, room) } else { child_width(c, room, item.align_items) }
                 let h = height_for_width(nodes, child, w)
                 if column {
                     if !first {
@@ -587,13 +596,7 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
             }
             place(tree, child, mirror(bounds, area, rtl), child_clip)
         } else if kind == Kind.Scroll {
-            // A wrap's one-line intrinsic width is not a request for a horizontal
-            // scroll bar. An explicit width or minimum can still opt into one.
-            let w = if tree.nodes[child].width_sensitive && tree.nodes[child].element.preferred_width < 0.0 {
-                area.width.max(tree.nodes[child].element.limits.min_width)
-            } else {
-                width.max(area.width)
-            }
+            let w = scroll_width(&tree.nodes[child], area.width)
             let h = height_for_width(&tree.nodes, child, w).max(area.height)
             let sx = clamp(tree.nodes[index].scroll_x, 0.0, w - area.width)
             let sy = clamp(tree.nodes[index].scroll_y, 0.0, h - area.height)

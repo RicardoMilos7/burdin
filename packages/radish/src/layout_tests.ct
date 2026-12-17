@@ -43,6 +43,19 @@ test "wrapping inside a column scrolls vertically instead of expanding the horiz
     assert_eq(scene.nodes[0].scroll_x, 20.0)?
 }
 
+test "column reserves only the actual rows of horizontally scrolling content" {
+    let mut scene = Tree<i32>.new(58.0, 100.0)
+    scene.rebuild(column([scroll(chips().width(176.0)), text<i32>("next")]))
+    assert_eq(scene.nodes[1].content_width, 176.0)?
+    assert_eq(scene.nodes[1].bounds.height, 16.0)?
+    assert_eq(scene.nodes[6].bounds.y, 16.0)?
+    assert(scene.scroll_by(1, 44.0, 0.0))?
+    scene.rebuild(column([scroll(chips()), text<i32>("next")]))
+    assert_eq(scene.nodes[1].scroll_x, 0.0)?
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    assert_eq(scene.nodes[6].bounds.y, 48.0)?
+}
+
 test "fractional grid cells and overlaid children allocate wrapped height before clipping" {
     let mut scene = Tree<i32>.new(110.0, 140.0)
     scene.rebuild(grid([Track.Fraction(1.0), Track.Fraction(1.0)], [chips(), text<i32>("B"), text<i32>("C")]))
