@@ -101,6 +101,20 @@ event records the selection seen at view construction. If an earlier key in the 
 selection, a repeated arrow continues from the new position. A newly selected mounted item requests focus
 on the transition only; subsequent frames do not steal focus back from another control.
 
+**DW9. Opt-in Find.** `TreeFind` owns a `TreeView` and its search state.
+The ordinary tree has no search index or buffer. A named real editor sends
+committed text; IME preedit stays in the editor. The finder checks the first
+matching visible-preorder label, case folded and canonically normalized,
+without expanding or requesting children. The query is at most 64 UTF-8
+bytes; name comparison is limited to a complete-grapheme prefix within
+384 bytes. Each turn checks at most 256 records. Continuations and
+generated commits are scoped to the query that produced them; structural
+changes invalidate the preview and scan. The preview reveals a virtualized
+row and announces it without selecting it or moving keyboard focus out
+of the Find field. Enter selects the matched stable identity and Escape
+clears the query. Return the typed continuation effect under a separate
+scope for each mounted finder.
+
 ## Verification
 
 Run the following from the repository root:

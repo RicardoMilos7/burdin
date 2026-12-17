@@ -1,0 +1,221 @@
+//! Test Find through the real editor and bounded App logical-time pump.
+
+priv use app.{App, Effect}
+priv use data_tree.{TreeEntry, TreeEvent, TreeView}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.Role
+priv use retained.Tree
+priv use tree.Element
+priv use tree_find.{TreeFind, TreeFindEvent}
+
+priv enum Msg : Clone {
+    Tree(TreeEvent),
+    Find(TreeFindEvent),
+}
+
+priv struct Library {
+    find: TreeFind,
+    requests: List<String>,
+}
+
+Library {
+    fn new(tree: TreeView): Library {
+        Library { find: TreeFind.new(tree), requests: List<String>.new() }
+    }
+}
+
+Library : App<Msg> {
+    fn view(&self): Element<Msg> {
+        self.find.view(300.0, Msg.Tree, Msg.Find)
+    }
+
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Tree(input) => {
+                if let Option.Some(key) = self.find.update_tree(input) {
+                    self.requests.push(key)
+                }
+                Effect<Msg>.none()
+            }
+            Msg.Find(input) => self.find.update(input).map<Msg>("library-find", Msg.Find),
+        }
+    }
+}
+
+test "tree find listens to IME commits and exposes an accessible preview without taking editor focus" {
+    let mut tree = TreeView.new(100.0, 24.0)
+    assert(tree.push(TreeEntry.new("keep", "Orchard")))?
+    assert(tree.push(TreeEntry.new("street", "Straße")))?
+    assert(tree.push(TreeEntry.new("cafe", "Café")))?
+    let _ = tree.update(TreeEvent.Select("keep".to_string()))
+    let mut d = Driver<Library, Msg>.new(Library.new(tree), 320.0, 184.0)
+    let input = d.find_role(Role.TextInput, "Find in tree").unwrap()
+    assert_eq(d.find_key("tree-find-query"), Option.Some(input))?
+    assert(d.focus_id(input))?
+    let _ = d.input(Input.Preedit("STRASSE".to_string()))
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert(d.program.model.find.query().is_empty())?
+    assert(d.program.model.find.preview().is_none())?
+    assert_eq(d.program.model.find.tree().selected().unwrap().key.as_str(), "keep")?
+    assert(d.type_text("STRASSE"))?
+    assert_eq(d.program.model.find.preview().unwrap().key.as_str(), "street")?
+    assert_eq(d.program.model.find.tree().selected().unwrap().key.as_str(), "keep")?
+    assert_eq(d.program.tree.focus_id, input)?
+    let status = d.find_key("tree-find-status").unwrap()
+    let semantic = d.semantics()
+    let announced = semantic.get(status).unwrap()
+    assert(announced.live)?
+    assert_eq(announced.name.as_str(), "Match: Straße")?
+    let row = d.find_role(Role.TreeItem, "Straße").unwrap()
+    assert_eq(semantic.get(row).unwrap().selected, Option.Some(false))?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.find.tree().selected().unwrap().key.as_str(), "street")?
+    assert_eq(d.program.tree.focus_id, row)?
+    assert(d.focus_id(input))?
+    let _ = d.input(Input.Preedit("ca".to_string()))
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert_eq(d.program.model.find.query(), "STRASSE")?
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert(d.program.model.find.query().is_empty())?
+    assert(d.program.model.find.preview().is_none())?
+    assert(d.type_text("Café"))?
+    assert_eq(d.program.model.find.preview().unwrap().key.as_str(), "cafe")?
+    assert_eq(d.program.tree.focus_id, input)?
+    let long = "x".repeat(100)
+    let _ = d.type_text(long.as_str())
+    assert_eq(d.program.model.find.query(), "Café")?
+    assert(d.program.model.requests.is_empty())?
+}
+
+test "tree find continues on the logical clock and does not autofocus a freshly revealed selected row" {
+    let mut tree = TreeView.new(80.0, 20.0)
+    for i in 0..600 {
+        let name = if i == 599 { "Hidden from the viewport" } else { "Shelf" }
+        assert(tree.push(TreeEntry.new("shelf-{i}", name)))?
+    }
+    let _ = tree.update(TreeEvent.Select("shelf-599".to_string()))
+    let _ = tree.update(TreeEvent.Scroll(-10000.0))
+    let mut d = Driver<Library, Msg>.new(Library.new(tree), 320.0, 164.0)
+    assert(d.find_key("shelf-599").is_none())?
+    let editor = d.find_role(Role.TextInput, "Find in tree").unwrap()
+    assert(d.focus_id(editor))?
+    assert(d.type_text("hidd"))?
+    assert(d.program.model.find.preview().is_none())?
+    assert_eq(d.program.timers.len(), 1)?
+    assert_eq(d.program.model.find.visited, 256)?
+    assert(d.find_text("Searching…").is_some())?
+    d.advance(0)
+    assert_eq(d.program.model.find.visited, 512)?
+    assert(d.program.model.find.preview().is_none())?
+    assert_eq(d.program.timers.len(), 1)?
+    d.advance(0)
+    assert_eq(d.program.model.find.preview().unwrap().key.as_str(), "shelf-599")?
+    assert(d.find_key("shelf-599").is_some())?
+    assert_eq(d.program.tree.focus_id, editor)?
+    assert(d.program.timers.is_empty())?
+}
+
+test "tree find fences prior queries, mounted commits and equal-count tree mutations" {
+    let mut tree = TreeView.new(80.0, 20.0)
+    for i in 0..400 {
+        let name = if i == 1 { "Sunflower" } else if i == 399 { "Juniper" } else { "Rose" }
+        assert(tree.push(TreeEntry.new("plant-{i}", name)))?
+    }
+    assert(tree.push(TreeEntry.new("old-branch", "Old branch", true)))?
+    assert(tree.push(TreeEntry.new("new-branch", "New branch", true)))?
+    let _ = tree.update(TreeEvent.Toggle("old-branch".to_string()))
+    assert(tree.supply("old-branch", List<TreeEntry>.from([TreeEntry.new("old-child", "Old child")])))?
+    let _ = tree.update(TreeEvent.Toggle("new-branch".to_string()))
+    assert(tree.supply("new-branch", List<TreeEntry>.from([TreeEntry.new("new-child", "New child")])))?
+    let _ = tree.update(TreeEvent.Toggle("new-branch".to_string()))
+    let mut search = TreeFind.new(tree)
+    let _ = search.update(TreeFindEvent.Changed("jun".to_string()))
+    let obsolete = search.generation
+    assert_eq(search.visited, 256)?
+    let _ = search.update(TreeFindEvent.Changed("sun".to_string()))
+    let acknowledged = search.generation
+    let initially_selected = search.tree().selected().unwrap().key.clone()
+    assert_eq(search.preview().unwrap().key.as_str(), "plant-1")?
+    let _ = search.update(TreeFindEvent.Continue(obsolete))
+    let _ = search.update(TreeFindEvent.Commit(obsolete))
+    assert_eq(search.visited, 2)?
+    assert_eq(search.tree().selected().unwrap().key.as_str(), initially_selected.as_str())?
+    let _ = search.update(TreeFindEvent.Commit(acknowledged))
+    assert_eq(search.tree().selected().unwrap().key.as_str(), "plant-1")?
+    let _ = search.update(TreeFindEvent.Changed("jun".to_string()))
+    let invalidated = search.generation
+    assert(search.pending.is_some())?
+    let count = search.tree().visible_count()
+    // Swap equal-sized branches without changing the final row count.
+    let tree = search.tree_mut()
+    let _ = tree.update(TreeEvent.Toggle("old-branch".to_string()))
+    let _ = tree.update(TreeEvent.Toggle("new-branch".to_string()))
+    assert_eq(search.tree().visible_count(), count)?
+    assert_eq(search.tree().row(count - 1).unwrap().key.as_str(), "new-child")?
+    let selected_by_toggle = search.tree().selected().unwrap().key.clone()
+    let _ = search.update(TreeFindEvent.Continue(invalidated))
+    let _ = search.update(TreeFindEvent.Commit(invalidated))
+    assert_eq(search.visited, 256)?
+    assert(search.preview().is_none())?
+    assert_eq(search.tree().selected().unwrap().key.as_str(), selected_by_toggle.as_str())?
+    assert_eq(search.query(), "jun")?
+}
+
+test "tree find never searches hidden children, requests data, or commits a collapsed match" {
+    let mut tree = TreeView.new(80.0)
+    assert(tree.push(TreeEntry.new("closed", "Collection", true)))?
+    assert(tree.push(TreeEntry.new("waiting", "Currently loading", true)))?
+    let mut find = TreeFind.new(tree)
+    assert(find.update_tree(TreeEvent.Toggle("closed".to_string())).is_some())?
+    assert(find.update_tree(TreeEvent.Toggle("closed".to_string())).is_none())?
+    assert(find.tree_mut().supply("closed", List<TreeEntry>.from([TreeEntry.new("hidden", "Éclair")])))?
+    assert(find.update_tree(TreeEvent.Toggle("waiting".to_string())).is_some())?
+    let _ = find.update(TreeFindEvent.Changed("écl".to_string()))
+    assert(find.preview().is_none())?
+    assert_eq(find.visited, 2)?
+    assert(find.pending.is_none())?
+    assert(find.update_tree(TreeEvent.Toggle("closed".to_string())).is_none())?
+    let _ = find.update(TreeFindEvent.Changed("ÉCLAIR".to_string()))
+    assert_eq(find.preview().unwrap().key.as_str(), "hidden")?
+    let ticket = find.generation
+    assert(find.update_tree(TreeEvent.Toggle("closed".to_string())).is_none())?
+    assert(find.preview().is_none())?
+    let _ = find.update(TreeFindEvent.Commit(ticket))
+    assert_eq(find.tree().selected().unwrap().key.as_str(), "closed")?
+    assert_eq(find.tree().visible_count(), 2)?
+}
+
+test "tree find bounds every late or missing search slice and keeps a 100000-row tree virtualized" {
+    let mut tree = TreeView.new(80.0, 20.0)
+    for i in 0..100000 {
+        let name = if i == 99999 { "Zéphyr" } else { "Crate" }
+        assert(tree.push(TreeEntry.new("object-{i}", name)))?
+    }
+    let mut find = TreeFind.new(tree)
+    for query in ["ZÉPH", "missing"] {
+        let _ = find.update(TreeFindEvent.Changed(query.to_string()))
+        let generation = find.generation
+        let mut turns: usize = 1
+        assert_eq(find.visited, 256)?
+        while find.pending.is_some() {
+            let before = find.visited
+            let _ = find.update(TreeFindEvent.Continue(generation))
+            let visited = find.visited - before
+            assert(visited > 0 && visited <= 256)?
+            turns += 1
+        }
+        assert_eq(find.visited, 100000)?
+        assert_eq(turns, 391)?
+        if query == "ZÉPH" {
+            assert_eq(find.preview().unwrap().key.as_str(), "object-99999")?
+        } else {
+            assert(find.preview().is_none())?
+        }
+        let mut scene = Tree<i32>.new(320.0, 164.0)
+        scene.rebuild(find.view(300.0, |_event: TreeEvent| 0, |_event: TreeFindEvent| 1))
+        assert(scene.find_key("object-99999").is_some())?
+        assert(scene.find_key("object-0").is_none())?
+        assert(scene.nodes.len() < 24)?
+    }
+}

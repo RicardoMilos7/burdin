@@ -42,6 +42,75 @@ expansion. Deliver success or failure as a typed message with the branch ID.
 Avoid doing the fetch in the view: a loading placeholder should not block
 scrolling, and asking for the same branch twice should not start two tasks.
 
+## Find a record by name
+
+Wrap a `TreeView` in `TreeFind` to add a named search field. It checks
+visible names in preorder, including rows outside the viewport. It does
+not filter the tree, open branches, or load children. A match scrolls into
+view and is announced while focus stays in the field. Enter selects it;
+Escape clears the query without changing the selection.
+
+```carrot
+use radish.{App, Driver, Effect, Element, Key, Modifiers, TreeEntry, TreeEvent, TreeFind, TreeFindEvent, TreeView}
+
+enum Msg : Clone {
+    Tree(TreeEvent),
+    Find(TreeFindEvent),
+}
+
+struct Catalog {
+    finder: TreeFind,
+}
+
+Catalog : App<Msg> {
+    fn view(&self): Element<Msg> {
+        self.finder.view(280.0, Msg.Tree, Msg.Find)
+    }
+
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Tree(action) => {
+                // If this returned a key for a lazy branch, start a load.
+                let _ = self.finder.update_tree(action)
+                Effect<Msg>.none()
+            }
+            Msg.Find(input) => self.finder.update(input).map<Msg>("catalog-find", Msg.Find),
+        }
+    }
+}
+
+fn main() {
+    let mut tree = TreeView.new(100.0)
+    assert(tree.push(TreeEntry.new("garden", "Garden")))
+    assert(tree.push(TreeEntry.new("street", "Straße")))
+    let mut d = Driver<Catalog, Msg>.new(Catalog { finder: TreeFind.new(tree) }, 300.0, 184.0)
+    assert(d.focus("tree-find-query"))
+    assert(d.type_text("STRASSE"))
+    assert(d.program.model.finder.tree().selected().is_none())
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.finder.tree().selected().unwrap().key.as_str(), "street")
+}
+```
+
+The real text editor accepts committed Unicode, not unfinished IME text.
+Matching uses canonical normalization and full case folding. Accents
+still matter. The field rejects input over 64 UTF-8 bytes. To bound work
+on unusually long names, the matcher reads at most the first 384 label
+bytes and drops a potentially incomplete last grapheme. A match beyond
+that prefix, or inside an extreme first grapheme, is not guaranteed.
+
+Return the finder's effect from your update, as above. Each step examines
+up to 256 visible rows, then queues the next step for another clock turn.
+Use a **different stable scope** with `Effect.map` for each independent
+finder: they use the same internal continuation key. Cancel that scope
+when removing its finder. If a tree change invalidates a search, the query
+stays in the editor; change or resubmit it to search the new visible tree.
+Use `tree_mut()` for changes such as adding records or supplying children.
+
+The headless checks exercise preedit and committed text through Radish's
+editor. Test an actual desktop IME before assuming every platform input
+method behaves the same way.
+
 ## Refresh a sorted table from a background effect
 
 Use `replace_row` when a reply updates a record that is already in the
@@ -153,3 +222,21 @@ edit to **0.056 ms** with the incremental update. A second paired run
 measured **0.061 ms** after adding the stable row identities used for safe
 deletion, about 17 ns more per edit. These numbers cover a single
 unchanged-position edit sequence, not overall UI performance.
+
+
+The Find probe reports median and p95 time per search turn for an ASCII
+late match and a Unicode no-match in a 100,000-row tree:
+
+```shell
+carrot build --release packages/radish/tools/tree_find_probe.ct -o radish-find-probe
+./radish-find-probe
+```
+
+Each case checks that it took 391 turns at a maximum of 256 rows per turn.
+The timings include the logical-clock scheduler but not tree construction,
+view layout, drawing, or native window presentation.
+
+One optimized Linux x86-64 development VM run measured **4.52 µs median /
+6.09 µs p95** per turn for the ASCII late match and **451 µs median /
+754 µs p95** for the Unicode no-match. These are per-turn timings for the
+two probe datasets, not end-to-end search latency or display performance.

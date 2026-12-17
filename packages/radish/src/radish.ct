@@ -109,6 +109,7 @@ use tree.{
     toggle,
     wrap,
 }
+use tree_find.{TreeFind, TreeFindEvent}
 use widgets.{
     Choice,
     Fit,

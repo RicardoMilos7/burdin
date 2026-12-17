@@ -310,7 +310,13 @@ TreeView {
         Option.None
     }
 
-    priv fn build_row<M>(&self, position: usize, width: f64, route: &Shared<Fn(TreeEvent): M>): Element<M> {
+    priv fn build_row<M>(
+        &self,
+        position: usize,
+        width: f64,
+        route: &Shared<Fn(TreeEvent): M>,
+        focus_selection: bool,
+    ): Element<M> {
         let source = self.visible[position]
         let item = &self.items[source]
         let dispatch = route.get()
@@ -333,7 +339,7 @@ TreeView {
         let label = text<M>(title)
         let mut row = label.named(title).semantic(hint).on_press(message)
         if selected {
-            row = row.styled(self.selection_style).autofocus()
+            row = row.styled(self.selection_style).autofocus(focus_selection)
         }
         let w = (width - left - 20.0).max(0.0)
         parts.push(row.width(w).height(h).at(left + 20.0, 0.0))
@@ -371,13 +377,36 @@ TreeView {
 
     /// Build just the displayed rows; the application supplies the enclosing message constructor.
     fn view<M>(&self, width: f64, wrap: Fn(TreeEvent): M): Element<M> {
+        self.view_with_selection_focus(width, wrap, true)
+    }
+
+    // Find previews may bring a selected row back into view. Don't let
+    // its autofocus take the keyboard while the search editor is active.
+    priv fn view_with_selection_focus<M>(&self, width: f64, wrap: Fn(TreeEvent): M, focus_selection: bool): Element<M> {
         let route = Shared.new(wrap)
         let wheel = route.clone()
-        let mut view = self.viewport.view(width, |i: usize| self.build_row(i, width, &route), |dy| {
+        let mut view = self.viewport.view(width, |i: usize| self.build_row(i, width, &route, focus_selection), |dy| {
             let send = wheel.get()
             send(TreeEvent.Scroll(dy))
         })
         view.kind = Kind.TreeView
         view
+    }
+
+    priv fn reveal_search_result(&mut self, position: usize) {
+        let _ = self.viewport.reveal(position)
+    }
+
+    // Source slots are permanent identities while the unique key is in
+    // this append-only arena. Finder commits verify they're still visible.
+    priv fn search_identity(&self, position: usize): Option<usize> {
+        if position < self.visible.len() {
+            return Option.Some(self.visible[position])
+        }
+        Option.None
+    }
+
+    priv fn select_search_result(&mut self, source: usize) {
+        self.select(source)
     }
 }
