@@ -197,6 +197,18 @@ priv fn verify_gpu(device: &mut Device) {
     assert_eq(context.stats.uploaded_bytes, 256 * 256 * 4)
     compare_frame(&*device, &new_target, software.image().unwrap())
 
+    // Keep the frame width and atlas live while alternating phases across the half-pixel
+    // sampling boundary. A clipped first character also exercises negative origins.
+    for offset in [-0.75, -0.5, 0.0, 0.25, 0.4999, 0.5001, 0.75, 0.0] {
+        let mut shifted = DisplayList.new(64, 40, 0x112233ff)
+        shifted.translate(offset, 0.0)
+        shifted.scale(1.25)
+        let _ = atlas.text(&mut shifted, "Pace", 0.0, 22.0, 16.0, 0xe7f7ffff)
+        software.paint(shifted.clone())
+        context.paint(shifted, device, &new_target).unwrap()
+        compare_frame(&*device, &new_target, software.image().unwrap())
+    }
+
     let mut scene = Tree<i32>.new(160.0, 112.0)
     scene.rebuild(
         column([text<i32>("Ready"), button("Next").on_press(1), checkbox("On", true).on_press(2)])

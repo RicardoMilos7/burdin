@@ -37,9 +37,12 @@ The high-contrast palette disables automatic elevation.
 
 **RD4. Text.** The `fonts` package shapes complete lines into positioned runs.
 The recorder retains fractional glyph origins, advances and baselines; it does
-not infer a character count from a glyph index. Sampling uses grayscale coverage,
-not LCD subpixel color channels. A face is selected by font source and physical
-size (1–512 pixels). Its layout LRU holds up to 256 lines and 256 KiB of label
+not infer a character count from a glyph index. Horizontal placement, including the
+current translation and scale, selects one of four quarter-pixel coverage masks.
+Only phases actually used enter the atlas. Fractional masks carry the final
+column's coverage into an extra texel; integer-aligned glyphs use the original
+bitmap. Both backends sample the same grayscale masks, not LCD color channels.
+A face is selected by font source and physical size (1–512 pixels). Its layout LRU holds up to 256 lines and 256 KiB of label
 and glyph storage. A glyph atlas packs bitmaps onto shelves, freezes modified
 pages at the end of recording and shares unchanged images with previous frames.
 The atlas drops its working cache after a completed batch exceeds 24 pages,

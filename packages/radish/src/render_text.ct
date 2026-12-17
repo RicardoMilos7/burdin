@@ -1,4 +1,4 @@
-//! Shaped glyphs are placements, not characters. Keep subpixel origins until the backend samples a pixel.
+//! Shaped glyphs are placements, not characters. Preserve horizontal phases in the coverage atlas.
 //! Each mutable shelf has an immutable front image, shared by every frame until a glyph is added.
 
 priv use fonts.{Bitmap, Font, LayoutCache}
@@ -39,12 +39,13 @@ Page {
     }
 
     // Pack tightly: shaders use nearest filtering, so neighbouring glyphs do not bleed into each other.
-    priv fn store(&mut self, page: usize, mask: &Bitmap): Option<Slot> {
+    priv fn store(&mut self, page: usize, mask: &Bitmap, phase: u32): Option<Slot> {
         let side = self.pixels.width() as usize
-        if mask.width > side || mask.height > side {
+        let width = mask.width + if phase != 0 { 1 } else { 0 }
+        if width > side || mask.height > side {
             return Option.None
         }
-        if self.x + mask.width > side {
+        if self.x + width > side {
             self.x = 0
             self.y += self.row
             self.row = 0
@@ -56,7 +57,7 @@ Page {
             page,
             x: self.x,
             y: self.y,
-            width: mask.width,
+            width,
             height: mask.height,
             left: mask.left,
             top: mask.top,
@@ -65,17 +66,22 @@ Page {
         while y < mask.height {
             let mut dst = ((y + self.y) * side + self.x) * 4
             let mut x: usize = 0
-            while x < mask.width {
+            // Cache a translated coverage mask, not a second tinted glyph. A final transparent
+            // source sample carries the last column's fractional weight into the extra texel.
+            let mut previous: u32 = 0
+            while x < width {
+                let current = if x < mask.width { mask.coverage[y * mask.width + x] as u32 } else { 0 }
                 self.pixels.data[dst] = 255
                 self.pixels.data[dst + 1] = 255
                 self.pixels.data[dst + 2] = 255
-                self.pixels.data[dst + 3] = mask.coverage[y * mask.width + x]
+                self.pixels.data[dst + 3] = (((4 - phase) * current + phase * previous + 2) / 4) as u8
+                previous = current
                 dst += 4
                 x += 1
             }
             y += 1
         }
-        self.x += mask.width
+        self.x += width
         self.row = self.row.max(mask.height)
         self.changed = self.changed.union(
             Scissor.new(
@@ -153,7 +159,7 @@ TextAtlas {
         }
     }
 
-    /// Number of cached glyphs, including whitespace with no bitmap.
+    /// Number of cached glyph slots, including horizontal phases and whitespace with no bitmap.
     ///
     /// ```
     /// # use radish
@@ -200,8 +206,8 @@ TextAtlas {
         (run.width, height)
     }
 
-    priv fn lookup(&mut self, face: usize, glyph: u32): Slot {
-        let key = ((face as u64) << 32) | (glyph as u64)
+    priv fn lookup(&mut self, face: usize, glyph: u32, phase: u32): Slot {
+        let key = ((face as u64) << 34) | ((glyph as u64) << 2) | (phase as u64)
         if let Option.Some(cached) = self.slots.get(&key) {
             return *cached
         }
@@ -212,13 +218,13 @@ TextAtlas {
             let mut placed: Option<Slot> = Option.None
             if count > 0 {
                 let page_id = count - 1
-                placed = self.pages[count - 1].store(page_id, &mask)
+                placed = self.pages[count - 1].store(page_id, &mask, phase)
             }
             if let Option.Some(packed) = placed {
                 slot = packed
             } else {
-                let mut page = Page.new(mask.width.max(mask.height).max(256))
-                slot = page.store(count, &mask).unwrap()
+                let mut page = Page.new((mask.width + 1).max(mask.height).max(256))
+                slot = page.store(count, &mask, phase).unwrap()
                 self.pages.push(page)
             }
         }
@@ -289,8 +295,15 @@ TextAtlas {
             // Avoid rasterizing the entire contents of long, horizontally scrolled editor lines.
             let margin = 2.0 * pixels / scale
             if frame.visible(gx - margin, gy - margin, margin * 2.0 + glyph.advance / scale, margin * 2.0) {
-                let slot = self.lookup(face, glyph.id)
+                let (physical_x, _) = frame.device_point(gx, gy)
+                let fraction = physical_x - physical_x.floor()
+                let phase = ((fraction * 4.0 + 0.5) as u32) & 3
+                let slot = self.lookup(face, glyph.id, phase)
                 if slot.width > 0 {
+                    // With nearest sampling the first pixel center must address texel zero.
+                    // A half-pixel origin lies on a sampling tie: use the integer boundary
+                    // there so CPU f64 and GPU f32 never disagree on the first covered pixel.
+                    let shift = if phase == 2 { -fraction } else if phase == 3 { -1.0 } else { 0.0 }
                     let id = self.pages[slot.page].bind(frame)
                     let w = slot.width as f64
                     let h = slot.height as f64
@@ -300,7 +313,7 @@ TextAtlas {
                         slot.y as f64,
                         w,
                         h,
-                        gx + (slot.left as f64) / scale,
+                        gx + (slot.left as f64 + shift) / scale,
                         gy - (slot.top as f64) / scale,
                         w / scale,
                         h / scale,

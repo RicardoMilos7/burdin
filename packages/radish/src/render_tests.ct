@@ -576,3 +576,36 @@ test "atlas metrics agree with shaped paint at two scales without rasterizing du
     assert(tall >= 32.0)?
     assert_eq(atlas.text(&mut frame, "Open", 0.0, 16.0, 16.0, 0xffffffff), physical / 2.0)?
 }
+
+priv fn phase_alpha(atlas: &mut TextAtlas, offset: f64, scale: f64): List<u8> {
+    let mut list = DisplayList.new(48, 32, 0)
+    list.translate(offset, 0.0)
+    list.scale(scale)
+    let _ = atlas.text(&mut list, "K", 0.0, 24.0 / scale, 16.0 / scale, 0xffffffff)
+    let mut cpu = Software.new()
+    cpu.paint(list)
+    cpu.bytes().to_list()
+}
+
+test "fractional glyphs shift coverage in quarter pixels, including translated and clipped origins" {
+    let mut atlas = TextAtlas.new()
+    let baseline = phase_alpha(&mut atlas, 0.0, 1.0)
+    for quarter in -3..5 {
+        let shifted = phase_alpha(&mut atlas, (quarter as f64) / 4.0, 1.25)
+        let phase = ((quarter + 4) % 4) as u32
+        let integer = if quarter < 0 { -1 } else { quarter / 4 }
+        for y in 0..32 {
+            for x in 0..47 {
+                let index = ((y * 48 + x) * 4 + 3) as usize
+                let s = x - integer
+                let now = if s >= 0 { baseline[((y * 48 + s) * 4 + 3) as usize] as u32 } else { 0 }
+                let prev = if s > 0 { baseline[((y * 48 + s - 1) * 4 + 3) as usize] as u32 } else { 0 }
+                let expected = ((4 - phase) * now + phase * prev + 2) / 4
+                assert_eq(shifted[index] as u32, expected)?
+            }
+        }
+    }
+    assert_eq(atlas.glyphs(), 4)?
+    assert_eq(phase_alpha(&mut atlas, 0.4999, 1.0), phase_alpha(&mut atlas, 0.5001, 1.0))?
+    assert_eq(atlas.glyphs(), 4)?
+}
