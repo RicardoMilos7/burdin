@@ -44,6 +44,13 @@ _Static_assert(UI_SCALE == (int)SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, "scale")
 _Static_assert(UI_KEYDOWN == (int)SDL_EVENT_KEY_DOWN, "key");
 _Static_assert(UI_SCROLL == (int)SDL_EVENT_MOUSE_WHEEL, "wheel");
 _Static_assert(UI_DROP_FILE == (int)SDL_EVENT_DROP_FILE, "drop");
+_Static_assert(sizeof(SDL_DialogFileFilter) == 2 * sizeof(const char *), "file filter size");
+_Static_assert(offsetof(SDL_DialogFileFilter, name) == 0, "filter name");
+_Static_assert(offsetof(SDL_DialogFileFilter, pattern) == sizeof(const char *), "filter pattern");
+_Static_assert(_Generic(&SDL_ShowOpenFileDialog, void (*)(FileSelection, void *, Window *,
+    const DialogFilter *, int, const char *, bool): 1, default: 0), "open file dialog");
+_Static_assert(_Generic(&SDL_ShowSaveFileDialog, void (*)(FileSelection, void *, Window *,
+    const DialogFilter *, int, const char *): 1, default: 0), "save file dialog");
 static void test_events(uint32_t id) {
     Library lib = open_library(UI_SDL_LIBRARY);
     assert(lib);
@@ -134,21 +141,115 @@ static void test_services(uint32_t id) {
     assert(!carrot_ui_notify(0, "invalid target", ""));
     assert(!carrot_ui_tray(id, "bad", NULL, 0, 4, 4));
     assert(!carrot_ui_tray_item(id, "bad", 1, 1));
-    Dialog *d = calloc(1, sizeof(*d) + 1);
-    assert(d);
-    d->token = lookup(id)->token;
-    d->request = 987;
-    const char *paths[] = {"/tmp/mañana.ct", NULL};
-    file_selected(d, paths, -1);
     double data[8] = {0};
     const char *text = NULL;
-    assert(queue_next(data, &text) == UI_DIALOG_RESULT);
-    assert(data[0] == id && data[1] == 987 && data[2] == 1);
-    assert(!strcmp(text, paths[0]));
     MenuItem item = {.token = lookup(id)->token, .command = 123};
     tray_selected(&item, NULL);
     assert(queue_next(data, &text) == UI_COMMAND);
     assert(data[1] == 123);
+}
+
+// Keep the real queue, host and window; replace just the two SDL launch
+// functions. This exercises deferred callbacks without opening a chooser.
+typedef struct {
+    FileSelection callback;
+    void *owner;
+    const DialogFilter *filters;
+    int count;
+    const char *location;
+} DeferredDialog;
+
+static DeferredDialog pending;
+static void fake_save(FileSelection callback, void *owner, Window *window, const DialogFilter *filters,
+                      int count, const char *location) {
+    assert(!pending.owner && window && callback && owner);
+    pending = (DeferredDialog){callback, owner, filters, count, location};
+}
+
+static void fake_open(FileSelection callback, void *owner, Window *window, const DialogFilter *filters,
+                      int count, const char *location, bool many) {
+    assert(!many);
+    fake_save(callback, owner, window, filters, count, location);
+}
+
+static const char *dialog_error(void) { return "Picker unavailable"; }
+static void reject_save(FileSelection callback, void *owner, Window *window, const DialogFilter *filters,
+                        int count, const char *location) {
+    assert(window && count == 1 && !strcmp(filters[0].pattern, "ct") && !location);
+    callback(owner, NULL, -1); // SDL may fail before returning to our caller.
+}
+
+static void answer(const char *const *paths, int filter) {
+    assert(pending.owner);
+    pending.callback(pending.owner, paths, filter);
+    pending = (DeferredDialog){0};
+}
+
+static void test_dialog_filters(uint32_t id) {
+    Sdl saved = sdl;
+    sdl.ShowOpenFileDialog = fake_open;
+    sdl.ShowSaveFileDialog = fake_save;
+    uint8_t pairs[] = "Imágenes\0png;jpg\0All files\0*";
+    char location[] = "/tmp/files";
+    assert(carrot_ui_filtered_dialog(id, 987, 0, location, pairs, sizeof(pairs), 2));
+    memset(pairs, 'x', sizeof(pairs));
+    memset(location, 'x', sizeof(location));
+    assert(pending.count == 2 && !strcmp(pending.location, "/tmp/files"));
+    assert(!strcmp(pending.filters[0].name, "Imágenes") && !strcmp(pending.filters[0].pattern, "png;jpg"));
+    assert(!strcmp(pending.filters[1].name, "All files") && !strcmp(pending.filters[1].pattern, "*"));
+    char path[] = "/tmp/mañana.ct";
+    const char *paths[] = {path, NULL};
+    answer(paths, 1);
+    memset(path, 'x', sizeof(path));
+    double data[8] = {0};
+    const char *text = NULL;
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT);
+    assert(data[0] == id && data[1] == 987 && data[2] == 1);
+    assert(!strcmp(text, "/tmp/mañana.ct") && !queue_next(data, &text));
+
+    const uint8_t source[] = "Carrot\0ct";
+    assert(carrot_ui_filtered_dialog(id, 2, 1, "note.ct", source, sizeof(source), 1));
+    assert(pending.count == 1 && !strcmp(pending.location, "note.ct"));
+    assert(!strcmp(pending.filters[0].name, "Carrot") && !strcmp(pending.filters[0].pattern, "ct"));
+    const char *cancel[] = {NULL};
+    answer(cancel, -1);
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT);
+    assert(data[0] == id && data[1] == 2 && data[2] == 0 && !text[0]);
+    assert(!queue_next(data, &text));
+
+    assert(carrot_ui_file_dialog(id, 3, 0, ""));
+    assert(!pending.location && !pending.filters && !pending.count);
+    answer(cancel, -1);
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT && data[1] == 3 && data[2] == 0);
+    sdl.GetError = dialog_error;
+    sdl.ShowSaveFileDialog = reject_save;
+    assert(carrot_ui_filtered_dialog(id, 4, 1, "", source, sizeof(source), 1));
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT && data[1] == 4 && data[2] == 2);
+    assert(!strcmp(text, "Picker unavailable") && !queue_next(data, &text));
+    sdl.GetError = saved.GetError;
+
+    // Reject malformed payloads synchronously and never launch a chooser.
+    const uint8_t empty[] = "Empty\0";
+    uint8_t long_field[259];
+    memset(long_field, 'z', 256);
+    memcpy(long_field + 256, "\0x", 3);
+    assert(!carrot_ui_filtered_dialog(id, 5, 0, "", empty, sizeof(empty), 1));
+    assert(!carrot_ui_filtered_dialog(id, 5, 0, "", long_field, sizeof(long_field), 1));
+    assert(!carrot_ui_filtered_dialog(id, 5, 0, "", source, sizeof(source) - 1, 1));
+    assert(!carrot_ui_filtered_dialog(id, 5, 0, "", source, sizeof(source), 2));
+    assert(!carrot_ui_filtered_dialog(id, 5, 0, "", source, sizeof(source), 0));
+    assert(!carrot_ui_filtered_dialog(id, 5, 0, "", NULL, sizeof(source), 1));
+    assert(!carrot_ui_filtered_dialog(id, 5, 0, "", source, SIZE_MAX, SIZE_MAX));
+    assert(!pending.owner && !queue_next(data, &text));
+
+    uint32_t gone = carrot_ui_open("Chooser", 40, 40, 0);
+    assert(gone && carrot_ui_filtered_dialog(gone, 6, 0, "", source, sizeof(source), 1));
+    carrot_ui_close(gone);
+    assert(!strcmp(pending.filters[0].name, "Carrot"));
+    const char *late[] = {"must not reach any active window", NULL};
+    answer(late, 0);
+    assert(!queue_next(data, &text));
+    sdl = saved;
 }
 
 static void test_callbacks(uint32_t id) {
@@ -346,6 +447,7 @@ int main(void) {
     test_events(first);
 #endif
     test_services(first);
+    test_dialog_filters(first);
     test_callbacks(first);
     uint32_t stale = lookup(first)->token;
     carrot_ui_close(first);

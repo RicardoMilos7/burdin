@@ -9,6 +9,13 @@
 #include <stdint.h>
 
 typedef struct SDL_Window Window;
+#ifdef CARROT_CHECK_SDL_ABI
+#include <SDL3/SDL_dialog.h>
+#else
+// SDL retains these pointers until the dialog callback, unlike the
+// temporary arguments of an ordinary synchronous service.
+struct SDL_DialogFileFilter { const char *name, *pattern; };
+#endif
 typedef struct SDL_DialogFileFilter DialogFilter;
 typedef struct SDL_Mutex Mutex;
 typedef struct SDL_Surface Surface;

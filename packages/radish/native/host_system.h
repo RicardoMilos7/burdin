@@ -63,7 +63,7 @@ int carrot_ui_message(uint32_t id, uint32_t style, const char *title, const char
 
 typedef struct {
     uint32_t token, request;
-    char location[];
+    DialogFilter filters[];
 } Dialog;
 
 static void file_selected(void *userdata, const char *const *paths, int filter) {
@@ -76,21 +76,57 @@ static void file_selected(void *userdata, const char *const *paths, int filter) 
     free(d);
 }
 
-int carrot_ui_file_dialog(uint32_t id, uint32_t request, int save, const char *location) {
+// Read the private label\0pattern\0 encoding from our own bounded copy.
+// FileFilter.new already checks extension grammar and UTF-8 labels.
+static const char *dialog_field(const char **cursor, size_t *remaining) {
+    const char *start = *cursor;
+    const char *end = memchr(start, '\0', *remaining);
+    if (!end || end == start || end - start > 255) return NULL;
+    *cursor = end + 1;
+    *remaining -= (size_t)(end - start) + 1;
+    return start;
+}
+
+int carrot_ui_filtered_dialog(uint32_t id, uint32_t request, int save, const char *location,
+                              const uint8_t *data, size_t size, size_t count) {
     Host *h = lookup(id);
     if (!h) return 0;
+    // No pointer into the caller may escape this call. The filter table,
+    // strings and optional starting path share one callback-owned allocation.
+    if (!location || count > 32 || size < count * 4 || size > count * 512 || (size && !data))
+        return fail("Invalid file dialog arguments");
+    size_t fixed = sizeof(Dialog) + count * sizeof(DialogFilter) + size;
     size_t length = strlen(location);
-    if (length >= SIZE_MAX - sizeof(Dialog)) return fail("Path is too long");
-    Dialog *d = malloc(sizeof(*d) + length + 1);
+    if (length >= SIZE_MAX - fixed) return fail("Path is too long");
+    Dialog *d = malloc(fixed + length + 1);
     if (!d) return fail("Cannot allocate file dialog");
     d->token = h->token;
     d->request = request;
-    memcpy(d->location, location, length + 1);
-    const char *start = length ? d->location : NULL;
+    char *payload = (char *)(d + 1) + count * sizeof(DialogFilter);
+    if (size) memcpy(payload, data, size);
+    memcpy(payload + size, location, length + 1);
+    const char *start = length ? payload + size : NULL;
+    const char *cursor = payload;
+    size_t remaining = size;
+    for (size_t i = 0; i < count; ++i) {
+        d->filters[i].name = dialog_field(&cursor, &remaining);
+        d->filters[i].pattern = dialog_field(&cursor, &remaining);
+        if (!d->filters[i].name || !d->filters[i].pattern) goto invalid;
+    }
+    if (remaining) goto invalid;
+    const DialogFilter *filters = count ? d->filters : NULL;
     // SDL uses the XDG desktop portal first on Linux, with Zenity fallback.
-    if (save) sdl.ShowSaveFileDialog(file_selected, d, h->window, NULL, 0, start);
-    else sdl.ShowOpenFileDialog(file_selected, d, h->window, NULL, 0, start, false);
+    // The callback can run synchronously on failure. Never touch d afterward.
+    if (save) sdl.ShowSaveFileDialog(file_selected, d, h->window, filters, (int)count, start);
+    else sdl.ShowOpenFileDialog(file_selected, d, h->window, filters, (int)count, start, false);
     return 1;
+invalid:
+    free(d);
+    return fail("Malformed file dialog filters");
+}
+
+int carrot_ui_file_dialog(uint32_t id, uint32_t request, int save, const char *location) {
+    return carrot_ui_filtered_dialog(id, request, save, location, NULL, 0, 0);
 }
 
 struct MenuItem {
