@@ -503,3 +503,52 @@ fn a_packaged_compiler_uses_the_official_packages_it_came_with() {
     assert_eq!(printed, "32\n");
     assert!(log.contains("phase library code `mark`:"), "{log}");
 }
+
+#[test]
+fn parallel_library_and_program_builds_match_single_job() {
+    let dir = TempDir::new("parallel-match");
+    for (path, source) in OFFICIAL {
+        dir.write(&format!("packages/{path}"), source);
+    }
+    dir.write(
+        "main.ct",
+        "use mark\nuse shout\nuse tally\n\nfn main() {\n    println(\"{mark.bang()} {shout.loud()} {tally.start()} {tally.add(5)}\")\n}\n",
+    );
+    let build = |name: &str, jobs: &str| -> (String, Vec<(String, Vec<u8>)>) {
+        let cache = dir.0.join(format!("cache-{name}"));
+        let exe = dir.0.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
+        let mut command = Command::new(env!("CARGO_BIN_EXE_carrot"));
+        command.args(["build", "-v", "-j", jobs, "main.ct", "-o"]).arg(&exe).current_dir(&dir.0);
+        command
+            .env_remove("CARROT_NO_LIBRARY_CODE")
+            .env_remove("CARROT_NO_STD_CACHE")
+            .env_remove("CARROT_MAKE_BUNDLE")
+            .env("CARROT_STD_CACHE_DIR", &cache)
+            .env("CARROT_PACKAGES", dir.0.join("packages"));
+        let out = command.output().expect("run carrot");
+        let log = text(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        assert_eq!(run(&exe), "33 34 40 7\n");
+        let ext = if cfg!(windows) { ".lib" } else { ".a" };
+        let mut files: Vec<(String, Vec<u8>)> = fs::read_dir(cache.join("libraries"))
+            .expect("read libraries cache")
+            .map(|e| e.expect("entry"))
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                n.ends_with(".code") || n.ends_with(ext)
+            })
+            .map(|e| (e.file_name().to_string_lossy().to_string(), fs::read(e.path()).expect("read file")))
+            .collect();
+        files.sort();
+        (log, files)
+    };
+    let (seq_log, seq_files) = build("seq", "1");
+    let (par_log, par_files) = build("par", "4");
+    assert!(!seq_files.is_empty(), "no library archives were written: {seq_log}");
+    let seq_names: Vec<&str> = seq_files.iter().map(|(n, _)| n.as_str()).collect();
+    let par_names: Vec<&str> = par_files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(par_names, seq_names, "archive/manifest filenames differ\nseq:\n{seq_log}\npar:\n{par_log}");
+    for ((name, par_bytes), (_, seq_bytes)) in par_files.iter().zip(&seq_files) {
+        assert_eq!(par_bytes, seq_bytes, "library cache file `{name}` differs between -j 4 and -j 1");
+    }
+}

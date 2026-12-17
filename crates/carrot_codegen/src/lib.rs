@@ -31,12 +31,16 @@
 mod cache;
 mod emit;
 mod legalize;
+mod parallel;
 mod partition;
 mod platform;
 mod profrt;
 mod runtime;
 mod split;
 mod taskrt;
+
+pub use emit::library_code::library_defines;
+pub use parallel::{CompileJob, emit_batch};
 
 use carrot_diag::SourceMap;
 use carrot_tir::Program;
@@ -402,12 +406,96 @@ pub fn emit_object_timed(
 ) -> Result<Emitted, String> {
     // The dialect is read when the target machine builds its assembly printer, so it is set first.
     set_asm_syntax(opts.asm_syntax)?;
-    let machine = target_machine(opts.opt_level)?;
-    let triple = target_triple()?;
 
     if let Some(plan) = partition::plan(program, opts) {
         return partition::emit(program, sources, module_name, object, opts, &plan);
     }
+
+    match prepare_module(program, sources, module_name, object, opts)? {
+        PreparedModule::Done(emitted) => Ok(emitted),
+        PreparedModule::Split { mut emitted, bitcode, plan, paths, level, library_code } => {
+            let results: std::sync::Mutex<Vec<Option<split::UnitResult>>> =
+                std::sync::Mutex::new(vec![None; plan.units]);
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let workers = resolve_jobs(opts.jobs).clamp(1, plan.units);
+            std::thread::scope(|scope| -> Result<(), String> {
+                let mut handles = Vec::new();
+                for worker in 0..workers {
+                    let handle = std::thread::Builder::new()
+                        .name(format!("carrot-cgu-{worker}"))
+                        .stack_size(split::UNIT_STACK)
+                        .spawn_scoped(scope, || {
+                            loop {
+                                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if index >= plan.units {
+                                    break;
+                                }
+                                let started = std::time::Instant::now();
+                                let result = split::emit_unit(
+                                    &bitcode,
+                                    &plan,
+                                    index,
+                                    level,
+                                    &paths[index],
+                                    opts.object_cache.as_ref(),
+                                    library_code,
+                                );
+                                let took = started.elapsed();
+                                results.lock().expect("a unit thread panicked")[index] = Some((result, took));
+                            }
+                        })
+                        .map_err(|e| format!("cannot start a code generation thread: {e}"))?;
+                    handles.push(handle);
+                }
+                for handle in handles {
+                    if handle.join().is_err() {
+                        return Err("a code generation thread panicked".to_string());
+                    }
+                }
+                Ok(())
+            })?;
+            let mut times = Vec::with_capacity(plan.units);
+            let mut keys = std::collections::HashSet::new();
+            for entry in results.into_inner().expect("a unit thread panicked") {
+                let (result, took) =
+                    entry.unwrap_or((Err("a codegen unit was not compiled".to_string()), std::time::Duration::ZERO));
+                keys.extend(result?);
+                times.push(took);
+            }
+            if let Some(cache) = &opts.object_cache {
+                cache.prune(&keys);
+            }
+            emitted.objects = paths;
+            emitted.unit_times = times;
+            Ok(emitted)
+        }
+    }
+}
+
+/// The result of lowering a single LLVM module before emitting its split codegen units.
+pub(crate) enum PreparedModule {
+    Done(Emitted),
+    Split {
+        emitted: Emitted,
+        bitcode: Vec<u8>,
+        plan: split::Plan,
+        paths: Vec<PathBuf>,
+        level: OptLevel,
+        library_code: LibraryCode,
+    },
+}
+
+/// Lowers `program` into one LLVM module, runs legalization and cleanup passes, and either emits its single object
+/// or prepares the bitcode and split plan for parallel unit emission.
+pub(crate) fn prepare_module(
+    program: &Program,
+    sources: &SourceMap,
+    module_name: &str,
+    object: &Path,
+    opts: &Options,
+) -> Result<PreparedModule, String> {
+    let machine = target_machine(opts.opt_level)?;
+    let triple = target_triple()?;
 
     let context = Context::create();
     let module = context.create_module(module_name);
@@ -439,6 +527,13 @@ pub fn emit_object_timed(
             ..Default::default()
         },
     };
+    if matches!(opts.library_code, LibraryCode::Build { .. }) {
+        debug_assert_eq!(
+            library_defines(program, opts),
+            emitted.library_functions,
+            "pure-TIR library_defines diverged from LLVM compiled_library_functions"
+        );
+    }
     if matches!(opts.library_code, LibraryCode::Build { .. })
         && carrot_tir::target::current().os == carrot_tir::target::Os::Linux
     {
@@ -495,17 +590,17 @@ pub fn emit_object_timed(
         split::separate_functions(&module, layer);
     }
     if units > 1 || library && !single {
-        (emitted.objects, emitted.unit_times) = split::emit_units(
-            &module,
-            units,
-            resolve_jobs(opts.jobs),
-            opts.opt_level,
-            object,
-            opts.object_cache.as_ref(),
-            &opts.local_prefix,
-            opts.library_code,
-        )?;
-        return Ok(emitted);
+        let plan = split::prepare(&module, units, &opts.local_prefix);
+        let bitcode = module.write_bitcode_to_memory().as_slice().to_vec();
+        let paths = (0..plan.units).map(|index| split::unit_path(object, index)).collect();
+        return Ok(PreparedModule::Split {
+            emitted,
+            bitcode,
+            plan,
+            paths,
+            level: opts.opt_level,
+            library_code: opts.library_code,
+        });
     }
     // One unit: the whole module is the unit, and its object is cached the same way (TG12).
     let cache = opts.object_cache.as_ref().filter(|_| !single);
@@ -520,12 +615,12 @@ pub fn emit_object_timed(
         cache.prune(&std::iter::once(key.clone()).collect());
         emitted.objects = vec![object.to_path_buf()];
         emitted.unit_times = vec![cache_started.elapsed()];
-        return Ok(emitted);
+        return Ok(PreparedModule::Done(emitted));
     }
     let started = std::time::Instant::now();
     emitted.objects = emit_single(&module, &machine, opts, object, cache, cache_key.as_ref())?;
     emitted.unit_times = vec![started.elapsed()];
-    Ok(emitted)
+    Ok(PreparedModule::Done(emitted))
 }
 
 /// The code generator for `program` in `module`, set up as `opts` asks.

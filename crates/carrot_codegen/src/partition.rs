@@ -173,10 +173,10 @@ pub(crate) fn plan(program: &Program, opts: &Options) -> Option<Plan> {
 
 /// What one unit's lowering reports besides its object.
 #[derive(Default)]
-struct UnitInfo {
-    compiled: Vec<usize>,
-    library_needs: Vec<String>,
-    runs_tasks: bool,
+pub(crate) struct UnitInfo {
+    pub(crate) compiled: Vec<usize>,
+    pub(crate) library_needs: Vec<String>,
+    pub(crate) runs_tasks: bool,
 }
 
 /// Lowers and compiles every unit of `plan` with up to `opts.jobs` threads, and writes their objects next to
@@ -228,11 +228,21 @@ pub(crate) fn emit(
         Ok(())
     })?;
     drop(readers);
+    finalize(program, opts, paths, results.into_inner().expect("a unit thread panicked"))
+}
+
+/// Combines the per-unit results of a partitioned build into an [`Emitted`].
+pub(crate) fn finalize(
+    program: &Program,
+    opts: &Options,
+    paths: Vec<PathBuf>,
+    results: Vec<Option<(UnitResult, UnitInfo)>>,
+) -> Result<Emitted, String> {
     let mut emitted = Emitted { objects: paths, ..Default::default() };
     let mut keys = std::collections::HashSet::new();
     let mut compiled = std::collections::BTreeSet::new();
     let mut needs = std::collections::BTreeSet::new();
-    for entry in results.into_inner().expect("a unit thread panicked") {
+    for entry in results {
         let ((result, took), info) = entry
             .unwrap_or(((Err("a codegen unit was not compiled".to_string()), Duration::ZERO), UnitInfo::default()));
         keys.extend(result?);
@@ -277,7 +287,7 @@ unsafe impl<T> Sync for Shared<T> {}
 
 /// Lowers unit `index` of `plan` into a module of its own and compiles it to `path`.
 #[allow(clippy::too_many_arguments)]
-fn emit_unit(
+pub(crate) fn emit_unit(
     program: &Program,
     sources: &SourceMap,
     module_name: &str,

@@ -153,6 +153,8 @@ struct Stored {
     manifest: Manifest,
 }
 
+type SavedArchive = Result<(Stored, std::time::Duration), String>;
+
 /// What the cache has under a key.
 enum Lookup {
     Missing,
@@ -200,21 +202,213 @@ fn hash_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     key.finish_hex()
 }
 
+/// One library archive scheduled for parallel compilation.
+struct PlannedLibrary {
+    layer_index: usize,
+    stem: String,
+    program: carrot_tir::Program,
+    options: carrot_codegen::Options,
+    _dir: TempDir,
+    object: PathBuf,
+    started: std::time::Instant,
+}
+
+enum LayerPlan {
+    Extra,
+    Cached(Stored),
+    Build(usize),
+}
+
+struct ArchivePlan {
+    layers: Vec<Layer>,
+    entries: Vec<LayerPlan>,
+    pending: Vec<PlannedLibrary>,
+    predicted_functions: HashSet<String>,
+}
+
+/// Writes `manifest` and the archive of `emitted.objects` into the library cache for `stem`.
+fn store_archive(
+    checked: &carrot_query::Libraries,
+    parsed: &[(FileId, carrot_syntax::ast::File)],
+    before: &[Layer],
+    stem: &str,
+    program: &carrot_tir::Program,
+    emitted: &carrot_codegen::Emitted,
+) -> Result<Stored, String> {
+    let store = |stem: &str, text: &str| {
+        let path = library::library_file(&format!("{stem}.code")).ok_or("the library cache is off")?;
+        library::store(&path, |staged| std::fs::write(staged, text).map_err(|e| e.to_string()))
+    };
+    let bodies = emitted.compiled.iter().copied().chain(program.evaluated.iter().map(|f| f.0));
+    let copied = checked.private_bodies(program, bodies, parsed);
+    let embedded = program.build_inputs.iter();
+    let manifest = Manifest {
+        needs: emitted.library_needs.clone(),
+        uses: emitted.library_uses.clone(),
+        exported: match platform::linux() {
+            true => exported_functions(program, &emitted.library_functions),
+            false => Vec::new(),
+        },
+        // By portable name, so an archive made elsewhere still fits (`spec/ctlib.md`, CL19).
+        embedded: embedded
+            .filter_map(|p| Some((carrot_diag::portable_path(p).into_owned(), library::content_hash(p)?)))
+            .collect(),
+        copied: (before.iter().filter(|l| copied.contains(&l.package)))
+            .map(|l| (l.package.clone(), l.content.clone()))
+            .collect(),
+        runs_tasks: emitted.runs_tasks,
+        defines: emitted.library_functions.clone(),
+    };
+    let text = manifest.render();
+    let path = library::library_file(&archive_name(stem, &text)).ok_or("the library cache is off")?;
+    // The manifest goes last: an archive is used only when its manifest names it.
+    library::store(&path, |staged| archive(&emitted.objects, staged))?;
+    store(stem, &text)?;
+    Ok(Stored { path, manifest })
+}
+
 impl Libraries<'_> {
-    /// The archives to link a program with that is checked on top of the first `count` libraries of the chain, each
-    /// made now when this is the first build to need it. `None` when the build compiles the libraries' functions
-    /// itself, because not even the first archive can be made or kept; `-v` says why. They are only a faster way to
-    /// the same program, so a failure is not an error: the program compiles what an archive that is not there would
-    /// have held.
-    pub(crate) fn archives(
+    /// Plans the archives for the first `count` libraries of the chain in chain order without running LLVM.
+    fn plan_archives(
         &self,
         count: usize,
         checking: bool,
         sources: &SourceMap,
         opts: &carrot_codegen::Options,
         verbose: bool,
-    ) -> Option<Archives> {
+    ) -> ArchivePlan {
         let mut layers = self.checked.layers(sources);
+        let mut defined: Vec<HashSet<String>> = Vec::new();
+        let mut entries: Vec<LayerPlan> = Vec::new();
+        let mut pending: Vec<PlannedLibrary> = Vec::new();
+        let mut predicted_functions: HashSet<String> = HashSet::new();
+        let mut through = 0;
+
+        let store_refused = |stem: &str| {
+            if let Some(path) = library::library_file(&format!("{stem}.code")) {
+                let _ = library::store(&path, |staged| std::fs::write(staged, REFUSED).map_err(|e| e.to_string()));
+            }
+        };
+
+        for index in 0..count.min(layers.len()) {
+            // The program does not link the archive of a library the bundle of the official packages gave it, which
+            // nothing it uses depends on (CL17); the run that makes the bundle makes every archive.
+            if layers[index].extra && !library::make_bundle() {
+                defined.push(HashSet::new());
+                entries.push(LayerPlan::Extra);
+                through = index + 1;
+                continue;
+            }
+            // An archive takes only from the libraries it depends on, so it is the same in every chain (CL14).
+            let functions: HashSet<String> =
+                layers[index].deps.iter().flat_map(|&dep| defined[dep].iter().cloned()).collect();
+            let (layer, before) = (&layers[index], &layers[..index]);
+            // The key of `std` stands for the target and everything else every library is checked under.
+            let flags = format!(
+                "{} {} {checking} {} {}",
+                layers[0].key,
+                opts.opt_level.number(),
+                opts.debug_assertions,
+                opts.overflow_checks
+            );
+            let fingerprint = build::compiler_fingerprint();
+            // The library itself, and what it can see of the ones before it: an edit inside a private body of one of
+            // those leaves this archive as it is (CL16).
+            let key = hash_parts(
+                [fingerprint.as_str(), &flags, &layer.package, &layer.content]
+                    .into_iter()
+                    .chain(before.iter().flat_map(|l| [l.package.as_str(), &l.interface])),
+            );
+            let stem = library::file_stem(&layer.package, &key);
+            let stale = match lookup(&stem) {
+                Lookup::Refused => break,
+                Lookup::Found(stored) if stored.manifest.fits(before, &functions) => {
+                    let defs: HashSet<String> = stored.manifest.defines.iter().cloned().collect();
+                    predicted_functions.extend(defs.iter().cloned());
+                    defined.push(defs);
+                    entries.push(LayerPlan::Cached(stored));
+                    through = index + 1;
+                    continue;
+                }
+                Lookup::Found(_) => true,
+                Lookup::Missing => false,
+            };
+            let started = std::time::Instant::now();
+            if library::state_only_in_bundle(&layer.package, &layer.key) {
+                if verbose {
+                    eprintln!(
+                        "phase library code `{}`: not kept: its checked state is only in the bundle of the official packages",
+                        layer.package
+                    );
+                }
+                break;
+            }
+            let program = match self.checked.program(before.len(), self.parsed, sources) {
+                Ok(program) => program,
+                Err(message) => {
+                    store_refused(&stem);
+                    if verbose {
+                        eprintln!("phase library code `{}`: not kept: {message}", layer.package);
+                    }
+                    break;
+                }
+            };
+            // An archive that is right for other versions of the earlier libraries keeps its place, and this one is
+            // stored under everything it was made from.
+            let stem = if stale {
+                let embedded = library::Inputs::of(&layer.package, &layer.key).unwrap_or_default().embedded;
+                let hashes = embedded.iter().map(|(_, hash)| hash.as_str());
+                let key = hash_parts([key.as_str(), &layer.key].into_iter().chain(hashes));
+                let stem = library::file_stem(&layer.package, &key);
+                if let Lookup::Found(stored) = lookup(&stem)
+                    && stored.manifest.fits(before, &functions)
+                {
+                    let defs: HashSet<String> = stored.manifest.defines.iter().cloned().collect();
+                    predicted_functions.extend(defs.iter().cloned());
+                    defined.push(defs);
+                    entries.push(LayerPlan::Cached(stored));
+                    through = index + 1;
+                    continue;
+                }
+                stem
+            } else {
+                stem
+            };
+            let dir = match TempDir::new() {
+                Ok(dir) => dir,
+                Err(e) => {
+                    if verbose {
+                        eprintln!("phase library code `{}`: not kept: {e}", layer.package);
+                    }
+                    break;
+                }
+            };
+            let object = dir.path.join(if platform::windows() { "library.obj" } else { "library.o" });
+            let options = carrot_codegen::Options {
+                opt_level: opts.opt_level,
+                debug_assertions: opts.debug_assertions,
+                overflow_checks: opts.overflow_checks,
+                jobs: opts.jobs,
+                library_code: LibraryCode::Build { checking, layer: before.len() },
+                library_functions: functions,
+                local_prefix: format!("carrot.lib.{stem}"),
+                ..Default::default()
+            };
+            let defines: HashSet<String> = carrot_codegen::library_defines(&program, &options).into_iter().collect();
+            predicted_functions.extend(defines.iter().cloned());
+            defined.push(defines);
+            let pending_idx = pending.len();
+            pending.push(PlannedLibrary { layer_index: index, stem, program, options, _dir: dir, object, started });
+            entries.push(LayerPlan::Build(pending_idx));
+            through = index + 1;
+        }
+        layers.truncate(through);
+        ArchivePlan { layers, entries, pending, predicted_functions }
+    }
+
+    /// Assembles [`Archives`] from `plan` and the built `stored` results for `plan.pending`.
+    fn assemble_archives(plan: ArchivePlan, mut built: Vec<Option<Stored>>) -> Option<Archives> {
+        let mut layers = plan.layers;
         let mut made = Archives {
             paths: Vec::new(),
             functions: HashSet::new(),
@@ -224,25 +418,20 @@ impl Libraries<'_> {
             uses: Vec::new(),
             exported: HashSet::new(),
         };
-        // What each archive defines, by the place of its library in the chain.
-        let mut defined: Vec<HashSet<String>> = Vec::new();
         let mut through = 0;
-        for index in 0..count.min(layers.len()) {
-            // The program does not link the archive of a library the bundle of the official packages gave it, which
-            // nothing it uses depends on (CL17); the run that makes the bundle makes every archive.
-            if layers[index].extra && !library::make_bundle() {
-                defined.push(HashSet::new());
-                through = index + 1;
-                continue;
-            }
-            // An archive takes only from the libraries it depends on, so it is the same in every chain (CL14).
-            let functions: HashSet<String> =
-                layers[index].deps.iter().flat_map(|&dep| defined[dep].iter().cloned()).collect();
-            let Some(stored) = self.archive(&layers[..=index], checking, &functions, sources, opts, verbose) else {
-                break;
+        for (index, entry) in plan.entries.into_iter().enumerate() {
+            let stored = match entry {
+                LayerPlan::Extra => {
+                    through = index + 1;
+                    continue;
+                }
+                LayerPlan::Cached(stored) => stored,
+                LayerPlan::Build(pending_idx) => match built[pending_idx].take() {
+                    Some(stored) => stored,
+                    None => break,
+                },
             };
             through = index + 1;
-            defined.push(stored.manifest.defines.iter().cloned().collect());
             made.paths.insert(0, stored.path);
             made.functions.extend(stored.manifest.defines.iter().cloned());
             made.runs_tasks |= index > 0 && stored.manifest.runs_tasks;
@@ -257,129 +446,214 @@ impl Libraries<'_> {
         (!made.paths.is_empty()).then_some(made)
     }
 
-    /// The archive of the last of `layers`, whose earlier libraries define `functions`.
-    fn archive(
+    /// The archives to link a program with that is checked on top of the first `count` libraries of the chain, each
+    /// made now when this is the first build to need it, compiled in parallel in one shared thread pool (issue #1522).
+    /// `None` when the build compiles the libraries' functions itself, because not even the first archive can be made
+    /// or kept; `-v` says why.
+    pub(crate) fn archives(
         &self,
-        layers: &[Layer],
+        count: usize,
         checking: bool,
-        functions: &HashSet<String>,
         sources: &SourceMap,
         opts: &carrot_codegen::Options,
         verbose: bool,
-    ) -> Option<Stored> {
-        let (layer, before) = layers.split_last()?;
-        // The key of `std` stands for the target and everything else every library is checked under.
-        let flags = format!(
-            "{} {} {checking} {} {}",
-            layers[0].key,
-            opts.opt_level.number(),
-            opts.debug_assertions,
-            opts.overflow_checks
-        );
-        let fingerprint = build::compiler_fingerprint();
-        // The library itself, and what it can see of the ones before it: an edit inside a private body of one of
-        // those leaves this archive as it is (CL16).
-        let key = hash_parts(
-            [fingerprint.as_str(), &flags, &layer.package, &layer.content]
-                .into_iter()
-                .chain(before.iter().flat_map(|l| [l.package.as_str(), &l.interface])),
-        );
-        let stem = library::file_stem(&layer.package, &key);
-        let stale = match lookup(&stem) {
-            Lookup::Refused => return None,
-            Lookup::Found(stored) if stored.manifest.fits(before, functions) => return Some(stored),
-            Lookup::Found(_) => true,
-            Lookup::Missing => false,
-        };
-        let started = std::time::Instant::now();
-        let failed = |message: &str| {
-            if verbose {
-                eprintln!("phase library code `{}`: not kept: {message}", layer.package);
-            }
-            None
-        };
-        let store = |stem: &str, text: &str| {
-            let path = library::library_file(&format!("{stem}.code")).ok_or("the library cache is off")?;
-            library::store(&path, |staged| std::fs::write(staged, text).map_err(|e| e.to_string()))
-        };
-        // A library inside a bundle of the official packages has no state of its own (CL17): making its archive
-        // would check the chain up to it again, so the program compiles what it needs of it instead.
-        if library::state_only_in_bundle(&layer.package, &layer.key) {
-            return failed("its checked state is only in the bundle of the official packages");
+    ) -> Option<Archives> {
+        let plan = self.plan_archives(count, checking, sources, opts, verbose);
+        let built = self.compile_pending(&plan, sources, opts.jobs, verbose);
+        Self::assemble_archives(plan, built)
+    }
+
+    /// Compiles every pending library in `plan` in one shared thread pool, writing each archive and manifest as it
+    /// finishes.
+    fn compile_pending(
+        &self,
+        plan: &ArchivePlan,
+        sources: &SourceMap,
+        threads: usize,
+        verbose: bool,
+    ) -> Vec<Option<Stored>> {
+        if plan.pending.is_empty() {
+            return Vec::new();
         }
-        let program = match self.checked.program(before.len(), self.parsed, sources) {
-            Ok(program) => program,
-            Err(message) => {
-                let _ = store(&stem, REFUSED);
-                return failed(&message);
-            }
-        };
-        // An archive that is right for other versions of the earlier libraries keeps its place, and this one is
-        // stored under everything it was made from.
-        let stem = if stale {
-            let embedded = library::Inputs::of(&layer.package, &layer.key).unwrap_or_default().embedded;
-            let hashes = embedded.iter().map(|(_, hash)| hash.as_str());
-            let key = hash_parts([key.as_str(), &layer.key].into_iter().chain(hashes));
-            let stem = library::file_stem(&layer.package, &key);
-            if let Lookup::Found(stored) = lookup(&stem)
-                && stored.manifest.fits(before, functions)
-            {
-                return Some(stored);
-            }
-            stem
-        } else {
-            stem
-        };
-        let build = || -> Result<Stored, String> {
-            let dir = TempDir::new().map_err(|e| e.to_string())?;
-            let object = dir.path.join(if platform::windows() { "library.obj" } else { "library.o" });
-            let options = carrot_codegen::Options {
-                opt_level: opts.opt_level,
-                debug_assertions: opts.debug_assertions,
-                overflow_checks: opts.overflow_checks,
-                jobs: opts.jobs,
-                library_code: LibraryCode::Build { checking, layer: before.len() },
-                library_functions: functions.clone(),
-                local_prefix: format!("carrot.lib.{stem}"),
-                ..Default::default()
+        let jobs: Vec<carrot_codegen::CompileJob<'_>> = plan
+            .pending
+            .iter()
+            .map(|p| carrot_codegen::CompileJob {
+                program: &p.program,
+                sources,
+                module_name: "library",
+                object: p.object.clone(),
+                opts: &p.options,
+            })
+            .collect();
+        let layers = &plan.layers;
+        let meta: Vec<(usize, &str, std::time::Instant)> =
+            plan.pending.iter().map(|p| (p.layer_index, p.stem.as_str(), p.started)).collect();
+        let stored: std::sync::Mutex<Vec<Option<SavedArchive>>> =
+            std::sync::Mutex::new((0..plan.pending.len()).map(|_| None).collect());
+        let batch_result = carrot_codegen::emit_batch(&jobs, threads, |idx, program, res| {
+            let (layer_index, stem, started) = meta[idx];
+            let before = &layers[..layer_index];
+            let saved = match res {
+                Ok(emitted) => store_archive(self.checked, self.parsed, before, stem, program, emitted)
+                    .map(|s| (s, started.elapsed())),
+                Err(e) => Err(e.clone()),
             };
-            let emitted = carrot_codegen::emit_object_timed(&program, sources, "library", &object, &options)?;
-            let bodies = emitted.compiled.iter().copied().chain(program.evaluated.iter().map(|f| f.0));
-            let copied = self.checked.private_bodies(&program, bodies, self.parsed);
-            let embedded = program.build_inputs.iter();
-            let manifest = Manifest {
-                needs: emitted.library_needs,
-                uses: emitted.library_uses,
-                exported: match platform::linux() {
-                    true => exported_functions(&program, &emitted.library_functions),
-                    false => Vec::new(),
-                },
-                // By portable name, so an archive made elsewhere still fits (`spec/ctlib.md`, CL19).
-                embedded: embedded
-                    .filter_map(|p| Some((carrot_diag::portable_path(p).into_owned(), library::content_hash(p)?)))
-                    .collect(),
-                copied: (before.iter().filter(|l| copied.contains(&l.package)))
-                    .map(|l| (l.package.clone(), l.content.clone()))
-                    .collect(),
-                runs_tasks: emitted.runs_tasks,
-                defines: emitted.library_functions,
-            };
-            let text = manifest.render();
-            let path = library::library_file(&archive_name(&stem, &text)).ok_or("the library cache is off")?;
-            // The manifest goes last: an archive is used only when its manifest names it.
-            library::store(&path, |staged| archive(&emitted.objects, staged))?;
-            store(&stem, &text)?;
-            Ok(Stored { path, manifest })
-        };
-        match build() {
-            Ok(stored) => {
-                if verbose {
-                    eprintln!("phase library code `{}`: {}", layer.package, format_ms(started.elapsed()));
+            stored.lock().expect("a codegen thread panicked")[idx] = Some(saved);
+        });
+        if let Err(message) = batch_result
+            && verbose
+        {
+            eprintln!("phase library code: not kept: {message}");
+        }
+        stored
+            .into_inner()
+            .expect("a codegen thread panicked")
+            .into_iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let package = &plan.layers[plan.pending[idx].layer_index].package;
+                match entry {
+                    Some(Ok((s, took))) => {
+                        if verbose {
+                            eprintln!("phase library code `{package}`: {}", format_ms(took));
+                        }
+                        Some(s)
+                    }
+                    Some(Err(message)) => {
+                        if verbose {
+                            eprintln!("phase library code `{package}`: not kept: {message}");
+                        }
+                        None
+                    }
+                    None => None,
                 }
-                Some(stored)
+            })
+            .collect()
+    }
+
+    /// Plans the library archives for `program` and compiles any missing archives together with `program` in one
+    /// shared thread pool (issue #1522). Returns `(archives, emitted, codegen_elapsed)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn archives_and_program(
+        &self,
+        count: usize,
+        checking: bool,
+        program: &carrot_tir::Program,
+        sources: &SourceMap,
+        stem: &str,
+        object: &std::path::Path,
+        opts: &mut carrot_codegen::Options,
+        verbose: bool,
+    ) -> Result<(Option<Archives>, carrot_codegen::Emitted, std::time::Duration), String> {
+        let plan = self.plan_archives(count, checking, sources, opts, verbose);
+        let has_archives = plan.entries.iter().any(|e| !matches!(e, LayerPlan::Extra));
+        let can_link = has_archives && carrot_codegen::symbols_are_apart(program, &plan.predicted_functions);
+        if !can_link {
+            // Still build the archives if `make_bundle` is set (CL17), then compile the program inline.
+            if library::make_bundle() {
+                let _ = self.compile_pending(&plan, sources, opts.jobs, verbose);
             }
-            Err(message) => failed(&message),
+            let started = std::time::Instant::now();
+            let emitted = carrot_codegen::emit_object_timed(program, sources, stem, object, opts)?;
+            return Ok((None, emitted, started.elapsed()));
         }
+
+        opts.library_code = LibraryCode::Link;
+        opts.library_functions = plan.predicted_functions.clone();
+
+        if plan.pending.is_empty() {
+            let archives = Self::assemble_archives(plan, Vec::new());
+            let started = std::time::Instant::now();
+            let emitted = carrot_codegen::emit_object_timed(program, sources, stem, object, opts)?;
+            return Ok((archives, emitted, started.elapsed()));
+        }
+
+        let prog_idx = plan.pending.len();
+        let mut jobs: Vec<carrot_codegen::CompileJob<'_>> = plan
+            .pending
+            .iter()
+            .map(|p| carrot_codegen::CompileJob {
+                program: &p.program,
+                sources,
+                module_name: "library",
+                object: p.object.clone(),
+                opts: &p.options,
+            })
+            .collect();
+        jobs.push(carrot_codegen::CompileJob {
+            program,
+            sources,
+            module_name: stem,
+            object: object.to_path_buf(),
+            opts,
+        });
+
+        let layers = &plan.layers;
+        let meta: Vec<(usize, &str, std::time::Instant)> =
+            plan.pending.iter().map(|p| (p.layer_index, p.stem.as_str(), p.started)).collect();
+        let stored: std::sync::Mutex<Vec<Option<SavedArchive>>> =
+            std::sync::Mutex::new((0..plan.pending.len()).map(|_| None).collect());
+        let prog_started = std::time::Instant::now();
+        let prog_elapsed: std::sync::Mutex<Option<std::time::Duration>> = std::sync::Mutex::new(None);
+        let mut results = carrot_codegen::emit_batch(&jobs, opts.jobs, |idx, program, res| {
+            if idx == prog_idx {
+                *prog_elapsed.lock().expect("a codegen thread panicked") = Some(prog_started.elapsed());
+                return;
+            }
+            let (layer_index, stem, started) = meta[idx];
+            let before = &layers[..layer_index];
+            let saved = match res {
+                Ok(emitted) => store_archive(self.checked, self.parsed, before, stem, program, emitted)
+                    .map(|s| (s, started.elapsed())),
+                Err(e) => Err(e.clone()),
+            };
+            stored.lock().expect("a codegen thread panicked")[idx] = Some(saved);
+        })?;
+        let built: Vec<Option<Stored>> = stored
+            .into_inner()
+            .expect("a codegen thread panicked")
+            .into_iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let package = &plan.layers[plan.pending[idx].layer_index].package;
+                match entry {
+                    Some(Ok((s, took))) => {
+                        if verbose {
+                            eprintln!("phase library code `{package}`: {}", format_ms(took));
+                        }
+                        Some(s)
+                    }
+                    Some(Err(message)) => {
+                        if verbose {
+                            eprintln!("phase library code `{package}`: not kept: {message}");
+                        }
+                        None
+                    }
+                    None => None,
+                }
+            })
+            .collect();
+        let all_ok = built.iter().all(Option::is_some);
+        let archives = Self::assemble_archives(plan, built);
+        if all_ok {
+            let emitted = results.pop().expect("program job result")?;
+            let elapsed =
+                prog_elapsed.into_inner().expect("a codegen thread panicked").unwrap_or_else(|| prog_started.elapsed());
+            return Ok((archives, emitted, elapsed));
+        }
+        // Rare fallback: a library archive failed to write, so recompile the program with only the archives that
+        // succeeded (or inline if none did).
+        if let Some(archives) = &archives {
+            opts.library_code = LibraryCode::Link;
+            opts.library_functions = archives.functions.clone();
+        } else {
+            opts.library_code = LibraryCode::Inline;
+            opts.library_functions.clear();
+        }
+        let started = std::time::Instant::now();
+        let emitted = carrot_codegen::emit_object_timed(program, sources, stem, object, opts)?;
+        Ok((archives, emitted, started.elapsed()))
     }
 }
 

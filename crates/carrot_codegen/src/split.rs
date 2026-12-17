@@ -51,7 +51,7 @@ pub const MAX_UNITS: usize = 16;
 /// A function this small (in instructions) owned by another unit stays inlinable in a release build.
 const IMPORT_INSTRUCTIONS: usize = 40;
 /// LLVM's passes recurse over the IR; a unit's thread gets the stack the compiler thread has.
-const UNIT_STACK: usize = 256 << 20;
+pub(crate) const UNIT_STACK: usize = 256 << 20;
 
 /// The number of units for a module of `instructions` instructions in `functions` defined functions. `requested`
 /// (from `CARROT_CODEGEN_UNITS`) overrides the size rule, still at most one unit per function.
@@ -104,8 +104,8 @@ fn instruction_count(function: FunctionValue<'_>) -> usize {
 
 /// What every unit needs to know about the split: who owns each function, and which functions are small enough to
 /// import.
-struct Plan {
-    units: usize,
+pub(crate) struct Plan {
+    pub(crate) units: usize,
     owners: HashMap<Vec<u8>, usize>,
     small: HashSet<Vec<u8>>,
 }
@@ -125,7 +125,7 @@ pub(crate) fn measure(module: &Module<'_>) -> (usize, usize) {
 }
 
 /// Prepares `module` for splitting into `units` units (steps 1-3 above) and returns the plan.
-fn prepare(module: &Module<'_>, units: usize, prefix: &str) -> Plan {
+pub(crate) fn prepare(module: &Module<'_>, units: usize, prefix: &str) -> Plan {
     let mut anonymous = 0usize;
     let mut rename = |name: &[u8]| -> String {
         if name.is_empty() {
@@ -196,6 +196,7 @@ pub(crate) type UnitResult = (Result<Option<String>, String>, Duration);
 /// order, and how long each unit took in the same order. On failure the error of the first failing unit (in unit
 /// order) is returned.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(crate) fn emit_units(
     module: &Module<'_>,
     units: usize,
@@ -287,7 +288,7 @@ pub(crate) fn separate_functions(module: &Module<'_>, layer: usize) {
 /// Compiles unit `index` from the whole module's `bitcode` into `path`. With a cache, the unit's object is fetched
 /// when the unit's module (as it is before the optimizer) was compiled before, and stored otherwise; the result is
 /// the cache key the unit used.
-fn emit_unit(
+pub(crate) fn emit_unit(
     bitcode: &[u8],
     plan: &Plan,
     index: usize,
