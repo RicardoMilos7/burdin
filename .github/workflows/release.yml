@@ -169,6 +169,12 @@ jobs:
           echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> "$GITHUB_ENV"
           echo "$(brew --prefix llvm@23)/bin" >> "$GITHUB_PATH"
 
+      - name: Install OpenSSL 3 (macOS)
+        if: matrix.family == 'macos'
+        run: |
+          brew install openssl@3
+          echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
+
       - name: Set up the MSVC environment
         if: matrix.family == 'windows'
         uses: ilammy/msvc-dev-cmd@v1
