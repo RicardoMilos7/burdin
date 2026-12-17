@@ -73,7 +73,7 @@ priv fn leaf_size<M>(element: &Element<M>, system: bool, cache: &mut List<(f64, 
 priv fn intrinsic(kind: Kind, width: f64, height: f64): (f64, f64) {
     match kind {
         Kind.Text | Kind.RichText => (width, height),
-        Kind.Button | Kind.IconButton | Kind.Tabs | Kind.Menu => (width + 24.0, height + 12.0),
+        Kind.Button | Kind.IconButton => (width + 24.0, height + 12.0),
         Kind.Checkbox | Kind.Toggle | Kind.Radio => (width + 32.0, height + 8.0),
         Kind.Slider | Kind.Progress => (120.0, height + 4.0),
         Kind.Input | Kind.ComboBox => (160.0, height + 12.0),
@@ -95,10 +95,18 @@ priv fn natural<M>(nodes: &List<Node<M>>, index: usize, system: bool, cache: &mu
         let c = &nodes[child]
         if c.element.position.is_none() {
             let gap = if n > 0 { item.gap } else { 0.0 }
-            if kind == Kind.Row || kind == Kind.Wrap || kind == Kind.Split {
+            if kind == Kind.Row
+                || kind == Kind.Wrap
+                || kind == Kind.Tabs
+                || (kind == Kind.Split && !item.split_vertical) {
                 width += gap + c.natural_width
                 height = height.max(c.natural_height)
-            } else if kind == Kind.Column || kind == Kind.ListView || kind == Kind.TreeView || kind == Kind.Table {
+            } else if kind == Kind.Column
+                || kind == Kind.ListView
+                || kind == Kind.TreeView
+                || kind == Kind.Table
+                || kind == Kind.Menu
+                || (kind == Kind.Split && item.split_vertical) {
                 height += gap + c.natural_height
                 width = width.max(c.natural_width)
             } else {
@@ -294,7 +302,7 @@ priv fn flex_line<M>(
 }
 
 priv fn flex<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rect, kind: Kind) {
-    let horizontal = kind == Kind.Row || kind == Kind.Split || kind == Kind.Wrap
+    let horizontal = kind == Kind.Row || kind == Kind.Tabs || kind == Kind.Wrap
     let gap = tree.nodes[parent].element.gap
     let mut indices = List<usize>.new()
     let mut child = parent + 1
@@ -354,6 +362,38 @@ priv fn arrange_grid<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rec
     }
 }
 
+priv fn arrange_split<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rect) {
+    let first = parent + 1
+    let second = tree.nodes[first].end
+    if second >= tree.nodes[parent].end {
+        place(tree, first, area, clip)
+        return
+    }
+    let vertical = tree.nodes[parent].element.split_vertical
+    let rtl = tree.nodes[parent].element.rtl
+    let extent = if vertical { area.height } else { area.width }
+    let gap = tree.nodes[parent].element.gap.min(extent)
+    let room = extent - gap
+    let (a_min, a_max) = main_limit(tree.nodes[first].element.limits, !vertical)
+    let (b_min, b_max) = main_limit(tree.nodes[second].element.limits, !vertical)
+    let low = a_min.max(room - b_max).min(room)
+    let high = a_max.min(room - b_min).max(0.0)
+    let position = room * tree.nodes[parent].element.value
+    let a = if low <= high { clamp(position, low, high) } else { clamp(position, 0.0, room) }
+    let b = room - a
+    if vertical {
+        tree.nodes[parent].content_height = a
+        place(tree, first, Rect.new(area.x, area.y, area.width, a), clip)
+        place(tree, second, Rect.new(area.x, area.y + a + gap, area.width, b), clip)
+    } else {
+        tree.nodes[parent].content_width = a
+        let left = Rect.new(area.x, area.y, a, area.height)
+        let right = Rect.new(area.x + a + gap, area.y, b, area.height)
+        place(tree, first, mirror(left, area, rtl), clip)
+        place(tree, second, mirror(right, area, rtl), clip)
+    }
+}
+
 priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Rect) {
     let rect = requested.snap(tree.scale)
     let clip = rect.intersection(ancestor)
@@ -381,11 +421,15 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
         || kind == Kind.Row
         || kind == Kind.Wrap
         || kind == Kind.Split
+        || kind == Kind.Menu
+        || kind == Kind.Tabs
         || kind == Kind.ListView
         || kind == Kind.TreeView
         || kind == Kind.Table
     let grid = kind == Kind.Grid && !tree.nodes[index].element.tracks.is_empty()
-    if flow {
+    if kind == Kind.Split {
+        arrange_split(tree, index, area, child_clip)
+    } else if flow {
         flex(tree, index, area, child_clip, kind)
     } else if grid {
         arrange_grid(tree, index, area, child_clip)
@@ -395,7 +439,12 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
         let width = tree.nodes[child].natural_width
         let height = tree.nodes[child].natural_height
         if let Option.Some((x, y)) = tree.nodes[child].element.position {
-            let bounds = Rect.new(area.x + x, area.y + y, width, height)
+            let mut bounds = Rect.new(area.x + x, area.y + y, width, height)
+            if tree.nodes[child].modal_surface() {
+                let w = width.min(area.width)
+                let h = height.min(area.height)
+                bounds = Rect.new(area.x + clamp(x, 0.0, area.width - w), area.y + clamp(y, 0.0, area.height - h), w, h)
+            }
             place(tree, child, mirror(bounds, area, rtl), child_clip)
         } else if kind == Kind.Scroll {
             let w = width.max(area.width)

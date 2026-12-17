@@ -152,3 +152,29 @@ model assertions and image registration before a screenshot.
 For a concrete fixture run `carrot test packages/radish "headless driver"`. Its
 counter verifies role lookup, keyed clicks, disabled controls, keyboard input,
 focus, a timed message and a zero-size viewport.
+
+## UI8. Compound widgets
+
+Radish widgets are view values. `radio_group` consumes label/message choices.
+`tabs(index, [tab(title, msg, body), ...])` mounts one body; state which must
+survive switching tabs belongs in the model. `split(name, ratio, a, b)` lays
+out resizable panes with a draggable handle and honors compatible min/max
+constraints. Set `.vertical()` to stack the panes. Attach `.on_change` to feed
+the normalized ratio back into the model. Arrow keys, Home and End work when
+the handle is focused.
+
+`rich_text<Msg, 2>([Span.new("Hello "), Span.new("world").underlined()])`
+keeps one accessible and selectable plain-text label. Each span supports
+color, highlight, underline and strike. `.padding()`, `.border()` and
+`.background()` can decorate any container. `Fit.Contain`, `Fit.Cover`,
+`Fit.Native` and `Fit.Fill` select the destination rectangle of registered
+images. A cover image is clipped at the widget boundary.
+
+To show a dialog, mount `dialog(title, body, dismiss_message)` last in a
+center-aligned stack. For a context menu, map `Input.ContextMenu(x,y)` to
+model state and mount `context_menu(x,y,items,dismiss_message)` there instead.
+Only the top modal subtree accepts input. Escape and outside presses request
+dismissal; unmount restores the preceding focus if the widget still exists.
+`.autofocus()` requests keyboard focus only on first mount. A `.tooltip(text)`
+appears at the end of `tree.tooltip_delay` milliseconds of uninterrupted
+hover, without keeping the window awake while idle.
