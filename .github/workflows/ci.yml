@@ -575,6 +575,9 @@ jobs:
       - name: Check Unicode bidirectional vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/bidi
+      - name: Check Unicode collation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/collation
       - name: Check font fallback and shaping package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/fonts
@@ -1329,6 +1332,9 @@ jobs:
       - name: Check Unicode bidirectional vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/bidi
+      - name: Check Unicode collation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/collation
       - name: Check font fallback and shaping package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/fonts
@@ -2142,6 +2148,9 @@ jobs:
       - name: Check Unicode bidirectional vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/bidi
+      - name: Check Unicode collation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/collation
       - name: Check font fallback and shaping package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/fonts
