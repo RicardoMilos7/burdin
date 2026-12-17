@@ -2729,32 +2729,41 @@ fn emit_program_cached(
         profile_alloc: options.profile_alloc,
         profile_cpu: options.profile_cpu,
     };
-    // A development build links the code of `std` and the official packages instead of compiling it (CL14).
-    let archives = libraries.filter(|_| opts.can_link_library_code(program)).and_then(|libraries| {
-        let checking = carrot_codegen::uses_checking_allocator(program);
-        let count = program.precompiled.as_ref()?.layers.len();
-        libraries.archives(count, checking, sources, &opts, options.verbose)
-    });
-    // The run that makes the bundle of the official packages makes every archive, whether or not this program, which
-    // uses all of them, can link them (CL17).
-    if archives.is_none()
-        && carrot_query::library::make_bundle()
-        && let Some(libraries) = libraries
+    // A development build links the code of `std` and the official packages instead of compiling it (CL14),
+    // compiling any missing library archives and the program's own codegen units in one shared thread pool (#1522).
+    let cg_start = if timings::is_active() { timings::session_elapsed() } else { std::time::Duration::ZERO };
+    let (archives, emitted, cg_elapsed) = if let Some(libraries) = libraries
+        && opts.can_link_library_code(program)
         && let Some(precompiled) = program.precompiled.as_ref()
     {
         let checking = carrot_codegen::uses_checking_allocator(program);
-        let _ = libraries.archives(precompiled.layers.len(), checking, sources, &opts, options.verbose);
-    }
-    let archives = archives.filter(|archives| carrot_codegen::symbols_are_apart(program, &archives.functions));
-    if let Some(archives) = &archives {
-        opts.library_code = carrot_codegen::LibraryCode::Link;
-        opts.library_functions = archives.functions.clone();
-    }
-    // A large program is split into codegen units compiled on several threads, one object each (issue #334).
-    let cg_start = if timings::is_active() { timings::session_elapsed() } else { std::time::Duration::ZERO };
-    let started = std::time::Instant::now();
-    let emitted = carrot_codegen::emit_object_timed(program, sources, stem, &object, &opts).map_err(fail)?;
-    let cg_elapsed = started.elapsed();
+        libraries
+            .archives_and_program(
+                precompiled.layers.len(),
+                checking,
+                program,
+                sources,
+                stem,
+                &object,
+                &mut opts,
+                options.verbose,
+            )
+            .map_err(fail)?
+    } else {
+        // The run that makes the bundle of the official packages makes every archive, whether or not this program,
+        // which uses all of them, can link them (CL17).
+        if carrot_query::library::make_bundle()
+            && let Some(libraries) = libraries
+            && let Some(precompiled) = program.precompiled.as_ref()
+        {
+            let checking = carrot_codegen::uses_checking_allocator(program);
+            let _ = libraries.archives(precompiled.layers.len(), checking, sources, &opts, options.verbose);
+        }
+        // A large program is split into codegen units compiled on several threads, one object each (issue #334).
+        let started = std::time::Instant::now();
+        let emitted = carrot_codegen::emit_object_timed(program, sources, stem, &object, &opts).map_err(fail)?;
+        (None, emitted, started.elapsed())
+    };
     if let Some(plan) = relink {
         relink::record(plan, program, &emitted, libraries, archives.as_ref());
     }

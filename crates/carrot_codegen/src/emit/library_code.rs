@@ -251,3 +251,164 @@ fn declare(global: GlobalValue<'_>) {
     unsafe { inkwell::llvm_sys::core::LLVMSetInitializer(global.as_value_ref(), std::ptr::null_mut()) };
     global.set_linkage(Linkage::External);
 }
+
+/// The library functions that an archive built for `program` with `opts` will define, computed from the typed tree
+/// without running LLVM (`issue #1522`). Matches [`Codegen::compiled_library_functions`].
+pub fn library_defines(program: &carrot_tir::Program, opts: &crate::Options) -> Vec<String> {
+    let Some((owned, imported)) =
+        library_flags(program, opts.library_code, &opts.library_functions, opts.opt_level.optimized())
+    else {
+        return Vec::new();
+    };
+    let selection = Selection {
+        program,
+        library_code: opts.library_code,
+        library: opts.library,
+        owned: &owned,
+        imported: &imported,
+    };
+    let reach = selection.reachable();
+    let mut layout = LayoutCache::default();
+    program
+        .functions
+        .made()
+        .filter(|&(i, f)| {
+            selection.is_own_library_function(i) && reach.functions[i] && !layout.signature_is_large(program, f)
+        })
+        .map(|(_, f)| f.name.clone())
+        .collect()
+}
+
+/// Pure-TIR approximation of LLVM's type layout and leaf count, matching `emit/types.rs` and `legalize.rs`.
+#[derive(Default)]
+struct LayoutCache {
+    enums: std::collections::HashMap<usize, (u64, u64, u64)>,
+}
+
+impl LayoutCache {
+    fn signature_is_large(&mut self, program: &carrot_tir::Program, f: &carrot_tir::Function) -> bool {
+        if self
+            .ty_layout(program, &f.ret)
+            .is_some_and(|(_, _, leaves)| leaves >= crate::legalize::LARGE_AGGREGATE_LEAVES)
+        {
+            return true;
+        }
+        f.params.iter().any(|p| {
+            let local = &f.locals[p.0];
+            !local.by_ref
+                && self
+                    .ty_layout(program, &local.ty)
+                    .is_some_and(|(_, _, leaves)| leaves >= crate::legalize::LARGE_AGGREGATE_LEAVES)
+        })
+    }
+
+    /// `(abi_size, abi_align, leaf_count)` for `ty`, or `None` for value-less types (matching `Codegen::llvm_ty`).
+    fn ty_layout(&mut self, program: &carrot_tir::Program, ty: &carrot_tir::Ty) -> Option<(u64, u64, u64)> {
+        use carrot_tir::{FloatTy, IntTy, Ty};
+        let ptr_size = 8u64;
+        Some(match ty {
+            Ty::Unit
+            | Ty::Never
+            | Ty::Error
+            | Ty::Param(_)
+            | Ty::Const(_)
+            | Ty::Projection { .. }
+            | Ty::TryFromError { .. }
+            | Ty::FieldOf { .. } => return None,
+            Ty::Bool => (1, 1, 1),
+            Ty::Char => (4, 4, 1),
+            Ty::Int(i) => match i {
+                IntTy::I8 | IntTy::U8 => (1, 1, 1),
+                IntTy::I16 | IntTy::U16 => (2, 2, 1),
+                IntTy::I32 | IntTy::U32 => (4, 4, 1),
+                IntTy::I64 | IntTy::U64 => (8, 8, 1),
+                IntTy::I128 | IntTy::U128 => (16, 16, 1),
+                IntTy::Isize | IntTy::Usize => (ptr_size, ptr_size, 1),
+            },
+            Ty::Float(FloatTy::F32) => (4, 4, 1),
+            Ty::Float(FloatTy::F64) => (8, 8, 1),
+            Ty::Str | Ty::Slice(_) | Ty::Any(_) => (ptr_size * 2, ptr_size, 2),
+            Ty::String | Ty::Fn { .. } => (ptr_size * 3, ptr_size, 3),
+            Ty::CPtr(_) | Ty::Ref { .. } => (ptr_size, ptr_size, 1),
+            Ty::Heap(_, alloc) => match alloc.allocator_ty() {
+                None => (ptr_size, ptr_size, 1),
+                Some(a) => {
+                    let (asize, aalign, aleaves) = self.storage_layout(program, a);
+                    Self::struct_layout(&[(ptr_size, ptr_size, 1), (asize, aalign, aleaves)])
+                }
+            },
+            Ty::Array(elem, n) => {
+                let (esize, ealign, eleaves) = self.ty_layout(program, elem)?;
+                (esize.saturating_mul(*n), ealign, eleaves.saturating_mul(*n))
+            }
+            Ty::Tuple(elems) => {
+                let fields: Vec<_> = elems.iter().map(|t| self.storage_layout(program, t)).collect();
+                Self::struct_layout(&fields)
+            }
+            Ty::Struct(a) => {
+                let fields: Vec<_> =
+                    program.structs[a.id].fields.iter().map(|f| self.storage_layout(program, &f.ty)).collect();
+                Self::struct_layout(&fields)
+            }
+            Ty::Enum(a) => self.enum_layout(program, a.id),
+        })
+    }
+
+    fn storage_layout(&mut self, program: &carrot_tir::Program, ty: &carrot_tir::Ty) -> (u64, u64, u64) {
+        self.ty_layout(program, ty).unwrap_or((0, 1, 0))
+    }
+
+    fn struct_layout(fields: &[(u64, u64, u64)]) -> (u64, u64, u64) {
+        let mut offset = 0u64;
+        let mut max_align = 1u64;
+        let mut leaves = 0u64;
+        for &(size, align, f_leaves) in fields {
+            let align = align.max(1);
+            max_align = max_align.max(align);
+            offset = offset.div_ceil(align).saturating_mul(align);
+            offset = offset.saturating_add(size);
+            leaves = leaves.saturating_add(f_leaves);
+        }
+        let size = offset.div_ceil(max_align).saturating_mul(max_align);
+        (size, max_align, leaves)
+    }
+
+    fn enum_layout(&mut self, program: &carrot_tir::Program, enum_id: usize) -> (u64, u64, u64) {
+        if let Some(&cached) = self.enums.get(&enum_id) {
+            return cached;
+        }
+        let ptr_size = 8u64;
+        let variants = &program.enums[enum_id].variants;
+        let plain_heap =
+            |ty: &carrot_tir::Ty| matches!(ty, carrot_tir::Ty::Heap(_, alloc) if alloc.allocator_ty().is_none());
+        let is_niche = variants.len() == 2
+            && match (&variants[0].fields[..], &variants[1].fields[..]) {
+                (unit, [field]) | ([field], unit) => unit.is_empty() && plain_heap(&field.ty),
+                _ => false,
+            };
+        let layout = if is_niche {
+            (ptr_size, ptr_size, 1)
+        } else {
+            let mut size = 0u64;
+            let mut align = 1u64;
+            for v in variants {
+                if v.fields.is_empty() {
+                    continue;
+                }
+                let fields: Vec<_> = v.fields.iter().map(|f| self.storage_layout(program, &f.ty)).collect();
+                let (vsize, valign, _) = Self::struct_layout(&fields);
+                size = size.max(vsize);
+                align = align.max(valign);
+            }
+            if size == 0 {
+                (4, 4, 1)
+            } else {
+                let align = align.min(16);
+                let count = size.div_ceil(align);
+                Self::struct_layout(&[(4, 4, 1), (count.saturating_mul(align), align, count)])
+            }
+        };
+        self.enums.insert(enum_id, layout);
+        layout
+    }
+}
