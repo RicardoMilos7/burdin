@@ -1,0 +1,303 @@
+//! Straight RGBA8 software compositor. Texture samples use pixel centers and nearest filtering,
+//! matching the GPU quad shader. The previous frame survives so small changes need not repaint it.
+
+priv use std.time.{Duration, Instant}
+
+priv use graphics.{BlendMode, ColorType, Image, Rgba, blend}
+
+priv use render_list.{DisplayList, Quad, Scissor}
+
+/// Per-frame measurements in physical pixels, excluding presentation and image readback.
+///
+/// ```
+/// # use ui
+/// let mut cpu = ui.Software.new()
+/// cpu.paint(ui.DisplayList.new(8, 8, 0))
+/// assert_eq(cpu.stats.damaged_area(2.0), 16.0)
+/// ```
+struct RendererStats : Copy, Clone {
+    elapsed: Duration,
+    damage: Scissor,
+    commands: usize,
+    drawn: usize,
+    batches: usize,
+}
+
+RendererStats {
+    /// Area of the redraw bounds in logical (device-independent) square pixels.
+    ///
+    /// ```
+    /// # use ui
+    /// let cpu = ui.Software.new()
+    /// assert_eq(cpu.stats.damaged_area(1.0), 0.0)
+    /// ```
+    fn damaged_area(&self, scale: f64): f64 {
+        if self.damage.empty() || !scale.is_finite() || scale <= 0.0 {
+            return 0.0
+        }
+        let w = self.damage.right - self.damage.left
+        let h = self.damage.bottom - self.damage.top
+        (w as f64) * (h as f64) / (scale * scale)
+    }
+}
+
+priv fn changed(previous: &DisplayList, frame: &DisplayList, i: usize): bool {
+    if i >= previous.len() || i >= frame.len() || previous.commands[i] != frame.commands[i] {
+        return true
+    }
+    // A slot can be rebound without changing its command. Shared images are immutable, so
+    // identity is enough. An image whose content changes must be replaced, not patched.
+    match frame.commands[i].image {
+        Option.Some(slot) => !Shared<Image>.ptr_eq(&previous.images[slot], &frame.images[slot]),
+        Option.None => false,
+    }
+}
+
+// Include both the old and new extents: otherwise moving an opaque view leaves a ghost behind.
+fn damage(previous: &DisplayList, frame: &DisplayList): Scissor {
+    if previous.width != frame.width || previous.height != frame.height || previous.background != frame.background {
+        return Scissor.new(0, 0, frame.width, frame.height)
+    }
+    let mut dirty = Scissor.new(0, 0, 0, 0)
+    let mut i: usize = 0
+    while i < previous.len().max(frame.len()) {
+        if changed(previous, frame, i) {
+            if i < previous.len() {
+                dirty = dirty.union(previous.commands[i].extent())
+            }
+            if i < frame.len() {
+                dirty = dirty.union(frame.commands[i].extent())
+            }
+        }
+        i = i + 1
+    }
+    dirty
+}
+
+priv fn unpack(color: u32): Rgba {
+    Rgba.new((color >> 24) as u8, ((color >> 16) & 255) as u8, ((color >> 8) & 255) as u8, (color & 255) as u8)
+}
+
+priv fn put(dst: &mut List<u8>, i: usize, color: Rgba) {
+    dst[i] = color.r
+    dst[i + 1] = color.g
+    dst[i + 2] = color.b
+    dst[i + 3] = color.a
+}
+
+priv fn over(dst: &mut List<u8>, i: usize, color: Rgba) {
+    if color.a == 0 {
+        return
+    }
+    if color.a == 255 || dst[i + 3] == 0 {
+        put(dst, i, color)
+        return
+    }
+    let pixel = Rgba.new(dst[i], dst[i + 1], dst[i + 2], dst[i + 3])
+    put(dst, i, blend(BlendMode.SourceOver, color, pixel))
+}
+
+priv fn clear_region(dst: &mut List<u8>, stride: usize, area: Scissor, fill: Rgba) {
+    let mut y = area.top
+    while y < area.bottom {
+        let mut i = (y as usize) * stride + (area.left as usize) * 4
+        let end = (y as usize) * stride + (area.right as usize) * 4
+        while i < end {
+            put(dst, i, fill)
+            i = i + 4
+        }
+        y = y + 1
+    }
+}
+
+// Signed distance to a rounded rectangle. Only the corner bands require a square root.
+priv fn coverage(q: Quad, x: f64, y: f64): f64 {
+    let rx = (x - q.x - q.width * 0.5).abs() - q.width * 0.5 + q.radius
+    let ry = (y - q.y - q.height * 0.5).abs() - q.height * 0.5 + q.radius
+    let dx = rx.max(0.0)
+    let dy = ry.max(0.0)
+    let distance = if dx > 0.0 && dy > 0.0 { (dx * dx + dy * dy).sqrt() } else { rx.max(ry) }
+    (0.5 + q.radius - distance).clamp(0.0, 1.0)
+}
+
+priv fn fill_rect(dst: &mut List<u8>, stride: usize, area: Scissor, q: Quad, color: Rgba) {
+    if q.radius == 0.0 && color.a == 255 {
+        clear_region(dst, stride, area, color)
+        return
+    }
+    let mut y = area.top
+    while y < area.bottom {
+        let mut x = area.left
+        let mut i = (y as usize) * stride + (x as usize) * 4
+        while x < area.right {
+            let mut pixel = color
+            if q.radius > 0.0 {
+                let amount = coverage(q, (x as f64) + 0.5, (y as f64) + 0.5)
+                pixel.a = (amount * (color.a as f64)).round() as u8
+            }
+            over(dst, i, pixel)
+            i = i + 4
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+priv fn tint(a: u8, b: u8): u8 {
+    (((a as u32) * (b as u32) + 127) / 255) as u8
+}
+
+priv fn blit(dst: &mut List<u8>, stride: usize, area: Scissor, q: Quad, color: Rgba, source: &Image) {
+    let bytes = source.as_bytes()
+    let sw = source.width() as usize
+    let sh = source.height() as usize
+    let du = q.sw / q.width
+    let dv = q.sh / q.height
+    let mut y = area.top
+    while y < area.bottom {
+        let v = ((q.sy + ((y as f64) + 0.5 - q.y) * dv) as usize).min(sh - 1)
+        let mut x = area.left
+        let mut i = (y as usize) * stride + (x as usize) * 4
+        while x < area.right {
+            let u = ((q.sx + ((x as f64) + 0.5 - q.x) * du) as usize).min(sw - 1)
+            let src = (v * sw + u) * 4
+            let a = tint(bytes[src + 3], color.a)
+            if a != 0 {
+                let pixel = Rgba.new(
+                    tint(bytes[src], color.r),
+                    tint(bytes[src + 1], color.g),
+                    tint(bytes[src + 2], color.b),
+                    a,
+                )
+                over(dst, i, pixel)
+            }
+            x = x + 1
+            i = i + 4
+        }
+        y = y + 1
+    }
+}
+
+/// A retained, display-independent RGBA8 rendering target. Keep it across frames to reuse its storage.
+///
+/// ```
+/// # use ui
+/// let mut cpu = ui.Software.new()
+/// cpu.paint(ui.DisplayList.new(8, 4, 0x112233ff))
+/// assert_eq(cpu.bytes().len(), 128)
+/// assert_eq(cpu.bytes()[0], 17)
+/// ```
+struct Software {
+    priv last: DisplayList,
+    priv pixels: List<u8>,
+    stats: RendererStats,
+}
+
+Software {
+    /// Create an empty, unallocated target.
+    ///
+    /// ```
+    /// # use ui
+    /// assert_eq(ui.Software.new().bytes().len(), 0)
+    /// ```
+    fn new(): Software {
+        Software {
+            last: DisplayList.new(0, 0, 0),
+            pixels: List<u8>.new(),
+            stats: RendererStats {
+                elapsed: Duration.from_micros(0),
+                damage: Scissor.new(0, 0, 0, 0),
+                commands: 0,
+                drawn: 0,
+                batches: 0,
+            },
+        }
+    }
+
+    /// Erase the damage rectangle and replay every overlapping command in order. With no damage
+    /// the retained image stays untouched. An invalid target resets the buffer to empty.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut cpu = ui.Software.new()
+    /// let mut frame = ui.DisplayList.new(32, 32, 0)
+    /// frame.rect(0.0, 0.0, 3.0, 3.0, 0.0, 0xffffffff)
+    /// cpu.paint(frame.clone())
+    /// cpu.paint(frame)
+    /// assert_eq(cpu.stats.drawn, 0)
+    /// ```
+    fn paint(&mut self, frame: DisplayList) {
+        let start = Instant.now()
+        if !frame.valid_size() {
+            *self = Software.new()
+            return
+        }
+        let dirty = damage(&self.last, &frame)
+        let mut drawn: usize = 0
+        if !dirty.empty() {
+            let stride = (frame.width as usize) * 4
+            let len = stride * (frame.height as usize)
+            let fill = unpack(frame.background)
+            if self.pixels.len() != len {
+                let img = Image.filled(frame.width as u32, frame.height as u32, fill).unwrap()
+                self.pixels = img.data
+            } else {
+                clear_region(&mut self.pixels, stride, dirty, fill)
+            }
+            let mut i: usize = 0
+            while i < frame.len() {
+                let q = frame.commands[i]
+                let area = dirty.intersect(q.extent())
+                if !area.empty() {
+                    let color = unpack(q.color)
+                    match q.image {
+                        Option.None => fill_rect(&mut self.pixels, stride, area, q, color),
+                        Option.Some(slot) => blit(&mut self.pixels, stride, area, q, color, frame.images[slot].get()),
+                    }
+                    drawn = drawn + 1
+                }
+                i = i + 1
+            }
+        }
+        self.stats = RendererStats {
+            elapsed: start.elapsed(),
+            damage: dirty,
+            commands: frame.len(),
+            drawn: drawn,
+            batches: 0,
+        }
+        self.last = frame
+    }
+
+    /// Borrow tightly packed rows of straight-alpha RGBA8 pixels until the next paint.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut cpu = ui.Software.new()
+    /// cpu.paint(ui.DisplayList.new(2, 1, 0x10203040))
+    /// assert_eq(cpu.bytes()[7], 64)
+    /// ```
+    fn bytes(&self): [u8] {
+        self.pixels.as_slice()
+    }
+
+    /// Capture an owned image for tests or a static layer. Returns None for an invalid or unpainted surface.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut cpu = ui.Software.new()
+    /// cpu.paint(ui.DisplayList.new(4, 4, 0))
+    /// let layer = Shared.new(cpu.image().unwrap())
+    /// assert_eq(layer.get().width(), 4)
+    /// ```
+    fn image(&self): Option<Image> {
+        if !self.last.valid_size() {
+            return Option.None
+        }
+        Option.Some(
+            Image
+                .from_raw(self.last.width as u32, self.last.height as u32, ColorType.Rgba8, self.pixels.clone())
+                .unwrap(),
+        )
+    }
+}
