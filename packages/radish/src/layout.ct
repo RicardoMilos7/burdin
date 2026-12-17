@@ -668,16 +668,80 @@ Tree<M> {
         self.layout()
     }
 
+    // A wheel or assistive scroll may have deliberately left keyboard focus
+    // off screen. Remember only a visible target, not just a nonzero focus ID.
+    priv fn visible_resize_focus(&self): Option<(usize, usize)> {
+        if self.focus_id == 0 || self.nodes[self.modal_index].modal_menu() {
+            return Option.None
+        }
+        let index = self.index_of(self.focus_id) orelse return Option.None
+        let clip = self.nodes[index].clip
+        if clip.width > 0.0 && clip.height > 0.0 {
+            return Option.Some((index, self.focus_id))
+        }
+        Option.None
+    }
+
+    priv fn reveal_resized_focus(&mut self, index: usize, id: usize) {
+        // Layout preserves arena indices but can close a popover and move focus.
+        if self.focus_id != id || self.nodes[index].id != id || self.width <= 0.0 || self.height <= 0.0 {
+            return
+        }
+        let clip = self.nodes[index].clip
+        let bounds = self.nodes[index].bounds
+        if (clip.width > 0.0 && clip.height > 0.0) || bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return
+        }
+        let modal = self.modal_index
+        let mut at = index
+        while at > modal {
+            at = self.nodes[at].parent
+            let kind = self.nodes[at].element.kind
+            // The model owns a virtual window; do not pan its containing page.
+            if kind == Kind.ListView || kind == Kind.TreeView || kind == Kind.Table {
+                break
+            }
+            if kind == Kind.Scroll {
+                let view = self.nodes[at].scroll_viewport()
+                if view.width <= 0.0 || view.height <= 0.0 {
+                    break
+                }
+                self.reveal_in(at, index)
+                if self.focus_id != id || self.modal_index != modal {
+                    break
+                }
+            }
+        }
+    }
+
     /// Re-layout after a viewport resize without rebuilding application state.
+    /// Ordinary scroll views reveal a previously visible focus target if the
+    /// resize hides it completely. Scrolling away first preserves browsing.
+    ///
+    /// ```
+    /// # use radish.{Tree, button, column, scroll}
+    /// let mut tree = Tree<i32>.new(128.0, 64.0)
+    /// let first = button("One").on_press(1).height(32.0)
+    /// let second = button("Two").on_press(2).height(32.0)
+    /// tree.rebuild(scroll(column([first, second])))
+    /// let _ = tree.next_focus(false)
+    /// let _ = tree.next_focus(false)
+    /// tree.resize(128.0, 32.0)
+    /// assert_eq(tree.nodes[0].scroll_y, 32.0)
+    /// ```
     fn resize(&mut self, width: f64, height: f64) {
         let w = width.max(0.0)
         let h = height.max(0.0)
         if self.width != w || self.height != h {
+            let focus = self.visible_resize_focus()
             self.width = w
             self.height = h
             self.dirty = true
             self.layout()
             self.reveal_menu_focus()
+            if let Option.Some((index, id)) = focus {
+                self.reveal_resized_focus(index, id)
+            }
         }
     }
 

@@ -118,6 +118,13 @@ Enter, Space and explicit shortcut chords. Sliders map pointer and key changes
 through `on_change`. Accessible actions use the same `Tree.focus(id)` and
 `Tree.activate(id)` paths as ordinary controls.
 
+On a viewport resize, ordinary `scroll` ancestors reveal the same focused
+control if a previously nonempty clip becomes empty. A partial clip does
+not trigger a correction. Neither does a zero-sized viewport, moved focus
+or a target that was already hidden before resizing. The walk stops at
+the active modal and at model-owned lists, trees and tables. Modal menus
+retain their command-specific reveal behavior. See `resize_focus_tests.ct`.
+
 ## UI6. Text fields
 
 `text_input<Msg>(value.as_str(), "Name").on_input(|s| Msg.Edit(s))` binds a

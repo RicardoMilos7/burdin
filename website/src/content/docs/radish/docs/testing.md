@@ -89,6 +89,21 @@ test "the button updates the application and renders" {
 }
 ```
 
+## Check keyboard focus after a resize
+
+Tab to the second 32-pixel button in a 64-pixel-high `scroll` view. Save
+`driver.program.tree.focus_id`, then call `driver.resize(128.0, 32.0, 1.0)`.
+Check both the ID and the focused control’s visible `clip` in
+`accessibility(&driver.program.tree)`. The same ID can still refer to a
+control that is entirely off screen.
+
+An ordinary scroll view brings the button back into view if resizing hides
+it completely. Try a 48-pixel height first: the button is still partly
+visible, so the page should stay put. Also test scrolling away from the
+focused button **before** resizing. Radish preserves that browsing position
+rather than jumping back to the button. For a virtual list, update the
+viewport in your model instead.
+
 ## Find a control inside a repeated child
 
 `find_key("street")` returns the first match in the whole window. When two
