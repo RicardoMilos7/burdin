@@ -142,3 +142,24 @@ fn main() {
 
 The shared run stays valid after eviction. For many labels, keep one cache per face and pixel size.
 Use `labels.bytes()` to inspect retained source and glyph storage. Call `labels.clear()` to release it.
+
+## Wrap paragraphs without splitting a character
+
+Use `wrap` for a complete paragraph. The width is in pixels, and every range slices the original UTF-8.
+Hard separators are consumed but not drawn; joined emoji and combining sequences stay intact.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    let font = Font.fallback(16.0)
+    let text = "one two\r\nthree"
+    for row in font.wrap(text, 50.0) {
+        println(text[row.start..row.end])
+    }
+}
+```
+
+For a scrolling editor, call `font.fit_line(remaining, width)` on just the next visible row. Display through
+`row.end`, then advance by `row.next` to skip any hard separator. A long word can break between graphemes.
+Even when no glyph fits, a nonempty input advances by at least one complete grapheme or hard separator.

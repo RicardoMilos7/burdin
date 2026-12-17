@@ -1,0 +1,149 @@
+//! Width-constrained UTF-8 lines. Probe only a prefix until the next opportunity no longer fits, so a viewport
+//! can wrap the first row of a very large paragraph without allocating or shaping the rest.
+
+priv use unicode
+
+priv use fonts.Font
+
+/// A measured line of the original text. Slice start..end for display and resume at next. Explicit terminators,
+/// including both bytes of CRLF, are excluded from display but consumed by next.
+///
+/// ```
+/// use fonts.Font
+/// let line = Font.fallback(16.0).fit_line("A\r\nB", 100.0)
+/// assert_eq(line.end, 1)
+/// assert_eq(line.next, 3)
+/// assert(line.hard_break)
+/// ```
+struct WrappedLine : Copy, Clone, Debug {
+    /// Inclusive UTF-8 start of the displayed range.
+    start: usize,
+    /// Exclusive UTF-8 end, excluding a mandatory separator.
+    end: usize,
+    /// Next line's start. Equals end for a soft wrap or the end of input.
+    next: usize,
+    /// Shaped line width in pixels.
+    width: f64,
+    /// Maximum distance above the baseline for this line.
+    ascent: f64,
+    /// Maximum distance below the baseline for this line.
+    descent: f64,
+    /// Whether a hard separator was consumed.
+    hard_break: bool,
+}
+
+priv fn measured(font: &Font, text: str, end: usize, next: usize): WrappedLine {
+    let line = font.shape(text[0..end])
+    WrappedLine {
+        start: 0,
+        end: end,
+        next: next,
+        width: line.width,
+        ascent: line.ascent,
+        descent: line.descent,
+        hard_break: next > end,
+    }
+}
+
+// BK, CR, LF and NL from LineBreak.txt. CRLF is already one extended grapheme.
+priv fn separator(cluster: str): bool {
+    let mut chars = cluster.chars()
+    let cp = chars.next().unwrap() as u32
+    (cp >= 10 && cp <= 13) || cp == 0x85 || cp == 0x2028 || cp == 0x2029
+}
+
+priv fn next_stop(text: str, pos: usize): usize {
+    let bytes = text.as_bytes()
+    if bytes[pos] < 128 && bytes[pos] != 13 && (pos + 1 == text.len() || bytes[pos + 1] < 128) {
+        return pos + 1
+    }
+    unicode.next_grapheme(text, pos)
+}
+
+priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
+    let limit = if width > 0.0 { width } else { 0.0 }
+    let mut stops = List<usize>.new()
+    stops.push(0)
+    let mut pos: usize = 0
+    let mut target: usize = 16
+    let mut low: usize = 0
+    // Exponential probing: the cost depends on the number of characters that can actually fit.
+    while true {
+        let mut next = pos
+        while stops.len() <= target && pos < text.len() {
+            next = next_stop(text, pos)
+            if separator(text[pos..next]) {
+                break
+            }
+            pos = next
+            stops.push(pos)
+        }
+        let measured_width = font.measure(text[0..pos])
+        if measured_width <= limit {
+            if pos == text.len() || next > pos {
+                return measured(font, text, pos, next)
+            }
+            low = stops.len() - 1
+            target *= 2
+        } else {
+            break
+        }
+    }
+    let mut high = stops.len() - 1
+    while low + 1 < high {
+        let middle = low + (high - low) / 2
+        if font.measure(text[0..stops[middle]]) <= limit {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    // Always consume a full grapheme, even if it is wider than the line.
+    let last = stops[low.max(1)]
+    let mut tail = pos
+    // Preserve lookahead for quote and numeric rules; ignore the artificial end of a truncated probe.
+    for _ in 0..2 {
+        if tail < text.len() {
+            tail = next_stop(text, tail)
+        }
+    }
+    let opportunities = unicode.line_breaks(text[0..tail])
+    let mut chosen: usize = 0
+    let mut cursor: usize = 1
+    for at in opportunities {
+        if at > last {
+            break
+        }
+        while cursor < stops.len() && stops[cursor] < at {
+            cursor += 1
+        }
+        if cursor < stops.len() && stops[cursor] == at {
+            chosen = at
+        }
+    }
+    let end = if chosen > 0 { chosen } else { last }
+    if end < text.len() {
+        let next = next_stop(text, end)
+        if separator(text[end..next]) {
+            return measured(font, text, end, next)
+        }
+    }
+    measured(font, text, end, end)
+}
+
+priv fn lines(font: &Font, text: str, width: f64): List<WrappedLine> {
+    let mut result = List<WrappedLine>.new()
+    let mut start: usize = 0
+    while true {
+        let mut line = fit(font, text[start..text.len()], width)
+        line.start = start
+        line.end += start
+        line.next += start
+        result.push(line)
+        if line.next == text.len() && !line.hard_break {
+            break
+        }
+        start = line.next
+    }
+    result
+}

@@ -6,6 +6,8 @@ priv use unicode
 priv use bitmap.{mono_bitmap, mono_glyph}
 priv use face.Face
 use cache.{GlyphCache, LayoutCache}
+use wrap.WrappedLine
+priv use wrap.{fit, lines}
 use caret.{CaretMap, SelectionSpan}
 priv use caret.collect_carets
 
@@ -313,6 +315,31 @@ Font {
             result.width += advance
             i += 1
         }
+    }
+
+    /// Measure the first wrapped line, preferring Unicode opportunities and breaking overlong words only at
+    /// grapheme boundaries. A nonempty input always advances next, even at zero width.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let line = Font.fallback(16.0).fit_line("one two", 50.0)
+    /// assert_eq(line.end, 4)
+    /// assert_eq(line.width, 40.0)
+    /// ```
+    fn fit_line(&self, text: str, max_width: f64): WrappedLine {
+        fit(self, text, max_width)
+    }
+
+    /// Wrap text into measured byte ranges. A terminal hard break creates a final empty line.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let rows = Font.fallback(16.0).wrap("one two\n", 50.0)
+    /// assert_eq(rows.len(), 3)
+    /// assert_eq(rows[1].start, 4)
+    /// ```
+    fn wrap(&self, text: str, max_width: f64): List<WrappedLine> {
+        lines(self, text, max_width)
     }
 
     /// Shape once and retain grapheme-safe geometry for pointer hits, carets and selections.

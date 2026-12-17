@@ -211,3 +211,51 @@ test "oversized labels do not evict residents and either zero budget bypasses ca
     assert_eq(zero.bytes(), 0)?
     assert_eq(zero.len(), 0)?
 }
+
+test "wrapping keeps hard separators out of the display and consumes the complete source" {
+    let font = Font.fallback(16.0)
+    let text = "one two\r\n\u{85}三四\u{2028}end\n"
+    let lines = font.wrap(text, 50.0)
+    assert_eq(lines.len(), 6)?
+    assert_eq(text[lines[0].start..lines[0].end], "one ")?
+    assert_eq(text[lines[1].start..lines[1].end], "two")?
+    assert_eq(text[lines[1].end..lines[1].next], "\r\n")?
+    assert(lines[1].hard_break)?
+    assert_eq(text[lines[2].start..lines[2].end], "")?
+    assert_eq(text[lines[3].start..lines[3].end], "三四")?
+    assert_eq(lines[5].start, text.len())?
+    let mut at: usize = 0
+    for line in lines {
+        assert_eq(line.start, at)?
+        assert_eq(line.width, font.measure(text[line.start..line.end]))?
+        assert(line.width <= 50.0)?
+        at = line.next
+    }
+    assert_eq(at, text.len())?
+    assert_eq(font.wrap("", 100.0).len(), 1)?
+}
+
+test "wrapping falls back to one complete grapheme at zero or impossible widths" {
+    let font = Font.fallback(16.0)
+    let text = "👩‍💻e\u{301}🇪🇸"
+    let lines = font.wrap(text, 0.0)
+    assert_eq(lines.len(), 3)?
+    assert_eq(lines[0].end, 11)?
+    assert_eq(lines[1].end, 14)?
+    assert_eq(lines[2].end, text.len())?
+    let wide = font.wrap("界\n", 1.0)
+    assert_eq(wide.len(), 2)?
+    assert(wide[0].hard_break)?
+    assert_eq(wide[0].width, 20.0)?
+    assert_eq(font.fit_line("unbreakable", 31.0).end, 3)?
+    assert_eq(font.fit_line("界界界", 40.0).end, 6)?
+    assert_eq(font.fit_line("A\u{A0}B C", 41.0).end, 5)?
+}
+
+test "a small viewport can fit the first row of a megabyte paragraph" {
+    let font = Font.fallback(16.0)
+    let text = "x".repeat(1048576)
+    let first = font.fit_line(text.as_str(), 600.0)
+    assert_eq(first.end, 60)?
+    assert_eq(first.width, 600.0)?
+}

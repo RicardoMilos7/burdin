@@ -33,3 +33,7 @@ line. `x_at(offset)` and `x_before(offset)` convert a byte offset to downstream 
 `LayoutCache.new(font, max_lines, max_bytes)` retains bounded shaped lines rather than coverage masks. Use
 `shape(text): Shared<GlyphRun>`, `measure(text): f64`, `font(): &Font`, `bytes()`, `len()` and `clear()`.
 A zero limit disables retention. The cached source and retained glyph capacity count toward the byte budget.
+
+`font.fit_line(text, max_width): WrappedLine` and `font.wrap(text, max_width): List<WrappedLine>` use Unicode
+opportunities and preserve complete graphemes. Slice `text[row.start..row.end]`, then resume at `row.next`.
+`row.width`, `row.ascent`, `row.descent` and `row.hard_break` supply the measured line box and break kind.

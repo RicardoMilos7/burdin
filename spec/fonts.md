@@ -98,3 +98,16 @@ this is not a bound on allocator metadata, shared results held by callers or nat
 line bypasses the cache without disturbing other entries. A zero limit disables retention. The lookup hashes
 borrowed UTF-8 and verifies the full source string on a candidate hit. Collisions can evict but cannot alias
 different text. A hit returns a shared immutable run; eviction and clearing never invalidate caller-held runs.
+
+## FONT9. Wrapping
+
+`fit_line(text, max_width)` probes progressively longer prefixes, then fits whole graphemes and prefers the last
+legal UAX #14 opportunity. It never deliberately breaks inside an extended grapheme. Unbreakable text may wrap
+at a grapheme boundary. The first grapheme is always consumed even if wider than the constraint; negative or
+NaN widths are treated as zero. Each final line is measured in its own shaping context. A required break consumes
+the complete separator, including CRLF, without including it in the displayed byte span.
+
+`wrap` repeats this operation and returns global byte coordinates. For each line display `text[start..end]` and
+resume at `next`. Soft wraps preserve whitespace. Empty input and a final hard break each yield an empty last
+line. For a scrolling editor, prefer repeated `fit_line` calls only for visible rows rather than wrapping the
+whole document. These APIs implement greedy layout, not balanced paragraphs or dictionary hyphenation.
