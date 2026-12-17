@@ -557,8 +557,14 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
             }
             place(tree, child, mirror(bounds, area, rtl), child_clip)
         } else if kind == Kind.Scroll {
-            let w = width.max(area.width)
-            let h = height.max(area.height)
+            // A wrap's one-line intrinsic width is not a request for a horizontal
+            // scroll bar. An explicit width or minimum can still opt into one.
+            let w = if tree.nodes[child].width_sensitive && tree.nodes[child].element.preferred_width < 0.0 {
+                area.width.max(tree.nodes[child].element.limits.min_width)
+            } else {
+                width.max(area.width)
+            }
+            let h = height_for_width(&tree.nodes, child, w).max(area.height)
             let sx = clamp(tree.nodes[index].scroll_x, 0.0, w - area.width)
             let sy = clamp(tree.nodes[index].scroll_y, 0.0, h - area.height)
             tree.nodes[index].scroll_x = sx
