@@ -5,7 +5,7 @@ use std.time.Instant
 use gpu.{Device, Queue, Texture}
 use graphics.{ColorType, Image, Rgba, compare_images}
 
-use ui.{DisplayList, GpuPainter, Software}
+use radish.{DisplayList, GpuPainter, Software}
 
 priv fn rows(a: Shared<Image>, b: Shared<Image>, active: bool): DisplayList {
     let mut list = DisplayList.new(320, 192, 0x18202bff)
