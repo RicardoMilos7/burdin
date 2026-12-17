@@ -210,29 +210,37 @@ main.feature {
 .radish-carrot {
     display: inline-flex;
     align-items: center;
-    gap: 0.15rem;
-    padding: 0.32rem 0.72rem 0.32rem 0.35rem;
-    border-radius: 99px;
-    border: 1px solid var(--ui-line);
-    background: var(--ui-paper);
+    gap: 0.2rem;
+    padding: 0.25rem 0.15rem;
+    border: 0;
+    background: transparent;
     color: var(--ui-ink);
-    font-size: 0.86rem;
+    font-size: 0.9rem;
     font-weight: 700;
     line-height: 1;
     text-decoration: none;
     white-space: nowrap;
-    transition: color 150ms ease, border-color 150ms ease, transform 150ms ease;
+    transition: color 150ms ease;
 }
 .radish-carrot img {
     display: block;
-    width: 1.85rem;
-    height: 1.85rem;
-    margin-inline: -0.48rem -0.16rem;
+    width: 1.45rem;
+    height: 1.45rem;
+    margin-inline: -0.18rem;
+}
+.radish-carrot-arrow {
+    font-size: 0.85em;
+    color: var(--ui-muted);
+    transition: transform 150ms ease, color 150ms ease;
 }
 .desktop-ui .radish-top .radish-carrot:hover {
     color: var(--ui-accent);
-    border-color: var(--ui-accent);
-    transform: translateY(-1px);
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+}
+.desktop-ui .radish-top .radish-carrot:hover .radish-carrot-arrow {
+    color: var(--ui-accent);
+    transform: translate(1px, -1px);
 }
 .radish-footer .radish-footer-carrot img {
     width: 1.7rem;
@@ -1503,7 +1511,7 @@ html[data-theme='dark'] .dui-capture .dui-capture-night {
         padding: 0.42rem 0.65rem;
     }
     .radish-carrot {
-        padding: 0.28rem 0.58rem 0.28rem 0.3rem;
+        padding: 0.2rem 0.1rem;
     }
     .dui-hero,
     .dui-highlights ul,
