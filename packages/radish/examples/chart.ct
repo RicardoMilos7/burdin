@@ -100,7 +100,7 @@ Harvest : App<Period> {
             ]).spacing(8.0)
         let header = radish.row([heading, tabs]).align_children(Align.Center).justify(Justify.SpaceBetween)
         let chart = radish.canvas<Period>(720.0, 340.0, |frame, area| plot(frame, area, period)).named(totals).grow()
-        ui
+        radish
             .column([header, chart])
             .align_children(Align.Stretch)
             .spacing(22.0)
