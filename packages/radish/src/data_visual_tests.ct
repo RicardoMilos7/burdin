@@ -6,7 +6,7 @@ priv use platform_access.{Role, accessibility}
 priv use render.Renderer
 priv use render_style.Style
 priv use retained.Tree
-priv use tree.{Element, text}
+priv use tree.{Element, Semantic, button, text}
 
 priv fn stripe(index: usize): Element<f64> {
     let color: u32 = if index % 2 == 0 { 0xff0000ff } else { 0x0000ffff }
@@ -49,4 +49,28 @@ test "data large scroll renders the correct window and accessibility tree at log
     let actual = renderer.image().unwrap()
     let expected = reference()
     assert(compare_images(&actual, &expected, 1).matches())?
+}
+
+test "data virtual list preserves controls and caller-defined item semantics" {
+    let rows = VirtualList.fixed(2, 24.0, 48.0)
+    let mut scene = Tree<f64>.new(180.0, 48.0)
+    scene.rebuild(
+        rows.view(
+            180.0,
+            |i: usize|: Element<f64> {
+                if i == 0 {
+                    return button("Add").on_press(1.0)
+                }
+                text<f64>("Active").semantic(Semantic.ListItem(true))
+            },
+            |dy| dy,
+        ),
+    )
+    let snapshot = accessibility(&scene)
+    let first = snapshot.get(scene.nodes[1].id).unwrap()
+    assert_eq(first.role, Role.Button)?
+    assert(first.can_activate)?
+    let active = snapshot.get(scene.nodes[2].id).unwrap()
+    assert_eq(active.role, Role.ListItem)?
+    assert_eq(active.selected, Option.Some(true))?
 }

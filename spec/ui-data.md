@@ -74,6 +74,21 @@ committed key. Enter or a click commits, Escape cancels, and reopening clears th
 `searchable = false` the same control becomes a select without a text editor. Only visible matches and
 overscan become elements.
 
+## Focus and accessibility
+
+**DW7. Roles and state.** A plain text list row has a list-item role. Explicit semantic hints, buttons
+and editors keep their own roles. A table exposes its row groups, rows, column headers and cells. Sorting
+is announced on the header; the selected cell carries a selection flag, not an extra word baked into its
+name. Tree items expose a one-based depth, selection, and expansion only on branches. Combo boxes expose
+expansion on the trigger. Their options expose the committed selection independently of the temporary
+keyboard highlight. Disabled options cannot be activated by an accessibility request.
+
+**DW8. Keyboard origin.** Focus may enter a cell or tree item via Tab or an accessibility action before
+selection changes. Navigation starts at that focused item, not an unrelated old selection. The routed
+event records the selection seen at view construction. If an earlier key in the same frame has moved the
+selection, a repeated arrow continues from the new position. A newly selected mounted item requests focus
+on the transition only; subsequent frames do not steal focus back from another control.
+
 ## Verification
 
 Run the following from the repository root:

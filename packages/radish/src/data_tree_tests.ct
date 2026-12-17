@@ -71,7 +71,7 @@ test "data tree maps disclosure clicks and hierarchy keys to typed messages" {
     assert_eq(model.selected().unwrap().key.as_str(), "a")?
 }
 
-priv use platform_access.{Role, accessibility}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
 
 test "data tree projects branch expansion, leaf selection and one-based depth separately from names" {
     let mut model = root()
@@ -99,4 +99,24 @@ test "data tree projects branch expansion, leaf selection and one-based depth se
         }
     }
     assert_eq(items, 3)?
+}
+
+test "data tree expands and collapses the focused branch even if another row is selected" {
+    let mut model = root()
+    let _ = model.update(TreeEvent.Select("next".to_string()))
+    let mut tree = Tree<TreeEvent>.new(180.0, 120.0)
+    tree.rebuild(model.view(180.0, |event: TreeEvent| event))
+    let branch = tree.find_key("root").unwrap()
+    let label = tree.nodes[branch].end - 1
+    let id = tree.nodes[label].id
+    let expand = access_action(&mut tree, id, AccessAction.Expand).unwrap()
+    assert_eq(model.update(expand).unwrap().as_str(), "root")?
+    assert(model.supply("root", List<TreeEntry>.from([TreeEntry.new("a", "One")])))?
+    let _ = model.update(TreeEvent.Select("a".to_string()))
+    tree.rebuild(model.view(180.0, |event: TreeEvent| event))
+    assert(access_action(&mut tree, id, AccessAction.Expand).is_none())?
+    let close = access_action(&mut tree, id, AccessAction.Collapse).unwrap()
+    let _ = model.update(close)
+    assert_eq(model.visible_count(), 2)?
+    assert_eq(model.selected().unwrap().key.as_str(), "root")?
 }

@@ -25,6 +25,10 @@ enum TreeEvent : Clone, Debug {
     Select(String),
     Toggle(String),
     Navigate(Key),
+    // A nonselected label can be focused by Tab or an accessibility action.
+    // Carry the selection observed by the mounted view so a second key in
+    // the same frame continues from the first key's result.
+    NavigateFrom(String, Option<usize>, Key),
     Scroll(f64),
 }
 
@@ -292,6 +296,16 @@ TreeView {
                 }
             }
             TreeEvent.Navigate(key) => return self.navigate(key),
+            TreeEvent.NavigateFrom(origin, previous, key) => {
+                let index = self.lookup(&origin) orelse return Option.None
+                if self.items[index].position.is_none() {
+                    return Option.None
+                }
+                if previous == self.selected {
+                    self.select(index)
+                }
+                return self.navigate(key)
+            }
         }
         Option.None
     }
@@ -325,6 +339,7 @@ TreeView {
         parts.push(row.width(w).height(h).at(left + 20.0, 0.0))
         let events = (*route).clone()
         let record = key.to_string()
+        let previous = self.selected
         Element<M>.group(Kind.Row, parts).key(key).on_event(|input: Input|: Option<M> {
                 let send = events.get()
                 match input {
@@ -339,7 +354,14 @@ TreeView {
                             | Key.Home
                             | Key.End
                             | Key.Enter
-                            | Key.Space => Option.Some(send(TreeEvent.Navigate(key))),
+                            | Key.Space => {
+                            let action = if selected {
+                                TreeEvent.Navigate(key)
+                            } else {
+                                TreeEvent.NavigateFrom(record.clone(), previous, key)
+                            }
+                            Option.Some(send(action))
+                        }
                         _ => Option.None,
                     }
                     _ => Option.None,

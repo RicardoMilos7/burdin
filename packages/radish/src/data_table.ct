@@ -53,6 +53,8 @@ TableRow {
 enum TableEvent : Clone, Debug {
     Scroll(f64),
     KeyDown(Key, Modifiers),
+    // Focused cell and the selection observed when constructing its handler.
+    KeyDownFrom(usize, usize, Option<(usize, usize)>, Key, Modifiers),
     Sort(usize),
     Select(usize, usize),
     Edit(usize, usize),
@@ -302,6 +304,13 @@ DataTable {
         false
     }
 
+    priv fn selection(&self): Option<(usize, usize)> {
+        if let Option.Some(row) = self.selected {
+            return Option.Some((row, self.column))
+        }
+        Option.None
+    }
+
     priv fn navigate(&mut self, key: Key, mods: Modifiers): bool {
         if key == Key.Escape {
             return self.finish(false)
@@ -337,6 +346,17 @@ DataTable {
         match event {
             TableEvent.Scroll(delta) => self.viewport.scroll_by(delta),
             TableEvent.KeyDown(key, mods) => self.navigate(key, mods),
+            TableEvent.KeyDownFrom(row, column, previous, key, mods) => {
+                // Rebase Tab or assistive focus only once per presentation.
+                // A burst of arrow keys must not repeatedly jump back.
+                if row >= self.rows.len() || column >= self.columns.len() {
+                    return false
+                }
+                if self.selection() == previous && !self.choose(row, column, false) {
+                    return false
+                }
+                self.navigate(key, mods)
+            }
             TableEvent.Sort(index) => {
                 let descending = self.sort_column == Option.Some(index) && !self.descending
                 self.sort(index, descending)
@@ -449,7 +469,8 @@ DataTable {
                     })
             }
         }
-        let selected = self.selected == Option.Some(source) && self.column == column
+        let previous = self.selection()
+        let selected = previous == Option.Some((source, column))
         let label = text<M>(value).padding(4.0)
         let mut item = label
             .named("{title}: {value}")
@@ -463,7 +484,12 @@ DataTable {
                 Input.DoubleClick(_, _) => Option.Some(send(&events, TableEvent.Edit(source, column))),
                 Input.KeyDown(key, mods) => {
                     if table_key(key) {
-                        Option.Some(send(&events, TableEvent.KeyDown(key, mods)))
+                        let action = if selected {
+                            TableEvent.KeyDown(key, mods)
+                        } else {
+                            TableEvent.KeyDownFrom(source, column, previous, key, mods)
+                        }
+                        Option.Some(send(&events, action))
                     } else {
                         Option.None
                     }

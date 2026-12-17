@@ -131,3 +131,22 @@ test "data table exposes real headers, rows, cells, sort order and selection wit
     }
     assert(found)?
 }
+
+test "data table keyboard navigation follows focus and queues multiple arrows before a frame" {
+    let mut app = Program<Sheet, TableEvent>.new(Sheet { table: cities() }, 300.0, 86.0)
+    assert(app.frame())?
+    let first = app.tree.find_key("mad").unwrap()
+    let country = app.tree.nodes[first + 2].id
+    assert(app.tree.focus(country))?
+    // Neither cell is selected when keyboard focus enters via Tab or an accessibility request.
+    let _ = app.dispatch(Input.KeyDown(Key.Down, Modifiers.none()))
+    let _ = app.dispatch(Input.KeyDown(Key.Down, Modifiers.none()))
+    assert(app.frame())?
+    assert_eq(app.model.table.selected().unwrap().key.as_str(), "bcn")?
+    assert_eq(app.model.table.selected_column(), Option.Some(1))?
+    let last = app.tree.find_key("bcn").unwrap()
+    assert_eq(app.tree.focus_id, app.tree.nodes[last + 2].id)?
+    let _ = app.dispatch(Input.KeyDown(Key.Left, Modifiers.none()))
+    assert(app.frame())?
+    assert_eq(app.tree.focus_id, app.tree.nodes[last + 1].id)?
+}
