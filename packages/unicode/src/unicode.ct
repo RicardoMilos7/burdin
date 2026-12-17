@@ -1,7 +1,9 @@
+use casing.{case_fold, lowercase, titlecase, uppercase}
 //! Unicode 15.1 text algorithms. All offsets are byte offsets in the original UTF-8 input.
 
 use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
 use line.{is_mandatory_break, line_breaks}
+use normalize.{nfc, nfd, nfkc, nfkd}
 use sentence.sentence_boundaries
 use word.word_boundaries
 

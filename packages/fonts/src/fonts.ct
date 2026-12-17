@@ -242,7 +242,7 @@ Font {
             let cluster = stops[at]
             let chars = text[cluster..stops[at + 1]]
             let advance = self.measure(chars)
-            let id = mono_glyph(chars)
+            let id: u32 = if advance == 0.0 { 32 } else { mono_glyph(chars) }
             glyphs.push(Glyph { id: id, cluster: cluster, x: x, y: 0.0, advance: advance })
             x += advance
             i += 1

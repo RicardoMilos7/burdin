@@ -1,0 +1,32 @@
+//! Shared sorted indices over interned, variable-length mappings. See generate.py.
+
+priv fn mappings(): [u8] {
+    embed("tables/mappings.bin")
+}
+
+priv fn read32(data: [u8], at: usize): u32 {
+    (data[at] as u32) | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16) | ((data[at + 3] as u32) << 24)
+}
+
+// A zero-length result means identity. The returned byte range consists of whole u32 scalars.
+priv fn lookup(data: [u8], index: usize, code: u32): (usize, usize) {
+    let section = read32(data, index * 4) as usize
+    let mut lo: usize = 0
+    let mut hi = read32(data, section) as usize
+    while lo < hi {
+        let middle = lo + (hi - lo) / 2
+        let record = section + 4 + 8 * middle
+        let key = read32(data, record)
+        if key == code {
+            let item = read32(data, record + 4)
+            let start = section + (item & 0xFFFFFF) as usize
+            return (start, start + (item >> 24) as usize * 4)
+        }
+        if key < code {
+            lo = middle + 1
+        } else {
+            hi = middle
+        }
+    }
+    (0, 0)
+}

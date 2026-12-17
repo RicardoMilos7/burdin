@@ -1,7 +1,9 @@
+use casing.{case_fold, lowercase, titlecase, uppercase}
 //! Boundary cases for UI input and layout; full conformance vectors live in tests/s3_unicode.
 
 use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
 use line.{is_mandatory_break, line_breaks}
+use normalize.{nfc, nfd, nfkc, nfkd}
 use sentence.sentence_boundaries
 use word.word_boundaries
 
@@ -75,4 +77,36 @@ test "sentences and line breaks keep mandatory breaks distinct from opportunitie
     assert(!is_mandatory_break(text, 100))?
     assert_eq(line_breaks("").len(), 1)?
     assert_eq(sentence_boundaries("").len(), 1)?
+}
+
+test "normalization distinguishes canonical and compatibility composition" {
+    assert_eq(nfc("A\u{30A}"), String.from("Å"))?
+    assert_eq(nfd("Å"), String.from("A\u{30A}"))?
+    assert_eq(nfd("각"), String.from("각"))?
+    assert_eq(nfc("각"), String.from("각"))?
+    assert_eq(nfc("ﬁ"), String.from("ﬁ"))?
+    assert_eq(nfkc("ﬁ Ａ ①"), String.from("fi A 1"))?
+    assert_eq(nfkd("ﬁÅ"), String.from("fiA\u{30A}"))?
+    assert_eq(nfc(""), String.new())?
+}
+
+test "long disordered combining sequences are stably ordered" {
+    let mut input = String.from("x")
+    let mut expected = String.from("x")
+    for _ in 0..50 {
+        input.push_str("\u{301}\u{323}\u{300}")
+        expected.push_str("\u{323}")
+    }
+    for _ in 0..50 {
+        expected.push_str("\u{301}\u{300}")
+    }
+    assert_eq(nfd(input.as_str()), expected)?
+}
+
+test "full casing handles expansions, contextual final sigma and word titlecase" {
+    assert_eq(uppercase("Straße ﬁ"), String.from("STRASSE FI"))?
+    assert_eq(lowercase("İ Σ ΟΣ ΟΣΑ"), String.from("i\u{307} σ ος οσα"))?
+    assert_eq(lowercase("Ο\u{301}Σ\u{301}"), String.from("ο\u{301}ς\u{301}"))?
+    assert_eq(titlecase("ßETA dON'T 123abc"), String.from("Sseta Don't 123Abc"))?
+    assert_eq(case_fold("Straße Σςσ"), String.from("strasse σσσ"))?
 }

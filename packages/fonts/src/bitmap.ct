@@ -1,3 +1,5 @@
+priv use unicode
+
 //! Embedded Carrot Mono: U+0020..007E, U+00A0..00FF and U+FFFD, at 24 ppem.
 
 priv use fonts.Bitmap
@@ -8,7 +10,14 @@ priv fn masks(): [u8] {
 
 priv fn mono_glyph(cluster: str): u32 {
     let mut chars = cluster.chars()
-    let cp = chars.next().unwrap() as u32
+    let first = chars.next().unwrap()
+    let mut cp = first as u32
+    if cp <= 255 && cluster.len() > first.len_utf8() {
+        // Preserve the source offsets while drawing a decomposed Latin accent with the precomposed mask.
+        let composed = unicode.nfc(cluster)
+        let mut normalized = composed.as_str().chars()
+        cp = normalized.next().unwrap() as u32
+    }
     if cp < 32 || (cp >= 127 && cp <= 160) {
         return 32
     }

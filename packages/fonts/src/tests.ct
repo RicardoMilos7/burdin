@@ -85,3 +85,15 @@ test "glyph cache keeps recently used masks and releases coverage on eviction" {
     assert_eq(one.len(), 1)?
     assert_eq(one.coverage_bytes(), 0)?
 }
+
+test "fallback draws decomposed Latin accents without changing the source offset" {
+    let font = Font.fallback(24.0)
+    let line = font.shape("e\u{301}é")
+    assert_eq(line.glyphs.len(), 2)?
+    assert_eq(line.glyphs[0].id, line.glyphs[1].id)?
+    assert_eq(line.glyphs[1].cluster, 3)?
+    assert_eq(total(&font.rasterize(line.glyphs[0].id)), 21775)?
+    let ignored = font.shape("\u{200B}")
+    assert_eq(ignored.width, 0.0)?
+    assert(font.rasterize(ignored.glyphs[0].id).coverage.is_empty())?
+}

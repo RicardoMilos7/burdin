@@ -34,3 +34,20 @@ tailoring in the official test vectors. A leading zero is a sentinel for slicing
 start of a nonempty string. Breaks include the end of the string and both soft and mandatory positions.
 `is_mandatory_break` tests the end of input or a position following BK/CR/LF/NL except inside CRLF; out-of-range
 and mid-scalar offsets are false. None of these algorithms computes actual line widths or hyphenates text.
+
+## UNI4. Normalization
+
+`nfc`, `nfd`, `nfkc` and `nfkd` implement the four normalization forms in
+[UAX #15](https://www.unicode.org/reports/tr15/tr15-54.html). The generator recursively expands decomposition
+mappings and excludes Full_Composition_Exclusion from composition pairs. Hangul syllables are handled
+algorithmically. Combining marks are stably ordered by canonical combining class, without reordering across
+a starter. Runs of more than 32 disordered marks use a counting sort to bound adversarial inputs. Composition
+respects blocking by a preceding uncombined character of equal or higher class. The conformance fixture checks
+every row of NormalizationTest.txt and all other assigned scalar values required by its Part 1.
+
+## UNI5. Default casing
+
+`uppercase`, `lowercase` and `titlecase` use the full, default UnicodeData and SpecialCasing mappings, including
+the contextual Final_Sigma rule. Titlecasing maps the first cased character of each default word to titlecase
+and the rest to lowercase. `case_fold` uses the full default C/F mappings from CaseFolding.txt. Folding does not
+normalize; there are no Turkic, Lithuanian or other locale-specific tailorings.

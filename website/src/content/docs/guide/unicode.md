@@ -53,3 +53,30 @@ fn main() {
 A layout engine can measure candidate spans and select the last one that fits, stopping at a mandatory break.
 Do not split the two characters in CRLF. For dictionary-based word selection or language-specific hyphenation,
 apply language-specific processing on top of these default boundaries.
+
+## Comparing and transforming strings
+
+An accented letter can be stored as one scalar or as a letter followed by a combining mark. Use `nfc` to
+compare canonically equivalent spellings, and `case_fold` for locale-independent caseless matching.
+
+```carrot
+use unicode
+
+fn search_key(text: str): String {
+    let decomposed = unicode.nfd(text)
+    let folded = unicode.case_fold(decomposed.as_str())
+    unicode.nfc(folded.as_str())
+}
+
+fn main() {
+    println(search_key("Straße").as_str())
+    println(search_key("Cafe\u{301}").as_str())
+}
+```
+
+`nfd` decomposes instead of composing. The compatibility forms `nfkc` and `nfkd` also remove differences
+such as fullwidth lettering and ligatures. Use them only when those distinctions are unimportant.
+
+`uppercase`, `lowercase` and `titlecase` apply full default mappings, including expansions such as ß to SS
+and the contextual Greek final sigma. They are not locale-specific. Keep the original text for presentation
+and selections: byte offsets from transformed text may no longer correspond to the same part of the original.

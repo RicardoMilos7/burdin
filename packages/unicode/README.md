@@ -18,3 +18,7 @@ GraphemeBreakTest.txt boundary and cursor step. Derived data and vectors are cov
 
 The same fixture also checks the complete WordBreakTest.txt, SentenceBreakTest.txt and LineBreakTest.txt sets,
 including ordered byte offsets for punctuation, numbers, hard breaks and combining sequences.
+
+Normalization cases cover every row and the unchanged single-scalar ranges required by NormalizationTest.txt.
+The same command checks full default case folding against CaseFolding.txt. The package's default case mappings
+do not depend on a locale. These functions can change byte lengths, unlike a cursor operation.

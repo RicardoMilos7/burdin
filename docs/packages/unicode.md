@@ -15,3 +15,8 @@ See the [guide](../../website/src/content/docs/guide/unicode.md) and [specificat
 | `sentence_boundaries(text: str): List<usize>` | Default UAX #29 sentence spans |
 | `line_breaks(text: str): List<usize>` | All UAX #14 opportunities plus a zero sentinel |
 | `is_mandatory_break(text: str, offset: usize): bool` | End of text or mandatory line terminator |
+| `nfc(text: str): String`, `nfd(text: str): String` | Canonical composition or decomposition |
+| `nfkc(text: str): String`, `nfkd(text: str): String` | Compatibility composition or decomposition |
+| `lowercase(text: str): String`, `uppercase(text: str): String` | Full default case mappings |
+| `titlecase(text: str): String` | Default word titlecase |
+| `case_fold(text: str): String` | Full locale-independent case folding |

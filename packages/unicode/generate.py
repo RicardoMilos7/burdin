@@ -27,10 +27,13 @@ LB = ("XX AL BK CR LF CM NL WJ ZW GL SP ZWJ B2 BA BB HY CB CL CP EX IN NS OP QU 
       "AI AK AP AS CJ EB EM H2 H3 HL ID JL JV JT RI SA SG VF VI").split()
 BIDI = "L R AL EN ES ET AN CS NSM BN B S WS ON LRE LRO RLE RLO PDF LRI RLI FSI PDI".split()
 
-def rows(name):
+def source(name):
     path = UCD / (name + ".txt")
     data = path.read_bytes() if path.exists() else bz2.decompress(Path(str(path) + ".bz2").read_bytes())
-    for line in data.decode("utf-8").splitlines():
+    return data.decode("utf-8").splitlines()
+
+def rows(name):
+    for line in source(name):
         content = line.partition("#")[0].strip()
         if content and not content.startswith("@"):
             yield [column.strip() for column in content.split(";")]
@@ -121,3 +124,114 @@ for name in ["Grapheme", "Word", "Sentence", "Line"]:
         data.extend(text)
         data.extend(struct.pack("<" + "H" * len(offsets), *offsets))
     (TESTS / (name.lower() + ".bin")).write_bytes(data)
+
+# UnicodeData simple case mappings, canonical decompositions, and composition
+# pairs. Compatibility decompositions are added only for NFKD/NFKC.
+canonical, compat, lower, upper, title, fold = {}, {}, {}, {}, {}, {}
+excluded = {cp for cp, fields in records("DerivedNormalizationProps")
+            if fields[0] == "Full_Composition_Exclusion"}
+compositions = {}
+
+def sequence(text):
+    return tuple(int(item, 16) for item in text.split())
+
+for fields in rows("UnicodeData"):
+    cp = int(fields[0], 16)
+    if fields[5]:
+        parts = fields[5].split()
+        if parts[0].startswith("<"):
+            compat[cp] = sequence(" ".join(parts[1:]))
+        else:
+            mapping = sequence(fields[5])
+            canonical[cp] = compat[cp] = mapping
+            if len(mapping) == 2 and cp not in excluded:
+                compositions[mapping] = cp
+    for target, value in [(upper, fields[12]), (lower, fields[13]), (title, fields[14] or fields[12])]:
+        if value:
+            target[cp] = sequence(value)
+
+# Locale-independent special casing; Final_Sigma is contextual and evaluated
+# by the caller. Locale-specific Turkic and Lithuanian tailorings are excluded.
+for cp, lo, ti, up, condition, *_ in rows("SpecialCasing"):
+    if not condition:
+        for target, value in [(lower, lo), (title, ti), (upper, up)]:
+            target[int(cp, 16)] = sequence(value)
+for cp, status, mapping, *_ in rows("CaseFolding"):
+    if status in ("C", "F"):
+        fold[int(cp, 16)] = sequence(mapping)
+
+def decompose(cp, mappings):
+    if cp not in mappings:
+        return (cp,)
+    return tuple(target for item in mappings[cp] for target in decompose(item, mappings))
+
+# Each section starts with a fixed-width sorted index (key, length | byte
+# offset), followed by an interned u32 scalar pool. All positions are relative
+# to their section. The final index maps canonical pairs to a composite.
+sections = []
+for mapping in (canonical, compat, lower, upper, title, fold):
+    entries = []
+    for cp, seq in sorted(mapping.items()):
+        if mapping is canonical or mapping is compat:
+            seq = decompose(cp, mapping)
+        if seq != (cp,):
+            entries.append((cp, seq))
+    index = bytearray(struct.pack("<I", len(entries)))
+    pool, offsets = bytearray(), {}
+    for cp, seq in entries:
+        if seq not in offsets:
+            offsets[seq] = 4 + 8 * len(entries) + len(pool)
+            pool.extend(struct.pack("<" + "I" * len(seq), *seq))
+        assert offsets[seq] < 2**24 and 0 < len(seq) < 256
+        index.extend(struct.pack("<II", cp, offsets[seq] | (len(seq) << 24)))
+    sections.append(index + pool)
+
+pairs = bytearray(struct.pack("<I", len(compositions)))
+for (a, b), cp in sorted(compositions.items()):
+    pairs.extend(struct.pack("<III", a, b, cp))
+sections.append(pairs)
+headers = bytearray()
+offset = 4 * len(sections)
+for section in sections:
+    headers.extend(struct.pack("<I", offset))
+    offset += len(section)
+(TABLES / "mappings.bin").write_bytes(headers + b"".join(sections))
+
+# NormalizationTest has five UTF-8 columns per row; 0x80+n aliases column n
+# of this row. Most rows contain only two distinct strings.
+vectors = bytearray()
+for columns in rows("NormalizationTest"):
+    values = [scalar_bytes(field) for field in columns[:5]]
+    for i, value in enumerate(values):
+        assert len(value) < 128
+        if value in values[:i]:
+            vectors.append(128 + values.index(value))
+        else:
+            vectors.append(len(value))
+            vectors.extend(value)
+# Part 1 also requires *every other assigned scalar* to be stable under
+# all four forms. Store the complement as disjoint half-open ranges.
+part, listed = None, set()
+for line in source("NormalizationTest"):
+    content = line.partition("#")[0].strip()
+    if content.startswith("@"):
+        part = content
+    elif content and part == "@Part1":
+        listed.add(int(content.partition(";")[0], 16))
+ranges = []
+for cp in range(0x110000):
+    if (props[8 * cp + 7] & 64) or 0xD800 <= cp <= 0xDFFF or cp in listed:
+        continue
+    if ranges and ranges[-1][1] == cp:
+        ranges[-1][1] += 1
+    else:
+        ranges.append([cp, cp + 1])
+unchanged = struct.pack("<H", len(ranges)) + b"".join(struct.pack("<II", *pair) for pair in ranges)
+(TESTS / "normalization.bin").write_bytes(unchanged + vectors)
+
+vectors = bytearray()
+for cp, seq in sorted(fold.items()):
+    source = chr(cp).encode()
+    expected = "".join(chr(c) for c in seq).encode()
+    vectors.extend(bytes([len(source), len(expected)]) + source + expected)
+(TESTS / "fold.bin").write_bytes(vectors)
