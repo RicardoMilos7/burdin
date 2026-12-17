@@ -109,6 +109,15 @@ Quad {
     }
 }
 
+// A region is a valid incremental hint only between these *exact* immutable images.
+// Dropping an intermediate frame, reordering slots or rebinding an image forces a full upload.
+priv struct Patch : Clone {
+    slot: usize,
+    before: Shared<Image>,
+    after: Shared<Image>,
+    area: Scissor,
+}
+
 /// A frame of clipped, ordered draw commands. Dimensions are physical pixels; scale the drawing space for DPI.
 ///
 /// ```
@@ -123,6 +132,7 @@ struct DisplayList : Clone {
     background: u32,
     commands: List<Quad>,
     images: List<Shared<Image>>,
+    priv patches: List<Patch>,
     priv state: Space,
     priv stack: List<Space>,
 }
@@ -144,6 +154,7 @@ DisplayList {
             background: background,
             commands: List<Quad>.new(),
             images: List<Shared<Image>>.new(),
+            patches: List<Patch>.new(),
             state: Space { x: 0.0, y: 0.0, scale: 1.0, clip: Scissor.new(0, 0, w, h) },
             stack: List<Space>.new(),
         }
@@ -164,6 +175,7 @@ DisplayList {
         self.background = background
         self.commands.clear()
         self.images.clear()
+        self.patches.clear()
         self.stack.clear()
         self.state = Space { x: 0.0, y: 0.0, scale: 1.0, clip: Scissor.new(0, 0, self.width, self.height) }
     }
@@ -351,6 +363,59 @@ DisplayList {
             self.images.push(Shared.new(image.get().to_rgba8()))
         }
         index
+    }
+
+    /// Rebind an RGBA8 atlas to a new immutable image of the same size. All pixels outside
+    /// `changed` must be identical. Consecutive changes to the same slot coalesce within a frame.
+    fn update_texture(&mut self, slot: usize, image: Shared<Image>, changed: Scissor) {
+        if slot >= self.images.len() {
+            return
+        }
+        let src = image.get()
+        let old = self.images[slot].clone()
+        if src.color_type() != ColorType.Rgba8
+            || src.width() != old.get().width()
+            || src.height() != old.get().height() {
+            return
+        }
+        let area = changed.intersect(Scissor.new(0, 0, src.width() as i32, src.height() as i32))
+        if area.empty() || Shared<Image>.ptr_eq(&old, &image) {
+            return
+        }
+        let mut i: usize = 0
+        while i < self.patches.len() {
+            if self.patches[i].slot == slot && Shared<Image>.ptr_eq(&self.patches[i].after, &old) {
+                let merged = self.patches[i].area.union(area)
+                self.patches[i].area = merged
+                self.patches[i].after = image.clone()
+                self.images[slot] = image
+                return
+            }
+            i += 1
+        }
+        self.patches.push(Patch { slot, before: old, after: image.clone(), area })
+        self.images[slot] = image
+    }
+
+    /// The conservative changed rectangle for an exact pair of texture generations, if known.
+    fn texture_patch(&self, previous: &DisplayList, slot: usize): Option<Scissor> {
+        if slot < previous.images.len() && slot < self.images.len() {
+            for patch in self.patches.iter() {
+                if patch.slot == slot
+                    && Shared<Image>.ptr_eq(&patch.before, &previous.images[slot])
+                    && Shared<Image>.ptr_eq(&patch.after, &self.images[slot]) {
+                    return Option.Some(patch.area)
+                }
+            }
+        }
+        Option.None
+    }
+
+    /// Release predecessor image handles after damage tracking and any texture uploads.
+    fn into_retained(self): DisplayList {
+        let mut frame = self
+        frame.patches.clear()
+        frame
     }
 
     /// Stretch a registered source rectangle over a local rectangle. Tint is straight `0xRRGGBBAA`.

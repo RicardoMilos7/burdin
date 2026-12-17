@@ -44,16 +44,26 @@ RendererStats {
     }
 }
 
-priv fn changed(previous: &DisplayList, frame: &DisplayList, i: usize): bool {
-    if i >= previous.len() || i >= frame.len() || previous.commands[i] != frame.commands[i] {
+priv fn changed(previous: &DisplayList, frame: &DisplayList, before: usize, after: usize): bool {
+    let q = frame.commands[after]
+    if previous.commands[before] != q {
         return true
     }
-    // A slot can be rebound without changing its command. Shared images are immutable, so
-    // identity is enough. An image whose content changes must be replaced, not patched.
-    match frame.commands[i].image {
-        Option.Some(slot) => !Shared<Image>.ptr_eq(&previous.images[slot], &frame.images[slot]),
-        Option.None => false,
+    if let Option.Some(slot) = q.image {
+        if Shared<Image>.ptr_eq(&previous.images[slot], &frame.images[slot]) {
+            return false
+        }
+        // Adding a glyph to a shelf creates a new immutable page, but older glyphs elsewhere
+        // on the shelf still sample exactly the same bytes. This assumes nearest sampling.
+        if let Option.Some(patch) = frame.texture_patch(previous, slot) {
+            return q.sx < patch.right as f64
+                && q.sy < patch.bottom as f64
+                && q.sx + q.sw > patch.left as f64
+                && q.sy + q.sh > patch.top as f64
+        }
+        return true
     }
+    false
 }
 
 // Include both the old and new extents: otherwise moving an opaque view leaves a ghost behind.
@@ -62,17 +72,27 @@ fn damage(previous: &DisplayList, frame: &DisplayList): Scissor {
         return Scissor.new(0, 0, frame.width, frame.height)
     }
     let mut dirty = Scissor.new(0, 0, 0, 0)
+    let mut before = previous.len()
+    let mut after = frame.len()
+    if before != after {
+        // An insertion or deletion shifts later command indices. Preserve the unchanged suffix
+        // as a unit rather than invalidating every following label and unrelated control.
+        while before > 0 && after > 0 && !changed(previous, frame, before - 1, after - 1) {
+            before -= 1
+            after -= 1
+        }
+    }
     let mut i: usize = 0
-    while i < previous.len().max(frame.len()) {
-        if changed(previous, frame, i) {
-            if i < previous.len() {
+    while i < before.max(after) {
+        if i >= before || i >= after || changed(previous, frame, i, i) {
+            if i < before {
                 dirty = dirty.union(previous.commands[i].extent())
             }
-            if i < frame.len() {
+            if i < after {
                 dirty = dirty.union(frame.commands[i].extent())
             }
         }
-        i = i + 1
+        i += 1
     }
     dirty
 }
@@ -305,7 +325,7 @@ Software {
             batches: 0,
             uploaded_bytes: 0,
         }
-        mem.replace(&mut self.last, frame)
+        mem.replace(&mut self.last, frame.into_retained())
     }
 
     /// Consume the rasterizer to recover its display list and immutable layer without copying

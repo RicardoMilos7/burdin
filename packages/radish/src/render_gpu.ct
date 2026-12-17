@@ -107,12 +107,30 @@ GpuPainter {
                 self.stats.uploaded_bytes += src.as_bytes().len()
             } else if i >= self.previous.images.len()
                 || !Shared<Image>.ptr_eq(&self.previous.images[i], &frame.images[i]) {
-                if self.textures[slot].width() == src.width() && self.textures[slot].height() == src.height() {
-                    device.update_rgba(&self.textures[slot], src.as_bytes())?
+                if let Option.Some(area) = frame.texture_patch(&self.previous, i) {
+                    let bytes = src.as_bytes()
+                    let stride = src.width() * 4
+                    let first = (area.top as usize) * (stride as usize) + (area.left as usize) * 4
+                    let width = (area.right - area.left) as u32
+                    let height = (area.bottom - area.top) as u32
+                    device.update_rgba_region(
+                        &self.textures[slot],
+                        area.left as u32,
+                        area.top as u32,
+                        width,
+                        height,
+                        bytes[first..bytes.len()],
+                        stride,
+                    )?
+                    self.stats.uploaded_bytes += (width as usize) * (height as usize) * 4
                 } else {
-                    self.textures[slot] = device.rgba_texture(src.width(), src.height(), src.as_bytes())?
+                    if self.textures[slot].width() == src.width() && self.textures[slot].height() == src.height() {
+                        device.update_rgba(&self.textures[slot], src.as_bytes())?
+                    } else {
+                        self.textures[slot] = device.rgba_texture(src.width(), src.height(), src.as_bytes())?
+                    }
+                    self.stats.uploaded_bytes += src.as_bytes().len()
                 }
-                self.stats.uploaded_bytes += src.as_bytes().len()
             }
             i += 1
         }
@@ -221,7 +239,7 @@ GpuPainter {
             i += 1
         }
         self.submit(device, target, bound, clear, frame.background)?
-        let previous = mem.replace(&mut self.previous, frame)
+        let previous = mem.replace(&mut self.previous, frame.into_retained())
         self.device_id = device.id()
         self.target_id = target.id()
         self.valid = true

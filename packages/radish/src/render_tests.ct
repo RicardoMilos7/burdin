@@ -476,3 +476,58 @@ bench "render_text_48_labels_then_16_counters" {
     }
     assert_eq(frame.images.len(), 1)
 }
+
+priv fn editable(atlas: &mut TextAtlas, label: str): DisplayList {
+    let mut list = DisplayList.new(240, 150, 0xffffffff)
+    let _ = atlas.line(&mut list, label, 0.0, 0.0, 120.0, 24.0, 0.0, 16.0, 0x112233ff)
+    let _ = atlas.line(&mut list, "B", 220.0, 100.0, 20.0, 24.0, 0.0, 16.0, 0x772200ff)
+    list.rect(210.0, 130.0, 20.0, 8.0, 4.0, 0x88114480)
+    atlas.finish(&mut list)
+    list
+}
+
+test "typing and erasing a new atlas glyph preserve existing text and trailing controls" {
+    let mut atlas = TextAtlas.new()
+    let mut cpu = Software.new()
+    let start = editable(&mut atlas, "A")
+    cpu.paint(start.clone())
+    let original = cpu.image().unwrap()
+    let insert = editable(&mut atlas, "AC")
+    let patch = insert.texture_patch(&start, 0).unwrap()
+    assert(patch.left > 0 && patch.right <= 32 && patch.bottom <= 20)?
+    let glyph = insert.commands[1].extent()
+    cpu.paint(insert.clone())
+    assert_eq(cpu.stats.damage, glyph)?
+    assert_eq(cpu.stats.drawn, 1)?
+    let mut fresh = Software.new()
+    fresh.paint(insert)
+    assert(compare_images(&fresh.image().unwrap(), &cpu.image().unwrap(), 0).matches())?
+    cpu.paint(editable(&mut atlas, "A"))
+    assert_eq(cpu.stats.damage, glyph)?
+    assert_eq(cpu.stats.drawn, 0)?
+    assert(compare_images(&original, &cpu.image().unwrap(), 0).matches())?
+}
+
+test "coalesced texture patches require the exact predecessor and replacement" {
+    let original = Shared.new(Image.filled(4, 4, Rgba.white()).unwrap())
+    let mut start = DisplayList.new(8, 8, 0)
+    start.image(original, 0.0, 0.0, 8.0, 8.0)
+    let mut first = start.clone()
+    let mut a = (*first.images[0].get()).clone()
+    a.set_pixel(1, 1, Rgba.rgb(0, 0, 255))
+    first.update_texture(0, Shared.new(a), Scissor.new(1, 1, 2, 2))
+    let mut next = first.clone()
+    let mut b = (*next.images[0].get()).clone()
+    b.set_pixel(3, 2, Rgba.rgb(0, 255, 0))
+    next.update_texture(0, Shared.new(b), Scissor.new(3, 2, 5, 3))
+    assert_eq(next.texture_patch(&start, 0), Option.Some(Scissor.new(1, 1, 4, 3)))?
+    assert(next.texture_patch(&first, 0).is_none())?
+    let mut cpu = Software.new()
+    cpu.paint(start.clone())
+    cpu.paint(next.clone())
+    let img = cpu.image().unwrap()
+    assert_eq(img.get_pixel(6, 4).unwrap(), Rgba.rgb(0, 255, 0))?
+    assert_eq(img.get_pixel(2, 2).unwrap(), Rgba.rgb(0, 0, 255))?
+    next.images[0] = Shared.new(Image.filled(4, 4, Rgba.rgb(255, 0, 0)).unwrap())
+    assert(next.texture_patch(&start, 0).is_none())?
+}

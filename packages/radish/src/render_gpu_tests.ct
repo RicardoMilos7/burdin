@@ -9,6 +9,7 @@ priv use render.Renderer
 priv use render_cpu.Software
 priv use render_gpu.GpuPainter
 priv use render_list.DisplayList
+priv use render_text.TextAtlas
 priv use retained.Tree
 priv use tree.{button, checkbox, column, text}
 
@@ -36,6 +37,14 @@ priv fn fixture(x: f64, icon: Shared<Image>): DisplayList {
     list.restore()
     list.path(&Path.circle(42.0, 22.0, 8.0), &Paint.rgb(50, 180, 90))
     list.image(icon, 2.0, 12.0, 12.0, 12.0)
+    list
+}
+
+priv fn labels(atlas: &mut TextAtlas, value: str): DisplayList {
+    let mut list = DisplayList.new(64, 40, 0xddeeffff)
+    let _ = atlas.line(&mut list, value, 0.0, 0.0, 60.0, 20.0, 0.0, 16.0, 0x123456ff)
+    let _ = atlas.line(&mut list, "B", 52.0, 20.0, 12.0, 20.0, 0.0, 16.0, 0x336611ff)
+    atlas.finish(&mut list)
     list
 }
 
@@ -85,6 +94,26 @@ priv fn verify_gpu(device: &mut Device) {
     software.paint(effect.clone())
     context.paint(effect, device, &new_target).unwrap()
     assert_eq(context.stats.batches, 1)
+    compare_frame(&*device, &new_target, software.image().unwrap())
+
+    let mut atlas = TextAtlas.new()
+    context.paint(labels(&mut atlas, "A"), device, &new_target).unwrap()
+    assert_eq(context.stats.uploaded_bytes, 256 * 256 * 4)
+    let added = labels(&mut atlas, "AC")
+    let glyph = added.commands[1]
+    software.paint(added.clone())
+    context.paint(added, device, &new_target).unwrap()
+    assert_eq(context.stats.drawn, 1)
+    assert_eq(context.stats.damage, glyph.extent())
+    assert_eq(context.stats.uploaded_bytes, (glyph.sw as usize) * (glyph.sh as usize) * 4)
+    println("glyph patch: {} bytes", context.stats.uploaded_bytes)
+    compare_frame(&*device, &new_target, software.image().unwrap())
+    // An unsubmitted frame changed this atlas. Never apply a later patch to stale GPU data.
+    let _ = labels(&mut atlas, "ACX")
+    let skipped = labels(&mut atlas, "ACXY")
+    software.paint(skipped.clone())
+    context.paint(skipped, device, &new_target).unwrap()
+    assert_eq(context.stats.uploaded_bytes, 256 * 256 * 4)
     compare_frame(&*device, &new_target, software.image().unwrap())
 
     let mut scene = Tree<i32>.new(160.0, 112.0)

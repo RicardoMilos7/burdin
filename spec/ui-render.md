@@ -51,7 +51,9 @@ with platform, font installation and shaping library.
 
 **RD5. Damage.** A size or background change invalidates the target. Otherwise
 the compositor compares the previous and current commands, including image
-identity. A single bounding scissor covers old and new extents of changes.
+identity. An insertion or deletion keeps the matching suffix of commands
+outside the damage calculation. A single bounding scissor covers old and new
+extents of changes.
 Within that region the compositor clears to the background and replays *all*
 intersecting commands in original order. This also restores content behind a
 moved or deleted widget. No work is submitted for an unchanged frame. A GPU
@@ -68,7 +70,15 @@ nodes draw directly; missing nodes release their previous cache entries.
 Outer dialog elevation is drawn separately from its clipped layer.
 
 **RD7. GPU.** `GpuPainter` retains one target's last command list and texture
-bindings. A submission batches adjacent compatible sprites and solid rectangles;
+bindings. Adding glyphs marks the bounding portion of each immutable atlas
+replacement. Existing sprites outside that source rectangle need not repaint.
+`DisplayList.update_texture` requires equal RGBA8 dimensions and identical
+pixels outside the declared scissor. A partial upload is valid only between
+the exact pair of image handles; dropped intermediate frames and manual
+replacement fall back to a full upload. The stored display list releases these
+predecessor handles after paint.
+
+A submission batches adjacent compatible sprites and solid rectangles;
 an image change flushes the batch without changing compositing order. Device
 identity changes discard texture handles. A different target forces a full
 repaint. An invalid target or backend error must not leave a partially drawn

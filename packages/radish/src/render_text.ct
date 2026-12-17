@@ -4,7 +4,7 @@
 priv use fonts.{Bitmap, Font, LayoutCache}
 priv use graphics.{ColorType, Image}
 
-priv use render_list.DisplayList
+priv use render_list.{DisplayList, Scissor}
 
 priv struct Face {
     pixels: f64,
@@ -24,7 +24,7 @@ priv struct Slot : Copy, Clone {
 priv struct Page {
     pixels: Image,
     front: Shared<Image>,
-    changed: bool,
+    changed: Scissor,
     binding: Option<usize>,
     x: usize,
     y: usize,
@@ -35,7 +35,7 @@ Page {
     priv fn new(side: usize): Page {
         let pixels = Image.new(side as u32, side as u32, ColorType.Rgba8).unwrap()
         let front = Shared.new(pixels.clone())
-        Page { pixels, front, changed: false, binding: Option.None, x: 0, y: 0, row: 0 }
+        Page { pixels, front, changed: Scissor.new(0, 0, 0, 0), binding: Option.None, x: 0, y: 0, row: 0 }
     }
 
     // Pack tightly: shaders use nearest filtering, so neighbouring glyphs do not bleed into each other.
@@ -77,7 +77,14 @@ Page {
         }
         self.x += mask.width
         self.row = self.row.max(mask.height)
-        self.changed = true
+        self.changed = self.changed.union(
+            Scissor.new(
+                slot.x as i32,
+                slot.y as i32,
+                (slot.x + slot.width) as i32,
+                (slot.y + slot.height) as i32,
+            ),
+        )
         Option.Some(slot)
     }
 
@@ -92,10 +99,10 @@ Page {
 
     priv fn finish(&mut self, frame: &mut DisplayList) {
         if let Option.Some(id) = self.binding {
-            if self.changed {
+            if !self.changed.empty() {
                 self.front = Shared.new(self.pixels.clone())
-                self.changed = false
-                frame.images[id] = self.front.clone()
+                frame.update_texture(id, self.front.clone(), self.changed)
+                self.changed = Scissor.new(0, 0, 0, 0)
             }
             self.binding = Option.None
         }
