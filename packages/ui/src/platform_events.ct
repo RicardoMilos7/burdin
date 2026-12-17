@@ -21,11 +21,20 @@ extern "C" {
     priv fn carrot_ui_event_text(): CPtr<CChar>
 }
 
+/// An asynchronous file chooser answer. Cancellation is not an error.
+enum DialogResult : Clone, Eq, Debug {
+    Selected(String),
+    Cancelled,
+    Failed(String),
+}
+
 /// A desktop action is either a dispatchable input or a lifecycle/OS event.
 /// A quit request is global; Close belongs to one window.
 enum DesktopAction : Clone, Debug {
     Input(Input),
     Access(usize, AccessAction),
+    File(u32, DialogResult),
+    Command(u32),
     Redraw,
     Resize,
     Moved,
@@ -243,6 +252,15 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
     let y = data[2] / factor
     let action = match tag {
         0x20000 => DesktopAction.Redraw,
+        0x20003 => {
+            let result = match data[2] as i32 {
+                0 => DialogResult.Cancelled,
+                1 => DialogResult.Selected(event_text()),
+                _ => DialogResult.Failed(event_text()),
+            }
+            DesktopAction.File(data[1] as u32, result)
+        }
+        0x20004 => DesktopAction.Command(data[1] as u32),
         0x20002 => {
             let code = match data[1] as i32 {
                 1 => AccessAction.Focus,

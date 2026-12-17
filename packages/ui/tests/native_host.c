@@ -61,6 +61,42 @@ static void test_events(uint32_t id) {
 }
 #endif
 
+static void test_services(uint32_t id) {
+    // Scope writes to the isolated dummy video driver's private clipboard.
+    const char *driver = getenv("SDL_VIDEODRIVER");
+    if (driver && !strcmp(driver, "dummy")) {
+        assert(carrot_ui_set_text(id, "Carrot ñ"));
+        char *title = carrot_ui_text(id);
+        assert(title && !strcmp(title, "Carrot ñ"));
+        carrot_ui_free(title);
+        const uint8_t sample[] = {7, 0, 5, 1};
+        assert(!carrot_ui_set_image(id, sample, 0));
+        assert(carrot_ui_set_image(id, sample, sizeof(sample)));
+        size_t count = 0;
+        uint8_t *copy = carrot_ui_image(id, &count);
+        assert(copy && count == sizeof(sample) && !memcmp(copy, sample, count));
+        carrot_ui_free(copy);
+        assert(carrot_ui_set_text(id, "cleared"));
+    }
+    assert(!carrot_ui_tray(id, "bad", NULL, 0, 4, 4));
+    assert(!carrot_ui_tray_item(id, "bad", 1, 1));
+    Dialog *d = calloc(1, sizeof(*d) + 1);
+    assert(d);
+    d->token = lookup(id)->token;
+    d->request = 987;
+    const char *paths[] = {"/tmp/mañana.ct", NULL};
+    file_selected(d, paths, -1);
+    double data[8] = {0};
+    const char *text = NULL;
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT);
+    assert(data[0] == id && data[1] == 987 && data[2] == 1);
+    assert(!strcmp(text, paths[0]));
+    MenuItem item = {.token = lookup(id)->token, .command = 123};
+    tray_selected(&item, NULL);
+    assert(queue_next(data, &text) == UI_COMMAND);
+    assert(data[1] == 123);
+}
+
 static void test_callbacks(uint32_t id) {
     Host *h = lookup(id);
     double data[8] = {0};
@@ -107,6 +143,7 @@ int main(void) {
 #ifdef CARROT_CHECK_SDL_ABI
     test_events(first);
 #endif
+    test_services(first);
     test_callbacks(first);
     uint32_t stale = lookup(first)->token;
     carrot_ui_close(first);

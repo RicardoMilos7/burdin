@@ -21,11 +21,11 @@ extern "C" {
     priv fn carrot_ui_dark(): i32
 }
 
-priv fn last_error(): String {
+fn last_error(): String {
     unsafe { CStr.to_string(carrot_ui_error()) }
 }
 
-priv fn checked(ok: i32): Result<(), WindowError> {
+fn checked(ok: i32): Result<(), WindowError> {
     if ok == 0 {
         return Result.Err(WindowError.BackendError(last_error()))
     }

@@ -71,6 +71,7 @@ static bool load_sdl(void) {
 
 typedef struct Mail Mail;
 typedef struct Access Access;
+typedef struct MenuItem MenuItem;
 
 typedef struct Host {
     struct Host *next;
@@ -81,6 +82,9 @@ typedef struct Host {
     bool reading;
     void *metal;
     bool editing;
+    Tray *tray;
+    TrayMenu *tray_menu;
+    MenuItem *tray_actions;
 } Host;
 
 static Host *hosts;
@@ -93,6 +97,7 @@ static Host *lookup(uint32_t id) {
 
 #include "host_queue.h"
 #include "host_access.h"
+#include "host_system.h"
 
 uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
     if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
@@ -155,6 +160,7 @@ void carrot_ui_close(uint32_t id) {
         carrot_ui_close(child->id);
     }
     carrot_ui_release_metal(id);
+    clear_tray(h);
     access_close(h);
     queue_remove(h);
     sdl.DestroyWindow(h->window);

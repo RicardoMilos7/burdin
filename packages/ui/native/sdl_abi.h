@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 typedef struct SDL_Window Window;
+typedef struct SDL_DialogFileFilter DialogFilter;
 typedef struct SDL_Mutex Mutex;
 typedef struct SDL_Surface Surface;
 typedef struct SDL_Tray Tray;
@@ -97,6 +98,18 @@ typedef void (*TrayCallback)(void *, TrayEntry *);
     F(bool, BlitSurface, (Surface *, const SRect *, Surface *, const SRect *)) \
     F(void, DestroySurface, (Surface *)) \
     F(bool, UpdateWindowSurface, (Window *)) \
+    F(bool, SetClipboardText, (const char *)) \
+    F(char *, GetClipboardText, (void)) \
+    F(bool, SetClipboardData, (ClipboardProvider, ClipboardCleanup, void *, const char **, size_t)) \
+    F(void *, GetClipboardData, (const char *, size_t *)) \
+    F(void, ShowOpenFileDialog, (FileSelection, void *, Window *, const DialogFilter *, int, const char *, bool)) \
+    F(void, ShowSaveFileDialog, (FileSelection, void *, Window *, const DialogFilter *, int, const char *)) \
+    F(bool, ShowSimpleMessageBox, (uint32_t, const char *, const char *, Window *)) \
+    F(Tray *, CreateTray, (Surface *, const char *)) \
+    F(TrayMenu *, CreateTrayMenu, (Tray *)) \
+    F(TrayEntry *, InsertTrayEntryAt, (TrayMenu *, int, const char *, uint32_t)) \
+    F(void, SetTrayEntryCallback, (TrayEntry *, TrayCallback, void *)) \
+    F(void, DestroyTray, (Tray *)) \
     F(void, free, (void *))
 
 #ifdef __APPLE__

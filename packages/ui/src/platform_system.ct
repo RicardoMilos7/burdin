@@ -1,0 +1,183 @@
+//! Optional services associated with an open desktop window.
+priv use std.cstring.CString
+priv use std.target.{Os, os}
+
+priv use images
+priv use window.WindowError
+
+priv use platform.{Desktop, checked, last_error}
+
+extern "C" {
+    priv fn carrot_ui_set_text(id: u32, text: CPtr<CChar>): i32
+    priv fn carrot_ui_text(id: u32): CPtr<CChar>
+    priv fn carrot_ui_free(data: CPtr<u8>)
+    priv fn carrot_ui_set_image(id: u32, bytes: CPtr<u8>, size: usize): i32
+    priv fn carrot_ui_image(id: u32, size: CPtr<usize>): CPtr<u8>
+    priv fn carrot_ui_message(id: u32, style: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
+    priv fn carrot_ui_file_dialog(id: u32, request: u32, save: i32, location: CPtr<CChar>): i32
+    priv fn carrot_ui_tray(id: u32, label: CPtr<CChar>, rgba: CPtr<u8>, length: usize, width: i32, height: i32): i32
+    priv fn carrot_ui_tray_item(id: u32, label: CPtr<CChar>, command: u32, enabled: i32): i32
+    priv fn carrot_ui_hide_tray(id: u32)
+}
+
+priv fn valid_text(value: str): Result<(), WindowError> {
+    if value.contains("\0") {
+        return Result.Err(WindowError.BackendError("Embedded null byte in desktop text".to_string()))
+    }
+    Result.Ok(())
+}
+
+/// Read UTF-8 text. An empty clipboard produces an empty string.
+fn clipboard_text(host: &Desktop): Result<String, WindowError> {
+    unsafe {
+        let data = carrot_ui_text(host.id.raw as u32)
+        if data.is_null() {
+            return Result.Err(WindowError.ClipboardError(last_error()))
+        }
+        let text = CStr.to_string(data)
+        carrot_ui_free(data as CPtr<u8>)
+        Result.Ok(text)
+    }
+}
+
+/// Copy text to the OS clipboard. Pass an empty string to clear it.
+fn set_clipboard_text(host: &Desktop, text: str): Result<(), WindowError> {
+    valid_text(text)?
+    let encoded = CString.from(text)
+    if unsafe { carrot_ui_set_text(host.id.raw as u32, encoded.as_ptr()) } == 0 {
+        return Result.Err(WindowError.ClipboardError(last_error()))
+    }
+    Result.Ok(())
+}
+
+priv fn encode_image(image: &images.Image): Result<List<u8>, WindowError> {
+    let encoded = if os == Os.Windows { images.encode_bmp(image) } else { images.encode_png(image) }
+    match encoded {
+        Result.Ok(bytes) => Result.Ok(bytes),
+        Result.Err(_) => Result.Err(WindowError.ClipboardError("Cannot encode clipboard image".to_string())),
+    }
+}
+
+priv fn decode_image(bytes: [u8]): Result<images.Image, WindowError> {
+    let limits = images.Limits.default()
+    let decoded = if os == Os.Windows { images.decode_bmp(bytes, limits) } else { images.decode_png(bytes, limits) }
+    match decoded {
+        Result.Ok(image) => Result.Ok(image),
+        Result.Err(_) => Result.Err(WindowError.ClipboardError("Invalid clipboard image".to_string())),
+    }
+}
+
+/// Publish a native image (PNG, or BMP/CF_DIB on Windows). The clipboard
+/// provider owns its copy; the model need not retain the source image.
+fn set_clipboard_image(host: &Desktop, image: &images.Image): Result<(), WindowError> {
+    let data = encode_image(image)?
+    if data.is_empty() {
+        return Result.Err(WindowError.ClipboardError("Empty clipboard image".to_string()))
+    }
+    let status = unsafe { carrot_ui_set_image(host.id.raw as u32, (&data[0]) as CPtr<u8>, data.len()) }
+    if status == 0 {
+        return Result.Err(WindowError.ClipboardError(last_error()))
+    }
+    Result.Ok(())
+}
+
+/// Decode a clipboard image with the images package's standard safety limits.
+fn clipboard_image(host: &Desktop): Result<images.Image, WindowError> {
+    let mut length: usize = 0
+    let data = unsafe { carrot_ui_image(host.id.raw as u32, &mut length as CPtr<usize>) }
+    if unsafe { data.is_null() } {
+        return Result.Err(WindowError.ClipboardError(last_error()))
+    }
+    let mut bytes = List<u8>.with_capacity(length)
+    for i in 0..length {
+        bytes.push(unsafe { *(data + i) })
+    }
+    unsafe { carrot_ui_free(data) }
+    decode_image(bytes.as_slice())
+}
+
+/// Platform message box appearance.
+enum MessageKind : Clone, Copy, Eq, Debug {
+    Information,
+    Warning,
+    Error,
+}
+
+/// Display a modal information, warning or error dialog.
+fn show_message(host: &Desktop, title: str, message: str, kind: MessageKind = MessageKind.Information): Result<
+    (),
+    WindowError,
+> {
+    valid_text(title)?
+    valid_text(message)?
+    let name = CString.from(title)
+    let body = CString.from(message)
+    let style: u32 = match kind {
+        MessageKind.Information => 64,
+        MessageKind.Warning => 32,
+        MessageKind.Error => 16,
+    }
+    checked(unsafe { carrot_ui_message(host.id.raw as u32, style, name.as_ptr(), body.as_ptr()) })
+}
+
+/// Choose an existing file or a destination. Neither operation reads or writes a file.
+enum FileDialog : Clone, Copy, Eq, Debug {
+    Open,
+    Save,
+}
+
+/// Show an asynchronous platform file picker. An answer arrives as
+/// `DesktopAction.File(request, result)` on the same window. SDL uses
+/// the XDG desktop portal first on Linux, falling back to Zenity.
+fn choose_file(host: &Desktop, request: u32, kind: FileDialog, location: str = ""): Result<(), WindowError> {
+    valid_text(location)?
+    let start = CString.from(location)
+    let save: i32 = if kind == FileDialog.Save { 1 } else { 0 }
+    checked(unsafe { carrot_ui_file_dialog(host.id.raw as u32, request, save, start.as_ptr()) })
+}
+
+/// Create or replace this window's system tray or status item. The icon is
+/// copied, and subsequent tray actions arrive as DesktopAction.Command.
+fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), WindowError> {
+    valid_text(tooltip)?
+    if icon.width == 0 || icon.height == 0 || icon.width > 1024 || icon.height > 1024 {
+        return Result.Err(WindowError.BackendError("Invalid tray icon dimensions".to_string()))
+    }
+    let image = icon.to_rgba8()
+    let tip = CString.from(tooltip)
+    checked(
+        unsafe {
+            carrot_ui_tray(
+                host.id.raw as u32,
+                tip.as_ptr(),
+                (&image.data[0]) as CPtr<u8>,
+                image.data.len(),
+                image.width as i32,
+                image.height as i32,
+            )
+        },
+    )
+}
+
+/// Add a menu command to the current tray icon.
+fn tray_item(host: &Desktop, label: str, command: u32, enabled: bool = true): Result<(), WindowError> {
+    valid_text(label)?
+    let name = CString.from(label)
+    let active: i32 = if enabled { 1 } else { 0 }
+    checked(unsafe { carrot_ui_tray_item(host.id.raw as u32, name.as_ptr(), command, active) })
+}
+
+/// Remove the tray icon early. Window teardown also removes it.
+fn hide_tray(host: &Desktop) {
+    unsafe { carrot_ui_hide_tray(host.id.raw as u32) }
+}
+
+test "image clipboard codec round trips pixels and rejects non-image data" {
+    let color = images.Rgba.new(18, 30, 42, 255)
+    let source = images.Image.filled(3, 2, color).unwrap()
+    let encoded = encode_image(&source).unwrap()
+    let decoded = decode_image(encoded.as_slice()).unwrap()
+    assert_eq(decoded.to_rgba8(), source)?
+    assert(decode_image("not an image".as_bytes()).is_err())?
+    assert(valid_text("file\0name").is_err())?
+}
