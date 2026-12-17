@@ -3,9 +3,11 @@ use events.{Input, Key, Modifiers}
 use inspect_overlay.{InspectedNode, inspect_at}
 use inspect_stats.{FrameSample, FrameStats}
 use inspect_theme.{ThemeFile, ThemeFileError, parse_theme}
+use platform.{Desktop, DesktopMetrics, NativeSurface, WindowState}
 use render_cpu.{RendererStats, Software}
 use render_list.{DisplayList, Quad, Scissor}
 use render_style.{Style, Theme}
+use render_text.TextAtlas
 use retained.{Change, Node, Phase, Tree}
 use tree.{
     Action,
