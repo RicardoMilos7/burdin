@@ -109,6 +109,64 @@ Quad {
     }
 }
 
+// Use the same predicate before reserving a replay texture as for a direct draw.
+priv fn recordable(q: &Quad): bool {
+    q.width > 0.0
+        && q.height > 0.0
+        && q.width.is_finite()
+        && q.height.is_finite()
+        && q.radius.is_finite()
+        && q.x.is_finite()
+        && q.y.is_finite()
+        && (q.color & 255) != 0
+        && !q.extent().empty()
+}
+
+priv fn sprite_source(src: &Image, sx: f64, sy: f64, sw: f64, sh: f64): bool {
+    sx >= 0.0 && sy >= 0.0 && sw > 0.0 && sh > 0.0 && sx + sw <= src.width() as f64 && sy + sh <= src.height() as f64
+}
+
+// Index by the *source slot*, not by destination draw order or image size.
+// Keep the hot slot outside the map. Zero/one visible source slot (including
+// most replayed glyph runs) never allocates a mapping. Hidden slots cost no space.
+priv struct ReplaySlots {
+    recent: usize,
+    output: usize,
+    visited: Map<usize, usize>,
+}
+
+ReplaySlots {
+    fn new(): ReplaySlots {
+        ReplaySlots { recent: usize.MAX, output: 0, visited: Map<usize, usize>.new() }
+    }
+
+    priv fn lookup(&self, source: usize): usize {
+        if let Option.Some(slot) = self.visited.get(&source) {
+            return *slot
+        }
+        usize.MAX
+    }
+
+    fn bind(&mut self, frame: &mut DisplayList, source: usize, image: &Shared<Image>): usize {
+        if source != self.recent {
+            if self.recent != usize.MAX && self.visited.is_empty() {
+                self.visited.insert(self.recent, self.output)
+            }
+            let cached = self.lookup(source)
+            if cached != usize.MAX {
+                self.output = cached
+            } else {
+                self.output = frame.texture((*image).clone())
+                if self.recent != usize.MAX {
+                    self.visited.insert(source, self.output)
+                }
+            }
+            self.recent = source
+        }
+        self.output
+    }
+}
+
 // A region is a valid incremental hint only between these *exact* immutable images.
 // Dropping an intermediate frame, reordering slots or rebinding an image forces a full upload.
 priv struct Patch : Clone {
@@ -338,15 +396,7 @@ DisplayList {
     }
 
     priv fn record(&mut self, q: Quad) {
-        if q.width > 0.0
-            && q.height > 0.0
-            && q.width.is_finite()
-            && q.height.is_finite()
-            && q.radius.is_finite()
-            && q.x.is_finite()
-            && q.y.is_finite()
-            && (q.color & 255) != 0
-            && !q.extent().empty() {
+        if recordable(&q) {
             self.commands.push(q)
         }
     }
@@ -458,15 +508,7 @@ DisplayList {
         if id >= self.images.len() {
             return
         }
-        let src = self.images[id].get()
-        if !(
-            sx >= 0.0
-                && sy >= 0.0
-                && sw > 0.0
-                && sh > 0.0
-                && sx + sw <= (src.width() as f64)
-                && sy + sh <= (src.height() as f64)
-        ) {
+        if !sprite_source(self.images[id].get(), sx, sy, sw, sh) {
             return
         }
         let s = self.state
@@ -509,6 +551,7 @@ DisplayList {
 
     /// Replay a reusable drawing at a local origin. Treat the drawing's physical units as local units.
     /// Both its clips and the destination scissor remain in force.
+    /// Only sprites that survive the clip register a destination texture.
     ///
     /// ```
     /// # use radish
@@ -528,33 +571,40 @@ DisplayList {
         self.clip(0.0, 0.0, drawing.width as f64, drawing.height as f64)
         if !self.state.clip.empty() {
             self.rect(0.0, 0.0, drawing.width as f64, drawing.height as f64, 0.0, drawing.background)
-            let mut slots = List<usize>.with_capacity(drawing.images.len())
-            for image in drawing.images.iter() {
-                slots.push(self.texture(image.clone()))
-            }
+            let mut slots = ReplaySlots.new()
             let base = self.state
             for item in drawing.commands.iter() {
                 self.state = base
                 let c = item.clip
                 self.clip(c.left as f64, c.top as f64, (c.right - c.left) as f64, (c.bottom - c.top) as f64)
                 match item.image {
-                    Option.Some(slot) => self.sprite(
-                        slots[slot],
-                        item.sx,
-                        item.sy,
-                        item.sw,
-                        item.sh,
-                        item.x,
-                        item.y,
-                        item.width,
-                        item.height,
-                        item.color,
-                    ),
+                    Option.Some(slot) => self.replay_sprite(item, drawing, slot, &mut slots),
                     Option.None => self.rect(item.x, item.y, item.width, item.height, item.radius, item.color),
                 }
             }
         }
         self.restore()
+    }
+
+    priv fn replay_sprite(&mut self, item: Quad, drawing: &DisplayList, source: usize, slots: &mut ReplaySlots) {
+        let s = self.state
+        let mut sprite = item
+        sprite.x = s.x + s.scale * item.x
+        sprite.y = s.y + s.scale * item.y
+        sprite.width = s.scale * item.width
+        sprite.height = s.scale * item.height
+        sprite.radius = 0.0
+        sprite.clip = s.clip
+        // Test the exact emitted geometry, including half-pixel raster edges.
+        // A nonempty item scissor alone does not imply this sprite is visible.
+        if !recordable(&sprite) || source >= drawing.images.len() {
+            return
+        }
+        let image = &drawing.images[source]
+        if sprite_source(image.get(), sprite.sx, sprite.sy, sprite.sw, sprite.sh) {
+            sprite.image = Option.Some(slots.bind(self, source, image))
+            self.commands.push(sprite)
+        }
     }
 
     /// Rasterize a filled vector path to a bounded texture using the graphics package.

@@ -203,6 +203,20 @@ with Vulkan and **14.089 to 4.108 ms** with GL. Both backends matched the
 software pixel reference outside the timed section. The probe defaults to
 Vulkan; set `CARROT_UI_TEST_BACKEND=gl` for a separate software GL run.
 
+The clipped-picture check displays one 16 × 16 thumbnail from a strip of
+32 distinct 256 × 256 RGBA images. On a cold frame, replay lowers texture
+registrations from **32 to 1** and uploads from **8 MiB to 256 KiB**.
+Including the shared white placeholder, the renderer holds **2 GPU texture
+slots instead of 33**. Both Mesa llvmpipe backends match the software
+image within 2 levels per 8-bit channel, before and after scrolling to the
+next thumbnail. A newly visible thumbnail uploads when first drawn.
+Explicit `texture()` registrations and the source artwork remain unchanged.
+
+```sh
+CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=vulkan \
+  carrot test -j 1 --lib -v packages/radish 'GPU render target matches software'
+```
+
 These measure specific workloads, not a physical
 GPU or an entire application's frame time. The text probe measures shaping,
 caret hit-testing and selection separately from paint.

@@ -6,6 +6,7 @@ priv use gpu.{Backend, Device, Texture}
 priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
 
 priv use render.Renderer
+priv use render_canvas.picture
 priv use render_cpu.Software
 priv use render_gpu.{GpuPainter, rotated_images}
 priv use render_list.{DisplayList, Scissor}
@@ -267,11 +268,205 @@ priv fn check_sparse_damage(device: &mut Device, target: &Texture, background: u
     }
 }
 
+priv const REPLAY_THUMBNAILS: usize = 32
+priv const REPLAY_BYTES: usize = 256 * 256 * 4
+
+priv fn thumbnail_color(i: usize): Rgba {
+    Rgba.rgb((40 + 5 * i) as u8, (180 - 3 * i) as u8, (90 + i) as u8)
+}
+
+priv fn replay_gallery(): DisplayList {
+    let mut sheet = DisplayList.new((16 * REPLAY_THUMBNAILS) as i32, 16, 0)
+    for i in 0..REPLAY_THUMBNAILS {
+        let tile = Image.filled(256, 256, thumbnail_color(i)).unwrap()
+        sheet.image(Shared.new(tile), (16 * i) as f64, 0.0, 16.0, 16.0)
+    }
+    sheet
+}
+
+priv fn thumbnail_view(sheet: &DisplayList, index: usize): DisplayList {
+    let mut frame = DisplayList.new(16, 16, 0x212533ff)
+    frame.replay(sheet, -((index * 16) as f64), 0.0)
+    frame
+}
+
+test "replay registers only the visible thumbnail of a partially clipped picture" {
+    let sheet = replay_gallery()
+    assert_eq(sheet.images.len(), REPLAY_THUMBNAILS)?
+    let mut cpu = Software.new()
+    for index in [0 as usize, 1, REPLAY_THUMBNAILS - 1] {
+        let frame = thumbnail_view(&sheet, index)
+        assert_eq(frame.len(), 1)?
+        assert_eq(frame.images.len(), 1)?
+        assert_eq(frame.commands[0].image, Option.Some(0))?
+        assert(Shared<Image>.ptr_eq(&frame.images[0], &sheet.images[index]))?
+        cpu.paint(frame)
+        assert_eq(cpu.image().unwrap().get_pixel(8, 8).unwrap(), thumbnail_color(index))?
+    }
+
+    // A real picture uses the same replay path under the ancestor clip.
+    let mut tree = Tree<i32>.new(16.0, 16.0)
+    tree.rebuild(picture<i32>(Shared.new(sheet)))
+    let mut renderer = Renderer.new()
+    let frame = renderer.record(&tree, 16, 16, 1.0)
+    assert_eq(frame.images.len(), 1)?
+    cpu.paint(frame)
+    assert_eq(cpu.image().unwrap().get_pixel(8, 8).unwrap(), thumbnail_color(0))?
+}
+
+test "replay uses source slots once even when first-use order differs and sprites are far apart" {
+    let mut drawing = DisplayList.new(13, 2, 0)
+    for i in 0..(12 as usize) {
+        let _ = drawing.texture(Shared.new(Image.filled(1, 1, thumbnail_color(i)).unwrap()))
+    }
+    let extra = drawing.texture(Shared.new(Image.filled(1, 1, Rgba.white()).unwrap()))
+    for i in 0..(12 as usize) {
+        drawing.sprite(11 - i, 0.0, 0.0, 1.0, 1.0, i as f64, 0.0, 1.0, 1.0, 0xffffffff)
+    }
+    drawing.sprite(11, 0.0, 0.0, 1.0, 1.0, 12.0, 0.0, 1.0, 1.0, 0xffffffff)
+    // Invalid/transparent sprites must not acquire a destination slot.
+    drawing.sprite(extra, 0.5, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0xffffffff)
+    drawing.sprite(extra, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0xff000000)
+    drawing.sprite(extra, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0xffffffff)
+    drawing.commands[13].image = Option.Some(usize.MAX)
+    drawing.sprite(extra, 0.0, 0.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0xffffffff)
+    drawing.commands[14].sx = 1.0
+
+    let mut frame = DisplayList.new(13, 2, 0x121212ff)
+    let anchor = Shared.new(Image.filled(1, 1, Rgba.black()).unwrap())
+    assert_eq(frame.texture(anchor.clone()), 0)?
+    frame.replay(&drawing, 0.0, 0.0)
+    assert_eq(frame.len(), 13)?
+    // Deliberate registrations outside replay remain intact.
+    assert_eq(frame.images.len(), 13)?
+    assert(Shared<Image>.ptr_eq(&frame.images[0], &anchor))?
+    assert_eq(frame.commands[0].image, Option.Some(1))?
+    assert_eq(frame.commands[12].image, Option.Some(1))?
+    assert(Shared<Image>.ptr_eq(&frame.images[1], &drawing.images[11]))?
+    let mut cpu = Software.new()
+    cpu.paint(frame)
+    let pixels = cpu.image().unwrap()
+    for i in 0..(12 as usize) {
+        assert_eq(pixels.get_pixel(i as u32, 0).unwrap(), thumbnail_color(11 - i))?
+    }
+    assert_eq(pixels.get_pixel(12, 0).unwrap(), thumbnail_color(11))?
+    assert_eq(pixels.get_pixel(2, 1).unwrap(), Rgba.rgb(18, 18, 18))?
+}
+
+test "replay preserves fractional sprite edges, nested clipping, source UVs, boxes and glyphs" {
+    let mut drawing = DisplayList.new(20, 12, 0)
+    let mut amber_green = Image.filled(2, 1, Rgba.rgb(255, 150, 40)).unwrap()
+    amber_green.set_pixel(1, 0, Rgba.rgb(10, 210, 120))
+    let slot = drawing.texture(Shared.new(amber_green))
+    drawing.save()
+    drawing.clip(2.0, 1.0, 8.0, 6.0)
+    drawing.rect(0.0, 0.0, 20.0, 12.0, 0.0, 0x112233ff)
+    drawing.sprite(slot, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 7.0, 4.0, 0xffffffff)
+    drawing.sprite(slot, 0.0, 0.0, 1.0, 1.0, 2.0, 5.0, 5.0, 2.0, 0xffffffff)
+    drawing.restore()
+    drawing.image(Shared.new(Image.filled(1, 1, Rgba.black()).unwrap()), 12.0, 0.0, 8.0, 12.0)
+
+    let mut middle = DisplayList.new(20, 12, 0)
+    middle.clip(0.0, 0.0, 10.0, 12.0)
+    middle.replay(&drawing, 0.5, 0.0)
+    assert_eq(middle.images.len(), 1)?
+    let mut frame = DisplayList.new(12, 8, 0xece2ddff)
+    frame.save()
+    frame.clip(1.0, 2.0, 8.0, 4.0)
+    frame.replay(&middle, -0.5, 1.0, 0.75)
+    assert_eq(frame.images.len(), 1)?
+    assert_eq(frame.len(), 3)?
+    assert_eq(frame.commands[1].extent(), Scissor.new(1, 2, 6, 5))?
+    assert_eq(frame.commands[2].extent(), Scissor.new(1, 5, 5, 6))?
+    frame.restore()
+    frame.rect(9.0, 0.0, 3.0, 1.0, 0.0, 0x882244ff)
+    let mut cpu = Software.new()
+    cpu.paint(frame)
+    let image = cpu.image().unwrap()
+    assert_eq(image.get_pixel(0, 2).unwrap(), Rgba.rgb(236, 226, 221))?
+    assert_eq(image.get_pixel(1, 2).unwrap(), Rgba.rgb(10, 210, 120))?
+    assert_eq(image.get_pixel(6, 2).unwrap(), Rgba.rgb(17, 34, 51))?
+    assert_eq(image.get_pixel(4, 5).unwrap(), Rgba.rgb(255, 150, 40))?
+    assert_eq(image.get_pixel(5, 5).unwrap(), Rgba.rgb(17, 34, 51))?
+    assert_eq(image.get_pixel(9, 0).unwrap(), Rgba.rgb(136, 34, 68))?
+
+    let mut glyphs = DisplayList.new(42, 20, 0)
+    let mut atlas = TextAtlas.new()
+    let _ = atlas.text(&mut glyphs, "Radish", 0.0, 16.0, 16.0, 0x112233ff)
+    let mut empty = DisplayList.new(7, 20, 0)
+    empty.clip(0.0, 0.0, 0.0, 20.0)
+    empty.replay(&glyphs, 0.0, 0.0)
+    assert(empty.images.is_empty() && empty.len() == 0)?
+    // The visible first glyph still resolves its original atlas after clipping.
+    let mut clipped = DisplayList.new(7, 20, 0)
+    clipped.replay(&glyphs, 0.0, 0.0)
+    assert_eq(clipped.images.len(), 1)?
+    assert(clipped.len() > 0)?
+    let mut direct = DisplayList.new(7, 20, 0)
+    let _ = atlas.text(&mut direct, "Radish", 0.0, 16.0, 16.0, 0x112233ff)
+    cpu.paint(clipped)
+    let sample = cpu.image().unwrap()
+    cpu.paint(direct)
+    assert(compare_images(&sample, &cpu.image().unwrap(), 0).matches())?
+}
+
+priv fn check_clipped_replay(device: &mut Device) {
+    let sheet = replay_gallery()
+    let target = device.render_target(16, 16).unwrap()
+    let first = thumbnail_view(&sheet, 0)
+    let mut eager = first.clone()
+    // In the pre-fix frame, the visible first slot is followed by all unused
+    // source images. Reproduce that exact registration without new GPU hooks.
+    for i in 1..sheet.images.len() {
+        let _ = eager.texture(sheet.images[i].clone())
+    }
+    let mut cpu = Software.new()
+    cpu.paint(first.clone())
+    let expected = cpu.image().unwrap()
+    let mut baseline = GpuPainter.new()
+    let old_slots = eager.images.len()
+    baseline.paint(eager, device, &target).unwrap()
+    compare_frame(&*device, &target, expected.clone())
+    assert_eq(old_slots, REPLAY_THUMBNAILS)
+    assert_eq(baseline.textures.len(), REPLAY_THUMBNAILS + 1)
+    assert_eq(baseline.stats.uploaded_bytes, REPLAY_THUMBNAILS * REPLAY_BYTES)
+
+    let mut painter = GpuPainter.new()
+    let new_slots = first.images.len()
+    painter.paint(first, device, &target).unwrap()
+    compare_frame(&*device, &target, expected)
+    assert_eq(new_slots, 1)
+    assert_eq(painter.textures.len(), 2)
+    assert_eq(painter.stats.uploaded_bytes, REPLAY_BYTES)
+    println(
+        "clipped replay: registrations {} -> {}; GPU slots {} -> {} (including placeholder); uploaded bytes {} -> {}",
+        old_slots,
+        new_slots,
+        baseline.textures.len(),
+        painter.textures.len(),
+        baseline.stats.uploaded_bytes,
+        painter.stats.uploaded_bytes,
+    )
+    baseline.invalidate()
+
+    let next = thumbnail_view(&sheet, 1)
+    cpu.paint(next.clone())
+    painter.paint(next.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, REPLAY_BYTES)
+    assert_eq(painter.textures.len(), 2)
+    assert_eq(cpu.image().unwrap().get_pixel(8, 8).unwrap(), thumbnail_color(1))
+    compare_frame(&*device, &target, cpu.image().unwrap())
+    painter.paint(next, device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    assert_eq(painter.stats.submissions, 0)
+}
+
 priv fn verify_gpu(device: &mut Device) {
     println("device: {:?}", device.info())
     let target = device.render_target(64, 40).unwrap()
     check_rebinding(device, &target)
     check_texture_rotation(device)
+    check_clipped_replay(device)
     check_sparse_damage(device, &target, 0)
     check_sparse_damage(device, &target, 0x11223380)
     check_sparse_damage(device, &target, 0x112233ff)
