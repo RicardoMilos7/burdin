@@ -7,6 +7,7 @@ priv use std.time.{Duration, Instant}
 priv use graphics.{BlendMode, ColorType, Image, Rgba, blend}
 
 priv use render_list.{DisplayList, Quad, Scissor}
+priv use tree.Rect
 
 /// Per-frame measurements in physical pixels, excluding presentation and image readback.
 ///
@@ -137,6 +138,23 @@ DamagePlan {
             total += pixels(self.areas[i])
         }
         total
+    }
+
+    // Only an installed, visible inspector asks for a copy. Convert at collection
+    // time because the next presentation may be on a different DPI monitor.
+    priv fn collect(&self, regions: &mut List<Rect>, scale: f64) {
+        regions.clear()
+        for i in 0..self.count {
+            let d = self.areas[i]
+            regions.push(
+                Rect.new(
+                    d.left as f64 / scale,
+                    d.top as f64 / scale,
+                    (d.right - d.left) as f64 / scale,
+                    (d.bottom - d.top) as f64 / scale,
+                ),
+            )
+        }
     }
 
     priv fn collapse(&mut self) {
@@ -409,8 +427,15 @@ Software {
 
     /// Paint and return spare display-list storage. Pass it to DisplayList.reset before re-recording.
     fn exchange(&mut self, frame: DisplayList): DisplayList {
+        self.exchange_regions(frame, Option.None)
+    }
+
+    priv fn exchange_regions(&mut self, frame: DisplayList, regions: Option<&mut List<Rect>>): DisplayList {
         let start = Instant.now()
         if !frame.valid_size() {
+            if let Option.Some(output) = regions {
+                output.clear()
+            }
             *self = Software.new()
             return frame
         }
@@ -470,6 +495,9 @@ Software {
             batches: 0,
             submissions: 0,
             uploaded_bytes: 0,
+        }
+        if let Option.Some(output) = regions {
+            plan.collect(output, frame.device_scale())
         }
         mem.replace(&mut self.last, frame.into_retained())
     }

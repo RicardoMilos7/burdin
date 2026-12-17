@@ -119,7 +119,7 @@ the outline.
 | Left / Right | Inspect the parent or first visible descendant. |
 | Home / End | Jump to the first or last visible node. |
 | Space or Enter | Pin or unpin the selection. |
-| D | Outline the previous damage bounds. |
+| D | Outline the previous frame’s redraw regions. |
 | Escape | Hide the overlay and give input back to the application. |
 | Ctrl+Shift+I or Cmd+Shift+I | Toggle an installed inspector. |
 
@@ -158,8 +158,11 @@ The card describes the **previous** frame, including the inspector's own
 drawing. On the desktop, frame time is UI-thread work, not time measured at
 the monitor. Rebuilds count view updates, not pointer moves used to inspect
 the view. A headless capture reports draw commands in place of desktop
-timing. The green damage outline bounds all redraw regions; the pixel count
-excludes untouched gaps between separate regions. There is no refresh
+timing. Green outlines show the individual regions actually repainted by the
+software or GPU renderer. The pixel count excludes gaps between regions.
+For a test, read `renderer.inspector_regions()` after drawing to get the
+same rectangles in logical pixels. No regions are collected when the
+inspector is hidden or uninstalled. There is no refresh
 timer just to keep numbers changing.
 
 `runner.stats` summarizes the last 120 completed frames. Use

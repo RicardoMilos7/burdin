@@ -9,6 +9,7 @@ priv use graphics.Image
 
 priv use render_cpu.{DamagePlan, MAX_REGIONS, RendererStats, Software, plan_damage}
 priv use render_list.{DisplayList, Quad, Scissor}
+priv use tree.Rect
 
 priv fn emit(batch: &mut QuadBatch, q: Quad, frame: &DisplayList, clip: Scissor) {
     batch.clip(clip.left as f32, clip.top as f32, (clip.right - clip.left) as f32, (clip.bottom - clip.top) as f32)
@@ -197,6 +198,16 @@ GpuPainter {
 
     /// Paint and return spare display-list storage for reuse after a successful submission.
     fn exchange(&mut self, frame: DisplayList, device: &mut Device, target: &Texture): Result<DisplayList, GpuError> {
+        self.exchange_regions(frame, device, target, Option.None)
+    }
+
+    priv fn exchange_regions(
+        &mut self,
+        frame: DisplayList,
+        device: &mut Device,
+        target: &Texture,
+        regions: Option<&mut List<Rect>>,
+    ): Result<DisplayList, GpuError> {
         let start = Instant.now()
         if !frame.valid_size() || frame.width as u32 != target.width() || frame.height as u32 != target.height() {
             return Result.Err(
@@ -226,6 +237,9 @@ GpuPainter {
             elapsed: start.elapsed(),
         }
         if dirty.empty() {
+            if let Option.Some(output) = regions {
+                output.clear()
+            }
             self.stats.elapsed = start.elapsed()
             return Result.Ok(frame)
         }
@@ -293,6 +307,10 @@ GpuPainter {
         }
         self.stats.submissions = 1
         self.batch.clear()
+        // A failed submit must not publish a partial frame's proposed damage.
+        if let Option.Some(output) = regions {
+            plan.collect(output, frame.device_scale())
+        }
         let previous = mem.replace(&mut self.previous, frame.into_retained())
         self.device_id = device.id()
         self.target_id = target.id()

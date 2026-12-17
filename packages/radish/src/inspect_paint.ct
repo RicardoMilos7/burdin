@@ -132,17 +132,12 @@ Inspector {
         theme: &Theme,
         tree: &Tree<M>,
         stats: RendererStats,
+        regions: [Rect],
     ) {
-        if self.show_damage && !stats.damage.empty() {
-            let scale = frame.device_scale()
-            let d = stats.damage
-            let area = Rect.new(
-                d.left as f64 / scale,
-                d.top as f64 / scale,
-                (d.right - d.left) as f64 / scale,
-                (d.bottom - d.top) as f64 / scale,
-            )
-            outline(frame, area, MINT)
+        if self.show_damage {
+            for area in regions {
+                outline(frame, area, MINT)
+            }
         }
         if let Option.Some(item) = self.selected(tree) {
             self.card(frame, atlas, theme, tree, stats, Option.Some(&item))
@@ -192,7 +187,7 @@ Inspector {
             card.draw(frame, atlas, 16.0, 72.0, "Tab moves through visible widgets.", DIM, 13.0)
             card.draw(frame, atlas, 16.0, 94.0, "Left / Right selects a parent or child.", DIM, 13.0)
             card.draw(frame, atlas, 16.0, 116.0, "Click or Space pins the selection.", DIM, 13.0)
-            card.draw(frame, atlas, 16.0, 138.0, "D toggles the last redraw bounds.", DIM, 13.0)
+            card.draw(frame, atlas, 16.0, 138.0, "D toggles the last redraw regions.", DIM, 13.0)
             card.draw(frame, atlas, 16.0, 160.0, "Esc returns input to the app.", DIM, 13.0)
             card.draw(frame, atlas, 16.0, 182.0, "Ctrl/Cmd + Shift + I reopens.", DIM, 13.0)
         }

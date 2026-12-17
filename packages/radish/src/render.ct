@@ -72,6 +72,7 @@ struct Renderer {
     /// None by default. Set to Some(Inspector.new()) to inspect a headless view or
     /// call Runner.enable_inspector() to include desktop keyboard and pointer control.
     inspector: Option<Inspector>,
+    priv inspected_damage: List<Rect>,
     cache_hits: usize,
     /// Limit for RGBA pixels retained by memoized subtrees. Set zero to draw directly.
     layer_budget_bytes: usize,
@@ -101,6 +102,7 @@ Renderer {
             theme: Theme.light(),
             stats: software.stats,
             inspector: Option.None,
+            inspected_damage: List<Rect>.new(),
             cache_hits: 0,
             layer_budget_bytes: 33554432,
             layer_cache_bytes: 0,
@@ -378,11 +380,27 @@ Renderer {
         paint_overlay(&mut frame, &mut self.atlas, &self.theme, tree)
         if let Option.Some(tools) = self.inspector {
             if tools.visible {
-                tools.paint(&mut frame, &mut self.atlas, &self.theme, tree, self.stats)
+                tools.paint(
+                    &mut frame,
+                    &mut self.atlas,
+                    &self.theme,
+                    tree,
+                    self.stats,
+                    self.inspected_damage.as_slice(),
+                )
             }
         }
         self.atlas.finish(&mut frame)
         frame
+    }
+
+    /// Logical redraw rectangles from the most recent paint while the inspector was visible.
+    /// This slice is empty outside inspection and after a frame with no damage.
+    fn inspector_regions(&self): [Rect] {
+        if self.inspector.is_some_and(|tools| tools.visible) {
+            return self.inspected_damage.as_slice()
+        }
+        self.inspected_damage[0..0]
     }
 
     /// Paint a native GPU target without readback. The target must belong to `device` and
@@ -410,7 +428,14 @@ Renderer {
     ): Result<(), GpuError> {
         let start = Instant.now()
         let frame = self.record(tree, width, height, scale)
-        self.scratch = self.gpu.exchange(frame, device, target)?
+        if self.inspector.is_some_and(|tools| tools.visible) {
+            self.scratch = self.gpu.exchange_regions(frame, device, target, Option.Some(&mut self.inspected_damage))?
+        } else {
+            self.scratch = self.gpu.exchange(frame, device, target)?
+            if !self.inspected_damage.is_empty() {
+                self.inspected_damage.clear()
+            }
+        }
         self.scratch.reset(0, 0, 0)
         self.stats = self.gpu.stats
         self.stats.elapsed = start.elapsed()
@@ -440,7 +465,14 @@ Renderer {
     fn paint<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64) {
         let start = Instant.now()
         let frame = self.record(tree, width, height, scale)
-        self.scratch = self.software.exchange(frame)
+        if self.inspector.is_some_and(|tools| tools.visible) {
+            self.scratch = self.software.exchange_regions(frame, Option.Some(&mut self.inspected_damage))
+        } else {
+            self.scratch = self.software.exchange(frame)
+            if !self.inspected_damage.is_empty() {
+                self.inspected_damage.clear()
+            }
+        }
         self.scratch.reset(0, 0, 0)
         self.stats = self.software.stats
         self.stats.elapsed = start.elapsed()

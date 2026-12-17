@@ -278,6 +278,26 @@ test "inspector GPU highlight matches the software reference and clears when hid
                 assert(compare_images(&pixels, &expected, 2).matches())?
                 let _ = driver.press(Key.Escape, Modifiers.none())
             }
+            assert(driver.renderer.inspector_regions().is_empty())?
+            let mut scene = Tree<i32>.new(120.0, 32.0)
+            let mut renderer = Renderer.new()
+            renderer.inspector = Option.Some(Inspector.new())
+            let surface = device.render_target(120, 32)?
+            scene.rebuild(islands(0xaa2255ff))
+            renderer.draw_gpu(&scene, 120, 32, 1.0, &mut device, &surface)?
+            scene.rebuild(islands(0x145841ff))
+            renderer.draw_gpu(&scene, 120, 32, 1.0, &mut device, &surface)?
+            assert_eq(renderer.inspector_regions().len(), 2)?
+            assert_eq(renderer.stats.repainted_pixels, 128)?
+            assert(renderer.inspect_input(&mut scene, &keydown(Key.Letter('d'))))?
+            renderer.draw_gpu(&scene, 120, 32, 1.0, &mut device, &surface)?
+            let frame = Image.from_raw(120, 32, ColorType.Rgba8, device.read_rgba(&surface)?)?
+            assert_eq(frame.get_pixel(8, 8).unwrap(), Rgba.rgb(135, 235, 200))?
+            assert_eq(frame.get_pixel(104, 8).unwrap(), Rgba.rgb(135, 235, 200))?
+            assert_eq(frame.get_pixel(55, 8).unwrap(), Rgba.white())?
+            assert(renderer.inspect_input(&mut scene, &keydown(Key.Escape)))?
+            renderer.draw_gpu(&scene, 120, 32, 1.0, &mut device, &surface)?
+            assert(renderer.inspector_regions().is_empty())?
         }
         Result.Err(err) => {
             if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
@@ -286,4 +306,66 @@ test "inspector GPU highlight matches the software reference and clears when hid
             skip("No GPU adapter; set CARROT_UI_REQUIRE_GPU=1 to require inspector parity")
         }
     }
+}
+
+priv use render.Renderer
+
+priv fn islands(color: u32): Element<i32> {
+    let first = Element<i32>.new(Kind.Spacer).width(8.0).height(8.0).at(8.0, 8.0).background(color)
+    let last = Element<i32>.new(Kind.Spacer).width(8.0).height(8.0).at(104.0, 8.0).background(color)
+    stack([first, last]).background(0xffffffff)
+}
+
+test "inspector shows disjoint redraws at their original logical scale without bridging untouched pixels" {
+    let mut scene = Tree<i32>.new(120.0, 32.0)
+    scene.set_scale(2.0)
+    scene.rebuild(islands(0xaa2255ff))
+    let mut renderer = Renderer.new()
+    renderer.inspector = Option.Some(Inspector.new())
+    renderer.paint(&scene, 240, 64, 2.0)
+    scene.rebuild(islands(0x145841ff))
+    renderer.paint(&scene, 240, 64, 2.0)
+    assert_eq(renderer.stats.damage_regions, 2)?
+    assert_eq(renderer.stats.repainted_pixels, 512)?
+    let regions = renderer.inspector_regions()
+    assert_eq(regions.len(), 2)?
+    assert_eq(regions[0].width, 8.0)?
+    assert_eq(regions[1].height, 8.0)?
+    assert(renderer.inspect_input(&mut scene, &keydown(Key.Letter('d'))))?
+    scene.set_scale(1.0)
+    renderer.paint(&scene, 120, 32, 1.0)
+    let frame = renderer.image().unwrap()
+    assert_eq(frame.get_pixel(8, 8).unwrap(), Rgba.rgb(135, 235, 200))?
+    assert_eq(frame.get_pixel(104, 8).unwrap(), Rgba.rgb(135, 235, 200))?
+    assert_eq(frame.get_pixel(55, 8).unwrap(), Rgba.white())?
+    assert_eq(frame.get_pixel(10, 10).unwrap(), Rgba.rgb(20, 88, 65))?
+}
+
+test "inspector only collects visible frames and clears stale regions when hidden or idle" {
+    let mut scene = Tree<i32>.new(120.0, 32.0)
+    scene.rebuild(islands(0x145841ff))
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert(renderer.inspector_regions().is_empty())?
+    assert_eq(renderer.stats.damage_regions, 1)?
+    renderer.inspector = Option.Some(Inspector.new())
+    scene.rebuild(islands(0xaa2255ff))
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert_eq(renderer.inspector_regions().len(), 2)?
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert_eq(renderer.stats.damage_regions, 0)?
+    assert(renderer.inspector_regions().is_empty())?
+    scene.rebuild(islands(0x145841ff))
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert_eq(renderer.inspector_regions().len(), 2)?
+    assert(renderer.inspect_input(&mut scene, &keydown(Key.Escape)))?
+    assert(renderer.inspector_regions().is_empty())?
+    scene.rebuild(islands(0xaa2255ff))
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert_eq(renderer.stats.damage_regions, 2)?
+    assert(renderer.inspector_regions().is_empty())?
+    renderer.inspector = Option.Some(Inspector.new())
+    assert(renderer.inspector_regions().is_empty())?
+    renderer.paint(&scene, 0, 0, 1.0)
+    assert(renderer.inspector_regions().is_empty())?
 }
