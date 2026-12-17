@@ -1,6 +1,7 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
 use app.{App, Derived, Poll, Program, Source, Subscription, Timer}
+use data_list.{RowWindow, VirtualList}
 use driver.Driver
 use editor.{Editor, Revision}
 use editor_view.{EditorLine, EditorView}

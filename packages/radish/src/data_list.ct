@@ -6,7 +6,7 @@ priv use tree.{Element, Kind}
 /// Half-open range of rows to build (including overscan) and the top of the first row in logical pixels.
 ///
 /// ```
-/// # use ui.VirtualList
+/// # use radish.VirtualList
 /// let w = VirtualList.fixed(100000, 20.0, 100.0).window()
 /// assert_eq(w.first, 0)
 /// ```
@@ -20,7 +20,7 @@ struct RowWindow : Copy, Clone, Debug {
 /// Give each row a stable `.key(...)` if its position can change.
 ///
 /// ```
-/// # use ui.VirtualList
+/// # use radish.VirtualList
 /// let mut rows = VirtualList.fixed(100000, 24.0, 240.0)
 /// rows.scroll_to(1200000.0)
 /// assert_eq(rows.row_at(0.0), Option.Some(50000))
@@ -302,7 +302,7 @@ VirtualList {
     /// limit are allowed to bubble up to an enclosing scroll container.
     ///
     /// ```
-    /// # use ui.{VirtualList, text}
+    /// # use radish.{VirtualList, text}
     /// let rows = VirtualList.fixed(100000, 20.0, 100.0)
     /// let list = rows.view(200.0, |i| text<f64>("Row {i}"), |dy| dy)
     /// assert_eq(list.children.len(), 6)

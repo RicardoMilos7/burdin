@@ -15,7 +15,7 @@ where
     /// A zero, non-finite or oversized framebuffer returns None without allocating pixels.
     ///
     /// ```
-    /// # use ui.{App, Driver, Element, text}
+    /// # use radish.{App, Driver, Element, text}
     /// struct Label {}
     /// Label : App<i32> {
     ///     fn view(&self): Element<i32> { text<i32>("OK") }

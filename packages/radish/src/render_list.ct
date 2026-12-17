@@ -152,8 +152,8 @@ DisplayList {
     /// Reuse storage for another frame, discarding the old transform, clips and textures.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(4, 4, 0)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(4, 4, 0)
     /// frame.scale(2.0)
     /// frame.reset(10, 10, 0xffffffff)
     /// assert_eq(frame.device_scale(), 1.0)
