@@ -59,6 +59,11 @@ def main():
     if args.raw:
         emit(args.raw, raw, False)
     emit(ROOT / NATIVE / "gpu_procs.h", dispatch(raw), args.check)
+    ffi = bindgen(args.carrot, "carrot_gpu.h")
+    ffi = re.sub(r"^    fn ", "    priv fn ", ffi, flags=re.MULTILINE)
+    formatted = subprocess.run([args.carrot, "fmt", "--stdin"], input=ffi, cwd=ROOT,
+                               check=True, capture_output=True, text=True)
+    emit(ROOT / "packages/gpu/src/ffi.ct", formatted.stdout, args.check)
 
 
 if __name__ == "__main__":
