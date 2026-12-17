@@ -62,8 +62,13 @@ opaque replacement quad cannot simulate a translucent clear.
 
 **RD6. Layers.** Nodes marked `.memo(revision)` are eligible for a clipped
 software-composited layer, reused as an immutable texture on either backend.
-The node's identity indexes the previous layer; the newly recorded contents
-must still match, including style, interaction state, resources and scale.
+The node's identity indexes the previous layer. A memoized canvas or custom
+leaf with a mounted paint callback can skip recording entirely. This requires
+a matching retained callback token, bounds, clip, scale, decorations and input
+state. It releases intermediate path masks after compositing; changing the
+revision invalidates the callback token. For other layers the newly recorded
+contents must still match, including style, interaction state, resources and
+scale.
 Visible layers count against a default 32 MiB RGBA budget per renderer. The
 budget excludes commands, atlas pages and driver allocations. Over-budget
 nodes draw directly; missing nodes release their previous cache entries.
@@ -124,6 +129,7 @@ From the repository root:
 ```sh
 carrot test packages/radish --lib render_
 carrot bench packages/radish render_text_48
+carrot bench packages/radish render_memo_canvas --sample-count 15 --sample-time 24 --warmup 120
 carrot bench packages/radish software_300_tiles
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
 CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'

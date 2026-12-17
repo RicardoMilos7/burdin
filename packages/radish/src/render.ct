@@ -18,9 +18,39 @@ priv use retained.{Node, Tree}
 priv use tree.{Kind, Rect}
 priv use widget_paint.{paint_details, paint_overlay}
 
+// A memoized callback owns its drawing inputs until its retained token changes. Bounds,
+// clip, DPI, interaction and mutable decorations can change independently of that token.
+priv struct CanvasState : Copy, Clone, Eq {
+    bounds: (f64, f64, f64, f64),
+    clip: (f64, f64, f64, f64),
+    scale: f64,
+    interaction: (bool, bool, bool),
+    fill: Option<u32>,
+    radius: Option<f64>,
+    border_width: f64,
+    border_color: u32,
+}
+
+priv fn canvas_state<M>(node: &Node<M>, scale: f64): CanvasState {
+    let b = node.bounds
+    let c = node.clip
+    let el = &node.element
+    CanvasState {
+        bounds: (b.x, b.y, b.width, b.height),
+        clip: (c.x, c.y, c.width, c.height),
+        scale,
+        interaction: (node.hovered, node.pressed, node.focused),
+        fill: el.style.fill,
+        radius: el.style.radius,
+        border_width: el.border_width,
+        border_color: el.border_color,
+    }
+}
+
 priv struct Layer {
     source: DisplayList,
     image: Shared<Image>,
+    canvas: Option<(Shared<u8>, CanvasState)>,
 }
 
 /// A renderer is kept across frames and can be shared by all widgets in one window.
@@ -179,6 +209,23 @@ Renderer {
         previous: &mut Map<usize, Layer>,
     ): Shared<Image> {
         let root = &tree.nodes[index]
+        let mut canvas: Option<(Shared<u8>, CanvasState)> = Option.None
+        if root.end == index + 1 && (root.element.kind == Kind.Canvas || root.element.kind == Kind.Custom) {
+            if let Option.Some(token) = root.element.paint_token.clone() {
+                let key = canvas_state(root, scale)
+                if let Option.Some(old) = previous.remove(&root.id) {
+                    if let Option.Some((identity, state)) = old.canvas.clone() {
+                        if Shared<u8>.ptr_eq(&identity, &token) && key == state {
+                            let cached = old.image.clone()
+                            self.layers.insert(root.id, old)
+                            self.cache_hits += 1
+                            return cached
+                        }
+                    }
+                }
+                canvas = Option.Some((token, key))
+            }
+        }
         let mut local = DisplayList.new(width, height, 0)
         local.translate(-left, -top)
         local.scale(scale)
@@ -202,7 +249,10 @@ Renderer {
         let mut raster = Software.new()
         raster.paint(local)
         let (source, pixels) = raster.into_layer().unwrap()
-        self.layers.insert(root.id, Layer { source, image: pixels.clone() })
+        // The token replaces a callback's command comparison. Drop the intermediate path
+        // masks, glyph pages and source images rather than retaining them behind the pixels.
+        let saved = if canvas.is_some() { DisplayList.new(0, 0, 0) } else { source }
+        self.layers.insert(root.id, Layer { source: saved, image: pixels.clone(), canvas })
         pixels
     }
 

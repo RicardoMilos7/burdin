@@ -130,3 +130,65 @@ test "custom activation matches stored layout, accessible state and a full RGBA 
     }
     assert(driver.matches(&reference, 1))?
 }
+
+priv use graphics.{Paint, Path}
+
+bench "render_memo_canvas_one_fill_and_16_exposures" {
+    let mut scene = Tree<i32>.new(240.0, 100.0)
+    let diagram = canvas<i32>(240.0, 100.0, |frame, _area| {
+        for i in 0..8 {
+            let path = Path.circle(16.0 + (i as f64) * 28.0, 50.0, 12.0)
+            frame.path(&path, &Paint.rgb(20, 98, 79))
+        }
+    })
+    scene.rebuild(diagram.memo(1))
+    let mut renderer = Renderer.new()
+    for _ in 0..17 {
+        renderer.paint(&scene, 240, 100, 1.0)
+        black_box(renderer.stats.drawn)
+    }
+    assert_eq(renderer.bytes().len(), 96000)
+}
+
+priv use std.atomic.AtomicI32
+
+priv fn diagram(count: Shared<AtomicI32>, version: u64): Element<i32> {
+    canvas<i32>(32.0, 24.0, |frame, _area| {
+        let _ = count.get().fetch_add(1)
+        frame.path(&Path.circle(12.0, 12.0, 9.0), &Paint.rgb(20, 98, 79))
+    }).key("chart").memo(version)
+}
+
+test "memoized paths skip drawing until input, DPI, revision or mount identity changes" {
+    let calls = Shared.new(AtomicI32.new(0))
+    let mut scene = Tree<i32>.new(32.0, 24.0)
+    scene.rebuild(diagram(calls.clone(), 1))
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 32, 24, 1.0)
+    let original = renderer.image().unwrap()
+    assert_eq(calls.get().load(), 1)?
+    scene.rebuild(diagram(calls.clone(), 1))
+    renderer.paint(&scene, 32, 24, 1.0)
+    assert_eq(calls.get().load(), 1)?
+    assert_eq(renderer.cache_hits, 1)?
+    assert_eq(renderer.stats.drawn, 0)?
+    scene.nodes[0].hovered = true
+    renderer.paint(&scene, 32, 24, 1.0)
+    assert_eq(calls.get().load(), 2)?
+    renderer.paint(&scene, 64, 48, 2.0)
+    assert_eq(calls.get().load(), 3)?
+    scene.rebuild(diagram(calls.clone(), 2))
+    renderer.paint(&scene, 64, 48, 2.0)
+    assert_eq(calls.get().load(), 4)?
+    // IDs and numeric revisions can restart in a separate tree.
+    let mut other = Tree<i32>.new(32.0, 24.0)
+    other.rebuild(diagram(calls.clone(), 2))
+    other.nodes[0].hovered = scene.nodes[0].hovered
+    renderer.paint(&other, 64, 48, 2.0)
+    assert_eq(calls.get().load(), 5)?
+    renderer.layer_budget_bytes = 0
+    renderer.paint(&other, 32, 24, 1.0)
+    assert_eq(calls.get().load(), 6)?
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(original.data, renderer.image().unwrap().data)?
+}

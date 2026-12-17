@@ -126,8 +126,10 @@ Check
 A small moving object can still cause a large redraw if it travels far:
 the damage rectangle covers both its old and new positions.
 
-Use `.memo(revision)` for a stable, expensive subtree. Increment the revision
-when its model data changes. The renderer can also invalidate the layer for
+Use `.memo(revision)` for a stable, expensive subtree. In particular,
+`canvas<Msg>(width, height, paint).memo(revision)` lets Radish skip calling
+`paint` entirely on an unchanged frame. Increment the revision whenever
+data captured by the callback changes; do not rely on paint for side effects. The renderer can also invalidate the layer for
 changes to interaction state, scale, clipping and colors. Check
 `renderer.cache_hits` before assuming memoization helped. Cached pixels
 cost four bytes per physical pixel; set `renderer.layer_budget_bytes` to
