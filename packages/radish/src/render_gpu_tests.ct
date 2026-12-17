@@ -8,7 +8,7 @@ priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
 priv use render.Renderer
 priv use render_cpu.Software
 priv use render_gpu.GpuPainter
-priv use render_list.DisplayList
+priv use render_list.{DisplayList, Scissor}
 priv use render_text.TextAtlas
 priv use retained.Tree
 priv use tree.{button, checkbox, column, text}
@@ -88,10 +88,48 @@ priv fn check_rebinding(device: &mut Device, target: &Texture) {
     }
 }
 
+priv fn check_alpha_damage(device: &mut Device, target: &Texture, background: u32) {
+    let mut context = GpuPainter.new()
+    let mut software = Software.new()
+    let stationary = Shared.new(Image.filled(3, 3, Rgba.rgb(30, 200, 80)).unwrap())
+    let overlay = Shared.new(Image.filled(2, 2, Rgba.rgb(250, 140, 70)).unwrap())
+    for i in 0..4 {
+        let mut frame = DisplayList.new(64, 40, background)
+        frame.image(stationary.clone(), 42.0, 20.0, 12.0, 12.0)
+        if i < 2 {
+            let x = if i == 0 { 2.0 } else { 10.0 }
+            frame.rect(x, 5.0, 8.0, 8.0, 0.0, 0xff000080)
+            frame.image(overlay.clone(), x + 2.0, 7.0, 4.0, 4.0)
+        }
+        software.paint(frame.clone())
+        context.paint(frame, device, target).unwrap()
+        assert_eq(context.stats.damage, software.stats.damage)
+        if i == 1 {
+            assert_eq(context.stats.damage, Scissor.new(2, 5, 18, 13))
+            assert_eq(context.stats.drawn, 2)
+            assert_eq(context.stats.batches, 2)
+            assert_eq(context.stats.submissions, 1)
+        }
+        if i == 2 {
+            // Erasure alone still needs the replacement pass even with an empty command buffer.
+            assert_eq(context.stats.damage, Scissor.new(10, 5, 18, 13))
+            assert_eq(context.stats.drawn, 0)
+            assert_eq(context.stats.batches, 1)
+            assert_eq(context.stats.submissions, 1)
+        }
+        if i == 3 {
+            assert_eq(context.stats.submissions, 0)
+        }
+        compare_frame(&*device, target, software.image().unwrap())
+    }
+}
+
 priv fn verify_gpu(device: &mut Device) {
     println("device: {:?}", device.info())
     let target = device.render_target(64, 40).unwrap()
     check_rebinding(device, &target)
+    check_alpha_damage(device, &target, 0)
+    check_alpha_damage(device, &target, 0x11223380)
     let mut context = GpuPainter.new()
     let mut software = Software.new()
     let icon = Shared.new(Image.filled(3, 3, Rgba.new(16, 200, 80, 145)).unwrap())

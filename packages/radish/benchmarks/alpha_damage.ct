@@ -1,0 +1,80 @@
+// Alternate between two preallocated targets to force a full clear, or keep one target and
+// replace just the pixels covered by the old and new cursor. Both sample the same display lists.
+use std.time.Instant
+
+use gpu.{Device, Queue, Texture}
+use graphics.{ColorType, Image, compare_images}
+
+use radish.{DisplayList, GpuPainter, Software}
+
+priv fn dashboard(x: f64): DisplayList {
+    let mut list = DisplayList.new(640, 480, 0x11223380)
+    for row in 0..15 {
+        for col in 0..20 {
+            let left = (col * 32 + 3) as f64
+            let top = (row * 30 + 28) as f64
+            list.rect(left, top, 26.0, 24.0, 0.0, 0x356853ff)
+        }
+    }
+    list.rect(x, 6.0, 12.0, 12.0, 0.0, 0xff000080)
+    list
+}
+
+priv fn measure(
+    painter: &mut GpuPainter,
+    device: &mut Device,
+    first: &Texture,
+    second: &Texture,
+    queue: &Queue,
+    a: &DisplayList,
+    b: &DisplayList,
+): Result<u64> {
+    let start = Instant.now()
+    for _ in 0..4 {
+        painter.paint((*a).clone(), device, first)?
+        painter.paint((*b).clone(), device, second)?
+    }
+    queue.on_submitted_work_done()?
+    Result.Ok(start.elapsed().as_micros())
+}
+
+fn main(): Result<()> {
+    let mut device = Device.open()?
+    println("adapter {:?}", device.info())
+    let queue = device.queue()?
+    let target = device.render_target(640, 480)?
+    let other = device.render_target(640, 480)?
+    let a = dashboard(8.0)
+    let b = dashboard(14.0)
+    let mut painter = GpuPainter.new()
+    let _ = measure(&mut painter, &mut device, &other, &target, &queue, &a, &b)?
+    assert_eq(painter.stats.damaged_area(1.0), 307200.0)
+    assert_eq(painter.stats.drawn, 301)
+    let before = device.read_rgba(&target)?
+    let _ = measure(&mut painter, &mut device, &target, &target, &queue, &a, &b)?
+    assert_eq(painter.stats.damaged_area(1.0), 216.0)
+    assert_eq(painter.stats.drawn, 1)
+    assert_eq(painter.stats.submissions, 1)
+    let after = device.read_rgba(&target)?
+    assert_eq(before, after)
+    let image = Image.from_raw(640, 480, ColorType.Rgba8, after).unwrap()
+    let mut software = Software.new()
+    software.paint(b.clone())
+    assert(compare_images(&image, &software.image().unwrap(), 2).matches())
+
+    let mut full = List<u64>.new()
+    let mut partial = List<u64>.new()
+    for i in 0..9 {
+        for j in 0..2 {
+            if (i + j) % 2 == 0 {
+                full.push(measure(&mut painter, &mut device, &other, &target, &queue, &a, &b)?)
+            } else {
+                partial.push(measure(&mut painter, &mut device, &target, &target, &queue, &a, &b)?)
+            }
+        }
+    }
+    full.sort()
+    partial.sort()
+    println("median of 9, 8 frames: full={}us region={}us", full[4], partial[4])
+    Result.Ok(())
+}

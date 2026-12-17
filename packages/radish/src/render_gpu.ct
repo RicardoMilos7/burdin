@@ -208,7 +208,7 @@ GpuPainter {
         }
         let full = Scissor.new(0, 0, frame.width, frame.height)
         let same_device = self.valid && self.device_id == device.id()
-        let mut dirty = if same_device && self.target_id == target.id() { damage(&self.previous, &frame) } else { full }
+        let dirty = if same_device && self.target_id == target.id() { damage(&self.previous, &frame) } else { full }
         self.stats = RendererStats {
             commands: frame.len(),
             drawn: 0,
@@ -228,14 +228,11 @@ GpuPainter {
         self.valid = false
         self.batch.clear()
         self.upload(&*device, &frame)?
-        // An opaque replacement quad can clear a scissor. A translucent clear cannot be
-        // implemented by source-over, so use a full render-pass clear for those frames.
-        if (frame.background & 255) != 255 {
-            dirty = full
-        }
-        self.stats.damage = dirty
         let clear = dirty == full
-        if !clear {
+        let replace = !clear && (frame.background & 255) != 255
+        // An opaque source-over quad can replace a scissor for free in the first run.
+        // On translucent targets use an unblended replacement draw in the same pass.
+        if !clear && !replace {
             self.batch.rect(
                 dirty.left as f32,
                 dirty.top as f32,
@@ -258,8 +255,22 @@ GpuPainter {
             }
             i += 1
         }
-        device.draw_batches(target, &self.batch, self.textures.as_slice(), frame.background, clear)?
-        self.stats.batches = self.batch.draw_count()
+        if replace {
+            device.draw_region(
+                target,
+                &self.batch,
+                self.textures.as_slice(),
+                frame.background,
+                dirty.left as u32,
+                dirty.top as u32,
+                (dirty.right - dirty.left) as u32,
+                (dirty.bottom - dirty.top) as u32,
+            )?
+            self.stats.batches = self.batch.draw_count() + 1
+        } else {
+            device.draw_batches(target, &self.batch, self.textures.as_slice(), frame.background, clear)?
+            self.stats.batches = self.batch.draw_count()
+        }
         self.stats.submissions = 1
         self.batch.clear()
         let previous = mem.replace(&mut self.previous, frame.into_retained())

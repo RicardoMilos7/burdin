@@ -56,9 +56,10 @@ outside the damage calculation. A single bounding scissor covers old and new
 extents of changes.
 Within that region the compositor clears to the background and replays *all*
 intersecting commands in original order. This also restores content behind a
-moved or deleted widget. No work is submitted for an unchanged frame. A GPU
-target with translucent background receives a full clear on changes, since an
-opaque replacement quad cannot simulate a translucent clear.
+moved or deleted widget. No work is submitted for an unchanged frame.
+A partial GPU repaint uses an opaque quad when possible. For translucent
+backgrounds an unblended scissored draw replaces the damaged pixels in
+the same pass, even when deleting the final command leaves no sprites.
 
 **RD6. Layers.** Nodes marked `.memo(revision)` are eligible for a clipped
 software-composited layer, reused as an immutable texture on either backend.
@@ -132,11 +133,12 @@ carrot bench packages/radish render_text_48
 carrot bench packages/radish render_memo_canvas --sample-count 15 --sample-time 24 --warmup 120
 carrot bench packages/radish software_300_tiles
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/alpha_damage.ct --release
 CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'
 CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 carrot test packages/radish --lib render_run
 ```
 
-The last three commands require a configured GPU provider and, for desktop tests,
+The last four commands require a configured GPU provider and, for desktop tests,
 SDL3. Offscreen tests compare controls, paths, glyphs, alpha and shadows against
 software with tolerance 2 over an opaque target. A software GPU adapter checks
 command and readback behavior, not hardware performance. Native swapchain,
@@ -159,3 +161,18 @@ draw run separately; the second submitted them in one render pass per frame.
 This is a diagnostic of submission overhead on a software adapter, **not** a
 hardware GPU or whole-application speedup. Run it on the target device when
 choosing how to organize assets.
+
+### Measuring translucent damage
+
+`alpha_damage.ct` alternates two preallocated targets to force full repaint,
+then retains one target for the same eight-frame cursor trace. The 640 × 480
+surface contains 300 stationary tiles and a 12 × 12 translucent cursor moving
+six pixels across a half-transparent background. Damage falls from 307,200
+to 216 pixels and 301 commands to one. The benchmark checks that both GPU
+readbacks are byte-identical and agree with software to tolerance 2.
+
+On the same Linux llvmpipe setup as above, five runs of nine paired samples
+with alternating measurement order gave medians of 8.128 ms for full repaint
+and 2.287 ms for regional replacement per eight-frame sample (71.9% less).
+Both include display-list cloning and one completion wait per sample. No
+hardware, readback or presentation speedup is implied.
