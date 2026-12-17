@@ -60,13 +60,14 @@ Do not assume that each Unicode character produces exactly one glyph: a ligature
 ## Reuse coverage between frames
 
 When text stays visible, rasterizing each glyph again is unnecessary. A `GlyphCache` owns its font so ids
-cannot accidentally reuse masks from a previous font size. Its capacity counts glyphs, not bytes.
+cannot accidentally reuse masks from a previous font size. `GlyphCache.new(font, count)` limits the number
+of glyphs. To limit resident coverage bytes too, use `with_limits`:
 
 ```carrot
 use fonts.{Font, GlyphCache}
 
 fn main() {
-    let mut cache = GlyphCache.new(Font.system(18.0), 256)
+    let mut cache = GlyphCache.with_limits(Font.system(18.0), 256, 1048576)
     let line = cache.font().shape("Hello")
     for glyph in line.glyphs {
         let mask = cache.get(glyph.id)
@@ -76,8 +77,10 @@ fn main() {
 }
 ```
 
-Consume or upload each borrowed mask before the next mutable cache access. Call `cache.clear()` to release
-its masks, or replace the cache when the font or scale changes.
+The example retains up to 256 masks or one MiB of coverage, whichever limit is reached first. A larger
+glyph still renders through temporary storage without evicting smaller residents. Consume or upload each
+borrowed mask before the next mutable cache access. Call `cache.clear()` to release its masks, or replace
+the cache when the font or scale changes.
 
 ## Mixed-script labels
 

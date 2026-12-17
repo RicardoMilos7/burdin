@@ -58,6 +58,11 @@ TrueType and CFF coverage. It also checks a deterministic embedded face on every
 a coverage copy. Misses evict least-recently-used entries as required. Empty masks count as entries but contribute
 zero coverage bytes. `clear()` releases all masks, retaining the face and its reusable native buffers.
 
+`GlyphCache.with_limits(font, max_masks, max_bytes)` also bounds resident coverage bytes. A zero limit
+disables retention. A single mask exceeding the budget is still returned, but does not displace resident
+entries. The cache keeps temporary storage for that borrowed result until the next `get`, `clear` or drop.
+`coverage_bytes()` measures the LRU contents only, not the temporary result, native buffers or metadata.
+
 ## FONT6. Mixed-direction and mixed-script lines
 
 `shape` uses automatic paragraph direction; `shape_in` accepts an explicit `unicode.Direction`. Nontrivial input

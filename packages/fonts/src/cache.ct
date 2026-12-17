@@ -4,6 +4,7 @@ priv use std.hash.Hasher
 
 priv use collections.LruCache
 
+priv use bitmap.empty_bitmap
 priv use fonts.{Bitmap, Font, Glyph, GlyphRun}
 
 /// A bounded least-recently-used cache tied to one immutable font and pixel size. Hits borrow the exact mask;
@@ -20,6 +21,8 @@ priv use fonts.{Bitmap, Font, Glyph, GlyphRun}
 struct GlyphCache {
     priv face: Font,
     priv masks: LruCache<u32, Bitmap>,
+    priv budget: usize,
+    priv temporary: Bitmap,
 }
 
 GlyphCache {
@@ -32,7 +35,26 @@ GlyphCache {
     /// ```
     fn new(font: Font, capacity: usize): GlyphCache {
         let limit: usize = if capacity == 0 { 1 } else { capacity }
-        GlyphCache { face: font, masks: LruCache<u32, Bitmap>.new(limit) }
+        GlyphCache.with_limits(font, limit, usize.MAX)
+    }
+
+    /// Enforce both entry and resident coverage-byte limits. Zero for either disables retention.
+    /// Oversized masks still render, borrowing temporary storage until the next get or clear.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache}
+    /// let mut cache = GlyphCache.with_limits(Font.fallback(24.0), 256, 4096)
+    /// let run = cache.font().shape("M")
+    /// assert_eq(cache.get(run.glyphs[0].id).width, 15)
+    /// assert(cache.coverage_bytes() <= 4096)
+    /// ```
+    fn with_limits(font: Font, max_masks: usize, max_bytes: usize): GlyphCache {
+        GlyphCache {
+            face: font,
+            masks: LruCache<u32, Bitmap>.with_limits(max_masks, max_bytes),
+            budget: if max_masks == 0 { 0 } else { max_bytes },
+            temporary: empty_bitmap(),
+        }
     }
 
     /// The originating font. Use this to measure and shape text before retrieving glyphs.
@@ -55,11 +77,19 @@ GlyphCache {
     /// assert_eq(cache.get(run.glyphs[0].id).width, 15)
     /// ```
     fn get(&mut self, id: u32): &Bitmap {
-        if !self.masks.contains_key(&id) {
-            let mask = self.face.rasterize(id)
-            let bytes = mask.coverage.len()
-            let _ = self.masks.put_weighted(id, mask, bytes)
+        if !self.temporary.coverage.is_empty() {
+            self.temporary = empty_bitmap()
         }
+        if let Option.Some(mask) = self.masks.get(&id) {
+            return mask
+        }
+        let mask = self.face.rasterize(id)
+        let bytes = mask.coverage.len()
+        if self.budget == 0 || bytes > self.budget {
+            self.temporary = mask
+            return &self.temporary
+        }
+        let _ = self.masks.put_weighted(id, mask, bytes)
         self.masks.get(&id).unwrap()
     }
 
@@ -93,6 +123,7 @@ GlyphCache {
     /// ```
     fn clear(&mut self) {
         self.masks.clear()
+        self.temporary = empty_bitmap()
     }
 }
 

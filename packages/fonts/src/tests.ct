@@ -389,3 +389,36 @@ test "interpolated line probes match exhaustive grapheme and Unicode break searc
         }
     }
 }
+
+test "byte-limited glyph caches evict by weight but still return oversized masks" {
+    let mut budget = GlyphCache.with_limits(Font.fallback(24.0), 10, 870)
+    let line = budget.font().shape("ABC ")
+    let a = line.glyphs[0].id
+    let b = line.glyphs[1].id
+    let c = line.glyphs[2].id
+    let space = line.glyphs[3].id
+    for glyph in line.glyphs {
+        let _ = budget.get(glyph.id)
+    }
+    assert_eq(budget.len(), 3)?
+    assert_eq(budget.coverage_bytes(), 870)?
+    assert_eq(total(budget.get(a)), 23988)?
+    assert_eq(budget.coverage_bytes(), 870)?
+    let mut small = GlyphCache.with_limits(Font.fallback(24.0), 4, 434)
+    let _ = small.get(space)
+    assert_eq(small.len(), 1)?
+    assert_eq(total(small.get(a)), 23988)?
+    assert_eq(small.len(), 1)?
+    assert_eq(small.coverage_bytes(), 0)?
+    assert_eq(small.get(b).width, 15)?
+    assert_eq(small.get(space).width, 0)?
+    small.clear()
+    assert_eq(small.len(), 0)?
+    let mut no_bytes = GlyphCache.with_limits(Font.fallback(24.0), 1, 0)
+    let mut no_entries = GlyphCache.with_limits(Font.fallback(24.0), 0, 100000)
+    assert_eq(no_bytes.get(c).width, 15)?
+    assert_eq(no_bytes.get(space).width, 0)?
+    assert_eq(no_entries.get(a).width, 15)?
+    assert_eq(no_bytes.len(), 0)?
+    assert_eq(no_entries.len(), 0)?
+}

@@ -4,7 +4,7 @@
 use std.env
 use std.fs
 
-use fonts.{Font, FontError}
+use fonts.{Font, FontError, GlyphCache}
 use tempfile.TempDir
 
 priv fn check_file() {
@@ -21,6 +21,22 @@ priv fn check_file() {
     let run = font.shape("fi")
     assert(run.glyphs.len() == 1 && run.glyphs[0].id != 0)
     assert(font.rasterize(run.glyphs[0].id).width > 0)
+}
+
+priv fn check_mask_budget() {
+    // A wide mask must not displace a narrow resident when the wide one cannot fit even alone.
+    let font = Font.from_bytes(embed("data/latin.ttf"), 24.0).unwrap()
+    let run = font.shape("iA")
+    let narrow = run.glyphs[0].id
+    let wide = run.glyphs[1].id
+    let cap = font.rasterize(narrow).coverage.len()
+    let large = font.rasterize(wide)
+    assert(cap > 0 && cap < large.coverage.len())
+    let mut cache = GlyphCache.with_limits(font, 4, cap)
+    assert(cache.get(narrow).coverage.len() == cap)
+    assert(cache.get(wide).coverage == large.coverage)
+    assert(cache.len() == 1 && cache.coverage_bytes() == cap)
+    assert(cache.get(narrow).coverage.len() == cap)
 }
 
 priv fn check_native(latin: &Font) {
@@ -155,6 +171,7 @@ fn main() {
     match Font.from_bytes(embed("data/latin.ttf"), 24.0) {
         Result.Ok(latin) => {
             check_file()
+            check_mask_budget()
             check_native(&latin)
             check_family()
             check_combining_fallback()
