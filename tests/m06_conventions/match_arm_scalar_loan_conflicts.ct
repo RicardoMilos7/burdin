@@ -14,11 +14,54 @@ fn write_before_read(values: &mut List<i32>, read: bool): i32 {
     }
 }
 
-// This is a separate, still-conservative last-use case within the chosen arm.
-fn write_after_read_in_same_arm(values: &mut List<i32>, read: bool): i32 {
+fn write_between_two_scalar_copies(values: &mut List<i32>, read: bool): i32 {
     match read {
         true => {
             let first = &values[0]
+            let before = *first
+            values.push(before) //~ E0111
+            let after = *first
+            after
+        }
+        false => 0,
+    }
+}
+
+fn still_live_other_arm_loan(values: &mut List<i32>, read: bool): i32 {
+    match read {
+        true => {
+            let first = &values[0]
+            let second = &values[1]
+            let before = *first
+            values.push(before) //~ E0111
+            let after = *second
+            after
+        }
+        false => 0,
+    }
+}
+
+fn nested_later_copy_keeps_loan(values: &mut List<i32>, read: bool, recheck: bool): i32 {
+    match read {
+        true => {
+            let first = &values[0]
+            let before = *first
+            values.push(before) //~ E0111
+            if recheck {
+                let after = *first
+                after
+            } else {
+                before
+            }
+        }
+        false => 0,
+    }
+}
+
+fn outer_loan_does_not_get_a_local_last_copy(values: &mut List<i32>, read: bool): i32 {
+    let first = &values[0]
+    match read {
+        true => {
             let copied = *first
             values.push(copied) //~ E0111
             copied

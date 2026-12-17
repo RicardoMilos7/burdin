@@ -224,10 +224,11 @@ or wildcard arm, including the `else` of `if let`. This applies only to a single
 other holder. For example, an absent `Map.get_mut` or `List.get_mut` lookup can insert a missing key or grow
 an empty list. A binding in a successful arm and any view copied out of that arm still keep the element
 borrowed through their last use.
-An unguarded match outside loops also ends a shared scalar borrow confined to one arm before checking a sibling arm.
-This covers a new immutable reference binding in the arm's block, used only to copy out primitive scalars directly
-into local bindings. Loans from outside the arm or its pattern, captured or exported views, and accesses within the
-same arm keep the ordinary rules.
+An unguarded match outside loops also ends a shared scalar borrow confined to one arm. This covers a new immutable
+reference binding in the arm's block, used only to copy out primitive scalars directly into local bindings. This
+borrow ends after the final such copy statement completes, not between copies, and does not affect sibling arms.
+Loans from outside the arm or its pattern, references used in other expressions or in nested blocks, and captured
+or exported views keep the ordinary rules.
 Tests: `m06_conventions/unit/src/borrow_ends_at_last_use`, `m06_conventions/unit/src/temporary_lookup`,
 `m06_conventions/option_lookup_loan`, `m06_conventions/unit/src/temporary_if_condition`,
 `m06_conventions/temporary_if_condition_conflicts`, `m06_conventions/unit/src/match_arm_scalar_loans`,

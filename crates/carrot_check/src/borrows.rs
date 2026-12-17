@@ -657,10 +657,10 @@ impl<'a> Checker<'a> {
                     let ignored = matches!(arm.pat, Pat::Wild)
                         || matches!(&arm.pat, Pat::Variant(_, fields) if fields.is_empty());
                     let suspended = lookup.filter(|_| ignored).map(|i| (i, self.loans.remove(i)));
-                    let body_start = self.loans.len();
-                    self.expr(&arm.body, Mode::Use);
                     if isolate_local && holders.is_empty() {
-                        self.end_arm_scalar_loans(&arm.body, body_start);
+                        self.scalar_match_arm(&arm.body);
+                    } else {
+                        self.expr(&arm.body, Mode::Use);
                     }
                     if let Some((i, loan)) = suspended {
                         self.loans.insert(i, loan);
@@ -791,40 +791,45 @@ impl<'a> Checker<'a> {
         self.loans.truncate(next);
     }
 
-    /// End only loans confined to a source arm, never loans of the scrutinee, pattern, or an outer holder.
-    /// Leave liveness within the arm unchanged: all its statements were checked before this cleanup.
-    fn end_arm_scalar_loans(&mut self, body: &tir::Expr, start: usize) {
-        if !matches!(body.ty, Ty::Unit) && !plain_scalar(&body.ty) {
+    /// Check the statements in order, ending only proven arm-local loans after their final direct scalar copy.
+    /// Use a separate plan rather than adjusting the top-level statement index used by all other loans.
+    fn scalar_match_arm(&mut self, body: &tir::Expr) {
+        let tir::ExprKind::Block(block) = &body.kind else {
+            self.expr(body, Mode::Use);
             return;
-        }
-        let tir::ExprKind::Block(block) = &body.kind else { return };
-        if !self.loans[start..].iter().any(|loan| {
-            !loan.mutable
-                && !loan.pinned
-                && matches!(loan.holders.as_slice(), [id] if matches!(
-                    &self.locals[id.0].ty, Ty::Ref { mutable: false, inner } if plain_scalar(inner)
-                ))
-        }) {
+        };
+        if !matches!(body.ty, Ty::Unit) && !plain_scalar(&body.ty) {
+            self.block(block);
             return;
         }
         let confined = ArmScalarLoans::confined(block, self.locals);
         if confined.0.is_empty() {
+            self.block(block);
             return;
         }
-        let mut write = start;
-        for read in start..self.loans.len() {
-            let loan = &self.loans[read];
-            let can_end = !loan.pinned
-                && !loan.mutable
-                && matches!(loan.holders.as_slice(), [id] if confined.0.get(id).is_some_and(|(root, path, span)| {
-                    loan.root == *root && loan.path.as_slice() == path.as_slice() && loan.span == *span
-                }));
-            if !can_end {
-                self.loans.swap(write, read);
-                write += 1;
+
+        let start = self.loans.len();
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            self.statement(stmt);
+            if let Some(holder) = direct_scalar_copy(stmt)
+                && let Some(source) = confined.0.get(&holder)
+                && source.last_copy == Some(index)
+            {
+                // This statement's evaluation is complete. Its primitive copy cannot carry the
+                // borrow, so only this exact loan can end; every arm-entry and unrelated loan stays.
+                let mut write = start;
+                for read in start..self.loans.len() {
+                    if !source.matches_loan(&self.loans[read], holder) {
+                        self.loans.swap(write, read);
+                        write += 1;
+                    }
+                }
+                self.loans.truncate(write);
             }
         }
-        self.loans.truncate(write);
+        if let Some(tail) = &block.tail {
+            self.expr(tail, Mode::Use);
+        }
     }
 
     fn call(&mut self, f: usize, args: &[tir::Expr], order: &[usize]) {
@@ -964,22 +969,52 @@ fn plain_scalar(ty: &Ty) -> bool {
 /// occurrence except a direct, by-value scalar copy disqualifies a binding. A naked dereference in
 /// other contexts is not enough: it may be reborrowed, passed by reference, or captured.
 #[derive(Default)]
-struct ArmScalarLoans(HashMap<LocalId, (LocalId, Vec<usize>, Span)>);
+struct ArmScalarLoans(HashMap<LocalId, ArmScalarLoan>);
+
+struct ArmScalarLoan {
+    root: LocalId,
+    path: Vec<usize>,
+    span: Span,
+    last_copy: Option<usize>,
+}
+
+impl ArmScalarLoan {
+    fn matches_loan(&self, loan: &Loan, holder: LocalId) -> bool {
+        !loan.pinned
+            && !loan.mutable
+            && loan.holders.as_slice() == [holder]
+            && loan.root == self.root
+            && loan.path.as_slice() == self.path.as_slice()
+            && loan.span == self.span
+    }
+}
+
+fn direct_scalar_copy(stmt: &tir::Stmt) -> Option<LocalId> {
+    use tir::ExprKind as K;
+
+    let tir::Stmt::Let(Pat::Binding(_, BindMode::Copy), init, None) = stmt else { return None };
+    if let K::DerefRef(inner) = &init.kind
+        && let K::Local(id) = inner.kind
+        && plain_scalar(&init.ty)
+    {
+        return Some(id);
+    }
+    None
+}
 
 impl ArmScalarLoans {
     fn confined(block: &tir::Block, locals: &[tir::Local]) -> Self {
         use tir::ExprKind as K;
         let mut confined = Self::default();
-        for stmt in &block.stmts {
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            if let Some(id) = direct_scalar_copy(stmt) {
+                if let Some(source) = confined.0.get_mut(&id) {
+                    source.last_copy = Some(index);
+                }
+                continue;
+            }
             match stmt {
                 tir::Stmt::Let(pat, init, else_block) => {
-                    if else_block.is_none()
-                        && matches!(pat, Pat::Binding(_, BindMode::Copy))
-                        && plain_scalar(&init.ty)
-                        && matches!(&init.kind, K::DerefRef(inner) if matches!(inner.kind, K::Local(_)))
-                    {
-                        continue;
-                    }
                     confined.expr(init);
                     if let Some(other) = else_block {
                         confined.block(other);
@@ -990,7 +1025,7 @@ impl ArmScalarLoans {
                         && locals[id.0].span.lo != locals[id.0].span.hi
                         && let Some((root, path, _)) = tir::place::tir_place(place)
                     {
-                        confined.0.insert(*id, (root, path, place.span));
+                        confined.0.insert(*id, ArmScalarLoan { root, path, span: place.span, last_copy: None });
                     }
                 }
                 tir::Stmt::Expr(e) => confined.expr(e),
@@ -999,6 +1034,7 @@ impl ArmScalarLoans {
         if let Some(tail) = &block.tail {
             confined.expr(tail);
         }
+        confined.0.retain(|_, source| source.last_copy.is_some());
         confined
     }
 }
