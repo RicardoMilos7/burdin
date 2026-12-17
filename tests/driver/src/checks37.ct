@@ -325,8 +325,24 @@ fn check_cross(_args: &List<String>): i32 {
         ),
     ])
 
+    // A library initializer follows the target object format, not the host. An ELF .init_array section in
+    // a Mach-O object aborts LLVM. A manifest link library is not a host Rust shim, even on a cross build.
+    let library_dir = format("{}/crosslib", work_path)
+    write_text(
+        format("{}/carrot.toml", library_dir).as_str(),
+        "[package]\nname = \"crosslib\"\nversion = \"0.1.0\"\n[lib]\nkind = \"shared\"\n[link]\nlibs = [\"example\"]\n",
+    )
+    write_text(
+        format("{}/src/lib.ct", library_dir).as_str(),
+        "extern \"C\" fn answer(): i32 {{\n    42\n}}\n",
+    )
     for spec in targets.iter() {
         let (triple, kind, machine, _, _) = (spec.0.clone(), spec.1.clone(), spec.2, spec.3.clone(), spec.4.clone())
+        let library = build37(library_dir.as_str(), triple.as_str(), &List<String>.new(), &base_envs)
+        checker.check(
+            library.code == Option.Some(0),
+            format("{}: library build failed: {}", triple, err37(&library)).as_str(),
+        )
         let out_path = format("{}/hello-{}", work_path, triple)
         let _ = fs.remove_file(record.as_str())
         let built = build37(

@@ -451,7 +451,7 @@ pub(crate) fn define_library_init<'ctx>(
         b.build_call(init, &[], "").map_err(llvm_err)?;
     }
     b.build_return(None).map_err(llvm_err)?;
-    if cfg!(all(unix, not(target_os = "macos"))) {
+    if carrot_tir::target::current().os == carrot_tir::target::Os::Linux {
         // On ELF the loader runs a shared library's constructors from `.init_array` only. LLVM puts
         // `llvm.global_ctors` in `.ctors` on this target: GNU ld folds that into `.init_array`, lld does not, and a
         // shared library's `.ctors` never runs. So the initializer's address goes in `.init_array` directly, and
