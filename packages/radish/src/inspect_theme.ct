@@ -1,9 +1,10 @@
-// Explicit, development-only TOML theme hot reload for the UI inspector.
-use std.fs.metadata
-use std.io.read_to_string
+//! Explicit, development-only TOML theme hot reload for the UI inspector.
+priv use std.fs.{File, metadata}
 
 use render_style.Theme
 use toml.{Value, parse}
+
+priv const THEME_LIMIT: usize = 65536
 
 /// Errors while loading or validating a development theme. A failed reload leaves the last theme intact.
 error enum ThemeFileError : Clone, Debug {
@@ -48,7 +49,7 @@ priv fn measure(value: &Value, key: str, minimum: f64, maximum: f64): Result<f64
 /// assert_eq(theme.spacing, 10.0)
 /// ```
 fn parse_theme(source: str, base: Theme): Result<Theme, ThemeFileError> {
-    if source.len() > 65536 {
+    if source.len() > THEME_LIMIT {
         return Result.Err(ThemeFileError.TooLarge)
     }
     let entries = match parse(source) {
@@ -116,12 +117,30 @@ ThemeFile {
         if !meta.is_file() {
             return Result.Err(ThemeFileError.Read { message: String.from("expected a regular file") })
         }
-        if meta.size > 65536 {
+        if meta.size > THEME_LIMIT as u64 {
             return Result.Err(ThemeFileError.TooLarge)
         }
-        let source = match read_to_string(self.path.as_str()) {
-            Result.Ok(source) => source,
+        let mut file = match File.open(self.path.as_str()) {
+            Result.Ok(file) => file,
             Result.Err(e) => return Result.Err(ThemeFileError.Read { message: format("{}", e) }),
+        }
+        // The metadata can be stale by the time the file is opened. Bound the
+        // actual read too, allowing one extra byte to detect growth.
+        let mut bytes = List<u8>.with_capacity(meta.size as usize + 1)
+        while bytes.len() <= THEME_LIMIT {
+            let remaining = THEME_LIMIT + 1 - bytes.len()
+            match file.read(&mut bytes, remaining) {
+                Result.Ok(0) => break,
+                Result.Ok(_) => (),
+                Result.Err(e) => return Result.Err(ThemeFileError.Read { message: format("{}", e) }),
+            }
+        }
+        if bytes.len() > THEME_LIMIT {
+            return Result.Err(ThemeFileError.TooLarge)
+        }
+        let source = match String.from_utf8(bytes) {
+            Result.Ok(source) => source,
+            Result.Err(_) => return Result.Err(ThemeFileError.Read { message: String.from("expected a UTF-8 theme") }),
         }
         if self.loaded && self.last.as_str() == source.as_str() {
             return Result.Ok(false)

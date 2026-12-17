@@ -39,6 +39,25 @@ test "theme reload preserves the last valid palette and resets removed overrides
     assert_eq(watcher.current.spacing, 10.0)?
 }
 
+test "theme reload rejects oversize and malformed UTF-8 without changing the palette" {
+    let dir = tempfile.TempDir.new()?
+    let path = dir.join("theme.toml")
+    let mut watcher = inspect_theme.ThemeFile.new(path.as_str(), render_style.Theme.dark())
+    let prefix = "spacing = 10\n#"
+    let mut source = prefix.to_string()
+    source.push_str("x".repeat(65536 - prefix.len()).as_str())
+    fs.write(path.as_str(), source.as_bytes())?
+    assert(watcher.reload()?)?
+    assert_eq(watcher.current.spacing, 10.0)?
+    source.push_str("x")
+    fs.write(path.as_str(), source.as_bytes())?
+    assert(watcher.reload().is_err())?
+    let bad: [u8; 1] = [255]
+    fs.write(path.as_str(), bad[0..1])?
+    assert(watcher.reload().is_err())?
+    assert_eq(watcher.current.spacing, 10.0)?
+}
+
 priv use inspect_overlay.inspect_at
 priv use render_cpu.Software
 priv use render_list.DisplayList
