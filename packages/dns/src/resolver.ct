@@ -1,0 +1,829 @@
+// The recursive stub resolver: UDP with TCP fallback, retries, timeouts, DNS over TLS, DNS over HTTPS, the TTL
+// cache, and Happy Eyeballs ordering for connections (issue #552; spec/dns.md, DNS7-DNS13).
+
+use std.encoding.base64_url_encode
+use std.fmt.{Debug, Display, Formatter}
+use std.io.{IoError, IoErrorKind}
+use std.random.Random
+use std.sync.Mutex
+use std.time.{Duration, Instant}
+
+use http
+use tls.{ClientConfig, TlsError, TlsStream, TrustStore}
+
+use address.{IpAddr, Ipv4Addr, Ipv6Addr, happy_eyeballs_order, reverse_name}
+use cache.Cache
+use config.{ResolverConfig, ServerAddr}
+use errors.DnsError
+use message.{DnsMessage, DnsQuestion, RCode, RData, RecordType}
+use name.DnsName
+
+/// How a `Resolver` carries its queries.
+///
+/// ```carrot
+/// # use dns.Transport
+/// assert_eq(format("{}", Transport.Udp).as_str(), "Udp")
+/// assert_eq(Transport.dot("cloudflare-dns.com"), Transport.Tls { server_name: "cloudflare-dns.com".to_string(), port: 853 })
+/// ```
+enum Transport : Clone, Eq, Debug {
+    /// Plain DNS over UDP, with TCP fallback when the TC bit is set.
+    Udp,
+    /// Plain DNS over TCP from the start.
+    Tcp,
+    /// DNS over TLS (RFC 7858) to the configured nameserver host, verified against `server_name`.
+    Tls { server_name: String, port: u16 },
+    /// DNS over HTTPS (RFC 8484) at `url`, by `method`.
+    Https { url: String, method: DohMethod },
+}
+
+/// The HTTP method used for DNS over HTTPS.
+///
+/// ```carrot
+/// # use dns.DohMethod
+/// assert(DohMethod.Get != DohMethod.Post)
+/// ```
+enum DohMethod : Copy, Clone, Eq, Debug {
+    /// `GET` with the DNS message in the `dns` query parameter (base64url, no padding).
+    Get,
+    /// `POST` with the DNS message as the request body.
+    Post,
+}
+
+Transport {
+    /// DNS over TLS on port 853, checking the certificate against `server_name`.
+    ///
+    /// ```carrot
+    /// # use dns.Transport
+    /// let transport = Transport.dot("dns.example")
+    /// assert(transport == Transport.Tls { server_name: "dns.example".to_string(), port: 853 })
+    /// ```
+    fn dot(server_name: str): Transport {
+        Transport.Tls { server_name: server_name.to_string(), port: 853 }
+    }
+
+    /// DNS over HTTPS with `GET`.
+    ///
+    /// ```carrot
+    /// # use dns.{DohMethod, Transport}
+    /// let transport = Transport.doh("https://dns.example/dns-query")
+    /// assert(transport == Transport.Https { url: "https://dns.example/dns-query".to_string(), method: DohMethod.Get })
+    /// ```
+    fn doh(url: str): Transport {
+        Transport.Https { url: url.to_string(), method: DohMethod.Get }
+    }
+
+    /// DNS over HTTPS with `POST`.
+    ///
+    /// ```carrot
+    /// # use dns.{DohMethod, Transport}
+    /// let transport = Transport.doh_post("https://dns.example/dns-query")
+    /// assert(transport == Transport.Https { url: "https://dns.example/dns-query".to_string(), method: DohMethod.Post })
+    /// ```
+    fn doh_post(url: str): Transport {
+        Transport.Https { url: url.to_string(), method: DohMethod.Post }
+    }
+}
+
+Transport : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match *self {
+            Transport.Udp => f.write_str("Udp"),
+            Transport.Tcp => f.write_str("Tcp"),
+            Transport.Tls { server_name: _, port: _ } => f.write_str("Tls"),
+            Transport.Https { url: _, method: _ } => f.write_str("Https"),
+        }
+    }
+}
+
+/// A DNS resolver: a configuration, a transport, a TTL cache, and retry/timeout handling. Clone shares the cache and
+/// transaction sequence.
+///
+/// ```carrot
+/// # use dns.{Resolver, ResolverConfig, ServerAddr, Transport}
+/// let mut config = ResolverConfig.new()
+/// config.nameservers.push(ServerAddr.new("127.0.0.1", 53))
+/// let resolver = Resolver.new(config)
+/// assert_eq(resolver.transport, Transport.Udp)
+/// ```
+struct Resolver : Clone {
+    /// The nameserver addresses, search list, timeout, and attempt count.
+    config: ResolverConfig,
+    /// How queries travel: UDP, TCP, TLS, or HTTPS.
+    transport: Transport,
+    /// Whether responses are cached before being returned.
+    cache_enabled: bool,
+    priv cache: Shared<Mutex<Cache>>,
+    priv rng: Shared<Mutex<Random>>,
+    priv turn: Shared<Mutex<usize>>,
+    priv tls_config: Shared<Mutex<Option<Shared<ClientConfig>>>>,
+    priv http_client: Shared<Mutex<Option<http.Client>>>,
+}
+
+/// Maps an I/O error to `DnsError.Io`, preserving timeout wording for `DnsError.is_timeout`.
+priv fn io_error(op: str, server: str, failure: &IoError): DnsError {
+    let reason = if failure.kind() == IoErrorKind.TimedOut { "timed out".to_string() } else { failure.to_string() }
+    DnsError.Io { op: op.to_string(), server: server.to_string(), reason: reason }
+}
+
+/// Maps a TLS error to `DnsError.Tls`.
+priv fn tls_error(server: str, failure: &TlsError): DnsError {
+    let reason = if failure.is_timeout() { "timed out".to_string() } else { failure.to_string() }
+    DnsError.Tls { server: server.to_string(), reason: reason }
+}
+
+/// Maps an HTTP error to `DnsError.Http`.
+priv fn http_error(url: str, failure: &http.HttpError): DnsError {
+    let reason = if failure.is_timeout() { "timed out".to_string() } else { failure.to_string() }
+    DnsError.Http { url: url.to_string(), reason: reason }
+}
+
+/// Builds a two-byte length-prefixed DNS frame for TCP or TLS.
+priv fn framed(wire: [u8]): List<u8> {
+    let mut out = List<u8>.with_capacity(wire.len() + 2)
+    out.push((wire.len() >> 8) as u8)
+    out.push(wire.len() as u8)
+    out.extend_from_slice(wire)
+    out
+}
+
+/// Reads exactly `count` bytes from a TLS stream, appending them to `out`.
+priv fn tls_read_exact(stream: &mut TlsStream, out: &mut List<u8>, count: usize, server: str): Result<(), DnsError> {
+    let mut left = count
+    while left > 0 {
+        let got = match stream.recv(out, left) {
+            Result.Ok(n) => n,
+            Result.Err(failure) => return Result.Err(tls_error(server, &failure)),
+        }
+        if got == 0 {
+            return Result.Err(
+                DnsError.Tls { server: server.to_string(), reason: "the stream ended before the message".to_string() },
+            )
+        }
+        left = left - got
+    }
+    Result.Ok(())
+}
+
+Resolver {
+    /// A resolver with `config`, UDP transport, and a 1024-entry TTL cache.
+    ///
+    /// ```carrot
+    /// # use dns.{Resolver, ResolverConfig}
+    /// let resolver = Resolver.new(ResolverConfig.new())
+    /// assert(resolver.cache_enabled)
+    /// ```
+    fn new(config: ResolverConfig): Resolver {
+        Resolver {
+            config: config,
+            transport: Transport.Udp,
+            cache_enabled: true,
+            cache: Shared.new(Mutex.new(Cache.new(1024))),
+            rng: Shared.new(Mutex.new(Random.from_entropy())),
+            turn: Shared.new(Mutex.new(0)),
+            tls_config: Shared.new(Mutex.new(Option.None)),
+            http_client: Shared.new(Mutex.new(Option.None)),
+        }
+    }
+
+    /// A resolver with the host's configuration (`ResolverConfig.system`).
+    ///
+    /// ```carrot
+    /// # use dns.Resolver
+    /// let resolver = Resolver.system()
+    /// assert(resolver.config.nameservers.len() > 0)
+    /// ```
+    fn system(): Resolver {
+        Resolver.new(ResolverConfig.system())
+    }
+
+    /// Trusts exactly the authorities in `store` for DNS over TLS and DNS over HTTPS.
+    ///
+    /// ```carrot
+    /// # use dns.{Resolver, ResolverConfig}
+    /// # use tls.TrustStore
+    /// let mut resolver = Resolver.new(ResolverConfig.new())
+    /// resolver.trust(&TrustStore.empty()).unwrap()
+    /// ```
+    fn trust(&mut self, store: &TrustStore): Result<(), DnsError> {
+        let config = match ClientConfig.with_trust(store) {
+            Result.Ok(c) => c,
+            Result.Err(failure) => return Result.Err(tls_error("tls configuration", &failure)),
+        }
+        let mut client = http.Client.new()
+        match client.trust(store) {
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(http_error("tls configuration", &failure)),
+        }
+        self.tls_config.get().lock(|slot| { *slot = Option.Some(Shared.new(config)) })
+        self.http_client.get().lock(|slot| { *slot = Option.Some(client) })
+        Result.Ok(())
+    }
+
+    /// Turns off certificate and host name verification for DNS over TLS and DNS over HTTPS. Use it only in tests.
+    ///
+    /// ```carrot
+    /// # use dns.{Resolver, ResolverConfig}
+    /// let mut resolver = Resolver.new(ResolverConfig.new())
+    /// resolver.insecure_skip_verify().unwrap()
+    /// ```
+    fn insecure_skip_verify(&mut self): Result<(), DnsError> {
+        let mut config = match ClientConfig.new() {
+            Result.Ok(c) => c,
+            Result.Err(failure) => return Result.Err(tls_error("tls configuration", &failure)),
+        }
+        config.insecure_skip_verify()
+        let mut client = http.Client.new()
+        match client.insecure_skip_verify() {
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(http_error("tls configuration", &failure)),
+        }
+        self.tls_config.get().lock(|slot| { *slot = Option.Some(Shared.new(config)) })
+        self.http_client.get().lock(|slot| { *slot = Option.Some(client) })
+        Result.Ok(())
+    }
+
+    /// Empties the TTL cache.
+    ///
+    /// ```carrot
+    /// # use dns.{Resolver, ResolverConfig}
+    /// let resolver = Resolver.new(ResolverConfig.new())
+    /// resolver.clear_cache()
+    /// assert_eq(resolver.cache_len(), 0)
+    /// ```
+    fn clear_cache(&self) {
+        self.cache.get().lock(|c| c.clear())
+    }
+
+    /// How many responses are in the TTL cache.
+    ///
+    /// ```carrot
+    /// # use dns.{Resolver, ResolverConfig}
+    /// assert_eq(Resolver.new(ResolverConfig.new()).cache_len(), 0)
+    /// ```
+    fn cache_len(&self): usize {
+        self.cache.get().lock(|c| c.len())
+    }
+
+    priv fn next_id(&self): u16 {
+        self.rng.get().lock(|r| (r.next_u32() & 0xffff) as u16)
+    }
+
+    priv fn next_turn(&self, count: usize): usize {
+        if count == 0 {
+            return 0
+        }
+        self.turn.get().lock(|t| {
+                let start = *t % count
+                *t = (start + 1) % count
+                start
+            })
+    }
+
+    priv fn cache_get(&self, question: &DnsQuestion, now: Instant): Option<DnsMessage> {
+        self.cache.get().lock(|c| c.get(question, now))
+    }
+
+    priv fn cache_insert(&self, question: &DnsQuestion, message: &DnsMessage, now: Instant) {
+        self.cache.get().lock(|c| {
+                let _ = c.insert(question, message, now)
+            })
+    }
+
+    priv fn current_tls_config(&self): Result<Shared<ClientConfig>, DnsError> {
+        let found = self.tls_config.get().lock(|slot| (*slot).clone())
+        match found {
+            Option.Some(shared) => Result.Ok(shared),
+            Option.None => match ClientConfig.new() {
+                Result.Ok(config) => Result.Ok(Shared.new(config)),
+                Result.Err(failure) => Result.Err(tls_error("tls configuration", &failure)),
+            }
+        }
+    }
+
+    priv fn current_http_client(&self): http.Client {
+        let found = self.http_client.get().lock(|slot| (*slot).clone())
+        let mut client = match found {
+            Option.Some(c) => c,
+            Option.None => http.Client.new(),
+        }
+        client.connect_timeout = Option.Some(self.config.timeout)
+        client.read_timeout = Option.Some(self.config.timeout)
+        client
+    }
+
+    priv fn send_udp(&self, wire: &List<u8>, server: &ServerAddr): Result<DnsMessage, DnsError> {
+        let server_text = server.to_text()
+        if server.host.contains(":") {
+            return Result.Err(DnsError.Io {
+                op: "query".to_string(),
+                server: server_text,
+                reason: "IPv6 nameservers are not supported by std sockets".to_string(),
+            })
+        }
+        let target = server.socket_text()
+        let mut socket = match UdpSocket.bind("0.0.0.0:0") {
+            Result.Ok(s) => s,
+            Result.Err(failure) => return Result.Err(io_error("bind", server_text.as_str(), &failure)),
+        }
+        socket.set_read_timeout(Option.Some(self.config.timeout))
+        match socket.send_to(wire.as_slice(), target.as_str()) {
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(io_error("send", server_text.as_str(), &failure)),
+        }
+        let mut buf = List<u8>.new()
+        match socket.recv_from(&mut buf, 65535) {
+            Result.Ok((n, _from)) => {
+                if n == 0 {
+                    return Result.Err(DnsError.Wire { offset: 0, reason: "empty UDP response".to_string() })
+                }
+                DnsMessage.decode(buf.as_slice())
+            }
+            Result.Err(failure) => Result.Err(io_error("receive", server_text.as_str(), &failure)),
+        }
+    }
+
+    priv fn send_tcp(&self, wire: &List<u8>, server: &ServerAddr): Result<DnsMessage, DnsError> {
+        let server_text = server.to_text()
+        if server.host.contains(":") {
+            return Result.Err(DnsError.Io {
+                op: "connect".to_string(),
+                server: server_text,
+                reason: "IPv6 nameservers are not supported by std sockets".to_string(),
+            })
+        }
+        let target = server.socket_text()
+        let mut tcp = match TcpStream.connect_timeout(target.as_str(), self.config.timeout) {
+            Result.Ok(s) => s,
+            Result.Err(failure) => return Result.Err(io_error("connect", server_text.as_str(), &failure)),
+        }
+        tcp.set_read_timeout(Option.Some(self.config.timeout))
+        tcp.set_write_timeout(Option.Some(self.config.timeout))
+        let frame = framed(wire.as_slice())
+        match tcp.write_all(frame.as_slice()) {
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(io_error("write", server_text.as_str(), &failure)),
+        }
+        let mut header = List<u8>.new()
+        match tcp.read_exact(&mut header, 2) {
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(io_error("read", server_text.as_str(), &failure)),
+        }
+        let length = ((header[0] as usize) << 8) | (header[1] as usize)
+        if length < 12 {
+            return Result.Err(DnsError.Wire { offset: 0, reason: "TCP response shorter than a DNS header".to_string() })
+        }
+        let mut body = List<u8>.new()
+        match tcp.read_exact(&mut body, length) {
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(io_error("read", server_text.as_str(), &failure)),
+        }
+        DnsMessage.decode(body.as_slice())
+    }
+
+    priv fn send_tls(
+        &self,
+        wire: &List<u8>,
+        server: &ServerAddr,
+        server_name: str,
+        port: u16,
+    ): Result<DnsMessage, DnsError> {
+        let server_text = format("{}:{}", server.host, port)
+        if server.host.contains(":") {
+            return Result.Err(DnsError.Tls {
+                server: server_text,
+                reason: "IPv6 nameservers are not supported by std sockets".to_string(),
+            })
+        }
+        let target = format("{}:{}", server.host, port)
+        let tcp = match TcpStream.connect_timeout(target.as_str(), self.config.timeout) {
+            Result.Ok(s) => s,
+            Result.Err(failure) => return Result.Err(io_error("connect", server_text.as_str(), &failure)),
+        }
+        let config = self.current_tls_config()?
+        let mut stream = match TlsStream.connect(tcp, server_name, &*config.get()) {
+            Result.Ok(s) => s,
+            Result.Err(failure) => return Result.Err(tls_error(server_text.as_str(), &failure)),
+        }
+        stream.set_read_timeout(Option.Some(self.config.timeout))
+        stream.set_write_timeout(Option.Some(self.config.timeout))
+        let frame = framed(wire.as_slice())
+        match stream.send_all(frame.as_slice()) {
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(tls_error(server_text.as_str(), &failure)),
+        }
+        let mut header = List<u8>.new()
+        tls_read_exact(&mut stream, &mut header, 2, server_text.as_str())?
+        let length = ((header[0] as usize) << 8) | (header[1] as usize)
+        if length < 12 {
+            return Result.Err(DnsError.Wire { offset: 0, reason: "TLS response shorter than a DNS header".to_string() })
+        }
+        let mut body = List<u8>.new()
+        tls_read_exact(&mut stream, &mut body, length, server_text.as_str())?
+        DnsMessage.decode(body.as_slice())
+    }
+
+    priv fn send_https(&self, wire: &List<u8>, url: str, method: DohMethod): Result<DnsMessage, DnsError> {
+        let client = self.current_http_client()
+        let request = match method {
+            DohMethod.Get => {
+                let encoded = base64_url_encode(wire.as_slice())
+                let target = if url.contains("?") {
+                    format("{}&dns={}", url, encoded)
+                } else {
+                    format("{}?dns={}", url, encoded)
+                }
+                match http.Request.get(target.as_str()) {
+                    Result.Ok(r) => r.header("Accept", "application/dns-message"),
+                    Result.Err(failure) => return Result.Err(http_error(url, &failure)),
+                }
+            }
+            DohMethod.Post => {
+                let r = match http.Request.post(url) {
+                    Result.Ok(r) => r,
+                    Result.Err(failure) => return Result.Err(http_error(url, &failure)),
+                }
+                r
+                    .header("Accept", "application/dns-message")
+                    .header("Content-Type", "application/dns-message")
+                    .body_bytes(wire.as_slice())
+            }
+        }
+        let mut response = match client.send(&request) {
+            Result.Ok(r) => r,
+            Result.Err(failure) => return Result.Err(http_error(url, &failure)),
+        }
+        if response.status != 200 {
+            return Result.Err(DnsError.HttpStatus { url: url.to_string(), status: response.status })
+        }
+        let body = match response.bytes() {
+            Result.Ok(b) => b,
+            Result.Err(failure) => return Result.Err(http_error(url, &failure)),
+        }
+        DnsMessage.decode(body.as_slice())
+    }
+
+    priv fn check_response(&self, response: &DnsMessage, expected_id: u16): Result<(), DnsError> {
+        if !response.is_response() {
+            return Result.Err(DnsError.NotResponse)
+        }
+        if response.id != expected_id {
+            return Result.Err(DnsError.WrongId { expected: expected_id, got: response.id })
+        }
+        match response.rcode() {
+            RCode.NoError => Result.Ok(()),
+            other => Result.Err(DnsError.Rcode { code: other.to_u16(), name: other.to_text() }),
+        }
+    }
+
+    priv fn exchange(&self, query: &DnsMessage, wire: &List<u8>): Result<DnsMessage, DnsError> {
+        let attempts: u32 = if self.config.attempts == 0 { 1 as u32 } else { self.config.attempts }
+        let mut last_error: Option<DnsError> = Option.None
+        let mut last_server = String.new()
+        let mut attempt: u32 = 0
+        while attempt < attempts {
+            match self.transport {
+                Transport.Https { url: url_name, method: method } => {
+                    last_server = url_name.clone()
+                    match self.send_https(wire, url_name.as_str(), method) {
+                        Result.Ok(response) => {
+                            self.check_response(&response, query.id)?
+                            return Result.Ok(response)
+                        }
+                        Result.Err(e) => { last_error = Option.Some(e) }
+                    }
+                }
+                _ => {
+                    if self.config.nameservers.is_empty() {
+                        return Result.Err(DnsError.NoNameservers)
+                    }
+                    let count = self.config.nameservers.len()
+                    let start = if self.config.rotate { self.next_turn(count) } else { 0 }
+                    let mut offset: usize = 0
+                    while offset < count {
+                        let server = self.config.nameservers[(start + offset) % count].clone()
+                        last_server = server.to_text()
+                        let outcome: Result<DnsMessage, DnsError> = match self.transport {
+                            Transport.Udp => {
+                                if self.config.use_vc {
+                                    self.send_tcp(wire, &server)
+                                } else {
+                                    match self.send_udp(wire, &server) {
+                                        Result.Ok(response) => {
+                                            if response.is_truncated() {
+                                                match self.send_tcp(wire, &server) {
+                                                    Result.Ok(full) => Result.Ok(full),
+                                                    Result.Err(e) => Result.Err(e),
+                                                }
+                                            } else {
+                                                Result.Ok(response)
+                                            }
+                                        }
+                                        Result.Err(e) => Result.Err(e),
+                                    }
+                                }
+                            }
+                            Transport.Tcp => self.send_tcp(wire, &server),
+                            Transport.Tls { server_name: tls_name, port: tls_port } => {
+                                self.send_tls(wire, &server, tls_name.as_str(), tls_port)
+                            }
+                            Transport.Https { url: _, method: _ } => self.send_tcp(wire, &server),
+                        }
+                        match outcome {
+                            Result.Ok(response) => {
+                                match self.check_response(&response, query.id) {
+                                    Result.Ok(_) => return Result.Ok(response),
+                                    Result.Err(e) => { last_error = Option.Some(e) }
+                                }
+                            }
+                            Result.Err(e) => { last_error = Option.Some(e) }
+                        }
+                        offset = offset + 1
+                    }
+                }
+            }
+            attempt = attempt + 1
+        }
+        match last_error {
+            Option.Some(e) => {
+                if e.is_timeout() {
+                    Result.Err(DnsError.Timeout { server: last_server, attempts: attempts })
+                } else {
+                    Result.Err(e)
+                }
+            }
+            Option.None => Result.Err(DnsError.NoNameservers),
+        }
+    }
+
+    /// Sends a query for `name` and `rtype` and returns the whole response message. A cached response is returned
+    /// without touching the network; its transaction ID matches this call's query. A non-zero RCODE is an error.
+    ///
+    /// ```carrot,no_run
+    /// # use dns.{DnsMessage, DnsName, RecordType, Resolver}
+    /// let resolver = Resolver.system()
+    /// let response = resolver.query(&DnsName.parse("example.com").unwrap(), RecordType.A).unwrap()
+    /// assert(response.answers.len() > 0)
+    /// ```
+    fn query(&self, name: &DnsName, rtype: RecordType): Result<DnsMessage, DnsError> {
+        let id = self.next_id()
+        let question = DnsQuestion.new((*name).clone(), rtype)
+        if self.cache_enabled {
+            let now = Instant.now()
+            let cached = self.cache_get(&question, now)
+            match cached {
+                Option.Some(mut message) => {
+                    message.id = id
+                    return Result.Ok(message)
+                }
+                Option.None => {}
+            }
+        }
+        let request = DnsMessage.query(id, (*name).clone(), rtype)
+        let wire = request.encode()?
+        let response = self.exchange(&request, &wire)?
+        if self.cache_enabled {
+            let now = Instant.now()
+            self.cache_insert(&question, &response, now)
+        }
+        Result.Ok(response)
+    }
+
+    /// Returns the typed RDATA of every answer of type `rtype`, following CNAME chains in the response up to eight
+    /// hops. When there is no matching record the result is `NoRecords`.
+    ///
+    /// ```carrot,no_run
+    /// # use dns.{DnsName, RecordType, Resolver}
+    /// let resolver = Resolver.system()
+    /// let records = resolver.lookup(&DnsName.parse("example.com").unwrap(), RecordType.Mx).unwrap()
+    /// assert(records.len() > 0)
+    /// ```
+    fn lookup(&self, name: &DnsName, rtype: RecordType): Result<List<RData>, DnsError> {
+        let mut current = (*name).clone()
+        let mut hops: usize = 0
+        loop {
+            let response = self.query(&current, rtype)?
+            let mut found = List<RData>.new()
+            let mut cname_target: Option<DnsName> = Option.None
+            for record in response.answers.iter() {
+                let matches = if rtype == RecordType.Any { true } else { record.rtype == rtype }
+                if matches {
+                    found.push(record.data.clone())
+                } else if record.rtype == RecordType.Cname && record.name == current {
+                    match record.data {
+                        RData.Cname(target) => { cname_target = Option.Some(target.clone()) }
+                        _ => {}
+                    }
+                }
+            }
+            if !found.is_empty() {
+                return Result.Ok(found)
+            }
+            if hops >= 8 {
+                return Result.Ok(found)
+            }
+            match cname_target {
+                Option.Some(target) => {
+                    current = target
+                    hops = hops + 1
+                }
+                Option.None => { return Result.Err(DnsError.NoRecords {
+                        name: current.to_text(),
+                        rtype: rtype.to_text(),
+                    }) }
+            }
+        }
+    }
+
+    /// The IPv4 addresses of `name`.
+    ///
+    /// ```carrot,no_run
+    /// # use dns.{DnsName, Resolver}
+    /// let resolver = Resolver.system()
+    /// let addrs = resolver.lookup_a(&DnsName.parse("example.com").unwrap()).unwrap()
+    /// assert(addrs.len() > 0)
+    /// ```
+    fn lookup_a(&self, name: &DnsName): Result<List<Ipv4Addr>, DnsError> {
+        let data = self.lookup(name, RecordType.A)?
+        let mut out = List<Ipv4Addr>.new()
+        for value in data.iter() {
+            match value {
+                RData.A(addr) => out.push(addr),
+                _ => {}
+            }
+        }
+        if out.is_empty() {
+            return Result.Err(DnsError.NoRecords { name: name.to_text(), rtype: "A".to_string() })
+        }
+        Result.Ok(out)
+    }
+
+    /// The IPv6 addresses of `name`.
+    ///
+    /// ```carrot,no_run
+    /// # use dns.{DnsName, Resolver}
+    /// let resolver = Resolver.system()
+    /// let addrs = resolver.lookup_aaaa(&DnsName.parse("example.com").unwrap()).unwrap()
+    /// assert(addrs.len() > 0)
+    /// ```
+    fn lookup_aaaa(&self, name: &DnsName): Result<List<Ipv6Addr>, DnsError> {
+        let data = self.lookup(name, RecordType.Aaaa)?
+        let mut out = List<Ipv6Addr>.new()
+        for value in data.iter() {
+            match value {
+                RData.Aaaa(addr) => out.push(addr),
+                _ => {}
+            }
+        }
+        if out.is_empty() {
+            return Result.Err(DnsError.NoRecords { name: name.to_text(), rtype: "AAAA".to_string() })
+        }
+        Result.Ok(out)
+    }
+
+    /// The PTR names of `addr`, querying its `in-addr.arpa` or `ip6.arpa` reverse name.
+    ///
+    /// ```carrot,no_run
+    /// # use dns.{IpAddr, Ipv4Addr, Resolver}
+    /// let resolver = Resolver.system()
+    /// let names = resolver.lookup_ptr(&IpAddr.V4(Ipv4Addr.new(192, 0, 2, 1))).unwrap()
+    /// assert(names.len() > 0)
+    /// ```
+    fn lookup_ptr(&self, addr: &IpAddr): Result<List<DnsName>, DnsError> {
+        let name = reverse_name(addr)
+        let data = self.lookup(&name, RecordType.Ptr)?
+        let mut out = List<DnsName>.new()
+        for value in data.iter() {
+            match value {
+                RData.Ptr(target) => out.push(target.clone()),
+                _ => {}
+            }
+        }
+        if out.is_empty() {
+            return Result.Err(DnsError.NoRecords { name: name.to_text(), rtype: "PTR".to_string() })
+        }
+        Result.Ok(out)
+    }
+
+    /// The text of every TXT character string of `name`, decoded as UTF-8 with invalid bytes replaced.
+    ///
+    /// ```carrot,no_run
+    /// # use dns.{DnsName, Resolver}
+    /// let resolver = Resolver.system()
+    /// let strings = resolver.lookup_txt(&DnsName.parse("example.com").unwrap()).unwrap()
+    /// assert(strings.len() > 0)
+    /// ```
+    fn lookup_txt(&self, name: &DnsName): Result<List<String>, DnsError> {
+        let data = self.lookup(name, RecordType.Txt)?
+        let mut out = List<String>.new()
+        for value in data.iter() {
+            match value {
+                RData.Txt(chunks) => {
+                    for chunk in chunks.iter() {
+                        out.push(String.from_utf8_lossy(chunk.as_slice()))
+                    }
+                }
+                _ => {}
+            }
+        }
+        if out.is_empty() {
+            return Result.Err(DnsError.NoRecords { name: name.to_text(), rtype: "TXT".to_string() })
+        }
+        Result.Ok(out)
+    }
+
+    /// Resolves `name` to IPv4 and IPv6 addresses and returns them in Happy Eyeballs (RFC 8305) order: the two
+    /// families are interleaved starting with the family of the first address the resolver returned. When one family
+    /// has no records, the other family's addresses are returned in their order.
+    ///
+    /// ```carrot,no_run
+    /// # use dns.{DnsName, Resolver}
+    /// let resolver = Resolver.system()
+    /// let addresses = resolver.resolve(&DnsName.parse("example.com").unwrap()).unwrap()
+    /// assert(addresses.len() > 0)
+    /// ```
+    fn resolve(&self, name: &DnsName): Result<List<IpAddr>, DnsError> {
+        let mut addresses = List<IpAddr>.new()
+        let mut last_error: Option<DnsError> = Option.None
+        match self.lookup(name, RecordType.A) {
+            Result.Ok(records) => {
+                for value in records.iter() {
+                    match value {
+                        RData.A(addr) => addresses.push(IpAddr.V4(addr)),
+                        _ => {}
+                    }
+                }
+            }
+            Result.Err(e) => { last_error = Option.Some(e) }
+        }
+        match self.lookup(name, RecordType.Aaaa) {
+            Result.Ok(records) => {
+                for value in records.iter() {
+                    match value {
+                        RData.Aaaa(addr) => addresses.push(IpAddr.V6(addr)),
+                        _ => {}
+                    }
+                }
+            }
+            Result.Err(e) => {
+                if last_error.is_none() {
+                    last_error = Option.Some(e)
+                }
+            }
+        }
+        if addresses.is_empty() {
+            return match last_error {
+                Option.Some(e) => Result.Err(e),
+                Option.None => Result.Err(DnsError.NoRecords { name: name.to_text(), rtype: "A/AAAA".to_string() }),
+            }
+        }
+        Result.Ok(happy_eyeballs_order(&addresses))
+    }
+
+    /// Resolves `name` and connects a TCP stream to `port` in Happy Eyeballs order, giving each attempt at most
+    /// `timeout`. `std` sockets are IPv4-only, so IPv6 candidates are skipped; an IPv4 address is tried with
+    /// `TcpStream.connect_timeout`.
+    ///
+    /// ```carrot,no_run
+    /// # use dns.{DnsName, Resolver}
+    /// # use std.time.Duration
+    /// let resolver = Resolver.system()
+    /// let stream = resolver.connect_tcp(&DnsName.parse("example.com").unwrap(), 80, Duration.from_secs(5)).unwrap()
+    /// ```
+    fn connect_tcp(&self, name: &DnsName, port: u16, timeout: Duration): Result<TcpStream, DnsError> {
+        let addresses = self.resolve(name)?
+        let mut last_error: Option<DnsError> = Option.None
+        let mut tried_v4 = false
+        for addr in addresses.iter() {
+            match addr {
+                IpAddr.V4(v4) => {
+                    tried_v4 = true
+                    let target = format("{}:{}", v4.to_text(), port)
+                    match TcpStream.connect_timeout(target.as_str(), timeout) {
+                        Result.Ok(stream) => return Result.Ok(stream),
+                        Result.Err(failure) => { last_error = Option.Some(DnsError.Io {
+                                op: "connect".to_string(),
+                                server: target,
+                                reason: failure.kind().to_string(),
+                            }) }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !tried_v4 {
+            return Result.Err(DnsError.Io {
+                op: "connect".to_string(),
+                server: name.to_text(),
+                reason: "only IPv6 addresses are available and std sockets are IPv4-only".to_string(),
+            })
+        }
+        match last_error {
+            Option.Some(e) => Result.Err(e),
+            Option.None => Result.Err(DnsError.Io {
+                op: "connect".to_string(),
+                server: name.to_text(),
+                reason: "no address connected".to_string(),
+            }),
+        }
+    }
+}

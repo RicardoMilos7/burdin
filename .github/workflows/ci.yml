@@ -538,6 +538,10 @@ jobs:
       - name: Check the semver package
         if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_semver
+      # The `dns` official package (issue #552; spec/dns.md): wire codec, resolv.conf, cache, DoT/DoH, Happy Eyeballs.
+      - name: Check the dns package
+        if: matrix.part == 'tools-pkg-net'
+        run: target/carrot_test_driver check_dns
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
         if: matrix.part == 'tools-pkg-net'
@@ -1257,6 +1261,10 @@ jobs:
       - name: Check the semver package
         if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_semver
+      # The `dns` official package (issue #552; spec/dns.md): wire codec, resolv.conf, cache, DoT/DoH, Happy Eyeballs.
+      - name: Check the dns package
+        if: matrix.part == 'tools-pkg-net'
+        run: target/carrot_test_driver check_dns
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
         if: matrix.part == 'tools-pkg-net'
@@ -2043,6 +2051,10 @@ jobs:
       - name: Check the semver package
         if: matrix.part == 'tools-pkg-runtime'
         run: target/carrot_test_driver check_semver
+      # The `dns` official package (issue #552; spec/dns.md): wire codec, resolv.conf, cache, DoT/DoH, Happy Eyeballs.
+      - name: Check the dns package
+        if: matrix.part == 'tools-pkg-net'
+        run: target/carrot_test_driver check_dns
       # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
       - name: Check the jwt package
         if: matrix.part == 'tools-pkg-net'

@@ -862,6 +862,93 @@ fn check_semver(args: &List<String>): i32 {
     checker_finish_counted(&checker, "semver")
 }
 
+/// Official `dns` package check (issue #552; spec/dns.md): unit tests in debug and release, the fixture-driven
+/// conformance program, wire/name/config/cache/Happy Eyeballs fixtures, in-process UDP/TCP networking, and the
+/// official pin.
+fn check_dns(args: &List<String>): i32 {
+    let _ = args
+    let root = repo_root()
+    let carrot = carrot_or_exit(root.as_str())
+    let mut checker = Checker.new()
+    let envs = packages_env(root.as_str())
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "dns", &envs)
+
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let _ = fs.create_dir_all(format("{}/src", app).as_str())
+    let fixture_dir = format("{}/tests/dns", root)
+    let program = read_text(format("{}/tests/s3_dns/fixtures/src/main.ct", root).as_str())
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        app.as_str(),
+        "dns_fixture",
+        program.as_str(),
+        "dns_fixture",
+        "building the dns fixture program failed",
+        &envs,
+    )
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "dns")
+    }
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"dns\""), "carrot.lock missing `name = \"dns\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    for name in [
+        "wire.tsv",
+        "names.tsv",
+        "config.tsv",
+        "happy.tsv",
+        "cache.tsv",
+        "resolv/basic.conf",
+        "resolv/comments.conf",
+        "resolv/options.conf",
+        "resolv/empty.conf",
+    ] {
+        let path = format("{}/{}", fixture_dir, name)
+        checker.check(is_file(path.as_str()), format("tests/dns/{} is missing", name).as_str())
+    }
+    for path in [
+        format("{}/packages/dns/README.md", root),
+        format("{}/spec/dns.md", root),
+        format("{}/docs/packages/dns.md", root),
+    ] {
+        checker.check(is_file(path.as_str()), format("{} is missing", path).as_str())
+    }
+    let no_envs = List<String>.new()
+    let proc = run_bin(binary.as_str(), &List<String>.from([fixture_dir]), root.as_str(), &no_envs)
+    checker.check(
+        proc.code == Option.Some(0),
+        format(
+            "the dns fixture program failed:\n{}{}",
+            strip_cr(proc.stdout.as_str()),
+            strip_cr(proc.stderr.as_str()),
+        ).as_str(),
+    )
+    let mut fail_lines: i64 = 0
+    let mut saw_summary = false
+    for line in text_lines(proc.stdout.as_str()).iter() {
+        if line.starts_with("FAIL ") {
+            fail_lines = fail_lines + 1
+        }
+        if line.starts_with("cases=") {
+            saw_summary = true
+            checker.check(
+                line.ends_with("failures=0"),
+                format("dns fixture summary reports failures: {}", line).as_str(),
+            )
+        }
+    }
+    checker.check(fail_lines == 0, format("dns fixture reported {} failing cases", fail_lines).as_str())
+    checker.check(saw_summary, "the dns fixture program printed no cases= summary")
+    checker_finish_counted(&checker, "dns")
+}
+
 /// Check HTTP/2 built into the `http` official package (issue #549).
 fn check_http2(_args: &List<String>): i32 {
     let root = repo_root()
@@ -1232,8 +1319,7 @@ fn check_graphics(_args: &List<String>): i32 {
             format("tests/graphics/refs/{}.png is missing", name).as_str(),
         )
         checker.check(
-            is_file(format("{}/cases/{}.svg", fixture_dir, name).as_str())
-                || name == "canvas_scene",
+            is_file(format("{}/cases/{}.svg", fixture_dir, name).as_str()) || name == "canvas_scene",
             format("tests/graphics/cases/{}.svg is missing", name).as_str(),
         )
     }

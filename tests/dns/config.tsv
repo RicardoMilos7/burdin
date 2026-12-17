@@ -1,0 +1,5 @@
+# resolv.conf sample files: file, expected summary (ns/search/ndots/timeout/attempts/rotate/use_vc).
+basic.conf	ns=192.0.2.53:53,192.0.2.54:53|search=example.test,corp.example.test|ndots=1|timeout=5|attempts=2|rotate=false|use_vc=false
+comments.conf	ns=192.0.2.1:53|search=lone.example|ndots=1|timeout=5|attempts=2|rotate=false|use_vc=false
+options.conf	ns=[2001:db8::53]:53|search=|ndots=4|timeout=3|attempts=5|rotate=true|use_vc=true
+empty.conf	ns=127.0.0.1:53|search=|ndots=1|timeout=5|attempts=2|rotate=false|use_vc=false

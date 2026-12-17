@@ -1,0 +1,528 @@
+//@ run
+//> cases=53 failures=0
+
+// The fixture-driven conformance case of the `dns` package (issue #552; spec/dns.md): the wire codec, name
+// presentation, resolver configuration samples, TTL cache, Happy Eyeballs order, and in-process UDP/TCP lookup.
+
+use std.encoding.{hex_decode, hex_encode}
+use std.env
+use std.fs
+use std.net.{TcpListener, UdpSocket}
+use std.process
+use std.task
+use std.time.{Duration, Instant}
+
+use dns.{
+    Cache,
+    DnsMessage,
+    DnsName,
+    DnsQuestion,
+    DnsRecord,
+    IpAddr,
+    Ipv4Addr,
+    Ipv6Addr,
+    RData,
+    RecordClass,
+    RecordType,
+    Resolver,
+    ResolverConfig,
+    ServerAddr,
+    happy_eyeballs_order,
+    reverse_name,
+}
+
+priv struct Tally {
+    cases: i64,
+    failures: i64,
+}
+
+Tally {
+    priv fn check(&mut self, ok: bool, label: str) {
+        self.cases = self.cases + 1
+        if !ok {
+            self.failures = self.failures + 1
+            println("FAIL {}", label)
+        }
+    }
+
+    priv fn same(&mut self, label: str, got: str, want: str) {
+        self.cases = self.cases + 1
+        if got != want {
+            self.failures = self.failures + 1
+            println("FAIL {}: want={:?} got={:?}", label, want, got)
+        }
+    }
+}
+
+priv fn columns(line: str): List<String> {
+    line.split("\t").collect()
+}
+
+priv fn fixture_lines(text: str): List<String> {
+    let mut out = List<String>.new()
+    for raw in text.split("\n") {
+        let line = raw.trim_end()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        out.push(String.from(line))
+    }
+    out
+}
+
+priv fn read_fixture(dir: str, name: str): String {
+    let path = format("{}/{}", dir, name)
+    match fs.read(path.as_str()) {
+        Result.Ok(bytes) => String.from_utf8_lossy(bytes.as_slice()),
+        Result.Err(e) => panic(format("cannot read {}: {}", path, e).as_str()),
+    }
+}
+
+priv fn summarize_message(msg: &DnsMessage): String {
+    let mut out = format(
+        "id={} flags={:04x} rcode={} q={} a={} ns={} ar={}",
+        msg.id,
+        msg.flags,
+        msg.rcode().to_text(),
+        msg.questions.len(),
+        msg.answers.len(),
+        msg.authority.len(),
+        msg.additional.len(),
+    )
+    for q in msg.questions.iter() {
+        out.push_str(format("|q:{}:{}", q.name.to_text(), q.rtype.to_text()).as_str())
+    }
+    for r in msg.answers.iter() {
+        out.push_str(format("|a:{}:{}:{}", r.name.to_text(), r.rtype.to_text(), r.ttl).as_str())
+    }
+    for r in msg.authority.iter() {
+        out.push_str(format("|ns:{}:{}:{}", r.name.to_text(), r.rtype.to_text(), r.ttl).as_str())
+    }
+    for r in msg.additional.iter() {
+        out.push_str(format("|ar:{}:{}:{}", r.name.to_text(), r.rtype.to_text(), r.ttl).as_str())
+    }
+    out
+}
+
+priv fn summarize_config(config: &ResolverConfig): String {
+    let mut servers = List<String>.new()
+    for s in config.nameservers.iter() {
+        servers.push(s.to_text())
+    }
+    let mut search = List<String>.new()
+    for s in config.search.iter() {
+        search.push(s.clone())
+    }
+    format(
+        "ns={}|search={}|ndots={}|timeout={}|attempts={}|rotate={}|use_vc={}",
+        servers.join(","),
+        search.join(","),
+        config.ndots,
+        config.timeout.as_secs(),
+        config.attempts,
+        config.rotate,
+        config.use_vc,
+    )
+}
+
+priv fn parse_ip(text: str): Option<IpAddr> {
+    let trimmed = text.trim()
+    if trimmed.contains(":") {
+        match Ipv6Addr.parse(trimmed) {
+            Option.Some(a) => Option.Some(IpAddr.V6(a)),
+            Option.None => Option.None,
+        }
+    } else {
+        match Ipv4Addr.parse(trimmed) {
+            Option.Some(a) => Option.Some(IpAddr.V4(a)),
+            Option.None => Option.None,
+        }
+    }
+}
+
+priv fn parse_ip_list(text: str): Option<List<IpAddr>> {
+    let mut out = List<IpAddr>.new()
+    for piece in text.split(",") {
+        match parse_ip(piece) {
+            Option.Some(addr) => out.push(addr),
+            Option.None => return Option.None,
+        }
+    }
+    Option.Some(out)
+}
+
+priv fn ip_list_text(list: &List<IpAddr>): String {
+    let mut parts = List<String>.new()
+    for addr in list.iter() {
+        parts.push(addr.to_text())
+    }
+    parts.join(",")
+}
+
+priv fn u32_col(cols: &List<String>, index: usize): u32 {
+    if cols.len() > index {
+        u32.parse(cols[index].as_str()).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+priv fn usize_col(cols: &List<String>, index: usize): usize {
+    u32_col(cols, index) as usize
+}
+
+priv fn response_for(query: &DnsMessage, addr: Ipv4Addr, ttl: u32): DnsMessage {
+    let mut response = DnsMessage {
+        id: query.id,
+        flags: 0x8180,
+        questions: query.questions.clone(),
+        answers: List<DnsRecord>.new(),
+        authority: List<DnsRecord>.new(),
+        additional: List<DnsRecord>.new(),
+    }
+    let name = if query.questions.len() > 0 { query.questions[0].name.clone() } else { DnsName.root() }
+    response.answers.push(
+        DnsRecord {
+            name: name,
+            rtype: RecordType.A,
+            class: RecordClass.In,
+            ttl: ttl,
+            data: RData.A(addr),
+        },
+    )
+    response
+}
+
+priv fn framed(wire: [u8]): List<u8> {
+    let mut out = List<u8>.new()
+    out.push((wire.len() >> 8) as u8)
+    out.push(wire.len() as u8)
+    out.extend_from_slice(wire)
+    out
+}
+
+priv fn wire_fixtures(tally: &mut Tally, dir: str) {
+    let text = read_fixture(dir, "wire.tsv")
+    for line in fixture_lines(text.as_str()).iter() {
+        let cols = columns(line.as_str())
+        if cols.len() < 3 {
+            tally.check(false, "wire.tsv row has too few columns")
+            continue
+        }
+        let kind = cols[0].as_str()
+        let label = cols[1].as_str()
+        let bytes = match hex_decode(cols[2].as_str()) {
+            Result.Ok(b) => b,
+            Result.Err(_) => {
+                tally.check(false, format("wire:{}: bad hex", label).as_str())
+                continue
+            }
+        }
+        if kind == "invalid" {
+            tally.check(DnsMessage.decode(bytes.as_slice()).is_err(), format("wire:{}", label).as_str())
+            continue
+        }
+        let msg = match DnsMessage.decode(bytes.as_slice()) {
+            Result.Ok(m) => m,
+            Result.Err(_) => {
+                tally.check(false, format("wire:{}: decode failed", label).as_str())
+                continue
+            }
+        }
+        if kind == "known" {
+            let expected = if cols.len() > 3 { cols[3].as_str() } else { "" }
+            tally.same(format("wire:{}", label).as_str(), summarize_message(&msg).as_str(), expected)
+        } else if kind == "exact" {
+            let encoded = match msg.encode() {
+                Result.Ok(b) => b,
+                Result.Err(_) => List<u8>.new(),
+            }
+            tally.same(
+                format("wire:{}", label).as_str(),
+                hex_encode(encoded.as_slice()).as_str(),
+                cols[2].as_str(),
+            )
+        } else if kind == "roundtrip" {
+            let compressed = match msg.encode() {
+                Result.Ok(b) => b,
+                Result.Err(_) => List<u8>.new(),
+            }
+            let plain = match msg.encode_uncompressed() {
+                Result.Ok(b) => b,
+                Result.Err(_) => List<u8>.new(),
+            }
+            let ok_a = match DnsMessage.decode(compressed.as_slice()) {
+                Result.Ok(m) => m == msg,
+                Result.Err(_) => false,
+            }
+            let ok_b = match DnsMessage.decode(plain.as_slice()) {
+                Result.Ok(m) => m == msg,
+                Result.Err(_) => false,
+            }
+            tally.check(ok_a && ok_b && compressed.len() > 0, format("wire:{}", label).as_str())
+        } else {
+            tally.check(false, format("wire:{}: unknown kind {}", label, kind).as_str())
+        }
+    }
+}
+
+priv fn name_fixtures(tally: &mut Tally, dir: str) {
+    let text = read_fixture(dir, "names.tsv")
+    for line in fixture_lines(text.as_str()).iter() {
+        let cols = columns(line.as_str())
+        if cols.len() < 2 {
+            tally.check(false, "names.tsv row has too few columns")
+            continue
+        }
+        let kind = cols[0].as_str()
+        let label = cols[1].as_str()
+        let input = if cols.len() > 2 { cols[2].as_str() } else { "" }
+        if kind == "valid" {
+            let name = match DnsName.parse(input) {
+                Result.Ok(n) => n,
+                Result.Err(_) => {
+                    tally.check(false, format("name:{}: parse failed", label).as_str())
+                    continue
+                }
+            }
+            let expected = if cols.len() > 3 { cols[3].as_str() } else { "" }
+            tally.same(format("name:{}", label).as_str(), name.to_text().as_str(), expected)
+            let wire = usize_col(&cols, 4)
+            tally.check(name.wire_len() == wire, format("name:{}: wire length", label).as_str())
+        } else if kind == "invalid" {
+            tally.check(DnsName.parse(input).is_err(), format("name:{}", label).as_str())
+        } else {
+            tally.check(false, format("name:{}: unknown kind {}", label, kind).as_str())
+        }
+    }
+}
+
+priv fn config_fixtures(tally: &mut Tally, dir: str) {
+    let text = read_fixture(dir, "config.tsv")
+    for line in fixture_lines(text.as_str()).iter() {
+        let cols = columns(line.as_str())
+        if cols.len() < 2 {
+            tally.check(false, "config.tsv row has too few columns")
+            continue
+        }
+        let file = cols[0].as_str()
+        let expected = cols[1].as_str()
+        let path = format("{}/resolv/{}", dir, file)
+        let file_text = match fs.read(path.as_str()) {
+            Result.Ok(b) => String.from_utf8_lossy(b.as_slice()),
+            Result.Err(_) => {
+                tally.check(false, format("config:{}: cannot read", file).as_str())
+                continue
+            }
+        }
+        let config = ResolverConfig.parse(file_text.as_str())
+        tally.same(format("config:{}", file).as_str(), summarize_config(&config).as_str(), expected)
+    }
+}
+
+priv fn happy_fixtures(tally: &mut Tally, dir: str) {
+    let text = read_fixture(dir, "happy.tsv")
+    for line in fixture_lines(text.as_str()).iter() {
+        let cols = columns(line.as_str())
+        if cols.len() < 3 {
+            tally.check(false, "happy.tsv row has too few columns")
+            continue
+        }
+        let label = cols[0].as_str()
+        match parse_ip_list(cols[1].as_str()) {
+            Option.Some(input) => {
+                let ordered = happy_eyeballs_order(&input)
+                tally.same(
+                    format("happy:{}", label).as_str(),
+                    ip_list_text(&ordered).as_str(),
+                    cols[2].as_str(),
+                )
+            }
+            Option.None => tally.check(false, format("happy:{}: bad address list", label).as_str()),
+        }
+    }
+}
+
+priv fn cache_fixtures(tally: &mut Tally, dir: str) {
+    let text = read_fixture(dir, "cache.tsv")
+    let question = DnsQuestion.new(DnsName.parse("cache.example").unwrap(), RecordType.A)
+    for line in fixture_lines(text.as_str()).iter() {
+        let cols = columns(line.as_str())
+        if cols.len() < 7 {
+            tally.check(false, "cache.tsv row has too few columns")
+            continue
+        }
+        let label = cols[0].as_str()
+        let ttl1 = u32_col(&cols, 1)
+        let ttl2 = u32_col(&cols, 2)
+        let age = u32_col(&cols, 3)
+        let want_present = u32_col(&cols, 4) == 1
+        let want_ttl1 = u32_col(&cols, 5)
+        let want_ttl2 = u32_col(&cols, 6)
+        let mut msg = DnsMessage.query(1, question.name.clone(), RecordType.A)
+        msg.answers.push(
+            DnsRecord {
+                name: question.name.clone(),
+                rtype: RecordType.A,
+                class: RecordClass.In,
+                ttl: ttl1,
+                data: RData.A(Ipv4Addr.new(192, 0, 2, 1)),
+            },
+        )
+        msg.answers.push(
+            DnsRecord {
+                name: question.name.clone(),
+                rtype: RecordType.A,
+                class: RecordClass.In,
+                ttl: ttl2,
+                data: RData.A(Ipv4Addr.new(192, 0, 2, 2)),
+            },
+        )
+        let mut cache = Cache.new(8)
+        let t0 = Instant.from_start(Duration.zero())
+        let _ = cache.insert(&question, &msg, t0)
+        let at = Instant.from_start(Duration.from_secs(age as u64))
+        match cache.get(&question, at) {
+            Option.Some(got) => {
+                let ok =
+                    want_present
+                    && got.answers.len() == 2
+                    && got.answers[0].ttl == want_ttl1
+                    && got.answers[1].ttl == want_ttl2
+                tally.check(ok, format("cache:{}", label).as_str())
+            }
+            Option.None => tally.check(!want_present, format("cache:{}", label).as_str()),
+        }
+    }
+}
+
+priv fn network_fixtures(tally: &mut Tally) {
+    // UDP lookup, then the same lookup from the TTL cache without contacting the server again.
+    let mut udp = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let udp_port = udp.local_addr().unwrap().port()
+    let mut config = ResolverConfig.new()
+    config.nameservers.push(ServerAddr.new("127.0.0.1", udp_port))
+    config.timeout = Duration.from_millis(500)
+    config.attempts = 1
+    let udp_resolver = Resolver.new(config)
+    let udp_name = DnsName.parse("udp.example").unwrap()
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut buf = List<u8>.new()
+            let (_, from) = udp.recv_from(&mut buf, 4096).unwrap()
+            let query = DnsMessage.decode(buf.as_slice()).unwrap()
+            let response = response_for(&query, Ipv4Addr.new(192, 0, 2, 7), 60)
+            let wire = response.encode().unwrap()
+            let target = from.to_text()
+            let _ = udp.send_to(wire.as_slice(), target.as_str()).unwrap()
+        })
+        let found = match udp_resolver.lookup_a(&udp_name) {
+            Result.Ok(list) => list,
+            Result.Err(_) => List<Ipv4Addr>.new(),
+        }
+        let ok = found.len() == 1 && found[0] == Ipv4Addr.new(192, 0, 2, 7)
+        tally.check(ok, "net:udp-lookup")
+        let cached = match udp_resolver.lookup_a(&udp_name) {
+            Result.Ok(list) => list,
+            Result.Err(_) => List<Ipv4Addr>.new(),
+        }
+        tally.check(
+            udp_resolver.cache_len() == 1 && cached.len() == 1 && cached[0] == Ipv4Addr.new(192, 0, 2, 7),
+            "net:udp-cache",
+        )
+    })
+
+    // UDP response with TC set, then TCP fallback on the same port.
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let tcp_port = listener.local_addr().unwrap().port()
+    let mut mixed = UdpSocket.bind(format("127.0.0.1:{}", tcp_port).as_str()).unwrap()
+    let mut config2 = ResolverConfig.new()
+    config2.nameservers.push(ServerAddr.new("127.0.0.1", tcp_port))
+    config2.timeout = Duration.from_millis(1000)
+    config2.attempts = 1
+    let tcp_resolver = Resolver.new(config2)
+    let tcp_name = DnsName.parse("tcp.example").unwrap()
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut buf = List<u8>.new()
+            let (_, from) = mixed.recv_from(&mut buf, 4096).unwrap()
+            let query = DnsMessage.decode(buf.as_slice()).unwrap()
+            let mut truncated = DnsMessage {
+                id: query.id,
+                flags: 0x8380,
+                questions: query.questions.clone(),
+                answers: List<DnsRecord>.new(),
+                authority: List<DnsRecord>.new(),
+                additional: List<DnsRecord>.new(),
+            }
+            truncated.set_truncated(true)
+            let wire = truncated.encode().unwrap()
+            let target = from.to_text()
+            let _ = mixed.send_to(wire.as_slice(), target.as_str()).unwrap()
+
+            let (mut tcp, _) = listener.accept().unwrap()
+            let mut header = List<u8>.new()
+            tcp.read_exact(&mut header, 2).unwrap()
+            let length = ((header[0] as usize) << 8) | (header[1] as usize)
+            let mut body = List<u8>.new()
+            tcp.read_exact(&mut body, length).unwrap()
+            let query2 = DnsMessage.decode(body.as_slice()).unwrap()
+            let response = response_for(&query2, Ipv4Addr.new(198, 51, 100, 9), 90)
+            let answer = framed(response.encode().unwrap().as_slice())
+            tcp.write_all(answer.as_slice()).unwrap()
+            let _ = tcp.close()
+        })
+        let found = match tcp_resolver.lookup_a(&tcp_name) {
+            Result.Ok(list) => list,
+            Result.Err(_) => List<Ipv4Addr>.new(),
+        }
+        let ok = found.len() == 1 && found[0] == Ipv4Addr.new(198, 51, 100, 9)
+        tally.check(ok, "net:tcp-fallback")
+    })
+
+    // A silent server times out.
+    let mut silent = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let silent_port = silent.local_addr().unwrap().port()
+    let mut config3 = ResolverConfig.new()
+    config3.nameservers.push(ServerAddr.new("127.0.0.1", silent_port))
+    config3.timeout = Duration.from_millis(40)
+    config3.attempts = 1
+    let silent_resolver = Resolver.new(config3)
+    let silent_name = DnsName.parse("silent.example").unwrap()
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut buf = List<u8>.new()
+            let _ = silent.recv_from(&mut buf, 4096)
+        })
+        let timed_out = match silent_resolver.lookup_a(&silent_name) {
+            Result.Ok(_) => false,
+            Result.Err(e) => e.is_timeout(),
+        }
+        tally.check(timed_out, "net:timeout")
+    })
+}
+
+fn main() {
+    let argv = env.args()
+    let dir = if argv.len() >= 2 {
+        argv[1].clone()
+    } else {
+        match env.get("CARROT_TESTS_DIR") {
+            Option.Some(base) => format("{}/dns", base),
+            Option.None => panic("usage: dns_conformance <fixtures-dir>"),
+        }
+    }
+    let mut tally = Tally { cases: 0, failures: 0 }
+    wire_fixtures(&mut tally, dir.as_str())
+    name_fixtures(&mut tally, dir.as_str())
+    config_fixtures(&mut tally, dir.as_str())
+    happy_fixtures(&mut tally, dir.as_str())
+    cache_fixtures(&mut tally, dir.as_str())
+    let v4 = IpAddr.V4(Ipv4Addr.new(192, 0, 2, 1))
+    tally.same("reverse:v4", reverse_name(&v4).to_text().as_str(), "1.2.0.192.in-addr.arpa")
+    network_fixtures(&mut tally)
+    println("cases={} failures={}", tally.cases, tally.failures)
+    if tally.failures > 0 {
+        process.exit(1)
+    }
+}

@@ -1,0 +1,1282 @@
+// DNS wire-format messages, names with compression, record types, and RDATA for the record types in scope
+// (issue #552; spec/dns.md, DNS1-DNS6).
+
+use std.fmt.{Debug, Display, Formatter}
+
+use address.{Ipv4Addr, Ipv6Addr}
+use errors.DnsError
+use name.DnsName
+
+/// A DNS record type (RFC 1035 and later assignments).
+///
+/// ```carrot
+/// # use dns.RecordType
+/// assert_eq(RecordType.A.to_u16(), 1)
+/// assert_eq(RecordType.from_u16(28), RecordType.Aaaa)
+/// assert_eq(RecordType.from_u16(999).to_u16(), 999)
+/// ```
+enum RecordType : Copy, Clone, Eq, Hash, Debug {
+    /// IPv4 address (type 1).
+    A,
+    /// Authoritative name server (type 2).
+    Ns,
+    /// Canonical name (type 5).
+    Cname,
+    /// Start of authority (type 6).
+    Soa,
+    /// Pointer record (type 12).
+    Ptr,
+    /// Mail exchange (type 15).
+    Mx,
+    /// Text records (type 16).
+    Txt,
+    /// IPv6 address (type 28).
+    Aaaa,
+    /// Service locator (type 33).
+    Srv,
+    /// Certification Authority Authorization (type 257).
+    Caa,
+    /// Service binding (type 64).
+    Svcb,
+    /// HTTPS service binding (type 65).
+    Https,
+    /// EDNS pseudo-record (type 41).
+    Opt,
+    /// A query for any type (type 255).
+    Any,
+    /// A type this package does not interpret; its number is kept on the wire.
+    Unknown(u16),
+}
+
+RecordType {
+    /// The numeric type code.
+    ///
+    /// ```carrot
+    /// # use dns.RecordType
+    /// assert_eq(RecordType.Mx.to_u16(), 15)
+    /// assert_eq(RecordType.Caa.to_u16(), 257)
+    /// ```
+    fn to_u16(self): u16 {
+        match self {
+            RecordType.A => 1,
+            RecordType.Ns => 2,
+            RecordType.Cname => 5,
+            RecordType.Soa => 6,
+            RecordType.Ptr => 12,
+            RecordType.Mx => 15,
+            RecordType.Txt => 16,
+            RecordType.Aaaa => 28,
+            RecordType.Srv => 33,
+            RecordType.Opt => 41,
+            RecordType.Svcb => 64,
+            RecordType.Https => 65,
+            RecordType.Any => 255,
+            RecordType.Caa => 257,
+            RecordType.Unknown(n) => n,
+        }
+    }
+
+    /// The record type for a numeric code.
+    ///
+    /// ```carrot
+    /// # use dns.RecordType
+    /// assert_eq(RecordType.from_u16(16), RecordType.Txt)
+    /// assert_eq(RecordType.from_u16(65000), RecordType.Unknown(65000))
+    /// ```
+    fn from_u16(value: u16): RecordType {
+        match value {
+            1 => RecordType.A,
+            2 => RecordType.Ns,
+            5 => RecordType.Cname,
+            6 => RecordType.Soa,
+            12 => RecordType.Ptr,
+            15 => RecordType.Mx,
+            16 => RecordType.Txt,
+            28 => RecordType.Aaaa,
+            33 => RecordType.Srv,
+            41 => RecordType.Opt,
+            64 => RecordType.Svcb,
+            65 => RecordType.Https,
+            255 => RecordType.Any,
+            257 => RecordType.Caa,
+            other => RecordType.Unknown(other),
+        }
+    }
+
+    /// The mnemonic text, such as `A` or `HTTPS`; an unknown type is `TYPE<n>`.
+    ///
+    /// ```carrot
+    /// # use dns.RecordType
+    /// assert_eq(RecordType.Soa.to_text().as_str(), "SOA")
+    /// assert_eq(RecordType.Unknown(65000).to_text().as_str(), "TYPE65000")
+    /// ```
+    fn to_text(self): String {
+        match self {
+            RecordType.A => "A".to_string(),
+            RecordType.Ns => "NS".to_string(),
+            RecordType.Cname => "CNAME".to_string(),
+            RecordType.Soa => "SOA".to_string(),
+            RecordType.Ptr => "PTR".to_string(),
+            RecordType.Mx => "MX".to_string(),
+            RecordType.Txt => "TXT".to_string(),
+            RecordType.Aaaa => "AAAA".to_string(),
+            RecordType.Srv => "SRV".to_string(),
+            RecordType.Caa => "CAA".to_string(),
+            RecordType.Svcb => "SVCB".to_string(),
+            RecordType.Https => "HTTPS".to_string(),
+            RecordType.Opt => "OPT".to_string(),
+            RecordType.Any => "ANY".to_string(),
+            RecordType.Unknown(n) => format("TYPE{}", n),
+        }
+    }
+}
+
+RecordType : Display {
+    fn fmt(self, f: &mut Formatter) {
+        f.pad_plain(self.to_text().as_str())
+    }
+}
+
+/// The class of a DNS question or record.
+///
+/// ```carrot
+/// # use dns.RecordClass
+/// assert_eq(RecordClass.In.to_u16(), 1)
+/// assert_eq(RecordClass.from_u16(1), RecordClass.In)
+/// ```
+enum RecordClass : Copy, Clone, Eq, Hash, Debug {
+    /// Internet (class 1).
+    In,
+    /// CSNET (class 2).
+    Cs,
+    /// CHAOS (class 3).
+    Ch,
+    /// Hesiod (class 4).
+    Hs,
+    /// No class (class 254).
+    None,
+    /// Any class (class 255).
+    Any,
+    /// A class this package does not interpret.
+    Unknown(u16),
+}
+
+RecordClass {
+    /// The numeric class code.
+    ///
+    /// ```carrot
+    /// # use dns.RecordClass
+    /// assert_eq(RecordClass.Ch.to_u16(), 3)
+    /// ```
+    fn to_u16(self): u16 {
+        match self {
+            RecordClass.In => 1,
+            RecordClass.Cs => 2,
+            RecordClass.Ch => 3,
+            RecordClass.Hs => 4,
+            RecordClass.None => 254,
+            RecordClass.Any => 255,
+            RecordClass.Unknown(n) => n,
+        }
+    }
+
+    /// The class for a numeric code.
+    ///
+    /// ```carrot
+    /// # use dns.RecordClass
+    /// assert_eq(RecordClass.from_u16(1), RecordClass.In)
+    /// assert_eq(RecordClass.from_u16(99), RecordClass.Unknown(99))
+    /// ```
+    fn from_u16(value: u16): RecordClass {
+        match value {
+            1 => RecordClass.In,
+            2 => RecordClass.Cs,
+            3 => RecordClass.Ch,
+            4 => RecordClass.Hs,
+            254 => RecordClass.None,
+            255 => RecordClass.Any,
+            other => RecordClass.Unknown(other),
+        }
+    }
+
+    /// The mnemonic text, such as `IN`.
+    ///
+    /// ```carrot
+    /// # use dns.RecordClass
+    /// assert_eq(RecordClass.In.to_text().as_str(), "IN")
+    /// ```
+    fn to_text(self): String {
+        match self {
+            RecordClass.In => "IN".to_string(),
+            RecordClass.Cs => "CS".to_string(),
+            RecordClass.Ch => "CH".to_string(),
+            RecordClass.Hs => "HS".to_string(),
+            RecordClass.None => "NONE".to_string(),
+            RecordClass.Any => "ANY".to_string(),
+            RecordClass.Unknown(n) => format("CLASS{}", n),
+        }
+    }
+}
+
+/// A DNS response code (RCODE).
+///
+/// ```carrot
+/// # use dns.RCode
+/// assert_eq(RCode.NameError.to_u16(), 3)
+/// assert_eq(RCode.from_u16(2), RCode.ServerFailure)
+/// ```
+enum RCode : Copy, Clone, Eq, Hash, Debug {
+    /// No error (0).
+    NoError,
+    /// The query was malformed (1).
+    FormatError,
+    /// The server failed (2).
+    ServerFailure,
+    /// The name does not exist (3).
+    NameError,
+    /// The server does not implement the query (4).
+    NotImplemented,
+    /// The server refused the query (5).
+    Refused,
+    /// Any other code, kept as its numeric value.
+    Unknown(u16),
+}
+
+RCode {
+    /// The numeric RCODE.
+    ///
+    /// ```carrot
+    /// # use dns.RCode
+    /// assert_eq(RCode.Refused.to_u16(), 5)
+    /// ```
+    fn to_u16(self): u16 {
+        match self {
+            RCode.NoError => 0,
+            RCode.FormatError => 1,
+            RCode.ServerFailure => 2,
+            RCode.NameError => 3,
+            RCode.NotImplemented => 4,
+            RCode.Refused => 5,
+            RCode.Unknown(n) => n,
+        }
+    }
+
+    /// The RCODE for a numeric value.
+    ///
+    /// ```carrot
+    /// # use dns.RCode
+    /// assert_eq(RCode.from_u16(3), RCode.NameError)
+    /// ```
+    fn from_u16(value: u16): RCode {
+        match value {
+            0 => RCode.NoError,
+            1 => RCode.FormatError,
+            2 => RCode.ServerFailure,
+            3 => RCode.NameError,
+            4 => RCode.NotImplemented,
+            5 => RCode.Refused,
+            other => RCode.Unknown(other),
+        }
+    }
+
+    /// The mnemonic text, such as `NXDOMAIN`; an unknown code is `RCODE<n>`.
+    ///
+    /// ```carrot
+    /// # use dns.RCode
+    /// assert_eq(RCode.NameError.to_text().as_str(), "NXDOMAIN")
+    /// ```
+    fn to_text(self): String {
+        match self {
+            RCode.NoError => "NOERROR".to_string(),
+            RCode.FormatError => "FORMERR".to_string(),
+            RCode.ServerFailure => "SERVFAIL".to_string(),
+            RCode.NameError => "NXDOMAIN".to_string(),
+            RCode.NotImplemented => "NOTIMP".to_string(),
+            RCode.Refused => "REFUSED".to_string(),
+            RCode.Unknown(n) => format("RCODE{}", n),
+        }
+    }
+}
+
+/// One key/value pair of a SVCB or HTTPS record (RFC 9460): `key` is the SvcParamKey and `value` its raw bytes.
+///
+/// ```carrot
+/// # use dns.SvcParam
+/// let param = SvcParam { key: 1, value: List.from([104, 50]) }
+/// assert_eq(param.key, 1)
+/// ```
+struct SvcParam : Clone, Eq, Debug {
+    /// The numeric SvcParamKey.
+    key: u16,
+    /// The parameter value bytes.
+    value: List<u8>,
+}
+
+/// The RDATA of an SVCB or HTTPS record (RFC 9460).
+///
+/// ```carrot
+/// # use dns.{DnsName, SvcParam, SvcbRecord}
+/// let record = SvcbRecord { priority: 1, target: DnsName.root(), params: List<SvcParam>.new() }
+/// assert_eq(record.priority, 1)
+/// ```
+struct SvcbRecord : Clone, Eq, Debug {
+    /// The priority; 0 means AliasMode.
+    priority: u16,
+    /// The target name.
+    target: DnsName,
+    /// The service parameters, in wire order.
+    params: List<SvcParam>,
+}
+
+/// The data of a DNS record, typed by record kind. Unrecognized types keep their raw RDATA.
+///
+/// ```carrot
+/// # use dns.{Ipv4Addr, RData}
+/// let data = RData.A(Ipv4Addr.new(192, 0, 2, 1))
+/// assert(format("{:?}", data).contains("192"))
+/// ```
+enum RData : Clone, Eq, Debug {
+    /// An A record's IPv4 address.
+    A(Ipv4Addr),
+    /// An AAAA record's IPv6 address.
+    Aaaa(Ipv6Addr),
+    /// An NS record's name server.
+    Ns(DnsName),
+    /// A CNAME record's canonical name.
+    Cname(DnsName),
+    /// A PTR record's pointer name.
+    Ptr(DnsName),
+    /// An MX record's preference and exchange.
+    Mx { preference: u16, exchange: DnsName },
+    /// A TXT record's character strings, each as bytes (each at most 255 bytes on the wire).
+    Txt(List<List<u8>>),
+    /// An SRV record's priority, weight, port, and target.
+    Srv { priority: u16, weight: u16, port: u16, target: DnsName },
+    /// An SOA record's primary name server, responsible mailbox, and timers.
+    Soa {
+        mname: DnsName,
+        rname: DnsName,
+        serial: u32,
+        refresh: u32,
+        retry: u32,
+        expire: u32,
+        minimum: u32,
+    },
+    /// A CAA record's flags, tag, and value.
+    Caa { flags: u8, tag: String, value: String },
+    /// An SVCB record.
+    Svcb(SvcbRecord),
+    /// An HTTPS record.
+    Https(SvcbRecord),
+    /// The raw RDATA of a type this package does not interpret.
+    Unknown(List<u8>),
+}
+
+/// A DNS question: a name, a record type, and a class.
+///
+/// ```carrot
+/// # use dns.{DnsName, DnsQuestion, RecordType}
+/// let q = DnsQuestion.new(DnsName.parse("example.com").unwrap(), RecordType.A)
+/// assert_eq(q.class.to_u16(), 1)
+/// ```
+struct DnsQuestion : Clone, Eq, Debug {
+    /// The queried name.
+    name: DnsName,
+    /// The queried record type.
+    rtype: RecordType,
+    /// The queried class.
+    class: RecordClass,
+}
+
+DnsQuestion {
+    /// An Internet-class question.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsName, DnsQuestion, RecordType}
+    /// let q = DnsQuestion.new(DnsName.parse("example.com").unwrap(), RecordType.Aaaa)
+    /// assert_eq(q.rtype, RecordType.Aaaa)
+    /// ```
+    fn new(name: DnsName, rtype: RecordType): DnsQuestion {
+        DnsQuestion { name: name, rtype: rtype, class: RecordClass.In }
+    }
+}
+
+/// One resource record.
+///
+/// ```carrot
+/// # use dns.{DnsName, DnsRecord, RData, RecordClass, RecordType, Ipv4Addr}
+/// let r = DnsRecord {
+///     name: DnsName.parse("example.com").unwrap(),
+///     rtype: RecordType.A,
+///     class: RecordClass.In,
+///     ttl: 300,
+///     data: RData.A(Ipv4Addr.new(192, 0, 2, 1)),
+/// }
+/// assert_eq(r.ttl, 300)
+/// ```
+struct DnsRecord : Clone, Eq, Debug {
+    /// The owner name.
+    name: DnsName,
+    /// The record type.
+    rtype: RecordType,
+    /// The record class.
+    class: RecordClass,
+    /// The time to live in seconds.
+    ttl: u32,
+    /// The typed RDATA.
+    data: RData,
+}
+
+/// A complete DNS message: header flags and the four sections.
+///
+/// ```carrot
+/// # use dns.{DnsMessage, DnsName, RecordType}
+/// let msg = DnsMessage.query(0x1234, DnsName.parse("example.com").unwrap(), RecordType.A)
+/// assert_eq(msg.id, 0x1234)
+/// assert(msg.recursion_desired())
+/// let bytes = msg.encode().unwrap()
+/// assert_eq(DnsMessage.decode(bytes.as_slice()).unwrap(), msg)
+/// ```
+struct DnsMessage : Clone, Eq, Debug {
+    /// The transaction ID.
+    id: u16,
+    /// The raw 16-bit flags word.
+    flags: u16,
+    /// The questions.
+    questions: List<DnsQuestion>,
+    /// The answer records.
+    answers: List<DnsRecord>,
+    /// The authority records.
+    authority: List<DnsRecord>,
+    /// The additional records.
+    additional: List<DnsRecord>,
+}
+
+// ----- wire helpers ---------------------------------------------------------------------------------------------
+
+/// Appends a big-endian `u16`.
+priv fn push_u16(out: &mut List<u8>, value: u16) {
+    out.push((value >> 8) as u8)
+    out.push(value as u8)
+}
+
+/// Appends a big-endian `u32`.
+priv fn push_u32(out: &mut List<u8>, value: u32) {
+    out.push((value >> 24) as u8)
+    out.push((value >> 16) as u8)
+    out.push((value >> 8) as u8)
+    out.push(value as u8)
+}
+
+/// Rewrites a `u16` already written at `at`.
+priv fn patch_u16(out: &mut List<u8>, at: usize, value: u16) {
+    out[at] = (value >> 8) as u8
+    out[at + 1] = value as u8
+}
+
+/// Reads a big-endian `u16` at `at`.
+priv fn read_u16(data: [u8], at: usize): u16 {
+    ((data[at] as u16) << 8) | (data[at + 1] as u16)
+}
+
+/// Reads a big-endian `u32` at `at`.
+priv fn read_u32(data: [u8], at: usize): u32 {
+    ((data[at] as u32) << 24) | ((data[at + 1] as u32) << 16) | ((data[at + 2] as u32) << 8) | (data[at + 3] as u32)
+}
+
+/// The exact case-preserving key of labels `from..` used by the compression table.
+priv fn suffix_key(labels: &List<List<u8>>, from: usize): String {
+    let mut key = String.new()
+    let mut i = from
+    while i < labels.len() {
+        let label = labels[i].as_slice()
+        key.push_str(format("{}:", label.len()).as_str())
+        let mut j: usize = 0
+        while j < label.len() {
+            key.push_str(format("{:02x}", label[j]).as_str())
+            j = j + 1
+        }
+        key.push('|')
+        i = i + 1
+    }
+    key.push('.')
+    key
+}
+
+priv struct Encoder {
+    out: List<u8>,
+    compress: bool,
+    offsets: Map<String, usize>,
+}
+
+priv fn found_offset(offsets: &Map<String, usize>, key: &String): i64 {
+    match offsets.get(key) {
+        Option.Some(offset) => *offset as i64,
+        Option.None => -1,
+    }
+}
+
+/// Appends `name` to `enc.out`, using compression pointers when allowed and available.
+priv fn encode_name(enc: &mut Encoder, name: &DnsName, allow_compression: bool): Result<(), DnsError> {
+    let labels = name.raw_labels()
+    if labels.is_empty() {
+        enc.out.push(0)
+        return Result.Ok(())
+    }
+    let mut i: usize = 0
+    while i < labels.len() {
+        if enc.compress && allow_compression {
+            let key = suffix_key(labels, i)
+            let found = found_offset(&enc.offsets, &key)
+            if found >= 0 && found <= 0x3fff {
+                push_u16(&mut enc.out, 0xc000 | (found as u16))
+                return Result.Ok(())
+            }
+            if enc.out.len() <= 0x3fff {
+                enc.offsets.insert(key, enc.out.len())
+            }
+        }
+        let label = labels[i].as_slice()
+        if label.len() == 0 || label.len() > 63 {
+            return Result.Err(DnsError.Name("a wire label must be 1 to 63 bytes".to_string()))
+        }
+        enc.out.push(label.len() as u8)
+        enc.out.extend_from_slice(label)
+        i = i + 1
+    }
+    enc.out.push(0)
+    Result.Ok(())
+}
+
+/// Decodes a possibly-compressed name at `start` in `data`, returning the name and the offset just past it in the
+/// original byte path (not the jump target).
+priv fn decode_name(data: [u8], start: usize): Result<(DnsName, usize), DnsError> {
+    let mut labels = List<List<u8>>.new()
+    let mut pos = start
+    let mut next = start
+    let mut jumped = false
+    let mut jumps: usize = 0
+    let mut wire_len: usize = 1
+    loop {
+        if pos >= data.len() {
+            return Result.Err(
+                DnsError.Wire { offset: pos, reason: "name runs past the end of the message".to_string() },
+            )
+        }
+        let len = data[pos]
+        if (len & 0xc0) == 0xc0 {
+            if pos + 1 >= data.len() {
+                return Result.Err(DnsError.Wire {
+                    offset: pos,
+                    reason: "truncated compression pointer".to_string(),
+                })
+            }
+            let offset = (((len & 0x3f) as usize) << 8) | (data[pos + 1] as usize)
+            if !jumped {
+                next = pos + 2
+                jumped = true
+            }
+            jumps = jumps + 1
+            if jumps > 128 {
+                return Result.Err(DnsError.Wire {
+                    offset: pos,
+                    reason: "compression pointer loop".to_string(),
+                })
+            }
+            if offset >= data.len() {
+                return Result.Err(DnsError.Wire {
+                    offset: pos,
+                    reason: "compression pointer points past the end of the message".to_string(),
+                })
+            }
+            pos = offset
+            continue
+        }
+        if (len & 0xc0) != 0 {
+            return Result.Err(DnsError.Wire {
+                offset: pos,
+                reason: "unsupported extended label type".to_string(),
+            })
+        }
+        pos = pos + 1
+        if len == 0 {
+            break
+        }
+        let count = len as usize
+        if count > 63 {
+            return Result.Err(DnsError.Wire { offset: pos - 1, reason: "label is longer than 63 bytes".to_string() })
+        }
+        if pos + count > data.len() {
+            return Result.Err(DnsError.Wire {
+                offset: pos,
+                reason: "label runs past the end of the message".to_string(),
+            })
+        }
+        wire_len = wire_len + count + 1
+        if wire_len > 255 {
+            return Result.Err(DnsError.Wire {
+                offset: start,
+                reason: "decoded name is longer than 255 bytes".to_string(),
+            })
+        }
+        let mut label = List<u8>.new()
+        let mut j: usize = 0
+        while j < count {
+            label.push(data[pos + j])
+            j = j + 1
+        }
+        labels.push(label)
+        pos = pos + count
+    }
+    if !jumped {
+        next = pos
+    }
+    Result.Ok((DnsName.from_raw(labels), next))
+}
+
+/// Encodes the RDATA of one record, with names compressed according to the record type's rules.
+priv fn encode_rdata(enc: &mut Encoder, data: &RData): Result<(), DnsError> {
+    match *data {
+        RData.A(a) => {
+            let (x, y, z, w) = a.octets()
+            enc.out.push(x)
+            enc.out.push(y)
+            enc.out.push(z)
+            enc.out.push(w)
+        }
+        RData.Aaaa(a) => {
+            let bytes = a.octets()
+            let mut i: usize = 0
+            while i < 16 {
+                enc.out.push(bytes[i])
+                i = i + 1
+            }
+        }
+        RData.Ns(name) => encode_name(enc, &name, true)?,
+        RData.Cname(name) => encode_name(enc, &name, true)?,
+        RData.Ptr(name) => encode_name(enc, &name, true)?,
+        RData.Mx { preference, exchange } => {
+            push_u16(&mut enc.out, preference)
+            encode_name(enc, &exchange, true)?
+        }
+        RData.Txt(chunks) => {
+            for chunk in chunks.iter() {
+                if chunk.len() > 255 {
+                    return Result.Err(DnsError.TooLarge { size: chunk.len() })
+                }
+                enc.out.push(chunk.len() as u8)
+                enc.out.extend_from_slice(chunk.as_slice())
+            }
+        }
+        RData.Srv { priority, weight, port, target } => {
+            push_u16(&mut enc.out, priority)
+            push_u16(&mut enc.out, weight)
+            push_u16(&mut enc.out, port)
+            encode_name(enc, &target, false)?
+        }
+        RData.Soa { mname, rname, serial, refresh, retry, expire, minimum } => {
+            encode_name(enc, &mname, true)?
+            encode_name(enc, &rname, true)?
+            push_u32(&mut enc.out, serial)
+            push_u32(&mut enc.out, refresh)
+            push_u32(&mut enc.out, retry)
+            push_u32(&mut enc.out, expire)
+            push_u32(&mut enc.out, minimum)
+        }
+        RData.Caa { flags, tag, value } => {
+            let tag_bytes = tag.as_bytes()
+            if tag_bytes.len() == 0 || tag_bytes.len() > 255 {
+                return Result.Err(DnsError.Wire {
+                    offset: 0,
+                    reason: "CAA tag must be 1 to 255 bytes".to_string(),
+                })
+            }
+            enc.out.push(flags)
+            enc.out.push(tag_bytes.len() as u8)
+            enc.out.extend_from_slice(tag_bytes)
+            enc.out.extend_from_slice(value.as_bytes())
+        }
+        RData.Svcb(record) => encode_svcb(enc, &record)?,
+        RData.Https(record) => encode_svcb(enc, &record)?,
+        RData.Unknown(bytes) => enc.out.extend_from_slice(bytes.as_slice()),
+    }
+    Result.Ok(())
+}
+
+priv fn encode_svcb(enc: &mut Encoder, record: &SvcbRecord): Result<(), DnsError> {
+    push_u16(&mut enc.out, record.priority)
+    encode_name(enc, &record.target, false)?
+    for param in record.params.iter() {
+        if param.value.len() > 65535 {
+            return Result.Err(DnsError.TooLarge { size: param.value.len() })
+        }
+        push_u16(&mut enc.out, param.key)
+        push_u16(&mut enc.out, param.value.len() as u16)
+        enc.out.extend_from_slice(param.value.as_slice())
+    }
+    Result.Ok(())
+}
+
+priv fn encode_record(enc: &mut Encoder, record: &DnsRecord): Result<(), DnsError> {
+    encode_name(enc, &record.name, true)?
+    push_u16(&mut enc.out, record.rtype.to_u16())
+    push_u16(&mut enc.out, record.class.to_u16())
+    push_u32(&mut enc.out, record.ttl)
+    let length_at = enc.out.len()
+    push_u16(&mut enc.out, 0)
+    encode_rdata(enc, &record.data)?
+    let length = enc.out.len() - length_at - 2
+    if length > 65535 {
+        return Result.Err(DnsError.TooLarge { size: length })
+    }
+    patch_u16(&mut enc.out, length_at, length as u16)
+    Result.Ok(())
+}
+
+priv fn encode_message(message: &DnsMessage, compress: bool): Result<List<u8>, DnsError> {
+    if message.questions.len() > 65535
+        || message.answers.len() > 65535
+        || message.authority.len() > 65535
+        || message.additional.len() > 65535 {
+        return Result.Err(DnsError.TooLarge { size: 65536 })
+    }
+    let mut enc = Encoder {
+        out: List<u8>.with_capacity(64),
+        compress: compress,
+        offsets: Map<String, usize>.new(),
+    }
+    push_u16(&mut enc.out, message.id)
+    push_u16(&mut enc.out, message.flags)
+    push_u16(&mut enc.out, message.questions.len() as u16)
+    push_u16(&mut enc.out, message.answers.len() as u16)
+    push_u16(&mut enc.out, message.authority.len() as u16)
+    push_u16(&mut enc.out, message.additional.len() as u16)
+    for q in message.questions.iter() {
+        encode_name(&mut enc, &q.name, true)?
+        push_u16(&mut enc.out, q.rtype.to_u16())
+        push_u16(&mut enc.out, q.class.to_u16())
+    }
+    for r in message.answers.iter() {
+        encode_record(&mut enc, &r)?
+    }
+    for r in message.authority.iter() {
+        encode_record(&mut enc, &r)?
+    }
+    for r in message.additional.iter() {
+        encode_record(&mut enc, &r)?
+    }
+    if enc.out.len() > 65535 {
+        return Result.Err(DnsError.TooLarge { size: enc.out.len() })
+    }
+    Result.Ok(enc.out)
+}
+
+/// Decodes the RDATA that occupies `data[start..end]` of the full message `data`.
+priv fn decode_rdata(
+    rtype: RecordType,
+    data: [u8],
+    start: usize,
+    end: usize,
+): Result<RData, DnsError> {
+    let length = end - start
+    match rtype {
+        RecordType.A => {
+            if length != 4 {
+                return Result.Err(DnsError.Wire { offset: start, reason: "A RDATA must be 4 bytes".to_string() })
+            }
+            Result.Ok(RData.A(Ipv4Addr.new(data[start], data[start + 1], data[start + 2], data[start + 3])))
+        }
+        RecordType.Aaaa => {
+            if length != 16 {
+                return Result.Err(DnsError.Wire { offset: start, reason: "AAAA RDATA must be 16 bytes".to_string() })
+            }
+            let mut bytes: [u8; 16] = [0; 16]
+            let mut i: usize = 0
+            while i < 16 {
+                bytes[i] = data[start + i]
+                i = i + 1
+            }
+            Result.Ok(RData.Aaaa(Ipv6Addr.new(bytes)))
+        }
+        RecordType.Ns => {
+            let (name, next) = decode_name(data, start)?
+            if next != end {
+                return Result.Err(DnsError.Wire { offset: next, reason: "trailing bytes after NS name".to_string() })
+            }
+            Result.Ok(RData.Ns(name))
+        }
+        RecordType.Cname => {
+            let (name, next) = decode_name(data, start)?
+            if next != end {
+                return Result.Err(DnsError.Wire {
+                    offset: next,
+                    reason: "trailing bytes after CNAME name".to_string(),
+                })
+            }
+            Result.Ok(RData.Cname(name))
+        }
+        RecordType.Ptr => {
+            let (name, next) = decode_name(data, start)?
+            if next != end {
+                return Result.Err(DnsError.Wire { offset: next, reason: "trailing bytes after PTR name".to_string() })
+            }
+            Result.Ok(RData.Ptr(name))
+        }
+        RecordType.Mx => {
+            if length < 3 {
+                return Result.Err(DnsError.Wire { offset: start, reason: "MX RDATA is too short".to_string() })
+            }
+            let preference = read_u16(data, start)
+            let (exchange, next) = decode_name(data, start + 2)?
+            if next != end {
+                return Result.Err(DnsError.Wire {
+                    offset: next,
+                    reason: "trailing bytes after MX exchange".to_string(),
+                })
+            }
+            Result.Ok(RData.Mx { preference: preference, exchange: exchange })
+        }
+        RecordType.Txt => {
+            let mut chunks = List<List<u8>>.new()
+            let mut pos = start
+            while pos < end {
+                let n = data[pos] as usize
+                pos = pos + 1
+                if pos + n > end {
+                    return Result.Err(DnsError.Wire {
+                        offset: pos - 1,
+                        reason: "TXT character string runs past the record".to_string(),
+                    })
+                }
+                let mut chunk = List<u8>.new()
+                let mut i: usize = 0
+                while i < n {
+                    chunk.push(data[pos + i])
+                    i = i + 1
+                }
+                chunks.push(chunk)
+                pos = pos + n
+            }
+            Result.Ok(RData.Txt(chunks))
+        }
+        RecordType.Srv => {
+            if length < 7 {
+                return Result.Err(DnsError.Wire { offset: start, reason: "SRV RDATA is too short".to_string() })
+            }
+            let priority = read_u16(data, start)
+            let weight = read_u16(data, start + 2)
+            let port = read_u16(data, start + 4)
+            let (target, next) = decode_name(data, start + 6)?
+            if next != end {
+                return Result.Err(DnsError.Wire {
+                    offset: next,
+                    reason: "trailing bytes after SRV target".to_string(),
+                })
+            }
+            Result.Ok(
+                RData.Srv { priority: priority, weight: weight, port: port, target: target },
+            )
+        }
+        RecordType.Soa => {
+            let (mname, after_mname) = decode_name(data, start)?
+            if after_mname > end {
+                return Result.Err(
+                    DnsError.Wire { offset: after_mname, reason: "SOA mname runs past the record".to_string() },
+                )
+            }
+            let (rname, after_rname) = decode_name(data, after_mname)?
+            if after_rname + 20 > end {
+                return Result.Err(DnsError.Wire { offset: after_rname, reason: "SOA timers are truncated".to_string() })
+            }
+            if after_rname + 20 != end {
+                return Result.Err(
+                    DnsError.Wire { offset: after_rname + 20, reason: "trailing bytes after SOA".to_string() },
+                )
+            }
+            Result.Ok(RData.Soa {
+                mname: mname,
+                rname: rname,
+                serial: read_u32(data, after_rname),
+                refresh: read_u32(data, after_rname + 4),
+                retry: read_u32(data, after_rname + 8),
+                expire: read_u32(data, after_rname + 12),
+                minimum: read_u32(data, after_rname + 16),
+            })
+        }
+        RecordType.Caa => {
+            if length < 3 {
+                return Result.Err(DnsError.Wire { offset: start, reason: "CAA RDATA is too short".to_string() })
+            }
+            let flags = data[start]
+            let tag_len = data[start + 1] as usize
+            if tag_len == 0 || start + 2 + tag_len > end {
+                return Result.Err(DnsError.Wire { offset: start + 1, reason: "bad CAA tag length".to_string() })
+            }
+            let mut tag_bytes = List<u8>.new()
+            let mut i: usize = 0
+            while i < tag_len {
+                tag_bytes.push(data[start + 2 + i])
+                i = i + 1
+            }
+            let mut value_bytes = List<u8>.new()
+            let mut j = start + 2 + tag_len
+            while j < end {
+                value_bytes.push(data[j])
+                j = j + 1
+            }
+            Result.Ok(RData.Caa {
+                flags: flags,
+                tag: String.from_utf8_lossy(tag_bytes.as_slice()),
+                value: String.from_utf8_lossy(value_bytes.as_slice()),
+            })
+        }
+        RecordType.Svcb => {
+            let (record, next) = decode_svcb(data, start, end)?
+            if next != end {
+                return Result.Err(DnsError.Wire { offset: next, reason: "trailing bytes after SVCB".to_string() })
+            }
+            Result.Ok(RData.Svcb(record))
+        }
+        RecordType.Https => {
+            let (record, next) = decode_svcb(data, start, end)?
+            if next != end {
+                return Result.Err(DnsError.Wire { offset: next, reason: "trailing bytes after HTTPS".to_string() })
+            }
+            Result.Ok(RData.Https(record))
+        }
+        RecordType.Opt => {
+            let mut raw = List<u8>.new()
+            let mut i = start
+            while i < end {
+                raw.push(data[i])
+                i = i + 1
+            }
+            Result.Ok(RData.Unknown(raw))
+        }
+        RecordType.Any => {
+            let mut raw = List<u8>.new()
+            let mut i = start
+            while i < end {
+                raw.push(data[i])
+                i = i + 1
+            }
+            Result.Ok(RData.Unknown(raw))
+        }
+        RecordType.Unknown(_) => {
+            let mut raw = List<u8>.new()
+            let mut i = start
+            while i < end {
+                raw.push(data[i])
+                i = i + 1
+            }
+            Result.Ok(RData.Unknown(raw))
+        }
+    }
+}
+
+priv fn decode_svcb(data: [u8], start: usize, end: usize): Result<(SvcbRecord, usize), DnsError> {
+    if start + 3 > end {
+        return Result.Err(DnsError.Wire { offset: start, reason: "SVCB RDATA is too short".to_string() })
+    }
+    let priority = read_u16(data, start)
+    let (target, mut pos) = decode_name(data, start + 2)?
+    if pos > end {
+        return Result.Err(DnsError.Wire { offset: pos, reason: "SVCB target runs past the record".to_string() })
+    }
+    let mut params = List<SvcParam>.new()
+    while pos < end {
+        if pos + 4 > end {
+            return Result.Err(DnsError.Wire { offset: pos, reason: "truncated SvcParam header".to_string() })
+        }
+        let key = read_u16(data, pos)
+        let len = read_u16(data, pos + 2) as usize
+        pos = pos + 4
+        if pos + len > end {
+            return Result.Err(DnsError.Wire { offset: pos, reason: "truncated SvcParam value".to_string() })
+        }
+        let mut value = List<u8>.new()
+        let mut i: usize = 0
+        while i < len {
+            value.push(data[pos + i])
+            i = i + 1
+        }
+        params.push(SvcParam { key: key, value: value })
+        pos = pos + len
+    }
+    Result.Ok((SvcbRecord { priority: priority, target: target, params: params }, pos))
+}
+
+priv fn decode_record(data: [u8], pos: usize): Result<(DnsRecord, usize), DnsError> {
+    let (name, after_name) = decode_name(data, pos)?
+    if after_name + 10 > data.len() {
+        return Result.Err(DnsError.Wire { offset: after_name, reason: "record header is truncated".to_string() })
+    }
+    let type_number = read_u16(data, after_name)
+    let class_number = read_u16(data, after_name + 2)
+    let ttl = read_u32(data, after_name + 4)
+    let rdlength = read_u16(data, after_name + 8) as usize
+    let rstart = after_name + 10
+    let rend = rstart + rdlength
+    if rend > data.len() {
+        return Result.Err(DnsError.Wire { offset: after_name + 8, reason: "RDATA runs past the message".to_string() })
+    }
+    let rtype = RecordType.from_u16(type_number)
+    let rdata = decode_rdata(rtype, data, rstart, rend)?
+    Result.Ok(
+        (
+            DnsRecord {
+                name: name,
+                rtype: rtype,
+                class: RecordClass.from_u16(class_number),
+                ttl: ttl,
+                data: rdata,
+            },
+            rend,
+        ),
+    )
+}
+
+// ----- DnsMessage methods ---------------------------------------------------------------------------------------
+
+DnsMessage {
+    /// A standard recursive query for `name` and `rtype`, in class IN, with the given transaction ID.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let query = DnsMessage.query(7, DnsName.parse("example.com").unwrap(), RecordType.Mx)
+    /// assert_eq(query.questions.len(), 1)
+    /// ```
+    fn query(id: u16, name: DnsName, rtype: RecordType): DnsMessage {
+        let mut questions = List<DnsQuestion>.new()
+        questions.push(DnsQuestion.new(name, rtype))
+        DnsMessage {
+            id: id,
+            flags: 0x0100,
+            questions: questions,
+            answers: List<DnsRecord>.new(),
+            authority: List<DnsRecord>.new(),
+            additional: List<DnsRecord>.new(),
+        }
+    }
+
+    /// Whether the QR bit says this message is a response.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let query = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// assert(!query.is_response())
+    /// ```
+    fn is_response(&self): bool {
+        (self.flags & 0x8000) != 0
+    }
+
+    /// Whether the AA bit says the answer is authoritative.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let query = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// assert(!query.is_authoritative())
+    /// ```
+    fn is_authoritative(&self): bool {
+        (self.flags & 0x0400) != 0
+    }
+
+    /// Whether the TC bit says the response was truncated and should be repeated over TCP.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let query = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// assert(!query.is_truncated())
+    /// ```
+    fn is_truncated(&self): bool {
+        (self.flags & 0x0200) != 0
+    }
+
+    /// Whether the RD bit asks for recursion.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// assert(DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A).recursion_desired())
+    /// ```
+    fn recursion_desired(&self): bool {
+        (self.flags & 0x0100) != 0
+    }
+
+    /// Whether the RA bit says the server offers recursion.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// assert(!DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A).recursion_available())
+    /// ```
+    fn recursion_available(&self): bool {
+        (self.flags & 0x0080) != 0
+    }
+
+    /// The response code in the low four bits of the flags.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RCode, RecordType}
+    /// let query = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// assert_eq(query.rcode(), RCode.NoError)
+    /// ```
+    fn rcode(&self): RCode {
+        RCode.from_u16(self.flags & 0x000f)
+    }
+
+    /// Sets or clears the QR bit.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let mut msg = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// msg.set_response(true)
+    /// assert(msg.is_response())
+    /// ```
+    fn set_response(&mut self, on: bool) {
+        if on {
+            self.flags = self.flags | 0x8000
+        } else {
+            self.flags = self.flags & 0x7fff
+        }
+    }
+
+    /// Sets or clears the TC bit.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let mut msg = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// msg.set_truncated(true)
+    /// assert(msg.is_truncated())
+    /// ```
+    fn set_truncated(&mut self, on: bool) {
+        if on {
+            self.flags = self.flags | 0x0200
+        } else {
+            self.flags = self.flags & 0xfdff
+        }
+    }
+
+    /// Sets or clears the RA bit.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let mut msg = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// msg.set_recursion_available(true)
+    /// assert(msg.recursion_available())
+    /// ```
+    fn set_recursion_available(&mut self, on: bool) {
+        if on {
+            self.flags = self.flags | 0x0080
+        } else {
+            self.flags = self.flags & 0xff7f
+        }
+    }
+
+    /// Sets the response code bits.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RCode, RecordType}
+    /// let mut msg = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// msg.set_rcode(RCode.NameError)
+    /// assert_eq(msg.rcode(), RCode.NameError)
+    /// ```
+    fn set_rcode(&mut self, rcode: RCode) {
+        self.flags = (self.flags & 0xfff0) | (rcode.to_u16() & 0x000f)
+    }
+
+    /// Encodes the message into DNS wire format, compressing repeated suffix names.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let msg = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// let bytes = msg.encode().unwrap()
+    /// assert_eq(bytes.len(), 29)
+    /// ```
+    fn encode(&self): Result<List<u8>, DnsError> {
+        encode_message(self, true)
+    }
+
+    /// Encodes the message without compression pointers.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let msg = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// assert_eq(msg.encode_uncompressed().unwrap().len(), 29)
+    /// ```
+    fn encode_uncompressed(&self): Result<List<u8>, DnsError> {
+        encode_message(self, false)
+    }
+
+    /// Decodes a complete DNS wire message. Compression pointers are followed with loop and bounds checks; trailing
+    /// bytes after the last record are an error.
+    ///
+    /// ```carrot
+    /// # use dns.{DnsMessage, DnsName, RecordType}
+    /// let msg = DnsMessage.query(1, DnsName.parse("example.com").unwrap(), RecordType.A)
+    /// let bytes = msg.encode().unwrap()
+    /// assert_eq(DnsMessage.decode(bytes.as_slice()).unwrap(), msg)
+    /// ```
+    fn decode(data: [u8]): Result<DnsMessage, DnsError> {
+        if data.len() < 12 {
+            return Result.Err(
+                DnsError.Wire { offset: 0, reason: "message is shorter than the 12-byte header".to_string() },
+            )
+        }
+        let id = read_u16(data, 0)
+        let flags = read_u16(data, 2)
+        let qdcount = read_u16(data, 4) as usize
+        let ancount = read_u16(data, 6) as usize
+        let nscount = read_u16(data, 8) as usize
+        let arcount = read_u16(data, 10) as usize
+        let mut pos: usize = 12
+        let mut questions = List<DnsQuestion>.new()
+        let mut i: usize = 0
+        while i < qdcount {
+            let (name, next) = decode_name(data, pos)?
+            if next + 4 > data.len() {
+                return Result.Err(DnsError.Wire { offset: next, reason: "question is truncated".to_string() })
+            }
+            let rtype = RecordType.from_u16(read_u16(data, next))
+            let class = RecordClass.from_u16(read_u16(data, next + 2))
+            questions.push(DnsQuestion { name: name, rtype: rtype, class: class })
+            pos = next + 4
+            i = i + 1
+        }
+        let mut answers = List<DnsRecord>.new()
+        i = 0
+        while i < ancount {
+            let (record, next) = decode_record(data, pos)?
+            answers.push(record)
+            pos = next
+            i = i + 1
+        }
+        let mut authority = List<DnsRecord>.new()
+        i = 0
+        while i < nscount {
+            let (record, next) = decode_record(data, pos)?
+            authority.push(record)
+            pos = next
+            i = i + 1
+        }
+        let mut additional = List<DnsRecord>.new()
+        i = 0
+        while i < arcount {
+            let (record, next) = decode_record(data, pos)?
+            additional.push(record)
+            pos = next
+            i = i + 1
+        }
+        if pos != data.len() {
+            return Result.Err(DnsError.Wire { offset: pos, reason: "trailing bytes after the last record".to_string() })
+        }
+        Result.Ok(
+            DnsMessage {
+                id: id,
+                flags: flags,
+                questions: questions,
+                answers: answers,
+                authority: authority,
+                additional: additional,
+            },
+        )
+    }
+}

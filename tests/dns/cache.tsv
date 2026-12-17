@@ -1,0 +1,7 @@
+# TTL cache: label, ttl1, ttl2, age seconds, present (1/0), remaining ttl1, remaining ttl2.
+fresh	10	30	0	1	10	30
+aged	10	30	5	1	5	25
+expired	10	30	10	0	0	0
+late	10	30	100	0	0	0
+zero	0	30	0	0	0	0
+same	30	30	12	1	18	18

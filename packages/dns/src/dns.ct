@@ -1,0 +1,20 @@
+// A DNS client with a wire-format codec, resolver configuration, TTL cache, UDP/TCP lookup, DNS over TLS, DNS over
+// HTTPS, and Happy Eyeballs address ordering (issue #552; spec/dns.md).
+//
+// ```carrot
+// use dns.{DnsMessage, DnsName, RecordType}
+//
+// fn main() {
+//     let query = DnsMessage.query(0x1234, DnsName.parse("example.com").unwrap(), RecordType.A)
+//     let wire = query.encode().unwrap()
+//     assert_eq(DnsMessage.decode(wire.as_slice()).unwrap(), query)
+// }
+// ```
+
+use address.{IpAddr, Ipv4Addr, Ipv6Addr, happy_eyeballs_order, reverse_name}
+use cache.Cache
+use config.{ResolverConfig, ServerAddr}
+use errors.DnsError
+use message.{DnsMessage, DnsQuestion, DnsRecord, RCode, RData, RecordClass, RecordType, SvcParam, SvcbRecord}
+use name.DnsName
+use resolver.{DohMethod, Resolver, Transport}

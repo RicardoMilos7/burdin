@@ -1,0 +1,375 @@
+// DNS domain names in presentation text and wire form, with case-insensitive equality (issue #552; spec/dns.md,
+// DNS2-DNS3).
+
+use std.fmt.{Debug, Display, Formatter}
+
+use errors.DnsError
+
+/// A domain name: a sequence of labels, ending implicitly at the root. Names compare without regard to ASCII case
+/// (RFC 4343) and hash the same way.
+///
+/// ```carrot
+/// # use dns.DnsName
+/// let name = DnsName.parse("Example.COM.").unwrap()
+/// assert_eq(name.to_text().as_str(), "Example.COM")
+/// assert_eq(name, DnsName.parse("example.com").unwrap())
+/// assert_eq(DnsName.root().to_text().as_str(), ".")
+/// ```
+struct DnsName : Clone, Debug {
+    priv labels: List<List<u8>>,
+}
+
+/// The ASCII-lowercased byte, leaving other bytes as they are.
+priv fn lower_byte(b: u8): u8 {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+/// Whether `byte` is a printable character that `to_text` writes without an escape.
+priv fn plain_byte(b: u8): bool {
+    b >= 33 && b <= 126 && b != 46 && b != 92
+}
+
+/// Parses one label's presentation text (escapes included) into its raw bytes.
+priv fn parse_label(text: str): Result<List<u8>, DnsError> {
+    let chars: List<char> = text.chars().collect()
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i < chars.len() {
+        let c = chars[i]
+        if c == '\\' {
+            if i + 1 >= chars.len() {
+                return Result.Err(DnsError.Name(format("trailing backslash in label `{}`", text)))
+            }
+            let next = chars[i + 1]
+            let d = next as u32
+            if d >= 48 && d <= 57 {
+                if i + 3 >= chars.len() {
+                    return Result.Err(DnsError.Name(format("bad decimal escape in label `{}`", text)))
+                }
+                let d2 = chars[i + 2] as u32
+                let d3 = chars[i + 3] as u32
+                if d2 < 48 || d2 > 57 || d3 < 48 || d3 > 57 {
+                    return Result.Err(DnsError.Name(format("bad decimal escape in label `{}`", text)))
+                }
+                let value = (d - 48) * 100 + (d2 - 48) * 10 + (d3 - 48)
+                if value > 255 {
+                    return Result.Err(DnsError.Name(format("decimal escape out of range in label `{}`", text)))
+                }
+                out.push(value as u8)
+                i = i + 4
+            } else {
+                let code = next as u32
+                if code > 255 {
+                    return Result.Err(DnsError.Name(format("escaped character out of range in label `{}`", text)))
+                }
+                out.push(code as u8)
+                i = i + 2
+            }
+        } else {
+            let code = c as u32
+            if code > 255 {
+                return Result.Err(DnsError.Name(format("non-ASCII character in label `{}`", text)))
+            }
+            out.push(code as u8)
+            i = i + 1
+        }
+    }
+    if out.len() == 0 {
+        return Result.Err(DnsError.Name(format("empty label in `{}`", text)))
+    }
+    if out.len() > 63 {
+        return Result.Err(DnsError.Name(format("label `{}` is longer than 63 bytes", text)))
+    }
+    Result.Ok(out)
+}
+
+DnsName {
+    /// The root name `.`, with no labels.
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// assert(DnsName.root().is_root())
+    /// assert_eq(DnsName.root().label_count(), 0)
+    /// ```
+    fn root(): DnsName {
+        DnsName { labels: List<List<u8>>.new() }
+    }
+
+    /// Parses a presentation-form name. Labels are separated by `.`; one trailing `.` marks the root and is optional.
+    /// A backslash escapes one character, or `\DDD` spells a byte in decimal. The labels are limited to 63 bytes and
+    /// the wire form to 255 bytes.
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// let name = DnsName.parse("www.example.com").unwrap()
+    /// assert_eq(name.label_count(), 3)
+    /// assert(DnsName.parse("a..b").is_err())
+    /// assert(DnsName.parse(".").unwrap().is_root())
+    /// ```
+    fn parse(text: str): Result<DnsName, DnsError> {
+        if text.len() == 0 {
+            return Result.Err(DnsError.Name("empty name".to_string()))
+        }
+        if text == "." {
+            return Result.Ok(DnsName.root())
+        }
+        let bytes = text.as_bytes()
+        let mut end = bytes.len()
+        if bytes[end - 1] == 46 {
+            end = end - 1
+            if end == 0 {
+                return Result.Ok(DnsName.root())
+            }
+        }
+        let mut labels = List<List<u8>>.new()
+        let mut start: usize = 0
+        let mut i: usize = 0
+        let mut wire_len: usize = 1
+        while i <= end {
+            if i == end || bytes[i] == 46 {
+                if i == start {
+                    return Result.Err(DnsError.Name(format("empty label in `{}`", text)))
+                }
+                let label_text = text[start..i]
+                match parse_label(label_text) {
+                    Result.Ok(label) => {
+                        wire_len = wire_len + label.len() + 1
+                        labels.push(label)
+                    }
+                    Result.Err(e) => return Result.Err(e),
+                }
+                i = i + 1
+                start = i
+                continue
+            }
+            if bytes[i] == 92 {
+                if i + 1 < end {
+                    let next = bytes[i + 1]
+                    if next >= 48 && next <= 57 {
+                        if i + 4 <= end {
+                            i = i + 4
+                        } else {
+                            i = end
+                        }
+                    } else {
+                        i = i + 2
+                    }
+                } else {
+                    i = end
+                }
+                continue
+            }
+            i = i + 1
+        }
+        if wire_len > 255 {
+            return Result.Err(DnsError.Name(format("name `{}` is longer than 255 wire bytes", text)))
+        }
+        Result.Ok(DnsName { labels: labels })
+    }
+
+    /// The presentation form, without a trailing dot unless this is the root (`.`). Dots and backslashes inside a
+    /// label, and bytes outside printable ASCII, are escaped.
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// assert_eq(DnsName.parse("example.com.").unwrap().to_text().as_str(), "example.com")
+    /// assert_eq(DnsName.parse("_http._tcp.example").unwrap().to_text().as_str(), "_http._tcp.example")
+    /// ```
+    fn to_text(&self): String {
+        if self.labels.is_empty() {
+            return ".".to_string()
+        }
+        let mut out = String.new()
+        let mut i: usize = 0
+        while i < self.labels.len() {
+            if i > 0 {
+                out.push('.')
+            }
+            for b in self.labels[i].iter() {
+                let byte = b
+                if plain_byte(byte) {
+                    match (byte as u32).to_char() {
+                        Option.Some(c) => out.push(c),
+                        Option.None => {}
+                    }
+                } else if byte == 46 || byte == 92 {
+                    out.push('\\')
+                    match (byte as u32).to_char() {
+                        Option.Some(c) => out.push(c),
+                        Option.None => {}
+                    }
+                } else {
+                    out.push_str(format("\\{:03}", byte).as_str())
+                }
+            }
+            i = i + 1
+        }
+        out
+    }
+
+    /// Whether this is the root name.
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// assert(DnsName.parse(".").unwrap().is_root())
+    /// assert(!DnsName.parse("example").unwrap().is_root())
+    /// ```
+    fn is_root(&self): bool {
+        self.labels.is_empty()
+    }
+
+    /// How many labels the name has; the root has none.
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// assert_eq(DnsName.parse("a.b.example").unwrap().label_count(), 3)
+    /// ```
+    fn label_count(&self): usize {
+        self.labels.len()
+    }
+
+    /// The length of the name when encoded on the wire, including the final root byte.
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// assert_eq(DnsName.parse("example.com").unwrap().wire_len(), 13)
+    /// ```
+    fn wire_len(&self): usize {
+        let mut len: usize = 1
+        for label in self.labels.iter() {
+            len = len + label.len() + 1
+        }
+        len
+    }
+
+    /// Whether this name is `other` or a subdomain of `other`, comparing without regard to ASCII case.
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// let parent = DnsName.parse("example.com").unwrap()
+    /// let child = DnsName.parse("www.example.com").unwrap()
+    /// assert(child.is_subdomain_of(&parent))
+    /// assert(!parent.is_subdomain_of(&child))
+    /// ```
+    fn is_subdomain_of(&self, other: &DnsName): bool {
+        if self.labels.len() < other.labels.len() {
+            return false
+        }
+        let offset = self.labels.len() - other.labels.len()
+        let mut i: usize = 0
+        while i < other.labels.len() {
+            let a = self.labels[offset + i].as_slice()
+            let b = other.labels[i].as_slice()
+            if a.len() != b.len() {
+                return false
+            }
+            let mut j: usize = 0
+            while j < a.len() {
+                if lower_byte(a[j]) != lower_byte(b[j]) {
+                    return false
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+        true
+    }
+
+    /// A name with the same labels and suffix `suffix` appended: `a` + (`b`, `c`) is `a.b.c`.
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// let name = DnsName.parse("host").unwrap().with_suffix(&DnsName.parse("example.com").unwrap())
+    /// assert_eq(name.to_text().as_str(), "host.example.com")
+    /// ```
+    fn with_suffix(&self, suffix: &DnsName): DnsName {
+        let mut labels = self.labels.clone()
+        for label in suffix.labels.iter() {
+            labels.push(label.clone())
+        }
+        DnsName { labels: labels }
+    }
+
+    /// Builds a name from its labels, each a presentation-form label (escapes allowed).
+    ///
+    /// ```carrot
+    /// # use dns.DnsName
+    /// let labels = List<String>.from(["www".to_string(), "example".to_string(), "com".to_string()])
+    /// assert_eq(DnsName.from_labels(&labels).unwrap().to_text().as_str(), "www.example.com")
+    /// ```
+    fn from_labels(labels: &List<String>): Result<DnsName, DnsError> {
+        let mut parsed = List<List<u8>>.new()
+        let mut wire_len: usize = 1
+        for text in labels.iter() {
+            match parse_label(text.as_str()) {
+                Result.Ok(label) => {
+                    wire_len = wire_len + label.len() + 1
+                    parsed.push(label)
+                }
+                Result.Err(e) => return Result.Err(e),
+            }
+        }
+        if wire_len > 255 {
+            return Result.Err(DnsError.Name("name is longer than 255 wire bytes".to_string()))
+        }
+        Result.Ok(DnsName { labels: parsed })
+    }
+
+    priv fn raw_labels(&self): &List<List<u8>> {
+        &self.labels
+    }
+
+    priv fn from_raw(labels: List<List<u8>>): DnsName {
+        DnsName { labels: labels }
+    }
+}
+
+priv fn labels_equal(a: &List<List<u8>>, b: &List<List<u8>>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i].len() != b[i].len() {
+            return false
+        }
+        let mut j: usize = 0
+        while j < a[i].len() {
+            if lower_byte(a[i][j]) != lower_byte(b[i][j]) {
+                return false
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    true
+}
+
+DnsName : Eq {
+    fn eq(&self, other: &DnsName): bool {
+        labels_equal(&self.labels, &other.labels)
+    }
+}
+
+DnsName : Hash {
+    fn hash_from(&self, state: u64): u64 {
+        let mut s = (self.labels.len() as u64).hash_from(state)
+        for label in self.labels.iter() {
+            s = (label.len() as u64).hash_from(s)
+            for b in label.iter() {
+                s = (lower_byte(b) as u64).hash_from(s)
+            }
+        }
+        s
+    }
+}
+
+DnsName : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad_plain(self.to_text().as_str())
+    }
+}

@@ -1,0 +1,14 @@
+# Domain names: kind, label, text, canonical text, wire length (valid) or no extra columns (invalid).
+valid	simple	example.com	example.com	13
+valid	root	.	.	1
+valid	trailing	Example.COM.	Example.COM	13
+valid	underscores	_http._tcp.example	_http._tcp.example	20
+valid	escaped-dot	a\.b.example	a\.b.example	13
+valid	escaped-bytes	\000\255.example	\000\255.example	12
+invalid	empty		
+invalid	double-dot	a..b		
+invalid	leading-dot	.a		
+invalid	trailing-backslash	a\		
+invalid	escape-range	a\999		
+invalid	label-length	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com		
+invalid	name-length	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.com		

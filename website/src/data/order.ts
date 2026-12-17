@@ -22,6 +22,7 @@ export const order = [
 	'guide/packages-and-modules',
 	'guide/bignum',
 	'guide/simd',
+	'guide/dns',
 	'guide/platform-bindings',
 	'guide/testing',
 	'coming-from',

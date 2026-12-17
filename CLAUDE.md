@@ -95,7 +95,9 @@ not updated and may disagree with the repository.
    and the completion scripts and manual pages generated from the command, `spec/tls.md` is the `tls` package: OpenSSL 3 through the
    C bridge as the backend, the memory-BIO engine, configuration and verification, certificates and keys, the stream,
    errors, and linking (the decision, issue #322), `spec/url.md` is the `url` package: the WHATWG parser and
-serializer, hosts and IDNA, component accessors and setters, and form parsing (issue #547),
+serializer, hosts and IDNA, component accessors and setters, and form parsing (issue #547), `spec/dns.md` is the
+`dns` package: the wire codec and compression, record types, resolver configuration, TTL cache, UDP/TCP/DoT/DoH
+transports, and Happy Eyeballs ordering (issue #552),
 `spec/databases.md` is the database packages: the `db` interface,
    values, rows, errors, the pool and the statement cache, the network layer, and the SQLite, PostgreSQL, MySQL,
    SQL Server, Redis, and MongoDB drivers (issue #269),
