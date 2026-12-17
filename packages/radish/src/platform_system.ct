@@ -18,6 +18,15 @@ extern "C" {
     priv fn carrot_ui_image(id: u32, size: CPtr<usize>): CPtr<u8>
     priv fn carrot_ui_message(id: u32, style: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
     priv fn carrot_ui_file_dialog(id: u32, request: u32, save: i32, location: CPtr<CChar>): i32
+    priv fn carrot_ui_filtered_dialog(
+        id: u32,
+        request: u32,
+        save: i32,
+        location: CPtr<CChar>,
+        data: CPtr<u8>,
+        size: usize,
+        count: usize,
+    ): i32
     priv fn carrot_ui_tray(id: u32, label: CPtr<CChar>, rgba: CPtr<u8>, length: usize, width: i32, height: i32): i32
     priv fn carrot_ui_tray_item(id: u32, label: CPtr<CChar>, command: u32, enabled: i32): i32
     priv fn carrot_ui_hide_tray(id: u32)
@@ -149,6 +158,87 @@ enum FileDialog : Clone, Copy, Eq, Debug {
     Save,
 }
 
+/// One named group of file extensions for an Open or Save dialog.
+/// A platform may ignore the filter or allow a different path.
+///
+/// ```
+/// # use radish.FileFilter
+/// let images = FileFilter.new("Images", "png;jpg;jpeg").unwrap()
+/// let any_file = FileFilter.new("All files", "*").unwrap()
+/// assert(images != any_file)
+/// ```
+struct FileFilter : Clone, Eq, Debug {
+    priv label: String,
+    priv pattern: String,
+}
+
+priv fn extension_pattern(pattern: str): bool {
+    if pattern == "*" {
+        return true
+    }
+    let mut component = false
+    for ch in pattern.chars() {
+        if ch == ';' || ch == '.' {
+            if !component {
+                return false
+            }
+            component = false
+        } else if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            component = true
+        } else {
+            return false
+        }
+    }
+    component
+}
+
+FileFilter {
+    /// Use semicolon-separated extensions without a leading dot, or a
+    /// single `*` to show all files. Each field is at most 255 UTF-8 bytes.
+    ///
+    /// ```
+    /// # use radish.FileFilter
+    /// assert(FileFilter.new("Archives", "tar.gz;zip").is_ok())
+    /// assert(FileFilter.new("Archives", "*.zip").is_err())
+    /// ```
+    fn new(label: str, pattern: str): Result<FileFilter, WindowError> {
+        if label.len() > 255 || label.trim().is_empty() {
+            return Result.Err(WindowError.BackendError("Expected a file filter label of 1 to 255 bytes".to_string()))
+        }
+        for ch in label.chars() {
+            if ch.is_control() {
+                return Result.Err(WindowError.BackendError("Control character in file filter label".to_string()))
+            }
+        }
+        if pattern.len() > 255 || !extension_pattern(pattern) {
+            return Result.Err(
+                WindowError.BackendError("Expected extensions such as png;jpg or * (max 255 bytes)".to_string()),
+            )
+        }
+        Result.Ok(FileFilter { label: label.to_string(), pattern: pattern.to_string() })
+    }
+}
+
+// Only NUL-free strings from FileFilter.new are stored here. The 32-pair
+// limit bounds the complete payload at 16 KiB, including terminators.
+priv fn encode_filters(filters: [FileFilter]): Result<String, WindowError> {
+    if filters.len() > 32 {
+        return Result.Err(WindowError.BackendError("A file dialog accepts at most 32 filters".to_string()))
+    }
+    let mut length: usize = 0
+    for i in 0..filters.len() {
+        length += filters[i].label.len() + filters[i].pattern.len() + 2
+    }
+    let mut packed = String.with_capacity(length)
+    for i in 0..filters.len() {
+        packed.push_str(filters[i].label.as_str())
+        packed.push('\0')
+        packed.push_str(filters[i].pattern.as_str())
+        packed.push('\0')
+    }
+    Result.Ok(packed)
+}
+
 /// Show an asynchronous platform file picker. An answer arrives as
 /// `DesktopAction.File(request, result)` on the same window. SDL uses
 /// the XDG desktop portal first on Linux, falling back to Zenity.
@@ -157,6 +247,48 @@ fn choose_file(host: &Desktop, request: u32, kind: FileDialog, location: str = "
     let start = CString.from(location)
     let save: i32 = if kind == FileDialog.Save { 1 } else { 0 }
     checked(unsafe { carrot_ui_file_dialog(host.id().raw as u32, request, save, start.as_ptr()) })
+}
+
+/// Start an asynchronous file picker with up to 32 labeled filters.
+/// An empty slice is equivalent to `choose_file`. The host copies the
+/// filters and optional location before returning. Match the request ID
+/// in `DesktopAction.File` and validate the selected file in your app.
+///
+/// ```
+/// use radish.{Desktop, FileDialog, FileFilter, choose_file_filtered}
+/// fn pick(host: &Desktop) {
+///     let filters = List<FileFilter>.from([FileFilter.new("Images", "png;jpg").unwrap()])
+///     choose_file_filtered(host, 7, FileDialog.Open, filters.as_slice()).unwrap()
+/// }
+/// ```
+fn choose_file_filtered(
+    host: &Desktop,
+    request: u32,
+    kind: FileDialog,
+    filters: [FileFilter],
+    location: str = "",
+): Result<(), WindowError> {
+    if filters.is_empty() {
+        return choose_file(host, request, kind, location)
+    }
+    valid_text(location)?
+    let packed = encode_filters(filters)?
+    let bytes = packed.as_bytes()
+    let start = CString.from(location)
+    let save: i32 = if kind == FileDialog.Save { 1 } else { 0 }
+    checked(
+        unsafe {
+            carrot_ui_filtered_dialog(
+                host.id().raw as u32,
+                request,
+                save,
+                start.as_ptr(),
+                &bytes[0] as CPtr<u8>,
+                bytes.len(),
+                filters.len(),
+            )
+        },
+    )
 }
 
 /// Create or replace this window's system tray or status item. The icon is
@@ -203,4 +335,62 @@ test "image clipboard codec round trips pixels and rejects non-image data" {
     assert_eq(decoded.to_rgba8(), source)?
     assert(decode_image("not an image".as_bytes()).is_err())?
     assert(valid_text("file\0name").is_err())?
+}
+
+test "file filters keep UTF-8 names, extension groups and a separate wildcard in order" {
+    let filters = List<FileFilter>.from([
+        FileFilter.new("Imágenes", "png;jpg;JPG").unwrap(),
+        FileFilter.new("Archives", "tar.gz;7z;my_ext;my-file").unwrap(),
+        FileFilter.new("All files", "*").unwrap(),
+    ])
+    let data = encode_filters(filters.as_slice()).unwrap()
+    assert_eq(data.as_str(), "Imágenes\0png;jpg;JPG\0Archives\0tar.gz;7z;my_ext;my-file\0All files\0*\0")?
+}
+
+test "file filters reject empty entries, control characters and glob syntax" {
+    for label in ["", "  ", "One\nTwo", "A\0B"] {
+        assert(FileFilter.new(label, "ct").is_err())?
+    }
+    for pattern in ["", ".ct", "ct.", "ct..gz", "ct;*", "*.ct", "ct;;txt", ";ct", "ct;", "a/b", "a b", "ñ", "x\0y"] {
+        assert(FileFilter.new("Code", pattern).is_err())?
+    }
+}
+
+test "file filters bound each UTF-8 field and the entire list before native dispatch" {
+    let max = "x".repeat(255)
+    assert(FileFilter.new("ñ".repeat(128), "ct").is_err())?
+    assert(FileFilter.new("Other", "x".repeat(256)).is_err())?
+    let group = FileFilter.new(max.as_str(), max.as_str()).unwrap()
+    let mut filters = List<FileFilter>.new()
+    assert(encode_filters(filters.as_slice()).unwrap().is_empty())?
+    for _ in 0..32 {
+        filters.push(group.clone())
+    }
+    assert_eq(encode_filters(filters.as_slice()).unwrap().len(), 16384)?
+    filters.push(group)
+    assert(encode_filters(filters.as_slice()).is_err())?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "file filters reject a retired host and keep empty-list behavior without showing a dialog" {
+    let mut host = Desktop.open("Picker", 64, 40).unwrap()
+    // No surface is attached to this window. Retire it before calling the
+    // actual native entry points so a test can never open an OS picker.
+    unsafe { host.release() }
+    let empty = List<FileFilter>.new()
+    let filters = List<FileFilter>.from([FileFilter.new("Source", "ct").unwrap()])
+    let invalid = "bad\0path"
+    let expected = choose_file(&host, 1, FileDialog.Open, invalid).unwrap_err()
+    assert_eq(choose_file_filtered(&host, 1, FileDialog.Open, empty.as_slice(), invalid).unwrap_err(), expected)?
+    assert_eq(choose_file_filtered(&host, 2, FileDialog.Save, filters.as_slice(), invalid).unwrap_err(), expected)?
+    let closed = choose_file(&host, 3, FileDialog.Save).unwrap_err()
+    assert(expected != closed)?
+    assert_eq(choose_file_filtered(&host, 4, FileDialog.Save, empty.as_slice()).unwrap_err(), closed)?
+    assert_eq(choose_file_filtered(&host, 5, FileDialog.Open, filters.as_slice()).unwrap_err(), closed)?
 }

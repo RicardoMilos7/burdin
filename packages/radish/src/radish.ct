@@ -51,8 +51,10 @@ use platform_events.{DesktopAction, DesktopEvent, DesktopSignal, DialogResult, W
 use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal}
 use platform_system.{
     FileDialog,
+    FileFilter,
     MessageKind,
     choose_file,
+    choose_file_filtered,
     clipboard_image,
     clipboard_text,
     hide_tray,

@@ -112,6 +112,48 @@ hardware acceleration or that a frame reached a real display.
 - Open a native window and test scaling, text entry, and accessibility
   separately from [headless tests](../testing/).
 
+## Open and save by file type
+
+Show the formats your app accepts in the native file picker. Call this
+from the desktop loop, not from `view` or a background worker:
+
+```carrot
+use radish.{Desktop, FileDialog, FileFilter, choose_file_filtered}
+use window.WindowError
+
+fn open_image(host: &Desktop, request: u32): Result<(), WindowError> {
+    let filters = List<FileFilter>.from([
+        FileFilter.new("Images", "png;jpg;jpeg")?,
+        FileFilter.new("All files", "*")?,
+    ])
+    choose_file_filtered(host, request, FileDialog.Open, filters.as_slice())
+}
+```
+
+The function returns after starting the request. Handle an immediate
+`Err` there, then use `Runner.on_service` to match a later
+`DesktopAction.File(request, answer)`. Check the request ID before changing
+your model. `DialogResult.Selected(path)` gives you a path, not file data.
+`Cancelled` means the user backed out; `Failed(reason)` is a platform error.
+Your local filter list can go out of scope immediately.
+
+For a destination, pass `FileDialog.Save` and an optional final argument
+such as `"untitled.png"`. To omit filters, pass an empty list or keep
+using `choose_file`. A filter takes semicolon-separated extensions without
+leading dots (`tar.gz;zip` is valid), or `*` on its own. The picker accepts
+32 filters at most and 255 UTF-8 bytes per label and pattern. A platform
+can let the user ignore these hints. Verify the file's actual contents
+before decoding and apply your own save and overwrite policy.
+
+```shell
+carrot run packages/radish/examples/file_picker.ct
+```
+
+This example shows a chosen path but never reads or writes it. On each
+of Windows, macOS and Linux, try Open and Save as, change the file type if
+the platform offers a selector, and cancel and reopen the dialog. Check
+that each completed request updates only the original window.
+
 ## Stage an app with its assets
 
 To try the offline staging tool, build the small greeting app and give it

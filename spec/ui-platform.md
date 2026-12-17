@@ -56,6 +56,29 @@ fn main() {
   independent availability. Use the GPU package's pinned provider, not an
   arbitrary WebGPU library with a potentially incompatible C ABI.
 
+## Asynchronous file filters (#1597)
+
+`choose_file_filtered(host, request, kind, filters, location)` takes a
+borrowed slice of at most 32 `FileFilter` values. `location` is optional.
+The empty slice follows the existing `choose_file` path and passes no
+filters to SDL. Both calls select a single path without reading or writing
+the file. A filter is a chooser hint, not a file-validation policy.
+
+`FileFilter.new(label, pattern)` accepts a nonblank, control-free label and
+either `*` or semicolon-separated extensions (no leading dot or glob).
+An extension may have multiple dot-separated components, each one or more
+ASCII letters, digits, hyphens or underscores. Both fields are limited to
+255 UTF-8 bytes, so the entire NUL-delimited native payload is at most
+16 KiB. The input is validated before dispatch. The main-thread C bridge
+copies this payload and the starting path into one allocation that lives
+through the SDL callback, even when the window is already gone.
+
+The result is `DesktopAction.File(request, answer)` as before. A selected
+path, cancellation and failure remain distinct. The native queue uses the
+window generation token; a late answer is not forwarded to another window.
+Applications distinguish overlapping requests within one window by ID.
+The platform's selected-filter index is deliberately not required.
+
 ## Licences
 
 SDL3 uses the zlib licence. The GPU package pins wgpu-native (MIT or

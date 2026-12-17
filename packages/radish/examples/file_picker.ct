@@ -1,4 +1,4 @@
-// Pick a path with the menu, Ctrl/Cmd+O, a button, or a file drop.
+// Pick a path with the menu, Ctrl/Cmd+O or S, a button, or a file drop.
 // This example displays the path only; it never reads or writes a file.
 use radish.{
     App,
@@ -6,6 +6,7 @@ use radish.{
     DialogResult,
     Element,
     FileDialog,
+    FileFilter,
     MenuBar,
     MenuCommand,
     MenuPlacement,
@@ -14,8 +15,9 @@ use radish.{
     Program,
     Runner,
     button,
-    choose_file,
+    choose_file_filtered,
     column,
+    row,
     text,
 }
 
@@ -24,13 +26,14 @@ enum Message : Clone {
     Menu(MenuSignal),
     Started,
     Dropped(String),
-    Answer(DialogResult),
+    Answer(u32, DialogResult),
 }
 
 struct Picker {
     menu: MenuBar,
     client_menu: bool,
-    request: bool,
+    request: Option<FileDialog>,
+    ticket: u32,
     busy: bool,
     status: String,
 }
@@ -38,9 +41,13 @@ struct Picker {
 Picker : App<Message> {
     fn view(&self): Element<Message> {
         let open = Message.Menu(MenuSignal.Command(1))
-        let action = button("Choose a file…").on_press(open).disabled(self.busy)
+        let save = Message.Menu(MenuSignal.Command(2))
+        let actions = row([
+            button("Open…").on_press(open).disabled(self.busy),
+            button("Save as…").on_press(save).disabled(self.busy),
+        ]).spacing(8.0)
         let status = text<Message>(self.status.as_str()).live_region()
-        let content = column([action, status]).padding(16.0).spacing(12.0)
+        let content = column([actions, status]).padding(16.0).spacing(12.0)
         if self.client_menu {
             let bar = self.menu.view<Message>(Message.Menu)
             return column([bar, content])
@@ -52,18 +59,23 @@ Picker : App<Message> {
         match message {
             Message.Installed(placement) => self.client_menu = placement == MenuPlacement.Client,
             Message.Menu(signal) => {
-                if self.menu.update(signal) == Option.Some(1 as u32) && !self.busy {
+                let id = self.menu.update(signal) orelse return
+                if !self.busy {
                     self.busy = true
-                    self.request = true
+                    self.ticket = self.ticket.wrapping_add(1)
+                    self.request = Option.Some(if id == 1 { FileDialog.Open } else { FileDialog.Save })
                 }
             }
-            Message.Started => self.request = false,
+            Message.Started => self.request = Option.None,
             Message.Dropped(path) => {
                 if !self.busy {
                     self.status = path
                 }
             }
-            Message.Answer(answer) => {
+            Message.Answer(ticket, answer) => {
+                if !self.busy || ticket != self.ticket {
+                    return
+                }
                 self.busy = false
                 self.status = match answer {
                     DialogResult.Selected(path) => path,
@@ -78,7 +90,7 @@ Picker : App<Message> {
 fn service(action: DesktopAction): Option<Message> {
     match action {
         DesktopAction.Command(id) => Option.Some(Message.Menu(MenuSignal.Command(id))),
-        DesktopAction.File(1, answer) => Option.Some(Message.Answer(answer)),
+        DesktopAction.File(ticket, answer) => Option.Some(Message.Answer(ticket, answer)),
         DesktopAction.Files(paths) => {
             if !paths.is_empty() {
                 return Option.Some(Message.Dropped(paths[0].clone()))
@@ -89,27 +101,67 @@ fn service(action: DesktopAction): Option<Message> {
     }
 }
 
-fn main() {
+fn picker(): Picker {
     let open = MenuCommand.new("Open…", 1).primary('o')
-    let model = Picker {
-        menu: MenuBar.new().section(MenuSection.new("File").item(open)),
+    let save = MenuCommand.new("Save as…", 2).primary('s')
+    Picker {
+        menu: MenuBar.new().section(MenuSection.new("File").item(open).item(save)),
         client_menu: false,
-        request: false,
+        request: Option.None,
+        ticket: 0,
         busy: false,
-        status: "Drop a file here or choose one.".to_string(),
+        status: "Choose a path or drop a file. Nothing will be written.".to_string(),
     }
-    let app = Program<Picker, Message>.new(model, 540.0, 240.0)
+}
+
+fn main() {
+    let filters = List<FileFilter>.from([
+        FileFilter.new("Carrot source", "ct").unwrap(),
+        FileFilter.new("Text documents", "txt;md").unwrap(),
+        FileFilter.new("All files", "*").unwrap(),
+    ])
+    let app = Program<Picker, Message>.new(picker(), 540.0, 240.0)
     let mut runner = Runner<Picker, Message>.open(app, "Choose a file").unwrap()
     let placement = runner.program.model.menu.install(runner.desktop()).unwrap()
     runner.program.send(Message.Installed(placement))
     runner.on_service(service)
     while runner.step().unwrap() {
         // The native operation belongs in the shell, not view or update.
-        if runner.program.model.request {
+        if let Option.Some(kind) = runner.program.model.request {
+            let ticket = runner.program.model.ticket
+            let location = if kind == FileDialog.Save { "untitled.ct" } else { "" }
             runner.program.send(Message.Started)
-            if let Result.Err(reason) = choose_file(runner.desktop(), 1, FileDialog.Open) {
-                runner.program.send(Message.Answer(DialogResult.Failed(format("{:?}", reason))))
+            if let Result.Err(reason) = choose_file_filtered(
+                runner.desktop(),
+                ticket,
+                kind,
+                filters.as_slice(),
+                location,
+            ) {
+                runner.program.send(Message.Answer(ticket, DialogResult.Failed(format("{:?}", reason))))
             }
         }
     }
+}
+
+test "file picker routes Open and Save once and ignores stale replies" {
+    let mut model = picker()
+    model.update(service(DesktopAction.Command(1)).unwrap())
+    assert_eq(model.request, Option.Some(FileDialog.Open))?
+    let first = model.ticket
+    model.update(Message.Started)
+    model.update(service(DesktopAction.Command(2)).unwrap())
+    assert(model.busy && model.request.is_none())?
+    model.update(service(DesktopAction.File(first, DialogResult.Cancelled)).unwrap())
+    assert(!model.busy && model.status == "Cancelled")?
+    model.update(service(DesktopAction.Command(2)).unwrap())
+    assert_eq(model.request, Option.Some(FileDialog.Save))?
+    let next = model.ticket
+    model.update(Message.Started)
+    model.update(service(DesktopAction.File(first, DialogResult.Failed("late".to_string()))).unwrap())
+    assert(model.busy && model.ticket != first)?
+    let answer = DialogResult.Selected("notes.ct".to_string())
+    model.update(service(DesktopAction.File(next, answer)).unwrap())
+    model.update(service(DesktopAction.File(next, DialogResult.Cancelled)).unwrap())
+    assert(!model.busy && model.status == "notes.ct")?
 }
