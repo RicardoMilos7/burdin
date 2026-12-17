@@ -325,6 +325,34 @@ fn check_cross(_args: &List<String>): i32 {
         ),
     ])
 
+    // #1567: XC11 checks a normal executable without a linker. Manifest libraries (PKG34) do not imply
+    // a host-only [rust.crates] shim (XC12), even though both contribute to the final link command.
+    {
+        let project = format("{}/linkonly", work_path)
+        write_text(
+            format("{}/carrot.toml", project).as_str(),
+            "[package]\nname = \"linkonly\"\nversion = \"0.1.0\"\n[link]\nlibs = [\"example\"]\n",
+        )
+        write_text(format("{}/src/main.ct", project).as_str(), hello_text.as_str())
+        let triple = if host.as_str() == "aarch64-unknown-linux-gnu" {
+            "x86_64-unknown-linux-gnu"
+        } else {
+            "aarch64-unknown-linux-gnu"
+        }
+        let checked = run_command(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), project, "--target".to_string(), triple.to_string()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            checked.code == Option.Some(0),
+            format("check --target with manifest [link] libraries: {}", err37(&checked)).as_str(),
+        )
+    }
+
     // A library initializer follows the target object format, not the host. An ELF .init_array section in
     // a Mach-O object aborts LLVM. A manifest link library is not a host Rust shim, even on a cross build.
     let library_dir = format("{}/crosslib", work_path)

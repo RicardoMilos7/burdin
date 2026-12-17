@@ -2015,7 +2015,8 @@ pub(crate) fn open_front_end(
                 if platform::is_cross() && loaded.packages.iter().any(rust_build::has_crates) {
                     // The shim is built by `cargo` for the host (`spec/cross-compilation.md`, XC12).
                     eprintln!(
-                        "error: `--target` does not work with Rust interop: a `[rust.crates]` shim is built for the                          host, not for `{}`",
+                        "error: `--target` does not work with Rust interop: a `[rust.crates]` shim is built for the \
+                         host, not for `{}`",
                         carrot_tir::target::current().triple()
                     );
                     return Err(ExitCode::from(1));
