@@ -24,6 +24,7 @@ export const order = [
 	'guide/simd',
 	'guide/platform-bindings',
 	'guide/testing',
+	'guide/style-guide',
 	'coming-from',
 	'coming-from/rust',
 	'coming-from/go',
