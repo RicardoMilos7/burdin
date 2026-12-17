@@ -1,0 +1,129 @@
+// End-to-end, paired measurements including GPU completion once per sample.
+// Run outside the isolated benchmark runner so the provider path and graphics
+// driver environment are visible. See packages/gpu/README.md for the command.
+use std.env
+use std.time.Instant
+
+use gpu.{Backend, Device, QuadBatch, Queue, Texture}
+
+priv fn draw(
+    device: &mut Device,
+    queue: &Queue,
+    target: &Texture,
+    atlas: &Texture,
+    batch: &mut QuadBatch,
+    grouped: bool,
+): Result<u64> {
+    let start = Instant.now()
+    for _ in 0..4 {
+        batch.clear()
+        for i in 0..64 {
+            let x = (i % 8 * 40 + 3) as f32
+            let y = (i / 8 * 24 + 3) as f32
+            batch.rect(x, y, 34.0, 18.0, 5.0, 0x36c98fff)
+            if !grouped {
+                if i == 0 {
+                    device.draw_batch(target, &*batch, atlas, 0x18202bff)?
+                } else {
+                    device.append_batch(target, &*batch, atlas)?
+                }
+                batch.clear()
+            }
+        }
+        if grouped {
+            device.draw_batch(target, &*batch, atlas, 0x18202bff)?
+        }
+    }
+    queue.on_submitted_work_done()?
+    Result.Ok(start.elapsed().as_micros())
+}
+
+priv fn update(
+    device: &Device,
+    queue: &Queue,
+    atlas: &Texture,
+    page: &mut List<u8>,
+    partial: bool,
+): Result<u64> {
+    let start = Instant.now()
+    let stride: u32 = 512 * 4
+    let offset = 32 * stride as usize + 8 * 4
+    for i in 0..16 {
+        for y in 0..16 {
+            page[offset + y as usize * stride as usize] = (i + y) as u8
+        }
+        if partial {
+            device.update_rgba_region(atlas, 8, 32, 16, 16, page.as_slice()[offset..page.len()], stride)?
+        } else {
+            device.update_rgba(atlas, page.as_slice())?
+        }
+    }
+    // Queue texture writes take effect on the next submission.
+    queue.submit(device.command_encoder()?.finish()?)?
+    queue.on_submitted_work_done()?
+    Result.Ok(start.elapsed().as_micros())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let name = if args.len() > 1 { args[1].as_str() } else { "Auto" }
+    let backend = match name {
+        "Auto" => Backend.Auto,
+        "Vulkan" => Backend.Vulkan,
+        "GL" => Backend.GL,
+        "Metal" => Backend.Metal,
+        "Dx12" => Backend.Dx12,
+        _ => panic("expected Auto, Vulkan, GL, Metal or Dx12"),
+    }
+    let mut device = Device.open(backend)?
+    let queue = device.queue()?
+    println("adapter {:?}", device.info())
+    let target = device.render_target(320, 192)?
+    let white: [u8; 4] = [255; 4]
+    let atlas = device.rgba_texture(1, 1, white[0..4])?
+    let mut batch = QuadBatch.new(64)
+    let mut page = List<u8>.new()
+    page.resize(512 * 512 * 4, 255)
+    let full = device.rgba_texture(512, 512, page.as_slice())?
+    let dirty = device.rgba_texture(512, 512, page.as_slice())?
+
+    // Warm up both paths. Compare output outside the timed sections.
+    let _ = draw(&mut device, &queue, &target, &atlas, &mut batch, false)?
+    let baseline = device.read_rgba(&target)?
+    let _ = draw(&mut device, &queue, &target, &atlas, &mut batch, true)?
+    assert_eq(device.read_rgba(&target)?, baseline)
+    let _ = update(&device, &queue, &full, &mut page, false)?
+    let _ = update(&device, &queue, &dirty, &mut page, true)?
+    assert_eq(device.read_rgba(&full)?, device.read_rgba(&dirty)?)
+
+    let mut individual = List<u64>.new()
+    let mut batched = List<u64>.new()
+    let mut whole_page = List<u64>.new()
+    let mut subrect = List<u64>.new()
+    for i in 0..9 {
+        // Alternate measurement order to reduce thermal and scheduling bias.
+        for j in 0..2 {
+            let optimized = (i + j) % 2 == 1
+            let draw_us = draw(&mut device, &queue, &target, &atlas, &mut batch, optimized)?
+            let upload_us = if optimized {
+                update(&device, &queue, &dirty, &mut page, true)?
+            } else {
+                update(&device, &queue, &full, &mut page, false)?
+            }
+            if optimized {
+                batched.push(draw_us)
+                subrect.push(upload_us)
+            } else {
+                individual.push(draw_us)
+                whole_page.push(upload_us)
+            }
+        }
+    }
+    individual.sort()
+    batched.sort()
+    whole_page.sort()
+    subrect.sort()
+    println("median of 9, 4 frames of 64 quads: individual={}us batched={}us", individual[4], batched[4])
+    println("median of 9, 16 atlas updates: full_512x512={}us region_16x16={}us", whole_page[4], subrect[4])
+    Result.Ok(())
+}

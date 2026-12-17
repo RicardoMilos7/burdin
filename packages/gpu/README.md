@@ -65,3 +65,20 @@ window, present the target through a `Surface` instead of reading it back.
 See the [guide](../../website/src/content/docs/guide/gpu.md),
 [API rules](../../spec/gpu.md), [backend matrix](../../spec/gpu-backends.md),
 [provider licenses](native/README.md) and [full example](examples/headless.ct).
+
+## Measure batching and atlas uploads
+
+With the same provider setup as above, choose an available backend:
+
+```sh
+carrot run packages/gpu/benchmarks/quad_batch.ct --release -- Vulkan
+```
+
+The program prints the actual adapter, warms up each path and checks that
+both produce identical readback bytes. It times nine alternating pairs and
+reports the median wall time in microseconds, including a queue completion
+wait per sample. Drawing compares four 320 × 192 frames of 64 rounded
+rectangles submitted individually with the same four frames submitted in
+one batch each. Uploading compares 16 full 512 × 512 RGBA8 writes with 16
+strided 16 × 16 writes from the same page. This is a headless comparison of
+two ways to use the API, not a window frame rate or a GPU-only timestamp.
