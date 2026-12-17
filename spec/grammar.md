@@ -333,8 +333,9 @@ spelling is still an ordinary type name. A closure type with no `: Type` returns
 capability hierarchy for calling: a value of `Fn` may be used where `FnMut` or `FnOnce` is expected, and an `FnMut`
 where `FnOnce` is expected, never the other way (`memory-rules.md` CL5). A closure type written in a signature is
 owned; only a type parameter's `Fn` bound keeps the closure's concrete capture mode and lets a borrowing closure cross
-the call (`memory-rules.md` CL9). A non-generic function name, a built-in function name, or `Option.Some`,
-`Result.Ok`, or `Result.Err` is an expression of a closure type when the context expects one (`memory-rules.md` CL11). So is a method value: `Type.name`
+the call (`memory-rules.md` CL9). A non-generic function name, a built-in function name, or a tuple variant
+constructor such as `Msg.Edit`, `Option.Some`, `Result.Ok`, or `Result.Err` is an expression of a closure type
+when the context expects one (`memory-rules.md` CL11). So is a method value: `Type.name`
 of a non-generic type, and `local.name` or `self.name` written without a call (`memory-rules.md`, CL11, method values).
 `f(args)` calls any expression of a closure type, including a field, an element, or a call result.
 

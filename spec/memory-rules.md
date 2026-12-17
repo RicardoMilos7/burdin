@@ -536,7 +536,7 @@ E0002 and putting one in a derived comparison is E0130. A closure may be stored 
 `Option`, or `Result` only when it owns its captures (CL3).
 
 **CL11 Function values.** A non-generic function name, a built-in function name (`println`, `panic`, the runtime
-helpers), or one of the prelude constructors `Option.Some`, `Result.Ok`, or `Result.Err` may be used where a closure type is expected. It
+helpers), or a tuple variant constructor may be used where a closure type is expected. It
 becomes a captureless closure of kind `Fn` whose body forwards its arguments to the function, so CL6's rule applies:
 every closure parameter is owned and each argument is moved into the call. Forwarding uses the function's own
 conventions (a read-only or `mut` parameter is passed by address, an `own` parameter by value). The value is
@@ -546,7 +546,13 @@ returns (E0171). An `unsafe fn` cannot be used as a value either, because a clos
 (E0161); write a closure that calls it in an `unsafe` block. A generic function or an `extern` function as a value is
 E9000 for now.
 
-A constructor has no signature, so the expected closure type fixes its type arguments. The closure has exactly one
+A tuple variant constructor such as `Msg.Edit` in a `Fn(String): Msg` position forwards its arguments into the
+variant in declaration order. The instantiated variant determines the actual parameter and result types; a wrong
+arity, payload or result is E0003. A generic enum's arguments can be inferred from the callback's payloads and
+result. A unit variant is still an enum value, not a zero-argument function, and named fields require a literal.
+Without an expected closure type a payload variant still requires its arguments.
+
+For the prelude constructors the expected closure type fixes their type arguments. The closure has exactly one
 parameter, the payload: `Option.Some`, `Result.Ok`, and `Result.Err` each take one argument, so a closure with another number of parameters
 is E0003. `Option.Some` builds `Option<P>` from the payload alone, so its result may be open in the call that takes it (a
 `map` whose result is still `U` binds `U` to `Option<P>`). `Result.Ok` and `Result.Err` also need the argument the payload does not
@@ -565,6 +571,7 @@ moves it too. A receiver that is any other expression, and a method with type pa
 message says to bind the receiver to a name or to write a closure.
 
 Tests: `tests/m12_closures/` (`unit/src/closure_function_value.ct`, `unit/src/closure_constructor_value.ct`,
+`unit/src/closure_variant_value.ct`, `closure_variant_mismatch.ct`,
 `unit/src/closure_method_value.ct`,
 and the compile-fail `closure_constructor_untyped.ct`, `closure_constructor_mismatch.ct`, `closure_constructor_open.ct`,
 `closure_method_value_errors.ct`).

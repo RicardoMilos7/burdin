@@ -9,7 +9,7 @@ use carrot_tir::place::{is_place_expr, place_root};
 use carrot_tir::{self as tir, IntTy, Ty};
 
 impl FnCx<'_> {
-    /// `base.name`: a field of a struct, a unit variant (`Color.Red`), or a constant of a module.
+    /// `base.name`: a field, variant, method value, or constant of a module.
     pub(super) fn field(&mut self, base: &ast::Expr, name: &ast::Ident, expect: Option<&Ty>, span: Span) -> tir::Expr {
         if let Some(literal) = self.reflect_member_of_loop_variable(base, name, span) {
             return literal;
@@ -21,7 +21,7 @@ impl FnCx<'_> {
         if let Some(path) = self.type_path(base) {
             let ty = match path {
                 PathTy::Ty(ty) => ty,
-                PathTy::Template(g) => match self.template_instance(g, Vec::new(), expect, span) {
+                PathTy::Template(g) => match self.member_instance(g, name, expect, span) {
                     Some(ty) => ty,
                     None => return error_expr(span),
                 },
@@ -32,7 +32,7 @@ impl FnCx<'_> {
             if self.is_assoc_const(&ty, &name.name) {
                 return self.assoc_const_read(&ty, name, span, expect);
             }
-            return self.unit_variant(ty, name, span);
+            return self.type_member_value(ty, name, expect, span);
         }
         if let Some(ty) = self.qualified_type(base) {
             if let Some(member) = self.reflect_member(&ty, name, span) {
@@ -41,7 +41,7 @@ impl FnCx<'_> {
             if self.is_assoc_const(&ty, &name.name) {
                 return self.assoc_const_read(&ty, name, span, expect);
             }
-            return self.unit_variant(ty, name, span);
+            return self.type_member_value(ty, name, expect, span);
         }
         if let Some((target, item)) = self.module_member(base, name) {
             self.check_value_visibility(target, &item.name, item.span);
@@ -132,8 +132,14 @@ impl FnCx<'_> {
         mk(tir::ExprKind::Field(Box::new(base), index), ty, span)
     }
 
-    /// `Color.Red`: a unit variant of an enum type.
-    pub(super) fn unit_variant(&mut self, ty: Ty, name: &ast::Ident, span: Span) -> tir::Expr {
+    /// `Color.Red` is a unit variant; `Msg.Edit` in a callback position is a tuple constructor (CL11).
+    pub(super) fn type_member_value(
+        &mut self,
+        ty: Ty,
+        name: &ast::Ident,
+        expect: Option<&Ty>,
+        span: Span,
+    ) -> tir::Expr {
         // `u32.MAX`: an integer type's constants are `std` constants named `<type>_<name>`.
         if let Ty::Int(i) = &ty
             && let Some(Global::Const(c)) = self.globals.std_value(&format!("{}_{}", i.name(), name.name))
@@ -149,7 +155,12 @@ impl FnCx<'_> {
         if let Ty::Enum(a) = &ty
             && let Some(index) = self.globals.enums[a.id].variants.iter().position(|v| v.name == name.name)
         {
-            if self.globals.enums[a.id].variants[index].shape != tir::VariantShape::Unit {
+            let variant = &self.globals.enums[a.id].variants[index];
+            if variant.shape == tir::VariantShape::Tuple && matches!(expect, Some(Ty::Fn { .. })) {
+                let params = variant.fields.iter().map(|field| field.ty.clone()).collect();
+                return self.variant_constructor_value(ty, index, params, span);
+            }
+            if variant.shape != tir::VariantShape::Unit {
                 self.diags.error(
                     Code::TYPE_MISMATCH,
                     span,
