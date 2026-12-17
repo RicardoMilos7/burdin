@@ -1,7 +1,6 @@
 // Save window placement on request. Nothing is written at startup or on close.
 use std.io.IoError
 use std.path.Path
-use std.rw.Write
 use std.target.{Os, os}
 
 use tempfile.TempFile
