@@ -47,6 +47,30 @@ from the repository root with `carrot run website/native-examples/radish-counter
 It needs SDL3 for desktop windows. Automatic mode tries the GPU provider and
 uses software if it cannot initialize; headless tests need neither provider.
 
+## Return work from an update
+
+A synchronous app can implement `update` and stop there. For a search box,
+implement `update_effect` **instead**: update the model immediately and return
+an `Effect<Msg>`. Use `init_effect` for work needed before the first view.
+The ordinary `radish.run` loop takes care of launching the work and delivering
+the reply as another message. Workers own the data they need, not the model.
+
+Try the Market search example. It uses a local list, so you don't need a server.
+The second command drives the same text field and worker without opening a window.
+
+```shell
+carrot run packages/radish/examples/search-effects
+carrot test packages/radish/examples/search-effects
+```
+
+In `Catalog.edit`, each keystroke first cancels delivery from the previous
+search, then replaces a 180 ms debounce timer. Replacing the timer alone would
+still let an older reply overwrite the new query while the user types. When
+the timer fires, `Effect.latest` launches one search with an owned copy of the
+query. Clearing the field cancels both the timer and the reply. Task and timer
+keys are independent. Cancelling a task doesn't roll back its side effects or
+forcibly stop a worker already running.
+
 ## Drawing and testing
 
 Use logical pixels for layout and input; the desktop host reports its scale for
