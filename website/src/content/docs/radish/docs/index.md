@@ -175,6 +175,25 @@ submitted later untouched. If the child stays mounted, map its normal
 only the chosen key. Use the model's stable ID, not its position in a list.
 The original task runs on its worker; only the UI thread wraps its reply.
 
+### Run two copies of a search pane
+
+The [native dual-search capture](../#dui-screens-title) shows two instances of
+one `Pane`. Each builds an editor called `"query"` and debounces a timer called
+`"filter"`. The parent uses `Element.map` and `Effect.map` with matching
+instance IDs. The filtering itself is local, so no network or worker is needed.
+
+```shell
+carrot run packages/radish/examples/dual_search.ct
+carrot test packages/radish/examples/dual_search.ct
+carrot run packages/radish/examples/dual_search.ct -- dual-search.png
+```
+
+Type `ca` in A and `ra` in B, then try **Swap sides**. Each result list and
+editor follows its pane. Tab from B's field to **Clear** and press Enter:
+only B resets. Closing B cancels any pending filter for B. The last command
+reproduces the two searches on a logical clock and saves a 900 × 532 PNG
+without opening a window.
+
 ## Drawing and testing
 
 Use logical pixels for layout and input; the desktop host reports its scale for
