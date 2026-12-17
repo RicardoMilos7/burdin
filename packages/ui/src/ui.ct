@@ -4,6 +4,7 @@ use inspect_overlay.{InspectedNode, inspect_at}
 use inspect_stats.{FrameSample, FrameStats}
 use inspect_theme.{ThemeFile, ThemeFileError, parse_theme}
 use platform.{Desktop, DesktopMetrics, NativeSurface, WindowState}
+use platform_events.{DesktopAction, DesktopEvent, WindowInput, next_event}
 use render_cpu.{RendererStats, Software}
 use render_list.{DisplayList, Quad, Scissor}
 use render_style.{Style, Theme}
