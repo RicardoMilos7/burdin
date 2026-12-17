@@ -10,6 +10,22 @@ export async function getNews(): Promise<NewsEntry[]> {
 	);
 }
 
+/** The news post announcing a release, matched by its `version` field, slug, or title. */
+export async function getNewsForVersion(version: string): Promise<NewsEntry | undefined> {
+	const normalize = (value: string) => value.replace(/^v/, '');
+	const slug = (value: string) => normalize(value).replaceAll('.', '');
+	const target = normalize(version);
+	const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const titlePattern = new RegExp(`(^|[^0-9A-Za-z])v?${escaped}(?![0-9A-Za-z])`, 'i');
+	const entries = await getNews();
+	return entries.find(
+		(entry) =>
+			(entry.data.version !== undefined && normalize(entry.data.version) === target) ||
+			slug(entry.id) === slug(version) ||
+			titlePattern.test(entry.data.title),
+	);
+}
+
 const formatter = new Intl.DateTimeFormat('en-US', {
 	year: 'numeric',
 	month: 'long',

@@ -29,13 +29,20 @@ title: A short headline
 description: One sentence shown in the list and on the home page.
 date: 2026-12-17
 author: The Carrot team
+version: 0.11.0
 ---
 
 Write the update here using Markdown.
 ```
 
 Posts appear at `/news/`, each gets its own page, and the three newest are shown in a compact strip on the landing
-page. Posts are ordered by date, newest first.
+page. Posts are ordered by date, newest first. Set `version` on a release announcement (or name the file after the
+version, such as `0.11.0.md`, or include the version in the title) and the landing page's "Latest release" line links
+to it.
+
+The landing page's "Latest release" line reads the latest published GitHub release when the site builds (falling back
+to `Cargo.toml` when offline or rate-limited), so a release appears automatically: the release workflow dispatches a
+website rebuild after publishing a stable release, and the build links the matching news post when one exists.
 
 ## Checking the examples
 

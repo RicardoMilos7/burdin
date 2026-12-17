@@ -21,6 +21,7 @@ export const collections = {
 			description: z.string(),
 			date: z.coerce.date(),
 			author: z.string().optional(),
+			version: z.string().optional(),
 		}),
 	}),
 };
