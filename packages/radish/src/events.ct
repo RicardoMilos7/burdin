@@ -154,7 +154,8 @@ Tree<M> {
         let mut i = self.nodes[modal].end
         while i > modal {
             i -= 1
-            if self.nodes[i].clip.contains(x, y) {
+            // Descendants have already had their turn, including disabled ones.
+            if self.nodes[i].clip.contains(x, y) && !self.nodes[i].element.skip_self_hit {
                 return Option.Some(i)
             }
         }

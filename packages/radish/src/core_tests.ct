@@ -220,6 +220,51 @@ test "pointer capture, drag threshold, double click, enter leave, z order and cl
     assert_eq(scene.focus_id, 0)?
 }
 
+test "pointer children only survives message mapping without changing capture or bubbling" {
+    let mut scene = Tree<i32>.new(240.0, 120.0)
+    let work = button("Work").on_press(1).key("work").on_event(|event| match event {
+            Input.Scroll(_, _, _, _) => Option.Some(4),
+            _ => Option.None,
+        })
+    let tools = column([button("Help").on_press(2).key("help")])
+        .on_event(|event| match event {
+            Input.ContextMenu(_, _) => Option.Some(3),
+            _ => Option.None,
+        })
+        .pointer_children_only()
+        .map<i32>(|n| n + 10)
+    scene.rebuild(stack([work, tools]).align_children(Align.Stretch))
+    let _ = scene.dispatch(Input.Move(180.0, 80.0))
+    assert_eq(scene.hover_id, scene.nodes[scene.find_key("work").unwrap()].id)?
+    assert_eq(scene.dispatch(Input.Scroll(180.0, 80.0, 0.0, 10.0)), Option.Some(4))?
+    assert_eq(scene.dispatch(Input.ContextMenu(8.0, 8.0)), Option.Some(13))?
+    let _ = scene.dispatch(Input.Down(8.0, 8.0))
+    assert_eq(scene.capture_id, scene.nodes[scene.find_key("help").unwrap()].id)?
+    assert(scene.dispatch(Input.Up(180.0, 80.0)).is_none())?
+    let _ = scene.dispatch(Input.Down(8.0, 8.0))
+    assert_eq(scene.dispatch(Input.Up(8.0, 8.0)), Option.Some(12))?
+}
+
+test "pointer children only is opt-in and never crosses a modal boundary" {
+    let mut scene = Tree<i32>.new(240.0, 120.0)
+    let overlay = Element<i32>.new(Kind.Column).key("tools")
+    scene.rebuild(stack([button("Work").on_press(1).key("work"), overlay]).align_children(Align.Stretch))
+    assert_eq(scene.hit_test(180.0, 80.0), scene.find_key("tools"))?
+    let id = scene.nodes[scene.find_key("tools").unwrap()].id
+    let overlay = Element<i32>.new(Kind.Column).key("tools").pointer_children_only()
+    scene.rebuild(stack([button("Work").on_press(1).key("work"), overlay]).align_children(Align.Stretch))
+    assert_eq(scene.nodes[scene.find_key("tools").unwrap()].id, id)?
+    assert_eq(scene.hit_test(180.0, 80.0), scene.find_key("work"))?
+    let overlay = Element<i32>.new(Kind.Column).key("tools").pointer_children_only().pointer_children_only(false)
+    scene.rebuild(stack([button("Work").on_press(1).key("work"), overlay]).align_children(Align.Stretch))
+    assert_eq(scene.hit_test(180.0, 80.0), scene.find_key("tools"))?
+    let dialog = Element<i32>.new(Kind.Dialog).child(button("OK").on_press(2)).on_dismiss(3).pointer_children_only()
+    scene.rebuild(stack([button("Work").on_press(1), dialog]).align_children(Align.Stretch))
+    assert(scene.hit_test(180.0, 80.0).is_none())?
+    let _ = scene.dispatch(Input.Down(8.0, 8.0))
+    assert_eq(scene.dispatch(Input.Up(8.0, 8.0)), Option.Some(2))?
+}
+
 test "scoped keyboard traversal, disabled ancestors, shortcuts and bubbling" {
     let mut scene = Tree<i32>.new(400.0, 200.0)
     let mut mods = Modifiers.none()

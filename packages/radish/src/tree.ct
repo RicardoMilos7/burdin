@@ -267,6 +267,8 @@ struct Element<M> {
     deferred: Option<FnOnce(): List<Element<M>>>,
     rtl: bool,
     stop: bool,
+    /// Skip this element's own pointer hit box, not its children.
+    skip_self_hit: bool,
     drawing: Option<Shared<DisplayList>>,
     paint_handler: Option<Fn(&mut DisplayList, Rect, bool, bool, bool)>,
     /// Stable paint identity only for explicitly memoized custom drawing.
@@ -344,6 +346,7 @@ Element<M> {
             deferred: Option.None,
             rtl: false,
             stop: false,
+            skip_self_hit: false,
             drawing: Option.None,
             paint_handler: Option.None,
             paint_token: Option.None,
@@ -605,6 +608,25 @@ Element<M> {
     fn mirrored(self, enabled: bool = true): Element<M> {
         let mut out = self
         out.rtl = enabled
+        out
+    }
+
+    /// Let pointer events pass through the gaps in an overlay to widgets behind it.
+    /// Children keep their normal hit boxes. This changes neither bubbling from a
+    /// child nor keyboard focus, accessibility or the active modal boundary.
+    ///
+    /// ```
+    /// # use radish.{Align, Element, Tree, button, column, stack}
+    /// let work = button("Work").on_press(1).key("work")
+    /// let tools = column([button("Help").on_press(2)]).pointer_children_only()
+    /// let overlay = Element<i32> { key_name: "tools".to_string(), ..tools }
+    /// let mut tree = Tree<i32>.new(240.0, 120.0)
+    /// tree.rebuild(stack([work, overlay]).align_children(Align.Stretch))
+    /// assert_eq(tree.hit_test(180.0, 80.0), tree.find_key("work"))
+    /// ```
+    fn pointer_children_only(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.skip_self_hit = enabled
         out
     }
 

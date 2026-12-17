@@ -211,6 +211,31 @@ damage area to find expensive changes. Hide the overlay and use the
 [rendering probes](../rendering/#repeat-the-performance-probes) for
 an isolated CPU or GPU comparison.
 
+## Put controls over a clickable surface
+
+Use `.pointer_children_only()` on a full-size overlay so the spaces between
+its controls don't block the map, canvas or button underneath.
+
+```carrot
+use radish.{Align, Input, Tree, button, column, stack}
+
+fn main() {
+    let work = button("Work").on_press(1)
+    let tools = column([button("Help").on_press(2)]).pointer_children_only()
+    let mut tree = Tree<i32>.new(240.0, 120.0)
+    tree.rebuild(stack([work, tools]).align_children(Align.Stretch))
+    let _ = tree.dispatch(Input.Down(180.0, 80.0))
+    assert_eq(tree.dispatch(Input.Up(180.0, 80.0)), Option.Some(1))
+    let _ = tree.dispatch(Input.Down(8.0, 8.0))
+    assert_eq(tree.dispatch(Input.Up(8.0, 8.0)), Option.Some(2))
+}
+```
+
+This skips only the overlay's own hit box. Children still block the area
+they occupy, even when disabled. Events from children can still bubble up.
+The flag doesn't bypass a modal or change keyboard or screen reader access.
+Use `.pointer_children_only(false)` to restore the default behavior.
+
 ## Show a notice with Undo
 
 Use `NoticeQueue<A>` for status inside the app rather than a system
@@ -232,7 +257,8 @@ fn main() {
 ```
 
 Mount `notices.view(theme, map).key("notices")` above your application content
-and below any modal. It won't take focus on arrival. Use the same theme as
+and below any modal. You can leave it mounted when empty. Only the cards
+intercept pointer input, and new notices don't take focus. Use the same theme as
 the window for consistent contrast. Let the stack choose its height: Undo
 and Dismiss move to a new line when they won't fit beside the message.
 Keep the message short. If the text is clipped, screen readers still get

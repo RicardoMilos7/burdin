@@ -97,8 +97,15 @@ right/down. Pointer capture belongs to the initial target until release, blur or
 unmount. A click requires release over the same target without exceeding the
 drag threshold. Double-click and drag events use the same clock in native and
 headless loops. The frontmost clipped widget wins; a disabled control does not
-let a click fall through to a sibling behind it. `on_event` can consume a signal
-with `Option.Some(message)`; `Option.None` allows normal bubbling and defaults.
+let a click fall through to a sibling behind it. `pointer_children_only()`
+excludes just that element from pointer targeting, including wheel and context
+input. Descendants still take hits and can bubble to their parent. The search
+never leaves the active modal, and painting, keyboard traversal and accessible
+actions are independent of this flag. The default is false. `NoticeQueue.view`
+opts in for its host, not for the cards. See `core_tests.ct` and `notices_tests.ct`.
+
+`on_event` can consume a signal with `Option.Some(message)`; `Option.None` allows
+normal bubbling and defaults.
 `stop_bubbling` limits the ancestor walk. Tab cycles through enabled focusable
 nodes, Shift+Tab reverses, and a focus scope bounds the cycle. Buttons support
 Enter, Space and explicit shortcut chords. Sliders map pointer and key changes

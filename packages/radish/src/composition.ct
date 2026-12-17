@@ -112,6 +112,7 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         deferred: map_deferred(item.deferred, route),
         rtl: item.rtl,
         stop: item.stop,
+        skip_self_hit: item.skip_self_hit,
         drawing: item.drawing,
         paint_handler: item.paint_handler,
         paint_token: item.paint_token,

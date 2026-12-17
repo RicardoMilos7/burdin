@@ -7,7 +7,7 @@ priv use notices.{Notice, NoticeEvent, NoticeLevel, NoticeQueue}
 priv use platform_access.{AccessAction, Role, access_action, accessibility}
 priv use render_style.Theme
 priv use retained.Tree
-priv use tree.{Element, button, column, stack}
+priv use tree.{Align, Element, button, column, stack}
 priv use widgets.dialog
 
 test "notice expiry pauses for hover or focus, and replacement invalidates the old ID" {
@@ -211,4 +211,48 @@ test "narrow notice stays below the active modal and disabled actions cannot be 
     assert_eq(event, Option.Some(NoticeEvent.Activate(id)))?
     assert_eq(queue.activate(id), Option.Some(7))?
     assert(queue.activate(id).is_none())?
+}
+
+priv fn notice_overlay(queue: &NoticeQueue<i32>, disabled: bool = false): Element<NoticeEvent> {
+    let work = button("Work").on_press(NoticeEvent.Dismiss(99)).key("work")
+    let host = queue.view<NoticeEvent>(Theme.light(), |event| event).key("host").disabled(disabled)
+    stack([work, host]).align_children(Align.Stretch)
+}
+
+test "empty stretched notice host leaves application clicks and focus alone" {
+    let queue = NoticeQueue<i32>.new()
+    let mut tree = Tree<NoticeEvent>.new(420.0, 240.0)
+    tree.rebuild(notice_overlay(&queue))
+    let _ = tree.dispatch(Input.Down(210.0, 170.0))
+    assert_eq(tree.dispatch(Input.Up(210.0, 170.0)), Option.Some(NoticeEvent.Dismiss(99)))?
+    assert_eq(tree.focus_id, tree.nodes[tree.find_key("work").unwrap()].id)?
+}
+
+test "gaps between notices pass through but visible and disabled cards still block the app" {
+    let mut queue = NoticeQueue<i32>.new()
+    let first = queue.enqueue(0, Notice<i32>.new("A"))
+    let _ = queue.enqueue(0, Notice<i32>.new("B"))
+    let mut tree = Tree<NoticeEvent>.new(420.0, 240.0)
+    tree.rebuild(notice_overlay(&queue))
+    let card = tree.find_key("notice-1").unwrap()
+    let a = tree.nodes[card].clip
+    let b = tree.nodes[tree.find_key("notice-2").unwrap()].clip
+    let bottom = a.y + a.height
+    assert(b.y > bottom)?
+    let gap = (bottom + b.y) * 0.5
+    assert_eq(tree.hit_test(18.0, gap), tree.find_key("work"))?
+    assert_eq(tree.hit_test(4.0, 4.0), Option.Some(card))?
+    let button_index = tree.find_key("dismiss").unwrap()
+    let id = tree.nodes[button_index].id
+    let close = tree.nodes[button_index].clip
+    assert(accessibility(&tree).get(id).unwrap().can_activate)?
+    let x = close.x + 4.0
+    let y = close.y + 4.0
+    let _ = tree.dispatch(Input.Down(x, y))
+    assert_eq(tree.dispatch(Input.Up(x, y)), Option.Some(NoticeEvent.Dismiss(first)))?
+    tree.rebuild(notice_overlay(&queue, true))
+    assert(!accessibility(&tree).get(id).unwrap().can_activate)?
+    assert(tree.hit_test(4.0, 4.0).is_none())?
+    assert(tree.hit_test(x, y).is_none())?
+    assert_eq(tree.hit_test(18.0, gap), tree.find_key("work"))?
 }

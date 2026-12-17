@@ -255,6 +255,7 @@ priv fn level_label(level: NoticeLevel): str {
 NoticeQueue<A> {
     /// Build a non-modal notice stack. Mount it last in an overlay of your
     /// choice. Its controls follow ordinary focus and modal routing rules.
+    /// Only the cards intercept pointer input, not the gaps or an empty stack.
     /// Allow room for another line when the controls do not fit beside the message.
     ///
     /// ```
@@ -287,6 +288,6 @@ NoticeQueue<A> {
                     .styled(Style.new().background(theme.surface).rounded(theme.radius)),
             )
         }
-        Element<M>.group(Kind.Column, cards).spacing(6.0)
+        Element<M>.group(Kind.Column, cards).spacing(6.0).pointer_children_only()
     }
 }
