@@ -111,7 +111,9 @@ different text. A hit returns a shared immutable run; eviction and clearing neve
 `fit_line(text, max_width)` probes progressively longer prefixes, then fits whole graphemes and prefers the last
 legal UAX #14 opportunity. It never deliberately breaks inside an extended grapheme. Unbreakable text may wrap
 at a grapheme boundary. The first grapheme is always consumed even if wider than the constraint; negative or
-NaN widths are treated as zero. Each final line is measured in its own shaping context. A required break consumes
+NaN widths are treated as zero. At most two interpolated probes estimate the fitting grapheme before a
+binary-search fallback. The interpolation does not determine the final advance: each returned range is
+measured in its own shaping context, including metrics from selected fallback faces. A required break consumes
 the complete separator, including CRLF, without including it in the displayed byte span.
 
 `wrap` repeats this operation and returns global byte coordinates. For each line display `text[start..end]` and

@@ -352,3 +352,40 @@ test "ASCII caret paths agree with complete Unicode geometry, including kerning 
         }
     }
 }
+
+test "interpolated line probes match exhaustive grapheme and Unicode break searches" {
+    let labels = [
+        "unbroken_abcdefghijklmnopqrstuvwxyz_0123456789",
+        "alpha beta 12,300.55 foo-bar words and words 0123456789 end",
+        "e\u{301} 甲乙丙 🇪🇸👩‍💻 W\u{200B}abcde אבג 42 ...",
+        "a\u{200B}\u{200B}\u{200B}b\u{200B}c\u{200B}d\u{200B}e\u{200B}f",
+    ]
+    let font = Font.fallback(16.0)
+    for text in labels {
+        let stops = unicode.grapheme_boundaries(text)
+        let breaks = unicode.line_breaks(text)
+        let mut widths = List<f64>.new()
+        for stop in stops {
+            widths.push(font.measure(text[0..stop]))
+        }
+        for tick in 0..250 {
+            let width = tick as f64 * 2.5
+            let mut last = stops[1]
+            let mut legal: usize = 0
+            let mut i: usize = 1
+            while i < stops.len() && widths[i] <= width {
+                last = stops[i]
+                if breaks.contains(&last) {
+                    legal = last
+                }
+                i += 1
+            }
+            let expected = if legal != 0 { legal } else { last }
+            let line = font.fit_line(text, width)
+            assert_eq(line.end, expected)?
+            assert_eq(line.next, expected)?
+            assert_eq(line.width, font.measure(text[0..expected]))?
+            assert_eq(line.ascent + line.descent, font.line_height())?
+        }
+    }
+}

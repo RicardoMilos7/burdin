@@ -3,7 +3,7 @@
 
 priv use unicode
 
-priv use fonts.Font
+priv use fonts.{Font, line_metrics}
 
 /// A measured line of the original text. Slice start..end for display and resume at next. Explicit terminators,
 /// including both bytes of CRLF, are excluded from display but consumed by next.
@@ -33,14 +33,14 @@ struct WrappedLine : Copy, Clone, Debug {
 }
 
 priv fn measured(font: &Font, text: str, end: usize, next: usize): WrappedLine {
-    let line = font.shape(text[0..end])
+    let (width, ascent, descent) = line_metrics(font, text[0..end])
     WrappedLine {
         start: 0,
         end: end,
         next: next,
-        width: line.width,
-        ascent: line.ascent,
-        descent: line.descent,
+        width: width,
+        ascent: ascent,
+        descent: descent,
         hard_break: next > end,
     }
 }
@@ -70,6 +70,8 @@ priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
     let mut pos: usize = 0
     let mut target: usize = 16
     let mut low: usize = 0
+    let mut best = measured(font, text, 0, 0)
+    let mut upper = 0.0
     // Exponential probing: the cost depends on the number of characters that can actually fit.
     while true {
         let mut next = pos
@@ -81,24 +83,39 @@ priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
             pos = next
             stops.push(pos)
         }
-        let measured_width = font.measure(text[0..pos])
-        if measured_width <= limit {
+        let probe = measured(font, text, pos, next)
+        if probe.width <= limit {
             if pos == text.len() || next > pos {
-                return measured(font, text, pos, next)
+                return probe
             }
             low = stops.len() - 1
+            best = probe
             target *= 2
         } else {
+            upper = probe.width
             break
         }
     }
     let mut high = stops.len() - 1
+    // Estimate a close prefix from the measured widths. Limit interpolation to two probes:
+    // even a mix of very wide and zero-width clusters falls back to logarithmic search.
+    let mut estimates = 2
     while low + 1 < high {
-        let middle = low + (high - low) / 2
-        if font.measure(text[0..stops[middle]]) <= limit {
+        let mut middle = low + (high - low) / 2
+        if estimates > 0 && upper > best.width {
+            let ratio = (limit - best.width) / (upper - best.width)
+            let step = (ratio * (high - low) as f64) as usize
+            middle = low + step.max(1).min(high - low - 1)
+            estimates -= 1
+        }
+        let end = stops[middle]
+        let probe = measured(font, text, end, end)
+        if probe.width <= limit {
             low = middle
+            best = probe
         } else {
             high = middle
+            upper = probe.width
         }
     }
     // Always consume a full grapheme, even if it is wider than the line.
@@ -125,13 +142,17 @@ priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
         }
     }
     let end = if chosen > 0 { chosen } else { last }
+    if best.end != end {
+        best = measured(font, text, end, end)
+    }
     if end < text.len() {
         let next = next_stop(text, end)
         if separator(text[end..next]) {
-            return measured(font, text, end, next)
+            best.next = next
+            best.hard_break = true
         }
     }
-    measured(font, text, end, end)
+    best
 }
 
 priv fn lines(font: &Font, text: str, width: f64): List<WrappedLine> {

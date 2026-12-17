@@ -118,6 +118,18 @@ priv fn check_family() {
     assert(font.rasterize(line.glyphs[3].id).coverage == mask_before.coverage)
     assert(font.rasterize(line.glyphs[7].id).width > 0)
     assert(line.ascent >= before.ascent && line.descent >= before.descent)
+    let all = font.fit_line(text, line.width)
+    assert(all.end == text.len() && all.width == line.width)
+    assert(all.ascent == line.ascent && all.descent == line.descent)
+    let mixed = "AV سلام क्षि AV سلام क्षि AV سلام क्षि AV سلام क्षि"
+    for tick in 0..80 {
+        let width = tick as f64 * 4.0
+        let fit = font.fit_line(mixed, width)
+        let prefix = font.shape(mixed[0..fit.end])
+        assert(fit.width == prefix.width)
+        assert(fit.ascent == prefix.ascent && fit.descent == prefix.descent)
+        assert(fit.width <= width || fit.end == 1)
+    }
     let carets = font.carets(text)
     assert(carets.width == line.width)
     assert(carets.x_at(3) > carets.x_before(3))

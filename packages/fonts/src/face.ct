@@ -192,7 +192,7 @@ Face {
             if handle.is_null() {
                 return
             }
-            if slot != 0 && emit {
+            if slot != 0 {
                 let mut up: i32 = 0
                 let mut down: i32 = 0
                 carrot_fonts_metrics(handle, &mut up as CPtr<i32>, &mut down as CPtr<i32>)

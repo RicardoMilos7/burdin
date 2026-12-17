@@ -115,6 +115,16 @@ priv fn printable_ascii(text: str): bool {
     true
 }
 
+// A wrapping probe needs the actual line metrics, but not a list of positions. Return them
+// together so the chosen prefix need not be shaped again merely to discover its height.
+priv fn line_metrics(font: &Font, text: str): (f64, f64, f64) {
+    if !font.is_native() || text.is_empty() {
+        return (font.measure(text), font.face.ascent, font.face.descent)
+    }
+    let line = font.layout(text, unicode.Direction.Auto, false)
+    (line.width, line.ascent, line.descent)
+}
+
 priv fn checked_size(size: f64): f64 {
     if size >= 1.0 && size <= 512.0 {
         size
