@@ -1,9 +1,9 @@
 ---
-title: Desktop UI
+title: Get started with Radish
 description: Declarative Carrot views, typed messages, retained layout, and headless rendering.
 ---
 
-The `ui` package builds desktop interfaces from ordinary Carrot values. The
+Radish, imported as `ui`, builds desktop interfaces from ordinary Carrot values. The
 application owns its model, a view describes the model, and a typed message is a
 request to update it. Native window handles, render resources, and focus belong
 to the runtime, not to the model. The desktop framework is still under

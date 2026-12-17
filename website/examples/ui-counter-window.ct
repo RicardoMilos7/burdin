@@ -1,0 +1,28 @@
+use ui.{App, Element, button, column, row, run, text}
+
+enum Msg : Clone { Decrement, Increment }
+
+struct Counter { count: i64 }
+
+Counter : App<Msg> {
+    fn view(&self): Element<Msg> {
+        column([
+            text<Msg>("Count: {self.count}").key("count"),
+            row([
+                button("-").on_press(Msg.Decrement).key("down"),
+                button("+").on_press(Msg.Increment).key("up"),
+            ]).spacing(8.0),
+        ]).padding(16.0)
+    }
+
+    fn update(&mut self, msg: Msg) {
+        match msg {
+            Msg.Decrement => self.count -= 1,
+            Msg.Increment => self.count += 1,
+        }
+    }
+}
+
+fn main(): Result<()> {
+    run<Counter, Msg>(Counter { count: 0 }, "Radish counter", 360, 240)
+}

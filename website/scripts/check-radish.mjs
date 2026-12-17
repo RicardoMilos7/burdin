@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const html = readFileSync(new URL('../dist/radish/index.html', import.meta.url), 'utf8');
+assert.match(html, /<h1[^>]*>Radish/);
+for (const name of ['counter-day', 'counter-night', 'controls']) {
+    assert.ok(html.includes('/radish/' + name + '.png'));
+    const bytes = readFileSync(new URL('../dist/radish/' + name + '.png', import.meta.url));
+    assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(bytes.readUInt32BE(16), 900);
+    assert.equal(bytes.readUInt32BE(20), 532);
+}
+
+let click;
+const theme = {
+    attributes: new Map([['disabled', '']]),
+    setAttribute(name, value) { this.attributes.set(name, value); },
+    removeAttribute(name) { this.attributes.delete(name); },
+    addEventListener(name, fn) { assert.equal(name, 'click'); click = fn; },
+};
+const label = { textContent: '' };
+const main = { night: false, toggleAttribute(name, state) { assert.equal(name, 'data-ui-night'); this.night = state; } };
+const stage = {
+    dataset: {},
+    closest: () => main,
+    querySelector: (selector) => selector === '[data-ui-theme]' ? theme : label,
+};
+globalThis.document = { querySelectorAll: () => [stage] };
+const saved = new Map();
+Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) },
+});
+await import('../src/scripts/desktop-ui.ts');
+assert.equal(theme.attributes.get('aria-pressed'), 'false');
+assert.equal(theme.attributes.has('disabled'), false);
+assert.equal(label.textContent, 'Switch to Night');
+click();
+assert.equal(theme.attributes.get('aria-pressed'), 'true');
+assert.equal(stage.dataset.style, 'night');
+assert.equal(main.night, true);
+assert.equal(saved.get('carrot-desktop-ui'), 'night');
+assert.equal(label.textContent, 'Switch to Day');
+click();
+assert.equal(theme.attributes.get('aria-pressed'), 'false');
+assert.equal(stage.dataset.style, 'day');
+assert.equal(main.night, false);
+console.log('Radish: 3 real PNG screenshots and day/night control verified');

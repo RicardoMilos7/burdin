@@ -13,6 +13,7 @@ const {
 	headings = [],
 	file,
 	home = false,
+	feature = false,
 	news = false,
 } = Astro.props;
 const repo = 'https://github.com/RicardoMilos7/carrot';
@@ -21,6 +22,7 @@ const url = (slug: string) => base + slug + '/';
 const sections = [
 	['Docs', 'getting-started/introduction'],
 	['TUI', 'tui'],
+	['Radish', 'radish'],
 	['Examples', 'examples'],
 	['API', 'api'],
 	['Reference', 'reference/cli'],
@@ -43,7 +45,7 @@ const group = tui ? 'tui' : id.split('/')[0];
 const active =
 	group === 'news'
 		? 'news'
-		: ['examples', 'api', 'tui'].includes(group)
+		: ['examples', 'api', 'tui', 'radish'].includes(group)
 			? group
 			: ['reference', 'errors', 'lints'].includes(group)
 				? 'reference'
@@ -137,8 +139,8 @@ const image = new URL(base + 'social.png', Astro.site).href;
 			<p role="status"></p>
 			<div id="results"></div>
 		</dialog>
-		<main id="main" class:list={{ reader: !home && !news, home, news }}>
-			{home || news ? (
+		<main id="main" class:list={{ reader: !home && !news && !feature, home, news, feature }}>
+			{home || news || feature ? (
 				<slot />
 			) : (
 				<>

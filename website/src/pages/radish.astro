@@ -1,0 +1,75 @@
+---
+import Layout from '../components/Layout.astro';
+import '../styles/desktop-ui.css';
+const base = import.meta.env.BASE_URL;
+const title = 'Radish';
+const description = 'Radish is the Elm-style, GPU-capable desktop UI framework built in Carrot.';
+const guides = [
+    { href: 'guide/ui', tag: '01 / START', title: 'Build your first view', desc: 'A counter, a typed message, and the same model in a headless test.' },
+    { href: 'guide/ui-migration', tag: '02 / MIGRATE', title: 'Bring what you know', desc: 'Map familiar patterns from Elm, iced, React, SwiftUI, and Qt.' },
+    { href: 'guide/ui-testing', tag: '03 / VERIFY', title: 'Test without a window', desc: 'Send input, inspect layout and accessibility, and compare pixels.' },
+];
+---
+
+<Layout id="radish" feature frontmatter={{ title, description }}>
+    <div class="desktop-ui" data-desktop-ui data-style="day" data-pagefind-body>
+        <section class="dui-hero" aria-labelledby="dui-title">
+            <div class="dui-intro">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> CARROT / DESKTOP UI <span class="dui-stage">IN DEVELOPMENT</span></p>
+                <h1 id="dui-title">{title}<span>.</span></h1>
+                <p class="dui-heading">Native interfaces.<br />One model.</p>
+                <p class="dui-lede">Build desktop apps with Carrot values and typed messages. The framework reconciles your view into a retained tree, with GPU rendering and a software path for headless tests.</p>
+                <div class="dui-actions">
+                    <a class="dui-primary" href={base + 'guide/ui/'}>Read the guide <span aria-hidden="true">↗</span></a>
+                    <button class="dui-theme" type="button" data-ui-theme aria-pressed="false" disabled>
+                        <span aria-hidden="true">◐</span> <span data-ui-theme-label>Switch to Night</span>
+                    </button>
+                </div>
+            </div>
+
+            <figure class="dui-capture">
+                <div class="dui-window">
+                    <div class="dui-window-chrome">
+                        <span class="dui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span>counter.ct</span><span class="dui-native">CARROT RENDER</span>
+                    </div>
+                    <img class="dui-capture-day" src={base + 'radish/counter-day.png'} width="900" height="532" alt="The Carrot counter app in its light palette, showing count 6, minus and plus buttons, and a half-filled progress indicator." />
+                    <img class="dui-capture-night" src={base + 'radish/counter-night.png'} width="900" height="532" alt="The same Carrot counter app in its dark palette, rendered by the framework." />
+                </div>
+                <figcaption>Captured from the framework’s software renderer. Both palettes use the same Carrot program.</figcaption>
+            </figure>
+        </section>
+
+        <section class="dui-band" aria-label="Framework architecture">
+            <div><p>01</p><h2>Own your state.</h2><p>The app model holds the data. A view is an owned description, and only update handles messages.</p></div>
+            <div><p>02</p><h2>Keep what didn’t change.</h2><p>Stable keys preserve focus and identity. The software renderer tracks damage instead of repainting every tile.</p></div>
+            <div><p>03</p><h2>Pick the right backend.</h2><p>Desktop, GPU, and headless paths have separate checks. Start with headless tests; verify native behavior on your target OS.</p></div>
+        </section>
+
+        <section class="dui-gallery" aria-labelledby="dui-gallery-title">
+            <div>
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> FROM THE FRAMEBUFFER</p>
+                <h2 id="dui-gallery-title">Real controls.<br />Real pixels.</h2>
+                <p>A checkbox, slider, progress bar, and action buttons, captured from the actual widget tree. No simulated JavaScript controls.</p>
+                <a class="dui-text-link" href={base + 'guide/ui-testing/'}>How captures and tests work ↗</a>
+            </div>
+            <figure><img src={base + 'radish/controls.png'} width="900" height="532" loading="lazy" decoding="async" alt="A rendered Carrot settings panel with a selected checkbox, slider, progress bar, and Apply and Cancel buttons." /><figcaption>Settings controls · Carrot headless capture</figcaption></figure>
+        </section>
+
+        <section class="dui-library" aria-labelledby="dui-guides">
+            <p class="dui-eyebrow"><span aria-hidden="true"></span> THE RADISH HANDBOOK</p>
+            <h2 id="dui-guides">Go from model to window.</h2>
+            <div class="dui-guide-grid">
+                {guides.map((guide) => (
+                    <a href={base + guide.href + '/'}>
+                        <span class="dui-micro">{guide.tag}</span>
+                        <strong>{guide.title}</strong>
+                        <span>{guide.desc}</span>
+                        <span aria-hidden="true" class="dui-guide-arrow">↗</span>
+                    </a>
+                ))}
+            </div>
+        </section>
+    </div>
+</Layout>
+<script src="../scripts/desktop-ui.ts"></script>
