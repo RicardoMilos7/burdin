@@ -1,8 +1,10 @@
 # GPU oracles
 
 `tests/check_gpu.py` builds the [headless example](../../packages/gpu/examples/headless.ct)
-against the official package. The two `*_while_mapped.ct` fixtures must fail
-with E0111. The ordinary package test subprocess has an isolated environment;
+against the official package. The four `*_while_mapped.ct` fixtures must fail
+with E0111 for live byte, word or float views. `finish_twice` and `submit_twice`
+require E0100; `device_send` requires E0280 and `unsafe_raw` requires E0161.
+The ordinary package test subprocess has an isolated environment;
 the script also runs `carrot build --tests` executables with the provider
 visible. The example is the mandatory driver check on a configured runner.
 

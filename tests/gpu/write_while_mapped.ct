@@ -1,0 +1,12 @@
+// expect: E0111
+// A live mapped word view prevents aliasing writes (GPU4).
+use gpu.{BufferUsage, Device, MapMode}
+
+fn main() {
+    let device = Device.open().unwrap()
+    let mut buffer = device.buffer(16, BufferUsage.upload()).unwrap()
+    buffer.map_async(MapMode.Write).unwrap()
+    let view = buffer.mapped_u32()
+    buffer.write_mapped(0, "abcd".as_bytes()).unwrap()
+    println("{}", view[0])
+}

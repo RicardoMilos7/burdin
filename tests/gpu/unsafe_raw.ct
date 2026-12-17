@@ -1,0 +1,8 @@
+// expect: E0161
+// A raw handle and the operation that obtains it require unsafe (GB7).
+use gpu.Device
+
+fn main() {
+    let device = Device.open().unwrap()
+    let _ = device.raw_handle()
+}

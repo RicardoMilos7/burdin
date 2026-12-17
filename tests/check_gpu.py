@@ -121,11 +121,19 @@ def matrix(args, env, exe):
 
 def package_tests(args, env, tmp):
     mode = ["--release"] if args.release else []
-    for path in sorted(FIXTURES.glob("*_while_mapped.ct")):
+    # Name every required case: a removed or renamed fixture must not turn
+    # a missing compile-fail test into an empty successful glob.
+    for name in ("drop_while_mapped", "unmap_while_mapped", "unmap_typed_while_mapped",
+                 "write_while_mapped", "submit_twice", "finish_twice", "device_send", "unsafe_raw"):
+        path = FIXTURES / f"{name}.ct"
+        expected = re.match(r"// expect: (E\d+)\n", path.read_text(encoding="utf-8"))
+        if not expected:
+            raise AssertionError(f"{path}: missing expected diagnostic")
         output = run([args.carrot, "check", path, "--diagnostic-format", "short"], env, expect=1)
-        if re.findall(r"error\[(E\d+)\]", output) != ["E0111"]:
-            raise AssertionError(f"{path}: expected a single borrow conflict\n{output}")
-    print("PASS mapped-view compile failures (E0111)")
+        # Raw handle access may report both the unsafe call and the pointer.
+        if set(re.findall(r"error\[(E\d+)\]", output)) != {expected[1]}:
+            raise AssertionError(f"{path}: expected only {expected[1]}\n{output}")
+    print("PASS mapped-view, one-shot, task and raw-handle compile failures")
     # The ordinary test runner deliberately strips the provider environment.
     # Run the same library tests a second time with the real library loaded.
     print(run([args.carrot, "test", PACKAGE, *mode], env).strip())

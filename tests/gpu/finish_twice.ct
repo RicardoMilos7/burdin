@@ -1,0 +1,10 @@
+// expect: E0100
+// CommandEncoder.finish consumes its encoder (GPU7).
+use gpu.Device
+
+fn main() {
+    let device = Device.open().unwrap()
+    let encoder = device.command_encoder().unwrap()
+    let _ = encoder.finish().unwrap()
+    let _ = encoder.finish().unwrap()
+}

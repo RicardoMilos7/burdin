@@ -23,6 +23,8 @@ and `Texture.id()` are process-local cache keys, not raw handles. Recreating a
 device replays its original selection, feature and limit requests. It replaces
 the old device only on success. Rebuild device-local caches and surfaces after
 a change of identity. Old resources are still independently droppable.
+Handles are not `Send` or `Sync`. A task can open and drive its own device;
+move ordinary upload data or readback bytes between tasks, not handles.
 
 **GPU3.** Failures return `Result<_, GpuError>` with the operation and diagnostic.
 Validation failures include the Carrot call site on tracked operations. Shader
