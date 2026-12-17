@@ -51,3 +51,23 @@ adapter, SDL3 version, scale, presentation mode, and which of these checks ran:
 
 Record each target's result separately. Use **not run** for a missing platform
 or provider, rather than marking it passed based on a cross-build.
+
+## First-wave feature evidence
+
+This is evidence for the current development branch, not a claim of parity
+with another framework. Keep cross-builds, software GPU runs and physical
+desktop tests recorded separately.
+
+| Workflow | Verified on this branch | Still required for release |
+| --- | --- | --- |
+| Compose and edit a desktop view | Real headless keyboard, pointer and model tests for typed date fields, spin boxes, notices, command search and anchored popovers. | Larger app integration, real desktop IME and screen-reader sessions. |
+| Run a full-stack app | Harvest Sync drives the actual Radish model through a typed background effect, HTTP/JSON and SQLite; data survives a server restart. | Remote services still need their own authentication, authorization, deployment and data operations. |
+| Distribute a bundle | Offline staging and tamper checks cover six Linux, macOS and Windows target layouts. A staged Linux app resolved real assets with a clean environment and launched with software and Vulkan readback. | Launch each platform's real release bundle on its target. Signing, notarization, installers and automatic updates are separate work. |
+| Draw and present | Linux software rendering and Vulkan/GL pixel checks exercise the rendering paths. Vulkan readback with an SDL dummy host is verified separately. | A Linux native window with direct presentation and physical Linux, macOS and Windows GPU coverage. |
+| Support assistive technology | Semantic roles, actions, focus restoration and the AccessKit bridge have regression coverage. | Check VoiceOver, a Windows screen reader and AT-SPI on real desktops. |
+
+Run the examples and offline fixtures with
+`python tests/check_radish_examples.py`. It builds actual
+desktop binaries; only the headless tests and loopback backend run without a
+display. See the [bundle guide](../../website/src/content/docs/radish/docs/desktop.md)
+for the difference between a staged unsigned tree and a distributable build.
