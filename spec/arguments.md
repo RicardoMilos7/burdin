@@ -151,7 +151,10 @@ that appears only in another parameter's `Fn` bound is inferred by matching that
 signature, and the expected type binds what remains. A parameter that nothing determines is E0003
 ("cannot tell what `U` stands for"). A closure parameter written as a function type with an open return
 (`fn apply<U>(self, f: Fn(i32): U)`) still supplies the closure's parameter types; the return is the body's type, and
-`|n| n + 1` is accepted without annotating `n`. Explicit type arguments are accepted on a method or associated
+`|n| n + 1` is accepted without annotating `n`. When the result of a contextual closure is still open, the first
+non-diverging explicit `return` supplies its type (a bare `return` supplies `()`). Later exits and the reachable
+tail must agree. Nested closures infer their own result independently. A closure with no expected signature still
+needs a written result type when it uses `return`. Explicit type arguments are accepted on a method or associated
 function with parameters of its own (TA1-TA5) and seed the inference.
 
 **GM4. Bounds.** A method-level parameter's bounds come from its inline list and from the method's `where` clause. Every

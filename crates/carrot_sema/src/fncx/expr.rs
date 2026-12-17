@@ -94,10 +94,13 @@ impl FnCx<'_> {
             K::Break { label, value } => self.jump(label.as_ref(), true, value.as_deref(), span),
             K::Continue(label) => self.jump(label.as_ref(), false, None, span),
             K::Return(value) => {
-                let ret = self.ret.clone();
+                let hint = (!self.open_closure_return()).then(|| self.ret.clone());
+                let value = value.as_ref().map(|operand| self.expr(operand, hint.as_ref()));
+                let ret = hint.unwrap_or_else(|| {
+                    self.bind_closure_return(value.as_ref().map_or(&Ty::Unit, |operand| &operand.ty))
+                });
                 let value = match value {
                     Some(v) => {
-                        let v = self.expr(v, Some(&ret));
                         if self.infer_returns {
                             self.returned.push(v.ty.clone());
                         }

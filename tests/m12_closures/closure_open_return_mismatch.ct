@@ -1,0 +1,27 @@
+//@ compile-fail
+
+// #1575: binding an open result must not admit inconsistent exits.
+fn build<T, F: Fn(i32): T>(make: F): T {
+    make(1)
+}
+
+fn main() {
+    let _ = build(|i| {
+        if i > 0 {
+            return i
+        }
+        false //~ E0003
+    })
+    let _ = build(|i| {
+        if i > 0 {
+            return i
+        }
+        return false //~ E0003
+    })
+    let _ = build(|i| {
+        if i > 0 {
+            return
+        }
+        i //~ E0003
+    })
+}
