@@ -562,6 +562,16 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
+      - name: Check the headless UI package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/ui
+      - name: Check the Unicode package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/unicode
+      - name: Check Unicode segmentation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/vectors
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
@@ -1289,6 +1299,16 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
+      - name: Check the headless UI package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/ui
+      - name: Check the Unicode package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/unicode
+      - name: Check Unicode segmentation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/vectors
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
@@ -2083,6 +2103,16 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
+      - name: Check the headless UI package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/ui
+      - name: Check the Unicode package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/unicode
+      - name: Check Unicode segmentation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/vectors
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
