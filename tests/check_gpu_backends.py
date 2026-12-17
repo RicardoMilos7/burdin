@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Check the pinned GPU ABI, provider failure path and backend matrix (#1351)."""
+import os
+import platform
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from check_gpu import EXE, PACKAGE, build_example, environment, matrix, options, run
+
+
+def bindings(args, env):
+    for path in (PACKAGE / "src").glob("*.ct"):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"\b(?:WGPU[A-Za-z]+|wgpu[A-Z]\w+)", text):
+            raise AssertionError(f"{path}: leaked provider declaration")
+        if path.name == "ffi.ct" and re.search(r"^\s*fn cgp_", text, re.MULTILINE):
+            raise AssertionError("scalar bindings must be package-private")
+    # Bindgen's layout diagnostics and macro spellings depend on the target
+    # ABI. The checked-in full-module digest uses one canonical generator.
+    if sys.platform == "linux" and platform.machine().lower() == "x86_64":
+        run([sys.executable, PACKAGE / "tools/bindgen.py", "--carrot", args.carrot, "--check"], env)
+        print("PASS pinned headers, raw bindgen golden, dispatch table and private ABI")
+    else:
+        print("SKIP full bindgen golden: canonical target is Linux x86_64")
+
+
+def presentation(tmp, env, available):
+    if not available:
+        print("SKIP presentation shader: no adapter")
+        return
+    exe = tmp / ("check_blit" + EXE)
+    source = PACKAGE / "tests/presentation.c"
+    if os.name == "nt":
+        run(["cl", "/nologo", "/std:c11", "/O2", source, f"/Fe{exe}", f"/Fo{tmp / 'blit.obj'}"], env)
+    else:
+        libs = ["-ldl", "-pthread"] if sys.platform == "linux" else []
+        run([os.getenv("CC", "cc"), "-std=c11", "-O2", source, *libs, "-o", exe], env)
+    for index, name in enumerate(("Auto", "Vulkan", "Metal", "Dx12", "GL")):
+        if name in available:
+            print(f"{name}: {run([exe, index], env, timeout=90).strip()}")
+
+
+def check():
+    args = options(__doc__)
+    env = environment(args)
+    bindings(args, env)
+    with tempfile.TemporaryDirectory(prefix="carrot-gpu-abi-") as directory:
+        tmp = Path(directory)
+        exe = build_example(args, tmp, env)
+        missing = {**env, "CARROT_WGPU_LIBRARY": str(tmp / "does-not-exist")}
+        output = run([exe, "Auto"], missing, expect=1)
+        if "wgpu-native not found" not in output or "CARROT_WGPU_LIBRARY" not in output:
+            raise AssertionError(f"expected actionable missing-provider diagnostic\n{output}")
+        print("PASS missing runtime library is a recoverable error")
+        presentation(tmp, env, matrix(args, env, exe))
+
+
+if __name__ == "__main__":
+    check()

@@ -1,0 +1,233 @@
+// A display-independent GPU smoke test. Try:
+// carrot run packages/gpu/examples/headless.ct -- Vulkan software
+// The same program is also the oracle driver for tests/check_gpu.py.
+use std.encoding.hex_encode
+use std.env
+
+use gpu.{Backend, BufferUsage, Device, Features, Instance, MapMode, Power, QuadBatch, RenderConfig, timestamp_period}
+use math.Matrix
+
+// Row-major 2x3 times 3x2. Compare with the independent f64 implementation
+// in the official math package rather than another copy of the shader.
+fn matmul(device: &Device): Result<()> {
+    let source = "
+        @group(0) @binding(0) var<storage, read> a: array<f32>;
+        @group(0) @binding(1) var<storage, read> b: array<f32>;
+        @group(0) @binding(2) var<storage, read_write> product: array<f32>;
+
+        @compute @workgroup_size(2, 2)
+        fn main(@builtin(global_invocation_id) id: vec3u) {{
+            var sum = 0.0;
+            for (var k = 0u; k < 3u; k++) {{
+                sum += a[3u * id.y + k] * b[2u * k + id.x];
+            }}
+            product[2u * id.y + id.x] = sum;
+        }}"
+    let a = Matrix<2, 3>.from_array([1.5, 2.0, -3.0, 4.0, 5.0, 6.0])
+    let b = Matrix<3, 2>.from_array([2.0, -4.0, 8.0, 1.0, 0.5, -2.0])
+    let expected = a.times(&b)
+    let mut left: [f32; 6] = [0.0; 6]
+    let mut right: [f32; 6] = [0.0; 6]
+    for i in 0..left.len() {
+        left[i] = a.data[i] as f32
+        right[i] = b.data[i] as f32
+    }
+    let queue = device.queue()?
+    let lhs = device.buffer(24, BufferUsage.storage())?
+    let rhs = device.buffer(24, BufferUsage.storage())?
+    let out = device.buffer(16, BufferUsage.storage())?
+    let mut staging = device.buffer(16, BufferUsage.readback())?
+    queue.write_f32(&lhs, 0, left[0..6])?
+    queue.write_f32(&rhs, 0, right[0..6])?
+
+    let shader = device.shader(source)?
+    let pipeline = device.compute_pipeline(&shader)?
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.buffer(0, &lhs)?
+    bindings.buffer(1, &rhs)?
+    bindings.buffer(2, &out)?
+    let group = bindings.finish()?
+    let mut pass = device.command_encoder()?.begin_compute()?
+    pass.set_pipeline(&pipeline)?
+    pass.set_bind_group(0, &group)?
+    pass.dispatch(1)?
+    let mut encoder = pass.end()?
+    encoder.copy_buffer(&out, 0, &staging, 0, 16)?
+    queue.submit(encoder.finish()?)?
+
+    staging.map_async(MapMode.Read)?
+    for i in 0..expected.data.len() {
+        assert((staging.mapped_f32()[i] as f64 - expected.data[i]).abs() <= 0.00001)
+    }
+    staging.unmap()?
+    println("matmul {} {} {} {}", expected.data[0], expected.data[1], expected.data[2], expected.data[3])
+    Result.Ok(())
+}
+
+// Eight shader invocations reduce shared memory with a workgroup barrier
+// between each tree level. Exercise CPU-writable staging on the way in.
+fn reduction(device: &Device): Result<()> {
+    let source = "
+        @group(0) @binding(0) var<storage, read_write> data: array<u32>;
+        var<workgroup> partial: array<u32, 8>;
+
+        @compute @workgroup_size(8)
+        fn main(@builtin(local_invocation_index) i: u32) {{
+            partial[i] = data[i];
+            workgroupBarrier();
+            for (var step = 4u; step != 0u; step >>= 1u) {{
+                if i < step {{ partial[i] += partial[i + step]; }}
+                workgroupBarrier();
+            }}
+            if i == 0u {{ data[0] = partial[0]; }}
+        }}"
+    let queue = device.queue()?
+    let mut upload = device.buffer(32, BufferUsage.upload())?
+    let storage = device.buffer(32, BufferUsage.storage())?
+    let mut result = device.buffer(4, BufferUsage.readback())?
+    let words: [u8; 32] = [
+        1,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        5,
+        0,
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        7,
+        0,
+        0,
+        0,
+        8,
+        0,
+        0,
+        0,
+    ]
+    upload.map_async(MapMode.Write)?
+    upload.write_mapped(0, words[0..32])?
+    upload.unmap()?
+    let shader = device.shader(source)?
+    let pipeline = device.compute_pipeline(&shader)?
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.buffer(0, &storage)?
+    let group = bindings.finish()?
+    let mut encoder = device.command_encoder()?
+    encoder.copy_buffer(&upload, 0, &storage, 0, 32)?
+    let mut pass = encoder.begin_compute()?
+    pass.set_pipeline(&pipeline)?
+    pass.set_bind_group(0, &group)?
+    pass.dispatch(1)?
+    let mut final_commands = pass.end()?
+    final_commands.copy_buffer(&storage, 0, &result, 0, 4)?
+    queue.submit(final_commands.finish()?)?
+    result.map_async(MapMode.Read)?
+    assert_eq(result.mapped_u32()[0], 36)
+    println("reduction {}", result.mapped_u32()[0])
+    result.unmap()?
+    Result.Ok(())
+}
+
+// The sloping edge deliberately avoids pixel centers.
+fn triangle(device: &Device): Result<()> {
+    let source = "
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let corners = array<vec2f,3>(vec2f(-0.75,0.75), vec2f(0.75,0.75), vec2f(-0.75,-0.875));
+            return vec4f(corners[n], 0, 1);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(0.25, 0.5, 0.75, 1.0); }}"
+    let target = device.render_target(8, 8)?
+    let shader = device.shader(source)?
+    let config = RenderConfig.new()
+    let pipeline = device.render_pipeline(&shader, &config)?
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x112233ff)?
+    pass.set_pipeline(&pipeline)?
+    pass.draw(3)?
+    device.queue()?.submit(pass.end()?.finish()?)?
+    let pixels = device.read_rgba(&target)?
+    println("triangle {}", hex_encode(pixels.as_slice()))
+    Result.Ok(())
+}
+
+fn textured_quad(device: &mut Device): Result<()> {
+    let colors: [u8; 16] = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]
+    let atlas = device.rgba_texture(2, 2, colors[0..16])?
+    let target = device.render_target(8, 8)?
+    let mut batch = QuadBatch.new()
+    batch.image(1.0, 1.0, 6.0, 6.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    device.draw_batch(&target, &batch, &atlas, 0x112233ff)?
+    batch.clear()
+    batch.clip(3.0, 3.0, 2.0, 2.0)
+    batch.rect(0.0, 0.0, 8.0, 8.0, 0.0, 0xffffff80)
+    device.append_batch(&target, &batch, &atlas)?
+    let pixels = device.read_rgba(&target)?
+    println("quad {}", hex_encode(pixels.as_slice()))
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let name = if args.len() > 1 { args[1].as_str() } else { "Auto" }
+    let backend = match name {
+        "Auto" => Backend.Auto,
+        "Vulkan" => Backend.Vulkan,
+        "Metal" => Backend.Metal,
+        "Dx12" => Backend.Dx12,
+        "GL" => Backend.GL,
+        _ => panic("expected Auto, Vulkan, Metal, Dx12 or GL"),
+    }
+    let fallback = args.len() > 2 && args[2].as_str() == "software"
+    let instance = Instance.new(backend)?
+    let adapter = match instance.request_adapter(Power.High, fallback) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            println("SKIP {name}: {}", reason)
+            return Result.Ok(())
+        }
+    }
+    let info = adapter.info()
+    assert(info.backend != Backend.Auto)
+    assert(backend == Backend.Auto || info.backend == backend)
+    assert(!fallback || info.software)
+    println("adapter {:?} software={} {}", info.backend, info.software, info.name)
+    let portable = Features.none()
+    assert(adapter.request_device(portable, u64.MAX).is_err())
+    let mut device = adapter.request_device(portable)?
+    assert_eq(device.info().backend, info.backend)
+    let queue = device.queue()?
+    let tick = unsafe { timestamp_period(queue.raw_handle()) }
+    println("timestamp period {}", tick)
+    device.push_error_scope()?
+    match device.shader("not valid WGSL;") {
+        Result.Ok(_) => panic("invalid WGSL accepted"),
+        Result.Err(err) => {
+            assert(err.message.contains("headless.ct:"))
+            assert(err.message.contains("wgsl:1"))
+        }
+    }
+    assert(device.pop_error_scope()?.is_some())
+    matmul(&device)?
+    reduction(&device)?
+    triangle(&device)?
+    textured_quad(&mut device)?
+    queue.on_submitted_work_done()?
+    device.poll()?
+    assert(device.lost_message().is_none())
+    println("PASS {name}")
+    Result.Ok(())
+}
