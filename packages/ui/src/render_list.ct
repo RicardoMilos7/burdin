@@ -387,6 +387,56 @@ DisplayList {
         self.sprite(id, 0.0, 0.0, sw, sh, x, y, width, height, 0xffffffff)
     }
 
+    /// Replay a reusable drawing at a local origin. Treat the drawing's physical units as local units.
+    /// Both its clips and the destination scissor remain in force.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut symbol = ui.DisplayList.new(8, 8, 0)
+    /// symbol.rect(1.0, 1.0, 6.0, 6.0, 3.0, 0xff7700ff)
+    /// let mut frame = ui.DisplayList.new(24, 16, 0)
+    /// frame.replay(&symbol, 4.0, 0.0, 2.0)
+    /// assert_eq(frame.commands[0].x, 6.0)
+    /// ```
+    fn replay(&mut self, drawing: &DisplayList, x: f64, y: f64, zoom: f64 = 1.0) {
+        if zoom <= 0.0 || !zoom.is_finite() || !drawing.valid_size() {
+            return
+        }
+        self.save()
+        self.translate(x, y)
+        self.scale(zoom)
+        self.clip(0.0, 0.0, drawing.width as f64, drawing.height as f64)
+        if !self.state.clip.empty() {
+            self.rect(0.0, 0.0, drawing.width as f64, drawing.height as f64, 0.0, drawing.background)
+            let offset = self.images.len()
+            for image in drawing.images.iter() {
+                let _ = self.texture(image.clone())
+            }
+            let base = self.state
+            for item in drawing.commands.iter() {
+                self.state = base
+                let c = item.clip
+                self.clip(c.left as f64, c.top as f64, (c.right - c.left) as f64, (c.bottom - c.top) as f64)
+                match item.image {
+                    Option.Some(slot) => self.sprite(
+                        offset + slot,
+                        item.sx,
+                        item.sy,
+                        item.sw,
+                        item.sh,
+                        item.x,
+                        item.y,
+                        item.width,
+                        item.height,
+                        item.color,
+                    ),
+                    Option.None => self.rect(item.x, item.y, item.width, item.height, item.radius, item.color),
+                }
+            }
+        }
+        self.restore()
+    }
+
     /// Rasterize a filled vector path to a bounded texture using the graphics package.
     ///
     /// ```

@@ -203,3 +203,118 @@ test "multiple labels can share one frozen page and clipped lines need no mask" 
     assert_eq(frame.len(), 4)?
     assert_eq(atlas.glyphs(), 4)?
 }
+
+priv use events.Input
+priv use render.Renderer
+priv use render_style.{Style, Theme}
+priv use retained.Tree
+priv use tree.{button, checkbox, column, image, progress, slider, text, toggle}
+
+// Each character is one RGBA pixel. The fixed, external-to-the-renderer palette intentionally
+// catches changes to state precedence, color packing, ring geometry, DPI and clipping.
+priv fn pressed_fixture(): Image {
+    let rows = [
+        "FFFFFFFFFFFF",
+        "FFFFFFFFFFFF",
+        "FF........FF",
+        "FF.AAAAAA.FF",
+        "FF.AAAAAA.FF",
+        "FF.AAAAAA.FF",
+        "FF.AAAAAA.FF",
+        "FF........FF",
+        "FFFFFFFFFFFF",
+        "FFFFFFFFFFFF",
+    ]
+    let mut image = Image.filled(12, 10, Rgba.white()).unwrap()
+    for y in 0..rows.len() {
+        let row = rows[y].as_bytes()
+        for x in 0..row.len() {
+            if row[x] == 70 {
+                image.set_pixel(x as u32, y as u32, Rgba.rgb(20, 56, 152))
+            }
+            if row[x] == 65 {
+                image.set_pixel(x as u32, y as u32, Rgba.rgb(16, 55, 147))
+            }
+        }
+    }
+    image
+}
+
+test "synthetic input controls focus, press and hover in the headless reference image" {
+    let mut scene = Tree<i32>.new(12.0, 10.0)
+    scene.rebuild(button("").on_press(7).key("go").named("Go").styled(Style.new().rounded(0.0)))
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 12, 10, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(6, 4).unwrap(), Rgba.rgb(36, 84, 202))?
+    let _ = scene.dispatch(Input.Move(6.0, 4.0))
+    renderer.paint(&scene, 12, 10, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(6, 4).unwrap(), Rgba.rgb(25, 68, 182))?
+    let _ = scene.dispatch(Input.Down(6.0, 4.0))
+    renderer.paint(&scene, 12, 10, 1.0)
+    let target = &scene.nodes[0]
+    assert_eq(
+        format(
+            "({:?}, {}, {}, {}, {})",
+            target.element.kind,
+            target.bounds.width as usize,
+            target.bounds.height as usize,
+            target.pressed,
+            target.focused,
+        ),
+        "(Button, 12, 10, true, true)".to_string(),
+    )?
+    assert(compare_images(&renderer.image().unwrap(), &pressed_fixture(), 1).matches())?
+    assert_eq(scene.dispatch(Input.Up(6.0, 4.0)), Option.Some(7))?
+    scene.rebuild(button("").on_press(7).key("go").disabled())
+    renderer.paint(&scene, 12, 10, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(6, 4).unwrap(), Rgba.rgb(220, 226, 237))?
+    renderer.theme = Theme.preferences(true, true, true)
+    renderer.paint(&scene, 12, 10, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(6, 4).unwrap(), Rgba.black())?
+}
+
+test "memo layers reuse pixels, and interaction, palette, resource and viewport changes invalidate them" {
+    let mut scene = Tree<i32>.new(140.0, 80.0)
+    scene.rebuild(column([button("Go").on_press(7), image<i32>("logo", 20.0, 20.0)]).memo(42))
+    let mut renderer = Renderer.new()
+    renderer.register_image("logo", Image.filled(2, 2, Rgba.white()).unwrap())
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(renderer.stats.commands, 1)?
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 1)?
+    assert_eq(renderer.stats.drawn, 0)?
+    let _ = scene.dispatch(Input.Down(5.0, 5.0))
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(renderer.stats.drawn, 1)?
+    renderer.theme = Theme.dark()
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 0)?
+    renderer.register_image("logo", Image.filled(2, 2, Rgba.black()).unwrap())
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(renderer.image().unwrap().get_pixel(4, 40).unwrap(), Rgba.black())?
+    renderer.paint(&scene, 280, 160, 2.0)
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(renderer.image().unwrap().get_pixel(8, 80).unwrap(), Rgba.black())?
+}
+
+test "the same control tree can render at multiple DPIs and a dark high contrast palette" {
+    let mut scene = Tree<i32>.new(200.0, 180.0)
+    scene.rebuild(column([
+            text<i32>("Settings"),
+            checkbox("Visible", true).on_press(1),
+            toggle("Adaptive", false).on_press(2),
+            progress<i32>(0.6),
+            slider<i32>("Gain", 0.4),
+        ]).padding(6.0).spacing(4.0))
+    let mut renderer = Renderer.new()
+    renderer.theme = Theme.preferences(true, true, true)
+    renderer.paint(&scene, 300, 270, 1.5)
+    assert_eq(renderer.stats.damaged_area(1.5), 36000.0)?
+    assert(renderer.stats.commands > 12)?
+    assert_eq(renderer.image().unwrap().get_pixel(0, 0).unwrap(), Rgba.black())?
+    renderer.paint(&scene, 300, 270, 1.5)
+    assert_eq(renderer.stats.drawn, 0)?
+}

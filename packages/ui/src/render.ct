@@ -1,0 +1,260 @@
+//! Tree-to-display-list bridge. Device-independent layout and semantic state belong to the retained
+//! tree; pixel buffers, shaped glyphs, immutable layer textures and device resources belong here.
+
+priv use std.mem
+priv use std.time.Instant
+
+priv use graphics.Image
+
+priv use render_controls.{check_mark, paint_control}
+priv use render_cpu.{RendererStats, Software, damage}
+priv use render_list.DisplayList
+priv use render_style.Theme
+priv use render_text.TextAtlas
+priv use retained.{Node, Tree}
+priv use tree.Kind
+
+priv struct Layer {
+    source: DisplayList,
+    image: Shared<Image>,
+}
+
+/// A renderer is kept across frames and can be shared by all widgets in one window.
+/// A new renderer uses the light theme, embedded fonts and no external images.
+///
+/// ```
+/// # use ui
+/// # use ui.Tree
+/// let mut tree = Tree<i32>.new(80.0, 32.0)
+/// tree.rebuild(ui.button("Go").on_press(1))
+/// let mut renderer = ui.Renderer.new()
+/// let pixels = renderer.draw(&tree, 80, 32, 1.0)
+/// assert_eq(pixels.len(), 80 * 32 * 4)
+/// ```
+struct Renderer {
+    theme: Theme,
+    stats: RendererStats,
+    cache_hits: usize,
+    priv atlas: TextAtlas,
+    priv images: Map<String, Shared<Image>>,
+    priv layers: Map<usize, Layer>,
+    priv check: Shared<Image>,
+    priv software: Software,
+}
+
+Renderer {
+    /// Create a renderer without opening a native window, display server, or GPU.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut renderer = ui.Renderer.new()
+    /// renderer.theme = ui.Theme.dark()
+    /// ```
+    fn new(): Renderer {
+        let software = Software.new()
+        Renderer {
+            theme: Theme.light(),
+            stats: software.stats,
+            cache_hits: 0,
+            atlas: TextAtlas.new(),
+            images: Map<String, Shared<Image>>.new(),
+            layers: Map<usize, Layer>.new(),
+            check: check_mark(),
+            software,
+        }
+    }
+
+    /// Register or replace a named image. A widget key has priority over the image resource name.
+    ///
+    /// ```
+    /// # use ui
+    /// # use graphics
+    /// let mut renderer = ui.Renderer.new()
+    /// renderer.register_image("logo", graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap())
+    /// let view = ui.image<i32>("logo", 24.0, 24.0).named("Logo")
+    /// ```
+    fn register_image(&mut self, name: str, image: Image) {
+        self.images.insert(name.to_string(), Shared.new(image))
+    }
+
+    /// Remove a named image. In-flight frames keep their own handles until repaint.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut renderer = ui.Renderer.new()
+    /// renderer.remove_image("logo")
+    /// ```
+    fn remove_image(&mut self, name: str) {
+        let _ = self.images.remove(&name.to_string())
+    }
+
+    priv fn paint_node<M>(&mut self, frame: &mut DisplayList, node: &Node<M>) {
+        let clip = node.clip
+        if clip.width <= 0.0 || clip.height <= 0.0 || !frame.visible(clip.x, clip.y, clip.width, clip.height) {
+            return
+        }
+        frame.save()
+        frame.clip(clip.x, clip.y, clip.width, clip.height)
+        paint_control(frame, &mut self.atlas, &self.theme, node, &self.check)
+        let el = &node.element
+        let r = node.bounds
+        if el.kind == Kind.Image || el.kind == Kind.Canvas || el.kind == Kind.Custom {
+            if let Option.Some(drawing) = el.drawing.clone() {
+                frame.replay(drawing.get(), r.x, r.y)
+            } else {
+                let key = if !el.key_name.is_empty() && self.images.contains_key(&el.key_name) {
+                    &el.key_name
+                } else {
+                    &el.label
+                }
+                if let Option.Some(image) = self.images.get(key) {
+                    frame.image((*image).clone(), r.x, r.y, r.width, r.height)
+                }
+            }
+        }
+        frame.restore()
+    }
+
+    // Replay a memoized span into local coordinates. Comparing commands rather than just the model
+    // revision also invalidates a layer when hover, focus, clipping, DPI, theme or resources change.
+    priv fn layer<M>(
+        &mut self,
+        tree: &Tree<M>,
+        index: usize,
+        scale: f64,
+        left: f64,
+        top: f64,
+        width: i32,
+        height: i32,
+        previous: &mut Map<usize, Layer>,
+    ): Shared<Image> {
+        let root = &tree.nodes[index]
+        let mut local = DisplayList.new(width, height, 0)
+        local.translate(-left, -top)
+        local.scale(scale)
+        let mut i = index
+        while i < root.end {
+            self.paint_node(&mut local, &tree.nodes[i])
+            i += 1
+        }
+        self.atlas.finish(&mut local)
+        if let Option.Some(old) = previous.remove(&root.id) {
+            if damage(&old.source, &local).empty() {
+                let cached = old.image.clone()
+                self.layers.insert(root.id, old)
+                self.cache_hits += 1
+                return cached
+            }
+        }
+        let mut raster = Software.new()
+        raster.paint(local.clone())
+        let pixels = Shared.new(raster.image().unwrap())
+        self.layers.insert(root.id, Layer { source: local, image: pixels.clone() })
+        pixels
+    }
+
+    /// Record a complete frame from the last committed layout in logical coordinates.
+    /// The dimensions are physical pixels; a non-positive scale selects 1×.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Tree
+    /// let mut scene = Tree<i32>.new(100.0, 40.0)
+    /// scene.rebuild(ui.text<i32>("Hi"))
+    /// let mut renderer = ui.Renderer.new()
+    /// let frame = renderer.record(&scene, 200, 80, 2.0)
+    /// assert_eq(frame.len(), 2)
+    /// ```
+    fn record<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64): DisplayList {
+        let mut frame = DisplayList.new(width, height, self.theme.background)
+        self.cache_hits = 0
+        if !frame.valid_size() {
+            return frame
+        }
+        frame.scale(scale)
+        let dpi = frame.device_scale()
+        let mut previous = mem.replace(&mut self.layers, Map<usize, Layer>.new())
+        // A 32 MiB retained RGBA budget per window. Larger or non-memoized subtrees draw directly.
+        let mut remaining = 8388608.0
+        let mut i: usize = 0
+        while i < tree.nodes.len() {
+            let node = &tree.nodes[i]
+            let c = node.clip
+            if c.width <= 0.0 || c.height <= 0.0 || !frame.visible(c.x, c.y, c.width, c.height) {
+                i = node.end
+                continue
+            }
+            if node.element.revision.is_some() {
+                let left = (c.x * dpi).floor()
+                let top = (c.y * dpi).floor()
+                let w = ((c.x + c.width) * dpi).ceil() - left
+                let h = ((c.y + c.height) * dpi).ceil() - top
+                if w > 0.0 && h > 0.0 && w <= 16384.0 && h <= 16384.0 && w * h <= remaining {
+                    self.atlas.finish(&mut frame)
+                    let image = self.layer(tree, i, dpi, left, top, w as i32, h as i32, &mut previous)
+                    frame.image(image, left / dpi, top / dpi, w / dpi, h / dpi)
+                    remaining -= w * h
+                    i = node.end
+                    continue
+                }
+            }
+            self.paint_node(&mut frame, node)
+            i += 1
+        }
+        self.atlas.finish(&mut frame)
+        frame
+    }
+
+    /// Repaint the software surface in place. Use `bytes` for direct native presentation.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Tree
+    /// let mut renderer = ui.Renderer.new()
+    /// renderer.paint(&Tree<i32>.new(8.0, 4.0), 8, 4, 1.0)
+    /// assert_eq(renderer.bytes().len(), 128)
+    /// ```
+    fn paint<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64) {
+        let start = Instant.now()
+        let frame = self.record(tree, width, height, scale)
+        self.software.paint(frame)
+        self.stats = self.software.stats
+        self.stats.elapsed = start.elapsed()
+    }
+
+    /// Borrow the most recent software frame as tightly packed, top-left RGBA8 rows.
+    ///
+    /// ```
+    /// # use ui
+    /// let renderer = ui.Renderer.new()
+    /// assert_eq(renderer.bytes().len(), 0)
+    /// ```
+    fn bytes(&self): [u8] {
+        self.software.bytes()
+    }
+
+    /// Capture the last software frame as a graphics image for pixel comparisons.
+    ///
+    /// ```
+    /// # use ui
+    /// let renderer = ui.Renderer.new()
+    /// assert(renderer.image().is_none())
+    /// ```
+    fn image(&self): Option<Image> {
+        self.software.image()
+    }
+
+    /// Produce an independent copy of the straight-alpha RGBA8 frame; invalid sizes return an empty list.
+    ///
+    /// ```
+    /// # use ui
+    /// # use ui.Tree
+    /// let mut renderer = ui.Renderer.new()
+    /// let rgba = renderer.draw(&Tree<i32>.new(10.0, 8.0), 20, 16, 2.0)
+    /// assert_eq(rgba.len(), 1280)
+    /// ```
+    fn draw<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64): List<u8> {
+        self.paint(tree, width, height, scale)
+        self.bytes().to_list()
+    }
+}
