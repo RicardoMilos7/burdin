@@ -1,5 +1,6 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
-use events.{Input, Key, Modifiers}
+use app.{App, Derived, Poll, Program, Source, Subscription, Timer}
+use events.{Input, Key, Modifiers, Pointer}
 use inspect_overlay.{InspectedNode, inspect_at}
 use inspect_stats.{FrameSample, FrameStats}
 use inspect_theme.{ThemeFile, ThemeFileError, parse_theme}

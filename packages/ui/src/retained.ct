@@ -1,5 +1,6 @@
 priv use std.mem
 
+priv use events.Pointer
 //! Flattened, keyed component tree. Entire subtrees occupy contiguous ranges.
 priv use tree.{Element, Kind, Rect}
 
@@ -123,6 +124,9 @@ struct Tree<M> {
     focus_id: usize,
     hover_id: usize,
     capture_id: usize,
+    pointer: Pointer,
+    now_ms: u64,
+    queued: List<M>,
     measured: usize,
     arranged: usize,
     memo_hits: usize,
@@ -163,6 +167,9 @@ Tree<M> {
             focus_id: 0,
             hover_id: 0,
             capture_id: 0,
+            pointer: Pointer.new(),
+            now_ms: 0,
+            queued: List<M>.new(),
             measured: 0,
             arranged: 0,
             memo_hits: 0,

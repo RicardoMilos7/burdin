@@ -1,0 +1,289 @@
+priv use std.mem
+
+//! An Elm-style owner: only the UI thread mutates the model and retained tree.
+priv use events.Input
+priv use retained.Tree
+priv use tree.Element
+
+/// The model owns all durable application data. A view is an owned, passive
+/// description; only update interprets application messages.
+interface App<M> {
+    fn view(&self): Element<M>
+    fn update(&mut self, message: M)
+}
+
+/// A cancellable logical-clock message, independent of OS timer precision.
+struct Timer<M> {
+    id: usize,
+    due: u64,
+    period: u64,
+    message: M,
+}
+
+/// One non-blocking read of a task or stream.
+enum Poll<M> {
+    Ready(M),
+    Pending,
+    Closed,
+}
+
+/// A non-blocking producer of application messages.
+interface Source<M> {
+    fn poll(&mut self): Poll<M>
+}
+
+/// State of a subscribed task or stream.
+struct Subscription<M> {
+    id: usize,
+    source: any Source<M>,
+}
+
+/// Model, view, scheduled work and frame invalidation for one window.
+struct Program<A: App<M>, M: Clone> {
+    model: A,
+    tree: Tree<M>,
+    view_dirty: bool,
+    timers: List<Timer<M>>,
+    subscriptions: List<Subscription<M>>,
+    next_token: usize,
+    frames: u64,
+}
+
+Program<A, M>
+where
+    A: App<M>,
+    M: Clone,
+{
+    /// Create the first view immediately so it can be inspected before presentation.
+    fn new(model: A, width: f64, height: f64): Program<A, M> {
+        let mut tree = Tree<M>.new(width, height)
+        tree.rebuild(model.view())
+        Program<A, M> {
+            model,
+            tree,
+            view_dirty: false,
+            timers: List<Timer<M>>.new(),
+            subscriptions: List<Subscription<M>>.new(),
+            next_token: 1,
+            frames: 0,
+        }
+    }
+
+    /// Apply a message now. Multiple messages coalesce into one subsequent view.
+    fn send(&mut self, message: M) {
+        self.model.update(message)
+        self.view_dirty = true
+    }
+
+    /// Route input, then interpret synthesized and direct messages in delivery order.
+    fn dispatch(&mut self, input: Input): bool {
+        let result = self.tree.dispatch(input)
+        let queued = mem.take(&mut self.tree.queued)
+        for msg in queued.into_iter() {
+            self.send(msg)
+        }
+        if let Option.Some(message) = result {
+            self.send(message)
+        }
+        self.view_dirty || self.tree.dirty
+    }
+
+    /// Redraw at most once per presentation opportunity. False means no presentation is necessary.
+    fn frame(&mut self): bool {
+        self.poll_sources(64)
+        if self.view_dirty {
+            self.tree.rebuild(self.model.view())
+            self.view_dirty = false
+        }
+        if !self.tree.dirty {
+            return false
+        }
+        self.tree.dirty = false
+        self.frames += 1
+        true
+    }
+
+    priv fn schedule(&mut self, delay: u64, period: u64, message: M): usize {
+        let id = self.next_token
+        self.next_token += 1
+        self.timers.push(Timer<M> { id, due: self.tree.now_ms.saturating_add(delay), period, message })
+        id
+    }
+
+    /// Post a one-shot message after the requested interval.
+    fn after(&mut self, milliseconds: u64, message: M): usize {
+        self.schedule(milliseconds, 0, message)
+    }
+
+    /// Schedule a periodic message. Slow frames coalesce missed ticks without changing phase.
+    fn every(&mut self, milliseconds: u64, message: M): usize {
+        let period = if milliseconds == 0 { 1 as u64 } else { milliseconds }
+        self.schedule(period, period, message)
+    }
+
+    /// Subscribe to a stream. Closed streams release their resources during polling.
+    fn listen(&mut self, source: any Source<M>): usize {
+        let id = self.next_token
+        self.next_token += 1
+        self.subscriptions.push(Subscription<M> { id, source })
+        id
+    }
+
+    /// Cancel either kind of timer or unsubscribe a task/stream by its live token.
+    fn cancel(&mut self, id: usize): bool {
+        for i in 0..self.timers.len() {
+            if self.timers[i].id == id {
+                let _ = self.timers.remove(i)
+                return true
+            }
+        }
+        for i in 0..self.subscriptions.len() {
+            if self.subscriptions[i].id == id {
+                let _ = self.subscriptions.remove(i)
+                return true
+            }
+        }
+        false
+    }
+
+    /// Time until the next timer or background poll; never exceed the platform's idle budget.
+    fn next_delay_ms(&self, idle_ms: u64): u64 {
+        if self.view_dirty || self.tree.dirty {
+            return 0
+        }
+        let mut delay = idle_ms
+        if !self.subscriptions.is_empty() {
+            delay = delay.min(16)
+        }
+        for timer in self.timers {
+            delay = delay.min(timer.due.saturating_sub(self.tree.now_ms))
+        }
+        delay
+    }
+
+    /// Advance the deterministic UI clock by a delta. Called by both the OS loop and tests.
+    fn advance(&mut self, milliseconds: u64) {
+        let now = self.tree.now_ms.saturating_add(milliseconds)
+        self.tree.now_ms = now
+        let mut i: usize = 0
+        while i < self.timers.len() {
+            if self.timers[i].due > now {
+                i += 1
+                continue
+            }
+            let period = self.timers[i].period
+            if period == 0 {
+                let timer = self.timers.remove(i)
+                self.send(timer.message)
+            } else {
+                let message = self.timers[i].message.clone()
+                let next = period - ((now - self.timers[i].due) % period)
+                self.timers[i].due = now.saturating_add(next)
+                self.send(message)
+                i += 1
+            }
+        }
+    }
+
+    /// Process at most budget ready messages. Empty producers never block the UI thread.
+    fn poll_sources(&mut self, budget: usize) {
+        let mut left = budget
+        while left > 0 {
+            let before = left
+            let mut i: usize = 0
+            while i < self.subscriptions.len() && left > 0 {
+                let result = self.subscriptions[i].source.poll()
+                match result {
+                    Poll.Ready(message) => {
+                        self.send(message)
+                        left -= 1
+                        i += 1
+                    }
+                    Poll.Pending => { i += 1 }
+                    Poll.Closed => {
+                        let _ = self.subscriptions.remove(i)
+                    }
+                }
+            }
+            if left == before {
+                break
+            }
+        }
+    }
+}
+
+priv use std.channel.{Channel, TryRecv}
+priv use std.task
+
+// Keep Send on the bridge rather than the UI model. Local-only programs never
+// need to make their messages or widget resources transferable.
+priv struct Receiver<M: Send> {
+    channel: Channel<M>,
+}
+
+Receiver<M> : Source<M> where M: Send {
+    fn poll(&mut self): Poll<M> {
+        match self.channel.try_recv() {
+            TryRecv.Value(message) => Poll.Ready(message),
+            TryRecv.Empty => Poll.Pending,
+            TryRecv.Closed => Poll.Closed,
+        }
+    }
+}
+
+Receiver<M> : Drop {
+    fn drop(&mut self) {
+        self.channel.close()
+    }
+}
+
+Program<A, M>
+where
+    A: App<M>,
+    M: Clone + Send,
+{
+    /// Subscribe to a dedicated channel. Cancelling also closes it, unblocking producers.
+    fn subscribe(&mut self, channel: Channel<M>): usize {
+        let source: any Source<M> = Receiver<M> { channel }
+        self.listen(source)
+    }
+
+    /// Start a command on a task; its single reply is delivered by the next frame poll.
+    /// Cancelling suppresses delivery; it does not forcibly interrupt user code.
+    fn perform<F: FnOnce(): M + Send>(&mut self, command: F): usize {
+        let inbox = Channel<M>.bounded(1)
+        let sender = inbox.clone()
+        let _ = task.spawn(|| {
+            let message = command()
+            let _ = sender.send(message)
+            sender.close()
+        })
+        self.subscribe(inbox)
+    }
+}
+
+/// A memoized derived value, recomputed only when the input is not equal.
+struct Derived<K: Eq, V> {
+    key: K,
+    value: V,
+    revisions: u64,
+}
+
+Derived<K, V> where K: Eq {
+    /// Compute the initial value.
+    fn new<F: Fn(&K): V>(key: K, compute: F): Derived<K, V> {
+        let value = compute(&key)
+        Derived<K, V> { key, value, revisions: 1 }
+    }
+
+    /// Refresh the cache for a new key. True indicates a recomputation.
+    fn refresh<F: Fn(&K): V>(&mut self, key: K, compute: F): bool {
+        if self.key == key {
+            return false
+        }
+        self.value = compute(&key)
+        self.key = key
+        self.revisions += 1
+        true
+    }
+}

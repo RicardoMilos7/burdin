@@ -72,3 +72,34 @@ parent's content box. `.mirrored()` reflects child x coordinates locally.
 bounded offsets by ID. `resize` and `set_scale` do not require a new view.
 `Tree.measured`, `Tree.arranged` and `Tree.memo_hits` expose actual work for
 regression tests. Geometry tests use the deterministic embedded font.
+
+## UI5. Elm program and input
+
+Implement `App<M>` on a model. `Program<A,M>.new(model,w,h)` commits the initial
+view immediately. `send` applies a message synchronously; `dispatch` first
+routes synthetic enter and leave messages, then the physical event. `frame()`
+drains up to 64 stream messages, renders at most one new view and returns whether
+a backend should present. A host should call `advance(delta_ms)` with elapsed
+monotonic milliseconds, use `next_delay_ms(idle_budget)` to bound its wait,
+and only present at its next display opportunity. `after` and `every` return
+cancellable tokens. Missed repeated timer intervals coalesce to one message.
+
+`perform` starts a detached command whose single reply returns over a bounded
+channel. `subscribe` consumes a dedicated channel; close it to signal end of
+stream. `cancel(token)` stops receiving and closes that channel, waking blocked
+producers. It never interrupts arbitrary running user code. The channel bridge
+requires `M: Send`; the model, view and callbacks remain on the UI thread.
+`Derived<K,V>` compares an Eq key before recalculating a derived value.
+
+Input coordinates use logical pixels. A positive wheel delta scrolls the viewport
+right/down. Pointer capture belongs to the initial target until release, blur or
+unmount. A click requires release over the same target without exceeding the
+drag threshold. Double-click and drag events use the same clock in native and
+headless loops. The frontmost clipped widget wins; a disabled control does not
+let a click fall through to a sibling behind it. `on_event` can consume a signal
+with `Option.Some(message)`; `Option.None` allows normal bubbling and defaults.
+`stop_bubbling` limits the ancestor walk. Tab cycles through enabled focusable
+nodes, Shift+Tab reverses, and a focus scope bounds the cycle. Buttons support
+Enter, Space and explicit shortcut chords. Sliders map pointer and key changes
+through `on_change`. Accessible actions use the same `Tree.focus(id)` and
+`Tree.activate(id)` paths as ordinary controls.

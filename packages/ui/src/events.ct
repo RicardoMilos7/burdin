@@ -47,4 +47,543 @@ enum Input : Clone, Debug {
     Text(String),
     Preedit(String),
     Blur,
+    Enter,
+    Leave,
+    Drag(f64, f64),
+    DoubleClick(f64, f64),
+    Activate,
+}
+
+priv use tree.Element
+
+Element<M> {
+    /// Handle low-level input. Return None to allow the normal widget action and bubbling.
+    fn on_event(self, handler: Fn(Input): Option<M>): Element<M> {
+        let mut out = self
+        out.event_handler = Option.Some(handler)
+        out
+    }
+
+    /// Convert a slider's normalized value to an application message.
+    fn on_change(self, handler: Fn(f64): M): Element<M> {
+        let mut out = self
+        out.value_handler = Option.Some(handler)
+        out
+    }
+
+    /// Convert an edited text value to an application message.
+    fn on_input(self, handler: Fn(String): M): Element<M> {
+        let mut out = self
+        out.input_handler = Option.Some(handler)
+        out
+    }
+
+    /// Activate this widget with a key chord, subject to disabled state and modal scope.
+    fn shortcut(self, key: Key, mods: Modifiers): Element<M> {
+        let mut out = self
+        out.accelerator = Option.Some((key, mods))
+        out
+    }
+
+    /// Keep tab order inside this subtree after focus enters it.
+    fn scope(self): Element<M> {
+        let mut out = self
+        out.focus_scope = true
+        out
+    }
+}
+
+priv use retained.Tree
+priv use tree.Kind
+
+/// Deterministic gesture state. Times are supplied by the owning event loop.
+struct Pointer : Copy, Clone, Debug {
+    down_x: f64,
+    down_y: f64,
+    dragging: bool,
+    drag_threshold: f64,
+    last_id: usize,
+    last_x: f64,
+    last_y: f64,
+    last_ms: u64,
+    double_ms: u64,
+}
+
+Pointer {
+    /// A four-pixel drag threshold and a 400 ms double-click interval.
+    fn new(): Pointer {
+        Pointer {
+            down_x: 0.0,
+            down_y: 0.0,
+            dragging: false,
+            drag_threshold: 4.0,
+            last_id: 0,
+            last_x: 0.0,
+            last_y: 0.0,
+            last_ms: 0,
+            double_ms: 400,
+        }
+    }
+
+    priv fn beyond(&self, x: f64, y: f64, origin_x: f64, origin_y: f64): bool {
+        let dx = x - origin_x
+        let dy = y - origin_y
+        dx * dx + dy * dy > self.drag_threshold * self.drag_threshold
+    }
+}
+
+Tree<M> {
+    /// Hit test from front to back. Returns the current array index, not the stable ID.
+    fn hit_test(&self, x: f64, y: f64): Option<usize> {
+        let mut i = self.nodes.len()
+        while i > 0 {
+            i -= 1
+            if self.nodes[i].clip.contains(x, y) {
+                if self.enabled_at(i) {
+                    return Option.Some(i)
+                }
+                return Option.None
+            }
+            if self.nodes[i].element.kind == Kind.Dialog {
+                break
+            }
+        }
+        Option.None
+    }
+
+    priv fn enabled_at(&self, index: usize): bool {
+        let mut current = index
+        loop {
+            if !self.nodes[current].element.enabled {
+                return false
+            }
+            if current == 0 {
+                break
+            }
+            current = self.nodes[current].parent
+        }
+        true
+    }
+
+    priv fn modal(&self): usize {
+        let mut i = self.nodes.len()
+        while i > 0 {
+            i -= 1
+            if self.nodes[i].element.kind == Kind.Dialog && self.nodes[i].element.enabled {
+                return i
+            }
+        }
+        0
+    }
+
+    priv fn scope_of(&self, index: usize): usize {
+        let mut current = index
+        while current != 0 && !self.nodes[current].element.focus_scope {
+            current = self.nodes[current].parent
+        }
+        current
+    }
+
+    priv fn blur_focus(&mut self) {
+        if let Option.Some(i) = self.index_of(self.focus_id) {
+            self.nodes[i].focused = false
+            self.dirty = true
+        }
+        self.focus_id = 0
+    }
+
+    /// Focus a live, enabled, focusable ID and reveal it inside scroll ancestors.
+    fn focus(&mut self, id: usize): bool {
+        if id == 0 {
+            self.blur_focus()
+            return true
+        }
+        let index = match self.index_of(id) {
+            Option.Some(i) => i,
+            Option.None => return false,
+        }
+        let modal = self.modal()
+        if index < modal
+            || index >= self.nodes[modal].end
+            || !self.nodes[index].element.focusable
+            || !self.enabled_at(index) {
+            return false
+        }
+        if self.focus_id != id {
+            self.blur_focus()
+            self.focus_id = id
+            self.nodes[index].focused = true
+            self.dirty = true
+            let mut parent = self.nodes[index].parent
+            loop {
+                if self.nodes[parent].element.kind == Kind.Scroll {
+                    let bounds = self.nodes[index].bounds
+                    let viewport = self.nodes[parent].bounds
+                    let pad = self.nodes[parent].element.inset
+                    let dx =
+                        (bounds.x - viewport.x - pad).min(0.0) +
+                        (bounds.x + bounds.width - viewport.x - viewport.width + pad).max(0.0)
+                    let dy =
+                        (bounds.y - viewport.y - pad).min(0.0) +
+                        (bounds.y + bounds.height - viewport.y - viewport.height + pad).max(0.0)
+                    let _ = self.scroll_by(parent, dx, dy)
+                }
+                if parent == 0 {
+                    break
+                }
+                parent = self.nodes[parent].parent
+            }
+        }
+        true
+    }
+
+    /// Tab in document order, cycling within the current scope.
+    fn next_focus(&mut self, reverse: bool): bool {
+        if self.nodes.is_empty() {
+            return false
+        }
+        let mut scope = self.modal()
+        let focused = self.index_of(self.focus_id)
+        if let Option.Some(i) = focused {
+            if i >= scope && i < self.nodes[scope].end {
+                scope = self.scope_of(i)
+            }
+        }
+        self.focus_in(scope, reverse)
+    }
+
+    priv fn focus_in(&mut self, scope: usize, reverse: bool): bool {
+        let end = self.nodes[scope].end
+        let mut cursor = if reverse { scope } else { end - 1 }
+        if let Option.Some(i) = self.index_of(self.focus_id) {
+            if i >= scope && i < end {
+                cursor = i
+            }
+        }
+        for _ in scope..end {
+            if reverse {
+                cursor = if cursor == scope { end - 1 } else { cursor - 1 }
+            } else {
+                cursor = if cursor + 1 == end { scope } else { cursor + 1 }
+            }
+            if self.nodes[cursor].element.focusable && self.enabled_at(cursor) {
+                let id = self.nodes[cursor].id
+                return self.focus(id)
+            }
+        }
+        false
+    }
+
+    /// Positive deltas move the viewport right and down. Return false at the
+    /// edge so a nested scroll area can pass the gesture to its parent.
+    fn scroll_by(&mut self, index: usize, dx: f64, dy: f64): bool {
+        if index >= self.nodes.len() || self.nodes[index].element.kind != Kind.Scroll {
+            return false
+        }
+        let pad = 2.0 * self.nodes[index].element.inset
+        let w = (self.nodes[index].bounds.width - pad).max(0.0)
+        let h = (self.nodes[index].bounds.height - pad).max(0.0)
+        let x = (self.nodes[index].scroll_x + dx).min(self.nodes[index].content_width - w).max(0.0)
+        let y = (self.nodes[index].scroll_y + dy).min(self.nodes[index].content_height - h).max(0.0)
+        if x == self.nodes[index].scroll_x && y == self.nodes[index].scroll_y {
+            return false
+        }
+        self.nodes[index].scroll_x = x
+        self.nodes[index].scroll_y = y
+        let mut current = index
+        loop {
+            self.nodes[current].layout_dirty = true
+            if current == 0 {
+                break
+            }
+            current = self.nodes[current].parent
+        }
+        self.dirty = true
+        self.layout()
+        true
+    }
+
+    priv fn release(&mut self) {
+        if let Option.Some(i) = self.index_of(self.capture_id) {
+            self.nodes[i].pressed = false
+            self.dirty = true
+        }
+        self.capture_id = 0
+        self.pointer.dragging = false
+    }
+
+    priv fn hover(&mut self, target: Option<usize>) {
+        let id = match target {
+            Option.Some(i) => self.nodes[i].id,
+            Option.None => 0,
+        }
+        if id == self.hover_id {
+            return
+        }
+        if let Option.Some(i) = self.index_of(self.hover_id) {
+            self.nodes[i].hovered = false
+            if let Option.Some(message) = self.route(i, &Input.Leave) {
+                self.queued.push(message)
+            }
+        }
+        self.hover_id = id
+        if let Option.Some(i) = target {
+            self.nodes[i].hovered = true
+            if let Option.Some(message) = self.route(i, &Input.Enter) {
+                self.queued.push(message)
+            }
+        }
+        self.dirty = true
+    }
+
+    priv fn route(&self, target: usize, input: &Input): Option<M> {
+        let mut i = target
+        loop {
+            if let Option.Some(callback) = self.nodes[i].element.event_handler {
+                let result = callback((*input).clone())
+                if result.is_some() {
+                    return result
+                }
+            }
+            if i == 0 || self.nodes[i].element.stop {
+                break
+            }
+            i = self.nodes[i].parent
+        }
+        Option.None
+    }
+
+    priv fn change_value(&self, index: usize, value: f64): Option<M> {
+        if let Option.Some(handler) = self.nodes[index].element.value_handler {
+            return Option.Some(handler(value.min(1.0).max(0.0)))
+        }
+        Option.None
+    }
+
+    priv fn slide(&self, index: usize, x: f64): Option<M> {
+        let bounds = self.nodes[index].bounds
+        let value = (x - bounds.x) / bounds.width.max(1.0)
+        self.change_value(index, value)
+    }
+
+    priv fn handle_move(&mut self, x: f64, y: f64, event: &Input): Option<M> {
+        let hit = self.hit_test(x, y)
+        self.hover(hit)
+        if let Option.Some(i) = self.index_of(self.capture_id) {
+            if self.pointer.beyond(x, y, self.pointer.down_x, self.pointer.down_y) {
+                self.pointer.dragging = true
+            }
+            if self.pointer.dragging {
+                let drag = self.route(i, &Input.Drag(x, y))
+                if drag.is_some() {
+                    return drag
+                }
+            }
+            if self.nodes[i].element.kind == Kind.Slider || self.nodes[i].element.kind == Kind.Split {
+                return self.slide(i, x)
+            }
+            return self.route(i, event)
+        }
+        if let Option.Some(i) = hit {
+            return self.route(i, event)
+        }
+        Option.None
+    }
+
+    priv fn handle_down(&mut self, x: f64, y: f64, event: &Input): Option<M> {
+        let hit = self.hit_test(x, y)
+        self.hover(hit)
+        self.release()
+        self.pointer.down_x = x
+        self.pointer.down_y = y
+        if let Option.Some(i) = hit {
+            self.capture_id = self.nodes[i].id
+            self.nodes[i].pressed = true
+            self.dirty = true
+            let mut current = i
+            loop {
+                if self.nodes[current].element.focusable {
+                    let id = self.nodes[current].id
+                    let _ = self.focus(id)
+                    break
+                }
+                if current == 0 || self.nodes[current].element.stop {
+                    self.blur_focus()
+                    break
+                }
+                current = self.nodes[current].parent
+            }
+            let message = self.route(i, event)
+            if message.is_some() {
+                return message
+            }
+            if self.nodes[i].element.kind == Kind.Slider || self.nodes[i].element.kind == Kind.Split {
+                return self.slide(i, x)
+            }
+        } else {
+            self.blur_focus()
+        }
+        Option.None
+    }
+
+    priv fn handle_wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64, event: &Input): Option<M> {
+        if let Option.Some(target) = self.hit_test(x, y) {
+            let message = self.route(target, event)
+            if message.is_some() {
+                return message
+            }
+            let mut current = target
+            loop {
+                if self.scroll_by(current, dx, dy) || current == 0 || self.nodes[current].element.stop {
+                    break
+                }
+                current = self.nodes[current].parent
+            }
+        }
+        Option.None
+    }
+}
+
+Tree<M> where M: Clone {
+    /// Trigger a semantic action by stable ID (keyboard, accessibility or synthetic input).
+    fn activate(&self, id: usize): Option<M> {
+        if let Option.Some(index) = self.index_of(id) {
+            let modal = self.modal()
+            if index < modal || index >= self.nodes[modal].end || !self.enabled_at(index) {
+                return Option.None
+            }
+            let mut i = index
+            loop {
+                if let Option.Some(callback) = self.nodes[i].element.event_handler {
+                    let result = callback(Input.Activate)
+                    if result.is_some() {
+                        return result
+                    }
+                }
+                if let Option.Some(value) = self.nodes[i].element.message {
+                    return Option.Some(value.clone())
+                }
+                if i == 0 || self.nodes[i].element.stop {
+                    break
+                }
+                i = self.nodes[i].parent
+            }
+        }
+        Option.None
+    }
+
+    priv fn handle_up(&mut self, x: f64, y: f64, event: &Input): Option<M> {
+        let hit = self.hit_test(x, y)
+        self.hover(hit)
+        let captured = self.index_of(self.capture_id)
+        let dragged = self.pointer.dragging || self.pointer.beyond(x, y, self.pointer.down_x, self.pointer.down_y)
+        self.release()
+        if let Option.Some(i) = captured {
+            let result = self.route(i, event)
+            if result.is_some() {
+                return result
+            }
+            if !dragged && hit == captured {
+                let id = self.nodes[i].id
+                let double =
+                    id == self.pointer.last_id
+                    && self.now_ms >= self.pointer.last_ms
+                    && self.now_ms - self.pointer.last_ms <= self.pointer.double_ms
+                    && !self.pointer.beyond(x, y, self.pointer.last_x, self.pointer.last_y)
+                self.pointer.last_id = if double { 0 } else { id }
+                self.pointer.last_ms = self.now_ms
+                self.pointer.last_x = x
+                self.pointer.last_y = y
+                if double {
+                    let result = self.route(i, &Input.DoubleClick(x, y))
+                    if result.is_some() {
+                        return result
+                    }
+                }
+                return self.activate(id)
+            }
+        }
+        Option.None
+    }
+
+    priv fn handle_key(&mut self, key: Key, mods: Modifiers, event: &Input): Option<M> {
+        if self.nodes.is_empty() {
+            return Option.None
+        }
+        let modal = self.modal()
+        for i in modal..self.nodes[modal].end {
+            if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
+                if key == target && mods == required && self.enabled_at(i) {
+                    return self.activate(self.nodes[i].id)
+                }
+            }
+        }
+        if let Option.Some(i) = self.index_of(self.focus_id) {
+            let result = self.route(i, event)
+            if result.is_some() {
+                return result
+            }
+            let kind = self.nodes[i].element.kind
+            if key == Key.Enter || key == Key.Space {
+                return self.activate(self.focus_id)
+            }
+            let previous = key == Key.Left || key == Key.Up
+            let next = key == Key.Right || key == Key.Down
+            if kind == Kind.Slider || kind == Kind.Split {
+                let value = self.nodes[i].element.value
+                if key == Key.Home {
+                    return self.change_value(i, 0.0)
+                }
+                if key == Key.End {
+                    return self.change_value(i, 1.0)
+                }
+                if previous {
+                    return self.change_value(i, value - 0.05)
+                }
+                if next {
+                    return self.change_value(i, value + 0.05)
+                }
+            } else if previous || next {
+                let parent = self.nodes[i].parent
+                let owner = self.nodes[parent].element.kind
+                if kind == Kind.Radio
+                    || owner == Kind.Menu
+                    || owner == Kind.Tabs
+                    || self.nodes[parent].element.focus_scope {
+                    let _ = self.focus_in(parent, previous)
+                }
+            }
+        }
+        if key == Key.Tab {
+            let _ = self.next_focus(mods.shift)
+        }
+        if key == Key.Escape {
+            self.release()
+        }
+        Option.None
+    }
+
+    /// Route one physical event. Synthesized enter/leave messages precede the
+    /// returned message in the public queue; Program drains both in order.
+    fn dispatch(&mut self, input: Input): Option<M> {
+        match input.clone() {
+            Input.Move(x, y) => self.handle_move(x, y, &input),
+            Input.Down(x, y) => self.handle_down(x, y, &input),
+            Input.Up(x, y) => self.handle_up(x, y, &input),
+            Input.Scroll(x, y, dx, dy) => self.handle_wheel(x, y, dx, dy, &input),
+            Input.KeyDown(key, mods) => self.handle_key(key, mods, &input),
+            Input.Blur => {
+                self.release()
+                self.hover(Option.None)
+                self.blur_focus()
+                Option.None
+            }
+            _ => {
+                if let Option.Some(index) = self.index_of(self.focus_id) {
+                    return self.route(index, &input)
+                }
+                Option.None
+            }
+        }
+    }
 }

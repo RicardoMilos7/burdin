@@ -1,4 +1,8 @@
+priv use std.sync.Shared
+
+priv use events.{Input, Key, Modifiers}
 //! Declarative view values. The retained tree takes ownership of all labels and messages.
+priv use render_list.DisplayList
 priv use render_style.Style
 
 /// The semantic kind also participates in identity. Replacing a button with a label resets its state.
@@ -217,6 +221,12 @@ struct Element<M> {
     revision: Option<u64>,
     rtl: bool,
     stop: bool,
+    drawing: Option<Shared<DisplayList>>,
+    event_handler: Option<Fn(Input): Option<M>>,
+    value_handler: Option<Fn(f64): M>,
+    input_handler: Option<Fn(String): M>,
+    accelerator: Option<(Key, Modifiers)>,
+    focus_scope: bool,
 }
 
 Element<M> {
@@ -271,6 +281,12 @@ Element<M> {
             revision: Option.None,
             rtl: false,
             stop: false,
+            drawing: Option.None,
+            event_handler: Option.None,
+            value_handler: Option.None,
+            input_handler: Option.None,
+            accelerator: Option.None,
+            focus_scope: kind == Kind.Dialog,
         }
     }
 
@@ -743,4 +759,20 @@ fn spacer<M>(): Element<M> {
 /// ```
 fn image<M>(resource: str, width: f64, height: f64): Element<M> {
     Element<M>.new(Kind.Image, resource).width(width).height(height)
+}
+
+Element<M> {
+    /// Announce label changes through the accessibility bridge.
+    fn live_region(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.live = enabled
+        out
+    }
+
+    /// Allow keyboard focus without making activation mandatory (custom controls).
+    fn tab_stop(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.focusable = enabled
+        out
+    }
 }

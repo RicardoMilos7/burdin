@@ -138,3 +138,164 @@ bench "mount_and_reverse_10000_keyed_rows" {
     scene.rebuild(scroll(Element<i32>.group(Kind.Column, second)))
     black_box(scene.nodes[2].id)
 }
+
+priv use app.{App, Program}
+priv use events.{Input, Key, Modifiers}
+priv use tree.{radio, slider}
+
+priv struct Counter {
+    count: i32,
+}
+
+Counter : App<CounterMsg> {
+    fn view(&self): Element<CounterMsg> {
+        let n = self.count
+        column([
+            text<CounterMsg>("Count: {n}").live_region(),
+            button("+").on_press(CounterMsg.Plus).key("increment"),
+            button("-").on_press(CounterMsg.Minus).disabled(self.count == 0),
+        ])
+    }
+
+    fn update(&mut self, message: CounterMsg) {
+        match message {
+            CounterMsg.Plus => { self.count += 1 }
+            CounterMsg.Minus => { self.count -= 1 }
+        }
+    }
+}
+
+test "Elm update is immediate, view and presentation are coalesced, timer ticks never accumulate" {
+    let mut p = Program<Counter, CounterMsg>.new(Counter { count: 0 }, 250.0, 100.0)
+    assert(p.frame())?
+    assert(!p.frame())?
+    assert(!p.dispatch(Input.Down(4.0, 65.0)))?
+    assert(p.dispatch(Input.Down(4.0, 25.0)))?
+    assert(p.dispatch(Input.Up(4.0, 25.0)))?
+    assert_eq(p.model.count, 1)?
+    assert_eq(p.tree.nodes[1].element.label.as_str(), "Count: 0")?
+    p.send(CounterMsg.Plus)
+    assert(p.frame())?
+    assert_eq(p.tree.nodes[1].element.label.as_str(), "Count: 2")?
+    assert_eq(p.frames, 2)?
+    assert(!p.frame())?
+    let repeating = p.every(10, CounterMsg.Plus)
+    let one = p.after(25, CounterMsg.Minus)
+    assert_eq(p.next_delay_ms(500), 10)?
+    p.advance(21)
+    assert_eq(p.model.count, 3)?
+    assert(p.frame())?
+    assert_eq(p.next_delay_ms(500), 4)?
+    p.advance(4)
+    assert_eq(p.model.count, 2)?
+    assert(!p.cancel(one))?
+    assert(p.cancel(repeating))?
+    p.advance(30)
+    assert_eq(p.model.count, 2)?
+}
+
+test "pointer capture, drag threshold, double click, enter leave, z order and clipping" {
+    let mut scene = Tree<i32>.new(200.0, 80.0)
+    let front = button("front").on_press(2).on_event(|event| match event {
+            Input.DoubleClick(_, _) => Option.Some(3),
+            Input.Drag(_, _) => Option.Some(4),
+            Input.Enter => Option.Some(5),
+            Input.Leave => Option.Some(6),
+            _ => Option.None,
+        })
+    scene.rebuild(stack([button("back").on_press(1), front]))
+    assert_eq(scene.hit_test(4.0, 4.0), Option.Some(2))?
+    assert_eq(scene.dispatch(Input.Down(3.0, 3.0)), Option.None)?
+    assert_eq(scene.queued[0], 5)?
+    assert_eq(scene.dispatch(Input.Up(4.0, 3.0)), Option.Some(2))?
+    scene.now_ms = 250
+    let _ = scene.dispatch(Input.Down(3.0, 3.0))
+    assert_eq(scene.dispatch(Input.Up(3.0, 3.0)), Option.Some(3))?
+    let _ = scene.dispatch(Input.Down(4.0, 3.0))
+    assert_eq(scene.dispatch(Input.Move(201.0, 3.0)), Option.Some(4))?
+    assert_eq(scene.queued[1], 6)?
+    assert_eq(scene.dispatch(Input.Up(4.0, 3.0)), Option.None)?
+    assert_eq(scene.capture_id, 0)?
+    assert(!scene.nodes[2].pressed)?
+    let _ = scene.dispatch(Input.Blur)
+    assert_eq(scene.hover_id, 0)?
+    assert_eq(scene.focus_id, 0)?
+}
+
+test "scoped keyboard traversal, disabled ancestors, shortcuts and bubbling" {
+    let mut scene = Tree<i32>.new(400.0, 200.0)
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    scene.rebuild(column([
+            row([radio("A", true).on_press(1), radio("B", false).on_press(2)]).scope(),
+            button("hidden").on_press(3).disabled(),
+            button("save").on_press(4).shortcut(Key.Letter('s'), mods),
+        ]))
+    let bare = Modifiers.none()
+    assert(scene.next_focus(false))?
+    assert_eq(scene.focus_id, scene.nodes[2].id)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Right, bare))
+    assert_eq(scene.focus_id, scene.nodes[3].id)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, bare)), Option.Some(2))?
+    let _ = scene.dispatch(Input.KeyDown(Key.Tab, bare))
+    assert_eq(scene.focus_id, scene.nodes[2].id)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('s'), mods)), Option.Some(4))?
+    scene.rebuild(column([text<i32>("child")]).on_press(9))
+    assert_eq(scene.activate(scene.nodes[1].id), Option.Some(9))?
+    scene.rebuild(column([text<i32>("child").stop_bubbling()]).on_press(9))
+    assert_eq(scene.activate(scene.nodes[1].id), Option.None)?
+    scene.rebuild(column([button("child").on_press(7)]).disabled())
+    let id = scene.nodes[1].id
+    assert(!scene.focus(id))?
+    assert_eq(scene.activate(id), Option.None)?
+}
+
+test "nested scroll bounds, keyboard reveal and typed continuous changes" {
+    let mut scene = Tree<i32>.new(100.0, 50.0)
+    scene.rebuild(scroll(column([text<i32>("top").height(100.0), button("end").on_press(8)])))
+    let _ = scene.dispatch(Input.Scroll(4.0, 4.0, 0.0, 20.0))
+    assert_eq(scene.nodes[0].scroll_y, 20.0)?
+    assert(scene.next_focus(false))?
+    assert_eq(scene.nodes[0].scroll_y, 82.0)?
+    let factor = 100
+    scene.rebuild(slider<i32>("Volume", 0.0).on_change(|x| (x * (factor as f64)) as i32))
+    assert_eq(scene.dispatch(Input.Down(50.0, 10.0)), Option.Some(50))?
+    assert_eq(scene.dispatch(Input.Move(150.0, 10.0)), Option.Some(100))?
+    let _ = scene.dispatch(Input.Up(150.0, 10.0))
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Right, Modifiers.none())), Option.Some(5))?
+}
+
+priv use std.channel.Channel
+priv use std.task
+
+priv use app.Derived
+
+test "derived values, streams and detached commands are delivered on frame polls" {
+    let mut derived = Derived<i32, i32>.new(4, |k| *k * 2)
+    assert(!derived.refresh(4, |_| 0))?
+    assert_eq(derived.value, 8)?
+    assert(derived.refresh(5, |k| *k * 3))?
+    assert_eq(derived.value, 15)?
+    assert_eq(derived.revisions, 2)?
+    let mut p = Program<Counter, CounterMsg>.new(Counter { count: 0 }, 250.0, 100.0)
+    let stream = Channel<CounterMsg>.bounded(4)
+    let token = p.subscribe(stream.clone())
+    assert(stream.send(CounterMsg.Plus).is_ok())?
+    assert(stream.send(CounterMsg.Plus).is_ok())?
+    p.poll_sources(1)
+    assert_eq(p.model.count, 1)?
+    assert(p.frame())?
+    assert_eq(p.model.count, 2)?
+    assert(p.cancel(token))?
+    assert(stream.send(CounterMsg.Plus).is_err())?
+    let _ = p.perform(|| CounterMsg.Minus)
+    for _ in 0..10000 {
+        if p.subscriptions.is_empty() {
+            break
+        }
+        task.yield()
+        let _ = p.frame()
+    }
+    assert_eq(p.model.count, 1)?
+    assert(p.subscriptions.is_empty())?
+}
