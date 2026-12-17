@@ -42,7 +42,7 @@ priv use events.{Input, Key, Modifiers}
 priv use platform_access.{AccessAction, Role, access_action, accessibility}
 priv use popover.{PopoverDismiss, popover}
 priv use retained.Tree
-priv use tree.{Element, Kind, button, column, scroll, stack, text}
+priv use tree.{Element, Kind, button, column, scroll, stack, text, wrap}
 priv use widgets.dialog
 
 priv fn anchor(x: f64, y: f64): Element<i32> {
@@ -225,6 +225,48 @@ test "popover oversized contents scroll to each keyboard focus target" {
     assert_eq(scene.focus_id, scene.nodes[last].id)?
     assert(scene.nodes[scroll].scroll_y > 0.0)?
     assert_eq(scene.nodes[last].clip.height, scene.nodes[last].bounds.height)?
+}
+
+priv fn actions(): Element<i32> {
+    wrap([choice("Cancel", 2), choice("Apply", 3)]).spacing(8.0)
+}
+
+test "popover flips after wrapping and fits below again when the window widens" {
+    let mut tree = Tree<i32>.new(136.0, 180.0)
+    tree.rebuild(stack([anchor(8.0, 108.0), popover("filters", actions(), 9)]))
+    let panel = tree.modal_index
+    let apply = tree.find_key("Apply").unwrap()
+    let mounted = tree.nodes[apply].id
+    // A single line would fit below, but the second one would be clipped.
+    assert_eq(tree.nodes[panel].bounds.y, 30.0)?
+    assert_eq(tree.nodes[panel].bounds.height, 72.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+    assert_eq(tree.nodes[panel + 1].scroll_y, 0.0)?
+    tree.resize(300.0, 180.0)
+    assert_eq(tree.nodes[apply].id, mounted)?
+    assert_eq(tree.nodes[panel].bounds.y, 138.0)?
+    assert_eq(tree.nodes[panel].bounds.height, 40.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+    let box = tree.nodes[apply].clip
+    let _ = tree.dispatch(Input.Down(box.x + 4.0, box.y + 4.0))
+    assert_eq(tree.dispatch(Input.Up(box.x + 4.0, box.y + 4.0)), Option.Some(3))?
+}
+
+test "popover side placement reflows at the available width and respects explicit height" {
+    let mut tree = Tree<i32>.new(286.0, 240.0)
+    let side = Popover.new("filters").side(Side.End).align(Align.Center)
+    tree.rebuild(stack([anchor(100.0, 100.0), side.clone().show(actions(), 9)]))
+    let panel = tree.modal_index
+    let apply = tree.find_key("Apply").unwrap()
+    assert_eq(tree.nodes[panel].bounds.width, 120.0)?
+    assert_eq(tree.nodes[panel].bounds.y, 76.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+    tree.rebuild(stack([anchor(100.0, 100.0), side.show(actions(), 9).height(40.0)]))
+    assert_eq(tree.nodes[panel].bounds.height, 40.0)?
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(tree.focus_id, tree.nodes[apply].id)?
+    assert(tree.nodes[panel + 1].scroll_y > 0.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
 }
 
 test "popover key lookup refuses ambiguity and explicit IDs follow the same mounted anchor" {

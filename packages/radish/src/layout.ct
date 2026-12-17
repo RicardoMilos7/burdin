@@ -705,6 +705,10 @@ Tree<M> {
         self.position_panels(sync_scope)
     }
 
+    priv fn panel_height(&self, index: usize, bounds: Rect): f64 {
+        height_for_width(&self.nodes, index, bounds.snap(self.scale).width)
+    }
+
     priv fn position_panels(&mut self, sync_scope: bool) {
         if self.popovers.is_empty() {
             return

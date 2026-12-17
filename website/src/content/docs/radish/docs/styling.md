@@ -239,7 +239,9 @@ panel from the next view before opening it again.
   `.side(Side.Above)`, `Side.Start` or `Side.End` for another preference.
   Horizontal start and end follow reading direction. The panel tracks
   the visible part of its anchor, escapes scroll clipping, and flips or
-  shrinks near window edges. A tall body scrolls as focus moves.
+  shrinks near window edges. Put adjacent actions in `wrap([...])` to
+  let the panel grow taller when it gets narrower. If the rows still
+  don't fit, or you set a fixed height, the body scrolls as focus moves.
 - **Identity.** Use a unique key within the active modal scope or pass
   a mounted widget ID to `Popover.for_id(id)`. A fully clipped anchor
   hides its panel until it returns. A replacement with the same key

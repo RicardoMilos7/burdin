@@ -278,7 +278,16 @@ Tree<M> {
         }
         let width = self.nodes[panel].natural_width
         let height = self.nodes[panel].natural_height
-        options.position(visible, viewport, width, height, rtl)
+        let bounds = options.position(visible, viewport, width, height, rtl)
+        if self.nodes[panel].width_sensitive && bounds.width > 0.0 {
+            // Horizontal space is independent of height. Reflow at the width the
+            // panel will actually occupy, then reconsider the side and alignment.
+            let measured = self.panel_height(panel, bounds)
+            if measured != height {
+                return options.position(visible, viewport, width, measured, rtl)
+            }
+        }
+        bounds
     }
 
     // An active popover can itself sit over a regular modal. Do not lift unrelated
