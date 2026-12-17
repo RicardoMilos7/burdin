@@ -25,8 +25,11 @@ fn main() {
   device pixels using pixel density and then to layout units using the
   display scale. The two factors need not agree.
 - **Painting.** Prefer `gpu` (#625) with reusable device, target and surface;
-  no GPU-to-CPU readback to show a frame. Fall back to the same display
-  list rasterized in software if no surface or provider is available.
+  present directly without readback when the host has a compatible surface.
+  If a GPU device works but there is no surface, `GpuReadback` instead
+  transfers the rendered texture to SDL. If the device or provider fails,
+  Auto mode rasterizes the same display list in software and retries the
+  GPU only on future dirty frames, with a bounded backoff.
   Software presentation wraps the RGBA buffer without taking ownership;
   SDL blits to the window's native format. Use `graphics` (#619) for path
   layers and source-over, not a second Skia runtime. Headless rendering
