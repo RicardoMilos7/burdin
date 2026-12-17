@@ -1,0 +1,94 @@
+# Data widgets
+
+The data widgets in `ui` (#677) are ordinary Elm model values. A view builds a bounded tree of
+`Element<M>` values. Event constructors only map a widget action into the application's message type;
+`update` is the only place that changes selection, coordinates, text or expansion.
+
+```carrot
+use ui.{App, ComboBox, ComboEvent, Element}
+
+enum Message : Clone {
+    Choose(ComboEvent),
+}
+
+struct Picker {
+    cities: ComboBox,
+}
+
+Picker : App<Message> {
+    fn view(&self): Element<Message> {
+        self.cities.view(220.0, |event| Message.Choose(event))
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Choose(event) => { let _ = self.cities.update(event) },
+        }
+    }
+}
+```
+
+## Lists
+
+**DW1. Visible range.** `VirtualList.fixed(count, row_height, viewport_height)` uses constant storage and
+constant-time indexing. `VirtualList.variable(heights, viewport_height)` builds a Fenwick tree in O(n).
+A measured height correction, a prefix query and a lookup by pointer position cost O(log n). Calling
+`set_height` on a uniform list materializes its variable index once. A correction above the viewport
+adjusts the offset to keep the first visible row anchored. Heights must be finite and positive; invalid
+initial heights become one logical pixel and invalid edits are rejected.
+
+**DW2. Identity and input.** `window()` returns a half-open range, one overscan row on each side by
+default. `view(width, row_builder, on_scroll)` invokes the builder only in this range. A row can use
+`.key(record.id)` to retain focus, editor and animation state as slots change. Missing keys default to
+source indices; supply stable keys before sorting or inserting. The parent clips partial rows. Offsets
+preserve fractional wheel deltas and clamp to the content. At a limit, outward scrolling can bubble to an
+ancestor. `navigate` and `reveal` support arrows, Home, End and Page Up/Down without building skipped rows.
+
+## Tables
+
+**DW3. Source and display order.** `DataTable` stores a unique nonempty key and an owned string per column
+for each row. Duplicate keys and malformed rows are rejected atomically. `row(i)` reads display order;
+`TableEvent.Select` and `Edit` carry the immutable source index. Stable text sorting permutes only indices,
+not the records. An inverse index keeps selection lookup constant-time; selection survives sorting and
+appending rows. The header stays outside the virtualized viewport.
+
+**DW4. Interaction.** Click a heading to alternate ascending and descending text order. Drag the divider to
+change width, or resize the selected column with Ctrl/Command plus Left/Right. Arrows and paging select cells.
+Double-click or press Enter to edit; Enter commits and Escape discards the draft. Selecting another cell commits
+the current draft. Committing to the sort column reorders the index before the next view. Columns can opt
+out of editing or sorting.
+
+## Trees and selection
+
+**DW5. Lazy children.** `TreeView.update(event)` returns `Some(key)` only when an expansion needs data and
+has no outstanding request. Start the effect in the application and return a message calling `supply(key,
+children)` or `failed(key)`. A result received after collapse is cached, not reopened. The batch is validated
+before insertion; duplicate keys, unknown parents and unsolicited results leave the tree unchanged.
+The flat arena retains branch identity. Iterative preorder is rebuilt when visible structure changes, not on
+scroll. Right expands or enters a child, Left collapses or visits its parent, and vertical movement follows
+visible preorder.
+
+**DW6. Combo and select.** A `ComboBox` caches normalized, Unicode case-folded labels and searches those
+strings, never the displayed text. Disabled items are skipped. The keyboard candidate is independent of the
+committed key. Enter or a click commits, Escape cancels, and reopening clears the old search. With
+`searchable = false` the same control becomes a select without a text editor. Only visible matches and
+overscan become elements.
+
+## Verification
+
+Run the following from the repository root:
+
+```sh
+carrot test --lib packages/ui data_
+carrot test --release --lib packages/ui data_
+carrot bench packages/ui data_scroll --sample-count 20 --sample-time 15
+```
+
+`packages/ui/src/data_tests.ct` compares the variable window with a linear oracle. The table, tree and
+combo tests use synthetic input, including a real column drag, an editor commit and delayed child loading.
+`data_visual_tests.ct` scrolls a 100,000-row list to row 50,001, checks the retained and accessibility trees,
+and compares all pixels of the new software frame to an independent 8×4 reference at tolerance one.
+
+Both `data_bench.ct` measurements cover 60 logical scroll/view/reconcile/layout cycles in a 480-pixel viewport,
+with an assertion that the retained arena never exceeds 24 nodes. The variable-height case also times building
+the 100,000-entry index. These are CPU measurements; they exclude rasterization, presentation and GPU work.

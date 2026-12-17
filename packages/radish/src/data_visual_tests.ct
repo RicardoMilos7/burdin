@@ -1,0 +1,51 @@
+priv use graphics.{ColorType, Image, Rgba, compare_images}
+
+priv use data_list.VirtualList
+priv use events.Input
+priv use platform_access.accessibility
+priv use render.Renderer
+priv use render_style.Style
+priv use retained.Tree
+priv use tree.{Element, text}
+
+priv fn stripe(index: usize): Element<f64> {
+    let color: u32 = if index % 2 == 0 { 0xff0000ff } else { 0x0000ffff }
+    text<f64>("").named("Row {index}").styled(Style.new().background(color))
+}
+
+// Exact 8 × 4 software reference after scrolling an odd number of rows. The order flips from RRBB to BBRR.
+priv fn reference(): Image {
+    let blue = Rgba.new(0, 0, 255, 255)
+    let red = Rgba.new(255, 0, 0, 255)
+    let rows = [blue, blue, red, red]
+    let mut image = Image.new(8, 4, ColorType.Rgba8).unwrap()
+    for y in 0..rows.len() {
+        for x in 0..8 {
+            image.set_pixel(x as u32, y as u32, rows[y])
+        }
+    }
+    image
+}
+
+test "data large scroll renders the correct window and accessibility tree at logical row 50001" {
+    let mut rows = VirtualList.fixed(100000, 2.0, 4.0)
+    rows.overscan = 0
+    let mut scene = Tree<f64>.new(8.0, 4.0)
+    let mut renderer = Renderer.new()
+    scene.rebuild(rows.view(8.0, stripe, |dy| dy))
+    renderer.paint(&scene, 8, 4, 1.0)
+    let dy = scene.dispatch(Input.Scroll(4.0, 1.0, 0.0, 100002.0)).unwrap()
+    assert(rows.scroll_by(dy))?
+    scene.rebuild(rows.view(8.0, stripe, |delta| delta))
+    assert_eq(scene.nodes.len(), 3)?
+    assert_eq(scene.nodes[1].bounds.y, 0.0)?
+    assert_eq(scene.nodes[2].bounds.y, 2.0)?
+    let snapshot = accessibility(&scene)
+    let first = snapshot.get(scene.nodes[1].id).unwrap()
+    assert_eq(first.name.as_str(), "Row 50001")?
+    assert_eq(first.bounds.height, 2.0)?
+    renderer.paint(&scene, 8, 4, 1.0)
+    let actual = renderer.image().unwrap()
+    let expected = reference()
+    assert(compare_images(&actual, &expected, 1).matches())?
+}

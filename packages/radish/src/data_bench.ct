@@ -7,8 +7,17 @@ priv fn label(index: usize): Element<f64> {
     item.key("id-{index}")
 }
 
-priv fn scroll_frames() {
-    let mut rows = VirtualList.fixed(100000, 24.0, 480.0)
+priv fn scroll_frames(variable: bool) {
+    let count: usize = 100000
+    let mut rows = if variable {
+        let mut heights = List<f64>.with_capacity(count)
+        for i in 0..count {
+            heights.push(24.0 + (i % 3) as f64 * 2.0)
+        }
+        VirtualList.variable(heights.as_slice(), 480.0)
+    } else {
+        VirtualList.fixed(count, 24.0, 480.0)
+    }
     let mut tree = Tree<f64>.new(320.0, 480.0)
     let _ = rows.scroll_to(1200000.0)
     for _ in 0..60 {
@@ -19,9 +28,14 @@ priv fn scroll_frames() {
 }
 
 bench "data_scroll_100000_rows_60_frames" {
-    scroll_frames()
+    scroll_frames(false)
+}
+
+bench "data_scroll_100000_variable_build_index_and_60_frames" {
+    scroll_frames(true)
 }
 
 test "data scroll builder never expands beyond the 100000-row viewport budget" {
-    scroll_frames()
+    scroll_frames(false)
+    scroll_frames(true)
 }
