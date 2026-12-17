@@ -21,6 +21,8 @@ enum Semantic : Copy, Clone, Eq, Debug {
     TreeItem(bool, Option<bool>, usize),
     ComboOption(bool),
     ComboBox(bool),
+    /// The current numeric value and its inclusive minimum and maximum.
+    SpinButton(i64, i64, i64),
     MenuBar,
     MenuItem,
 }
