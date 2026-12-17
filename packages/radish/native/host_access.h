@@ -268,7 +268,7 @@ static const accesskit_role roles[] = {
     ACCESSKIT_ROLE_COMBO_BOX, ACCESSKIT_ROLE_CANVAS, ACCESSKIT_ROLE_PASSWORD_INPUT,
     ACCESSKIT_ROLE_MENU_ITEM, ACCESSKIT_ROLE_TAB, ACCESSKIT_ROLE_MENU_BAR, ACCESSKIT_ROLE_LIST_ITEM,
     ACCESSKIT_ROLE_ROW_GROUP, ACCESSKIT_ROLE_ROW, ACCESSKIT_ROLE_COLUMN_HEADER, ACCESSKIT_ROLE_CELL,
-    ACCESSKIT_ROLE_TREE_ITEM, ACCESSKIT_ROLE_LIST_BOX_OPTION
+    ACCESSKIT_ROLE_TREE_ITEM, ACCESSKIT_ROLE_LIST_BOX_OPTION, ACCESSKIT_ROLE_SPIN_BUTTON
 };
 
 int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, uint32_t flags,
@@ -286,14 +286,15 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
     ak.node_set_bounds(n, bounds);
     if (*name && (roles[role] != ACCESSKIT_ROLE_LABEL || strcmp(name, value))) ak.node_set_label(n, name);
     if (*description) ak.node_set_description(n, description);
-    if (*value && !(flags & 128)) ak.node_set_value(n, value);
+    bool spin = roles[role] == ACCESSKIT_ROLE_SPIN_BUTTON;
+    if (*value && (spin || !(flags & 128))) ak.node_set_value(n, value);
     if (roles[role] == ACCESSKIT_ROLE_DIALOG) ak.node_set_modal(n);
     if (flags & 1) ak.node_set_disabled(n);
     if (flags & 2) ak.node_add_action(n, ACCESSKIT_ACTION_FOCUS);
     if (flags & 4) ak.node_add_action(n, ACCESSKIT_ACTION_CLICK);
     if (flags & 8) ak.node_set_live(n, ACCESSKIT_LIVE_POLITE);
     if (flags & 16) ak.node_set_toggled(n, (flags & 32) ? ACCESSKIT_TOGGLED_TRUE : ACCESSKIT_TOGGLED_FALSE);
-    if (flags & (64 | 256)) ak.node_add_action(n, ACCESSKIT_ACTION_SET_VALUE);
+    if (flags & 256) ak.node_add_action(n, ACCESSKIT_ACTION_SET_VALUE);
     if (flags & 512) ak.node_set_selected(n, !!(flags & 1024));
     if (level) ak.node_set_level(n, level);
     if (flags & 2048) {
@@ -304,7 +305,7 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
     if (flags & 64) {
         ak.node_add_action(n, ACCESSKIT_ACTION_INCREMENT);
         ak.node_add_action(n, ACCESSKIT_ACTION_DECREMENT);
-        ak.node_set_numeric_value_step(n, 0.05);
+        if (!spin) ak.node_set_numeric_value_step(n, 0.05);
     }
     if (flags & 128) {
         ak.node_set_min_numeric_value(n, 0);
@@ -312,6 +313,17 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
         ak.node_set_numeric_value(n, number);
     }
     return 1;
+}
+
+// Integral steppers are not normalized sliders. Preserve the advertised
+// range even when the control is disabled.
+void carrot_ui_access_range(uint32_t id, double minimum, double maximum, double step) {
+    Host *h = lookup(id);
+    if (!h || !h->access || h->access->used < 2) return;
+    accesskit_node *n = h->access->entries[h->access->used - 1].node;
+    ak.node_set_min_numeric_value(n, minimum);
+    ak.node_set_max_numeric_value(n, maximum);
+    ak.node_set_numeric_value_step(n, step);
 }
 
 // Only the just-appended scroll view can receive these metrics. Do not

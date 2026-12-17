@@ -183,6 +183,23 @@ static void test_callbacks(uint32_t id) {
     assert(selected(folder).has_value && selected(folder).value);
     assert(expanded(folder).has_value && !expanded(folder).value);
     assert(supports(folder, ACCESSKIT_ACTION_EXPAND) && !supports(folder, ACCESSKIT_ACTION_COLLAPSE));
+    assert(carrot_ui_access_commit(id));
+    assert(carrot_ui_access_begin(id, 1, 14));
+    assert(carrot_ui_access_node(id, 14, 0, 33, 2 | 64 | 128 | 256, "Count", "", "-4", -4, 0, 0, 48, 24, 0));
+    carrot_ui_access_range(id, -10, 30, 2);
+    const accesskit_node *spin = h->access->entries[1].node;
+    assert(supports(spin, ACCESSKIT_ACTION_INCREMENT) && supports(spin, ACCESSKIT_ACTION_DECREMENT));
+    assert(supports(spin, ACCESSKIT_ACTION_SET_VALUE));
+#define CHECK_NUMBER(field, expected) do { \
+    accesskit_opt_double (*get)(const accesskit_node *) = \
+        (accesskit_opt_double (*)(const accesskit_node *))UI_SYMBOL(library, "accesskit_node_" #field); \
+    assert(get && get(spin).has_value && get(spin).value == (expected)); \
+} while (0)
+    CHECK_NUMBER(numeric_value, -4);
+    CHECK_NUMBER(min_numeric_value, -10);
+    CHECK_NUMBER(max_numeric_value, 30);
+    CHECK_NUMBER(numeric_value_step, 2);
+#undef CHECK_NUMBER
     UI_UNLOAD(library);
     assert(carrot_ui_access_commit(id));
 }

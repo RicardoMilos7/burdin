@@ -24,6 +24,7 @@ extern "C" {
         height: f64,
         level: usize,
     ): i32
+    priv fn carrot_ui_access_range(id: u32, minimum: f64, maximum: f64, step: f64)
     priv fn carrot_ui_access_scroll(id: u32, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32)
     priv fn carrot_ui_access_commit(id: u32): i32
 }
@@ -80,6 +81,7 @@ priv fn role_number(role: Role): i32 {
         Role.Cell => 30,
         Role.TreeItem => 31,
         Role.ComboOption => 32,
+        Role.SpinButton => 33,
     }
 }
 
@@ -118,7 +120,7 @@ priv fn properties(node: &AccessNode): u32 {
             flags = flags | 8192
         }
     }
-    if node.can_edit {
+    if node.can_edit || node.can_set_number {
         flags = flags | 256
     }
     if node.can_adjust {
@@ -170,6 +172,11 @@ fn update_accessibility<M>(host: &Desktop, tree: &Tree<M>, scale: f64): bool {
         }
         if ok == 0 {
             return false
+        }
+        if n.role == Role.SpinButton {
+            unsafe {
+                carrot_ui_access_range(id, n.minimum.unwrap_or(0.0), n.maximum.unwrap_or(0.0), n.step.unwrap_or(1.0))
+            }
         }
         if let Option.Some((x, y, xmax, ymax)) = n.scroll {
             let enabled: i32 = if n.enabled { 1 } else { 0 }

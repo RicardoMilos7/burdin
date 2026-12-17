@@ -39,6 +39,7 @@ enum Role : Copy, Clone, Eq, Debug {
     Cell,
     TreeItem,
     ComboOption,
+    SpinButton,
 }
 
 priv fn role_for(kind: Kind): Role {
@@ -78,6 +79,9 @@ struct AccessNode : Clone, Debug {
     description: String,
     value: String,
     number: Option<f64>,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    step: Option<f64>,
     checked: Option<bool>,
     selected: Option<bool>,
     expanded: Option<bool>,
@@ -89,6 +93,7 @@ struct AccessNode : Clone, Debug {
     can_focus: bool,
     can_activate: bool,
     can_adjust: bool,
+    can_set_number: bool,
     can_edit: bool,
     /// Current x/y offsets and maximum x/y offsets in logical pixels.
     scroll: Option<(f64, f64, f64, f64)>,
@@ -206,10 +211,13 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         if focused {
             result.focus = node.id
         }
-        let number = match el.kind {
+        let mut number = match el.kind {
             Kind.Progress | Kind.Slider | Kind.Split => Option.Some(el.value),
             _ => Option.None,
         }
+        let mut minimum = if number.is_some() { Option.Some(0.0) } else { Option.None }
+        let mut maximum = if number.is_some() { Option.Some(1.0) } else { Option.None }
+        let mut step = if el.kind == Kind.Slider || el.kind == Kind.Split { Option.Some(0.05) } else { Option.None }
         let owner = tree.nodes[node.parent].element.kind
         let mut selected: Option<bool> = Option.None
         let mut expanded: Option<bool> = Option.None
@@ -255,13 +263,20 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
                     selected = Option.Some(active)
                     Role.ComboOption
                 }
+                Semantic.SpinButton(current, low, high, increment) => {
+                    step = Option.Some(increment.max(1) as f64)
+                    number = Option.Some(current as f64)
+                    minimum = Option.Some(low as f64)
+                    maximum = Option.Some(high as f64)
+                    Role.SpinButton
+                }
                 Semantic.ComboBox(open) => {
                     expanded = Option.Some(open)
                     Role.ComboBox
                 }
             }
         }
-        let value = match el.kind {
+        let mut value = match el.kind {
             Kind.Text | Kind.RichText | Kind.Input | Kind.TextArea => {
                 if el.secret {
                     String.new()
@@ -271,6 +286,13 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             }
             Kind.Progress | Kind.Slider | Kind.Split => el.value.to_string(),
             _ => String.new(),
+        }
+        if !el.secret {
+            if let Semantic.SpinButton(current, _, _, _) = el.semantic_hint {
+                // Preserve all i64 digits for announcements even when the
+                // platform's numeric API has only double precision.
+                value = current.to_string()
+            }
         }
         let checked = match el.kind {
             Kind.Checkbox | Kind.Toggle | Kind.Radio => Option.Some(el.checked),
@@ -293,6 +315,9 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             description: el.hint.clone(),
             value,
             number,
+            minimum,
+            maximum,
+            step,
             checked,
             selected,
             expanded,
@@ -301,8 +326,16 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             focused,
             live: el.live && !el.secret,
             can_focus: focusable,
-            can_activate: active && (el.message.is_some() || (el.focusable && el.event_handler.is_some())),
-            can_adjust: focusable && el.value_handler.is_some() && (el.kind == Kind.Slider || el.kind == Kind.Split),
+            can_activate: active
+                && (el.message.is_some() || (el.focusable && role != Role.SpinButton && el.event_handler.is_some())),
+            can_adjust: focusable
+                && (
+                    (role == Role.SpinButton && el.event_handler.is_some())
+                        || (el.value_handler.is_some() && (el.kind == Kind.Slider || el.kind == Kind.Split))
+                ),
+            can_set_number: focusable
+                && el.value_handler.is_some()
+                && (role == Role.SpinButton || el.kind == Kind.Slider || el.kind == Kind.Split),
             can_edit: focusable && (el.kind == Kind.Input || el.kind == Kind.TextArea),
             scroll,
             bounds: node.bounds,
@@ -393,7 +426,19 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
             tree.dispatch(Input.Text(value))
         }
         AccessAction.SetNumber(value) => {
-            if !value.is_finite() || (kind != Kind.Slider && kind != Kind.Split) || !tree.focus(id) {
+            if !value.is_finite() {
+                return Option.None
+            }
+            if let Semantic.SpinButton(_, low, high, _) = tree.nodes[index].element.semantic_hint {
+                if low > high || !tree.focus(id) {
+                    return Option.None
+                }
+                if let Option.Some(handler) = tree.nodes[index].element.value_handler {
+                    return Option.Some(handler(value.clamp(low as f64, high as f64)))
+                }
+                return Option.None
+            }
+            if (kind != Kind.Slider && kind != Kind.Split) || !tree.focus(id) {
                 return Option.None
             }
             if let Option.Some(handler) = tree.nodes[index].element.value_handler {
@@ -413,6 +458,13 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
             Option.None
         }
         AccessAction.Increment | AccessAction.Decrement => {
+            if let Semantic.SpinButton(_, _, _, _) = tree.nodes[index].element.semantic_hint {
+                if tree.nodes[index].element.event_handler.is_none() || !tree.focus(id) {
+                    return Option.None
+                }
+                let key = if action == AccessAction.Increment { Key.Up } else { Key.Down }
+                return tree.dispatch(Input.KeyDown(key, Modifiers.none()))
+            }
             if (kind != Kind.Slider && kind != Kind.Split) || tree.nodes[index].element.value_handler.is_none() {
                 return Option.None
             }

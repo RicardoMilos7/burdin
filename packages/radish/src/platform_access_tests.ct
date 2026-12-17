@@ -175,3 +175,29 @@ test "compound roles preserve selection, hierarchy, expansion and actionable ide
     assert_eq(snapshot.nodes[8].role, Role.Row)?
     assert_eq(snapshot.nodes[9].role, Role.RowGroup)?
 }
+
+test "integer spin controls expose their own range and route exact focused actions" {
+    let mut tree = Tree<i64>.new(120.0, 40.0)
+    let mut input = Element<i64>.new(Kind.Custom, "").named("Count").semantic(Semantic.SpinButton(-4, -10, 30, 2))
+    input.focusable = true
+    tree.rebuild(input.on_change(|value| value as i64).on_event(|event| {
+                match event {
+                    Input.KeyDown(Key.Up, _) => Option.Some(-2),
+                    Input.KeyDown(Key.Down, _) => Option.Some(-6),
+                    _ => Option.None,
+                }
+            }))
+    let snapshot = accessibility(&tree)
+    let n = &snapshot.nodes[0]
+    assert_eq(n.role, Role.SpinButton)?
+    assert_eq(n.number, Option.Some(-4.0))?
+    assert_eq(n.minimum, Option.Some(-10.0))?
+    assert_eq(n.maximum, Option.Some(30.0))?
+    assert_eq(n.step, Option.Some(2.0))?
+    assert_eq(n.value.as_str(), "-4")?
+    assert(n.can_adjust && n.can_set_number && !n.can_activate)?
+    assert_eq(access_action(&mut tree, n.id, AccessAction.Increment), Option.Some(-2))?
+    assert_eq(access_action(&mut tree, n.id, AccessAction.Decrement), Option.Some(-6))?
+    assert_eq(access_action(&mut tree, n.id, AccessAction.SetNumber(800.0)), Option.Some(30))?
+    assert_eq(tree.focus_id, n.id)?
+}
