@@ -90,7 +90,7 @@ pub fn chain(packages: &[Described<'_>], traces: bool) -> Chain {
 }
 
 /// The format of the checked state in a library, part of every key.
-const MAGIC: &[u8] = b"carrot-library-3\0";
+const MAGIC: &[u8] = b"carrot-library-4\0";
 
 /// The hash of what a package is: its name, edition, dependencies, and modules.
 fn content(package: &Described<'_>, packages: &[Described<'_>]) -> String {

@@ -2,6 +2,7 @@
 //! library (`spec/ctlib.md`, CL12), of which it uses a few out of thousands.
 
 use crate::FxHashMap;
+use std::any::Any;
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::ops::{Index, IndexMut};
@@ -95,6 +96,8 @@ pub struct LazyVec<'a, T> {
     items: Vec<OnceLock<Box<T>>>,
     /// `None` when every entry was made as it was added.
     load: Option<Load<'a, T>>,
+    /// What the entries that were never made were read from, so they can be written back as they were (CL12).
+    origin: Option<Rc<dyn Any>>,
 }
 
 /// One value that may still be in the library it comes from. Reading it makes it. Copies of a `Lazy` share the value;
@@ -104,17 +107,30 @@ pub struct Lazy<T> {
     value: OnceLock<Arc<T>>,
     /// `None` when the value was made from the start.
     load: Option<Rc<dyn Fn() -> T>>,
+    /// What the value was read from, while it is still encoded, so it can be written back as it was (CL12).
+    origin: Option<Rc<dyn Any>>,
 }
 
 impl<T> Lazy<T> {
     /// A value `load` makes when it is first read.
     pub fn new(load: Rc<dyn Fn() -> T>) -> Self {
-        Lazy { value: OnceLock::new(), load: Some(load) }
+        Lazy { value: OnceLock::new(), load: Some(load), origin: None }
     }
 
     /// Whether something has read the value (or it never needed making).
     pub fn is_made(&self) -> bool {
         self.value.get().is_some()
+    }
+
+    /// The encoded value this one was read from, when it is still untouched ([`Lazy::with_origin`]).
+    pub fn origin(&self) -> Option<&Rc<dyn Any>> {
+        self.origin.as_ref()
+    }
+
+    /// Records what this value was read from, so an untouched value can be written back as the bytes it was.
+    pub fn with_origin(mut self, origin: Rc<dyn Any>) -> Self {
+        self.origin = Some(origin);
+        self
     }
 
     fn make(&self) -> T {
@@ -124,7 +140,7 @@ impl<T> Lazy<T> {
 
 impl<T> From<T> for Lazy<T> {
     fn from(value: T) -> Self {
-        Lazy { value: Arc::new(value).into(), load: None }
+        Lazy { value: Arc::new(value).into(), load: None, origin: None }
     }
 }
 
@@ -255,7 +271,7 @@ impl<K: Hash + Eq, V> Index<&K> for LazyMap<K, V> {
 
 impl<T> Default for LazyVec<'_, T> {
     fn default() -> Self {
-        LazyVec { items: Vec::new(), load: None }
+        LazyVec { items: Vec::new(), load: None, origin: None }
     }
 }
 
@@ -265,7 +281,23 @@ impl<'a, T> LazyVec<'a, T> {
         // Room for what a program adds, so that its first entry does not move all of a library's.
         let mut items = Vec::with_capacity(len + len / 4);
         items.extend(std::iter::repeat_with(OnceLock::new).take(len));
-        LazyVec { items, load: Some(load) }
+        LazyVec { items, load: Some(load), origin: None }
+    }
+
+    /// The encoded table this one was read from, when it has one ([`LazyVec::with_origin`]).
+    pub fn origin(&self) -> Option<&Rc<dyn Any>> {
+        self.origin.as_ref()
+    }
+
+    /// Records what the entries not made yet were read from, so they can be written back as the bytes they were.
+    pub fn with_origin(mut self, origin: Rc<dyn Any>) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+
+    /// Whether entry `index` was made (or added) in this run. An entry that was not can be copied from its origin.
+    pub fn is_made(&self, index: usize) -> bool {
+        self.items.get(index).is_some_and(|item| item.get().is_some())
     }
 
     pub fn len(&self) -> usize {
@@ -313,6 +345,8 @@ impl<'a, T> LazyVec<'a, T> {
     where
         T: 'a,
     {
+        // The change applies to entries still encoded, so their old bytes no longer say what they are.
+        self.origin = None;
         self.made_mut().for_each(|(i, item)| change(i, item));
         if let Some(load) = self.load.take() {
             self.load = Some(Rc::new(move |i| {
@@ -355,7 +389,7 @@ impl<T> IndexMut<usize> for LazyVec<'_, T> {
 
 impl<T> From<Vec<T>> for LazyVec<'_, T> {
     fn from(items: Vec<T>) -> Self {
-        LazyVec { items: items.into_iter().map(|item| Box::new(item).into()).collect(), load: None }
+        LazyVec { items: items.into_iter().map(|item| Box::new(item).into()).collect(), load: None, origin: None }
     }
 }
 
@@ -367,7 +401,7 @@ impl<T, const N: usize> From<[T; N]> for LazyVec<'_, T> {
 
 impl<T: Clone> Clone for LazyVec<'_, T> {
     fn clone(&self) -> Self {
-        LazyVec { items: self.items.clone(), load: self.load.clone() }
+        LazyVec { items: self.items.clone(), load: self.load.clone(), origin: self.origin.clone() }
     }
 }
 
