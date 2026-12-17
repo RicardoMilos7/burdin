@@ -33,7 +33,7 @@ enum SpinEvent : Clone, Debug {
 /// change, not a divisibility constraint. A final short step lands on the bound.
 ///
 /// ```
-/// # use ui.{SpinBox, SpinEvent}
+/// # use radish.{SpinBox, SpinEvent}
 /// let mut quantity = SpinBox.new("Quantity", 2, 1, 50).unwrap()
 /// assert(quantity.update(SpinEvent.Edit("12".to_string())).is_none())
 /// assert_eq(quantity.value(), 2)
