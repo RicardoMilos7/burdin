@@ -29,25 +29,26 @@ priv struct Pane<M> {
     tree: Tree<M>,
     renderer: Renderer,
     metrics: DesktopMetrics,
-    output: Option<Presenter>,
+    // Zero entries headlessly, one on the desktop. first()/first_mut()
+    // borrow the actual host, never a destructured payload copy.
+    output: List<Presenter>,
     presentation: Option<Presentation>,
 }
 
 Pane<M> where M: Clone {
     priv fn desktop(&self): Option<&Desktop> {
-        if let Option.Some(output) = self.output {
+        if let Option.Some(output) = self.output.first() {
             return Option.Some(output.desktop())
         }
         Option.None
     }
 
     priv fn surface_changed(&mut self, focus_only: bool = false) {
-        if let Option.Some(mut output) = self.output.take() {
+        if let Option.Some(output) = self.output.first_mut() {
             if !focus_only || (output.surface_status().is_some() && !output.presented()) {
                 output.surface_changed()
                 self.tree.dirty = true
             }
-            self.output = Option.Some(output)
         }
     }
 
@@ -60,7 +61,7 @@ Pane<M> where M: Clone {
     }
 
     priv fn set_system_theme(&mut self) {
-        if let Option.Some(output) = self.output {
+        if let Option.Some(output) = self.output.first() {
             self.renderer.theme = system_theme(output.desktop())
             self.tree.reduced_motion = self.renderer.theme.reduced_motion
             self.tree.dirty = true
@@ -78,14 +79,14 @@ Pane<M> where M: Clone {
     priv fn route(&mut self, input: Input): Result<Option<M>> {
         if let Input.KeyDown(Key.Letter(ch), mods) = input {
             if (mods.ctrl || mods.meta) && ch.to_ascii_lowercase() == 'v' && self.tree.ime_rect().is_some() {
-                if let Option.Some(output) = self.output {
+                if let Option.Some(output) = self.output.first() {
                     self.tree.clipboard = clipboard_text(output.desktop())?
                 }
             }
         }
         let direct = self.tree.dispatch(input)
         if self.tree.clipboard_changed {
-            if let Option.Some(output) = self.output {
+            if let Option.Some(output) = self.output.first() {
                 set_clipboard_text(output.desktop(), self.tree.clipboard.as_str())?
                 self.tree.clipboard_changed = false
             }
@@ -96,7 +97,7 @@ Pane<M> where M: Clone {
     priv fn present(&mut self): Result<()> {
         let m = self.metrics
         let mut draw = false
-        if let Option.Some(output) = self.output {
+        if let Option.Some(output) = self.output.first() {
             if self.tree.dirty {
                 let _ = update_accessibility(output.desktop(), &self.tree, m.scale)
                 output.desktop().edit(self.tree.ime_rect())?
@@ -105,14 +106,9 @@ Pane<M> where M: Clone {
             draw = output.should_present(self.tree.dirty)
         }
         if draw && m.width > 0 && m.height > 0 {
-            if let Option.Some(mut output) = self.output.take() {
-                let shown = output.present(m, &mut self.renderer, &self.tree)
-                let presented = output.presented()
-                // Keep the host alive on a failed presentation, especially
-                // when it is a parent with outstanding modal GPU surfaces.
-                self.output = Option.Some(output)
-                let path = shown?
-                if presented {
+            if let Option.Some(output) = self.output.first_mut() {
+                let path = output.present(m, &mut self.renderer, &self.tree)?
+                if output.presented() {
                     self.presentation = Option.Some(path)
                 }
             }
@@ -210,6 +206,28 @@ where
         Option.None
     }
 
+    /// Inspect a native window's latest GPU attempt, fallback reason or
+    /// acquisition status. Headless views and closed keys have no presenter.
+    fn presenter(&self, key: usize): Option<&Presenter> {
+        if let Option.Some(i) = self.index(key) {
+            return self.panes[i].output.first()
+        }
+        Option.None
+    }
+
+    /// Request a frame and retry one window's GPU without waiting for its
+    /// backoff or invalidating the other windows. Does not change render mode.
+    fn retry_gpu(&mut self, key: usize): bool {
+        if let Option.Some(i) = self.index(key) {
+            if !self.panes[i].output.is_empty() {
+                self.panes[i].output[0].retry_gpu()
+                self.panes[i].tree.dirty = true
+                return true
+            }
+        }
+        false
+    }
+
     /// Install a mapper for menu, tray, chooser and file-drop events.
     fn on_service(&mut self, handler: Fn(usize, DesktopAction): Option<M>) {
         self.services = Option.Some(handler)
@@ -221,7 +239,9 @@ where
             self.flush(i, direct)
         }
         let mut tree = Tree<M>.new(m.logical_width(), m.logical_height())
-        if output.is_some() {
+        let mut presenters = List<Presenter>.new()
+        if let Option.Some(host) = output {
+            presenters.push(host)
             tree.use_system_fonts(true)
             tree.set_scale(m.scale)
         }
@@ -232,7 +252,7 @@ where
             tree,
             renderer: Renderer.new(),
             metrics: m,
-            output,
+            output: presenters,
             presentation: Option.None,
         }
         pane.set_system_theme()
@@ -448,7 +468,7 @@ where
         let mut delay = if self.changed { 0 as u64 } else { max_wait_ms.min(1000) }
         let mut count: usize = 0
         for i in 0..self.panes.len() {
-            if let Option.Some(output) = self.panes[i].output {
+            if let Option.Some(output) = self.panes[i].output.first() {
                 count += 1
                 delay = output.next_delay_ms(delay)
             }
@@ -481,7 +501,7 @@ where
         }
         self.frame()?
         for i in 0..self.panes.len() {
-            if self.panes[i].output.is_some() {
+            if !self.panes[i].output.is_empty() {
                 return Result.Ok(true)
             }
         }

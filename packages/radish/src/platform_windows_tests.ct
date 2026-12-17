@@ -134,3 +134,34 @@ test "desktop WindowSet presents each pane, allows independent closure and exits
     assert(group.close(2))?
     assert(!group.step(0).unwrap())?
 }
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "an unavailable GPU can be diagnosed and retried on just one desktop pane" {
+    let _ = env.set("CARROT_WGPU_LIBRARY", "missing-radish-multi-test-provider")
+    let mut group = WindowSet<SharedCount, i32>.new(SharedCount { value: 0, last: 0 })
+    assert(group.mount(3, 80, 60))?
+    assert(group.presenter(3).is_none())?
+    assert(!group.retry_gpu(3))?
+    group.open(1, "Primary", 200, 80, 0, RenderMode.Auto).unwrap()
+    group.open(2, "Inspector", 240, 100, 0, RenderMode.Software).unwrap()
+    group.frame().unwrap()
+    assert_eq(group.presentation(1), Option.Some(Presentation.Software))?
+    assert(group.presenter(1).unwrap().fallback_reason.is_some())?
+    assert(group.presenter(2).unwrap().fallback_reason.is_none())?
+    let attempts = group.presenter(1).unwrap().gpu_attempts
+    assert(group.retry_gpu(1))?
+    assert(group.tree(1).unwrap().dirty)?
+    assert(!group.tree(2).unwrap().dirty)?
+    group.frame().unwrap()
+    assert_eq(group.presenter(1).unwrap().gpu_attempts, attempts + 1)?
+    assert_eq(group.presenter(2).unwrap().gpu_attempts, 0)?
+    assert(group.close(1))?
+    assert(group.presenter(1).is_none())?
+    assert(!group.retry_gpu(1))?
+}
