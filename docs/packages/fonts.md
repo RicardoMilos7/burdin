@@ -38,3 +38,8 @@ A zero limit disables retention. The cached source and retained glyph capacity c
 `font.fit_line(text, max_width): WrappedLine` and `font.wrap(text, max_width): List<WrappedLine>` use Unicode
 opportunities and preserve complete graphemes. Slice `text[row.start..row.end]`, then resume at `row.next`.
 `row.width`, `row.ascent`, `row.descent` and `row.hard_break` supply the measured line box and break kind.
+
+For an explicit `unicode.Direction`, use `font.shape_in(text, direction)`, `measure_in(text, direction)`,
+`carets_in(text, direction)`, `fit_line_in(text, max_width, direction)` and `wrap_in(text, max_width, direction)`.
+The default is `Direction.Auto`. The `LayoutCache.shape_in` and `LayoutCache.measure_in` methods keep the
+direction in the cache key.

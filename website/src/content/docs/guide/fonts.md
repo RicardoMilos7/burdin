@@ -93,12 +93,20 @@ use unicode.Direction
 
 fn main() {
     let font = Font.system(18.0)
-    let line = font.shape_in("Total: سلام 42", Direction.LeftToRight)
+    let text = "Total: سلام 42"
+    let direction = Direction.LeftToRight
+    let line = font.shape_in(text, direction)
+    let map = font.carets_in(text, direction)
+    assert_eq(map.width, line.width)
     for glyph in line.glyphs {
         println("source byte {glyph.cluster}, x={glyph.x}")
     }
 }
 ```
+
+Pass the same direction to `measure_in`, `carets_in`, `fit_line_in` and `wrap_in` so measurements,
+pointer hits and painting agree. A `LayoutCache` also provides `shape_in` and `measure_in`: it keeps
+opposite directions separate even if the UTF-8 bytes are identical.
 
 Source offsets may decrease across an RTL passage. Keep the original text for editing; never reverse the
 string yourself. A system face can discover missing scripts on demand. For repeatable results load your own

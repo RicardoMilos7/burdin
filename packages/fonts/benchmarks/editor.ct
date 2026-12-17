@@ -38,7 +38,30 @@ priv fn exercise(font: Font) {
     }
 }
 
+priv fn mixed(font: Font) {
+    let line = "Total: 42 ₪ سلام 12 אבג क्षि 🇪🇸 café more text."
+    let native = font.is_native()
+    let width = font.measure(line)
+    let mut total: usize = 0
+    for _ in 0..5 {
+        let start = Instant.now()
+        for _ in 0..1000 {
+            let map = font.carets(line[0..black_box(line.len())])
+            assert(map.width == width)
+            let x = map.x_at(black_box(3 as usize))
+            let hit = map.hit_test(x)
+            let spans = map.selection(3, line.len() - 3)
+            assert(hit == 3 && spans.len() > 0)
+            total += hit + spans.len()
+        }
+        let us = start.elapsed().as_micros()
+        println("mixed=true native={native} batch=1000 carets_us={us} check={total}")
+    }
+}
+
 fn main() {
     exercise(Font.fallback(16.0))
     exercise(Font.system(16.0))
+    mixed(Font.fallback(16.0))
+    mixed(Font.system(16.0))
 }

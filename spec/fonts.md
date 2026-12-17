@@ -76,7 +76,8 @@ Common and inherited script characters join an adjacent script when possible. A 
 starts a shaping item. RTL items are visited in reverse order, but each item is always supplied to HarfBuzz as a
 logical UTF-8 slice. Cluster offsets are rebased to the original input. The deterministic face reverses clusters,
 not bytes or individual scalars, and applies the mirrored counterpart for RTL text. ASCII labels covered by the
-primary face with default or LTR direction skip paragraph analysis and script itemization.
+primary face with default or LTR direction skip paragraph analysis and script itemization when every byte
+is printable. ASCII controls still go through bidi analysis.
 
 `Font.add_fallback` appends an explicit native face from bytes at the same pixel size. System faces additionally
 look up missing initial scalars through platform discovery. Slots never change during the family's lifetime.
@@ -91,7 +92,10 @@ The run's ascent and descent are the maximum metrics of the primary and selected
 
 ## FONT7. Carets and selection geometry
 
-`font.carets(text)` shapes the line in context, never sums independently shaped prefixes. It maps glyph advances
+`font.carets(text)` shapes the line in context, never sums independently shaped prefixes. `carets_in` and
+`measure_in` take the same explicit base direction as `shape_in`. The caret pass shares one bidi resolution
+with the shaper. Printable ASCII labels on the embedded mono face need only the column count and advance,
+not a per-byte map. For other text the implementation maps glyph advances
 to extended grapheme cells and stores those cells in logical and visual order. A ligature advance spanning multiple
 graphemes is divided evenly; multiple glyphs belonging to one grapheme share a cell. Mid-scalar and mid-grapheme
 offsets snap to the start, out-of-range offsets saturate. At a bidirectional boundary `x_at` prefers the following
@@ -108,8 +112,9 @@ intervals. Empty and purely zero-width selections produce none. Positions are re
 weighted LRU. Each resident line costs its UTF-8 byte length plus the capacity of its glyph array in bytes;
 this is not a bound on allocator metadata, shared results held by callers or native font resources. An oversized
 line bypasses the cache without disturbing other entries. A zero limit disables retention. The lookup hashes
-borrowed UTF-8 and verifies the full source string on a candidate hit. Collisions can evict but cannot alias
-different text. A hit returns a shared immutable run; eviction and clearing never invalidate caller-held runs.
+borrowed UTF-8 and the chosen direction, then verifies both the full source string and direction on a
+candidate hit. `shape_in` and `measure_in` with opposing directions never share a cached run. Collisions can
+evict but cannot alias different text or directions. A hit returns a shared immutable run; eviction and clearing never invalidate caller-held runs.
 
 ## FONT9. Wrapping
 
@@ -124,4 +129,7 @@ the complete separator, including CRLF, without including it in the displayed by
 `wrap` repeats this operation and returns global byte coordinates. For each line display `text[start..end]` and
 resume at `next`. Soft wraps preserve whitespace. Empty input and a final hard break each yield an empty last
 line. For a scrolling editor, prefer repeated `fit_line` calls only for visible rows rather than wrapping the
-whole document. These APIs implement greedy layout, not balanced paragraphs or dictionary hyphenation.
+whole document. `wrap_in` and `fit_line_in` keep an explicit paragraph direction for every probe, which
+prevents an initial neutral or numeric prefix from choosing a different base level. They do not carry
+embedding or isolate state from one row to another. These APIs implement greedy layout, not balanced
+paragraphs or dictionary hyphenation.

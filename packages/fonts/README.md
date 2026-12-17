@@ -58,4 +58,5 @@ It measures fitting 2,000 flags from 4,096 pairs at an intentionally extreme wid
 
 `carrot run --release packages/fonts/benchmarks/editor.ct` measures 1,000 ASCII editor operations per sample:
 caret map plus hit testing and selection, fitting the first wrapped row, and shaping glyphs without painting.
-It records whether the host supplied a native face. Use the same font and library versions for comparisons.
+It also measures caret geometry on mixed-direction text and records whether the host supplied a native face.
+Use the same font and library versions for comparisons.

@@ -117,11 +117,11 @@ priv fn printable_ascii(text: str): bool {
 
 // A wrapping probe needs the actual line metrics, but not a list of positions. Return them
 // together so the chosen prefix need not be shaped again merely to discover its height.
-priv fn line_metrics(font: &Font, text: str): (f64, f64, f64) {
+priv fn line_metrics(font: &Font, text: str, direction: unicode.Direction): (f64, f64, f64) {
     if !font.is_native() || text.is_empty() {
-        return (font.measure(text), font.face.ascent, font.face.descent)
+        return (font.measure_in(text, direction), font.face.ascent, font.face.descent)
     }
-    let line = font.layout(text, unicode.Direction.Auto, false)
+    let line = font.layout(text, direction, false)
     (line.width, line.ascent, line.descent)
 }
 
@@ -253,11 +253,23 @@ Font {
     /// assert_eq(Font.fallback(16.0).measure("e\u{301}"), 10.0)
     /// ```
     fn measure(&self, text: str): f64 {
+        self.measure_in(text, unicode.Direction.Auto)
+    }
+
+    /// The advance measured with the same base direction as shape_in, without a glyph list.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let face = Font.fallback(16.0)
+    /// assert_eq(face.measure_in("!?", Direction.RightToLeft), 20.0)
+    /// ```
+    fn measure_in(&self, text: str, direction: unicode.Direction): f64 {
         if !self.is_native() {
             let columns = if printable_ascii(text) { text.len() } else { unicode.display_width(text) }
             return columns as f64 * (self.size * 0.625)
         }
-        self.layout(text, unicode.Direction.Auto, false).width
+        self.layout(text, direction, false).width
     }
 
     /// Shape a single line of UTF-8, preserving original cluster offsets for selection and hit testing.
@@ -283,22 +295,25 @@ Font {
         self.layout(text, direction, true)
     }
 
-    priv fn layout(&self, text: str, direction: unicode.Direction, emit: bool): GlyphRun {
-        let mut result = GlyphRun {
+    priv fn empty_run(&self): GlyphRun {
+        GlyphRun {
             glyphs: List<Glyph>.new(),
             width: 0.0,
             ascent: self.face.ascent,
             descent: self.face.descent,
         }
+    }
+
+    priv fn layout(&self, text: str, direction: unicode.Direction, emit: bool): GlyphRun {
         if text.is_empty() {
-            return result
+            return self.empty_run()
         }
-        let native = self.is_native()
-        // The overwhelmingly common UI label needs neither paragraph analysis nor itemization.
-        if direction != unicode.Direction.RightToLeft && self.face.basic_latin && text.is_ascii() {
-            if native {
+        // Only printable labels qualify: ASCII controls can affect bidi levels or be removed by X9.
+        if direction != unicode.Direction.RightToLeft && self.face.basic_latin && printable_ascii(text) {
+            let mut result = self.empty_run()
+            if self.is_native() {
                 self.face.append(text, false, 0, 0, &mut result, emit)
-            } else if printable_ascii(text) {
+            } else {
                 let step = self.size * 0.625
                 let bytes = text.as_bytes()
                 result.glyphs.reserve(bytes.len())
@@ -314,12 +329,17 @@ Font {
                     i += 1
                 }
                 result.width = bytes.len() as f64 * step
-            } else {
-                self.append_mono(text, false, 0, &mut result)
             }
             return result
         }
         let line = unicode.bidi_line(text, direction)
+        self.resolved(text, &line, emit)
+    }
+
+    // Caret construction also needs the resolved levels, so do not recompute the UAX #9 pass.
+    priv fn resolved(&self, text: str, line: &unicode.BidiLine, emit: bool): GlyphRun {
+        let mut result = self.empty_run()
+        let native = self.is_native()
         if !native && line.runs.is_empty() {
             self.append_mono(text, false, 0, &mut result)
         }
@@ -367,7 +387,19 @@ Font {
     /// assert_eq(line.width, 40.0)
     /// ```
     fn fit_line(&self, text: str, max_width: f64): WrappedLine {
-        fit(self, text, max_width)
+        fit(self, text, max_width, unicode.Direction.Auto)
+    }
+
+    /// Fit a visible row with an explicit paragraph direction, including neutral prefixes.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let row = Font.fallback(16.0).fit_line_in("!? 123", 35.0, Direction.RightToLeft)
+    /// assert_eq(row.end, 3)
+    /// ```
+    fn fit_line_in(&self, text: str, max_width: f64, direction: unicode.Direction): WrappedLine {
+        fit(self, text, max_width, direction)
     }
 
     /// Wrap text into measured byte ranges. A terminal hard break creates a final empty line.
@@ -379,7 +411,19 @@ Font {
     /// assert_eq(rows[1].start, 4)
     /// ```
     fn wrap(&self, text: str, max_width: f64): List<WrappedLine> {
-        lines(self, text, max_width)
+        lines(self, text, max_width, unicode.Direction.Auto)
+    }
+
+    /// Wrap using a fixed base direction on every line instead of guessing it from each prefix.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let rows = Font.fallback(16.0).wrap_in("!?\n12", 50.0, Direction.RightToLeft)
+    /// assert_eq(rows.len(), 2)
+    /// ```
+    fn wrap_in(&self, text: str, max_width: f64, direction: unicode.Direction): List<WrappedLine> {
+        lines(self, text, max_width, direction)
     }
 
     /// Shape once and retain grapheme-safe geometry for pointer hits, carets and selections.
@@ -391,15 +435,29 @@ Font {
     /// assert_eq(map.hit_test(29.0), 12)
     /// ```
     fn carets(&self, text: str): CaretMap {
-        if printable_ascii(text) {
+        self.carets_in(text, unicode.Direction.Auto)
+    }
+
+    /// Caret and selection geometry for a label drawn with shape_in. Pass the same direction to both calls.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let map = Font.fallback(16.0).carets_in("!?", Direction.RightToLeft)
+    /// assert_eq(map.x_at(0), 20.0)
+    /// assert_eq(map.hit_test(0.0), 2)
+    /// ```
+    fn carets_in(&self, text: str, direction: unicode.Direction): CaretMap {
+        if direction != unicode.Direction.RightToLeft && printable_ascii(text) {
             if !self.is_native() {
                 return fixed_columns(text.len(), self.size * 0.625, self.face.ascent, self.face.descent)
             }
-            let shaped = self.shape(text)
+            let shaped = self.shape_in(text, direction)
             return collect_latin(text.len(), &shaped)
         }
-        let shaped = self.shape(text)
-        collect_carets(text, &shaped)
+        let line = unicode.bidi_line(text, direction)
+        let shaped = self.resolved(text, &line, true)
+        collect_carets(text, &line, &shaped)
     }
 
     /// Rasterize a glyph from this face without changing the shaped advance. Whitespace has an empty bitmap.

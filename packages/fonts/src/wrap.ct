@@ -32,8 +32,8 @@ struct WrappedLine : Copy, Clone, Debug {
     hard_break: bool,
 }
 
-priv fn measured(font: &Font, text: str, end: usize, next: usize): WrappedLine {
-    let (width, ascent, descent) = line_metrics(font, text[0..end])
+priv fn measured(font: &Font, text: str, end: usize, next: usize, direction: unicode.Direction): WrappedLine {
+    let (width, ascent, descent) = line_metrics(font, text[0..end], direction)
     WrappedLine {
         start: 0,
         end: end,
@@ -63,14 +63,14 @@ priv fn next_stop(text: str, pos: usize): usize {
     pos + unicode.next_grapheme(text[pos..text.len()], 0)
 }
 
-priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
+priv fn fit(font: &Font, text: str, width: f64, direction: unicode.Direction): WrappedLine {
     let limit = if width > 0.0 { width } else { 0.0 }
     let mut stops = List<usize>.new()
     stops.push(0)
     let mut pos: usize = 0
     let mut target: usize = 16
     let mut low: usize = 0
-    let mut best = measured(font, text, 0, 0)
+    let mut best = measured(font, text, 0, 0, direction)
     let mut upper = 0.0
     // Exponential probing: the cost depends on the number of characters that can actually fit.
     while true {
@@ -83,7 +83,7 @@ priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
             pos = next
             stops.push(pos)
         }
-        let probe = measured(font, text, pos, next)
+        let probe = measured(font, text, pos, next, direction)
         if probe.width <= limit {
             if pos == text.len() || next > pos {
                 return probe
@@ -109,7 +109,7 @@ priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
             estimates -= 1
         }
         let end = stops[middle]
-        let probe = measured(font, text, end, end)
+        let probe = measured(font, text, end, end, direction)
         if probe.width <= limit {
             low = middle
             best = probe
@@ -143,7 +143,7 @@ priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
     }
     let end = if chosen > 0 { chosen } else { last }
     if best.end != end {
-        best = measured(font, text, end, end)
+        best = measured(font, text, end, end, direction)
     }
     if end < text.len() {
         let next = next_stop(text, end)
@@ -155,11 +155,11 @@ priv fn fit(font: &Font, text: str, width: f64): WrappedLine {
     best
 }
 
-priv fn lines(font: &Font, text: str, width: f64): List<WrappedLine> {
+priv fn lines(font: &Font, text: str, width: f64, direction: unicode.Direction): List<WrappedLine> {
     let mut result = List<WrappedLine>.new()
     let mut start: usize = 0
     while true {
-        let mut line = fit(font, text[start..text.len()], width)
+        let mut line = fit(font, text[start..text.len()], width, direction)
         line.start = start
         line.end += start
         line.next += start

@@ -300,8 +300,7 @@ priv fn collect_latin(count: usize, shaped: &GlyphRun): CaretMap {
     mapped(shaped, cells, visual)
 }
 
-priv fn collect_carets(text: str, shaped: &GlyphRun): CaretMap {
-    let line = unicode.bidi_line(text, unicode.Direction.Auto)
+priv fn collect_carets(text: str, line: &unicode.BidiLine, shaped: &GlyphRun): CaretMap {
     let stops = unicode.grapheme_boundaries(text)
     let mut cells = List<Cell>.with_capacity(stops.len() - 1)
     let mut owners = List<usize>.with_capacity(line.levels.len())

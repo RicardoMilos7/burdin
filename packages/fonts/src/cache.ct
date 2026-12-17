@@ -1,6 +1,7 @@
 //! An optional per-face coverage cache. The renderer may upload returned bytes into its own GPU atlas.
 
 priv use std.hash.Hasher
+priv use unicode.Direction
 
 priv use collections.LruCache
 
@@ -129,6 +130,7 @@ GlyphCache {
 
 priv struct Line {
     text: String,
+    direction: Direction,
     run: Shared<GlyphRun>,
 }
 
@@ -182,23 +184,39 @@ LayoutCache {
     /// assert(Shared.ptr_eq(&a, &b))
     /// ```
     fn shape(&mut self, text: str): Shared<GlyphRun> {
+        self.shape_in(text, Direction.Auto)
+    }
+
+    /// Cache an explicitly directed label. The source and direction are both part of its identity.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// use unicode.Direction
+    /// let mut cache = LayoutCache.new(Font.fallback(16.0), 32, 32768)
+    /// let run = cache.shape_in("!?", Direction.RightToLeft)
+    /// assert_eq(run.get().glyphs[0].cluster, 1)
+    /// ```
+    fn shape_in(&mut self, text: str, direction: Direction): Shared<GlyphRun> {
         if self.budget == 0 || text.len() > self.budget {
-            return Shared.new(self.face.shape(text))
+            return Shared.new(self.face.shape_in(text, direction))
         }
         let mut hash = Hasher.new()
         hash.write_str(text)
+        if direction != Direction.Auto {
+            hash.write_u8(if direction == Direction.LeftToRight { 1 } else { 2 })
+        }
         let key = hash.finish()
         if let Option.Some(entry) = self.lines.get(&key) {
-            if entry.text.as_str() == text {
+            if entry.direction == direction && entry.text.as_str() == text {
                 return entry.run.clone()
             }
         }
-        let run = Shared.new(self.face.shape(text))
+        let run = Shared.new(self.face.shape_in(text, direction))
         let capacity = run.get().glyphs.capacity()
         // Check before multiplying so an impossible budget cannot wrap around.
         if capacity <= (self.budget - text.len()) / Glyph.size() {
             let weight = text.len() + capacity * Glyph.size()
-            let entry = Line { text: String.from(text), run: run.clone() }
+            let entry = Line { text: String.from(text), direction: direction, run: run.clone() }
             let _ = self.lines.put_weighted(key, entry, weight)
         }
         run
@@ -212,10 +230,22 @@ LayoutCache {
     /// assert_eq(cache.measure("Save"), 40.0)
     /// ```
     fn measure(&mut self, text: str): f64 {
+        self.measure_in(text, Direction.Auto)
+    }
+
+    /// Measure a cached line using its explicit paragraph direction.
+    ///
+    /// ```
+    /// use fonts.{Font, LayoutCache}
+    /// use unicode.Direction
+    /// let mut cache = LayoutCache.new(Font.fallback(16.0), 32, 32768)
+    /// assert_eq(cache.measure_in("!?", Direction.RightToLeft), 20.0)
+    /// ```
+    fn measure_in(&mut self, text: str, direction: Direction): f64 {
         if self.budget == 0 || text.len() > self.budget {
-            return self.face.measure(text)
+            return self.face.measure_in(text, direction)
         }
-        self.shape(text).get().width
+        self.shape_in(text, direction).get().width
     }
 
     /// Number of retained lines.

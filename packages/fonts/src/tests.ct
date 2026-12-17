@@ -337,7 +337,8 @@ test "ASCII caret paths agree with complete Unicode geometry, including kerning 
     for face in faces {
         for text in labels {
             let shaped = face.shape(text)
-            let expected = collect_carets(text, &shaped)
+            let line = unicode.bidi_line(text, unicode.Direction.Auto)
+            let expected = collect_carets(text, &line, &shaped)
             let map = face.carets(text)
             assert_eq(map.width, expected.width)?
             let mut i: usize = 0
@@ -421,4 +422,55 @@ test "byte-limited glyph caches evict by weight but still return oversized masks
     assert_eq(no_entries.get(a).width, 15)?
     assert_eq(no_bytes.len(), 0)?
     assert_eq(no_entries.len(), 0)?
+}
+
+test "explicit base direction controls neutral carets, line metrics and cache identity" {
+    let font = Font.fallback(16.0)
+    let rtl = unicode.Direction.RightToLeft
+    let ltr = unicode.Direction.LeftToRight
+    let text = "!?"
+    let right = font.carets_in(text, rtl)
+    let left = font.carets_in(text, ltr)
+    assert_eq(right.width, font.measure_in(text, rtl))?
+    assert_eq(right.x_before(0), 20.0)?
+    assert_eq(right.x_at(2), 0.0)?
+    assert_eq(right.hit_test(20.0), 0)?
+    assert_eq(right.selection(0, 1)[0].x, 10.0)?
+    assert_eq(left.selection(0, 1)[0].x, 0.0)?
+    let para = "!?\r\nאב 12 ?"
+    let rows = font.wrap_in(para, 35.0, rtl)
+    assert(rows[0].hard_break && rows[0].next == 4)?
+    for row in rows {
+        let span = para[row.start..row.end]
+        let run = font.shape_in(span, rtl)
+        assert_eq(row.width, run.width)?
+        assert_eq(row.width, font.carets_in(span, rtl).width)?
+    }
+    let mut cache = LayoutCache.new(font, 4, 1024)
+    let auto = cache.shape(text)
+    let forward = cache.shape_in(text, ltr)
+    let reverse = cache.shape_in(text, rtl)
+    assert_eq(cache.len(), 3)?
+    assert_eq(forward.get().glyphs[0].cluster, 0)?
+    assert_eq(reverse.get().glyphs[0].cluster, 1)?
+    assert(Shared.ptr_eq(&auto, &cache.shape_in(text, unicode.Direction.Auto)))?
+    assert(Shared.ptr_eq(&reverse, &cache.shape_in(text, rtl)))?
+    assert_eq(cache.measure_in(text, rtl), right.width)?
+    assert_eq(cache.len(), 3)?
+}
+
+test "direction-aware measurement and carets agree for ASCII controls and mixed labels" {
+    let font = Font.system(18.0)
+    for dir in [unicode.Direction.Auto, unicode.Direction.RightToLeft, unicode.Direction.LeftToRight] {
+        for text in ["", "!? 123", "a\u{0}b", "\u{0}x\u{0}", "אב 23 (ملف) 42", "\u{2067}!?\u{2069}"] {
+            let shape = font.shape_in(text, dir)
+            let map = font.carets_in(text, dir)
+            let row = font.fit_line_in(text, shape.width + 1.0, dir)
+            assert_eq(map.width, shape.width)?
+            assert_eq(map.ascent, shape.ascent)?
+            assert_eq(map.descent, shape.descent)?
+            assert_eq(font.measure_in(text, dir), shape.width)?
+            assert_eq(row.width, shape.width)?
+        }
+    }
 }
