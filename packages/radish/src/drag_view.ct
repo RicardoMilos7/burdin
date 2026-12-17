@@ -19,7 +19,7 @@ interface ReorderItems {
 
 /// Dispatch through the owning app's update. Refresh after changing the data;
 /// send Tick only while edge scrolling, using the elapsed logical milliseconds.
-enum ReorderEvent : Copy, Clone, Debug {
+enum ReorderEvent : Clone, Debug {
     Layout(Rect, Rect),
     Down(f64, f64),
     Drag(f64, f64),
