@@ -70,7 +70,8 @@ placed at four kinds of point, each sound under LLVM's linear location ranges:
   at the `set_initialized` the code generator already emits;
 - *a whole-local move* — the move checker (`carrot_check::moves`) records `(local, span)` kill sites for
   whole-local moves it can prove unconditional: the move is at conditional depth zero (not inside an `if` or
-  `match` arm, whose other path would be hidden by the linear range) and not inside a loop over a local that was
+  `match` arm, a `let ... else` block, or the right operand of `&&` or `||`, whose other path would be hidden
+  by the linear range) and not inside a loop over a local that was
   already in scope there (a valid program moves such a local only once, but the zero-iteration path must keep
   it). The code generator emits the kill after the statement containing the span. A conditional move keeps its
   location and shows its (stale) bytes: the checker proved only that it *may* have moved, and the drop flag is

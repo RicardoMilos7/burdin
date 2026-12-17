@@ -336,6 +336,11 @@ The program prints each drop as it happens: `c` at the end of its block, `b` whe
 `main` returns. Values are dropped in the reverse of the order they were created. A moved value is not dropped by the
 name it was moved from; it is dropped by its new owner.
 
+A short circuit can skip a move. In `ready && send(message)`, if `send` takes ownership, it receives the message only
+when `ready` is true. Otherwise the original owner drops the message at scope exit. After that expression you cannot
+read `message` because it may have moved (E0100). The same rule applies to the right side of `||`, which runs only
+when the left side is false.
+
 ## Heap memory
 
 Heap memory is spelled `Heap<T>`. `Heap.new(value)` moves the value onto the heap and returns a box, and `*box` reads the

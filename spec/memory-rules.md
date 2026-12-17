@@ -48,7 +48,9 @@ borrows and does not move.
 Tests: `m05_ownership/unit/src/move_and_reinit`, `m05_ownership/unit/src/copy_and_clone`.
 
 **MV2 Use of a moved value.** Any use of a place that is *moved* or *maybe moved* is E0100, reported at the use.
-Tests: `use_after_move`, `use_after_let_move`, `maybe_moved_branch` (all in `m05_ownership`).
+The right operand of `&&` or `||` may be skipped. A move or reinitialization there counts only on paths that
+evaluate it and reach the next statement.
+Tests: `use_after_move`, `use_after_let_move`, `maybe_moved_branch`, `short_circuit_reinit` (all in `m05_ownership`).
 
 **MV3 Moves in loops.** A move of a place declared outside a loop, inside that loop, with no reinitialization before the
 next iteration, is E0104 at the move.
@@ -416,8 +418,9 @@ Tests: `m05_ownership/unit/src/drop_early_return`, `m09_stdlib/unit/src/question
 **DR7 Partial and conditional moves.** Remaining fields of a partially moved owner are dropped at its scope end (in field order;
 an array or `List` drops its remaining elements in index order, and a `Heap` drops the remaining pointee fields and frees).
 When a place is moved on only some paths, the compiler tracks it with a runtime drop flag and drops it only when the flag says it is
-initialized.
-Tests: `m05_ownership/unit/src/partial_move_ok`, `m05_ownership/unit/src/drop_conditional_move`.
+initialized. A short circuit leaves the value with its original owner if it skips the expression that would move it.
+Tests: `m05_ownership/unit/src/partial_move_ok`, `m05_ownership/unit/src/drop_conditional_move`,
+`m05_ownership/unit/src/drop_short_circuit`.
 
 **DR8 Types with Drop.** A type that implements `Drop` cannot be Copy (E0130), and its fields cannot be moved out (E0103).
 A generic type implements `Drop` once for every instance (`Type<T>: Drop { ... }`), and each instance's drop glue calls

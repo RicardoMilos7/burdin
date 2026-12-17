@@ -5,14 +5,14 @@
 //!
 //! It also records the whole-local moves it can prove unconditional as debug kill sites (`spec/debug.md`, DBG4),
 //! which the code generator uses to end a local's DWARF location after the moving statement. A kill is sound only
-//! where the moving statement dominates everything after it in the instruction stream, so a move inside a
-//! conditional branch (an `if` or `match` arm, a `let ... else` block) is not recorded, and neither is a move
-//! inside a loop of a local that was already in scope when the loop started — a path that runs the loop zero
+//! where the moving statement dominates everything after it in the instruction stream. Moves in an `if` or
+//! `match` arm, a `let ... else` block, or the right operand of `&&` or `||` are conditional. So is a move
+//! inside a loop of a local that was already in scope when the loop started: a path that runs the loop zero
 //! times keeps that local alive.
 //!
 //! The analysis walks the typed tree in source order and keeps an initialization state for every local, as a
 //! map from field paths to [`Status`]. A path with no entry of its own inherits its parent's state. `if`,
-//! `match`, and loops merge the states of their branches; a place that is moved on some paths becomes
+//! `match`, short-circuit operators, and loops merge branch states; a place moved on only some paths becomes
 //! `Maybe`, which is what a runtime drop flag resolves.
 
 use crate::Env;
@@ -140,6 +140,8 @@ struct Checker<'a> {
     locals: &'a [tir::Local],
     diags: &'a mut Diagnostics,
     states: Vec<LocalState>,
+    /// For each enclosing short-circuit RHS, the state on its skipped path of just the locals it changes.
+    skipped: Vec<HashMap<LocalId, LocalState>>,
     /// The function's parameters: owned by the callee and dropped at its exits, but never in a scope frame.
     params: Vec<LocalId>,
     /// The locals in scope, innermost scope last.
@@ -148,8 +150,8 @@ struct Checker<'a> {
     moved: Vec<tir::MovedPlace>,
     /// The whole-local moves that end a local's debug location after them (`spec/debug.md`, DBG4).
     debug_kills: Vec<tir::DebugKill>,
-    /// How many conditional constructs (an `if` branch, a `match` arm, a `let ... else` block) enclose the
-    /// statement being checked. A move at depth zero happens on every path that reaches the code after it.
+    /// How many conditional constructs enclose the expression being checked. A move at depth zero happens
+    /// on every path that reaches the code after it (except in loops, checked separately).
     conditional: usize,
     /// Which locals have been initialized at least once (parameters start declared).
     declared: Vec<bool>,
@@ -176,6 +178,7 @@ pub(crate) fn check_function(
         locals: &f.locals,
         diags,
         states: vec![LocalState::default(); f.locals.len()],
+        skipped: Vec::new(),
         params: f.params.clone(),
         scopes: vec![Vec::new()],
         loops: Vec::new(),
@@ -444,6 +447,16 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Save a local's state before the first move or assignment in each enclosing RHS. A read-only
+    /// predicate then needs no local snapshots, no matter how many bindings the function has.
+    fn state_mut(&mut self, root: LocalId) -> &mut LocalState {
+        let state = &mut self.states[root.0];
+        for skipped in &mut self.skipped {
+            skipped.entry(root).or_insert_with(|| state.clone());
+        }
+        state
+    }
+
     /// Moves the place at `path` out of `root` (MV1, MV7, MV5). Reports the errors that make a move illegal.
     fn move_place(&mut self, root: LocalId, path: &[usize], span: Span) {
         self.read_place(root, path, span);
@@ -460,7 +473,7 @@ impl<'a> Checker<'a> {
             return;
         }
         self.check_partial_move(&local.ty.clone(), path, span);
-        self.states[root.0].move_out(path, span);
+        self.state_mut(root).move_out(path, span);
         self.record_move(root, path, span);
         let target = self.move_dest.clone();
         self.event(span, Some(root), path, tir::OwnershipEventKind::Move { target });
@@ -591,7 +604,7 @@ impl<'a> Checker<'a> {
     }
 
     fn init_place(&mut self, root: LocalId, path: &[usize]) {
-        self.states[root.0].reinit(path);
+        self.state_mut(root).reinit(path);
         if path.is_empty() {
             if !self.declared[root.0] {
                 let span = self.locals[root.0].span;
@@ -1128,6 +1141,22 @@ impl<'a> Checker<'a> {
             K::CompoundAssign(_, place, value) => {
                 self.expr(value, Mode::Use);
                 self.expr(place, Mode::Use);
+            }
+            K::Binary(tir::BinOp::And | tir::BinOp::Or, l, r) => {
+                self.expr(l, Mode::Use);
+                // Only the LHS runs on both paths. A move or reinitialization in the RHS may be skipped,
+                // so it cannot kill a debug location (DBG4) or prove a value dead at all exits (DR7).
+                self.skipped.push(HashMap::new());
+                self.conditional += 1;
+                self.expr(r, Mode::Use);
+                self.conditional -= 1;
+                for (id, before) in self.skipped.pop().expect("a short-circuit RHS is open") {
+                    if r.ty == Ty::Never {
+                        self.states[id.0] = before;
+                    } else {
+                        self.states[id.0].merge_with(&before);
+                    }
+                }
             }
             K::Binary(_, l, r) => {
                 self.expr(l, Mode::Use);
