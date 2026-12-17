@@ -1,0 +1,120 @@
+// Choose Counter → Add one, press Ctrl/Cmd+1, or open the palette with
+// Ctrl/Cmd+K and search "plus". All three paths produce the same action.
+use radish.{
+    App,
+    AppCommand,
+    CommandEvent,
+    CommandPalette,
+    DesktopAction,
+    Element,
+    MenuPlacement,
+    MenuSignal,
+    Program,
+    Runner,
+    button,
+    column,
+    text,
+}
+
+enum Action : Copy, Clone, Eq, Debug {
+    Add,
+    Reset,
+}
+
+enum Message : Clone {
+    Commands(CommandEvent),
+    Installed(MenuPlacement),
+}
+
+struct Counter {
+    commands: CommandPalette<Action>,
+    value: i32,
+    client: bool,
+    install: bool,
+}
+
+Counter {
+    fn new(): Counter {
+        let mut commands = CommandPalette<Action>.new(84.0)
+        let add = AppCommand.new(1, "Add one", Action.Add).group("Counter").primary('1').keywords("plus increment")
+        let reset = AppCommand.new(2, "Reset", Action.Reset).group("Counter").primary('2').disabled()
+        commands.register(add).unwrap()
+        commands.register(reset).unwrap()
+        Counter { commands, value: 0, client: false, install: true }
+    }
+}
+
+Counter : App<Message> {
+    fn view(&self): Element<Message> {
+        let count = text<Message>(format("Count: {}", self.value).as_str()).live_region()
+        let show = button("Search commands…").on_press(Message.Commands(CommandEvent.Open))
+        let hint = text<Message>("Try searching for “plus”.")
+        let body = column([count, show, hint]).padding(18.0).spacing(10.0)
+        let content = if self.client {
+            column([self.commands.client_menu<Message>(Message.Commands), body])
+        } else {
+            body
+        }
+        self.commands.view<Message>(content, 420.0, Message.Commands)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Installed(placement) => {
+                self.client = placement == MenuPlacement.Client
+                self.install = false
+            }
+            Message.Commands(event) => {
+                if let Option.Some(action) = self.commands.update(event) {
+                    let before = self.value
+                    match action {
+                        Action.Add => self.value = self.value.saturating_add(1),
+                        Action.Reset => self.value = 0,
+                    }
+                    if (before == 0) != (self.value == 0) {
+                        let _ = self.commands.set_enabled(2, self.value != 0)
+                        self.install = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn service(input: DesktopAction): Option<Message> {
+    if let DesktopAction.Command(id) = input {
+        return Option.Some(Message.Commands(CommandEvent.Menu(MenuSignal.Command(id))))
+    }
+    Option.None
+}
+
+fn main() {
+    let program = Program<Counter, Message>.new(Counter.new(), 420.0, 280.0)
+    let mut runner = Runner<Counter, Message>.open(program, "One command, three ways").unwrap()
+    runner.on_service(service)
+    loop {
+        if runner.program.model.install {
+            let placement = runner.program.model.commands.install(runner.desktop()).unwrap()
+            runner.program.send(Message.Installed(placement))
+        }
+        if !runner.step().unwrap() {
+            break
+        }
+    }
+}
+
+test "menu, keyboard and palette all invoke the same typed application action" {
+    let mut model = Counter.new()
+    let clicked = service(DesktopAction.Command(1)).unwrap()
+    model.update(clicked)
+    model.update(Message.Commands(CommandEvent.Shortcut(1)))
+    model.update(Message.Commands(CommandEvent.Open))
+    model.update(Message.Commands(CommandEvent.Filter("plus".to_string())))
+    let id = model.commands.selected_id().unwrap()
+    model.update(Message.Commands(CommandEvent.Choose(id)))
+    assert_eq(model.value, 3)?
+    assert_eq(model.commands.invoke(2), Option.Some(Action.Reset))?
+    model.update(Message.Commands(CommandEvent.Shortcut(2)))
+    assert_eq(model.value, 0)?
+    assert(model.commands.invoke(2).is_none())?
+}
