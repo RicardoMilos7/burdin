@@ -163,8 +163,28 @@ fn paint_control<M>(
     }
     frame.clip(area.x, area.y, area.width, area.height)
     let size = style.text_size(theme)
+    if let Option.Some(editor) = node.editor() {
+        // This is the same bounded viewport used by hit testing and the platform IME.
+        // Never shape the raw model string here: password masking and wrapping live in Editor.
+        let view = editor.viewport(node.editor_area(), size)
+        let selection = (theme.accent & 0xffffff00) | 0x55
+        for highlight in view.selection {
+            box(frame, highlight, 0.0, selection)
+        }
+        let color = if view.placeholder { theme.muted } else { ink }
+        for line in view.lines {
+            let _ = atlas.line(frame, line.text.as_str(), line.x, line.y, area.width, line.height, 0.0, size, color)
+        }
+        for underline in view.preedit {
+            box(frame, underline, 0.0, theme.focus)
+        }
+        if node.focused && !editor.readonly {
+            box(frame, view.caret, 0.0, ink)
+        }
+        return
+    }
     let text = el.label.as_str()
-    if el.kind == Kind.TextArea || text.contains("\n") {
+    if text.contains("\n") {
         let line_height = (size * 1.25).ceil().max(1.0)
         let mut y = area.y - node.scroll_y
         for line in text.split("\n") {
@@ -177,10 +197,6 @@ fn paint_control<M>(
             y += line_height
         }
     } else {
-        let w = atlas.line(frame, text, area.x, area.y, area.width, area.height, align, size, ink)
-        if el.kind == Kind.Input && node.focused {
-            let caret = if el.rtl { area.x + area.width - w - 1.0 } else { area.x + w }
-            frame.rect(caret, area.y + 2.0, 1.5, area.height - 4.0, 0.0, ink)
-        }
+        let _ = atlas.line(frame, text, area.x, area.y, area.width, area.height, align, size, ink)
     }
 }

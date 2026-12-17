@@ -8,16 +8,16 @@ priv use gpu.{Backend, Device, Surface, Texture}
 priv use window.WindowError
 
 priv use app.{App, Program}
-priv use events.Input
+priv use events.{Input, Key}
 priv use inspect_stats.{FrameSample, FrameStats}
 priv use platform.{Desktop, DesktopMetrics, NativeSurface}
 priv use platform_access.access_action
 priv use platform_bridge.update_accessibility
 priv use platform_events.{DesktopAction, next_event}
+priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
 priv use render.Renderer
 priv use render_style.Theme
 priv use retained.Tree
-priv use tree.{Kind, Rect}
 
 /// How a desktop window should render. Auto prefers GPU and falls back on a failed adapter,
 /// device or draw. Gpu reports errors rather than silently switching. Software never opens a device.
@@ -191,6 +191,7 @@ struct Runner<A: App<M>, M: Clone> {
     presentation: Option<Presentation>,
     fallback_reason: Option<String>,
     follow_system_theme: bool,
+    priv services: Option<Fn(DesktopAction): Option<M>>,
     priv output: Presenter,
     priv metrics: DesktopMetrics,
     priv started: Instant,
@@ -212,7 +213,8 @@ where
         let host = Desktop.open(title, width, height)?
         let metrics = host.metrics()?
         let mut renderer = Renderer.new()
-        renderer.theme = Theme.preferences(host.dark(), false, false)
+        renderer.theme = system_theme(&host)
+        app.tree.reduced_motion = renderer.theme.reduced_motion
         app.tree.use_system_fonts(true)
         app.tree.set_scale(metrics.scale)
         app.tree.resize(metrics.logical_width(), metrics.logical_height())
@@ -224,6 +226,7 @@ where
             presentation: Option.None,
             fallback_reason: Option.None,
             follow_system_theme: true,
+            services: Option.None,
             output: Presenter.new(host, mode),
             metrics,
             started: Instant.now(),
@@ -241,7 +244,14 @@ where
     fn set_theme(&mut self, theme: Theme) {
         self.follow_system_theme = false
         self.renderer.theme = theme
+        self.program.tree.reduced_motion = theme.reduced_motion
         self.program.tree.dirty = true
+    }
+
+    /// Map dropped paths, asynchronous file chooser answers and tray/menu commands into messages.
+    /// The handler only sees File, Files and Command actions, not every pointer motion.
+    fn on_service(&mut self, handler: Fn(DesktopAction): Option<M>) {
+        self.services = Option.Some(handler)
     }
 
     /// Route one logical desktop action. A close request stops the loop without another presentation.
@@ -258,12 +268,8 @@ where
             }
             DesktopAction.Theme => {
                 if self.follow_system_theme {
-                    let old = self.renderer.theme
-                    self.renderer.theme = Theme.preferences(
-                        self.output.host.dark(),
-                        old.high_contrast,
-                        old.reduced_motion,
-                    )
+                    self.renderer.theme = system_theme(&self.output.host)
+                    self.program.tree.reduced_motion = self.renderer.theme.reduced_motion
                     self.program.tree.dirty = true
                 }
             }
@@ -273,7 +279,19 @@ where
                 }
             }
             DesktopAction.Input(input) => {
+                // Read the OS clipboard only for an intentional paste in an editable control.
+                if let Input.KeyDown(Key.Letter(ch), mods) = input {
+                    if (mods.ctrl || mods.meta)
+                        && ch.to_ascii_lowercase() == 'v'
+                        && self.program.tree.ime_rect().is_some() {
+                        self.program.tree.clipboard = clipboard_text(&self.output.host)?
+                    }
+                }
                 let _ = self.program.dispatch(input)
+                if self.program.tree.clipboard_changed {
+                    self.program.tree.clipboard_changed = false
+                    set_clipboard_text(&self.output.host, self.program.tree.clipboard.as_str())?
+                }
             }
             DesktopAction.Access(id, action) => {
                 if let Option.Some(msg) = access_action(&mut self.program.tree, id, action) {
@@ -283,19 +301,15 @@ where
             DesktopAction.DropText(text) => {
                 let _ = self.program.dispatch(Input.Text(text))
             }
-            DesktopAction.Files(_) => {}
-        }
-        Result.Ok(())
-    }
-
-    priv fn edit_area(&self): Option<Rect> {
-        if let Option.Some(i) = self.program.tree.index_of(self.program.tree.focus_id) {
-            let node = &self.program.tree.nodes[i]
-            if node.element.kind == Kind.Input || node.element.kind == Kind.TextArea {
-                return Option.Some(node.bounds)
+            DesktopAction.Files(_) | DesktopAction.File(_, _) | DesktopAction.Command(_) => {
+                if let Option.Some(handler) = self.services {
+                    if let Option.Some(message) = handler(action) {
+                        self.program.send(message)
+                    }
+                }
             }
         }
-        Option.None
+        Result.Ok(())
     }
 
     priv fn draw(&mut self): Result<Presentation> {
@@ -319,6 +333,7 @@ where
             let pending = next_event(wait)
             if count == 0 {
                 let now = self.started.elapsed().as_millis()
+                self.program.tree.reduced_motion = self.renderer.theme.reduced_motion
                 self.program.advance(now.saturating_sub(self.elapsed_ms))
                 self.elapsed_ms = now
             }
@@ -340,7 +355,7 @@ where
         if self.program.frame() {
             let m = self.metrics
             let _ = update_accessibility(&self.output.host, &self.program.tree, m.scale)
-            self.output.host.edit(self.edit_area())?
+            self.output.host.edit(self.program.tree.ime_rect())?
             if m.width > 0 && m.height > 0 {
                 let path = self.draw()?
                 self.presentation = Option.Some(path)

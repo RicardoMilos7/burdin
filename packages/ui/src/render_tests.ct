@@ -319,3 +319,51 @@ test "the same control tree can render at multiple DPIs and a dark high contrast
     renderer.paint(&scene, 300, 270, 1.5)
     assert_eq(renderer.stats.drawn, 0)?
 }
+
+priv use editor_widget.text_input
+priv use events.{Key, Modifiers}
+priv use platform_access.{Role, accessibility}
+
+test "IME, selection and accessible value agree with the painted editor viewport" {
+    let mut scene = Tree<i32>.new(120.0, 40.0)
+    scene.rebuild(text_input<i32>("", "Hint").named("Name"))
+    let id = scene.nodes[0].id
+    assert(scene.focus(id))?
+    let mut renderer = Renderer.new()
+    let _ = scene.dispatch(Input.Preedit("AB".to_string()))
+    let caret = scene.ime_rect().unwrap()
+    assert_eq(caret.x, 28.0)?
+    let a11y = accessibility(&scene)
+    let field = a11y.get(id).unwrap()
+    assert_eq(field.role, Role.TextInput)?
+    assert_eq(field.name.as_str(), "Name")?
+    assert_eq(field.value.as_str(), "")?
+    assert(field.focused)?
+    renderer.paint(&scene, 120, 40, 1.0)
+    let preview = renderer.image().unwrap()
+    assert_eq(preview.get_pixel(caret.x as u32, 16).unwrap(), Rgba.rgb(23, 34, 58))?
+    assert_eq(preview.get_pixel(10, 29).unwrap(), Rgba.rgb(20, 56, 152))?
+    let _ = scene.dispatch(Input.Text("AB".to_string()))
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    let _ = scene.dispatch(Input.KeyDown(Key.Letter('a'), mods))
+    renderer.paint(&scene, 120, 40, 1.0)
+    let committed = renderer.image().unwrap()
+    assert(committed.get_pixel(8, 10).unwrap() != Rgba.white())?
+    assert_eq(committed.get_pixel(31, 10).unwrap(), Rgba.white())?
+    let after = accessibility(&scene)
+    assert_eq(after.get(id).unwrap().value.as_str(), "AB")?
+}
+
+test "password rendering never paints a raw input or leaks it through accessibility" {
+    let mut a = Tree<i32>.new(120.0, 40.0)
+    let mut b = Tree<i32>.new(120.0, 40.0)
+    a.rebuild(text_input<i32>("ABC").password().named("Password"))
+    b.rebuild(text_input<i32>("xyz").password().named("Password"))
+    let mut renderer = Renderer.new()
+    renderer.paint(&a, 120, 40, 1.0)
+    let first = renderer.image().unwrap()
+    renderer.paint(&b, 120, 40, 1.0)
+    assert(compare_images(&first, &renderer.image().unwrap(), 0).matches())?
+    assert_eq(accessibility(&a).nodes[0].value.as_str(), "•••")?
+}

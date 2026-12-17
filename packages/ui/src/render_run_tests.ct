@@ -21,6 +21,8 @@ Model : App<i32> {
 }
 
 priv fn check_window(mode: RenderMode, path: Presentation) {
+    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
+    let _ = env.set("SDL_VIDEODRIVER", "dummy")
     let program = Program<Model, i32>.new(Model { count: 0 }, 180.0, 100.0)
     let mut runner = Runner<Model, i32>.open(program, "Counter", mode).unwrap()
     assert(runner.step(0).unwrap())
@@ -34,13 +36,20 @@ priv fn check_window(mode: RenderMode, path: Presentation) {
     assert(runner.step(0).unwrap())
     assert_eq(runner.program.tree.nodes[0].element.label.as_str(), "Count: 1")
     assert_eq(runner.stats.frames, 2)
-    runner.set_theme(Theme.dark())
+    runner.set_theme(Theme.preferences(true, true, true))
     runner.handle(DesktopAction.Theme).unwrap()
     assert(runner.step(0).unwrap())
     assert(runner.renderer.theme.is_dark)
+    assert(runner.program.tree.reduced_motion)
     let _ = runner.program.after(0, 10)
     assert(runner.step(0).unwrap())
     assert_eq(runner.program.model.count, 11)
+    runner.on_service(|event| match event {
+        DesktopAction.Command(code) => Option.Some(code as i32),
+        _ => Option.None,
+    })
+    runner.handle(DesktopAction.Command(4)).unwrap()
+    assert_eq(runner.program.model.count, 15)
     runner.handle(DesktopAction.Close).unwrap()
     assert(!runner.step(0).unwrap())
     runner.run().unwrap()
