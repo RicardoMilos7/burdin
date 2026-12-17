@@ -135,6 +135,12 @@ fn check_renderer(font: Font, require_gpu: bool) {
     assert_eq(sample.get_pixel(5, 2).unwrap(), Rgba.rgb(17, 34, 51))
     assert_eq(sample.get_pixel(25, 2).unwrap(), Rgba.rgb(255, 0, 0))
     assert_eq(sample.get_pixel(57, 2).unwrap(), Rgba.rgb(17, 34, 51))
+    // Fractional desktop scale can round a mathematically exact 32px
+    // request just below 32. Do not silently substitute the embedded face.
+    let mut nested = DisplayList.new(64, 40, 0xffffffff)
+    nested.scale(1.85)
+    let _ = atlas.text(&mut nested, "👩‍💻", 0.0, 24.0 / 1.85, 32.0 / 1.85, 0x112233ff)
+    assert_eq(paint(&nested).get_pixel(5, 2).unwrap(), Rgba.rgb(255, 0, 0))
     if require_gpu {
         compare_gpu(&mut atlas)
     }

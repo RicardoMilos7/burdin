@@ -240,6 +240,11 @@ TextAtlas {
     }
 
     priv fn face(&mut self, pixels: f64): usize {
+        // Undo only floating-point roundoff in logical size × scale.
+        // Falling through here would change the typeface, not just its size.
+        if self.pinned && (self.faces[0].pixels - pixels).abs() < 0.000000001 {
+            return 0
+        }
         let mut i: usize = 0
         while i < self.faces.len() {
             if self.faces[i].pixels == pixels {
@@ -411,4 +416,17 @@ TextAtlas {
         }
         advance
     }
+}
+
+test "pinned text faces tolerate floating-point scale roundoff but not a different font size" {
+    let mut atlas = TextAtlas.with_font(Font.fallback(27.5))
+    assert_eq(atlas.face(25.0 * 1.1), 0)?
+    assert_eq(atlas.face(27.5001), 1)?
+    for n in 1..18 {
+        let _ = atlas.face(n as f64)
+    }
+    let mut frame = DisplayList.new(48, 32, 0xffffffff)
+    atlas.finish(&mut frame)
+    assert_eq(atlas.faces.len(), 1)?
+    assert_eq(atlas.face(25.0 * 1.1), 0)?
 }
