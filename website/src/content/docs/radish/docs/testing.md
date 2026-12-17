@@ -88,3 +88,57 @@ test "the button updates the application and renders" {
     assert(driver.screenshot().is_some())?
 }
 ```
+
+## Find a control inside a repeated child
+
+`find_key("street")` returns the first match in the whole window. When two
+instances use the same local key, first locate the instance, then use
+`find_key_in` with its stable ID. This searches only its descendants. Use
+`focus_id` for a field or `click_id` for a button.
+
+```carrot
+use radish.{App, Driver, Element, column, text_input}
+
+enum Changed : Clone {
+    Home(String),
+    Work(String),
+}
+struct Addresses {
+    home: String,
+    work: String,
+}
+
+fn field(value: str): Element<String> {
+    column([text_input<String>(value).key("street").on_input(|s| s)])
+}
+
+Addresses : App<Changed> {
+    fn view(&self): Element<Changed> {
+        column([
+            field(self.home.as_str()).map<Changed>(Changed.Home).key("home"),
+            field(self.work.as_str()).map<Changed>(Changed.Work).key("work"),
+        ])
+    }
+
+    fn update(&mut self, msg: Changed) {
+        match msg {
+            Changed.Home(s) => { self.home = s }
+            Changed.Work(s) => { self.work = s }
+        }
+    }
+}
+
+test "edit only the second street" {
+    let model = Addresses { home: String.new(), work: String.new() }
+    let mut d = Driver<Addresses, Changed>.new(model, 320.0, 160.0)
+    let work = d.find_key("work").unwrap()
+    let street = d.find_key_in(work, "street").unwrap()
+    assert(d.focus_id(street))?
+    assert(d.type_text("Oak Road"))?
+    assert_eq(d.program.model.work.as_str(), "Oak Road")?
+    assert(d.program.model.home.is_empty())?
+}
+```
+
+A moved child keeps its ID. A removed child doesn't: the old ID returns
+`None` from `find_key_in` and cannot accidentally target a replacement.

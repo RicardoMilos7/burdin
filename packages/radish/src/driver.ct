@@ -34,6 +34,34 @@ where
         Option.None
     }
 
+    /// First matching descendant of a mounted widget, in document order.
+    /// Repeated components can share local keys. The parent itself is excluded;
+    /// an empty key or an old ID never falls back to a global lookup.
+    ///
+    /// ```
+    /// # use radish.{App, Driver, Element, column, text}
+    /// # struct Model {}
+    /// # Model : App<i32> {
+    /// #     fn view(&self): Element<i32> { column([text<i32>("Tea").key("name")]).key("row") }
+    /// # }
+    /// let d = Driver<Model, i32>.new(Model {}, 160.0, 80.0)
+    /// let row = d.find_key("row").unwrap()
+    /// assert(d.find_key_in(row, "name").is_some())
+    /// ```
+    fn find_key_in(&self, parent: usize, key: str): Option<usize> {
+        if !key.is_empty() {
+            if let Option.Some(root) = self.program.tree.index_of(parent) {
+                let nodes = &self.program.tree.nodes
+                for i in (root + 1)..nodes[root].end {
+                    if nodes[i].element.key_name.as_str() == key {
+                        return Option.Some(nodes[i].id)
+                    }
+                }
+            }
+        }
+        Option.None
+    }
+
     /// Find a displayed label exactly. Password contents are not label text.
     fn find_text(&self, text: str): Option<usize> {
         for node in self.program.tree.nodes {
@@ -126,11 +154,28 @@ where
     /// Focus a keyed widget through the same enabled and modal checks as the OS adapter.
     fn focus(&mut self, key: str): bool {
         if let Option.Some(id) = self.find_key(key) {
-            let result = self.program.tree.focus(id)
-            let _ = self.program.frame()
-            return result
+            return self.focus_id(id)
         }
         false
+    }
+
+    /// Focus a mounted widget by ID, including fields with repeated local keys.
+    /// Uses the same enabled and modal checks as a focus request by key.
+    ///
+    /// ```
+    /// # use radish.{App, Driver, Element, text_input}
+    /// # struct Model {}
+    /// # Model : App<i32> {
+    /// #     fn view(&self): Element<i32> { text_input<i32>("").key("title") }
+    /// # }
+    /// let mut d = Driver<Model, i32>.new(Model {}, 160.0, 80.0)
+    /// let field = d.find_key("title").unwrap()
+    /// assert(d.focus_id(field))
+    /// ```
+    fn focus_id(&mut self, id: usize): bool {
+        let result = self.program.tree.focus(id)
+        let _ = self.program.frame()
+        result
     }
 
     /// Send a key press and release with explicit modifier state.

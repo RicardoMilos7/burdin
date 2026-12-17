@@ -83,23 +83,27 @@ test "mapped child keys, focus and edit history stay local through sibling moves
         flipped: false,
     }
     let mut d = Driver<Pair, Outer>.new(pair, 320.0, 120.0)
-    let a = d.program.tree.find_key("left").unwrap()
-    let b = d.program.tree.find_key("right").unwrap()
-    let left = d.program.tree.nodes[a + 1].id
-    let right = d.program.tree.nodes[b + 1].id
-    let first = d.program.tree.nodes[a + 2].id
-    let second = d.program.tree.nodes[b + 2].id
-    assert_eq(d.program.tree.nodes[a + 1].element.key_name.as_str(), "field")?
-    assert_eq(d.program.tree.nodes[b + 1].element.key_name.as_str(), "field")?
-    assert(d.program.tree.focus(left))?
+    let a = d.find_key("left").unwrap()
+    let b = d.find_key("right").unwrap()
+    let left = d.find_key_in(a, "field").unwrap()
+    let right = d.find_key_in(b, "field").unwrap()
+    let first = d.find_key_in(a, "apply").unwrap()
+    let second = d.find_key_in(b, "apply").unwrap()
+    assert(d.find_key_in(a, "left").is_none())?
+    assert(d.find_key_in(a, "right").is_none())?
+    assert(d.find_key_in(a, "").is_none())?
+    assert(left != right && first != second)?
+    assert(d.focus_id(left))?
     assert(d.type_text("chard"))?
     let _ = d.type_text("!")
-    assert(d.program.tree.focus(right))?
+    assert(d.focus_id(right))?
     assert(d.type_text("pea"))?
     let _ = d.press(Key.Left, Modifiers.none())
     d.program.send(Outer.Swap)
     assert(d.program.frame())?
     assert_eq(d.program.tree.focus_id, right)?
+    assert_eq(d.find_key_in(a, "field"), Option.Some(left))?
+    assert_eq(d.find_key_in(b, "field"), Option.Some(right))?
     let i = d.program.tree.index_of(right).unwrap()
     assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 2)?
     assert(d.type_text("t"))?
@@ -115,6 +119,10 @@ test "mapped child keys, focus and edit history stay local through sibling moves
     assert(d.click_id(second))?
     assert_eq(d.program.model.left.presses, 1)?
     assert_eq(d.program.model.right.presses, 1)?
+    d.program.tree.rebuild(column([text_input<Outer>("").key("field")]).key("replacement"))
+    assert(d.find_key("field").is_some())?
+    assert(d.find_key_in(a, "field").is_none())?
+    assert(!d.focus_id(left))?
 }
 
 priv struct Probe {

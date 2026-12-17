@@ -203,3 +203,30 @@ test "scoped effects drop stale sources mid-poll and never map a closed stream" 
     assert_eq(p.model.received[0], Reply.Right(7))?
     assert(p.subscriptions.is_empty())?
 }
+
+test "scoped effects retire replaced keys and stale tasks across repeated mount cycles" {
+    let mut p = inbox()
+    for turn in 0..(128 as usize) {
+        let stale = Channel<i32>.bounded(1)
+        let current = Channel<i32>.bounded(1)
+        let id = turn as i32
+        p.submit(Effect<i32>.batch([
+                    fetch(stale.clone()),
+                    Effect<i32>.debounce("refresh", 1000, 999),
+                    fetch(current.clone()),
+                    Effect<i32>.debounce("refresh", 100, 998),
+                ]).map<Reply>("search", Reply.Left))
+        assert_eq(p.timers.len(), 1)?
+        assert_eq(p.subscriptions.len(), 1)?
+        assert(current.send(id).is_ok())?
+        assert(p.frame())?
+        assert(stale.send(997).is_ok())?
+        assert(!p.frame())?
+        assert_eq(p.model.received.len(), turn + 1)?
+        assert_eq(p.model.received[turn], Reply.Left(id))?
+        p.submit(Effect<Reply>.cancel_scope("search"))
+        p.advance(1000)
+        assert(p.timers.is_empty() && p.subscriptions.is_empty())?
+        assert_eq(p.next_delay_ms(500), 500)?
+    }
+}

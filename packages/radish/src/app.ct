@@ -156,7 +156,7 @@ Effect<M> {
     /// ```
     /// # use radish.Effect
     /// let child = Effect<i32>.debounce("filter", 100, 1)
-    /// let parent = child.map<String>("left", |n| "Left {n}".to_string())
+    /// let parent = child.map<String>("left", |n| "Left {n}")
     /// ```
     fn map<N>(self, scope: str, lift: Fn(M): N): Effect<N> {
         if self.operations.is_empty() {

@@ -12,7 +12,7 @@ Element<M> {
     /// ```
     /// # use radish.button
     /// let child = button("Add").on_press(1).key("add")
-    /// let parent = child.map<String>(|n| "Add {n}".to_string())
+    /// let parent = child.map<String>(|n| "Add {n}")
     /// assert_eq(parent.key_name.as_str(), "add")
     /// assert_eq(parent.message.unwrap().as_str(), "Add 1")
     /// ```

@@ -8,7 +8,7 @@ The [counter](../) gives you a small view to rebuild before you bring over a win
 
 | Coming from | Start with this mapping | Watch for this difference |
 | --- | --- | --- |
-| Elm | Model → an app struct; Msg → an enum; view → an owned `Element<Msg>`; update → an `&mut self` method. | Rather than return a new model, update mutates the owned Carrot model. A background operation returns a message via `Program.perform`; this is not Elm's command algebra. |
+| Elm | Model → an app struct; Msg → an enum; view → an owned `Element<Msg>`; update → an `&mut self` method. | Rather than return a new model, update mutates the owned Carrot model. For commands, implement `update_effect` and return an `Effect<Msg>`. Wrap child views and their work separately. |
 | iced | Application state, typed messages, and a view tree carry over directly. | Use Carrot's ownership and task rules rather than translating Rust lifetimes or iced renderer traits. Keep messages independent of a native window. |
 | React | Props → plain values; function components → view helpers; keyed children → stable Radish keys. | No hooks or effect dependency arrays. Keep durable data on the model and make the update path explicit. |
 | SwiftUI | A value view and stack layout have close analogues. | A text input sends a message instead of holding a binding to a model property. A stable key describes identity across rebuilds. |
@@ -50,6 +50,35 @@ For file access, networking, or other slow work, run a command on a task and
 turn the outcome into a message, including errors. Avoid putting blocking I/O
 in view or in the desktop event loop. Migrate one async operation at a time so
 you can test loading, success, and failure as observable states.
+
+## Replace a hand-written Radish pump
+
+If your window loop checks a pending flag and calls `Program.perform` after
+each update, move that handoff into the model. Keep `Program` for custom hosts
+and tests. A synchronous app that implements only `update` needs no changes.
+
+1. Move the initial load into `init_effect`. It runs once, before the first
+   view is built. Its returned work is submitted after the view is mounted.
+2. Move the message handling from `update` to `update_effect`. The default
+   implementation calls `update`; overriding it replaces that call. Don't run
+   the same handler twice. Return `Effect.none` from synchronous branches.
+3. Give a worker owned request data, not a reference to the model. Use
+   `Effect.perform` for independent work or `Effect.latest` to replace an
+   earlier request under a stable key. Return a success or failure message.
+4. Remove the pending flag and manual polling code. A desktop app can use
+   `radish.run`; the [Market search example](../#return-work-from-an-update)
+   uses the same update path in a headless test.
+
+A batch installs its operations in order, **not** its replies. If a new edit
+makes a running search obsolete, return `cancel_task` before `debounce` so
+the old result can't land during the delay. Cancelling delivery cannot undo
+a write to a server. Use idempotency or version checks for writes.
+
+Timer delivery runs on the logical clock; even a zero-delay timer waits for
+another turn. The frame pump polls ready sources with a bounded budget, then
+rebuilds the view if needed. Advance the test clock to control timers. Real
+workers remain asynchronous, so wait for the reply with a bounded deadline
+or inject a controllable `Source` through `Effect.request`.
 
 ## Port in order
 
