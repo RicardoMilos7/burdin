@@ -1,0 +1,76 @@
+# Desktop UI design
+
+This is the design for [#271](https://github.com/RicardoMilos7/carrot/issues/271).
+It specifies the framework's intended contracts, not a list of supported features.
+A backend or widget is supported only after its tests and public API land.
+
+## Application state
+
+Use Elm's model–view–update loop with an application-owned model. A view is an
+owned value built from a shared borrow of the model. Widgets emit typed messages;
+only the update function borrows the model mutably. Window effects and long
+tasks return messages to the UI thread rather than retaining a model reference
+or blocking input.
+
+An immediate-mode API has a simple lifetime model but pays to reconstruct
+identity and geometry at each frame. Retained mutable widget objects avoid that
+rebuild but split application state between the model and widget callbacks.
+Declarative values reconciled into a retained tree keep the model authoritative
+while giving focus, edit state, measured layout, and render resources a stable
+home. Keyed siblings retain identity when reordered; unkeyed siblings are
+matched positionally. Paint and layout invalidation are recorded separately so
+a theme or animation change need not remeasure unrelated layout. The UI loop
+does not redraw unchanged idle frames.
+
+The core only needs owned structs, enums, generics, interfaces, tasks and
+channels. Annotations can add metadata or generate adapters, but the normal
+counter and event loop must not require them. The counter's test should drive
+the same update function as the desktop window and inspect the resulting tree.
+
+## Desktop rendering
+
+Use the existing Carrot `window` package for events, clipboard, and presentation
+handles. Use the existing `graphics`/image packages for deterministic software
+drawing, the new `gpu` package for accelerated drawing, and the Unicode and
+font packages for cluster boundaries and glyph runs. A single ordered draw list
+with explicit clipping is shared by the software and GPU paths. Preserve the
+order of translucent draws when batching. Keep glyph and texture resources
+across unchanged frames; do not make a per-frame GPU readback part of the ideal
+presentation path.
+
+| Host | Preferred GPU | Software path |
+| --- | --- | --- |
+| Linux desktop | Vulkan, then available GLES support | In-process rasterizer |
+| macOS | Metal | In-process rasterizer |
+| Windows | Direct3D 12, then available Vulkan support | In-process rasterizer |
+
+Adapter choice is ultimately gated by the display surface and the available
+native library. Automatic mode falls back for unavailable adapters or device
+loss; explicitly requiring GPU must return a useful error instead. Headless
+tests request software directly so fixtures do not depend on GPU drivers. GPU
+tests separately demonstrate that a native adapter really submits work. A
+software GPU adapter is useful for CI correctness but is not evidence of
+physical GPU acceleration. Mobile and web are not part of this desktop plan.
+
+The native wrapper follows the official package policy: pin the ABI and audit
+the native boundary; don't download or execute arbitrary project code to
+select the software path. [wgpu-native](https://github.com/gfx-rs/wgpu-native)
+is MIT OR Apache-2.0. Any text backend or data distribution must carry the
+notices for the exact versions shipped. Keep native libraries outside the
+software-only executable. Track the release binary size and warm and cold
+startup of the smallest counter separately for software and GPU before setting
+a regression threshold.
+
+## Verification
+
+- Use the headless driver to assert message order, keyed identity, geometry,
+  clipping, focus order, and accessibility roles. Compare images through the
+  same software renderer used by automatic fallback.
+- Exercise Unicode clusters, IME composition, and text caret behavior with
+  fixtures. A test font should be pinned and redistributable.
+- Run the headless suite on Linux, macOS and Windows. Test native presentation,
+  accessibility, and input per platform separately; don't infer those
+  capabilities from a headless pass.
+- Measure unchanged frames, localized edits, large virtual lists, and resize
+  separately from cold startup. Use these measurements to decide where caching
+  or batching is warranted rather than making a blanket performance claim.
