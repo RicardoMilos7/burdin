@@ -571,6 +571,11 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
     while child < end {
         let width = tree.nodes[child].natural_width
         let height = tree.nodes[child].natural_height
+        if tree.nodes[child].element.popover.is_some() {
+            // Resolve anchored children after the normal layout, outside inherited scroll clips.
+            child = tree.nodes[child].end
+            continue
+        }
         if let Option.Some((x, y)) = tree.nodes[child].element.position {
             let mut bounds = Rect.new(area.x + x, area.y + y, width, height)
             if tree.nodes[child].modal_surface() {
@@ -654,15 +659,15 @@ Tree<M> {
 
     /// Recompute only invalidated measurements, then place children within the viewport.
     fn layout(&mut self) {
-        self.layout_pass(true)
+        self.layout_pass(true, true)
     }
 
     /// Reuse intrinsic sizes when only scroll offsets or pixel snapping changed.
     fn arrange(&mut self) {
-        self.layout_pass(false)
+        self.layout_pass(false, true)
     }
 
-    priv fn layout_pass(&mut self, measure: bool) {
+    priv fn layout_pass(&mut self, measure: bool, sync_scope: bool) {
         self.animations.restore(&mut self.nodes)
         self.measured = 0
         self.arranged = 0
@@ -695,5 +700,23 @@ Tree<M> {
         let viewport = Rect.new(0.0, 0.0, self.width, self.height)
         place(self, 0, rect, viewport)
         self.animations.sync(&mut self.nodes, &self.changes, self.reduced_motion)
+        self.position_panels(sync_scope)
+    }
+
+    priv fn position_panels(&mut self, sync_scope: bool) {
+        if self.popovers.is_empty() {
+            return
+        }
+        let viewport = Rect.new(0.0, 0.0, self.width, self.height)
+        let mut slot: usize = 0
+        while slot < self.popovers.len() {
+            let index = self.popovers[slot]
+            let bounds = self.panel_rect(index, viewport)
+            place(self, index, bounds, viewport)
+            slot += 1
+        }
+        if sync_scope {
+            self.sync_panel_scope()
+        }
     }
 }

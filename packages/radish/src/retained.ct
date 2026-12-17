@@ -40,6 +40,8 @@ struct Node<M> {
     focused: bool,
     focus_requested: bool,
     return_focus: usize,
+    popover_anchor: usize,
+    popover_closed: bool,
     scroll_x: f64,
     scroll_y: f64,
     natural_width: f64,
@@ -68,6 +70,8 @@ Node<M> {
             focused: false,
             focus_requested,
             return_focus: 0,
+            popover_anchor: 0,
+            popover_closed: false,
             scroll_x: 0.0,
             scroll_y: 0.0,
             natural_width: 0.0,
@@ -83,6 +87,8 @@ Node<M> {
         self.bounds = before.bounds
         self.clip = before.clip
         self.return_focus = before.return_focus
+        self.popover_anchor = before.popover_anchor
+        self.popover_closed = before.popover_closed
         self.focus_requested = self.element.focus_on_mount && !before.element.focus_on_mount
         self.hovered = before.hovered && self.element.enabled
         self.pressed = before.pressed && self.element.enabled
@@ -164,6 +170,7 @@ struct Tree<M> {
     next_id: usize,
     focus_id: usize,
     modal_index: usize,
+    popovers: List<usize>,
     hover_since: u64,
     tooltip_delay: u64,
     hover_id: usize,
@@ -192,7 +199,8 @@ priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<
     let mut previous = absent
     if candidate < absent
         && old[candidate].element.kind == element.kind
-        && old[candidate].element.key_name == element.key_name {
+        && old[candidate].element.key_name == element.key_name
+        && old[candidate].element.same_anchor(&*element) {
         previous = candidate
     }
     plan.slots.push(previous)
@@ -264,6 +272,7 @@ Tree<M> {
             next_id: 1,
             focus_id: 0,
             modal_index: 0,
+            popovers: List<usize>.new(),
             hover_since: 0,
             tooltip_delay: 500,
             hover_id: 0,
@@ -341,14 +350,17 @@ Tree<M> {
         let previous_focus = self.focus_id
         let first_new_id = self.next_id
         let mut previous_modal: usize = 0
+        let mut previous_panel = false
         let mut restore_focus: usize = 0
         if count > 0 && self.nodes[self.modal_index].modal_surface() {
             previous_modal = self.nodes[self.modal_index].id
+            previous_panel = self.nodes[self.modal_index].element.popover.is_some()
             restore_focus = self.nodes[self.modal_index].return_focus
         }
         let mut old = mem.replace(&mut self.nodes, List<Node<M>>.with_capacity(plan.capacity))
         self.changes.clear()
         self.memo_hits = 0
+        self.popovers.clear()
         self.append(&mut old, view, &mut plan, 0, 0)
         let mut index = count
         while index > 0 {
@@ -360,10 +372,12 @@ Tree<M> {
         self.focus_id = 0
         self.hover_id = 0
         self.capture_id = 0
+        // Visibility of a panel depends on the new anchor clip. Resolve it before modal selection.
+        self.layout_pass(true, false)
         self.modal_index = self.find_modal()
         let modal = self.modal()
         let active = self.nodes[modal].modal_surface()
-        if active && self.nodes[modal].id >= first_new_id {
+        if active && self.nodes[modal].id >= first_new_id && self.nodes[modal].element.popover.is_none() {
             self.nodes[modal].return_focus = previous_focus
         }
         let mut requested: usize = 0
@@ -395,9 +409,10 @@ Tree<M> {
             }
         }
         self.dirty = true
-        self.layout()
         if requested != 0 {
             let _ = self.focus(requested)
+        } else if previous_panel && self.nodes[modal].id != previous_modal && restore_focus != 0 {
+            self.restore_panel_focus(restore_focus)
         } else if previous_modal != 0 && !self.index_of(previous_modal).is_some() && restore_focus != 0 {
             let _ = self.focus(restore_focus)
         }
@@ -450,6 +465,9 @@ Tree<M> {
         }
         node.attach_editor()
         self.changes.push(Change { id, phase, kind: node.element.kind })
+        if node.element.popover.is_some() {
+            self.popovers.push(index)
+        }
         self.nodes.push(node)
         let mut cursor = start
         let mut child_ordinal: usize = 0
@@ -496,6 +514,9 @@ Tree<M> {
             node.layout_dirty = old[i].layout_dirty
             node.end = base + (old[i].end - start)
             old[i].id = 0
+            if node.element.popover.is_some() {
+                self.popovers.push(self.nodes.len())
+            }
             self.nodes.push(node)
         }
     }

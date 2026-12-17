@@ -156,7 +156,7 @@ Tree<M> {
     priv fn enabled_at(&self, index: usize): bool {
         let mut current = index
         loop {
-            if !self.nodes[current].element.enabled {
+            if !self.nodes[current].element.enabled || self.nodes[current].popover_hidden() {
                 return false
             }
             if current == 0 {
@@ -225,6 +225,9 @@ Tree<M> {
             self.dirty = true
             let mut parent = self.nodes[index].parent
             loop {
+                if self.nodes[parent].element.popover.is_some() {
+                    break
+                }
                 if self.nodes[parent].element.kind == Kind.Scroll {
                     let bounds = self.nodes[index].bounds
                     let viewport = self.nodes[parent].bounds
@@ -567,7 +570,7 @@ Tree<M> where M: Clone {
             }
         }
         if key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some() {
-            return self.nodes[modal].element.dismiss_message.clone()
+            return self.dismiss_surface(modal, false)
         }
         for i in modal..self.nodes[modal].end {
             if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
@@ -643,7 +646,7 @@ Tree<M> where M: Clone {
                 if !self.nodes.is_empty() {
                     let modal = self.modal()
                     if self.nodes[modal].modal_surface() && !self.nodes[modal].clip.contains(x, y) {
-                        return self.nodes[modal].element.dismiss_message.clone()
+                        return self.dismiss_surface(modal, true)
                     }
                 }
                 self.handle_down(x, y, &input)

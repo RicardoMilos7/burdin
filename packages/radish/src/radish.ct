@@ -47,7 +47,7 @@ use platform_system.{
     tray_item,
 }
 use platform_windows.{WindowApp, WindowSet}
-use popover.{Popover, PopoverDismiss, Side}
+use popover.{Popover, PopoverDismiss, Side, popover}
 use render.Renderer
 use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, picture, custom}
 use render_cpu.{RendererStats, Software}

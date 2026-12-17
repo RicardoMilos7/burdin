@@ -202,9 +202,21 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
     let mut i = start
     while i < end {
         let node = &tree.nodes[i]
+        if node.popover_hidden() {
+            i = node.end
+            continue
+        }
         let el = &node.element
         let root = i == start
-        let parent: usize = if root { 0 } else { node.parent - start }
+        let parent: usize = if root {
+            0
+        } else if result.nodes.len() == i - start {
+            node.parent - start
+        } else {
+            // Hidden panels remove contiguous ranges from the accessibility projection.
+            let parent_id = tree.nodes[node.parent].id
+            *result.indices.get(&parent_id).unwrap()
+        }
         let active = el.enabled && (if root { enabled } else { result.nodes[parent].enabled })
         let focusable = active && el.focusable
         let focused = focusable && node.focused
@@ -306,7 +318,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         } else {
             Option.None
         }
-        result.indices.insert(node.id, i - start)
+        result.indices.insert(node.id, result.nodes.len())
         result.nodes.push(AccessNode {
             id: node.id,
             parent,
@@ -370,7 +382,7 @@ priv fn available<M>(tree: &Tree<M>, index: usize): bool {
     }
     let mut i = index
     loop {
-        if !tree.nodes[i].element.enabled {
+        if !tree.nodes[i].element.enabled || tree.nodes[i].popover_hidden() {
             return false
         }
         if i == 0 {

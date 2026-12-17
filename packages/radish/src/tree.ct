@@ -4,6 +4,7 @@ priv use std.sync.Shared
 
 priv use animation.Motion
 priv use events.{Input, Key, Modifiers}
+priv use popover.Popover
 priv use render_list.DisplayList
 priv use render_style.Style
 priv use widgets.{Fit, Span}
@@ -247,6 +248,7 @@ struct Element<M> {
     border_color: u32,
     split_vertical: bool,
     dismiss_message: Option<M>,
+    popover: Option<Shared<Popover>>,
     children: List<Element<M>>,
     message: Option<M>,
     limits: Limits,
@@ -323,6 +325,7 @@ Element<M> {
             border_color: 0,
             split_vertical: false,
             dismiss_message: Option.None,
+            popover: Option.None,
             children: List<Element<M>>.new(),
             message: Option.None,
             limits: Limits.new(0.0, 0.0, 1.0e12, 1.0e12),

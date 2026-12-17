@@ -37,3 +37,192 @@ test "popover direction, stretch, hidden anchor and large content are resolved b
     assert_eq(hidden.width, 0.0)?
     assert_eq(hidden.height, 0.0)?
 }
+
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use popover.{PopoverDismiss, popover}
+priv use retained.Tree
+priv use tree.{Element, Kind, button, column, scroll, stack, text}
+priv use widgets.dialog
+
+priv fn anchor(x: f64, y: f64): Element<i32> {
+    button("Filter").on_press(1).key("filters").width(60.0).height(24.0).at(x, y)
+}
+
+priv fn choice(label: str, action: i32): Element<i32> {
+    button(label).on_press(action).key(label).width(92.0).height(24.0)
+}
+
+priv fn panel(policy: PopoverDismiss = PopoverDismiss.Any): Element<i32> {
+    Popover
+        .new("filters")
+        .dismissal(policy)
+        .show(column([choice("All", 2), choice("Open", 3)]), 9)
+        .named("Choose filter")
+        .key("panel")
+}
+
+priv fn key_id(tree: &Tree<i32>, key: str): usize {
+    tree.nodes[tree.find_key(key).unwrap()].id
+}
+
+priv fn escape(): Input {
+    Input.KeyDown(Key.Escape, Modifiers.none())
+}
+
+test "popover captures normal events, cycles focus, restores the anchor and dismisses once" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    let root = scene.find_key("panel").unwrap()
+    let control = key_id(&scene, "filters")
+    let first = key_id(&scene, "All")
+    let second = key_id(&scene, "Open")
+    assert_eq(scene.modal_index, root)?
+    assert_eq(scene.nodes[root].popover_anchor, control)?
+    assert_eq(scene.nodes[root].bounds.x, 20.0)?
+    assert_eq(scene.nodes[root].bounds.y, 40.0)?
+    assert_eq(scene.focus_id, first)?
+    let snapshot = accessibility(&scene)
+    assert_eq(snapshot.nodes[0].role, Role.Dialog)?
+    assert_eq(snapshot.nodes[0].name.as_str(), "Choose filter")?
+    assert_eq(snapshot.focus, first)?
+    assert(snapshot.get(control).is_none())?
+    assert(scene.activate(control).is_none())?
+    let _ = scene.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(scene.focus_id, second)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(scene.focus_id, first)?
+    assert(scene.dispatch(Input.Down(40.0, 82.0)).is_none())?
+    assert_eq(scene.dispatch(Input.Up(40.0, 82.0)), Option.Some(3))?
+    assert_eq(scene.modal_index, root)?
+    assert_eq(scene.dispatch(escape()), Option.Some(9))?
+    assert(scene.dispatch(escape()).is_none())?
+    assert_eq(scene.focus_id, control)?
+    assert_eq(scene.modal_index, 0)?
+    assert(scene.nodes[root].popover_hidden())?
+    assert(accessibility(&scene).get(first).is_none())?
+    assert(access_action(&mut scene, first, AccessAction.Activate).is_none())?
+    assert_eq(scene.activate(control), Option.Some(1))?
+    // A redraw before the model unmounts the panel does not arm it again.
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    assert_eq(scene.modal_index, 0)?
+    scene.rebuild(stack([anchor(20.0, 10.0)]))
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    assert_eq(scene.dispatch(Input.Down(40.0, 20.0)), Option.Some(9))?
+    assert(scene.dispatch(Input.Up(40.0, 20.0)).is_none())?
+    assert_eq(scene.focus_id, control)?
+}
+
+test "popover dismissal policies consume the outside press without activating the underlying control" {
+    for mode in [PopoverDismiss.Outside, PopoverDismiss.Escape, PopoverDismiss.Manual] {
+        let mut scene = Tree<i32>.new(320.0, 180.0)
+        scene.rebuild(stack([anchor(20.0, 10.0), panel(mode)]))
+        if mode != PopoverDismiss.Outside {
+            assert(scene.dispatch(Input.Down(40.0, 20.0)).is_none())?
+            assert(scene.dispatch(Input.Up(40.0, 20.0)).is_none())?
+        }
+        if mode != PopoverDismiss.Escape {
+            assert(scene.dispatch(escape()).is_none())?
+        }
+        assert_eq(scene.modal_index, scene.find_key("panel").unwrap())?
+        if mode == PopoverDismiss.Escape {
+            assert_eq(scene.dispatch(escape()), Option.Some(9))?
+        } else if mode == PopoverDismiss.Outside {
+            assert_eq(scene.dispatch(Input.Down(40.0, 20.0)), Option.Some(9))?
+            assert(scene.dispatch(Input.Up(40.0, 20.0)).is_none())?
+        }
+        scene.rebuild(stack([anchor(20.0, 10.0)]))
+        assert_eq(scene.focus_id, key_id(&scene, "filters"))?
+        assert_eq(scene.modal_index, 0)?
+    }
+}
+
+test "popover follows clipped anchor scrolling, relocation, resize and device scale" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    scene.set_scale(1.25)
+    let content = stack([anchor(24.0, 32.0)]).width(170.0).height(220.0)
+    let window = scroll(content).key("scroll").width(170.0).height(48.0)
+    scene.rebuild(stack([window, panel()]))
+    let scroller = scene.find_key("scroll").unwrap()
+    let overlay = scene.find_key("panel").unwrap()
+    assert_eq(scene.nodes[overlay].bounds.y, 54.4)?
+    assert(scene.nodes[overlay].clip.height > 48.0)?
+    assert(scene.scroll_by(scroller, 0.0, 24.0))?
+    assert_eq(scene.nodes[overlay].bounds.y, 38.4)?
+    assert(scene.scroll_by(scroller, 0.0, 80.0))?
+    assert(scene.nodes[overlay].popover_hidden())?
+    assert_eq(scene.modal_index, 0)?
+    assert_eq(scene.focus_id, 0)?
+    assert_eq(scene.nodes[scroller].scroll_y, 104.0)?
+    assert(scene.scroll_by(scroller, 0.0, -104.0))?
+    assert_eq(scene.modal_index, overlay)?
+    assert_eq(scene.focus_id, key_id(&scene, "All"))?
+    scene.resize(100.0, 100.0)
+    assert(scene.nodes[overlay].clip.width <= 100.0)?
+    assert(scene.nodes[overlay].clip.height <= 100.0)?
+    let mut moved = Tree<i32>.new(320.0, 180.0)
+    moved.rebuild(stack([anchor(24.0, 10.0), panel()]))
+    let mounted = key_id(&moved, "filters")
+    moved.rebuild(stack([anchor(32.0, 128.0), panel()]).mirrored())
+    assert_eq(key_id(&moved, "filters"), mounted)?
+    assert_eq(moved.nodes[moved.modal_index].bounds.x, 180.0)?
+    assert_eq(moved.nodes[moved.modal_index].bounds.y, 58.0)?
+}
+
+test "popover detaches from removed or replaced IDs and does not steal focus or semantics" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    let saved = key_id(&scene, "filters")
+    scene.rebuild(stack([panel(), column([choice("Other", 4)]).key("group")]))
+    assert_eq(scene.modal_index, 0)?
+    assert_eq(scene.focus_id, 0)?
+    let other = key_id(&scene, "Other")
+    let accessible = accessibility(&scene)
+    let owner = accessible.get(other).unwrap().parent
+    assert_eq(accessible.nodes[owner].id, key_id(&scene, "group"))?
+    assert(accessible.get(key_id(&scene, "panel")).is_none())?
+    scene.rebuild(stack([text<i32>("Changed").key("filters"), panel()]))
+    assert(key_id(&scene, "filters") != saved)?
+    assert_eq(scene.modal_index, 0)?
+    assert(scene.nodes[scene.find_key("panel").unwrap()].popover_hidden())?
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    assert_eq(scene.modal_index, 0)?
+    let hidden = key_id(&scene, "Open")
+    assert(!scene.focus(hidden))?
+}
+
+test "popover respects nested dialogs and cannot attach to a background modal scope" {
+    let mut scene = Tree<i32>.new(420.0, 300.0)
+    let outside = anchor(10.0, 10.0)
+    let inner = dialog("Settings", choice("Other", 4), 7).key("dialog")
+    scene.rebuild(stack([outside, inner, panel()]))
+    assert_eq(scene.modal_index, scene.find_key("dialog").unwrap())?
+    assert_eq(scene.focus_id, key_id(&scene, "Other"))?
+    assert(scene.nodes[scene.find_key("panel").unwrap()].popover_hidden())?
+    let inner = dialog("Settings", choice("Filter", 1).key("inside"), 7).key("dialog")
+    let content = popover("inside", choice("Detail", 5), 9).key("child")
+    scene.rebuild(stack([inner, content]))
+    assert_eq(scene.modal_index, scene.find_key("child").unwrap())?
+    assert_eq(scene.focus_id, key_id(&scene, "Detail"))?
+    assert_eq(scene.dispatch(escape()), Option.Some(9))?
+    assert_eq(scene.modal_index, scene.find_key("dialog").unwrap())?
+    assert_eq(scene.focus_id, key_id(&scene, "inside"))?
+    assert_eq(scene.dispatch(escape()), Option.Some(7))?
+}
+
+test "popover oversized contents scroll to each keyboard focus target" {
+    let mut scene = Tree<i32>.new(160.0, 112.0)
+    let content = column([choice("First", 1), choice("Second", 2), choice("Third", 3), choice("Last", 4)])
+    let panel = popover("filters", content, 0).key("list")
+    scene.rebuild(stack([anchor(8.0, 4.0), panel]))
+    let scroll = scene.modal_index + 1
+    assert_eq(scene.nodes[scroll].element.kind, Kind.Scroll)?
+    assert_eq(scene.focus_id, key_id(&scene, "First"))?
+    for _ in 0..3 {
+        let _ = scene.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    }
+    let last = scene.find_key("Last").unwrap()
+    assert_eq(scene.focus_id, scene.nodes[last].id)?
+    assert(scene.nodes[scroll].scroll_y > 0.0)?
+    assert_eq(scene.nodes[last].clip.height, scene.nodes[last].bounds.height)?
+}

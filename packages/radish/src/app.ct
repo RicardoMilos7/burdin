@@ -330,6 +330,7 @@ where
             self.tree.dirty = true
         }
         if self.tree.animations.advance(&mut self.tree.nodes, milliseconds as f64 / 1000.0, self.tree.reduced_motion) {
+            self.tree.position_panels(true)
             self.tree.dirty = true
         }
         // Only tokens live at entry are eligible this turn. A reply can

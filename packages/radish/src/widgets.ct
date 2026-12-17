@@ -242,7 +242,8 @@ Node<M> {
     }
 
     priv fn modal_surface(&self): bool {
-        self.element.kind == Kind.Dialog || (self.element.kind == Kind.Menu && self.element.dismiss_message.is_some())
+        (self.element.kind == Kind.Dialog && !self.popover_hidden())
+            || (self.element.kind == Kind.Menu && self.element.dismiss_message.is_some())
     }
 }
 
