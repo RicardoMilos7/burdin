@@ -79,7 +79,8 @@ fn main() {
 Keep the device, target and atlas for the next frame and reuse the batch
 with `batch.clear()`. For images, pass normalized atlas edges to `batch.image`.
 Update a same-sized atlas with `device.update_rgba` rather than recreating
-the texture. Use `append_batch` to draw over existing content.
+the texture. To add one glyph, use `device.update_rgba_region` with its
+rectangle and the byte stride of the source rows. Use `append_batch` to draw over existing content.
 
 Readback intentionally waits for the GPU. For a live window use
 `surface.present(&mut device, &target)` instead. Construct a surface from

@@ -774,22 +774,43 @@ void *cgp_sampler(void *device, int32_t linear) {
     if (!alive(ctx)) return NULL;
     return wrap(ctx, SAMPLER, sampler_new(ctx, linear));
 }
-int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count) {
+int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, uint32_t width,
+                          uint32_t height, const uint8_t *bytes, size_t count, uint32_t stride) {
     Context *ctx = ((Object *)device)->ctx;
     Object *tex = texture;
     if (!same_device(ctx, tex)) return 0;
-    if (tex->flags != 1 || count != (size_t)tex->width * tex->height * 4) {
-        fail("upload requires a straight RGBA8 texture and exactly four bytes per pixel");
+    if (tex->flags != 1 || !width || !height || x > tex->width || y > tex->height ||
+        width > tex->width - x || height > tex->height - y || width > UINT32_MAX / 4) {
+        fail("expected a nonempty region within a straight RGBA8 texture");
+        return 0;
+    }
+    uint32_t row = width * 4;
+    if (!stride) stride = row;
+    // The final row need not include its padding. Never pass trailing rows
+    // of an atlas to the driver, even if the caller supplied a larger slice.
+    uint64_t required = (uint64_t)(height - 1) * stride + row;
+    if (stride < row || stride % 4 || required > count) {
+        fail("RGBA upload needs a complete source region and a word-aligned byte stride");
         return 0;
     }
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture = tex->raw;
+    dst.origin.x = x;
+    dst.origin.y = y;
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    layout.bytesPerRow = tex->width * 4;
-    layout.rowsPerImage = tex->height;
-    WGPUExtent3D size = extent(tex);
-    p.QueueWriteTexture(ctx->queue, &dst, bytes, count, &layout, &size);
+    layout.bytesPerRow = stride;
+    layout.rowsPerImage = height;
+    WGPUExtent3D size = { width, height, 1 };
+    p.QueueWriteTexture(ctx->queue, &dst, bytes, (size_t)required, &layout, &size);
     return healthy(ctx);
+}
+int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count) {
+    Object *tex = texture;
+    if (count != (size_t)tex->width * tex->height * 4) {
+        fail("upload requires exactly four bytes per pixel");
+        return 0;
+    }
+    return cgp_upload_region(device, texture, 0, 0, tex->width, tex->height, bytes, count, 0);
 }
 
 static int finish_submit(Context *ctx, WGPUCommandEncoder encoder) {

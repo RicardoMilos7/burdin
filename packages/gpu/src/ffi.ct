@@ -25,6 +25,17 @@ extern "C" {
     priv fn cgp_view(texture: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_sampler(device: CPtr<CVoid>, linear: i32): CPtr<CVoid>
     priv fn cgp_upload(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_upload_region(
+        device: CPtr<CVoid>,
+        texture: CPtr<CVoid>,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        bytes: CPtr<u8>,
+        count: usize,
+        stride: u32,
+    ): i32
     priv fn cgp_download(device: CPtr<CVoid>, texture: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_unpack(staging: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
     priv fn cgp_map(buffer: CPtr<CVoid>, write: i32): CPtr<CVoid>

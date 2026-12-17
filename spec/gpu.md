@@ -53,7 +53,10 @@ be mapped until the commands are submitted or discarded. Drop also unmaps.
 Depth24Plus or Depth24PlusStencil8 attachments. Width and height must be
 positive and at most the device's maximum 2D dimension. `rgba_texture` and
 `update_rgba` take tightly packed, top-row-first straight RGBA8, four bytes per
-pixel. `Texture.view()` creates an independent whole-texture view. Samplers
+pixel. `update_rgba_region` writes a nonempty rectangle from a source slice
+starting at its first pixel. A source stride of zero means tightly packed;
+otherwise it must be a multiple of four at least as large as the row. The
+last row needs no trailing padding. `Texture.view()` creates an independent whole-texture view. Samplers
 clamp to the edge and use nearest or linear filtering. Buffer/texture copies
 use rows of `Texture.row_pitch()` bytes (width × 4 rounded up to 256). Raw
 texture copies do not change alpha convention. `read_rgba` explicitly waits
