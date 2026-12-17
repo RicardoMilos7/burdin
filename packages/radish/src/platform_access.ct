@@ -103,17 +103,19 @@ struct MissingName : Clone, Eq, Debug {
     key: String,
 }
 
-priv fn name_of<M>(element: &Element<M>): String {
+// Auditing never needs to own the name. Copy only when producing a
+// snapshot that must outlive the next view reconciliation.
+priv fn name_of<M>(element: &Element<M>): str {
     if !element.accessible_name.as_str().trim().is_empty() {
-        return element.accessible_name.clone()
+        return element.accessible_name.as_str()
     }
     if element.secret {
-        return String.new()
+        return ""
     }
     // A user-entered value, glyph or resource path is not a name.
     match element.kind {
-        Kind.Input | Kind.TextArea | Kind.Image | Kind.IconButton | Kind.Canvas => String.new(),
-        _ => element.label.clone(),
+        Kind.Input | Kind.TextArea | Kind.Image | Kind.IconButton | Kind.Canvas => "",
+        _ => element.label.as_str(),
     }
 }
 
@@ -124,7 +126,7 @@ fn check_accessibility<M>(tree: &Tree<M>): Result<(), MissingName> {
     let mut i: usize = 0
     while i < tree.nodes.len() {
         let n = &tree.nodes[i]
-        if n.element.focusable && name_of(&n.element).as_str().trim().is_empty() {
+        if n.element.focusable && name_of(&n.element).trim().is_empty() {
             return Result.Err(MissingName { id: n.id, kind: n.element.kind, key: n.element.key_name.clone() })
         }
         i += 1
@@ -185,6 +187,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
     let start = tree.modal_index
     let end = tree.nodes[start].end
     result.nodes = List<AccessNode>.with_capacity(end - start)
+    result.indices.reserve(end - start)
     let mut ancestor = start
     let mut enabled = true
     while ancestor > 0 {
@@ -286,7 +289,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             id: node.id,
             parent,
             role,
-            name: name_of(el),
+            name: name_of(el).to_string(),
             description: el.hint.clone(),
             value,
             number,
