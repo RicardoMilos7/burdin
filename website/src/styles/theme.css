@@ -148,7 +148,7 @@ input {
 .skip:focus {
 	top: 1rem;
 }
-header {
+body > header {
 	position: sticky;
 	top: 0;
 	background: var(--sl-color-black);
