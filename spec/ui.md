@@ -186,3 +186,18 @@ prefix. Soft-wrapped fields use visual rows for Up/Down, Home/End and wheel
 scrolling. Scrolling does not modify the selection; editing and explicit keyboard
 movement reveal the caret. A pointer press resolves against the pre-focus
 viewport, so a first click on a long field does not jump to the old caret.
+
+## UI9. Deferred views and lifecycle observation
+
+`Element<M>.new(Kind.Column).lazy_children(version, || rows)` invokes the
+owned builder only on mount or revision change. Use `Derived.revisions` for
+a revision that advances only when an Eq input changes. Supplying the same
+revision promises the same view **and messages**. The builder replaces eager
+children; keep it side-effect free. An equal root revision avoids allocating,
+reconciling, measuring or arranging an arena, but does not erase outstanding
+input or animation damage.
+
+`tree.observe(|change| ...)` receives committed mount, update, move and unmount
+records. A rejected duplicate-key view publishes no callbacks, including when
+the duplicate came from a deferred builder. The old arena and its editor state
+remain alive during unmount callbacks; resources are released on return.

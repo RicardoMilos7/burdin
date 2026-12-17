@@ -7,7 +7,7 @@ priv use fonts.Font
 priv use animation.AnimationSet
 priv use editor.Editor
 priv use events.Pointer
-priv use tree.{Element, Kind, Rect}
+priv use tree.{Element, Kind, Rect, Track}
 
 /// The identity transition of a mounted widget between two successful commits.
 enum Phase : Copy, Clone, Eq, Debug {
@@ -105,6 +105,24 @@ priv fn same_position(a: Option<(f64, f64)>, b: Option<(f64, f64)>): bool {
     b.is_none()
 }
 
+priv fn same_tracks(a: &List<Track>, b: &List<Track>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        let equal = match (a[i], b[i]) {
+            (Track.Auto, Track.Auto) => true,
+            (Track.Fixed(w), Track.Fixed(v)) => w == v,
+            (Track.Fraction(w), Track.Fraction(v)) => w == v,
+            _ => false,
+        }
+        if !equal {
+            return false
+        }
+    }
+    true
+}
+
 priv fn same_measure<M>(a: &Element<M>, b: &Element<M>): bool {
     a.label == b.label
         && a.inset == b.inset
@@ -124,14 +142,14 @@ priv fn same_measure<M>(a: &Element<M>, b: &Element<M>): bool {
         && a.limits.max_width == b.limits.max_width
         && a.limits.max_height == b.limits.max_height
         && same_position(a.position, b.position)
-        && a.tracks.is_empty()
-        && b.tracks.is_empty()
+        && same_tracks(&a.tracks, &b.tracks)
 }
 
 /// Preorder arena, viewport and input state. ID zero means "no widget".
 struct Tree<M> {
     nodes: List<Node<M>>,
     changes: List<Change>,
+    lifecycle: Option<Fn(Change)>,
     width: f64,
     height: f64,
     scale: f64,
@@ -157,22 +175,76 @@ struct Tree<M> {
     memo_hits: usize,
 }
 
-/// Reject ambiguous siblings before mutating the live tree. Unkeyed siblings
-/// are distinguished by ordinal, including any intervening keyed siblings.
-priv fn unique_keys<M>(element: &Element<M>): bool {
+// Preparing the match plan is transactional. A single per-parent map does
+// double duty as the key index and duplicate check. The plan also provides
+// the exact arena capacity before moving any large Node values.
+priv struct Plan {
+    slots: List<usize>,
+    capacity: usize,
+    cursor: usize,
+}
+
+priv fn claim(keys: &mut Map<String, usize>, key: &String, absent: usize): usize {
+    if let Option.Some(index) = keys.get_mut(key) {
+        let slot = *index
+        *index = usize.MAX
+        return slot
+    }
+    absent
+}
+
+priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<M>, plan: &mut Plan): bool {
+    let absent = old.len()
+    let mut previous = absent
+    if candidate < absent
+        && old[candidate].element.kind == element.kind
+        && old[candidate].element.key_name == element.key_name {
+        previous = candidate
+    }
+    plan.slots.push(previous)
+    if previous < absent && element.revision.is_some() && element.revision == old[previous].element.revision {
+        plan.capacity += old[previous].end - previous
+        return true
+    }
+    plan.capacity += 1
+    if let Option.Some(build) = element.deferred.take() {
+        element.children = build()
+    }
     if element.children.is_empty() {
         return true
     }
+    let mut cursor = absent
+    let mut limit = absent
+    if previous < absent {
+        cursor = previous + 1
+        limit = old[previous].end
+    }
     let mut keys = Map<String, usize>.new()
-    for child in element.children {
-        if !child.key_name.is_empty() {
-            if keys.contains_key(&child.key_name) {
+    let mut source = cursor
+    while source < limit {
+        if !old[source].element.key_name.is_empty() {
+            keys.insert(old[source].element.key_name.clone(), source)
+        }
+        source = old[source].end
+    }
+    for i in 0..element.children.len() {
+        let mut slot = absent
+        if !element.children[i].key_name.is_empty() {
+            slot = claim(&mut keys, &element.children[i].key_name, absent)
+            if slot == usize.MAX {
                 return false
             }
-            keys.insert(child.key_name.clone(), 0)
+            if slot == absent {
+                keys.insert(element.children[i].key_name.clone(), usize.MAX)
+            }
+        } else if cursor < limit {
+            slot = cursor
         }
-        if !unique_keys(&child) {
+        if !prepare(old, slot, &mut element.children[i], plan) {
             return false
+        }
+        if cursor < limit {
+            cursor = old[cursor].end
         }
     }
     true
@@ -184,6 +256,7 @@ Tree<M> {
         Tree<M> {
             nodes: List<Node<M>>.new(),
             changes: List<Change>.new(),
+            lifecycle: Option.None,
             width: width.max(0.0),
             height: height.max(0.0),
             scale: 1.0,
@@ -234,6 +307,12 @@ Tree<M> {
         Option.None
     }
 
+    /// Observe committed lifecycle changes. On invalid input no callbacks run;
+    /// unmount is delivered child-first before the old arena releases its state.
+    fn observe(&mut self, handler: Fn(Change)) {
+        self.lifecycle = Option.Some(handler)
+    }
+
     /// Commit a view; duplicate sibling keys are a programmer error.
     fn rebuild(&mut self, root: Element<M>) {
         if !self.try_rebuild(root) {
@@ -243,7 +322,22 @@ Tree<M> {
 
     /// Commit a view unless siblings share a key. On failure the previous frame remains usable.
     fn try_rebuild(&mut self, root: Element<M>): bool {
-        if !unique_keys(&root) {
+        // A memoized root has no parent span to rebase. Keep the existing arena
+        // intact, including any independently dirty hover or animation state.
+        if !self.nodes.is_empty()
+            && root.revision.is_some()
+            && self.nodes[0].element.kind == root.kind
+            && self.nodes[0].element.key_name == root.key_name
+            && self.nodes[0].element.revision == root.revision {
+            self.changes.clear()
+            self.memo_hits = 1
+            self.measured = 0
+            self.arranged = 0
+            return true
+        }
+        let mut view = root
+        let mut plan = Plan { slots: List<usize>.with_capacity(self.nodes.len()), capacity: 0, cursor: 0 }
+        if !prepare(&self.nodes, 0, &mut view, &mut plan) {
             return false
         }
         self.animations.restore(&mut self.nodes)
@@ -256,10 +350,10 @@ Tree<M> {
             previous_modal = self.nodes[self.modal_index].id
             restore_focus = self.nodes[self.modal_index].return_focus
         }
-        let mut old = mem.replace(&mut self.nodes, List<Node<M>>.with_capacity(count))
+        let mut old = mem.replace(&mut self.nodes, List<Node<M>>.with_capacity(plan.capacity))
         self.changes.clear()
         self.memo_hits = 0
-        self.append(&mut old, root, 0, 0, 0)
+        self.append(&mut old, view, &mut plan, 0, 0)
         let mut index = count
         while index > 0 {
             index -= 1
@@ -314,6 +408,11 @@ Tree<M> {
         if active && self.focus_id == 0 {
             let _ = self.focus_in(modal, false)
         }
+        if let Option.Some(notify) = self.lifecycle {
+            for i in 0..self.changes.len() {
+                notify(self.changes[i])
+            }
+        }
         true
     }
 
@@ -321,16 +420,14 @@ Tree<M> {
         &mut self,
         old: &mut List<Node<M>>,
         element: Element<M>,
-        previous: usize,
+        plan: &mut Plan,
         parent: usize,
         ordinal: usize,
     ) {
         let index = self.nodes.len()
-        let retain =
-            previous < old.len()
-            && old[previous].id != 0
-            && old[previous].element.kind == element.kind
-            && old[previous].element.key_name == element.key_name
+        let previous = plan.slots[plan.cursor]
+        plan.cursor += 1
+        let retain = previous < old.len()
         if retain && element.revision.is_some() && element.revision == old[previous].element.revision {
             self.reuse(old, previous, parent, ordinal)
             return
@@ -358,56 +455,25 @@ Tree<M> {
         node.attach_editor()
         self.changes.push(Change { id, phase, kind: node.element.kind })
         self.nodes.push(node)
-        if !children.is_empty() || start < limit {
-            self.append_children(old, children, index, start, limit)
-        }
-        let end = self.nodes.len()
-        self.nodes[index].end = end
-    }
-
-    priv fn append_children(
-        &mut self,
-        old: &mut List<Node<M>>,
-        children: List<Element<M>>,
-        parent: usize,
-        start: usize,
-        limit: usize,
-    ) {
-        let mut keyed = Map<String, usize>.new()
         let mut cursor = start
-        let mut before_count: usize = 0
-        while cursor < limit {
-            if !old[cursor].element.key_name.is_empty() {
-                keyed.insert(old[cursor].element.key_name.clone(), cursor)
-            }
-            cursor = old[cursor].end
-            before_count += 1
-        }
-        if before_count != children.len() {
-            self.nodes[parent].layout_dirty = true
-        }
-        cursor = start
-        let mut ordinal: usize = 0
+        let mut child_ordinal: usize = 0
         for child in children.into_iter() {
-            let mut candidate = old.len()
-            if !child.key_name.is_empty() {
-                if let Option.Some(value) = keyed.get(&child.key_name) {
-                    candidate = *value
-                }
-            } else if cursor < limit {
-                candidate = cursor
-            }
             let child_index = self.nodes.len()
-            let moved = candidate != cursor
-            self.append(old, child, candidate, parent, ordinal)
+            let moved = plan.slots[plan.cursor] != cursor
+            self.append(old, child, plan, index, child_ordinal)
             if moved || self.nodes[child_index].layout_dirty {
-                self.nodes[parent].layout_dirty = true
+                self.nodes[index].layout_dirty = true
             }
             if cursor < limit {
                 cursor = old[cursor].end
             }
-            ordinal += 1
+            child_ordinal += 1
         }
+        if cursor < limit {
+            self.nodes[index].layout_dirty = true
+        }
+        let end = self.nodes.len()
+        self.nodes[index].end = end
     }
 
     // Rebase a memoized span without reconciling its descendants. Preserve the old

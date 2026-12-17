@@ -259,6 +259,7 @@ struct Element<M> {
     tracks: List<Track>,
     position: Option<(f64, f64)>,
     revision: Option<u64>,
+    deferred: Option<FnOnce(): List<Element<M>>>,
     rtl: bool,
     stop: bool,
     drawing: Option<Shared<DisplayList>>,
@@ -332,6 +333,7 @@ Element<M> {
             tracks: List<Track>.new(),
             position: Option.None,
             revision: Option.None,
+            deferred: Option.None,
             rtl: false,
             stop: false,
             drawing: Option.None,
@@ -838,6 +840,18 @@ Element<M> {
     fn transition(self, motion: Motion): Element<M> {
         let mut out = self
         out.motion = motion
+        out
+    }
+}
+
+Element<M> {
+    /// Build children only on mount or revision change. An equal revision
+    /// preserves the entire mounted span without calling the supplied closure.
+    /// The builder replaces eager children and should be free of side effects.
+    fn lazy_children(self, version: u64, build: FnOnce(): List<Element<M>>): Element<M> {
+        let mut out = self
+        out.revision = Option.Some(version)
+        out.deferred = Option.Some(build)
         out
     }
 }

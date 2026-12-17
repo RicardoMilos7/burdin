@@ -344,3 +344,56 @@ test "headless driver shares semantic IDs, dispatch and layout and ignores hidde
     driver.resize(0.0, 0.0, 2.0)
     assert(!driver.click_id(id))?
 }
+
+priv use retained.Change
+
+test "lazy view builders run once per mounted revision and observers see only committed lifecycle" {
+    let events = Channel<Change>.unbounded()
+    let sender = events.clone()
+    let mut scene = Tree<i32>.new(180.0, 100.0)
+    scene.observe(|change| {
+        let _ = sender.send(change)
+    })
+    let mut initial = List<Element<i32>>.new()
+    initial.push(text<i32>("first").key("sample"))
+    scene.rebuild(Element<i32>.new(Kind.Column).lazy_children(1, || initial))
+    assert_eq(scene.nodes.len(), 2)?
+    let first = scene.nodes[1].id
+    assert_eq(events.recv().unwrap().phase, Phase.Mount)?
+    assert_eq(events.recv().unwrap().id, first)?
+    scene.dirty = false
+    scene.rebuild(Element<i32>.new(Kind.Column).lazy_children(1, || panic("memo hit built hidden children")))
+    assert_eq(scene.nodes[1].id, first)?
+    assert_eq(scene.memo_hits, 1)?
+    assert_eq(scene.changes.len(), 0)?
+    assert(!scene.dirty)?
+    assert_eq(scene.arranged, 0)?
+    let broken = Element<i32>.new(Kind.Column).lazy_children(2, || {
+            let mut children = List<Element<i32>>.new()
+            children.push(text<i32>("A").key("same"))
+            children.push(text<i32>("B").key("same"))
+            children
+        })
+    assert(!scene.try_rebuild(broken))?
+    assert_eq(scene.nodes[1].id, first)?
+    scene.rebuild(Element<i32>.new(Kind.Column).lazy_children(2, || List<Element<i32>>.new()))
+    assert_eq(events.recv().unwrap().phase, Phase.Update)?
+    let removed = events.recv().unwrap()
+    assert_eq(removed.phase, Phase.Unmount)?
+    assert_eq(removed.id, first)?
+    assert_eq(scene.nodes.len(), 1)?
+    events.close()
+    assert(events.recv().is_none())?
+}
+
+test "equal grid tracks avoid invalidation, changing a track reflows cells" {
+    let mut scene = Tree<i32>.new(120.0, 80.0)
+    for _ in 0..2 {
+        scene.rebuild(grid([Track.Fixed(20.0), Track.Fraction(1.0)], [text<i32>("a"), text<i32>("b")]))
+    }
+    assert_eq(scene.measured, 0)?
+    assert_eq(scene.arranged, 0)?
+    scene.rebuild(grid([Track.Fixed(40.0), Track.Fraction(1.0)], [text<i32>("a"), text<i32>("b")]))
+    assert_eq(scene.measured, 1)?
+    assert_eq(scene.nodes[2].bounds.x, 40.0)?
+}
