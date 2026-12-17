@@ -184,15 +184,6 @@ priv struct Plan {
     cursor: usize,
 }
 
-priv fn claim(keys: &mut Map<String, usize>, key: &String, absent: usize): usize {
-    if let Option.Some(index) = keys.get_mut(key) {
-        let slot = *index
-        *index = usize.MAX
-        return slot
-    }
-    absent
-}
-
 priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<M>, plan: &mut Plan): bool {
     let absent = old.len()
     let mut previous = absent
@@ -230,11 +221,13 @@ priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<
     for i in 0..element.children.len() {
         let mut slot = absent
         if !element.children[i].key_name.is_empty() {
-            slot = claim(&mut keys, &element.children[i].key_name, absent)
-            if slot == usize.MAX {
-                return false
-            }
-            if slot == absent {
+            if let Option.Some(entry) = keys.get_mut(&element.children[i].key_name) {
+                if *entry == usize.MAX {
+                    return false
+                }
+                slot = *entry
+                *entry = usize.MAX
+            } else {
                 keys.insert(element.children[i].key_name.clone(), usize.MAX)
             }
         } else if cursor < limit {

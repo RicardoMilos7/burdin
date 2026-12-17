@@ -253,6 +253,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Identify an exclusive loan held only by a fresh Option<&mut T>. Binding patterns are lowered to
+    /// { let __match = value; match __match { ... } }; patterns without bindings match the call directly.
+    /// Keep a source-level binding, any other live holder, pinned task or ambiguous set of origins conservative.
+    fn lookup_loan(&self, scrutinee: &tir::Expr, start: usize) -> Option<usize> {
+        if !matches!(self.env.defs.option_payload(&scrutinee.ty), Some(Ty::Ref { mutable: true, .. })) {
+            return None;
+        }
+        let (from, holder) = match scrutinee.kind {
+            tir::ExprKind::Local(id) if self.locals[id.0].kind == tir::LocalKind::Scrutinee => (0, Some(id)),
+            tir::ExprKind::Method(..) | tir::ExprKind::Call(..) => (start, None),
+            _ => return None,
+        };
+        let mut candidates =
+            (from..self.loans.len()).rev().take_while(|&i| self.loans[i].start == self.stmt).filter(|&i| {
+                let loan = &self.loans[i];
+                loan.mutable && !loan.pinned && loan.holders == holder.as_slice()
+            });
+        let loan = candidates.next()?;
+        candidates.next().is_none().then_some(loan)
+    }
+
     // ----- statements ---------------------------------------------------------
 
     fn body(&mut self, b: &tir::Block) {
@@ -603,6 +624,8 @@ impl<'a> Checker<'a> {
                 self.expr(scrutinee, Mode::Use);
                 let mut used = Vec::new();
                 locals_used(scrutinee, &mut used);
+                // A failed guard can already have copied a view out of the pattern. Be conservative then.
+                let lookup = self.lookup_loan(scrutinee, start).filter(|_| arms.iter().all(|arm| arm.guard.is_none()));
                 for arm in arms {
                     // A view binding holds the loans of the scrutinee, so a view copied out of the arm keeps the
                     // collection borrowed (`held = x`).
@@ -612,7 +635,16 @@ impl<'a> Checker<'a> {
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, Mode::Use);
                     }
+                    // Neither None nor an ignored temporary (including an if-let fallback) can use the
+                    // lookup's element. Suspend just that loan here; restore it for a later Some arm and
+                    // any view copied out of a successful arm. All other loans stay live throughout.
+                    let ignored = matches!(arm.pat, Pat::Wild)
+                        || matches!(&arm.pat, Pat::Variant(_, fields) if fields.is_empty());
+                    let suspended = lookup.filter(|_| ignored).map(|i| (i, self.loans.remove(i)));
                     self.expr(&arm.body, Mode::Use);
+                    if let Some((i, loan)) = suspended {
+                        self.loans.insert(i, loan);
+                    }
                 }
             }
             K::Return(value) => {

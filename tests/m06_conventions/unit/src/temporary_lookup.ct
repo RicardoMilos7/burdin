@@ -1,0 +1,59 @@
+test "an absent lookup can insert and a present one can update" {
+    let mut keys = Map<i32, i32>.new()
+    for _i in 0..3 {
+        let key = 123
+        if let Option.Some(index) = keys.get_mut(&key) {
+            *index += 1
+        } else {
+            keys.insert(key, 0)
+        }
+    }
+    let key = 123
+    assert_eq(*keys.get(&key).unwrap(), 2)?
+}
+
+test "an explicit None arm can grow the list" {
+    let mut items = List<i32>.new()
+    match items.get_mut(0) {
+        Option.Some(item) => *item += 1,
+        Option.None => items.push(7),
+    }
+    assert_eq(items[0], 7)?
+}
+
+test "a None arm can run before the Some arm" {
+    let mut items = List<i32>.new()
+    items.push(6)
+    match items.first_mut() {
+        Option.None => items.push(0),
+        Option.Some(item) => *item += 1,
+    }
+    assert_eq(items[0], 7)?
+}
+
+test "the lookup may be matched directly when neither arm binds a payload" {
+    let mut list = List<i32>.new()
+    match list.last_mut() {
+        Option.Some(_) => {}
+        Option.None => list.push(1),
+    }
+    assert_eq(list[0], 1)?
+}
+
+fn optional(value: &mut i32, give: bool): Option<&mut i32> {
+    if give {
+        Option.Some(&mut *value)
+    } else {
+        Option.None
+    }
+}
+
+test "a fresh optional mutable view is independent of the standard collection implementation" {
+    let mut x = 1
+    if let Option.Some(n) = optional(&mut x, false) {
+        *n += 2
+    } else {
+        x += 3
+    }
+    assert_eq(x, 4)?
+}
