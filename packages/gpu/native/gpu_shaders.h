@@ -20,10 +20,20 @@ static const char quad_shader[] =
     "                               vec2f(0,1), vec2f(1,0), vec2f(1,1));\n"
     "  let unit = corners[n];\n"
     "  let extent = select(0.0, 0.5, radius > 0.0);\n"
-    "  let pixel = bounds.xy + unit * bounds.zw + (unit * 2.0 - 1.0) * extent;\n"
+    "  let corner = bounds.xy + unit * bounds.zw + (unit * 2.0 - 1.0) * extent;\n"
+    // Crop before rasterization, not just by discarding fragments. Round the
+    // clip out to whole pixels; the fragment still owns exact fractional edges.
+    "  let lo = floor(clip.xy);\n"
+    "  let pixel = clamp(corner, lo, max(lo, ceil(clip.zw)));\n"
     "  let ndc = pixel / viewport * vec2f(2,-2) + vec2f(-1,1);\n"
+    // Keep an image anchored to the original bounds, even if cropped on all
+    // sides. Do not perturb the coordinates of the untouched corners.
+    "  var sample_unit = unit;\n"
+    "  if image != 0u && any(pixel != corner) {\n"
+    "    sample_unit = select(unit, (pixel - bounds.xy) / bounds.zw, pixel != corner);\n"
+    "  }\n"
     "  let color = unpack4x8unorm(rgba).wzyx;\n"
-    "  return V(vec4f(ndc,0,1), mix(tex.xy, tex.zw, unit), bounds, clip, color, radius, image);\n"
+    "  return V(vec4f(ndc,0,1), mix(tex.xy, tex.zw, sample_unit), bounds, clip, color, radius, image);\n"
     "}\n"
     "@fragment fn fs(v: V) -> @location(0) vec4f {\n"
     "  let p = v.pos.xy;\n"

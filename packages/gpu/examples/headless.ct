@@ -177,6 +177,32 @@ fn textured_quad(device: &mut Device): Result<()> {
     device.append_batch(&target, &batch, &atlas)?
     let pixels = device.read_rgba(&target)?
     println("quad {}", hex_encode(pixels.as_slice()))
+
+    // Cropping before rasterization must not stretch a texture, move a
+    // rounded edge or change which half-pixel boundaries are inclusive.
+    let reference = device.render_target(8, 8)?
+    for clipped in [false, true] {
+        batch.clear()
+        if clipped {
+            batch.clip(1.5, 0.5, 5.0, 5.0)
+        }
+        batch.image(0.0, 0.0, 8.0, 8.0, 1.0, 0.0, 0.0, 1.0, 0xffffffff)
+        batch.rect(0.0, 0.0, 8.0, 8.0, 3.75, 0x2060af70)
+        device.draw_batch(&target, &batch, &atlas, 0)?
+        if !clipped {
+            // Save the uncropped reference in a second GPU attachment.
+            let mut save = device.command_encoder()?
+            save.copy_texture(&target, &reference)?
+            device.queue()?.submit(save.finish()?)?
+        }
+    }
+    let full = device.read_rgba(&reference)?
+    let cropped = device.read_rgba(&target)?
+    for i in 0..cropped.len() {
+        let x = i / 4 % 8
+        let y = i / 32
+        assert_eq(cropped[i], if x >= 1 && x < 6 && y < 5 { full[i] } else { 0 })
+    }
     Result.Ok(())
 }
 

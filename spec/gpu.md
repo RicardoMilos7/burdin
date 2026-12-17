@@ -103,8 +103,10 @@ that depend on the driver remain the caller's responsibility.
 **GPU9.** `QuadBatch` records in painter's order. Each nonempty, nontransparent
 quad contributes one initialized 64-byte instance. `clear()` retains storage
 and resets the clip. Clips replace the current rectangle for subsequent items,
-using half-open bounds and pixel centers with a top-left origin. Colors are
-straight 0xRRGGBBAA in the image's numeric color space. Positive radii are
+using half-open bounds and pixel centers with a top-left origin. Clipping
+may remove out-of-clip geometry before rasterization but must not rescale
+UVs or change rounded corners. Colors are straight 0xRRGGBBAA in the
+image's numeric color space. Positive radii are
 clamped to half the smaller dimension. Rounded edges use coverage
 `clamp(0.5 - signed_distance, 0, 1)`. Image UV coordinates are normalized
 edges. Nearest atlas samples are multiplied by the tint. The shader emits
