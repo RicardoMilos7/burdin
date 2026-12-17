@@ -1,0 +1,100 @@
+//@ carrot-test passed=7 failed=0
+priv use std.channel.Channel
+priv use std.task
+
+priv use radish.{Input, Key, Modifiers, Tree, checkbox, row}
+
+priv use prototypes.{Model, Msg, Retained, click, compare, immediate, program}
+
+test "all three counter and todo prototypes change and agree pixel for pixel" {
+    assert(compare())?
+}
+
+test "retained object editing needs explicit label synchronization" {
+    let mut widgets = Retained.new()
+    widgets.click(150.0, 16.0)
+    let label = widgets.tree.find_key("count").unwrap()
+    assert_eq(widgets.tree.nodes[label].element.label.as_str(), "Count: 1")?
+    // A background result applied only to the value leaves the old label.
+    widgets.count = 7
+    assert_ne(widgets.tree.nodes[label].element.label.as_str(), "Count: 7")?
+    widgets.set_count(7)
+    assert_eq(widgets.tree.nodes[label].element.label.as_str(), "Count: 7")?
+}
+
+test "immediate values survive while a transient frame cannot remember keyboard focus" {
+    let mut model = Model.new()
+    let first = immediate(&mut model, Option.Some((150.0, 48.0)))
+    assert(first.focus_id != 0)?
+    let mut next = immediate(&mut model, Option.None)
+    assert(model.todos[0].done)?
+    assert_eq(next.focus_id, 0)?
+    assert(next.dispatch(Input.KeyDown(Key.Space, Modifiers.none())).is_none())?
+}
+
+test "a keyed task keeps focus and keyboard activation through a reorder" {
+    let mut app = program()
+    click(&mut app, 150.0, 48.0)
+    let focused = app.tree.focus_id
+    assert(focused != 0)?
+    app.send(Msg.Swap)
+    assert(app.frame())?
+    let moved = app.tree.find_key("task-8").unwrap()
+    assert_eq(app.tree.nodes[moved].id, focused)?
+    assert_eq(app.tree.focus_id, focused)?
+    assert(app.model.todos[1].done)?
+    let _ = app.dispatch(Input.KeyDown(Key.Space, Modifiers.none()))
+    assert(app.frame())?
+    assert(!app.model.todos[1].done)?
+    assert(!app.model.todos[0].done)?
+}
+
+test "position is not item identity and ambiguous keys reject the whole frame" {
+    let mut tree = Tree<i32>.new(192.0, 104.0)
+    tree.rebuild(row([checkbox("A", false).on_press(8), checkbox("B", false).on_press(9)]))
+    let first = tree.nodes[1].id
+    assert(tree.focus(first))?
+    tree.rebuild(row([checkbox("B", false).on_press(9), checkbox("A", false).on_press(8)]))
+    assert_eq(tree.dispatch(Input.KeyDown(Key.Space, Modifiers.none())), Option.Some(9))?
+    let invalid = row([checkbox("A", false).on_press(8).key("x"), checkbox("B", false).on_press(9).key("x")])
+    assert(!tree.try_rebuild(invalid))?
+    assert_eq(tree.focus_id, first)?
+    assert_eq(tree.nodes[1].element.label.as_str(), "B")?
+}
+
+test "a worker sends values, only a UI poll updates the model, two messages share one frame" {
+    let mut app = program()
+    let channel = Channel<Msg>.bounded(2)
+    let token = app.subscribe(channel.clone())
+    let writer = channel.clone()
+    let job = task.spawn(|| {
+        writer.send(Msg.Increment).unwrap()
+        writer.send(Msg.Toggle(9)).unwrap()
+    })
+    job.join()
+    assert_eq(app.model.count, 0)?
+    assert(!app.model.todos[1].done)?
+    assert(app.frame())?
+    assert_eq(app.frames, 2)?
+    assert_eq(app.model.count, 1)?
+    assert(app.model.todos[1].done)?
+    assert(!app.frame())?
+    assert(app.cancel(token))?
+    assert(channel.send(Msg.Increment).is_err())?
+}
+
+test "an unchanged revision skips measurement but a stale revision conceals a real update" {
+    let mut model = Model.new()
+    let mut tree = Tree<Msg>.new(192.0, 104.0)
+    tree.rebuild(model.view().memo(1))
+    let label = tree.find_key("count").unwrap()
+    assert_eq(tree.measured, 5)?
+    tree.rebuild(model.view().memo(1))
+    assert_eq(tree.memo_hits, 1)?
+    assert_eq(tree.measured, 0)?
+    model.update(Msg.Increment)
+    tree.rebuild(model.view().memo(1))
+    assert_eq(tree.nodes[label].element.label.as_str(), "Count: 0")?
+    tree.rebuild(model.view().memo(2))
+    assert_eq(tree.nodes[label].element.label.as_str(), "Count: 1")?
+}

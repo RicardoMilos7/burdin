@@ -1,0 +1,9 @@
+//@ run
+//> counter=1 completed=1 identical=true
+use prototypes.compare
+
+fn main() {
+    let identical = compare()
+    assert(identical)
+    println("counter=1 completed=1 identical={identical}")
+}

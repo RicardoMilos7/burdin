@@ -1,0 +1,189 @@
+//! Compare state ownership, not rendering libraries. All three examples draw
+//! the same counter and todo list with Radish's real layout and software renderer.
+use radish.{App, Element, Input, Kind, Program, Rect, Renderer, Tree, button, checkbox, text}
+
+struct Todo {
+    id: usize,
+    title: String,
+    done: bool,
+}
+
+struct Model {
+    count: i32,
+    todos: List<Todo>,
+}
+
+Model {
+    fn new(): Model {
+        let mut todos = List<Todo>.new()
+        todos.push(Todo { id: 8, title: "Write tests".to_string(), done: false })
+        todos.push(Todo { id: 9, title: "Review change".to_string(), done: false })
+        Model { count: 0, todos }
+    }
+}
+
+enum Msg : Clone {
+    Increment,
+    Toggle(usize),
+    Swap,
+}
+
+fn plus(): Rect {
+    Rect.new(140.0, 4.0, 44.0, 28.0)
+}
+
+fn row_at(i: usize): Rect {
+    Rect.new(4.0, 36.0 + 32.0 * i as f64, 180.0, 28.0)
+}
+
+fn place(control: Element<Msg>, box: Rect): Element<Msg> {
+    control.width(box.width).height(box.height).at(box.x, box.y)
+}
+
+// One recipe for fixed-size controls: even direct retained edits do not
+// need a layout pass when the label changes within the available space.
+fn controls(model: &Model): Element<Msg> {
+    let mut children = List<Element<Msg>>.new()
+    children.push(text<Msg>("Count: {model.count}").key("count").width(128.0).height(28.0).at(4.0, 4.0))
+    children.push(place(button("+").on_press(Msg.Increment).key("plus"), plus()))
+    for i in 0..model.todos.len() {
+        let item = &model.todos[i]
+        let id = item.id
+        let checked = item.done
+        let action = checkbox(item.title.as_str(), checked)
+        let key = format("task-{id}")
+        let check = action.on_press(Msg.Toggle(id)).key(key.as_str())
+        children.push(place(check, row_at(i)))
+    }
+    Element<Msg>.group(Kind.Stack, children)
+}
+
+fn mount(model: &Model): Tree<Msg> {
+    let mut tree = Tree<Msg>.new(192.0, 104.0)
+    tree.rebuild(controls(model))
+    tree
+}
+
+// 1. Retained objects. The checkbox objects themselves own completion;
+// changing a separate counter value also requires editing its live label.
+struct Retained {
+    count: i32,
+    tree: Tree<Msg>,
+}
+
+Retained {
+    fn new(): Retained {
+        Retained { count: 0, tree: mount(&Model.new()) }
+    }
+
+    fn set_count(&mut self, value: i32) {
+        self.count = value
+        let label = self.tree.find_key("count").unwrap()
+        self.tree.nodes[label].element.label = format("Count: {value}")
+        self.tree.dirty = true
+    }
+
+    fn click(&mut self, x: f64, y: f64) {
+        let _ = self.tree.dispatch(Input.Down(x, y))
+        if let Option.Some(action) = self.tree.dispatch(Input.Up(x, y)) {
+            match action {
+                Msg.Increment => {
+                    let value = self.count + 1
+                    self.set_count(value)
+                }
+                Msg.Toggle(id) => {
+                    let i = self.tree.find_key("task-{id}").unwrap()
+                    self.tree.nodes[i].element.checked = !self.tree.nodes[i].element.checked
+                    self.tree.dirty = true
+                }
+                Msg.Swap => {}
+            }
+        }
+    }
+}
+
+// 2. Immediate mode. Test the current click inline, then paint from values.
+// The returned scratch tree lives for this frame only; no previous tree or
+// message loop is consulted to build it.
+fn immediate(model: &mut Model, click: Option<(f64, f64)>): Tree<Msg> {
+    if let Option.Some((x, y)) = click {
+        if plus().contains(x, y) {
+            model.count += 1
+        }
+        for i in 0..model.todos.len() {
+            if row_at(i).contains(x, y) {
+                model.todos[i].done = !model.todos[i].done
+            }
+        }
+    }
+    let mut frame = mount(&*model)
+    if let Option.Some((x, y)) = click {
+        if let Option.Some(hit) = frame.hit_test(x, y) {
+            let id = frame.nodes[hit].id
+            let _ = frame.focus(id)
+        }
+    }
+    frame
+}
+
+// 3. Elm. Only update writes the model. Program reconciles owned views and
+// retains local focus by the stable task ID, not by the visible row index.
+Model : App<Msg> {
+    fn view(&self): Element<Msg> {
+        controls(self)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Increment => self.count += 1,
+            Msg.Toggle(id) => {
+                for i in 0..self.todos.len() {
+                    if self.todos[i].id == id {
+                        self.todos[i].done = !self.todos[i].done
+                        return
+                    }
+                }
+            }
+            Msg.Swap => self.todos.swap(0, 1),
+        }
+    }
+}
+
+fn program(): Program<Model, Msg> {
+    let mut app = Program<Model, Msg>.new(Model.new(), 192.0, 104.0)
+    assert(app.frame())
+    app
+}
+
+fn click(app: &mut Program<Model, Msg>, x: f64, y: f64) {
+    let _ = app.dispatch(Input.Down(x, y))
+    let _ = app.dispatch(Input.Up(x, y))
+    assert(app.frame())
+}
+
+fn pixels(tree: &mut Tree<Msg>): List<u8> {
+    let _ = tree.dispatch(Input.Blur)
+    let mut renderer = Renderer.new()
+    renderer.draw(&*tree, 192, 104, 1.0)
+}
+
+fn compare(): bool {
+    let mut widgets = Retained.new()
+    let mut values = Model.new()
+    let mut app = program()
+    let mut previous = pixels(&mut app.tree)
+    for y in [16.0, 48.0] {
+        widgets.click(150.0, y)
+        let mut scratch = immediate(&mut values, Option.Some((150.0, y)))
+        click(&mut app, 150.0, y)
+        let expected = pixels(&mut app.tree)
+        if expected.len() != 192 * 104 * 4
+            || previous == expected
+            || pixels(&mut widgets.tree) != expected
+            || pixels(&mut scratch) != expected {
+            return false
+        }
+        previous = expected
+    }
+    app.model.count == 1 && app.model.todos[0].done && !app.model.todos[1].done
+}

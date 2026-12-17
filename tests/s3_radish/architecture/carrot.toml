@@ -1,0 +1,4 @@
+[package]
+name = "radish_architecture"
+version = "0.1.0"
+edition = "2027"
