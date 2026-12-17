@@ -178,3 +178,11 @@ dismissal; unmount restores the preceding focus if the widget still exists.
 `.autofocus()` requests keyboard focus only on first mount. A `.tooltip(text)`
 appears at the end of `tree.tooltip_delay` milliseconds of uninterrupted
 hover, without keeping the window awake while idle.
+
+Visual rows use the same complete shaped-run caret maps as the font package.
+Mixed-direction selections can produce several disjoint highlights. Hit testing
+maps visual x back to a source grapheme, not to the width of a separately shaped
+prefix. Soft-wrapped fields use visual rows for Up/Down, Home/End and wheel
+scrolling. Scrolling does not modify the selection; editing and explicit keyboard
+movement reveal the caret. A pointer press resolves against the pre-focus
+viewport, so a first click on a long field does not jump to the old caret.

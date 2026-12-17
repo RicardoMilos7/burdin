@@ -34,6 +34,8 @@ struct Editor {
     history_bytes: usize,
     first: usize,
     preferred_column: Option<usize>,
+    preferred_x: Option<f64>,
+    upstream: bool,
     face: Font,
     native_face: bool,
     font_size: f64,
@@ -108,6 +110,8 @@ Editor {
             history_bytes: 0,
             first: 0,
             preferred_column: Option.None,
+            preferred_x: Option.None,
+            upstream: false,
             face: Font.fallback(16.0),
             native_face: false,
             font_size: 16.0,
@@ -124,6 +128,8 @@ Editor {
     fn select(&mut self, anchor: usize, cursor: usize) {
         self.anchor = boundary(self.text.as_str(), anchor)
         self.cursor = boundary(self.text.as_str(), cursor)
+        self.upstream = false
+        self.preferred_x = Option.None
         self.preferred_column = Option.None
         self.preedit.clear()
     }
@@ -132,6 +138,8 @@ Editor {
     fn select_all(&mut self) {
         self.anchor = 0
         self.cursor = self.text.len()
+        self.upstream = false
+        self.preferred_x = Option.None
         self.preferred_column = Option.None
         self.preedit.clear()
     }
@@ -225,6 +233,8 @@ Editor {
         }
         self.anchor = self.cursor
         self.first = boundary(self.text.as_str(), self.first.min(lo))
+        self.upstream = false
+        self.preferred_x = Option.None
         self.preferred_column = Option.None
         self.preedit.clear()
     }
@@ -362,6 +372,8 @@ Editor {
             let count = if key == Key.PageUp || key == Key.PageDown { page_lines } else { 1 as usize }
             next = self.vertical(key == Key.Up || key == Key.PageUp, count)
         } else {
+            self.upstream = false
+            self.preferred_x = Option.None
             self.preferred_column = Option.None
             if key == Key.Home {
                 next = if command { 0 as usize } else { start }

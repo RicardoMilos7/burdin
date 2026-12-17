@@ -148,6 +148,9 @@ Editor {
         if key == Key.Escape {
             self.preedit.clear()
         }
+        if self.visual_move(area, key, mods) {
+            return false
+        }
         let count = ((area.height / self.face.line_height().ceil().max(1.0)) as usize).max(1)
         let _ = self.navigate(key, mods, count)
         false
@@ -171,6 +174,12 @@ Editor {
                 self.select(pos, pos)
             }
             Input.Drag(x, y) => {
+                if y < area.y {
+                    let _ = self.scroll_rows(area, -1)
+                }
+                if y >= area.y + area.height {
+                    let _ = self.scroll_rows(area, 1)
+                }
                 let pos = self.offset_at(area, x, y)
                 let anchor = self.anchor
                 self.select(anchor, pos)

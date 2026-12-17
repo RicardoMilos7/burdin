@@ -211,3 +211,49 @@ test "multiline Enter, Backspace and soft wrapping stay on grapheme boundaries" 
     let _ = tree.dispatch(Input.KeyDown(Key.Backspace, bare))
     assert(tree.nodes[0].element.label.is_empty())?
 }
+
+test "mixed-direction selection uses visual intervals and shaped hit positions" {
+    let area = Rect.new(4.0, 3.0, 120.0, 28.0)
+    let mut buffer = Editor.new("A אב 12")
+    buffer.select(4, 0)
+    let view = buffer.viewport(area, 16.0)
+    assert_eq(view.selection.len(), 2)?
+    assert_eq(view.selection[0].x, 4.0)?
+    assert_eq(view.selection[0].width, 20.0)?
+    assert_eq(view.selection[1].x, 64.0)?
+    assert_eq(view.selection[1].width, 10.0)?
+    assert_eq(buffer.offset_at(area, 73.0, 10.0), 2)?
+    assert_eq(buffer.offset_at(area, 65.0, 10.0), 4)?
+    assert_eq(buffer.offset_at(area, 33.0, 10.0), 8)?
+}
+
+test "visual keyboard movement follows soft wraps and wheel scroll leaves selection alone" {
+    let mut tree = Tree<i32>.new(66.0, 46.0)
+    tree.rebuild(text_area<i32>("one two six red"))
+    let _ = tree.dispatch(Input.Down(18.0, 12.0))
+    let _ = tree.dispatch(Input.Up(18.0, 12.0))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 1)?
+    let bare = Modifiers.none()
+    let _ = tree.dispatch(Input.KeyDown(Key.Down, bare))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 5)?
+    let _ = tree.dispatch(Input.KeyDown(Key.Home, bare))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 4)?
+    let _ = tree.dispatch(Input.KeyDown(Key.End, bare))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 8)?
+    let _ = tree.dispatch(Input.Scroll(18.0, 12.0, 0.0, 20.0))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 8)?
+    assert_eq(tree.nodes[0].editor().unwrap().first, 4)?
+    let _ = tree.dispatch(Input.Scroll(18.0, 12.0, 0.0, -20.0))
+    assert_eq(tree.nodes[0].editor().unwrap().first, 0)?
+}
+
+test "a long single paragraph reveals only visible rows at the end" {
+    let text = "a".repeat(1048576)
+    let mut editor = Editor.new(text.as_str(), true)
+    let area = Rect.new(0.0, 0.0, 120.0, 100.0)
+    editor.reveal(area)
+    let view = editor.viewport(area, 16.0)
+    assert_eq(view.last, 1048576)?
+    assert(view.caret.height > 0.0)?
+    assert(view.lines.len() <= 5)?
+}

@@ -421,6 +421,9 @@ Tree<M> {
             self.capture_id = self.nodes[i].id
             self.nodes[i].pressed = true
             self.dirty = true
+            // Resolve the pointer against what was actually visible before
+            // requesting focus: focus alone reveals an editor's old caret.
+            let _ = self.edit(i, event)
             let mut current = i
             loop {
                 if self.nodes[current].element.focusable {
@@ -434,7 +437,6 @@ Tree<M> {
                 }
                 current = self.nodes[current].parent
             }
-            let _ = self.edit(i, event)
             let message = self.route(i, event)
             if message.is_some() {
                 return message
@@ -453,6 +455,16 @@ Tree<M> {
             let message = self.route(target, event)
             if message.is_some() {
                 return message
+            }
+            if !self.nodes[target].editing.is_empty() && dy != 0.0 {
+                let area = self.nodes[target].editor_area()
+                let height = self.nodes[target].editing[0].face.line_height().ceil().max(1.0)
+                let lines = (dy.abs() / height).ceil().min(128.0) as i32
+                let rows = if dy > 0.0 { lines } else { -lines }
+                if self.nodes[target].editing[0].scroll_rows(area, rows) {
+                    self.dirty = true
+                    return Option.None
+                }
             }
             let mut current = target
             loop {
@@ -627,7 +639,12 @@ Tree<M> where M: Clone {
                     if result.is_some() {
                         return result
                     }
-                    return self.edit(index, &input)
+                    if let Input.Text(_) = input {
+                        return self.edit(index, &input)
+                    }
+                    if let Input.Preedit(_) = input {
+                        return self.edit(index, &input)
+                    }
                 }
                 Option.None
             }
