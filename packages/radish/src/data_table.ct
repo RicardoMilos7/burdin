@@ -149,6 +149,32 @@ DataTable {
         true
     }
 
+    /// Replace the cells of an existing record without changing its key or
+    /// source index. Missing keys and an incorrect column count are rejected.
+    /// A background refresh does not scroll the viewport or discard a draft.
+    /// Cancelling a draft reveals the latest record; committing it replaces
+    /// just the edited cell. Resolve remote edit conflicts in the app model.
+    fn replace_row(&mut self, row: TableRow): bool {
+        if row.cells.len() != self.columns.len() {
+            return false
+        }
+        let source = match self.keys.get(&row.key) {
+            Option.Some(index) => *index,
+            Option.None => return false,
+        }
+        let changed_sort_key = match self.sort_column {
+            Option.Some(column) if self.rows[source].cells[column].as_str() != row.cells[column].as_str() => {
+                Option.Some(column)
+            }
+            _ => Option.None,
+        }
+        self.rows[source].cells = row.cells
+        if let Option.Some(column) = changed_sort_key {
+            self.reposition(source, column)
+        }
+        true
+    }
+
     priv fn insertion(&self, source: usize, column: usize): usize {
         let mut low: usize = 0
         let mut high = source
@@ -264,6 +290,52 @@ DataTable {
         }
     }
 
+    // Search the sorted sequence as if the changed row was already removed.
+    // For equal keys, use the previous visual position, like a stable sort.
+    // Shift only the interval the row moves through and update its inverse
+    // indices as we go. A nearby move does not touch the rest of the table.
+    priv fn reposition(&mut self, source: usize, column: usize) {
+        let old = self.positions[source]
+        let value = self.rows[source].cells[column].as_str()
+        let mut low: usize = 0
+        let mut high = self.order.len() - 1
+        while low < high {
+            let mid = low + (high - low) / 2
+            let other_position = if mid < old { mid } else { mid + 1 }
+            let other = self.rows[self.order[other_position]].cells[column].as_str()
+            let before = if other == value {
+                other_position < old
+            } else if self.descending {
+                other > value
+            } else {
+                other < value
+            }
+            if before {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        let mut position = old
+        while position < low {
+            let next = self.order[position + 1]
+            self.order[position] = next
+            self.positions[next] = position
+            position += 1
+        }
+        while position > low {
+            let previous = self.order[position - 1]
+            self.order[position] = previous
+            self.positions[previous] = position
+            position -= 1
+        }
+        self.order[low] = source
+        self.positions[source] = low
+        if let Option.Some(selected) = self.selected {
+            self.cursor = Option.Some(self.positions[selected])
+        }
+    }
+
     priv fn restore_cursor(&mut self) {
         if let Option.Some(selected) = self.selected {
             let i = self.positions[selected]
@@ -293,10 +365,13 @@ DataTable {
     priv fn finish(&mut self, commit: bool): bool {
         if let Option.Some(draft) = self.draft.take() {
             if commit {
+                let changed_sort_key =
+                    self.sort_column == Option.Some(draft.column)
+                    && self.rows[draft.row].cells[draft.column].as_str() != draft.text.as_str()
                 self.rows[draft.row].cells[draft.column] = draft.text
-                if self.sort_column == Option.Some(draft.column) {
-                    let descending = self.descending
-                    let _ = self.sort(draft.column, descending)
+                if changed_sort_key {
+                    self.reposition(draft.row, draft.column)
+                    self.restore_cursor()
                 }
             }
             return true

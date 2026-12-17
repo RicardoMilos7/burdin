@@ -42,6 +42,32 @@ expansion. Deliver success or failure as a typed message with the branch ID.
 Avoid doing the fetch in the view: a loading placeholder should not block
 scrolling, and asking for the same branch twice should not start two tasks.
 
+## Refresh a sorted table from a background effect
+
+Use `replace_row` when a reply updates a record that is already in the
+table. The key and source index stay the same. A change to the sort column
+moves only that record, preserving the order of equal values. The update
+does not pull the viewport back to the selected row.
+
+```carrot
+use radish.{DataTable, TableColumn, TableRow}
+
+fn main() {
+    let columns = List<TableColumn>.from([TableColumn.new("Crate", 160.0)])
+    let mut table = DataTable.new(columns, 120.0)
+    assert(table.push(TableRow.new("red", ["Chard"])))
+    assert(table.push(TableRow.new("gold", ["Squash"])))
+    assert(table.sort(0, false))
+    assert(table.replace_row(TableRow.new("gold", ["Broccoli"])))
+    assert_eq(table.row(0).unwrap().key.as_str(), "gold")
+}
+```
+
+If the person is editing that record, the draft stays open. Cancelling
+reveals the new value. Committing updates the one edited cell and keeps
+the other refreshed cells. The app still decides how to resolve conflicts
+between local edits and a server version.
+
 ## Reorder by key
 
 In the harvest queue, drag a crate to the red line or select it with the
