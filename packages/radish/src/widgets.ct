@@ -1,6 +1,6 @@
 //! Compound widgets remain plain typed view values. Selection, open state and
 //! split ratios are application data, not a second hidden model.
-priv use tree.{Align, Element, Kind, Rect, button, column, radio, text}
+priv use tree.{Align, Element, Kind, Rect, Semantic, button, column, radio, text}
 
 /// Map an image to its layout box. The renderer clips oversize images to the box.
 enum Fit : Copy, Clone, Eq, Debug {
@@ -177,6 +177,24 @@ fn tabs<M, const N: usize>(selected: usize, pages: [Tab<M>; N]): Element<M> {
         index += 1
     }
     column([header, body.grow()]).align_children(Align.Stretch)
+}
+
+/// A model-owned disclosure. Opening or closing sends `toggle`; the
+/// caller applies the change. Build the body only when it is expanded.
+/// Give sections with equal labels distinct keys in the enclosing view.
+fn disclosure<M, F: FnOnce(): Element<M>>(label: str, expanded: bool, toggle: M, body: F): Element<M> {
+    let mark = if expanded { "-" } else { "+" }
+    let header = button("{mark} {label}")
+        .on_press(toggle)
+        .key("disclosure-header")
+        .named(label)
+        .semantic(Semantic.Disclosure(expanded))
+    let section = Element<M>.new(Kind.Column).key(label).align_children(Align.Stretch).spacing(6.0).child(header)
+    if expanded {
+        section.child(body())
+    } else {
+        section
+    }
 }
 
 /// A horizontal resizable split. Attach on_change to feed the normalized

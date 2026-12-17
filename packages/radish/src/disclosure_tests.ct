@@ -1,0 +1,60 @@
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use retained.Tree
+priv use tree.{Element, button, column}
+priv use widgets.disclosure
+
+priv fn advanced(open: bool): Element<i32> {
+    disclosure("Advanced", open, 1, || button("Reset").on_press(2))
+}
+
+test "disclosure hides lazy content, keeps its header and shares all activation paths" {
+    let mut scene = Tree<i32>.new(240.0, 160.0)
+    let hidden: FnOnce(): Element<i32> = || panic("collapsed body was built")
+    scene.rebuild(disclosure("Advanced", false, 1, hidden))
+    assert_eq(scene.nodes.len(), 2)?
+    let header = scene.nodes[1].id
+    let before = accessibility(&scene)
+    let control = before.get(header).unwrap()
+    assert_eq(control.name.as_str(), "Advanced")?
+    assert_eq(control.role, Role.Button)?
+    assert_eq(control.expanded, Option.Some(false))?
+    assert(control.can_activate && control.can_focus)?
+    assert_eq(access_action(&mut scene, header, AccessAction.Collapse), Option.None)?
+    assert_eq(access_action(&mut scene, header, AccessAction.Expand), Option.Some(1))?
+    assert(scene.focus(header))?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(1))?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Space, Modifiers.none())), Option.Some(1))?
+
+    scene.rebuild(advanced(true))
+    assert_eq(scene.nodes[1].id, header)?
+    assert_eq(scene.focus_id, header)?
+    let after = accessibility(&scene)
+    assert_eq(after.get(header).unwrap().expanded, Option.Some(true))?
+    let reset = scene.nodes[2].id
+    assert_eq(after.get(reset).unwrap().name.as_str(), "Reset")?
+    let box = scene.nodes[1].bounds
+    let _ = scene.dispatch(Input.Down(box.x + 2.0, box.y + 2.0))
+    assert_eq(scene.dispatch(Input.Up(box.x + 2.0, box.y + 2.0)), Option.Some(1))?
+    assert_eq(access_action(&mut scene, header, AccessAction.Expand), Option.None)?
+    assert_eq(access_action(&mut scene, header, AccessAction.Collapse), Option.Some(1))?
+    scene.rebuild(advanced(false))
+    assert(accessibility(&scene).get(reset).is_none())?
+    assert_eq(access_action(&mut scene, reset, AccessAction.Activate), Option.None)?
+    assert_eq(scene.focus_id, header)?
+}
+
+test "disclosure sections with the same caption retain separate identities" {
+    let mut scene = Tree<i32>.new(240.0, 160.0)
+    scene.rebuild(column([advanced(false).key("first"), advanced(true).key("second").disabled()]))
+    let first = scene.nodes[2].id
+    let second = scene.nodes[4].id
+    assert(first != second)?
+    let snapshot = accessibility(&scene)
+    assert_eq(snapshot.get(first).unwrap().expanded, Option.Some(false))?
+    assert(!snapshot.get(second).unwrap().can_activate)?
+    assert_eq(access_action(&mut scene, second, AccessAction.Collapse), Option.None)?
+    scene.rebuild(column([advanced(false).key("second"), advanced(false).key("first")]))
+    assert_eq(scene.nodes[2].id, second)?
+    assert_eq(scene.nodes[4].id, first)?
+}

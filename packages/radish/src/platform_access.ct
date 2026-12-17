@@ -259,6 +259,10 @@ Element<M> {
                     expanded = Option.Some(open)
                     Role.ComboBox
                 }
+                Semantic.Disclosure(open) => {
+                    expanded = Option.Some(open)
+                    Role.Button
+                }
             }
         }
         Projection { role, number, minimum, maximum, step, selected, expanded, level }
@@ -453,6 +457,12 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
                 }
                 Semantic.ComboBox(current) => {
                     if open == current || tree.nodes[index].element.message.is_none() {
+                        return Option.None
+                    }
+                    tree.activate(id)
+                }
+                Semantic.Disclosure(current) => {
+                    if kind != Kind.Button || open == current {
                         return Option.None
                     }
                     tree.activate(id)

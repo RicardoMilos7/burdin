@@ -5,8 +5,8 @@ use calendar.{CalendarDay, DateChange, DateEvent, DatePicker, DatePickerError}
 use calendar_labels.CalendarLabels
 use close_guard.{CloseEvent, CloseGuard, ClosePhase, CloseTicket}
 use close_prompt.ClosePrompt
-use data_combo.Choice as ComboChoice
 use data_combo.{ComboBox, ComboEvent}
+use data_combo.Choice as ComboChoice
 use data_list.{RowWindow, VirtualList}
 use data_table.{DataTable, TableColumn, TableEvent, TableRow}
 use data_tree.{TreeEntry, TreeEvent, TreeView}
@@ -46,8 +46,8 @@ use platform_access.{
 }
 use platform_bridge.{AccessStatus, accessibility_status, update_accessibility}
 use platform_commands.{AppCommand, CommandError, CommandEvent, CommandPalette}
-use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal}
 use platform_events.{DesktopAction, DesktopEvent, DesktopSignal, DialogResult, WindowInput, next_event, next_signal}
+use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal}
 use platform_system.{
     FileDialog,
     MessageKind,
@@ -66,7 +66,7 @@ use platform_system.{
 use platform_windows.{WindowApp, WindowSet}
 use popover.{Popover, PopoverDismiss, Side, popover}
 use render.Renderer
-use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, picture, custom}
+use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, picture}
 use render_cpu.{RendererStats, Software}
 use render_effects.{ShadowCache, blurred}
 use render_gpu.GpuPainter
@@ -103,5 +103,19 @@ use tree.{
     toggle,
     wrap,
 }
-
-use widgets.{Choice, Fit, Span, Tab, choice, context_menu, dialog, menu, radio_group, rich_text, split, tab, tabs}
+use widgets.{
+    Choice,
+    Fit,
+    Span,
+    Tab,
+    choice,
+    context_menu,
+    dialog,
+    disclosure,
+    menu,
+    radio_group,
+    rich_text,
+    split,
+    tab,
+    tabs,
+}

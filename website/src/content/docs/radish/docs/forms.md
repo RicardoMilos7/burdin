@@ -79,6 +79,39 @@ Pass a PNG path after `--` to capture the actual calendar without opening a
 window. The [calendar in the Radish gallery](../../#dui-screens-title) was
 captured this way.
 
+## Reveal advanced settings
+
+Use a disclosure when an optional section belongs in the same form. The
+model owns whether it is open. A closed disclosure does not build its body
+or include it in the focus order and accessibility tree. Keep drafts in your
+model if they should survive closing the section.
+
+```carrot
+use radish.{Element, Tree, column, disclosure, text}
+
+enum Msg : Copy, Clone {
+    ToggleNetwork,
+    ToggleStorage,
+}
+
+fn preferences(network: bool, storage: bool): Element<Msg> {
+    column([
+        disclosure("Network", network, Msg.ToggleNetwork, || text<Msg>("Proxy settings")).key("network"),
+        disclosure("Storage", storage, Msg.ToggleStorage, || text<Msg>("Cache settings")).key("storage"),
+    ]).spacing(8.0)
+}
+
+fn main() {
+    let mut view = Tree<Msg>.new(300.0, 180.0)
+    assert(view.try_rebuild(preferences(false, true)))
+}
+```
+
+Handle each toggle in your update function. To make an accordion, store one
+active section instead of a separate boolean per section. Keep keys stable
+across updates. Enter, Space and clicking the header send the same message.
+Assistive technologies can read the expanded state and request a change.
+
 ## Test the behavior that matters
 
 With a [headless driver](../testing/#drive-a-real-radish-model), submit an invalid

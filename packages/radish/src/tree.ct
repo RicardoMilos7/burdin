@@ -10,8 +10,8 @@ priv use render_style.Style
 priv use widgets.{Fit, Span}
 
 /// Optional semantic role overrides for compound controls. Selection is expressed
-/// by the first bool; TreeItem also carries optional expansion state and level, while
-/// ComboBox carries expansion alone. Automatic uses the element's own Kind.
+/// by the first bool; TreeItem also carries optional expansion state and level.
+/// ComboBox and Disclosure carry expansion alone. Automatic uses the element's own Kind.
 enum Semantic : Copy, Clone, Eq, Debug {
     Automatic,
     ListItem(bool),
@@ -22,6 +22,7 @@ enum Semantic : Copy, Clone, Eq, Debug {
     TreeItem(bool, Option<bool>, usize),
     ComboOption(bool),
     ComboBox(bool),
+    Disclosure(bool),
     /// The current numeric value, inclusive minimum and maximum, and step.
     SpinButton(i64, i64, i64, i64),
     MenuBar,

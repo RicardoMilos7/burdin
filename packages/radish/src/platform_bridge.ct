@@ -116,7 +116,8 @@ priv fn properties(node: &AccessNode): u32 {
         if open {
             flags = flags | 4096
         }
-        if (node.role == Role.TreeItem && node.can_focus) || (node.role == Role.ComboBox && node.can_activate) {
+        if (node.role == Role.TreeItem && node.can_focus)
+            || ((node.role == Role.ComboBox || node.role == Role.Button) && node.can_activate) {
             flags = flags | 8192
         }
     }
