@@ -1,0 +1,279 @@
+// Save window placement on request. Nothing is written at startup or on close.
+use std.io.IoError
+use std.path.Path
+use std.rw.Write
+use std.target.{Os, os}
+
+use tempfile.TempFile
+
+use radish.{
+    Align,
+    Desktop,
+    Effect,
+    Element,
+    Style,
+    WindowApp,
+    WindowSet,
+    WindowState,
+    button,
+    column,
+    preferences_dir,
+    text,
+}
+
+const APP_ID: str = "org.example.radish-placement"
+const MAIN: usize = 1
+const PLACEMENT: str = "window-state.txt"
+const TITLE: str = "Radish · Workspace settings"
+
+enum PlacementError {
+    Unsupported,
+    File(IoError),
+}
+
+fn stage_placement(directory: str, state: WindowState): Result<TempFile, IoError> {
+    if !Path.new(directory).is_absolute() {
+        return Result.Err(IoError.InvalidInput)
+    }
+    fs.create_dir_all(directory)?
+    let mut file = TempFile.new_in(directory)?
+    let encoded = state.encode()
+    file.write_all(encoded.as_bytes())?
+    file.sync_all()?
+    Result.Ok(file)
+}
+
+fn replace_placement(directory: str, state: WindowState): Result<(), IoError> {
+    let mut file = stage_placement(directory, state)?
+    let target = Path.new(directory).join(PLACEMENT)
+    file.persist(target.as_str())
+}
+
+fn save_placement(directory: str, state: WindowState): Result<(), PlacementError> {
+    // Until the replacement backend is verified on Windows, don't use the
+    // narrow-path rename there and don't fall back to truncating the old file.
+    if os == Os.Windows {
+        return Result.Err(PlacementError.Unsupported)
+    }
+    replace_placement(directory, state).map_err(PlacementError.File)
+}
+
+fn load_placement(directory: str): Option<WindowState> {
+    if os == Os.Windows || directory.is_empty() {
+        return Option.None
+    }
+    let file = Path.new(directory).join(PLACEMENT)
+    WindowState.load(file.as_str())
+}
+
+enum Msg : Clone {
+    Remember,
+    Captured(WindowState),
+    Saved(String),
+}
+
+enum Phase : Copy, Eq {
+    Ready,
+    Capture,
+    Writing,
+}
+
+struct Workspace {
+    directory: String,
+    phase: Phase,
+    status: String,
+}
+
+fn caption(value: str, size: f64, ink: u32): Element<Msg> {
+    let mut style = Style.new().foreground(ink)
+    style.font_size = size
+    text<Msg>(value).styled(style)
+}
+
+Workspace : WindowApp<Msg> {
+    fn view(&self, key: usize): Element<Msg> {
+        let mut action = Style.new().background(0xad1a41ff).foreground(0xffffffff).rounded(8.0)
+        action.hover = Option.Some(0x951538ff)
+        action.active = Option.Some(0x72102aff)
+        column([
+            caption("RADISH / DESKTOP", 14.0, 0xad1a41ff),
+            caption("Workspace settings", 30.0, 0x32232bff),
+            caption("Keep the size and position of this window.", 16.0, 0x66515eff),
+            button("Remember window")
+                .on_press(Msg.Remember)
+                .key("remember")
+                .width(216.0)
+                .height(44.0)
+                .styled(action)
+                .disabled(self.phase != Phase.Ready || self.directory.is_empty()),
+            caption(self.status.as_str(), 16.0, 0x66515eff).key("status").live_region(),
+        ]).padding(32.0).spacing(15.0).align_children(Align.Start).styled(Style.new().background(0xf9f2f4ff))
+    }
+
+    fn update_effect(&mut self, key: usize, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Remember => {
+                if self.phase == Phase.Ready && !self.directory.is_empty() {
+                    self.phase = Phase.Capture
+                }
+            }
+            Msg.Captured(state) => {
+                if self.phase == Phase.Capture {
+                    self.phase = Phase.Writing
+                    self.status = String.from("Saving placement…")
+                    let directory = self.directory.clone()
+                    // Serialize saves: suppressing an old reply alone would
+                    // not prevent the old worker from overwriting the file.
+                    return Effect<Msg>.perform(|| {
+                        let status = match save_placement(directory.as_str(), state) {
+                            Result.Ok(_) => String.from("Saved. Reopen the app to restore this placement."),
+                            Result.Err(PlacementError.Unsupported) => String.from(
+                                "Safe replacement is not available on Windows in this example.",
+                            ),
+                            Result.Err(PlacementError.File(reason)) => format("Could not save placement: {reason}"),
+                        }
+                        Msg.Saved(status)
+                    })
+                }
+            }
+            Msg.Saved(status) => {
+                self.phase = Phase.Ready
+                self.status = status
+            }
+        }
+        Effect<Msg>.none()
+    }
+}
+
+fn main(): Result<()> {
+    let mut workspace = Workspace { directory: String.new(), phase: Phase.Ready, status: String.new() }
+    match preferences_dir(APP_ID) {
+        Result.Ok(directory) => { workspace.directory = directory.as_str().to_string() }
+        Result.Err(reason) => { workspace.status = format("Settings unavailable: {reason}") }
+    }
+    let host = match load_placement(workspace.directory.as_str()) {
+        Option.Some(saved) => Desktop.restore(TITLE, saved)?,
+        Option.None => Desktop.open(TITLE, 660, 330)?,
+    }
+    let mut windows = WindowSet<Workspace, Msg>.new(workspace)
+    windows.attach(MAIN, host)?
+    while windows.step()? {
+        if windows.model.phase == Phase.Capture {
+            // The shell reads the host. The background task receives only
+            // owned data, never the desktop handle or an application borrow.
+            let state = windows.desktop(MAIN).unwrap().metrics()?.state
+            windows.send(MAIN, Msg.Captured(state))
+        }
+    }
+    Result.Ok(())
+}
+
+priv use std.env
+priv use std.task
+priv use std.time.Instant
+
+priv use tempfile.TempDir
+
+priv use radish.{Input, Key, Modifiers}
+
+fn first_placement(): WindowState {
+    WindowState { x: -115, y: 42, width: 660, height: 330, maximized: false }
+}
+
+fn next_placement(): WindowState {
+    WindowState { x: 10, y: 12, width: 840, height: 500, maximized: true }
+}
+
+test "settings save and load the same window placement from a different working directory" {
+    let root = TempDir.new().unwrap()
+    let folder = root.join("preferences")
+    if os == Os.Windows {
+        let rejected = match save_placement(folder.as_str(), first_placement()) {
+            Result.Err(PlacementError.Unsupported) => true,
+            _ => false,
+        }
+        assert(rejected)?
+        assert(!fs.exists(folder.as_str()))?
+    } else {
+        assert(save_placement("settings-in-cwd", first_placement()).is_err())?
+        assert(!fs.exists("settings-in-cwd"))?
+        let directory = root.join("Préférences")
+        let elsewhere = root.join("unrelated")
+        fs.create_dir(elsewhere.as_str()).unwrap()
+        assert(load_placement(directory.as_str()).is_none())?
+        assert(!fs.exists(directory.as_str()))?
+        assert(save_placement(directory.as_str(), first_placement()).is_ok())?
+        let cwd = env.current_dir().unwrap()
+        env.set_current_dir(elsewhere.as_str()).unwrap()
+        let old = load_placement(directory.as_str())
+        let saved = save_placement(directory.as_str(), next_placement()).is_ok()
+        let new = load_placement(directory.as_str())
+        env.set_current_dir(cwd.as_str()).unwrap()
+        assert_eq(old, Option.Some(first_placement()))?
+        assert(saved)?
+        assert_eq(new, Option.Some(next_placement()))?
+        assert(fs.read_dir(elsewhere.as_str()).unwrap().is_empty())?
+        assert_eq(fs.read_dir(directory.as_str()).unwrap().len(), 1)?
+        let target = Path.new(directory.as_str()).join(PLACEMENT)
+        fs.write(target.as_str(), "broken v2 state".as_bytes()).unwrap()
+        assert(load_placement(directory.as_str()).is_none())?
+    }
+}
+
+test "settings retain the previous file if staged replacement is interrupted or fails" {
+    if os != Os.Windows {
+        let root = TempDir.new().unwrap()
+        let target = root.join(PLACEMENT)
+        assert(save_placement(root.path(), first_placement()).is_ok())?
+        let draft = stage_placement(root.path(), next_placement()).unwrap()
+        assert_eq(load_placement(root.path()), Option.Some(first_placement()))?
+        drop(draft)
+        assert_eq(fs.read_dir(root.path()).unwrap().len(), 1)?
+        let mut broken = stage_placement(root.path(), next_placement()).unwrap()
+        // Inject a real rename failure without depending on privileges or a
+        // system setting: the temporary pathname vanishes before commit.
+        fs.remove_file(broken.path()).unwrap()
+        assert(broken.persist(target.as_str()).is_err())?
+        assert_eq(load_placement(root.path()), Option.Some(first_placement()))?
+        let old = first_placement().encode()
+        assert_eq(io.read_to_string(target.as_str()).unwrap(), old)?
+        assert_eq(fs.read_dir(root.path()).unwrap().len(), 1)?
+        let blocked = root.join("blocked")
+        let wrong_kind = Path.new(blocked.as_str()).join(PLACEMENT)
+        fs.create_dir_all(wrong_kind.as_str()).unwrap()
+        assert(save_placement(blocked.as_str(), next_placement()).is_err())?
+        assert_eq(fs.read_dir(blocked.as_str()).unwrap().len(), 1)?
+        assert(fs.metadata(wrong_kind.as_str()).unwrap().is_dir())?
+    }
+}
+
+test "settings button uses the same async update path without opening a window" {
+    let root = TempDir.new().unwrap()
+    let directory = root.join("settings")
+    let mut app = WindowSet<Workspace, Msg>.new(Workspace {
+        directory: directory.clone(),
+        phase: Phase.Ready,
+        status: String.new(),
+    })
+    assert(app.mount(MAIN, 660, 330))?
+    app.frame().unwrap()
+    let _ = app.dispatch(MAIN, Input.KeyDown(Key.Tab, Modifiers.none())).unwrap()
+    let _ = app.dispatch(MAIN, Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert(app.model.phase == Phase.Capture)?
+    app.send(MAIN, Msg.Captured(first_placement()))
+    assert(app.model.phase == Phase.Writing)?
+    app.send(MAIN, Msg.Captured(next_placement()))
+    let start = Instant.now()
+    while app.model.phase != Phase.Ready && start.elapsed().as_millis() < 5000 {
+        task.yield()
+        app.frame().unwrap()
+    }
+    assert(app.model.phase == Phase.Ready)?
+    if os == Os.Windows {
+        assert(app.model.status.as_str().contains("not available on Windows"))?
+        assert(!fs.exists(directory.as_str()))?
+    } else {
+        assert(app.model.status.as_str().starts_with("Saved."))?
+        assert_eq(load_placement(directory.as_str()), Option.Some(first_placement()))?
+    }
+}

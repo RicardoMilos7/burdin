@@ -249,3 +249,63 @@ carrot run packages/radish/examples/unsaved_note.ct
 
 Edit the example note and request close to exercise Save, Discard, and Cancel.
 The headless tests use their own temporary files.
+
+## Remember window placement between launches
+
+A desktop launcher, installed app, or test may start from any working
+directory. Use `radish.preferences_dir` rather than keeping settings next to
+the executable. Choose a stable, lower-case application ID, such as
+`org.example.notes`. Change the file's format version when needed, not the
+application ID.
+
+| Target | Where preferences go |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/org.example.notes` when the root is absolute, otherwise `$HOME/.config/org.example.notes` |
+| macOS | `$HOME/Library/Application Support/org.example.notes` |
+| Windows | `%APPDATA%\org.example.notes` (roaming AppData) |
+
+Resolving the path neither creates a directory nor checks permissions.
+Missing or unusable roots return an error. Don't fall back to the working
+directory or mix preferences with installed resources.
+
+```carrot
+use radish.preferences_dir
+
+fn main() {
+    if let Result.Ok(dir) = preferences_dir("org.example.notes") {
+        let settings = dir.join("window-state.txt")
+        assert(settings.is_absolute())
+    }
+}
+```
+
+Run the workspace settings example from the repository root:
+
+```shell
+carrot run packages/radish/examples/preferences.ct
+carrot test packages/radish/examples/preferences.ct
+```
+
+Move or resize the window, click **Remember window**, and wait for
+**Saved**. Reopen to restore the placement. If its file is missing or
+invalid, the example opens the default window. When a saved monitor is
+unavailable, `Desktop.restore` leaves positioning to the window manager.
+Nothing is written just because the app opened or closed. The tests work
+without a display and write only inside temporary directories.
+
+For your own settings, snapshot the model or read window metrics in the
+shell. Give an `Effect.perform` worker owned data, not a window handle or
+a model borrow. In that worker, create the directory, write the whole
+value into a `TempFile.new_in` next to its destination, call `sync_all`,
+and then call `persist`. Handle any error before reporting that saving
+finished. Use one save at a time: canceling delivery of a reply does not
+interrupt a worker already writing.
+
+A supported same-directory replacement leaves readers with the old or
+the complete new file. Syncing the file does not promise that the new
+directory entry survives sudden power loss. This example enables
+replacement on Linux and macOS. On Windows it reports the operation as
+unsupported and leaves the previous file alone; the path helper itself
+supports Windows. Verify the actual replacement behavior on your
+target filesystem before relying on it. Don't store credentials in
+this preferences file.
