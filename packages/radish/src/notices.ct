@@ -255,6 +255,15 @@ priv fn level_label(level: NoticeLevel): str {
 NoticeQueue<A> {
     /// Build a non-modal notice stack. Mount it last in an overlay of your
     /// choice. Its controls follow ordinary focus and modal routing rules.
+    /// Allow room for another line when the controls do not fit beside the message.
+    ///
+    /// ```
+    /// # use radish.{Notice, NoticeEvent, NoticeQueue, Theme}
+    /// let mut notices = NoticeQueue<i32>.new()
+    /// let _ = notices.enqueue(0, Notice<i32>.new("Removed").with_action("Undo", 1))
+    /// let view = notices.view<NoticeEvent>(Theme.light(), |event| event)
+    /// assert_eq(view.children.len(), 1)
+    /// ```
     fn view<M>(&self, theme: Theme, map: Fn(NoticeEvent): M): Element<M> {
         let mut cards = List<Element<M>>.with_capacity(self.len())
         for entry in self.entries {
@@ -269,7 +278,7 @@ NoticeQueue<A> {
             rows.push(button("Dismiss").on_press(map(NoticeEvent.Dismiss(id))).key("dismiss"))
             cards.push(
                 Element<M>
-                    .group(Kind.Row, rows)
+                    .group(Kind.Wrap, rows)
                     .key(key.as_str())
                     .spacing(8.0)
                     .padding(10.0)

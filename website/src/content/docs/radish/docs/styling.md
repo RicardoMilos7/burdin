@@ -233,7 +233,12 @@ fn main() {
 
 Mount `notices.view(theme, map).key("notices")` above your application content
 and below any modal. It won't take focus on arrival. Use the same theme as
-the window for consistent contrast. Notices without a lifetime remain
+the window for consistent contrast. Let the stack choose its height: Undo
+and Dismiss move to a new line when they won't fit beside the message.
+Keep the message short. If the text is clipped, screen readers still get
+the full message.
+
+Notices without a lifetime remain
 visible until dismissed, replaced, or evicted on overflow. When using
 `.expire_after(ms)`, call `protect_view(&tree, "notices")` on pointer/focus
 changes to pause a notice the user is reading or using. Schedule the next
