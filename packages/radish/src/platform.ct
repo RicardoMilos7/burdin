@@ -90,7 +90,18 @@ WindowState {
 
     /// Missing, unreadable and invalid preferences all use the caller's defaults.
     fn load(path: str): Option<WindowState> {
-        if let Result.Ok(bytes) = fs.read(path) {
+        if let Result.Ok(mut file) = fs.File.open(path) {
+            // Read at most one byte past the format limit, including on
+            // short reads. An unrelated large file must not be loaded.
+            let mut bytes = List<u8>.with_capacity(81)
+            while bytes.len() <= 80 {
+                let remaining = 81 - bytes.len()
+                match file.read(&mut bytes, remaining) {
+                    Result.Ok(0) => break,
+                    Result.Ok(_) => (),
+                    Result.Err(_) => return Option.None,
+                }
+            }
             if let Result.Ok(value) = str.from_utf8(bytes.as_slice()) {
                 return WindowState.parse(value)
             }
@@ -258,4 +269,22 @@ test "desktop placement preserves negative coordinates and rejects malformed sta
 test "desktop invalid requests need no SDL installation" {
     assert(Desktop.open("bad\0title").is_err())?
     assert(Desktop.open("bad size", 0, 100).is_err())?
+}
+
+test "desktop placement file loading is bounded and rejects bad bytes" {
+    let path = "placement.txt"
+    assert(WindowState.load(path).is_none())?
+    let saved = WindowState { x: 8, y: -4, width: 640, height: 480, maximized: true }
+    saved.save(path).unwrap()
+    assert_eq(WindowState.load(path), Option.Some(saved))?
+    let mut bytes = List<u8>.new()
+    bytes.push(255)
+    fs.write(path, bytes.as_slice()).unwrap()
+    assert(WindowState.load(path).is_none())?
+    bytes.clear()
+    for _ in 0..4096 {
+        bytes.push(48)
+    }
+    fs.write(path, bytes.as_slice()).unwrap()
+    assert(WindowState.load(path).is_none())?
 }

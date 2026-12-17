@@ -82,6 +82,8 @@ typedef struct Host {
     struct Host *parent;
     size_t children;
     bool retired;
+    SRect placement;
+    bool maximized;
     Mail *first, *last;
     Access *access;
     bool reading;
@@ -138,6 +140,8 @@ uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal
         h->parent = parent;
         ++parent->children;
     }
+    h->placement = (SRect){0, 0, width, height};
+    sdl.GetWindowPosition(h->window, &h->placement.x, &h->placement.y);
     return h->id;
 failed:
     sdl_error();
@@ -218,19 +222,30 @@ int carrot_ui_metrics(uint32_t id, double *out) {
     Host *h = lookup(id);
     if (!h) return 0;
     Window *w = h->window;
-    int x = 0, y = 0, pw, ph, ww, wh;
+    int pw, ph, ww, wh;
     if (!sdl.GetWindowSizeInPixels(w, &pw, &ph) || !sdl.GetWindowSize(w, &ww, &wh))
         return sdl_error();
-    sdl.GetWindowPosition(w, &x, &y);
+    // The framebuffer reflects the live window, but restored placement is
+    // the last normal rectangle. Otherwise unmaximizing a restored window
+    // incorrectly leaves a border-sized copy of the full desktop.
+    uint64_t flags = sdl.GetWindowFlags(w);
+    if (!(flags & (UI_MINIMIZED | UI_FULLSCREEN))) {
+        h->maximized = !!(flags & UI_MAXIMIZED);
+        if (!h->maximized && ww > 0 && wh > 0) {
+            sdl.GetWindowPosition(w, &h->placement.x, &h->placement.y);
+            h->placement.w = ww;
+            h->placement.h = wh;
+        }
+    }
     float scale = sdl.GetWindowDisplayScale(w);
     out[0] = pw;
     out[1] = ph;
     out[2] = scale > 0 ? scale : 1;
-    out[3] = x;
-    out[4] = y;
-    out[5] = ww;
-    out[6] = wh;
-    out[7] = !!(sdl.GetWindowFlags(w) & UI_MAXIMIZED);
+    out[3] = h->placement.x;
+    out[4] = h->placement.y;
+    out[5] = h->placement.w;
+    out[6] = h->placement.h;
+    out[7] = h->maximized;
     return 1;
 }
 
@@ -240,12 +255,16 @@ int carrot_ui_restore(uint32_t id, int x, int y, int maximized) {
     // A monitor saved last session may no longer be present. Keep the
     // compositor's placement in that case, not an unreachable title bar.
     SRect title = {x, y, 32, 24}, bounds;
-    uint32_t display = sdl.GetDisplayForRect(&title);
+    bool safe = x >= INT_MIN / 2 && x <= INT_MAX / 2 && y >= INT_MIN / 2 && y <= INT_MAX / 2;
+    uint32_t display = safe ? sdl.GetDisplayForRect(&title) : 0;
     if (display && sdl.GetDisplayUsableBounds(display, &bounds) &&
         x >= bounds.x && y >= bounds.y &&
         (int64_t)x + 32 <= (int64_t)bounds.x + bounds.w &&
-        (int64_t)y + 24 <= (int64_t)bounds.y + bounds.h)
-        sdl.SetWindowPosition(h->window, x, y);
+        (int64_t)y + 24 <= (int64_t)bounds.y + bounds.h &&
+        sdl.SetWindowPosition(h->window, x, y)) {
+        h->placement.x = x;
+        h->placement.y = y;
+    }
     if (maximized && !sdl.MaximizeWindow(h->window)) return sdl_error();
     return 1;
 }
@@ -261,8 +280,16 @@ int carrot_ui_edit(uint32_t id, int enabled, double x, double y, double w, doubl
     Window *window = host->window;
     if (enabled) {
         float density = sdl.GetWindowPixelDensity(window);
-        double ratio = density > 0 ? sdl.GetWindowDisplayScale(window) / density : 1;
-        SRect rect = {(int)(x * ratio), (int)(y * ratio), (int)(w * ratio), (int)(h * ratio)};
+        double scale = sdl.GetWindowDisplayScale(window);
+        double ratio = density > 0 && scale > 0 ? scale / density : 1;
+        x *= ratio; y *= ratio; w *= ratio; h *= ratio;
+        // Test the scaled values before converting to int (NaN, infinity
+        // and out-of-range values are undefined conversions in C). Leave
+        // room to compute the bottom and right edges in backend arithmetic.
+        if (!(x >= INT_MIN / 2 && x <= INT_MAX / 2 && y >= INT_MIN / 2 && y <= INT_MAX / 2 &&
+              w >= 0 && w <= INT_MAX / 2 && h >= 0 && h <= INT_MAX / 2))
+            return fail("Invalid text input rectangle");
+        SRect rect = {(int)x, (int)y, w < 1 ? 1 : (int)w, h < 1 ? 1 : (int)h};
         sdl.SetTextInputArea(window, &rect, 0);
     }
     if (host->editing == !!enabled) return 1;

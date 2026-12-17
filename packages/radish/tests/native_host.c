@@ -2,6 +2,7 @@
 // Add -DCARROT_CHECK_SDL_ABI -I/path/to/SDL/include to verify event layouts
 // and exercise injected SDL events through exactly the production loader.
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include "../native/carrot_ui.c"
 #ifdef CARROT_CHECK_SDL_ABI
@@ -30,6 +31,9 @@ MATCH(drop.y, drop.y);
 MATCH(drop.data, drop.data);
 _Static_assert(sizeof(HostEvent) == sizeof(SDL_Event), "SDL_Event size");
 _Static_assert(UI_RGBA32 == (int)SDL_PIXELFORMAT_RGBA32, "RGBA32");
+_Static_assert(UI_MAXIMIZED == SDL_WINDOW_MAXIMIZED, "maximized");
+_Static_assert(UI_MINIMIZED == SDL_WINDOW_MINIMIZED, "minimized");
+_Static_assert(UI_FULLSCREEN == SDL_WINDOW_FULLSCREEN, "fullscreen");
 _Static_assert(UI_SCALE == (int)SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, "scale");
 _Static_assert(UI_KEYDOWN == (int)SDL_EVENT_KEY_DOWN, "key");
 _Static_assert(UI_SCROLL == (int)SDL_EVENT_MOUSE_WHEEL, "wheel");
@@ -194,6 +198,33 @@ static void test_modal_lifetime(void) {
     sdl = saved;
 }
 
+static uint64_t fake_flags;
+static uint64_t test_flags(Window *window) { (void)window; return fake_flags; }
+static bool test_size(Window *window, int *w, int *h) {
+    (void)window;
+    *w = 1600;
+    *h = 900;
+    return true;
+}
+
+static void test_placement(uint32_t id) {
+    double m[8];
+    Sdl saved = sdl;
+    assert(carrot_ui_metrics(id, m) && m[5] == 64 && m[6] == 40);
+    sdl.GetWindowFlags = test_flags;
+    sdl.GetWindowSize = test_size;
+    sdl.GetWindowSizeInPixels = test_size;
+    fake_flags = UI_MAXIMIZED;
+    assert(carrot_ui_metrics(id, m) && m[0] == 1600 && m[1] == 900);
+    assert(m[5] == 64 && m[6] == 40 && m[7] == 1);
+    fake_flags = UI_MINIMIZED;
+    assert(carrot_ui_metrics(id, m) && m[5] == 64 && m[6] == 40 && m[7] == 1);
+    fake_flags = 0;
+    assert(carrot_ui_metrics(id, m) && m[5] == 1600 && m[6] == 900 && m[7] == 0);
+    sdl = saved;
+    assert(carrot_ui_metrics(id, m) && m[5] == 64 && m[6] == 40);
+}
+
 int main(void) {
     assert(!carrot_ui_open("invalid", 0, 40, 0));
     assert(!carrot_ui_open("orphaned modal", 20, 40, 123));
@@ -209,9 +240,16 @@ int main(void) {
     assert(!carrot_ui_present(first, 64, 40, rgba, sizeof(rgba) - 1));
     assert(!carrot_ui_present(first, 40, 64, rgba, sizeof(rgba)));
     assert(carrot_ui_present(first, 64, 40, rgba, sizeof(rgba)));
+    assert(!carrot_ui_edit(first, 1, NAN, 0, 10, 10));
+    assert(!carrot_ui_edit(first, 1, 0, INFINITY, 10, 10));
+    assert(!carrot_ui_edit(first, 1, 0, 0, -1, 10));
+    assert(!carrot_ui_edit(first, 1, 0, 0, 10, 1e30));
+    assert(carrot_ui_edit(first, 1, -3.2, 0.1, 0.2, 5));
     assert(carrot_ui_edit(first, 1, 0, 0, 10, 10));
     assert(carrot_ui_edit(first, 0, 0, 0, 0, 0));
     assert(carrot_ui_restore(second, -20000, 50, 0));
+    assert(carrot_ui_restore(second, INT_MAX, INT_MIN, 0));
+    test_placement(first);
 #ifdef CARROT_CHECK_SDL_ABI
     test_events(first);
 #endif
