@@ -627,3 +627,41 @@ fn parallel_library_and_program_builds_match_single_job() {
         assert_eq!(par_bytes, seq_bytes, "library cache file `{name}` differs between -j 4 and -j 1");
     }
 }
+
+/// Only a loaded official package gets its compiler-supplied object. An ordinary dependency called `gpu` cannot
+/// opt into it by name. Even a relocated official directory supplies no native code: the invalid C here must
+/// never be compiled by the installed driver.
+#[test]
+fn native_objects_belong_to_resolved_official_packages() {
+    let dir = TempDir::new("official-native");
+    let manifest = "[package]\nname = \"gpu\"\nversion = \"0.1.0\"\nedition = \"2027\"\n";
+    for root in ["official", "other"] {
+        dir.write(&format!("{root}/gpu/carrot.toml"), manifest);
+        dir.write(&format!("{root}/gpu/src/gpu.ct"), "fn answer(): i32 {\n    42\n}\n");
+        dir.write(&format!("{root}/gpu/native/carrot_gpu.c"), "#error not part of this compiler\n");
+    }
+    let app = "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2027\"\n[lib]\nkind = \"static\"\n";
+    dir.write("probe/src/lib.ct", "use gpu\n\nextern \"C\" fn probe(): i32 {\n    gpu.answer()\n}\n");
+    let archive = dir.0.join(if cfg!(windows) { "probe.lib" } else { "probe.a" });
+    for official in [true, false] {
+        let dep = if official { "" } else { "[dependencies]\ngpu = { path = \"../other/gpu\" }\n" };
+        dir.write("probe/carrot.toml", &format!("{app}{dep}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_carrot"))
+            .args(["build", "probe", "-o"])
+            .arg(&archive)
+            .current_dir(&dir.0)
+            .env("CARROT_HOME", dir.0.join("home"))
+            .env("CARROT_PACKAGES", dir.0.join("official"))
+            .output()
+            .expect("build a static library");
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let bytes = fs::read(&archive).expect("a static archive");
+        // ar and lib.exe both record the object member's name verbatim.
+        let includes = |name: &str| {
+            let member = format!("carrot_{name}.{}", if cfg!(windows) { "obj" } else { "o" });
+            bytes.windows(member.len()).any(|window| window == member.as_bytes())
+        };
+        assert_eq!(includes("gpu"), official);
+        assert!(!includes("fonts") && !includes("ui"));
+    }
+}
