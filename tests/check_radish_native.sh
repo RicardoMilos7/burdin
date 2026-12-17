@@ -24,6 +24,25 @@ python3 tests/check_gpu_backends.py --carrot "$compiler" --provider "$CARROT_WGP
 cc -std=c11 -O2 -Wall -Wextra -Werror -DCARROT_CHECK_SDL_ABI -I"$sdl/repo/include" packages/radish/tests/native_host.c -ldl -o "$sdl/host"
 SDL_VIDEODRIVER=dummy "$sdl/host"
 
+# Use the existing local SDL build and its own notice. A staged desktop app
+# must find both the provider and its asset without the builder's environment.
+"$compiler" build packages/radish/examples/bundled.ct -o "$sdl/greeting"
+printf 'Fresh Radish\n' > "$sdl/greeting.txt"
+cat > "$sdl/app.json" <<'JSON'
+{
+  "name": "Greeting", "identifier": "org.example.greeting", "version": "1.0.0",
+  "target": "linux-x86_64", "executable": "greeting",
+  "assets": {"greeting.txt": "greeting.txt"},
+  "providers": {
+    "sdl3": {"file": "build/libSDL3.so.0", "version": "3.2.28", "license": "repo/LICENSE.txt"}
+  }
+}
+JSON
+python3 packages/radish/tools/stage.py "$sdl/app.json" "$sdl/bundle"
+staged=$(cd / && env -i HOME="$sdl" PATH=/usr/bin:/bin SDL_VIDEODRIVER=dummy GSETTINGS_BACKEND=memory "$sdl/bundle/run" --smoke)
+printf '%s\n' "$staged"
+test "$staged" = $'Asset: Fresh Radish\nFirst frame: Software'
+
 # The low-level probe above tests ABI, while the actual package suite checks
 # Runner events, fallback, and pixel parity with an adapter required.
 SDL_VIDEODRIVER=dummy \

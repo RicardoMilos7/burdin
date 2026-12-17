@@ -90,3 +90,67 @@ can present depends on the OS, driver, native surface, and adapter.
   It is not a measurement of physical GPU performance.
 - Open a native window and test scaling, text entry, and accessibility
   separately from [headless tests](../testing/).
+
+## Stage an app with its assets
+
+To try the offline staging tool, build the small greeting app and give it
+one line of text. These commands assume Linux x86-64, Python 3.9 or newer,
+and an existing local SDL build. The staging step never downloads anything.
+
+```shell
+mkdir -p target/greeting
+carrot build packages/radish/examples/bundled.ct -o target/greeting/greeting
+printf 'Fresh Radish\n' > target/greeting/greeting.txt
+```
+
+Save this as `target/greeting/app.json`. Replace the two SDL paths and
+the version with the **actual** library and license you intend to ship.
+
+```json
+{
+  "name": "Greeting",
+  "identifier": "org.example.greeting",
+  "version": "1.0.0",
+  "target": "linux-x86_64",
+  "executable": "greeting",
+  "assets": { "greeting.txt": "greeting.txt" },
+  "providers": {
+    "sdl3": {
+      "file": "/opt/SDL/lib/libSDL3.so.0",
+      "version": "3.2.28",
+      "license": "/opt/SDL/LICENSE.txt"
+    }
+  }
+}
+```
+
+Stage into a **new** directory, then run from somewhere else. Use
+`--smoke` to print the asset and first frame's renderer and exit, or
+omit it to keep the window open.
+
+```shell
+python3 packages/radish/tools/stage.py target/greeting/app.json dist/greeting
+launcher="$PWD/dist/greeting/run"
+(cd /tmp && "$launcher" --smoke)
+```
+
+The launcher sets `RADISH_RESOURCES` to an absolute path. The example
+joins it with `assets/greeting.txt` instead of assuming a working directory.
+Relative input files must stay inside the manifest directory, including
+through symlinks. Use an explicit absolute path for another local file.
+
+- **Other targets:** choose `linux`, `windows` or `macos` followed by
+  `-x86_64` or `-aarch64`. Supply matching native files. Use `run.cmd` on
+  Windows or `Greeting.app/Contents/MacOS/run` on macOS. This tool stages
+  thin binaries, not universal macOS builds.
+- **Extra runtimes:** add `wgpu` (version `29.0.1.1`) or `accesskit`
+  (version `0.24.0`) under `providers`, each with its own `file`, `version`
+  and `license`. For other shared dependencies use a top-level
+  `libraries` object keyed by loader filename with the same three fields.
+  Omitted providers may still be available through system lookup.
+- **Before shipping:** inspect `bundle.json` for files, SHA-256 digests
+  and declared versions. Include any extra licenses through `notices`,
+  a destination-to-source map like `assets`. Test each target with a clean
+  environment. Staging checks binary headers, not provider authenticity,
+  ABI compatibility or transitive dependencies. The result is unsigned;
+  installers, signing and store submission are separate steps.

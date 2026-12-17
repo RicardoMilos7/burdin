@@ -129,3 +129,79 @@ headless regression baselines, **not** a hardware-GPU or native swapchain
 benchmark. The dummy driver has no surface for direct GPU presentation;
 the Vulkan path renders a texture, reads it back and presents it via SDL.
 Only the `gpu-surface` result measures direct presentation.
+
+## Offline staging (#1584)
+
+`python packages/radish/tools/stage.py app.json NEW_DIRECTORY` is a
+distribution step for an **already built** desktop app. It requires Python
+3.9+ on the staging host, not on the target. It never searches for libraries,
+downloads a provider, links an executable, invokes a build script, runs
+target code, signs, installs or publishes anything.
+
+The UTF-8 JSON object has six required keys:
+
+- `name`: a portable executable stem (ASCII letter, then letters, numbers,
+  underscores or hyphens; at most 63 characters). Do not include an extension.
+- `identifier`: reverse-DNS bundle identifier. `version`: one to three
+  dot-separated decimal numbers. Both are strings.
+- `target`: `linux`, `macos` or `windows`, a hyphen, then `x86_64` or `aarch64`.
+- `executable`: path to an existing native application of that target.
+- `providers`: object with mandatory `sdl3` (3.x, at least 3.2.0) and optional
+  `wgpu` (29.0.1.1) and `accesskit` (0.24.0). Each entry requires a local
+  `file`, a declared `version` and a separate, nonempty `license` file.
+  A selected but missing optional component is an error.
+
+Optional objects:
+
+- `assets` and `notices` map relative destination names to local source
+  files. They go under `$RADISH_RESOURCES/assets` and
+  `$RADISH_RESOURCES/licenses`, respectively. Each provider and additional
+  library already gets its own `licenses/<key>.txt`. Place any other
+  required notices here, including the application's and its assets'.
+- `libraries` maps an exact target loader basename (such as
+  `libsndio.so.7`) to the same three fields as a provider. Use this only
+  for explicitly approved additional dependencies. These entries cannot
+  override a reserved provider filename, including one not selected.
+
+Inputs are single regular files, never globs or directory trees. A relative
+source must resolve inside the manifest's directory, including across links.
+For files outside that directory use an explicit absolute local path; a
+linked file must stay within its named parent. Only use trusted local
+manifests and immutable inputs. Loader names are fixed by the providers;
+destination paths use portable, slash-separated components. Empty, absolute,
+traversing, drive-qualified, reserved, duplicate and case/normalization-
+colliding destinations are rejected. The tool checks the target header
+of each executable and library (64-bit little-endian ELF, thin Mach-O or
+PE32+). Header checks do **not** authenticate an input, verify a declared
+version, infer dependencies or guarantee ABI compatibility.
+
+| Target | Launcher relative to output | Executable | Libraries | Resources |
+| --- | --- | --- | --- | --- |
+| Linux | `run` | `bin/NAME` | `lib/` | `resources/` |
+| macOS | `NAME.app/Contents/MacOS/run` | `Contents/MacOS/NAME` in the app | `Contents/Frameworks/` | `Contents/Resources/` |
+| Windows | `run.cmd` | `NAME.exe` | next to the executable | `resources/` |
+
+The launchers preserve the working directory and supply an absolute
+`RADISH_RESOURCES`. They set the packaged search path on Linux and macOS
+and set absolute GPU and AccessKit overrides for bundled providers. If a
+provider is omitted the normal system lookup can still succeed. Use
+`RenderMode.Software` for guaranteed software rendering. A bundle is not a
+sandbox. Test from an unrelated directory on the target OS: the OS loader,
+display server, system frameworks, drivers, font stack and any additional
+dependencies are still relevant. In particular this is an **unsigned**
+macOS staging layout, not a hardened-runtime or notarized build.
+
+Validation precedes copying. The tool assembles a fresh sibling directory,
+then renames it into place. It refuses to overwrite an existing destination.
+`bundle.json` records the app, target, entry point, runtime versions,
+license paths and SHA-256 of every staged file except itself. The manifest
+contains no build path or timestamp. For the same inputs the file contents
+are repeatable; this is not an archive, signature or integrity guarantee.
+Review notices, launch on each target, then apply platform-specific
+packaging and signing to a copy. Signing may change the digests.
+
+`python packages/radish/tools/test_stage.py` exercises the six target
+layouts with fake headers and checks rejected inputs and deterministic
+output. `tests/check_radish_native.sh` additionally launches a real staged
+Linux app with SDL's dummy driver. These do not certify a native window,
+physical GPU or screen-reader session on any desktop.

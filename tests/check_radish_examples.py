@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -11,6 +12,10 @@ EXE = ".exe" if os.name == "nt" else ""
 
 
 def main():
+    subprocess.run(
+        [sys.executable, ROOT / "packages" / "radish" / "tools" / "test_stage.py"],
+        cwd=ROOT, check=True, timeout=60,
+    )
     compiler = os.environ.get("CARROT", str(ROOT / "target" / "ci" / ("carrot" + EXE)))
     env = os.environ.copy()
     env.setdefault("CARROT_PACKAGES", str(ROOT / "packages"))
