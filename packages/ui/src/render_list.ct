@@ -147,6 +147,34 @@ DisplayList {
         valid_size(self.width, self.height)
     }
 
+    /// Current ratio of physical pixels to local drawing units.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut frame = ui.DisplayList.new(10, 10, 0)
+    /// frame.scale(1.5)
+    /// assert_eq(frame.device_scale(), 1.5)
+    /// ```
+    fn device_scale(&self): f64 {
+        self.state.scale
+    }
+
+    /// Check the current scissor before preparing an expensive shape.
+    ///
+    /// ```
+    /// # use ui
+    /// let frame = ui.DisplayList.new(10, 10, 0)
+    /// assert(!frame.visible(11.0, 0.0, 4.0, 4.0))
+    /// ```
+    fn visible(&self, x: f64, y: f64, width: f64, height: f64): bool {
+        let s = self.state
+        let x0 = s.x + x * s.scale - 0.5
+        let y0 = s.y + y * s.scale - 0.5
+        !s.clip
+            .intersect(Scissor.new(edge(x0), edge(y0), edge(x0 + width * s.scale), edge(y0 + height * s.scale)))
+            .empty()
+    }
+
     /// Number of commands visible in the viewport.
     ///
     /// ```

@@ -3,6 +3,7 @@ priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
 
 priv use render_cpu.Software
 priv use render_list.{DisplayList, Scissor}
+priv use render_text.TextAtlas
 
 test "nested clips and transforms match a stored 4x3 RGBA reference" {
     let mut list = DisplayList.new(4, 3, 0x0000ffff)
@@ -149,4 +150,56 @@ test "bounded vector texture keeps path transform and clip in physical space" {
     assert_eq(img.get_pixel(6, 7).unwrap(), Rgba.rgb(0, 255, 0))?
     assert_eq(img.get_pixel(9, 9).unwrap(), Rgba.rgb(0, 255, 0))?
     assert_eq(img.get_pixel(10, 9).unwrap().a, 0)?
+}
+
+test "the atlas preserves positioned glyphs, shares immutable pages and never mutates old frames" {
+    let mut atlas = TextAtlas.new()
+    let mut frame = DisplayList.new(144, 48, 0)
+    frame.scale(2.0)
+    let width = atlas.text(&mut frame, "Ab A", 0.125, 16.0, 16.0, 0xe8410aff)
+    assert_eq(width, 40.0)?
+    assert_eq(atlas.glyphs(), 3)?
+    assert_eq(frame.len(), 3)?
+    assert_eq(frame.images.len(), 1)?
+    assert_eq(frame.commands[2].x - frame.commands[0].x, 60.0)?
+    assert_eq(frame.commands[0].x - frame.commands[0].x.floor(), 0.25)?
+    let mut next = DisplayList.new(144, 48, 0)
+    next.scale(2.0)
+    let _ = atlas.text(&mut next, "Ab A", 0.125, 16.0, 16.0, 0xe8410aff)
+    assert(Shared<Image>.ptr_eq(&frame.images[0], &next.images[0]))?
+    let mut changed = DisplayList.new(144, 48, 0)
+    changed.scale(2.0)
+    let _ = atlas.text(&mut changed, "Ab C", 0.125, 16.0, 16.0, 0xe8410aff)
+    assert(!Shared<Image>.ptr_eq(&frame.images[0], &changed.images[0]))?
+    let mut cpu = Software.new()
+    cpu.paint(frame)
+    let bytes = cpu.bytes()
+    let mut count: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i + 3] > 0 {
+            assert_eq(bytes[i], 232)?
+            assert_eq(bytes[i + 1], 65)?
+            assert_eq(bytes[i + 2], 10)?
+            count += 1
+        }
+        i += 4
+    }
+    assert(count > 30)?
+    cpu.paint(next)
+    assert_eq(cpu.stats.drawn, 0)?
+    cpu.paint(changed)
+    assert(cpu.stats.drawn > 0)?
+}
+
+test "multiple labels can share one frozen page and clipped lines need no mask" {
+    let mut atlas = TextAtlas.new()
+    let mut frame = DisplayList.new(80, 48, 0)
+    let _ = atlas.line(&mut frame, "Hi", 0.0, 0.0, 80.0, 24.0, 0.5, 16.0, 0xffffffff)
+    let _ = atlas.line(&mut frame, "OK", 0.0, 24.0, 80.0, 24.0, 0.5, 16.0, 0x223344ff)
+    let _ = atlas.line(&mut frame, "offscreen", 500.0, 0.0, 80.0, 20.0, 0.0, 16.0, 0xffffffff)
+    atlas.finish(&mut frame)
+    assert_eq(frame.images.len(), 1)?
+    assert_eq(frame.len(), 4)?
+    assert_eq(atlas.glyphs(), 4)?
 }
