@@ -7,7 +7,7 @@ use tempfile.TempDir
 
 use api.{Command, configured_client, send}
 use backend.{Board, bind, prepare}
-use frontend.{Model, Msg, start_pending}
+use frontend.{Model, Msg}
 
 priv error enum SmokeError {
     Timeout "Timed out waiting for a Radish task reply",
@@ -21,8 +21,7 @@ priv fn require(condition: bool, detail: str): Result<()> {
     Result.Ok(())
 }
 
-priv fn finish(driver: &mut Driver<Model, Msg>, authority: str): Result<()> {
-    start_pending(&mut driver.program, authority)
+priv fn finish(driver: &mut Driver<Model, Msg>): Result<()> {
     let started = Instant.now()
     while driver.program.model.busy {
         let _ = driver.program.frame()
@@ -34,20 +33,20 @@ priv fn finish(driver: &mut Driver<Model, Msg>, authority: str): Result<()> {
     Result.Ok(())
 }
 
-priv fn add(driver: &mut Driver<Model, Msg>, authority: str, title: str): Result<()> {
+priv fn add(driver: &mut Driver<Model, Msg>, title: str): Result<()> {
     require(driver.focus("draft"), "focus the draft field")?
     require(driver.type_text(title), "type the task title")?
     require(driver.click("add"), "submit task")?
-    finish(driver, authority)
+    finish(driver)
 }
 
 priv fn connected(authority: str, capture: Option<str>): Result<()> {
-    let mut driver = Driver<Model, Msg>.new(Model.new(), 900.0, 532.0)
+    let mut driver = Driver<Model, Msg>.new(Model.new(Option.Some(authority)), 900.0, 532.0)
     require(driver.click("refresh"), "request the latest tasks")?
-    finish(&mut driver, authority)?
+    finish(&mut driver)?
     require(driver.program.model.status.as_str() == "Up to date", "receive the initial reply")?
     require(driver.program.model.items.is_empty(), "start with an empty database")?
-    add(&mut driver, authority, "Pick carrots for the marché")?
+    add(&mut driver, "Pick carrots for the marché")?
     require(driver.program.model.items.len() == 1, "receive the new row")?
     require(
         driver.program.model.items[0].title.as_str() == "Pick carrots for the marché",
@@ -57,11 +56,11 @@ priv fn connected(authority: str, capture: Option<str>): Result<()> {
     let id = driver.program.model.items[0].id
     let key = format("item-{id}")
     require(driver.click(key.as_str()), "toggle the saved task")?
-    finish(&mut driver, authority)?
+    finish(&mut driver)?
     require(driver.program.model.items[0].done, "receive the completed state")?
     require(driver.find_role(Role.Checkbox, "Pick carrots for the marché").is_some(), "announce the saved task")?
-    add(&mut driver, authority, "Wash the radishes")?
-    add(&mut driver, authority, "Pack three market crates")?
+    add(&mut driver, "Wash the radishes")?
+    add(&mut driver, "Pack three market crates")?
     require(driver.program.model.items.len() == 3, "receive all three rows")?
     let mut theme = radish.Theme.light()
     theme.accent = 0x9a2043ff

@@ -1,6 +1,20 @@
-priv use std.mem
-
-use radish.{Align, App, Element, Kind, Program, Runner, Style, button, checkbox, column, row, scroll, text, text_input}
+use radish.{
+    Align,
+    App,
+    Effect,
+    Element,
+    Kind,
+    Program,
+    Runner,
+    Style,
+    button,
+    checkbox,
+    column,
+    row,
+    scroll,
+    text,
+    text_input,
+}
 
 use api.{Command, Item, send}
 
@@ -19,26 +33,34 @@ struct Model {
     status: String,
     busy: bool,
     adding: bool,
-    command: Option<Command>,
+    address: Option<String>,
 }
 
 Model {
-    fn new(): Model {
+    fn new(address: Option<str> = Option.None): Model {
         Model {
             items: List<Item>.new(),
             draft: String.new(),
             status: String.from("Not connected"),
             busy: false,
             adding: false,
-            command: Option.None,
+            address: address.map(|value| value.to_string()),
         }
     }
 
-    priv fn start(&mut self, command: Command, adding: bool) {
+    priv fn start(&mut self, command: Command, adding: bool): Effect<Msg> {
         self.busy = true
         self.adding = adding
-        self.command = Option.Some(command)
         self.status = String.from("Syncing…")
+        // A missing address permits the standalone model test to drive a failure
+        // without contacting even a loopback service.
+        if let Option.Some(address) = self.address.clone() {
+            return Effect<Msg>.perform(|| match send(address.as_str(), command) {
+                Result.Ok(items) => Msg.Loaded(items),
+                Result.Err(_) => Msg.Failed(String.from("Sync failed. Refresh before retrying.")),
+            })
+        }
+        Effect<Msg>.none()
     }
 }
 
@@ -90,23 +112,23 @@ Model : App<Msg> {
         ]).padding(30.0).spacing(12.0).align_children(Align.Stretch)
     }
 
-    fn update(&mut self, message: Msg) {
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
         match message {
             Msg.Edit(value) => { self.draft = value }
             Msg.Submit => {
                 let title = self.draft.as_str().trim().to_string()
                 if !self.busy && !title.is_empty() && title.len() <= 120 {
-                    self.start(Command.Add(title), true)
+                    return self.start(Command.Add(title), true)
                 }
             }
             Msg.Refresh => {
                 if !self.busy {
-                    self.start(Command.Load, false)
+                    return self.start(Command.Load, false)
                 }
             }
             Msg.Toggle(id, done) => {
                 if !self.busy {
-                    self.start(Command.Set(id, done), false)
+                    return self.start(Command.Set(id, done), false)
                 }
             }
             Msg.Loaded(items) => {
@@ -125,26 +147,13 @@ Model : App<Msg> {
                 self.status = reason
             }
         }
-    }
-}
-
-fn start_pending(program: &mut Program<Model, Msg>, address: str) {
-    if let Option.Some(command) = mem.take(&mut program.model.command) {
-        let endpoint = address.to_string()
-        let _ = program.perform(|| match send(endpoint.as_str(), command) {
-            Result.Ok(items) => Msg.Loaded(items),
-            Result.Err(_) => Msg.Failed(String.from("Sync failed. Refresh before retrying.")),
-        })
+        Effect<Msg>.none()
     }
 }
 
 fn open(address: str): Result<()> {
-    let program = Program<Model, Msg>.new(Model.new(), 628.0, 432.0)
+    let program = Program<Model, Msg>.new(Model.new(Option.Some(address)), 628.0, 432.0)
     let mut runner = Runner<Model, Msg>.open(program, "Radish · Harvest Sync")?
     runner.program.send(Msg.Refresh)
-    start_pending(&mut runner.program, address)
-    while runner.step(100)? {
-        start_pending(&mut runner.program, address)
-    }
-    Result.Ok(())
+    runner.run()
 }

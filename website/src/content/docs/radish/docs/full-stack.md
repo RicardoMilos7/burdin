@@ -33,8 +33,9 @@ most recent tasks.
 | `backend.ct` | Handles GET, POST and PUT, validates input and uses parameterized SQL for all writes. |
 | `smoke.ct` | Runs the same view headlessly against a real loopback server and a disposable SQLite database. |
 
-The window loop starts pending work with `Program.perform`; a task owns the
-request data, not a reference to the model. The only task results the UI
+The model returns `Effect<Msg>.perform` from `update_effect`. Radish starts
+the work without a custom window loop. The task owns the request data,
+not a reference to the model. The only task results the UI
 processes are `Msg.Loaded` and `Msg.Failed`. It keeps its last confirmed rows
 and unsaved draft if a request fails. It doesn't automatically replay writes:
 if a reply was lost after a commit, refresh first to see what the server saved.
