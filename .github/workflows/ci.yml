@@ -572,12 +572,23 @@ jobs:
       - name: Check Unicode segmentation vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check Unicode bidirectional vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/bidi
       - name: Check font fallback and shaping package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/fonts
+      - name: Install Linux GPU, font and display test libraries
+        if: matrix.part == 'tools-pkg-native'
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers libvulkan1 libharfbuzz0b libfreetype6 libfontconfig1 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxrender-dev
       - name: Check font fixtures
         if: matrix.part == 'tools-pkg-native'
+        env:
+          CARROT_FONTS_REQUIRE_NATIVE: '1'
         run: target/ci/carrot run tests/s3_fonts/vectors
+      - name: Check Linux GPU oracle and native Radish surface
+        if: matrix.part == 'tools-pkg-native'
+        run: bash tests/check_radish_native.sh
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
@@ -1315,6 +1326,9 @@ jobs:
       - name: Check Unicode segmentation vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check Unicode bidirectional vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/bidi
       - name: Check font fallback and shaping package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/fonts
@@ -2125,6 +2139,9 @@ jobs:
       - name: Check Unicode segmentation vectors
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check Unicode bidirectional vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/bidi
       - name: Check font fallback and shaping package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/fonts
