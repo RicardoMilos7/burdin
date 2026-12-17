@@ -1,6 +1,6 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
-use app.{App, Derived, Poll, Program, Source, Subscription, Timer}
+use app.{App, Derived, Effect, Poll, Program, Source, Subscription, Timer}
 use calendar.{CalendarDay, DateChange, DateEvent, DatePicker, DatePickerError}
 use data_combo.Choice as ComboChoice
 use data_combo.{ComboBox, ComboEvent}
