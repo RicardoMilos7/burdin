@@ -396,28 +396,6 @@ main.feature {
     min-height: clamp(32rem, 72vh, 46rem);
     padding-block: clamp(3.5rem, 8vw, 6.5rem) clamp(3rem, 6vw, 5.5rem);
 }
-.dui-hero::before {
-    content: '';
-    position: absolute;
-    inset: 4% 2% 16% 38%;
-    z-index: -2;
-    background: radial-gradient(ellipse at 68% 48%, var(--ui-glow), transparent 68%);
-    pointer-events: none;
-}
-.dui-hero::after {
-    content: '';
-    position: absolute;
-    inset: 0 -12%;
-    z-index: -1;
-    background-image:
-        linear-gradient(var(--ui-line) 1px, transparent 1px),
-        linear-gradient(90deg, var(--ui-line) 1px, transparent 1px);
-    background-size: 3.4rem 3.4rem;
-    opacity: 0.18;
-    mask-image: radial-gradient(ellipse 62% 62% at 58% 42%, #000 12%, transparent 74%);
-    -webkit-mask-image: radial-gradient(ellipse 62% 62% at 58% 42%, #000 12%, transparent 74%);
-    pointer-events: none;
-}
 .dui-intro h1 {
     margin-top: 0.9rem;
     font-size: clamp(3.8rem, 9vw, 8rem);
@@ -488,16 +466,6 @@ main.feature {
 .dui-capture {
     position: relative;
     min-width: 0;
-}
-.dui-capture::before {
-    content: '';
-    position: absolute;
-    inset: 9% -4% -6% 6%;
-    z-index: -1;
-    border-radius: 1.4rem;
-    border: 1px solid var(--ui-line-strong);
-    background: color-mix(in srgb, var(--ui-accent) 9%, transparent);
-    transform: rotate(2.5deg);
 }
 .dui-window {
     overflow: hidden;
@@ -625,17 +593,6 @@ html[data-theme='dark'] .dui-capture .dui-capture-night {
     background: var(--ui-paper);
     box-shadow: 0 0.35rem 0 var(--ui-line);
     transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
-}
-.dui-band-card::after {
-    content: '';
-    position: absolute;
-    right: -22%;
-    bottom: -48%;
-    width: 11rem;
-    height: 11rem;
-    border-radius: 50%;
-    background: radial-gradient(circle, color-mix(in srgb, var(--ui-accent) 18%, transparent), transparent 70%);
-    pointer-events: none;
 }
 .dui-band-card:hover {
     transform: translateY(-4px);
@@ -851,24 +808,8 @@ html[data-theme='dark'] .dui-capture .dui-capture-night {
     padding: clamp(1.6rem, 4vw, 3rem);
     border: 1px solid var(--ui-line);
     border-radius: 1.5rem;
-    background: linear-gradient(
-        135deg,
-        var(--ui-surface),
-        var(--ui-paper) 55%,
-        color-mix(in srgb, var(--ui-accent) 13%, var(--ui-paper))
-    );
+    background: var(--ui-paper);
     box-shadow: 0 0.5rem 0 var(--ui-line);
-}
-.dui-cta::before {
-    content: '';
-    position: absolute;
-    inset: -40% -10% auto auto;
-    z-index: -1;
-    width: 22rem;
-    height: 22rem;
-    border-radius: 50%;
-    background: radial-gradient(circle, var(--ui-glow-a), transparent 70%);
-    pointer-events: none;
 }
 .dui-cta > * {
     position: relative;
@@ -889,19 +830,7 @@ html[data-theme='dark'] .dui-capture .dui-capture-night {
 /* ---------- Page headers (examples, architecture) ---------- */
 .radish-page-head {
     position: relative;
-    isolation: isolate;
-    overflow: clip;
     padding-block: clamp(3rem, 7vw, 5.5rem) clamp(2.5rem, 5vw, 4rem);
-}
-.radish-page-head::before {
-    content: '';
-    position: absolute;
-    inset: -35% -25% -10% -25%;
-    z-index: -2;
-    background:
-        radial-gradient(ellipse 42% 58% at 78% 38%, var(--ui-glow-a), transparent 70%),
-        radial-gradient(ellipse 36% 48% at 12% 80%, var(--ui-glow-b), transparent 72%);
-    pointer-events: none;
 }
 .radish-page-head-grid {
     display: grid;
@@ -995,7 +924,7 @@ html[data-theme='dark'] .dui-capture .dui-capture-night {
     padding: clamp(1.3rem, 3vw, 2rem);
     border: 1px solid var(--ui-line);
     border-radius: 1.2rem;
-    background: linear-gradient(160deg, var(--ui-paper), color-mix(in srgb, var(--ui-surface) 70%, var(--ui-paper)));
+    background: var(--ui-paper);
     box-shadow: 0 0.35rem 0 var(--ui-line);
 }
 .arch-card-label {
@@ -1348,7 +1277,7 @@ html[data-theme='dark'] .dui-capture .dui-capture-night {
     gap: 0;
     padding: clamp(2rem, 4vw, 3rem) 0 2rem;
     border-top: 1px solid var(--ui-line);
-    background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--ui-bg-deep) 72%, transparent));
+    background: var(--ui-bg);
     color: var(--ui-muted);
 }
 .radish-footer-inner {
