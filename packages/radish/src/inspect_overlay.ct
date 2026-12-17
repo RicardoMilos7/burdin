@@ -36,31 +36,64 @@ InspectedNode {
     }
 }
 
-/// Inspect the frontmost painted node intersecting the logical pointer. Nodes clipped out by an
-/// ancestor do not obscure nodes that actually paint at the point.
-fn inspect_at<M>(tree: &Tree<M>, x: f64, y: f64): Option<InspectedNode> {
-    let mut at = tree.nodes.len()
-    while at > 0 {
-        at = at - 1
-        let n = &tree.nodes[at]
-        let visible = n.bounds.intersection(n.clip)
-        if visible.contains(x, y) {
-            let name = if n.element.accessible_name.is_empty() { &n.element.label } else { &n.element.accessible_name }
-            return Option.Some(InspectedNode {
-                id: n.id,
-                parent: n.parent,
-                kind: n.element.kind,
-                key: n.element.key_name.clone(),
-                label: n.element.label.clone(),
-                accessible_name: name.as_str().to_string(),
-                hint: n.element.hint.clone(),
-                bounds: n.bounds,
-                visible,
-                style: n.element.style,
-                enabled: n.element.enabled,
-                focused: n.focused,
-            })
+Tree<M> {
+    // Unlike hit testing, inspection must include disabled controls. Modal boundaries
+    // still matter: a later non-modal sibling can paint underneath a portal.
+    priv fn inspect_index(&self, x: f64, y: f64): Option<usize> {
+        if self.nodes.is_empty() {
+            return Option.None
         }
+        let mut at = self.nodes[self.modal_index].end
+        while at > self.modal_index {
+            at -= 1
+            let n = &self.nodes[at]
+            if n.clip.contains(x, y) && n.bounds.contains(x, y) {
+                return Option.Some(at)
+            }
+        }
+        Option.None
     }
-    Option.None
+
+    priv fn inspect_node(&self, index: usize): Option<InspectedNode> {
+        if index >= self.nodes.len() || index < self.modal_index || index >= self.nodes[self.modal_index].end {
+            return Option.None
+        }
+        let n = &self.nodes[index]
+        let visible = n.bounds.intersection(n.clip)
+        if visible.width <= 0.0 || visible.height <= 0.0 {
+            return Option.None
+        }
+        let el = &n.element
+        // Values typed into a field are not labels and must never end up in a debug overlay.
+        let private = el.secret || el.kind == Kind.Input || el.kind == Kind.TextArea || el.kind == Kind.ComboBox
+        let label = if private { String.new() } else { el.label.clone() }
+        let name = if !el.accessible_name.as_str().trim().is_empty() {
+            el.accessible_name.clone()
+        } else if el.kind == Kind.Image || el.kind == Kind.IconButton || el.kind == Kind.Canvas {
+            String.new()
+        } else {
+            label.clone()
+        }
+        Option.Some(InspectedNode {
+            id: n.id,
+            parent: n.parent,
+            kind: el.kind,
+            key: el.key_name.clone(),
+            label,
+            accessible_name: name,
+            hint: el.hint.clone(),
+            bounds: n.bounds,
+            visible,
+            style: el.style,
+            enabled: self.enabled_at(index),
+            focused: n.focused,
+        })
+    }
+}
+
+/// Inspect the frontmost painted node in the active modal scope, including disabled
+/// controls. The pointer is in logical window coordinates. Editor values and passwords are omitted.
+fn inspect_at<M>(tree: &Tree<M>, x: f64, y: f64): Option<InspectedNode> {
+    let index = tree.inspect_index(x, y) orelse return Option.None
+    tree.inspect_node(index)
 }

@@ -1,0 +1,203 @@
+//! The inspector is not a widget. Picking and traversal must not run application
+//! callbacks, steal keyboard focus or introduce new accessibility nodes.
+priv use events.{Input, Key}
+priv use inspect_overlay.InspectedNode
+priv use retained.Tree
+
+/// Opt-in input state for the Radish developer overlay. The selection is a stable ID,
+/// never an index retained across a view update. No full tree snapshot is retained.
+///
+/// ```
+/// # use radish.{Inspector, Input, Tree, button}
+/// let mut tree = Tree<i32>.new(100.0, 32.0)
+/// tree.rebuild(button("Apply").on_press(1))
+/// let mut inspector = Inspector.new()
+/// assert(inspector.handle(&tree, &Input.Move(4.0, 6.0)))
+/// assert_eq(inspector.selected(&tree).unwrap().accessible_name.as_str(), "Apply")
+/// ```
+struct Inspector : Copy, Clone {
+    visible: bool,
+    pinned: bool,
+    show_damage: bool,
+    priv target: usize,
+    priv pointer_down: bool,
+    priv held_toggle: bool,
+    priv held_exit: bool,
+    priv frames: u64,
+    priv rebuilds: u64,
+    priv elapsed_us: u64,
+}
+
+Inspector {
+    /// Start in pick mode. Esc hides the inspector; Ctrl/Cmd+Shift+I brings it back.
+    fn new(): Inspector {
+        Inspector {
+            visible: true,
+            pinned: false,
+            show_damage: false,
+            target: 0,
+            pointer_down: false,
+            held_toggle: false,
+            held_exit: false,
+            frames: 0,
+            rebuilds: 0,
+            elapsed_us: 0,
+        }
+    }
+
+    /// Return the current mounted, visible selection. A pinned widget that is removed
+    /// cannot be replaced by reusing the same key, bounds or tree position.
+    fn selected<M>(&self, tree: &Tree<M>): Option<InspectedNode> {
+        if !self.visible {
+            return Option.None
+        }
+        let index = tree.index_of(self.target) orelse return Option.None
+        tree.inspect_node(index)
+    }
+
+    priv fn point<M>(&mut self, tree: &Tree<M>, x: f64, y: f64) {
+        self.target = match tree.inspect_index(x, y) {
+            Option.Some(at) => tree.nodes[at].id,
+            Option.None => 0,
+        }
+    }
+
+    priv fn navigate<M>(&mut self, tree: &Tree<M>, key: Key, previous: bool) {
+        if tree.nodes.is_empty() {
+            return
+        }
+        let start = tree.modal_index
+        let end = tree.nodes[start].end
+        let selected = tree.index_of(self.target)
+        let mut at = selected orelse start
+        let has_selection = selected.is_some() && at >= start && at < end
+        if !has_selection {
+            at = start
+        }
+        let mut limit = end
+        let reverse = key == Key.Up || key == Key.End || (key == Key.Tab && previous)
+        if key == Key.Left {
+            if at > start {
+                at = tree.nodes[at].parent
+            }
+        } else if key == Key.Right {
+            limit = tree.nodes[at].end
+            at += 1
+        } else if key == Key.Home {
+            at = start
+        } else if key == Key.End || !has_selection {
+            at = if reverse { end - 1 } else { start }
+        } else if reverse {
+            at = if at == start { end - 1 } else { at - 1 }
+        } else {
+            at = if at + 1 >= end { start } else { at + 1 }
+        }
+        for _ in start..limit {
+            if at >= limit {
+                return
+            }
+            let node = &tree.nodes[at]
+            if node.clip.width > 0.0 && node.clip.height > 0.0 {
+                self.target = node.id
+                self.pinned = true
+                return
+            }
+            if reverse {
+                at = if at == start { end - 1 } else { at - 1 }
+            } else {
+                at += 1
+                if at >= limit && key != Key.Right {
+                    at = start
+                }
+            }
+        }
+    }
+
+    /// Return true when the overlay consumes this input. Forward only unconsumed
+    /// events to the application. Use Renderer.inspect_input for automatic invalidation.
+    fn handle<M>(&mut self, tree: &Tree<M>, input: &Input): bool {
+        match *input {
+            Input.Blur => {
+                self.pointer_down = false
+                self.held_toggle = false
+                self.held_exit = false
+                return false
+            }
+            Input.Up(_, _) => {
+                let captured = self.pointer_down
+                self.pointer_down = false
+                return captured || self.visible
+            }
+            Input.KeyDown(Key.Letter(ch), mods) => {
+                if (mods.ctrl || mods.meta) && mods.shift && !mods.alt && ch.to_ascii_lowercase() == 'i' {
+                    if !self.held_toggle && tree.capture_id == 0 {
+                        self.visible = !self.visible
+                        self.held_toggle = true
+                    }
+                    return true
+                }
+            }
+            Input.KeyUp(Key.Letter(ch), _) => {
+                if self.held_toggle && ch.to_ascii_lowercase() == 'i' {
+                    self.held_toggle = false
+                    return true
+                }
+            }
+            Input.KeyUp(Key.Escape, _) => {
+                if self.held_exit {
+                    self.held_exit = false
+                    return true
+                }
+            }
+            Input.KeyDown(Key.Escape, _) => {
+                if self.visible || self.held_exit {
+                    self.visible = false
+                    self.held_exit = true
+                    return true
+                }
+            }
+            _ => {}
+        }
+        if !self.visible {
+            return false
+        }
+        match *input {
+            Input.Move(x, y) => {
+                if !self.pinned {
+                    self.point(tree, x, y)
+                }
+            }
+            Input.Down(x, y) => {
+                let previous = self.target
+                self.pointer_down = true
+                self.point(tree, x, y)
+                self.pinned = self.target != 0 && (!self.pinned || self.target != previous)
+            }
+            Input.Leave => {
+                if !self.pinned {
+                    self.target = 0
+                }
+            }
+            Input.KeyDown(key, mods) => {
+                match key {
+                    Key.Up | Key.Down | Key.Left | Key.Right | Key.Home | Key.End | Key.Tab => {
+                        self.navigate(tree, key, mods.shift)
+                    }
+                    Key.Enter | Key.Space => {
+                        if self.target != 0 {
+                            self.pinned = !self.pinned
+                        }
+                    }
+                    Key.Letter(ch) => {
+                        if ch.to_ascii_lowercase() == 'd' && !mods.ctrl && !mods.meta && !mods.alt {
+                            self.show_damage = !self.show_damage
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+}

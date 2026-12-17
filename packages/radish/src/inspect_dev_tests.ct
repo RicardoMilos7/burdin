@@ -1,0 +1,103 @@
+// Input picking, keyboard navigation and password hygiene for the development overlay.
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use inspect_dev.Inspector
+priv use inspect_overlay.inspect_at
+priv use platform_access.{Role, accessibility}
+priv use popover.popover
+priv use retained.Tree
+priv use tree.{Element, Kind, button, column, stack}
+
+priv fn shortcut(): Modifiers {
+    Modifiers { ctrl: true, shift: true, alt: false, meta: false }
+}
+
+priv fn control(key: str): Element<i32> {
+    button(key).on_press(1).key(key).height(30.0).width(100.0)
+}
+
+priv fn keydown(key: Key): Input {
+    Input.KeyDown(key, Modifiers.none())
+}
+
+test "inspector picks disabled descendants, never copies a password and obeys the modal boundary" {
+    let mut scene = Tree<i32>.new(320.0, 200.0)
+    let private = text_input<i32>("clear text").password().key("secret")
+    let group = column([private, control("Disabled")]).disabled()
+    scene.rebuild(stack([group]))
+    let secret = inspect_at(&scene, 2.0, 2.0).unwrap()
+    assert_eq(secret.kind, Kind.Input)?
+    assert(secret.label.is_empty())?
+    assert(secret.accessible_name.is_empty())?
+    assert(!secret.enabled)?
+    let target = scene.nodes[scene.find_key("Disabled").unwrap()].clip
+    let disabled = inspect_at(&scene, target.x + 1.0, target.y + 1.0).unwrap()
+    assert(!disabled.enabled)?
+    assert_eq(disabled.accessible_name.as_str(), "Disabled")?
+    scene.rebuild(text_input<i32>("draft text").named("Search"))
+    let draft = inspect_at(&scene, 2.0, 2.0).unwrap()
+    assert(draft.label.is_empty())?
+    assert_eq(draft.accessible_name.as_str(), "Search")?
+    let anchor = control("Open").at(10.0, 10.0)
+    let overlay = popover("Open", control("Inside"), 3)
+    let behind = control("Background").at(0.0, 0.0).width(320.0).height(200.0)
+    scene.rebuild(stack([anchor, overlay, behind]))
+    let target = scene.nodes[scene.find_key("Inside").unwrap()].clip
+    assert(inspect_at(&scene, 12.0, 12.0).is_none())?
+    let picked = inspect_at(&scene, target.x + 2.0, target.y + 2.0).unwrap()
+    assert_eq(picked.key.as_str(), "Inside")?
+    let access = accessibility(&scene)
+    assert_eq(access.get(picked.id).unwrap().role, Role.Button)?
+}
+
+test "inspector pin follows a stable ID but does not retarget after removal" {
+    let mut scene = Tree<i32>.new(320.0, 200.0)
+    scene.rebuild(column([control("A"), control("B")]))
+    let mut tools = Inspector.new()
+    assert(tools.handle(&scene, &Input.Move(6.0, 6.0)))?
+    let id = tools.selected(&scene).unwrap().id
+    assert(tools.handle(&scene, &Input.Down(6.0, 6.0)))?
+    assert(tools.handle(&scene, &Input.Up(6.0, 6.0)))?
+    assert(tools.pinned)?
+    scene.rebuild(column([control("B"), control("A")]))
+    assert(tools.handle(&scene, &Input.Move(7.0, 7.0)))?
+    assert_eq(tools.selected(&scene).unwrap().id, id)?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    scene.rebuild(column([control("B")]))
+    scene.rebuild(column([control("B"), control("A")]))
+    assert(tools.selected(&scene).is_none())?
+    assert(tools.handle(&scene, &keydown(Key.Home)))?
+    assert_eq(tools.selected(&scene).unwrap().kind, Kind.Column)?
+    assert(tools.handle(&scene, &keydown(Key.Right)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "B")?
+    assert(tools.handle(&scene, &keydown(Key.Down)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    assert(tools.handle(&scene, &keydown(Key.Left)))?
+    assert_eq(tools.selected(&scene).unwrap().kind, Kind.Column)?
+    assert(tools.handle(&scene, &keydown(Key.Up)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    assert_eq(scene.focus_id, 0)?
+    assert_eq(scene.capture_id, 0)?
+}
+
+test "inspector consumes paired releases and repeated toggles without reactivating a control" {
+    let mut scene = Tree<i32>.new(120.0, 40.0)
+    scene.rebuild(control("Go"))
+    let mut tools = Inspector.new()
+    assert(tools.handle(&scene, &Input.Down(4.0, 4.0)))?
+    assert(tools.handle(&scene, &keydown(Key.Escape)))?
+    assert(tools.handle(&scene, &keydown(Key.Escape)))?
+    assert(tools.handle(&scene, &Input.KeyUp(Key.Escape, Modifiers.none())))?
+    assert(!tools.visible)?
+    assert(tools.handle(&scene, &Input.Up(4.0, 4.0)))?
+    assert(!tools.handle(&scene, &Input.Down(4.0, 4.0)))?
+    assert(!tools.handle(&scene, &keydown(Key.Letter('i'))))?
+    let toggle = Input.KeyDown(Key.Letter('I'), shortcut())
+    assert(tools.handle(&scene, &toggle))?
+    assert(tools.handle(&scene, &toggle))?
+    assert(tools.visible)?
+    assert(tools.handle(&scene, &Input.KeyUp(Key.Letter('i'), Modifiers.none())))?
+    assert(tools.handle(&scene, &keydown(Key.Letter('d'))))?
+    assert(tools.show_damage)?
+    assert(!tools.handle(&scene, &Input.Blur))?
+}
