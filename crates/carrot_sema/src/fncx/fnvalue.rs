@@ -43,7 +43,7 @@ impl FnCx<'_> {
     /// types; every argument is passed by value (CL6) and then forwarded with the function's own conventions.
     pub(super) fn function_value(&mut self, f: FuncId, span: Span) -> tir::Expr {
         // An ordinary `let check = assert` must see the one-argument build function, not the test helper.
-        let f = if self.lint_ordinary && self.globals.test_assert == Some(f) {
+        let f = if self.assertions != super::AssertionScope::Prelude && self.globals.test_assert == Some(f) {
             self.globals.assert_fn.unwrap_or(f)
         } else {
             f

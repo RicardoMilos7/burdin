@@ -1,6 +1,6 @@
 //! The entry points of body checking: one constant, or one function.
 
-use super::FnCx;
+use super::{AssertionScope, FnCx};
 use crate::globals::Globals;
 use crate::session::{FnItem, Sema};
 use crate::types::compatible;
@@ -265,7 +265,17 @@ fn check_function_with(
         sema.sources,
         f.name.name.clone(),
     );
-    cx.lint_ordinary = sema.mode == crate::EntryMode::Lint && !sema.test_functions.contains(&index);
+    if sema.mode == crate::EntryMode::Lint && !sema.test_functions.contains(&index) {
+        let entry = &globals.modules[sema.entry];
+        cx.assertions = if !sema.test_functions.is_empty()
+            && globals.modules[item.module].package == entry.package
+            && !entry.values.contains_key("main")
+        {
+            AssertionScope::Helper(None)
+        } else {
+            AssertionScope::Build
+        };
+    }
     cx.ret_span = f.ret.as_ref().map(|r| r.span);
     cx.origin = globals.instance_origins.get(&item.name).copied();
     cx.infer_returns = infer;

@@ -38,6 +38,19 @@ impl FnCx<'_> {
         checked
     }
 
+    /// A `?` operand, binding, scrutinee or method receiver uses its value. Restrict the indication
+    /// to this expression: a call inside one of its arguments is not itself a handled assertion.
+    pub(super) fn handled_operand(&mut self, e: &ast::Expr) -> tir::Expr {
+        let scope = self.assertions;
+        if !matches!(scope, super::AssertionScope::Helper(_)) {
+            return self.expr(e, None);
+        }
+        self.assertions = super::AssertionScope::Helper(Some(e.span));
+        let value = self.expr(e, None);
+        self.assertions = scope;
+        value
+    }
+
     fn expr_inner(&mut self, e: &ast::Expr, expect: Option<&Ty>) -> tir::Expr {
         use ast::ExprKind as K;
         let span = e.span;
@@ -89,7 +102,7 @@ impl FnCx<'_> {
             K::For { pattern, iter, mutable, body } => self.for_expr(pattern, iter, *mutable, body, None, span),
             K::Match(scrutinee, arms) => self.match_expr(scrutinee, arms, expect, span),
             K::AssertMatches { value, pattern, guard } => {
-                self.assert_matches_expr(value, pattern, guard.as_deref(), span)
+                self.assert_matches_expr(value, pattern, guard.as_deref(), span, expect)
             }
             K::Break { label, value } => self.jump(label.as_ref(), true, value.as_deref(), span),
             K::Continue(label) => self.jump(label.as_ref(), false, None, span),

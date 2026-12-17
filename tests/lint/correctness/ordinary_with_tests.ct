@@ -1,0 +1,10 @@
+// An ordinary helper need not sprout a question mark when tests share its module (#1585).
+fn prepare(n: i32): Result<()> {
+    assert(n > 0)
+    Result.Ok(())
+}
+
+test "ready" {
+    prepare(1)?
+    assert(true)?
+}

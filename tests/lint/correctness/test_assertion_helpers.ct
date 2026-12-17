@@ -1,0 +1,23 @@
+// Test-only targets can use top-level helpers with explicit assertion handling (#1585).
+fn positive(n: i32): Result<(), AssertError> {
+    assert(n > 0)
+}
+
+fn verify(n: i32): Result<()> {
+    assert_eq(n, 1)?
+    assert_ne(n, 0).unwrap()
+    match assert(n > 0) {
+        Result.Ok(_) => {}
+        Result.Err(e) => panic(format("{e}")),
+    }
+    let checked: Result<(), AssertError> = assert_matches(Option.Some(n), Option.Some(1))
+    checked?
+    let stored = assert(n > 0)
+    stored?
+    Result.Ok(())
+}
+
+test "explicit assertion handling" {
+    positive(1)?
+    verify(1)?
+}

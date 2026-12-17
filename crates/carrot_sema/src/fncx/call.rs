@@ -4,7 +4,7 @@
 /// (`spec/check.md`, CK11; issue #593).
 const EXCLUSIVITY_HELP: &str = "run `carrot check --explain` to trace the path to this error";
 use super::pattern::is_removed_prelude_name;
-use super::{FnCx, PathTy, error_expr, mk};
+use super::{AssertionScope, FnCx, PathTy, error_expr, mk};
 use crate::builtins::{builtin, builtin_sig, method};
 use crate::globals::{Callee, Global, Globals, adt_key};
 use crate::types::check_storable;
@@ -21,8 +21,15 @@ pub(super) fn call_params(sig: &tir::Signature) -> &[ParamSig] {
 
 impl FnCx<'_> {
     /// Select the assertion implementation, not whether an already fallible call needs handling (ERR9).
-    fn use_test_assertions(&self) -> bool {
-        !self.lint_ordinary && self.can_propagate_assert_error()
+    fn use_test_assertions(&self, span: Span, expect: Option<&Ty>) -> bool {
+        let typed = match self.assertions {
+            AssertionScope::Prelude => true,
+            AssertionScope::Build => false,
+            AssertionScope::Helper(operand) => {
+                operand == Some(span) || expect.is_some_and(|t| self.is_assert_result_ty(t))
+            }
+        };
+        typed && self.can_propagate_assert_error()
     }
 
     pub(super) fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, expect: Option<&Ty>) -> tir::Expr {
@@ -105,7 +112,7 @@ impl FnCx<'_> {
                         // enclosing body can propagate `AssertError` with `?` (a `test` block or a `Result` helper).
                         // Plain functions keep the panicking assertion so helpers do not stop checking under `carrot test`.
                         if self.globals.test_assert == Some(f) {
-                            if self.use_test_assertions() {
+                            if self.use_test_assertions(span, expect) {
                                 return self.test_assert_call(f, args, span);
                             }
                             if args.len() > 1 {
@@ -140,7 +147,7 @@ impl FnCx<'_> {
                             return self.reject_type_args(&id.name, type_args, args, span);
                         }
                         if self.globals.test_assert_eq == Some(g) {
-                            if self.use_test_assertions() {
+                            if self.use_test_assertions(span, expect) {
                                 return self.test_assert_eq_call(g, id, args, span, expect);
                             }
                             if args.len() >= 2 {
@@ -150,7 +157,7 @@ impl FnCx<'_> {
                             return self.generic_call(panic_gen, id, args, type_args, span, expect);
                         }
                         if self.globals.test_assert_ne == Some(g) {
-                            if self.use_test_assertions() {
+                            if self.use_test_assertions(span, expect) {
                                 return self.test_assert_ne_call(g, id, args, span, expect);
                             }
                             if args.len() >= 2 {
@@ -425,6 +432,7 @@ impl FnCx<'_> {
         pattern: &ast::Pattern,
         guard: Option<&ast::Expr>,
         span: Span,
+        expect: Option<&Ty>,
     ) -> tir::Expr {
         let match_expr = ast::Expr {
             kind: ast::ExprKind::Match(
@@ -448,7 +456,7 @@ impl FnCx<'_> {
         };
         let arg = ast::Arg { name: None, mut_marker: false, synthetic: true, mut_span: None, expr: match_expr };
         if let Some(f) = self.globals.test_assert
-            && self.use_test_assertions()
+            && self.use_test_assertions(span, expect)
         {
             return self.test_assert_call(f, &[arg], span);
         }
@@ -1755,7 +1763,7 @@ impl FnCx<'_> {
         if let Some((target, item)) = self.module_member(recv, name) {
             return self.module_call(target, &item, explicit, args, span, expect);
         }
-        let recv = self.expr(recv, None);
+        let recv = self.handled_operand(recv);
         // `x.is<T>()` and `x.downcast<T>()` on an `any` value (AN6) are compiler-known methods, not templates.
         if !explicit.is_empty() && matches!(name.name.as_str(), "is" | "downcast") && self.is_any_like(&recv.ty) {
             return self.member_type_args_call(recv, name, explicit, args, span);

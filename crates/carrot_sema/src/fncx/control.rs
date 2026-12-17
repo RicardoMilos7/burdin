@@ -157,7 +157,7 @@ impl FnCx<'_> {
     ) -> tir::Expr {
         self.loops.push(LoopScope::while_body(label));
         let written = scrutinee;
-        let value = self.expr(scrutinee, None);
+        let value = self.handled_operand(scrutinee);
         let (scrutinee, owned_temp) =
             if pattern_has_binding(pattern) { self.own_scrutinee_temp(value) } else { (value, None) };
         let owned = self.owns_scrutinee(&scrutinee);
@@ -528,7 +528,7 @@ impl FnCx<'_> {
             return self.any_match(scrutinee, arms, expect, span);
         }
         let written = scrutinee;
-        let value = self.expr(scrutinee, None);
+        let value = self.handled_operand(scrutinee);
         let moves = arms.iter().any(|a| a.pattern.as_ref().is_some_and(pattern_has_binding));
         let (scrutinee, owned_temp) = if moves { self.own_scrutinee_temp(value) } else { (value, None) };
         let owned = self.owns_scrutinee(&scrutinee);
@@ -569,7 +569,7 @@ impl FnCx<'_> {
     /// `if let pattern = scrutinee { ... } else { ... }`, checked as a `match` with a catch-all arm.
     /// `expr?`: unwraps an `Option` or a `Result`, returning early through the enclosing function.
     pub(super) fn try_expr(&mut self, operand: &ast::Expr, span: Span) -> tir::Expr {
-        let value = self.expr(operand, None);
+        let value = self.handled_operand(operand);
         let (value, owned_temp) = self.own_scrutinee_temp(value);
         let value_ty = value.ty.clone();
         let ret = self.ret.clone();
@@ -787,7 +787,7 @@ impl FnCx<'_> {
         span: Span,
     ) -> tir::Expr {
         let written = scrutinee;
-        let value = self.expr(scrutinee, None);
+        let value = self.handled_operand(scrutinee);
         let (scrutinee, owned_temp) =
             if pattern_has_binding(pattern) { self.own_scrutinee_temp(value) } else { (value, None) };
         let owned = self.owns_scrutinee(&scrutinee);

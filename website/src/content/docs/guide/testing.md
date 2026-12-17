@@ -40,8 +40,9 @@ build.
 In an ordinary function like `fn main(): Result<()>`, write `assert(condition)` without `?`. Both `carrot lint`
 and `carrot fix` keep that build behavior, even in a file with tests. A test build (`carrot test` or
 `carrot check --tests`) also makes assertions fallible in helpers that can propagate `AssertError`. Put helpers
-that use `assert(condition)?` inside a `group` so they are test-only. For an assertion shared by both builds,
-use a plain helper returning `()` if it should panic on failure.
+that use `assert(condition)?` inside a `group` so they are test-only. In a suite with no `main`, the linter also
+accepts top-level helpers that explicitly handle the result. For a shared assertion that should panic in
+both builds, use a plain helper returning `()`.
 
 `assert_eq` needs both values to have the same type. To compare a `String` with a `str`, view the `String` with `as_str()`
 first, as the [quickstart](/getting-started/quickstart/) shows.

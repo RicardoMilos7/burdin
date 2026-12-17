@@ -90,6 +90,19 @@ impl LoopScope {
     }
 }
 
+/// How to resolve assertions while checking this body (#1585). Lint also visits test-only files, where
+/// top-level helpers can explicitly use a typed assertion without a surrounding `group`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssertionScope {
+    /// Normal prelude selection, including the complete ERR9 rules under `carrot test`.
+    Prelude,
+    /// A normal build function being checked by `lint` or `fix`.
+    Build,
+    /// A shared helper in a no-main test suite. Only a directly handled operand or a typed position
+    /// asks for the test form. A bare statement uses the build form and must not get a spurious `?`.
+    Helper(Option<Span>),
+}
+
 struct FnCx<'a> {
     globals: &'a Globals,
     diags: &'a mut Diagnostics,
@@ -127,8 +140,7 @@ struct FnCx<'a> {
     /// The body is the initializer of a `const` or a `static`, which is evaluated at compile time: it may not name
     /// a static (`spec/globals.md`, GL1).
     const_init: bool,
-    /// `lint` and `fix` check test declarations too, but must not turn a normal assertion into a fallible call.
-    lint_ordinary: bool,
+    assertions: AssertionScope,
     /// The body is checked against bounds only and is discarded: it has no code, so it registers no vtable and
     /// no type identity (AN3, AN6).
     symbolic: bool,
@@ -208,7 +220,7 @@ impl<'a> FnCx<'a> {
             module,
             unsafe_depth: usize::from(is_unsafe),
             const_init: false,
-            lint_ordinary: false,
+            assertions: AssertionScope::Prelude,
             symbolic,
             closures,
             capture: None,
