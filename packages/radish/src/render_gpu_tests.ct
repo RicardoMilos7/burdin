@@ -7,7 +7,7 @@ priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
 
 priv use render.Renderer
 priv use render_cpu.Software
-priv use render_gpu.GpuPainter
+priv use render_gpu.{GpuPainter, rotated_images}
 priv use render_list.{DisplayList, Scissor}
 priv use render_text.TextAtlas
 priv use retained.Tree
@@ -88,6 +88,117 @@ priv fn check_rebinding(device: &mut Device, target: &Texture) {
     }
 }
 
+priv const PHOTO_COUNT: usize = 48
+priv const PHOTO_BYTES: usize = PHOTO_COUNT * 128 * 128 * 4
+
+priv fn photo_row(
+    lead: Shared<Image>,
+    photos: &List<Shared<Image>>,
+    tail: Shared<Image>,
+    shifted: bool,
+): DisplayList {
+    let mut frame = DisplayList.new(320, 224, 0x201325ff)
+    // These slots, and their bind groups, must stay outside the rotation.
+    frame.image(lead, 16.0, 1.0, 12.0, 10.0)
+    for i in 0..photos.len() {
+        let x = (i % 8 * 40 + 3) as f64
+        let y = (i / 8 * 32 + 14) as f64
+        let photo = if shifted { (i + photos.len() - 1) % photos.len() } else { i }
+        frame.rect(x, y, 34.0, 28.0, 3.0, 0x51394bff)
+        frame.image(photos[photo].clone(), x + 1.0, y + 1.0, 32.0, 26.0)
+    }
+    frame.image(tail, 298.0, 208.0, 10.0, 10.0)
+    frame
+}
+
+test "one-image slot rotations require exact identities over the whole changed span" {
+    let a = Shared.new(Image.filled(1, 1, Rgba.black()).unwrap())
+    let b = Shared.new(Image.filled(1, 1, Rgba.white()).unwrap())
+    let c = Shared.new(Image.filled(1, 1, Rgba.rgb(192, 94, 128)).unwrap())
+    let added = Shared.new((*b.get()).clone())
+    let before = List<Shared<Image>>.from([c.clone(), a.clone(), b.clone(), c.clone(), a.clone()])
+    let left = List<Shared<Image>>.from([c.clone(), b.clone(), c.clone(), a.clone(), a.clone()])
+    let right = List<Shared<Image>>.from([c.clone(), c.clone(), a.clone(), b.clone(), a.clone()])
+    let mixed = List<Shared<Image>>.from([c.clone(), c.clone(), a.clone(), added, a.clone()])
+    let complex = List<Shared<Image>>.from([c.clone(), c.clone(), b, a.clone(), a])
+    assert(rotated_images(&before, &left, 1, 4, true))?
+    assert(rotated_images(&before, &right, 1, 4, false))?
+    assert(!rotated_images(&before, &mixed, 1, 4, false))?
+    assert(!rotated_images(&before, &complex, 1, 4, true))?
+    assert(!rotated_images(&before, &complex, 1, 4, false))?
+}
+
+priv fn check_texture_rotation(device: &mut Device) {
+    let lead = Shared.new(Image.filled(2, 2, Rgba.rgb(240, 189, 64)).unwrap())
+    let tail = Shared.new(Image.filled(1, 1, Rgba.rgb(90, 42, 120)).unwrap())
+    let mut photos = List<Shared<Image>>.with_capacity(PHOTO_COUNT)
+    for i in 0..PHOTO_COUNT {
+        let color = Rgba.new(
+            ((47 + i * 13) % 256) as u8,
+            (217 - i * 3) as u8,
+            ((67 + i * 19) % 256) as u8,
+            (160 + i) as u8,
+        )
+        photos.push(Shared.new(Image.filled(128, 128, color).unwrap()))
+    }
+    let base = photo_row(lead.clone(), &photos, tail.clone(), false)
+    let shifted = photo_row(lead.clone(), &photos, tail, true)
+    let target = device.render_target(320, 224).unwrap()
+    let mut painter = GpuPainter.new()
+    let mut software = Software.new()
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, PHOTO_BYTES + 20)
+    let mut batches: usize = 0
+    for frame in [shifted.clone(), base.clone()] {
+        software.paint(frame.clone())
+        painter.paint(frame.clone(), device, &target).unwrap()
+        assert_eq(painter.stats.uploaded_bytes, 0)
+        assert_eq(painter.stats.submissions, 1)
+        if batches > 0 {
+            assert_eq(painter.stats.batches, batches)
+        }
+        batches = painter.stats.batches
+        compare_frame(&*device, &target, software.image().unwrap())
+    }
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.submissions, 0)
+    assert_eq(painter.stats.uploaded_bytes, 0)
+
+    // A fresh target must sample every moved texture, not merely retain old pixels.
+    let fresh = device.render_target(320, 224).unwrap()
+    software.paint(shifted.clone())
+    painter.paint(shifted.clone(), device, &fresh).unwrap()
+    assert_eq(painter.stats.repainted_pixels, 320 * 224)
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+
+    // A new atlas generation mixed into the rotation follows the old path.
+    // Preserve the exact four-byte patch and verify every re-uploaded thumbnail.
+    let mut mixed = base.clone()
+    let mut icon = (*lead.get()).clone()
+    icon.set_pixel(0, 0, Rgba.rgb(67, 174, 238))
+    mixed.update_texture(0, Shared.new(icon), Scissor.new(0, 0, 1, 1))
+    software.paint(mixed.clone())
+    painter.paint(mixed, device, &fresh).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, PHOTO_BYTES + 4)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+
+    painter.invalidate()
+    software.paint(base.clone())
+    painter.paint(base, device, &fresh).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, PHOTO_BYTES + 20)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+
+    // The proposed right rotation matches until its last photo. An upload
+    // fallback must still use the original slots, not a partially moved cache.
+    let mut replaced = shifted
+    replaced.images[PHOTO_COUNT] = Shared.new(Image.filled(128, 128, Rgba.rgb(25, 201, 166)).unwrap())
+    software.paint(replaced.clone())
+    painter.paint(replaced, device, &fresh).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, PHOTO_BYTES)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+}
+
 priv fn check_alpha_damage(device: &mut Device, target: &Texture, background: u32) {
     let mut context = GpuPainter.new()
     let mut software = Software.new()
@@ -160,6 +271,7 @@ priv fn verify_gpu(device: &mut Device) {
     println("device: {:?}", device.info())
     let target = device.render_target(64, 40).unwrap()
     check_rebinding(device, &target)
+    check_texture_rotation(device)
     check_sparse_damage(device, &target, 0)
     check_sparse_damage(device, &target, 0x11223380)
     check_sparse_damage(device, &target, 0x112233ff)

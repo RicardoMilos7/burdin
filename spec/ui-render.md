@@ -158,14 +158,15 @@ carrot bench packages/radish render_text_48
 carrot bench packages/radish render_memo_canvas --sample-count 15 --sample-time 24 --warmup 120
 carrot bench packages/radish software_300_tiles
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/texture_reorder.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/alpha_damage.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/sparse_damage.ct --release
 CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'
 CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 carrot test packages/radish --lib render_run
 ```
 
-The last four commands require a configured GPU provider and, for desktop tests,
-SDL3. Offscreen tests compare controls, paths, glyphs, alpha and shadows against
+The GPU benchmark and parity commands require a configured GPU provider. The
+native desktop checks also require SDL3. Offscreen tests compare controls, paths, glyphs, alpha and shadows against
 software with tolerance 2 over an opaque target. A software GPU adapter checks
 command and readback behavior, not hardware performance. Native swapchain,
 physical DPI changes, operating-system themes and input integration require
@@ -187,6 +188,53 @@ draw run separately; the second submitted them in one render pass per frame.
 This is a diagnostic of submission overhead on a software adapter, **not** a
 hardware GPU or whole-application speedup. Run it on the target device when
 choosing how to organize assets.
+
+### Measuring a one-item texture reorder
+
+`texture_reorder.ct` moves the last photo to the front of a 48-thumbnail grid
+and moves it back. All thumbnails are immutable 128 × 128 RGBA images. The
+two pinned images do not move. On a live GPU device, Radish verifies the
+image identities over the changed slots, then moves their existing texture
+handles and bindings. An atlas patch, mixed replacement or different
+permutation uses the ordinary upload path. A lost or invalidated device
+does not reuse its former handles.
+
+After warm-up, a slot-based renderer without this reuse path uploads
+3 MiB of source pixels per rotation; the fast path uploads none. These
+are the logical bytes recorded by the renderer, not measured memory-bus
+traffic. The test compares both directions to software, tests a fresh
+target with the same device, and checks fallback when an atlas patch
+occurs alongside a move.
+
+The benchmark verifies both images outside timing, then measures 21
+eight-frame samples, warming the renderer first and waiting on the
+queue once per sample. It reports median, p95, uploaded bytes and draw
+and submission counts. Build the same source with each version of the
+packages, alternate before/after process launches on the same host, and
+record adapter, backend and CPU thread count. It requires a software
+Vulkan adapter by default; set `CARROT_UI_TEST_BACKEND=gl` for a separate
+software GL run if the installed provider supports it. Do not substitute
+another backend silently. Neither path measures a physical GPU or a
+window swapchain.
+
+Reference release run on a shared Debian 13 x86-64 host (AMD EPYC 9V74,
+wgpu-native 29.0.1.1, llvmpipe LLVM 19.1.7, two raster threads). Each row
+combines five alternating before/after pairs with the same benchmark
+source and compiler:
+
+| Software adapter | Before | Texture reuse | Median time change |
+| --- | ---: | ---: | ---: |
+| Vulkan | 11.806 ms | 9.322 ms | 21.0% lower |
+| GL (surfaceless EGL) | 14.089 ms | 4.108 ms | 70.8% lower |
+
+All pairs measured 25,165,824 → 0 source bytes per eight-frame sample,
+with 384 draws and eight submissions on both builds. Both image states
+matched the software reference at tolerance 2 outside the timed samples.
+Each table value is the median of five process medians in milliseconds.
+Vulkan before: 11.817, 11.188, 11.806, 11.319, 12.858; after: 8.699,
+9.151, 16.311, 9.322, 9.383. GL before: 15.242, 14.089, 20.486, 8.421,
+12.044; after: 4.108, 4.024, 3.564, 6.577, 4.266. No process was
+discarded. Compare revisions within each backend, not Vulkan against GL.
 
 ### Measuring translucent damage
 
