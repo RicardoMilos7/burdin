@@ -819,6 +819,27 @@ impl FnCx<'_> {
         }
     }
 
+    /// A generic function whose type parameters occur only in its result cannot determine an array's
+    /// element type by itself. Resolve the name without checking the call or evaluating any argument.
+    fn context_only_call(&self, e: &ast::Expr) -> bool {
+        use ast::ExprKind as K;
+        let K::Call(callee, _) = &e.kind else { return false };
+        let value = match &callee.kind {
+            K::Name { name, args }
+                if args.is_empty() && self.lookup(&name.name).is_none() && !self.captures_name(&name.name) =>
+            {
+                self.globals.value(self.module, &name.name)
+            }
+            K::Field(base, name) => self
+                .module_member(base, name)
+                .and_then(|(module, item)| self.globals.exported_value(module, &item.name)),
+            _ => None,
+        };
+        let Some(Global::Generic(g)) = value else { return false };
+        let sig = &self.globals.sigs[self.globals.generic_fns[g].identity.0];
+        self.globals.ty_has_param(&sig.ret) && !sig.params.iter().any(|p| self.globals.ty_has_param(&p.ty))
+    }
+
     pub(super) fn array(&mut self, elems: &[ast::Expr], expect: Option<&Ty>, span: Span) -> tir::Expr {
         // The expected element type of a generic call's parameter (`[T; N]`) can be a parameter of the callee that
         // is not bound yet; it says nothing about the elements, which then decide `T` themselves.
@@ -826,8 +847,27 @@ impl FnCx<'_> {
             Some(Ty::Array(t, _)) if !self.is_foreign_param(t) => Some((**t).clone()),
             _ => None,
         };
-        let mut checked = Vec::new();
-        for e in elems {
+        // With no expected type, skip a leading run of context-only calls for inference, not evaluation.
+        // Check the first other sibling once, then put its checked expression back at its source position.
+        let seed = if elem_ty.is_none() && elems.len() > 1 {
+            elems.iter().position(|e| !self.context_only_call(e)).unwrap_or(0)
+        } else {
+            0
+        };
+        let mut inferred = (seed != 0).then(|| self.expr(&elems[seed], None));
+        if let Some(value) = &inferred
+            && !matches!(value.ty, Ty::Error | Ty::Never)
+        {
+            elem_ty = Some(value.ty.clone());
+        }
+        let mut checked = Vec::with_capacity(elems.len());
+        for (i, e) in elems.iter().enumerate() {
+            if i == seed
+                && let Some(value) = inferred.take()
+            {
+                checked.push(value);
+                continue;
+            }
             let c = self.expr(e, elem_ty.as_ref());
             let c = match &elem_ty {
                 Some(t) => {

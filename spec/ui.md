@@ -4,8 +4,9 @@
 
 A view returns an owned `Element<M>` value. A container consumes children, never
 borrowed model data. A button or checkbox starts as an `Action`; supplying its
-activation message with `.on_press(msg)` determines `M`. A passive leaf sometimes
-needs an explicit type argument (`text<Msg>("Count")`) inside nested arrays.
+activation message with `.on_press(msg)` determines `M`. A leading `text("Count")`
+can infer its message type from the next child. In a row of only passive labels,
+spell out the first one as `text<Msg>("Count")` instead.
 `Element<M>.group(..., items)` accepts a dynamic list. The component tree is
 homogeneous in the application's message type, not in the widget kinds.
 
@@ -17,7 +18,7 @@ enum Msg : Clone { Increment, Decrement }
 fn main() {
     let count = 0
     let view = column([
-        text<Msg>("Count: {count}"),
+        text("Count: {count}"),
         row([button("-").on_press(Msg.Decrement), button("+").on_press(Msg.Increment)]).spacing(8.0),
     ]).padding(16.0)
     assert_eq(view.children.len(), 2)

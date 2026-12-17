@@ -7,3 +7,7 @@ fn convert<T>(x: T): T {
 fn pick<T>(x: T): T {
     x
 }
+
+fn absent<T>(): Option<T> {
+    Option.None
+}

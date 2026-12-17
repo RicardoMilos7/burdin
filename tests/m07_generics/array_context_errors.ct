@@ -1,0 +1,17 @@
+//@ compile-fail
+
+fn absent<T>(): Option<T> {
+    Option.None
+}
+
+fn main() {
+    let _ = [
+        absent(), //~ E0003
+        absent(), //~ E0003
+    ]
+    let _ = [
+        absent(),
+        Option.Some(1),
+        Option.Some(false), //~ E0003
+    ]
+}

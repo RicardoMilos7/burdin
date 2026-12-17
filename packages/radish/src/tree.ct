@@ -691,11 +691,12 @@ fn scroll<M>(child: Element<M>): Element<M> {
     Element<M>.new(Kind.Scroll).child(child)
 }
 
-/// A label. The message type may need spelling out inside an array.
+/// A label. An interactive sibling supplies the message type when the label comes first.
 ///
 /// ```
 /// # use radish
-/// assert_eq(radish.text<i32>("Hello").label.as_str(), "Hello")
+/// let view = radish.row([radish.text("Hello"), radish.button("Go").on_press(1)])
+/// assert_eq(view.children[0].label.as_str(), "Hello")
 /// ```
 fn text<M>(label: str): Element<M> {
     Element<M>.new(Kind.Text, label)

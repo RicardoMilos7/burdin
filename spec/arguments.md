@@ -122,6 +122,17 @@ rule (`existentials.md`, AN6).
 are type syntax. A comparison written that way is parenthesized, `f((a < b), c > (d))`. Any other comparison that
 contains an operator, a string, or a keyword between its `<` and a later `>` stays a comparison.
 
+## Array element inference (issue #1571)
+
+An array with an expected element type checks every element against that type. Otherwise the first element
+normally determines the element type. A leading sequence of calls to generic functions with type parameters
+only in their return type is checked using the type of the first following element instead. This includes
+module-qualified functions: `[util.absent(), Option.Some(1)]` gives `absent<T>(): Option<T>` the type argument
+`i32`. A call with explicit type arguments or a generic input is not skipped. If no element determines the
+type, give an annotation or an explicit argument (E0003). Elements still **evaluate exactly once in source order**.
+
+Tests: `m07_generics/unit/src/array_context.ct`, `m07_generics/array_context_errors.ct`.
+
 ## Method-level type parameters (issue #391)
 
 A method, associated function, or extension method may declare type parameters of its own. The rules below are their

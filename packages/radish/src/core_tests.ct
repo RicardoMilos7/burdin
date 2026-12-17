@@ -8,7 +8,7 @@ priv enum CounterMsg : Clone, Eq, Debug {
 test "view builders move typed messages into nested arrays and retain semantics" {
     let view = column(
         [
-            text<CounterMsg>("Count: 0"),
+            text("Count: 0"),
             row(
                 [button("-").on_press(CounterMsg.Minus), button("+").on_press(CounterMsg.Plus).key("increment")],
             ).spacing(8.0),
@@ -299,7 +299,7 @@ test "derived values, streams and joined commands are delivered on frame polls" 
 
 test "multiline text metrics, opt-in system fonts and disabling an active ancestor" {
     let mut scene = Tree<i32>.new(300.0, 120.0)
-    scene.rebuild(column([text<i32>("first\nsecond"), button("go").on_press(1)]))
+    scene.rebuild(column([text("first\nsecond"), button("go").on_press(1)]))
     assert_eq(scene.nodes[1].natural_width, 60.0)?
     assert_eq(scene.nodes[1].natural_height, 40.0)?
     scene.use_system_fonts(true)
@@ -309,7 +309,7 @@ test "multiline text metrics, opt-in system fonts and disabling an active ancest
     assert_eq(scene.nodes[1].natural_height, 40.0)?
     let _ = scene.dispatch(Input.Down(1.0, 45.0))
     assert(scene.focus_id != 0)?
-    scene.rebuild(column([text<i32>("first\nsecond"), button("go").on_press(1)]).disabled())
+    scene.rebuild(column([text("first\nsecond"), button("go").on_press(1)]).disabled())
     assert_eq(scene.capture_id, 0)?
     assert_eq(scene.focus_id, 0)?
     assert_eq(scene.hover_id, 0)?
