@@ -155,6 +155,8 @@ PaletteFit {
     }
 }
 
+priv const RECENT_LIMIT: usize = 16
+
 /// Keep this in the application model. Register once, then apply CommandEvent
 /// values in update. Reinstall native menus after editing the registry.
 struct CommandPalette<M> {
@@ -165,6 +167,9 @@ struct CommandPalette<M> {
     priv opener: Binding,
     priv normalized: List<String>,
     priv matches: List<usize>,
+    priv recent_ids: List<u32>,
+    // Only the enabled recent prefix of matches, never registry metadata.
+    priv recent_count: usize,
     priv query: String,
     priv needle: String,
     priv cursor: Option<usize>,
@@ -190,6 +195,8 @@ CommandPalette<M> where M: Clone {
             opener: Binding { key: 'k', mods: primary.modifiers, id: 0 },
             normalized: List<String>.new(),
             matches: List<usize>.new(),
+            recent_ids: List<u32>.new(),
+            recent_count: 0,
             query: String.new(),
             needle: String.new(),
             cursor: Option.None,
@@ -225,6 +232,31 @@ CommandPalette<M> where M: Clone {
         self.viewport.resize(next.results)
         if let Option.Some(selected) = self.cursor {
             let _ = self.viewport.reveal(selected)
+        }
+        true
+    }
+
+    /// Supply command IDs in app-owned order after registering them. Only
+    /// the first 16 entries are inspected. Known, enabled commands appear
+    /// once at the front of an empty search; disabled ones can be promoted
+    /// once enabled. Unknown and duplicate IDs are ignored. Menus and
+    /// nonempty searches never use this order. Pass an empty slice to clear.
+    /// Returns true if the admitted IDs changed; no actions are recorded.
+    fn set_recent_ids(&mut self, ids: [u32]): bool {
+        let mut recent = List<u32>.new()
+        for i in 0..ids.len().min(RECENT_LIMIT) {
+            let id = ids[i]
+            if self.ids.contains_key(&id) && !recent.contains(&id) {
+                recent.push(id)
+            }
+        }
+        if self.recent_ids == recent {
+            return false
+        }
+        let keep = if self.opened && self.needle.is_empty() { self.selected_id() } else { Option.None }
+        self.recent_ids = recent
+        if self.needle.is_empty() {
+            self.refresh(false, keep)
         }
         true
     }
@@ -293,7 +325,13 @@ CommandPalette<M> where M: Clone {
 
     /// Discard an action and release its shortcut. Queued clicks on it become no-ops.
     fn remove(&mut self, id: u32): bool {
+        let keep = if self.opened && self.needle.is_empty() && !self.recent_ids.is_empty() {
+            self.selected_id()
+        } else {
+            Option.None
+        }
         let index = self.ids.remove(&id) orelse return false
+        self.recent_ids.retain(|recent| *recent != id)
         let _ = self.commands.remove(index)
         let _ = self.normalized.remove(index)
         for i in index..self.commands.len() {
@@ -307,7 +345,7 @@ CommandPalette<M> where M: Clone {
             }
         }
         self.section = Option.None
-        self.refresh()
+        self.refresh(false, keep)
         true
     }
 
@@ -317,8 +355,13 @@ CommandPalette<M> where M: Clone {
             Option.Some(i) => *i,
             Option.None => return false,
         }
+        let reorder =
+            self.needle.is_empty() && self.commands[index].item.enabled != enabled && self.recent_ids.contains(&id)
+        let keep = if reorder && self.opened { self.selected_id() } else { Option.None }
         self.commands[index].item.enabled = enabled
-        if self.cursor.is_none() || (!enabled && self.selected_id() == Option.Some(id)) {
+        if reorder {
+            self.refresh(false, keep)
+        } else if self.cursor.is_none() || (!enabled && self.selected_id() == Option.Some(id)) {
             self.first_enabled()
         }
         true
@@ -397,7 +440,40 @@ CommandPalette<M> where M: Clone {
         }
     }
 
-    priv fn refresh(&mut self, narrow: bool = false) {
+    priv fn fill_empty_query(&mut self) {
+        // Emit recents in app order. A sorted scratch list of just these
+        // registry indices excludes them from the following registry scan.
+        let mut promoted = [0 as usize; RECENT_LIMIT]
+        for i in 0..self.recent_ids.len() {
+            let id = self.recent_ids[i]
+            let index = match self.ids.get(&id) {
+                Option.Some(value) => *value,
+                Option.None => continue,
+            }
+            if !self.commands[index].item.enabled {
+                continue
+            }
+            self.matches.push(index)
+            let mut slot = self.recent_count
+            while slot > 0 && promoted[slot - 1] > index {
+                promoted[slot] = promoted[slot - 1]
+                slot -= 1
+            }
+            promoted[slot] = index
+            self.recent_count += 1
+        }
+        let mut next: usize = 0
+        for index in 0..self.commands.len() {
+            if next < self.recent_count && index == promoted[next] {
+                next += 1
+            } else {
+                self.matches.push(index)
+            }
+        }
+    }
+
+    priv fn refresh(&mut self, narrow: bool = false, keep: Option<u32> = Option.None) {
+        self.recent_count = 0
         if narrow {
             // A stricter normalized query cannot add a previously hidden
             // row. Compact the old candidates in order, without allocating.
@@ -412,13 +488,27 @@ CommandPalette<M> where M: Clone {
             self.matches.truncate(count)
         } else {
             self.matches.clear()
-            for i in 0..self.normalized.len() {
-                if self.needle.is_empty() || self.normalized[i].as_str().contains(self.needle.as_str()) {
-                    self.matches.push(i)
+            if self.needle.is_empty() && !self.recent_ids.is_empty() {
+                self.fill_empty_query()
+            } else {
+                for i in 0..self.normalized.len() {
+                    if self.needle.is_empty() || self.normalized[i].as_str().contains(self.needle.as_str()) {
+                        self.matches.push(i)
+                    }
                 }
             }
         }
         self.viewport.set_count(self.matches.len())
+        if let Option.Some(id) = keep {
+            for i in 0..self.matches.len() {
+                let at = self.matches[i]
+                if self.commands[at].item.id == id && self.commands[at].item.enabled {
+                    self.cursor = Option.Some(i)
+                    let _ = self.viewport.reveal(i)
+                    return
+                }
+            }
+        }
         let _ = self.viewport.scroll_to(0.0)
         self.first_enabled()
     }
@@ -479,7 +569,11 @@ CommandPalette<M> where M: Clone {
                 let next = folded(value.as_str().trim())
                 // Check containment after folding and NFC: typing an accent
                 // can change the last character *instead of* appending one.
-                let narrow = self.matches.len() < self.normalized.len() && next.as_str().contains(self.needle.as_str())
+                let narrow =
+                    !self.needle.is_empty()
+                    && !next.is_empty()
+                    && self.matches.len() < self.normalized.len()
+                    && next.as_str().contains(self.needle.as_str())
                 self.needle = next
                 self.query = value
                 self.refresh(narrow)
@@ -509,10 +603,12 @@ CommandPalette<M> where M: Clone {
         let send = route.get()
         let id = c.item.id
         let caption = c.item.caption()
-        let name = format("{}: {}", c.group_name, caption)
+        let recent = i < self.recent_count
+        let name = if recent { "Recent: {c.group_name}: {caption}" } else { "{c.group_name}: {caption}" }
+        let label = if recent { "Recent · {caption}" } else { caption }
         let selected = self.cursor == Option.Some(i)
         let choose = send(CommandEvent.Choose(id))
-        let mut row = text<T>(caption.as_str())
+        let mut row = text<T>(label.as_str())
             .key(id.to_string().as_str())
             .named(name.as_str())
             .semantic(Semantic.ComboOption(selected))

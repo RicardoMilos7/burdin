@@ -357,6 +357,46 @@ scroll over a disabled command without activating it. When only the search
 field fits, Enter won't run an invisible result. Enlarge the window to
 restore the original result limit.
 
+### Show recently used commands
+
+The app owns the history. Keep stable command IDs, newest first, and call
+`set_recent_ids` after registering commands. Only the first 16 input entries
+are inspected. Known, enabled commands go first when the query is empty
+or only whitespace. The same result row is labeled **Recent** and keeps its
+keyboard behavior. Typed searches, native menus and shortcuts keep their
+original order. Pass an empty slice to clear the list.
+
+Record IDs on **success**, not when somebody presses Enter or starts a
+request. For async actions, update the list from the completion message.
+The framework does not write a history file.
+
+```carrot
+use radish.{AppCommand, CommandEvent, CommandPalette}
+
+// Call from update when a typed worker reply confirms the action finished.
+fn action_finished(commands: &mut CommandPalette<i32>, recent: &mut List<u32>, id: u32, success: bool) {
+    if !success || commands.get(id).is_none() {
+        return
+    }
+    recent.retain(|previous| *previous != id)
+    recent.insert(0, id)
+    recent.truncate(16)
+    let _ = commands.set_recent_ids(recent.as_slice())
+}
+
+fn main() {
+    let mut commands = CommandPalette<i32>.new()
+    commands.register(AppCommand.new(1, "Open report", 101)).unwrap()
+    commands.register(AppCommand.new(2, "Export summary", 102)).unwrap()
+    let mut recent = List<u32>.new()
+    action_finished(&mut commands, &mut recent, 2, false)
+    assert(recent.is_empty())
+    action_finished(&mut commands, &mut recent, 2, true)
+    let _ = commands.update(CommandEvent.Open)
+    assert_eq(commands.selected_id(), Option.Some(2 as u32))
+}
+```
+
 ## Anchor a filter panel to a button
 
 Use a popover for controls that belong to a particular widget, such as a
