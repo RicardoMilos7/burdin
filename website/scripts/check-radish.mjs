@@ -3,7 +3,17 @@ import { readFileSync } from 'node:fs';
 
 const html = readFileSync(new URL('../dist/radish/index.html', import.meta.url), 'utf8');
 assert.match(html, /<h1[^>]*>Radish/);
-for (const name of ['counter-day', 'counter-night', 'controls']) {
+assert.match(html, /<nav[^>]*aria-label="Radish"/);
+assert.doesNotMatch(html, /aria-label="Search documentation"/);
+for (const path of ['docs', 'docs/migration', 'docs/testing']) {
+    const doc = readFileSync(new URL('../dist/radish/' + path + '/index.html', import.meta.url), 'utf8');
+    assert.match(doc, /aria-label="Radish documentation"/);
+    assert.match(doc, /<nav[^>]*aria-label="Radish"/);
+}
+const carrot = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8');
+assert.match(carrot, /Explore Radish, the desktop UI framework/);
+
+for (const name of ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart']) {
     assert.ok(html.includes('/radish/' + name + '.png'));
     const bytes = readFileSync(new URL('../dist/radish/' + name + '.png', import.meta.url));
     assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
@@ -45,4 +55,4 @@ click();
 assert.equal(theme.attributes.get('aria-pressed'), 'false');
 assert.equal(stage.dataset.style, 'day');
 assert.equal(main.night, false);
-console.log('Radish: 3 real PNG screenshots and day/night control verified');
+console.log('Radish: 7 real PNG screenshots and day/night control verified');

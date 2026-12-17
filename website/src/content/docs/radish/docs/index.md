@@ -53,7 +53,7 @@ Use logical pixels for layout and input; the desktop host reports its scale for
 rendering. The software renderer works without a display and is the reference
 for image tests. For example, a test can assert a widget's geometry and label
 from the retained tree, draw its frame, and compare the output against an image
-with a per-channel tolerance. The runner's [snapshots](../testing/) can record
+with a per-channel tolerance. The runner's [snapshots](./testing/) can record
 text representations of the layout or accessibility tree.
 
 Run the package tests without opening a desktop window:

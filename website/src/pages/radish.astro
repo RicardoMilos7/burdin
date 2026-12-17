@@ -1,18 +1,23 @@
 ---
-import Layout from '../components/Layout.astro';
-import '../styles/desktop-ui.css';
+import RadishLayout from '../components/RadishLayout.astro';
 const base = import.meta.env.BASE_URL;
 const title = 'Radish';
 const description = 'Radish is the Elm-style, GPU-capable desktop UI framework built in Carrot.';
+const captures = [
+    { file: 'tasks', title: 'Persisted tasks', alt: 'A Radish task list with one completed task, two unchecked tasks, and an Add task button.' },
+    { file: 'form', title: 'Form validation', alt: 'A Radish profile form with the display name Alex, a Ready to save message, and a Save profile button.' },
+    { file: 'browser', title: 'Async file browser', alt: 'A Radish file browser showing notes.txt and todo.txt, loaded on a background task.' },
+    { file: 'chart', title: 'Chart canvas', alt: 'Four light red bars at different heights, rendered on a dark radish-colored canvas.' },
+];
 const guides = [
-    { href: 'guide/ui', tag: '01 / START', title: 'Build your first view', desc: 'A counter, a typed message, and the same model in a headless test.' },
-    { href: 'guide/ui-migration', tag: '02 / MIGRATE', title: 'Bring what you know', desc: 'Map familiar patterns from Elm, iced, React, SwiftUI, and Qt.' },
-    { href: 'guide/ui-testing', tag: '03 / VERIFY', title: 'Test without a window', desc: 'Send input, inspect layout and accessibility, and compare pixels.' },
+    { href: 'radish/docs', tag: '01 / START', title: 'Build your first view', desc: 'A counter, a typed message, and the same model in a headless test.' },
+    { href: 'radish/docs/migration', tag: '02 / MIGRATE', title: 'Bring what you know', desc: 'Map familiar patterns from Elm, iced, React, SwiftUI, and Qt.' },
+    { href: 'radish/docs/testing', tag: '03 / VERIFY', title: 'Test without a window', desc: 'Send input, inspect layout and accessibility, and compare pixels.' },
 ];
 ---
 
-<Layout id="radish" feature frontmatter={{ title, description }}>
-    <div class="desktop-ui" data-desktop-ui data-style="day" data-pagefind-body>
+<RadishLayout {title} {description}>
+    <div data-pagefind-body>
         <section class="dui-hero" aria-labelledby="dui-title">
             <div class="dui-intro">
                 <p class="dui-eyebrow"><span aria-hidden="true"></span> CARROT / DESKTOP UI <span class="dui-stage">IN DEVELOPMENT</span></p>
@@ -20,7 +25,7 @@ const guides = [
                 <p class="dui-heading">Native interfaces.<br />One model.</p>
                 <p class="dui-lede">Build desktop apps with Carrot values and typed messages. The framework reconciles your view into a retained tree, with GPU rendering and a software path for headless tests.</p>
                 <div class="dui-actions">
-                    <a class="dui-primary" href={base + 'guide/ui/'}>Read the guide <span aria-hidden="true">↗</span></a>
+                    <a class="dui-primary" href={base + 'radish/docs/'}>Read the guide <span aria-hidden="true">↗</span></a>
                     <button class="dui-theme" type="button" data-ui-theme aria-pressed="false" disabled>
                         <span aria-hidden="true">◐</span> <span data-ui-theme-label>Switch to Night</span>
                     </button>
@@ -51,9 +56,22 @@ const guides = [
                 <p class="dui-eyebrow"><span aria-hidden="true"></span> FROM THE FRAMEBUFFER</p>
                 <h2 id="dui-gallery-title">Real controls.<br />Real pixels.</h2>
                 <p>A checkbox, slider, progress bar, and action buttons, captured from the actual widget tree. No simulated JavaScript controls.</p>
-                <a class="dui-text-link" href={base + 'guide/ui-testing/'}>How captures and tests work ↗</a>
+                <a class="dui-text-link" href={base + 'radish/docs/testing/'}>How captures and tests work ↗</a>
             </div>
             <figure><img src={base + 'radish/controls.png'} width="900" height="532" loading="lazy" decoding="async" alt="A rendered Carrot settings panel with a selected checkbox, slider, progress bar, and Apply and Cancel buttons." /><figcaption>Settings controls · Carrot headless capture</figcaption></figure>
+        </section>
+
+        <section class="dui-screens" aria-labelledby="dui-screens-title">
+            <p class="dui-eyebrow"><span aria-hidden="true"></span> EXAMPLE SCREENSHOTS</p>
+            <h2 id="dui-screens-title">From a form to a file browser.</h2>
+            <div class="dui-screens-grid">
+                {captures.map((capture) => (
+                    <figure>
+                        <img src={base + 'radish/' + capture.file + '.png'} width="900" height="532" alt={capture.alt} loading="lazy" decoding="async" />
+                        <figcaption>{capture.title}</figcaption>
+                    </figure>
+                ))}
+            </div>
         </section>
 
         <section class="dui-library" aria-labelledby="dui-guides">
@@ -71,5 +89,4 @@ const guides = [
             </div>
         </section>
     </div>
-</Layout>
-<script src="../scripts/desktop-ui.ts"></script>
+</RadishLayout>

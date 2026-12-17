@@ -4,7 +4,7 @@ description: Translate state, views, events, and effects from Elm, iced, React, 
 ---
 
 Port the model and one user flow first. Radish's package name is `radish`.
-The [counter](../ui/) gives you a small view to rebuild before you bring over a window.
+The [counter](../) gives you a small view to rebuild before you bring over a window.
 
 | Coming from | Start with this mapping | Watch for this difference |
 | --- | --- | --- |

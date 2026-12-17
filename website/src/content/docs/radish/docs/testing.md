@@ -26,7 +26,7 @@ The file browser loads a temporary directory on a task. The chart checks pixels
 and verifies that a repeated frame does not repaint its quads.
 
 The last command runs the same renderer used by headless tests to create the
-PNG files displayed on the [Radish page](../../radish/). It uses the bundled
+PNG files displayed on the [Radish page](../../). It uses the bundled
 deterministic font, not a system font or a browser simulation.
 
 ## Choose assertions by failure mode
