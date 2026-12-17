@@ -87,7 +87,7 @@ fn main(): Result<()> {
 			'A Radish profile form with the display name Alex, a Ready to save message, and a Save profile button.',
 		guide: { label: 'Build typed forms', href: 'docs/forms/' },
 		source: raw`
-use radish.{App, Driver, Element, button, column, text, text_input}
+use radish.{App, Element, button, column, run, text, text_input}
 
 enum Msg : Clone { Edit(String), Save }
 
@@ -100,6 +100,11 @@ struct Profile {
 Profile : App<Msg> {
     fn view(&self): Element<Msg> {
         let detail = if self.invalid { "Enter a display name." } else { "" }
+        let status = if self.saved.is_empty() {
+            String.from("Not saved yet")
+        } else {
+            format("Saved as {self.saved}")
+        }
         column([
             text_input<Msg>(self.draft.as_str(), "e.g. Alex")
                 .key("name")
@@ -108,8 +113,9 @@ Profile : App<Msg> {
                 .validation_error(detail)
                 .on_input(Msg.Edit),
             text<Msg>(detail).key("name-error").live_region(self.invalid),
+            text<Msg>(status.as_str()).key("status"),
             button("Save").on_press(Msg.Save).key("save"),
-        ]).padding(12.0).spacing(8.0)
+        ]).padding(16.0).spacing(8.0)
     }
 
     fn update(&mut self, message: Msg) {
@@ -128,22 +134,9 @@ Profile : App<Msg> {
     }
 }
 
-fn main() {
+fn main(): Result<()> {
     let profile = Profile { draft: String.new(), saved: String.new(), invalid: false }
-    let mut d = Driver<Profile, Msg>.new(profile, 320.0, 150.0)
-    let field = d.find_key("name").unwrap()
-    assert(d.click("save"))
-    assert(d.program.model.saved.is_empty())
-    assert(d.find_text("Enter a display name.").is_some())
-    let invalid = d.semantics()
-    assert_eq(invalid.get(field).unwrap().description.as_str(), "Enter a display name.\nShown on packing labels.")
-
-    assert(d.focus_id(field))
-    assert(d.type_text("Alex"))
-    assert(d.click("save"))
-    assert_eq(d.program.model.saved.as_str(), "Alex")
-    assert_eq(d.find_key("name"), Option.Some(field))
-    assert_eq(d.semantics().get(field).unwrap().description.as_str(), "Shown on packing labels.")
+    run<Profile, Msg>(profile, "Profile form", 420, 260)
 }
 `.trim(),
 	},
@@ -164,6 +157,8 @@ fn main() {
 			'A harvest planner showing five crops, with Ready to pick selected in a filter panel below the Filter crops button.',
 		guide: { label: 'Style and inspect an app', href: 'docs/styling/' },
 		source: raw`
+use radish.{Align, App, Element, Kind, Popover, Style, button, column, radio, row, run, text}
+
 enum Stage : Copy, Clone, Eq {
     All,
     Ready,
@@ -187,6 +182,18 @@ enum Msg : Clone {
     Select(Stage),
     Cancel,
     Apply,
+}
+
+struct Filters {
+    open: bool,
+    draft: Stage,
+    applied: Stage,
+}
+
+fn label(title: str, size: f64, color: u32): Element<Msg> {
+    let mut style = Style.new().foreground(color)
+    style.font_size = size
+    text<Msg>(title).styled(style)
 }
 
 fn action(title: str, message: Msg): Element<Msg> {
@@ -226,6 +233,44 @@ fn filters(selected: Stage): Element<Msg> {
         .padding(20.0)
         .styled(Style.new().background(0xffffffff).rounded(14.0))
 }
+
+Filters : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let mut layers = List<Element<Msg>>.new()
+        let active = format("Showing: {self.applied.label()}")
+        layers.push(
+            column([
+                label("Harvest planner", 28.0, 0x33232bff),
+                text<Msg>(active.as_str()).key("active"),
+                action("Filter crops", Msg.Open).key("filter"),
+            ]).padding(24.0).spacing(12.0),
+        )
+        if self.open {
+            layers.push(filters(self.draft))
+        }
+        Element<Msg>.group(Kind.Stack, layers)
+    }
+
+    fn update(&mut self, msg: Msg) {
+        match msg {
+            Msg.Open => {
+                self.draft = self.applied
+                self.open = true
+            }
+            Msg.Select(stage) => self.draft = stage,
+            Msg.Cancel => self.open = false,
+            Msg.Apply => {
+                self.applied = self.draft
+                self.open = false
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let model = Filters { open: false, draft: Stage.All, applied: Stage.All }
+    run<Filters, Msg>(model, "Harvest filters", 520, 420)
+}
 `.trim(),
 	},
 	{
@@ -245,7 +290,7 @@ fn filters(selected: Stage): Element<Msg> {
 			'Field Library shows the French Breakfast seed packet after returning from a preview, with the planting note preserved and Preview note focused.',
 		guide: { label: 'Guide: navigate between screens', href: 'docs/#navigate-between-screens' },
 		source: raw`
-use radish.{App, Driver, Element, ScreenMessage, ScreenStack, button, column, text_input}
+use radish.{App, Element, ScreenMessage, ScreenStack, button, column, run, text, text_input}
 
 enum Page : Copy, Clone { Edit, Preview }
 enum Action : Clone { Write(String), Preview, Back }
@@ -255,10 +300,13 @@ Editor : App<ScreenMessage<Action>> {
     fn view(&self): Element<ScreenMessage<Action>> {
         let content = match self.pages.state {
             Page.Edit => column([
-                text_input<Action>(self.draft.as_str()).key("draft").on_input(Action.Write),
+                text_input<Action>(self.draft.as_str(), "Write a note...").key("draft").on_input(Action.Write),
                 button("Preview").on_press(Action.Preview).key("show"),
-            ]),
-            Page.Preview => button("Back to draft").on_press(Action.Back).key("return"),
+            ]).padding(16.0).spacing(8.0),
+            Page.Preview => column([
+                text<Action>(self.draft.as_str()).key("preview"),
+                button("Back to draft").on_press(Action.Back).key("return"),
+            ]).padding(16.0).spacing(8.0),
         }
         self.pages.view(content, Action.Back)
     }
@@ -273,16 +321,9 @@ Editor : App<ScreenMessage<Action>> {
     }
 }
 
-fn main() {
-    let model = Editor { pages: ScreenStack<Page>.new(Page.Edit, 8), draft: String.new() }
-    let mut d = Driver<Editor, ScreenMessage<Action>>.new(model, 400.0, 180.0)
-    assert(d.focus("draft"))
-    assert(d.type_text("Plant in April"))
-    assert(d.click("show"))
-    assert(d.find_key("draft").is_none())
-    assert(d.click("return"))
-    assert_eq(d.program.model.draft.as_str(), "Plant in April")
-    assert_eq(d.program.tree.focus_id, d.find_key("show").unwrap())
+fn main(): Result<()> {
+    let model = Editor { pages: ScreenStack<Page>.new(Page.Edit, 8), draft: String.from("Plant in April") }
+    run<Editor, ScreenMessage<Action>>(model, "Screen stack", 420, 240)
 }
 `.trim(),
 	},
@@ -303,11 +344,7 @@ fn main() {
 			'A Radish task list with one completed task, two unchecked tasks, and an Add task button.',
 		guide: { label: 'Guide: drive and test a model', href: 'docs/testing/' },
 		source: raw`
-use std.fs
-use std.io.read_to_string
-use json
-use tempfile.TempDir
-use radish.{App, Element, Kind, Program, checkbox, text}
+use radish.{App, Element, Kind, checkbox, run, text}
 
 struct Item : Serialize, Deserialize {
     id: i64,
@@ -332,7 +369,7 @@ Todo : App<Msg> {
             let row = checkbox(item.name.as_str(), item.done).on_press(Msg.Toggle(item.id)).key(key.as_str())
             rows.push(row)
         }
-        Element<Msg>.group(Kind.Column, rows).padding(10.0).spacing(6.0)
+        Element<Msg>.group(Kind.Column, rows).padding(16.0).spacing(8.0)
     }
 
     fn update(&mut self, message: Msg) {
@@ -348,20 +385,11 @@ Todo : App<Msg> {
 }
 
 fn main(): Result<()> {
-    let dir = TempDir.new()?
-    let path = dir.join("todo.json")
     let mut items = List<Item>.new()
-    items.push(Item { id: 1, name: String.from("Test UI"), done: false })
+    items.push(Item { id: 1, name: String.from("Test UI"), done: true })
     items.push(Item { id: 2, name: String.from("Write guide"), done: false })
-    let mut app = Program<Todo, Msg>.new(Todo { items }, 320.0, 180.0)
-    app.frame()
-    app.send(Msg.Toggle(1))
-    app.frame()
-    fs.write(path.as_str(), json.to_string(&app.model.items)?.as_bytes())?
-    let restored = json.from_str<List<Item>>(read_to_string(path.as_str())?.as_str())?
-    let done = restored[0].done && !restored[1].done
-    assert(done)
-    Result.Ok(())
+    items.push(Item { id: 3, name: String.from("Ship desktop build"), done: false })
+    run<Todo, Msg>(Todo { items }, "Tasks", 380, 260)
 }
 `.trim(),
 	},
@@ -395,6 +423,7 @@ use radish.{
     button,
     column,
     row,
+    run,
     scroll,
     text,
 }
@@ -481,6 +510,10 @@ Model : App<Msg> {
         }
     }
 }
+
+fn main(): Result<()> {
+    run<Model, Msg>(Model.new(), "Market shortlist", 560, 380)
+}
 `.trim(),
 	},
 	{
@@ -501,8 +534,7 @@ Model : App<Msg> {
 		guide: { label: 'Guide: typed controls and forms', href: 'docs/forms/' },
 		source: raw`
 use datetime.Date
-use images
-use radish.{Align, App, DateChange, DateEvent, DatePicker, Driver, Element, Kind, Style, column, text}
+use radish.{Align, App, DateChange, DateEvent, DatePicker, Element, Kind, Style, column, run, text}
 
 struct Delivery {
     picker: DatePicker,
@@ -546,7 +578,7 @@ fn main(): Result<()> {
         picker: DatePicker.new(day, Option.Some(day), Option.Some(min), Option.Some(max))?,
         confirmation: String.from("Delivery saved for 2026-12-17"),
     }
-    radish.run<Delivery, DateEvent>(model, "Radish - Delivery", 740, 460)
+    run<Delivery, DateEvent>(model, "Radish - Delivery", 740, 460)
 }
 `.trim(),
 	},
