@@ -90,17 +90,82 @@ radius = 10.0
 
 ## Inspect layout and rendering
 
-Call `inspect_at(&tree, x, y)` with logical window coordinates to see the
-frontmost visible widget. The result includes its key, accessible name, style,
-allocated bounds and clipped bounds. To outline it, add
-`node.highlight(&mut list, color)` to the end of a development display list.
-Look at the clipped bounds if something appears partly outside its container.
+The inspector is local to a single window. A normal runner has no inspector
+shortcut, background timer or output file. To add one for development,
+enable it after opening the window:
+
+```carrot
+use radish.{App, Program, Runner}
+
+fn debug_window<A: App<M>, M: Clone>(app: Program<A, M>): Result<()> {
+    let mut runner = Runner<A, M>.open(app, "My app")?
+    runner.enable_inspector()
+    runner.run()
+}
+```
+
+Move the pointer over a widget. The outline is its **visible** rectangle.
+Compare it with **Bounds**, the size and position the layout assigned
+before ancestor clipping. A short parent path identifies the widget in the
+tree. The card also shows its key, stable ID, style overrides, semantic role
+and name, and focus and enabled state. Disabled controls are inspectable.
+Editors' values and passwords are omitted. Very small windows show only
+the outline.
+
+| Gesture | Action |
+| --- | --- |
+| Click | Pin a widget by ID. Click it again to follow the pointer. |
+| Tab / Shift+Tab, Down / Up | Inspect the next or previous visible widget in the active modal scope. |
+| Left / Right | Inspect the parent or first visible descendant. |
+| Home / End | Jump to the first or last visible node. |
+| Space or Enter | Pin or unpin the selection. |
+| D | Outline the previous damage bounds. |
+| Escape | Hide the overlay and give input back to the application. |
+| Ctrl+Shift+I or Cmd+Shift+I | Toggle an installed inspector. |
+
+While the overlay is open, clicking a button or pressing a key inspects
+the view instead of updating the model. Hidden or removed selections
+are unavailable; a replacement with the same key cannot inherit a pin.
+Use `runner.enable_inspector(false)` to uninstall it completely.
+
+### Try it on a real view
+
+From the repository root, run one of these commands:
+
+```shell
+carrot run packages/radish/examples/inspector.ct
+carrot run packages/radish/examples/inspector.ct -- --theme dev-theme.toml
+carrot run packages/radish/examples/inspector.ct -- --capture inspector.png
+```
+
+The first opens Garden reminders. Pick **Apply settings**, hit Escape,
+then try the same button in the app. The second watches the file you name
+at most twice a second. Edit a token from the [theme example](#reload-a-development-theme);
+valid edits change the running view without resetting its model, while
+invalid edits keep the previous theme. Only the third command writes a PNG.
+It uses the [headless driver](../testing/) and system fonts to reproduce
+the [inspector screenshot](../../#dui-screens-title) without a window.
+
+For a test, assign `driver.renderer.inspector = Option.Some(Inspector.new())`
+before sending input. The driver uses the same picker and display list as
+the desktop runner. To query an individual node without an overlay, use
+`inspect_at(&tree, x, y)` with logical window coordinates or call
+`node.highlight(&mut list, color)` on the returned node.
+
+### Read the frame numbers
+
+The card describes the **previous** frame, including the inspector's own
+drawing. On the desktop, frame time is UI-thread work, not time measured at
+the monitor. Rebuilds count view updates, not pointer moves used to inspect
+the view. A headless capture reports draw commands in place of desktop
+timing. The green damage outline bounds all redraw regions; the pixel count
+excludes untouched gaps between separate regions. There is no refresh
+timer just to keep numbers changing.
 
 `runner.stats` summarizes the last 120 completed frames. Use
 `mean_millis()`, `max_millis()`, and the last sample's rebuild count and
-damage area to find expensive changes. Frames that don't redraw won't
-contribute to this sample, and the timing isn't measured at the monitor.
-Use the [rendering probes](../rendering/#repeat-the-performance-probes) for
+damage area to find expensive changes. Hide the overlay and use the
+[rendering probes](../rendering/#repeat-the-performance-probes) for
 an isolated CPU or GPU comparison.
 
 ## Show a notice with Undo
