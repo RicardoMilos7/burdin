@@ -1,0 +1,135 @@
+---
+title: Drawing and custom widgets
+description: Draw in local coordinates, extend Radish with typed widgets, and measure what changes between frames.
+---
+
+Start with ordinary elements for buttons, labels and input. For a graph, meter
+or map, choose the smallest extension point that fits:
+
+| API | Use it when |
+| --- | --- |
+| `canvas` | Drawing depends on the model or the available space. |
+| `picture` | The same drawing appears repeatedly, like a logo or icon. |
+| `custom` | The control needs its own sizing, input handling and accessibility information. |
+
+## Draw in the space you receive
+
+This meter requests 180 × 24 logical pixels. Its draw function uses the
+actual allocation, so it still works if the parent makes it narrower.
+The accessible name gives the value without relying on color.
+
+```carrot
+use radish.{Renderer, Tree, canvas}
+
+fn main() {
+    let meter = canvas<i32>(180.0, 24.0, |frame, area| {
+        let radius = area.height / 2.0
+        frame.rect(0.0, 0.0, area.width, area.height, radius, 0xdce9e5ff)
+        frame.rect(0.0, 0.0, area.width * 0.75, area.height, radius, 0x126b56ff)
+    }).named("Storage: 75% used")
+
+    let mut scene = Tree<i32>.new(180.0, 24.0)
+    scene.rebuild(meter)
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 360, 48, 2.0)
+    let image = renderer.image().unwrap()
+    assert_eq(image.width(), 360)
+    assert_eq(image.get_pixel(10, 24).unwrap().g, 107)
+}
+```
+
+The example paints into an image without opening a window. A desktop app
+returns the same element from `view`. Do not multiply coordinates inside a
+canvas by the display scale: Radish already applies it. Colors are straight
+alpha in `0xRRGGBBAA` order, so `0xff000080` is half-transparent red.
+
+- `save` and `restore` bracket `translate`, uniform `scale` and rectangular
+  `clip`. An inner clip can only reduce the visible area.
+- `path` and `stroke` accept `graphics.Path` and `graphics.Paint`. A path is
+  rasterized into a clipped texture. For a static path, record it once in a
+  `DisplayList` and use `picture<Msg>(Shared.new(drawing))`.
+- `TextAtlas.text` draws a shaped line at a **baseline**, not the top left.
+  Use the bundled font for reproducible tests; call `use_system_fonts(true)`
+  for desktop typography. Keep the atlas between drawings when practical.
+- `image` draws an immutable image. Use `texture` and `sprite` to select
+  regions of a shared sprite sheet. For a normal image element, register
+  the asset once with `Renderer.register_image` and choose a `Fit`.
+- Draw `shadow` **before** its foreground rectangle, leaving room inside the
+  canvas for the halo. `ShadowCache` reuses masks at different sizes.
+  `blurred` returns a new image; pad its input to keep a halo beyond the edges.
+
+The harvest example combines bars, a stroked target line and labels. From
+the repository root, run it interactively or export the same view to PNG:
+
+```shell
+carrot run packages/radish/examples/chart.ct
+carrot run packages/radish/examples/chart.ct -- harvest.png
+```
+
+## Handle input without changing the model during paint
+
+A widget measures a preferred size and receives a local allocation. Its
+`layout` method picks a drawing region **inside** that allocation. Paint
+reacts to transient state. Input produces a message that the app handles
+in `update`; returning `Option.None` lets the event bubble.
+
+```carrot
+use radish.{DisplayList, Input, Limits, Rect, Widget, WidgetInfo, WidgetState, custom}
+
+struct Swatch { color: u32 }
+
+Swatch : Widget<i32> {
+    fn measure(&self, limits: Limits): (f64, f64) {
+        (limits.max_width.min(40.0), limits.max_height.min(40.0))
+    }
+
+    fn layout(&self, available: Rect): Rect { available }
+
+    fn paint(&self, frame: &mut DisplayList, r: Rect, state: WidgetState) {
+        let border: u32 = if state.focused { 0x222222ff } else { 0xdde1e8ff }
+        frame.rect(r.x, r.y, r.width, r.height, 8.0, border)
+        frame.rect(r.x + 3.0, r.y + 3.0, r.width - 6.0, r.height - 6.0, 5.0, self.color)
+    }
+
+    fn event(&self, input: Input): Option<i32> {
+        if let Input.Activate = input { return Option.Some(1) }
+        Option.None
+    }
+
+    fn accessibility(&self): WidgetInfo {
+        let mut info = WidgetInfo.new("Select teal")
+        info.focusable = true
+        info
+    }
+}
+
+fn main() {
+    let limits = Limits.new(24.0, 24.0, 48.0, 48.0)
+    let teal = custom<Swatch, i32>(Swatch { color: 0x126b56ff }, limits)
+    assert_eq(teal.preferred_width, 40.0)
+}
+```
+
+Use `Input.Activate` for ordinary activation rather than handling a pointer
+release and a keypress separately. Raw pointer input uses logical **window**
+coordinates; the paint callback uses **local** coordinates.
+
+## Check which work you saved
+
+Keep one renderer per window and retain the same target. On a repeated
+frame, inspect `renderer.stats.drawn` and `renderer.stats.batches`; both
+should be zero when every command and image is unchanged. Check
+`renderer.stats.uploaded_bytes` for unexpected image transfers and
+`renderer.stats.damaged_area(scale)` for the logical area repainted.
+A small moving object can still cause a large redraw if it travels far:
+the damage rectangle covers both its old and new positions.
+
+Use `.memo(revision)` for a stable, expensive subtree. Increment the revision
+when its model data changes. The renderer can also invalidate the layer for
+changes to interaction state, scale, clipping and colors. Check
+`renderer.cache_hits` before assuming memoization helped. Cached pixels
+cost four bytes per physical pixel; set `renderer.layer_budget_bytes` to
+limit them, or set it to zero to compare direct drawing.
+
+See [headless tests](../testing/) for image and semantics assertions and
+[desktop setup](../desktop/) for GPU selection and native presentation.

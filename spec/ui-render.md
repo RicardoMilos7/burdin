@@ -1,0 +1,125 @@
+# Radish rendering and visual assertions
+
+The same retained tree feeds a software framebuffer or a GPU target. A display
+list is a value: the renderer never changes the model or input state to draw it.
+See [custom drawing examples](../website/src/content/docs/radish/docs/rendering.md)
+and [desktop integration](ui-platform.md).
+
+## Recording
+
+**RD1. Coordinates and order.** The top-left origin is (0, 0), positive y is
+downward. Tree rectangles and user callbacks are in logical units. The recorder
+flattens translation, uniform positive scale and nested rectangular clips into
+ordered physical quads. Each scissor is half-open. Hard edges test pixel centers.
+Rounded rectangles use analytic signed distance and a one-pixel coverage ramp.
+Draws compose in painter's order with source-over, without sorting translucent
+objects by texture. Empty clips skip work, not just output.
+
+**RD2. Pixels.** Inputs are straight-alpha `0xRRGGBBAA` and top-down tightly packed
+RGBA8. Textures use nearest sampling. GPU attachments store premultiplied color;
+the GPU readback API returns straight color. Byte rounding on GPU is not exact,
+especially when unpremultiplying low-alpha pixels. Compare over a fixed opaque
+background for stable references. `Renderer.paint` retains the software image,
+`bytes` borrows it and `draw` returns an independent copy. An empty target,
+an edge over 16,384 pixels or area over 67,108,864 pixels is not a valid frame.
+Native limits can be stricter.
+
+**RD3. Prepared images.** `graphics` supplies raster images, antialiased path
+fills and strokes, and transparent source-over. A path is rasterized at recording
+scale inside its visible bounds, not tessellated by the GPU. `blurred` performs
+two sliding-window box-filter passes, weighting RGB by alpha, treating samples
+outside the source as transparent and capping the source radius at 256 pixels.
+A soft shadow is a rounded mask with a tinted nine-slice stretch; the flat
+interior can grow without increasing the texture size. The mask caps blur at
+128 physical pixels and corner radius at 240. `ShadowCache` clears on exceeding
+32 masks or 4 MiB of mask pixels. Shadows do not read back the destination.
+The high-contrast palette disables automatic elevation.
+
+**RD4. Text.** The `fonts` package shapes complete lines into positioned runs.
+The recorder retains fractional glyph origins, advances and baselines; it does
+not infer a character count from a glyph index. Sampling uses grayscale coverage,
+not LCD subpixel color channels. A face is selected by font source and physical
+size (1–512 pixels). Its layout LRU holds up to 256 lines and 256 KiB of label
+and glyph storage. A glyph atlas packs bitmaps onto shelves, freezes modified
+pages at the end of recording and shares unchanged images with previous frames.
+The atlas drops its working cache after a completed batch exceeds 24 pages,
+16 faces or 8,192 glyph slots. Already recorded frames retain their own images.
+The bundled face is the deterministic headless default; system faces can vary
+with platform, font installation and shaping library.
+
+## Redraw and presentation
+
+**RD5. Damage.** A size or background change invalidates the target. Otherwise
+the compositor compares the previous and current commands, including image
+identity. A single bounding scissor covers old and new extents of changes.
+Within that region the compositor clears to the background and replays *all*
+intersecting commands in original order. This also restores content behind a
+moved or deleted widget. No work is submitted for an unchanged frame. A GPU
+target with translucent background receives a full clear on changes, since an
+opaque replacement quad cannot simulate a translucent clear.
+
+**RD6. Layers.** Nodes marked `.memo(revision)` are eligible for a clipped
+software-composited layer, reused as an immutable texture on either backend.
+The node's identity indexes the previous layer; the newly recorded contents
+must still match, including style, interaction state, resources and scale.
+Visible layers count against a default 32 MiB RGBA budget per renderer. The
+budget excludes commands, atlas pages and driver allocations. Over-budget
+nodes draw directly; missing nodes release their previous cache entries.
+Outer dialog elevation is drawn separately from its clipped layer.
+
+**RD7. GPU.** `GpuPainter` retains one target's last command list and texture
+bindings. A submission batches adjacent compatible sprites and solid rectangles;
+an image change flushes the batch without changing compositing order. Device
+identity changes discard texture handles. A different target forces a full
+repaint. An invalid target or backend error must not leave a partially drawn
+frame marked as reusable. A caller that writes externally to the target must
+first invalidate the painter or call `Renderer.release_gpu`.
+
+The desktop presenter prefers a native surface. If a window cannot supply one,
+it can present a GPU readback through the host's pixel interface. This is a
+real GPU command path, not zero-copy presentation. Automatic mode handles GPU
+failure by releasing device resources and repainting in software. It retries
+on subsequent requested frames after 1, 2, 4, … seconds up to 60 seconds;
+`retry_gpu` requests an immediate attempt. It does not create an idle wakeup.
+GPU-only mode reports errors. Software-only mode never opens an adapter.
+
+**RD8. Measurements.** `RendererStats` exposes elapsed time, recorded and drawn
+commands, damage in physical pixels, submission count and bytes of application
+texture uploads. `damaged_area(scale)` converts to square logical units.
+Renderer timing is host time for recording and rendering or submission, not a
+GPU timestamp. The runner's inspector samples the wider frame including model
+work and presentation. Software counters do not imply a GPU driver is present.
+
+## Extension and test contracts
+
+**RD9. Widgets.** `canvas` records immediate local drawing. `picture` replays an
+immutable display list at its natural size. `custom` adapts a typed `Widget<M>`:
+measure under limits, lay out the allocated box, clip and paint inside the
+intersection, emit an optional message from input, and supply accessible
+metadata. An isolated local display list prevents unbalanced callback state
+from altering other nodes. The application owns durable state. Synthetic
+activation and ordinary input follow the same route as built-in widgets.
+
+**RD10. References.** `Driver.screenshot` captures the committed tree at
+`ceil(logical size × scale)` without advancing the clock. Invalid sizes produce
+`Option.None`. `compare` reports a `graphics.ImageDiff` with a per-channel byte
+tolerance; `matches` defaults to exact equality and rejects size mismatches.
+`layout_snapshot` and `semantics_snapshot` are deterministic text projections
+for the test runner. Review reference changes before blessing them.
+
+From the repository root:
+
+```sh
+carrot test packages/radish --lib render_
+carrot bench packages/radish render_text_48
+carrot bench packages/radish software_300_tiles
+CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'
+CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 carrot test packages/radish --lib render_run
+```
+
+The last two commands require a configured GPU provider and, for desktop tests,
+SDL3. Offscreen tests compare controls, paths, glyphs, alpha and shadows against
+software with tolerance 2 over an opaque target. A software GPU adapter checks
+command and readback behavior, not hardware performance. Native swapchain,
+physical DPI changes, operating-system themes and input integration require
+separate platform runs.
