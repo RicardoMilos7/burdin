@@ -259,3 +259,24 @@ test "a small viewport can fit the first row of a megabyte paragraph" {
     assert_eq(first.end, 60)?
     assert_eq(first.width, 600.0)?
 }
+
+test "embedded UI labels, password bullets and navigation symbols have genuine masks" {
+    let mono = Font.fallback(24.0)
+    let text = "•–−…€⇧⌘✓←→עאבΔήЯЖŁ"
+    let run = mono.shape(text)
+    let replacement = mono.shape("界").glyphs[0].id
+    assert(!mono.has_glyph('界'))?
+    for ch in text.chars() {
+        assert(mono.has_glyph(ch))?
+    }
+    for glyph in run.glyphs {
+        assert(glyph.id != replacement)?
+        let mask = mono.rasterize(glyph.id)
+        assert(mask.width == 15 && mask.height == 29 && total(&mask) > 0)?
+    }
+    let greek = mono.shape("ήη\u{301}")
+    assert_eq(greek.glyphs[0].id, greek.glyphs[1].id)?
+    let scaled = Font.fallback(16.0)
+    let bullet = scaled.shape("•")
+    assert(total(&scaled.rasterize(bullet.glyphs[0].id)) > 0)?
+}

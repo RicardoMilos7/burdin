@@ -18,8 +18,10 @@ do not change the advance. The caller owns the returned data; subsequent calls c
 ## FONT2. Embedded fallback
 
 `Font.fallback(size)` requires no platform fonts. The embedded Carrot Mono data contains grayscale masks for printable
-ASCII, Latin-1 and a replacement glyph, sourced from DejaVu Sans Mono 2.37 under the included license. One extended
-grapheme cluster gets one glyph, using its initial scalar or a replacement for unsupported characters. It is not a
+ASCII, Latin-1 and a replacement glyph, plus 1,441 extended Latin, Greek, Cyrillic, Hebrew and symbol masks from
+DejaVu Sans Mono and DejaVu Sans 2.37, under the included license. Additional masks are sparse, indexed by scalar
+and decoded by zero runs only on demand. One extended grapheme gets one glyph, using the initial scalar after
+canonical composition where available or a replacement for unsupported characters. It is not a
 complex-script shaper. A single terminal column advances by 5/8 of the pixel size. The line height is 29/24 of the
 size, with ascent 23/24. Masks are resampled bilinearly. Invalid sizes outside [1,512], including NaN and infinity,
 select a 16-pixel default. Fixed masks and metrics let headless rendering tests run independently of installed fonts.

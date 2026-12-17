@@ -3,8 +3,9 @@
 See the [guide](../../website/src/content/docs/guide/fonts.md), [API](../../docs/packages/fonts.md) and
 [coordinate conventions](../../spec/fonts.md). The package depends on the official `unicode` package.
 
-`Font.fallback` embeds Carrot Mono, a compact set of grayscale masks derived from DejaVu Sans Mono. The checked-in
-data needs no build-time dependencies. A maintainer can regenerate it with Pillow 13:
+`Font.fallback` embeds Carrot Mono, a compact set of grayscale masks derived from DejaVu Sans Mono and DejaVu
+Sans 2.37. The checked-in data needs no build dependencies. A maintainer can regenerate it with Pillow 13
+and FontTools 4.61. Keep DejaVuSans.ttf beside DejaVuSansMono.ttf when regenerating:
 
 ```sh
 python3 packages/fonts/generate_fallback.py /path/to/DejaVuSansMono.ttf
@@ -39,7 +40,7 @@ the same positioned line with and without a per-font `GlyphCache`; it does not m
 ### Reproducible captures
 
 For cross-machine screenshot comparisons, fix the output size and scale, choose `Font.fallback(24.0)` and
-printable ASCII or Latin-1 labels. At this size the 15×29 masks need no resampling; the baseline is 23 pixels
+labels covered by the embedded face (check with `has_glyph`). At this size the 15×29 masks need no resampling; the baseline is 23 pixels
 below the top. Settle the background and disable blinking carets before capturing. This path does not require
 external font libraries. Use the same embedded native font file and library versions to compare richer scripts,
 not the machine-dependent `Font.system`. The latter performs bounded, lazy per-script fallback discovery.

@@ -27,8 +27,10 @@ order. Tint it with your foreground color and composite it at the calculated pos
 masks, but still move the pen. To measure a line without obtaining glyphs use `font.measure(text)`.
 
 A cluster is identified by its **original byte offset**, so a selection maps back to the UTF-8 string.
-The embedded mono fallback covers printable ASCII and Latin-1. It keeps joined emoji and combining sequences
-together for cursor motion, but substitutes unsupported glyphs rather than providing a full system font.
+The embedded mono fallback covers printable ASCII and Latin-1, many extended Latin, Greek and Cyrillic letters,
+Hebrew letters, and common controls such as •, …, ✓ and arrows. Check `font.has_glyph(ch)` when a specific
+symbol matters. The fallback keeps joined emoji and combining sequences together for cursor motion, but uses
+a replacement glyph for unsupported content. Use a native face for complex-script shaping.
 
 ## Use a system font
 

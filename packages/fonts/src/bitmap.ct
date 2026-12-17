@@ -1,6 +1,6 @@
 priv use unicode
 
-//! Embedded Carrot Mono: U+0020..007E, U+00A0..00FF and U+FFFD, at 24 ppem.
+//! Embedded Carrot Mono at 24 ppem. Direct base masks and a sparse zero-run encoded extension.
 
 priv use fonts.Bitmap
 
@@ -8,12 +8,67 @@ priv fn masks(): [u8] {
     embed("mono.bin")
 }
 
+priv fn symbols(): [u8] {
+    embed("symbols.bin")
+}
+
+priv fn read16(data: [u8], at: usize): usize {
+    (data[at] as usize) | ((data[at + 1] as usize) << 8)
+}
+
+priv fn extra_offset(cp: u32): usize {
+    if cp <= 255 || cp > 0xFFFF {
+        return 0
+    }
+    let data = symbols()
+    let mut lo: usize = 0
+    let mut hi = read16(data, 0)
+    while lo < hi {
+        let middle = lo + (hi - lo) / 2
+        let record = 2 + middle * 6
+        let key = read16(data, record) as u32
+        if key == cp {
+            return read16(data, record + 2) | (read16(data, record + 4) << 16)
+        }
+        if key < cp {
+            lo = middle + 1
+        } else {
+            hi = middle
+        }
+    }
+    0
+}
+
+priv fn decode_mask(offset: usize): List<u8> {
+    let data = symbols()
+    let mut mask = List<u8>.new()
+    mask.resize(15 * 29, 0)
+    let mut src = offset
+    let mut dst: usize = 0
+    while dst < mask.len() {
+        let value = data[src]
+        src += 1
+        if value == 0 {
+            dst += data[src] as usize
+            src += 1
+        } else {
+            mask[dst] = value
+            dst += 1
+        }
+    }
+    mask
+}
+
+priv fn mono_supports(cp: u32): bool {
+    (cp >= 32 && cp <= 126) || (cp >= 160 && cp <= 255) || cp == 0xFFFD || extra_offset(cp) != 0
+}
+
 priv fn mono_glyph(cluster: str): u32 {
     let mut chars = cluster.chars()
     let first = chars.next().unwrap()
     let mut cp = first as u32
-    if cp <= 255 && cluster.len() > first.len_utf8() {
-        // Preserve the source offsets while drawing a decomposed Latin accent with the precomposed mask.
+    if cp < 0x2000 && cluster.len() > first.len_utf8() {
+        // Preserve the source offsets while drawing a decomposed accent with the precomposed mask.
         let composed = unicode.nfc(cluster)
         let mut normalized = composed.as_str().chars()
         cp = normalized.next().unwrap() as u32
@@ -21,7 +76,7 @@ priv fn mono_glyph(cluster: str): u32 {
     if cp < 32 || (cp >= 127 && cp <= 160) {
         return 32
     }
-    if cp <= 255 {
+    if mono_supports(cp) {
         cp
     } else {
         0xFFFD
@@ -36,6 +91,16 @@ priv fn mono_bitmap(id: u32, size: f64): Bitmap {
     if id == 32 || id == 160 {
         return empty_bitmap()
     }
+    if id > 255 && id != 0xFFFD {
+        let offset = extra_offset(id)
+        if offset != 0 {
+            let mask = decode_mask(offset)
+            if size == 24.0 {
+                return Bitmap { width: 15, height: 29, left: 0, top: 23, coverage: mask }
+            }
+            return scale_mask(mask.as_slice(), 0, size)
+        }
+    }
     let slot: usize = if id >= 32 && id <= 126 {
         (id - 32) as usize
     } else if id >= 161 && id <= 255 {
@@ -43,8 +108,10 @@ priv fn mono_bitmap(id: u32, size: f64): Bitmap {
     } else {
         191
     }
-    let data = masks()
-    let base = slot * 15 * 29
+    scale_mask(masks(), slot * 15 * 29, size)
+}
+
+priv fn scale_mask(data: [u8], base: usize, size: f64): Bitmap {
     let width = (size * 0.625).round() as usize
     let height = (size * 29.0 / 24.0).round() as usize
     let top = (size * 23.0 / 24.0).round() as i32
@@ -75,4 +142,26 @@ priv fn mono_bitmap(id: u32, size: f64): Bitmap {
         }
     }
     Bitmap { width: width, height: height, left: 0, top: top, coverage: coverage }
+}
+
+test "all sparse fallback masks are searchable and decode to nonempty grayscale glyphs" {
+    let data = symbols()
+    let count = read16(data, 0)
+    assert_eq(count, 1441)?
+    let mut previous: usize = 0
+    let mut i: usize = 0
+    while i < count {
+        let key = read16(data, 2 + i * 6)
+        assert(key > previous)?
+        let offset = extra_offset(key as u32)
+        assert(offset >= 2 + count * 6)?
+        let mask = decode_mask(offset)
+        let mut ink = false
+        for px in mask {
+            ink = ink || px != 0
+        }
+        assert(ink)?
+        previous = key
+        i += 1
+    }
 }

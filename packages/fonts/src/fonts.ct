@@ -3,7 +3,7 @@ priv use unicode
 
 //! Single-line shaping and grayscale glyph masks. Raster origins use a y-down baseline.
 
-priv use bitmap.{mono_bitmap, mono_glyph}
+priv use bitmap.{mono_bitmap, mono_glyph, mono_supports}
 priv use face.Face
 use cache.{GlyphCache, LayoutCache}
 use wrap.WrappedLine
@@ -111,7 +111,8 @@ priv fn checked_size(size: f64): f64 {
 }
 
 Font {
-    /// A deterministic embedded mono face. Latin-1 is covered; other graphemes use a replacement glyph.
+    /// A deterministic mono face for Latin, Greek, Cyrillic, Hebrew letters and common UI symbols. Unsupported
+    /// graphemes use a replacement glyph.
     /// Sizes outside 1–512 pixels (including non-finite sizes) select the 16-pixel default.
     ///
     /// ```
@@ -209,8 +210,7 @@ Font {
         if self.is_native() {
             return self.face.has_glyph(ch)
         }
-        let cp = ch as u32
-        (cp >= 32 && cp <= 126) || (cp >= 160 && cp <= 255) || cp == 0xFFFD
+        mono_supports(ch as u32)
     }
 
     /// The primary line height. A mixed run may have larger ascent or descent for fallback faces.
