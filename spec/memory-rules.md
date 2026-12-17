@@ -249,8 +249,16 @@ Tests: `m06_conventions/unit/src/borrow_ends_at_last_use`, `m06_conventions/unit
 **RF3 Conflicts.** While a shared borrow of `P` is live, an overlapping place may not be assigned, moved, borrowed with `&mut`,
 or passed as `mut`. While a mutable borrow of `P` is live, an overlapping place may not be read, assigned, borrowed, or moved
 at all. Violation: E0111, reported at the conflicting access.
+For an explicit shared borrow through a single built-in index of an owned array or a standard Global-allocated
+List field, the loan keeps the owning container field prefix. This permits writes to a direct sibling field
+while the borrow is still live. The path still stops before the index: different elements and fields of
+indexed elements are not treated as distinct. The exception does not apply to compiler-synthesized borrows
+(such as repeated positional format arguments) or through stored references, slices, heap or raw dereferences,
+or user-defined indexing. Whole-owner and same-container conflicts, index-expression checks and the separate
+EX1 call-argument check are unchanged.
 Tests: `write_while_borrowed`, `two_mut_refs`, `shared_and_mut_ref`, `move_while_borrowed`, `derived_borrow_keeps_arg_borrowed`
 (all in `m06_conventions`).
+Also `edition2027/unit/src/indexed_owned_field_loans` and `edition2027/indexed_loan_conflicts`.
 
 **RF4 Copying.** `&T`, `str`, `[T]`, and `CPtr<T>` are Copy without deriving anything: reading one copies it, and it
 stays usable. `&mut T` is not: assigning it to another local without a type (`let b = a`), returning it, or storing

@@ -191,28 +191,122 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The place for a shared reference. Only a written borrow can gain the owning field prefix;
+    /// ordinary access places, exclusive loans and EX1 keep their conservative paths.
+    fn shared_ref_place(&self, reference: Span, place: &tir::Expr) -> Option<tir::place::Place> {
+        let (root, path, direct) = tir::place::tir_place(place)?;
+        // The unary expression includes a leading `&` (and possibly parentheses). Repeated
+        // format arguments synthesize a shared Ref with exactly the operand's span instead.
+        if !direct
+            && path.is_empty()
+            && reference.file == place.span.file
+            && reference.lo < place.span.lo
+            && place.span.lo < place.span.hi
+            && place.span.hi <= reference.hi
+            && let Some(owner) = self.owned_index_field(place)
+        {
+            return Some(owner);
+        }
+        Some((root, path))
+    }
+
+    /// Retain the direct owning field before a single built-in index. Never keep an element index
+    /// or element field, and do not look through a reference stored in a field or an indexed element.
+    fn owned_index_field(&self, e: &tir::Expr) -> Option<tir::place::Place> {
+        use tir::ExprKind as K;
+        let mut indexed = e;
+        while let K::Field(base, _) = &indexed.kind {
+            if indexed.ty.is_second_class() {
+                return None;
+            }
+            indexed = base;
+        }
+        let K::Index(container, _) = &indexed.kind else { return None };
+        if indexed.ty.is_second_class() || !self.owns_index_storage(&container.ty) {
+            return None;
+        }
+
+        let mut owner = container.as_ref();
+        let mut fields = Vec::new();
+        while let K::Field(base, field) = &owner.kind {
+            if owner.ty.is_second_class() {
+                return None;
+            }
+            fields.push(*field);
+            owner = base;
+        }
+        if fields.is_empty() || owner.ty.is_second_class() {
+            return None;
+        }
+        let root = match &owner.kind {
+            K::Local(id) if matches!(self.locals[id.0].kind, tir::LocalKind::Owned | tir::LocalKind::OwnParam) => *id,
+            K::DerefRef(base) => {
+                // ABI dereference of a direct exclusive parameter (the usual &mut self). Further
+                // dereferences, including a reborrow stored in a local, have no proof of ownership here.
+                let K::Local(id) = base.kind else { return None };
+                let local = &self.locals[id.0];
+                if !local.ref_param
+                    || !matches!(&local.ty, Ty::Ref { mutable: true, inner } if inner.as_ref() == &owner.ty)
+                {
+                    return None;
+                }
+                id
+            }
+            _ => return None,
+        };
+        fields.reverse();
+        Some((root, fields))
+    }
+
+    fn owns_index_storage(&self, ty: &Ty) -> bool {
+        if ty.is_second_class() {
+            return false;
+        }
+        match ty {
+            Ty::Array(..) => true,
+            Ty::Struct(list) => {
+                let def = &self.env.defs.structs[list.id];
+                if def.lang != Some(tir::LangItem::List) {
+                    return false;
+                }
+                // The allocator field of the language's List is canonical. Do not accept a custom
+                // allocator merely because its display name ends in "Global".
+                matches!(
+                    def.fields.last().map(|field| &field.ty),
+                    Some(Ty::Struct(alloc)) if self.env.defs.structs[alloc.id].name == "std.alloc.Global"
+                )
+            }
+            _ => false,
+        }
+    }
+
     /// Records a loan on the place `e`, if it is one. Its holders are attached by the enclosing `let`.
     fn add_loan(&mut self, e: &tir::Expr, mutable: bool) {
-        let places: Vec<(LocalId, Vec<usize>)> = match carrot_tir::place::tir_place(e) {
-            Some((root, path, _)) => vec![(root, path)],
-            None => self.reference_origin(e),
-        };
-        for (root, path) in places {
-            let kind = if mutable { tir::OwnershipEventKind::BorrowMut } else { tir::OwnershipEventKind::BorrowRead };
-            if !self.suppress_events && !self.locals[root.0].name.starts_with("__") {
-                self.events.push(tir::OwnershipEvent { span: e.span, local: Some(root), path: path.clone(), kind });
+        match tir::place::tir_place(e) {
+            Some((root, path, _)) => self.record_loan(root, path, e.span, mutable),
+            None => {
+                for (root, path) in self.reference_origin(e) {
+                    self.record_loan(root, path, e.span, mutable);
+                }
             }
-            self.loans.push(Loan {
-                root,
-                path,
-                mutable,
-                holders: Vec::new(),
-                start: self.stmt,
-                span: e.span,
-                pinned: false,
-                shared_map_result: false,
-            });
         }
+    }
+
+    fn record_loan(&mut self, root: LocalId, path: Vec<usize>, span: Span, mutable: bool) {
+        let kind = if mutable { tir::OwnershipEventKind::BorrowMut } else { tir::OwnershipEventKind::BorrowRead };
+        if !self.suppress_events && !self.locals[root.0].name.starts_with("__") {
+            self.events.push(tir::OwnershipEvent { span, local: Some(root), path: path.clone(), kind });
+        }
+        self.loans.push(Loan {
+            root,
+            path,
+            mutable,
+            holders: Vec::new(),
+            start: self.stmt,
+            span,
+            pinned: false,
+            shared_map_result: false,
+        });
     }
 
     /// Records an exclusive borrow that a call takes without a `&mut` expression in the source (`mut` arguments,
@@ -481,6 +575,16 @@ impl<'a> Checker<'a> {
             K::Local(_) | K::Field(..) | K::Deref(..) | K::PtrDeref(..) | K::DerefRef(..) | K::Index(..) => {
                 let access = if mode == Mode::Move && !self.is_copy(&e.ty) { Access::Move } else { Access::Read };
                 self.access_place(e, access);
+            }
+            K::Ref { place, mutable: false } => {
+                self.access_place(place, Access::Read);
+                if let Some((root, path)) = self.shared_ref_place(e.span, place) {
+                    self.record_loan(root, path, place.span, false);
+                } else {
+                    for (root, path) in self.reference_origin(place) {
+                        self.record_loan(root, path, place.span, false);
+                    }
+                }
             }
             K::Ref { place, mutable } | K::AnyView { place, mutable, .. } => {
                 self.access_place(place, if *mutable { Access::BorrowMut } else { Access::Read });
@@ -910,7 +1014,12 @@ impl<'a> Checker<'a> {
             return;
         }
         let Some(place) = self.loop_bool_view_source(binding) else { return };
-        let Some((root, path, _)) = tir::place::tir_place(place) else { return };
+        let origin = if matches!(binding.kind, K::Ref { mutable: false, .. }) {
+            self.shared_ref_place(binding.span, place)
+        } else {
+            tir::place::tir_place(place).map(|(root, path, _)| (root, path))
+        };
+        let Some((root, path)) = origin else { return };
         let Some(fresh) = self.loans.get(start..) else { return };
         let mut exact = fresh.iter().enumerate().filter(|(_, loan)| {
             !loan.mutable
@@ -997,7 +1106,7 @@ impl<'a> Checker<'a> {
             self.block(block);
             return;
         }
-        let confined = ArmScalarLoans::confined(block, self.locals);
+        let confined = ArmScalarLoans::confined(block, self.locals, |span, place| self.shared_ref_place(span, place));
         if confined.0.is_empty() {
             self.block(block);
             return;
@@ -1198,7 +1307,11 @@ fn direct_scalar_copy(stmt: &tir::Stmt) -> Option<LocalId> {
 }
 
 impl ArmScalarLoans {
-    fn confined(block: &tir::Block, locals: &[tir::Local]) -> Self {
+    fn confined(
+        block: &tir::Block,
+        locals: &[tir::Local],
+        shared_ref_place: impl Fn(Span, &tir::Expr) -> Option<tir::place::Place>,
+    ) -> Self {
         use tir::ExprKind as K;
         let mut confined = Self::default();
         for (index, stmt) in block.stmts.iter().enumerate() {
@@ -1218,7 +1331,7 @@ impl ArmScalarLoans {
                         && plain_scalar(&place.ty)
                         && !locals[id.0].mutable
                         && locals[id.0].span.lo != locals[id.0].span.hi
-                        && let Some((root, path, _)) = tir::place::tir_place(place)
+                        && let Some((root, path)) = shared_ref_place(init.span, place)
                     {
                         confined.0.insert(*id, ArmScalarLoan { root, path, span: place.span, last_copy: None });
                     }

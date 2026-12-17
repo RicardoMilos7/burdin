@@ -1,0 +1,122 @@
+//@ compile-fail
+
+struct Entry {
+    id: i32,
+    enabled: bool,
+}
+
+struct Palette {
+    commands: List<Entry>,
+    cursor: usize,
+}
+
+Palette {
+    fn append_while_borrowed(&mut self, index: usize): i32 {
+        let entry = &self.commands[index]
+        self.commands.push(Entry { id: 62, enabled: true }) //~ E0111
+        entry.id
+    }
+
+    fn rewrite_inside_the_same_container(&mut self, left: usize, right: usize): i32 {
+        let id = &self.commands[left].id
+        self.commands[right].enabled = false //~ E0111
+        *id
+    }
+
+    fn change_cursor(&mut self) {
+        self.cursor = 0
+    }
+
+    fn whole_receiver_still_overlaps(&mut self, index: usize): i32 {
+        let entry = &self.commands[index]
+        self.change_cursor() //~ E0111
+        entry.id
+    }
+}
+
+struct Indirect<S> {
+    items: S,
+    cursor: usize,
+}
+
+// These are scope guards, not claims that the physical fields must alias. This first rule
+// must not infer a direct owning field from the type found after dereferencing a view.
+fn a_borrowed_list_field_is_not_an_owned_field(rows: &mut Indirect<&List<Entry>>, index: usize): i32 {
+    let entry = &rows.items[index]
+    rows.cursor = index //~ E0111
+    entry.id
+}
+
+fn a_slice_is_not_an_inline_array(rows: &mut Indirect<[i32]>, index: usize): i32 {
+    let value = &rows.items[index]
+    rows.cursor = index //~ E0111
+    *value
+}
+
+fn a_heap_dereference_is_not_a_direct_field(rows: &mut Indirect<Heap<[i32; 2]>>, index: usize): i32 {
+    let value = &(*rows.items)[index]
+    rows.cursor = index //~ E0111
+    *value
+}
+
+fn dereferencing_an_indexed_reference_is_not_borrowing_its_owning_field(
+    rows: &mut Indirect<[&usize; 2]>,
+    index: usize,
+): usize {
+    let value = &*rows.items[index]
+    rows.cursor = index //~ E0111
+    *value
+}
+
+fn a_nondefault_allocator_does_not_prove_global_storage(
+    rows: &mut Indirect<List<Entry, Arena>>,
+    index: usize,
+): i32 {
+    let entry = &rows.items[index]
+    rows.cursor = index //~ E0111
+    entry.id
+}
+
+struct CustomRows {
+    rows: [i32; 2],
+}
+
+CustomRows : Index<i32> {
+    fn index(&self, index: usize): &i32 {
+        &self.rows[index]
+    }
+}
+
+CustomRows {
+    fn reset(&mut self) {
+        self.rows[0] = 0
+    }
+}
+
+fn an_overloaded_index_keeps_its_declared_receiver_origin(rows: &mut CustomRows, index: usize): i32 {
+    let value = &rows[index]
+    rows.reset() //~ E0111
+    *value
+}
+
+fn evaluating_the_index_still_checks_its_own_place(palette: &Palette, index: usize) {
+    let mut at = index
+    let held = &mut at
+    let entry = &palette.commands[at] //~ E0111
+    let _ = entry.id
+    *held += 1
+}
+
+fn a_repeated_format_argument_is_not_a_written_borrow(rows: &mut Indirect<[i32; 2]>, index: usize) {
+    // The formatter holds a hidden shared reference to its repeated positional place.
+    let _ = format(
+        "{0} {1} {0}",
+        rows.items[index],
+        {
+            rows.cursor = index //~ E0111
+            rows.cursor
+        },
+    )
+}
+
+fn main() {}
