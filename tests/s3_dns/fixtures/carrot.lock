@@ -13,7 +13,7 @@ dependencies = []
 name = "dns"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:51d7782a9b57b47974d611209d6e04f9d06469fb97628584f2cb57d739f2714e"
+checksum = "sha256:31fc2bc79dbca72eda6308fbff6f8044005e6cf03fc322a5868aa5ff03a6d902"
 dependencies = ["http", "tls"]
 
 [[package]]

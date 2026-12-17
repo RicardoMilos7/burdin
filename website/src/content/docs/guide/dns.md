@@ -1,6 +1,6 @@
 ---
 title: DNS
-description: Resolve names with the dns package: wire messages, resolver configuration, caching, UDP/TCP, DNS over TLS and HTTPS, and Happy Eyeballs ordering.
+description: "Resolve names with the dns package: wire messages, resolver configuration, caching, UDP/TCP, DNS over TLS and HTTPS, and Happy Eyeballs ordering."
 ---
 
 The official `dns` package is a DNS client written in Carrot. Import it with `use dns`; no
