@@ -126,6 +126,35 @@ priv fn folded(value: str): String {
     unicode.nfc(lower.as_str())
 }
 
+// Keep the model's virtual window and the actual dialog in lockstep. On a
+// short display drop the heading first, then reduce padding and the gap.
+// One full editor (30) and one result (28) take precedence over decoration.
+priv struct PaletteFit : Copy, Clone, Eq {
+    heading: bool,
+    inset: f64,
+    field: f64,
+    gap: f64,
+    results: f64,
+}
+
+PaletteFit {
+    priv fn new(height: f64, limit: f64): PaletteFit {
+        // Show a 20px heading with a 12px gap only once a full row,
+        // field and gap (64px) still fit with at least 8px on each edge.
+        let heading = height >= 112.0
+        let room = if heading { height - 20.0 - 12.0 } else { height }
+        let field = room.min(30.0)
+        let gap = (room - field - 28.0).clamp(0.0, 6.0)
+        let space = room - field - gap
+        // An odd spare pixel stays outside the dialog instead of clipping
+        // the last logical row against a half-pixel content boundary.
+        let margin = (space - 28.0).clamp(0.0, 32.0)
+        let inset = (margin / 2.0).floor()
+        let results = (space - margin).min(limit)
+        PaletteFit { heading, inset, field, gap, results }
+    }
+}
+
 /// Keep this in the application model. Register once, then apply CommandEvent
 /// values in update. Reinstall native menus after editing the registry.
 struct CommandPalette<M> {
@@ -139,6 +168,8 @@ struct CommandPalette<M> {
     priv query: String,
     priv needle: String,
     priv cursor: Option<usize>,
+    priv result_limit: f64,
+    priv fit: Option<PaletteFit>,
     priv viewport: VirtualList,
     priv opened: bool,
     priv section: Option<usize>,
@@ -162,11 +193,40 @@ CommandPalette<M> where M: Clone {
             query: String.new(),
             needle: String.new(),
             cursor: Option.None,
+            result_limit: rows.height(),
+            fit: Option.None,
             viewport: rows,
             opened: false,
             section: Option.None,
             highlight: Style.new().background(0x2858cfff).foreground(0xffffffff),
         }
+    }
+
+    /// Fit the open or next palette to the available logical height before
+    /// building its view. Growing the window restores the original result
+    /// limit. Returns false for invalid sizes or unchanged layout.
+    ///
+    /// ```
+    /// # use radish.CommandPalette
+    /// let mut commands = CommandPalette<i32>.new(168.0)
+    /// assert(commands.fit_window(156.0))
+    /// assert(!commands.fit_window(156.0))
+    /// assert(commands.fit_window(320.0))
+    /// ```
+    fn fit_window(&mut self, height: f64): bool {
+        if height < 0.0 || !height.is_finite() {
+            return false
+        }
+        let next = PaletteFit.new(height.floor(), self.result_limit)
+        if self.fit == Option.Some(next) {
+            return false
+        }
+        self.fit = Option.Some(next)
+        self.viewport.resize(next.results)
+        if let Option.Some(selected) = self.cursor {
+            let _ = self.viewport.reveal(selected)
+        }
+        true
     }
 
     /// Reserve a non-typing chord for opening the palette.
@@ -470,13 +530,22 @@ CommandPalette<M> where M: Clone {
 
     priv fn panel<T>(&self, width: f64, route: &Shared<Fn(CommandEvent): T>): Element<T> {
         let w = width.min(520.0).max(1.0)
-        let inner = (w - 32.0).max(1.0)
+        let fit =
+            self.fit
+            orelse PaletteFit {
+                heading: true,
+                inset: 16.0,
+                field: 30.0,
+                gap: 6.0,
+                results: self.result_limit,
+            }
+        let inner = (w - 2.0 * fit.inset).max(1.0)
         let input_route = (*route).clone()
         let editor = text_input<T>(self.query.as_str(), "Search commands")
             .named("Search commands")
             .autofocus()
             .key("search")
-            .height(30.0)
+            .height(fit.field)
             .width(inner)
             .on_input(|value| {
                 let send = input_route.get()
@@ -484,7 +553,7 @@ CommandPalette<M> where M: Clone {
             })
         let wheel = (*route).clone()
         let results = if self.matches.is_empty() {
-            text<T>("No matching commands").live_region().width(inner).height(28.0)
+            text<T>("No matching commands").live_region().width(inner).height(fit.results.min(28.0))
         } else {
             self.viewport
                 .view(inner, |i: usize| self.row(i, route), |delta| {
@@ -493,13 +562,28 @@ CommandPalette<M> where M: Clone {
                 })
                 .named("Commands")
         }
-        let body = column([editor, results]).width(inner).spacing(6.0).align_children(Align.Stretch)
+        let body = column([editor, results]).width(inner).spacing(fit.gap).align_children(Align.Stretch)
         let keyboard = (*route).clone()
-        let selection = self.selected_id()
+        let selection = if fit.results > 0.0 { self.selected_id() } else { Option.None }
         let send = route.get()
         let dismiss = send(CommandEvent.Dismiss)
         let left = ((width - w) / 2.0).max(0.0)
-        let surface = dialog<T>("Commands", body, dismiss).width(w).key("command-palette").at(left, 8.0).scope()
+        let panel = if self.fit.is_some() {
+            // Keep the editor at the same tree path through compact/normal
+            // transitions. Its focus, selection and IME session belong to it.
+            let heading = if fit.heading {
+                text<T>("Commands").height(20.0)
+            } else {
+                Element<T>.new(Kind.Spacer).height(0.0)
+            }
+            let content = column([heading, body])
+                .spacing(if fit.heading { 12.0 } else { 0.0 })
+                .align_children(Align.Stretch)
+            Element<T>.new(Kind.Dialog).named("Commands").child(content).padding(fit.inset).on_dismiss(dismiss)
+        } else {
+            dialog<T>("Commands", body, dismiss)
+        }
+        let surface = panel.width(w).key("command-palette").at(left, 8.0).scope()
         surface.on_event(|input: Input|: Option<T> {
             if let Input.KeyDown(key, mods) = input {
                 if mods != Modifiers.none() {

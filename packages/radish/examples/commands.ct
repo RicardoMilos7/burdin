@@ -24,10 +24,13 @@ enum Action : Copy, Clone, Eq, Debug {
 enum Message : Clone {
     Commands(CommandEvent),
     Installed(MenuPlacement),
+    Viewport(f64, f64),
 }
 
 struct Counter {
     commands: CommandPalette<Action>,
+    width: f64,
+    height: f64,
     value: i32,
     client: bool,
     install: bool,
@@ -40,7 +43,8 @@ Counter {
         let reset = AppCommand.new(2, "Reset", Action.Reset).group("Counter").primary('2').disabled()
         commands.register(add).unwrap()
         commands.register(reset).unwrap()
-        Counter { commands, value: 0, client: false, install: true }
+        let _ = commands.fit_window(280.0)
+        Counter { commands, width: 420.0, height: 280.0, value: 0, client: false, install: true }
     }
 }
 
@@ -55,11 +59,16 @@ Counter : App<Message> {
         } else {
             body
         }
-        self.commands.view<Message>(content, 420.0, Message.Commands)
+        self.commands.view<Message>(content, self.width, Message.Commands)
     }
 
     fn update(&mut self, message: Message) {
         match message {
+            Message.Viewport(width, height) => {
+                self.width = width
+                self.height = height
+                let _ = self.commands.fit_window(height)
+            }
             Message.Installed(placement) => {
                 self.client = placement == MenuPlacement.Client
                 self.install = false
@@ -93,6 +102,12 @@ fn main() {
     let mut runner = Runner<Counter, Message>.open(program, "One command, three ways").unwrap()
     runner.on_service(service)
     loop {
+        // Feed a size change through the same update path as other messages.
+        let width = runner.program.tree.width
+        let height = runner.program.tree.height
+        if width != runner.program.model.width || height != runner.program.model.height {
+            runner.program.send(Message.Viewport(width, height))
+        }
         if runner.program.model.install {
             let placement = runner.program.model.commands.install(runner.desktop()).unwrap()
             runner.program.send(Message.Installed(placement))
@@ -101,6 +116,24 @@ fn main() {
             break
         }
     }
+}
+
+test "command palette follows the window without losing the search field" {
+    let mut app = Program<Counter, Message>.new(Counter.new(), 420.0, 280.0)
+    app.send(Message.Commands(CommandEvent.Open))
+    let _ = app.frame()
+    let search = app.tree.focus_id
+    app.tree.resize(220.0, 96.0)
+    app.send(Message.Viewport(220.0, 96.0))
+    let _ = app.frame()
+    assert_eq(app.tree.focus_id, search)?
+    assert_eq(app.tree.nodes[app.tree.find_key("1").unwrap()].clip.height, 28.0)?
+    assert(app.tree.find_key("2").is_none())?
+    app.tree.resize(420.0, 280.0)
+    app.send(Message.Viewport(420.0, 280.0))
+    let _ = app.frame()
+    assert_eq(app.tree.focus_id, search)?
+    assert_eq(app.tree.nodes[app.tree.find_key("2").unwrap()].clip.height, 28.0)?
 }
 
 test "menu, keyboard and palette all invoke the same typed application action" {

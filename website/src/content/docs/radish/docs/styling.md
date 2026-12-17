@@ -261,6 +261,25 @@ the first enabled command to the last, even if it started offscreen.
 Assistive scroll actions use the same viewport. This also applies to
 `MenuBar.view` in the client area. The system handles native menu bars.
 
+### Let users search the same commands
+
+Keep a `CommandPalette` in your model so menus, shortcuts, and search share
+command IDs and availability. Try `carrot run packages/radish/examples/commands.ct`.
+Use Ctrl+K (Cmd+K on macOS), type “plus”, and press Enter. It runs the same
+action as **Counter → Add one**.
+
+Pass the maximum result height to `CommandPalette.new`, not the height of
+the whole dialog. For a resizable window, send a message when the logical
+dimensions change. In `update`, call `commands.fit_window(height)` with the
+available height, then pass the width to `commands.view`. The example reads
+both values from `runner.program.tree`.
+
+Page Up and Page Down now use the space left below the search field. The
+heading disappears in a short window, but the field keeps focus. You can
+scroll over a disabled command without activating it. When only the search
+field fits, Enter won't run an invisible result. Enlarge the window to
+restore the original result limit.
+
 ## Anchor a filter panel to a button
 
 Use a popover for controls that belong to a particular widget, such as a

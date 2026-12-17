@@ -136,6 +136,17 @@ Pointer {
 Tree<M> {
     /// Hit test from front to back. Returns the current array index, not the stable ID.
     fn hit_test(&self, x: f64, y: f64): Option<usize> {
+        let i = self.pointer_index(x, y) orelse return Option.None
+        if self.enabled_at(i) {
+            Option.Some(i)
+        } else {
+            Option.None
+        }
+    }
+
+    // Geometry only, still within the active modal. A disabled frontmost
+    // widget blocks its siblings even though it cannot receive pointer input.
+    priv fn pointer_index(&self, x: f64, y: f64): Option<usize> {
         if self.nodes.is_empty() {
             return Option.None
         }
@@ -144,10 +155,7 @@ Tree<M> {
         while i > modal {
             i -= 1
             if self.nodes[i].clip.contains(x, y) {
-                if self.enabled_at(i) {
-                    return Option.Some(i)
-                }
-                return Option.None
+                return Option.Some(i)
             }
         }
         Option.None
@@ -478,8 +486,9 @@ Tree<M> {
     }
 
     priv fn handle_wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64, event: &Input): Option<M> {
+        let target = self.pointer_index(x, y) orelse return Option.None
         let mut menu_moved = false
-        if let Option.Some(target) = self.hit_test(x, y) {
+        if self.enabled_at(target) {
             let message = self.route(target, event)
             if message.is_some() {
                 return message
@@ -507,12 +516,21 @@ Tree<M> {
                 }
                 current = self.nodes[current].parent
             }
-        } else if !self.nodes.is_empty() {
+        } else {
             // A disabled command is not a hit target. It must not trap the
             // pointer over an otherwise scrollable drop-down.
             let menu = self.modal_index
             if self.nodes[menu].modal_menu() && self.nodes[menu].clip.contains(x, y) {
                 menu_moved = self.scroll_by(menu, dx, dy)
+            } else if target > menu && !self.nodes[target].element.stop {
+                // A disabled option never receives the gesture. Start at its
+                // enabled, in-scope list, never at a covered list.
+                if let Semantic.ComboOption(_) = self.nodes[target].element.semantic_hint {
+                    let owner = self.nodes[target].parent
+                    if owner >= menu && self.nodes[owner].element.kind == Kind.ListView && self.enabled_at(owner) {
+                        return self.route(owner, event)
+                    }
+                }
             }
         }
         // Re-evaluate an existing hover at the wheel's pointer coordinates.
