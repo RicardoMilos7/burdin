@@ -1,0 +1,331 @@
+//! A reorder adapter for passive virtual rows. The application owns the data;
+//! only the visible window and one stable pointer surface are mounted.
+priv use std.sync.Shared
+
+priv use data_list.VirtualList
+priv use drag.{Drag, DragId, DragTarget, ListInsertion, Reorder, drag_scroll_delta, keyboard_reorder, list_insertion}
+priv use events.{Input, Key}
+priv use render_style.Style
+priv use retained.Tree
+priv use tree.{Element, Kind, Rect, Semantic}
+
+/// Stable, unique application keys and their current positions. Keep a reverse
+/// index for large lists: neither painting nor pointer motion scans the source.
+interface ReorderItems {
+    fn len(&self): usize
+    fn key_at(&self, index: usize): u64
+    fn locate(&self, key: u64): Option<usize>
+}
+
+/// Dispatch through the owning app's update. Refresh after changing the data;
+/// send Tick only while edge scrolling, using the elapsed logical milliseconds.
+enum ReorderEvent : Copy, Clone, Debug {
+    Layout(Rect, Rect),
+    Down(f64, f64),
+    Drag(f64, f64),
+    Up(f64, f64),
+    Scroll(f64),
+    Tick(u64),
+    Select(u64),
+    Navigate(Key),
+    Move(Key),
+    Cancel,
+    Refresh,
+}
+
+/// Model state for one reorderable list, independent of window handles.
+/// Use `view` with a unique key and feed `observe` back after layout. Item
+/// renderers should be passive; put buttons and editors outside this surface.
+struct ReorderList {
+    rows: VirtualList,
+    marker_color: u32,
+    priv scope: u64,
+    priv bounds: Rect,
+    priv clip: Rect,
+    priv x: f64,
+    priv y: f64,
+    priv selection: Option<u64>,
+    priv armed: Option<DragId>,
+    priv drag: Drag<u64>,
+    priv hint: Option<ListInsertion>,
+}
+
+priv fn same_rect(a: Rect, b: Rect): bool {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+priv fn position<I: ReorderItems>(items: &I, key: u64): Option<usize> {
+    let i = items.locate(key) orelse return Option.None
+    if i < items.len() && items.key_at(i) == key {
+        return Option.Some(i)
+    }
+    Option.None
+}
+
+ReorderList {
+    /// Start with a fixed or variable-height viewport matching the data.
+    /// Heights are positional: refresh measurements after a variable-height move.
+    fn new(scope: u64, rows: VirtualList): ReorderList {
+        let empty = Rect.new(0.0, 0.0, 0.0, 0.0)
+        ReorderList {
+            rows,
+            marker_color: 0xe11d48ff,
+            scope,
+            bounds: empty,
+            clip: empty,
+            x: 0.0,
+            y: 0.0,
+            selection: Option.None,
+            armed: Option.None,
+            drag: Drag<u64>.new(),
+            hint: Option.None,
+        }
+    }
+
+    /// Selected application key, including while off screen.
+    fn selected(&self): Option<u64> {
+        self.selection
+    }
+
+    /// The active logical source, not an arena index or a mounted element ID.
+    fn source(&self): Option<DragId> {
+        self.drag.source()
+    }
+
+    /// Current accepted insertion, in viewport coordinates.
+    fn marker(&self): Option<ListInsertion> {
+        self.hint
+    }
+
+    /// Reconcile the actual retained bounds, inherited clip and capture after a
+    /// frame, including native focus loss, removal and modal scope changes.
+    /// Returns None on an unchanged frame. No mounted row ID is retained.
+    fn observe<M>(&self, tree: &Tree<M>, key: str): Option<ReorderEvent> {
+        let missing = if self.armed.is_some() { Option.Some(ReorderEvent.Cancel) } else { Option.None }
+        let index = tree.find_key(key) orelse return missing
+        let node = &tree.nodes[index]
+        if self.armed.is_some() {
+            let held = tree.index_of(tree.capture_id) orelse return missing
+            if !node.focused || held <= index || held >= node.end {
+                return missing
+            }
+        }
+        if same_rect(node.bounds, self.bounds) && same_rect(node.clip, self.clip) {
+            return Option.None
+        }
+        Option.Some(ReorderEvent.Layout(node.bounds, node.clip))
+    }
+
+    priv fn delta(&self, elapsed: u64): f64 {
+        if self.source().is_none() || !self.clip.contains(self.x, self.y) {
+            return 0.0
+        }
+        drag_scroll_delta(&self.rows, self.y - self.bounds.y, elapsed)
+    }
+
+    /// Start or stop a keyed app timer only when this value changes.
+    fn scrolling(&self): bool {
+        self.delta(16) != 0.0
+    }
+
+    priv fn clear(&mut self) {
+        self.armed = Option.None
+        self.hint = Option.None
+        let _ = self.drag.cancel()
+    }
+
+    priv fn candidate<I: ReorderItems>(&self, items: &I, x: f64, y: f64): Option<ListInsertion> {
+        if !self.clip.contains(x, y) || !self.bounds.contains(x, y) {
+            return Option.None
+        }
+        let source = self.source() orelse return Option.None
+        let hint =
+            list_insertion(&self.rows, self.scope, y - self.bounds.y, |i| items.key_at(i)) orelse return Option.None
+        let action = Reorder { source, target: hint.target, after: hint.after }
+        if self.resolve(action, items).is_none() {
+            return Option.None
+        }
+        Option.Some(hint)
+    }
+
+    priv fn preview<I: ReorderItems>(&mut self, items: &I) {
+        self.hint = self.candidate(items, self.x, self.y)
+        if let Option.Some(hint) = self.hint {
+            let zone = DragTarget.new(hint.target, self.bounds, self.clip)
+            let _ = self.drag.hover(zone, self.x, self.y, |_| true)
+        } else {
+            let _ = self.drag.leave()
+        }
+    }
+
+    priv fn release<I: ReorderItems>(&mut self, items: &I, x: f64, y: f64): Option<Reorder> {
+        let last = self.hint orelse return Option.None
+        let hit = self.candidate(items, x, y) orelse return Option.None
+        if hit.after != last.after || hit.target != last.target {
+            return Option.None
+        }
+        let zone = DragTarget.new(hit.target, self.bounds, self.clip)
+        let drop = self.drag.drop_at(zone, x, y, |_| true) orelse return Option.None
+        hit.reorder(&drop)
+    }
+
+    /// Resolve against the current data, even for an action queued before a refresh.
+    fn resolve<I: ReorderItems>(&self, action: Reorder, items: &I): Option<(usize, usize)> {
+        action.resolve(self.scope, items.len(), |key| position(items, key))
+    }
+
+    /// Translate pointer, accessible selection and keyboard gestures into a
+    /// single typed intent. Data is never mutated here. On acceptance, move
+    /// the item and send Refresh, then reveal the destination if desired.
+    fn update<I: ReorderItems>(&mut self, event: ReorderEvent, items: &I): Option<Reorder> {
+        self.rows.set_count(items.len())
+        let mut selected: Option<usize> = Option.None
+        if let Option.Some(key) = self.selection {
+            selected = position(items, key)
+            if selected.is_none() {
+                self.selection = Option.None
+                self.clear()
+            }
+        }
+        match event {
+            ReorderEvent.Layout(bounds, clip) => {
+                self.bounds = bounds
+                self.clip = bounds.intersection(clip)
+            }
+            ReorderEvent.Down(x, y) => {
+                self.clear()
+                if self.clip.contains(x, y) {
+                    let row = self.rows.row_at(y - self.bounds.y) orelse return Option.None
+                    let key = items.key_at(row)
+                    self.selection = Option.Some(key)
+                    self.armed = Option.Some(DragId { scope: self.scope, key })
+                }
+                return Option.None
+            }
+            ReorderEvent.Drag(x, y) => {
+                let id = self.armed orelse return Option.None
+                if self.source().is_none() {
+                    let _ = self.drag.begin(id, id.key)
+                }
+                self.x = x
+                self.y = y
+            }
+            ReorderEvent.Up(x, y) => {
+                let action = self.release(items, x, y)
+                self.clear()
+                return action
+            }
+            ReorderEvent.Cancel => {
+                self.clear()
+                return Option.None
+            }
+            ReorderEvent.Scroll(dy) => {
+                let _ = self.rows.scroll_by(dy)
+            }
+            ReorderEvent.Tick(ms) => {
+                let delta = self.delta(ms)
+                let _ = self.rows.scroll_by(delta)
+            }
+            ReorderEvent.Select(key) => {
+                self.clear()
+                let index = position(items, key) orelse return Option.None
+                self.selection = Option.Some(key)
+                let _ = self.rows.reveal(index)
+                return Option.None
+            }
+            ReorderEvent.Navigate(key) => {
+                self.clear()
+                let index = self.rows.navigate(selected, key) orelse return Option.None
+                self.selection = Option.Some(items.key_at(index))
+                let _ = self.rows.reveal(index)
+                return Option.None
+            }
+            ReorderEvent.Move(key) => {
+                self.clear()
+                let index = selected orelse return Option.None
+                let source = DragId { scope: self.scope, key: items.key_at(index) }
+                return keyboard_reorder(&self.rows, source, index, key, |i| items.key_at(i))
+            }
+            ReorderEvent.Refresh => {}
+        }
+        self.preview(items)
+        Option.None
+    }
+
+    /// Build only the visible rows plus overscan. The callback receives the
+    /// index, selection and drag state. Ordinary navigation selects; Alt with
+    /// the same keys reorders. Give the returned list a key for observe().
+    fn view<M, I: ReorderItems, F: Fn(usize, bool, bool): Element<M>>(
+        &self,
+        items: &I,
+        label: str,
+        width: f64,
+        row: F,
+        wrap: Fn(ReorderEvent): M,
+    ): Element<M> {
+        let route = Shared.new(wrap)
+        let scroll = route.clone()
+        let keys = route.clone()
+        let scope = self.scope
+        let mut list = self.rows.view(
+            width,
+            |i: usize|: Element<M> {
+                let key = items.key_at(i)
+                let selected = self.selection == Option.Some(key)
+                let dragging = self.source() == Option.Some(DragId { scope, key })
+                let send = route.get()
+                row(i, selected, dragging)
+                    .key("{scope}:{key}")
+                    .semantic(Semantic.ListItem(selected))
+                    .on_press(send(ReorderEvent.Select(key)))
+                    .tab_stop(false)
+            },
+            |dy| {
+                let send = scroll.get()
+                send(ReorderEvent.Scroll(dy))
+            },
+        )
+        let w = list.preferred_width
+        let h = self.rows.height()
+        if let Option.Some(hint) = self.hint {
+            let line = h.min(4.0)
+            let y = (hint.marker_y - line * 0.5).clamp(0.0, h - line)
+            list.children.push(
+                Element<M>
+                    .new(Kind.Spacer)
+                    .key("{scope}:marker")
+                    .width(w)
+                    .height(line)
+                    .styled(Style.new().background(self.marker_color))
+                    .at(0.0, y),
+            )
+        }
+        // Capture belongs to a stationary surface above the hint and passive
+        // rows, so it survives every virtual unmount and never hits the hint.
+        list.children.push(Element<M>.new(Kind.Spacer).key("{scope}:surface").width(w).height(h).at(0.0, 0.0))
+        let wheel = list.event_handler.take().unwrap()
+        list.named(label).tab_stop().on_event(|input: Input|: Option<M> {
+                let send = keys.get()
+                match input {
+                    Input.Down(x, y) => Option.Some(send(ReorderEvent.Down(x, y))),
+                    Input.Drag(x, y) => Option.Some(send(ReorderEvent.Drag(x, y))),
+                    Input.Up(x, y) => Option.Some(send(ReorderEvent.Up(x, y))),
+                    Input.Scroll(x, y, dx, dy) => wheel(Input.Scroll(x, y, dx, dy)),
+                    Input.KeyDown(Key.Escape, _) | Input.Blur => Option.Some(send(ReorderEvent.Cancel)),
+                    Input.KeyDown(key, mods) => {
+                        if mods.ctrl || mods.meta || mods.shift {
+                            return Option.None
+                        }
+                        match key {
+                            Key.Up | Key.Down | Key.Home | Key.End | Key.PageUp | Key.PageDown => {
+                                let event = if mods.alt { ReorderEvent.Move(key) } else { ReorderEvent.Navigate(key) }
+                                Option.Some(send(event))
+                            }
+                            _ => Option.None,
+                        }
+                    }
+                    _ => Option.None,
+                }
+            })
+    }
+}

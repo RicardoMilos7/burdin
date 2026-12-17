@@ -21,6 +21,7 @@ use drag.{
     keyboard_reorder,
     list_insertion,
 }
+use drag_view.{ReorderEvent, ReorderItems, ReorderList}
 use driver.Driver
 use editor.{Editor, Revision}
 use editor_view.{EditorLine, EditorView}

@@ -1,0 +1,240 @@
+// Drag a crate, or focus the list and use Alt + Up / Down. Pass a PNG
+// filename to capture a deterministic mid-drag frame without a window.
+use images
+
+use radish.{
+    Align,
+    App,
+    Driver,
+    Effect,
+    Element,
+    Input,
+    Key,
+    Program,
+    Reorder,
+    ReorderEvent,
+    ReorderItems,
+    ReorderList,
+    Runner,
+    Style,
+    VirtualList,
+    button,
+    column,
+    row,
+    text,
+}
+
+// The keys stay with their crates. Only the order changes, and a dense reverse
+// index gives constant-time lookup without scanning 100,000 items on motion.
+struct Crates {
+    order: List<u64>,
+    positions: List<usize>,
+}
+
+Crates : ReorderItems {
+    fn len(&self): usize {
+        self.order.len()
+    }
+
+    fn key_at(&self, index: usize): u64 {
+        self.order[index]
+    }
+
+    fn locate(&self, key: u64): Option<usize> {
+        if key < 1001 || key - 1001 >= self.positions.len() as u64 {
+            return Option.None
+        }
+        Option.Some(self.positions[(key - 1001) as usize])
+    }
+}
+
+Crates {
+    fn new(count: usize): Crates {
+        let mut crates = Crates {
+            order: List<u64>.with_capacity(count),
+            positions: List<usize>.with_capacity(count),
+        }
+        for i in 0..count {
+            crates.order.push(1001 + i as u64)
+            crates.positions.push(i)
+        }
+        crates
+    }
+
+    // Touch only the interval that actually moves, once on commit.
+    fn reorder(&mut self, from: usize, to: usize) {
+        let key = self.order[from]
+        let mut i = from
+        while i != to {
+            let next = if i < to { i + 1 } else { i - 1 }
+            let displaced = self.order[next]
+            self.order[i] = displaced
+            self.positions[(displaced - 1001) as usize] = i
+            i = next
+        }
+        self.order[to] = key
+        self.positions[(key - 1001) as usize] = to
+    }
+}
+
+struct Queue {
+    items: Crates,
+    list: ReorderList,
+    status: String,
+    moves: usize,
+}
+
+fn crop(key: u64): str {
+    match (key - 1001) % 6 {
+        0 => "Scarlet radish",
+        1 => "Rainbow carrots",
+        2 => "Sugar snap peas",
+        3 => "Butterhead lettuce",
+        4 => "Golden beets",
+        _ => "Cherry tomatoes",
+    }
+}
+
+fn label(value: str, size: f64, color: u32): Element<ReorderEvent> {
+    let mut style = Style.new().foreground(color)
+    style.font_size = size
+    text<ReorderEvent>(value).styled(style)
+}
+
+Queue {
+    fn new(count: usize): Queue {
+        let items = Crates.new(count)
+        let mut list = ReorderList.new(7, VirtualList.fixed(count, 48.0, 288.0))
+        let _ = list.update(ReorderEvent.Select(1001), &items)
+        Queue { items, list, status: String.from("Drag a crate or use the move buttons."), moves: 0 }
+    }
+
+    fn tile(&self, i: usize, selected: bool, dragging: bool): Element<ReorderEvent> {
+        let key = self.items.key_at(i)
+        let name = crop(key)
+        let rank = i + 1
+        let background: u32 = if dragging { 0xffdbe3ff } else if selected { 0xffedf1ff } else { 0xffffffff }
+        let detail = if dragging { "Moving" } else if selected { "Selected" } else { "" }
+        row([
+            label("{rank}", 15.0, 0x7b5862ff).width(68.0),
+            label(name, 17.0, 0x34202bff).width(236.0),
+            label("Crate {key}", 15.0, 0x725b64ff).width(158.0),
+            label(detail, 14.0, 0x9f1239ff),
+        ]).align_children(Align.Center).padding(12.0).named("{name}, crate {key}, position {rank}").styled(Style.new().background(background))
+    }
+
+    // This is the only place where a gesture can change the order.
+    fn apply(&mut self, action: Reorder) {
+        let (from, to) = self.list.resolve(action, &self.items) orelse return
+        self.items.reorder(from, to)
+        let _ = self.list.update(ReorderEvent.Refresh, &self.items)
+        let _ = self.list.rows.reveal(to)
+        self.moves += 1
+        self.status = format("Moved crate {} to position {} of {}.", action.source.key, to + 1, self.items.len())
+    }
+}
+
+Queue : App<ReorderEvent> {
+    fn view(&self): Element<ReorderEvent> {
+        let count = self.items.len()
+        let list = self.list
+            .view(
+                &self.items,
+                "Packing order",
+                600.0,
+                |i, selected, dragging| self.tile(i, selected, dragging),
+                |event| event,
+            )
+            .key("queue")
+        let index = self.items.locate(self.list.selected() orelse 0)
+        let can_up = (index orelse 0) > 0
+        let can_down = (index orelse count) + 1 < count
+        let button_style = Style.new().background(0xb71943ff).foreground(0xffffffff).rounded(8.0)
+        let controls = row([
+            button("Move up")
+                .on_press(ReorderEvent.Move(Key.Up))
+                .key("earlier")
+                .width(110.0)
+                .height(38.0)
+                .styled(button_style)
+                .disabled(!can_up),
+            button("Move down")
+                .on_press(ReorderEvent.Move(Key.Down))
+                .key("later")
+                .width(128.0)
+                .height(38.0)
+                .styled(button_style)
+                .disabled(!can_down),
+            label("Alt + Up / Down to reorder", 14.0, 0x70535fff),
+        ]).align_children(Align.Center).spacing(14.0)
+        column([
+            label("RADISH    /    PACKING HOUSE", 13.0, 0xb71943ff).height(18.0),
+            label("Harvest queue", 30.0, 0x34202bff).height(42.0),
+            list,
+            controls,
+            label(self.status.as_str(), 15.0, 0x704452ff).live_region().key("status").height(24.0),
+        ]).padding(24.0).spacing(12.0).styled(Style.new().background(0xfff6f8ff))
+    }
+
+    fn update_effect(&mut self, event: ReorderEvent): Effect<ReorderEvent> {
+        let scrolling = self.list.scrolling()
+        let before = self.list.source()
+        let previous = self.list.selected()
+        if let Option.Some(action) = self.list.update(event, &self.items) {
+            self.apply(action)
+        } else if let Option.Some(source) = self.list.source() {
+            if before.is_none() {
+                self.status = format("Moving crate {}. Press Escape to cancel.", source.key)
+            }
+        } else if before.is_some() {
+            self.status = String.from("Move cancelled.")
+        } else if self.list.selected() != previous {
+            if let Option.Some(key) = self.list.selected() {
+                self.status = format("Selected crate {key}.")
+            }
+        }
+        // Replacing a timer on every motion would starve it at high input rates.
+        if scrolling != self.list.scrolling() {
+            if scrolling {
+                return Effect.cancel_timer("queue-edge")
+            }
+            return Effect.every("queue-edge", 16, ReorderEvent.Tick(16))
+        }
+        Effect.none()
+    }
+}
+
+// Observe once at mount and after each frame. This also sees capture loss
+// when the OS blurs the window without delivering another pointer event.
+fn sync(program: &mut Program<Queue, ReorderEvent>) {
+    if let Option.Some(event) = program.model.list.observe(&program.tree, "queue") {
+        program.send(event)
+    }
+}
+
+fn headless(count: usize): Driver<Queue, ReorderEvent> {
+    let mut driver = Driver<Queue, ReorderEvent>.new(Queue.new(count), 648.0, 506.0)
+    sync(&mut driver.program)
+    let _ = driver.program.frame()
+    driver
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 2 {
+        let mut driver = headless(100000)
+        let area = driver.bounds(driver.find_key("queue").unwrap()).unwrap()
+        let x = area.x + 60.0
+        let _ = driver.input(Input.Down(x, area.y + 72.0))
+        let _ = driver.input(Input.Move(x, area.y + 176.0))
+        images.save(&driver.screenshot().unwrap(), args[1].as_str())?
+        return Result.Ok(())
+    }
+    let program = Program<Queue, ReorderEvent>.new(Queue.new(100000), 648.0, 506.0)
+    let mut runner = Runner<Queue, ReorderEvent>.open(program, "Radish · Harvest queue")?
+    sync(&mut runner.program)
+    while runner.step()? {
+        sync(&mut runner.program)
+    }
+    Result.Ok(())
+}
