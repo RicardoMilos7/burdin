@@ -22,8 +22,10 @@ fn save_button(): Element<i32> {
         .background(0x9a2043ff)
         .foreground(0xffffffff)
         .rounded(10.0)
-    style.hover = Option.Some(0x801938ff as u32)
-    style.active = Option.Some(0x65132aff as u32)
+    let hover: u32 = 0x801938ff
+    let active: u32 = 0x65132aff
+    style.hover = Option.Some(hover)
+    style.active = Option.Some(active)
     button("Save changes").on_press(1).key("save").styled(style)
 }
 ```
