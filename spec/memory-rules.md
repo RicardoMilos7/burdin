@@ -224,6 +224,11 @@ or wildcard arm, including the `else` of `if let`. This applies only to a single
 other holder. For example, an absent `Map.get_mut` or `List.get_mut` lookup can insert a missing key or grow
 an empty list. A binding in a successful arm and any view copied out of that arm still keep the element
 borrowed through their last use.
+A direct shared `Map.get` can similarly release just the new receiver-result loan in the absent branch of
+`if let Option.Some(value) = map.get(&key)` or the equivalent `Some(binding)`-then-`None` match. It applies outside loops to a
+unit or primitive scalar result with no guards, source-level scrutinee binding, or escaped/pinned result loan.
+It leaves the lookup loan active in the successful branch and after the match where needed. Earlier loans,
+loans of the key or other arguments, and non-lookup borrows remain subject to the ordinary checks.
 An unguarded match outside loops also ends a shared scalar borrow confined to one arm. This covers a new immutable
 reference binding in the arm's block, used only to copy out primitive scalars directly into local bindings. This
 borrow ends after the final such copy statement completes, not between copies, and does not affect sibling arms.
@@ -232,7 +237,8 @@ or exported views keep the ordinary rules.
 Tests: `m06_conventions/unit/src/borrow_ends_at_last_use`, `m06_conventions/unit/src/temporary_lookup`,
 `m06_conventions/option_lookup_loan`, `m06_conventions/unit/src/temporary_if_condition`,
 `m06_conventions/temporary_if_condition_conflicts`, `m06_conventions/unit/src/match_arm_scalar_loans`,
-`m06_conventions/match_arm_scalar_loan_conflicts`.
+`m06_conventions/match_arm_scalar_loan_conflicts`,
+`m06_conventions/unit/src/shared_map_lookup`, `m06_conventions/shared_map_lookup_conflicts`.
 
 **RF3 Conflicts.** While a shared borrow of `P` is live, an overlapping place may not be assigned, moved, borrowed with `&mut`,
 or passed as `mut`. While a mutable borrow of `P` is live, an overlapping place may not be read, assigned, borrowed, or moved

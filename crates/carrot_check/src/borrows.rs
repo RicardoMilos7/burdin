@@ -39,6 +39,8 @@ struct Loan {
     span: Span,
     /// A loan taken by a task of a `scope`: it lasts to the end of the scope body, whatever holds it (TK7).
     pinned: bool,
+    /// The receiver-result loan of a direct shared Map.get used as a synthetic match scrutinee.
+    shared_map_result: bool,
 }
 
 struct Checker<'a> {
@@ -208,6 +210,7 @@ impl<'a> Checker<'a> {
                 start: self.stmt,
                 span: e.span,
                 pinned: false,
+                shared_map_result: false,
             });
         }
     }
@@ -279,6 +282,87 @@ impl<'a> Checker<'a> {
         candidates.next().is_none().then_some(loan)
     }
 
+    /// Tag just the receiver-result loan of the direct standard shared lookup. Arguments can take their
+    /// own temporary loans first (for example the key); those are not proof of a returned reference.
+    fn mark_shared_map_lookup(&mut self, pat: &Pat, init: &tir::Expr, start: usize) {
+        use tir::ExprKind as K;
+        let Pat::Binding(holder, _) = pat else { return };
+        if self.locals[holder.0].kind != tir::LocalKind::Scrutinee || self.skip_result_loan {
+            return;
+        }
+        let K::Call(callee, args, _) = &init.kind else { return };
+        let [receiver, _key] = args.as_slice() else { return };
+        let Some((_, value, _)) = self.env.defs.map_parts(&receiver.ty) else { return };
+        if !matches!(self.env.defs.option_payload(&init.ty), Some(Ty::Ref { mutable: false, inner }) if inner.as_ref() == value)
+            || !self
+                .env
+                .functions
+                .get(callee.0)
+                .is_some_and(|f| f.name.starts_with("std.map.Map<") && f.name.ends_with(">.get"))
+        {
+            return;
+        }
+        let Some(sig) = self.env.sigs.get(callee.0) else { return };
+        if !sig.has_self
+            || sig.ret != init.ty
+            || sig.ret_through
+            || sig.ret_origins.as_slice() != [0]
+            || !sig.params.first().is_some_and(|p| !p.own && !p.exclusive)
+        {
+            return;
+        }
+        let Some((root, path, _)) = tir::place::tir_place(receiver) else { return };
+        // `call` records this single direct origin after evaluating every argument. Match its exact place as
+        // well: an older argument/temporary loan does not represent the lookup result.
+        if let Some(loan) = self.loans.get_mut(start..).and_then(|fresh| fresh.last_mut())
+            && !loan.mutable
+            && !loan.pinned
+            && loan.span == receiver.span
+            && loan.root == root
+            && loan.path == path
+            && loan.holders.as_slice() == [*holder]
+        {
+            loan.shared_map_result = true;
+        }
+    }
+
+    /// A full Some(binding) followed by a guardless None/fallback can reach its second arm only on absence.
+    fn shared_map_lookup_loan(
+        &self,
+        scrutinee: &tir::Expr,
+        arms: &[tir::Arm],
+        result: &Ty,
+    ) -> Option<(usize, LocalId, LocalId)> {
+        if self.loop_depth != 0 || self.in_while_condition || *result != Ty::Unit && !plain_scalar(result) {
+            return None;
+        }
+        let tir::ExprKind::Local(holder) = scrutinee.kind else { return None };
+        if self.locals[holder.0].kind != tir::LocalKind::Scrutinee
+            || !matches!(self.env.defs.option_payload(&scrutinee.ty), Some(Ty::Ref { mutable: false, .. }))
+        {
+            return None;
+        }
+        let [present, absent] = arms else { return None };
+        let Pat::Variant(1, fields) = &present.pat else { return None };
+        let [Pat::Binding(payload, _)] = fields.as_slice() else { return None };
+        if present.guard.is_some()
+            || absent.guard.is_some()
+            || self.locals[payload.0].mutable
+            || !(matches!(absent.pat, Pat::Wild) || matches!(&absent.pat, Pat::Variant(0, fields) if fields.is_empty()))
+        {
+            return None;
+        }
+        let mut candidates = self
+            .loans
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, loan)| loan.start == self.stmt)
+            .filter(|(_, loan)| loan.shared_map_result && !loan.pinned && loan.holders.as_slice() == [holder]);
+        let (index, _) = candidates.next()?;
+        candidates.next().is_none().then_some((index, holder, *payload))
+    }
+
     // ----- statements ---------------------------------------------------------
 
     fn body(&mut self, b: &tir::Block) {
@@ -318,6 +402,9 @@ impl<'a> Checker<'a> {
                     self.block(else_block);
                 }
                 self.attach_holders(pat, init, start);
+                if else_block.is_none() {
+                    self.mark_shared_map_lookup(pat, init, start);
+                }
             }
             tir::Stmt::Expr(e) => self.expr(e, Mode::Move),
         }
@@ -641,8 +728,9 @@ impl<'a> Checker<'a> {
                 // A failed guard can already have copied a view out of the pattern. Be conservative then.
                 let unguarded = arms.iter().all(|arm| arm.guard.is_none());
                 let lookup = self.lookup_loan(scrutinee, start).filter(|_| unguarded);
+                let shared_lookup = self.shared_map_lookup_loan(scrutinee, arms, &e.ty);
                 let isolate_local = unguarded && lookup.is_none() && self.loop_depth == 0 && !self.in_while_condition;
-                for arm in arms {
+                for (arm_index, arm) in arms.iter().enumerate() {
                     // A view binding holds the loans of the scrutinee, so a view copied out of the arm keeps the
                     // collection borrowed (`held = x`).
                     let mut holders = Vec::new();
@@ -656,7 +744,18 @@ impl<'a> Checker<'a> {
                     // any view copied out of a successful arm. All other loans stay live throughout.
                     let ignored = matches!(arm.pat, Pat::Wild)
                         || matches!(&arm.pat, Pat::Variant(_, fields) if fields.is_empty());
-                    let suspended = lookup.filter(|_| ignored).map(|i| (i, self.loans.remove(i)));
+                    let shared_absent = shared_lookup.and_then(|(i, holder, payload)| {
+                        let loan = self.loans.get(i)?;
+                        // If the success arm added an independent holder or pinned the loan,
+                        // keep it conservative rather than applying the absence shortcut.
+                        (arm_index == 1
+                            && loan.shared_map_result
+                            && !loan.pinned
+                            && loan.holders.contains(&holder)
+                            && loan.holders.iter().all(|h| *h == holder || *h == payload))
+                        .then_some(i)
+                    });
+                    let suspended = lookup.filter(|_| ignored).or(shared_absent).map(|i| (i, self.loans.remove(i)));
                     if isolate_local && holders.is_empty() {
                         self.scalar_match_arm(&arm.body);
                     } else {

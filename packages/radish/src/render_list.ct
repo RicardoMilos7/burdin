@@ -140,21 +140,13 @@ ReplaySlots {
         ReplaySlots { recent: usize.MAX, output: 0, visited: Map<usize, usize>.new() }
     }
 
-    priv fn lookup(&self, source: usize): usize {
-        if let Option.Some(slot) = self.visited.get(&source) {
-            return *slot
-        }
-        usize.MAX
-    }
-
     fn bind(&mut self, frame: &mut DisplayList, source: usize, image: &Shared<Image>): usize {
         if source != self.recent {
             if self.recent != usize.MAX && self.visited.is_empty() {
                 self.visited.insert(self.recent, self.output)
             }
-            let cached = self.lookup(source)
-            if cached != usize.MAX {
-                self.output = cached
+            if let Option.Some(slot) = self.visited.get(&source) {
+                self.output = *slot
             } else {
                 self.output = frame.texture((*image).clone())
                 if self.recent != usize.MAX {
