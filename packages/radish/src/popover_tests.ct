@@ -289,7 +289,7 @@ priv fn reference(open: bool): Image {
         for x in 0..row.len() {
             let color = match row[x] {
                 84 => Rgba.rgb(0, 136, 119),
-                80 => if open { Rgba.rgb(255, 136, 0) } else { Rgba.rgb(34, 68, 170) },
+                80 => if open { Rgba.rgb(255, 136, 0) } else { Rgba.rgb(34, 68, 170) }
                 66 => Rgba.rgb(34, 68, 170),
                 _ => Rgba.white(),
             }
@@ -354,4 +354,110 @@ test "popover GPU parity covers showing and dismissing across a cached scroller"
             skip("No GPU adapter; use CARROT_UI_REQUIRE_GPU=1 to require popover parity")
         }
     }
+}
+
+test "popover and memoized body layers share the window budget without changing pixels" {
+    for cache_panel in [true, false] {
+        let mut scene = Tree<i32>.new(16.0, 12.0)
+        let trigger = tile(4.0, 2.0, 0x008877ff).at(2.0, 1.0).key("tile")
+        let body = tile(6.0, 4.0, 0xff8800ff).memo(3)
+        let panel = Popover.new("tile").gap(1.0).show(body, 9).padding(0.0)
+        let overlay = if cache_panel { panel.memo(2) } else { panel }
+        let behind = tile(16.0, 4.0, 0x2244aaff).at(0.0, 4.0)
+        scene.rebuild(stack([trigger, overlay, behind]).memo(1))
+        let mut renderer = visual_renderer()
+        let background: usize = 16 * 12 * 4
+        let both = background + 6 * 4 * 4
+        renderer.layer_budget_bytes = both
+        renderer.paint(&scene, 16, 12, 1.0)
+        assert(compare_images(&renderer.image().unwrap(), &reference(true), 1).matches())?
+        assert_eq(renderer.layer_cache_bytes, both)?
+        renderer.paint(&scene, 16, 12, 1.0)
+        assert_eq(renderer.cache_hits, 2)?
+        renderer.layer_budget_bytes = background
+        renderer.paint(&scene, 16, 12, 1.0)
+        assert_eq(renderer.layer_cache_bytes, background)?
+        assert_eq(renderer.cache_hits, 1)?
+        assert(compare_images(&renderer.image().unwrap(), &reference(true), 1).matches())?
+        assert_eq(scene.dispatch(escape()), Option.Some(9))?
+        renderer.paint(&scene, 16, 12, 1.0)
+        assert(compare_images(&renderer.image().unwrap(), &reference(false), 1).matches())?
+    }
+}
+
+test "popover paint respects the foremost dialog even when it opens its own anchored panel" {
+    let mut scene = Tree<i32>.new(40.0, 24.0)
+    let trigger = tile(4.0, 2.0, 0x008877ff).at(2.0, 1.0).key("tile")
+    let background = Popover.new("tile").gap(1.0).show(tile(6.0, 4.0, 0xff8800ff), 9).padding(0.0)
+    let foreground = Element<i32>
+        .new(Kind.Dialog)
+        .key("front")
+        .at(0.0, 0.0)
+        .width(40.0)
+        .height(24.0)
+        .styled(Style.new().background(0x2244aaff).rounded(0.0))
+        .child(tile(4.0, 2.0, 0x008877ff).at(20.0, 1.0).key("inside"))
+    let panel = Popover.new("inside").gap(1.0).show(tile(6.0, 4.0, 0xdd3388ff), 8).padding(0.0).key("active")
+    scene.rebuild(stack([trigger, background, foreground, panel]))
+    assert_eq(scene.modal_index, scene.find_key("active").unwrap())?
+    let mut renderer = visual_renderer()
+    renderer.paint(&scene, 40, 24, 1.0)
+    let open = renderer.image().unwrap()
+    assert_eq(open.get_pixel(21, 5).unwrap(), Rgba.rgb(221, 51, 136))?
+    assert_eq(open.get_pixel(4, 5).unwrap(), Rgba.rgb(34, 68, 170))?
+    assert_eq(scene.dispatch(escape()), Option.Some(8))?
+    assert_eq(scene.modal_index, scene.find_key("front").unwrap())?
+    renderer.paint(&scene, 40, 24, 1.0)
+    let closed = renderer.image().unwrap()
+    assert_eq(closed.get_pixel(21, 5).unwrap(), Rgba.rgb(34, 68, 170))?
+    assert_eq(closed.get_pixel(4, 5).unwrap(), Rgba.rgb(34, 68, 170))?
+}
+
+test "popover inside a disabled parent releases focus and removes its pixels and accessibility subtree" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    let mut renderer = visual_renderer()
+    for disabled in [false, true, false] {
+        scene.rebuild(stack([anchor(20.0, 10.0), stack([panel()]).disabled(disabled)]))
+        let child = key_id(&scene, "All")
+        let root = scene.find_key("panel").unwrap()
+        renderer.paint(&scene, 320, 180, 1.0)
+        let frame = renderer.image().unwrap()
+        assert_eq(scene.nodes[root].popover_hidden(), disabled)?
+        assert_eq(accessibility(&scene).get(child).is_none(), disabled)?
+        assert_eq(frame.get_pixel(36, 58).unwrap() == Rgba.white(), disabled)?
+        if disabled {
+            assert_eq(scene.modal_index, 0)?
+            assert_eq(scene.focus_id, key_id(&scene, "filters"))?
+            assert(!scene.focus(child))?
+        } else {
+            assert_eq(scene.modal_index, root)?
+            assert_eq(scene.focus_id, child)?
+        }
+    }
+}
+
+test "popover layers keep an outer panel visible beneath a sibling panel anchored to its content" {
+    let mut scene = Tree<i32>.new(40.0, 24.0)
+    let trigger = tile(4.0, 2.0, 0x008877ff).at(2.0, 1.0).key("tile")
+    let target = tile(6.0, 4.0, 0xff8800ff).key("inside").tab_stop()
+    let outer = Popover.new("tile").gap(1.0).show(target, 9).padding(0.0).key("outer").memo(4)
+    let inner = Popover.new("inside").gap(1.0).show(tile(6.0, 4.0, 0xdd3388ff), 8).padding(0.0).key("inner")
+    scene.rebuild(stack([trigger, outer, inner]))
+    assert_eq(scene.modal_index, scene.find_key("inner").unwrap())?
+    let mut renderer = visual_renderer()
+    renderer.paint(&scene, 40, 24, 1.0)
+    let both = renderer.image().unwrap()
+    assert_eq(both.get_pixel(4, 5).unwrap(), Rgba.rgb(255, 136, 0))?
+    assert_eq(both.get_pixel(4, 10).unwrap(), Rgba.rgb(221, 51, 136))?
+    assert_eq(scene.dispatch(escape()), Option.Some(8))?
+    assert_eq(scene.modal_index, scene.find_key("outer").unwrap())?
+    assert_eq(scene.focus_id, key_id(&scene, "inside"))?
+    renderer.paint(&scene, 40, 24, 1.0)
+    let one = renderer.image().unwrap()
+    assert_eq(one.get_pixel(4, 5).unwrap(), Rgba.rgb(255, 136, 0))?
+    assert_eq(one.get_pixel(4, 10).unwrap(), Rgba.white())?
+    assert_eq(scene.dispatch(escape()), Option.Some(9))?
+    assert_eq(scene.modal_index, 0)?
+    renderer.paint(&scene, 40, 24, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(4, 5).unwrap(), Rgba.white())?
 }

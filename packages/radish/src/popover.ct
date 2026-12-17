@@ -254,7 +254,9 @@ Tree<M> {
 
     priv fn panel_rect(&mut self, panel: usize, viewport: Rect): Rect {
         let empty = Rect.new(0.0, 0.0, 0.0, 0.0)
-        if panel == 0 || self.nodes[panel].popover_closed || !self.nodes[panel].element.enabled
+        if panel == 0
+            || self.nodes[panel].popover_closed
+            || !self.nodes[panel].element.enabled
             || !self.enabled_at(self.nodes[panel].parent) {
             return empty
         }
@@ -277,6 +279,22 @@ Tree<M> {
         let width = self.nodes[panel].natural_width
         let height = self.nodes[panel].natural_height
         options.position(visible, viewport, width, height, rtl)
+    }
+
+    // An active popover can itself sit over a regular modal. Do not lift unrelated
+    // earlier panels over that modal. Ancestor panels remain visible behind their children.
+    priv fn panel_floor(&self): usize {
+        let mut modal = self.modal_index
+        if self.popovers.len() > 1 && self.nodes[modal].element.popover.is_some() {
+            while modal > self.popovers[0] {
+                modal -= 1
+                let node = &self.nodes[modal]
+                if node.element.popover.is_none() && node.modal_surface() && self.enabled_at(modal) {
+                    break
+                }
+            }
+        }
+        modal
     }
 
     priv fn restore_panel_focus(&mut self, id: usize) {

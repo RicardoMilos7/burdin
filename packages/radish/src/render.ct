@@ -235,7 +235,7 @@ Renderer {
         local.scale(scale)
         let mut i = index
         while i < root.end {
-            if tree.nodes[i].element.popover.is_some() {
+            if i != index && tree.nodes[i].element.popover.is_some() {
                 i = tree.nodes[i].end
                 continue
             }
@@ -264,29 +264,48 @@ Renderer {
         pixels
     }
 
-    // Portals remain ordinary nodes for input and accessibility, but their pixels must not
-    // be captured by an ancestor's layer or obscured by a later non-modal sibling.
-    priv fn paint_panels<M>(&mut self, frame: &mut DisplayList, tree: &Tree<M>) {
-        for root in tree.popovers {
-            let item = &tree.nodes[root]
-            if item.popover_hidden() {
+    // Apply the same clip, elevation and memo-layer rules to the base scene and each portal.
+    // Portal descendants get their own pass instead of being flattened into a parent's pixels.
+    priv fn paint_span<M>(
+        &mut self,
+        frame: &mut DisplayList,
+        tree: &Tree<M>,
+        start: usize,
+        end: usize,
+        previous: &mut Map<usize, Layer>,
+    ) {
+        let dpi = frame.device_scale()
+        // All spans share a single retained-pixel budget, including memoized panel content.
+        let mut remaining = (self.layer_budget_bytes.saturating_sub(self.layer_cache_bytes) / 4) as f64
+        let mut i = start
+        while i < end {
+            let node = &tree.nodes[i]
+            let c = node.clip
+            if (i != start && node.element.popover.is_some())
+                || c.width <= 0.0
+                || c.height <= 0.0
+                || !frame.visible(c.x, c.y, c.width, c.height) {
+                i = node.end
                 continue
             }
-            let modal = tree.modal_index
-            if modal >= item.end && tree.nodes[modal].element.popover.is_none() {
-                continue
-            }
-            let mut i = root
-            while i < item.end {
-                let node = &tree.nodes[i]
-                if (i != root && node.element.popover.is_some()) || node.clip.width <= 0.0 || node.clip.height <= 0.0 {
+            self.elevation(frame, tree, i)
+            if node.element.revision.is_some() {
+                let left = (c.x * dpi).floor()
+                let top = (c.y * dpi).floor()
+                let w = ((c.x + c.width) * dpi).ceil() - left
+                let h = ((c.y + c.height) * dpi).ceil() - top
+                if w > 0.0 && h > 0.0 && w <= 16384.0 && h <= 16384.0 && w * h <= remaining {
+                    self.atlas.finish(frame)
+                    let image = self.layer(tree, i, dpi, left, top, w as i32, h as i32, previous)
+                    frame.image(image, left / dpi, top / dpi, w / dpi, h / dpi)
+                    remaining -= w * h
+                    self.layer_cache_bytes += (w as usize) * (h as usize) * 4
                     i = node.end
                     continue
                 }
-                self.elevation(frame, tree, i)
-                self.paint_node(frame, node)
-                i += 1
             }
+            self.paint_node(frame, node)
+            i += 1
         }
     }
 
@@ -313,38 +332,17 @@ Renderer {
         }
         self.atlas.use_system_fonts(tree.system_fonts)
         frame.scale(scale)
-        let dpi = frame.device_scale()
         let mut previous = mem.replace(&mut self.layers, Map<usize, Layer>.new())
-        // A 32 MiB default retained RGBA budget per window. Over-budget subtrees draw directly.
-        let mut remaining = (self.layer_budget_bytes / 4) as f64
-        let mut i: usize = 0
-        while i < tree.nodes.len() {
-            let node = &tree.nodes[i]
-            let c = node.clip
-            if node.element.popover.is_some() || c.width <= 0.0 || c.height <= 0.0 || !frame.visible(c.x, c.y, c.width, c.height) {
-                i = node.end
-                continue
-            }
-            self.elevation(&mut frame, tree, i)
-            if node.element.revision.is_some() {
-                let left = (c.x * dpi).floor()
-                let top = (c.y * dpi).floor()
-                let w = ((c.x + c.width) * dpi).ceil() - left
-                let h = ((c.y + c.height) * dpi).ceil() - top
-                if w > 0.0 && h > 0.0 && w <= 16384.0 && h <= 16384.0 && w * h <= remaining {
-                    self.atlas.finish(&mut frame)
-                    let image = self.layer(tree, i, dpi, left, top, w as i32, h as i32, &mut previous)
-                    frame.image(image, left / dpi, top / dpi, w / dpi, h / dpi)
-                    remaining -= w * h
-                    self.layer_cache_bytes += (w as usize) * (h as usize) * 4
-                    i = node.end
-                    continue
+        self.paint_span(&mut frame, tree, 0, tree.nodes.len(), &mut previous)
+        if !tree.popovers.is_empty() {
+            let floor = tree.panel_floor()
+            for root in tree.popovers {
+                let item = &tree.nodes[root]
+                if item.end > floor && !item.popover_hidden() {
+                    self.paint_span(&mut frame, tree, root, item.end, &mut previous)
                 }
             }
-            self.paint_node(&mut frame, node)
-            i += 1
         }
-        self.paint_panels(&mut frame, tree)
         paint_overlay(&mut frame, &mut self.atlas, &self.theme, tree)
         self.atlas.finish(&mut frame)
         frame
