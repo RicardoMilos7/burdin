@@ -22,6 +22,8 @@ test -f "$VK_DRIVER_FILES"
 
 python3 tests/check_gpu.py --carrot "$compiler" --provider "$CARROT_WGPU_LIBRARY" --require-software --require-backend Vulkan
 python3 tests/check_gpu_backends.py --carrot "$compiler" --provider "$CARROT_WGPU_LIBRARY" --require-software --require-backend Vulkan
+CARROT_FONTS_REQUIRE_COLOR=1 CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=vulkan \
+  "$compiler" run tests/s3_fonts/color
 cc -std=c11 -O2 -Wall -Wextra -Werror -DCARROT_CHECK_SDL_ABI -I"$sdl/repo/include" packages/radish/tests/native_host.c -ldl -o "$sdl/host"
 SDL_VIDEODRIVER=dummy "$sdl/host"
 
