@@ -3,7 +3,7 @@
 // generation token, not an address or a reusable SDL ID, names the recipient.
 enum {
     UI_ACCESS_ACTIVE = 0x20000, UI_ACCESS_INACTIVE, UI_ACCESS_ACTION,
-    UI_DIALOG_RESULT, UI_COMMAND
+    UI_DIALOG_RESULT, UI_COMMAND, UI_DROP_FILES
 };
 
 struct Mail {

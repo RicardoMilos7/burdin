@@ -188,6 +188,36 @@ with a non-ASCII name, cancelling and reopening, and closing the requesting
 window while its picker is open. The example never uses the returned path
 to read or write anything.
 
+## Import a batch of dropped files
+
+Drag several files from the desktop file manager to receive one
+`DesktopAction.Files(paths)` action for the completed drop. Route the
+whole list through `Runner.on_service` instead of launching an unrelated
+effect per file:
+
+```carrot
+use radish.DesktopAction
+
+fn import_paths(action: DesktopAction): Option<List<String>> {
+    match action {
+        DesktopAction.Files(paths) => Option.Some(paths),
+        _ => Option.None,
+    }
+}
+```
+
+Paths are owned, retain the platform's order, and can include spaces or
+newlines. A standalone file drop still gives you a list of one. A
+framed gesture that exceeds 256 paths or 1 MiB of path storage is
+ignored rather than sending only some files. Radish doesn't open the
+files; validate and handle the batch in your app.
+
+In the `file_picker.ct` example, try dragging multiple files at once.
+Check that the count and scrollable list update together, then try
+dropping onto a second window and cancelling a drag without releasing.
+Test the file manager on each desktop platform separately from synthetic
+SDL event tests.
+
 ## Stage an app with its assets
 
 To try the offline staging tool, build the small greeting app and give it

@@ -55,6 +55,9 @@ _Static_assert(UI_SCALE == (int)SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, "scale")
 _Static_assert(UI_KEYDOWN == (int)SDL_EVENT_KEY_DOWN, "key");
 _Static_assert(UI_SCROLL == (int)SDL_EVENT_MOUSE_WHEEL, "wheel");
 _Static_assert(UI_DROP_FILE == (int)SDL_EVENT_DROP_FILE, "drop");
+_Static_assert(UI_DROP_BEGIN == (int)SDL_EVENT_DROP_BEGIN, "drop begin");
+_Static_assert(UI_DROP_COMPLETE == (int)SDL_EVENT_DROP_COMPLETE, "drop complete");
+_Static_assert(UI_DROP_FILES == 0x20005, "private completed drop");
 _Static_assert(sizeof(SDL_DialogFileFilter) == 2 * sizeof(const char *), "file filter size");
 _Static_assert(offsetof(SDL_DialogFileFilter, name) == 0, "filter name");
 _Static_assert(offsetof(SDL_DialogFileFilter, pattern) == sizeof(const char *), "filter pattern");
@@ -125,6 +128,121 @@ static void test_events(uint32_t id) {
     carrot_ui_menu_clear(id);
     assert(!lookup(id)->menu);
 #endif
+    UI_UNLOAD(lib);
+}
+
+typedef bool (SDLCALL *PushEvent)(SDL_Event *);
+
+static uint32_t push_drop(PushEvent push, SDL_EventType type, uint32_t id, const char *path, double *fields) {
+    SDL_Event event = {.drop = {.type = type, .windowID = id, .data = path}};
+    assert(push(&event));
+    return carrot_ui_next(100, fields);
+}
+
+static void test_drop_events(uint32_t a, uint32_t b) {
+    Library lib = open_library(UI_SDL_LIBRARY);
+    assert(lib);
+    PushEvent push = NULL;
+    LOAD_TEST_FN(push, lib, "SDL_PushEvent");
+    assert(push);
+    double fields[8] = {0};
+    while (carrot_ui_next(0, fields)) {}
+    char first[] = "/tmp/campaña\nfirst file.ct";
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, a, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, first, fields) == 1);
+    memset(first, 'x', sizeof(first)); // Cannot retain this event's pointer.
+    assert(!carrot_ui_event_drop_path(0));
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, b, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, b, "/tmp/other window", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_POSITION, a, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, 0, "/tmp/no window", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_TEXT, a, "pasted text", fields) == UI_DROP_TEXT);
+    assert(!strcmp(carrot_ui_event_text(), "pasted text") && !carrot_ui_event_drop_path(0));
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, "/tmp/z-last", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, a, NULL, fields) == UI_DROP_FILES);
+    assert(fields[0] == a && fields[1] == 2);
+    assert(!strcmp(carrot_ui_event_drop_path(0), "/tmp/campaña\nfirst file.ct"));
+    assert(!strcmp(carrot_ui_event_drop_path(1), "/tmp/z-last"));
+    assert(!carrot_ui_event_drop_path(2) && !carrot_ui_event_drop_path(SIZE_MAX));
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, b, NULL, fields) == UI_DROP_FILES);
+    assert(fields[0] == b && fields[1] == 1);
+    assert(!strcmp(carrot_ui_event_drop_path(0), "/tmp/other window") && !carrot_ui_event_drop_path(1));
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, b, NULL, fields) == 1);
+    assert(!carrot_ui_event_drop_path(0));
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, b, "/tmp/standalone", fields) == UI_DROP_FILE);
+    assert(fields[0] == b && !strcmp(carrot_ui_event_text(), "/tmp/standalone"));
+
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, a, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, "/tmp/interrupted", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, a, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, a, NULL, fields) == 1);
+    assert(!lookup(a)->drop && !carrot_ui_event_drop_path(0));
+
+    // Exactly the count limit is accepted. The next entry invalidates
+    // the entire gesture, including any subsequent file events.
+    for (int too_many = 0; too_many <= 1; ++too_many) {
+        assert(push_drop(push, SDL_EVENT_DROP_BEGIN, a, NULL, fields) == 1);
+        for (size_t i = 0; i < DROP_MAX_PATHS + (size_t)too_many; ++i)
+            assert(push_drop(push, SDL_EVENT_DROP_FILE, a, "/tmp/source", fields) == 1);
+        if (too_many)
+            assert(push_drop(push, SDL_EVENT_DROP_FILE, a, "/tmp/not standalone", fields) == 1);
+        assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, a, NULL, fields) == (too_many ? 1u : UI_DROP_FILES));
+        if (too_many) assert(!carrot_ui_event_drop_path(0));
+        else {
+            assert(fields[1] == DROP_MAX_PATHS);
+            assert(!strcmp(carrot_ui_event_drop_path(DROP_MAX_PATHS - 1), "/tmp/source"));
+            assert(!carrot_ui_event_drop_path(DROP_MAX_PATHS));
+        }
+    }
+
+    char *limit = malloc(DROP_MAX_BYTES);
+    assert(limit);
+    memset(limit, 'x', DROP_MAX_BYTES - 1);
+    limit[DROP_MAX_BYTES - 1] = '\0';
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, a, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, limit, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, a, NULL, fields) == UI_DROP_FILES);
+    assert(fields[1] == 1 && strlen(carrot_ui_event_drop_path(0)) == DROP_MAX_BYTES - 1);
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, a, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, "/tmp/prefix", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, limit, fields) == 1);
+    free(limit);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, a, "/tmp/ignored tail", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, a, NULL, fields) == 1);
+    assert(!lookup(a)->drop && !carrot_ui_event_drop_path(0));
+
+    uint32_t closed = carrot_ui_open("Abandoned drop", 40, 40, 0);
+    assert(closed);
+    while (carrot_ui_next(0, fields)) {}
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, closed, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, closed, "/tmp/never delivered", fields) == 1);
+    carrot_ui_close(closed);
+    uint32_t replaced = carrot_ui_open("Replacement host", 40, 40, 0);
+    assert(replaced && replaced != closed);
+    while (carrot_ui_next(0, fields)) {}
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, closed, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, replaced, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, replaced, "/tmp/fresh", fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, replaced, NULL, fields) == UI_DROP_FILES);
+    assert(fields[0] == replaced && fields[1] == 1);
+    assert(!strcmp(carrot_ui_event_drop_path(0), "/tmp/fresh"));
+    carrot_ui_close(replaced);
+    assert(!carrot_ui_event_drop_path(0));
+
+    uint32_t destroyed = carrot_ui_open("Destroyed during drop", 40, 40, 0);
+    assert(destroyed);
+    while (carrot_ui_next(0, fields)) {}
+    assert(push_drop(push, SDL_EVENT_DROP_BEGIN, destroyed, NULL, fields) == 1);
+    assert(push_drop(push, SDL_EVENT_DROP_FILE, destroyed, "/tmp/unreported", fields) == 1);
+    sdl.DestroyWindow(lookup(destroyed)->window);
+    uint32_t event = 0;
+    for (int i = 0; i < 32 && event != UI_DESTROYED; ++i)
+        event = carrot_ui_next(0, fields);
+    assert(event == UI_DESTROYED && fields[0] == destroyed);
+    assert(!find_host(destroyed)->drop);
+    assert(push_drop(push, SDL_EVENT_DROP_COMPLETE, destroyed, NULL, fields) == 1);
+    assert(!carrot_ui_event_drop_path(0));
+    carrot_ui_close(destroyed);
     UI_UNLOAD(lib);
 }
 #endif
@@ -533,6 +651,7 @@ int main(void) {
     test_placement(first);
 #ifdef CARROT_CHECK_SDL_ABI
     test_events(first);
+    test_drop_events(first, second);
 #endif
     test_services(first);
     test_dialog_filters(first);

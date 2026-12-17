@@ -95,6 +95,27 @@ desktop services or queuing an answer. An error reported from SDL's callback
 is still `DialogResult.Failed`. A retired window receives neither answer.
 The selected path is not proof of existence, permission or suitability.
 
+## Native file-drop batches (#1616)
+
+A desktop drop starts with SDL's `DROP_BEGIN`, contributes one path per
+`DROP_FILE`, and ends at `DROP_COMPLETE`. Radish emits one
+`DesktopAction.Files(List<String>)` for a nonempty completed gesture, in
+the order provided by SDL, for the original window. An unframed file
+event still delivers a one-item list. Text drops, pointer motion, and
+windowless drops keep their existing behavior.
+
+Each live native host owns its accumulator. A new begin discards an
+unfinished drop. Closing or destroying the host releases the old batch,
+including any completed result still borrowed by the event adapter.
+SDL-owned strings are copied before another event is read. The typed
+adapter owns its path strings after delivery; boundaries do not use
+whitespace or line delimiters.
+
+Each framed gesture is limited to 256 paths and 1 MiB of path bytes,
+including one terminator per path. Oversized or malformed gestures are
+discarded through their next boundary, never delivered as a partial
+list. A completed empty gesture sends no file action.
+
 ## Licences
 
 SDL3 uses the zlib licence. The GPU package pins wgpu-native (MIT or

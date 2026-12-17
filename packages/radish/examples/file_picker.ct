@@ -1,5 +1,5 @@
-// Open a file or folder, choose a save location, or accept a file drop.
-// This example displays the path only; it never reads or writes a file.
+// Open a file or folder, choose a save location, or drop files as a batch.
+// This example displays paths only; it never reads or writes a file.
 use radish.{
     App,
     DesktopAction,
@@ -7,6 +7,7 @@ use radish.{
     Element,
     FileDialog,
     FileFilter,
+    Kind,
     MenuBar,
     MenuCommand,
     MenuPlacement,
@@ -19,6 +20,7 @@ use radish.{
     choose_folder,
     column,
     row,
+    scroll,
     text,
 }
 
@@ -26,7 +28,7 @@ enum Message : Clone {
     Installed(MenuPlacement),
     Menu(MenuSignal),
     Started,
-    Dropped(String),
+    Dropped(List<String>),
     Answer(u32, DialogResult),
 }
 
@@ -42,6 +44,7 @@ struct Picker {
     ticket: u32,
     busy: bool,
     status: String,
+    dropped: List<String>,
 }
 
 Picker : App<Message> {
@@ -55,7 +58,18 @@ Picker : App<Message> {
             button("Open folder…").on_press(folder).disabled(self.busy),
         ]).spacing(8.0)
         let status = text<Message>(self.status.as_str()).live_region()
-        let content = column([actions, status]).padding(16.0).spacing(12.0)
+        let mut sections = List<Element<Message>>.from([actions, status])
+        if !self.dropped.is_empty() {
+            let mut paths = List<Element<Message>>.with_capacity(self.dropped.len())
+            for i in 0..self.dropped.len() {
+                // Quote control characters so a newline in a path is not a new row.
+                let path = format("{:?}", self.dropped[i].as_str())
+                paths.push(text<Message>(path.as_str()))
+            }
+            let list = Element<Message>.group(Kind.Column, paths).spacing(4.0)
+            sections.push(scroll(list).key("dropped-paths").height(108.0))
+        }
+        let content = Element<Message>.group(Kind.Column, sections).padding(16.0).spacing(12.0)
         if self.client_menu {
             let bar = self.menu.view<Message>(Message.Menu)
             return column([bar, content])
@@ -81,9 +95,15 @@ Picker : App<Message> {
                 }
             }
             Message.Started => self.request = Option.None,
-            Message.Dropped(path) => {
+            Message.Dropped(paths) => {
                 if !self.busy {
-                    self.status = path
+                    let count = paths.len()
+                    self.status = if count == 1 {
+                        "Dropped 1 path".to_string()
+                    } else {
+                        format("Dropped {} paths", count)
+                    }
+                    self.dropped = paths
                 }
             }
             Message.Answer(ticket, answer) => {
@@ -91,6 +111,7 @@ Picker : App<Message> {
                     return
                 }
                 self.busy = false
+                self.dropped.clear()
                 self.status = match answer {
                     DialogResult.Selected(path) => path,
                     DialogResult.Cancelled => "Cancelled".to_string(),
@@ -107,7 +128,7 @@ fn service(action: DesktopAction): Option<Message> {
         DesktopAction.File(ticket, answer) => Option.Some(Message.Answer(ticket, answer)),
         DesktopAction.Files(paths) => {
             if !paths.is_empty() {
-                return Option.Some(Message.Dropped(paths[0].clone()))
+                return Option.Some(Message.Dropped(paths))
             }
             Option.None
         }
@@ -125,7 +146,8 @@ fn picker(): Picker {
         request: Option.None,
         ticket: 0,
         busy: false,
-        status: "Choose a file or folder, or drop a file. Nothing will be written.".to_string(),
+        status: "Choose a file or folder, or drop files. Nothing will be written.".to_string(),
+        dropped: List<String>.new(),
     }
 }
 
@@ -197,4 +219,15 @@ test "folder picker shares result routing and reopens after failure" {
     let selected = DialogResult.Selected("/tmp/Mañana".to_string())
     model.update(service(DesktopAction.File(next, selected)).unwrap())
     assert(!model.busy && model.status == "/tmp/Mañana")?
+}
+
+test "file picker displays the complete dropped batch" {
+    let mut model = picker()
+    let paths = List<String>.from(["/tmp/first file".to_string(), "/tmp/campaña\nsecond file".to_string()])
+    model.update(service(DesktopAction.Files(paths)).unwrap())
+    assert_eq(model.status.as_str(), "Dropped 2 paths")?
+    assert_eq(model.dropped.len(), 2)?
+    assert_eq(model.dropped[0].as_str(), "/tmp/first file")?
+    assert_eq(model.dropped[1].as_str(), "/tmp/campaña\nsecond file")?
+    assert(service(DesktopAction.Files(List<String>.new())).is_none())?
 }

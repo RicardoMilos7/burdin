@@ -1,5 +1,7 @@
 //! Translate native desktop events and window package events to the same
 //! logical input vocabulary used by the headless driver.
+priv use std.cstring.CString
+
 priv use window.{
     DragDropEvent,
     ImeEvent,
@@ -19,7 +21,11 @@ priv use platform_access.AccessAction
 extern "C" {
     priv fn carrot_ui_next(wait_ms: i32, fields: CPtr<f64>): u32
     priv fn carrot_ui_event_text(): CPtr<CChar>
+    priv fn carrot_ui_event_drop_path(index: usize): CPtr<CChar>
 }
+
+// Keep the defensive count check paired with the native drop limit.
+priv const DROP_MAX_PATHS: usize = 256
 
 /// An asynchronous file or folder chooser answer. Cancellation is not an error.
 enum DialogResult : Clone, Eq, Debug {
@@ -41,6 +47,7 @@ enum DesktopAction : Clone, Debug {
     Moved,
     Focused(bool),
     Theme,
+    /// One completed file drop, in platform order. The paths belong to the caller.
     Files(List<String>),
     DropText(String),
     Close,
@@ -279,6 +286,28 @@ priv fn event_text(): String {
     unsafe { CStr.to_string(carrot_ui_event_text()) }
 }
 
+priv fn native_drop_path(index: usize): Option<String> {
+    unsafe {
+        let path = carrot_ui_event_drop_path(index)
+        if path.is_null() {
+            return Option.None
+        }
+        Option.Some(CStr.to_string(path))
+    }
+}
+
+priv fn collect_file_drop<F: Fn(usize): Option<String>>(count: usize, copy_path: F): Option<DesktopAction> {
+    if count == 0 || count > DROP_MAX_PATHS {
+        return Option.None
+    }
+    let mut paths = List<String>.with_capacity(count)
+    for i in 0..count {
+        let path = copy_path(i) orelse return Option.None
+        paths.push(path)
+    }
+    Option.Some(DesktopAction.Files(paths))
+}
+
 priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
     let factor = if data[5] > 0.0 { data[5] } else { 1.0 }
     let x = data[1] / factor
@@ -294,6 +323,9 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
             DesktopAction.File(data[1] as u32, result)
         }
         0x20004 => DesktopAction.Command(data[1] as u32),
+        // Copy the full native batch before polling another event, which
+        // can invalidate its paths. A failed copy never emits a prefix.
+        0x20005 => return collect_file_drop(data[1] as usize, native_drop_path),
         0x20002 => {
             let code = match data[1] as i32 {
                 1 => AccessAction.Focus,
@@ -410,6 +442,39 @@ test "close guard distinguishes requests and destruction without changing legacy
     if let Option.Some(DesktopAction.Close) = adapter.translate(&WindowEvent.Destroyed) {} else {
         assert(false)?
     }
+}
+
+test "file drop yields one owned ordered list without splitting path characters" {
+    let drop = {
+        // The C strings are freed before checking the action's own paths.
+        let first = CString.from("/tmp/Mañana\nfirst file.ct")
+        let second = CString.from("/tmp/another file")
+        collect_file_drop(2, |i: usize| unsafe {
+            let path = if i == 0 { first.as_ptr() } else { second.as_ptr() }
+            Option.Some(CStr.to_string(path))
+        }).unwrap()
+    }
+    if let DesktopAction.Files(paths) = drop {
+        assert_eq(paths.len(), 2)?
+        assert_eq(paths[0].as_str(), "/tmp/Mañana\nfirst file.ct")?
+        assert_eq(paths[1].as_str(), "/tmp/another file")?
+    } else {
+        assert(false)?
+    }
+}
+
+test "file drop rejects invalid counts and never returns a partial list" {
+    assert(collect_file_drop(0, |_i: usize| Option.Some("not a gesture".to_string())).is_none())?
+    assert(collect_file_drop(DROP_MAX_PATHS + 1, |_i: usize| Option.Some("too many".to_string())).is_none())?
+    let incomplete = collect_file_drop(3, |i: usize| {
+        if i == 1 {
+            Option.None
+        } else {
+            Option.Some("valid path".to_string())
+        }
+    })
+    assert(incomplete.is_none())?
+    assert(decode(0x20005, [0.0; 8]).is_none())?
 }
 
 test "native input keeps fractional coordinates and scroll sign at high DPI" {

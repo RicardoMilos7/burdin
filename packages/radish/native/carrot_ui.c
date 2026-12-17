@@ -76,6 +76,8 @@ typedef struct Mail Mail;
 typedef struct Access Access;
 typedef struct MenuItem MenuItem;
 typedef struct NativeMenu NativeMenu;
+typedef struct DropBatch DropBatch;
+typedef enum { DROP_IDLE, DROP_ACTIVE, DROP_REJECTED } DropStage;
 
 typedef struct Host {
     struct Host *next;
@@ -95,6 +97,8 @@ typedef struct Host {
     TrayMenu *tray_menu;
     MenuItem *tray_actions;
     NativeMenu *menu, *pending_menu;
+    DropBatch *drop;
+    DropStage drop_stage;
 } Host;
 
 static Host *hosts;
@@ -116,6 +120,7 @@ static Host *lookup(uint32_t id) {
 #include "host_system.h"
 #include "host_preferences.h"
 #include "host_menu.h"
+#include "host_drop.h"
 
 uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
     if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
@@ -180,6 +185,7 @@ void carrot_ui_close(uint32_t id) {
         h->window = NULL;
         h->notifying = false;
     }
+    clear_drop(h);
     carrot_ui_release_metal(id);
     clear_menu(h);
     clear_tray(h);
@@ -346,6 +352,7 @@ const char *carrot_ui_event_text(void) { return event_string ? event_string : ""
 uint32_t carrot_ui_next(int wait_ms, double *out) {
     HostEvent ev = {0};
     event_string = NULL;
+    if (current_drop) clear_drop(current_drop);
     if (!hosts) return 0;
     uint32_t pending = queue_next(out, &event_string);
     if (pending) return pending;
@@ -357,7 +364,7 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
         pending = queue_next(out, &event_string);
         return pending ? pending : 1;
     }
-    if (type < UI_EXPOSED || type > UI_DROP_TEXT) return 1;
+    if (type < UI_EXPOSED || type > UI_DROP_COMPLETE) return 1;
     Host *h = lookup(ev.window.id);
     if (!h) return 1;
     out[0] = ev.window.id;
@@ -365,8 +372,13 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
         if (sdl.GetWindowFromID(h->id)) return 1; // stale notification
         // Keep the generation and ancillary resources until the presenter
         // releases its GPU surface, but reject all further window operations.
+        clear_drop(h);
         h->window = NULL;
         return type;
+    }
+    if (type == UI_DROP_BEGIN || type == UI_DROP_FILE || type == UI_DROP_COMPLETE) {
+        uint32_t framed = file_drop_event(h, &ev, out);
+        if (framed != UI_DROP_FILE) return framed;
     }
     if (type == UI_FOCUS || type == UI_BLUR || type == UI_MOVED ||
         (type >= UI_RESIZED && type <= UI_RESTORED) || type == UI_SCALE) access_window(h);
