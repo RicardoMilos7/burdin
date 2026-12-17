@@ -66,8 +66,11 @@ to one port are never swapped; clones of a client share the pool, so give a clie
 `Client.new()`. A TLS connection that ends without `close_notify` is not an orderly end: a body cut that way is
 `HttpError.BodyTruncated`, even when the body has no length. The TLS handshake is bounded by `connect_timeout`.
 
-Not provided: proxies, session resumption, HTTP/2, and any check beyond what `tls` does (no revocation, no pinning).
-This is an experiment, not a security claim.
+Proxies are supported through the official `proxy` package (`spec/proxy.md`): `HTTP_PROXY`, `HTTPS_PROXY`,
+`ALL_PROXY`, and `NO_PROXY` are honored by default, `client.set_proxy(url)` sets an explicit proxy, and the client tunnels
+`http` and `https` with HTTP `CONNECT`, SOCKS5, or SOCKS4a (`spec/http-client.md`, HC18). Not provided: proxy
+authentication beyond the credentials in the proxy URL, HTTP/3 over a proxy, session resumption, and any check beyond
+what `tls` does (no revocation, no pinning). This is an experiment, not a security claim.
 
 ## Surface
 
@@ -78,6 +81,7 @@ client.post(url, body) / put(url, body)         the body is text
 client.send(request)                            any method, headers, and body
 client.trust(store) / tls_config(config)        https: the authorities to trust, or a whole tls.ClientConfig
 client.insecure_skip_verify()                   https: no verification (tests only)
+client.set_proxy(url) / clear_proxy()           explicit proxy, or back to the environment (HC18)
 client.idle_connections() / close_idle()        the connection pool
 
 Request.new(method, url)                        Result<Request, HttpError>; also get, head, post, put, delete
@@ -108,9 +112,31 @@ The `Client` settings are public fields:
 | `user_agent` | `carrot-http/0.1` | sent unless the request has its own |
 | `max_idle_per_host`, `idle_timeout` | 4, 30 s | the pool; `0` idle connections turns reuse off |
 | `max_body` | 16 MiB | a body larger than this is `HttpError.BodyTooLarge` |
+| `proxy` | `None` | explicit `proxy.ProxyUrl` for every request; `set_proxy(url)` sets it |
+| `proxy_from_env` | `true` | use `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` when `proxy` is `None` |
 
 A body that is read to its end gives its connection back to the pool, so the next request to the same host and port
 reuses it. A body that is dropped unread closes the connection instead.
+
+## Proxies
+
+```carrot
+use http
+
+fn main(): Result<()> {
+    let mut client = http.Client.new()
+    client.set_proxy("socks5://user:pass@127.0.0.1:1080")?
+    let mut response = client.get("https://example.test/")?
+    println("{}", response.text()?)
+    Result.Ok(())
+}
+```
+
+Without `set_proxy`, the client reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` (and their lower-case
+forms) for each request; `client.proxy_from_env = false` turns that off. `CONNECT` uses `Proxy-Authorization: Basic`
+when the proxy URL has credentials, SOCKS5 offers no-auth and username/password and sends host names to the proxy, and
+SOCKS4a sends the user name as its user id. HTTPS handshakes run inside the tunnel and HTTP/2 over ALPN works there;
+HTTP/3 is skipped for proxied requests.
 
 ## Barebones HTTP/1.1 Server
 
@@ -151,4 +177,5 @@ the body decoders. `tests/s3_http/client` runs the client against a scripted ser
 `tests/s3_http/server` exercises the barebones HTTP/1.1 server (wire parsing, smuggling rejection, routing, extractors,
 middleware, limits, `Expect: 100-continue`, `101` upgrade, and graceful shutdown), so no test touches the network.
 `target/carrot_test_driver check_http` runs all of them and checks the implicit `use http` load and the official pins
-(of `http` and of the `tls` it depends on).
+(of `http` and of the `tls` it depends on). `tests/s3_proxy` and `target/carrot_test_driver check_proxy` cover the proxy
+integration and the `proxy` package (`spec/proxy.md`).

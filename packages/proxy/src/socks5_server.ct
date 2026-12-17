@@ -1,0 +1,354 @@
+// A small in-process SOCKS5 server for tests (issue #553; spec/proxy.md, PX9).
+
+use std.thread.Thread
+use std.thread.spawn as spawn_thread
+
+use errors.ProxyError
+
+/// Username and password for a `Socks5Server` that requires authentication (RFC 1929).
+///
+/// ```
+/// # use proxy
+/// let auth = proxy.Socks5Auth.new("ada", "s3cret")
+/// assert_eq(auth.username.as_str(), "ada")
+/// assert_eq(auth.password.as_str(), "s3cret")
+/// ```
+struct Socks5Auth : Clone, Eq, Debug {
+    username: String,
+    password: String,
+}
+
+Socks5Auth {
+    /// Creates credentials for `username` and `password`.
+    ///
+    /// ```
+    /// # use proxy
+    /// let auth = proxy.Socks5Auth.new("user", "pass")
+    /// assert_eq(auth.username.as_str(), "user")
+    /// ```
+    fn new(username: str, password: str): Socks5Auth {
+        Socks5Auth { username: username.to_string(), password: password.to_string() }
+    }
+}
+
+/// A minimal SOCKS5 CONNECT server for tests (PX9). It binds `127.0.0.1:0` (or an address you choose), accepts
+/// `count` connections in `serve`, and on each one handles no-auth or username/password authentication, IPv4 and
+/// domain-name requests, and relays bytes between the client and the requested target until either side closes.
+/// It has no UDP ASSOCIATE or BIND support.
+///
+/// ```
+/// # use proxy
+/// let server = proxy.Socks5Server.bind(Option.None).unwrap()
+/// assert(server.port() > 0)
+/// ```
+struct Socks5Server {
+    priv listener: TcpListener,
+    priv auth: Option<Socks5Auth>,
+    priv port: u16,
+    priv addr: String,
+}
+
+/// Reads exactly `count` bytes from `stream` for the test server.
+priv fn __server_read(stream: &mut TcpStream, count: usize): Result<List<u8>, ProxyError> {
+    let mut buf = List<u8>.with_capacity(count)
+    while buf.len() < count {
+        let remaining = count - buf.len()
+        match stream.read(&mut buf, remaining) {
+            Result.Ok(0) => return Result.Err(
+                ProxyError.InvalidResponse("the client closed the connection".to_string()),
+            ),
+            Result.Ok(_) => {}
+            Result.Err(failure) => {
+                return Result.Err(
+                    ProxyError.Io { op: "reading from a SOCKS5 client".to_string(), reason: format("{}", failure) },
+                )
+            }
+        }
+    }
+    Result.Ok(buf)
+}
+
+priv fn __server_write(stream: &mut TcpStream, data: [u8]): Result<(), ProxyError> {
+    match stream.write_all(data) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(failure) => Result.Err(
+            ProxyError.Io { op: "writing to a SOCKS5 client".to_string(), reason: format("{}", failure) },
+        ),
+    }
+}
+
+/// Sends a SOCKS5 failure reply with `code`.
+priv fn __server_fail(stream: &mut TcpStream, code: u8): Result<(), ProxyError> {
+    let reply: [u8; 10] = [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
+    __server_write(stream, reply[0..10])
+}
+
+/// Handles one accepted client connection: greeting, authentication, CONNECT, and bidirectional relay.
+priv fn __serve_connection(client: TcpStream, auth: &Option<Socks5Auth>): Result<(), ProxyError> {
+    let mut client = client
+    client.set_read_timeout(Option.Some(Duration.from_secs(10)))
+    client.set_write_timeout(Option.Some(Duration.from_secs(5)))
+    let header = __server_read(&mut client, 2)?
+    if header[0] != 5 {
+        return Result.Err(ProxyError.InvalidResponse(format("the SOCKS5 greeting version is {}", header[0])))
+    }
+    let count = header[1] as usize
+    let methods = __server_read(&mut client, count)?
+    let mut has_no_auth = false
+    let mut has_userpass = false
+    for method in methods.iter() {
+        if method == 0 {
+            has_no_auth = true
+        } else if method == 2 {
+            has_userpass = true
+        }
+    }
+    let needs_auth = auth.is_some()
+    let mut chosen: u8 = 0
+    if needs_auth {
+        if has_userpass {
+            chosen = 2
+        } else {
+            let refuse: [u8; 2] = [5, 255]
+            __server_write(&mut client, refuse[0..2])?
+            return Result.Ok(())
+        }
+    } else if has_no_auth {
+        chosen = 0
+    } else {
+        let refuse: [u8; 2] = [5, 255]
+        __server_write(&mut client, refuse[0..2])?
+        return Result.Ok(())
+    }
+    let choice: [u8; 2] = [5, chosen]
+    __server_write(&mut client, choice[0..2])?
+    if chosen == 2 {
+        let ver = __server_read(&mut client, 1)?
+        let alen = __server_read(&mut client, 1)?
+        let user_bytes = __server_read(&mut client, alen[0] as usize)?
+        let plen = __server_read(&mut client, 1)?
+        let pass_bytes = __server_read(&mut client, plen[0] as usize)?
+        let user = String.from_utf8_lossy(user_bytes.as_slice())
+        let pass = String.from_utf8_lossy(pass_bytes.as_slice())
+        let ok = if ver[0] == 1 {
+            match *auth {
+                Option.Some(a) => a.username.as_str() == user.as_str() && a.password.as_str() == pass.as_str(),
+                Option.None => false,
+            }
+        } else {
+            false
+        }
+        let status: u8 = if ok { 0 } else { 1 }
+        let answer: [u8; 2] = [1, status]
+        __server_write(&mut client, answer[0..2])?
+        if !ok {
+            return Result.Ok(())
+        }
+    }
+    let request = __server_read(&mut client, 4)?
+    if request[0] != 5 {
+        return Result.Err(ProxyError.InvalidResponse(format("the SOCKS5 request version is {}", request[0])))
+    }
+    if request[1] != 1 {
+        let _ = __server_fail(&mut client, 7)
+        return Result.Ok(())
+    }
+    let address_type = request[3]
+    let mut host = String.new()
+    if address_type == 1 {
+        let bytes = __server_read(&mut client, 4)?
+        host = format("{}.{}.{}.{}", bytes[0], bytes[1], bytes[2], bytes[3])
+    } else if address_type == 3 {
+        let length = __server_read(&mut client, 1)?
+        let bytes = __server_read(&mut client, length[0] as usize)?
+        host = String.from_utf8_lossy(bytes.as_slice())
+    } else if address_type == 4 {
+        let _ = __server_read(&mut client, 16)?
+        let _ = __server_fail(&mut client, 8)
+        return Result.Ok(())
+    } else {
+        let _ = __server_fail(&mut client, 8)
+        return Result.Ok(())
+    }
+    let port_bytes = __server_read(&mut client, 2)?
+    let port = ((port_bytes[0] as u16) << 8) | (port_bytes[1] as u16)
+    let target_addr = format("{}:{}", host, port)
+    let mut target = match TcpStream.connect(target_addr.as_str()) {
+        Result.Ok(stream) => stream,
+        Result.Err(failure) => {
+            let code: u8 = match failure.kind() {
+                IoErrorKind.ConnectionRefused => 5,
+                IoErrorKind.NetworkUnreachable => 3,
+                IoErrorKind.HostUnreachable => 4,
+                IoErrorKind.TimedOut => 6,
+                // lint: allow(else_on_local_enum)
+                else => 1,
+            }
+            let _ = __server_fail(&mut client, code)
+            return Result.Ok(())
+        }
+    }
+    let success: [u8; 10] = [5, 0, 0, 1, 127, 0, 0, 1, 0, 0]
+    __server_write(&mut client, success[0..10])?
+    // Relay both directions by alternating short reads. A read timeout just means that direction had no data.
+    client.set_read_timeout(Option.Some(Duration.from_millis(10)))
+    target.set_read_timeout(Option.Some(Duration.from_millis(10)))
+    client.set_write_timeout(Option.Some(Duration.from_secs(5)))
+    target.set_write_timeout(Option.Some(Duration.from_secs(5)))
+    loop {
+        let mut from_client = List<u8>.new()
+        match client.read(&mut from_client, 4096) {
+            Result.Ok(0) => break,
+            Result.Ok(n) => {
+                if target.write_all(from_client[0..n]).is_err() {
+                    break
+                }
+            }
+            Result.Err(failure) => match failure.kind() {
+                IoErrorKind.TimedOut => {}
+                IoErrorKind.WouldBlock => {}
+                IoErrorKind.Interrupted => {}
+                // lint: allow(else_on_local_enum)
+                else => break,
+            }
+        }
+        let mut from_target = List<u8>.new()
+        match target.read(&mut from_target, 4096) {
+            Result.Ok(0) => break,
+            Result.Ok(n) => {
+                if client.write_all(from_target[0..n]).is_err() {
+                    break
+                }
+            }
+            Result.Err(failure) => match failure.kind() {
+                IoErrorKind.TimedOut => {}
+                IoErrorKind.WouldBlock => {}
+                IoErrorKind.Interrupted => {}
+                // lint: allow(else_on_local_enum)
+                else => break,
+            }
+        }
+    }
+    Result.Ok(())
+}
+
+Socks5Server {
+    /// Starts a server on `127.0.0.1:0` (an ephemeral port). With `auth` `Some`, clients must offer username/password
+    /// authentication; with `None`, no-auth is chosen when offered.
+    ///
+    /// ```
+    /// # use proxy
+    /// let server = proxy.Socks5Server.bind(Option.Some(proxy.Socks5Auth.new("ada", "s3cret"))).unwrap()
+    /// assert(server.port() > 0)
+    /// ```
+    fn bind(auth: Option<Socks5Auth>): Result<Socks5Server, ProxyError> {
+        Socks5Server.bind_addr("127.0.0.1:0", auth)
+    }
+
+    /// Starts a server on `addr`, such as `127.0.0.1:0`.
+    ///
+    /// ```
+    /// # use proxy
+    /// let server = proxy.Socks5Server.bind_addr("127.0.0.1:0", Option.None).unwrap()
+    /// assert(server.addr().starts_with("127.0.0.1:"))
+    /// ```
+    fn bind_addr(addr: str, auth: Option<Socks5Auth>): Result<Socks5Server, ProxyError> {
+        let listener = match TcpListener.bind(addr) {
+            Result.Ok(l) => l,
+            Result.Err(failure) => return Result.Err(
+                ProxyError.Io { op: "binding the SOCKS5 server".to_string(), reason: format("{}", failure) },
+            ),
+        }
+        let local = match listener.local_addr() {
+            Result.Ok(local) => local,
+            Result.Err(failure) => return Result.Err(
+                ProxyError.Io { op: "reading the SOCKS5 server address".to_string(), reason: format("{}", failure) },
+            ),
+        }
+        Result.Ok(Socks5Server { listener: listener, auth: auth, port: local.port(), addr: local.to_string() })
+    }
+
+    /// The port the server listens on.
+    ///
+    /// ```
+    /// # use proxy
+    /// let server = proxy.Socks5Server.bind(Option.None).unwrap()
+    /// assert(server.port() > 0)
+    /// ```
+    fn port(&self): u16 {
+        self.port
+    }
+
+    /// The `127.0.0.1:port` address the server listens on.
+    ///
+    /// ```
+    /// # use proxy
+    /// let server = proxy.Socks5Server.bind_addr("127.0.0.1:0", Option.None).unwrap()
+    /// assert(server.addr().starts_with("127.0.0.1:"))
+    /// ```
+    fn addr(&self): String {
+        self.addr.clone()
+    }
+
+    /// Accepts one connection and serves it on the calling thread. A protocol error from the client is returned as an
+    /// error after the connection is closed.
+    ///
+    /// ```,no_run
+    /// # use proxy
+    /// let server = proxy.Socks5Server.bind(Option.None).unwrap()
+    /// server.serve_one().unwrap()
+    /// ```
+    fn serve_one(&self): Result<(), ProxyError> {
+        let (client, _) = match self.listener.accept() {
+            Result.Ok(pair) => pair,
+            Result.Err(failure) => return Result.Err(
+                ProxyError.Io { op: "accepting a SOCKS5 connection".to_string(), reason: format("{}", failure) },
+            ),
+        }
+        __serve_connection(client, &self.auth)
+    }
+
+    /// Accepts and serves exactly `count` connections, each on its own thread, and returns when all of them have
+    /// finished. Use this on one thread while clients use the server from others.
+    ///
+    /// ```,no_run
+    /// # use proxy
+    /// let server = proxy.Socks5Server.bind(Option.None).unwrap()
+    /// let port = server.port()
+    /// let handle = spawn(|| server.serve(1))
+    /// // connect a client to 127.0.0.1:port and use it
+    /// let _ = handle.join()
+    /// ```
+    fn serve(&self, count: usize): Result<(), ProxyError> {
+        let mut workers = List<Thread<Result<(), ProxyError>>>.new()
+        let mut accepted: usize = 0
+        while accepted < count {
+            let (client, _) = match self.listener.accept() {
+                Result.Ok(pair) => pair,
+                Result.Err(failure) => return Result.Err(
+                    ProxyError.Io { op: "accepting a SOCKS5 connection".to_string(), reason: format("{}", failure) },
+                ),
+            }
+            let auth = self.auth.clone()
+            let handle = spawn_thread(|| __serve_connection(client, &auth))
+            workers.push(handle)
+            accepted = accepted + 1
+        }
+        let mut first_error: Option<ProxyError> = Option.None
+        while workers.len() > 0 {
+            let handle = workers.pop().unwrap()
+            match handle.join() {
+                Result.Ok(_) => {}
+                Result.Err(failure) => {
+                    if first_error.is_none() {
+                        first_error = Option.Some(failure)
+                    }
+                }
+            }
+        }
+        match first_error {
+            Option.Some(failure) => Result.Err(failure),
+            Option.None => Result.Ok(()),
+        }
+    }
+}

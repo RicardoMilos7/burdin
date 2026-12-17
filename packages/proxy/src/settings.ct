@@ -1,0 +1,323 @@
+// Proxy environment variables and NO_PROXY matching (issue #553; spec/proxy.md, PX7-PX8).
+
+use std.env
+
+use errors.ProxyError
+use url.ProxyUrl
+
+/// Proxy settings read from the environment (PX7): `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, with
+/// their lower-case names accepted too. An upper-case variable wins over its lower-case twin, an empty variable is
+/// unset, `HTTPS_PROXY` and `HTTP_PROXY` win over `ALL_PROXY`, and `NO_PROXY` bypasses every proxy for a matching
+/// target.
+///
+/// ```
+/// # use proxy
+/// let settings = proxy.ProxySettings.from_parts(
+///     Option.Some("http://proxy.test:3128".to_string()),
+///     Option.None,
+///     Option.None,
+///     Option.Some("localhost,.internal.test".to_string()),
+/// )
+/// let p = settings.proxy_for("http", "example.test", 80).unwrap().unwrap()
+/// assert_eq(p.host.as_str(), "proxy.test")
+/// assert(settings.proxy_for("http", "api.internal.test", 80).unwrap().is_none())
+/// ```
+struct ProxySettings : Clone, Eq, Debug {
+    http_proxy: Option<String>,
+    https_proxy: Option<String>,
+    all_proxy: Option<String>,
+    no_proxy: Option<String>,
+}
+
+/// The first non-empty variable of `upper` and `lower`.
+priv fn __env_pair(upper: str, lower: str): Option<String> {
+    match env.get(upper) {
+        Option.Some(value) => if value.len() > 0 { return Option.Some(value) }
+        Option.None => {}
+    }
+    match env.get(lower) {
+        Option.Some(value) => if value.len() > 0 { Option.Some(value) } else { Option.None }
+        Option.None => Option.None,
+    }
+}
+
+/// Whether `value` holds a non-empty value after trimming whitespace.
+priv fn __non_empty(value: &Option<String>): Option<String> {
+    match *value {
+        Option.Some(text) => {
+            let trimmed = text.as_str().trim()
+            if trimmed.len() > 0 {
+                Option.Some(trimmed.to_string())
+            } else {
+                Option.None
+            }
+        }
+        Option.None => Option.None,
+    }
+}
+
+/// Parses a dotted IPv4 literal to its 32-bit number.
+priv fn __ipv4(text: str): Option<u32> {
+    let mut parts = List<u32>.new()
+    let mut value: u32 = 0
+    let mut digits: usize = 0
+    for c in text.chars() {
+        if c == '.' {
+            if digits == 0 || parts.len() >= 3 || value > 255 {
+                return Option.None
+            }
+            parts.push(value)
+            value = 0
+            digits = 0
+            continue
+        }
+        let d = c as u32
+        if d < 48 || d > 57 || digits >= 3 {
+            return Option.None
+        }
+        value = value * 10 + (d - 48)
+        digits = digits + 1
+    }
+    if digits == 0 || parts.len() != 3 || value > 255 {
+        return Option.None
+    }
+    parts.push(value)
+    Option.Some((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3])
+}
+
+/// Whether `pattern` is `target` or a domain pattern that covers it.
+priv fn __domain_matches(pattern: str, target: str): bool {
+    let suffix: String = if pattern.starts_with("*.") {
+        pattern[2..pattern.len()].to_string()
+    } else if pattern.starts_with(".") {
+        pattern[1..pattern.len()].to_string()
+    } else {
+        pattern.to_string()
+    }
+    if suffix.len() == 0 {
+        return false
+    }
+    if target == suffix.as_str() {
+        return true
+    }
+    if target.ends_with(suffix.as_str()) {
+        let at = target.len() - suffix.len()
+        if at > 0 && target[at - 1..at] == "." {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether one `NO_PROXY` entry matches `host:port`.
+priv fn __entry_matches(entry: str, host: str, port: u16): bool {
+    let text = entry.trim().to_lowercase()
+    if text.len() == 0 {
+        return false
+    }
+    if text.as_str() == "*" {
+        return true
+    }
+    let mut pattern = text
+    // An entry may carry a port (`host:port`); a CIDR entry has none.
+    let mut cut: Option<usize> = Option.None
+    if !pattern.contains("/") {
+        match pattern.rfind(':') {
+            Option.Some(at) => {
+                match u16.parse(pattern[at + 1..pattern.len()]) {
+                    Result.Ok(wanted_port) => {
+                        if wanted_port != port {
+                            return false
+                        }
+                        cut = Option.Some(at)
+                    }
+                    Result.Err(_) => return false,
+                }
+            }
+            Option.None => {}
+        }
+    }
+    match cut {
+        Option.Some(at) => {
+            let shorter = pattern[0..at].to_string()
+            pattern = shorter
+        }
+        Option.None => {}
+    }
+    if pattern.contains("/") {
+        let slash = pattern.find('/').unwrap()
+        let address = pattern[0..slash]
+        let prefix_text = pattern[slash + 1..pattern.len()]
+        let prefix = match usize.parse(prefix_text) {
+            Result.Ok(n) => n,
+            Result.Err(_) => return false,
+        }
+        if prefix > 32 {
+            return false
+        }
+        let network = match __ipv4(address) {
+            Option.Some(n) => n,
+            Option.None => return false,
+        }
+        let target_ip = match __ipv4(host) {
+            Option.Some(n) => n,
+            Option.None => return false,
+        }
+        if prefix == 0 {
+            return true
+        }
+        let shift = 32 - prefix
+        let one: u32 = 1
+        let zero: u32 = 0
+        let mask: u32 = if shift == 32 { zero } else { !((one << shift) - 1) }
+        return (network & mask) == (target_ip & mask)
+    }
+    __domain_matches(pattern.as_str(), host)
+}
+
+/// Whether `host:port` matches the comma- or whitespace-separated `NO_PROXY` rules (PX8). `*` matches every host;
+/// an entry matches the host itself and every subdomain beneath it (a leading `.` or `*.` is accepted and means the
+/// same); a trailing `:port` limits the entry to that port; an IPv4 CIDR entry matches an IPv4 host in its range; and
+/// matching is case-insensitive.
+///
+/// ```
+/// # use proxy
+/// assert(proxy.no_proxy_matches("example.test", "example.test", 80))
+/// assert(proxy.no_proxy_matches(".example.test", "api.example.test", 443))
+/// assert(!proxy.no_proxy_matches("example.test:8080", "example.test", 80))
+/// assert(proxy.no_proxy_matches("10.0.0.0/8", "10.1.2.3", 80))
+/// assert(proxy.no_proxy_matches("*", "anything.test", 25))
+/// ```
+fn no_proxy_matches(rules: str, host: str, port: u16): bool {
+    let target = host.to_lowercase()
+    for part in rules.split(",") {
+        for token in part.split_whitespace() {
+            if __entry_matches(token, target.as_str(), port) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+ProxySettings {
+    /// Reads the environment: `HTTP_PROXY`/`http_proxy`, `HTTPS_PROXY`/`https_proxy`, `ALL_PROXY`/`all_proxy`, and
+    /// `NO_PROXY`/`no_proxy`.
+    ///
+    /// ```
+    /// # use proxy
+    /// let settings = proxy.ProxySettings.from_env()
+    /// // Whether a proxy is selected depends on the environment this runs in.
+    /// let _ = settings.proxy_for("https", "example.test", 443)
+    /// ```
+    fn from_env(): ProxySettings {
+        ProxySettings {
+            http_proxy: __env_pair("HTTP_PROXY", "http_proxy"),
+            https_proxy: __env_pair("HTTPS_PROXY", "https_proxy"),
+            all_proxy: __env_pair("ALL_PROXY", "all_proxy"),
+            no_proxy: __env_pair("NO_PROXY", "no_proxy"),
+        }
+    }
+
+    /// Settings with the given values, for tests or configuration files.
+    ///
+    /// ```
+    /// # use proxy
+    /// let settings = proxy.ProxySettings.from_parts(
+    ///     Option.None,
+    ///     Option.Some("socks5://127.0.0.1:1080".to_string()),
+    ///     Option.None,
+    ///     Option.None,
+    /// )
+    /// let p = settings.proxy_for("https", "example.test", 443).unwrap().unwrap()
+    /// assert_eq(p.kind, proxy.ProxyKind.Socks5)
+    /// assert(settings.proxy_for("http", "example.test", 80).unwrap().is_none())
+    /// ```
+    fn from_parts(
+        http_proxy: Option<String>,
+        https_proxy: Option<String>,
+        all_proxy: Option<String>,
+        no_proxy: Option<String>,
+    ): ProxySettings {
+        ProxySettings {
+            http_proxy: __non_empty(&http_proxy),
+            https_proxy: __non_empty(&https_proxy),
+            all_proxy: __non_empty(&all_proxy),
+            no_proxy: __non_empty(&no_proxy),
+        }
+    }
+
+    /// The proxy for a target scheme, host, and port (PX7), or `None` when `NO_PROXY` covers the target or no
+    /// variable applies. `https` uses `HTTPS_PROXY`, `http` uses `HTTP_PROXY`, anything else has no scheme-specific
+    /// variable; every scheme falls back to `ALL_PROXY`. A malformed selected variable is an `InvalidUrl` error.
+    ///
+    /// ```
+    /// # use proxy
+    /// let settings = proxy.ProxySettings.from_parts(
+    ///     Option.None,
+    ///     Option.None,
+    ///     Option.Some("socks4a://proxy.test".to_string()),
+    ///     Option.None,
+    /// )
+    /// assert_eq(settings.proxy_for("http", "example.test", 80).unwrap().unwrap().kind, proxy.ProxyKind.Socks4a)
+    /// ```
+    fn proxy_for(&self, scheme: str, host: str, port: u16): Result<Option<ProxyUrl>, ProxyError> {
+        match __non_empty(&self.no_proxy) {
+            Option.Some(rules) => if no_proxy_matches(rules.as_str(), host, port) { return Result.Ok(Option.None) }
+            Option.None => {}
+        }
+        let lower = scheme.to_lowercase()
+        let mut selected: Option<String> = Option.None
+        if lower.as_str() == "https" {
+            selected = __non_empty(&self.https_proxy)
+        } else if lower.as_str() == "http" {
+            selected = __non_empty(&self.http_proxy)
+        }
+        if selected.is_none() {
+            selected = __non_empty(&self.all_proxy)
+        }
+        match selected {
+            Option.Some(text) => match ProxyUrl.parse(text.as_str()) {
+                Result.Ok(p) => Result.Ok(Option.Some(p)),
+                Result.Err(e) => Result.Err(e),
+            }
+            Option.None => Result.Ok(Option.None),
+        }
+    }
+
+    /// Opens a TCP connection to `host:port`, through the selected proxy when one applies and directly otherwise
+    /// (PX7). `timeout` bounds connecting and the proxy handshake.
+    ///
+    /// ```,no_run
+    /// # use proxy
+    /// let settings = proxy.ProxySettings.from_env()
+    /// let stream = settings.connect("https", "example.test", 443, Option.Some(Duration.from_secs(5))).unwrap()
+    /// ```
+    fn connect(
+        &self,
+        scheme: str,
+        host: str,
+        port: u16,
+        timeout: Option<Duration>,
+    ): Result<TcpStream, ProxyError> {
+        match self.proxy_for(scheme, host, port)? {
+            Option.Some(p) => p.connect(host, port, timeout),
+            Option.None => {
+                let addr = format("{}:{}", host, port)
+                let opened = match timeout {
+                    Option.Some(limit) => TcpStream.connect_timeout(addr.as_str(), limit),
+                    Option.None => TcpStream.connect(addr.as_str()),
+                }
+                match opened {
+                    Result.Ok(stream) => Result.Ok(stream),
+                    Result.Err(failure) => match failure.kind() {
+                        IoErrorKind.TimedOut => {
+                            Result.Err(ProxyError.Timeout { phase: format("connecting to {}", addr) })
+                        }
+                        other => { Result.Err(ProxyError.ConnectFailed { addr: addr, reason: other.to_string() }) }
+                    }
+                }
+            }
+        }
+    }
+}

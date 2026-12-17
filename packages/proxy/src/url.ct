@@ -1,0 +1,249 @@
+// Proxy URLs and schemes (issue #553; spec/proxy.md, PX1-PX3).
+
+priv use connect.__connect_via
+use errors.ProxyError
+
+/// The protocol a proxy speaks.
+///
+/// ```
+/// # use proxy
+/// assert_eq(proxy.ProxyKind.Http.scheme().as_str(), "http")
+/// assert_eq(proxy.ProxyKind.Socks5.scheme().as_str(), "socks5")
+/// assert_eq(proxy.ProxyKind.Socks4a.scheme().as_str(), "socks4a")
+/// ```
+enum ProxyKind : Copy, Clone, Eq, Debug {
+    /// HTTP `CONNECT` tunneling (spec/proxy.md, PX4).
+    Http,
+    /// SOCKS5 with no authentication or username/password (RFC 1928, RFC 1929; PX5).
+    Socks5,
+    /// SOCKS4a with host names resolved by the proxy (PX6).
+    Socks4a,
+}
+
+ProxyKind {
+    /// The scheme name for this proxy kind.
+    ///
+    /// ```
+    /// # use proxy
+    /// assert_eq(proxy.ProxyKind.Socks4a.scheme().as_str(), "socks4a")
+    /// ```
+    fn scheme(self): String {
+        match self {
+            ProxyKind.Http => String.from("http"),
+            ProxyKind.Socks5 => String.from("socks5"),
+            ProxyKind.Socks4a => String.from("socks4a"),
+        }
+    }
+
+    /// The port used when a proxy URL gives none: 80 for `http`, 1080 for both SOCKS schemes.
+    ///
+    /// ```
+    /// # use proxy
+    /// assert_eq(proxy.ProxyKind.Http.default_port(), 80)
+    /// assert_eq(proxy.ProxyKind.Socks5.default_port(), 1080)
+    /// ```
+    fn default_port(self): u16 {
+        match self {
+            ProxyKind.Http => 80,
+            // lint: allow(else_on_local_enum)
+            else => 1080,
+        }
+    }
+}
+
+/// A parsed proxy endpoint: `scheme://[user[:password]@]host[:port]`. Supported schemes are `http`, `socks5`
+/// (`socks5h` is an alias because SOCKS5 always sends host names for remote resolution), `socks4`, and `socks4a`.
+/// A text without `://` is treated as an `http` proxy.
+///
+/// ```
+/// # use proxy
+/// let p = proxy.ProxyUrl.parse("socks5://ada:s%3Acret@proxy.test").unwrap()
+/// assert_eq(p.kind, proxy.ProxyKind.Socks5)
+/// assert_eq(p.host.as_str(), "proxy.test")
+/// assert_eq(p.port, 1080)
+/// assert_eq(p.username, Option.Some("ada".to_string()))
+/// assert_eq(p.password, Option.Some("s:cret".to_string()))
+/// assert(proxy.ProxyUrl.parse("http://proxy.test:99999").is_err())
+/// ```
+struct ProxyUrl : Clone, Eq, Debug {
+    kind: ProxyKind,
+    host: String,
+    port: u16,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+/// Rejects bytes that cannot appear in a proxy URL as written.
+priv fn __check_proxy_url(text: str): Result<(), ProxyError> {
+    for b in text.bytes() {
+        if b <= 32 || b == 127 {
+            return Result.Err(
+                ProxyError.InvalidUrl(format("a space or control character must be percent-encoded: {:?}", text)),
+            )
+        }
+    }
+    Result.Ok(())
+}
+
+/// Parses a port from 1 to 65535.
+priv fn __proxy_port(text: str): Result<u16, ProxyError> {
+    let port = match u16.parse(text) {
+        Result.Ok(n) => n,
+        Result.Err(_) => return Result.Err(ProxyError.InvalidUrl(format("the port {:?} is not a number", text))),
+    }
+    if port == 0 {
+        return Result.Err(ProxyError.InvalidUrl("the port is 0".to_string()))
+    }
+    Result.Ok(port)
+}
+
+/// Percent-decodes a user name or password.
+priv fn __decode_userinfo(text: str): Result<String, ProxyError> {
+    match percent_decode_str(text) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(
+            ProxyError.InvalidUrl("a % escape in the user name or password is invalid".to_string()),
+        ),
+    }
+}
+
+ProxyUrl {
+    /// Parses `text` (PX1). An empty host, a port outside 1 to 65535, a bad percent escape, a query, a fragment, and
+    /// any path other than `/` are `InvalidUrl`; an unknown scheme is `UnsupportedScheme`. The host is lower-cased.
+    /// Credentials are percent-decoded.
+    ///
+    /// ```
+    /// # use proxy
+    /// let p = proxy.ProxyUrl.parse("http://User:pa%40ss@Proxy.TEST:3128/").unwrap()
+    /// assert_eq(p.kind, proxy.ProxyKind.Http)
+    /// assert_eq(p.host.as_str(), "proxy.test")
+    /// assert_eq(p.port, 3128)
+    /// assert_eq(p.username, Option.Some("User".to_string()))
+    /// assert_eq(p.password, Option.Some("pa@ss".to_string()))
+    /// match proxy.ProxyUrl.parse("gopher://p") {
+    ///     Result.Err(e) => assert_eq(e.to_string().as_str(), "unsupported proxy scheme 'gopher': use http, socks5, or socks4a"),
+    ///     else => assert(false),
+    /// }
+    /// ```
+    fn parse(text: str): Result<ProxyUrl, ProxyError> {
+        __check_proxy_url(text)?
+        let trimmed = text.trim()
+        if trimmed.len() == 0 {
+            return Result.Err(ProxyError.InvalidUrl("the proxy URL is empty".to_string()))
+        }
+        let scheme_end = trimmed.find_str("://")
+        let (scheme_text, rest) = match scheme_end {
+            Option.Some(at) => (trimmed[0..at], trimmed[at + 3..trimmed.len()]),
+            Option.None => ("http", trimmed),
+        }
+        let lower_scheme = scheme_text.to_lowercase()
+        let kind = if lower_scheme.as_str() == "http" {
+            ProxyKind.Http
+        } else if lower_scheme.as_str() == "socks5" || lower_scheme.as_str() == "socks5h" {
+            ProxyKind.Socks5
+        } else if lower_scheme.as_str() == "socks4" || lower_scheme.as_str() == "socks4a" {
+            ProxyKind.Socks4a
+        } else {
+            return Result.Err(ProxyError.UnsupportedScheme(scheme_text.to_string()))
+        }
+        // Split the authority from the path, query, or fragment.
+        let bytes = rest.as_bytes()
+        let mut end: usize = 0
+        while end < bytes.len() {
+            let b = bytes[end]
+            if b == 47 || b == 63 || b == 35 {
+                break
+            }
+            end = end + 1
+        }
+        let authority = rest[0..end]
+        let tail = rest[end..rest.len()]
+        if tail.len() > 0 && tail.as_str() != "/" {
+            return Result.Err(ProxyError.InvalidUrl("a proxy URL has no path, query, or fragment".to_string()))
+        }
+        let mut username: Option<String> = Option.None
+        let mut password: Option<String> = Option.None
+        let mut hostport = authority
+        match authority.rfind('@') {
+            Option.Some(at) => {
+                let info = authority[0..at]
+                hostport = authority[at + 1..authority.len()]
+                if info.len() == 0 {
+                    return Result.Err(ProxyError.InvalidUrl("the user info is empty".to_string()))
+                }
+                match info.find(':') {
+                    Option.Some(colon) => {
+                        username = Option.Some(__decode_userinfo(info[0..colon])?)
+                        password = Option.Some(__decode_userinfo(info[colon + 1..info.len()])?)
+                    }
+                    Option.None => username = Option.Some(__decode_userinfo(info)?),
+                }
+            }
+            Option.None => {}
+        }
+        if hostport.starts_with("[") {
+            return Result.Err(ProxyError.InvalidUrl("IPv6 proxy addresses are not supported".to_string()))
+        }
+        let mut host_text = hostport
+        let mut port = kind.default_port()
+        match hostport.rfind(':') {
+            Option.Some(colon) => {
+                host_text = hostport[0..colon]
+                port = __proxy_port(hostport[colon + 1..hostport.len()])?
+            }
+            Option.None => {}
+        }
+        if host_text.len() == 0 {
+            return Result.Err(ProxyError.InvalidUrl("the host is missing".to_string()))
+        }
+        let host = host_text.to_lowercase()
+        Result.Ok(
+            ProxyUrl { kind: kind, host: host, port: port, username: username, password: password },
+        )
+    }
+
+    /// The URL written out again. Credentials are percent-encoded and the port is always present, so two proxies
+    /// that differ in any field have different text.
+    ///
+    /// ```
+    /// # use proxy
+    /// let p = proxy.ProxyUrl.parse("http://ada:s%3Acret@proxy.test:8080").unwrap()
+    /// assert_eq(p.to_text().as_str(), "http://ada:s%3Acret@proxy.test:8080")
+    /// ```
+    fn to_text(&self): String {
+        let mut out = format("{}://", self.kind.scheme())
+        match self.username.clone() {
+            Option.Some(user) => {
+                out.push_str(percent_encode(user.as_str(), URL_USERINFO).as_str())
+                match self.password.clone() {
+                    Option.Some(secret) => {
+                        out.push(':')
+                        out.push_str(percent_encode(secret.as_str(), URL_USERINFO).as_str())
+                    }
+                    Option.None => {}
+                }
+                out.push('@')
+            }
+            Option.None => {}
+        }
+        out.push_str(self.host.as_str())
+        out.push(':')
+        out.push_str(format("{}", self.port).as_str())
+        out
+    }
+
+    /// Opens a TCP tunnel to `target_host:target_port` through this proxy (PX3). `timeout`, when set, bounds the
+    /// connection to the proxy and every wait of its handshake; the returned stream has no timeout set. HTTP uses
+    /// `CONNECT` with `Proxy-Authorization: Basic` when a user name is present (PX4); SOCKS5 offers no-auth and
+    /// username/password and sends host names for remote resolution (PX5); SOCKS4a sends the user name as its user id
+    /// and resolves host names at the proxy (PX6). An IPv4 target is sent as literal bytes, never resolved locally.
+    ///
+    /// ```,no_run
+    /// # use proxy
+    /// let p = proxy.ProxyUrl.parse("socks5://127.0.0.1:1080").unwrap()
+    /// let stream = p.connect("example.test", 443, Option.Some(Duration.from_secs(5))).unwrap()
+    /// ```
+    fn connect(&self, target_host: str, target_port: u16, timeout: Option<Duration>): Result<TcpStream, ProxyError> {
+        __connect_via(self, target_host, target_port, timeout)
+    }
+}

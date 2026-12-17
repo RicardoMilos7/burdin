@@ -1,0 +1,143 @@
+use std.env.args
+use std.process.exit
+
+use proxy
+
+priv fn opt_text(value: &Option<String>): String {
+    match *value {
+        Option.Some(text) => text.clone(),
+        Option.None => String.from("-"),
+    }
+}
+
+priv fn kind_text(kind: proxy.ProxyKind): String {
+    match kind {
+        proxy.ProxyKind.Http => String.from("http"),
+        proxy.ProxyKind.Socks5 => String.from("socks5"),
+        proxy.ProxyKind.Socks4a => String.from("socks4a"),
+    }
+}
+
+priv fn parse_error_name(failure: &proxy.ProxyError): String {
+    match *failure {
+        proxy.ProxyError.UnsupportedScheme(_) => String.from("unsupported_scheme"),
+        proxy.ProxyError.InvalidUrl(_) => String.from("invalid_url"),
+        proxy.ProxyError.InvalidInput(_) => String.from("invalid_input"),
+        proxy.ProxyError.ConnectFailed { addr: _, reason: _ } => String.from("connect_failed"),
+        proxy.ProxyError.Timeout { phase: _ } => String.from("timeout"),
+        proxy.ProxyError.Io { op: _, reason: _ } => String.from("io"),
+        proxy.ProxyError.HttpAuthRequired { status: _ } => String.from("http_auth_required"),
+        proxy.ProxyError.HttpStatus { status: _, reason: _ } => String.from("http_status"),
+        proxy.ProxyError.InvalidResponse(_) => String.from("invalid_response"),
+        proxy.ProxyError.AuthFailed => String.from("auth_failed"),
+        proxy.ProxyError.NoAcceptableAuth => String.from("no_acceptable_auth"),
+        proxy.ProxyError.MissingCredentials => String.from("missing_credentials"),
+        proxy.ProxyError.SocksRejected { code: _, message: _ } => String.from("socks_rejected"),
+    }
+}
+
+priv fn setting_error_name(failure: &proxy.ProxyError): String {
+    match *failure {
+        proxy.ProxyError.UnsupportedScheme(_) => String.from("UnsupportedScheme"),
+        proxy.ProxyError.InvalidUrl(_) => String.from("InvalidUrl"),
+        else => String.from("Other"),
+    }
+}
+
+fn main() {
+    let argv = args()
+    if argv.len() < 2 {
+        eprintln("usage: proxy_fixture <vectors.tsv>")
+        exit(2)
+    }
+    let text = read_to_string(argv[1].as_str()).unwrap()
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+    for raw_line in text.as_str().split("\n") {
+        let line = raw_line.trim()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let mut cols = List<String>.new()
+        for cell in line.split("\t") {
+            cols.push(cell.to_string())
+        }
+        if cols.len() < 8 {
+            eprintln(format("malformed row: {}", line).as_str())
+            failures = failures + 1
+            continue
+        }
+        cases = cases + 1
+        let kind = cols[0].as_str()
+        let expected = cols[7].as_str()
+        let actual = if kind == "parse_ok" {
+            match proxy.ProxyUrl.parse(cols[1].as_str()) {
+                Result.Ok(p) => format(
+                    "{}|{}|{}|{}|{}|{}",
+                    kind_text(p.kind),
+                    p.host,
+                    p.port,
+                    opt_text(&p.username),
+                    opt_text(&p.password),
+                    p.to_text(),
+                ),
+                Result.Err(failure) => format("err:{}", parse_error_name(&failure)),
+            }
+        } else if kind == "parse_err" {
+            match proxy.ProxyUrl.parse(cols[1].as_str()) {
+                Result.Ok(_) => String.from("ok"),
+                Result.Err(failure) => parse_error_name(&failure),
+            }
+        } else if kind == "no_proxy" {
+            let port = match u16.parse(cols[3].as_str()) {
+                Result.Ok(n) => n,
+                Result.Err(_) => 0,
+            }
+            format("{}", proxy.no_proxy_matches(cols[1].as_str(), cols[2].as_str(), port))
+        } else if kind == "settings" {
+            let opt = |cell: &String|: Option<String> {
+                if cell.as_str() == "-" {
+                    Option.None
+                } else {
+                    Option.Some(cell.as_str().to_string())
+                }
+            }
+            let settings = proxy.ProxySettings.from_parts(
+                opt(&cols[1]),
+                opt(&cols[2]),
+                opt(&cols[3]),
+                opt(&cols[4]),
+            )
+            let target = cols[6].as_str()
+            let host = match target.rfind(':') {
+                Option.Some(at) => target[0..at],
+                Option.None => target,
+            }
+            let port_text = match target.rfind(':') {
+                Option.Some(at) => target[at + 1..target.len()],
+                Option.None => "80",
+            }
+            let port = match u16.parse(port_text) {
+                Result.Ok(n) => n,
+                Result.Err(_) => 0,
+            }
+            match settings.proxy_for(cols[5].as_str(), host, port) {
+                Result.Ok(Option.Some(p)) => p.to_text(),
+                Result.Ok(Option.None) => String.from("none"),
+                Result.Err(failure) => format("err:{}", setting_error_name(&failure)),
+            }
+        } else {
+            eprintln(format("unknown kind: {}", kind).as_str())
+            failures = failures + 1
+            String.from("unknown")
+        }
+        if actual.as_str() != expected {
+            eprintln(format("row {}: expected {:?}, got {:?}", cases, expected, actual).as_str())
+            failures = failures + 1
+        }
+    }
+    println(format("cases={} failures={}", cases, failures).as_str())
+    if failures > 0 {
+        exit(1)
+    }
+}

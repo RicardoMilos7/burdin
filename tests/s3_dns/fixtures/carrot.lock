@@ -13,7 +13,7 @@ dependencies = []
 name = "dns"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:31fc2bc79dbca72eda6308fbff6f8044005e6cf03fc322a5868aa5ff03a6d902"
+checksum = "sha256:e3019a596bfc06db1cbd3f1c0e9966a29a2eb16e4d97f156ccfd192a923237f1"
 dependencies = ["http", "tls"]
 
 [[package]]
@@ -25,8 +25,8 @@ dependencies = ["dns"]
 name = "http"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:37bbb73ecc16f9c8200797ac911676d082a8be344f8478f713dda6e484251f73"
-dependencies = ["quic", "tls"]
+checksum = "sha256:27e428f9ee2c3b25f3f80235b5bc1a3fb7f24d6ccdeeadaa5007eb5f51260987"
+dependencies = ["proxy", "quic", "tls"]
 
 [[package]]
 name = "openssl_link"
@@ -34,10 +34,17 @@ version = "0.1.0"
 dependencies = []
 
 [[package]]
+name = "proxy"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:5231a124284d21725a4a255f5ca82f6c5ab15a1984936b3f56415f69b9aa5f0a"
+dependencies = []
+
+[[package]]
 name = "quic"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:5cd2c359c81c5cedf44e4cb8eb41af9b9f6480c7d701b040ce43aec280e77885"
+checksum = "sha256:18a4d0e01752edc60b254264c9ae7645f067dc095b542adf56b45c88b377d52b"
 dependencies = ["crypto"]
 
 [[package]]

@@ -1,0 +1,229 @@
+//@ run
+//> http connect: 200 "through-connect"
+//> http connect line: CONNECT proxy-target.test:PORT HTTP/1.1
+//> http connect auth: true
+//> http connect request: GET /hello?x=1 HTTP/1.1
+//> http connect host: proxy-target.test:PORT
+//> http connect 407: error: proxy error: the HTTP proxy requires authentication (407)
+//> http connect 407 sent auth: false
+//> socks5: 200 "via-socks5"
+//> socks5 request: GET /remote-dns HTTP/1.1
+//> socks5 auth: 200 "authed"
+//> socks5 auth rejected: error: proxy error: the proxy rejected the username and password
+//> socks4a: 200 "via-socks4a"
+//> socks4a record: user=ada host=proxy-target.test port=PORT
+//> https via connect: 200 "secure via proxy"
+//> https via connect line: CONNECT 127.0.0.1:PORT HTTP/1.1
+//> https via connect request: GET /secure HTTP/1.1
+//> env proxy: 200 "via-env-proxy"
+//> env proxy line: CONNECT 127.0.0.1:PORT HTTP/1.1
+//> no proxy: 200 "direct"
+//> no proxy request: GET /direct HTTP/1.1
+
+use std.env
+use std.thread.spawn as spawn_thread
+
+use http
+use proxy.{Socks5Auth, Socks5Server}
+use tls.{TrustStore}
+
+use support.{
+    body_of,
+    first_line,
+    request_line,
+    start_connect_proxy,
+    start_connect_proxy_response,
+    start_http_target,
+    start_socks4a_proxy,
+    start_tls_target,
+    test_trust,
+}
+
+/// Replaces every occurrence of the target port with `PORT` so output is stable.
+priv fn mask(text: str, port: u16): String {
+    text.replace(port.to_string().as_str(), "PORT")
+}
+
+/// The value of header `name` in a raw request head, ignoring case, or `-`.
+priv fn header_value(raw: str, name: str): String {
+    let wanted = name.to_lowercase()
+    for line in raw.split("\r\n") {
+        let lower = line.to_lowercase()
+        let prefix = format("{}:", wanted)
+        if lower.starts_with(prefix.as_str()) {
+            return line[prefix.len()..line.len()].trim().to_string()
+        }
+    }
+    String.from("-")
+}
+
+/// One line describing the response to a `GET`: `STATUS "body"` or `error: ...`.
+priv fn fetch(client: &http.Client, url: str): String {
+    match client.get(url) {
+        Result.Ok(response) => {
+            let mut response = response
+            let status = response.status
+            match response.text() {
+                Result.Ok(text) => format("{} {:?}", status, text),
+                Result.Err(failure) => format("{} body error: {}", status, failure),
+            }
+        }
+        Result.Err(failure) => format("error: {}", failure),
+    }
+}
+
+/// HTTP through an HTTP CONNECT proxy with basic authentication and a host name only the proxy knows.
+fn http_connect_basic() {
+    let (target_port, target_thread) = start_http_target("through-connect")
+    let target_addr = format("127.0.0.1:{}", target_port)
+    let (proxy_port, proxy_thread) = start_connect_proxy(target_addr.as_str())
+    let mut client = http.Client.new()
+    client.set_proxy(format("http://ada:s3cret@127.0.0.1:{}", proxy_port).as_str()).unwrap()
+    let url = format("http://proxy-target.test:{}/hello?x=1", target_port)
+    println("http connect: {}", fetch(&client, url.as_str()))
+    client.close_idle()
+    let connect_head = proxy_thread.join()
+    let target_request = target_thread.join()
+    println("http connect line: {}", mask(first_line(connect_head.as_str()).as_str(), target_port))
+    let expected_auth = format("Basic {}", base64_encode("ada:s3cret".as_bytes()))
+    let auth_line = format("Proxy-Authorization: {}\r\n", expected_auth)
+    println("http connect auth: {}", connect_head.contains(auth_line.as_str()))
+    println("http connect request: {}", mask(request_line(target_request.as_str()).as_str(), target_port))
+    println(
+        "http connect host: {}",
+        mask(header_value(target_request.as_str(), "host").as_str(), target_port),
+    )
+}
+
+/// An HTTP proxy that answers 407: the client reports it and does not retry or send the request.
+fn http_connect_auth_required() {
+    let response = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\nConnection: close\r\n\r\n"
+    let (proxy_port, proxy_thread) = start_connect_proxy_response(response)
+    let mut client = http.Client.new()
+    client.set_proxy(format("http://127.0.0.1:{}", proxy_port).as_str()).unwrap()
+    println("http connect 407: {}", fetch(&client, "http://proxy-target.test:80/"))
+    client.close_idle()
+    let head = proxy_thread.join()
+    println("http connect 407 sent auth: {}", head.contains("Proxy-Authorization"))
+}
+
+/// SOCKS5 with no authentication, with a host name resolved at the proxy.
+fn socks5_no_auth() {
+    let (target_port, target_thread) = start_http_target("via-socks5")
+    let server = Socks5Server.bind(Option.None).unwrap()
+    let server_port = server.port()
+    let server_thread = spawn_thread(|| server.serve(1))
+    let mut client = http.Client.new()
+    client.set_proxy(format("socks5://127.0.0.1:{}", server_port).as_str()).unwrap()
+    let url = format("http://localhost:{}/remote-dns", target_port)
+    println("socks5: {}", fetch(&client, url.as_str()))
+    client.close_idle()
+    let _ = server_thread.join()
+    let target_request = target_thread.join()
+    println("socks5 request: {}", mask(request_line(target_request.as_str()).as_str(), target_port))
+}
+
+/// SOCKS5 username/password authentication: good credentials succeed, bad ones fail before reaching the target.
+fn socks5_auth() {
+    let (target_port, target_thread) = start_http_target("authed")
+    let server = Socks5Server.bind(Option.Some(Socks5Auth.new("ada", "s3cret"))).unwrap()
+    let server_port = server.port()
+    let server_thread = spawn_thread(|| server.serve(2))
+    let mut good = http.Client.new()
+    good.set_proxy(format("socks5://ada:s3cret@127.0.0.1:{}", server_port).as_str()).unwrap()
+    let url = format("http://127.0.0.1:{}/authed", target_port)
+    println("socks5 auth: {}", fetch(&good, url.as_str()))
+    good.close_idle()
+    let mut bad = http.Client.new()
+    bad.set_proxy(format("socks5://ada:wrong@127.0.0.1:{}", server_port).as_str()).unwrap()
+    println("socks5 auth rejected: {}", fetch(&bad, url.as_str()))
+    bad.close_idle()
+    let _ = server_thread.join()
+    let _ = target_thread.join()
+}
+
+/// SOCKS4a: the proxy receives the host name and user id, answers 90, and relays to the target.
+fn socks4a() {
+    let (target_port, target_thread) = start_http_target("via-socks4a")
+    let target_addr = format("127.0.0.1:{}", target_port)
+    let (proxy_port, proxy_thread) = start_socks4a_proxy(target_addr.as_str())
+    let mut client = http.Client.new()
+    client.set_proxy(format("socks4a://ada@127.0.0.1:{}", proxy_port).as_str()).unwrap()
+    let url = format("http://proxy-target.test:{}/s4", target_port)
+    println("socks4a: {}", fetch(&client, url.as_str()))
+    client.close_idle()
+    let record = proxy_thread.join()
+    let _ = target_thread.join()
+    println("socks4a record: {}", mask(record.as_str(), target_port))
+}
+
+/// HTTPS through an HTTP CONNECT tunnel with the test trust store.
+fn https_connect() {
+    let (target_port, target_thread) = start_tls_target("secure via proxy")
+    let target_addr = format("127.0.0.1:{}", target_port)
+    let (proxy_port, proxy_thread) = start_connect_proxy(target_addr.as_str())
+    let mut client = http.Client.new()
+    client.set_proxy(format("http://127.0.0.1:{}", proxy_port).as_str()).unwrap()
+    let trust: TrustStore = test_trust()
+    client.trust(&trust).unwrap()
+    let url = format("https://127.0.0.1:{}/secure", target_port)
+    println("https via connect: {}", fetch(&client, url.as_str()))
+    client.close_idle()
+    let connect_head = proxy_thread.join()
+    let target_request = target_thread.join()
+    println("https via connect line: {}", mask(first_line(connect_head.as_str()).as_str(), target_port))
+    println(
+        "https via connect request: {}",
+        mask(request_line(target_request.as_str()).as_str(), target_port),
+    )
+}
+
+/// The HTTP client reads HTTP_PROXY and NO_PROXY: first through the proxy, then straight to the target.
+fn environment_proxy() {
+    let names = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ]
+    for name in names {
+        let _ = env.remove(name)
+    }
+    let (target_port, target_thread) = start_http_target("via-env-proxy")
+    let target_addr = format("127.0.0.1:{}", target_port)
+    let (proxy_port, proxy_thread) = start_connect_proxy(target_addr.as_str())
+    let proxy_url = format("http://127.0.0.1:{}", proxy_port)
+    env.set("HTTP_PROXY", proxy_url.as_str()).unwrap()
+    env.set("NO_PROXY", "").unwrap()
+    let client = http.Client.new()
+    let url = format("http://127.0.0.1:{}/env-proxy", target_port)
+    println("env proxy: {}", fetch(&client, url.as_str()))
+    client.close_idle()
+    let connect_head = proxy_thread.join()
+    let _ = target_thread.join()
+    println("env proxy line: {}", mask(first_line(connect_head.as_str()).as_str(), target_port))
+
+    let (direct_port, direct_thread) = start_http_target("direct")
+    env.set("NO_PROXY", "127.0.0.1").unwrap()
+    let direct = http.Client.new()
+    let direct_url = format("http://127.0.0.1:{}/direct", direct_port)
+    println("no proxy: {}", fetch(&direct, direct_url.as_str()))
+    direct.close_idle()
+    let direct_request = direct_thread.join()
+    println("no proxy request: {}", mask(request_line(direct_request.as_str()).as_str(), direct_port))
+}
+
+fn main() {
+    http_connect_basic()
+    http_connect_auth_required()
+    socks5_no_auth()
+    socks5_auth()
+    socks4a()
+    https_connect()
+    environment_proxy()
+    let _ = body_of("")
+}

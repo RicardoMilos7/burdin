@@ -12,11 +12,18 @@ dependencies = []
 [[package]]
 name = "http"
 version = "0.1.0"
-dependencies = ["quic", "tls"]
+dependencies = ["proxy", "quic", "tls"]
 
 [[package]]
 name = "openssl_link"
 version = "0.1.0"
+dependencies = []
+
+[[package]]
+name = "proxy"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:5231a124284d21725a4a255f5ca82f6c5ab15a1984936b3f56415f69b9aa5f0a"
 dependencies = []
 
 [[package]]

@@ -1,0 +1,13 @@
+//! Proxy support for outgoing TCP connections: HTTP CONNECT, SOCKS5, SOCKS4a, and the proxy environment variables
+//! (issue #553; spec/proxy.md).
+
+use connect
+use errors
+use errors.ProxyError
+use settings
+use settings.{ProxySettings, no_proxy_matches}
+use socks5_server
+use socks5_server.{Socks5Auth, Socks5Server}
+use tests
+use url
+use url.{ProxyKind, ProxyUrl}

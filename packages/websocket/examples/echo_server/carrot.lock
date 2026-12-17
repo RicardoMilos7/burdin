@@ -18,12 +18,19 @@ dependencies = ["websocket"]
 name = "http"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:32509fdb2bccd6aecad7794a68280cf8f471bd12e713a58b355c169280c1cb50"
-dependencies = ["quic", "tls"]
+checksum = "sha256:27e428f9ee2c3b25f3f80235b5bc1a3fb7f24d6ccdeeadaa5007eb5f51260987"
+dependencies = ["proxy", "quic", "tls"]
 
 [[package]]
 name = "openssl_link"
 version = "0.1.0"
+dependencies = []
+
+[[package]]
+name = "proxy"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:5231a124284d21725a4a255f5ca82f6c5ab15a1984936b3f56415f69b9aa5f0a"
 dependencies = []
 
 [[package]]

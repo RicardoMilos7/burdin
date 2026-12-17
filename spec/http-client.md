@@ -2,10 +2,11 @@
 
 The `http` package (stage 3, issue #260, with #328 requests, responses, headers, and the body stream; #329 redirects,
 timeouts, and retries; #330 connection reuse and body framing; `packages/http`). The package is an ordinary official
-package (`spec/packages.md`, PKG15-PKG18) written in Carrot over `std`'s `TcpStream` (`spec/io.md`) and, for `https`,
-over the official `tls` package (`spec/tls.md`), which it imports with `use tls` and its default features (HC17). This page says what
-it sends, what it accepts, and which tests witness each rule. The rule IDs are HC1-HC17. The package documentation,
-`packages/http/README.md`, repeats the decisions for users.
+package (`spec/packages.md`, PKG15-PKG18) written in Carrot over `std`'s `TcpStream` (`spec/io.md`), for `https`
+over the official `tls` package (`spec/tls.md`), which it imports with `use tls` and its default features (HC17), and
+for proxies over the official `proxy` package (`spec/proxy.md`), which it imports with `use proxy` (HC18). This page
+says what it sends, what it accepts, and which tests witness each rule. The rule IDs are HC1-HC18. The package
+documentation, `packages/http/README.md`, repeats the decisions for users.
 
 A failure is an `HttpError` returned from a `Result`, never a panic and never a compiler diagnostic, so the rules are
 pinned by golden fixtures and a conformance program rather than by registry codes. The pure parts (URLs, headers, heads,
@@ -22,8 +23,9 @@ reaches a real server on the Internet. `carrot_test_driver check_http` runs all 
   (`spec/tls.md`, TLS7). The client verifies the server by default; it offers no client-certificate shortcut, no session
   resumption, no pinning, and no HTTP/2 (it offers the ALPN protocol `http/1.1` only). It never falls back to plain
   text.
-- No proxies (so no `CONNECT` tunnels), no cookies, no authentication schemes, no `Expect: 100-continue`, no compression (`gzip` or `deflate`
-  content or transfer codings), no HTTP/2, no upgrade (a `101` response is an error), no IPv6 literal hosts, and no
+- No proxy authentication schemes beyond HTTP `CONNECT` Basic credentials or SOCKS credentials in the proxy URL (HC18),
+  no cookies, no authentication schemes of the origin, no `Expect: 100-continue`, no compression (`gzip` or `deflate`
+  content or transfer codings), no upgrade (a `101` response is an error), no IPv6 literal hosts, and no
   streaming request bodies: a request body is bytes held in memory.
 
 ## HC1. URLs
@@ -271,7 +273,7 @@ The rules:
   `Io`, with the TLS message as its reason.
 - **Redirects.** A redirect from `http` to `https`, from `https` to `https`, and from `https` to `http` follows the rules
   of HC12; the last one changes the origin, so it drops `Authorization`, `Cookie`, and `Proxy-Authorization`.
-- **What is not provided:** proxies and `CONNECT`, session resumption, HTTP/2, a way to read the negotiated protocol or the
+- **What is not provided:** proxies are HC18, session resumption, HTTP/2, a way to read the negotiated protocol or the
   peer certificate from a `Response`, and any check beyond what `tls` does (no revocation, no pinning, no certificate
   transparency). This is an experiment, not a security claim (`spec/tls.md`).
 
@@ -282,3 +284,43 @@ Tests: `tests/s3_http/tls`, a scripted server that speaks TLS with the certifica
 `get`, `post`, `bodies`, `keep-alive`, `pool keys`, `redirects`, `unknown authority`, `wrong host`, `expired`, `skip verify`,
 `trust`, `truncated`, `handshake timeout`, `plain port`, and `retries`; and the scheme message in
 `tests/http/url/basic.txt`, `tests/http/join/references.txt`, and `tests/http/request/wire.txt`.
+
+## HC18. Proxies
+
+The `http` package imports `proxy` (`spec/proxy.md`). A `Client` has two public proxy fields: `proxy: Option<ProxyUrl>`
+(default `None`) and `proxy_from_env: bool` (default `true`). `client.set_proxy(text)` parses `text` with
+`ProxyUrl.parse` and stores it, returning `HttpError.Proxy` on a bad URL; `client.clear_proxy()` returns to `None`.
+`client.proxy` may also be set directly.
+
+The rules:
+
+- **Selection.** An explicit `proxy` is used as is for every request, ignoring the environment and `NO_PROXY`. When it is
+  `None` and `proxy_from_env` is false, the connection is direct. When it is `None` and `proxy_from_env` is true,
+  `ProxySettings.from_env().proxy_for(url.scheme, url.host, url.port)` selects the proxy (`spec/proxy.md`, PX7-PX8):
+  `NO_PROXY` can bypass it, `HTTPS_PROXY` applies to `https`, `HTTP_PROXY` to `http`, and `ALL_PROXY` is the fallback.
+  A malformed selected variable is `HttpError.Proxy(InvalidUrl | UnsupportedScheme)` and no connection is made.
+- **Opening.** The client opens a tunnel with `ProxyUrl.connect(url.host, url.port, budget.limit(connect_timeout))`
+  (PX3-PX6). Every proxy failure is `HttpError.Proxy(ProxyError)`. `HttpError.is_timeout` and
+  `is_connection_failure` delegate to the `ProxyError`, so a timeout or a failure before the tunnel exists is classified
+  and retried like a direct connection failure (HC13, HC14); a `407`, an authentication failure, or a malformed reply is
+  neither. The target host is sent to SOCKS5/SOCKS4a as a name and is not resolved locally. For an `https` URL the TLS
+  handshake of HC17 runs over the tunnel with the URL's host as SNI and the name checked against the certificate; for an
+  `http` URL the request is written over the tunnel in origin form, so every proxied request uses `CONNECT` for an HTTP
+  proxy.
+- **Protocol versions.** HTTP/3 (`HttpVersion.Http3`, or the `Alt-Svc` cache) is not used for a proxied request, because
+  QUIC uses UDP and is not tunneled here, and a proxied response does not record `Alt-Svc`; HTTP/2 negotiated by ALPN
+  inside the tunnel works like HTTPS. With an explicit proxy and `HttpVersion.Http3`, the request uses the tunnel and
+  HTTP/1.1 or HTTP/2 over it instead of bypassing the proxy.
+- **The pool.** A connection's pool key is `origin` for a direct connection and `origin + " via " + proxy.to_text()` for
+  a proxied one (HC15), so a direct connection and a proxied one, or two different proxies, are never exchanged. A pooled
+  tunnel is probed and discarded like a direct connection.
+- **What is not provided:** `CONNECT` to an HTTPS proxy (the hop to the proxy itself is plain TCP), proxy authentication
+  beyond Basic for HTTP and the two SOCKS methods, HTTP/3 over a proxy, and `Proxy-Authorization` on the origin request
+  (credentials belong to the proxy URL). A program that needs other `CONNECT` headers sets `follow_redirects` as usual;
+  the cross-origin rules of HC12 still drop `Proxy-Authorization` on redirects.
+
+Tests: `tests/s3_proxy`, which runs the client against in-process servers: `http connect` (Basic authentication, the
+`CONNECT` head, and the origin request over the tunnel), `http connect 407`, `socks5` (no-auth and remote DNS),
+`socks5 auth` (good and rejected credentials), `socks4a`, `https via connect` (TLS through the tunnel with the test
+certificate), `env proxy` (`HTTP_PROXY`), and `no proxy` (`NO_PROXY`). `tests/proxy/vectors.tsv` pins URL, matching, and
+selection; `packages/proxy/src/tests.ct` pins each handshake.

@@ -1,0 +1,422 @@
+// Connecting through an HTTP CONNECT, SOCKS5, or SOCKS4a proxy (issue #553; spec/proxy.md, PX4-PX6).
+
+use errors.ProxyError
+use url.{ProxyKind, ProxyUrl}
+
+/// Wraps an I/O failure with the operation that was waiting.
+priv fn __map_io(op: str, failure: &IoError): ProxyError {
+    match failure.kind() {
+        IoErrorKind.TimedOut => ProxyError.Timeout { phase: op.to_string() },
+        other => ProxyError.Io { op: op.to_string(), reason: other.to_string() },
+    }
+}
+
+priv fn __write(stream: &mut TcpStream, data: [u8], op: str): Result<(), ProxyError> {
+    match stream.write_all(data) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(failure) => Result.Err(__map_io(op, &failure)),
+    }
+}
+
+priv fn __read_exact_proxy(stream: &mut TcpStream, count: usize, op: str): Result<List<u8>, ProxyError> {
+    let mut buf = List<u8>.with_capacity(count)
+    while buf.len() < count {
+        let remaining = count - buf.len()
+        match stream.read(&mut buf, remaining) {
+            Result.Ok(0) => {
+                return Result.Err(
+                    ProxyError.InvalidResponse(
+                        "the proxy closed the connection in the middle of its reply".to_string(),
+                    ),
+                )
+            }
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(__map_io(op, &failure)),
+        }
+    }
+    Result.Ok(buf)
+}
+
+/// Parses a strict dotted IPv4 literal (`a.b.c.d`, each 0 to 255).
+priv fn __parse_ipv4(text: str): Option<[u8; 4]> {
+    let mut octets: [u8; 4] = [0, 0, 0, 0]
+    let mut index: usize = 0
+    let mut value: u32 = 0
+    let mut digits: usize = 0
+    for c in text.chars() {
+        if c == '.' {
+            if digits == 0 || index >= 3 || value > 255 {
+                return Option.None
+            }
+            octets[index] = value as u8
+            index = index + 1
+            value = 0
+            digits = 0
+            continue
+        }
+        let d = c as u32
+        if d < 48 || d > 57 || digits >= 3 {
+            return Option.None
+        }
+        value = value * 10 + (d - 48)
+        digits = digits + 1
+    }
+    if digits == 0 || index != 3 || value > 255 {
+        return Option.None
+    }
+    octets[3] = value as u8
+    Option.Some(octets)
+}
+
+/// `host:port`, with brackets around an IPv6 literal.
+priv fn __authority(host: str, port: u16): String {
+    if host.find(':').is_some() {
+        format("[{}]:{}", host, port)
+    } else {
+        format("{}:{}", host, port)
+    }
+}
+
+// ----- HTTP CONNECT ---------------------------------------------------------------------------------------------
+
+/// Reads the HTTP proxy reply head one byte at a time, so no tunneled byte after it is lost.
+priv fn __read_http_head(stream: &mut TcpStream): Result<List<u8>, ProxyError> {
+    let mut head = List<u8>.new()
+    loop {
+        match stream.read(&mut head, 1) {
+            Result.Ok(0) => {
+                return Result.Err(
+                    ProxyError.InvalidResponse(
+                        "the proxy closed the connection before its reply head ended".to_string(),
+                    ),
+                )
+            }
+            Result.Ok(_) => {}
+            Result.Err(failure) => return Result.Err(__map_io("reading the HTTP proxy reply", &failure)),
+        }
+        let n = head.len()
+        if n >= 4 && head[n - 4] == 13 && head[n - 3] == 10 && head[n - 2] == 13 && head[n - 1] == 10 {
+            return Result.Ok(head)
+        }
+        if n > 65536 {
+            return Result.Err(ProxyError.InvalidResponse("the HTTP proxy reply head is too large".to_string()))
+        }
+    }
+}
+
+/// Sends `CONNECT host:port HTTP/1.1` and checks for a 2xx reply (PX4).
+priv fn __http_connect(
+    stream: &mut TcpStream,
+    proxy: &ProxyUrl,
+    target_host: str,
+    target_port: u16,
+): Result<(), ProxyError> {
+    let authority = __authority(target_host, target_port)
+    let mut request = format("CONNECT {} HTTP/1.1\r\nHost: {}\r\n", authority, authority)
+    match proxy.username.clone() {
+        Option.Some(user) => {
+            let secret = proxy.password.clone().unwrap_or(String.new())
+            let credentials = format("{}:{}", user, secret)
+            let token = base64_encode(credentials.as_bytes())
+            request.push_str(format("Proxy-Authorization: Basic {}\r\n", token).as_str())
+        }
+        Option.None => {}
+    }
+    request.push_str("\r\n")
+    __write(stream, request.as_bytes(), "sending the HTTP CONNECT request")?
+    let head = __read_http_head(stream)?
+    let text = String.from_utf8_lossy(head.as_slice())
+    let line = match text.as_str().split("\r\n").next() {
+        Option.Some(first) => first,
+        Option.None => "",
+    }
+    let mut parts = List<String>.new()
+    for part in line.split(" ") {
+        if part.len() > 0 {
+            parts.push(part.to_string())
+        }
+    }
+    if parts.len() < 2 || !parts[0].starts_with("HTTP/1.") {
+        return Result.Err(ProxyError.InvalidResponse(format("the status line is not HTTP/1.x: {:?}", line)))
+    }
+    let status = match u16.parse(parts[1].as_str()) {
+        Result.Ok(code) => code,
+        Result.Err(_) => return Result.Err(
+            ProxyError.InvalidResponse(format("the status code is not a number: {:?}", parts[1])),
+        ),
+    }
+    let mut reason = String.new()
+    let mut i: usize = 2
+    while i < parts.len() {
+        if reason.len() > 0 {
+            reason.push(' ')
+        }
+        reason.push_str(parts[i].as_str())
+        i = i + 1
+    }
+    if status >= 200 && status <= 299 {
+        return Result.Ok(())
+    }
+    if status == 407 {
+        return Result.Err(ProxyError.HttpAuthRequired { status: status })
+    }
+    Result.Err(ProxyError.HttpStatus { status: status, reason: reason })
+}
+
+// ----- SOCKS5 ---------------------------------------------------------------------------------------------------
+
+/// The message for a SOCKS5 reply code (RFC 1928 section 6).
+priv fn __socks5_message(code: u8): String {
+    if code == 1 {
+        String.from("general SOCKS server failure")
+    } else if code == 2 {
+        String.from("connection not allowed by ruleset")
+    } else if code == 3 {
+        String.from("network unreachable")
+    } else if code == 4 {
+        String.from("host unreachable")
+    } else if code == 5 {
+        String.from("connection refused")
+    } else if code == 6 {
+        String.from("TTL expired")
+    } else if code == 7 {
+        String.from("command not supported")
+    } else if code == 8 {
+        String.from("address type not supported")
+    } else {
+        String.from("unknown SOCKS5 reply code")
+    }
+}
+
+/// Performs the SOCKS5 greeting, optional username/password authentication, and CONNECT request (PX5).
+priv fn __socks5_connect(
+    stream: &mut TcpStream,
+    proxy: &ProxyUrl,
+    target_host: str,
+    target_port: u16,
+): Result<(), ProxyError> {
+    let has_user = proxy.username.is_some()
+    let mut greeting = List<u8>.new()
+    if has_user {
+        greeting.push(5)
+        greeting.push(2)
+        greeting.push(0)
+        greeting.push(2)
+    } else {
+        greeting.push(5)
+        greeting.push(1)
+        greeting.push(0)
+    }
+    __write(stream, greeting.as_slice(), "sending the SOCKS5 greeting")?
+    let choice = __read_exact_proxy(stream, 2, "reading the SOCKS5 greeting reply")?
+    if choice[0] != 5 {
+        return Result.Err(ProxyError.InvalidResponse(format("the SOCKS5 version is {}", choice[0])))
+    }
+    let method = choice[1]
+    if method == 0 {
+        // No authentication.
+    } else if method == 2 {
+        let user = match proxy.username.clone() {
+            Option.Some(name) => name,
+            Option.None => return Result.Err(ProxyError.MissingCredentials),
+        }
+        let secret = proxy.password.clone().unwrap_or(String.new())
+        if user.len() > 255 || secret.len() > 255 {
+            return Result.Err(
+                ProxyError.InvalidInput("a SOCKS5 user name or password is longer than 255 bytes".to_string()),
+            )
+        }
+        let mut auth = List<u8>.new()
+        auth.push(1)
+        auth.push(user.len() as u8)
+        for b in user.as_bytes() {
+            auth.push(b)
+        }
+        auth.push(secret.len() as u8)
+        for b in secret.as_bytes() {
+            auth.push(b)
+        }
+        __write(stream, auth.as_slice(), "sending the SOCKS5 authentication")?
+        let answer = __read_exact_proxy(stream, 2, "reading the SOCKS5 authentication reply")?
+        if answer[0] != 1 {
+            return Result.Err(ProxyError.InvalidResponse(format("the SOCKS5 authentication version is {}", answer[0])))
+        }
+        if answer[1] != 0 {
+            return Result.Err(ProxyError.AuthFailed)
+        }
+    } else if method == 255 {
+        return Result.Err(ProxyError.NoAcceptableAuth)
+    } else {
+        return Result.Err(
+            ProxyError.InvalidResponse(
+                format("the SOCKS5 proxy selected unsupported authentication method {}", method),
+            ),
+        )
+    }
+    let mut request = List<u8>.new()
+    request.push(5)
+    request.push(1)
+    request.push(0)
+    match __parse_ipv4(target_host) {
+        Option.Some(octets) => {
+            request.push(1)
+            let mut i: usize = 0
+            while i < 4 {
+                request.push(octets[i])
+                i = i + 1
+            }
+        }
+        Option.None => {
+            if target_host.len() == 0 {
+                return Result.Err(ProxyError.InvalidInput("the target host is empty".to_string()))
+            }
+            if target_host.len() > 255 {
+                return Result.Err(ProxyError.InvalidInput("the target host name is longer than 255 bytes".to_string()))
+            }
+            request.push(3)
+            request.push(target_host.len() as u8)
+            for b in target_host.as_bytes() {
+                request.push(b)
+            }
+        }
+    }
+    request.push((target_port >> 8) as u8)
+    request.push((target_port & 255) as u8)
+    __write(stream, request.as_slice(), "sending the SOCKS5 connect request")?
+    let reply = __read_exact_proxy(stream, 4, "reading the SOCKS5 connect reply")?
+    if reply[0] != 5 {
+        return Result.Err(ProxyError.InvalidResponse(format("the SOCKS5 reply version is {}", reply[0])))
+    }
+    if reply[1] != 0 {
+        return Result.Err(ProxyError.SocksRejected { code: reply[1], message: __socks5_message(reply[1]) })
+    }
+    let address_type = reply[3]
+    if address_type == 1 {
+        let _ = __read_exact_proxy(stream, 4, "reading the SOCKS5 bound address")?
+    } else if address_type == 3 {
+        let length = __read_exact_proxy(stream, 1, "reading the SOCKS5 bound address length")?
+        let _ = __read_exact_proxy(stream, length[0] as usize, "reading the SOCKS5 bound address")?
+    } else if address_type == 4 {
+        let _ = __read_exact_proxy(stream, 16, "reading the SOCKS5 bound address")?
+    } else {
+        return Result.Err(ProxyError.InvalidResponse(format("the SOCKS5 address type is {}", address_type)))
+    }
+    let _ = __read_exact_proxy(stream, 2, "reading the SOCKS5 bound port")?
+    Result.Ok(())
+}
+
+// ----- SOCKS4a --------------------------------------------------------------------------------------------------
+
+/// Performs a SOCKS4a CONNECT (PX6). A host name is sent after the user id with the special address `0.0.0.1`, so
+/// the proxy resolves it; a literal IPv4 target is sent as its four octets instead.
+priv fn __socks4a_connect(
+    stream: &mut TcpStream,
+    proxy: &ProxyUrl,
+    target_host: str,
+    target_port: u16,
+): Result<(), ProxyError> {
+    let user = proxy.username.clone().unwrap_or(String.new())
+    if user.find('\0').is_some() {
+        return Result.Err(ProxyError.InvalidInput("a SOCKS4a user id cannot contain NUL".to_string()))
+    }
+    if user.len() > 255 {
+        return Result.Err(ProxyError.InvalidInput("a SOCKS4a user id is longer than 255 bytes".to_string()))
+    }
+    if target_host.len() == 0 {
+        return Result.Err(ProxyError.InvalidInput("the target host is empty".to_string()))
+    }
+    let mut request = List<u8>.new()
+    request.push(4)
+    request.push(1)
+    request.push((target_port >> 8) as u8)
+    request.push((target_port & 255) as u8)
+    let literal = __parse_ipv4(target_host)
+    match literal {
+        Option.Some(octets) => {
+            let mut i: usize = 0
+            while i < 4 {
+                request.push(octets[i])
+                i = i + 1
+            }
+            for b in user.as_bytes() {
+                request.push(b)
+            }
+            request.push(0)
+        }
+        Option.None => {
+            request.push(0)
+            request.push(0)
+            request.push(0)
+            request.push(1)
+            for b in user.as_bytes() {
+                request.push(b)
+            }
+            request.push(0)
+            if target_host.len() > 255 {
+                return Result.Err(ProxyError.InvalidInput("the target host name is longer than 255 bytes".to_string()))
+            }
+            for b in target_host.as_bytes() {
+                request.push(b)
+            }
+            request.push(0)
+        }
+    }
+    __write(stream, request.as_slice(), "sending the SOCKS4a connect request")?
+    let reply = __read_exact_proxy(stream, 8, "reading the SOCKS4a connect reply")?
+    if reply[0] != 0 && reply[0] != 4 {
+        return Result.Err(ProxyError.InvalidResponse(format("the SOCKS4a reply version is {}", reply[0])))
+    }
+    let code = reply[1]
+    if code == 90 {
+        return Result.Ok(())
+    }
+    let message = if code == 91 {
+        String.from("request rejected or failed")
+    } else if code == 92 {
+        String.from("request rejected because the server cannot reach identd")
+    } else if code == 93 {
+        String.from("request rejected because the user id and identd disagree")
+    } else {
+        String.from("unknown SOCKS4 reply code")
+    }
+    Result.Err(ProxyError.SocksRejected { code: code, message: message })
+}
+
+/// Connects to the proxy, runs its handshake, and returns the tunnel (PX3).
+fn __connect_via(
+    proxy: &ProxyUrl,
+    target_host: str,
+    target_port: u16,
+    timeout: Option<Duration>,
+): Result<TcpStream, ProxyError> {
+    if target_port == 0 {
+        return Result.Err(ProxyError.InvalidInput("the target port is 0".to_string()))
+    }
+    if target_host.len() == 0 {
+        return Result.Err(ProxyError.InvalidInput("the target host is empty".to_string()))
+    }
+    let proxy_addr = format("{}:{}", proxy.host, proxy.port)
+    let opened = match timeout {
+        Option.Some(limit) => TcpStream.connect_timeout(proxy_addr.as_str(), limit),
+        Option.None => TcpStream.connect(proxy_addr.as_str()),
+    }
+    let mut stream = match opened {
+        Result.Ok(s) => s,
+        Result.Err(failure) => match failure.kind() {
+            IoErrorKind.TimedOut => {
+                return Result.Err(ProxyError.Timeout { phase: format("connecting to proxy {}", proxy_addr) })
+            }
+            other => { return Result.Err(ProxyError.ConnectFailed { addr: proxy_addr, reason: other.to_string() }) }
+        }
+    }
+    stream.set_read_timeout(timeout)
+    stream.set_write_timeout(timeout)
+    match proxy.kind {
+        ProxyKind.Http => __http_connect(&mut stream, proxy, target_host, target_port)?,
+        ProxyKind.Socks5 => __socks5_connect(&mut stream, proxy, target_host, target_port)?,
+        ProxyKind.Socks4a => __socks4a_connect(&mut stream, proxy, target_host, target_port)?,
+    }
+    stream.set_read_timeout(Option.None)
+    stream.set_write_timeout(Option.None)
+    Result.Ok(stream)
+}

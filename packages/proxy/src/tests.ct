@@ -1,0 +1,630 @@
+// Package tests for `proxy` (issue #553).
+
+use std.env
+use std.net.{TcpListener, TcpStream}
+use std.target.{Os, os}
+use std.thread.Thread
+use std.thread.spawn as spawn_thread
+
+use errors.ProxyError
+use settings.{ProxySettings, no_proxy_matches}
+use socks5_server.{Socks5Auth, Socks5Server}
+use url.{ProxyKind, ProxyUrl}
+
+/// Finds the end offset of a request or response head (`\r\n\r\n`), or `None`.
+priv fn head_end(bytes: [u8]): Option<usize> {
+    if bytes.len() < 4 {
+        return Option.None
+    }
+    let mut i: usize = 0
+    while i + 3 < bytes.len() {
+        if bytes[i] == 13 && bytes[i + 1] == 10 && bytes[i + 2] == 13 && bytes[i + 3] == 10 {
+            return Option.Some(i + 4)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+/// Reads a request head off a scripted proxy connection.
+priv fn read_head(stream: &mut TcpStream): String {
+    let mut buf = List<u8>.new()
+    loop {
+        match stream.read(&mut buf, 1024) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => if head_end(buf.as_slice()).is_some() { break }
+            Result.Err(_) => break,
+        }
+    }
+    String.from_utf8_lossy(buf.as_slice())
+}
+
+/// Reads exactly `count` bytes, or fewer when the peer closes early.
+priv fn read_exact(stream: &mut TcpStream, count: usize): List<u8> {
+    let mut out = List<u8>.new()
+    while out.len() < count {
+        let remaining = count - out.len()
+        match stream.read(&mut out, remaining) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => {}
+            Result.Err(_) => break,
+        }
+    }
+    out
+}
+
+/// Reads bytes up to and including a NUL, without the NUL.
+priv fn read_cstr(stream: &mut TcpStream): String {
+    let mut out = String.new()
+    loop {
+        let b = read_exact(stream, 1)
+        if b.len() == 0 || b[0] == 0 {
+            break
+        }
+        out.push(b[0] as char)
+    }
+    out
+}
+
+/// Starts an echo target on 127.0.0.1:0 and returns its port and the thread that echoes one connection.
+priv fn start_echo(): (u16, Thread<usize>) {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let handle = spawn_thread(|| {
+        let mut total: usize = 0
+        match listener.accept() {
+            Result.Ok((mut conn, _)) => {
+                conn.set_read_timeout(Option.Some(Duration.from_secs(5)))
+                loop {
+                    let mut chunk = List<u8>.new()
+                    match conn.read(&mut chunk, 1024) {
+                        Result.Ok(0) => break,
+                        Result.Ok(n) => {
+                            total = total + n
+                            if conn.write_all(chunk[0..n]).is_err() {
+                                break
+                            }
+                        }
+                        Result.Err(_) => break,
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        total
+    })
+    (port, handle)
+}
+
+/// Sends `data` and reads the same number of bytes back.
+priv fn round_trip(stream: &mut TcpStream, data: str): String {
+    stream.set_read_timeout(Option.Some(Duration.from_secs(5)))
+    stream.write_all(data.as_bytes()).unwrap()
+    let mut buf = List<u8>.new()
+    match stream.read(&mut buf, data.len()) {
+        Result.Ok(_) => String.from_utf8_lossy(buf.as_slice()),
+        Result.Err(_) => String.new(),
+    }
+}
+
+test "parse and render proxy URLs" {
+    let http = ProxyUrl.parse("http://proxy.test").unwrap()
+    assert_eq(http.kind, ProxyKind.Http)?
+    assert_eq(http.host.as_str(), "proxy.test")?
+    assert_eq(http.port, 80)?
+    assert(http.username.is_none())?
+
+    let socks = ProxyUrl.parse("socks5h://ada:p%40ss@Proxy.TEST:1081/").unwrap()
+    assert_eq(socks.kind, ProxyKind.Socks5)?
+    assert_eq(socks.host.as_str(), "proxy.test")?
+    assert_eq(socks.port, 1081)?
+    assert_eq(socks.username, Option.Some("ada".to_string()))?
+    assert_eq(socks.password, Option.Some("p@ss".to_string()))?
+
+    let bare = ProxyUrl.parse("proxy.test:3128").unwrap()
+    assert_eq(bare.kind, ProxyKind.Http)?
+    assert_eq(bare.port, 3128)?
+
+    let s4 = ProxyUrl.parse("socks4://proxy.test").unwrap()
+    assert_eq(s4.kind, ProxyKind.Socks4a)?
+    assert_eq(s4.port, 1080)?
+    assert_eq(s4.to_text().as_str(), "socks4a://proxy.test:1080")?
+
+    match ProxyUrl.parse("ftp://proxy.test") {
+        Result.Err(ProxyError.UnsupportedScheme(scheme)) => assert_eq(scheme.as_str(), "ftp")?,
+        else => assert(false)?,
+    }
+    assert(ProxyUrl.parse("").is_err())?
+    assert(ProxyUrl.parse("http://").is_err())?
+    assert(ProxyUrl.parse("http://proxy.test:0").is_err())?
+    assert(ProxyUrl.parse("http://proxy.test:70000").is_err())?
+    assert(ProxyUrl.parse("http://proxy.test/path").is_err())?
+    assert(ProxyUrl.parse("http://proxy.test?q=1").is_err())?
+    assert(ProxyUrl.parse("http://u%zz@proxy.test").is_err())?
+    assert(ProxyUrl.parse("http://[::1]:8080").is_err())?
+}
+
+test "NO_PROXY matching rules" {
+    assert(no_proxy_matches("*", "anything.test", 25))?
+    assert(no_proxy_matches("example.test", "example.test", 80))?
+    assert(no_proxy_matches("example.test", "api.example.test", 443))?
+    assert(no_proxy_matches(".example.test", "api.example.test", 443))?
+    assert(no_proxy_matches("*.example.test", "api.example.test", 443))?
+    assert(no_proxy_matches("EXAMPLE.TEST", "api.example.test", 443))?
+    assert(no_proxy_matches(" foo.test , bar.test ", "bar.test", 8080))?
+    assert(!no_proxy_matches("example.test", "badexample.test", 80))?
+    assert(!no_proxy_matches("example.test:8080", "example.test", 80))?
+    assert(no_proxy_matches("example.test:8080", "example.test", 8080))?
+    assert(no_proxy_matches("10.0.0.0/8", "10.1.2.3", 80))?
+    assert(!no_proxy_matches("10.0.0.0/8", "11.1.2.3", 80))?
+    assert(no_proxy_matches("127.0.0.1,localhost", "127.0.0.1", 3128))?
+    assert(!no_proxy_matches("", "example.test", 80))?
+}
+
+test "settings pick variables and bypass targets" {
+    let settings = ProxySettings.from_parts(
+        Option.Some("http://http-proxy.test:3128".to_string()),
+        Option.Some("socks5://https-proxy.test:1080".to_string()),
+        Option.Some("socks4a://all-proxy.test".to_string()),
+        Option.Some("internal.test,10.0.0.0/8".to_string()),
+    )
+    let h = settings.proxy_for("http", "example.test", 80).unwrap().unwrap()
+    assert_eq(h.host.as_str(), "http-proxy.test")?
+    assert_eq(h.kind, ProxyKind.Http)?
+    let s = settings.proxy_for("https", "example.test", 443).unwrap().unwrap()
+    assert_eq(s.host.as_str(), "https-proxy.test")?
+    assert_eq(s.kind, ProxyKind.Socks5)?
+    let other = settings.proxy_for("tcp", "example.test", 25).unwrap().unwrap()
+    assert_eq(other.host.as_str(), "all-proxy.test")?
+    assert(settings.proxy_for("http", "api.internal.test", 80).unwrap().is_none())?
+    assert(settings.proxy_for("http", "10.2.3.4", 80).unwrap().is_none())?
+
+    let only_http = ProxySettings.from_parts(
+        Option.Some("http://p.test".to_string()),
+        Option.None,
+        Option.None,
+        Option.None,
+    )
+    assert(only_http.proxy_for("https", "example.test", 443).unwrap().is_none())?
+
+    let bad = ProxySettings.from_parts(
+        Option.Some("ftp://p.test".to_string()),
+        Option.None,
+        Option.None,
+        Option.None,
+    )
+    match bad.proxy_for("http", "example.test", 80) {
+        Result.Err(ProxyError.UnsupportedScheme(scheme)) => assert_eq(scheme.as_str(), "ftp")?,
+        else => assert(false)?,
+    }
+}
+
+test "environment variables and precedence" {
+    let names = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ]
+    let mut saved = List<Option<String>>.new()
+    for name in names {
+        saved.push(env.get(name))
+    }
+    for name in names {
+        let _ = env.remove(name)
+    }
+    env.set("HTTP_PROXY", "http://upper.test:1111").unwrap()
+    env.set("ALL_PROXY", "socks5://all.test:1080").unwrap()
+    env.set("NO_PROXY", "skip.test").unwrap()
+    let settings = ProxySettings.from_env()
+    let p = settings.proxy_for("http", "example.test", 80).unwrap().unwrap()
+    assert_eq(p.host.as_str(), "upper.test")?
+    let q = settings.proxy_for("https", "example.test", 443).unwrap().unwrap()
+    assert_eq(q.host.as_str(), "all.test")?
+    assert(settings.proxy_for("http", "skip.test", 80).unwrap().is_none())?
+
+    // On Windows environment names are case-insensitive, so the two spellings are one variable.
+    if os != Os.Windows {
+        env.set("http_proxy", "http://lower.test:2222").unwrap()
+        let both = ProxySettings.from_env()
+        let p_upper = both.proxy_for("http", "example.test", 80).unwrap().unwrap()
+        assert_eq(p_upper.host.as_str(), "upper.test")?
+
+        env.set("HTTP_PROXY", "").unwrap()
+        let settings2 = ProxySettings.from_env()
+        let p2 = settings2.proxy_for("http", "example.test", 80).unwrap().unwrap()
+        assert_eq(p2.host.as_str(), "lower.test")?
+    }
+
+    // Restore every variable this test changed.
+    let mut i: usize = 0
+    while i < names.len() {
+        match saved[i].clone() {
+            Option.Some(value) => env.set(names[i], value.as_str()).unwrap(),
+            Option.None => {
+                let _ = env.remove(names[i])
+            }
+        }
+        i = i + 1
+    }
+}
+
+test "HTTP CONNECT with basic authentication and tunnel echo" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let proxy_thread = spawn_thread(|| {
+        let (mut conn, _) = listener.accept().unwrap()
+        let head = read_head(&mut conn)
+        conn.write_all("HTTP/1.1 200 Connection established\r\n\r\n".as_bytes()).unwrap()
+        let mut tunnel = List<u8>.new()
+        let _ = conn.read(&mut tunnel, 16)
+        let _ = conn.write_all(tunnel.as_slice())
+        let _ = conn.close()
+        head
+    })
+    let p = ProxyUrl.parse(format("http://ada:s%3Acret@127.0.0.1:{}", port).as_str()).unwrap()
+    let mut stream = p.connect("example.test", 443, Option.Some(Duration.from_secs(5))).unwrap()
+    let echoed = round_trip(&mut stream, "ping")
+    assert_eq(echoed.as_str(), "ping")?
+    let _ = stream.close()
+    let head = proxy_thread.join()
+    assert(head.starts_with("CONNECT example.test:443 HTTP/1.1\r\n"))?
+    assert(head.contains("Host: example.test:443\r\n"))?
+    // Basic base64 of "ada:s:cret".
+    assert(head.contains("Proxy-Authorization: Basic YWRhOnM6Y3JldA==\r\n"))?
+}
+
+test "HTTP CONNECT without authentication and proxy errors" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let proxy_thread = spawn_thread(|| {
+        let (mut conn, _) = listener.accept().unwrap()
+        let head = read_head(&mut conn)
+        conn
+            .write_all("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n\r\n".as_bytes())
+            .unwrap()
+        let _ = conn.close()
+        head
+    })
+    let p = ProxyUrl.parse(format("http://127.0.0.1:{}", port).as_str()).unwrap()
+    match p.connect("example.test", 80, Option.Some(Duration.from_secs(5))) {
+        Result.Err(ProxyError.HttpAuthRequired { status }) => assert_eq(status, 407)?,
+        else => assert(false)?,
+    }
+    let head = proxy_thread.join()
+    assert(!head.contains("Proxy-Authorization"))?
+
+    let listener2 = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port2 = listener2.local_addr().unwrap().port()
+    let thread2 = spawn_thread(|| {
+        let (mut conn, _) = listener2.accept().unwrap()
+        let _ = read_head(&mut conn)
+        conn.write_all("HTTP/1.1 502 Bad Gateway\r\n\r\n".as_bytes()).unwrap()
+        let _ = conn.close()
+    })
+    let p2 = ProxyUrl.parse(format("http://127.0.0.1:{}", port2).as_str()).unwrap()
+    match p2.connect("example.test", 80, Option.Some(Duration.from_secs(5))) {
+        Result.Err(ProxyError.HttpStatus { status, reason }) => {
+            assert_eq(status, 502)?
+            assert_eq(reason.as_str(), "Bad Gateway")?
+        }
+        else => assert(false)?,
+    }
+    thread2.join()
+
+    let listener3 = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port3 = listener3.local_addr().unwrap().port()
+    let thread3 = spawn_thread(|| {
+        let (mut conn, _) = listener3.accept().unwrap()
+        let _ = read_head(&mut conn)
+        conn.write_all("garbage\r\n\r\n".as_bytes()).unwrap()
+        let _ = conn.close()
+    })
+    let p3 = ProxyUrl.parse(format("http://127.0.0.1:{}", port3).as_str()).unwrap()
+    match p3.connect("example.test", 80, Option.None) {
+        Result.Err(ProxyError.InvalidResponse(_)) => {}
+        else => assert(false)?,
+    }
+    thread3.join()
+}
+
+test "SOCKS5 sends host names for remote DNS and authenticates" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let proxy_thread = spawn_thread(|| {
+        let (mut conn, _) = listener.accept().unwrap()
+        let greet = read_exact(&mut conn, 2)
+        let nmethods = greet[1] as usize
+        let methods = read_exact(&mut conn, nmethods)
+        let mut has_userpass = false
+        for m in methods.iter() {
+            if m == 2 {
+                has_userpass = true
+            }
+        }
+        let choice: [u8; 2] = [5, 2]
+        conn.write_all(choice[0..2]).unwrap()
+        let auth_head = read_exact(&mut conn, 2)
+        let user = read_exact(&mut conn, auth_head[1] as usize)
+        let pass_len = read_exact(&mut conn, 1)
+        let pass = read_exact(&mut conn, pass_len[0] as usize)
+        let auth_ok: [u8; 2] = [1, 0]
+        conn.write_all(auth_ok[0..2]).unwrap()
+        let req = read_exact(&mut conn, 4)
+        let atyp = req[3]
+        let mut host = String.new()
+        if atyp == 3 {
+            let len = read_exact(&mut conn, 1)
+            let name = read_exact(&mut conn, len[0] as usize)
+            host = String.from_utf8_lossy(name.as_slice())
+        }
+        let port_bytes = read_exact(&mut conn, 2)
+        let target_port = ((port_bytes[0] as u16) << 8) | (port_bytes[1] as u16)
+        let reply: [u8; 10] = [5, 0, 0, 1, 127, 0, 0, 1, 0, 0]
+        conn.write_all(reply[0..10]).unwrap()
+        let mut data = List<u8>.new()
+        let _ = conn.read(&mut data, 16)
+        let _ = conn.write_all(data.as_slice())
+        let _ = conn.close()
+        format(
+            "userpass={} user={} pass={} atyp={} host={} port={}",
+            has_userpass,
+            String.from_utf8_lossy(user.as_slice()),
+            String.from_utf8_lossy(pass.as_slice()),
+            atyp,
+            host,
+            target_port,
+        )
+    })
+    let p = ProxyUrl.parse(format("socks5://ada:s3cret@127.0.0.1:{}", port).as_str()).unwrap()
+    let mut stream = p.connect("remote.example.test", 8080, Option.Some(Duration.from_secs(5))).unwrap()
+    let echoed = round_trip(&mut stream, "ok")
+    assert_eq(echoed.as_str(), "ok")?
+    let _ = stream.close()
+    let recorded = proxy_thread.join()
+    assert_eq(recorded.as_str(), "userpass=true user=ada pass=s3cret atyp=3 host=remote.example.test port=8080")?
+}
+
+test "SOCKS5 no-auth, auth failures, and reply errors" {
+    // No-auth greeting has only method 0.
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let t = spawn_thread(|| {
+        let (mut conn, _) = listener.accept().unwrap()
+        let greet = read_exact(&mut conn, 2)
+        let methods = read_exact(&mut conn, greet[1] as usize)
+        let choice: [u8; 2] = [5, 0]
+        conn.write_all(choice[0..2]).unwrap()
+        let req = read_exact(&mut conn, 4)
+        // IPv4 target request: 127.0.0.1:80.
+        let addr = read_exact(&mut conn, 6)
+        let reply: [u8; 10] = [5, 0, 0, 1, 127, 0, 0, 1, 0, 0]
+        conn.write_all(reply[0..10]).unwrap()
+        let _ = conn.close()
+        format(
+            "methods={:?} atyp={} ip={}.{}.{}.{} port={}",
+            methods.len(),
+            req[3],
+            addr[0],
+            addr[1],
+            addr[2],
+            addr[3],
+            ((addr[4] as u16) << 8) | (addr[5] as u16),
+        )
+    })
+    let p = ProxyUrl.parse(format("socks5://127.0.0.1:{}", port).as_str()).unwrap()
+    let stream = p.connect("127.0.0.1", 80, Option.Some(Duration.from_secs(5))).unwrap()
+    let _ = stream.close()
+    let recorded = t.join()
+    assert_eq(recorded.as_str(), "methods=1 atyp=1 ip=127.0.0.1 port=80")?
+
+    // Wrong password.
+    let l2 = TcpListener.bind("127.0.0.1:0").unwrap()
+    let p2_port = l2.local_addr().unwrap().port()
+    let t2 = spawn_thread(|| {
+        let (mut conn, _) = l2.accept().unwrap()
+        let greet = read_exact(&mut conn, 2)
+        let _ = read_exact(&mut conn, greet[1] as usize)
+        let choice: [u8; 2] = [5, 2]
+        conn.write_all(choice[0..2]).unwrap()
+        let auth_head = read_exact(&mut conn, 2)
+        let _ = read_exact(&mut conn, auth_head[1] as usize)
+        let plen = read_exact(&mut conn, 1)
+        let _ = read_exact(&mut conn, plen[0] as usize)
+        let bad: [u8; 2] = [1, 1]
+        conn.write_all(bad[0..2]).unwrap()
+        let _ = conn.close()
+    })
+    let p2 = ProxyUrl.parse(format("socks5://ada:wrong@127.0.0.1:{}", p2_port).as_str()).unwrap()
+    match p2.connect("example.test", 80, Option.Some(Duration.from_secs(5))) {
+        Result.Err(ProxyError.AuthFailed) => {}
+        else => assert(false)?,
+    }
+    t2.join()
+
+    // No acceptable method.
+    let l3 = TcpListener.bind("127.0.0.1:0").unwrap()
+    let p3_port = l3.local_addr().unwrap().port()
+    let t3 = spawn_thread(|| {
+        let (mut conn, _) = l3.accept().unwrap()
+        let greet = read_exact(&mut conn, 2)
+        let _ = read_exact(&mut conn, greet[1] as usize)
+        let no: [u8; 2] = [5, 255]
+        conn.write_all(no[0..2]).unwrap()
+        let _ = conn.close()
+    })
+    let p3 = ProxyUrl.parse(format("socks5://127.0.0.1:{}", p3_port).as_str()).unwrap()
+    match p3.connect("example.test", 80, Option.Some(Duration.from_secs(5))) {
+        Result.Err(ProxyError.NoAcceptableAuth) => {}
+        else => assert(false)?,
+    }
+    t3.join()
+
+    // Reply code 5: connection refused.
+    let l4 = TcpListener.bind("127.0.0.1:0").unwrap()
+    let p4_port = l4.local_addr().unwrap().port()
+    let t4 = spawn_thread(|| {
+        let (mut conn, _) = l4.accept().unwrap()
+        let greet = read_exact(&mut conn, 2)
+        let _ = read_exact(&mut conn, greet[1] as usize)
+        let choice: [u8; 2] = [5, 0]
+        conn.write_all(choice[0..2]).unwrap()
+        let req = read_exact(&mut conn, 4)
+        if req[3] == 3 {
+            let length = read_exact(&mut conn, 1)
+            let _ = read_exact(&mut conn, length[0] as usize)
+        } else {
+            let _ = read_exact(&mut conn, 4)
+        }
+        let _ = read_exact(&mut conn, 2)
+        let refused: [u8; 10] = [5, 5, 0, 1, 0, 0, 0, 0, 0, 0]
+        conn.write_all(refused[0..10]).unwrap()
+        let _ = conn.close()
+    })
+    let p4 = ProxyUrl.parse(format("socks5://127.0.0.1:{}", p4_port).as_str()).unwrap()
+    match p4.connect("example.test", 80, Option.Some(Duration.from_secs(5))) {
+        Result.Err(ProxyError.SocksRejected { code, message }) => {
+            assert_eq(code, 5)?
+            assert_eq(message.as_str(), "connection refused")?
+        }
+        else => assert(false)?,
+    }
+    t4.join()
+}
+
+test "SOCKS4a host name and literal IPv4" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let t = spawn_thread(|| {
+        let (mut conn, _) = listener.accept().unwrap()
+        let header = read_exact(&mut conn, 8)
+        let user = read_cstr(&mut conn)
+        let mut host = String.new()
+        if header[4] == 0 && header[5] == 0 && header[6] == 0 && header[7] == 1 {
+            host = read_cstr(&mut conn)
+        }
+        let reply: [u8; 8] = [0, 90, 0, 0, 0, 0, 0, 0]
+        conn.write_all(reply[0..8]).unwrap()
+        let mut data = List<u8>.new()
+        let _ = conn.read(&mut data, 16)
+        let _ = conn.write_all(data.as_slice())
+        let _ = conn.close()
+        format(
+            "vn={} cd={} port={} ip={}.{}.{}.{} user={} host={}",
+            header[0],
+            header[1],
+            ((header[2] as u16) << 8) | (header[3] as u16),
+            header[4],
+            header[5],
+            header[6],
+            header[7],
+            user,
+            host,
+        )
+    })
+    let p = ProxyUrl.parse(format("socks4a://ada@127.0.0.1:{}", port).as_str()).unwrap()
+    let mut stream = p.connect("remote.example.test", 8080, Option.Some(Duration.from_secs(5))).unwrap()
+    let echoed = round_trip(&mut stream, "hi")
+    assert_eq(echoed.as_str(), "hi")?
+    let _ = stream.close()
+    let recorded = t.join()
+    assert_eq(recorded.as_str(), "vn=4 cd=1 port=8080 ip=0.0.0.1 user=ada host=remote.example.test")?
+
+    let l2 = TcpListener.bind("127.0.0.1:0").unwrap()
+    let p2_port = l2.local_addr().unwrap().port()
+    let t2 = spawn_thread(|| {
+        let (mut conn, _) = l2.accept().unwrap()
+        let header = read_exact(&mut conn, 8)
+        let user = read_cstr(&mut conn)
+        let reply: [u8; 8] = [0, 90, 0, 0, 0, 0, 0, 0]
+        conn.write_all(reply[0..8]).unwrap()
+        let _ = conn.close()
+        format(
+            "ip={}.{}.{}.{} user={}",
+            header[4],
+            header[5],
+            header[6],
+            header[7],
+            user,
+        )
+    })
+    let p2 = ProxyUrl.parse(format("socks4a://127.0.0.1:{}", p2_port).as_str()).unwrap()
+    let stream2 = p2.connect("127.0.0.1", 80, Option.Some(Duration.from_secs(5))).unwrap()
+    let _ = stream2.close()
+    let recorded2 = t2.join()
+    assert_eq(recorded2.as_str(), "ip=127.0.0.1 user=")?
+
+    // Rejection code 91.
+    let l3 = TcpListener.bind("127.0.0.1:0").unwrap()
+    let p3_port = l3.local_addr().unwrap().port()
+    let t3 = spawn_thread(|| {
+        let (mut conn, _) = l3.accept().unwrap()
+        let _ = read_exact(&mut conn, 8)
+        let _ = read_cstr(&mut conn)
+        let _ = read_cstr(&mut conn)
+        let rejected: [u8; 8] = [0, 91, 0, 0, 0, 0, 0, 0]
+        conn.write_all(rejected[0..8]).unwrap()
+        let _ = conn.close()
+    })
+    let p3 = ProxyUrl.parse(format("socks4a://127.0.0.1:{}", p3_port).as_str()).unwrap()
+    match p3.connect("remote.example.test", 80, Option.None) {
+        Result.Err(ProxyError.SocksRejected { code, message }) => {
+            assert_eq(code, 91)?
+            assert_eq(message.as_str(), "request rejected or failed")?
+        }
+        else => assert(false)?,
+    }
+    t3.join()
+}
+
+test "connect failure and timeout classification" {
+    let p = ProxyUrl.parse("http://127.0.0.1:1").unwrap()
+    match p.connect("example.test", 80, Option.Some(Duration.from_secs(5))) {
+        Result.Err(failure) => {
+            assert(failure.is_connection_failure())?
+            assert(!failure.is_timeout())?
+        }
+        else => assert(false)?,
+    }
+
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let t = spawn_thread(|| {
+        match listener.accept() {
+            Result.Ok((conn, _)) => {
+                time.sleep(Duration.from_millis(150))
+                let _ = conn.close()
+            }
+            Result.Err(_) => {}
+        }
+    })
+    let slow = ProxyUrl.parse(format("http://127.0.0.1:{}", port).as_str()).unwrap()
+    match slow.connect("example.test", 80, Option.Some(Duration.from_millis(30))) {
+        Result.Err(ProxyError.Timeout { phase: _ }) => {}
+        else => assert(false)?,
+    }
+    t.join()
+}
+
+test "SOCKS5 test server relays with and without credentials" {
+    let (echo_port, echo_thread) = start_echo()
+    let server = Socks5Server.bind(Option.Some(Socks5Auth.new("ada", "s3cret"))).unwrap()
+    let server_port = server.port()
+    let server_thread = spawn_thread(|| server.serve(2))
+    let good = ProxyUrl.parse(format("socks5://ada:s3cret@127.0.0.1:{}", server_port).as_str()).unwrap()
+    let mut stream = good.connect("127.0.0.1", echo_port, Option.Some(Duration.from_secs(5))).unwrap()
+    assert_eq(round_trip(&mut stream, "through").as_str(), "through")?
+    let _ = stream.close()
+    let bad = ProxyUrl.parse(format("socks5://ada:wrong@127.0.0.1:{}", server_port).as_str()).unwrap()
+    match bad.connect("127.0.0.1", echo_port, Option.Some(Duration.from_secs(5))) {
+        Result.Err(ProxyError.AuthFailed) => {}
+        else => assert(false)?,
+    }
+    let _ = server_thread.join()
+    let total = echo_thread.join()
+    assert_eq(total, 7)?
+}

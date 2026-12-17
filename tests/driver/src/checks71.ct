@@ -1,0 +1,231 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): proxy (the `proxy` official package, issue #553).
+
+use harness.{
+    Checker,
+    checker_finish_counted,
+    find_carrot,
+    is_file,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use pkgcheck.{copy_all, executable_in}
+
+fn carrot_or_exit71(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn splitlines71(text: str): List<String> {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+fn first_difference71(got: &List<String>, wanted: &List<String>): String {
+    let mut index: usize = 0
+    let max_len = if got.len() > wanted.len() { got.len() } else { wanted.len() }
+    while index < max_len {
+        let a = if index < got.len() { got[index].clone() } else { "(missing)".to_string() }
+        let b = if index < wanted.len() { wanted[index].clone() } else { "(missing)".to_string() }
+        if a.as_str() != b.as_str() {
+            return format("line {} is {:?}, expected {:?}", index + 1, a, b)
+        }
+        index = index + 1
+    }
+    "no difference".to_string()
+}
+
+/// `check_proxy` (issue #553; spec/proxy.md): the package tests in debug and release, doc tests, the fixture
+/// vectors in `tests/proxy/vectors.tsv`, the implicit `use proxy` official pin, and the in-process conformance
+/// program in `tests/s3_proxy` (HTTP CONNECT, SOCKS5, SOCKS4a, HTTPS through CONNECT, and the environment).
+fn check_proxy(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit71(root.as_str())
+    let envs = List<String>.from([format("CARROT_PACKAGES={}/packages", root)])
+    let mut checker = Checker.new()
+
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+        let label = if flags.is_empty() { "debug" } else { "release" }
+        let mut args = List<String>.from(["test".to_string(), format("{}/packages/proxy", root)])
+        for flag in flags.iter() {
+            args.push(flag.clone())
+        }
+        let out = run_command(carrot.as_str(), &args, root.as_str(), &envs, "", 1800)
+        checker.check(
+            out.code == Option.Some(0),
+            format(
+                "carrot test packages/proxy ({}) failed:\n{}\n{}",
+                label,
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+    let doc_args = List<String>.from(["test".to_string(), "--doc".to_string(), format("{}/packages/proxy", root)])
+    let doc = run_command(carrot.as_str(), &doc_args, root.as_str(), &envs, "", 1800)
+    checker.check(
+        doc.code == Option.Some(0),
+        format(
+            "carrot test --doc packages/proxy failed:\n{}\n{}",
+            strip_cr(doc.stdout.as_str()),
+            strip_cr(doc.stderr.as_str()),
+        ).as_str(),
+    )
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+
+    // The fixture program reads tests/proxy/vectors.tsv through `use proxy`, and its lockfile pins the official
+    // package by name and source (PKG15, PKG17).
+    let fixture_path = format("{}/tests/proxy/vectors.tsv", root)
+    checker.check(is_file(fixture_path.as_str()), "tests/proxy/vectors.tsv is missing")
+    let app = format("{}/app", work_path)
+    let _ = fs.create_dir_all(format("{}/src", app).as_str())
+    write_text(
+        format("{}/carrot.toml", app).as_str(),
+        "[package]\nname = \"proxy_fixture\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    let program = read_text(format("{}/tests/driver/src/programs/proxy.txt", root).as_str())
+    write_text(format("{}/src/main.ct", app).as_str(), program.as_str())
+    let built = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    let binary = executable_in(app.as_str(), "proxy_fixture")
+    checker.check(
+        built.code == Option.Some(0) && is_file(binary.as_str()),
+        format(
+            "building the proxy fixture program failed:\n{}\n{}",
+            strip_cr(built.stdout.as_str()),
+            strip_cr(built.stderr.as_str()),
+        ).as_str(),
+    )
+    if built.code == Option.Some(0) && is_file(binary.as_str()) {
+        let lock_path = format("{}/carrot.lock", app)
+        checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+        if is_file(lock_path.as_str()) {
+            let lock_text = read_text(lock_path.as_str())
+            checker.check(lock_text.contains("name = \"proxy\""), "carrot.lock missing `name = \"proxy\"`")
+            checker.check(
+                lock_text.contains("source = \"official\""),
+                "carrot.lock missing `source = \"official\"`",
+            )
+        }
+        let no_envs = List<String>.new()
+        let run = run_command(
+            binary.as_str(),
+            &List<String>.from([fixture_path.clone()]),
+            root.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            run.code == Option.Some(0),
+            format(
+                "the proxy fixture program failed:\n{}\n{}",
+                strip_cr(run.stdout.as_str()),
+                strip_cr(run.stderr.as_str()),
+            ).as_str(),
+        )
+        let mut saw_summary = false
+        for line in text_lines(run.stdout.as_str()).iter() {
+            if line.starts_with("cases=") {
+                saw_summary = true
+                checker.check(
+                    line.ends_with("failures=0"),
+                    format("proxy fixture summary reports failures: {}", line).as_str(),
+                )
+            }
+        }
+        checker.check(saw_summary, "the proxy fixture program printed no cases= summary")
+    }
+
+    // The conformance program over in-process servers: HTTP CONNECT, SOCKS5, SOCKS4a, HTTPS, and the environment.
+    let conformance_dir = format("{}/conformance_proxy", work_path)
+    copy_all(format("{}/tests/s3_proxy", root).as_str(), conformance_dir.as_str())
+    let mut wanted_lines = List<String>.new()
+    for line in splitlines71(read_text(format("{}/src/main.ct", conformance_dir).as_str()).as_str()).iter() {
+        if line.starts_with("//> ") {
+            wanted_lines.push(line.get(4, line.len()).unwrap().to_string())
+        } else if line.starts_with("//>") {
+            wanted_lines.push(line.get(3, line.len()).unwrap().to_string())
+        }
+    }
+    checker.check(
+        wanted_lines.len() >= 20,
+        format("tests/s3_proxy expects too few lines ({})", wanted_lines.len()).as_str(),
+    )
+    let conformance_built = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        conformance_dir.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        conformance_built.code == Option.Some(0),
+        format(
+            "tests/s3_proxy did not build:\n{}\n{}",
+            strip_cr(conformance_built.stdout.as_str()),
+            strip_cr(conformance_built.stderr.as_str()),
+        ).as_str(),
+    )
+    let conformance_binary = executable_in(conformance_dir.as_str(), "proxy_conformance")
+    if is_file(conformance_binary.as_str()) && conformance_built.code == Option.Some(0) {
+        let ran = run_command(
+            conformance_binary.as_str(),
+            &List<String>.new(),
+            conformance_dir.as_str(),
+            &envs,
+            "",
+            180,
+        )
+        checker.check(
+            ran.code == Option.Some(0),
+            format("tests/s3_proxy ended with status {:?}: {}", ran.code, strip_cr(ran.stderr.as_str())).as_str(),
+        )
+        let got_lines = splitlines71(ran.stdout.as_str())
+        let mut same = got_lines.len() == wanted_lines.len()
+        if same {
+            let mut i: usize = 0
+            while i < got_lines.len() {
+                if got_lines[i].as_str() != wanted_lines[i].as_str() {
+                    same = false
+                }
+                i = i + 1
+            }
+        }
+        checker.check(
+            same,
+            format(
+                "tests/s3_proxy printed other lines than its //> lines: {}",
+                first_difference71(&got_lines, &wanted_lines),
+            ).as_str(),
+        )
+    } else {
+        checker.check(false, "`carrot build .` did not produce the proxy conformance program")
+    }
+
+    checker_finish_counted(&checker, "proxy")
+}
