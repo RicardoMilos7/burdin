@@ -154,6 +154,46 @@ static void test_callbacks(uint32_t id) {
     assert(carrot_ui_access_commit(id));
 }
 
+static void (*real_destroy)(Window *);
+static uint32_t destroyed[3];
+static size_t destroy_count;
+static void track_destroy(Window *w) {
+    assert(destroy_count < 3);
+    destroyed[destroy_count++] = sdl.GetWindowID(w);
+    real_destroy(w);
+}
+
+// Some SDL drivers (notably dummy) lack native parenting. Exercise our
+// lifetime bookkeeping even there, with real windows and a fake relation.
+static bool fake_parent(Window *child, Window *parent) { return child && parent; }
+static bool fake_modal(Window *child, bool enabled) { return child && enabled; }
+
+static void test_modal_lifetime(void) {
+    uint32_t first = carrot_ui_open("Parent", 64, 40, 0);
+    assert(first);
+    Sdl saved = sdl;
+    uint32_t child = carrot_ui_open("Child", 30, 20, first);
+    if (!child) {
+        sdl.SetWindowParent = fake_parent;
+        sdl.SetWindowModal = fake_modal;
+        child = carrot_ui_open("Child", 30, 20, first);
+    }
+    assert(child);
+    uint32_t leaf = carrot_ui_open("Leaf", 20, 10, child);
+    assert(leaf);
+    real_destroy = saved.DestroyWindow;
+    sdl.DestroyWindow = track_destroy;
+    carrot_ui_close(child);
+    carrot_ui_close(first);
+    double metrics[8];
+    assert(!destroy_count && !carrot_ui_metrics(first, metrics));
+    assert(!carrot_ui_metrics(child, metrics) && carrot_ui_metrics(leaf, metrics));
+    carrot_ui_close(leaf);
+    assert(destroy_count == 3 && !hosts);
+    assert(destroyed[0] == leaf && destroyed[1] == child && destroyed[2] == first);
+    sdl = saved;
+}
+
 int main(void) {
     assert(!carrot_ui_open("invalid", 0, 40, 0));
     assert(!carrot_ui_open("orphaned modal", 20, 40, 123));
@@ -189,6 +229,7 @@ int main(void) {
     uint32_t next = carrot_ui_open("Reopened", 20, 30, 0);
     assert(next);
     carrot_ui_close(next);
+    test_modal_lifetime();
     puts("desktop host: ok");
     return 0;
 }

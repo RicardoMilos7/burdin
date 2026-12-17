@@ -1,5 +1,5 @@
 //! Main-thread desktop windows. Native code owns each SDL object; only IDs cross
-//! the boundary. Calling a method after a modal parent closes returns an error.
+//! the boundary. A modal child keeps its native parent alive until it closes.
 priv use std.cstring.CString
 priv use std.io.IoError
 
@@ -217,8 +217,8 @@ Desktop {
         checked(unsafe { carrot_ui_present(self.number(), width, height, (&rgba[0]) as CPtr<u8>, rgba.len()) })
     }
 
-    /// Query real platform handles. Keep this window and its modal ancestors
-    /// alive until all surfaces created with the descriptor have been dropped.
+    /// Query real platform handles. Keep this window alive until all
+    /// surfaces created with the descriptor have been dropped.
     fn native_surface(&self): Result<NativeSurface, WindowError> {
         let mut a: u64 = 0
         let mut b: u64 = 0

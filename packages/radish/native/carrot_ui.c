@@ -78,7 +78,10 @@ typedef struct NativeMenu NativeMenu;
 typedef struct Host {
     struct Host *next;
     Window *window;
-    uint32_t id, parent, token;
+    uint32_t id, token;
+    struct Host *parent;
+    size_t children;
+    bool retired;
     Mail *first, *last;
     Access *access;
     bool reading;
@@ -123,7 +126,6 @@ uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal
     if (parent) {
         if (!sdl.SetWindowParent(h->window, parent->window) ||
             !sdl.SetWindowModal(h->window, true)) goto failed;
-        h->parent = parent->id;
     }
     queue_add(h);
     access_open(h);  // Windows subclassing requires an initially hidden HWND.
@@ -131,6 +133,10 @@ uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal
         access_close(h);
         queue_remove(h);
         goto failed;
+    }
+    if (parent) {
+        h->parent = parent;
+        ++parent->children;
     }
     return h->id;
 failed:
@@ -156,22 +162,24 @@ void carrot_ui_release_metal(uint32_t id) {
 void carrot_ui_close(uint32_t id) {
     Host *h = lookup(id);
     if (!h) return;
-    // SDL destroys modal children with the parent. Release our records and
-    // platform resources first. Later drops of a stale ID are harmless.
-    for (;;) {
-        Host *child = hosts;
-        while (child && child->parent != id) child = child->next;
-        if (!child) break;
-        carrot_ui_close(child->id);
-    }
     carrot_ui_release_metal(id);
     clear_menu(h);
     clear_tray(h);
     clear_notification(h);
     access_close(h);
     queue_remove(h);
-    sdl.DestroyWindow(h->window);
-    free(h);
+    // Destroying an SDL parent destroys its modal children too. A child can
+    // still own a live GPU surface, even if a caller has dropped the parent
+    // Desktop first. Retire the parent's public ID and callbacks now, but
+    // let the last child release its native parent (and ancestors) in order.
+    h->retired = true;
+    while (h && h->retired && !h->children) {
+        Host *parent = h->parent;
+        sdl.DestroyWindow(h->window);
+        free(h);
+        if (parent) --parent->children;
+        h = parent;
+    }
     if (!hosts) sdl.QuitSubSystem(UI_VIDEO);
 }
 
