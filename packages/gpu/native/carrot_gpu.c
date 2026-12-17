@@ -138,8 +138,6 @@ typedef struct {
     WGPUSampler nearest;
     WGPUBuffer instances;
     WGPUBuffer viewport;
-    WGPUBindGroup paint;
-    WGPUTextureView atlas;
     uint64_t capacity;
 } Context;
 
@@ -172,6 +170,7 @@ typedef struct Object {
     WGPUIndexFormat index_format;
     WGPURenderPipeline blit;
     WGPUBindGroup source;
+    WGPUBindGroup paint; // lazily built once per atlas; dropped with it
     uint64_t source_id;
     WGPUTextureView view;
     uint8_t *mapping;
@@ -187,8 +186,6 @@ static void release_context(Context *ctx) {
         ctx->scope = scope->previous;
         free(scope);
     }
-    if (ctx->paint) p.BindGroupRelease(ctx->paint);
-    if (ctx->atlas) p.TextureViewRelease(ctx->atlas);
     if (ctx->viewport) p.BufferRelease(ctx->viewport);
     if (ctx->instances) p.BufferRelease(ctx->instances);
     if (ctx->nearest) p.SamplerRelease(ctx->nearest);
@@ -243,6 +240,7 @@ void cgp_release(void *handle) {
     }
     free(obj->staging);
     if (obj->mapping) p.BufferUnmap(obj->raw);
+    if (obj->paint) p.BindGroupRelease(obj->paint);
     if (obj->view) p.TextureViewRelease(obj->view);
     if (obj->source) p.BindGroupRelease(obj->source);
     if (obj->blit) p.RenderPipelineRelease(obj->blit);
@@ -922,7 +920,7 @@ static WGPURenderPipeline ui_pipeline(Context *ctx, WGPUTextureFormat format, co
 }
 
 #define QUAD_BYTES 64u
-static int prepare_quads(Context *ctx, Object *atlas, uint64_t bytes) {
+static int prepare_quads(Context *ctx, uint64_t bytes) {
     if (bytes > ctx->limits.maxBufferSize) { fail("quad batch exceeds device buffer limit"); return 0; }
     if (!ctx->quads) {
         WGPUVertexAttribute attrs[6];
@@ -953,29 +951,30 @@ static int prepare_quads(Context *ctx, Object *atlas, uint64_t bytes) {
         ctx->instances = fresh;
         ctx->capacity = n;
     }
-    if (ctx->atlas != atlas->view) {
-        WGPUBindGroupEntry entries[3];
-        for (unsigned i = 0; i < COUNT(entries); ++i) {
-            entries[i] = WGPU_BIND_GROUP_ENTRY_INIT;
-            entries[i].binding = i;
-        }
-        entries[0].buffer = ctx->viewport;
-        entries[0].size = 16;
-        entries[1].textureView = atlas->view;
-        entries[2].sampler = ctx->nearest;
-        WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        desc.layout = p.RenderPipelineGetBindGroupLayout(ctx->quads, 0);
-        desc.entryCount = COUNT(entries);
-        desc.entries = entries;
-        WGPUBindGroup fresh = p.DeviceCreateBindGroup(ctx->device, &desc);
-        p.BindGroupLayoutRelease(desc.layout);
-        if (!healthy(ctx) || !fresh) { if (fresh) p.BindGroupRelease(fresh); return 0; }
-        if (ctx->paint) p.BindGroupRelease(ctx->paint);
-        if (ctx->atlas) p.TextureViewRelease(ctx->atlas);
-        ctx->paint = fresh;
-        ctx->atlas = atlas->view;
-        p.TextureViewAddRef(ctx->atlas);
+    return 1;
+}
+
+// A bind group owns its provider resources. Keep it with the texture, not
+// in a global cache that would prevent unused atlases from being released.
+static int prepare_paint(Context *ctx, Object *atlas) {
+    if (atlas->paint) return 1;
+    WGPUBindGroupEntry entries[3];
+    for (unsigned i = 0; i < COUNT(entries); ++i) {
+        entries[i] = WGPU_BIND_GROUP_ENTRY_INIT;
+        entries[i].binding = i;
     }
+    entries[0].buffer = ctx->viewport;
+    entries[0].size = 16;
+    entries[1].textureView = atlas->view;
+    entries[2].sampler = ctx->nearest;
+    WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = p.RenderPipelineGetBindGroupLayout(ctx->quads, 0);
+    desc.entryCount = COUNT(entries);
+    desc.entries = entries;
+    WGPUBindGroup fresh = p.DeviceCreateBindGroup(ctx->device, &desc);
+    p.BindGroupLayoutRelease(desc.layout);
+    if (!healthy(ctx) || !fresh) { if (fresh) p.BindGroupRelease(fresh); return 0; }
+    atlas->paint = fresh;
     return 1;
 }
 static WGPUColor premultiplied(uint32_t rgba) {
@@ -999,33 +998,70 @@ static WGPURenderPassEncoder begin_color(WGPUCommandEncoder encoder, WGPUTexture
     return p.CommandEncoderBeginRenderPass(encoder, &desc);
 }
 
-int32_t cgp_draw(void *device, void *target, void *atlas, const void *instances, size_t count,
-                 uint32_t background, int32_t clear) {
+// A run begins at a quad index and uses a slot in the borrowed atlas table.
+// Copy the repr(C) host record so we never type-pun a Carrot allocation.
+typedef struct { size_t start, slot; } AtlasRun;
+static AtlasRun run_at(const void *runs, size_t i) {
+    AtlasRun run;
+    memcpy(&run, (const uint8_t *)runs + i * sizeof run, sizeof run);
+    return run;
+}
+
+int32_t cgp_draw_runs(void *device, void *target, void *const *atlases, size_t atlas_count,
+                      const void *runs, size_t run_count, const void *instances, size_t count,
+                      uint32_t background, int32_t clear) {
     Context *ctx = ((Object *)device)->ctx;
-    Object *dst = target, *src = atlas;
-    if (!same_device(ctx, dst) || !same_device(ctx, src)) return 0;
-    if (dst->flags != 0 || src->flags != 1 || count > UINT32_MAX) {
-        fail("expected RGBA8 render target and straight RGBA8 atlas");
+    Object *dst = target;
+    if (!same_device(ctx, dst)) return 0;
+    if (dst->flags != 0 || count > UINT32_MAX || count > SIZE_MAX / QUAD_BYTES ||
+        !run_count || run_count > SIZE_MAX / sizeof(AtlasRun)) {
+        fail("expected RGBA8 render target and valid quad batch");
         return 0;
+    }
+    // Validate *all* runs before any queue writes, including the last one.
+    size_t previous = 0;
+    for (size_t i = 0; i < run_count; ++i) {
+        AtlasRun run = run_at(runs, i);
+        if (run.slot >= atlas_count || (i == 0 ? run.start != 0 : run.start <= previous || run.start >= count)) {
+            fail("invalid atlas slot or quad range");
+            return 0;
+        }
+        Object *src = atlases[run.slot];
+        if (!same_device(ctx, src)) return 0;
+        if (src->flags != 1) { fail("expected straight RGBA8 atlas"); return 0; }
+        previous = run.start;
     }
     size_t bytes = count * QUAD_BYTES;
     if (count) {
-        if (!prepare_quads(ctx, src, bytes)) return 0;
+        if (!prepare_quads(ctx, bytes)) return 0;
+        for (size_t i = 0; i < run_count; ++i)
+            if (!prepare_paint(ctx, atlases[run_at(runs, i).slot])) return 0;
         float viewport[4] = { (float)dst->width, (float)dst->height, 0, 0 };
         p.QueueWriteBuffer(ctx->queue, ctx->viewport, 0, viewport, sizeof viewport);
         p.QueueWriteBuffer(ctx->queue, ctx->instances, 0, instances, bytes);
-    }
+    } else if (!clear) return 1;
     WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
     WGPURenderPassEncoder pass = begin_color(encoder, dst->view, background, clear, NULL);
     if (count) {
         p.RenderPassEncoderSetPipeline(pass, ctx->quads);
-        p.RenderPassEncoderSetBindGroup(pass, 0, ctx->paint, 0, NULL);
         p.RenderPassEncoderSetVertexBuffer(pass, 0, ctx->instances, 0, bytes);
-        p.RenderPassEncoderDraw(pass, 6, (uint32_t)count, 0, 0);
+        for (size_t i = 0; i < run_count; ++i) {
+            AtlasRun run = run_at(runs, i);
+            Object *atlas = atlases[run.slot];
+            size_t end = i + 1 == run_count ? count : run_at(runs, i + 1).start;
+            p.RenderPassEncoderSetBindGroup(pass, 0, atlas->paint, 0, NULL);
+            p.RenderPassEncoderDraw(pass, 6, (uint32_t)(end - run.start), 0, (uint32_t)run.start);
+        }
     }
     p.RenderPassEncoderEnd(pass);
     p.RenderPassEncoderRelease(pass);
     return finish_submit(ctx, encoder);
+}
+
+int32_t cgp_draw(void *device, void *target, void *atlas, const void *instances, size_t count,
+                 uint32_t background, int32_t clear) {
+    AtlasRun single = {0, 0};
+    return cgp_draw_runs(device, target, &atlas, 1, &single, 1, instances, count, background, clear);
 }
 
 // Only unsafe constructors pass platform handles. Refuse obviously

@@ -315,7 +315,12 @@ priv struct Quad : Copy repr(C) {
     padding: u32,
 }
 
-priv const QUAD_LAYOUT: () = if Quad.size() == 64 {} else {
+priv struct AtlasRun : Copy repr(C) {
+    start: usize,
+    slot: usize,
+}
+
+priv const QUAD_LAYOUT: () = if Quad.size() == 64 && AtlasRun.size() == 2 * usize.size() {} else {
     panic("quad stride must be 64 bytes")
 }
 
@@ -330,6 +335,8 @@ priv const QUAD_LAYOUT: () = if Quad.size() == 64 {} else {
 /// ```
 struct QuadBatch {
     priv items: List<Quad>,
+    priv runs: List<AtlasRun>,
+    priv selected: usize,
     priv clip_bounds: [f32; 4],
 }
 
@@ -346,7 +353,12 @@ QuadBatch {
     /// ```
     fn new(capacity: usize = 0): QuadBatch {
         let _ = QUAD_LAYOUT
-        QuadBatch { items: List<Quad>.with_capacity(capacity), clip_bounds: unclipped() }
+        QuadBatch {
+            items: List<Quad>.with_capacity(capacity),
+            runs: List<AtlasRun>.new(),
+            selected: 0,
+            clip_bounds: unclipped(),
+        }
     }
 
     /// Number of queued instances.
@@ -359,7 +371,36 @@ QuadBatch {
         self.items.len()
     }
 
-    /// Reset the clip and discard queued instances, retaining storage.
+    /// Select a texture slot for subsequent images in draw_batches. Selecting
+    /// a slot alone never starts a draw. Solid fills can use any atlas.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// let mut batch = QuadBatch.new()
+    /// batch.bind(1)
+    /// batch.image(0.0, 0.0, 8.0, 8.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    /// ```
+    fn bind(&mut self, slot: usize) {
+        self.selected = slot
+    }
+
+    /// The number of ordered, nonempty GPU draws needed in this batch.
+    ///
+    /// ```
+    /// use gpu.QuadBatch
+    /// let mut batch = QuadBatch.new()
+    /// batch.rect(0.0, 0.0, 4.0, 4.0, 0.0, 0xff0000ff)
+    /// assert_eq(batch.draw_count(), 1)
+    /// ```
+    fn draw_count(&self): usize {
+        if self.items.is_empty() {
+            0
+        } else {
+            self.runs.len().max(1)
+        }
+    }
+
+    /// Reset the clip and texture slot, discarding instances but retaining storage.
     ///
     /// ```
     /// use gpu.QuadBatch
@@ -369,6 +410,8 @@ QuadBatch {
     /// ```
     fn clear(&mut self) {
         self.items.clear()
+        self.runs.clear()
+        self.selected = 0
         self.reset_clip()
     }
 
@@ -427,6 +470,13 @@ QuadBatch {
         if width <= 0.0 || height <= 0.0 || tint & 255 == 0 {
             return
         }
+        // Leading fills join the first image, later fills stay with the
+        // preceding run. Never sort or merge across a different atlas.
+        let n = self.runs.len()
+        if n == 0 || self.runs[n - 1].slot != self.selected {
+            let start: usize = if n == 0 { 0 } else { self.items.len() }
+            self.runs.push(AtlasRun { start: start, slot: self.selected })
+        }
         self.items.push(Quad {
             bounds: [x, y, width, height],
             uv: [u0, v0, u1, v1],
@@ -448,7 +498,11 @@ Device {
         atlas: &Texture,
         background: u32,
         clear: bool,
+        operation: str,
     ): Result<(), GpuError> {
+        if batch.runs.len() > 1 || (!batch.runs.is_empty() && batch.runs[0].slot != 0) {
+            return Result.Err(invalid(operation, "multiple atlas slots require Device.draw_batches"))
+        }
         let status = unsafe {
             let ptr: CPtr<CVoid> = if batch.len() == 0 { CPtr.null() } else { &batch.items[0] as CPtr<CVoid> }
             ffi.cgp_draw(
@@ -461,7 +515,60 @@ Device {
                 if clear { 1 } else { 0 },
             )
         }
-        checked(status, if clear { "Device.draw_batch" } else { "Device.append_batch" })
+        checked(status, operation)
+    }
+
+    /// Draw an ordered multi-atlas batch in one pass and one queue submission.
+    /// Each bind index names an entry in textures. Supply slot zero even for
+    /// an all-solid frame. Pass clear=false to preserve the previous target.
+    ///
+    /// ```
+    /// use gpu.{Device, QuadBatch, Texture}
+    /// fn paint(device: &mut Device, target: &Texture, images: [Texture]) {
+    ///     let mut batch = QuadBatch.new()
+    ///     for i in 0..images.len() {
+    ///         batch.bind(i)
+    ///         batch.image(i as f32 * 16.0, 0.0, 16.0, 16.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    ///     }
+    ///     let _ = device.draw_batches(target, &batch, images, 0x18202bff)
+    /// }
+    /// ```
+    #[track_caller]
+    fn draw_batches(
+        &mut self,
+        target: &Texture,
+        batch: &QuadBatch,
+        textures: [Texture],
+        background: u32,
+        clear: bool = true,
+    ): Result<(), GpuError> {
+        if textures.is_empty() {
+            return Result.Err(invalid("Device.draw_batches", "expected at least one atlas"))
+        }
+        if batch.runs.is_empty() {
+            return self.paint(target, batch, &textures[0], background, clear, "Device.draw_batches")
+        }
+        // The native call consumes the table and vertex bytes synchronously.
+        // Retain capacity, never borrowed handles, across calls.
+        let status = unsafe {
+            for i in 0..textures.len() {
+                self.atlas_table.push(textures[i].handle.ptr)
+            }
+            ffi.cgp_draw_runs(
+                self.handle.ptr,
+                target.handle.ptr,
+                &self.atlas_table[0] as CPtr<CPtr<CVoid>>,
+                self.atlas_table.len(),
+                &batch.runs[0] as CPtr<CVoid>,
+                batch.runs.len(),
+                &batch.items[0] as CPtr<CVoid>,
+                batch.items.len(),
+                background,
+                if clear { 1 } else { 0 },
+            )
+        }
+        self.atlas_table.clear()
+        checked(status, "Device.draw_batches")
     }
 
     /// Clear then draw the entire batch in one GPU draw. Supply a 1x1 white image for a solid-only batch.
@@ -484,7 +591,7 @@ Device {
         (),
         GpuError,
     > {
-        self.paint(target, batch, atlas, background, true)
+        self.paint(target, batch, atlas, background, true, "Device.draw_batch")
     }
 
     /// Load the existing color attachment and draw on top, e.g. for damage repaint or a different atlas.
@@ -504,7 +611,7 @@ Device {
     /// ```
     #[track_caller]
     fn append_batch(&mut self, target: &Texture, batch: &QuadBatch, atlas: &Texture): Result<(), GpuError> {
-        self.paint(target, batch, atlas, 0, false)
+        self.paint(target, batch, atlas, 0, false, "Device.append_batch")
     }
 }
 
@@ -642,5 +749,58 @@ test "partial atlas transfer honors source stride, bounds and untouched pixels" 
         }
         device.update_rgba_region(&atlas, 0, 0, 1, 1, data[0..4])?
         assert_eq(device.read_rgba(&atlas)?[0], 255)?
+    }
+}
+
+test "texture switches preserve painter order without splitting solid fills" {
+    let mut batch = QuadBatch.new()
+    batch.bind(9)
+    batch.rect(0.0, 0.0, 5.0, 1.0, 0.0, 0x0000ffff)
+    assert_eq(batch.draw_count(), 1)?
+    batch.bind(1)
+    batch.image(1.0, 0.0, 4.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(1)
+    batch.image(1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(2)
+    batch.image(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(0)
+    batch.image(2.0, 0.0, 3.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(1)
+    batch.rect(3.0, 0.0, 2.0, 1.0, 0.0, 0xff00ffff)
+    batch.image(4.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    assert_eq(batch.len(), 6)?
+    assert_eq(batch.draw_count(), 3)?
+    assert_eq(batch.runs[0].start, 0)?
+    assert_eq(batch.runs[1].start, 3)?
+    assert_eq(batch.runs[2].start, 5)?
+    if let Result.Ok(mut device) = Device.open() {
+        let target = device.render_target(6, 1)?
+        let red: [u8; 4] = [255, 0, 0, 255]
+        let green: [u8; 4] = [0, 255, 0, 255]
+        let textures = [device.rgba_texture(1, 1, red[0..4])?, device.rgba_texture(1, 1, green[0..4])?]
+        assert(device.draw_batch(&target, &batch, &textures[0], 0).is_err())?
+        device.draw_batches(&target, &batch, textures[0..2], 0xffaa00ff)?
+        let pixels = device.read_rgba(&target)?
+        let expected: [u32; 6] = [0x0000ffff, 0x00ff00ff, 0xff0000ff, 0xff00ffff, 0x00ff00ff, 0xffaa00ff]
+        for i in 0..expected.len() {
+            for j in 0..4 {
+                let b = expected[i] >> ((3 - j) * 8) as u32
+                assert_eq(pixels[i * 4 + j as usize], (b & 255) as u8)?
+            }
+        }
+        // An invalid final run must not clear the target or submit a prefix.
+        batch.bind(usize.MAX)
+        batch.image(1.0, 0.0, 5.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+        assert(device.draw_batches(&target, &batch, textures[0..2], 0).is_err())?
+        assert_eq(device.read_rgba(&target)?, pixels)?
+        batch.clear()
+        assert_eq(batch.draw_count(), 0)?
+        batch.image(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+        device.draw_batches(&target, &batch, textures[0..2], 0, false)?
+        let appended = device.read_rgba(&target)?
+        assert_eq(appended[0], 255)?
+        assert_eq(appended[1], 0)?
+        assert_eq(appended[5], 255)?
+        assert_eq(appended[21], 170)?
     }
 }

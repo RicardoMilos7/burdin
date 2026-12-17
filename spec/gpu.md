@@ -114,8 +114,19 @@ premultiplied color with source-over blending. The render target is RGBA8.
 draw of six procedural vertices. `append_batch` loads existing attachment
 contents. Both require a straight-alpha image, even for an all-solid batch
 (a one-pixel white image suffices). The device reuses its pipeline, sampler,
-viewport uniform and growing instance buffer. The most recent atlas binding
-is cached; updating that texture does not invalidate the binding.
+viewport uniform and growing instance buffer. Each sampled atlas lazily owns
+one cached binding. Updating its pixels does not invalidate the binding;
+dropping the texture releases it.
+
+**GPU10a.** For multiple atlases, `QuadBatch.bind(index)` selects a slot for
+subsequent images; `clear()` restores slot zero. Repeated selections and
+solid fills do not force a new draw. Leading fills join the first sampled
+image; an all-solid frame uses slot zero. `draw_count()` counts nonempty
+runs. `Device.draw_batches` validates every referenced slot before any
+submission, then uploads one contiguous instance buffer and issues one
+draw per run, in order, within one render pass and one submission. If
+`clear` is false, load the target first. The single-texture methods reject
+images assigned to a nonzero slot.
 
 **GPU11.** Native presentation takes handles from the [window](window.md)
 package. Construction is unsafe because external host lifetimes cannot be

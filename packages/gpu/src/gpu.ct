@@ -408,6 +408,7 @@ Adapter {
             selection: self.selection,
             required: required,
             max_buffer_size: max_buffer_size,
+            atlas_table: List<CPtr<CVoid>>.new(),
         })
     }
 }
@@ -423,6 +424,8 @@ struct Device {
     priv selection: Selection,
     priv required: Features,
     priv max_buffer_size: u64,
+    // Empty between calls; reuse the scratch allocation across frames.
+    priv atlas_table: List<CPtr<CVoid>>,
 }
 
 Device {

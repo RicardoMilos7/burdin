@@ -51,6 +51,18 @@ extern "C" {
         background: u32,
         clear: i32,
     ): i32
+    priv fn cgp_draw_runs(
+        device: CPtr<CVoid>,
+        target: CPtr<CVoid>,
+        atlases: CPtr<CPtr<CVoid>>,
+        atlas_count: usize,
+        runs: CPtr<CVoid>,
+        run_count: usize,
+        instances: CPtr<CVoid>,
+        count: usize,
+        background: u32,
+        clear: i32,
+    ): i32
     priv fn cgp_surface(device: CPtr<CVoid>, platform: i32, display: u64, window: u64, width: u32, height: u32): CPtr<
         CVoid,
     >

@@ -49,6 +49,13 @@ RGBA8 atlas and use `batch.image` for tinted images or glyphs. A batch uses
 one instanced draw. `append_batch` preserves previous pixels. For a live
 window, present the target through a `Surface` instead of reading it back.
 
+For a frame mixing text, photos and icons, keep the atlas textures in a
+list. Call `batch.bind(slot)` before images to select their atlas. Submit
+once with `device.draw_batches(&target, &batch, textures.as_slice(), background)?`.
+The GPU switches bindings in painter's order without another upload or
+submission. Adjacent images from one atlas and intervening solid fills
+share a draw. Slots are checked before the target is cleared.
+
 ## Go lower level
 
 1. Create a shader with `device.shader(wgsl)`. Double WGSL braces in Carrot
