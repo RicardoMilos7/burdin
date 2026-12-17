@@ -101,6 +101,17 @@ on subsequent requested frames after 1, 2, 4, … seconds up to 60 seconds;
 `retry_gpu` requests an immediate attempt. It does not create an idle wakeup.
 GPU-only mode reports errors. Software-only mode never opens an adapter.
 
+A transient swapchain status is not a GPU error. A timeout defers the latest
+frame by 16, 32, 64, 128 and then 250 ms, even if the Elm program becomes idle.
+Suspended or occluded surfaces wait for exposure, restored focus or a geometry
+change. The runner does not count deferred frames as presented. A custom loop
+must bound its wait with `Presenter.next_delay_ms`, use
+`should_present(dirty)` even for a clean tree, and call `surface_changed` plus
+request a redraw on exposure or changed geometry. `present` returns the path
+attempted; `presented()` distinguishes success from a deferral. Native
+acquisition details are available from `surface_status()`; software and
+readback have no swapchain status.
+
 **RD8. Measurements.** `RendererStats` exposes elapsed time, recorded and drawn
 commands, damage in physical pixels, nonempty GPU draws (`batches`),
 render submissions (`submissions`) and bytes of application texture uploads. `damaged_area(scale)` converts to square logical units.

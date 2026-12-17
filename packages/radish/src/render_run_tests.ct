@@ -27,6 +27,7 @@ priv fn check_window(mode: RenderMode, path: Presentation) {
     let mut runner = Runner<Model, i32>.open(program, "Counter", mode).unwrap()
     assert(runner.step(0).unwrap())
     assert_eq(runner.presentation, Option.Some(path))
+    assert(runner.surface_status().is_none())
     assert_eq(runner.fallback_reason.is_some(), mode == RenderMode.Auto && path == Presentation.Software)
     assert_eq(runner.stats.frames, 1)
     assert_eq(runner.gpu_attempts(), if mode == RenderMode.Software { 0 } else { 1 })

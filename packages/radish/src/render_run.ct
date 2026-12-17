@@ -4,7 +4,7 @@
 priv use std.mem
 priv use std.time.Instant
 
-priv use gpu.{Backend, Device, Surface, Texture}
+priv use gpu.{Backend, Device, FrameStatus, Surface, Texture}
 priv use window.WindowError
 
 priv use app.{App, Program}
@@ -45,6 +45,48 @@ enum Presentation : Copy, Clone, Eq, Debug {
     Software,
 }
 
+// Recoverable acquisition statuses do not indicate device loss. A timeout keeps the latest
+// tree eligible for a deferred presentation even if the Elm program has no more messages.
+// Occluded/suspended windows wait for a real exposure or change in surface geometry.
+priv struct SurfacePacing {
+    status: Option<FrameStatus>,
+    shown: bool,
+    retry_at: Option<u64>,
+    delay_ms: u64,
+}
+
+SurfacePacing {
+    priv fn new(): SurfacePacing {
+        SurfacePacing { status: Option.None, shown: false, retry_at: Option.None, delay_ms: 16 }
+    }
+
+    priv fn observe(&mut self, status: Option<FrameStatus>, now: u64) {
+        self.status = status
+        self.shown = status.is_none() || status == Option.Some(FrameStatus.Presented)
+        if status == Option.Some(FrameStatus.TimedOut) {
+            self.retry_at = Option.Some(now.saturating_add(self.delay_ms))
+            self.delay_ms = (self.delay_ms * 2).min(250)
+        } else {
+            self.retry_at = Option.None
+            self.delay_ms = 16
+        }
+    }
+
+    priv fn ready(&self, dirty: bool, now: u64): bool {
+        if let Option.Some(at) = self.retry_at {
+            return now >= at
+        }
+        dirty && self.status != Option.Some(FrameStatus.Suspended) && self.status != Option.Some(FrameStatus.Occluded)
+    }
+
+    priv fn wait(&self, idle: u64, now: u64): u64 {
+        if let Option.Some(at) = self.retry_at {
+            return idle.min(at.saturating_sub(now))
+        }
+        idle
+    }
+}
+
 priv struct DeviceWindow {
     surface: Option<Surface>,
     target: Texture,
@@ -76,7 +118,7 @@ DeviceWindow {
     }
 
     priv fn draw<M>(&mut self, host: &Desktop, m: DesktopMetrics, renderer: &mut Renderer, tree: &Tree<M>): Result<
-        Presentation,
+        (Presentation, Option<FrameStatus>),
     > {
         let w = m.width as u32
         let h = m.height as u32
@@ -89,13 +131,13 @@ DeviceWindow {
             if resize {
                 surface.resize(&mut self.device, w, h)?
             }
-            surface.present(&mut self.device, &self.target)?
+            let status = surface.try_present(&mut self.device, &self.target)?
             self.surface = Option.Some(surface)
-            return Result.Ok(Presentation.GpuSurface)
+            return Result.Ok((Presentation.GpuSurface, Option.Some(status)))
         }
         let bytes = self.device.read_rgba(&self.target)?
         host.present(m.width, m.height, bytes.as_slice())?
-        Result.Ok(Presentation.GpuReadback)
+        Result.Ok((Presentation.GpuReadback, Option.None))
     }
 }
 
@@ -115,6 +157,7 @@ struct Presenter {
     priv mode: RenderMode,
     priv started: Instant,
     priv next_attempt_ms: u64,
+    priv pacing: SurfacePacing,
     priv delay_ms: u64,
     gpu_attempts: usize,
     fallback_reason: Option<String>,
@@ -136,6 +179,7 @@ Presenter {
             mode,
             started: Instant.now(),
             next_attempt_ms: 0,
+            pacing: SurfacePacing.new(),
             delay_ms: 1000,
             gpu_attempts: 0,
             fallback_reason: Option.None,
@@ -151,13 +195,42 @@ Presenter {
     /// An explicitly software-only presenter never touches the GPU.
     fn retry_gpu(&mut self) {
         self.next_attempt_ms = 0
+        self.surface_changed()
     }
 
-    /// Paint and present one nonempty frame. The tree and host metrics must refer to the same viewport.
+    /// Re-arm a deferred or hidden surface when exposed, moved, focused or resized.
+    fn surface_changed(&mut self) {
+        self.pacing = SurfacePacing.new()
+    }
+
+    /// Bound a host wait by the next surface timeout retry, if any.
+    fn next_delay_ms(&self, idle: u64): u64 {
+        self.pacing.wait(idle, self.started.elapsed().as_millis())
+    }
+
+    /// True if a new or previously deferred frame should be submitted now.
+    fn should_present(&self, dirty: bool): bool {
+        self.pacing.ready(dirty, self.started.elapsed().as_millis())
+    }
+
+    /// Did the most recent attempt reach a presentable window rather than being deferred?
+    fn presented(&self): bool {
+        self.pacing.shown
+    }
+
+    /// Direct surface acquisition status. Software and readback do not acquire a swapchain.
+    fn surface_status(&self): Option<FrameStatus> {
+        self.pacing.status
+    }
+
+    /// Attempt one nonempty frame. The resulting path identifies the backend; check
+    /// presented() before counting successful frames. The tree and metrics must agree.
     fn present<M>(&mut self, m: DesktopMetrics, renderer: &mut Renderer, tree: &Tree<M>): Result<Presentation> {
         if m.width <= 0 || m.height <= 0 {
+            self.surface_changed()
             return Result.Err(WindowError.BackendError("Cannot present an empty window".to_string()))
         }
+        self.pacing.shown = false
         let now = self.started.elapsed().as_millis()
         if self.mode != RenderMode.Software && now >= self.next_attempt_ms {
             match self.try_gpu(m, renderer, tree) {
@@ -168,6 +241,7 @@ Presenter {
                     return Result.Ok(path)
                 }
                 Result.Err(reason) => {
+                    self.surface_changed()
                     renderer.release_gpu()
                     self.device = Option.None
                     // SAFETY: both a failed attempt and any cached surface have been dropped.
@@ -183,6 +257,7 @@ Presenter {
         }
         renderer.paint(tree, m.width, m.height, m.scale)
         self.host.present(m.width, m.height, renderer.bytes())?
+        self.pacing.observe(Option.None, self.started.elapsed().as_millis())
         Result.Ok(Presentation.Software)
     }
 
@@ -194,9 +269,10 @@ Presenter {
                 DeviceWindow.open(&self.host, m)?
             }
         }
-        let shown = device.draw(&self.host, m, renderer, tree)?
+        let (path, status) = device.draw(&self.host, m, renderer, tree)?
         self.device = Option.Some(device)
-        Result.Ok(shown)
+        self.pacing.observe(status, self.started.elapsed().as_millis())
+        Result.Ok(path)
     }
 }
 
@@ -272,6 +348,11 @@ where
         self.program.tree.dirty = true
     }
 
+    /// The latest direct-surface result, including a deferral which is not a GPU failure.
+    fn surface_status(&self): Option<FrameStatus> {
+        self.output.surface_status()
+    }
+
     /// Number of attempts to open a GPU device during this window's lifetime.
     fn gpu_attempts(&self): usize {
         self.output.gpu_attempts
@@ -295,8 +376,12 @@ where
     fn handle(&mut self, action: DesktopAction): Result<()> {
         match action {
             DesktopAction.Close | DesktopAction.Quit => { self.closed = true }
-            DesktopAction.Redraw => { self.program.tree.dirty = true }
+            DesktopAction.Redraw => {
+                self.output.surface_changed()
+                self.program.tree.dirty = true
+            }
             DesktopAction.Resize | DesktopAction.Moved => {
+                self.output.surface_changed()
                 let m = self.output.host.metrics()?
                 self.metrics = m
                 self.program.tree.set_scale(m.scale)
@@ -311,6 +396,10 @@ where
                 }
             }
             DesktopAction.Focused(focused) => {
+                if focused && self.output.surface_status().is_some() && !self.output.presented() {
+                    self.output.surface_changed()
+                    self.program.tree.dirty = true
+                }
                 if !focused {
                     let _ = self.program.dispatch(Input.Blur)
                 }
@@ -363,7 +452,7 @@ where
         if self.closed {
             return Result.Ok(false)
         }
-        let delay = self.program.next_delay_ms(max_wait_ms.min(1000))
+        let delay = self.output.next_delay_ms(self.program.next_delay_ms(max_wait_ms.min(1000)))
         let mut wait = delay as i32
         let mut count: usize = 0
         while count < 128 {
@@ -389,12 +478,15 @@ where
         }
         let start = Instant.now()
         let rebuild = self.program.view_dirty || self.program.frames == 0
-        if self.program.frame() {
-            let m = self.metrics
+        let changed = self.program.frame()
+        let m = self.metrics
+        if changed {
             let _ = update_accessibility(&self.output.host, &self.program.tree, m.scale)
             self.output.host.edit(self.program.tree.ime_rect())?
-            if m.width > 0 && m.height > 0 {
-                let path = self.draw()?
+        }
+        if m.width > 0 && m.height > 0 && self.output.should_present(changed) {
+            let path = self.draw()?
+            if self.output.presented() {
                 self.presentation = Option.Some(path)
                 self.stats.record(FrameSample {
                     elapsed: start.elapsed(),
@@ -437,4 +529,44 @@ fn run<A: App<M>, M: Clone>(
     let program = Program<A, M>.new(model, width as f64, height as f64)
     let mut runner = Runner<A, M>.open(program, title, mode)?
     runner.run()
+}
+
+test "surface timeouts defer without losing a clean frame or spinning on repeated dirty events" {
+    let mut pacing = SurfacePacing.new()
+    assert(!pacing.ready(false, 0))?
+    assert(pacing.ready(true, 0))?
+    pacing.observe(Option.Some(FrameStatus.TimedOut), 100)
+    assert(!pacing.shown)?
+    assert_eq(pacing.wait(250, 100), 16)?
+    assert_eq(pacing.wait(3, 101), 3)?
+    assert(!pacing.ready(true, 115))?
+    assert(pacing.ready(false, 116))?
+    pacing.observe(Option.Some(FrameStatus.TimedOut), 116)
+    assert_eq(pacing.wait(1000, 116), 32)?
+    for _ in 0..10 {
+        pacing.observe(Option.Some(FrameStatus.TimedOut), 200)
+    }
+    assert_eq(pacing.wait(1000, 200), 250)?
+    pacing.observe(Option.Some(FrameStatus.Presented), 450)
+    assert(pacing.shown)?
+    assert(!pacing.ready(false, 451))?
+    assert_eq(pacing.wait(1000, 451), 1000)?
+    pacing.observe(Option.Some(FrameStatus.TimedOut), 500)
+    assert_eq(pacing.wait(1000, 500), 16)?
+}
+
+test "hidden surfaces wait for exposure while software and GPU readback count successful frames" {
+    for status in [FrameStatus.Suspended, FrameStatus.Occluded] {
+        let mut pacing = SurfacePacing.new()
+        pacing.observe(Option.Some(FrameStatus.TimedOut), 10)
+        pacing.observe(Option.Some(status), 30)
+        assert(!pacing.shown)?
+        assert(!pacing.ready(true, 300))?
+        assert(!pacing.ready(false, 300))?
+        assert_eq(pacing.wait(2000, 300), 2000)?
+        pacing = SurfacePacing.new()
+        assert(pacing.ready(true, 301))?
+        pacing.observe(Option.None, 302)
+        assert(pacing.shown)?
+    }
 }
