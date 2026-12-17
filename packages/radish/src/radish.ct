@@ -2,6 +2,7 @@
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
 use app.{App, Derived, Effect, Poll, Program, Source, Subscription, Timer}
 use calendar.{CalendarDay, DateChange, DateEvent, DatePicker, DatePickerError}
+use close_guard.{CloseEvent, CloseGuard, ClosePhase, CloseTicket}
 use data_combo.Choice as ComboChoice
 use data_combo.{ComboBox, ComboEvent}
 use data_list.{RowWindow, VirtualList}

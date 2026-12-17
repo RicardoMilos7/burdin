@@ -1,0 +1,77 @@
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+
+test "close guard never starts a second save or accepts an old retry" {
+    let mut guard = CloseGuard.new(true)
+    let _ = guard.update(CloseEvent.request(8, 1))
+    let ticket = guard.ticket().unwrap()
+    assert_eq(ticket.key, 8)?
+    let _ = guard.update(CloseEvent.request(8, 2))
+    assert_eq(guard.ticket().unwrap(), ticket)?
+    assert_eq(guard.update(CloseEvent.Save(ticket)), Option.Some(ticket))?
+    assert(guard.update(CloseEvent.Save(ticket)).is_none())?
+    let _ = guard.update(CloseEvent.request(8, 3))
+    let _ = guard.update(CloseEvent.Discard(ticket))
+    assert_eq(guard.phase(), ClosePhase.Saving)?
+    let _ = guard.update(CloseEvent.Failed(ticket))
+    assert_eq(guard.phase(), ClosePhase.Failed)?
+    assert(guard.dirty())?
+    let retry = guard.ticket().unwrap()
+    assert(retry != ticket)?
+    assert(guard.update(CloseEvent.Save(ticket)).is_none())?
+    assert_eq(guard.update(CloseEvent.Save(retry)), Option.Some(retry))?
+    let _ = guard.update(CloseEvent.Saved(ticket))
+    assert_eq(guard.phase(), ClosePhase.Saving)?
+    let _ = guard.update(CloseEvent.Saved(retry))
+    assert_eq(guard.phase(), ClosePhase.Accepted)?
+    assert(!guard.dirty())?
+    assert(guard.ticket().is_none())?
+}
+
+test "close guard separates windows and cancelled generations" {
+    let mut a = CloseGuard.new(true)
+    let mut b = CloseGuard.new(true)
+    let _ = a.update(CloseEvent.request(1, 1))
+    let _ = b.update(CloseEvent.request(2, 1))
+    let first = a.ticket().unwrap()
+    let other = b.ticket().unwrap()
+    assert_eq(a.update(CloseEvent.Save(first)), Option.Some(first))?
+    let _ = a.update(CloseEvent.Saved(other))
+    let _ = a.update(CloseEvent.Destroyed(2))
+    assert_eq(a.phase(), ClosePhase.Saving)?
+    let _ = a.update(CloseEvent.Cancel(first))
+    let _ = a.update(CloseEvent.request(1, 1))
+    assert_eq(a.phase(), ClosePhase.Idle)?
+    let _ = a.update(CloseEvent.request(1, 2))
+    let _ = a.update(CloseEvent.Saved(first))
+    let _ = a.update(CloseEvent.Discard(first))
+    assert_eq(a.phase(), ClosePhase.Prompt)?
+    assert(a.dirty())?
+    let _ = b.update(CloseEvent.Discard(other))
+    assert_eq(b.phase(), ClosePhase.Accepted)?
+    let second = a.ticket().unwrap()
+    let _ = a.update(CloseEvent.Cancel(second))
+    assert_eq(a.phase(), ClosePhase.Idle)?
+}
+
+test "close guard preserves edits after snapshot and treats destruction as terminal" {
+    let mut guard = CloseGuard.new()
+    let _ = guard.update(CloseEvent.request(1, 1))
+    assert_eq(guard.phase(), ClosePhase.Accepted)?
+    guard.set_dirty()
+    assert_eq(guard.phase(), ClosePhase.Idle)?
+    let _ = guard.update(CloseEvent.request(1, 2))
+    let ticket = guard.ticket().unwrap()
+    let _ = guard.update(CloseEvent.Save(ticket))
+    guard.set_dirty()
+    let _ = guard.update(CloseEvent.Saved(ticket))
+    assert_eq(guard.phase(), ClosePhase.Prompt)?
+    assert(guard.dirty())?
+    let retry = guard.ticket().unwrap()
+    let _ = guard.update(CloseEvent.Save(retry))
+    let _ = guard.update(CloseEvent.Destroyed(1))
+    let _ = guard.update(CloseEvent.Saved(retry))
+    let _ = guard.update(CloseEvent.request(1, 3))
+    assert_eq(guard.phase(), ClosePhase.Destroyed)?
+    assert(guard.dirty())?
+    assert(guard.ticket().is_none())?
+}
