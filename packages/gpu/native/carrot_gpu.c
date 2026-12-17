@@ -1257,11 +1257,14 @@ static int blit_to_view(Object *dst, WGPUTextureView view) {
     return finish_submit(ctx, encoder);
 }
 
+// Do not treat temporary failure to acquire a frame as device loss.
+// Keep these nonzero results in sync with Surface.try_present.
+enum { CGP_FRAME_PRESENTED = 1, CGP_FRAME_SUSPENDED = 2, CGP_FRAME_OCCLUDED = 3, CGP_FRAME_TIMED_OUT = 4 };
 int32_t cgp_present(void *surface, void *device, void *target) {
     Object *dst = surface, *src = target;
     Context *ctx = ((Object *)device)->ctx;
     if (!same_device(ctx, dst) || !same_device(ctx, src) || !healthy(ctx)) return 0;
-    if (!dst->width || !dst->height) return 1; // suspended while minimized
+    if (!dst->width || !dst->height) return CGP_FRAME_SUSPENDED;
     if (dst->width != src->width || dst->height != src->height || src->flags > 2 || src->flags == 1) {
         fail("present requires a color render target of the same physical size as the surface");
         return 0;
@@ -1272,26 +1275,31 @@ int32_t cgp_present(void *surface, void *device, void *target) {
     if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Outdated ||
         frame.status == WGPUSurfaceGetCurrentTextureStatus_Lost) {
         if (frame.texture) p.TextureRelease(frame.texture);
-        if (!configure(dst, dst->width, dst->height) || !bind_source(dst, src)) return 0;
+        if (!healthy(ctx) || !configure(dst, dst->width, dst->height) || !bind_source(dst, src)) return 0;
         frame = WGPU_SURFACE_TEXTURE_INIT;
         p.SurfaceGetCurrentTexture(dst->raw, &frame);
     }
     if ((frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
          frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !frame.texture) {
         if (frame.texture) p.TextureRelease(frame.texture);
-        fail(frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout ? "surface frame timed out" :
-             "surface frame unavailable; resize or recreate the window surface");
+        if (!healthy(ctx)) return 0;
+        if ((uint32_t)frame.status == WGPUSurfaceGetCurrentTextureStatus_Occluded) return CGP_FRAME_OCCLUDED;
+        if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout) return CGP_FRAME_TIMED_OUT;
+        fail("surface frame unavailable; resize or recreate the window surface");
         return 0;
     }
+    if (!healthy(ctx)) { p.TextureRelease(frame.texture); return 0; }
     WGPUTextureView view = p.TextureCreateView(frame.texture, NULL);
-    int ok = blit_to_view(dst, view);
-    p.TextureViewRelease(view);
+    int ok = healthy(ctx);
+    if (ok && !view) { fail("surface texture has no renderable view"); ok = 0; }
+    if (ok) ok = blit_to_view(dst, view);
+    if (view) p.TextureViewRelease(view);
     if (ok && p.SurfacePresent(dst->raw) != WGPUStatus_Success) {
         fail("presentation failed; resize or recreate the window surface");
         ok = 0;
     }
     p.TextureRelease(frame.texture);
-    return ok;
+    return ok && healthy(ctx) ? CGP_FRAME_PRESENTED : 0;
 }
 
 // Buffer and command primitives. wgpu-native treats queue submission of

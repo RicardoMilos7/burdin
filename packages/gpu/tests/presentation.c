@@ -25,6 +25,37 @@ static Object *take(Job *job) {
     return value;
 }
 
+// Only replace acquisition. Other work, including bind group creation
+// and real attachment rendering, still goes through the selected backend.
+static WGPUSurfaceGetCurrentTextureStatus next_status;
+static unsigned acquisitions;
+static void inject_status(WGPUSurface surface, WGPUSurfaceTexture *frame) {
+    (void)surface;
+    frame->status = next_status;
+    frame->texture = NULL;
+    ++acquisitions;
+}
+
+static void check_skipped_frames(Object *device, Object *image, Object *out) {
+    WGPUProcSurfaceGetCurrentTexture acquire = p.SurfaceGetCurrentTexture;
+    p.SurfaceGetCurrentTexture = inject_status;
+    acquisitions = 0;
+    uint32_t width = out->width;
+    out->width = 0;
+    assert(cgp_present(out, device, image) == CGP_FRAME_SUSPENDED);
+    out->width = width;
+    assert(!acquisitions);
+    next_status = (WGPUSurfaceGetCurrentTextureStatus)WGPUSurfaceGetCurrentTextureStatus_Occluded;
+    assert(cgp_present(out, device, image) == CGP_FRAME_OCCLUDED);
+    next_status = WGPUSurfaceGetCurrentTextureStatus_Timeout;
+    assert(cgp_present(out, device, image) == CGP_FRAME_TIMED_OUT);
+    next_status = WGPUSurfaceGetCurrentTextureStatus_Error;
+    assert(!cgp_present(out, device, image));
+    assert(strstr(cgp_error(), "surface frame unavailable"));
+    assert(acquisitions == 3);
+    p.SurfaceGetCurrentTexture = acquire;
+}
+
 static void check_blit(Object *device, WGPUTextureFormat format, int srgb) {
     Context *ctx = device->ctx;
     Object *image = cgp_texture(device, 3, 2, 0);
@@ -46,6 +77,7 @@ static void check_blit(Object *device, WGPUTextureFormat format, int srgb) {
     if (!out->blit) fprintf(stderr, "%s\n", cgp_error());
     assert(out->blit);
     assert(bind_source(out, image));
+    check_skipped_frames(device, image, out);
     assert(blit_to_view(out, out->view));
     Object *staging = cgp_download(device, out);
     assert(staging);

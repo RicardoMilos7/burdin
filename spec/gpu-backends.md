@@ -105,8 +105,9 @@ python3 tests/check_gpu_backends.py
 
 The latter checks generated bindings on the canonical target, missing-runtime
 diagnostics, the same backend matrix, and BGRA/sRGB blits using real offscreen
-attachments. It also injects the device-lost callback to check sticky error
-handling without deliberately resetting hardware. Test ordinary and forced
+attachments. It also injects timeout and occlusion statuses and the
+device-lost callback to check recovery without deliberately resetting
+hardware. Test ordinary and forced
 software selection separately. On Linux CI require the Vulkan software path
 with `--require-backend Vulkan --require-software` and Mesa's lavapipe ICD.
 On Windows use a compatible Direct3D/WARP adapter; on macOS use the available

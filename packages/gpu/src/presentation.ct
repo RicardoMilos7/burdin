@@ -2,7 +2,21 @@ use window.RawWindowHandle
 
 use drawing.Texture
 use ffi
-use gpu.{Device, GpuError, Handle, checked, handle, invalid}
+use gpu.{Device, GpuError, Handle, checked, failed, handle, invalid}
+
+/// Result of attempting to acquire and present a frame. Suspended and
+/// occluded windows can wait for exposure; a timeout can retry later.
+///
+/// ```
+/// use gpu.FrameStatus
+/// assert(FrameStatus.Occluded != FrameStatus.TimedOut)
+/// ```
+enum FrameStatus : Copy, Clone, Eq, Debug {
+    Presented,
+    Suspended,
+    Occluded,
+    TimedOut,
+}
 
 /// A presentation destination. The native host must outlive the surface.
 /// Render to a texture first; presentation never reads it back to the CPU.
@@ -104,7 +118,29 @@ Surface {
         checked(unsafe { ffi.cgp_resize(self.handle.ptr, device.handle.ptr, width, height) }, "Surface.resize")
     }
 
-    /// Present a matching-size target, retrying an outdated swapchain once.
+    /// Attempt a presentation without retrying a timeout. Returns the frame
+    /// status so an event loop can avoid spinning while a window is covered.
+    /// An outdated or lost swapchain is reconfigured once before returning.
+    ///
+    /// ```
+    /// use gpu.{Device, Surface, Texture}
+    /// fn show(s: &mut Surface, d: &mut Device, t: &Texture) {
+    ///     let _ = s.try_present(d, t)
+    /// }
+    /// ```
+    #[track_caller]
+    fn try_present(&mut self, device: &mut Device, target: &Texture): Result<FrameStatus, GpuError> {
+        match unsafe { ffi.cgp_present(self.handle.ptr, device.handle.ptr, target.handle.ptr) } {
+            1 => Result.Ok(FrameStatus.Presented),
+            2 => Result.Ok(FrameStatus.Suspended),
+            3 => Result.Ok(FrameStatus.Occluded),
+            4 => Result.Ok(FrameStatus.TimedOut),
+            _ => Result.Err(failed("Surface.present")),
+        }
+    }
+
+    /// Present a matching-size target. Skip suspended and occluded windows.
+    /// Retry a timed-out acquisition once, then return an error.
     ///
     /// ```
     /// use gpu.{Device, Surface, Texture}
@@ -114,7 +150,11 @@ Surface {
     /// ```
     #[track_caller]
     fn present(&mut self, device: &mut Device, target: &Texture): Result<(), GpuError> {
-        checked(unsafe { ffi.cgp_present(self.handle.ptr, device.handle.ptr, target.handle.ptr) }, "Surface.present")
+        if self.try_present(&mut *device, target)? == FrameStatus.TimedOut
+            && self.try_present(&mut *device, target)? == FrameStatus.TimedOut {
+            return Result.Err(invalid("Surface.present", "surface frame timed out twice"))
+        }
+        Result.Ok(())
     }
 
     /// Borrow the native surface without retaining it. Never release it manually.

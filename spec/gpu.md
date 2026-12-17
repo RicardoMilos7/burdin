@@ -142,8 +142,11 @@ derived from numeric handles. See GB6. Rendering remains offscreen until
 `Surface.present` draws a matching-size target onto the acquired frame. This
 does not transfer pixels to the CPU. Resize uses physical pixels, not logical
 units. A zero width or height suspends presentation. An outdated or lost
-swapchain is reconfigured once before returning an error. A lost *device*
-requires recreation and new resources.
+swapchain is reconfigured once before returning an error. `try_present`
+distinguishes presented, suspended, occluded and timed-out frames without
+tearing down the device. Wait for exposure after occlusion. `present` treats
+suspension and occlusion as a skipped frame and retries a timeout once.
+A lost *device* requires recreation and new resources.
 
 ## Verification
 
