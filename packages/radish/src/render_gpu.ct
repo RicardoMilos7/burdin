@@ -1,7 +1,7 @@
-priv use std.mem
 //! Upload only changed image slots. Preserve painter order across texture switches in one
 //! render pass and one submission; solid fills can join a neighboring textured run.
 
+priv use std.mem
 priv use std.time.Instant
 
 priv use gpu.{Device, GpuError, QuadBatch, Texture}

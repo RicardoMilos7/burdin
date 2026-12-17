@@ -1,7 +1,7 @@
-priv use std.mem
 //! Straight RGBA8 software compositor. Texture samples use pixel centers and nearest filtering,
 //! matching the GPU quad shader. The previous frame survives so small changes need not repaint it.
 
+priv use std.mem
 priv use std.time.{Duration, Instant}
 
 priv use graphics.{BlendMode, ColorType, Image, Rgba, blend}
