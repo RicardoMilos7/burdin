@@ -161,6 +161,14 @@ Shift+Command+Z use the same path in headless and desktop operation. Hosts impor
 clipboard contents into `tree.clipboard` before paste, and export only when
 `tree.clipboard_changed` has been set by a successful cut or copy.
 
+`Runner` and attached `WindowSet` panes read fresh clipboard text on explicit
+Ctrl/Command+V in a live, enabled, in-scope, writable editor, even if scrolling
+has hidden its caret. Paste does not move the scroll position. During preedit,
+the input method owns the key and the host does not read clipboard text. A
+read error skips only that paste instead of inserting an older value or
+ending the event loop. Headless tests can still supply `tree.clipboard`
+directly. See `desktop_paste_tests.ct`.
+
 `Input.Preedit` changes the inline composition and candidate anchor without
 sending a model message. `Input.Text` commits. `Tree.ime_rect()` returns the
 clipped logical caret for the focused editable widget. `editor.viewport(area,

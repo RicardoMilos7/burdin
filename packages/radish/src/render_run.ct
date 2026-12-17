@@ -9,7 +9,7 @@ priv use window.WindowError
 
 priv use app.{App, Program}
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
-priv use events.{Input, Key}
+priv use events.Input
 priv use inspect_stats.{FrameSample, FrameStats}
 priv use platform.{Desktop, DesktopMetrics, NativeSurface}
 priv use platform_access.access_action
@@ -497,13 +497,8 @@ where
                 if self.renderer.inspect_input(&mut self.program.tree, &input) {
                     return Result.Ok(())
                 }
-                // Read the OS clipboard only for an intentional paste in an editable control.
-                if let Input.KeyDown(Key.Letter(ch), mods) = input {
-                    if (mods.ctrl || mods.meta)
-                        && ch.to_ascii_lowercase() == 'v'
-                        && self.program.tree.ime_rect().is_some() {
-                        self.program.tree.clipboard = clipboard_text(&self.output.host)?
-                    }
+                if !self.program.tree.prepare_paste(&input, &self.output.host, clipboard_text) {
+                    return Result.Ok(())
                 }
                 let _ = self.program.dispatch(input)
                 if self.program.tree.clipboard_changed {

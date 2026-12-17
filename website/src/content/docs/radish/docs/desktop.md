@@ -112,6 +112,20 @@ hardware acceleration or that a frame reached a real display.
 - Open a native window and test scaling, text entry, and accessibility
   separately from [headless tests](../testing/).
 
+## Paste into a focused editor
+
+Scroll a text field out of view without moving keyboard focus. Ctrl+V or
+Command+V still pastes the current clipboard text into that field. The page
+stays where you scrolled. A missing `ime_rect()` can mean the caret is
+off screen even though the field still has focus.
+
+`Runner` and attached `WindowSet` panes skip clipboard reads during IME
+composition and for read-only, disabled or covered controls. If the clipboard
+is unavailable, Radish skips that paste and keeps the window responsive.
+In a headless test, set `tree.clipboard` to a synthetic value before
+dispatching the shortcut. This checks editing without reading the system
+clipboard.
+
 ## Open and save by file type
 
 Show the formats your app accepts in the native file picker. Call this

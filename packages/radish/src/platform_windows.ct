@@ -7,7 +7,7 @@ priv use window.{WindowError, WindowId}
 
 priv use app.{Effect, EffectQueue}
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
-priv use events.{Input, Key}
+priv use events.Input
 priv use platform.{Desktop, DesktopMetrics, WindowState}
 priv use platform_access.{AccessAction, access_action}
 priv use platform_bridge.update_accessibility
@@ -93,11 +93,9 @@ Pane<M> where M: Clone {
     }
 
     priv fn route(&mut self, input: Input): Result<Option<M>> {
-        if let Input.KeyDown(Key.Letter(ch), mods) = input {
-            if (mods.ctrl || mods.meta) && ch.to_ascii_lowercase() == 'v' && self.tree.ime_rect().is_some() {
-                if let Option.Some(output) = self.output.first() {
-                    self.tree.clipboard = clipboard_text(output.desktop())?
-                }
+        if let Option.Some(output) = self.output.first() {
+            if !self.tree.prepare_paste(&input, output.desktop(), clipboard_text) {
+                return Result.Ok(Option.None)
             }
         }
         let direct = self.tree.dispatch(input)
