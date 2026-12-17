@@ -17,6 +17,15 @@ framework is finished.
 | Accessibility | Radish's semantic tree, action routing and the AccessKit bridge have automated checks. Real screen-reader sessions on each target remain a separate release requirement. |
 | Text | Unicode break, normalization, bidi and collation vectors; native outline shaping when the supported provider is present. A synthetic COLR v0/CPAL fixture also verifies native color glyphs in software Vulkan and GL on Linux. The deterministic fallback does not provide full color emoji; this check does not cover every color font format or native platform. |
 
+## Match the checks to the app you are shipping
+
+| Workflow | Try this first | Before shipping |
+| --- | --- | --- |
+| Editable forms and settings | Use the [forms examples](../forms/) to exercise validation, keyboard input, civil dates, and advanced sections without a window. | Try your actual IME, clipboard, platform accessibility tools and scaled displays. |
+| Large lists and tables | The [data guide](../data/) covers virtual rows, selection and keyboard reorder. | Measure sustained scroll performance and memory on your real data and the slowest target you support. |
+| App and backend | [Harvest Sync](../full-stack/) uses a typed Radish effect, a real HTTP request and SQLite. Its local check verifies persistence across a restart. | Deploy and test your own authentication, access controls and service configuration. The example is local-only. |
+| Installation and distribution | [Stage the native executable and its assets](../desktop/#stage-an-app-with-its-assets), then test it without your build environment. | Test the bundle on each target. Staging does not sign, notarize, create an installer or set up automatic updates. |
+
 ## If you try Radish
 
 - Start with the headless counter or form. A debugger or built-in desktop
