@@ -102,6 +102,34 @@ a drop-in port. Keep that screen in its existing host until there's a tested
 replacement. The [desktop guide](../desktop/) covers offline bundle staging;
 signing, installers and automatic updates are separate work.
 
+## Port iced tasks and subscriptions
+
+An [iced update can return a task](https://docs.iced.rs/iced/#concurrent-tasks).
+In Radish, put that message handling in `App.update_effect`. Replace a
+one-shot fetch with `Effect.perform` and return a typed success or failure
+message from the worker. Use `Effect.none` in the branch that receives
+the result and updates the model. For reloads where the latest answer
+should win, use a stable key with `Effect.latest`. A dropped reply does
+not mean the underlying worker stopped.
+
+An [iced subscription](https://docs.iced.rs/iced/struct.Subscription.html)
+is active while the application keeps requesting it. Radish effects express
+the start and stop operations instead. For a periodic refresh, return
+`Effect.every("refresh", 5000, Msg.Tick)` when the model enables it, and
+`Effect.cancel_timer("refresh")` when it disables it. Don't return the
+same timer after each tick: replacing the key starts its timing over.
+`Effect.request` accepts one reply, so don't use it as a drop-in stream.
+For a continuing channel, a custom host can use `Program.subscribe` and
+own that subscription's lifetime.
+
+Try the multi-window example if you need the same timer key in two
+independent panes, or the [Market search example](../#return-work-from-an-update)
+if you need to ignore outdated fetch responses.
+
+```shell
+carrot test packages/radish/examples/multiple_windows.ct
+```
+
 ## Port a native component
 
 - **GPUI:** If a view is a [rendered entity](https://docs.rs/gpui/latest/gpui/),
