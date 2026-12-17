@@ -1,0 +1,156 @@
+priv use unicode
+
+//! Single-line shaping and grayscale glyph masks. Raster origins use a y-down baseline.
+
+priv use bitmap.{mono_bitmap, mono_glyph}
+
+/// A positioned glyph. The id belongs to the originating font, not to Unicode.
+///
+/// ```
+/// use fonts.Font
+/// let run = Font.fallback(16.0).shape("Hi")
+/// assert_eq(run.glyphs[1].cluster, 1)
+/// ```
+struct Glyph : Copy, Clone, Debug {
+    /// Opaque id for `Font.rasterize`.
+    id: u32,
+    /// Start byte of the source cluster, in the original UTF-8 string.
+    cluster: usize,
+    /// Horizontal origin relative to the start of the baseline.
+    x: f64,
+    /// Vertical origin relative to the baseline; positive is down.
+    y: f64,
+    /// Horizontal pen advance, in pixels.
+    advance: f64,
+}
+
+/// A single shaped line. Positions already include glyph offsets and kerning.
+///
+/// ```
+/// use fonts.Font
+/// let run = Font.fallback(16.0).shape("abc")
+/// assert_eq(run.width, 30.0)
+/// ```
+struct GlyphRun {
+    /// Positioned glyphs in drawing order.
+    glyphs: List<Glyph>,
+    /// Advance across the complete run.
+    width: f64,
+    /// Positive distance above the baseline.
+    ascent: f64,
+    /// Positive distance below the baseline.
+    descent: f64,
+}
+
+/// A tightly packed, row-major coverage mask. Draw its top left at origin + (left, -top).
+///
+/// ```
+/// use fonts.Font
+/// let font = Font.fallback(24.0)
+/// let run = font.shape("A")
+/// let mask = font.rasterize(run.glyphs[0].id)
+/// assert_eq(mask.coverage.len(), mask.width * mask.height)
+/// ```
+struct Bitmap {
+    /// Number of columns.
+    width: usize,
+    /// Number of rows.
+    height: usize,
+    /// Horizontal bearing, positive to the right.
+    left: i32,
+    /// Vertical bearing, positive above the baseline.
+    top: i32,
+    /// Alpha coverage from 0 to 255. No stride padding or baked foreground color.
+    coverage: List<u8>,
+}
+
+/// A face at a fixed pixel size. Keep it alive while shaping and rasterizing its glyphs.
+///
+/// ```
+/// use fonts.Font
+/// let font = Font.fallback(16.0)
+/// assert_eq(font.measure("Hello"), 50.0)
+/// ```
+struct Font {
+    priv size: f64,
+}
+
+priv fn checked_size(size: f64): f64 {
+    if size >= 1.0 && size <= 512.0 {
+        size
+    } else {
+        16.0
+    }
+}
+
+Font {
+    /// A deterministic embedded mono face. Latin-1 is covered; other graphemes use a replacement glyph.
+    /// Sizes outside 1–512 pixels (including non-finite sizes) select the 16-pixel default.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let mono = Font.fallback(24.0)
+    /// assert_eq(mono.line_height(), 29.0)
+    /// ```
+    fn fallback(size: f64): Font {
+        Font { size: checked_size(size) }
+    }
+
+    /// The height of the line box, including ascent and descent.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(Font.fallback(16.0).line_height() > 0.0)
+    /// ```
+    fn line_height(&self): f64 {
+        self.size * 29.0 / 24.0
+    }
+
+    /// Advance in pixels for a single line, without materializing a list of positions.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert_eq(Font.fallback(16.0).measure("e\u{301}"), 10.0)
+    /// ```
+    fn measure(&self, text: str): f64 {
+        unicode.display_width(text) as f64 * self.size * 0.625
+    }
+
+    /// Shape a single line of UTF-8, preserving original cluster offsets for selection and hit testing.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let run = Font.fallback(16.0).shape("e\u{301}!")
+    /// assert_eq(run.glyphs[1].cluster, 3)
+    /// ```
+    fn shape(&self, text: str): GlyphRun {
+        let stops = unicode.grapheme_boundaries(text)
+        let mut glyphs = List<Glyph>.with_capacity(stops.len() - 1)
+        let mut x = 0.0
+        let rtl = unicode.is_rtl(text)
+        let mut i: usize = 0
+        while i + 1 < stops.len() {
+            let at = if rtl { stops.len() - 2 - i } else { i }
+            let cluster = stops[at]
+            let chars = text[cluster..stops[at + 1]]
+            let advance = self.measure(chars)
+            let id = mono_glyph(chars)
+            glyphs.push(Glyph { id: id, cluster: cluster, x: x, y: 0.0, advance: advance })
+            x += advance
+            i += 1
+        }
+        GlyphRun { glyphs: glyphs, width: x, ascent: self.size * 23.0 / 24.0, descent: self.size / 4.0 }
+    }
+
+    /// Rasterize a glyph from this face without changing the shaped advance. Whitespace has an empty bitmap.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(16.0)
+    /// let run = font.shape(" ")
+    /// assert_eq(font.rasterize(run.glyphs[0].id).width, 0)
+    /// ```
+    fn rasterize(&self, id: u32): Bitmap {
+        mono_bitmap(id, self.size)
+    }
+}

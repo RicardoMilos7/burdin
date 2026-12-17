@@ -1,0 +1,49 @@
+use fonts.{Bitmap, Font}
+
+priv fn total(mask: &Bitmap): usize {
+    let mut sum: usize = 0
+    for px in mask.coverage {
+        sum += px as usize
+    }
+    sum
+}
+
+test "fallback shapes complete clusters and never breaks a flag or joiner" {
+    let font = Font.fallback(16.0)
+    let text = "éA\u{301}🇪🇸👩‍💻"
+    let run = font.shape(text)
+    assert_eq(run.glyphs.len(), 4)?
+    assert_eq(run.glyphs[0].cluster, 0)?
+    assert_eq(run.glyphs[1].cluster, 2)?
+    assert_eq(run.glyphs[2].cluster, 5)?
+    assert_eq(run.glyphs[3].cluster, 13)?
+    assert_eq(run.glyphs[3].x, 40.0)?
+    assert_eq(run.glyphs[3].advance, 20.0)?
+    assert_eq(run.width, 60.0)?
+    assert_eq(run.width, font.measure(text))?
+    assert_eq(font.shape("").glyphs.len(), 0)?
+}
+
+test "reference masks and the replacement glyph are independent of system fonts" {
+    let font = Font.fallback(24.0)
+    let run = font.shape("Aé界 ")
+    let a = font.rasterize(run.glyphs[0].id)
+    assert_eq(a.width, 15)?
+    assert_eq(a.height, 29)?
+    assert_eq(a.top, 23)?
+    assert_eq(total(&a), 23988)?
+    assert_eq(total(&font.rasterize(run.glyphs[1].id)), 21775)?
+    assert_eq(total(&font.rasterize(run.glyphs[2].id)), 43218)?
+    assert_eq(total(&font.rasterize(run.glyphs[3].id)), 0)?
+    assert_eq(total(&font.rasterize(0xFFFFFFFF)), 43218)?
+}
+
+test "scaled masks retain coverage, invalid sizes choose a bounded default" {
+    let font = Font.fallback(18.5)
+    let run = font.shape("a")
+    let mask = font.rasterize(run.glyphs[0].id)
+    assert_eq(mask.coverage.len(), mask.width * mask.height)?
+    assert(total(&mask) > 0)?
+    assert_eq(Font.fallback(-1.0).measure("X"), 10.0)?
+    assert_eq(Font.fallback(100000.0).measure("X"), 10.0)?
+}

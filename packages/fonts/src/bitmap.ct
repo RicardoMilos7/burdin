@@ -1,0 +1,69 @@
+//! Embedded Carrot Mono: U+0020..007E, U+00A0..00FF and U+FFFD, at 24 ppem.
+
+priv use fonts.Bitmap
+
+priv fn masks(): [u8] {
+    embed("mono.bin")
+}
+
+priv fn mono_glyph(cluster: str): u32 {
+    let mut chars = cluster.chars()
+    let cp = chars.next().unwrap() as u32
+    if cp < 32 || (cp >= 127 && cp <= 160) {
+        return 32
+    }
+    if cp <= 255 {
+        cp
+    } else {
+        0xFFFD
+    }
+}
+
+priv fn empty_bitmap(): Bitmap {
+    Bitmap { width: 0, height: 0, left: 0, top: 0, coverage: List<u8>.new() }
+}
+
+priv fn mono_bitmap(id: u32, size: f64): Bitmap {
+    if id == 32 || id == 160 {
+        return empty_bitmap()
+    }
+    let slot: usize = if id >= 32 && id <= 126 {
+        (id - 32) as usize
+    } else if id >= 161 && id <= 255 {
+        (id - 160) as usize + 95
+    } else {
+        191
+    }
+    let data = masks()
+    let base = slot * 15 * 29
+    let width = (size * 0.625).round() as usize
+    let height = (size * 29.0 / 24.0).round() as usize
+    let top = (size * 23.0 / 24.0).round() as i32
+    let mut coverage = List<u8>.with_capacity(width * height)
+    if width == 15 && height == 29 {
+        coverage = data[base..base + 15 * 29].to_list()
+    } else {
+        // Sample pixel centers with bilinear interpolation; clamp to the current glyph's rectangle.
+        let mut y: usize = 0
+        while y < height {
+            let sy = ((y as f64 + 0.5) * 29.0 / height as f64 - 0.5).clamp(0.0, 28.0)
+            let row = sy as usize
+            let fy = sy - row as f64
+            let first = base + row * 15
+            let second = if row < 28 { first + 15 } else { first }
+            let mut x: usize = 0
+            while x < width {
+                let sx = ((x as f64 + 0.5) * 15.0 / width as f64 - 0.5).clamp(0.0, 14.0)
+                let left = sx as usize
+                let right = if left < 14 { left + 1 } else { left }
+                let fx = sx - left as f64
+                let a = data[first + left] as f64 * (1.0 - fx) + data[first + right] as f64 * fx
+                let b = data[second + left] as f64 * (1.0 - fx) + data[second + right] as f64 * fx
+                coverage.push((a * (1.0 - fy) + b * fy).round() as u8)
+                x += 1
+            }
+            y += 1
+        }
+    }
+    Bitmap { width: width, height: height, left: 0, top: top, coverage: coverage }
+}
