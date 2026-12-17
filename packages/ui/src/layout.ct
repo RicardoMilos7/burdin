@@ -36,12 +36,42 @@ priv fn spacing(justify: Justify, count: usize, room: f64): (f64, f64) {
     }
 }
 
-priv fn leaf_size<M>(element: &Element<M>): (f64, f64) {
+priv fn size_with_face<M>(element: &Element<M>, face: &Font): (f64, f64) {
+    let line_height = face.line_height().ceil().max(1.0)
+    let mut width = 0.0
+    let mut height = line_height
+    if element.kind == Kind.Text || element.kind == Kind.RichText {
+        height = 0.0
+        for line in element.label.split("\n") {
+            width = width.max(face.measure(line))
+            height += line_height
+        }
+    } else if element.kind != Kind.Input && element.kind != Kind.TextArea {
+        width = face.measure(element.label.as_str())
+    }
+    intrinsic(element.kind, width, height)
+}
+
+priv fn leaf_size<M>(element: &Element<M>, system: bool, cache: &mut List<(f64, Font)>): (f64, f64) {
     let font = if element.style.font_size > 0.0 { element.style.font_size } else { 16.0 }
-    let face = Font.fallback(font)
-    let width = face.measure(element.label.as_str())
-    let height = face.line_height().ceil()
-    match element.kind {
+    if !system {
+        return size_with_face(element, &Font.fallback(font))
+    }
+    for i in 0..cache.len() {
+        if cache[i].0 == font {
+            return size_with_face(element, &cache[i].1)
+        }
+    }
+    // A continuous size animation must not retain an unbounded set of native faces.
+    if cache.len() >= 16 {
+        let _ = cache.remove(0)
+    }
+    cache.push((font, Font.system(font)))
+    size_with_face(element, &cache[cache.len() - 1].1)
+}
+
+priv fn intrinsic(kind: Kind, width: f64, height: f64): (f64, f64) {
+    match kind {
         Kind.Text | Kind.RichText => (width, height),
         Kind.Button | Kind.IconButton | Kind.Tabs | Kind.Menu => (width + 24.0, height + 12.0),
         Kind.Checkbox | Kind.Toggle | Kind.Radio => (width + 32.0, height + 8.0),
@@ -52,11 +82,11 @@ priv fn leaf_size<M>(element: &Element<M>): (f64, f64) {
     }
 }
 
-priv fn natural<M>(nodes: &List<Node<M>>, index: usize): (f64, f64) {
+priv fn natural<M>(nodes: &List<Node<M>>, index: usize, system: bool, cache: &mut List<(f64, Font)>): (f64, f64) {
     let item = &nodes[index].element
     let kind = item.kind
     let pad = 2.0 * item.inset
-    let (initial_w, initial_h) = leaf_size(item)
+    let (initial_w, initial_h) = leaf_size(item, system, cache)
     let mut width = initial_w
     let mut height = initial_h
     let mut n: usize = 0
@@ -391,6 +421,20 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
 }
 
 Tree<M> {
+    /// Match renderer font selection. The default embedded font is deterministic.
+    fn use_system_fonts(&mut self, enabled: bool) {
+        if self.system_fonts == enabled {
+            return
+        }
+        self.system_fonts = enabled
+        self.font_cache.clear()
+        for i in 0..self.nodes.len() {
+            self.nodes[i].layout_dirty = true
+        }
+        self.dirty = true
+        self.layout()
+    }
+
     /// Re-layout after a viewport resize without rebuilding application state.
     fn resize(&mut self, width: f64, height: f64) {
         let w = width.max(0.0)
@@ -426,7 +470,7 @@ Tree<M> {
         while i > 0 {
             i -= 1
             if self.nodes[i].layout_dirty {
-                let (w, h) = natural(&self.nodes, i)
+                let (w, h) = natural(&self.nodes, i, self.system_fonts, &mut self.font_cache)
                 self.nodes[i].natural_width = w
                 self.nodes[i].natural_height = h
                 self.measured += 1

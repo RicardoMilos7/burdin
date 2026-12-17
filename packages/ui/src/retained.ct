@@ -1,5 +1,7 @@
 priv use std.mem
 
+priv use fonts.Font
+
 priv use events.Pointer
 //! Flattened, keyed component tree. Entire subtrees occupy contiguous ranges.
 priv use tree.{Element, Kind, Rect}
@@ -119,6 +121,8 @@ struct Tree<M> {
     width: f64,
     height: f64,
     scale: f64,
+    system_fonts: bool,
+    font_cache: List<(f64, Font)>,
     dirty: bool,
     next_id: usize,
     focus_id: usize,
@@ -162,6 +166,8 @@ Tree<M> {
             width: width.max(0.0),
             height: height.max(0.0),
             scale: 1.0,
+            system_fonts: false,
+            font_cache: List<(f64, Font)>.new(),
             dirty: true,
             next_id: 1,
             focus_id: 0,
@@ -227,15 +233,23 @@ Tree<M> {
         self.focus_id = 0
         self.hover_id = 0
         self.capture_id = 0
-        for node in self.nodes {
-            if node.focused {
-                self.focus_id = node.id
+        let modal = self.modal()
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].focused || self.nodes[i].hovered || self.nodes[i].pressed {
+                if !self.enabled_at(i) || i < modal || i >= self.nodes[modal].end {
+                    self.nodes[i].focused = false
+                    self.nodes[i].hovered = false
+                    self.nodes[i].pressed = false
+                }
             }
-            if node.hovered {
-                self.hover_id = node.id
+            if self.nodes[i].focused {
+                self.focus_id = self.nodes[i].id
             }
-            if node.pressed {
-                self.capture_id = node.id
+            if self.nodes[i].hovered {
+                self.hover_id = self.nodes[i].id
+            }
+            if self.nodes[i].pressed {
+                self.capture_id = self.nodes[i].id
             }
         }
         self.dirty = true

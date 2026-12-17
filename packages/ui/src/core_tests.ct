@@ -299,3 +299,21 @@ test "derived values, streams and detached commands are delivered on frame polls
     assert_eq(p.model.count, 1)?
     assert(p.subscriptions.is_empty())?
 }
+
+test "multiline text metrics, opt-in system fonts and disabling an active ancestor" {
+    let mut scene = Tree<i32>.new(300.0, 120.0)
+    scene.rebuild(column([text<i32>("first\nsecond"), button("go").on_press(1)]))
+    assert_eq(scene.nodes[1].natural_width, 60.0)?
+    assert_eq(scene.nodes[1].natural_height, 40.0)?
+    scene.use_system_fonts(true)
+    assert(scene.nodes[1].natural_width > 0.0)?
+    assert_eq(scene.font_cache.len(), 1)?
+    scene.use_system_fonts(false)
+    assert_eq(scene.nodes[1].natural_height, 40.0)?
+    let _ = scene.dispatch(Input.Down(1.0, 45.0))
+    assert(scene.focus_id != 0)?
+    scene.rebuild(column([text<i32>("first\nsecond"), button("go").on_press(1)]).disabled())
+    assert_eq(scene.capture_id, 0)?
+    assert_eq(scene.focus_id, 0)?
+    assert_eq(scene.hover_id, 0)?
+}
