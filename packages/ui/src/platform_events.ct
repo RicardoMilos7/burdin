@@ -1,0 +1,334 @@
+//! Translate native desktop events and window package events to the same
+//! logical input vocabulary used by the headless driver.
+priv use window.{
+    DragDropEvent,
+    ImeEvent,
+    KeyCode,
+    KeyState,
+    MouseButton,
+    PhysicalPosition,
+    ScrollDelta,
+    TouchPhase,
+    WindowEvent,
+    WindowId,
+}
+
+priv use events.{Input, Key, Modifiers}
+
+extern "C" {
+    priv fn carrot_ui_next(wait_ms: i32, fields: CPtr<f64>): u32
+    priv fn carrot_ui_event_text(): CPtr<CChar>
+}
+
+/// A desktop action is either a dispatchable input or a lifecycle/OS event.
+/// A quit request is global; Close belongs to one window.
+enum DesktopAction : Clone, Debug {
+    Input(Input),
+    Redraw,
+    Resize,
+    Moved,
+    Focused(bool),
+    Theme,
+    Files(List<String>),
+    DropText(String),
+    Close,
+    Quit,
+}
+
+/// One item from the process-wide queue. Theme and Quit have WindowId(0).
+struct DesktopEvent : Clone, Debug {
+    window_id: WindowId,
+    action: DesktopAction,
+}
+
+priv fn key(code: KeyCode): Key {
+    match code {
+        KeyCode.Tab => Key.Tab,
+        KeyCode.Enter => Key.Enter,
+        KeyCode.Space => Key.Space,
+        KeyCode.Escape => Key.Escape,
+        KeyCode.ArrowUp => Key.Up,
+        KeyCode.ArrowDown => Key.Down,
+        KeyCode.ArrowLeft => Key.Left,
+        KeyCode.ArrowRight => Key.Right,
+        KeyCode.Home => Key.Home,
+        KeyCode.End => Key.End,
+        KeyCode.Backspace => Key.Backspace,
+        KeyCode.Delete => Key.Delete,
+        KeyCode.PageUp => Key.PageUp,
+        KeyCode.PageDown => Key.PageDown,
+        KeyCode.KeyA => Key.Letter('a'),
+        KeyCode.KeyB => Key.Letter('b'),
+        KeyCode.KeyC => Key.Letter('c'),
+        KeyCode.KeyD => Key.Letter('d'),
+        KeyCode.KeyE => Key.Letter('e'),
+        KeyCode.KeyF => Key.Letter('f'),
+        KeyCode.KeyG => Key.Letter('g'),
+        KeyCode.KeyH => Key.Letter('h'),
+        KeyCode.KeyI => Key.Letter('i'),
+        KeyCode.KeyJ => Key.Letter('j'),
+        KeyCode.KeyK => Key.Letter('k'),
+        KeyCode.KeyL => Key.Letter('l'),
+        KeyCode.KeyM => Key.Letter('m'),
+        KeyCode.KeyN => Key.Letter('n'),
+        KeyCode.KeyO => Key.Letter('o'),
+        KeyCode.KeyP => Key.Letter('p'),
+        KeyCode.KeyQ => Key.Letter('q'),
+        KeyCode.KeyR => Key.Letter('r'),
+        KeyCode.KeyS => Key.Letter('s'),
+        KeyCode.KeyT => Key.Letter('t'),
+        KeyCode.KeyU => Key.Letter('u'),
+        KeyCode.KeyV => Key.Letter('v'),
+        KeyCode.KeyW => Key.Letter('w'),
+        KeyCode.KeyX => Key.Letter('x'),
+        KeyCode.KeyY => Key.Letter('y'),
+        KeyCode.KeyZ => Key.Letter('z'),
+        _ => Key.Other,
+    }
+}
+
+// SDL shortcuts follow the active keyboard layout. Physical USB scancodes
+// still identify navigation keys, including keypad Enter.
+priv fn sdl_key(scan: u32, symbol: u32): Key {
+    if symbol >= 97 && symbol <= 122 {
+        if let Option.Some(ch) = symbol.to_char() {
+            return Key.Letter(ch)
+        }
+    }
+    match scan {
+        40 | 88 => Key.Enter,
+        41 => Key.Escape,
+        42 => Key.Backspace,
+        43 => Key.Tab,
+        44 => Key.Space,
+        74 => Key.Home,
+        75 => Key.PageUp,
+        76 => Key.Delete,
+        77 => Key.End,
+        78 => Key.PageDown,
+        79 => Key.Right,
+        80 => Key.Left,
+        81 => Key.Down,
+        82 => Key.Up,
+        _ => Key.Other,
+    }
+}
+
+priv fn key_input(code: Key, mods: Modifiers, down: bool): DesktopAction {
+    if down {
+        DesktopAction.Input(Input.KeyDown(code, mods))
+    } else {
+        DesktopAction.Input(Input.KeyUp(code, mods))
+    }
+}
+
+/// For apps already using the window package. Keep one adapter per window
+/// because button and wheel events refer to the last pointer position.
+struct WindowInput : Clone, Debug {
+    scale: f64,
+    x: f64,
+    y: f64,
+    line_height: f64,
+    touch: Option<u64>,
+}
+
+WindowInput {
+    /// Set display scale and logical pixels per scroll line.
+    fn new(scale: f64 = 1.0, line_height: f64 = 32.0): WindowInput {
+        WindowInput {
+            scale: if scale > 0.0 { scale } else { 1.0 },
+            x: 0.0,
+            y: 0.0,
+            line_height,
+            touch: Option.None,
+        }
+    }
+
+    /// Convert one window event. Text and IME commits are not synthesized
+    /// from character keys: the OS owns composition and keyboard layouts.
+    fn translate(&mut self, event: &WindowEvent): Option<DesktopAction> {
+        match *event {
+            WindowEvent.CursorMoved { position } => {
+                self.x = (position.x as f64) / self.scale
+                self.y = (position.y as f64) / self.scale
+                Option.Some(DesktopAction.Input(Input.Move(self.x, self.y)))
+            }
+            WindowEvent.CursorLeft => Option.Some(DesktopAction.Input(Input.Move(-1.0, -1.0))),
+            WindowEvent.MouseInput { button, state, .. } => {
+                if button != MouseButton.Left {
+                    return Option.None
+                }
+                if state == KeyState.Pressed {
+                    Option.Some(DesktopAction.Input(Input.Down(self.x, self.y)))
+                } else {
+                    Option.Some(DesktopAction.Input(Input.Up(self.x, self.y)))
+                }
+            }
+            WindowEvent.MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    ScrollDelta.LineDelta { x, y } => (x * self.line_height, -y * self.line_height),
+                    ScrollDelta.PixelDelta { x, y } => (x / self.scale, -y / self.scale),
+                }
+                Option.Some(DesktopAction.Input(Input.Scroll(self.x, self.y, dx, dy)))
+            }
+            WindowEvent.Touch(contact) => {
+                if contact.phase == TouchPhase.Started && self.touch.is_none() {
+                    self.touch = Option.Some(contact.id)
+                }
+                if self.touch != Option.Some(contact.id) {
+                    return Option.None
+                }
+                let x = (contact.position.x as f64) / self.scale
+                let y = (contact.position.y as f64) / self.scale
+                let input = match contact.phase {
+                    TouchPhase.Started => Input.Down(x, y),
+                    TouchPhase.Moved => Input.Move(x, y),
+                    TouchPhase.Ended => {
+                        self.touch = Option.None
+                        Input.Up(x, y)
+                    }
+                    TouchPhase.Cancelled => {
+                        self.touch = Option.None
+                        Input.Blur
+                    }
+                }
+                Option.Some(DesktopAction.Input(input))
+            }
+            WindowEvent.Keyboard(ev) => {
+                let m = ev.modifiers
+                let mods = Modifiers { shift: m.shift, ctrl: m.ctrl, alt: m.alt, meta: m.super_key }
+                Option.Some(key_input(key(ev.code), mods, ev.state == KeyState.Pressed))
+            }
+            WindowEvent.Ime(ImeEvent.Preedit { text, .. }) => Option.Some(
+                DesktopAction.Input(Input.Preedit(text.clone())),
+            ),
+            WindowEvent.Ime(ImeEvent.Disabled) => Option.Some(DesktopAction.Input(Input.Preedit(String.new()))),
+            WindowEvent.Ime(ImeEvent.Commit(text)) => Option.Some(DesktopAction.Input(Input.Text(text.clone()))),
+            WindowEvent.TextInput(text) => Option.Some(
+                DesktopAction.Input(Input.Text(text.clone())),
+            ),
+            WindowEvent.Focused(focused) => {
+                if !focused {
+                    self.touch = Option.None
+                }
+                Option.Some(DesktopAction.Focused(focused))
+            }
+            WindowEvent.ScaleFactorChanged { scale_factor, .. } => {
+                if scale_factor > 0.0 {
+                    self.x = self.x * self.scale / scale_factor
+                    self.y = self.y * self.scale / scale_factor
+                    self.scale = scale_factor
+                }
+                Option.Some(DesktopAction.Resize)
+            }
+            WindowEvent.Resized(_) => Option.Some(DesktopAction.Resize),
+            WindowEvent.Moved(_) => Option.Some(DesktopAction.Moved),
+            WindowEvent.RedrawRequested => Option.Some(DesktopAction.Redraw),
+            WindowEvent.CloseRequested | WindowEvent.Destroyed => Option.Some(DesktopAction.Close),
+            WindowEvent.DragDrop(DragDropEvent.Dropped(paths)) => Option.Some(DesktopAction.Files(paths.clone())),
+            _ => Option.None,
+        }
+    }
+}
+
+priv fn event_text(): String {
+    unsafe { CStr.to_string(carrot_ui_event_text()) }
+}
+
+priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
+    let factor = if data[5] > 0.0 { data[5] } else { 1.0 }
+    let x = data[1] / factor
+    let y = data[2] / factor
+    let action = match tag {
+        0x100 => DesktopAction.Quit,
+        0x108 => DesktopAction.Theme,
+        0x204 | 0x20b => DesktopAction.Redraw,
+        0x205 => DesktopAction.Moved,
+        0x206 | 0x207 | 0x214 => DesktopAction.Resize,
+        0x20d => DesktopAction.Input(Input.Move(-1.0, -1.0)),
+        0x20e | 0x20f => DesktopAction.Focused(tag == 0x20e),
+        0x210 => DesktopAction.Close,
+        0x300 | 0x301 => {
+            let code = sdl_key(data[1] as u32, data[4] as u32)
+            let bits = data[2] as u32
+            let mods = Modifiers {
+                shift: (bits & 3) != 0,
+                ctrl: (bits & 0xC0) != 0,
+                alt: (bits & 0x300) != 0,
+                meta: (bits & 0xC00) != 0,
+            }
+            key_input(code, mods, tag == 0x300)
+        }
+        0x302 => DesktopAction.Input(Input.Preedit(event_text())),
+        0x303 => DesktopAction.Input(Input.Text(event_text())),
+        0x400 => DesktopAction.Input(Input.Move(x, y)),
+        0x401 | 0x402 => {
+            if data[3] != 1.0 {
+                return Option.None
+            }
+            let input = if tag == 0x401 { Input.Down(x, y) } else { Input.Up(x, y) }
+            DesktopAction.Input(input)
+        }
+        0x403 => DesktopAction.Input(Input.Scroll(x, y, data[3] * 32.0, -data[4] * 32.0)),
+        0x1000 => {
+            let mut paths = List<String>.new()
+            paths.push(event_text())
+            DesktopAction.Files(paths)
+        }
+        0x1001 => DesktopAction.DropText(event_text()),
+        _ => return Option.None,
+    }
+    Option.Some(action)
+}
+
+/// Wait for a desktop event for at most `wait_ms` milliseconds. Pass zero to
+/// drain pending input without blocking. Unsupported events are consumed.
+fn next_event(wait_ms: i32 = 0): Option<DesktopEvent> {
+    let mut wait = wait_ms.max(0)
+    loop {
+        let mut data: [f64; 8] = [0.0; 8]
+        let tag = unsafe { carrot_ui_next(wait, (&mut data[0]) as CPtr<f64>) }
+        if tag == 0 {
+            return Option.None
+        }
+        if let Option.Some(action) = decode(tag, data) {
+            return Option.Some(DesktopEvent { window_id: WindowId.new(data[0] as u64), action })
+        }
+        wait = 0
+    }
+}
+
+test "native input keeps fractional coordinates and scroll sign at high DPI" {
+    let wheel = decode(0x403, [6.0, 25.0, 11.0, 1.5, 2.0, 2.0, 0.0, 0.0])
+    if let Option.Some(DesktopAction.Input(Input.Scroll(x, y, dx, dy))) = wheel {
+        assert_eq(x, 12.5)?
+        assert_eq(y, 5.5)?
+        assert_eq(dx, 48.0)?
+        assert_eq(dy, -64.0)?
+    } else {
+        assert(false)?
+    }
+    assert(decode(0x401, [3.0, 30.0, 100.0, 3.0, 0.0, 1.0, 0.0, 0.0]).is_none())?
+    assert_eq(sdl_key(20, 97), Key.Letter('a'))?
+    assert_eq(sdl_key(88, 0), Key.Enter)?
+}
+
+test "window input tracks pointer position and composition per window" {
+    let mut a = WindowInput.new(2.0)
+    let b = WindowInput.new()
+    let moved = WindowEvent.CursorMoved { position: PhysicalPosition.new(25, 16) }
+    let _ = a.translate(&moved)
+    assert_eq(a.x, 12.5)?
+    assert_eq(a.y, 8.0)?
+    assert_eq(b.x, 0.0)?
+    let ime = WindowEvent.Ime(ImeEvent.Preedit {
+        text: "mañana".to_string(),
+        cursor_start: Option.None,
+        cursor_end: Option.None,
+    })
+    if let Option.Some(DesktopAction.Input(Input.Preedit(value))) = a.translate(&ime) {
+        assert_eq(value.as_str(), "mañana")?
+    } else {
+        assert(false)?
+    }
+}

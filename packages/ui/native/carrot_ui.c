@@ -276,8 +276,13 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
     Host *h = lookup(ev.window.id);
     if (!h) return 1;
     out[0] = ev.window.id;
-    double density = sdl.GetWindowPixelDensity(h->window);
-    if (!(density > 0)) density = 1;
+    double density = 1;
+    if ((type >= UI_MOVE && type <= UI_SCROLL) || type == UI_DROP_FILE || type == UI_DROP_TEXT) {
+        density = sdl.GetWindowPixelDensity(h->window);
+        if (!(density > 0)) density = 1;
+        double scale = sdl.GetWindowDisplayScale(h->window);
+        out[5] = scale > 0 ? scale : 1;
+    }
     switch (type) {
     case UI_KEYDOWN: case UI_KEYUP:
         out[1] = ev.key.scan;
