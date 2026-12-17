@@ -95,7 +95,7 @@ Element<M> {
 }
 
 priv use retained.Tree
-priv use tree.Kind
+priv use tree.{Kind, Semantic}
 
 /// Deterministic gesture state. Times are supplied by the owning event loop.
 struct Pointer : Copy, Clone, Debug {
@@ -590,6 +590,10 @@ Tree<M> where M: Clone {
                 if kind == Kind.Radio
                     || owner == Kind.Menu
                     || owner == Kind.Tabs
+                    || (
+                        self.nodes[parent].element.semantic_hint == Semantic.MenuBar
+                            && (key == Key.Left || key == Key.Right)
+                    )
                     || self.nodes[parent].element.focus_scope {
                     let _ = self.focus_in(parent, previous)
                 }

@@ -4,7 +4,7 @@ priv use render_list.DisplayList
 priv use render_style.Theme
 priv use render_text.TextAtlas
 priv use retained.Tree
-priv use tree.{Align, Element, Kind, Limits, Rect, button, column, image, stack, text}
+priv use tree.{Align, Element, Kind, Limits, Rect, Semantic, button, column, image, row, stack, text}
 priv use widget_paint.{paint_details, paint_overlay}
 priv use widgets.{Fit, Span, choice, context_menu, dialog, radio_group, rich_text, split, tab, tabs}
 
@@ -160,4 +160,17 @@ test "an autofocus rising edge selects a mounted row but memo reuse stays passiv
     assert(scene.focus(a))?
     scene.rebuild(column([button("A").on_press(1), button("B").on_press(2).autofocus().memo(1)]))
     assert_eq(scene.focus_id, a)?
+}
+
+test "menu bar arrows move between headers while Tab can leave the closed menu" {
+    let mut scene = Tree<i32>.new(320.0, 100.0)
+    let headers = row([button("File").on_press(1), button("Edit").on_press(2)]).semantic(Semantic.MenuBar)
+    scene.rebuild(column([headers, button("Body").on_press(3)]))
+    let bare = Modifiers.none()
+    assert(scene.next_focus(false))?
+    assert_eq(scene.focus_id, scene.nodes[2].id)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Right, bare))
+    assert_eq(scene.focus_id, scene.nodes[3].id)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Tab, bare))
+    assert_eq(scene.focus_id, scene.nodes[4].id)?
 }
