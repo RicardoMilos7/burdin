@@ -13,6 +13,9 @@ for (const path of ['docs', 'docs/migration', 'docs/testing', 'docs/full-stack',
 const carrot = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8');
 assert.match(carrot, /Explore Radish, the desktop UI framework/);
 
+for (const group of ['apps', 'controls', 'projects']) {
+    assert.ok(html.includes(`id="gallery-${group}"`), `missing Radish screenshot group: ${group}`);
+}
 const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'filters', 'reorder', 'dual-search', 'inspector', 'unsaved-note', 'undo-notice'];
 for (const name of captures) {
     assert.ok(html.includes('/radish/' + name + '.png'));

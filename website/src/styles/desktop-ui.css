@@ -93,9 +93,16 @@ body:has(main.feature [data-desktop-ui]) > header [aria-current] { text-decorati
 .dui-gallery img { border-radius: .9rem; border: 1px solid var(--ui-line); }
 .dui-text-link { display: inline-block; margin-top: 1rem; font-weight: 700; text-underline-offset: .2em; }
 .dui-screens { padding-block: 0 4.5rem; }
+.dui-screens-group { margin-top: clamp(2rem, 4vw, 3.75rem); }
+.dui-screens-header { display: flex; align-items: baseline; gap: 1rem; padding: 0 0 .8rem; margin: 0 0 1rem; border-bottom: 1px solid var(--ui-line); }
+.dui-screens-header > span { color: var(--ui-muted); font-size: .78rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.dui-screens-header h3 { margin: 0; color: var(--ui-ink); font-size: clamp(1.32rem, 3vw, 2.05rem); letter-spacing: -.035em; }
+.dui-screens-header p { margin: .23rem 0 0; color: var(--ui-muted); line-height: 1.4; }
 .dui-screens-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.4rem; }
 .dui-screens-grid img { display: block; width: 100%; height: auto; border: 1px solid var(--ui-line); border-radius: .8rem; }
 .dui-screens-grid figcaption { color: var(--ui-muted); padding-top: .55rem; font-size: .88rem; font-weight: 700; }
+.dui-screens-grid figcaption a { color: inherit; text-underline-offset: .2em; }
+.dui-screens-grid figcaption a:hover { color: var(--ui-ink); }
 .dui-library { padding-block: 2rem 5rem; border-top: 1px solid var(--ui-line); }
 .dui-guide-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .75rem; }
 .dui-guide-grid a { position: relative; display: flex; flex-direction: column; min-height: 11rem; padding: 1.3rem; gap: .6rem; border: 1px solid var(--ui-line); border-radius: .75rem; background: var(--ui-paper); text-decoration: none; }
