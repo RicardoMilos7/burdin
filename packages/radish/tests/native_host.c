@@ -128,6 +128,9 @@ static void test_callbacks(uint32_t id) {
     post(h->token, UI_ACCESS_ACTION, 2, UINT64_C(0x4000000000007b), NULL);
     assert(queue_next(data, &text) == UI_ACCESS_ACTION);
     assert(data[0] == id && data[1] == 2 && data[2] == 123 && data[3] == 4194304);
+    post_value(h->token, UI_ACCESS_ACTION, 6, 9, NULL, 0.75);
+    assert(queue_next(data, &text) == UI_ACCESS_ACTION);
+    assert(data[1] == 6 && data[2] == 9 && data[4] == 0.75);
     if (!getenv("CARROT_TEST_ACCESSKIT")) return;
     // The test loads the real pinned provider. Trigger its deferred activation
     // hook without depending on an AT-SPI session bus or human screen reader.
@@ -143,6 +146,11 @@ static void test_callbacks(uint32_t id) {
     assert(carrot_ui_access_commit(id));
     assert(carrot_ui_access_begin(id, 1, 0));
     assert(carrot_ui_access_node(id, 9, 0, 1, 8, "Saving", "", "Saving", 0, 5, 6, 32, 10));
+    assert(carrot_ui_access_commit(id));
+    assert(carrot_ui_access_begin(id, 2, 0));
+    assert(carrot_ui_access_node(id, 11, 0, 9, 0, "Notes", "", "", 0, 0, 0, 64, 40));
+    carrot_ui_access_scroll(id, 0, 8, 0, 90, 1);
+    assert(carrot_ui_access_node(id, 12, 1, 15, 258, "Title", "", "Notes", 0, 0, 0, 55, 24));
     assert(carrot_ui_access_commit(id));
 }
 

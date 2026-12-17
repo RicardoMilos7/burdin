@@ -23,6 +23,7 @@ extern "C" {
         width: f64,
         height: f64,
     ): i32
+    priv fn carrot_ui_access_scroll(id: u32, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32)
     priv fn carrot_ui_access_commit(id: u32): i32
 }
 
@@ -99,6 +100,9 @@ priv fn properties(node: &AccessNode): u32 {
             flags = flags | 1024
         }
     }
+    if node.can_edit {
+        flags = flags | 256
+    }
     if node.can_adjust {
         flags = flags | 64
     }
@@ -147,6 +151,10 @@ fn update_accessibility<M>(host: &Desktop, tree: &Tree<M>, scale: f64): bool {
         }
         if ok == 0 {
             return false
+        }
+        if let Option.Some((x, y, xmax, ymax)) = n.scroll {
+            let enabled: i32 = if n.enabled { 1 } else { 0 }
+            unsafe { carrot_ui_access_scroll(id, x * scale, y * scale, xmax * scale, ymax * scale, enabled) }
         }
         i += 1
     }

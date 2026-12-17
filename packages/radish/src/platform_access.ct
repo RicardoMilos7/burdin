@@ -78,6 +78,9 @@ struct AccessNode : Clone, Debug {
     can_focus: bool,
     can_activate: bool,
     can_adjust: bool,
+    can_edit: bool,
+    /// Current x/y offsets and maximum x/y offsets in logical pixels.
+    scroll: Option<(f64, f64, f64, f64)>,
     bounds: Rect,
     clip: Rect,
 }
@@ -216,6 +219,14 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             Kind.Checkbox | Kind.Toggle | Kind.Radio => Option.Some(el.checked),
             _ => Option.None,
         }
+        let scroll = if el.kind == Kind.Scroll {
+            let pad = 2.0 * el.inset
+            let xmax = (node.content_width - (node.bounds.width - pad).max(0.0)).max(0.0)
+            let ymax = (node.content_height - (node.bounds.height - pad).max(0.0)).max(0.0)
+            Option.Some((node.scroll_x, node.scroll_y, xmax, ymax))
+        } else {
+            Option.None
+        }
         result.indices.insert(node.id, i - start)
         result.nodes.push(AccessNode {
             id: node.id,
@@ -233,6 +244,8 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             can_focus: focusable,
             can_activate: active && (el.message.is_some() || (el.focusable && el.event_handler.is_some())),
             can_adjust: focusable && el.value_handler.is_some() && (el.kind == Kind.Slider || el.kind == Kind.Split),
+            can_edit: focusable && (el.kind == Kind.Input || el.kind == Kind.TextArea),
+            scroll,
             bounds: node.bounds,
             clip: node.clip,
         })
@@ -243,32 +256,84 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
 
 /// Commands supported by the native adapter. Requests can race with a model
 /// update, so the tree checks identity and availability again at dispatch.
-enum AccessAction : Copy, Clone, Eq, Debug {
+enum AccessAction : Clone, Eq, Debug {
     Focus,
     Activate,
     Increment,
     Decrement,
+    SetText(String),
+    SetNumber(f64),
+    ScrollUp,
+    ScrollDown,
+    ScrollLeft,
+    ScrollRight,
+}
+
+priv fn available<M>(tree: &Tree<M>, index: usize): bool {
+    let modal = tree.modal_index
+    if index < modal || index >= tree.nodes[modal].end {
+        return false
+    }
+    let mut i = index
+    loop {
+        if !tree.nodes[i].element.enabled {
+            return false
+        }
+        if i == 0 {
+            return true
+        }
+        i = tree.nodes[i].parent
+    }
 }
 
 /// Invoke the same focus, activation and keyboard paths as user input.
 /// Pass any returned message to the application update function.
 fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction): Option<M> {
-    if id == 0 {
+    let index = match tree.index_of(id) {
+        Option.Some(i) => i,
+        Option.None => return Option.None,
+    }
+    if !available(&*tree, index) {
         return Option.None
     }
+    let kind = tree.nodes[index].element.kind
     match action {
         AccessAction.Focus => {
             let _ = tree.focus(id)
             Option.None
         }
         AccessAction.Activate => tree.activate(id),
+        AccessAction.SetText(value) => {
+            if (kind != Kind.Input && kind != Kind.TextArea)
+                || tree.nodes[index].editing.is_empty()
+                || !tree.focus(id) {
+                return Option.None
+            }
+            tree.nodes[index].editing[0].select_all()
+            tree.dispatch(Input.Text(value))
+        }
+        AccessAction.SetNumber(value) => {
+            if !value.is_finite() || (kind != Kind.Slider && kind != Kind.Split) || !tree.focus(id) {
+                return Option.None
+            }
+            if let Option.Some(handler) = tree.nodes[index].element.value_handler {
+                return Option.Some(handler(value.clamp(0.0, 1.0)))
+            }
+            Option.None
+        }
+        AccessAction.ScrollUp | AccessAction.ScrollDown | AccessAction.ScrollLeft | AccessAction.ScrollRight => {
+            let dx = tree.nodes[index].bounds.width * 0.8
+            let dy = tree.nodes[index].bounds.height * 0.8
+            let _ = match action {
+                AccessAction.ScrollUp => tree.scroll_by(index, 0.0, -dy),
+                AccessAction.ScrollDown => tree.scroll_by(index, 0.0, dy),
+                AccessAction.ScrollLeft => tree.scroll_by(index, -dx, 0.0),
+                _ => tree.scroll_by(index, dx, 0.0),
+            }
+            Option.None
+        }
         AccessAction.Increment | AccessAction.Decrement => {
-            if let Option.Some(index) = tree.index_of(id) {
-                let kind = tree.nodes[index].element.kind
-                if (kind != Kind.Slider && kind != Kind.Split) || tree.nodes[index].element.value_handler.is_none() {
-                    return Option.None
-                }
-            } else {
+            if (kind != Kind.Slider && kind != Kind.Split) || tree.nodes[index].element.value_handler.is_none() {
                 return Option.None
             }
             if !tree.focus(id) {

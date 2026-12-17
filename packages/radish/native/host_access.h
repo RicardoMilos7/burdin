@@ -13,6 +13,12 @@
     F(void, node_set_selected, (accesskit_node *, bool)) \
     F(void, node_set_modal, (accesskit_node *)) \
     F(void, node_set_toggled, (accesskit_node *, accesskit_toggled)) \
+    F(void, node_set_scroll_x, (accesskit_node *, double)) \
+    F(void, node_set_scroll_y, (accesskit_node *, double)) \
+    F(void, node_set_scroll_x_min, (accesskit_node *, double)) \
+    F(void, node_set_scroll_y_min, (accesskit_node *, double)) \
+    F(void, node_set_scroll_x_max, (accesskit_node *, double)) \
+    F(void, node_set_scroll_y_max, (accesskit_node *, double)) \
     F(void, node_set_numeric_value, (accesskit_node *, double)) \
     F(void, node_set_min_numeric_value, (accesskit_node *, double)) \
     F(void, node_set_max_numeric_value, (accesskit_node *, double)) \
@@ -124,13 +130,29 @@ static void deactivate_access(void *token) {
 #endif
 static void request_access(accesskit_action_request *request, void *token) {
     uint32_t action = 0;
+    const char *value = NULL;
+    double number = 0;
     switch (request->action) {
     case ACCESSKIT_ACTION_FOCUS: action = 1; break;
     case ACCESSKIT_ACTION_CLICK: action = 2; break;
     case ACCESSKIT_ACTION_INCREMENT: action = 3; break;
     case ACCESSKIT_ACTION_DECREMENT: action = 4; break;
+    case ACCESSKIT_ACTION_SET_VALUE:
+        if (!request->data.has_value) break;
+        if (request->data.value.tag == ACCESSKIT_ACTION_DATA_VALUE) {
+            action = 5;
+            value = request->data.value.value;
+        } else if (request->data.value.tag == ACCESSKIT_ACTION_DATA_NUMERIC_VALUE) {
+            action = 6;
+            number = request->data.value.numeric_value;
+        }
+        break;
+    case ACCESSKIT_ACTION_SCROLL_UP: action = 7; break;
+    case ACCESSKIT_ACTION_SCROLL_DOWN: action = 8; break;
+    case ACCESSKIT_ACTION_SCROLL_LEFT: action = 9; break;
+    case ACCESSKIT_ACTION_SCROLL_RIGHT: action = 10; break;
     }
-    if (action) post((uint32_t)(uintptr_t)token, UI_ACCESS_ACTION, action, request->target_node, NULL);
+    if (action) post_value((uint32_t)(uintptr_t)token, UI_ACCESS_ACTION, action, request->target_node, value, number);
     ak.action_request_free(request);
 }
 
@@ -265,6 +287,7 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
     if (flags & 4) ak.node_add_action(n, ACCESSKIT_ACTION_CLICK);
     if (flags & 8) ak.node_set_live(n, ACCESSKIT_LIVE_POLITE);
     if (flags & 16) ak.node_set_toggled(n, (flags & 32) ? ACCESSKIT_TOGGLED_TRUE : ACCESSKIT_TOGGLED_FALSE);
+    if (flags & (64 | 256)) ak.node_add_action(n, ACCESSKIT_ACTION_SET_VALUE);
     if (flags & 512) ak.node_set_selected(n, !!(flags & 1024));
     if (flags & 64) {
         ak.node_add_action(n, ACCESSKIT_ACTION_INCREMENT);
@@ -277,6 +300,25 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
         ak.node_set_numeric_value(n, number);
     }
     return 1;
+}
+
+// Only the just-appended scroll view can receive these metrics. Do not
+// expose an action for a direction which is already at its limit.
+void carrot_ui_access_scroll(uint32_t id, double x, double y, double xmax, double ymax, int enabled) {
+    Host *h = lookup(id);
+    if (!h || !h->access || h->access->used < 2) return;
+    accesskit_node *n = h->access->entries[h->access->used - 1].node;
+    ak.node_set_scroll_x(n, x);
+    ak.node_set_scroll_y(n, y);
+    ak.node_set_scroll_x_min(n, 0);
+    ak.node_set_scroll_y_min(n, 0);
+    ak.node_set_scroll_x_max(n, xmax);
+    ak.node_set_scroll_y_max(n, ymax);
+    if (!enabled) return;
+    if (x > 0) ak.node_add_action(n, ACCESSKIT_ACTION_SCROLL_LEFT);
+    if (y > 0) ak.node_add_action(n, ACCESSKIT_ACTION_SCROLL_UP);
+    if (x < xmax) ak.node_add_action(n, ACCESSKIT_ACTION_SCROLL_RIGHT);
+    if (y < ymax) ak.node_add_action(n, ACCESSKIT_ACTION_SCROLL_DOWN);
 }
 
 // The factory is called synchronously, at most once. Ownership transfers to

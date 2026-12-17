@@ -1,7 +1,7 @@
 priv use editor_widget.text_input
 priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
 priv use retained.Tree
-priv use tree.{Element, Kind, button, checkbox, column, icon_button, slider, text}
+priv use tree.{Element, Kind, button, checkbox, column, icon_button, scroll, slider, text}
 priv use widgets.{context_menu, tab, tabs}
 
 test "screen reader snapshot reports names values states bounds actions and stable ids" {
@@ -100,4 +100,33 @@ test "password fields never disclose or announce user content" {
     assert_eq(snapshot.nodes[0].role, Role.PasswordInput)?
     assert_eq(snapshot.nodes[0].name.as_str(), "Password")?
     assert(snapshot.nodes[0].value.is_empty() && !snapshot.nodes[0].live)?
+}
+
+test "assistive value changes use the same validated editor and slider paths" {
+    let mut tree = Tree<String>.new(320.0, 100.0)
+    tree.rebuild(text_input<String>("before").named("Name").on_input(|value| value))
+    let id = tree.nodes[0].id
+    assert(accessibility(&tree).nodes[0].can_edit)?
+    let replace = AccessAction.SetText("mañana".to_string())
+    let changed = access_action(&mut tree, id, replace).unwrap()
+    assert_eq(changed.as_str(), "mañana")?
+    assert_eq(tree.nodes[0].element.label.as_str(), "mañana")?
+    let mut range = Tree<i32>.new(320.0, 100.0)
+    range.rebuild(slider<i32>("Volume", 0.1).on_change(|position| (position * 100.0) as i32))
+    let volume = range.nodes[0].id
+    assert_eq(access_action(&mut range, volume, AccessAction.SetNumber(1.5)), Option.Some(100))?
+    range.rebuild(slider<i32>("Volume", 0.1).on_change(|position| (position * 100.0) as i32).disabled())
+    assert(access_action(&mut range, volume, AccessAction.SetNumber(0.5)).is_none())?
+}
+
+test "assistive scrolling respects viewport bounds" {
+    let mut tree = Tree<i32>.new(200.0, 80.0)
+    tree.rebuild(scroll(text<i32>("long").height(500.0)))
+    let id = tree.nodes[0].id
+    let _ = access_action(&mut tree, id, AccessAction.ScrollDown)
+    let snapshot = accessibility(&tree)
+    let (_, y, _, limit) = snapshot.nodes[0].scroll.unwrap()
+    assert(y > 0.0 && y <= limit)?
+    let _ = access_action(&mut tree, id, AccessAction.ScrollUp)
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
 }

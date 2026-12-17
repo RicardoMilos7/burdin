@@ -10,6 +10,7 @@ struct Mail {
     struct Mail *next;
     uint32_t type, code;
     uint64_t target;
+    double number;
     char text[];
 };
 
@@ -51,7 +52,7 @@ static void queue_remove(Host *h) {
     }
 }
 
-static void post(uint32_t token, uint32_t type, uint32_t code, uint64_t target, const char *text) {
+static void post_value(uint32_t token, uint32_t type, uint32_t code, uint64_t target, const char *text, double number) {
     size_t len = text ? strlen(text) : 0;
     if (len >= SIZE_MAX - sizeof(Mail)) return;
     Mail *m = malloc(sizeof(*m) + len + 1);
@@ -60,6 +61,7 @@ static void post(uint32_t token, uint32_t type, uint32_t code, uint64_t target, 
     m->type = type;
     m->code = code;
     m->target = target;
+    m->number = number;
     if (len) memcpy(m->text, text, len);
     m->text[len] = '\0';
     sdl.LockMutex(queue_lock);
@@ -76,6 +78,10 @@ static void post(uint32_t token, uint32_t type, uint32_t code, uint64_t target, 
     }
     sdl.UnlockMutex(queue_lock);
     free(m); // Closed before this callback ran.
+}
+
+static void post(uint32_t token, uint32_t type, uint32_t code, uint64_t target, const char *text) {
+    post_value(token, type, code, target, text, 0);
 }
 
 static uint32_t queue_next(double *out, const char **text) {
@@ -98,6 +104,7 @@ static uint32_t queue_next(double *out, const char **text) {
     // Do not lose integer precision if a stable ID exceeds 2^53.
     out[2] = (uint32_t)current_mail->target;
     out[3] = current_mail->target >> 32;
+    out[4] = current_mail->number;
     *text = current_mail->text;
     return current_mail->type;
 }

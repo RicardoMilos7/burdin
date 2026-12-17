@@ -270,6 +270,12 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
                 2 => AccessAction.Activate,
                 3 => AccessAction.Increment,
                 4 => AccessAction.Decrement,
+                5 => AccessAction.SetText(event_text()),
+                6 => AccessAction.SetNumber(data[4]),
+                7 => AccessAction.ScrollUp,
+                8 => AccessAction.ScrollDown,
+                9 => AccessAction.ScrollLeft,
+                10 => AccessAction.ScrollRight,
                 _ => return Option.None,
             }
             let target = (data[2] as u64) | ((data[3] as u64) << 32)
