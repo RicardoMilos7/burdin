@@ -4,8 +4,11 @@ import Code from '../components/Code.astro';
 import source from '../../examples/garden.ct?raw';
 import output from '../../examples/garden.out?raw';
 import { examples } from '../data/examples';
-import { formatDate, getNews, isoDate } from '../lib/news';
+import { formatDate, getNews, getNewsForVersion, isoDate } from '../lib/news';
 const latest = (await getNews()).slice(0, 3);
+const version = __CARROT_RELEASE_VERSION__;
+const releaseUrl = __CARROT_RELEASE_URL__;
+const releaseNews = await getNewsForVersion(version);
 const base = import.meta.env.BASE_URL;
 const description =
 	'Carrot is an experimental language that compiles to native code. It aims for memory safety through value semantics, without a garbage collector.';
@@ -21,7 +24,15 @@ const description =
 				<a href={base + 'getting-started/quickstart/'}>Quickstart</a>
 			</div>
 			<small>
-				Carrot is a personal experiment. <a href={base + 'reference/status/'}>See what works today.</a>
+				Latest release: <a href={releaseUrl}>Carrot {version}</a>
+				{
+					releaseNews && (
+						<>
+							{' · '}
+							<a href={base + 'news/' + releaseNews.id + '/'}>What's new in {version}</a>
+						</>
+					)
+				}
 			</small>
 		</div>
 		<div class="garden">

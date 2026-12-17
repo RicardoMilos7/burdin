@@ -280,6 +280,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       CHANNEL: ${{ needs.plan.outputs.channel }}
@@ -361,6 +362,12 @@ jobs:
           else
             gh release create "$TAG" "${args[@]}" dist/*.tar.gz dist/SHA256SUMS
           fi
+
+      - name: Refresh the website
+        if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run website.yml --ref main
 
       - name: Summarize the dry run
         if: needs.plan.outputs.publish != 'true'
