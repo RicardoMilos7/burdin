@@ -228,3 +228,62 @@ test "inspector runner consumes a pinned click and returns keyboard and pointer 
     assert(runner.renderer.inspector.is_none())?
     runner.handle(DesktopAction.Close)?
 }
+
+test "inspector follows changing content under a stationary pointer until pinned" {
+    let mut scene = Tree<i32>.new(320.0, 200.0)
+    scene.rebuild(column([control("A"), control("B")]))
+    let mut tools = Inspector.new()
+    assert(tools.handle(&scene, &Input.Move(4.0, 4.0)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    scene.rebuild(column([control("B"), control("A")]))
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "B")?
+    assert(tools.handle(&scene, &keydown(Key.Space)))?
+    scene.rebuild(column([control("A"), control("B")]))
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "B")?
+    assert(tools.handle(&scene, &keydown(Key.Space)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    assert(tools.handle(&scene, &Input.Leave))?
+    assert(tools.selected(&scene).is_none())?
+}
+
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, compare_images}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "inspector GPU highlight matches the software reference and clears when hidden" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => {
+            let mut driver = Driver<Counter, i32>.new(Counter { clicks: 0 }, 12.0, 10.0)
+            let clean = driver.screenshot().unwrap()
+            driver.renderer.inspector = Option.Some(Inspector.new())
+            assert(driver.input(Input.Move(1.0, 1.0)))?
+            let target = device.render_target(12, 10)?
+            for expected in [reference(), clean] {
+                driver.renderer.draw_gpu(&driver.program.tree, 12, 10, 1.0, &mut device, &target)?
+                let pixels = Image.from_raw(12, 10, ColorType.Rgba8, device.read_rgba(&target)?)?
+                assert(compare_images(&pixels, &expected, 2).matches())?
+                let _ = driver.press(Key.Escape, Modifiers.none())
+            }
+        }
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+            skip("No GPU adapter; set CARROT_UI_REQUIRE_GPU=1 to require inspector parity")
+        }
+    }
+}

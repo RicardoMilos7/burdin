@@ -20,6 +20,7 @@ struct Inspector : Copy, Clone {
     pinned: bool,
     show_damage: bool,
     priv target: usize,
+    priv pointer: Option<(f64, f64)>,
     priv pointer_down: bool,
     priv held_toggle: bool,
     priv held_exit: bool,
@@ -36,6 +37,7 @@ Inspector {
             pinned: false,
             show_damage: false,
             target: 0,
+            pointer: Option.None,
             pointer_down: false,
             held_toggle: false,
             held_exit: false,
@@ -51,11 +53,24 @@ Inspector {
         if !self.visible {
             return Option.None
         }
-        let index = tree.index_of(self.target) orelse return Option.None
+        let index = self.current(tree) orelse return Option.None
         tree.inspect_node(index)
     }
 
+    // A stationary pointer can acquire a different widget during resize, animation or
+    // reconciliation. Only a pin follows the previously selected widget by identity.
+    priv fn current<M>(&self, tree: &Tree<M>): Option<usize> {
+        if self.pinned {
+            return tree.index_of(self.target)
+        }
+        if let Option.Some((x, y)) = self.pointer {
+            return tree.inspect_index(x, y)
+        }
+        Option.None
+    }
+
     priv fn point<M>(&mut self, tree: &Tree<M>, x: f64, y: f64) {
+        self.pointer = Option.Some((x, y))
         self.target = match tree.inspect_index(x, y) {
             Option.Some(at) => tree.nodes[at].id,
             Option.None => 0,
@@ -68,7 +83,7 @@ Inspector {
         }
         let start = tree.modal_index
         let end = tree.nodes[start].end
-        let selected = tree.index_of(self.target)
+        let selected = self.current(tree)
         let mut at = selected orelse start
         let has_selection = selected.is_some() && at >= start && at < end
         if !has_selection {
@@ -119,6 +134,10 @@ Inspector {
         match *input {
             Input.Blur => {
                 self.pointer_down = false
+                self.pointer = Option.None
+                if !self.pinned {
+                    self.target = 0
+                }
                 self.held_toggle = false
                 self.held_exit = false
                 return false
@@ -163,7 +182,9 @@ Inspector {
         }
         match *input {
             Input.Move(x, y) => {
-                if !self.pinned {
+                if self.pinned {
+                    self.pointer = Option.Some((x, y))
+                } else {
                     self.point(tree, x, y)
                 }
             }
@@ -174,6 +195,7 @@ Inspector {
                 self.pinned = self.target != 0 && (!self.pinned || self.target != previous)
             }
             Input.Leave => {
+                self.pointer = Option.None
                 if !self.pinned {
                     self.target = 0
                 }
@@ -184,8 +206,15 @@ Inspector {
                         self.navigate(tree, key, mods.shift)
                     }
                     Key.Enter | Key.Space => {
-                        if self.target != 0 {
-                            self.pinned = !self.pinned
+                        if self.pinned {
+                            self.pinned = false
+                            self.target = 0
+                            if let Option.Some((x, y)) = self.pointer {
+                                self.point(tree, x, y)
+                            }
+                        } else if let Option.Some(index) = self.current(tree) {
+                            self.target = tree.nodes[index].id
+                            self.pinned = true
                         }
                     }
                     Key.Letter(ch) => {
