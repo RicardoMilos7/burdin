@@ -1,0 +1,9 @@
+priv use std.time.Duration as Delay
+// Keep the alias used only by the benchmark.
+priv use std.time.Instant as Clock
+
+bench "clock" {
+    black_box(Clock.now())
+}
+
+fn main() {}

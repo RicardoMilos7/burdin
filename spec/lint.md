@@ -29,6 +29,8 @@ carrot lint --explain <lint>
 name resolution, type checking, the memory checks, and compile-time evaluation. Only a program with no errors is linted;
 when the front end reports an error, the linter prints it and exits with status 1 without running a lint. Only the
 entry package is linted: its modules and its `test` blocks, not its dependencies and not the standard library.
+Names mentioned in `bench` blocks count as uses for LN14 and LN19, even though benchmark bodies are type-checked
+only by `carrot bench`. This keeps `lint --fix` from removing imports required for a benchmark.
 Tests: `check_lint.py` (`compile errors stop the linter`), every fixture.
 
 **LN2. Lints and levels.** A lint has a name (`unused_variables`) and a code (`L0007`), and one of three levels:
@@ -114,7 +116,8 @@ Tests: `naming/bad_names.ct`, `naming/good_names.ct`, `naming/allow_comments.ct`
 never reported; a `priv use` there is. A derive's body resolves its names where the derive is applied
 (`reflection.md`, RFL8), so a name that the body of a derive the file applies mentions is used. Fix: remove the name
 from the list, or the whole `use` line when no name is left.
-Tests: `unused/imports`, `unused/derive_imports`, `fix_packages/imports`, the `L0006` example in `docs/lints.md`.
+Tests: `unused/imports`, `unused/derive_imports`, `unused/bench_only.ct`, `fix/bench_imports.ct`, `fix_packages/imports`,
+the `L0006` example in `docs/lints.md`.
 
 **LN15. `unused_variables` (L0007).** A local that is never read: a `let` binding, a pattern binding (`match`, `if let`,
 `for`), or a closure parameter. Writing to a variable is not reading it; a name with a leading underscore is exempt. Names
@@ -146,7 +149,7 @@ Tests: `unused/unreachable.ct`.
 interface that nothing outside itself mentions in the package. Items used only by themselves (recursion, a type's own
 methods) are unused; `main`, names with a leading underscore, and public items are exempt. A mention is by name, so the
 lint never reports an item that is used and may miss one that shares a name with something used.
-Tests: `unused/dead_code.ct`.
+Tests: `unused/dead_code.ct`, `unused/bench_only.ct`.
 
 **LN20. `eager_chain` (L0005, removed).** Removed in issue #1082 when `Iterable` adapters became lazy directly on
 collections (no eager `List` methods remain; `needless_to_list` L0016 catches unnecessary intermediate `to_list()`

@@ -7,6 +7,12 @@ use crate::walk::{Visit, walk_expr, walk_pattern, walk_type};
 use carrot_syntax::ast::*;
 use std::collections::HashSet;
 
+/// Count references in runner bodies even when that runner is not being type-checked.
+/// In particular, linting uses test mode: a benchmark-only import must still survive `lint --fix`.
+pub(crate) fn runner_bodies(file: &Tree) -> impl Iterator<Item = &FnDecl> {
+    file.tests.iter().map(|test| &test.body_func).chain(file.benches.iter().map(|bench| &bench.func))
+}
+
 #[derive(Default)]
 pub struct Mentions {
     pub names: HashSet<String>,
