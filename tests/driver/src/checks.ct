@@ -66,6 +66,7 @@ use checks68.{regen_archive, regen_bignum, regen_compress, regen_crypto, regen_m
 use checks69.check_ctlib
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks70.check_simd
+use checks71.check_proxy
 use checks8.{
     check_charset,
     check_checksum,
@@ -205,6 +206,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_oauth" {
         return check_oauth(args)
+    }
+    if name == "check_proxy" {
+        return check_proxy(args)
     }
     if name == "check_graphics" {
         return check_graphics(args)
@@ -452,6 +456,7 @@ fn dispatch(name: str, args: &List<String>): i32 {
         )
         println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
         println("check_oauth                     oauth package: OAuth 2.0, PKCE, OIDC, loopback listener (#557)")
+        println("check_proxy                     proxy package: HTTP CONNECT, SOCKS5/SOCKS4a, proxy env (#553)")
         println(
             "check_graphics                  2D vector graphics, rasterizer, SVG path data, and image fixtures (#619)",
         )

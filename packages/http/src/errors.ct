@@ -1,5 +1,6 @@
 // HTTP error types and helpers.
 
+priv use proxy.{ProxyError}
 priv use tls.{TlsError}
 
 // ----- errors --------------------------------------------------------------------------------------------------
@@ -31,6 +32,7 @@ error enum HttpError : Clone, Debug {
     TooManyRedirects { limit: usize } "too many redirects (the limit is {limit})",
     RedirectLoop(String) "redirect loop: {0} was already visited",
     BadRedirect(String) "invalid redirect: {0}",
+    Proxy(ProxyError) "proxy error: {0}",
 }
 
 HttpError {
@@ -44,6 +46,7 @@ HttpError {
     fn is_timeout(&self): bool {
         match *self {
             HttpError.Timeout { phase: _ } => true,
+            HttpError.Proxy(failure) => failure.is_timeout(),
             // lint: allow(else_on_local_enum)
             else => false,
         }
@@ -96,6 +99,7 @@ HttpError {
             HttpError.Timeout { phase: _ } => true,
             HttpError.Io { op: _, reason: _ } => true,
             HttpError.ConnectionClosed => true,
+            HttpError.Proxy(failure) => failure.is_connection_failure(),
             // lint: allow(else_on_local_enum)
             else => false,
         }

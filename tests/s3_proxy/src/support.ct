@@ -1,0 +1,319 @@
+// In-process servers for the proxy conformance program (spec/proxy.md, PX4-PX9).
+
+use std.net.{TcpListener, TcpStream}
+use std.thread.Thread
+use std.thread.spawn as spawn_thread
+use std.time.Duration
+
+use tls
+use tls.{ServerConfig, TlsStream}
+
+const ROOT: str = embed("certs/root.pem")
+const CHAIN: str = embed("certs/chain.pem")
+const SERVER_KEY: str = embed("certs/server.key")
+
+/// Ends a scan at the first blank line (`\r\n\r\n`), returning the offset after it.
+priv fn head_end(bytes: [u8]): Option<usize> {
+    if bytes.len() < 4 {
+        return Option.None
+    }
+    let mut i: usize = 0
+    while i + 3 < bytes.len() {
+        if bytes[i] == 13 && bytes[i + 1] == 10 && bytes[i + 2] == 13 && bytes[i + 3] == 10 {
+            return Option.Some(i + 4)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+/// Reads one HTTP request head (and any body its `Content-Length` names) off `stream`.
+fn read_request(stream: &mut TcpStream): String {
+    let mut buf = List<u8>.new()
+    let mut end: usize = 0
+    loop {
+        match stream.read(&mut buf, 4096) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => match head_end(buf.as_slice()) {
+                Option.Some(at) => {
+                    end = at
+                    break
+                }
+                Option.None => {}
+            }
+            Result.Err(_) => break,
+        }
+    }
+    if end == 0 {
+        return String.from_utf8_lossy(buf.as_slice())
+    }
+    let head = String.from_utf8_lossy(buf[0..end])
+    let mut length: usize = 0
+    for line in head.as_str().split("\r\n") {
+        let lower = line.to_lowercase()
+        if lower.starts_with("content-length:") {
+            let value = line[15..line.len()].trim()
+            match usize.parse(value) {
+                Result.Ok(n) => length = n,
+                Result.Err(_) => {}
+            }
+        }
+    }
+    while buf.len() < end + length {
+        match stream.read(&mut buf, 4096) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => {}
+            Result.Err(_) => break,
+        }
+    }
+    let stop = if buf.len() > end + length { end + length } else { buf.len() }
+    String.from_utf8_lossy(buf[0..stop])
+}
+
+/// Reads exactly `count` bytes, or fewer if the peer closes.
+priv fn read_exact(stream: &mut TcpStream, count: usize): List<u8> {
+    let mut out = List<u8>.new()
+    while out.len() < count {
+        let remaining = count - out.len()
+        match stream.read(&mut out, remaining) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => {}
+            Result.Err(_) => break,
+        }
+    }
+    out
+}
+
+/// Reads a NUL-terminated byte string (for SOCKS4a user ids and host names).
+priv fn read_cstr(stream: &mut TcpStream): String {
+    let mut out = String.new()
+    loop {
+        let b = read_exact(stream, 1)
+        if b.len() == 0 || b[0] == 0 {
+            break
+        }
+        out.push(b[0] as char)
+    }
+    out
+}
+
+/// Copies bytes both ways until either side closes, by alternating short reads.
+fn relay(client: &mut TcpStream, target: &mut TcpStream) {
+    client.set_read_timeout(Option.Some(Duration.from_millis(10)))
+    target.set_read_timeout(Option.Some(Duration.from_millis(10)))
+    client.set_write_timeout(Option.Some(Duration.from_secs(5)))
+    target.set_write_timeout(Option.Some(Duration.from_secs(5)))
+    loop {
+        let mut from_client = List<u8>.new()
+        match client.read(&mut from_client, 4096) {
+            Result.Ok(0) => break,
+            Result.Ok(n) => if target.write_all(from_client[0..n]).is_err() { break }
+            Result.Err(failure) => match failure.kind() {
+                IoErrorKind.TimedOut => {}
+                IoErrorKind.WouldBlock => {}
+                IoErrorKind.Interrupted => {}
+                // lint: allow(else_on_local_enum)
+                else => break,
+            }
+        }
+        let mut from_target = List<u8>.new()
+        match target.read(&mut from_target, 4096) {
+            Result.Ok(0) => break,
+            Result.Ok(n) => if client.write_all(from_target[0..n]).is_err() { break }
+            Result.Err(failure) => match failure.kind() {
+                IoErrorKind.TimedOut => {}
+                IoErrorKind.WouldBlock => {}
+                IoErrorKind.Interrupted => {}
+                // lint: allow(else_on_local_enum)
+                else => break,
+            }
+        }
+    }
+}
+
+/// A plain HTTP target that answers one request with `body` and `Connection: close`. Returns the port and the raw
+/// request it received.
+fn start_http_target(body: str): (u16, Thread<String>) {
+    let text = body.to_string()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let handle = spawn_thread(|| {
+        let mut seen = String.new()
+        match listener.accept() {
+            Result.Ok((mut conn, _)) => {
+                conn.set_read_timeout(Option.Some(Duration.from_secs(5)))
+                seen = read_request(&mut conn)
+                let response = format(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    text.len(),
+                    text,
+                )
+                let _ = conn.write_all(response.as_bytes())
+                let _ = conn.close()
+            }
+            Result.Err(_) => {}
+        }
+        seen
+    })
+    (port, handle)
+}
+
+/// An HTTPS target with the test certificate chain that answers one request with `body`.
+fn start_tls_target(body: str): (u16, Thread<String>) {
+    let text = body.to_string()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let handle = spawn_thread(|| {
+        let mut seen = String.new()
+        match listener.accept() {
+            Result.Ok((conn, _)) => {
+                let config = ServerConfig.from_pem(CHAIN, SERVER_KEY).unwrap()
+                match TlsStream.accept(conn, &config) {
+                    Result.Ok(mut secure) => {
+                        let mut buf = List<u8>.new()
+                        loop {
+                            match secure.read(&mut buf, 4096) {
+                                Result.Ok(0) => break,
+                                Result.Ok(_) => if head_end(buf.as_slice()).is_some() { break }
+                                Result.Err(_) => break,
+                            }
+                        }
+                        seen = String.from_utf8_lossy(buf.as_slice())
+                        let response = format(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            text.len(),
+                            text,
+                        )
+                        let _ = secure.send_all(response.as_bytes())
+                        let _ = secure.close()
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+            Result.Err(_) => {}
+        }
+        seen
+    })
+    (port, handle)
+}
+
+/// A trust store holding the test root certificate.
+fn test_trust(): tls.TrustStore {
+    let mut trust = tls.TrustStore.empty()
+    trust.add_pem(ROOT).unwrap()
+    trust
+}
+
+/// An HTTP CONNECT proxy: accepts one connection, reads its CONNECT head, answers 200, connects to `target_addr`,
+/// and relays the tunnel. Returns the port and the recorded CONNECT head.
+fn start_connect_proxy(target_addr: str): (u16, Thread<String>) {
+    let target = target_addr.to_string()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let handle = spawn_thread(|| {
+        let mut head = String.new()
+        match listener.accept() {
+            Result.Ok((mut client, _)) => {
+                client.set_read_timeout(Option.Some(Duration.from_secs(5)))
+                head = read_request(&mut client)
+                match TcpStream.connect(target.as_str()) {
+                    Result.Ok(mut upstream) => {
+                        let _ = client.write_all("HTTP/1.1 200 Connection established\r\n\r\n".as_bytes())
+                        relay(&mut client, &mut upstream)
+                    }
+                    Result.Err(_) => {
+                        let _ = client.write_all("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".as_bytes())
+                    }
+                }
+                let _ = client.close()
+            }
+            Result.Err(_) => {}
+        }
+        head
+    })
+    (port, handle)
+}
+
+/// An HTTP proxy that answers one CONNECT with the given raw response and closes. Returns the recorded head.
+fn start_connect_proxy_response(response: str): (u16, Thread<String>) {
+    let reply = response.to_string()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let handle = spawn_thread(|| {
+        let mut head = String.new()
+        match listener.accept() {
+            Result.Ok((mut client, _)) => {
+                client.set_read_timeout(Option.Some(Duration.from_secs(5)))
+                head = read_request(&mut client)
+                let _ = client.write_all(reply.as_bytes())
+                let _ = client.close()
+            }
+            Result.Err(_) => {}
+        }
+        head
+    })
+    (port, handle)
+}
+
+/// A SOCKS4a proxy: accepts one connection, records its request, answers 90, connects to `target_addr`, and relays.
+fn start_socks4a_proxy(target_addr: str): (u16, Thread<String>) {
+    let target = target_addr.to_string()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let handle = spawn_thread(|| {
+        let mut seen = String.new()
+        match listener.accept() {
+            Result.Ok((mut client, _)) => {
+                client.set_read_timeout(Option.Some(Duration.from_secs(5)))
+                let header = read_exact(&mut client, 8)
+                if header.len() == 8 {
+                    let user = read_cstr(&mut client)
+                    let mut host = String.new()
+                    if header[4] == 0 && header[5] == 0 && header[6] == 0 && header[7] == 1 {
+                        host = read_cstr(&mut client)
+                    } else {
+                        host = format("{}.{}.{}.{}", header[4], header[5], header[6], header[7])
+                    }
+                    let target_port = ((header[2] as u16) << 8) | (header[3] as u16)
+                    seen = format("user={} host={} port={}", user, host, target_port)
+                    match TcpStream.connect(target.as_str()) {
+                        Result.Ok(mut upstream) => {
+                            let ok_reply: [u8; 8] = [0, 90, 0, 0, 0, 0, 0, 0]
+                            let _ = client.write_all(ok_reply[0..8])
+                            relay(&mut client, &mut upstream)
+                        }
+                        Result.Err(_) => {
+                            let bad_reply: [u8; 8] = [0, 91, 0, 0, 0, 0, 0, 0]
+                            let _ = client.write_all(bad_reply[0..8])
+                        }
+                    }
+                }
+                let _ = client.close()
+            }
+            Result.Err(_) => {}
+        }
+        seen
+    })
+    (port, handle)
+}
+
+/// The request line of a raw request head (`METHOD target HTTP/1.1`).
+fn request_line(raw: str): String {
+    match raw.as_str().split("\r\n").next() {
+        Option.Some(line) => line.to_string(),
+        Option.None => String.new(),
+    }
+}
+
+/// The first line of a raw head.
+fn first_line(raw: str): String {
+    request_line(raw)
+}
+
+/// The body after the blank line of a raw request.
+fn body_of(raw: str): String {
+    match raw.find_str("\r\n\r\n") {
+        Option.Some(at) => raw[at + 4..raw.len()].to_string(),
+        Option.None => String.new(),
+    }
+}

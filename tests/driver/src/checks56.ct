@@ -383,7 +383,9 @@ fn check_http(_args: &List<String>): i32 {
         "carrot.lock does not pin the tls package http depends on",
     )
     checker.check(
-        lock.contains("dependencies = [\"quic\", \"tls\"]") || lock.contains("dependencies = [\"tls\"]"),
+        lock.contains("dependencies = [\"proxy\", \"quic\", \"tls\"]")
+            || lock.contains("dependencies = [\"quic\", \"tls\"]")
+            || lock.contains("dependencies = [\"tls\"]"),
         "carrot.lock does not record that http depends on tls",
     )
     let locked = run_command(

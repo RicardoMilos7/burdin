@@ -1,3 +1,4 @@
+priv use proxy.{ProxySettings, ProxyUrl}
 priv use tls.{ClientConfig, TlsError, TlsStream, TrustStore}
 
 // HTTP/1.1 client: timeouts, redirects, retries, TLS, and connection reuse.
@@ -69,6 +70,10 @@ struct Client : Clone {
     max_body: usize,
     /// Protocol version preference (`Auto` uses HTTP/3 via Alt-Svc, HTTP/2 via ALPN, or HTTP/1.1).
     version: HttpVersion,
+    /// An explicit proxy for every request; when set, it is used as is and the environment is ignored.
+    proxy: Option<ProxyUrl>,
+    /// Whether `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` choose a proxy when `proxy` is `None`.
+    proxy_from_env: bool,
     priv pool: Pool,
     /// Origins that have advertised `Alt-Svc: h3=...`, mapped from origin to UDP `host:port`.
     priv alt_svc: Shared<Mutex<Map<String, String>>>,
@@ -103,6 +108,21 @@ priv fn __default_tls(): Result<ClientConfig, HttpError> {
 /// The most of a redirect or `503` response body that is read to free its connection.
 priv const DISCARD_LIMIT: usize = 65536
 
+/// Opens a direct TCP connection to `addr`, classifying the failure the same way for a timeout and a refusal.
+priv fn __direct_open(addr: String, limit: Option<Duration>): Result<TcpStream, HttpError> {
+    let opened = match limit {
+        Option.Some(timeout) => TcpStream.connect_timeout(addr.as_str(), timeout),
+        Option.None => TcpStream.connect(addr.as_str()),
+    }
+    match opened {
+        Result.Ok(stream) => Result.Ok(stream),
+        Result.Err(failure) => match failure.kind() {
+            IoErrorKind.TimedOut => Result.Err(HttpError.Timeout { phase: format("connecting to {}", addr) }),
+            other => Result.Err(HttpError.Connect { addr: addr, reason: other.to_string() }),
+        }
+    }
+}
+
 /// Whether `status` is one a client follows (HC12).
 priv fn __is_redirect_status(status: u16): bool {
     status == 301 || status == 302 || status == 303 || status == 307 || status == 308
@@ -134,11 +154,47 @@ Client {
             idle_timeout: Duration.from_secs(30),
             max_body: 16777216,
             version: HttpVersion.Auto,
+            proxy: Option.None,
+            proxy_from_env: true,
             pool: Shared.new(Mutex.new(List<Idle>.new())),
             alt_svc: Shared.new(Mutex.new(Map<String, String>.new())),
             tls: Option.None,
             tls_default: Shared.new(Mutex.new(List<Shared<ClientConfig>>.new())),
         }
+    }
+
+    /// Sets an explicit proxy used for every request instead of the environment variables (HC18). The URL uses
+    /// `http`, `socks5`, `socks5h`, `socks4`, or `socks4a` with optional `user:password@` (spec/proxy.md, PX1).
+    ///
+    /// ```
+    /// # use http
+    /// let mut client = http.Client.new()
+    /// client.set_proxy("socks5://127.0.0.1:1080").unwrap()
+    /// assert(client.proxy.is_some())
+    /// client.clear_proxy()
+    /// assert(client.proxy.is_none())
+    /// ```
+    fn set_proxy(&mut self, url: str): Result<(), HttpError> {
+        match ProxyUrl.parse(url) {
+            Result.Ok(parsed) => {
+                self.proxy = Option.Some(parsed)
+                Result.Ok(())
+            }
+            Result.Err(failure) => Result.Err(HttpError.Proxy(failure)),
+        }
+    }
+
+    /// Clears the explicit proxy set by `set_proxy`, returning to the environment when `proxy_from_env` is true.
+    ///
+    /// ```
+    /// # use http
+    /// let mut client = http.Client.new()
+    /// client.set_proxy("http://127.0.0.1:3128").unwrap()
+    /// client.clear_proxy()
+    /// assert(client.proxy.is_none())
+    /// ```
+    fn clear_proxy(&mut self) {
+        self.proxy = Option.None
     }
 
     /// Uses `config` for every `https` connection from now on, as it is (HC17): its trust store, versions, ALPN, and
@@ -446,13 +502,18 @@ Client {
     /// Automatically uses HTTP/3 (when `Alt-Svc: h3=...` is cached or `HttpVersion.Http3` is set),
     /// HTTP/2 (when TLS ALPN negotiates `"h2"` or `HttpVersion.Http2` is set), or HTTP/1.1.
     priv fn attempt(&self, request: &Request, budget: Budget, use_pool: bool): Result<Response, Failure> {
-        if self.version == HttpVersion.Http3 {
+        let selected = match self.selected_proxy(&request.url) {
+            Result.Ok(p) => p,
+            Result.Err(e) => return Result.Err(Failure { cause: e, reused: false, received: false }),
+        }
+        let proxied = selected.is_some()
+        if !proxied && self.version == HttpVersion.Http3 {
             return match h3_roundtrip(request.url.address().as_str(), request, self.max_body) {
                 Result.Ok(r) => Result.Ok(r),
                 Result.Err(e) => Result.Err(Failure { cause: e, reused: false, received: false }),
             }
         }
-        if self.version == HttpVersion.Auto {
+        if !proxied && self.version == HttpVersion.Auto {
             let origin = request.url.origin()
             let cached_h3: Option<String> = self.alt_svc.get().lock(|m| {
                     match m.get(&origin) {
@@ -470,13 +531,33 @@ Client {
                 Option.None => {}
             }
         }
-        let conn = match self.open(request.url.clone(), budget, use_pool) {
+        let conn = match self.open(request.url.clone(), budget, use_pool, selected) {
             Result.Ok(c) => c,
             Result.Err(e) => return Result.Err(Failure { cause: e, reused: false, received: false }),
         }
         let resp = self.roundtrip(conn, request, budget)?
-        self.record_alt_svc(&request.url, &resp)
+        if !proxied {
+            self.record_alt_svc(&request.url, &resp)
+        }
         Result.Ok(resp)
+    }
+
+    /// The proxy for `url`: the explicit one when set, the environment variables when `proxy_from_env` is true, or
+    /// `None` for a direct connection (HC18).
+    priv fn selected_proxy(&self, url: &Url): Result<Option<ProxyUrl>, HttpError> {
+        match self.proxy.clone() {
+            Option.Some(explicit) => Result.Ok(Option.Some(explicit)),
+            Option.None => {
+                if !self.proxy_from_env {
+                    return Result.Ok(Option.None)
+                }
+                let settings = ProxySettings.from_env()
+                match settings.proxy_for(url.scheme.as_str(), url.host.as_str(), url.port) {
+                    Result.Ok(choice) => Result.Ok(choice),
+                    Result.Err(failure) => Result.Err(HttpError.Proxy(failure)),
+                }
+            }
+        }
     }
 
     priv fn record_alt_svc(&self, url: &Url, resp: &Response) {
@@ -496,8 +577,18 @@ Client {
 
     /// An idle connection to the origin, or a new one (HC15, HC13); for an `https` URL a new one has completed its TLS
     /// handshake (HC17) before it is returned.
-    priv fn open(&self, url: Url, budget: Budget, use_pool: bool): Result<Conn, HttpError> {
-        let key = url.origin()
+    priv fn open(
+        &self,
+        url: Url,
+        budget: Budget,
+        use_pool: bool,
+        proxy: Option<ProxyUrl>,
+    ): Result<Conn, HttpError> {
+        let origin = url.origin()
+        let key = match proxy.clone() {
+            Option.Some(p) => format("{} via {}", origin, p.to_text()),
+            Option.None => origin,
+        }
         let address = url.address()
         if use_pool {
             let idle = self.checkout(key.as_str())
@@ -515,9 +606,15 @@ Client {
                 Option.None => {}
             }
         }
-        let opened = match budget.limit(self.connect_timeout) {
-            Option.Some(limit) => TcpStream.connect_timeout(address.as_str(), limit),
-            Option.None => TcpStream.connect(address.as_str()),
+        let opened: Result<TcpStream, HttpError> = match proxy {
+            Option.Some(p) => {
+                let limit = budget.limit(self.connect_timeout)
+                match p.connect(url.host.as_str(), url.port, limit) {
+                    Result.Ok(stream) => Result.Ok(stream),
+                    Result.Err(failure) => Result.Err(HttpError.Proxy(failure)),
+                }
+            }
+            Option.None => __direct_open(address, budget.limit(self.connect_timeout)),
         }
         match opened {
             Result.Ok(stream) => {
@@ -538,12 +635,7 @@ Client {
                     keep_alive: true,
                 })
             }
-            Result.Err(failure) => match failure.kind() {
-                IoErrorKind.TimedOut => Result.Err(
-                    HttpError.Timeout { phase: format("connecting to {}", address.clone()) },
-                ),
-                other => Result.Err(HttpError.Connect { addr: address, reason: other.to_string() }),
-            }
+            Result.Err(failure) => Result.Err(failure),
         }
     }
 

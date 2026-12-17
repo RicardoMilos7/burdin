@@ -1,0 +1,44 @@
+# proxy URL parsing, NO_PROXY matching, and environment selection (issue #553; spec/proxy.md)
+parse_ok	http://proxy.test	-	-	-	-	-	http|proxy.test|80|-|-|http://proxy.test:80
+parse_ok	socks5://ada:p%40ss@Proxy.TEST:1081/	-	-	-	-	-	socks5|proxy.test|1081|ada|p@ss|socks5://ada:p%40ss@proxy.test:1081
+parse_ok	socks5h://u@h.test	-	-	-	-	-	socks5|h.test|1080|u|-|socks5://u@h.test:1080
+parse_ok	socks4://p.test	-	-	-	-	-	socks4a|p.test|1080|-|-|socks4a://p.test:1080
+parse_ok	socks4a://p.test:1081	-	-	-	-	-	socks4a|p.test|1081|-|-|socks4a://p.test:1081
+parse_ok	proxy.test:3128	-	-	-	-	-	http|proxy.test|3128|-|-|http://proxy.test:3128
+parse_ok	http://user:pa%3Ass@host.test/	-	-	-	-	-	http|host.test|80|user|pa:ss|http://user:pa%3Ass@host.test:80
+parse_err	ftp://proxy.test	-	-	-	-	-	unsupported_scheme
+parse_err		-	-	-	-	-	invalid_url
+parse_err	http://	-	-	-	-	-	invalid_url
+parse_err	http://host.test:0	-	-	-	-	-	invalid_url
+parse_err	http://host.test:65536	-	-	-	-	-	invalid_url
+parse_err	http://host.test:abc	-	-	-	-	-	invalid_url
+parse_err	http://host.test/path	-	-	-	-	-	invalid_url
+parse_err	http://host.test?q=1	-	-	-	-	-	invalid_url
+parse_err	http://u%zz@host.test	-	-	-	-	-	invalid_url
+parse_err	http://@host.test	-	-	-	-	-	invalid_url
+parse_err	http://[::1]:8080	-	-	-	-	-	invalid_url
+no_proxy	*	anything.test	25	-	-	-	true
+no_proxy	example.test	example.test	80	-	-	-	true
+no_proxy	example.test	api.example.test	443	-	-	-	true
+no_proxy	.example.test	api.example.test	443	-	-	-	true
+no_proxy	*.example.test	api.example.test	443	-	-	-	true
+no_proxy	EXAMPLE.TEST	api.example.test	443	-	-	-	true
+no_proxy	 example.test , other.test 	other.test	8080	-	-	-	true
+no_proxy	example.test	badexample.test	80	-	-	-	false
+no_proxy	example.test:8080	example.test	80	-	-	-	false
+no_proxy	example.test:8080	example.test	8080	-	-	-	true
+no_proxy	10.0.0.0/8	10.1.2.3	80	-	-	-	true
+no_proxy	10.0.0.0/8	11.1.2.3	80	-	-	-	false
+no_proxy	127.0.0.1,localhost	127.0.0.1	3128	-	-	-	true
+no_proxy		example.test	80	-	-	-	false
+settings	http://hp.test:3128	socks5://sp.test:1080	socks4a://ap.test	-	http	example.test:80	http://hp.test:3128
+settings	http://hp.test:3128	socks5://sp.test:1080	socks4a://ap.test	-	https	example.test:443	socks5://sp.test:1080
+settings	http://hp.test:3128	-	socks4a://ap.test	-	https	example.test:443	socks4a://ap.test:1080
+settings	-	-	socks4a://ap.test	-	tcp	example.test:25	socks4a://ap.test:1080
+settings	http://hp.test:3128	-	-	internal.test	http	api.internal.test:80	none
+settings	http://hp.test:3128	-	-	10.0.0.0/8	http	10.2.3.4:80	none
+settings	-	-	-	-	https	example.test:443	none
+settings	ftp://bad.test	-	-	-	http	example.test:80	err:UnsupportedScheme
+settings	http://	-	-	-	http	example.test:80	err:InvalidUrl
+settings	 http://trim.test:8080 	-	-	-	http	example.test:80	http://trim.test:8080
+settings	http://u:p@h.test:1	socks5://https.test:2	socks4a://all.test	skip.test	http	skip.test:80	none

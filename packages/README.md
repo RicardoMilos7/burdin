@@ -28,6 +28,9 @@ Official packages today:
 - `http` — an HTTP/1.1 client with redirects, timeouts, safe retries, and per-origin connection reuse, and `https` over
   `tls` (so a program that uses it links OpenSSL 3) (issues #260, #262, #878; `packages/http/README.md`,
   `spec/http-client.md`).
+- `proxy` — outgoing TCP proxies: HTTP `CONNECT` with Basic authentication, SOCKS5 (no-auth and username/password,
+  remote DNS resolution), SOCKS4a, `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` handling, and a SOCKS5 server for
+  tests (issue #553; `packages/proxy/README.md`, `spec/proxy.md`).
 - `regex` — regular expressions on a Pike VM (no backtracking, so linear time), with named groups, flags, classes,
   replacement templates, and splitting; an experiment, not a Python `re` replacement (issue #264; `packages/regex/README.md`,
   `spec/regex.md`).

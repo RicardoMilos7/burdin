@@ -71,6 +71,9 @@ tests/
                        lookups from `tests/dns/` (spec/dns.md)
   s3_http/             stage 3: the conformance case of the `http` package (`s3_http/client`, a package that depends on
                        it with `http = true`), run against a scripted server in the same program (spec/http-client.md)
+  s3_proxy/            stage 3: the `proxy` package (spec/proxy.md): the `http` client over HTTP `CONNECT`, SOCKS5,
+                       SOCKS4a, HTTPS through `CONNECT`, and `HTTP_PROXY`/`NO_PROXY`, against in-process servers;
+                       its vectors are in `tests/proxy/` and run by `carrot_test_driver check_proxy`
   s3_math/             stage 3: the `math` package (spec/math.md): `compile_shape` (E0003 for mismatched matrix
                        shapes); its end-to-end and panic cases are `test` items in `packages/math/src/math.ct`, and its
                        about 2,400 known-answer cases are in `tests/math/` and run by `carrot_test_driver check_math`

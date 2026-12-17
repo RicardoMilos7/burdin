@@ -1,0 +1,73 @@
+// Errors returned by proxy URL parsing and proxy connections (issue #553; spec/proxy.md).
+
+/// An error from parsing a proxy URL, selecting a proxy, or opening a tunnel through one.
+///
+/// ```
+/// # use proxy
+/// assert(proxy.ProxyUrl.parse("ftp://proxy.test").is_err())
+/// let err = proxy.ProxyError.Timeout { phase: "connecting".to_string() }
+/// assert(err.is_timeout())
+/// ```
+error enum ProxyError : Clone, Eq, Debug {
+    /// The proxy URL is malformed (missing host, bad port, or a bad percent escape).
+    InvalidUrl(String) "invalid proxy URL: {0}",
+    /// The proxy scheme is not one of `http`, `socks5`, `socks5h`, `socks4`, or `socks4a`.
+    UnsupportedScheme(String) "unsupported proxy scheme '{0}': use http, socks5, or socks4a",
+    /// A SOCKS request needs a host name of at most 255 bytes, or credentials that fit their length field.
+    InvalidInput(String) "invalid proxy input: {0}",
+    /// The connection to the proxy itself was refused or failed.
+    ConnectFailed { addr: String, reason: String } "cannot connect to {addr}: {reason}",
+    /// A connect or proxy handshake wait expired.
+    Timeout { phase: String } "timed out while {phase}",
+    /// The proxy connection failed while writing or reading.
+    Io { op: String, reason: String } "proxy I/O error while {op}: {reason}",
+    /// An HTTP proxy answered `407 Proxy Authentication Required`.
+    HttpAuthRequired { status: u16 } "the HTTP proxy requires authentication ({status})",
+    /// An HTTP proxy answered a status other than 2xx.
+    HttpStatus { status: u16, reason: String } "the HTTP proxy answered {status} {reason}",
+    /// The proxy sent a reply that does not follow its protocol.
+    InvalidResponse(String) "malformed proxy response: {0}",
+    /// A SOCKS5 proxy rejected the username and password.
+    AuthFailed "the proxy rejected the username and password",
+    /// A SOCKS5 proxy accepts none of the authentication methods offered.
+    NoAcceptableAuth "the proxy accepts none of the offered authentication methods",
+    /// The proxy asked for authentication and none was configured.
+    MissingCredentials "the proxy requires a username and password",
+    /// A SOCKS proxy refused the request with a reply code.
+    SocksRejected { code: u8, message: String } "the SOCKS proxy refused the connection: {message} (code {code})",
+}
+
+ProxyError {
+    /// Whether the failure was a timeout waiting for the proxy or the connection to it.
+    ///
+    /// ```
+    /// # use proxy
+    /// assert(proxy.ProxyError.Timeout { phase: "connecting".to_string() }.is_timeout())
+    /// assert(!proxy.ProxyError.AuthFailed.is_timeout())
+    /// ```
+    fn is_timeout(&self): bool {
+        match *self {
+            ProxyError.Timeout { phase: _ } => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether the failure happened before a tunnel was established, so repeating a safe request may succeed.
+    ///
+    /// ```
+    /// # use proxy
+    /// let refused = proxy.ProxyError.ConnectFailed { addr: "127.0.0.1:9".to_string(), reason: "connection refused".to_string() }
+    /// assert(refused.is_connection_failure())
+    /// assert(!proxy.ProxyError.AuthFailed.is_connection_failure())
+    /// ```
+    fn is_connection_failure(&self): bool {
+        match *self {
+            ProxyError.ConnectFailed { addr: _, reason: _ } => true,
+            ProxyError.Timeout { phase: _ } => true,
+            ProxyError.Io { op: _, reason: _ } => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+}
