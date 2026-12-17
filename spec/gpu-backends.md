@@ -69,10 +69,12 @@ Use the unsafe extension boundary for unsupported native capabilities.
 request and error-scope callbacks inline. Requests and enumeration run off
 the calling worker. Map and queue-completion callbacks run as the device is
 polled. Callback jobs retain their inputs on the heap until both the caller
-and the callback have relinquished them. During an outstanding request the
-Carrot loop polls without waiting in the driver, then parks the task on a
-short sleep (IO1), never busy-spinning. No view or pointer into a parked
-task's stack is handed to an asynchronous callback. The device retains its
+and the callback have relinquished them. A nonblocking poll first handles
+immediate completions. A pending operation parks only the calling task
+(IO1); a `blocking` extern (IO4) does the potentially blocking work on the
+reactor helper pool. There is no timer loop or dedicated thread per request.
+No view or pointer into a parked task's stack is handed to an asynchronous
+callback. The device retains its
 instance and adapter; every child retains the device context, including the
 callback messages. Build-profile debug assertions enable native debugging
 and validation flags by default. Layers still need to be installed by the

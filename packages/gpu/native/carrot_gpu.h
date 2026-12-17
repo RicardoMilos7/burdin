@@ -16,7 +16,8 @@ size_t cgp_adapter_count(void *list);
 void *cgp_adapter_take(void *list, size_t index);
 void *cgp_request_adapter(void *instance, int32_t power, int32_t fallback);
 void *cgp_request_device(void *adapter, uint32_t features, uint64_t max_buffer_size);
-int32_t cgp_poll(void *job);
+int32_t cgp_check_job(void *job);
+void cgp_drive(void *job);
 void *cgp_take(void *job);
 void cgp_close_job(void *job);
 

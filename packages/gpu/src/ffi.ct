@@ -11,7 +11,8 @@ extern "C" {
     priv fn cgp_adapter_take(list: CPtr<CVoid>, index: usize): CPtr<CVoid>
     priv fn cgp_request_adapter(instance: CPtr<CVoid>, power: i32, fallback: i32): CPtr<CVoid>
     priv fn cgp_request_device(adapter: CPtr<CVoid>, features: u32, max_buffer_size: u64): CPtr<CVoid>
-    priv fn cgp_poll(job: CPtr<CVoid>): i32
+    priv fn cgp_check_job(job: CPtr<CVoid>): i32
+    priv blocking fn cgp_drive(job: CPtr<CVoid>)
     priv fn cgp_take(job: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_close_job(job: CPtr<CVoid>)
     priv fn cgp_backend(object: CPtr<CVoid>): i32

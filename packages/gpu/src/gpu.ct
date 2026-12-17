@@ -1,6 +1,5 @@
 //! Runtime-selected, headless or windowed GPU access (spec/gpu.md, spec/gpu-backends.md).
 priv use std.build
-priv use std.time.{Duration, sleep}
 
 priv use ffi
 use commands.{Buffer, BufferUsage, CommandBuffer, CommandEncoder, MapMode}
@@ -108,8 +107,8 @@ Job : Drop {
     }
 }
 
-// GPU callbacks complete a heap-owned job. Poll without waiting in the
-// driver, then park the calling task instead of spinning or blocking a worker.
+// Keep the fast path local when the provider can complete immediately.
+// Otherwise a blocking extern parks this task and waits on an IO4 helper.
 #[track_caller]
 priv fn wait(ptr: CPtr<CVoid>, operation: str): Result<Job, GpuError> {
     if unsafe { ptr.is_null() } {
@@ -117,14 +116,14 @@ priv fn wait(ptr: CPtr<CVoid>, operation: str): Result<Job, GpuError> {
     }
     let job = Job { ptr: unsafe { ptr } }
     loop {
-        let status = unsafe { ffi.cgp_poll(job.ptr) }
+        let status = unsafe { ffi.cgp_check_job(job.ptr) }
         if status > 0 {
             return Result.Ok(job)
         }
         if status < 0 {
             return Result.Err(failed(operation))
         }
-        sleep(Duration.from_millis(1))
+        unsafe { ffi.cgp_drive(job.ptr) }
     }
 }
 
@@ -694,5 +693,26 @@ test "resource, pipeline and draw validation point to the caller rather than the
             }
             Result.Ok(_) => assert(false)?,
         }
+    }
+}
+
+test "one scheduler worker can drive concurrent GPU requests" {
+    task.set_workers(1)
+    if let Result.Ok(device) = Device.open() {
+        let backend = device.info().backend
+        drop(device)
+        // Each task creates and drops its own handles. Only plain values
+        // cross the task boundary; callbacks cannot borrow either stack.
+        let mapped = task.spawn(|| {
+            let device = Device.open(backend).unwrap()
+            let target = device.render_target(2, 2).unwrap()
+            device.read_rgba(&target).unwrap().len()
+        })
+        let done = task.spawn(|| {
+            let device = Device.open(backend).unwrap()
+            device.queue().unwrap().on_submitted_work_done().is_ok()
+        })
+        assert_eq(mapped.join(), 16)?
+        assert(done.join())?
     }
 }

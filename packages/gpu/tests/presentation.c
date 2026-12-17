@@ -7,12 +7,8 @@ static void wait_job(Job *job) {
     assert(job);
     int status;
     do {
-        status = cgp_poll(job);
-#ifdef _WIN32
-        if (!status) Sleep(1);
-#else
-        if (!status) sched_yield();
-#endif
+        status = cgp_check_job(job);
+        if (!status) cgp_drive(job);
     } while (!status);
     if (status < 0) fprintf(stderr, "%s\n", cgp_error());
     assert(status > 0);

@@ -61,6 +61,12 @@ def main():
     emit(ROOT / NATIVE / "gpu_procs.h", dispatch(raw), args.check)
     ffi = bindgen(args.carrot, "carrot_gpu.h")
     ffi = re.sub(r"^    fn ", "    priv fn ", ffi, flags=re.MULTILINE)
+    # IO4: the native call may wait in the driver. Unlike the cheap check,
+    # this one must run on the helper pool instead of the current worker.
+    ffi, count = re.subn(r"^    priv fn cgp_drive\(", "    priv blocking fn cgp_drive(",
+                         ffi, flags=re.MULTILINE)
+    if count != 1:
+        raise SystemExit("missing or duplicate cgp_drive declaration")
     formatted = subprocess.run([args.carrot, "fmt", "--stdin"], input=ffi, cwd=ROOT,
                                check=True, capture_output=True, text=True)
     emit(ROOT / "packages/gpu/src/ffi.ct", formatted.stdout, args.check)

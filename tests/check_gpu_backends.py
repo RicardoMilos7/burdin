@@ -16,7 +16,7 @@ def bindings(args, env):
         text = path.read_text(encoding="utf-8")
         if re.search(r"\b(?:WGPU[A-Za-z]+|wgpu[A-Z]\w+)", text):
             raise AssertionError(f"{path}: leaked provider declaration")
-        if path.name == "ffi.ct" and re.search(r"^\s*fn cgp_", text, re.MULTILINE):
+        if path.name == "ffi.ct" and re.search(r"^\s*(?:blocking )?fn cgp_", text, re.MULTILINE):
             raise AssertionError("scalar bindings must be package-private")
     # Bindgen's layout diagnostics and macro spellings depend on the target
     # ABI. The checked-in full-module digest uses one canonical generator.

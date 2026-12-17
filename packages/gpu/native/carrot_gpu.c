@@ -425,8 +425,9 @@ void *cgp_queue(void *device) {
     return wrap(ctx, QUEUE, ctx->queue);
 }
 
-// One reference belongs to the Carrot task and one to the worker or
-// callback. Never put a pointer into a parked task's stack in userdata.
+// One reference belongs to the Carrot task. Only deferred provider callbacks
+// need another reference; IO4's caller waits for the helper before resuming.
+// Never put a pointer into a parked task's stack in callback userdata.
 typedef struct {
     Counter refs, status;
     Object *owner, *result;
@@ -439,7 +440,7 @@ typedef struct {
 static Job *new_job(Object *owner) {
     Job *job = calloc(1, sizeof *job);
     if (!job) return fail("out of memory scheduling GPU request");
-    job->refs = 2;
+    job->refs = 1;
     job->owner = retain(owner);
     return job;
 }
@@ -454,7 +455,7 @@ static void complete(Job *job, int ok) {
     STORE(job->status, ok ? 1 : -1);
     cgp_close_job(job);
 }
-int32_t cgp_poll(void *ptr) {
+int32_t cgp_check_job(void *ptr) {
     Job *job = ptr;
     Context *ctx = job->owner->ctx;
     if (!alive(ctx)) return -1;
@@ -591,47 +592,35 @@ static void open_device(Job *job) {
     release_context(ctx);
 }
 
-// In the pinned provider adapter and device callbacks execute inline, so
-// opening a driver can block. Offload those calls, not the Carrot task.
-#ifdef _WIN32
-static DWORD WINAPI run_request(void *ptr) {
-#else
-static void *run_request(void *ptr) {
-#endif
+// A Carrot blocking extern (IO4). The caller has already tried a nonblocking
+// poll, so only pending work reaches a helper. This provider invokes adapter
+// and device callbacks inline; mapping and queue callbacks run on poll.
+// Return errors through the job, not through the helper's thread-local slot.
+void cgp_drive(void *ptr) {
     Job *job = ptr;
+    if (LOAD(job->status)) return;
+    Context *ctx = job->owner->ctx;
+    if (ctx) {
+        if (!ctx->lost[0]) p.DevicePoll(ctx->device, 1, NULL);
+        return;
+    }
     if (job->enumerate) enumerate_adapters(job);
     else if (job->owner->kind == INSTANCE) choose_adapter(job);
     else open_device(job);
-    complete(job, job->result != NULL);
-    return 0;
-}
-static void *start_request(Job *job) {
-#ifdef _WIN32
-    HANDLE thread = CreateThread(NULL, 0, run_request, job, 0, NULL);
-    if (thread) { CloseHandle(thread); return job; }
-#else
-    pthread_t thread;
-    if (!pthread_create(&thread, NULL, run_request, job)) {
-        pthread_detach(thread);
-        return job;
-    }
-#endif
-    cgp_close_job(job);
-    cgp_close_job(job);
-    return fail("could not start GPU request thread");
+    STORE(job->status, job->result ? 1 : -1);
 }
 void *cgp_enumerate(void *instance) {
     Job *job = new_job(instance);
     if (!job) return NULL;
     job->enumerate = 1;
-    return start_request(job);
+    return job;
 }
 void *cgp_request_adapter(void *instance, int32_t power, int32_t fallback) {
     Job *job = new_job(instance);
     if (!job) return NULL;
     job->power = power;
     job->fallback = fallback;
-    return start_request(job);
+    return job;
 }
 void *cgp_request_device(void *adapter, uint32_t required, uint64_t max_buffer) {
     if (required & ~cgp_features(adapter)) return fail("requested feature not available on this adapter");
@@ -640,7 +629,7 @@ void *cgp_request_device(void *adapter, uint32_t required, uint64_t max_buffer) 
     if (!job) return NULL;
     job->required = required;
     job->max_buffer = max_buffer;
-    return start_request(job);
+    return job;
 }
 
 static int same_device(Context *ctx, Object *other) {
@@ -696,6 +685,7 @@ void *cgp_map(void *buffer, int32_t write) {
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
     cb.callback = mapped;
     cb.userdata1 = job;
+    (void)INC(job->refs);
     p.BufferMapAsync(obj->raw, write ? WGPUMapMode_Write : WGPUMapMode_Read, 0, (size_t)obj->size, cb);
     return job;
 }
@@ -733,6 +723,7 @@ void *cgp_submitted(void *queue) {
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
     cb.callback = submitted;
     cb.userdata1 = job;
+    (void)INC(job->refs);
     p.QueueOnSubmittedWorkDone(obj->raw, cb);
     return job;
 }
