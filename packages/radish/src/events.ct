@@ -308,7 +308,7 @@ Tree<M> {
             current = self.nodes[current].parent
         }
         self.dirty = true
-        self.layout()
+        self.arrange()
         true
     }
 

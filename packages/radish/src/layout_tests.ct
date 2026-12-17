@@ -1,0 +1,13 @@
+priv use retained.Tree
+priv use tree.{column, scroll, text}
+
+test "density and scrolling change placement without remeasuring text" {
+    let mut scene = Tree<i32>.new(100.0, 20.0)
+    scene.rebuild(scroll(column([text<i32>("first"), text<i32>("second")])))
+    scene.set_scale(1.5)
+    assert_eq(scene.measured, 0)?
+    assert(scene.arranged > 0)?
+    assert(scene.scroll_by(0, 0.0, 8.0))?
+    assert_eq(scene.measured, 0)?
+    assert_eq(scene.nodes[2].bounds.y, -8.0)?
+}

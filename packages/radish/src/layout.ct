@@ -507,12 +507,21 @@ Tree<M> {
                 self.nodes[i].layout_dirty = true
             }
             self.dirty = true
-            self.layout()
+            self.arrange()
         }
     }
 
     /// Recompute only invalidated measurements, then place children within the viewport.
     fn layout(&mut self) {
+        self.layout_pass(true)
+    }
+
+    /// Reuse intrinsic sizes when only scroll offsets or pixel snapping changed.
+    fn arrange(&mut self) {
+        self.layout_pass(false)
+    }
+
+    priv fn layout_pass(&mut self, measure: bool) {
         self.animations.restore(&mut self.nodes)
         self.measured = 0
         self.arranged = 0
@@ -520,6 +529,10 @@ Tree<M> {
         if i == 0 {
             self.animations.sync(&mut self.nodes, &self.changes, self.reduced_motion)
             return
+        }
+        // Dirty descendants propagate to the root during reconciliation.
+        if !measure || !self.nodes[0].layout_dirty {
+            i = 0
         }
         while i > 0 {
             i -= 1
