@@ -14,6 +14,7 @@ include!("../carrot_codegen/llvm_link.rs");
 
 fn main() {
     link_static_llvm();
+    native_packages();
     for name in ["CARROT_COMMIT", "CARROT_VERSION", "CARROT_CHANNEL"] {
         println!("cargo:rerun-if-env-changed={name}");
     }
@@ -81,4 +82,45 @@ fn link_static_llvm() {
     for argument in static_link_args(&llvm_prefix(), &target_os, &target_env) {
         println!("cargo:rustc-link-arg-bins={argument}");
     }
+}
+
+/// Only this compiler checkout supplies native code. A project, its dependencies and even CARROT_PACKAGES cannot
+/// add C files or change the code embedded in the driver. Host links reuse one prebuilt object per package; cross
+/// links need the same sources and local headers, since a host object cannot be used with a different target ABI.
+fn native_packages() {
+    use std::io::Write;
+
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let mut registry = std::fs::File::create(out.join("native.rs")).unwrap();
+    writeln!(registry, "&[").unwrap();
+    for name in ["gpu", "fonts", "ui"] {
+        let dir = Path::new("../../packages").join(name).join("native");
+        println!("cargo:rerun-if-changed={}", dir.display());
+        if !dir.is_dir() {
+            continue;
+        }
+        let source = dir.join(format!("carrot_{name}.c"));
+        let mut build = cc::Build::new();
+        build.file(&source).std("c11").opt_level(2).debug(false).static_crt(true);
+        if build.get_compiler().is_like_msvc() {
+            build.flag("/Brepro");
+        }
+        let object = build.compile_intermediates().pop().unwrap();
+        writeln!(registry, "Native {{ name: {name:?}, object: include_bytes!({object:?}), sources: &[").unwrap();
+        let mut files = vec![source];
+        for entry in dir.read_dir().unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "h") {
+                files.push(path);
+            }
+        }
+        files.sort();
+        for path in files {
+            let file = path.file_name().unwrap().to_str().unwrap();
+            let absolute = path.canonicalize().unwrap();
+            writeln!(registry, "({file:?}, include_bytes!({absolute:?})),").unwrap();
+        }
+        writeln!(registry, "]}},").unwrap();
+    }
+    writeln!(registry, "]").unwrap();
 }

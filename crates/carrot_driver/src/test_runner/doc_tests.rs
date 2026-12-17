@@ -624,7 +624,7 @@ fn build_one(
         fuzz_target: None,
         verbose: false,
     };
-    let FrontEnd { files, sources, program: checked, diags, rust_libs, .. } =
+    let FrontEnd { loaded, files, sources, program: checked, diags, rust_libs, .. } =
         front_end(&dir, &doc_options, &SourceOverrides::new())?;
     // The compiler lists canonical paths (`\\?\` on Windows, `/private/var` on macOS), so compare canonical forms.
     let entry_file = dir.join("src").join("main.ct");
@@ -664,7 +664,7 @@ fn build_one(
     let checked = checked.expect("no errors means checking produced a program");
     let exe = dir.join("program").with_extension(std::env::consts::EXE_EXTENSION);
     // The example links what the documented package and its dependencies link (`spec/packages.md`, PKG34).
-    emit_program(&checked, &sources, name, &exe, &doc_options, &rust_libs, &[])?;
+    emit_program(&checked, &sources, name, &exe, &doc_options, &rust_libs, &loaded)?;
     Ok(Built::Exe(exe))
 }
 
