@@ -1,0 +1,136 @@
+use std.task
+
+use http.Request
+use images
+use radish.{Driver, Role}
+use tempfile.TempDir
+
+use api.{Command, configured_client, send}
+use backend.{Board, bind, prepare}
+use frontend.{Model, Msg, start_pending}
+
+priv error enum SmokeError {
+    Timeout "Timed out waiting for a Radish task reply",
+    Check { detail: String } "Harvest Sync check failed: {detail}",
+}
+
+priv fn require(condition: bool, detail: str): Result<()> {
+    if !condition {
+        return Result.Err(SmokeError.Check { detail: detail.to_string() })
+    }
+    Result.Ok(())
+}
+
+priv fn finish(driver: &mut Driver<Model, Msg>, authority: str): Result<()> {
+    start_pending(&mut driver.program, authority)
+    let started = Instant.now()
+    while driver.program.model.busy {
+        let _ = driver.program.frame()
+        if started.elapsed() > Duration.from_secs(6) {
+            return Result.Err(SmokeError.Timeout)
+        }
+        task.yield()
+    }
+    Result.Ok(())
+}
+
+priv fn add(driver: &mut Driver<Model, Msg>, authority: str, title: str): Result<()> {
+    require(driver.focus("draft"), "focus the draft field")?
+    require(driver.type_text(title), "type the task title")?
+    require(driver.click("add"), "submit task")?
+    finish(driver, authority)
+}
+
+priv fn connected(authority: str, capture: Option<str>): Result<()> {
+    let mut driver = Driver<Model, Msg>.new(Model.new(), 900.0, 532.0)
+    require(driver.click("refresh"), "request the latest tasks")?
+    finish(&mut driver, authority)?
+    require(driver.program.model.status.as_str() == "Up to date", "receive the initial reply")?
+    require(driver.program.model.items.is_empty(), "start with an empty database")?
+    add(&mut driver, authority, "Pick carrots 🥕")?
+    require(driver.program.model.items.len() == 1, "receive the new row")?
+    require(driver.program.model.items[0].title.as_str() == "Pick carrots 🥕", "round-trip the Unicode task title")?
+    require(driver.program.model.draft.is_empty(), "clear the saved draft")?
+    let id = driver.program.model.items[0].id
+    let key = format("item-{id}")
+    require(driver.click(key.as_str()), "toggle the saved task")?
+    finish(&mut driver, authority)?
+    require(driver.program.model.items[0].done, "receive the completed state")?
+    require(driver.find_role(Role.Checkbox, "Pick carrots 🥕").is_some(), "announce the saved task")?
+    add(&mut driver, authority, "Wash the radishes")?
+    add(&mut driver, authority, "Pack three market crates")?
+    require(driver.program.model.items.len() == 3, "receive all three rows")?
+    let mut theme = radish.Theme.light()
+    theme.accent = 0x9a2043ff
+    theme.hover = 0x801938ff
+    theme.active = 0x65132aff
+    driver.renderer.theme = theme
+    let image = driver.screenshot().unwrap()
+    if let Option.Some(path) = capture {
+        images.save(&image, path)?
+    }
+
+    // Invalid requests must not change the durable state.
+    let url = format("http://{authority}/api/items")
+    let denied = Request
+        .post(url.as_str())?
+        .header("Content-Type", "application/json")
+        .header("Origin", "https://example.test")
+        .body_text("{{\"title\":\"ignored\"}}")
+    require(configured_client().send(&denied)?.status == 403, "reject the browser origin")?
+    let invalid = Request
+        .post(url.as_str())?
+        .header("Content-Type", "application/json")
+        .body_text("{{\"title\":\"   \"}}")
+    require(configured_client().send(&invalid)?.status == 422, "reject an empty task")?
+    let from_new_client = send(authority, Command.Load)?
+    require(from_new_client.len() == 3, "read the same rows from another client")?
+    require(from_new_client[2].done, "read the saved completed state")?
+    Result.Ok(())
+}
+
+fn run(capture: Option<str>): Result<()> {
+    let tmp = TempDir.new()?
+    let path = tmp.join("tasks.sqlite")
+    prepare(path.as_str())?
+    let server = bind("127.0.0.1:0")?
+    let authority = server.local_addr()
+    let board = Board { database: path.clone(), authority: authority.clone() }
+    let shutdown = server.shutdown_handle()
+    let worker = task.spawn(|| server.serve(board))
+    let result = connected(authority.as_str(), capture)
+    shutdown.shutdown()
+    worker.join()?
+    result?
+
+    // A restart uses the same database, not an in-memory copy from the old server.
+    let restarted = bind("127.0.0.1:0")?
+    let address = restarted.local_addr()
+    let board = Board { database: path, authority: address.clone() }
+    let shutdown = restarted.shutdown_handle()
+    let worker = task.spawn(|| restarted.serve(board))
+    let reloaded = send(address.as_str(), Command.Load)
+    shutdown.shutdown()
+    worker.join()?
+    let items = reloaded?
+    require(items.len() == 3, "reopen the same rows after a restart")?
+    require(items[2].done, "keep the completed state after a restart")?
+    println("Harvest Sync: UI → task → HTTP → SQLite → restart passed")
+    Result.Ok(())
+}
+
+test "a failed request preserves both the last visible rows and the draft" {
+    let mut driver = Driver<Model, Msg>.new(Model.new(), 640.0, 400.0)
+    driver.program.send(Msg.Loaded([api.Item { id: 8, title: "Keep me".to_string(), done: true }].to_list()))
+    let _ = driver.program.frame()
+    assert(driver.focus("draft"))?
+    assert(driver.type_text("Unsaved item"))?
+    assert(driver.click("add"))?
+    assert(driver.program.model.busy)?
+    driver.program.send(Msg.Failed(String.from("Sync failed")))
+    let _ = driver.program.frame()
+    assert_eq(driver.program.model.draft.as_str(), "Unsaved item")?
+    assert_eq(driver.program.model.items.len(), 1)?
+    assert(driver.find_role(Role.Checkbox, "Keep me").is_some())?
+    assert(!driver.program.model.busy)?
+}

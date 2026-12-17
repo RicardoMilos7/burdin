@@ -1,0 +1,144 @@
+priv use std.mem
+
+use radish.{Align, App, Element, Kind, Program, Runner, Style, button, checkbox, column, row, scroll, text, text_input}
+
+use api.{Command, Item, send}
+
+enum Msg : Clone {
+    Edit(String),
+    Submit,
+    Refresh,
+    Toggle(i64, bool),
+    Loaded(List<Item>),
+    Failed(String),
+}
+
+struct Model {
+    items: List<Item>,
+    draft: String,
+    status: String,
+    busy: bool,
+    adding: bool,
+    command: Option<Command>,
+}
+
+Model {
+    fn new(): Model {
+        Model {
+            items: List<Item>.new(),
+            draft: String.new(),
+            status: String.from("Not connected"),
+            busy: false,
+            adding: false,
+            command: Option.None,
+        }
+    }
+
+    priv fn start(&mut self, command: Command, adding: bool) {
+        self.busy = true
+        self.adding = adding
+        self.command = Option.Some(command)
+        self.status = String.from("Syncing…")
+    }
+}
+
+Model : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let mut rows = List<Element<Msg>>.new()
+        if self.items.is_empty() {
+            rows.push(text<Msg>("Tasks from the service will appear here.").key("empty"))
+        }
+        for item in self.items {
+            let key = format("item-{item.id}")
+            rows.push(
+                checkbox(item.title.as_str(), item.done)
+                    .on_press(Msg.Toggle(item.id, !item.done))
+                    .disabled(self.busy)
+                    .key(key.as_str()),
+            )
+        }
+        let count = self.items.len()
+        let field = text_input<Msg>(self.draft.as_str(), "New task")
+            .on_input(Msg.Edit)
+            .validate(|value| value.len() <= 120)
+            .named("New task title")
+            .key("draft")
+            .disabled(self.busy)
+            .grow()
+        let mut heading = Style.new()
+        heading.font_size = 30.0
+        column([
+            text<Msg>("Harvest Sync").styled(heading).height(44.0),
+            text<Msg>("Radish desktop • HTTP/JSON • SQLite").height(24.0),
+            row([
+                field,
+                button("Add task")
+                    .on_press(Msg.Submit)
+                    .disabled(self.busy || self.draft.as_str().trim().is_empty())
+                    .key("add"),
+                button("Refresh").on_press(Msg.Refresh).disabled(self.busy).key("refresh"),
+            ]).align_children(Align.Center).spacing(8.0).height(44.0),
+            text<Msg>(format("{count} recent tasks").as_str()).height(22.0),
+            scroll(Element<Msg>.group(Kind.Column, rows).spacing(6.0)).grow(),
+            text<Msg>(self.status.as_str()).live_region().key("status").height(24.0),
+        ]).padding(18.0).spacing(8.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Edit(value) => { self.draft = value }
+            Msg.Submit => {
+                let title = self.draft.as_str().trim().to_string()
+                if !self.busy && !title.is_empty() && title.len() <= 120 {
+                    self.start(Command.Add(title), true)
+                }
+            }
+            Msg.Refresh => {
+                if !self.busy {
+                    self.start(Command.Load, false)
+                }
+            }
+            Msg.Toggle(id, done) => {
+                if !self.busy {
+                    self.start(Command.Set(id, done), false)
+                }
+            }
+            Msg.Loaded(items) => {
+                self.items = items
+                if self.adding {
+                    self.draft = String.new()
+                }
+                self.adding = false
+                self.busy = false
+                self.status = String.from("Up to date")
+            }
+            Msg.Failed(reason) => {
+                // Keep both the last good rows and a draft after failures.
+                self.adding = false
+                self.busy = false
+                self.status = reason
+            }
+        }
+    }
+}
+
+fn start_pending(program: &mut Program<Model, Msg>, address: str) {
+    if let Option.Some(command) = mem.take(&mut program.model.command) {
+        let endpoint = address.to_string()
+        let _ = program.perform(|| match send(endpoint.as_str(), command) {
+            Result.Ok(items) => Msg.Loaded(items),
+            Result.Err(_) => Msg.Failed(String.from("Sync failed. Refresh before retrying.")),
+        })
+    }
+}
+
+fn open(address: str): Result<()> {
+    let program = Program<Model, Msg>.new(Model.new(), 628.0, 432.0)
+    let mut runner = Runner<Model, Msg>.open(program, "Radish · Harvest Sync")?
+    runner.program.send(Msg.Refresh)
+    start_pending(&mut runner.program, address)
+    while runner.step(100)? {
+        start_pending(&mut runner.program, address)
+    }
+    Result.Ok(())
+}

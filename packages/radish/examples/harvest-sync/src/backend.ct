@@ -1,0 +1,112 @@
+// Local demo server. No wildcard listen, browser API, or public deployment.
+use db.{Connection, Value}
+use http.{Handler, HttpError, Method, Server, ServerConfig, ServerRequest, ServerResponse}
+use json
+use sqlite
+
+use api.{Item, NewItem, SetDone}
+
+struct Board {
+    database: String,
+    authority: String,
+}
+
+fn prepare(path: str): Result<()> {
+    let mut db = sqlite.open(path)?
+    db.batch(
+        "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)",
+    )?
+    Result.Ok(())
+}
+
+fn bind(address: str): Result<Server> {
+    Result.Ok(
+        Server.with_config(
+            address,
+            ServerConfig
+                .new()
+                .max_body_bytes(4096)
+                .max_requests_per_conn(1)
+                .header_read_timeout(Option.Some(Duration.from_secs(3)))
+                .idle_timeout(Option.Some(Duration.from_secs(3))),
+        )?,
+    )
+}
+
+priv fn rows(db: &mut sqlite.Database): Result<String> {
+    let empty = List<Value>.new()
+    let results = db.query("SELECT id, title, done FROM items ORDER BY id DESC LIMIT 100", empty.as_slice())?
+    let mut items = List<Item>.with_capacity(results.len())
+    for row in results.rows {
+        items.push(Item { id: row.int(0)?, title: row.text(1)?, done: row.bool(2)? })
+    }
+    Result.Ok(json.to_string(&items)?)
+}
+
+priv fn error_response(status: u16, message: str): ServerResponse {
+    ServerResponse.text(status, message)
+}
+
+priv fn okay(db: &mut sqlite.Database, status: u16): Result<ServerResponse> {
+    let json = rows(db)?
+    Result.Ok(ServerResponse.json(status, json.as_str()).with_header("Cache-Control", "no-store"))
+}
+
+Board {
+    priv fn route(&self, req: ServerRequest): Result<ServerResponse> {
+        if req.path.as_str() != "/api/items" {
+            return Result.Ok(error_response(404, "Not found"))
+        }
+        if req.header("Host") != Option.Some(self.authority.clone()) || req.header("Origin").is_some() {
+            return Result.Ok(error_response(403, "Use the local desktop client"))
+        }
+        if req.method == Method.Get {
+            let mut db = sqlite.open(self.database.as_str())?
+            return okay(&mut db, 200)
+        }
+        if req.method != Method.Post && req.method != Method.Put {
+            return Result.Ok(error_response(405, "Method not allowed").with_header("Allow", "GET, POST, PUT"))
+        }
+        if req.header("Content-Type") != Option.Some("application/json".to_string()) {
+            return Result.Ok(error_response(415, "Expected application/json"))
+        }
+        let body = match req.body_text() {
+            Result.Ok(body) => body,
+            Result.Err(_) => return Result.Ok(error_response(400, "Expected UTF-8 JSON")),
+        }
+        let mut db = sqlite.open(self.database.as_str())?
+        if req.method == Method.Post {
+            let new_item = match json.from_str<NewItem>(body.as_str()) {
+                Result.Ok(item) => item,
+                Result.Err(_) => return Result.Ok(error_response(400, "Invalid item")),
+            }
+            let title = new_item.title.as_str().trim()
+            if title.is_empty() || title.len() > 120 {
+                return Result.Ok(error_response(422, "Title must have between 1 and 120 bytes"))
+            }
+            let args = [Value.from(title)].to_list()
+            let _ = db.execute("INSERT INTO items (title) VALUES (?)", args.as_slice())?
+            return okay(&mut db, 201)
+        }
+        let update = match json.from_str<SetDone>(body.as_str()) {
+            Result.Ok(update) => update,
+            Result.Err(_) => return Result.Ok(error_response(400, "Invalid change")),
+        }
+        let args = [Value.Int(if update.done { 1 } else { 0 }), Value.Int(update.id)].to_list()
+        let changed = db.execute("UPDATE items SET done = ? WHERE id = ?", args.as_slice())?
+        if changed.rows_affected == 0 {
+            return Result.Ok(error_response(404, "Item not found"))
+        }
+        okay(&mut db, 200)
+    }
+}
+
+Board : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        match self.route(req) {
+            Result.Ok(response) => Result.Ok(response),
+            // Do not leak local file paths or database error details to a client.
+            Result.Err(_) => Result.Ok(error_response(500, "Storage unavailable")),
+        }
+    }
+}

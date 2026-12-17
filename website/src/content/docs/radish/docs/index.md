@@ -71,3 +71,6 @@ The automatic desktop renderer is intended to try the native GPU provider and
 fall back to software if it is unavailable. Use the headless renderer for
 deterministic tests. A pass there does not establish that GPU presentation,
 accessibility, or IME works on a particular desktop.
+
+To load, save, and refresh durable data without blocking the window, try
+[Harvest Sync](./full-stack/), a desktop client and Carrot HTTP service.

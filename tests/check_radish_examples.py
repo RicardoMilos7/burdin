@@ -38,6 +38,14 @@ def main():
             run("build", source, "-o", Path(work) / (source.stem + EXE))
             print(f"PASS native build: {source.name}", flush=True)
 
+        harvest = examples / "harvest-sync"
+        app = Path(work) / ("harvest-sync" + EXE)
+        run("test", harvest)
+        run("build", harvest, "-o", app)
+        subprocess.run(
+            [str(app), "--self-test"], cwd=ROOT, env=env, check=True, timeout=45,
+        )
+
 
 if __name__ == "__main__":
     main()
