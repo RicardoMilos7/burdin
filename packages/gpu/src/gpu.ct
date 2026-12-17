@@ -290,6 +290,8 @@ priv fn info(ptr: CPtr<CVoid>): AdapterInfo {
 /// ```
 struct Instance {
     priv handle: Handle,
+    priv backend: Backend,
+    priv validation: bool,
 }
 
 Instance {
@@ -301,7 +303,9 @@ Instance {
     /// ```
     fn new(backend: Backend = Backend.Auto, validation: bool = build.debug): Result<Instance, GpuError> {
         let raw = unsafe { ffi.cgp_instance(backend_id(backend), if validation { 1 } else { 0 }) }
-        Result.Ok(Instance { handle: handle(unsafe { raw }, "Instance.new")? })
+        Result.Ok(
+            Instance { handle: handle(unsafe { raw }, "Instance.new")?, backend: backend, validation: validation },
+        )
     }
 
     /// Choose an adapter. Set fallback to require a software device.
@@ -319,8 +323,25 @@ Instance {
                 if fallback { 1 } else { 0 },
             )
         }
-        Result.Ok(Adapter { handle: requested(unsafe { raw }, "Instance.request_adapter")? })
+        Result.Ok(Adapter {
+            handle: requested(unsafe { raw }, "Instance.request_adapter")?,
+            selection: Selection {
+                backend: self.backend,
+                validation: self.validation,
+                power: power,
+                fallback: fallback,
+            },
+        })
     }
+}
+
+// Preserve the original request rather than querying a potentially lost
+// device when recovering. Auto may move to another available backend.
+priv struct Selection : Copy {
+    backend: Backend,
+    validation: bool,
+    power: Power,
+    fallback: bool,
 }
 
 /// A physical or software adapter. A device retains its own adapter reference.
@@ -331,6 +352,7 @@ Instance {
 /// ```
 struct Adapter {
     priv handle: Handle,
+    priv selection: Selection,
 }
 
 Adapter {
@@ -349,7 +371,12 @@ Adapter {
             return Result.Err(invalid("Adapter.request_device", "requested max_buffer_size exceeds adapter limits"))
         }
         let raw = unsafe { ffi.cgp_request_device(self.handle.ptr, required.flags(), max_buffer_size) }
-        Result.Ok(Device { handle: requested(unsafe { raw }, "Adapter.request_device")? })
+        Result.Ok(Device {
+            handle: requested(unsafe { raw }, "Adapter.request_device")?,
+            selection: self.selection,
+            required: required,
+            max_buffer_size: max_buffer_size,
+        })
     }
 }
 
@@ -361,6 +388,9 @@ Adapter {
 /// ```
 struct Device {
     priv handle: Handle,
+    priv selection: Selection,
+    priv required: Features,
+    priv max_buffer_size: u64,
 }
 
 Device {
@@ -374,6 +404,29 @@ Device {
         let instance = Instance.new(backend)?
         let adapter = instance.request_adapter()?
         adapter.request_device()
+    }
+
+    /// Open a fresh device with the original backend, adapter preference,
+    /// validation, feature and limit requests. On failure keep the current
+    /// device. On success recreate surfaces, pipelines, textures and buffers;
+    /// old objects can be dropped normally but belong to a different device.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// fn recover(device: &mut Device) {
+    ///     if device.lost_message().is_some() {
+    ///         let _ = device.recreate()
+    ///     }
+    /// }
+    /// ```
+    #[track_caller]
+    fn recreate(&mut self): Result<(), GpuError> {
+        let selection = self.selection
+        let instance = Instance.new(selection.backend, selection.validation)?
+        let adapter = instance.request_adapter(selection.power, selection.fallback)?
+        let next = adapter.request_device(self.required, self.max_buffer_size)?
+        *self = next
+        Result.Ok(())
     }
 
     /// A queue retaining the device, usable after dropping the original Device.
@@ -549,5 +602,22 @@ test "adapter selection, limits and independently owned handles" {
             drop(device)
             assert(unsafe { !queue.raw_handle().is_null() })?
         }
+    }
+}
+
+test "recreation changes identity and rejects stale resources" {
+    if let Result.Ok(mut device) = Device.open() {
+        let old_id = device.id()
+        let old_queue = device.queue()?
+        let old_target = device.render_target(2, 2)?
+        let old_buffer = device.buffer(4, BufferUsage.storage())?
+        device.recreate()?
+        assert(device.id() != old_id)?
+        assert(device.read_rgba(&old_target).is_err())?
+        let queue = device.queue()?
+        assert(queue.write_buffer(&old_buffer, 0, "abcd".as_bytes()).is_err())?
+        old_queue.write_buffer(&old_buffer, 0, "abcd".as_bytes())?
+        let new_target = device.render_target(2, 2)?
+        assert_eq(device.read_rgba(&new_target)?.len(), 16)?
     }
 }

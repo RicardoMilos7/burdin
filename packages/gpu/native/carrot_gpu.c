@@ -16,7 +16,11 @@ typedef volatile LONG Counter;
 #define DEC(x) InterlockedDecrement(&(x))
 #define LOAD(x) InterlockedCompareExchange(&(x), 0, 0)
 #define STORE(x, v) InterlockedExchange(&(x), (v))
+#ifdef _MSC_VER
 #define TLS __declspec(thread)
+#else
+#define TLS _Thread_local
+#endif
 #else
 #include <dlfcn.h>
 #include <pthread.h>
@@ -244,6 +248,7 @@ static void on_error(WGPUDevice const *dev, WGPUErrorType type, WGPUStringView m
 static void on_lost(WGPUDevice const *dev, WGPUDeviceLostReason reason, WGPUStringView message, void *data, void *unused) {
     (void)dev; (void)reason; (void)unused;
     Context *ctx = data;
+    if (ctx->lost[0]) return;
     copy_view(ctx->lost, ERROR_SIZE, message);
     if (!ctx->lost[0]) strcpy(ctx->lost, "device lost");
 }
@@ -269,9 +274,16 @@ static void drain(Context *ctx, int renew) {
     if (renew) p.DevicePushErrorScope(ctx->device, WGPUErrorFilter_Validation);
 }
 
+// Do not re-enter a lost device. In particular wgpu-native treats some
+// poll/submit failures as fatal. Keep the first device-lost reason sticky.
+static int alive(Context *ctx) {
+    if (!ctx || !ctx->lost[0]) return 1;
+    fail(ctx->lost);
+    return 0;
+}
 static int healthy(Context *ctx) {
     if (!ctx) return 1;
-    if (ctx->lost[0]) { fail(ctx->lost); return 0; }
+    if (!alive(ctx)) return 0;
     if (ctx->scope) drain(ctx, 1);
     if (!ctx->validation[0]) return 1;
     fail(ctx->validation);
@@ -280,6 +292,7 @@ static int healthy(Context *ctx) {
 }
 int32_t cgp_health(void *device) {
     Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return 0;
     p.DevicePoll(ctx->device, 0, NULL);
     return healthy(ctx);
 }
@@ -422,7 +435,9 @@ static void complete(Job *job, int ok) {
 int32_t cgp_poll(void *ptr) {
     Job *job = ptr;
     Context *ctx = job->owner->ctx;
+    if (!alive(ctx)) return -1;
     if (ctx && !LOAD(job->status)) p.DevicePoll(ctx->device, 0, NULL);
+    if (!alive(ctx)) return -1;
     int status = LOAD(job->status);
     if (status < 0) fail(job->error[0] ? job->error : "GPU request failed");
     return status;
@@ -567,7 +582,7 @@ void *cgp_request_device(void *adapter, uint32_t required, uint64_t max_buffer) 
 }
 
 static int same_device(Context *ctx, Object *other) {
-    if (other->ctx == ctx) return 1;
+    if (other->ctx == ctx) return alive(ctx);
     fail("resource belongs to a different device");
     return 0;
 }
@@ -577,6 +592,7 @@ static WGPUStringView str_view(const char *text, size_t n) {
     return view;
 }
 static WGPUShaderModule shader(Context *ctx, const char *code, size_t n) {
+    if (!alive(ctx)) return NULL;
     WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
     source.code = str_view(code, n);
     WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -593,6 +609,7 @@ static WGPUBuffer buffer_new(Context *ctx, uint64_t size, WGPUBufferUsage usage)
     return p.DeviceCreateBuffer(ctx->device, &desc);
 }
 static Object *buffer_object(Context *ctx, uint64_t size, WGPUBufferUsage usage) {
+    if (!alive(ctx)) return NULL;
     if (!size || size > ctx->limits.maxBufferSize) return fail("invalid buffer size or device limit exceeded");
     Object *obj = wrap(ctx, BUFFER, buffer_new(ctx, size, usage));
     if (obj) { obj->size = size; obj->usage = usage; }
@@ -606,6 +623,7 @@ static void mapped(WGPUMapAsyncStatus status, WGPUStringView msg, void *data, vo
 }
 void *cgp_map(void *buffer, int32_t write) {
     Object *obj = buffer;
+    if (!alive(obj->ctx)) return NULL;
     if (obj->pending) return fail("submit or discard commands referencing this buffer before mapping");
     if (obj->mapping || (obj->size & 3)) return fail("buffer already mapped or size not aligned to four bytes");
     if (!(obj->usage & (write ? WGPUBufferUsage_MapWrite : WGPUBufferUsage_MapRead)))
@@ -646,6 +664,7 @@ static void submitted(WGPUQueueWorkDoneStatus status, WGPUStringView msg, void *
 }
 void *cgp_submitted(void *queue) {
     Object *obj = queue;
+    if (!alive(obj->ctx)) return NULL;
     Job *job = new_job(obj);
     if (!job) return NULL;
     WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
@@ -666,6 +685,7 @@ static WGPUExtent3D extent(Object *tex) {
 }
 void *cgp_texture(void *device, uint32_t width, uint32_t height, uint32_t kind) {
     Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return NULL;
     uint32_t max = ctx->limits.maxTextureDimension2D;
     if (!width || !height || width > max || height > max || kind >= COUNT(formats))
         return fail("invalid format, empty texture, or texture dimensions exceed device limits");
@@ -690,6 +710,7 @@ void *cgp_texture(void *device, uint32_t width, uint32_t height, uint32_t kind) 
 }
 void *cgp_view(void *texture) {
     Object *tex = texture;
+    if (!alive(tex->ctx)) return NULL;
     p.TextureViewAddRef(tex->view);
     Object *view = wrap(tex->ctx, VIEW, tex->view);
     if (view) { view->format = tex->format; view->usage = tex->usage; }
@@ -702,6 +723,7 @@ static WGPUSampler sampler_new(Context *ctx, int linear) {
 }
 void *cgp_sampler(void *device, int32_t linear) {
     Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return NULL;
     return wrap(ctx, SAMPLER, sampler_new(ctx, linear));
 }
 int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count) {
@@ -1024,6 +1046,7 @@ static int configure(Object *surface, uint32_t width, uint32_t height) {
 
 void *cgp_surface(void *device, int32_t platform, uint64_t display, uint64_t window, uint32_t width, uint32_t height) {
     Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return NULL;
     WGPUSurface raw = native_surface(ctx, platform, display, window);
     if (!raw) return NULL;
     Object *surface = wrap(ctx, SURFACE, raw);
@@ -1138,6 +1161,7 @@ int32_t cgp_write_map(void *buffer, uint64_t offset, const uint8_t *data, size_t
 
 void *cgp_encoder(void *device) {
     Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return NULL;
     return wrap(ctx, ENCODER, p.DeviceCreateCommandEncoder(ctx->device, NULL));
 }
 static int stage(Object *encoder, Object *buffer) {
@@ -1210,6 +1234,7 @@ int32_t cgp_copy_texture(void *encoder, void *src, void *dst) {
 }
 void *cgp_finish(void *encoder) {
     Object *cmd = encoder;
+    if (!alive(cmd->ctx)) return NULL;
     Object *out = wrap(cmd->ctx, COMMANDS, p.CommandEncoderFinish(cmd->raw, NULL));
     if (out) {
         out->staged = cmd->staged;
@@ -1240,6 +1265,7 @@ int32_t cgp_push_scope(void *device) {
 }
 int32_t cgp_pop_scope(void *device) {
     Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return -1;
     Scope *scope = ctx->scope;
     if (!scope) { fail("no open validation scope"); return -1; }
     drain(ctx, 0);
@@ -1264,6 +1290,7 @@ void *cgp_shader(void *device, const uint8_t *source, size_t count) {
 
 void *cgp_layout(void *device, const void *bindings, size_t count) {
     Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return NULL;
     if (count > ctx->limits.maxBindingsPerBindGroup) return fail("too many bind group entries");
     WGPUBindGroupLayoutEntry *entries = calloc(count ? count : 1, sizeof *entries);
     if (!entries) return fail("out of memory allocating layout");
@@ -1296,6 +1323,7 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
 }
 void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count) {
     Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return NULL;
     if (count > ctx->limits.maxBindGroups) return fail("pipeline layout exceeds bind group limit");
     WGPUBindGroupLayout *groups = calloc(count ? count : 1, sizeof *groups);
     if (!groups) return fail("out of memory allocating pipeline layout");
@@ -1372,6 +1400,7 @@ int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offse
 }
 void *cgp_bind_group(void *builder) {
     Object *obj = builder;
+    if (!alive(obj->ctx)) return NULL;
     Bindings *list = obj->raw;
     WGPUBindGroupEntry *entries = calloc(list->count ? list->count : 1, sizeof *entries);
     if (!entries) return fail("out of memory creating bind group");
@@ -1398,6 +1427,7 @@ void *cgp_compute_pipeline(void *device, void *shader_handle, const uint8_t *ent
 }
 void *cgp_pipeline_group(void *pipeline, uint32_t index) {
     Object *obj = pipeline;
+    if (!alive(obj->ctx)) return NULL;
     if (index >= obj->ctx->limits.maxBindGroups) return fail("bind group index exceeds device limit");
     WGPUBindGroupLayout raw = obj->kind == COMPUTE_PIPE ?
         p.ComputePipelineGetBindGroupLayout(obj->raw, index) : p.RenderPipelineGetBindGroupLayout(obj->raw, index);
@@ -1405,6 +1435,7 @@ void *cgp_pipeline_group(void *pipeline, uint32_t index) {
 }
 void *cgp_compute_pass(void *encoder) {
     Object *cmd = encoder;
+    if (!alive(cmd->ctx)) return NULL;
     Object *pass = wrap(cmd->ctx, COMPUTE_PASS, p.CommandEncoderBeginComputePass(cmd->raw, NULL));
     if (pass) pass->parent = retain(cmd);
     return pass;
@@ -1434,6 +1465,7 @@ int32_t cgp_group(void *pass, uint32_t index, void *group) {
 }
 int32_t cgp_dispatch(void *pass, uint32_t x, uint32_t y, uint32_t z) {
     Object *record = pass;
+    if (!alive(record->ctx)) return 0;
     uint32_t max = record->ctx->limits.maxComputeWorkgroupsPerDimension;
     if (!(record->flags & 1)) { fail("set a compute pipeline before dispatch"); return 0; }
     if (x > max || y > max || z > max) { fail("dispatch exceeds device workgroup limits"); return 0; }
@@ -1442,6 +1474,7 @@ int32_t cgp_dispatch(void *pass, uint32_t x, uint32_t y, uint32_t z) {
 }
 int32_t cgp_end(void *pass) {
     Object *record = pass;
+    if (!alive(record->ctx)) return 0;
     if (record->kind == COMPUTE_PASS) p.ComputePassEncoderEnd(record->raw);
     else p.RenderPassEncoderEnd(record->raw);
     return healthy(record->ctx);
@@ -1595,6 +1628,7 @@ int32_t cgp_index(void *pass, void *buffer, int32_t wide, uint64_t offset, uint6
 }
 int32_t cgp_scissor(void *pass, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
     Object *record = pass;
+    if (!alive(record->ctx)) return 0;
     if (x > record->width || y > record->height || width > record->width - x || height > record->height - y) {
         fail("scissor extends outside the color attachment"); return 0;
     }
@@ -1603,6 +1637,7 @@ int32_t cgp_scissor(void *pass, uint32_t x, uint32_t y, uint32_t width, uint32_t
 }
 int32_t cgp_viewport(void *pass, float x, float y, float width, float height, float near_value, float far_value) {
     Object *record = pass;
+    if (!alive(record->ctx)) return 0;
     if (!(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= record->width && y + height <= record->height &&
           near_value >= 0 && near_value <= 1 && far_value >= 0 && far_value <= 1)) {
         fail("invalid viewport bounds or depth range"); return 0;
@@ -1612,6 +1647,7 @@ int32_t cgp_viewport(void *pass, float x, float y, float width, float height, fl
 }
 int32_t cgp_stencil(void *pass, uint32_t value) {
     Object *record = pass;
+    if (!alive(record->ctx)) return 0;
     if (value > 255 || record->depth_format != WGPUTextureFormat_Depth24PlusStencil8) {
         fail("stencil reference requires an 8-bit stencil attachment and value"); return 0;
     }
@@ -1621,6 +1657,7 @@ int32_t cgp_stencil(void *pass, uint32_t value) {
 int32_t cgp_vertices(void *pass, uint32_t count, uint32_t instances, uint32_t first,
                      uint32_t first_instance, int32_t base, int32_t indexed) {
     Object *record = pass;
+    if (!alive(record->ctx)) return 0;
     if (!(record->flags & 1)) { fail("set a render pipeline before drawing"); return 0; }
     if ((record->flags & 4) && !(record->flags & 2)) { fail("missing vertex buffer"); return 0; }
     if (first > UINT32_MAX - count || first_instance > UINT32_MAX - instances) {

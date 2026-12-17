@@ -70,6 +70,15 @@ int main(int argc, char **argv) {
     check_blit(device, WGPUTextureFormat_BGRA8Unorm, 0);
     check_blit(device, WGPUTextureFormat_BGRA8UnormSrgb, 1);
     printf("GPU presentation (BGRA + sRGB): %s\n", cgp_name(device));
+    // Inject the provider callback, not a physical GPU reset. The original
+    // reason survives repeated polls, and no new resources can be created.
+    Context *ctx = device->ctx;
+    on_lost(&ctx->device, WGPUDeviceLostReason_Destroyed, str_view("test device lost", 16), ctx, NULL);
+    assert(!cgp_health(device));
+    assert(!strcmp(cgp_lost(device), "test device lost"));
+    assert(!cgp_texture(device, 2, 2, 0));
+    assert(!cgp_encoder(device));
+    assert(!strcmp(cgp_error(), "test device lost"));
     cgp_release(device);
     cgp_release(adapter);
     cgp_release(instance);
