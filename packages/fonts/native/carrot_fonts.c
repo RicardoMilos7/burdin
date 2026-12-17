@@ -17,6 +17,7 @@
 
 #define CF_MAX_FILE (256u * 1024u * 1024u)
 #define CF_MAX_EDGE 4096u
+#define CF_MAX_COLOR_EDGE 1024u
 #define CF_MAX_FALLBACKS 15u
 #define CF_MAX_DISCOVERIES 32u
 
@@ -423,6 +424,17 @@ uint32_t carrot_fonts_mark(cf_font *f, uint32_t preferred, uint32_t scalar,
     return preferred;
 }
 
+/* The public caller copies this scratch buffer before the next face operation.
+ * Reuse it for grayscale and colour instead of retaining a second allocation. */
+static int cf_reserve_pixels(cf_font *f, size_t size) {
+    if (f->capacity >= size) return 1;
+    unsigned char *pixels = (unsigned char *)realloc(f->pixels, size);
+    if (!pixels) return 0;
+    f->pixels = pixels;
+    f->capacity = size;
+    return 1;
+}
+
 const unsigned char *carrot_fonts_bitmap(cf_font *f, uint32_t id, int32_t *box) {
     f = carrot_fonts_at(f, id >> 24);
     if (!f) return NULL;
@@ -438,14 +450,56 @@ const unsigned char *carrot_fonts_bitmap(cf_font *f, uint32_t id, int32_t *box) 
     if (b->pixel_mode != 2 || b->num_grays != 256 || !b->buffer || !b->width || !b->rows ||
         b->width > CF_MAX_EDGE || b->rows > CF_MAX_EDGE || b->pitch < (int)b->width) return NULL;
     const size_t size = (size_t)b->width * b->rows;
-    if (f->capacity < size) {
-        unsigned char *pixels = (unsigned char *)realloc(f->pixels, size);
-        if (!pixels) return NULL;
-        f->pixels = pixels;
-        f->capacity = size;
-    }
+    if (!cf_reserve_pixels(f, size)) return NULL;
     for (unsigned row = 0; row < b->rows; ++row)
         memcpy(f->pixels + (size_t)row * b->width, b->buffer + (size_t)row * b->pitch, b->width);
+    box[0] = (int32_t)b->width;
+    box[1] = (int32_t)b->rows;
+    box[2] = slot.left;
+    box[3] = slot.top;
+    return f->pixels;
+}
+
+/* FreeType's FT_PIXEL_MODE_BGRA is premultiplied. Radish textures use
+ * straight RGBA, so undo premultiplication exactly once before upload. */
+static unsigned char cf_straight(unsigned channel, unsigned alpha) {
+    if (!alpha) return 0;
+    if (channel >= alpha) return 255;
+    return (unsigned char)((channel * 255u + alpha / 2u) / alpha);
+}
+
+const unsigned char *carrot_fonts_color(cf_font *f, uint32_t id, size_t limit, int32_t *box) {
+    if (!f || !box || limit < 4) return NULL;
+    f = carrot_fonts_at(f, id >> 24);
+    if (!f) return NULL;
+    cf_face_prefix face;
+    memcpy(&face, f->face, sizeof face);
+    /* FT_FACE_FLAG_COLOR. Do not render ordinary outline-only fonts twice. */
+    if (!(face.flags & (1L << 14))) return NULL;
+    /* FT_LOAD_COLOR | FT_LOAD_NO_HINTING | FT_LOAD_RENDER | FT_LOAD_NO_BITMAP.
+     * FreeType blends COLR v0 layers at the same scale as the grayscale face.
+     * No strike selection, SVG renderer or COLR v1 paint interpreter here. */
+    if (f->api.FT_Load_Glyph(f->face, id & 0x00FFFFFFu, (1L << 20) | 2 | 4 | 8)) return NULL;
+    memcpy(&face, f->face, sizeof face);
+    if (!face.slot) return NULL;
+    cf_slot_prefix slot;
+    memcpy(&slot, face.slot, sizeof slot);
+    const cf_bitmap *b = &slot.bitmap;
+    if (b->pixel_mode != 7 || !b->buffer || !b->width || !b->rows ||
+        b->width > CF_MAX_COLOR_EDGE || b->rows > CF_MAX_COLOR_EDGE ||
+        b->pitch < (int)(4u * b->width)) return NULL;
+    const size_t size = (size_t)b->width * b->rows * 4;
+    if (size > limit || !cf_reserve_pixels(f, size)) return NULL;
+    unsigned char *dst = f->pixels;
+    for (unsigned y = 0; y < b->rows; ++y) {
+        const unsigned char *src = b->buffer + (size_t)y * b->pitch;
+        for (unsigned x = 0; x < b->width; ++x, src += 4, dst += 4) {
+            dst[0] = cf_straight(src[2], src[3]);
+            dst[1] = cf_straight(src[1], src[3]);
+            dst[2] = cf_straight(src[0], src[3]);
+            dst[3] = src[3];
+        }
+    }
     box[0] = (int32_t)b->width;
     box[1] = (int32_t)b->rows;
     box[2] = slot.left;
