@@ -233,3 +233,46 @@ enum Color {
     let twice = format(&once);
     assert_eq!(twice, expected);
 }
+
+#[test]
+fn module_docs_stay_above_sorted_imports() {
+    // #1566: the leading header belongs to the module, not to the formerly first import.
+    for (input, expected) in [
+        (
+            "//! Rendering.\n//! Second line.\n\npriv use std.time.Instant\npriv use std.mem\n",
+            "//! Rendering.\n//! Second line.\n\npriv use std.mem\npriv use std.time.Instant\n",
+        ),
+        ("//! Rendering.\nuse z\nuse a\n", "//! Rendering.\nuse a\nuse z\n"),
+        (
+            "// Module overview.\n\n// This belongs to z.\nuse z\nuse a\n",
+            "// Module overview.\n\nuse a\n// This belongs to z.\nuse z\n",
+        ),
+        (
+            "\r\n//! Rendering.\r\n\r\nuse z.{c}\r\nuse a\r\nuse z.{b}\r\n",
+            "//! Rendering.\r\n\r\nuse a\r\nuse z.{b, c}\r\n",
+        ),
+    ] {
+        let formatted = format(input);
+        assert_eq!(formatted, expected);
+        let docs = |source: &str| carrot_syntax::docs::module_docs(carrot_diag::FileId(0), source).map(|d| d.text);
+        assert_eq!(docs(&formatted), docs(input));
+    }
+}
+
+#[test]
+fn ordinary_import_comments_still_travel_with_their_declaration() {
+    let source = "// About z.\nuse z\nuse a\n";
+    assert_eq!(format(source), "use a\n// About z.\nuse z\n");
+    let skip = "//! Overview.\n// fmt: skip\nuse    z\nuse a\n";
+    assert_eq!(format(skip), skip);
+}
+
+#[test]
+fn partial_format_keeps_module_docs_before_valid_imports() {
+    let src = "//! Overview.\n\nuse z\nuse a\n\nfn  broken( {\n";
+    let Err(carrot_fmt::PartialFormat::Syntax { output, .. }) = carrot_fmt::format_partial(src, &Options::default())
+    else {
+        panic!("expected syntax error");
+    };
+    assert_eq!(output.as_deref(), Some("//! Overview.\n\nuse a\nuse z\n\nfn  broken( {\n"));
+}

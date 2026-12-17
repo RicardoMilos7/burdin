@@ -234,6 +234,31 @@ fn check_fmt(_args: &List<String>): i32 {
             format("{}: a formatted file was written again", stem).as_str(),
         )
 
+        if stem.as_str() == "module_header" {
+            // #1566: verify the generator still finds and indexes the header after sorting imports.
+            write_text(
+                format("{}/cards/carrot.toml", work_path).as_str(),
+                "[package]\nname = \"cards\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+            )
+            write_text(format("{}/cards/src/cards.ct", work_path).as_str(), read_text(target.as_str()).as_str())
+            let docs = fmt_run(
+                carrot.as_str(),
+                &List<String>.from(["doc".to_string(), "cards".to_string(), "-o".to_string(), "rendered".to_string()]),
+                work_path.as_str(),
+                "",
+            )
+            let index = format("{}/rendered/index.html", work_path)
+            let search = format("{}/rendered/search-index.js", work_path)
+            checker.check(
+                docs.code == Option.Some(0)
+                    && is_file(index.as_str())
+                    && read_text(index.as_str()).contains("Rendering utilities.")
+                    && is_file(search.as_str())
+                    && read_text(search.as_str()).contains("Rendering utilities."),
+                format("module documentation missing after formatting: {}", docs.stderr).as_str(),
+            )
+        }
+
         let pending = format("{}/{}.pending.ct", work_path, stem)
         write_bytes(pending.as_str(), source_bytes.as_slice())
         let check_result = fmt_run(
