@@ -1,5 +1,5 @@
-//! A sortable grid of editable text cells. Indices in messages identify source rows, never viewport slots.
-//! Sorting permutes an index vector, so selection and a pending edit cannot silently move to another record.
+//! A sortable grid of editable text cells. Messages identify rows by immutable source IDs.
+//! Sorting permutes an index vector and deleting compacts storage without recycling those IDs.
 priv use std.mem
 priv use std.sort.sort_by
 priv use std.sync.Shared
@@ -61,15 +61,90 @@ enum TableEvent : Clone, Debug {
     Input(String),
     Commit,
     Cancel,
+    // An editor widget addresses only the draft session that created it.
+    Draft(usize, TableDraftEvent),
     ResizeStart(usize, f64),
     ResizeMove(f64),
     ResizeEnd,
+}
+
+/// A generated editor message for one live draft. The enclosing
+/// `TableEvent.Draft` carries the session that produced it.
+///
+/// ```
+/// # use radish.{TableDraftEvent, TableEvent}
+/// let update = TableEvent.Draft(0, TableDraftEvent.Input("Córdoba".to_string()))
+/// ```
+enum TableDraftEvent : Clone, Debug {
+    Input(String),
+    Commit,
+    Cancel,
 }
 
 priv struct Draft {
     row: usize,
     column: usize,
     text: String,
+    session: usize,
+}
+
+// Dense slots may move, but an ID never changes or returns to service. Most
+// append-only lookups are direct; the map contains exactly the displaced live
+// IDs. Its size depends on live rows, not the number of deletions or inserts.
+priv struct TableIds {
+    slots: List<usize>,
+    displaced: Map<usize, usize>,
+    next: usize,
+}
+
+TableIds {
+    fn new(): TableIds {
+        TableIds { slots: List<usize>.new(), displaced: Map<usize, usize>.new(), next: 0 }
+    }
+
+    fn slot(&self, id: usize): Option<usize> {
+        if id < self.slots.len() && self.slots[id] == id {
+            return Option.Some(id)
+        }
+        match self.displaced.get(&id) {
+            Option.Some(slot) => Option.Some(*slot),
+            Option.None => Option.None,
+        }
+    }
+
+    fn add(&mut self): bool {
+        if self.next == usize.MAX {
+            return false
+        }
+        let slot = self.slots.len()
+        let id = self.next
+        self.next += 1
+        self.slots.push(id)
+        if slot != id {
+            self.displaced.insert(id, slot)
+        }
+        true
+    }
+
+    fn bind(&mut self, slot: usize) {
+        let id = self.slots[slot]
+        if id == slot {
+            let _ = self.displaced.remove(&id)
+        } else {
+            self.displaced.insert(id, slot)
+        }
+    }
+
+    fn remove(&mut self, slot: usize): usize {
+        let retired = self.slots.swap_remove(slot)
+        if retired != slot {
+            let _ = self.displaced.remove(&retired)
+        }
+        if slot < self.slots.len() {
+            self.bind(slot)
+        }
+        retired
+    }
 }
 
 /// Virtualized text table. Keep it in the model; the view only builds the header and visible body rows.
@@ -85,6 +160,7 @@ struct DataTable {
     selection_style: Style,
     priv columns: List<TableColumn>,
     priv rows: List<TableRow>,
+    priv ids: TableIds,
     priv keys: Map<String, usize>,
     priv order: List<usize>,
     priv positions: List<usize>,
@@ -96,6 +172,7 @@ struct DataTable {
     priv cursor: Option<usize>,
     priv column: usize,
     priv draft: Option<Draft>,
+    priv next_draft: usize,
     priv drag: Option<(usize, f64, f64)>,
 }
 
@@ -106,6 +183,7 @@ DataTable {
             selection_style: Style.new().background(0x2858cfff).foreground(0xffffffff),
             columns,
             rows: List<TableRow>.new(),
+            ids: TableIds.new(),
             keys: Map<String, usize>.new(),
             order: List<usize>.new(),
             positions: List<usize>.new(),
@@ -117,6 +195,7 @@ DataTable {
             cursor: Option.None,
             column: 0,
             draft: Option.None,
+            next_draft: 0,
             drag: Option.None,
         }
     }
@@ -124,6 +203,9 @@ DataTable {
     /// Reject a duplicate or empty key or the wrong number of columns without changing the table.
     fn push(&mut self, row: TableRow): bool {
         if row.key.is_empty() || self.keys.contains_key(&row.key) || row.cells.len() != self.columns.len() {
+            return false
+        }
+        if !self.ids.add() {
             return false
         }
         let source = self.rows.len()
@@ -150,7 +232,7 @@ DataTable {
     }
 
     /// Replace the cells of an existing record without changing its key or
-    /// source index. Missing keys and an incorrect column count are rejected.
+    /// source ID. Missing keys and an incorrect column count are rejected.
     /// A background refresh does not scroll the viewport or discard a draft.
     /// Cancelling a draft reveals the latest record; committing it replaces
     /// just the edited cell. Resolve remote edit conflicts in the app model.
@@ -173,6 +255,73 @@ DataTable {
             self.reposition(source, column)
         }
         true
+    }
+
+    /// Remove a record by key. Missing keys leave the table untouched. A
+    /// surviving selection or editor stays on the same row. This does not
+    /// reveal that row or change the sort, and only clamps the scroll offset
+    /// if the remaining content is too short for the previous offset.
+    ///
+    /// ```
+    /// # use radish.{DataTable, TableColumn, TableRow}
+    /// let mut crates = DataTable.new(List<TableColumn>.from([TableColumn.new("Crate", 160.0)]), 120.0)
+    /// assert(crates.push(TableRow.new("red", ["Chard"])))
+    /// assert(crates.remove_row("red"))
+    /// assert(!crates.remove_row("red"))
+    /// ```
+    fn remove_row(&mut self, key: str): bool {
+        let name = key.to_string()
+        let source = match self.keys.remove(&name) {
+            Option.Some(index) => index,
+            Option.None => return false,
+        }
+        let position = self.positions[source]
+        let _ = self.order.remove(position)
+        let retired = self.ids.remove(source)
+        let _ = self.rows.swap_remove(source)
+        let _ = self.positions.swap_remove(source)
+        if source < self.rows.len() {
+            // A dense tail record moved to replace the removed slot. Its
+            // visual position changes only if it was below the removed row.
+            let former = self.positions[source]
+            let moved = if former > position { former - 1 } else { former }
+            self.positions[source] = moved
+            self.order[moved] = source
+            let moved_key = self.rows[source].key.clone()
+            self.keys.insert(moved_key, source)
+        }
+        self.reindex(position)
+        if self.selected == Option.Some(retired) {
+            self.selected = Option.None
+        }
+        let discard = match self.draft {
+            Option.Some(draft) => draft.row == retired,
+            Option.None => false,
+        }
+        if discard {
+            self.draft = Option.None
+        }
+        self.sync_cursor()
+        self.viewport.set_count(self.order.len())
+        true
+    }
+
+    /// Immutable, zero-based insertion ID for a live key. Used by
+    /// `TableEvent.Select` or `TableEvent.Edit`, not by `row(i)`. Removing a
+    /// record retires its ID; inserting the same key gives it a new one.
+    ///
+    /// ```
+    /// # use radish.{DataTable, TableColumn, TableRow}
+    /// let mut crates = DataTable.new(List<TableColumn>.from([TableColumn.new("Crate", 160.0)]), 120.0)
+    /// assert(crates.push(TableRow.new("red", ["Chard"])))
+    /// assert_eq(crates.source_id("red"), Option.Some(0 as usize))
+    /// ```
+    fn source_id(&self, key: str): Option<usize> {
+        let name = key.to_string()
+        if let Option.Some(index) = self.keys.get(&name) {
+            return Option.Some(self.ids.slots[*index])
+        }
+        Option.None
     }
 
     priv fn insertion(&self, source: usize, column: usize): usize {
@@ -212,8 +361,10 @@ DataTable {
 
     /// Selected record, independent of scrolling and sorting.
     fn selected(&self): Option<&TableRow> {
-        if let Option.Some(source) = self.selected {
-            return Option.Some(&self.rows[source])
+        if let Option.Some(id) = self.selected {
+            if let Option.Some(source) = self.ids.slot(id) {
+                return Option.Some(&self.rows[source])
+            }
         }
         Option.None
     }
@@ -331,33 +482,45 @@ DataTable {
         }
         self.order[low] = source
         self.positions[source] = low
-        if let Option.Some(selected) = self.selected {
-            self.cursor = Option.Some(self.positions[selected])
+        self.sync_cursor()
+    }
+
+    priv fn sync_cursor(&mut self) {
+        self.cursor = Option.None
+        if let Option.Some(id) = self.selected {
+            if let Option.Some(source) = self.ids.slot(id) {
+                self.cursor = Option.Some(self.positions[source])
+            }
         }
     }
 
     priv fn restore_cursor(&mut self) {
-        if let Option.Some(selected) = self.selected {
-            let i = self.positions[selected]
-            self.cursor = Option.Some(i)
+        self.sync_cursor()
+        if let Option.Some(i) = self.cursor {
             let _ = self.viewport.reveal(i)
         }
     }
 
-    priv fn choose(&mut self, row: usize, column: usize, edit: bool): bool {
-        if row >= self.rows.len() || column >= self.columns.len() {
+    priv fn choose(&mut self, id: usize, column: usize, edit: bool): bool {
+        let source = match self.ids.slot(id) {
+            Option.Some(value) => value,
+            Option.None => return false,
+        }
+        if column >= self.columns.len() {
             return false
         }
-        if edit && !self.columns[column].editable {
+        if edit && (!self.columns[column].editable || self.next_draft == usize.MAX) {
             return false
         }
         let _ = self.finish(true)
-        self.selected = Option.Some(row)
+        self.selected = Option.Some(id)
         self.column = column
         self.restore_cursor()
         if edit {
-            let value = self.rows[row].cells[column].clone()
-            self.draft = Option.Some(Draft { row, column, text: value })
+            let value = self.rows[source].cells[column].clone()
+            let session = self.next_draft
+            self.next_draft += 1
+            self.draft = Option.Some(Draft { row: id, column, text: value, session })
         }
         true
     }
@@ -365,18 +528,44 @@ DataTable {
     priv fn finish(&mut self, commit: bool): bool {
         if let Option.Some(draft) = self.draft.take() {
             if commit {
-                let changed_sort_key =
-                    self.sort_column == Option.Some(draft.column)
-                    && self.rows[draft.row].cells[draft.column].as_str() != draft.text.as_str()
-                self.rows[draft.row].cells[draft.column] = draft.text
-                if changed_sort_key {
-                    self.reposition(draft.row, draft.column)
-                    self.restore_cursor()
+                if let Option.Some(source) = self.ids.slot(draft.row) {
+                    let changed_sort_key =
+                        self.sort_column == Option.Some(draft.column)
+                        && self.rows[source].cells[draft.column].as_str() != draft.text.as_str()
+                    self.rows[source].cells[draft.column] = draft.text
+                    if changed_sort_key {
+                        self.reposition(source, draft.column)
+                        self.restore_cursor()
+                    }
                 }
             }
             return true
         }
         false
+    }
+
+    priv fn write_draft(&mut self, value: String): bool {
+        if let Option.Some(mut draft) = self.draft.take() {
+            draft.text = value
+            self.draft = Option.Some(draft)
+            return true
+        }
+        false
+    }
+
+    priv fn update_draft(&mut self, session: usize, event: TableDraftEvent): bool {
+        let current = match self.draft {
+            Option.Some(draft) => draft.session == session,
+            Option.None => false,
+        }
+        if !current {
+            return false
+        }
+        match event {
+            TableDraftEvent.Input(value) => self.write_draft(value),
+            TableDraftEvent.Commit => self.finish(true),
+            TableDraftEvent.Cancel => self.finish(false),
+        }
     }
 
     priv fn selection(&self): Option<(usize, usize)> {
@@ -405,18 +594,21 @@ DataTable {
             column = if key == Key.Left { column.saturating_sub(1) } else { (column + 1).min(self.columns.len() - 1) }
         }
         let i = self.viewport.navigate(self.cursor, key) orelse 0
-        let source = self.order[i]
-        self.selected = Option.Some(source)
+        let id = self.ids.slots[self.order[i]]
+        self.selected = Option.Some(id)
         self.cursor = Option.Some(i)
         self.column = column
         let _ = self.viewport.reveal(i)
         if key == Key.Enter {
-            return self.choose(source, column, true)
+            return self.choose(id, column, true)
         }
         true
     }
 
-    /// Interpret a table message. Returns false for invalid indices and no-op scroll/resize events.
+    /// Interpret a table message. Returns false for a retired source ID, an
+    /// expired draft session, an invalid column or a no-op scroll/resize.
+    /// Manually sending Input, Commit, Cancel or KeyDown acts on the current
+    /// model. Forward widget-generated messages unchanged to retain their scope.
     fn update(&mut self, event: TableEvent): bool {
         match event {
             TableEvent.Scroll(delta) => self.viewport.scroll_by(delta),
@@ -424,11 +616,14 @@ DataTable {
             TableEvent.KeyDownFrom(row, column, previous, key, mods) => {
                 // Rebase Tab or assistive focus only once per presentation.
                 // A burst of arrow keys must not repeatedly jump back.
-                if row >= self.rows.len() || column >= self.columns.len() {
+                if self.ids.slot(row).is_none() || column >= self.columns.len() {
                     return false
                 }
-                if self.selection() == previous && !self.choose(row, column, false) {
-                    return false
+                let selection = self.selection()
+                if selection == previous && selection != Option.Some((row, column)) {
+                    if !self.choose(row, column, false) {
+                        return false
+                    }
                 }
                 self.navigate(key, mods)
             }
@@ -438,15 +633,10 @@ DataTable {
             }
             TableEvent.Select(row, column) => self.choose(row, column, false),
             TableEvent.Edit(row, column) => self.choose(row, column, true),
-            TableEvent.Input(value) => {
-                if let Option.Some(draft) = self.draft.take() {
-                    self.draft = Option.Some(Draft { row: draft.row, column: draft.column, text: value })
-                    return true
-                }
-                false
-            }
+            TableEvent.Input(value) => self.write_draft(value),
             TableEvent.Commit => self.finish(true),
             TableEvent.Cancel => self.finish(false),
+            TableEvent.Draft(session, message) => self.update_draft(session, message),
             TableEvent.ResizeStart(index, x) => {
                 if index >= self.columns.len() || !x.is_finite() {
                     return false
@@ -527,44 +717,50 @@ DataTable {
     priv fn cell<M>(&self, source: usize, column: usize, route: &Shared<Fn(TableEvent): M>): Element<M> {
         let title = self.columns[column].title.as_str()
         let value = self.rows[source].cells[column].as_str()
+        let id = self.ids.slots[source]
         let events = (*route).clone()
         if let Option.Some(draft) = self.draft {
-            if draft.row == source && draft.column == column {
+            if draft.row == id && draft.column == column {
                 let edit = (*route).clone()
-                return text_input<M>(draft.text.as_str())
+                let session = draft.session
+                let mut item = text_input<M>(draft.text.as_str())
                     .named("Edit {title}")
                     .autofocus()
-                    .on_input(|s| { send(&edit, TableEvent.Input(s)) })
+                    .on_input(|s| { send(&edit, TableEvent.Draft(session, TableDraftEvent.Input(s))) })
                     .on_event(|event: Input|: Option<M> {
                         match event {
-                            Input.KeyDown(Key.Enter, _) => Option.Some(send(&events, TableEvent.Commit)),
-                            Input.KeyDown(Key.Escape, _) => Option.Some(send(&events, TableEvent.Cancel)),
+                            Input.KeyDown(Key.Enter, _) => Option.Some(
+                                send(&events, TableEvent.Draft(session, TableDraftEvent.Commit)),
+                            ),
+                            Input.KeyDown(Key.Escape, _) => Option.Some(
+                                send(&events, TableEvent.Draft(session, TableDraftEvent.Cancel)),
+                            ),
                             _ => Option.None,
                         }
                     })
+                item.key_name = format("draft:{session}")
+                return item
             }
         }
         let previous = self.selection()
-        let selected = previous == Option.Some((source, column))
+        let selected = previous == Option.Some((id, column))
         let label = text<M>(value).padding(4.0)
         let mut item = label
             .named("{title}: {value}")
             .semantic(Semantic.Cell(selected))
-            .on_press(send(route, TableEvent.Select(source, column)))
+            .on_press(send(route, TableEvent.Select(id, column)))
+        // Keep the passive row's public key, but never reuse an actionable
+        // node's native ID after deleting and reinserting that key.
+        item.key_name = format("cell:{id}:{column}")
         if selected {
             item = item.styled(self.selection_style).autofocus()
         }
         item.on_event(|input: Input|: Option<M> {
             match input {
-                Input.DoubleClick(_, _) => Option.Some(send(&events, TableEvent.Edit(source, column))),
+                Input.DoubleClick(_, _) => Option.Some(send(&events, TableEvent.Edit(id, column))),
                 Input.KeyDown(key, mods) => {
                     if table_key(key) {
-                        let action = if selected {
-                            TableEvent.KeyDown(key, mods)
-                        } else {
-                            TableEvent.KeyDownFrom(source, column, previous, key, mods)
-                        }
-                        Option.Some(send(&events, action))
+                        Option.Some(send(&events, TableEvent.KeyDownFrom(id, column, previous, key, mods)))
                     } else {
                         Option.None
                     }
@@ -608,4 +804,55 @@ DataTable {
         let rows = List<Element<M>>.from([header, body.semantic(Semantic.RowGroup)])
         Element<M>.group(Kind.Table, rows).width(width).height(self.header + self.viewport.height())
     }
+}
+
+test "data table sparse identities remove a slot mapping when it becomes direct again" {
+    let mut ids = TableIds.new()
+    assert(ids.add() && ids.add())?
+    assert(ids.displaced.is_empty())?
+    // Normal compaction only moves records left; exercise bind's identity
+    // branch directly so the lookup invariant holds even for a future reorder.
+    ids.slots.swap(0, 1)
+    ids.bind(0)
+    ids.bind(1)
+    assert_eq(ids.slot(0), Option.Some(1 as usize))?
+    assert_eq(ids.slot(1), Option.Some(0 as usize))?
+    ids.slots.swap(0, 1)
+    ids.bind(0)
+    ids.bind(1)
+    assert(ids.displaced.is_empty())?
+    assert_eq(ids.slot(0), Option.Some(0 as usize))?
+    assert_eq(ids.slot(1), Option.Some(1 as usize))?
+}
+
+test "data table sparse identities never keep retired IDs or append-only entries" {
+    let mut ids = TableIds.new()
+    assert(ids.add() && ids.add() && ids.add())?
+    assert(ids.displaced.is_empty())?
+    assert_eq(ids.remove(0), 0)?
+    assert_eq(ids.slot(2), Option.Some(0 as usize))?
+    assert_eq(ids.slot(1), Option.Some(1 as usize))?
+    assert(ids.slot(0).is_none())?
+    assert_eq(ids.displaced.len(), 1)?
+    assert_eq(ids.remove(0), 2)?
+    assert_eq(ids.slot(1), Option.Some(0 as usize))?
+    assert(ids.slot(2).is_none())?
+    for _ in 0..200 {
+        let id = ids.next
+        assert(ids.add())?
+        assert_eq(ids.slot(id), Option.Some(1 as usize))?
+        assert_eq(ids.displaced.len(), 2)?
+        assert_eq(ids.remove(1), id)?
+        assert(ids.slot(id).is_none())?
+        assert_eq(ids.displaced.len(), 1)?
+        assert_eq(ids.slots.len(), 1)?
+    }
+    assert_eq(ids.remove(0), 1)?
+    assert(ids.displaced.is_empty())?
+    assert(ids.slots.is_empty())?
+    assert(ids.slot(1).is_none())?
+    let next = ids.next
+    assert(ids.add())?
+    assert(next > 2)?
+    assert_eq(ids.slot(next), Option.Some(0 as usize))?
 }

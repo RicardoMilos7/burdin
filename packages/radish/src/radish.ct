@@ -9,7 +9,7 @@ use close_prompt.ClosePrompt
 use data_combo.{ComboBox, ComboEvent}
 use data_combo.Choice as ComboChoice
 use data_list.{RowWindow, VirtualList}
-use data_table.{DataTable, TableColumn, TableEvent, TableRow}
+use data_table.{DataTable, TableColumn, TableDraftEvent, TableEvent, TableRow}
 use data_tree.{TreeEntry, TreeEvent, TreeView}
 use drag.{
     Drag,

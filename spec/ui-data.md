@@ -48,15 +48,27 @@ ancestor. `navigate` and `reveal` support arrows, Home, End and Page Up/Down wit
 
 **DW3. Source and display order.** `DataTable` stores a unique nonempty key and an owned string per column
 for each row. Duplicate keys and malformed rows are rejected atomically. `row(i)` reads display order;
-`TableEvent.Select` and `Edit` carry the immutable source index. Stable text sorting permutes only indices,
-not the records. An inverse index keeps selection lookup constant-time; selection survives sorting and
-appending rows. The header stays outside the virtualized viewport.
+`TableEvent.Select`, `Edit` and `KeyDownFrom` carry an immutable source ID. IDs start at zero and
+increase with each successful insertion, including after deletion. For a table that only appends, these
+are the same source indices as before. `source_id(key)` looks up a live insertion ID. Stable text sorting
+permutes only display indices. An inverse index keeps selection lookup constant-time; selection survives
+sorting and appending rows. The header stays outside the virtualized viewport.
+
+`remove_row(key)` retires the source ID and compacts storage without re-sorting the surviving display
+order. Reusing a key does not reuse its ID. The selection and draft survive unless this removes their
+record. The viewport keeps its logical offset, clamped only to the new content limit. The live source
+index stores displaced rows only; it never retains tombstones. Only viewport rows and overscan become
+elements, regardless of row count.
 
 **DW4. Interaction.** Click a heading to alternate ascending and descending text order. Drag the divider to
 change width, or resize the selected column with Ctrl/Command plus Left/Right. Arrows and paging select cells.
 Double-click or press Enter to edit; Enter commits and Escape discards the draft. Selecting another cell commits
 the current draft. Committing to the sort column reorders the index before the next view. Columns can opt
-out of editing or sorting.
+out of editing or sorting. Mounted cell messages carry the row's live source ID; input, commit and cancel
+from a mounted editor also carry its draft session. Retired row IDs are rejected before mutating the
+model; a delayed editor event cannot change a later draft. After same-key reinsertion, new actionable
+cells have new retained IDs, even if the app performed both changes before a frame. Explicit app-issued
+`Input`, `Commit`, `Cancel` and `KeyDown` act on the current model rather than a captured cell.
 
 ## Trees and selection
 

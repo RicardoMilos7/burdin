@@ -219,3 +219,183 @@ test "data table keyboard navigation follows focus and queues multiple arrows be
     assert(app.frame())?
     assert_eq(app.tree.focus_id, app.tree.nodes[last + 1].id)?
 }
+
+priv use platform_access.{AccessAction, access_action}
+
+test "data table deletion preserves other rows' selection and draft when dense slots move" {
+    let mut table = cities()
+    assert(table.push(TableRow.new("bio", ["Bilbao", "Spain"])))?
+    let barcelona = table.source_id("bcn").unwrap()
+    assert(table.update(TableEvent.Edit(barcelona, 1)))?
+    assert(table.update(TableEvent.Input("Local draft".to_string())))?
+    assert(!table.remove_row("missing"))?
+    assert(table.remove_row("bio"))?
+    assert(table.remove_row("mad"))?
+    assert_eq(table.source_id("bcn"), Option.Some(barcelona))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "dub")?
+    assert_eq(table.row(1).unwrap().key.as_str(), "bcn")?
+    assert(!table.update(TableEvent.Select(0, 0)))?
+    assert(!table.update(TableEvent.Edit(3, 0)))?
+    assert_eq(table.selected_column(), Option.Some(1 as usize))?
+    assert_eq(table.selected().unwrap().key.as_str(), "bcn")?
+    assert_eq(table.selected().unwrap().cells[1].as_str(), "Spain")?
+    assert(table.editing())?
+    assert(table.remove_row("dub"))?
+    assert(table.update(TableEvent.Commit))?
+    assert_eq(table.selected().unwrap().cells[1].as_str(), "Local draft")?
+    assert(table.update(TableEvent.Edit(barcelona, 1)))?
+    assert(table.update(TableEvent.Input("Discard at deletion".to_string())))?
+    assert(table.remove_row("bcn"))?
+    assert(table.is_empty())?
+    assert(table.selected().is_none())?
+    assert(table.selected_column().is_none())?
+    assert(!table.editing())?
+    assert(!table.update(TableEvent.Commit))?
+    assert(!table.update(TableEvent.KeyDown(Key.Up, Modifiers.none())))?
+}
+
+test "data table deletion leaves equal sort keys stable and reinsertion gets a new ID" {
+    let mut table = cities()
+    assert(table.sort(0, false))?
+    // The dense tail, Barcelona, is before Madrid in display order.
+    assert(table.remove_row("mad"))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "bcn")?
+    assert_eq(table.row(1).unwrap().key.as_str(), "dub")?
+    assert_eq(table.source_id("bcn"), Option.Some(2 as usize))?
+    assert(table.sort(1, false))?
+    assert(table.push(TableRow.new("mad", ["Valencia", "Spain"])))?
+    assert(table.push(TableRow.new("bio", ["Bilbao", "Spain"])))?
+    let madrid = table.source_id("mad").unwrap()
+    assert_eq(madrid, 3)?
+    assert(!table.update(TableEvent.Edit(0, 0)))?
+    assert(table.update(TableEvent.Select(madrid, 0)))?
+    assert_eq(table.selected().unwrap().cells[0].as_str(), "Valencia")?
+    assert_eq(table.row(0).unwrap().key.as_str(), "dub")?
+    assert_eq(table.row(1).unwrap().key.as_str(), "bcn")?
+    assert_eq(table.row(2).unwrap().key.as_str(), "mad")?
+    assert_eq(table.row(3).unwrap().key.as_str(), "bio")?
+    assert(table.remove_row("bcn"))?
+    assert_eq(table.row(1).unwrap().key.as_str(), "mad")?
+    assert_eq(table.row(2).unwrap().key.as_str(), "bio")?
+    assert(table.replace_row(TableRow.new("bio", ["Bilbao", "Austria"])))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "bio")?
+    assert_eq(table.selected().unwrap().key.as_str(), "mad")?
+}
+
+test "data table retired pointer keyboard and accessibility targets cannot reach a recycled key" {
+    let mut t = cities()
+    assert(t.update(TableEvent.Select(0, 0)))?
+    let mut app = Program<Sheet, TableEvent>.new(Sheet { table: t }, 300.0, 86.0)
+    assert(app.frame())?
+    let row = app.tree.find_key("mad").unwrap()
+    let old_cell = app.tree.nodes[row + 1].id
+    assert(app.tree.focus(old_cell))?
+    let keyboard = app.tree.dispatch(Input.KeyDown(Key.Down, Modifiers.none())).unwrap()
+    assert(access_action(&mut app.tree, old_cell, AccessAction.SetText("wrong".to_string())).is_none())?
+    let assistive = access_action(&mut app.tree, old_cell, AccessAction.Activate).unwrap()
+    let _ = app.tree.dispatch(Input.Down(40.0, 40.0))
+    let press = app.tree.dispatch(Input.Up(40.0, 40.0)).unwrap()
+    let _ = app.tree.dispatch(Input.Down(40.0, 40.0))
+    assert(app.model.table.remove_row("mad"))?
+    assert(app.model.table.push(TableRow.new("mad", ["Replacement", "Spain"])))?
+    assert(app.model.table.update(TableEvent.Edit(1, 0)))?
+    assert(app.model.table.update(TableEvent.Input("Surviving draft".to_string())))?
+    // The retained tree still describes the old row. Even an action created
+    // at this point must address its retired source ID, not the reused key.
+    let old_view = access_action(&mut app.tree, old_cell, AccessAction.Activate).unwrap()
+    assert(!app.model.table.update(press))?
+    assert(!app.model.table.update(keyboard))?
+    assert(!app.model.table.update(assistive))?
+    assert(!app.model.table.update(old_view))?
+    assert(app.model.table.editing())?
+    assert_eq(app.model.table.selected().unwrap().cells[0].as_str(), "Dublin")?
+    assert_eq(app.model.table.selected().unwrap().key.as_str(), "dub")?
+    assert(!app.model.table.update(TableEvent.Edit(0, 0)))?
+    // Cancel before repaint to keep the replacement visible in the viewport.
+    assert(app.model.table.update(TableEvent.Cancel))?
+    let _ = app.model.table.update(TableEvent.Scroll(28.0))
+    app.view_dirty = true
+    assert(app.frame())?
+    let new_row = app.tree.find_key("mad").unwrap()
+    let new_cell = app.tree.nodes[new_row + 1].id
+    assert(new_cell != old_cell)?
+    assert(app.tree.index_of(old_cell).is_none())?
+    assert(access_action(&mut app.tree, old_cell, AccessAction.Activate).is_none())?
+    assert(app.tree.dispatch(Input.Up(40.0, 40.0)).is_none())?
+    let fresh = access_action(&mut app.tree, new_cell, AccessAction.Activate).unwrap()
+    assert(app.model.table.update(fresh))?
+    assert_eq(app.model.table.selected().unwrap().cells[0].as_str(), "Replacement")?
+}
+
+test "data table generated editor messages expire when a draft is deleted or reopened" {
+    let mut t = cities()
+    assert(t.update(TableEvent.Edit(0, 0)))?
+    let mut app = Program<Sheet, TableEvent>.new(Sheet { table: t }, 300.0, 86.0)
+    assert(app.frame())?
+    let row = app.tree.find_key("mad").unwrap()
+    let old_editor = app.tree.nodes[row + 1].id
+    let text = access_action(&mut app.tree, old_editor, AccessAction.SetText("Obsolete".to_string())).unwrap()
+    let commit = app.tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    let cancel = app.tree.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())).unwrap()
+    assert(app.model.table.remove_row("mad"))?
+    assert(app.model.table.push(TableRow.new("mad", ["Fresh record", "Spain"])))?
+    let inserted = app.model.table.source_id("mad").unwrap()
+    assert(app.model.table.update(TableEvent.Edit(inserted, 0)))?
+    assert(!app.model.table.update(text))?
+    assert(!app.model.table.update(commit))?
+    assert(!app.model.table.update(cancel))?
+    assert(app.model.table.editing())?
+    app.view_dirty = true
+    assert(app.frame())?
+    let row = app.tree.find_key("mad").unwrap()
+    let editor = app.tree.nodes[row + 1].id
+    assert(editor != old_editor)?
+    assert(access_action(&mut app.tree, old_editor, AccessAction.SetText("ignored".to_string())).is_none())?
+    let first = access_action(&mut app.tree, editor, AccessAction.SetText("Old session".to_string())).unwrap()
+    let enter = app.tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert(app.model.table.update(TableEvent.Cancel))?
+    assert(app.model.table.update(TableEvent.Edit(inserted, 0)))?
+    assert(!app.model.table.update(first))?
+    assert(!app.model.table.update(enter))?
+    app.view_dirty = true
+    assert(app.frame())?
+    assert(app.tree.index_of(editor).is_none())?
+    let row = app.tree.find_key("mad").unwrap()
+    let current = app.tree.nodes[row + 1].id
+    let valid = access_action(&mut app.tree, current, AccessAction.SetText("Current edit".to_string())).unwrap()
+    assert(app.model.table.update(valid))?
+    let enter = app.tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert(app.model.table.update(enter))?
+    assert_eq(app.model.table.selected().unwrap().cells[0].as_str(), "Current edit")?
+}
+
+test "data table deletion in a large scrolled window only clamps the offset at the limit" {
+    let columns = List<TableColumn>.from([TableColumn.new("Name", 100.0), TableColumn.new("Status", 100.0)])
+    let mut table = DataTable.new(columns, 56.0)
+    for i in 0..50000 {
+        assert(table.push(TableRow.new("row-{i}", ["same", "original"])))?
+    }
+    assert(table.sort(0, false))?
+    assert(table.update(TableEvent.Select(2, 1)))?
+    assert(table.update(TableEvent.Scroll(40000.0 * 28.0 + 0.5)))?
+    let old_offset = table.viewport.offset()
+    let mut tree = Tree<TableEvent>.new(240.0, 86.0)
+    tree.rebuild(table.view(|event: TableEvent| event))
+    let tracked = tree.nodes[tree.find_key("row-40001").unwrap() + 1].id
+    assert(table.remove_row("row-0"))?
+    assert(table.remove_row("row-49000"))?
+    assert_eq(table.viewport.offset(), old_offset)?
+    assert_eq(table.selected().unwrap().key.as_str(), "row-2")?
+    tree.rebuild(table.view(|event: TableEvent| event))
+    assert_eq(tree.nodes[tree.find_key("row-40001").unwrap() + 1].id, tracked)?
+    assert(tree.find_key("row-2").is_none())?
+    assert(tree.nodes.len() < 45)?
+    assert(table.update(TableEvent.Scroll(10000000.0)))?
+    let before = table.viewport.offset()
+    assert(table.remove_row("row-49999"))?
+    assert_eq(table.viewport.offset(), before - 28.0)?
+    assert_eq(table.viewport.offset(), table.viewport.max_offset())?
+    assert_eq(table.len(), 49997)?
+    tree.rebuild(table.view(|event: TableEvent| event))
+    assert(tree.nodes.len() < 45)?
+}

@@ -45,7 +45,7 @@ scrolling, and asking for the same branch twice should not start two tasks.
 ## Refresh a sorted table from a background effect
 
 Use `replace_row` when a reply updates a record that is already in the
-table. The key and source index stay the same. A change to the sort column
+table. The key and insertion ID stay the same. A change to the sort column
 moves only that record, preserving the order of equal values. The update
 does not pull the viewport back to the selected row.
 
@@ -67,6 +67,38 @@ If the person is editing that record, the draft stays open. Cancelling
 reveals the new value. Committing updates the one edited cell and keeps
 the other refreshed cells. The app still decides how to resolve conflicts
 between local edits and a server version.
+
+## Remove records without rebuilding the table
+
+Call `remove_row(key)` when a sync reply removes a record. A draft stays open if
+its row remains; deleting the edited row discards its draft. A surviving
+selection stays on its record without pulling the viewport back to it. The
+scroll position only clamps when the remaining content no longer reaches it.
+
+```carrot
+use radish.{DataTable, TableColumn, TableEvent, TableRow}
+
+fn main() {
+    let columns = List<TableColumn>.from([TableColumn.new("Crate", 160.0)])
+    let mut table = DataTable.new(columns, 120.0)
+    assert(table.push(TableRow.new("red", ["Chard"])))
+    assert(table.push(TableRow.new("gold", ["Squash"])))
+    let removed = table.source_id("red").unwrap()
+    let kept = table.source_id("gold").unwrap()
+    assert(table.remove_row("red"))
+    assert(table.push(TableRow.new("red", ["Radishes"])))
+    assert(!table.update(TableEvent.Select(removed, 0)))
+    assert(table.update(TableEvent.Select(kept, 0)))
+    assert_eq(table.selected().unwrap().key.as_str(), "gold")
+}
+```
+
+`row(i)` reads the current display order. `Select` and `Edit` instead take
+the immutable insertion ID from `source_id(key)`. A new row can reuse a
+deleted key but not its ID. Pass events from `table.view` directly to
+`table.update` so queued clicks, navigation and edits keep their original
+targets. A hand-written `Commit` or `Input` is a command for the *current*
+draft, not a delayed edit for a particular record.
 
 ## Reorder by key
 
