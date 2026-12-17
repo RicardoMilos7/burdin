@@ -23,4 +23,22 @@ python3 tests/check_gpu.py --carrot "$compiler" --provider "$CARROT_WGPU_LIBRARY
 python3 tests/check_gpu_backends.py --carrot "$compiler" --provider "$CARROT_WGPU_LIBRARY" --require-software --require-backend Vulkan
 cc -std=c11 -O2 -Wall -Wextra -Werror -DCARROT_CHECK_SDL_ABI -I"$sdl/repo/include" packages/radish/tests/native_host.c -ldl -o "$sdl/host"
 SDL_VIDEODRIVER=dummy "$sdl/host"
+
+# The low-level probe above tests ABI, while the actual package suite checks
+# Runner events, fallback, and pixel parity with an adapter required.
+SDL_VIDEODRIVER=dummy \
+  CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 \
+  CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=Vulkan \
+  "$compiler" test packages/radish
+
 SDL_VIDEODRIVER=x11 xvfb-run -a "$compiler" run packages/radish/examples/gpu_window.ct
+
+# A successful GPU frame can still be a readback into the CPU window. Demand
+# the swapchain path when testing the real application Runner under X11.
+"$compiler" build --release packages/radish/examples/first_frame.ct -o "$sdl/first-frame"
+first_frame=$(SDL_VIDEODRIVER=x11 RADISH_STARTUP_GPU=1 xvfb-run -a "$sdl/first-frame")
+printf '%s\n' "$first_frame"
+if ! [[ "$first_frame" =~ ^gpu-surface[[:space:]][0-9]+$ ]]; then
+  printf '%s\n' 'Expected a direct Radish GPU surface, not GPU readback.' >&2
+  exit 1
+fi

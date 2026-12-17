@@ -12,7 +12,7 @@ framework is finished.
 | --- | --- |
 | Layout, editing and data widgets | Headless input and event tests, measured row windows, semantic snapshots, and fixed-size image references. |
 | Software rendering | Deterministic Carrot screenshots and per-channel reference comparisons. |
-| GPU commands, shaders and textures | Vulkan and GL tests on Linux software adapters, comparing pixels or mapped bytes. The strict native-surface test is separate. |
+| GPU commands, shaders and textures | Vulkan and GL tests on Linux software adapters, comparing pixels or mapped bytes. Linux CI separately requires the application runner to report a direct GPU surface under X11, rather than a GPU readback. |
 | Desktop hosts | SDL3 dummy-window smoke tests and cross-target native object checks. Real window presentation, DPI, clipboard, and IME still need target-by-target verification. |
 | Accessibility | Radish's semantic tree, action routing and the AccessKit bridge have automated checks. Real screen-reader sessions on each target remain a separate release requirement. |
 | Text | Unicode break, normalization, bidi and collation vectors; native outline shaping when the supported provider is present. The deterministic fallback is not the same as system font selection and does not provide full color emoji. |
