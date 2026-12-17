@@ -127,6 +127,8 @@ struct FnCx<'a> {
     /// The body is the initializer of a `const` or a `static`, which is evaluated at compile time: it may not name
     /// a static (`spec/globals.md`, GL1).
     const_init: bool,
+    /// `lint` and `fix` check test declarations too, but must not turn a normal assertion into a fallible call.
+    lint_ordinary: bool,
     /// The body is checked against bounds only and is discarded: it has no code, so it registers no vtable and
     /// no type identity (AN3, AN6).
     symbolic: bool,
@@ -206,6 +208,7 @@ impl<'a> FnCx<'a> {
             module,
             unsafe_depth: usize::from(is_unsafe),
             const_init: false,
+            lint_ordinary: false,
             symbolic,
             closures,
             capture: None,

@@ -325,6 +325,7 @@ carrot_ctlib::codec_enum!(EntryMode {
     1 => Test,
     2 => Bench,
     3 => Fuzz,
+    4 => Lint,
 });
 carrot_ctlib::codec_struct!(Start {
     module,
@@ -754,6 +755,7 @@ pub(crate) fn save(sema: &Sema) -> Vec<u8> {
         module_asts,
         entry: _,
         mode: _,
+        test_functions: _,
         traces: _,
         sources: _,
         // A program on top of the library reads its own ([`Sema::settle`]).
@@ -1075,6 +1077,7 @@ fn read<'t>(
         deferred_srcs,
         module_asts,
         entry: 0,
+        test_functions: 0..0,
         mode,
         traces,
         sources,

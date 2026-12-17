@@ -29,10 +29,16 @@ carrot lint --explain <lint>
 name resolution, type checking, the memory checks, and compile-time evaluation. Only a program with no errors is linted;
 when the front end reports an error, the linter prints it and exits with status 1 without running a lint. Only the
 entry package is linted: its modules and its `test` blocks, not its dependencies and not the standard library.
+In `lint` and `fix`, ordinary functions (including `main`, methods and their closures) have the panicking
+assertions of a normal build, even when returning `Result`. Test bodies and declarations inside a `group` use
+test assertions when they can propagate `AssertError` (ERR9). The linter must not insert `?` after a build
+assertion. Discarding a real `Result<(), AssertError>` remains E0306. `carrot test` and `check --tests` retain
+their test-build handling of top-level `Result` helpers.
 Names in nested test groups (including hooks and helpers), `fuzz` targets and `bench` blocks count as uses for LN14
 and LN19. Benchmark bodies are type-checked only by `carrot bench`; counting their references keeps `lint --fix`
 from removing imports required for a benchmark.
-Tests: `carrot_test_driver check_lint` (`compile errors stop the linter`), `unused/runner_references.ct`, every fixture.
+Tests: `carrot_test_driver check_lint` (`compile errors stop the linter`), `unused/runner_references.ct`,
+`correctness/ordinary_assertions.ct`, `fix/assertion_context.ct`, every fixture.
 
 **LN2. Lints and levels.** A lint has a name (`unused_variables`) and a code (`L0007`), and one of three levels:
 `allow` (it does not run), `warn` (a finding is a warning), and `deny` (a finding is an error). Every lint is at `warn` by

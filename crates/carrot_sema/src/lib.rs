@@ -161,9 +161,16 @@ pub enum EntryMode {
     Bench,
     /// The `fuzz` targets of the entry package (`carrot fuzz`, `spec/fuzz.md`).
     Fuzz,
+    /// Check ordinary code with build assertions and test-only declarations with test assertions (`lint`, `fix`).
+    Lint,
 }
 
 impl EntryMode {
+    /// Both the runner and the linter check the entry package's tests, including nested groups.
+    pub(crate) fn includes_tests(self) -> bool {
+        matches!(self, EntryMode::Test | EntryMode::Lint)
+    }
+
     /// Whether `main` is required and called. Test and bench builds replace the entry point with their own
     /// dispatcher, so a package whose items all live in other files needs none.
     pub fn wants_main(self) -> bool {

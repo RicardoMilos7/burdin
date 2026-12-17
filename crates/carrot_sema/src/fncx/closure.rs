@@ -257,6 +257,7 @@ impl FnCx<'_> {
         child.bounds = bounds;
         child.infer_returns = self.infer_returns;
         child.generated = self.generated;
+        child.lint_ordinary = self.lint_ordinary;
         child.capture = Some(CaptureCx {
             outer,
             captures: Vec::new(),

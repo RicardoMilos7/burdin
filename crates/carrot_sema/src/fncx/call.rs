@@ -20,6 +20,11 @@ pub(super) fn call_params(sig: &tir::Signature) -> &[ParamSig] {
 }
 
 impl FnCx<'_> {
+    /// Select the assertion implementation, not whether an already fallible call needs handling (ERR9).
+    fn use_test_assertions(&self) -> bool {
+        !self.lint_ordinary && self.can_propagate_assert_error()
+    }
+
     pub(super) fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, expect: Option<&Ty>) -> tir::Expr {
         if let ast::ExprKind::Name { name, args: explicit } = &callee.kind
             && let Some(op) = tir::SimdOp::named(&name.name)
@@ -100,7 +105,7 @@ impl FnCx<'_> {
                         // enclosing body can propagate `AssertError` with `?` (a `test` block or a `Result` helper).
                         // Plain functions keep the panicking assertion so helpers do not stop checking under `carrot test`.
                         if self.globals.test_assert == Some(f) {
-                            if self.can_propagate_assert_error() {
+                            if self.use_test_assertions() {
                                 return self.test_assert_call(f, args, span);
                             }
                             if args.len() > 1 {
@@ -135,7 +140,7 @@ impl FnCx<'_> {
                             return self.reject_type_args(&id.name, type_args, args, span);
                         }
                         if self.globals.test_assert_eq == Some(g) {
-                            if self.can_propagate_assert_error() {
+                            if self.use_test_assertions() {
                                 return self.test_assert_eq_call(g, id, args, span, expect);
                             }
                             if args.len() >= 2 {
@@ -145,7 +150,7 @@ impl FnCx<'_> {
                             return self.generic_call(panic_gen, id, args, type_args, span, expect);
                         }
                         if self.globals.test_assert_ne == Some(g) {
-                            if self.can_propagate_assert_error() {
+                            if self.use_test_assertions() {
                                 return self.test_assert_ne_call(g, id, args, span, expect);
                             }
                             if args.len() >= 2 {
@@ -443,7 +448,7 @@ impl FnCx<'_> {
         };
         let arg = ast::Arg { name: None, mut_marker: false, synthetic: true, mut_span: None, expr: match_expr };
         if let Some(f) = self.globals.test_assert
-            && self.can_propagate_assert_error()
+            && self.use_test_assertions()
         {
             return self.test_assert_call(f, &[arg], span);
         }

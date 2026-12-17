@@ -226,6 +226,9 @@ pub(crate) struct Sema<'t> {
     pub(crate) drop_checks: Vec<(FuncId, Span)>,
     /// Declare and check the entry package's `test` or `bench` items: what `carrot test` and `carrot bench` build.
     pub(crate) mode: crate::EntryMode,
+    /// Functions declared only by `declare_tests`, including nested group helpers and generated wrappers.
+    /// This range belongs to the entry package, never to a saved library.
+    pub(crate) test_functions: std::ops::Range<usize>,
     /// The `test` blocks that were declared, in declaration order.
     pub(crate) tests: Vec<tir::TestEntry>,
     /// Process-level `#[before_all]` and `#[after_all]` lifecycle hooks (#1231).
@@ -520,6 +523,7 @@ impl<'t> Sema<'t> {
             pending_assoc: Default::default(),
             drop_checks: Vec::new(),
             mode,
+            test_functions: 0..0,
             tests: Vec::new(),
             test_hooks: Vec::new(),
             no_mutate_funcs: Vec::new(),

@@ -42,6 +42,12 @@ impl FnCx<'_> {
     /// A named, non-generic function used as a value. Its closure parameter list is the function's parameter
     /// types; every argument is passed by value (CL6) and then forwarded with the function's own conventions.
     pub(super) fn function_value(&mut self, f: FuncId, span: Span) -> tir::Expr {
+        // An ordinary `let check = assert` must see the one-argument build function, not the test helper.
+        let f = if self.lint_ordinary && self.globals.test_assert == Some(f) {
+            self.globals.assert_fn.unwrap_or(f)
+        } else {
+            f
+        };
         if self.globals.fn_unsafe[f.0] {
             self.diags.error(
                 Code::UNSAFE_REQUIRED,

@@ -584,8 +584,10 @@ impl<'t> Sema<'t> {
         }
         match self.mode {
             crate::EntryMode::Build => {}
-            crate::EntryMode::Test => {
+            crate::EntryMode::Test | crate::EntryMode::Lint => {
+                let first = self.fn_items.len();
                 self.declare_tests(diags);
+                self.test_functions = first..self.fn_items.len();
                 self.declare_fuzzes(diags);
             }
             crate::EntryMode::Bench => self.declare_benches(diags),

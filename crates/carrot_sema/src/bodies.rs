@@ -307,16 +307,7 @@ impl Sema<'_> {
             let mut scratch = Diagnostics::default();
             let body_diags: &mut Diagnostics = if self.library { &mut scratch } else { &mut *diags };
             let mark = Mark::take(&self.globals, body_diags, sink_len);
-            let live = |diags: &mut Diagnostics| {
-                Value::Function(check_function(
-                    &self.globals,
-                    item,
-                    &self.globals.sigs[i],
-                    sink.clone(),
-                    self.sources,
-                    diags,
-                ))
-            };
+            let live = |diags: &mut Diagnostics| Value::Function(check_function(self, i, sink.clone(), diags));
             // A declaration that is only found by name has no body to check and nothing to remember.
             let (value, key) = if item.check_body {
                 let key = self.item_key(item);

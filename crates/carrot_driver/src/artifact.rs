@@ -41,7 +41,7 @@ pub(crate) fn cached_kind(
     match mode {
         EntryMode::Build => Some("bin"),
         EntryMode::Test => Some("test"),
-        EntryMode::Bench | EntryMode::Fuzz => None,
+        EntryMode::Bench | EntryMode::Fuzz | EntryMode::Lint => None,
     }
 }
 
