@@ -1,0 +1,52 @@
+//@ run
+//> grapheme=1187 failures=0
+
+use unicode
+
+priv fn read16(data: [u8], at: usize): usize {
+    (data[at] as usize) | ((data[at + 1] as usize) << 8)
+}
+
+priv fn check_vectors(data: [u8]): (usize, usize) {
+    let mut at: usize = 0
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+    while at < data.len() {
+        let size = read16(data, at)
+        let count = read16(data, at + 2)
+        at += 4
+        let text = String.from_utf8(data[at..at + size].to_list()).unwrap()
+        at += size
+        let got = unicode.grapheme_boundaries(text.as_str())
+        let mut ok = got.len() == count
+        let mut i: usize = 0
+        while i < count {
+            let expected = read16(data, at)
+            at += 2
+            if i >= got.len() || got[i] != expected {
+                ok = false
+            }
+            if i > 0 && i < got.len() {
+                ok = ok && unicode.previous_grapheme(text.as_str(), got[i]) == got[i - 1]
+                ok = ok && unicode.next_grapheme(text.as_str(), got[i - 1]) == got[i]
+            }
+            i += 1
+        }
+        cases += 1
+        if !ok {
+            failures += 1
+            if failures < 10 {
+                println("failed vector {cases}")
+            }
+        }
+    }
+    (cases, failures)
+}
+
+fn main() {
+    let (grapheme, failures) = check_vectors(embed("data/grapheme.bin"))
+    println("grapheme={grapheme} failures={failures}")
+    if failures > 0 {
+        panic("Unicode segmentation mismatch")
+    }
+}

@@ -1,0 +1,17 @@
+# unicode
+
+Use `use unicode` to navigate UTF-8 by grapheme, measure terminal columns or determine paragraph direction.
+See the [guide](../../website/src/content/docs/guide/unicode.md) and [rules](../../spec/unicode.md).
+
+The checked-in tables use Unicode 15.1.0. No build step or runtime downloads are needed. To regenerate from
+[the UCD distribution](https://www.unicode.org/Public/15.1.0/ucd/), unpack UCD.zip and run from the repository root:
+
+```sh
+python3 packages/unicode/generate.py /path/to/ucd
+carrot test packages/unicode
+carrot run tests/s3_unicode/vectors
+```
+
+The generator accepts the corresponding Debian unicode-data tree too. The conformance fixture checks every
+GraphemeBreakTest.txt boundary and cursor step. Derived data and vectors are covered by the
+[Unicode license](LICENSE-UNICODE.txt).

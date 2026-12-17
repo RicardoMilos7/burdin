@@ -1,0 +1,45 @@
+//! Boundary cases for UI input and layout; full conformance vectors live in tests/s3_unicode.
+
+use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
+
+test "cursor motion is total even at invalid byte offsets and moves one grapheme" {
+    let empty = grapheme_boundaries("")
+    assert_eq(empty.len(), 1)?
+    assert_eq(empty[0], 0)?
+    assert_eq(next_grapheme("", 0), 0)?
+    assert_eq(previous_grapheme("", 100), 0)?
+    let text = "a👩‍💻e\u{301}!"
+    let stops = grapheme_boundaries(text)
+    assert_eq(stops.len(), 5)?
+    assert_eq(stops[1], 1)?
+    assert_eq(stops[2], 12)?
+    assert_eq(stops[3], 15)?
+    assert_eq(stops[4], 16)?
+    for i in 2..12 {
+        assert_eq(next_grapheme(text, i as usize), 12)?
+        assert_eq(previous_grapheme(text, i as usize), 1)?
+    }
+    assert_eq(previous_grapheme(text, 100), 15)?
+    assert_eq(next_grapheme(text, 100), 16)?
+}
+
+test "regional pairs, Indic conjuncts, Hangul and CRLF stay intact" {
+    assert_eq(grapheme_boundaries("🇪🇸🇯🇵🇦").len(), 4)?
+    assert_eq(grapheme_boundaries("क्क").len(), 2)?
+    assert_eq(grapheme_boundaries("각").len(), 2)?
+    assert_eq(grapheme_boundaries("\r\n").len(), 2)?
+}
+
+test "column width follows presentation and cluster, not UTF-8 bytes" {
+    assert_eq(display_width("\r\n\t\u{301}"), 0)?
+    assert_eq(display_width("π🙂🖐🏽"), 5)?
+    assert_eq(display_width("A©©️🇪🇸1️⃣界"), 10)?
+    assert_eq(display_width("👨‍👩‍👧‍👦"), 2)?
+}
+
+test "paragraph direction skips isolates, neutral characters and later paragraphs" {
+    assert(is_rtl("123 (العربية)"))?
+    assert(!is_rtl("!\u{2067}אבג\u{2069} xyz"))?
+    assert(!is_rtl("123\nع"))?
+    assert(!is_rtl(""))?
+}

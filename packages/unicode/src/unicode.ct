@@ -1,0 +1,11 @@
+//! Unicode 15.1 text algorithms. All offsets are byte offsets in the original UTF-8 input.
+
+use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
+
+/// Unicode Character Database release shared by all the tables and test vectors.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.VERSION, "15.1.0")
+/// ```
+const VERSION: str = "15.1.0"
