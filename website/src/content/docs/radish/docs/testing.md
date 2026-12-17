@@ -25,6 +25,12 @@ frames. The task list saves and restores JSON in a temporary directory.
 The file browser loads a temporary directory on a task. The chart checks pixels
 and verifies that a repeated frame does not repaint its quads.
 
+The desktop matrix builds the native examples and runs these five headless
+applications plus a shared-state multi-window test. To run that same check
+locally, set `CARROT` to your compiler and run
+`python tests/check_radish_examples.py` from the repository root. No display
+server or GPU driver is needed for this check.
+
 The last command runs the same renderer used by headless tests to create the
 PNG files displayed on the [Radish page](../../). It uses the bundled
 deterministic font, not a system font or a browser simulation.

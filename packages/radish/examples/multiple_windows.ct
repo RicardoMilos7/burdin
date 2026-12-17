@@ -1,5 +1,5 @@
 // One update function, two independent window trees. Try clicking in either.
-use radish.{Element, WindowApp, WindowSet, button, column, text}
+use radish.{Element, Input, Key, Modifiers, WindowApp, WindowSet, button, column, text}
 
 struct Counter {
     count: i32,
@@ -26,4 +26,19 @@ fn main() {
     windows.open(1, "Ones", 320, 160).unwrap()
     windows.open(2, "Tens", 320, 160).unwrap()
     windows.run().unwrap()
+}
+
+// The same application mounted without native windows or a display.
+test "the two windows update the same count from independent focus chains" {
+    let mut windows = WindowSet<Counter, i32>.new(Counter { count: 0 })
+    assert(windows.mount(1, 320, 160))?
+    assert(windows.mount(2, 320, 160))?
+    windows.frame().unwrap()
+    assert(windows.dispatch(2, Input.KeyDown(Key.Tab, Modifiers.none())).unwrap())?
+    assert_eq(windows.tree(1).unwrap().focus_id, 0)?
+    assert(windows.dispatch(2, Input.KeyDown(Key.Enter, Modifiers.none())).unwrap())?
+    windows.frame().unwrap()
+    assert_eq(windows.model.count, 10)?
+    assert_eq(windows.tree(1).unwrap().nodes[1].element.label.as_str(), "Shared count: 10")?
+    assert_eq(windows.tree(2).unwrap().nodes[1].element.label.as_str(), "Shared count: 10")?
 }
