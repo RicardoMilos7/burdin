@@ -1,0 +1,215 @@
+//! Bounded CPU preparation for soft masks. The resulting immutable textures use the same GPU
+//! batch and retained software blit as glyphs and images, so no framebuffer readback is needed.
+
+priv use graphics.{Canvas, ColorType, Image, Paint, Path}
+
+priv use render_list.DisplayList
+
+// Summing premultiplied components avoids fringes from the RGB hidden in fully transparent pixels.
+// A 513-sample window is safely below the maximum signed 32-bit accumulator range.
+priv struct Window {
+    r: i32,
+    g: i32,
+    b: i32,
+    a: i32,
+}
+
+Window {
+    priv fn add(&mut self, data: [u8], index: usize, sign: i32) {
+        let alpha = (data[index + 3] as i32) * sign
+        self.r += (data[index] as i32) * alpha
+        self.g += (data[index + 1] as i32) * alpha
+        self.b += (data[index + 2] as i32) * alpha
+        self.a += alpha
+    }
+
+    priv fn write(&self, out: &mut List<u8>, i: usize, count: i32) {
+        let alpha = (self.a + count / 2) / count
+        if alpha > 0 {
+            out[i] = ((self.r + self.a / 2) / self.a) as u8
+            out[i + 1] = ((self.g + self.a / 2) / self.a) as u8
+            out[i + 2] = ((self.b + self.a / 2) / self.a) as u8
+            out[i + 3] = alpha as u8
+        } else {
+            out[i] = 0
+            out[i + 1] = 0
+            out[i + 2] = 0
+            out[i + 3] = 0
+        }
+    }
+}
+
+priv fn sweep(src: &Image, dst: &mut Image, radius: usize, vertical: bool) {
+    let width = src.width() as usize
+    let height = src.height() as usize
+    let lines = if vertical { width } else { height }
+    let count = if vertical { height } else { width }
+    let stride: usize = if vertical { width * 4 } else { 4 }
+    let start: usize = if vertical { 4 } else { width * 4 }
+    let bytes = src.as_bytes()
+    let diameter = (radius * 2 + 1) as i32
+    for line in 0..lines {
+        let base = line * start
+        let mut sum = Window { r: 0, g: 0, b: 0, a: 0 }
+        for j in 0..radius.min(count) {
+            sum.add(bytes, base + j * stride, 1)
+        }
+        for j in 0..count {
+            let at = base + j * stride
+            if j + radius < count {
+                sum.add(bytes, at + radius * stride, 1)
+            }
+            if j > radius {
+                sum.add(bytes, at - (radius + 1) * stride, -1)
+            }
+            sum.write(&mut dst.data, at, diameter)
+        }
+    }
+}
+
+/// A linear-time separable box blur of an image, with transparent pixels outside its edges.
+/// Radius is in source pixels, capped at 256. The result is a new straight-alpha RGBA8 image.
+/// For an extended halo, pad the original image with transparent pixels before blurring.
+///
+/// ```
+/// # use graphics
+/// # use ui
+/// let image = graphics.Image.filled(3, 3, graphics.Rgba.white()).unwrap()
+/// let soft = ui.blurred(&image, 1)
+/// assert_eq(soft.get_pixel(1, 1).unwrap().a, 255)
+/// assert_eq(soft.get_pixel(0, 0).unwrap().a, 113)
+/// ```
+fn blurred(image: &Image, radius: usize): Image {
+    let mut result = image.to_rgba8()
+    if radius == 0 {
+        return result
+    }
+    let r = radius.min(256)
+    let mut temp = Image.new(result.width(), result.height(), ColorType.Rgba8).unwrap()
+    sweep(&result, &mut temp, r, false)
+    sweep(&temp, &mut result, r, true)
+    result
+}
+
+// The center and straight sides of a shadow are translation-invariant. Keep only a one-pixel
+// center strip plus the affected corners. Even a full-window dialog needs only a small texture.
+struct ShadowCache {
+    priv masks: Map<u64, Shared<Image>>,
+    priv pixels: usize,
+}
+
+ShadowCache {
+    /// Start a foreground shadow cache, capped at 32 masks or 4 MiB of RGBA pixels.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut cache = ui.ShadowCache.new()
+    /// let mut frame = ui.DisplayList.new(60, 60, 0)
+    /// cache.draw(&mut frame, 5.0, 5.0, 40.0, 40.0, 4.0, 3.0, 0x11223340)
+    /// assert_eq(frame.images.len(), 1)
+    /// ```
+    fn new(): ShadowCache {
+        ShadowCache { masks: Map<u64, Shared<Image>>.new(), pixels: 0 }
+    }
+
+    priv fn mask(&mut self, w: usize, h: usize, corner: usize, spread: usize): Shared<Image> {
+        let key = ((w as u64) << 48) | ((h as u64) << 32) | ((corner as u64) << 16) | (spread as u64)
+        if let Option.Some(cached) = self.masks.get(&key) {
+            return (*cached).clone()
+        }
+        if self.pixels + w * h > 1048576 || self.masks.len() >= 32 {
+            self.masks.clear()
+            self.pixels = 0
+        }
+        let pad = spread as f64
+        let mut canvas = Canvas.new(w as u32, h as u32).unwrap()
+        let shape = Path.round_rect(pad, pad, (w as f64) - 2.0 * pad, (h as f64) - 2.0 * pad, corner as f64)
+        canvas.fill(&shape, &Paint.rgb(255, 255, 255))
+        let mask = Shared.new(blurred(&canvas.into_image(), spread))
+        self.masks.insert(key, mask.clone())
+        self.pixels += w * h
+        mask
+    }
+
+    /// Draw a cached, tinted nine-slice mask. Offsets and all dimensions are local logical units.
+    fn draw(
+        &mut self,
+        frame: &mut DisplayList,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        radius: f64,
+        blur: f64,
+        color: u32,
+    ) {
+        if width <= 0.0
+            || height <= 0.0
+            || (color & 255) == 0
+            || !width.is_finite()
+            || !height.is_finite()
+            || !x.is_finite()
+            || !y.is_finite()
+            || !radius.is_finite()
+            || !blur.is_finite() {
+            return
+        }
+        let dpi = frame.device_scale()
+        let spread = (blur * dpi).ceil().clamp(0.0, 128.0) as usize
+        if spread == 0 {
+            frame.rect(x, y, width, height, radius, color)
+            return
+        }
+        let pad = (spread as f64) / dpi
+        if !frame.visible(x - pad, y - pad, width + 2.0 * pad, height + 2.0 * pad) {
+            return
+        }
+        let corner = (radius.min(width * 0.5).min(height * 0.5) * dpi).ceil().clamp(0.0, 240.0) as usize
+        let cap = corner + 2 * spread
+        let side = cap * 2 + 1
+        let w = (width * dpi + 2.0 * spread as f64).ceil().min(side as f64) as usize
+        let h = (height * dpi + 2.0 * spread as f64).ceil().min(side as f64) as usize
+        let id = frame.texture(self.mask(w, h, corner, spread))
+        let cx = if w == side { cap as f64 } else { 0.0 }
+        let cy = if h == side { cap as f64 } else { 0.0 }
+        let u = [0.0, cx, w as f64 - cx, w as f64]
+        let v = [0.0, cy, h as f64 - cy, h as f64]
+        let dx = [x - pad, x - pad + cx / dpi, x + width + pad - cx / dpi, x + width + pad]
+        let dy = [y - pad, y - pad + cy / dpi, y + height + pad - cy / dpi, y + height + pad]
+        for j in 0..(v.len() - 1) {
+            for i in 0..(u.len() - 1) {
+                if u[i + 1] > u[i] && v[j + 1] > v[j] {
+                    frame.sprite(
+                        id,
+                        u[i],
+                        v[j],
+                        u[i + 1] - u[i],
+                        v[j + 1] - v[j],
+                        dx[i],
+                        dy[j],
+                        dx[i + 1] - dx[i],
+                        dy[j + 1] - dy[j],
+                        color,
+                    )
+                }
+            }
+        }
+    }
+}
+
+DisplayList {
+    /// Add a soft shadow at its offset position, behind the corresponding rounded rectangle.
+    /// Blur support is capped at 128 physical pixels. Reuse a ShadowCache for frequent shadows.
+    ///
+    /// ```
+    /// # use ui
+    /// let mut frame = ui.DisplayList.new(320, 80, 0xffffffff)
+    /// frame.shadow(8.0, 12.0, 300.0, 56.0, 8.0, 4.0, 0x10203040)
+    /// frame.rect(8.0, 8.0, 300.0, 56.0, 8.0, 0xffffffff)
+    /// assert_eq(frame.images.len(), 1)
+    /// ```
+    fn shadow(&mut self, x: f64, y: f64, width: f64, height: f64, radius: f64, blur: f64, color: u32) {
+        let mut cache = ShadowCache.new()
+        cache.draw(&mut *self, x, y, width, height, radius, blur, color)
+    }
+}

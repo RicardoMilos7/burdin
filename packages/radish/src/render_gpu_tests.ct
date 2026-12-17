@@ -79,6 +79,14 @@ priv fn verify_gpu(device: &mut Device) {
     context.paint(blank, device, &new_target).unwrap()
     compare_frame(&*device, &new_target, software.image().unwrap())
 
+    let mut effect = DisplayList.new(64, 40, 0xffffffff)
+    effect.shadow(5.0, 7.0, 54.0, 27.0, 3.0, 4.0, 0x0a1622b0)
+    effect.rect(5.0, 4.0, 54.0, 27.0, 3.0, 0x7ab1ffff)
+    software.paint(effect.clone())
+    context.paint(effect, device, &new_target).unwrap()
+    assert_eq(context.stats.batches, 1)
+    compare_frame(&*device, &new_target, software.image().unwrap())
+
     let mut scene = Tree<i32>.new(160.0, 112.0)
     scene.rebuild(
         column([text<i32>("Ready"), button("Next").on_press(1), checkbox("On", true).on_press(2)])

@@ -9,6 +9,7 @@ priv use graphics.{ColorType, Image}
 
 priv use render_controls.{check_mark, paint_control}
 priv use render_cpu.{RendererStats, Software, damage}
+priv use render_effects.ShadowCache
 priv use render_gpu.GpuPainter
 priv use render_list.DisplayList
 priv use render_style.Theme
@@ -42,6 +43,7 @@ struct Renderer {
     /// Bytes of cached layer pixels in the latest frame, excluding display lists and glyph atlases.
     layer_cache_bytes: usize,
     priv atlas: TextAtlas,
+    priv shadows: ShadowCache,
     priv images: Map<String, Shared<Image>>,
     priv layers: Map<usize, Layer>,
     priv check: Shared<Image>,
@@ -67,6 +69,7 @@ Renderer {
             layer_budget_bytes: 33554432,
             layer_cache_bytes: 0,
             atlas: TextAtlas.new(),
+            shadows: ShadowCache.new(),
             images: Map<String, Shared<Image>>.new(),
             layers: Map<usize, Layer>.new(),
             check: check_mark(),
@@ -100,6 +103,23 @@ Renderer {
     /// ```
     fn remove_image(&mut self, name: str) {
         let _ = self.images.remove(&name.to_string())
+    }
+
+    // Paint the outer halo within the parent's clip, outside the content's own clip/cache.
+    priv fn elevation<M>(&mut self, frame: &mut DisplayList, tree: &Tree<M>, i: usize) {
+        let node = &tree.nodes[i]
+        let kind = node.element.kind
+        let lift = self.theme.elevation
+        if lift <= 0.0 || (kind != Kind.Dialog && kind != Kind.Tooltip) {
+            return
+        }
+        let clip = tree.nodes[node.parent].clip
+        let r = node.bounds
+        frame.save()
+        frame.clip(clip.x, clip.y, clip.width, clip.height)
+        let radius = node.element.style.radius orelse self.theme.radius
+        self.shadows.draw(frame, r.x, r.y + lift, r.width, r.height, radius, 2.0 * lift, self.theme.shadow)
+        frame.restore()
     }
 
     priv fn paint_node<M>(&mut self, frame: &mut DisplayList, node: &Node<M>) {
@@ -160,6 +180,9 @@ Renderer {
         local.scale(scale)
         let mut i = index
         while i < root.end {
+            if i != index {
+                self.elevation(&mut local, tree, i)
+            }
             self.paint_node(&mut local, &tree.nodes[i])
             i += 1
         }
@@ -214,6 +237,7 @@ Renderer {
                 i = node.end
                 continue
             }
+            self.elevation(&mut frame, tree, i)
             if node.element.revision.is_some() {
                 let left = (c.x * dpi).floor()
                 let top = (c.y * dpi).floor()
