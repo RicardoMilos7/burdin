@@ -1,0 +1,23 @@
+priv use data_list.VirtualList
+priv use retained.Tree
+priv use tree.{Element, text}
+
+priv fn label(index: usize): Element<f64> {
+    let item = text<f64>("Row {index}")
+    item.key("id-{index}")
+}
+
+priv fn scroll_frames() {
+    let mut rows = VirtualList.fixed(100000, 24.0, 480.0)
+    let mut tree = Tree<f64>.new(320.0, 480.0)
+    let _ = rows.scroll_to(1200000.0)
+    for _ in 0..60 {
+        let _ = rows.scroll_by(8.25)
+        tree.rebuild(rows.view(320.0, label, |delta| delta))
+        assert(tree.nodes.len() <= 24)
+    }
+}
+
+bench "data_scroll_100000_rows_60_frames" {
+    scroll_frames()
+}

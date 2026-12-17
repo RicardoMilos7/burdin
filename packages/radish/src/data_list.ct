@@ -1,0 +1,335 @@
+//! A clipped window on an arbitrarily large vertical list. Fixed rows need no per-row allocation.
+//! A Fenwick tree indexes variable heights so an edit or a scroll does not walk the preceding rows.
+priv use events.{Input, Key}
+priv use tree.{Element, Kind}
+
+/// Half-open range of rows to build (including overscan) and the top of the first row in logical pixels.
+///
+/// ```
+/// # use ui.VirtualList
+/// let w = VirtualList.fixed(100000, 20.0, 100.0).window()
+/// assert_eq(w.first, 0)
+/// ```
+struct RowWindow : Copy, Clone, Debug {
+    first: usize,
+    end: usize,
+    top: f64,
+}
+
+/// Scroll state for a fixed or variable-height list. Keep this value in the Elm model, not in the view.
+/// Give each row a stable `.key(...)` if its position can change.
+///
+/// ```
+/// # use ui.VirtualList
+/// let mut rows = VirtualList.fixed(100000, 24.0, 240.0)
+/// rows.scroll_to(1200000.0)
+/// assert_eq(rows.row_at(0.0), Option.Some(50000))
+/// ```
+struct VirtualList {
+    /// Extra rows retained on each side of the visible window.
+    overscan: usize,
+    priv count: usize,
+    priv line: f64,
+    priv viewport: f64,
+    priv offset: f64,
+    priv heights: List<f64>,
+    priv sums: List<f64>,
+}
+
+priv fn size(value: f64): f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+priv fn row_size(value: f64): f64 {
+    if value > 0.0 && value.is_finite() {
+        value
+    } else {
+        1.0
+    }
+}
+
+VirtualList {
+    /// A uniform list. Both storage and finding the visible window are constant-time.
+    fn fixed(count: usize, row_height: f64, viewport_height: f64): VirtualList {
+        VirtualList {
+            overscan: 1,
+            count,
+            line: row_size(row_height),
+            viewport: size(viewport_height),
+            offset: 0.0,
+            heights: List<f64>.new(),
+            sums: List<f64>.new(),
+        }
+    }
+
+    /// Build a variable-height index in linear time. Invalid row heights become one logical pixel.
+    fn variable(heights: [f64], viewport_height: f64): VirtualList {
+        let mut rows = VirtualList.fixed(heights.len(), 1.0, viewport_height)
+        rows.heights = List<f64>.with_capacity(heights.len())
+        for h in heights {
+            rows.heights.push(row_size(h))
+        }
+        rows.index_heights()
+        rows
+    }
+
+    priv fn index_heights(&mut self) {
+        self.sums = self.heights.clone()
+        for i in 0..self.count {
+            let parent = i | (i + 1)
+            if parent < self.count {
+                let sum = self.sums[i]
+                self.sums[parent] += sum
+            }
+        }
+    }
+
+    /// Number of source rows, including those outside the viewport.
+    fn len(&self): usize {
+        self.count
+    }
+
+    /// No source rows.
+    fn is_empty(&self): bool {
+        self.count == 0
+    }
+
+    /// Change the source length, preserving the scroll position where possible.
+    fn set_count(&mut self, count: usize) {
+        if count == self.count {
+            return
+        }
+        self.count = count
+        if !self.heights.is_empty() {
+            self.heights.truncate(count)
+            while self.heights.len() < count {
+                self.heights.push(self.line)
+            }
+            self.index_heights()
+        }
+        self.offset = self.offset.min(self.max_offset())
+    }
+
+    /// Width-independent height of one row, or zero outside the list.
+    fn row_height(&self, index: usize): f64 {
+        if index >= self.count {
+            return 0.0
+        }
+        if self.heights.is_empty() {
+            self.line
+        } else {
+            self.heights[index]
+        }
+    }
+
+    /// Position of a row in content coordinates. The position after the final row is the total height.
+    fn top(&self, index: usize): f64 {
+        let mut end = index.min(self.count)
+        if self.sums.is_empty() {
+            return end as f64 * self.line
+        }
+        let mut result = 0.0
+        while end > 0 {
+            result += self.sums[end - 1]
+            end = end & (end - 1)
+        }
+        result
+    }
+
+    /// Change one measurement while preserving the visible anchor if a row above it changes. The first
+    /// change in a uniform list builds a variable index; subsequent changes cost O(log n).
+    fn set_height(&mut self, index: usize, height: f64): bool {
+        if index >= self.count || !height.is_finite() || height <= 0.0 {
+            return false
+        }
+        let old = self.row_height(index)
+        if old == height {
+            return false
+        }
+        let above = self.top(index + 1) <= self.offset
+        if self.heights.is_empty() {
+            self.heights = List<f64>.with_capacity(self.count)
+            for _ in 0..self.count {
+                self.heights.push(self.line)
+            }
+            self.index_heights()
+        }
+        self.heights[index] = height
+        let delta = height - old
+        let mut i = index
+        while i < self.count {
+            self.sums[i] += delta
+            i = i | (i + 1)
+        }
+        if above {
+            self.offset += delta
+        }
+        self.offset = self.offset.max(0.0).min(self.max_offset())
+        true
+    }
+
+    /// Height in logical pixels of the clipped viewport.
+    fn height(&self): f64 {
+        self.viewport
+    }
+
+    /// Update the viewport without recreating the row-height index.
+    fn resize(&mut self, height: f64) {
+        self.viewport = size(height)
+        self.offset = self.offset.min(self.max_offset())
+    }
+
+    /// Current vertical scroll offset in logical pixels.
+    fn offset(&self): f64 {
+        self.offset
+    }
+
+    /// Greatest valid scroll offset.
+    fn max_offset(&self): f64 {
+        (self.top(self.count) - self.viewport).max(0.0)
+    }
+
+    /// Scroll to an absolute position. Return whether the position changed.
+    fn scroll_to(&mut self, offset: f64): bool {
+        if !offset.is_finite() {
+            return false
+        }
+        let before = self.offset
+        self.offset = offset.max(0.0).min(self.max_offset())
+        self.offset != before
+    }
+
+    /// Apply a wheel or trackpad delta without dropping its fractional part.
+    fn scroll_by(&mut self, dy: f64): bool {
+        let offset = self.offset + dy
+        self.scroll_to(offset)
+    }
+
+    /// Scroll the least distance that reveals a row. A row taller than the viewport aligns to the top.
+    fn reveal(&mut self, index: usize): bool {
+        if index >= self.count {
+            return false
+        }
+        let y = self.top(index)
+        let h = self.row_height(index)
+        if y < self.offset || h > self.viewport {
+            return self.scroll_to(y)
+        }
+        let bottom = y + h - self.viewport
+        if bottom > self.offset {
+            return self.scroll_to(bottom)
+        }
+        false
+    }
+
+    // Largest number of whole rows whose cumulative height is <= y. A binary lift costs O(log n)
+    // instead of doing a separate prefix query for every step of a binary search.
+    priv fn prefix(&self, y: f64): usize {
+        if self.sums.is_empty() {
+            if y >= self.count as f64 * self.line {
+                return self.count
+            }
+            return ((y / self.line).floor() as usize).min(self.count)
+        }
+        let mut bit: usize = 1
+        while bit <= self.count / 2 {
+            bit *= 2
+        }
+        let mut index: usize = 0
+        let mut total = 0.0
+        while bit > 0 {
+            let next = index + bit
+            if next <= self.count && total + self.sums[next - 1] <= y {
+                total += self.sums[next - 1]
+                index = next
+            }
+            bit /= 2
+        }
+        index
+    }
+
+    /// Row under a logical viewport coordinate, excluding the bottom edge.
+    fn row_at(&self, y: f64): Option<usize> {
+        if !y.is_finite() || y < 0.0 || y >= self.viewport {
+            return Option.None
+        }
+        let index = self.prefix(self.offset + y)
+        if index < self.count {
+            Option.Some(index)
+        } else {
+            Option.None
+        }
+    }
+
+    /// Determine the half-open range needed to paint the viewport and its overscan.
+    fn window(&self): RowWindow {
+        if self.count == 0 || self.viewport == 0.0 {
+            return RowWindow { first: 0, end: 0, top: 0.0 }
+        }
+        let bottom = self.offset + self.viewport
+        let first = self.prefix(self.offset).saturating_sub(self.overscan)
+        let mut end = self.prefix(bottom)
+        if end < self.count && self.top(end) < bottom {
+            end += 1
+        }
+        end = end.saturating_add(self.overscan).min(self.count)
+        RowWindow { first, end, top: self.top(first) - self.offset }
+    }
+
+    /// Keyboard navigation in source order. The caller owns selection and can call `reveal` on the result.
+    fn navigate(&self, current: Option<usize>, key: Key): Option<usize> {
+        if self.is_empty() {
+            return Option.None
+        }
+        let last = self.count - 1
+        let i = (current orelse 0).min(last)
+        match key {
+            Key.Home => Option.Some(0),
+            Key.End => Option.Some(last),
+            Key.Up => Option.Some(if current.is_none() { last } else { i.saturating_sub(1) }),
+            Key.Down => Option.Some(if current.is_none() { 0 } else { (i + 1).min(last) }),
+            Key.PageUp => Option.Some(self.prefix((self.top(i) - self.viewport).max(0.0)).min(i.saturating_sub(1))),
+            Key.PageDown => Option.Some(self.prefix(self.top(i) + self.viewport).max(i + 1).min(last)),
+            _ => current,
+        }
+    }
+
+    /// Build only the window. Rows without explicit keys use their source indices. Wheel events at either
+    /// limit are allowed to bubble up to an enclosing scroll container.
+    ///
+    /// ```
+    /// # use ui.{VirtualList, text}
+    /// let rows = VirtualList.fixed(100000, 20.0, 100.0)
+    /// let list = rows.view(200.0, |i| text<f64>("Row {i}"), |dy| dy)
+    /// assert_eq(list.children.len(), 6)
+    /// ```
+    fn view<M, F: Fn(usize): Element<M>>(&self, width: f64, row: F, on_scroll: Fn(f64): M): Element<M> {
+        let w = size(width)
+        let window = self.window()
+        let mut elements = List<Element<M>>.with_capacity(window.end - window.first)
+        let mut y = window.top
+        for i in window.first..window.end {
+            let h = self.row_height(i)
+            let mut element = row(i)
+            if element.key_name.is_empty() {
+                element.key_name = i.to_string()
+            }
+            elements.push(element.width(w).height(h).at(0.0, y))
+            y += h
+        }
+        let offset = self.offset
+        let limit = self.max_offset()
+        Element<M>.group(Kind.ListView, elements).width(w).height(self.viewport).on_event(|input: Input|: Option<M> {
+                if let Input.Scroll(_, _, _, dy) = input {
+                    if (dy < 0.0 && offset > 0.0) || (dy > 0.0 && offset < limit) {
+                        return Option.Some(on_scroll(dy))
+                    }
+                }
+                Option.None
+            })
+    }
+}
