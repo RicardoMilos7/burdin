@@ -47,6 +47,7 @@ struct Node<M> {
     content_width: f64,
     content_height: f64,
     layout_dirty: bool,
+    width_sensitive: bool,
 }
 
 Node<M> {
@@ -74,6 +75,7 @@ Node<M> {
             content_width: 0.0,
             content_height: 0.0,
             layout_dirty: true,
+            width_sensitive: false,
         }
     }
 
@@ -89,6 +91,7 @@ Node<M> {
         self.scroll_y = before.scroll_y
         self.natural_width = before.natural_width
         self.natural_height = before.natural_height
+        self.width_sensitive = before.width_sensitive
         self.content_width = before.content_width
         self.content_height = before.content_height
         self.layout_dirty = before.layout_dirty || !same_measure(&self.element, &before.element)

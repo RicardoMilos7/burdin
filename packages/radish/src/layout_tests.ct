@@ -1,5 +1,28 @@
 priv use retained.Tree
-priv use tree.{column, scroll, text}
+priv use tree.{Element, column, scroll, text, wrap}
+
+priv fn chips(): Element<i32> {
+    wrap([
+        text<i32>("A").width(50.0).height(12.0),
+        text<i32>("B").width(50.0).height(12.0),
+        text<i32>("C").width(50.0).height(12.0),
+    ]).spacing(4.0).padding(2.0)
+}
+
+test "nested wrapping reserves exactly the required lines as the window changes width" {
+    let mut scene = Tree<i32>.new(108.0, 100.0)
+    scene.rebuild(column([chips(), text<i32>("next")]))
+    assert_eq(scene.nodes[1].bounds.height, 32.0)?
+    assert_eq(scene.nodes[4].clip.height, 12.0)?
+    assert_eq(scene.nodes[5].bounds.y, 32.0)?
+    scene.resize(58.0, 100.0)
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    assert_eq(scene.nodes[5].bounds.y, 48.0)?
+    scene.resize(180.0, 100.0)
+    assert_eq(scene.nodes[1].bounds.height, 16.0)?
+    assert_eq(scene.nodes[5].bounds.y, 16.0)?
+    assert_eq(scene.measured, 0)?
+}
 
 test "density and scrolling change placement without remeasuring text" {
     let mut scene = Tree<i32>.new(100.0, 20.0)
