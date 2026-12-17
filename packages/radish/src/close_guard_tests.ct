@@ -75,3 +75,133 @@ test "close guard preserves edits after snapshot and treats destruction as termi
     assert(guard.dirty())?
     assert(guard.ticket().is_none())?
 }
+
+priv use platform_windows.{WindowApp, WindowSet}
+priv use tree.{Element, text}
+
+priv struct Drafts {
+    guards: [CloseGuard; 3],
+    requests: usize,
+    saves: usize,
+    destroyed: usize,
+}
+
+Drafts : WindowApp<CloseEvent> {
+    fn view(&self, key: usize): Element<CloseEvent> {
+        text<CloseEvent>("Draft")
+    }
+
+    fn update(&mut self, key: usize, event: CloseEvent) {
+        if let CloseEvent.Requested(_) = event {
+            self.requests += 1
+        }
+        if let CloseEvent.Destroyed(_) = event {
+            self.destroyed += 1
+        }
+        if self.guards[key - 1].update(event).is_some() {
+            self.saves += 1
+        }
+    }
+}
+
+priv fn drafts(): WindowSet<Drafts, CloseEvent> {
+    let mut group = WindowSet<Drafts, CloseEvent>.new(Drafts {
+        guards: [CloseGuard.new(true); 3],
+        requests: 0,
+        saves: 0,
+        destroyed: 0,
+    })
+    group.on_close(|model, key| model.guards[key - 1], |event| event)
+    group
+}
+
+test "close guard isolates two mounted drafts and preserves failed work" {
+    let mut group = drafts()
+    assert(group.mount(1, 200, 80))?
+    assert(group.mount(2, 200, 80))?
+    group.request_quit()
+    group.request_quit()
+    assert(group.request_close(2))?
+    assert_eq(group.model.requests, 2)?
+    let first = group.model.guards[0].ticket().unwrap()
+    let second = group.model.guards[1].ticket().unwrap()
+    group.send(1, CloseEvent.Cancel(first))
+    group.send(2, CloseEvent.Save(second))
+    group.send(2, CloseEvent.Save(second))
+    assert(group.request_close(2))?
+    assert_eq(group.model.saves, 1)?
+    assert_eq(group.model.requests, 2)?
+    group.send(2, CloseEvent.Failed(second))
+    group.frame().unwrap()
+    assert(group.tree(1).is_some())?
+    assert(group.tree(2).is_some())?
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Idle)?
+    assert_eq(group.model.guards[1].phase(), ClosePhase.Failed)?
+    let retry = group.model.guards[1].ticket().unwrap()
+    group.send(2, CloseEvent.Save(retry))
+    group.send(2, CloseEvent.Saved(second))
+    group.frame().unwrap()
+    assert(group.tree(2).is_some())?
+    group.send(2, CloseEvent.Saved(retry))
+    group.frame().unwrap()
+    assert(group.tree(2).is_none())?
+    assert(group.tree(1).is_some())?
+    assert_eq(group.model.destroyed, 1)?
+    assert(group.request_close(1))?
+    let again = group.model.guards[0].ticket().unwrap()
+    group.send(1, CloseEvent.Discard(again))
+    group.frame().unwrap()
+    assert(group.tree(1).is_none())?
+    assert_eq(group.model.destroyed, 2)?
+}
+
+test "close guard ignores a stale completion after forced release and key reuse" {
+    let mut group = drafts()
+    assert(group.mount(1, 200, 80))?
+    assert(group.request_close(1))?
+    let old = group.model.guards[0].ticket().unwrap()
+    group.send(1, CloseEvent.Save(old))
+    assert(group.close(1))?
+    group.send(1, CloseEvent.Saved(old))
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Destroyed)?
+    assert(group.tree(1).is_none())?
+    group.model.guards[0] = CloseGuard.new(true)
+    assert(group.mount(1, 160, 60))?
+    assert(group.request_close(1))?
+    let new = group.model.guards[0].ticket().unwrap()
+    assert(old != new)?
+    group.send(1, CloseEvent.Save(new))
+    group.send(1, CloseEvent.Saved(old))
+    group.frame().unwrap()
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Saving)?
+    assert(group.tree(1).is_some())?
+}
+
+test "close guard resolves modal chains leaf first and cancels the pending ancestor quit" {
+    let mut group = drafts()
+    assert(group.mount(1, 200, 80))?
+    assert(group.mount(2, 160, 60, 1))?
+    assert(group.mount(3, 100, 50, 2))?
+    assert(!group.request_close(1))?
+    group.request_quit()
+    assert_eq(group.model.requests, 1)?
+    let leaf = group.model.guards[2].ticket().unwrap()
+    group.send(3, CloseEvent.Cancel(leaf))
+    group.frame().unwrap()
+    assert(group.close(3))?
+    group.frame().unwrap()
+    assert_eq(group.model.requests, 1)?
+    assert(group.tree(1).is_some())?
+    assert(group.tree(2).is_some())?
+    group.request_quit()
+    let child = group.model.guards[1].ticket().unwrap()
+    group.send(2, CloseEvent.Discard(child))
+    group.frame().unwrap()
+    assert(group.tree(2).is_none())?
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Prompt)?
+    assert_eq(group.model.requests, 3)?
+    group.model.guards[0].set_dirty(false)
+    group.invalidate()
+    group.frame().unwrap()
+    assert(group.tree(1).is_none())?
+}
