@@ -107,7 +107,14 @@ fn label(value: str, size: f64, ink: u32): Element<Msg> {
 Note {
     fn new(directory: str): Note {
         let mut prompt = ClosePrompt.new()
-        prompt.question = "Save your changes before closing?".to_string()
+        prompt.question = "Save this note before closing?".to_string()
+        prompt.backdrop = 0x260b183c
+        let mut quiet = Style.new().background(0xf5edf0ff).foreground(0x593341ff).rounded(8.0)
+        quiet.hover = Option.Some(0xeadde2ff)
+        quiet.active = Option.Some(0xe3cdd5ff)
+        prompt.cancel_style = quiet
+        prompt.discard_style = quiet.foreground(0xa11c42ff)
+        prompt.save_style = Style.new().rounded(8.0)
         Note {
             name: "harvest-log".to_string(),
             body: String.new(),
@@ -121,10 +128,9 @@ Note {
 Note : App<Msg> {
     fn view(&self): Element<Msg> {
         let status = if self.close.dirty() { "Unsaved" } else { "Ready" }
-        let badge = label(status, 14.0, 0x991f42ff)
-            .padding(8.0)
-            .styled(Style.new().background(0xffe5edff).foreground(0x991f42ff).rounded(8.0))
-            .live_region()
+        let mut badge_style = Style.new().background(0xffe5edff).foreground(0x991f42ff).rounded(8.0)
+        badge_style.font_size = 14.0
+        let badge = text<Msg>(status).padding(8.0).styled(badge_style).live_region()
         let header = row([label("FIELD NOTES", 16.0, 0xb42046ff), badge])
             .align_children(Align.Center)
             .justify(Justify.SpaceBetween)
@@ -150,7 +156,7 @@ Note : App<Msg> {
             note,
             label("Close the window to save a new file. Existing files are never replaced.", 15.0, 0x775967ff),
         ]).align_children(Align.Stretch).padding(32.0).spacing(16.0).background(0xfaf3f5ff)
-        self.prompt.view<Msg>(&self.close, content, "Field note", 840.0, Msg.Close)
+        self.prompt.view<Msg>(&self.close, content, "Unsaved changes", 900.0, Msg.Close)
     }
 
     fn update_effect(&mut self, message: Msg): Effect<Msg> {
@@ -187,11 +193,11 @@ Note : App<Msg> {
 }
 
 fn preview(): Driver<Note, Msg> {
-    let mut d = Driver<Note, Msg>.new(Note.new("."), 840.0, 492.0)
+    let mut d = Driver<Note, Msg>.new(Note.new("."), 900.0, 532.0)
     d.renderer.theme = palette()
     d.program.tree.use_system_fonts(true)
     let _ = d.type_text(
-        "Bed 04  /  French Breakfast radishes\n\nPick the largest roots tomorrow morning.\nLeave the smaller ones for Friday.",
+        "Bed 04  /  Early radishes\n\nReady: 14 bunches\nPick after watering.\nSow again on Friday.",
     )
     d.program.send(Msg.Close(CloseEvent.request(1, 1)))
     let _ = d.program.frame()
@@ -205,7 +211,7 @@ fn main(): Result<()> {
         images.save(&d.screenshot().unwrap(), args[1].as_str())?
         return Result.Ok(())
     }
-    let program = Program<Note, Msg>.new(Note.new("."), 840.0, 492.0)
+    let program = Program<Note, Msg>.new(Note.new("."), 900.0, 532.0)
     let mut runner = Runner<Note, Msg>.open(program, "Radish · Field notes")?
     runner.set_theme(palette())
     runner.on_close(|model| model.close, Msg.Close)
@@ -248,7 +254,7 @@ priv fn drain_writes(d: &mut Driver<Note, Msg>) {
 test "a real save effect preserves a conflicting file and retries under a fresh name" {
     let dir = TempDir.new().unwrap()
     save(dir.path(), "harvest-log", "other writer").unwrap()
-    let mut d = Driver<Note, Msg>.new(Note.new(dir.path()), 840.0, 492.0)
+    let mut d = Driver<Note, Msg>.new(Note.new(dir.path()), 900.0, 532.0)
     assert(d.type_text("Pick the radishes"))?
     d.program.send(Msg.Close(CloseEvent.request(1, 1)))
     let _ = d.program.frame()
@@ -272,7 +278,7 @@ test "a real save effect preserves a conflicting file and retries under a fresh 
 
 test "a later edit stays dirty when the worker saves its original snapshot" {
     let dir = TempDir.new().unwrap()
-    let mut d = Driver<Note, Msg>.new(Note.new(dir.path()), 840.0, 492.0)
+    let mut d = Driver<Note, Msg>.new(Note.new(dir.path()), 900.0, 532.0)
     d.program.send(Msg.Edit("first draft".to_string()))
     d.program.send(Msg.Close(CloseEvent.request(1, 1)))
     let ticket = d.program.model.close.ticket().unwrap()

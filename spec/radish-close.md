@@ -9,6 +9,8 @@ See the [field-note editor](../packages/radish/examples/unsaved_note.ct).
 It writes a new text file only when the user chooses **Save**. It never
 overwrites an existing note.
 
+![Field Notes with unsaved edits and a focused Cancel button](../website/public/radish/unsaved-note.png)
+
 ```sh
 carrot run packages/radish/examples/unsaved_note.ct
 carrot test packages/radish/examples/unsaved_note.ct
@@ -34,7 +36,8 @@ carrot run packages/radish/examples/unsaved_note.ct -- note.png
 4. On every render, wrap the content with
    `prompt.view<Msg>(&guard, content, "File name", width, Msg.Close)`.
    The stable outer stack lets a cancelled dialog return focus to the
-   editor. Change the public strings on `ClosePrompt` for localized labels.
+   editor. Change the public strings on `ClosePrompt` for localized labels. Adjust
+   `backdrop`, `cancel_style`, `discard_style` and `save_style` for your theme.
    Cancel is initially focused. Escape cancels. During a save, the dialog
    announces progress and hides Save and Discard. Failure keeps the draft
    open with a fresh ticket for retry.

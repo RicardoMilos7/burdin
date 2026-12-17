@@ -1,6 +1,7 @@
 //! A reusable, non-blocking modal for the model-owned desktop close policy.
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
-priv use tree.{Align, Element, Justify, Kind, button, column, text, wrap}
+priv use render_style.Style
+priv use tree.{Align, Element, Justify, Kind, button, column, stack, text, wrap}
 priv use widgets.dialog
 
 /// Localizable labels for a Save / Discard / Cancel prompt. Store these in
@@ -12,6 +13,12 @@ struct ClosePrompt {
     save: String,
     discard: String,
     cancel: String,
+    /// A straight-alpha RGBA scrim. Use zero to leave the editor undimmed.
+    backdrop: u32,
+    /// Override individual action styles without changing the app theme.
+    cancel_style: Style,
+    discard_style: Style,
+    save_style: Style,
 }
 
 ClosePrompt {
@@ -23,6 +30,10 @@ ClosePrompt {
             save: "Save".to_string(),
             discard: "Discard".to_string(),
             cancel: "Cancel".to_string(),
+            backdrop: 0x100d2138,
+            cancel_style: Style.new(),
+            discard_style: Style.new(),
+            save_style: Style.new(),
         }
     }
 
@@ -45,16 +56,24 @@ ClosePrompt {
             let cancel = button(self.cancel.as_str())
                 .on_press(message(CloseEvent.Cancel(ticket)))
                 .key("close-cancel")
+                .styled(self.cancel_style)
+                .height(38.0)
                 .autofocus()
             let pending = guard.phase() == ClosePhase.Saving
             let actions = if pending {
                 // Cancellation abandons the close, not a running file write.
                 wrap([cancel])
             } else {
-                let save = button(self.save.as_str()).on_press(message(CloseEvent.Save(ticket))).key("close-save")
+                let save = button(self.save.as_str())
+                    .on_press(message(CloseEvent.Save(ticket)))
+                    .key("close-save")
+                    .styled(self.save_style)
+                    .height(38.0)
                 let discard = button(self.discard.as_str())
                     .on_press(message(CloseEvent.Discard(ticket)))
                     .key("close-discard")
+                    .styled(self.discard_style)
+                    .height(38.0)
                 wrap([cancel, discard, save])
             }
             let status = match guard.phase() {
@@ -67,9 +86,11 @@ ClosePrompt {
                 .width(inner)
                 .spacing(14.0)
                 .align_children(Align.Stretch)
-            let left = ((width - w) / 2.0).max(0.0)
             let dismiss = message(CloseEvent.Cancel(ticket))
-            layers.push(dialog(title, body, dismiss).width(w).key("close-prompt").at(left, 12.0).scope())
+            let panel = dialog(title, body, dismiss).width(w).key("close-prompt").scope()
+            // The stack centers against the real viewport, including resizes.
+            let scrim = Style.new().background(self.backdrop).rounded(0.0)
+            layers.push(stack([panel]).align_children(Align.Center).styled(scrim))
         }
         Element<M>.group(Kind.Stack, layers).align_children(Align.Stretch)
     }

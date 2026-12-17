@@ -3,7 +3,8 @@ priv use close_prompt.ClosePrompt
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
 priv use retained.Tree
-priv use tree.{Element, button}
+priv use tree.{Element, button, stack, wrap}
+priv use widgets.dialog
 
 priv fn scene(prompt: &ClosePrompt, guard: &CloseGuard, width: f64): Element<CloseEvent> {
     let content = button("Edit").on_press(CloseEvent.request(1, 1)).key("draft")
@@ -78,4 +79,19 @@ test "close prompt hides destructive actions while saving and announces a locali
     assert_eq(event, CloseEvent.Discard(guard.ticket().unwrap()))?
     let _ = guard.update(event)
     assert_eq(guard.phase(), ClosePhase.Accepted)?
+}
+
+test "positioned dialogs resolve wrapping after clamping to the window" {
+    let actions = wrap([
+        button("Cancel").on_press(1),
+        button("Discard").on_press(2),
+        button("Save").on_press(3).key("save"),
+    ]).spacing(8.0)
+    let modal = dialog("Review", actions, 1).width(420.0).at(600.0, 600.0)
+    let mut tree = Tree<i32>.new(178.0, 292.0)
+    tree.rebuild(stack([modal]))
+    let save = &tree.nodes[tree.find_key("save").unwrap()]
+    assert(save.clip.height > 0.0)?
+    assert_eq(save.clip.height, save.bounds.height)?
+    assert_eq(save.clip.width, save.bounds.width)?
 }
