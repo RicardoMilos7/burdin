@@ -21,3 +21,7 @@ priv fn scroll_frames() {
 bench "data_scroll_100000_rows_60_frames" {
     scroll_frames()
 }
+
+test "data scroll builder never expands beyond the 100000-row viewport budget" {
+    scroll_frames()
+}
