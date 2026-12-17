@@ -183,6 +183,7 @@ compare pixels; a CPU timer around submission alone doesn't measure GPU work.
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/alpha_damage.ct --release
 LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/sparse_damage.ct --release
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/texture_reorder.ct --release
 carrot run packages/fonts/benchmarks/editor.ct --release
 ```
 
@@ -193,6 +194,15 @@ eight frames when it reused the render target and repainted just the moving
 cursor's old and new area. For two tiny changes on opposite sides, the
 sparse probe repaints **288 pixels instead of 307,200**, reducing the Linux
 software Vulkan sample from **18.23 ms to 2.43 ms** per eight frames.
+
+The thumbnail probe moves one of 48 resident images from last to first
+and back. Over eight frames, source texture uploads fell from **24 MiB to
+zero**, with the same 384 draws and eight submissions. Across five paired
+release runs on Mesa llvmpipe, the median fell from **11.806 to 9.322 ms**
+with Vulkan and **14.089 to 4.108 ms** with GL. Both backends matched the
+software pixel reference outside the timed section. The probe defaults to
+Vulkan; set `CARROT_UI_TEST_BACKEND=gl` for a separate software GL run.
+
 These measure specific workloads, not a physical
 GPU or an entire application's frame time. The text probe measures shaping,
 caret hit-testing and selection separately from paint.
