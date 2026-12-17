@@ -1,0 +1,55 @@
+---
+title: Lists, tables, trees and selectors
+description: Keep large views responsive by rendering the visible window and routing changes with typed messages.
+---
+
+Radish's data controls keep viewport state separately from your row model. Use
+stable model IDs when rows move. An array index is a position, not identity;
+using it as a key can move focus or selection to the wrong item after sorting.
+
+| Control | Use it for | Keep in your model |
+| --- | --- | --- |
+| `VirtualList` | Many fixed- or variable-height rows | Items, IDs, and row data; pass visible indices to a view builder |
+| `DataTable` | Sortable columns, resize grips, selection and editing | Rows and columns; handle edits when the table emits them |
+| `TreeView` | Hierarchies that load on expansion | Root IDs and child-loading results |
+| `ComboBox` | A searchable selection of typed options | The selected key, not the filtered row index |
+
+## Virtualize the view, not the data
+
+Virtualization means the tree contains the rows near the viewport, rather
+than a widget for every item. The data still lives in Carrot values. For
+variable-height rows, keep the measured heights in the list and update them
+when text or available width changes. Move a viewport anchor by row key if
+a sort, insert, or filter changes earlier rows.
+
+```carrot
+use radish.{VirtualList, text}
+
+fn main() {
+    let rows = VirtualList.fixed(100000, 28.0, 240.0)
+    let view = rows.view(
+        320.0,
+        |index| text<f64>("Row {index}"),
+        |offset| offset,
+    )
+    assert(view.children.len() < 100)
+}
+```
+
+For asynchronous branches, start the fetch when the tree requests an
+expansion. Deliver success or failure as a typed message with the branch ID.
+Avoid doing the fetch in the view: a loading placeholder should not block
+scrolling, and asking for the same branch twice should not start two tasks.
+
+## Measure the workloads you care about
+
+A tiny synthetic benchmark is useful for detecting regressions, not for
+predicting frame rate. Measure layout, rendering, and native presentation
+separately. The package's scroll benchmark moves a visible window through
+100,000 rows; the software paint benchmark covers a first paint and then
+unchanged or localized frames.
+
+```shell
+carrot bench packages/radish data_scroll --release
+carrot bench packages/radish software_300_tiles --release
+```

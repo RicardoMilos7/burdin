@@ -50,3 +50,35 @@ Headless software tests should pass without GPU drivers. Offscreen tests with a
 software Vulkan or GL adapter exercise the GPU command path, but do not prove
 that a physical device or native window can present. Check presentation, DPI
 changes, IME, and system integration on Linux, macOS, and Windows separately.
+
+## Drive a real Radish model
+
+The driver looks up an explicit key, sends the input through the retained
+tree, and lets the app react normally. Give keys to controls you interact
+with from tests. Use `find_role` for assertions about accessibility rather
+than relying on where a control happens to draw.
+
+```carrot
+use radish.{App, Driver, Element, Role, button}
+
+struct Model { presses: i32 }
+
+Model : App<i32> {
+    fn view(&self): Element<i32> {
+        button("Press").on_press(1).key("press")
+    }
+
+    fn update(&mut self, n: i32) {
+        self.presses += n
+    }
+}
+
+test "the button updates the application and renders" {
+    let model = Model { presses: 0 }
+    let mut driver = Driver<Model, i32>.new(model, 160.0, 80.0)
+    assert(driver.find_role(Role.Button, "Press").is_some())?
+    assert(driver.click("press"))?
+    assert_eq(driver.program.model.presses, 1)?
+    assert(driver.screenshot().is_some())?
+}
+```
