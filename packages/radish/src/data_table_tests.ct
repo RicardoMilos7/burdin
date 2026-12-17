@@ -1,0 +1,104 @@
+priv use app.{App, Program}
+priv use data_table.{DataTable, TableColumn, TableEvent, TableRow}
+priv use events.{Input, Key, Modifiers}
+priv use tree.Element
+
+priv fn cities(): DataTable {
+    let columns = List<TableColumn>.from([TableColumn.new("City", 110.0), TableColumn.new("Country", 120.0)])
+    let mut table = DataTable.new(columns, 56.0)
+    assert(table.push(TableRow.new("mad", ["Madrid", "Spain"])))
+    assert(table.push(TableRow.new("dub", ["Dublin", "Ireland"])))
+    assert(table.push(TableRow.new("bcn", ["Barcelona", "Spain"])))
+    table
+}
+
+test "data table rejects malformed records, sorts stably and keeps selection attached to source keys" {
+    let mut table = cities()
+    assert(!table.push(TableRow.new("mad", ["Duplicate", "Spain"])))?
+    assert(!table.push(TableRow.new("missing", ["Only one"])))?
+    assert(!table.push(TableRow.new("", ["No key", "Spain"])))?
+    assert_eq(table.len(), 3)?
+    assert(table.update(TableEvent.Select(0, 0)))?
+    assert(table.sort(1, false))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "dub")?
+    assert_eq(table.row(1).unwrap().key.as_str(), "mad")?
+    assert_eq(table.row(2).unwrap().key.as_str(), "bcn")?
+    assert_eq(table.selected().unwrap().key.as_str(), "mad")?
+    assert(table.sort(0, false))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "bcn")?
+    assert(table.push(TableRow.new("bio", ["Bilbao", "Spain"])))?
+    assert_eq(table.row(1).unwrap().key.as_str(), "bio")?
+    assert(table.update(TableEvent.KeyDown(Key.Up, Modifiers.none())))?
+    assert_eq(table.selected().unwrap().key.as_str(), "dub")?
+    assert(table.update(TableEvent.KeyDown(Key.Right, Modifiers.none())))?
+    assert_eq(table.selected_column(), Option.Some(1))?
+    assert(table.update(TableEvent.KeyDown(Key.End, Modifiers.none())))?
+    assert_eq(table.selected().unwrap().key.as_str(), "mad")?
+    assert(table.update(TableEvent.Sort(0)))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "mad")?
+}
+
+test "data table commits a sorted edit atomically, rejects invalid cells and cancels drafts" {
+    let mut table = cities()
+    assert(!table.update(TableEvent.Edit(8, 0)))?
+    assert(!table.update(TableEvent.Edit(0, 2)))?
+    assert(table.sort(0, false))?
+    assert(table.update(TableEvent.Edit(0, 0)))?
+    assert(table.update(TableEvent.Input("A Coruña".to_string())))?
+    assert_eq(table.selected().unwrap().cells[0].as_str(), "Madrid")?
+    assert(table.update(TableEvent.Commit))?
+    assert_eq(table.row(0).unwrap().cells[0].as_str(), "A Coruña")?
+    assert_eq(table.selected().unwrap().key.as_str(), "mad")?
+    assert(table.update(TableEvent.Edit(0, 0)))?
+    assert(table.update(TableEvent.Input("Discarded".to_string())))?
+    assert(table.update(TableEvent.Cancel))?
+    assert_eq(table.selected().unwrap().cells[0].as_str(), "A Coruña")?
+    assert(table.resize_column(0, -100.0))?
+    assert_eq(table.column_width(0), 32.0)?
+    assert(!table.resize_column(99, 80.0))?
+}
+
+priv struct Sheet {
+    table: DataTable,
+}
+
+Sheet : App<TableEvent> {
+    fn view(&self): Element<TableEvent> {
+        self.table.view(|event: TableEvent| event)
+    }
+
+    fn update(&mut self, message: TableEvent) {
+        let _ = self.table.update(message)
+    }
+}
+
+test "data table maps pointer resize, header sort, keyboard editing and scroll through an Elm program" {
+    let mut app = Program<Sheet, TableEvent>.new(Sheet { table: cities() }, 300.0, 86.0)
+    app.frame()
+    app.dispatch(Input.Down(106.0, 10.0))
+    app.dispatch(Input.Move(126.0, 10.0))
+    app.dispatch(Input.Up(126.0, 10.0))
+    assert_eq(app.model.table.column_width(0), 130.0)?
+    app.frame()
+    app.dispatch(Input.Down(40.0, 10.0))
+    app.dispatch(Input.Up(40.0, 10.0))
+    assert_eq(app.model.table.row(0).unwrap().key.as_str(), "bcn")?
+    app.frame()
+    app.dispatch(Input.Down(40.0, 40.0))
+    app.dispatch(Input.Up(40.0, 40.0))
+    assert_eq(app.model.table.selected().unwrap().key.as_str(), "bcn")?
+    app.frame()
+    app.dispatch(Input.KeyDown(Key.Enter, Modifiers.none()))
+    app.frame()
+    assert(app.model.table.editing())?
+    app.dispatch(Input.Text("!".to_string()))
+    app.frame()
+    app.dispatch(Input.KeyDown(Key.Enter, Modifiers.none()))
+    app.frame()
+    assert(!app.model.table.editing())?
+    assert(app.model.table.selected().unwrap().cells[0].as_str().contains("!"))?
+    app.dispatch(Input.Scroll(48.0, 40.0, 0.0, 28.0))
+    app.frame()
+    let last = app.tree.find_key("mad").unwrap()
+    assert_eq(app.tree.nodes[last].bounds.y, 58.0)?
+}

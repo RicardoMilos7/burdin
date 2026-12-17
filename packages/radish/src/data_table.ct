@@ -1,0 +1,498 @@
+//! A sortable grid of editable text cells. Indices in messages identify source rows, never viewport slots.
+//! Sorting permutes an index vector, so selection and a pending edit cannot silently move to another record.
+priv use std.mem
+priv use std.sort.sort_by
+priv use std.sync.Shared
+
+priv use data_list.VirtualList
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use render_style.Style
+priv use tree.{Element, Kind, text}
+
+/// Column configuration. Width includes the resize handle at its trailing edge.
+struct TableColumn {
+    title: String,
+    width: f64,
+    min_width: f64,
+    sortable: bool,
+    editable: bool,
+}
+
+TableColumn {
+    /// A sortable, editable column at least 32 logical pixels wide.
+    fn new(title: str, width: f64): TableColumn {
+        TableColumn {
+            title: title.to_string(),
+            width: if width.is_finite() { width.max(32.0) } else { 32.0 },
+            min_width: 32.0,
+            sortable: true,
+            editable: true,
+        }
+    }
+}
+
+/// A stable, nonempty key and one string per column. Fields can be supplied directly for dynamic schemas.
+struct TableRow {
+    key: String,
+    cells: List<String>,
+}
+
+TableRow {
+    /// Copy an array of borrowed strings into a row.
+    fn new<const N: usize>(key: str, cells: [str; N]): TableRow {
+        let mut values = List<String>.with_capacity(N)
+        for cell in cells {
+            values.push(cell.to_string())
+        }
+        TableRow { key: key.to_string(), cells: values }
+    }
+}
+
+/// Messages from a table. Wrap them in the application's message type and pass them to `DataTable.update`.
+enum TableEvent : Clone, Debug {
+    Scroll(f64),
+    KeyDown(Key, Modifiers),
+    Sort(usize),
+    Select(usize, usize),
+    Edit(usize, usize),
+    Input(String),
+    Commit,
+    Cancel,
+    ResizeStart(usize, f64),
+    ResizeMove(f64),
+    ResizeEnd,
+}
+
+priv struct Draft {
+    row: usize,
+    column: usize,
+    text: String,
+}
+
+/// Virtualized text table. Keep it in the model; the view only builds the header and visible body rows.
+///
+/// ```
+/// # use ui.{DataTable, TableColumn, TableRow}
+/// let mut cities = DataTable.new(List<TableColumn>.from([TableColumn.new("City", 160.0)]), 120.0)
+/// assert(cities.push(TableRow.new("mad", ["Madrid"])))
+/// assert_eq(cities.len(), 1)
+/// ```
+struct DataTable {
+    /// Override the selected cell's colors for the current theme.
+    selection_style: Style,
+    priv columns: List<TableColumn>,
+    priv rows: List<TableRow>,
+    priv keys: Map<String, usize>,
+    priv order: List<usize>,
+    priv positions: List<usize>,
+    priv viewport: VirtualList,
+    priv header: f64,
+    priv sort_column: Option<usize>,
+    priv descending: bool,
+    priv selected: Option<usize>,
+    priv cursor: Option<usize>,
+    priv column: usize,
+    priv draft: Option<Draft>,
+    priv drag: Option<(usize, f64, f64)>,
+}
+
+DataTable {
+    /// Create an empty table with a fixed header above a virtualized viewport of the given height.
+    fn new(columns: List<TableColumn>, viewport_height: f64, row_height: f64 = 28.0): DataTable {
+        DataTable {
+            selection_style: Style.new().background(0x2858cfff).foreground(0xffffffff),
+            columns,
+            rows: List<TableRow>.new(),
+            keys: Map<String, usize>.new(),
+            order: List<usize>.new(),
+            positions: List<usize>.new(),
+            viewport: VirtualList.fixed(0, row_height, viewport_height),
+            header: 30.0,
+            sort_column: Option.None,
+            descending: false,
+            selected: Option.None,
+            cursor: Option.None,
+            column: 0,
+            draft: Option.None,
+            drag: Option.None,
+        }
+    }
+
+    /// Reject a duplicate or empty key or the wrong number of columns without changing the table.
+    fn push(&mut self, row: TableRow): bool {
+        if row.key.is_empty() || self.keys.contains_key(&row.key) || row.cells.len() != self.columns.len() {
+            return false
+        }
+        let source = self.rows.len()
+        self.keys.insert(row.key.clone(), source)
+        self.rows.push(row)
+        self.order.push(source)
+        self.positions.push(source)
+        self.viewport.set_count(source + 1)
+        if let Option.Some(column) = self.sort_column {
+            // Insert a new record after any existing equal values instead of re-sorting the whole table.
+            let low = self.insertion(source, column)
+            if low < source {
+                let _ = self.order.pop()
+                self.order.insert(low, source)
+                self.reindex(low)
+                if let Option.Some(cursor) = self.cursor {
+                    if low <= cursor {
+                        self.cursor = Option.Some(cursor + 1)
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    priv fn insertion(&self, source: usize, column: usize): usize {
+        let mut low: usize = 0
+        let mut high = source
+        while low < high {
+            let mid = low + (high - low) / 2
+            let a = self.rows[self.order[mid]].cells[column].as_str()
+            let b = self.rows[source].cells[column].as_str()
+            if (self.descending && a < b) || (!self.descending && a > b) {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        low
+    }
+
+    /// Number of source rows.
+    fn len(&self): usize {
+        self.rows.len()
+    }
+
+    /// Whether there are no rows.
+    fn is_empty(&self): bool {
+        self.rows.is_empty()
+    }
+
+    /// Row in displayed order.
+    fn row(&self, index: usize): Option<&TableRow> {
+        if index < self.order.len() {
+            Option.Some(&self.rows[self.order[index]])
+        } else {
+            Option.None
+        }
+    }
+
+    /// Selected record, independent of scrolling and sorting.
+    fn selected(&self): Option<&TableRow> {
+        if let Option.Some(source) = self.selected {
+            return Option.Some(&self.rows[source])
+        }
+        Option.None
+    }
+
+    /// Selected column, if a cell is selected.
+    fn selected_column(&self): Option<usize> {
+        if self.selected.is_some() {
+            Option.Some(self.column)
+        } else {
+            Option.None
+        }
+    }
+
+    /// Whether a pending cell edit can be committed or discarded.
+    fn editing(&self): bool {
+        self.draft.is_some()
+    }
+
+    /// Current column width, or zero when absent.
+    fn column_width(&self, index: usize): f64 {
+        if index < self.columns.len() {
+            self.columns[index].width
+        } else {
+            0.0
+        }
+    }
+
+    /// Resize a column, respecting its minimum and leaving room for the handle.
+    fn resize_column(&mut self, index: usize, width: f64): bool {
+        if index >= self.columns.len() || !width.is_finite() {
+            return false
+        }
+        let adjusted = width.max(self.columns[index].min_width).max(16.0)
+        if self.columns[index].width == adjusted {
+            return false
+        }
+        self.columns[index].width = adjusted
+        true
+    }
+
+    /// Resize the body viewport, not the header.
+    fn resize(&mut self, height: f64) {
+        self.viewport.resize(height)
+    }
+
+    /// Sort stably by the text in a column. The selected key stays selected.
+    fn sort(&mut self, column: usize, descending: bool): bool {
+        if column >= self.columns.len() || !self.columns[column].sortable {
+            return false
+        }
+        let mut order = mem.take(&mut self.order)
+        let rows = &self.rows
+        order.sort_by(|a, b| {
+            let left = rows[*a].cells[column].as_str()
+            let right = rows[*b].cells[column].as_str()
+            if descending {
+                right.cmp(&left)
+            } else {
+                left.cmp(&right)
+            }
+        })
+        self.order = order
+        self.reindex(0)
+        self.sort_column = Option.Some(column)
+        self.descending = descending
+        self.restore_cursor()
+        true
+    }
+
+    priv fn reindex(&mut self, start: usize) {
+        for i in start..self.order.len() {
+            let source = self.order[i]
+            self.positions[source] = i
+        }
+    }
+
+    priv fn restore_cursor(&mut self) {
+        if let Option.Some(selected) = self.selected {
+            let i = self.positions[selected]
+            self.cursor = Option.Some(i)
+            let _ = self.viewport.reveal(i)
+        }
+    }
+
+    priv fn choose(&mut self, row: usize, column: usize, edit: bool): bool {
+        if row >= self.rows.len() || column >= self.columns.len() {
+            return false
+        }
+        if edit && !self.columns[column].editable {
+            return false
+        }
+        let _ = self.finish(true)
+        self.selected = Option.Some(row)
+        self.column = column
+        self.restore_cursor()
+        if edit {
+            let value = self.rows[row].cells[column].clone()
+            self.draft = Option.Some(Draft { row, column, text: value })
+        }
+        true
+    }
+
+    priv fn finish(&mut self, commit: bool): bool {
+        if let Option.Some(draft) = self.draft.take() {
+            if commit {
+                self.rows[draft.row].cells[draft.column] = draft.text
+                if self.sort_column == Option.Some(draft.column) {
+                    let descending = self.descending
+                    let _ = self.sort(draft.column, descending)
+                }
+            }
+            return true
+        }
+        false
+    }
+
+    priv fn navigate(&mut self, key: Key, mods: Modifiers): bool {
+        if key == Key.Escape {
+            return self.finish(false)
+        }
+        if self.editing() {
+            return key == Key.Enter && self.finish(true)
+        }
+        if self.rows.is_empty() || self.columns.is_empty() {
+            return false
+        }
+        let mut column = self.column
+        if key == Key.Left || key == Key.Right {
+            if mods.ctrl || mods.meta {
+                let width = self.column_width(column) + if key == Key.Left { -8.0 } else { 8.0 }
+                return self.resize_column(column, width)
+            }
+            column = if key == Key.Left { column.saturating_sub(1) } else { (column + 1).min(self.columns.len() - 1) }
+        }
+        let i = self.viewport.navigate(self.cursor, key) orelse 0
+        let source = self.order[i]
+        self.selected = Option.Some(source)
+        self.cursor = Option.Some(i)
+        self.column = column
+        let _ = self.viewport.reveal(i)
+        if key == Key.Enter {
+            return self.choose(source, column, true)
+        }
+        true
+    }
+
+    /// Interpret a table message. Returns false for invalid indices and no-op scroll/resize events.
+    fn update(&mut self, event: TableEvent): bool {
+        match event {
+            TableEvent.Scroll(delta) => self.viewport.scroll_by(delta),
+            TableEvent.KeyDown(key, mods) => self.navigate(key, mods),
+            TableEvent.Sort(index) => {
+                let descending = self.sort_column == Option.Some(index) && !self.descending
+                self.sort(index, descending)
+            }
+            TableEvent.Select(row, column) => self.choose(row, column, false),
+            TableEvent.Edit(row, column) => self.choose(row, column, true),
+            TableEvent.Input(value) => {
+                if let Option.Some(draft) = self.draft.take() {
+                    self.draft = Option.Some(Draft { row: draft.row, column: draft.column, text: value })
+                    return true
+                }
+                false
+            }
+            TableEvent.Commit => self.finish(true),
+            TableEvent.Cancel => self.finish(false),
+            TableEvent.ResizeStart(index, x) => {
+                if index >= self.columns.len() || !x.is_finite() {
+                    return false
+                }
+                self.drag = Option.Some((index, x, self.columns[index].width))
+                true
+            }
+            TableEvent.ResizeMove(x) => {
+                if let Option.Some((index, origin, width)) = self.drag {
+                    return self.resize_column(index, width + x - origin)
+                }
+                false
+            }
+            TableEvent.ResizeEnd => self.drag.take().is_some(),
+        }
+    }
+}
+
+priv fn send<M>(route: &Shared<Fn(TableEvent): M>, event: TableEvent): M {
+    let dispatch = route.get()
+    dispatch(event)
+}
+
+priv fn table_key(key: Key): bool {
+    match key {
+        Key.Up | Key.Down | Key.Left | Key.Right | Key.Home | Key.End | Key.PageUp | Key.PageDown | Key.Enter => true,
+        _ => false,
+    }
+}
+
+DataTable {
+    priv fn headings<M>(&self, route: &Shared<Fn(TableEvent): M>): Element<M> {
+        let mut items = List<Element<M>>.with_capacity(self.columns.len() * 2)
+        let mut x = 0.0
+        for i in 0..self.columns.len() {
+            let column = &self.columns[i]
+            let title = column.title.as_str()
+            let symbol = if self.sort_column == Option.Some(i) {
+                if self.descending {
+                    " -"
+                } else {
+                    " +"
+                }
+            } else {
+                ""
+            }
+            let mut heading = text<M>("{title}{symbol}").padding(4.0)
+            if column.sortable {
+                heading = heading.on_press(send(route, TableEvent.Sort(i)))
+            }
+            let width = column.width - 8.0
+            items.push(heading.width(width).height(self.header).at(x, 0.0))
+            let resizer = (*route).clone()
+            let grip = text<M>("|").named("Resize {title}").on_event(|input: Input|: Option<M> {
+                    match input {
+                        Input.Down(px, _) => Option.Some(send(&resizer, TableEvent.ResizeStart(i, px))),
+                        Input.Drag(px, _) => Option.Some(send(&resizer, TableEvent.ResizeMove(px))),
+                        Input.Up(_, _) => Option.Some(send(&resizer, TableEvent.ResizeEnd)),
+                        _ => Option.None,
+                    }
+                })
+            items.push(grip.width(8.0).height(self.header).at(x + width, 0.0))
+            x += column.width
+        }
+        Element<M>.group(Kind.Row, items).width(x).height(self.header).shrink(0.0)
+    }
+
+    priv fn cell<M>(&self, source: usize, column: usize, route: &Shared<Fn(TableEvent): M>): Element<M> {
+        let title = self.columns[column].title.as_str()
+        let value = self.rows[source].cells[column].as_str()
+        let events = (*route).clone()
+        if let Option.Some(draft) = self.draft {
+            if draft.row == source && draft.column == column {
+                let edit = (*route).clone()
+                return text_input<M>(draft.text.as_str())
+                    .named("Edit {title}")
+                    .autofocus()
+                    .on_input(|s| { send(&edit, TableEvent.Input(s)) })
+                    .on_event(|event: Input|: Option<M> {
+                        match event {
+                            Input.KeyDown(Key.Enter, _) => Option.Some(send(&events, TableEvent.Commit)),
+                            Input.KeyDown(Key.Escape, _) => Option.Some(send(&events, TableEvent.Cancel)),
+                            _ => Option.None,
+                        }
+                    })
+            }
+        }
+        let selected = self.selected == Option.Some(source) && self.column == column
+        let status = if selected { ", selected" } else { "" }
+        let label = text<M>(value).padding(4.0)
+        let mut item = label.named("{title}: {value}{status}").on_press(send(route, TableEvent.Select(source, column)))
+        if selected {
+            item = item.styled(self.selection_style).autofocus()
+        }
+        item.on_event(|input: Input|: Option<M> {
+            match input {
+                Input.DoubleClick(_, _) => Option.Some(send(&events, TableEvent.Edit(source, column))),
+                Input.KeyDown(key, mods) => {
+                    if table_key(key) {
+                        Option.Some(send(&events, TableEvent.KeyDown(key, mods)))
+                    } else {
+                        Option.None
+                    }
+                }
+                _ => Option.None,
+            }
+        })
+    }
+
+    priv fn build_row<M>(&self, index: usize, route: &Shared<Fn(TableEvent): M>): Element<M> {
+        let source = self.order[index]
+        let h = self.viewport.row_height(index)
+        let mut cells = List<Element<M>>.with_capacity(self.columns.len())
+        let mut x = 0.0
+        for column in 0..self.columns.len() {
+            let cell = self.cell(source, column, route)
+            let width = self.columns[column].width
+            cells.push(cell.width(width).height(h).at(x, 0.0))
+            x += width
+        }
+        Element<M>.group(Kind.Row, cells).key(self.rows[source].key.as_str())
+    }
+
+    /// Build the visible table and wrap its events in the application's message type. Click a heading to
+    /// sort, drag its divider to resize, and press Enter or double-click to edit. Escape cancels the draft.
+    ///
+    /// ```
+    /// # use ui.{DataTable, TableColumn, TableEvent}
+    /// let table = DataTable.new(List<TableColumn>.from([TableColumn.new("City", 160.0)]), 120.0)
+    /// let view = table.view(|event: TableEvent| event)
+    /// assert_eq(view.children.len(), 2)
+    /// ```
+    fn view<M>(&self, wrap: Fn(TableEvent): M): Element<M> {
+        let route = Shared.new(wrap)
+        let header = self.headings(&route)
+        let width = header.preferred_width
+        let wheel = route.clone()
+        let body = self.viewport.view(width, |index: usize| self.build_row(index, &route), |dy| {
+            send(&wheel, TableEvent.Scroll(dy))
+        })
+        let rows = List<Element<M>>.from([header, body])
+        Element<M>.group(Kind.Table, rows).width(width).height(self.header + self.viewport.height())
+    }
+}
