@@ -181,8 +181,12 @@ images. A cover image is clipped at the widget boundary.
 To show a dialog, mount `dialog(title, body, dismiss_message)` last in a
 center-aligned stack. For a context menu, map `Input.ContextMenu(x,y)` to
 model state and mount `context_menu(x,y,items,dismiss_message)` there instead.
-Only the top modal subtree accepts input. Escape and outside presses request
-dismissal; unmount restores the preceding focus if the widget still exists.
+Only the top modal subtree accepts input. Wheel gestures can pass from an
+inner scroller at its edge to an enclosing one, up to and including the
+active modal. They never scroll an ancestor behind a dialog or menu, even
+when all its content fits (`modal_wheel_tests.ct`, `menu_overflow_tests.ct`).
+Escape and outside presses request dismissal; unmount restores the preceding
+focus if the widget still exists.
 `.autofocus()` requests focus on mount or a false-to-true edge. A `.tooltip(text)`
 appears at the end of `tree.tooltip_delay` milliseconds of uninterrupted
 hover, without keeping the window awake while idle.

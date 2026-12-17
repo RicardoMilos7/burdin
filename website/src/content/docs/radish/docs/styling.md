@@ -292,6 +292,11 @@ the first enabled command to the last, even if it started offscreen.
 Assistive scroll actions use the same viewport. This also applies to
 `MenuBar.view` in the client area. The system handles native menu bars.
 
+You can open a menu or dialog over a scrollable document. When an inner
+list reaches its end, the wheel can still scroll an enclosing pane inside
+the dialog. It won't move the document behind the dialog or menu, even if
+all the commands already fit.
+
 ### Let users search the same commands
 
 Keep a `CommandPalette` in your model so menus, shortcuts, and search share

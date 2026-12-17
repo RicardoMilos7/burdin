@@ -510,9 +510,9 @@ Tree<M> {
                     menu_moved = self.nodes[current].modal_menu()
                     break
                 }
-                if current == 0
-                    || self.nodes[current].element.stop
-                    || (self.nodes[current].modal_menu() && self.nodes[current].scroll_surface()) {
+                // Try the modal itself, then stop at the same boundary as route().
+                // A dialog or a menu that fits must not scroll the covered app.
+                if current == 0 || current == self.modal_index || self.nodes[current].element.stop {
                     break
                 }
                 current = self.nodes[current].parent
