@@ -99,9 +99,10 @@ fn main() {
 
 Source offsets may decrease across an RTL passage. Keep the original text for editing; never reverse the
 string yourself. A system face can discover missing scripts on demand. For repeatable results load your own
-primary font and call `font.add_fallback(bytes)` on the mutable font before handing it to a cache. Select a face
-covering the whole grapheme, not only its first character. If a fallback face is taller, use the shaped run's
-ascent and descent to size that line.
+primary font and call `font.add_fallback(bytes)` on the mutable font before handing it to a cache. A face that
+contains a letter may lack its accent. In that case the shaper tries the whole grapheme on another face
+rather than separating the accent from its base. If a fallback face is taller, use the shaped run's ascent
+and descent to size that line.
 
 ## Place a caret and highlight a selection
 

@@ -316,15 +316,21 @@ int32_t carrot_fonts_add(cf_font *f, const unsigned char *bytes, size_t len) {
     return cf_add(f, candidate) ? 0 : 3;
 }
 
+/* Joiners, variation selectors and directional controls have shaping semantics
+ * but do not require a separate visible glyph in the chosen face. */
+static int cf_format_control(uint32_t scalar) {
+    return scalar < 32 || (scalar >= 0x200B && scalar <= 0x200F) ||
+           (scalar >= 0x202A && scalar <= 0x202E) || (scalar >= 0x2060 && scalar <= 0x206F) ||
+           (scalar >= 0xFE00 && scalar <= 0xFE0F) || (scalar >= 0xE0100 && scalar <= 0xE01EF);
+}
+
 static unsigned cf_select(cf_font *f, uint32_t scalar) {
     if (cf_covers(f, scalar)) return 0;
     for (unsigned i = 0; i < f->count; ++i)
         if (cf_covers(f->fallback[i], scalar)) return i + 1;
     /* Bound both retained memory and OS searches for unsupported or untrusted input. */
     if (!f->discover || f->count == CF_MAX_FALLBACKS || f->attempts == CF_MAX_DISCOVERIES ||
-        scalar < 32 || (scalar >= 0x200B && scalar <= 0x200F) ||
-        (scalar >= 0x202A && scalar <= 0x202E) || (scalar >= 0x2060 && scalar <= 0x206F) ||
-        (scalar >= 0xFE00 && scalar <= 0xFE0F) || (scalar >= 0xE0100 && scalar <= 0xE01EF))
+        cf_format_control(scalar))
         return 0;
     for (unsigned i = 0; i < f->attempts; ++i)
         if (f->missing[i] == scalar) return 0;
@@ -386,6 +392,35 @@ int32_t carrot_fonts_shape(cf_font *f, const unsigned char *data, size_t bytes, 
     out->width = 0;
     for (unsigned i = 0; i < n; ++i) out->width += out->positions[i].dx;
     return 1;
+}
+
+static int cf_shapes_cluster(cf_font *face, const unsigned char *data, size_t bytes, int32_t rtl) {
+    cf_shape shaped;
+    if (!carrot_fonts_shape(face, data, bytes, rtl, &shaped) || !shaped.count) return 0;
+    for (size_t i = 0; i < shaped.count; ++i)
+        if (!shaped.info[i].id) return 0;
+    return 1;
+}
+
+/* Return UINT32_MAX to keep checking marks in the caller's UTF-8 iterator.
+ * A missing nominal mark does not imply a missing glyph: HarfBuzz may compose
+ * it with the base. Only then probe whole shapes, once per candidate face.
+ * Never split the grapheme into separate shaping or raster slots. */
+uint32_t carrot_fonts_mark(cf_font *f, uint32_t preferred, uint32_t scalar,
+                           const unsigned char *data, size_t bytes, int32_t rtl) {
+    cf_font *face = carrot_fonts_at(f, preferred);
+    if (!face || (!f->count && !f->discover)) return preferred;
+    if (cf_format_control(scalar) || cf_covers(face, scalar)) return UINT32_MAX;
+    if (cf_shapes_cluster(face, data, bytes, rtl)) return preferred;
+    for (unsigned slot = 0; slot <= f->count; ++slot) {
+        if (slot != preferred && cf_shapes_cluster(carrot_fonts_at(f, slot), data, bytes, rtl))
+            return slot;
+    }
+    unsigned count = f->count;
+    if (f->discover) cf_select(f, scalar);
+    if (f->count > count && cf_shapes_cluster(f->fallback[count], data, bytes, rtl))
+        return f->count;
+    return preferred;
 }
 
 const unsigned char *carrot_fonts_bitmap(cf_font *f, uint32_t id, int32_t *box) {

@@ -79,6 +79,24 @@ priv fn check_native(latin: &Font) {
     assert(mask.width > 0 && mask.height > 0 && mask.coverage.len() == mask.width * mask.height)
 }
 
+priv fn check_combining_fallback() {
+    // The arch includes A but no marks. The second face includes both A and combining acute.
+    let mut font = Font.from_bytes(embed("data/arch.otf"), 24.0).unwrap()
+    let plain = font.shape("A")
+    let broken = font.shape("A\u{301}")
+    assert(broken.glyphs.len() == 2 && broken.glyphs[1].id == 0)
+    font.add_fallback(embed("data/latin.ttf")).unwrap()
+    let accented = font.shape("A\u{301}")
+    assert(accented.glyphs.len() == 2)
+    assert(accented.glyphs[0].id != plain.glyphs[0].id)
+    assert(accented.glyphs[0].cluster == 0 && accented.glyphs[1].cluster == 0)
+    assert(accented.glyphs[1].advance == 0.0)
+    assert(font.rasterize(accented.glyphs[1].id).width > 0)
+    assert(font.measure("A\u{301}") == accented.width)
+    assert(font.shape("A").glyphs[0].id == plain.glyphs[0].id)
+    assert(font.shape("A\u{fe0f}").glyphs[0].id == plain.glyphs[0].id)
+}
+
 priv fn check_family() {
     let mut font = Font.from_bytes(embed("data/latin.ttf"), 24.0).unwrap()
     assert(!font.has_glyph('س'))
@@ -127,6 +145,7 @@ fn main() {
             check_file()
             check_native(&latin)
             check_family()
+            check_combining_fallback()
         }
         Result.Err(FontError.BackendUnavailable) => {
             if let Option.Some(value) = env.get("CARROT_FONTS_REQUIRE_NATIVE") {

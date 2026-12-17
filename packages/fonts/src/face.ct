@@ -38,6 +38,14 @@ extern "C" {
     priv fn carrot_fonts_close(handle: CPtr<CVoid>)
     priv fn carrot_fonts_at(handle: CPtr<CVoid>, slot: u32): CPtr<CVoid>
     priv fn carrot_fonts_item(handle: CPtr<CVoid>, scalar: u32, previous: u32): u64
+    priv fn carrot_fonts_mark(
+        handle: CPtr<CVoid>,
+        preferred: u32,
+        scalar: u32,
+        data: CPtr<u8>,
+        len: usize,
+        rtl: i32,
+    ): u32
     priv fn carrot_fonts_basic_latin(handle: CPtr<CVoid>): i32
     priv fn carrot_fonts_add(handle: CPtr<CVoid>, data: CPtr<u8>, len: usize): i32
     priv fn carrot_fonts_metrics(handle: CPtr<CVoid>, ascent: CPtr<i32>, descent: CPtr<i32>)
@@ -119,6 +127,7 @@ Face {
     // One slot per extended grapheme; keep common and inherited characters with a neighbouring script.
     // Shaping a mixed LTR span once using only its first script would skip Indic substitutions, for example.
     fn append_run(&self, text: str, span: unicode.BidiRun, result: &mut GlyphRun, emit: bool) {
+        let rtl = span.is_rtl()
         let stops = unicode.grapheme_boundaries(text[span.start..span.end])
         let mut items = List<Item>.new()
         let mut prior: u32 = 0
@@ -129,7 +138,20 @@ Face {
             let mut chars = text[start..end].chars()
             let scalar = chars.next().unwrap() as u32
             let key = unsafe { carrot_fonts_item(self.handle, scalar, prior) }
-            let slot = (key & 0xFFFFFFFF) as u32
+            let mut slot = (key & 0xFFFFFFFF) as u32
+            // A face covering the base can still lack the accent, vowel sign or next joined
+            // character. Probe the complete grapheme only on a nominal miss, never split it.
+            while let Option.Some(ch) = chars.next() {
+                let bytes = text[start..end].as_bytes()
+                let direction: i32 = if rtl { 1 } else { 0 }
+                let choice = unsafe {
+                    carrot_fonts_mark(self.handle, slot, ch as u32, (&bytes[0]) as CPtr<u8>, bytes.len(), direction)
+                }
+                if choice != 0xFFFFFFFF {
+                    slot = choice
+                    break
+                }
+            }
             let script = (key >> 32) as u32
             prior = slot
             let mut extend = false
@@ -149,7 +171,6 @@ Face {
             }
             i += 1
         }
-        let rtl = span.is_rtl()
         i = 0
         while i < items.len() {
             let item = items[if rtl { items.len() - 1 - i } else { i }]
