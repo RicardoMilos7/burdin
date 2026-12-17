@@ -263,7 +263,9 @@ priv fn verify_gpu(device: &mut Device) {
     pass_env("CARROT_WGPU_LIBRARY"),
     pass_env("VK_DRIVER_FILES"),
     pass_env("XDG_RUNTIME_DIR"),
+    pass_env("XDG_CACHE_HOME"),
     pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LP_NUM_THREADS"),
     pass_env("LD_LIBRARY_PATH"),
 ]
 test "GPU render target matches software: atlas switches, damage, alpha, paths, glyphs and controls" {

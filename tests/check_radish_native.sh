@@ -14,6 +14,7 @@ cmake -S "$sdl/repo" -B "$sdl/build" -DCMAKE_BUILD_TYPE=Release -DSDL_STATIC=OFF
 cmake --build "$sdl/build" -j 3 --target SDL3-shared
 
 export CARROT_PACKAGES="$PWD/packages"
+export LP_NUM_THREADS=${LP_NUM_THREADS:-2}
 export LD_LIBRARY_PATH="$sdl/build:${LD_LIBRARY_PATH:-}"
 export CARROT_WGPU_LIBRARY=$(python3 packages/gpu/tools/provider.py "$sdl/wgpu")
 export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)

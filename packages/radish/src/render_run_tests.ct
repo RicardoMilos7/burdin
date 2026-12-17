@@ -85,6 +85,7 @@ test "desktop runner software presents, coalesces updates, handles timers and cl
     pass_env("XDG_CACHE_HOME"),
     pass_env("XDG_RUNTIME_DIR"),
     pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LP_NUM_THREADS"),
 ]
 test "desktop runner uses GPU plus readback on a dummy host without a native swapchain" {
     check_window(RenderMode.Gpu, Presentation.GpuReadback)
