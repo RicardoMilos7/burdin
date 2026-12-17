@@ -61,6 +61,9 @@ Apache-2.0. The optional text stack uses HarfBuzz (MIT-style), FreeType
 (FTL or GPLv2), and Fontconfig (permissive, see its COPYING) on Linux;
 font licences remain with each font. The bundled glyph masks use the
 Bitstream Vera/DejaVu licence; Unicode tables use Unicode License v3.
+On Linux, optional native preferences use GIO/GLib (LGPL-2.1-or-later)
+and notifications use libnotify (LGPL-2.1-or-later). macOS AppKit and
+Windows Shell APIs are supplied by their respective operating systems.
 No external shared libraries are redistributed by this package. If
 redistributing providers, include their applicable notices and licences.
 

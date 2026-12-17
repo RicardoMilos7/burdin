@@ -78,6 +78,13 @@ static void test_services(uint32_t id) {
         carrot_ui_free(copy);
         assert(carrot_ui_set_text(id, "cleared"));
     }
+    int preferences = carrot_ui_preferences(id);
+    assert((preferences & ~(UI_HIGH_CONTRAST | UI_REDUCED_MOTION)) == 0);
+#ifdef __linux__
+    if (getenv("GTK_THEME") && !strcmp(getenv("GTK_THEME"), "HighContrast"))
+        assert(preferences & UI_HIGH_CONTRAST);
+#endif
+    assert(!carrot_ui_notify(0, "invalid target", ""));
     assert(!carrot_ui_tray(id, "bad", NULL, 0, 4, 4));
     assert(!carrot_ui_tray_item(id, "bad", 1, 1));
     Dialog *d = calloc(1, sizeof(*d) + 1);

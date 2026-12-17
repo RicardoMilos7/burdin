@@ -13,6 +13,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #undef CreateWindow
+#undef CreateMutex
 typedef HMODULE Library;
 static Library open_library(const char *name) {
     // Look in the app directory or the system/user-approved DLL directories,
@@ -81,7 +82,7 @@ typedef struct Host {
     Access *access;
     bool reading;
     void *metal;
-    bool editing;
+    bool editing, notifying;
     Tray *tray;
     TrayMenu *tray_menu;
     MenuItem *tray_actions;
@@ -98,6 +99,7 @@ static Host *lookup(uint32_t id) {
 #include "host_queue.h"
 #include "host_access.h"
 #include "host_system.h"
+#include "host_preferences.h"
 
 uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
     if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
@@ -161,6 +163,7 @@ void carrot_ui_close(uint32_t id) {
     }
     carrot_ui_release_metal(id);
     clear_tray(h);
+    clear_notification(h);
     access_close(h);
     queue_remove(h);
     sdl.DestroyWindow(h->window);

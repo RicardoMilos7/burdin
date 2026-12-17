@@ -6,8 +6,11 @@ priv use images
 priv use window.WindowError
 
 priv use platform.{Desktop, checked, last_error}
+priv use render_style.Theme
 
 extern "C" {
+    priv fn carrot_ui_notify(id: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
+    priv fn carrot_ui_preferences(id: u32): i32
     priv fn carrot_ui_set_text(id: u32, text: CPtr<CChar>): i32
     priv fn carrot_ui_text(id: u32): CPtr<CChar>
     priv fn carrot_ui_free(data: CPtr<u8>)
@@ -25,6 +28,26 @@ priv fn valid_text(value: str): Result<(), WindowError> {
         return Result.Err(WindowError.BackendError("Embedded null byte in desktop text".to_string()))
     }
     Result.Ok(())
+}
+
+/// Read system appearance and accessibility preferences. Call on startup
+/// and on DesktopAction.Theme, rather than polling every frame.
+fn system_theme(host: &Desktop): Theme {
+    let flags = unsafe { carrot_ui_preferences(host.id.raw as u32) }
+    Theme.preferences(host.dark(), (flags & 1) != 0, (flags & 2) != 0)
+}
+
+/// Request a system notification. The OS decides whether to display it
+/// under the current application identity, permissions and quiet hours.
+fn notify(host: &Desktop, title: str, message: str): Result<(), WindowError> {
+    valid_text(title)?
+    valid_text(message)?
+    if title.is_empty() {
+        return Result.Err(WindowError.BackendError("Notification title cannot be empty".to_string()))
+    }
+    let name = CString.from(title)
+    let body = CString.from(message)
+    checked(unsafe { carrot_ui_notify(host.id.raw as u32, name.as_ptr(), body.as_ptr()) })
 }
 
 /// Read UTF-8 text. An empty clipboard produces an empty string.
