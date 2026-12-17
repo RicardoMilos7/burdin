@@ -1,0 +1,29 @@
+// One update function, two independent window trees. Try clicking in either.
+use ui.{Element, WindowApp, WindowSet, button, column, text}
+
+struct Counter {
+    count: i32,
+}
+
+Counter : WindowApp<i32> {
+    fn view(&self, key: usize): Element<i32> {
+        let amount = if key == 1 { 1 } else { 10 }
+        let caption = format("Add {}", amount)
+        column([
+            text<i32>(format("Shared count: {}", self.count).as_str()),
+            button(caption.as_str()).on_press(amount),
+        ]).padding(24.0).spacing(12.0)
+    }
+
+    fn update(&mut self, key: usize, amount: i32) {
+        let _ = key
+        self.count += amount
+    }
+}
+
+fn main() {
+    let mut windows = WindowSet<Counter, i32>.new(Counter { count: 0 })
+    windows.open(1, "Ones", 320, 160).unwrap()
+    windows.open(2, "Tens", 320, 160).unwrap()
+    windows.run().unwrap()
+}

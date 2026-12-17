@@ -1,0 +1,473 @@
+//! An Elm model shared by independent desktop or headless windows. One event
+//! pump owns the process queue; no runner can consume another window's input.
+priv use std.mem
+priv use std.time.Instant
+
+priv use window.WindowError
+
+priv use events.{Input, Key}
+priv use platform.{Desktop, DesktopMetrics, WindowState}
+priv use platform_access.access_action
+priv use platform_bridge.update_accessibility
+priv use platform_events.{DesktopAction, DesktopEvent, next_event}
+priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
+priv use render.Renderer
+priv use render_run.{Presentation, Presenter, RenderMode}
+priv use retained.Tree
+priv use tree.Element
+
+/// One model and message type; the application assigns each window a stable,
+/// nonzero key independent of the OS window ID.
+interface WindowApp<M> {
+    fn view(&self, key: usize): Element<M>
+    fn update(&mut self, key: usize, message: M)
+}
+
+priv struct Pane<M> {
+    key: usize,
+    parent: usize,
+    tree: Tree<M>,
+    renderer: Renderer,
+    metrics: DesktopMetrics,
+    output: Option<Presenter>,
+    presentation: Option<Presentation>,
+}
+
+Pane<M> where M: Clone {
+    priv fn desktop(&self): Option<&Desktop> {
+        if let Option.Some(output) = self.output {
+            return Option.Some(output.desktop())
+        }
+        Option.None
+    }
+
+    priv fn configure(&mut self, metrics: DesktopMetrics) {
+        self.metrics = metrics
+        self.tree.set_scale(metrics.scale)
+        self.tree.resize(metrics.logical_width(), metrics.logical_height())
+        self.tree.dirty = true
+    }
+
+    priv fn set_system_theme(&mut self) {
+        if let Option.Some(output) = self.output {
+            self.renderer.theme = system_theme(output.desktop())
+            self.tree.reduced_motion = self.renderer.theme.reduced_motion
+            self.tree.dirty = true
+        }
+    }
+
+    priv fn advance(&mut self, elapsed: u64) {
+        self.tree.reduced_motion = self.renderer.theme.reduced_motion
+        self.tree.now_ms = self.tree.now_ms.saturating_add(elapsed)
+        if self.tree.animations.advance(&mut self.tree.nodes, elapsed as f64 / 1000.0, self.tree.reduced_motion) {
+            self.tree.dirty = true
+        }
+    }
+
+    priv fn route(&mut self, input: Input): Result<Option<M>> {
+        if let Input.KeyDown(Key.Letter(ch), mods) = input {
+            if (mods.ctrl || mods.meta) && ch.to_ascii_lowercase() == 'v' && self.tree.ime_rect().is_some() {
+                if let Option.Some(output) = self.output {
+                    self.tree.clipboard = clipboard_text(output.desktop())?
+                }
+            }
+        }
+        let direct = self.tree.dispatch(input)
+        if self.tree.clipboard_changed {
+            if let Option.Some(output) = self.output {
+                set_clipboard_text(output.desktop(), self.tree.clipboard.as_str())?
+                self.tree.clipboard_changed = false
+            }
+        }
+        Result.Ok(direct)
+    }
+
+    priv fn present(&mut self): Result<()> {
+        if !self.tree.dirty {
+            return Result.Ok(())
+        }
+        let m = self.metrics
+        if let Option.Some(output) = self.output {
+            let _ = update_accessibility(output.desktop(), &self.tree, m.scale)
+            output.desktop().edit(self.tree.ime_rect())?
+        }
+        if m.width > 0 && m.height > 0 {
+            if let Option.Some(mut output) = mem.replace(&mut self.output, Option.None) {
+                let shown = output.present(m, &mut self.renderer, &self.tree)
+                // Keep the host alive on a failed presentation, especially
+                // when it is a parent with outstanding modal GPU surfaces.
+                self.output = Option.Some(output)
+                self.presentation = Option.Some(shown?)
+            }
+        }
+        self.tree.dirty = false
+        Result.Ok(())
+    }
+}
+
+/// A group of windows with per-window focus, pointer, layout, renderer and
+/// presentation state, sharing only the application model.
+struct WindowSet<A: WindowApp<M>, M: Clone> {
+    model: A,
+    priv panes: List<Pane<M>>,
+    priv changed: bool,
+    priv started: Instant,
+    priv elapsed: u64,
+    priv services: Option<Fn(usize, DesktopAction): Option<M>>,
+}
+
+WindowSet<A, M>
+where
+    A: WindowApp<M>,
+    M: Clone,
+{
+    /// Start with no windows. Open native windows or mount headless ones.
+    fn new(model: A): WindowSet<A, M> {
+        WindowSet<A, M> {
+            model,
+            panes: List<Pane<M>>.new(),
+            changed: false,
+            started: Instant.now(),
+            elapsed: 0,
+            services: Option.None,
+        }
+    }
+
+    priv fn index(&self, key: usize): Option<usize> {
+        for i in 0..self.panes.len() {
+            if self.panes[i].key == key {
+                return Option.Some(i)
+            }
+        }
+        Option.None
+    }
+
+    priv fn child(&self, key: usize): Option<usize> {
+        if key != 0 {
+            for i in 0..self.panes.len() {
+                if self.panes[i].parent == key {
+                    return Option.Some(self.panes[i].key)
+                }
+            }
+        }
+        Option.None
+    }
+
+    priv fn valid(&self, key: usize, parent: usize): bool {
+        key != 0
+            && self.index(key).is_none()
+            && (parent == 0 || (self.index(parent).is_some() && self.child(parent).is_none()))
+    }
+
+    /// The view tree for a live window; IDs are local to that tree.
+    fn tree(&self, key: usize): Option<&Tree<M>> {
+        if let Option.Some(i) = self.index(key) {
+            return Option.Some(&self.panes[i].tree)
+        }
+        Option.None
+    }
+
+    /// Borrow the native window for a service such as a file picker.
+    fn desktop(&self, key: usize): Option<&Desktop> {
+        if let Option.Some(i) = self.index(key) {
+            return self.panes[i].desktop()
+        }
+        Option.None
+    }
+
+    /// Modify a window-specific palette or register a renderer resource.
+    /// The next frame will repaint this window, even without a model update.
+    fn renderer(&mut self, key: usize): Option<&mut Renderer> {
+        if let Option.Some(i) = self.index(key) {
+            self.panes[i].tree.dirty = true
+            return Option.Some(&mut self.panes[i].renderer)
+        }
+        Option.None
+    }
+
+    /// The actual most recent presentation backend for one window.
+    fn presentation(&self, key: usize): Option<Presentation> {
+        if let Option.Some(i) = self.index(key) {
+            return self.panes[i].presentation
+        }
+        Option.None
+    }
+
+    /// Install a mapper for menu, tray, chooser and file-drop events.
+    fn on_service(&mut self, handler: Fn(usize, DesktopAction): Option<M>) {
+        self.services = Option.Some(handler)
+    }
+
+    priv fn add(&mut self, key: usize, parent: usize, m: DesktopMetrics, output: Option<Presenter>) {
+        if let Option.Some(i) = self.index(parent) {
+            let direct = self.panes[i].tree.dispatch(Input.Blur)
+            self.flush(i, direct)
+        }
+        let mut tree = Tree<M>.new(m.logical_width(), m.logical_height())
+        if output.is_some() {
+            tree.use_system_fonts(true)
+            tree.set_scale(m.scale)
+        }
+        tree.rebuild(self.model.view(key))
+        let mut pane = Pane<M> {
+            key,
+            parent,
+            tree,
+            renderer: Renderer.new(),
+            metrics: m,
+            output,
+            presentation: Option.None,
+        }
+        pane.set_system_theme()
+        self.panes.push(pane)
+    }
+
+    /// Mount a synthetic viewport for deterministic tests. A nonzero
+    /// parent makes it modal, with the same input gating as a desktop child.
+    fn mount(&mut self, key: usize, width: i32, height: i32, parent: usize = 0): bool {
+        if !self.valid(key, parent) || width < 1 || height < 1 {
+            return false
+        }
+        let state = WindowState { x: 0, y: 0, width, height, maximized: false }
+        self.add(key, parent, DesktopMetrics { width, height, scale: 1.0, state }, Option.None)
+        true
+    }
+
+    /// Attach an existing host such as one returned by Desktop.restore.
+    fn attach(&mut self, key: usize, host: Desktop, mode: RenderMode = RenderMode.Auto): Result<()> {
+        if !self.valid(key, 0) {
+            return Result.Err(WindowError.CreationFailed("Duplicate or reserved window key".to_string()))
+        }
+        let metrics = host.metrics()?
+        self.add(key, 0, metrics, Option.Some(Presenter.new(host, mode)))
+        Result.Ok(())
+    }
+
+    /// Open a desktop window. A nonzero parent requests a native modal;
+    /// unrelated windows remain interactive.
+    fn open(
+        &mut self,
+        key: usize,
+        title: str,
+        width: i32,
+        height: i32,
+        parent: usize = 0,
+        mode: RenderMode = RenderMode.Auto,
+    ): Result<()> {
+        if !self.valid(key, parent) {
+            return Result.Err(WindowError.CreationFailed("Invalid window key or modal parent".to_string()))
+        }
+        let host = if parent == 0 {
+            Desktop.open(title, width, height)?
+        } else {
+            match self.desktop(parent) {
+                Option.Some(owner) => owner.modal(title, width, height)?,
+                Option.None => return Result.Err(WindowError.InvalidHandle),
+            }
+        }
+        let metrics = host.metrics()?
+        self.add(key, parent, metrics, Option.Some(Presenter.new(host, mode)))
+        Result.Ok(())
+    }
+
+    /// Close descendants first so their GPU surfaces never outlive a modal
+    /// parent. An event for a previously closed key is safe to ignore.
+    fn close(&mut self, key: usize): bool {
+        if self.index(key).is_none() {
+            return false
+        }
+        if let Option.Some(child) = self.child(key) {
+            let _ = self.close(child)
+        }
+        if let Option.Some(i) = self.index(key) {
+            let _ = self.panes.remove(i)
+        }
+        true
+    }
+
+    /// Deliver an application message and invalidate all dependent views.
+    fn send(&mut self, key: usize, message: M) {
+        if self.index(key).is_some() {
+            self.model.update(key, message)
+            self.changed = true
+        }
+    }
+
+    priv fn flush(&mut self, index: usize, direct: Option<M>) {
+        let key = self.panes[index].key
+        let queued = mem.take(&mut self.panes[index].tree.queued)
+        for msg in queued.into_iter() {
+            self.send(key, msg)
+        }
+        if let Option.Some(message) = direct {
+            self.send(key, message)
+        }
+    }
+
+    /// Route input by application key; true means the target was live
+    /// and not obscured by a modal descendant.
+    fn dispatch(&mut self, key: usize, input: Input): Result<bool> {
+        if self.child(key).is_some() {
+            return Result.Ok(false)
+        }
+        if let Option.Some(index) = self.index(key) {
+            let direct = self.panes[index].route(input)?
+            self.flush(index, direct)
+            return Result.Ok(true)
+        }
+        Result.Ok(false)
+    }
+
+    /// Invalidate all views after editing the model directly.
+    fn invalidate(&mut self) {
+        self.changed = true
+    }
+
+    /// Advance the logical clock for synthetic tests. Real desktop steps
+    /// derive their own elapsed time from a monotonic clock.
+    fn advance(&mut self, milliseconds: u64) {
+        for i in 0..self.panes.len() {
+            self.panes[i].advance(milliseconds)
+        }
+    }
+
+    /// Rebuild shared-model views once after a batch and present only dirty
+    /// native trees. Headless views remain available for inspection.
+    fn frame(&mut self): Result<()> {
+        if self.changed {
+            for i in 0..self.panes.len() {
+                let root = self.model.view(self.panes[i].key)
+                self.panes[i].tree.rebuild(root)
+            }
+            self.changed = false
+        }
+        for i in 0..self.panes.len() {
+            self.panes[i].present()?
+        }
+        Result.Ok(())
+    }
+
+    priv fn receive(&mut self, event: DesktopEvent): Result<()> {
+        if let DesktopAction.Quit = event.action {
+            while !self.panes.is_empty() {
+                let _ = self.panes.pop()
+            }
+            return Result.Ok(())
+        }
+        if let DesktopAction.Theme = event.action {
+            for i in 0..self.panes.len() {
+                self.panes[i].set_system_theme()
+            }
+            return Result.Ok(())
+        }
+        let mut i: usize = 0
+        while i < self.panes.len() {
+            if let Option.Some(host) = self.panes[i].desktop() {
+                if host.id == event.window_id {
+                    break
+                }
+            }
+            i += 1
+        }
+        if i == self.panes.len() {
+            return Result.Ok(())
+        }
+        let key = self.panes[i].key
+        match event.action {
+            DesktopAction.Resize | DesktopAction.Moved => {
+                let metrics = self.panes[i].desktop().unwrap().metrics()?
+                self.panes[i].configure(metrics)
+            }
+            DesktopAction.Redraw => self.panes[i].tree.dirty = true,
+            DesktopAction.Close => {
+                let _ = self.close(key)
+            }
+            DesktopAction.Focused(focused) => {
+                if !focused {
+                    let _ = self.dispatch(key, Input.Blur)?
+                }
+            }
+            DesktopAction.Input(input) => {
+                let _ = self.dispatch(key, input)?
+            }
+            DesktopAction.DropText(value) => {
+                let _ = self.dispatch(key, Input.Text(value))?
+            }
+            DesktopAction.Access(id, action) => {
+                if self.child(key).is_none() {
+                    let direct = access_action(&mut self.panes[i].tree, id, action)
+                    self.flush(i, direct)
+                }
+            }
+            DesktopAction.File(_, _) | DesktopAction.Files(_) | DesktopAction.Command(_) => {
+                if let Option.Some(handler) = self.services {
+                    if let Option.Some(message) = handler(key, event.action) {
+                        self.send(key, message)
+                    }
+                }
+            }
+            _ => {}
+        }
+        Result.Ok(())
+    }
+
+    /// Pump a bounded batch of events. Returns whether native windows remain.
+    fn step(&mut self, max_wait_ms: u64 = 250): Result<bool> {
+        let mut delay = if self.changed { 0 as u64 } else { max_wait_ms.min(1000) }
+        let mut count: usize = 0
+        for i in 0..self.panes.len() {
+            if self.panes[i].output.is_some() {
+                count += 1
+            }
+            if self.panes[i].tree.dirty {
+                delay = 0
+            }
+            if self.panes[i].tree.animations.running() {
+                delay = delay.min(16)
+            }
+        }
+        if count == 0 {
+            self.frame()?
+            return Result.Ok(false)
+        }
+        let mut wait = delay as i32
+        for i in 0..128 {
+            let event = next_event(wait)
+            if i == 0 {
+                let now = self.started.elapsed().as_millis()
+                let delta = now.saturating_sub(self.elapsed)
+                self.advance(delta)
+                self.elapsed = now
+            }
+            if let Option.Some(item) = event {
+                self.receive(item)?
+            } else {
+                break
+            }
+            wait = 0
+        }
+        self.frame()?
+        for i in 0..self.panes.len() {
+            if self.panes[i].output.is_some() {
+                return Result.Ok(true)
+            }
+        }
+        Result.Ok(false)
+    }
+
+    /// Own the main-thread queue until the last native window closes.
+    fn run(&mut self): Result<()> {
+        while self.step()? {}
+        Result.Ok(())
+    }
+}
+
+WindowSet<A, M> : Drop {
+    fn drop(&mut self) {
+        // A modal can only refer to an earlier pane. Destroy in reverse
+        // creation order even when callers drop the whole group at once.
+        while !self.panes.is_empty() {
+            let _ = self.panes.pop()
+        }
+    }
+}
