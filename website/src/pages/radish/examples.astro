@@ -1,0 +1,262 @@
+---
+import RadishLayout from '../../components/RadishLayout.astro';
+import ExampleCard from '../../components/radish/ExampleCard.astro';
+import { examples } from '../../components/radish/examples';
+
+const base = import.meta.env.BASE_URL;
+---
+
+<RadishLayout
+	title="Examples"
+	description="Interactive Radish desktop UI examples and Carrot source code."
+	page="examples"
+>
+	<div class="radish-examples" data-pagefind-body>
+		<section class="rdx-hero" aria-labelledby="radish-examples-title">
+			<p class="dui-eyebrow"><span aria-hidden="true"></span> RADISH / EXAMPLES</p>
+			<h1 id="radish-examples-title">Examples<span>.</span></h1>
+			<p class="rdx-heading">See the model.<br />Read the code.</p>
+			<p class="rdx-lede">
+				Real Radish programs, from a typed counter to a calendar picker and a canvas chart. Each card
+				shows a framework capture and the Carrot source behind it. Press <strong>Code</strong> to
+				open it, then copy the program to try it locally.
+			</p>
+			<div class="rdx-chips" aria-label="Collection facts">
+				<span class="rdx-chip">{examples.length} runnable examples</span>
+				<span class="rdx-chip">Real Carrot source</span>
+				<span class="rdx-chip">Day and night ready</span>
+			</div>
+		</section>
+
+		<section class="rdx-grid" aria-label="Radish examples">
+			{examples.map((example) => <ExampleCard example={example} base={base} />)}
+		</section>
+
+		<section class="rdx-closing" aria-labelledby="rdx-closing-title">
+			<div>
+				<p class="dui-eyebrow"><span aria-hidden="true"></span> KEEP GOING</p>
+				<h2 id="rdx-closing-title">Run them from the repository.</h2>
+				<p>
+					The examples above are drawn from the Radish package and its documentation. Start with the
+					handbook to run an app on your desktop, connect it to a service, or test it without a window.
+				</p>
+			</div>
+			<div class="rdx-closing-actions">
+				<a class="rdx-primary" href={base + 'radish/docs/'}>Read the guide <span aria-hidden="true">↗</span></a>
+				<a class="rdx-secondary" href={base + 'radish/#dui-screens-title'}>Browse screenshots</a>
+			</div>
+		</section>
+	</div>
+</RadishLayout>
+
+<script>
+	const initExamples = () => {
+		const cards = document.querySelectorAll<HTMLElement>('[data-example-card]');
+		for (const card of cards) {
+			const toggle = card.querySelector<HTMLButtonElement>('[data-example-toggle]');
+			const panel = card.querySelector<HTMLElement>('[data-example-code]');
+			const copy = card.querySelector<HTMLButtonElement>('[data-example-copy]');
+
+			if (toggle && panel) {
+				toggle.addEventListener('click', () => {
+					const open = toggle.getAttribute('aria-expanded') !== 'true';
+					toggle.setAttribute('aria-expanded', String(open));
+					panel.hidden = !open;
+					card.classList.toggle('is-open', open);
+				});
+			}
+
+			if (copy && panel) {
+				let reset: ReturnType<typeof setTimeout> | undefined;
+				copy.addEventListener('click', async () => {
+					const code = panel.querySelector('code')?.textContent ?? '';
+					let copied = false;
+					try {
+						if (navigator.clipboard?.writeText) {
+							await navigator.clipboard.writeText(code);
+							copied = true;
+						} else {
+							const area = document.createElement('textarea');
+							area.value = code;
+							area.setAttribute('readonly', '');
+							area.style.position = 'fixed';
+							area.style.opacity = '0';
+							document.body.appendChild(area);
+							area.select();
+							copied = document.execCommand('copy');
+							area.remove();
+						}
+					} catch {
+						copied = false;
+					}
+					copy.textContent = copied ? 'Copied' : 'Press Ctrl+C';
+					if (reset) clearTimeout(reset);
+					if (copied) {
+						reset = setTimeout(() => {
+							copy.textContent = 'Copy';
+						}, 1400);
+					}
+				});
+			}
+		}
+	};
+
+	if (document.readyState === 'loading') {
+		document.addEventListener('DOMContentLoaded', initExamples, { once: true });
+	} else {
+		initExamples();
+	}
+</script>
+
+<style>
+	.radish-examples {
+		padding-bottom: clamp(3rem, 7vw, 5rem);
+	}
+	.rdx-hero {
+		position: relative;
+		isolation: isolate;
+		width: min(100% - 3rem, 76rem);
+		margin-inline: auto;
+		padding-block: clamp(2.75rem, 7vw, 5.25rem) clamp(2rem, 4vw, 3.25rem);
+	}
+	.rdx-hero h1 {
+		margin-top: 0.55rem;
+		color: var(--ui-ink);
+		font-size: clamp(3.1rem, 8vw, 6.6rem);
+		line-height: 0.95;
+		letter-spacing: -0.078em;
+		text-wrap: balance;
+	}
+	.rdx-hero h1 span {
+		color: var(--ui-accent);
+	}
+	.rdx-heading {
+		margin-top: 1rem;
+		color: var(--ui-ink);
+		font-size: clamp(1.4rem, 3.1vw, 2.4rem);
+		font-weight: 700;
+		line-height: 1.06;
+		letter-spacing: -0.045em;
+	}
+	.rdx-lede {
+		max-width: 58ch;
+		margin-top: 0.9rem;
+		color: var(--ui-muted);
+		font-size: 1.04rem;
+		line-height: 1.58;
+	}
+	.rdx-lede strong {
+		color: var(--ui-ink);
+	}
+	.rdx-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.45rem;
+		margin-top: 1.25rem;
+	}
+	.rdx-chip {
+		padding: 0.3rem 0.68rem;
+		border: 1px solid var(--ui-line);
+		border-radius: 99px;
+		background: var(--ui-paper);
+		color: var(--ui-muted);
+		font: 0.72rem/1.45 'Fragment Mono', monospace;
+		letter-spacing: 0.02em;
+	}
+	.rdx-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		align-items: start;
+		gap: 1.35rem;
+		width: min(100% - 3rem, 76rem);
+		margin-inline: auto;
+	}
+	.rdx-closing {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: end;
+		justify-content: space-between;
+		gap: 1.5rem 2rem;
+		width: min(100% - 3rem, 76rem);
+		margin: clamp(2.5rem, 6vw, 4.5rem) auto 0;
+		padding-top: clamp(1.6rem, 3vw, 2.4rem);
+		border-top: 1px solid var(--ui-line);
+	}
+	.rdx-closing > div:first-child {
+		max-width: 48ch;
+	}
+	.rdx-closing h2 {
+		margin: 0.5rem 0 0.55rem;
+		color: var(--ui-ink);
+		font-size: clamp(1.65rem, 3.4vw, 2.6rem);
+		line-height: 1.02;
+		letter-spacing: -0.052em;
+	}
+	.rdx-closing p:not(.dui-eyebrow) {
+		color: var(--ui-muted);
+		line-height: 1.58;
+	}
+	.rdx-closing-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.65rem;
+	}
+	.rdx-primary,
+	.rdx-secondary {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		min-height: 2.75rem;
+		padding: 0.7rem 0.95rem;
+		border: 1px solid var(--ui-line);
+		border-radius: 0.55rem;
+		font-size: 0.9rem;
+		font-weight: 700;
+		line-height: 1.2;
+		text-decoration: none;
+	}
+	.rdx-primary {
+		border-color: var(--ui-accent);
+		background: var(--ui-accent);
+		color: var(--ui-action-ink);
+	}
+	.rdx-secondary {
+		background: var(--ui-paper);
+		color: var(--ui-ink);
+	}
+	.rdx-primary:hover {
+		color: var(--ui-action-ink);
+		filter: brightness(0.94);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+	.rdx-secondary:hover {
+		border-color: var(--ui-accent);
+		color: var(--ui-ink);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+
+	@media (max-width: 54rem) {
+		.rdx-grid {
+			grid-template-columns: minmax(0, 1fr);
+			max-width: 42rem;
+		}
+	}
+	@media (max-width: 33rem) {
+		.rdx-hero,
+		.rdx-grid,
+		.rdx-closing {
+			width: calc(100% - 2rem);
+		}
+		.rdx-hero {
+			padding-block: 2.4rem 1.9rem;
+		}
+		.rdx-hero::before {
+			inset: 8% 0 10% 20%;
+		}
+		.rdx-closing {
+			align-items: start;
+		}
+	}
+</style>

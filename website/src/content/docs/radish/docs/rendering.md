@@ -12,6 +12,10 @@ or map, choose the smallest extension point that fits:
 | `picture` | The same drawing appears repeatedly, like a logo or icon. |
 | `custom` | The control needs its own sizing, input handling and accessibility information. |
 
+> **Draw with logical pixels.** Radish applies the window's display scale for
+> you. Colors are straight alpha in `0xRRGGBBAA` order, so `0xff000080` is
+> half-transparent red.
+
 ## Draw in the space you receive
 
 This meter requests 180 × 24 logical pixels. Its draw function uses the
@@ -40,8 +44,9 @@ fn main() {
 
 The example paints into an image without opening a window. A desktop app
 returns the same element from `view`. Do not multiply coordinates inside a
-canvas by the display scale: Radish already applies it. Colors are straight
-alpha in `0xRRGGBBAA` order, so `0xff000080` is half-transparent red.
+canvas by the display scale: Radish already applies it.
+
+### Drawing API at a glance
 
 - `save` and `restore` bracket `translate`, uniform `scale` and rectangular
   `clip`. An inner clip can only reduce the visible area.
@@ -154,18 +159,23 @@ should be zero when every command and image is unchanged. GPU draws that
 switch textures still share one render submission (`renderer.stats.submissions`).
 Check `renderer.stats.uploaded_bytes` for unexpected image transfers and
 `renderer.stats.damaged_area(scale)` for the logical area repainted.
+
 A small moving object can still cause a large redraw if it travels far:
 the damage rectangle covers both its old and new positions.
+
+### Memoize expensive subtrees
 
 Use `.memo(revision)` for a stable, expensive subtree. In particular,
 `canvas<Msg>(width, height, paint).memo(revision)` lets Radish skip calling
 `paint` entirely on an unchanged frame. Increment the revision whenever
 data captured by the callback changes; do not rely on paint for side effects.
-The renderer can also invalidate the layer for interaction state, scale,
-clipping and color changes. Check
-`renderer.cache_hits` before assuming memoization helped. Cached pixels
-cost four bytes per physical pixel; set `renderer.layer_budget_bytes` to
-limit them, or set it to zero to compare direct drawing.
+
+- The renderer can also invalidate the layer for interaction state, scale,
+  clipping and color changes.
+- Check `renderer.cache_hits` before assuming memoization helped.
+- Cached pixels cost four bytes per physical pixel; set
+  `renderer.layer_budget_bytes` to limit them, or set it to zero to compare
+  direct drawing.
 
 If two cursor blinks are far apart, `renderer.stats.damaged_area(scale)` can
 span nearly the whole window. Check `renderer.stats.repainted_area(scale)`
@@ -188,49 +198,32 @@ LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/texture_scroll.ct --relea
 carrot run packages/fonts/benchmarks/editor.ct --release
 ```
 
-On one Linux cloud runner using Mesa's software Vulkan adapter, the atlas
-switch probe took **37.9 ms to 6.2 ms** per four frames after batching.
-The separate translucent damage probe took **8.13 ms to 2.29 ms** per
-eight frames when it reused the render target and repainted just the moving
-cursor's old and new area. For two tiny changes on opposite sides, the
-sparse probe repaints **288 pixels instead of 307,200**, reducing the Linux
-software Vulkan sample from **18.23 ms to 2.43 ms** per eight frames.
+### What the probes measured
 
-The thumbnail probe moves one of 48 resident images from last to first
-and back. Over eight frames, source texture uploads fell from **24 MiB to
-zero**, with the same 384 draws and eight submissions. Across five paired
-release runs on Mesa llvmpipe, the median fell from **11.806 to 9.322 ms**
-with Vulkan and **14.089 to 4.108 ms** with GL. Both backends matched the
-software pixel reference outside the timed section. The probe defaults to
-Vulkan; set `CARROT_UI_TEST_BACKEND=gl` for a separate software GL run.
+These are software-adapter measurements on specific workloads, not physical
+GPU or whole-application frame-time claims.
 
-The scroll probe shows 24 of 25 retained 128 × 128 thumbnails with fixed
-prefix and suffix images and shifts the visible window one tile in both
-directions. Per changed frame, source uploads fell from **1.5 MiB to 64 KiB**
-(12 MiB to 512 KiB per eight frames) with the same 192 draws and eight
-submissions. Across five paired release runs on Mesa llvmpipe, the median fell
-from **3.786 to 3.200 ms** with Vulkan (15.5% lower) and **8.538 to 3.003 ms**
-with GL (64.8% lower). The defaults use a software Vulkan adapter; set
-`CARROT_UI_TEST_BACKEND=gl` for the separate software GL run. These are
-software-adapter measurements, not a hardware or swapchain claim.
+| Probe | Change measured | Result |
+| --- | --- | --- |
+| Atlas switches | Four frames after batching | **37.9 ms → 6.2 ms** per four frames (Linux cloud runner, Mesa software Vulkan) |
+| Translucent damage | Reused render target, repainted only old and new cursor area | **8.13 ms → 2.29 ms** per eight frames |
+| Sparse damage | Two tiny changes on opposite sides | Repainted **288 pixels instead of 307,200**; **18.23 ms → 2.43 ms** per eight frames |
+| Thumbnail reorder | One of 48 resident images moved last↔first over eight frames | Uploads **24 MiB → zero**, same 384 draws and eight submissions; median **11.806 → 9.322 ms** Vulkan, **14.089 → 4.108 ms** GL (five paired runs, Mesa llvmpipe) |
+| Texture scroll | 24 of 25 retained 128 × 128 thumbnails shifted one tile each way | Per changed frame uploads **1.5 MiB → 64 KiB** (12 MiB → 512 KiB per eight frames), same 192 draws and eight submissions; median **3.786 → 3.200 ms** Vulkan (15.5% lower), **8.538 → 3.003 ms** GL (64.8% lower) |
+| Clipped picture | One 16 × 16 thumbnail from a strip of 32 distinct 256 × 256 RGBA images | Cold frame registrations **32 → 1**, uploads **8 MiB → 256 KiB**, and **2 GPU texture slots instead of 33** including the placeholder; both backends match software within 2 levels per 8-bit channel |
 
-The clipped-picture check displays one 16 × 16 thumbnail from a strip of
-32 distinct 256 × 256 RGBA images. On a cold frame, replay lowers texture
-registrations from **32 to 1** and uploads from **8 MiB to 256 KiB**.
-Including the shared white placeholder, the renderer holds **2 GPU texture
-slots instead of 33**. Both Mesa llvmpipe backends match the software
-image within 2 levels per 8-bit channel, before and after scrolling to the
-next thumbnail. A newly visible thumbnail uploads when first drawn.
-Explicit `texture()` registrations and the source artwork remain unchanged.
+The thumbnail and scroll probes default to Vulkan; set
+`CARROT_UI_TEST_BACKEND=gl` for a separate software GL run. A newly visible
+thumbnail uploads when first drawn. Explicit `texture()` registrations and
+the source artwork remain unchanged.
 
 ```sh
 CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=vulkan \
   carrot test -j 1 --lib -v packages/radish 'GPU render target matches software'
 ```
 
-These measure specific workloads, not a physical
-GPU or an entire application's frame time. The text probe measures shaping,
-caret hit-testing and selection separately from paint.
+The text probe measures shaping, caret hit-testing and selection separately
+from paint.
 
 See [headless tests](../testing/) for image and semantics assertions and
 [desktop setup](../desktop/) for GPU selection and native presentation.

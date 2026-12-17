@@ -1,75 +1,118 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const html = readFileSync(new URL('../dist/radish/index.html', import.meta.url), 'utf8');
+const read = (path) => readFileSync(new URL('../dist/' + path, import.meta.url), 'utf8');
+const html = read('radish/index.html');
+const examples = read('radish/examples/index.html');
+const architecture = read('radish/architecture/index.html');
+const start = read('radish/docs/index.html');
+const data = read('radish/docs/data/index.html');
+const styling = read('radish/docs/styling/index.html');
+
+// Landing and shared header.
 assert.match(html, /<h1[^>]*>Radish/);
 assert.match(html, /<nav[^>]*aria-label="Radish"/);
 assert.doesNotMatch(html, /aria-label="Search documentation"/);
-for (const path of ['docs', 'docs/migration', 'docs/testing', 'docs/full-stack', 'docs/forms', 'docs/data', 'docs/styling']) {
-    const doc = readFileSync(new URL('../dist/radish/' + path + '/index.html', import.meta.url), 'utf8');
-    assert.match(doc, /aria-label="Radish documentation"/);
-    assert.match(doc, /<nav[^>]*aria-label="Radish"/);
+assert.doesNotMatch(html, /Switch to Night/i);
+assert.doesNotMatch(html, /data-ui-theme/);
+assert.match(html, /<header class="radish-top">[\s\S]*data-radish-theme[\s\S]*<\/header>/);
+assert.match(html, /<header class="radish-top">[\s\S]*aria-label="Toggle dark mode"[\s\S]*<\/header>/);
+assert.match(html, /<a href="[^"]*\/radish\/" aria-current="page">Overview<\/a>/);
+for (const href of ['/radish/examples/', '/radish/architecture/', '/radish/docs/']) {
+    assert.ok(html.includes(`${href}"`), `missing Radish header link: ${href}`);
 }
-const carrot = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8');
+
+// The back-to-Carrot link is Carrot, the Carrot icon, and an external arrow.
+assert.match(
+    html,
+    /<a href="[^"]*\/" class="radish-carrot"[^>]*>\s*<span>Carrot<\/span>\s*<img src="[^"]*\/logo\.svg"[^>]*>\s*<span class="radish-carrot-arrow"[^>]*>↗<\/span>\s*<\/a>/,
+);
+assert.doesNotMatch(html, /Carrot language/);
+
+// The main Carrot site and Radish share the same theme key, and Radish applies it before paint.
+assert.match(read('index.html'), /localStorage\.getItem\('carrot-theme'\)/);
+for (const page of [html, examples, architecture, start]) {
+    assert.ok(page.includes('carrot-theme'), 'Radish page does not read the shared carrot-theme key');
+    const head = page.slice(0, page.indexOf('<body'));
+    assert.ok(head.includes('carrot-theme'), 'theme script must run in the document head');
+    assert.ok(head.includes('dataset.theme'), 'theme script must apply data-theme immediately');
+    assert.match(page, /data-radish-theme/);
+}
+const carrot = read('index.html');
 assert.match(carrot, /Explore Radish, the desktop UI framework/);
 
-for (const group of ['apps', 'controls', 'projects']) {
-    assert.ok(html.includes(`id="gallery-${group}"`), `missing Radish screenshot group: ${group}`);
+// Multi-route navigation and active states.
+assert.match(examples, /<h1[^>]*>Examples/);
+assert.match(examples, /<a href="[^"]*\/radish\/examples\/" aria-current="page">Examples<\/a>/);
+assert.match(architecture, /<h1[^>]*>Architecture/);
+assert.match(architecture, /<a href="[^"]*\/radish\/architecture\/" aria-current="page">Architecture<\/a>/);
+assert.match(start, /<a href="[^"]*\/radish\/docs\/" aria-current="page">Docs<\/a>/);
+for (const path of ['docs', 'docs/migration', 'docs/testing', 'docs/full-stack', 'docs/forms', 'docs/data', 'docs/styling']) {
+    const doc = read('radish/' + path + '/index.html');
+    assert.match(doc, /aria-label="Radish documentation"/);
+    assert.match(doc, /<nav[^>]*aria-label="Radish"/);
+    assert.match(doc, /data-radish-theme/);
 }
+
+// Docs cross-links keep pointing at real anchors and captions on the landing page.
+assert.match(html, /id="dui-screens-title"/);
 assert.ok(html.includes('/radish/docs/#navigate-between-screens'), 'missing navigation guide link');
-const start = readFileSync(new URL('../dist/radish/docs/index.html', import.meta.url), 'utf8');
 assert.ok(start.includes('id="navigate-between-screens"'), 'missing navigation guide section');
 assert.ok(html.includes('/radish/docs/data/#find-a-record-by-name'), 'missing Find guide link');
 assert.ok(html.includes('id="capture-find-commands"'), 'missing Find and recent commands gallery entry');
 assert.match(html, /alt="[^"]*STRASSE[^"]*Straße[^"]*marked Recent\./);
-const data = readFileSync(new URL('../dist/radish/docs/data/index.html', import.meta.url), 'utf8');
 assert.ok(data.includes('id="find-a-record-by-name"'), 'missing Find guide section');
 assert.ok(data.includes('#capture-find-commands'), 'missing Find software capture link');
-const styling = readFileSync(new URL('../dist/radish/docs/styling/index.html', import.meta.url), 'utf8');
 assert.ok(styling.includes('#capture-find-commands'), 'missing recent commands software capture link');
+
+// Every real capture ships at the documented 900 x 532 size.
 const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'find-commands', 'filters', 'reorder', 'navigation', 'dual-search', 'inspector', 'unsaved-note', 'undo-notice'];
 for (const name of captures) {
-    assert.ok(html.includes('/radish/' + name + '.png'));
     const bytes = readFileSync(new URL('../dist/radish/' + name + '.png', import.meta.url));
     assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
     assert.equal(bytes.readUInt32BE(16), 900);
     assert.equal(bytes.readUInt32BE(20), 532);
 }
+for (const name of ['counter-day', 'counter-night', 'controls', 'tasks', 'navigation', 'find-commands', 'harvest-sync', 'delivery-date', 'unsaved-note']) {
+    assert.ok(html.includes('/radish/' + name + '.png'), `landing page is missing capture: ${name}`);
+}
+for (const name of ['counter-day', 'counter-night', 'form', 'filters', 'navigation', 'tasks', 'undo-notice', 'delivery-date', 'chart']) {
+    assert.ok(examples.includes('/radish/' + name + '.png'), `examples page is missing capture: ${name}`);
+}
 
+// Header theme control toggles the shared theme key and both palette hooks.
+const saved = new Map([['carrot-theme', 'dark']]);
+const root = { dataset: { theme: 'dark' } };
+const stage = { dataset: { style: 'day' } };
 let click;
-const theme = {
-    attributes: new Map([['disabled', '']]),
+const button = {
+    attributes: new Map([['aria-pressed', 'false']]),
     setAttribute(name, value) { this.attributes.set(name, value); },
-    removeAttribute(name) { this.attributes.delete(name); },
     addEventListener(name, fn) { assert.equal(name, 'click'); click = fn; },
 };
-const label = { textContent: '' };
-const main = { night: false, toggleAttribute(name, state) { assert.equal(name, 'data-ui-night'); this.night = state; } };
-const stage = {
-    dataset: {},
-    closest: () => main,
-    querySelector: (selector) => selector === '[data-ui-theme]' ? theme : label,
+globalThis.document = {
+    documentElement: root,
+    querySelectorAll: (selector) =>
+        selector === '[data-desktop-ui]' ? [stage] : selector === '[data-radish-theme]' ? [button] : [],
 };
-globalThis.document = { documentElement: { dataset: {} }, querySelectorAll: () => [stage] };
-const saved = new Map();
+globalThis.window = { addEventListener() {} };
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) },
 });
 await import('../src/scripts/desktop-ui.ts');
-assert.equal(theme.attributes.get('aria-pressed'), 'false');
-assert.equal(theme.attributes.has('disabled'), false);
-assert.equal(label.textContent, 'Switch to Night');
-click();
-assert.equal(theme.attributes.get('aria-pressed'), 'true');
 assert.equal(stage.dataset.style, 'night');
-assert.equal(document.documentElement.dataset.theme, 'dark');
-assert.equal(main.night, true);
-assert.equal(saved.get('carrot-desktop-ui'), 'night');
-assert.equal(label.textContent, 'Switch to Day');
+assert.equal(button.attributes.get('aria-pressed'), 'true');
+assert.equal(root.dataset.theme, 'dark');
 click();
-assert.equal(theme.attributes.get('aria-pressed'), 'false');
+assert.equal(root.dataset.theme, 'light');
 assert.equal(stage.dataset.style, 'day');
-assert.equal(document.documentElement.dataset.theme, 'light');
-assert.equal(main.night, false);
-console.log(`Radish: ${captures.length} real PNG screenshots and day/night control verified`);
+assert.equal(saved.get('carrot-theme'), 'light');
+assert.equal(button.attributes.get('aria-pressed'), 'false');
+click();
+assert.equal(root.dataset.theme, 'dark');
+assert.equal(stage.dataset.style, 'night');
+assert.equal(saved.get('carrot-theme'), 'dark');
+assert.equal(button.attributes.get('aria-pressed'), 'true');
+console.log(`Radish: ${captures.length} real PNG screenshots, 3 routes, and shared day/night control verified`);

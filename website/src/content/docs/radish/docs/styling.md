@@ -6,8 +6,22 @@ description: Use semantic theme tokens, make a reusable control style, and inspe
 Give a window a palette, then use a local style only where a control needs to
 be different. A theme uses semantic tokens such as `surface`, `text`, and
 `accent`. Most controls should inherit those tokens instead of choosing a
-new set of colors. Sizes and radii are logical pixels; colors are straight
-alpha in `0xRRGGBBAA` order.
+new set of colors.
+
+| Need | Start with | Section |
+| --- | --- | --- |
+| Change one control's colors or shape | `.styled(Style.new()...)` | [Customize one control](#customize-one-control) |
+| Add a hint or short description | `.tooltip(...)` | [Add a hint](#add-a-hint) |
+| Animate a property change | `.transition(Motion...)` | [Animate a change in the model](#animate-a-change-in-the-model) |
+| Tune a theme while running | `ThemeFile` | [Reload a development theme](#reload-a-development-theme) |
+| Find which widget painted or redrew | Inspector | [Inspect layout and rendering](#inspect-layout-and-rendering) |
+| Put controls over a canvas or map | `.pointer_children_only()` | [Put controls over a clickable surface](#put-controls-over-a-clickable-surface) |
+| Show status with Undo | `NoticeQueue` | [Show a notice with Undo](#show-a-notice-with-undo) |
+| Menus and searchable commands | `context_menu`, `CommandPalette` | [Open a menu at the pointer](#open-a-menu-at-the-pointer) |
+| A panel anchored to a widget | `Popover` | [Anchor a filter panel to a button](#anchor-a-filter-panel-to-a-button) |
+
+Sizes and radii are logical pixels; colors are straight alpha in `0xRRGGBBAA`
+order.
 
 ## Customize one control
 
@@ -32,8 +46,10 @@ fn save_button(): Element<i32> {
 
 Check the resting, hovered, pressed, disabled and keyboard-focused states.
 In particular, changing the fill or foreground can reduce contrast, even when
-the theme's original palette had sufficient contrast. Keep a distinct focus
-indicator and don't use color as the only signal for a selected value.
+the theme's original palette had sufficient contrast.
+
+> **Keep state readable without color.** Keep a distinct focus indicator and
+> don't use color as the only signal for a selected value.
 
 ### Keep a label on one line
 
@@ -87,9 +103,11 @@ hint from behind an open dialog. For interactive help, use an
 The desktop runner follows system appearance by default. To preview
 high-contrast or reduced-motion behavior in a test, construct the preference
 explicitly with `Theme.preferences(dark, high_contrast, reduced_motion)`.
-Calling `runner.set_theme(theme)` pins an application theme. If you derive a
-custom palette, preserve the user's high-contrast and reduced-motion choices
-instead of substituting a fixed set of accessibility flags.
+Calling `runner.set_theme(theme)` pins an application theme.
+
+If you derive a custom palette, preserve the user's high-contrast and
+reduced-motion choices instead of substituting a fixed set of accessibility
+flags.
 
 ## Animate a change in the model
 
@@ -122,8 +140,18 @@ driver's clock in milliseconds.
 [Run an app](../desktop/) in development, then poll a chosen local file from a
 development timer, not from paint. `ThemeFile.new(path, base)` does no I/O.
 When `reload()` returns `Ok(true)`, pass its `current` theme to
-`runner.set_theme`. Invalid edits leave the last valid theme in place. Theme
-TOML accepts at most 64 KiB, and unknown tokens are errors.
+`runner.set_theme`. Invalid edits leave the last valid theme in place.
+Theme TOML accepts at most 64 KiB, and unknown tokens are errors.
+
+```carrot fragment
+let mut theme = ThemeFile.new(path, runner.renderer.theme)
+// Poll from a development timer, never from paint.
+match theme.reload() {
+    Result.Ok(true) => runner.set_theme(theme.current),
+    Result.Ok(false) => {}
+    Result.Err(error) => println("Keeping previous theme: {}", error),
+}
+```
 
 ```toml
 background = 0xfff7f8ff
@@ -223,7 +251,9 @@ The card describes the **previous** frame, including the inspector's own
 drawing. On the desktop, frame time is UI-thread work, not time measured at
 the monitor. Rebuilds count view updates, not pointer moves used to inspect
 the view. A headless capture reports draw commands in place of desktop
-timing. Green outlines show the individual regions actually repainted by the
+timing.
+
+Green outlines show the individual regions actually repainted by the
 software or GPU renderer. The pixel count excludes gaps between regions.
 For a test, read `renderer.inspector_regions()` after drawing to get the
 same rectangles in logical pixels. No regions are collected when the
@@ -305,19 +335,17 @@ fn notice_panel(queue: &NoticeQueue<i32>, theme: Theme): Element<NoticeEvent> {
 ```
 
 Notices without a lifetime remain visible until dismissed, replaced or
-evicted on overflow. When using
-`.expire_after(ms)`, call `protect_view(&tree, "notices")` after focus or
-pointer changes, including wheel scrolling. This pauses the notice under
-the pointer even if the user scrolls without moving the mouse. Schedule the next
-`expire(now_ms)` for `next_deadline()`; no polling is necessary when that
-returns `None`.
+evicted on overflow. When using `.expire_after(ms)`, call
+`protect_view(&tree, "notices")` after focus or pointer changes, including
+wheel scrolling. This pauses the notice under the pointer even if the user
+scrolls without moving the mouse. Schedule the next `expire(now_ms)` for
+`next_deadline()`; no polling is necessary when that returns `None`.
 
 Run `carrot run packages/radish/examples/undo_notice.ct` for a native demo.
 It gives Undo no deadline, so a user can reach it at their own pace. To
 regenerate the [gallery screenshot](../../#dui-screens-title), add
 `-- website/public/radish/undo-notice.png` to the command from the repository
 root. It captures the same model after the headless driver removes a row.
-
 
 ## Open a menu at the pointer
 
@@ -366,10 +394,12 @@ or only whitespace. The same result row is labeled **Recent** and keeps its
 keyboard behavior. Typed searches, native menus and shortcuts keep their
 original order. Pass an empty slice to clear the list.
 
-Record IDs on **success**, not when somebody presses Enter or starts a
-request. For async actions, update the list from the completion message.
-The framework does not write a history file. In the
-[Market directory screenshot](../../#capture-find-commands), Open map
+> **Record success, not activity.** Record IDs on **success**, not when
+> somebody presses Enter or starts a request. For async actions, update the
+> list from the completion message. The framework does not write a history
+> file.
+
+In the [Market directory screenshot](../../#capture-find-commands), Open map
 and Show hours appear above the other results for an empty query. The palette has focus,
 so the visible tree cannot receive keyboard input until the palette closes.
 

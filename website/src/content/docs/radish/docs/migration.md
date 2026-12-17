@@ -6,6 +6,20 @@ description: Translate state, views, events, and effects from Elm, web-based des
 Port the model and one user flow first. Radish's package name is `radish`.
 The [counter](../) gives you a small view to rebuild before you bring over a window.
 
+A good migration keeps the same shape as Radish's loop:
+
+1. Move durable state into an app model struct.
+2. Describe the screen as an owned `Element<Msg>`.
+3. Replace callbacks with typed messages and update cases.
+4. Move slow work into effects and deliver the result as another message.
+5. Add a headless test before porting the next screen.
+
+> **Port behavior, not widget internals.** Rebuild the screen description from
+> the model and let Radish reconcile it. Don't keep mutable native widgets as
+> application state.
+
+## Map concepts from your toolkit
+
 | Coming from | Start with this mapping | Watch for this difference |
 | --- | --- | --- |
 | Elm | Model → an app struct; Msg → an enum; view → an owned `Element<Msg>`; update → an `&mut self` method. | Rather than return a new model, update mutates the owned Carrot model. For commands, implement `update_effect` and return an `Effect<Msg>`. Wrap child views and their work separately. |
@@ -74,11 +88,12 @@ makes a running search obsolete, return `cancel_task` before `debounce` so
 the old result can't land during the delay. Cancelling delivery cannot undo
 a write to a server. Use idempotency or version checks for writes.
 
-Timer delivery runs on the logical clock; even a zero-delay timer waits for
-another turn. The frame pump polls ready sources with a bounded budget, then
-rebuilds the view if needed. Advance the test clock to control timers. Real
-workers remain asynchronous, so wait for the reply with a bounded deadline
-or inject a controllable `Source` through `Effect.request`.
+> **Time is controllable in tests.** Timer delivery runs on the logical clock;
+> even a zero-delay timer waits for another turn. The frame pump polls ready
+> sources with a bounded budget, then rebuilds the view if needed. Advance the
+> test clock to control timers. Real workers remain asynchronous, so wait for
+> the reply with a bounded deadline or inject a controllable `Source` through
+> `Effect.request`.
 
 ## Port a web-based desktop app
 
@@ -114,13 +129,14 @@ not mean the underlying worker stopped.
 
 An [iced subscription](https://docs.iced.rs/iced/struct.Subscription.html)
 is active while the application keeps requesting it. Radish effects express
-the start and stop operations instead. For a periodic refresh, return
-`Effect.every("refresh", 5000, Msg.Tick)` when the model enables it, and
-`Effect.cancel_timer("refresh")` when it disables it. Don't return the
-same timer after each tick: replacing the key starts its timing over.
-`Effect.request` accepts one reply, so don't use it as a drop-in stream.
-For a continuing channel, a custom host can use `Program.subscribe` and
-own that subscription's lifetime.
+the start and stop operations instead.
+
+| iced pattern | Radish equivalent |
+| --- | --- |
+| One-shot task | `Effect.perform` returning a typed reply message. |
+| Latest-wins reload | `Effect.latest` with a stable key. |
+| Periodic subscription | `Effect.every("refresh", 5000, Msg.Tick)` while enabled; `Effect.cancel_timer("refresh")` when disabled. Don't return the same timer after each tick: replacing the key starts its timing over. |
+| Continuing stream | A custom host uses `Program.subscribe` and owns that subscription's lifetime. `Effect.request` accepts one reply, so it isn't a stream. |
 
 Try the multi-window example if you need the same timer key in two
 independent panes, or the [Market search example](../#return-work-from-an-update)
@@ -159,6 +175,7 @@ component validated on Enter or blur.
 4. Check font fallback, keyboard shortcuts, IME, accessibility, and window
    behavior separately on the platforms you ship.
 
-Radish is a new library, not a component-for-component compatibility layer.
-If a native service or widget has no tested equivalent, isolate it behind an
-application interface so the rest of the migration can keep moving.
+> **No compatibility layer.** Radish is a new library, not a
+> component-for-component wrapper. If a native service or widget has no tested
+> equivalent, isolate it behind an application interface so the rest of the
+> migration can keep moving.

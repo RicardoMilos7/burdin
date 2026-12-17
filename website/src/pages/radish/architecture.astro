@@ -1,0 +1,199 @@
+---
+import RadishLayout from '../../components/RadishLayout.astro';
+import Code from '../../components/Code.astro';
+const base = import.meta.env.BASE_URL;
+const title = 'Architecture';
+const description = 'How Radish turns Carrot values into a retained layout tree and deterministic pixels.';
+const radish = (path = '') => base + 'radish/' + path;
+const flow = [
+    {
+        step: '01',
+        title: 'Model',
+        copy: 'Ordinary Carrot values hold the application state. Native windows, GPU handles, and focus belong to the runtime.',
+    },
+    {
+        step: '02',
+        title: 'View',
+        copy: 'A pure function describes the interface as an owned Element tree. Reused views compose with Element.map and stable keys.',
+    },
+    {
+        step: '03',
+        title: 'Message',
+        copy: 'Buttons, inputs, and custom widgets emit typed messages. A message is a request to change the model, not a mutation.',
+    },
+    {
+        step: '04',
+        title: 'Update',
+        copy: 'The model changes, the view is rebuilt, and keys preserve identity, focus, scroll position, and local state.',
+    },
+];
+const layers = [
+    {
+        label: 'Composition',
+        title: 'Views are owned values',
+        copy: 'An Element describes layout, style, accessibility, and messages. Child views map their messages into the parent’s vocabulary without hidden mutable widget state.',
+    },
+    {
+        label: 'Retention',
+        title: 'Keys preserve identity',
+        copy: 'Tree.rebuild compares the new description with the retained tree. Stable keys keep focus and selection on the same control; damage tracking avoids repainting unchanged tiles.',
+    },
+    {
+        label: 'Rendering',
+        title: 'One tree, several paths',
+        copy: 'Layout feeds the GPU provider, the deterministic software renderer, or the headless test renderer. Canvas, picture, and custom widgets draw in local coordinates.',
+    },
+    {
+        label: 'Verification',
+        title: 'Tests drive the real app',
+        copy: 'Driver sends pointer and keyboard input to a live model, finds controls by role, inspects accessibility and layout, and compares rendered pixels.',
+    },
+];
+const backends = [
+    {
+        mode: 'RenderMode.Auto',
+        tag: 'Default',
+        copy: 'Tries the GPU provider and falls back to software when it cannot initialize. It can retry the GPU on a future frame.',
+    },
+    {
+        mode: 'RenderMode.Gpu',
+        tag: 'Strict',
+        copy: 'Requires a GPU provider. A missing provider or failed initialization is reported rather than silently falling back.',
+    },
+    {
+        mode: 'RenderMode.Software',
+        tag: 'Deterministic',
+        copy: 'Draws without loading a GPU provider. Ideal for reproducible captures and for isolating a rendering difference.',
+    },
+];
+const counterSource = `use radish.{Element, Tree, button, column, row, text}
+
+enum Msg : Clone { Decrement, Increment }
+
+fn view(count: i64): Element<Msg> {
+    column([
+        text<Msg>("Count: {count}").key("count"),
+        row([
+            button("-").on_press(Msg.Decrement).key("down"),
+            button("+").on_press(Msg.Increment).key("up"),
+        ]).spacing(8.0),
+    ]).padding(16.0)
+}
+
+fn main() {
+    let mut scene = Tree<Msg>.new(320.0, 180.0)
+    scene.rebuild(view(0))
+    scene.layout()
+    assert(scene.find_key("up").is_some())
+}`;
+---
+
+<RadishLayout {title} {description} page="architecture">
+    <div class="arch-page" data-pagefind-body>
+        <header class="radish-page-head" aria-labelledby="arch-title">
+            <p class="dui-eyebrow"><span aria-hidden="true"></span> UNDER THE HOOD</p>
+            <div class="radish-page-head-grid">
+                <h1 id="arch-title">{title}<span>.</span></h1>
+                <p class="radish-page-lede">Radish keeps the data flow one-way and the rendering path replaceable. Here is what happens between a click and the next frame.</p>
+            </div>
+            <dl class="radish-page-stats" aria-label="Architecture highlights">
+                <div><dt>Loop</dt><dd>One-way data flow</dd></div>
+                <div><dt>Identity</dt><dd>Stable-key reconciliation</dd></div>
+                <div><dt>Output</dt><dd>Deterministic software capture</dd></div>
+            </dl>
+        </header>
+
+        <section class="arch-section" aria-labelledby="arch-flow-title">
+            <header class="dui-section-head">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> 01 / THE LOOP</p>
+                <div class="dui-section-heading">
+                    <h2 id="arch-flow-title">A frame is a conversation.</h2>
+                    <p>Each message returns to update, the model changes, and the next view is rebuilt from scratch as a value.</p>
+                </div>
+            </header>
+            <ol class="arch-flow">
+                {flow.map((item) => (
+                    <li>
+                        <span class="arch-step">{item.step}</span>
+                        <h3>{item.title}</h3>
+                        <p>{item.copy}</p>
+                    </li>
+                ))}
+            </ol>
+            <p class="arch-flow-note">View code never mutates the model. Update is the single place where state moves forward.</p>
+        </section>
+
+        <section class="arch-section" aria-labelledby="arch-layers-title">
+            <header class="dui-section-head">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> 02 / THE STACK</p>
+                <div class="dui-section-heading">
+                    <h2 id="arch-layers-title">Separate jobs,<br />separate checks.</h2>
+                    <p>Each layer has a clear boundary, so a headless software test can exercise the same model and layout as a native window.</p>
+                </div>
+            </header>
+            <div class="arch-grid">
+                {layers.map((layer) => (
+                    <article class="arch-card">
+                        <p class="arch-card-label">{layer.label}</p>
+                        <h3>{layer.title}</h3>
+                        <p>{layer.copy}</p>
+                    </article>
+                ))}
+            </div>
+        </section>
+
+        <section class="arch-section arch-split" aria-labelledby="arch-code-title">
+            <div class="arch-split-copy">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> 03 / THE CODE</p>
+                <h2 id="arch-code-title">A view is a value.</h2>
+                <p>The counter below owns its strings and messages in ordinary Carrot data. Stable keys mark the controls that tests and the retained tree need to find.</p>
+                <ul class="arch-checklist">
+                    <li>No hidden mutable widget state.</li>
+                    <li>Typed messages flow back to one update.</li>
+                    <li>Headless tests rebuild and lay out the same tree.</li>
+                </ul>
+                <a class="dui-text-link" href={radish('docs/')}>Build your first view <span aria-hidden="true">↗</span></a>
+            </div>
+            <div class="arch-code">
+                <Code code={counterSource} title="counter.ct" lang="carrot" />
+            </div>
+        </section>
+
+        <section class="arch-section" aria-labelledby="arch-backends-title">
+            <header class="dui-section-head">
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> 04 / THE BACKENDS</p>
+                <div class="dui-section-heading">
+                    <h2 id="arch-backends-title">Pick the path<br />that fits the job.</h2>
+                    <p>Desktop windows need SDL 3.2 or newer. Headless tests need neither SDL nor a GPU provider.</p>
+                </div>
+            </header>
+            <div class="arch-backend-grid">
+                {backends.map((backend) => (
+                    <article class="arch-backend">
+                        <div class="arch-backend-head">
+                            <code>{backend.mode}</code>
+                            <span>{backend.tag}</span>
+                        </div>
+                        <p>{backend.copy}</p>
+                    </article>
+                ))}
+            </div>
+            <p class="arch-backend-note">
+                A software Vulkan adapter verifies API and shader correctness in CI, but it is not a measurement of physical GPU performance.
+                <a href={radish('docs/desktop/')}>Read the desktop guide <span aria-hidden="true">↗</span></a>
+            </p>
+        </section>
+
+        <section class="dui-cta" aria-labelledby="arch-cta-title">
+            <div>
+                <p class="dui-eyebrow"><span aria-hidden="true"></span> SEE IT RUN</p>
+                <h2 id="arch-cta-title">See the model become pixels.</h2>
+                <p>Browse captures from real Carrot programs, then open the guide that produces each one.</p>
+            </div>
+            <div class="dui-cta-actions">
+                <a class="dui-primary" href={radish('examples/')}>Browse examples <span aria-hidden="true">↗</span></a>
+                <a class="dui-secondary" href={radish('docs/')}>Read the guide</a>
+            </div>
+        </section>
+    </div>
+</RadishLayout>

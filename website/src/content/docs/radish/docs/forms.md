@@ -5,8 +5,16 @@ description: Keep text drafts separate from committed numbers and civil dates, w
 
 A form typically has two versions of a value: what the person is typing and
 what the rest of the app can use. An empty draft or the first digit in a date
-isn't necessarily an error. Radish's numeric and date controls keep that
-draft local and report a typed change when it is accepted.
+isn't necessarily an error. Radish's numeric and date controls keep that draft
+local and report a typed change only when it is accepted.
+
+| Task | Start with | Remember |
+| --- | --- | --- |
+| Explain a validation error | `.validation_error(detail)` and a live status | Keep the draft; never change focus or caret. |
+| Accept a whole number | `SpinBox` | Numeric edits commit on Enter or blur; Escape reverts. |
+| Choose a civil date | `DatePicker` or `calendar` | Values are `datetime.Date`, not an instant. |
+| Reveal optional settings | `disclosure` | A closed section is not built or focusable. |
+| Switch between documents | `keyed_tabs` | IDs stay stable when titles or order change. |
 
 ## Explain a validation error on the field
 
@@ -82,9 +90,11 @@ The field keeps its accessible name and value. Its description includes the
 error first and the regular hint second, so the explanation stays with the
 field when users return to it. Only the separate status is marked live in
 this example. Radish's headless snapshot does not repeat an unchanged live
-message. Never include a password or other private field contents in a
-message. Use a short explanation: the field description takes no more than
-512 UTF-8 bytes of error text and stops before an embedded NUL.
+message.
+
+> **Keep errors short and safe.** Never include a password or other private
+> field contents in a message. The field description takes no more than 512
+> UTF-8 bytes of error text and stops before an embedded NUL.
 
 The native bridge passes the field description and live text to the available
 accessibility adapter. It does not set a separate platform invalid property.
@@ -96,8 +106,6 @@ Give a spin box an accessible label, inclusive bounds and an optional
 step. Numeric edits commit on Enter or blur. Escape reverts an uncommitted
 draft when the containing surface doesn't consume it first. A blank,
 out-of-range or invalid value can't replace the model's committed quantity.
-These controls accept typed integers; use integer cents for fractional
-currency rather than parsing locale-dependent decimals.
 
 ```carrot
 use radish.{SpinBox, SpinEvent}
@@ -112,15 +120,19 @@ fn main() {
 
 Render it with `crates.view(width, map)`. Wrap its `SpinEvent` in an app
 message, feed it back to `update`, and persist only the returned value.
-Keyboard and accessibility adjustments use the same range validation as a
-typed edit. The step describes how much to add or subtract, not a restriction
-that accepted values be multiples of that step.
+
+- The step describes how much to add or subtract, not a restriction that
+  accepted values be multiples of that step.
+- Keyboard and accessibility adjustments use the same range validation as a
+  typed edit.
+- These controls accept typed integers; use integer cents for fractional
+  currency rather than parsing locale-dependent decimals.
 
 ## Choose a delivery date
 
-A date picker operates on `datetime.Date`, not an instant or a time zone. Pass
-today's local date from your app. Give the picker the selectable bounds and
-its optional committed value. Navigating through months only moves the
+A date picker operates on `datetime.Date`, not an instant or a time zone.
+Pass today's local date from your app. Give the picker the selectable bounds
+and its optional committed value. Navigating through months only moves the
 calendar cursor. Clear commits `None`; closing by Escape restores the
 committed value and does not emit a change.
 
@@ -140,16 +152,33 @@ fn main() {
 
 Use `picker.field(label, map)` in the form and add `picker.popup(label, map)`
 as the last child of a window-sized stack when it returns `Some`. The overlay
-can then use available window space rather than the field's narrow rectangle.
-The field accepts `YYYY-MM-DD`; Arrow keys move by a day or week, Page Up
-and Page Down move between months, and Enter accepts the focused day.
-Use `calendar(map, Option.None)` for an inline calendar, or pass an explicit
-array of seven labels in `Option.Some` to override its weekdays. To translate
-the whole control, customize `CalendarLabels.english()` and call
-`picker.set_labels(labels)`; the draft, cursor, and selection stay intact.
-Calendar label arrays always use Monday-first order. Set `first_weekday` for
-the locale's first day and `right_to_left` independently for mirrored layout
-and keyboard navigation.
+can then use available window space rather than the field's narrow rectangle:
+
+```carrot fragment
+fn view(&self): Element<DateEvent> {
+    let mut layers = List<Element<DateEvent>>.new()
+    layers.push(column([
+        self.picker.field("Delivery date", |event| event),
+    ]))
+    if let Option.Some(popup) = self.picker.popup("Choose a delivery date", |event| event) {
+        layers.push(popup)
+    }
+    Element<DateEvent>.group(Kind.Stack, layers).align_children(Align.Center)
+}
+```
+
+- **Typed input:** the field accepts `YYYY-MM-DD`; Arrow keys move by a day
+  or week, Page Up and Page Down move between months, and Enter accepts the
+  focused day.
+- **Inline calendar:** use `calendar(map, Option.None)` for an inline
+  calendar, or pass an explicit array of seven labels in `Option.Some` to
+  override its weekdays.
+- **Localization:** to translate the whole control, customize
+  `CalendarLabels.english()` and call `picker.set_labels(labels)`; the draft,
+  cursor, and selection stay intact.
+- **Layout direction:** calendar label arrays always use Monday-first order.
+  Set `first_weekday` for the locale's first day and `right_to_left`
+  independently for mirrored layout and keyboard navigation.
 
 From the repository root, run the sample as a native app:
 
@@ -189,19 +218,12 @@ fn main() {
 }
 ```
 
-Handle each toggle in your update function. To make an accordion, store one
-active section instead of a separate boolean per section. Keep keys stable
-across updates. Enter, Space and clicking the header send the same message.
-Assistive technologies can read the expanded state and request a change.
+Handle each toggle in your update function. Enter, Space and clicking the
+header send the same message. Assistive technologies can read the expanded
+state and request a change.
 
-## Test the behavior that matters
-
-With a [headless driver](../testing/#drive-a-real-radish-model), submit an invalid
-draft, then assert the old value and an accessible validation message.
-For a calendar, navigate, dismiss, and verify that no update ran. Reopen,
-accept a date with the keyboard, and assert exactly one committed value.
-Size the view like a real form rather than assuming every label fits a
-wide desktop window.
+To make an accordion, store one active section instead of a separate boolean
+per section. Keep keys stable across updates.
 
 ## Open documents with the same title
 
@@ -268,7 +290,24 @@ Titles are also the tabs' accessible names. Give documents distinct names
 when it makes them easier to tell apart, but keep the IDs independent of
 those names. The same header keeps its focus when its title changes or it
 moves. Arrow keys move between headers; Space or Enter selects a page.
+
 A different page gets its own mounted editor and undo history even if
 both views use the local key `"editor"`. Keep drafts you need to restore
 in the model, and explicitly cancel any work that should stop when a
 page closes. For fixed, inexpensive bodies, `tab` and `tabs` still work.
+
+## Test the behavior that matters
+
+With a [headless driver](../testing/#drive-a-real-radish-model), submit an invalid
+draft, then assert the old value and an accessible validation message.
+For a calendar, navigate, dismiss, and verify that no update ran. Reopen,
+accept a date with the keyboard, and assert exactly one committed value.
+Size the view like a real form rather than assuming every label fits a
+wide desktop window.
+
+| Scenario | What to assert |
+| --- | --- |
+| Invalid submit | Saved value unchanged; field description and live status explain why. |
+| Calendar dismiss | No committed change; reopening restores the selection. |
+| Disclosure toggle | Body missing from tree and focus order while closed. |
+| Document switch | Only the selected body builds; focus stays on its header. |

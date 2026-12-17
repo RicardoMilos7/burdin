@@ -5,9 +5,16 @@ description: Set up native windowing, choose a renderer, and verify Radish on th
 
 The Radish package separates the model and layout from the native window.
 `radish.run` opens a window and drives a `Program`; the same view can run
-headlessly without SDL3 or a GPU provider. Desktop use needs a compatible SDL3
-runtime. A test that passes headlessly doesn't establish that system clipboard,
-IME, native menus, or a screen reader works on your desktop.
+headlessly without SDL3 or a GPU provider.
+
+This guide covers the desktop side: choosing a renderer, installing or bundling
+SDL3, setting up a GPU provider, diagnosing launch failures, handling native
+file and drag-and-drop flows, and staging an app for distribution. Desktop use
+needs a compatible SDL3 runtime.
+
+> **Headless passes are not desktop sign-off.** A test that passes headlessly
+> doesn't establish that system clipboard, IME, native menus, or a screen reader
+> works on your desktop. Verify those on the platforms and scales you ship.
 
 ## Choose a backend
 
@@ -78,9 +85,11 @@ $env:CARROT_WGPU_LIBRARY = python packages/gpu/tools/provider.py target/wgpu
 carrot run website/native-examples/radish-counter.ct
 ```
 
-See the [GPU API guide](../../../guide/gpu/) for buffer, pipeline and adapter details. Set `CARROT_WGPU_LIBRARY` to an absolute provider path. Radish's graphics layer
-can select Vulkan, Metal, Direct3D 12, or an available GL provider. Which one
-can present depends on the OS, driver, native surface, and adapter.
+Set `CARROT_WGPU_LIBRARY` to an absolute provider path. See the
+[GPU API guide](../../../guide/gpu/) for buffer, pipeline and adapter details.
+Radish's graphics layer can select Vulkan, Metal, Direct3D 12, or an available
+GL provider. Which one can present depends on the OS, driver, native surface,
+and adapter.
 
 ## Diagnose a desktop launch
 
@@ -95,13 +104,20 @@ carrot run packages/radish/examples/doctor.ct -- --window auto
 carrot run packages/radish/examples/doctor.ct -- --window gpu
 ```
 
-`--gpu` checks offscreen rendering and readback. Only `--window` opens a
-window and reports its presentation path. The doctor identifies the
-adapter when either check uses one. `auto` may fall back; `gpu` fails
-if it cannot use the GPU path. Choose
-`--window software` to check SDL without probing the GPU. None of these
-checks downloads a provider. An adapter report alone is not proof of
-hardware acceleration or that a frame reached a real display.
+| Option | What it checks |
+| --- | --- |
+| *(none)* | Renders a label in memory; no SDL or GPU provider needed. |
+| `--gpu` | Offscreen rendering and readback. |
+| `--window auto` | Opens a window and reports its presentation path, falling back if needed. |
+| `--window gpu` | Opens a window and fails if it cannot use the GPU path. |
+| `--window software` | Checks SDL without probing the GPU. |
+
+Only `--window` opens a window and reports its presentation path. The doctor
+identifies the adapter when either check uses one. None of these checks
+downloads a provider.
+
+> **An adapter report is not proof.** It does not establish hardware
+> acceleration or that a frame reached a real display.
 
 ## Report platform behavior accurately
 
@@ -122,6 +138,7 @@ off screen even though the field still has focus.
 `Runner` and attached `WindowSet` panes skip clipboard reads during IME
 composition and for read-only, disabled or covered controls. If the clipboard
 is unavailable, Radish skips that paste and keeps the window responsive.
+
 In a headless test, set `tree.clipboard` to a synthetic value before
 dispatching the shortcut. This checks editing without reading the system
 clipboard.
@@ -189,10 +206,11 @@ fn pick_workspace(host: &Desktop, request: u32, previous: str): Result<(), Windo
 Call from the desktop loop. The folder picker returns one path via
 `DesktopAction.File(request, answer)`, with the same `Selected`, `Cancelled`
 and `Failed` results as the file picker. Give folder and file requests
-different IDs if they can overlap in the same window. If a request returns
-`WindowError.UnsupportedPlatform`, the SDL library lacks the folder picker
-entry point and no answer will arrive. If the native picker reports an
-error after the request starts, handle `DialogResult.Failed` instead.
+different IDs if they can overlap in the same window.
+
+If a request returns `WindowError.UnsupportedPlatform`, the SDL library lacks
+the folder picker entry point and no answer will arrive. If the native picker
+reports an error after the request starts, handle `DialogResult.Failed` instead.
 Your app must still check the selected directory before opening a workspace
 or writing exports.
 
@@ -243,13 +261,6 @@ change pointer focus, select files, expose their names, or negotiate the
 native cursor. A text drag may produce exactly the same preview as a file
 drag.
 
-Use SDL's default compositor scale policy on Wayland for drag hit testing.
-With the nondefault `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1`, SDL 3.2.28
-scales ordinary pointer and drag positions differently. On a fractionally
-scaled display, the preview can be offset from the pointer. Leave the
-setting unset or set it to `0` when testing the cue. The injected DPI
-test checks Radish's coordinate conversion, not a real compositor.
-
 ```carrot
 use radish.DropPreview
 
@@ -271,7 +282,9 @@ cancellation. Radish also clears it when SDL reports a new drag beginning,
 or when the window is hidden, minimized or torn down. Some backends can
 reject a drag without reporting an end. In that case, the cue can remain
 until a later drag event that ends or resets it, or a window lifecycle
-change. The existing `DesktopAction.Files` message still carries the whole
+change.
+
+The existing `DesktopAction.Files` message still carries the whole
 batch after the drop. Keep validating that batch in the app and retain an
 ordinary Open button. If SDL only reports completed drops, such as
 Windows' legacy `WM_DROPFILES` fallback, the app still imports files but
@@ -282,6 +295,13 @@ external drag over the window. The banner reacts when the provider
 reports positions. The path list does not change until a file batch
 arrives. The dummy native fixture injects SDL events; use a real file
 manager to verify the behavior on each desktop.
+
+> **Wayland tip.** Use SDL's default compositor scale policy for drag hit
+> testing. With the nondefault `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1`,
+> SDL 3.2.28 scales ordinary pointer and drag positions differently. On a
+> fractionally scaled display, the preview can be offset from the pointer.
+> Leave the setting unset or set it to `0` when testing the cue. The injected
+> DPI test checks Radish's coordinate conversion, not a real compositor.
 
 ## Stage an app with its assets
 
@@ -339,22 +359,11 @@ SHA-256 separately and add `--sha256 DIGEST` to the verification command
 there, replacing `DIGEST` with that value. Otherwise a changed file and
 a rewritten manifest can agree. Verify before signing, not after.
 
-- **Other targets:** choose `linux`, `windows` or `macos` followed by
-  `-x86_64` or `-aarch64`. Supply matching native files. Use `run.cmd` on
-  Windows or `Greeting.app/Contents/MacOS/run` on macOS. This tool stages
-  thin binaries, not universal macOS builds.
-- **Extra runtimes:** add `wgpu` (version `29.0.1.1`) or `accesskit`
-  (version `0.24.0`) under `providers`, each with its own `file`, `version`
-  and `license`. For other shared dependencies use a top-level
-  `libraries` object keyed by loader filename with the same three fields.
-  Omitted providers may still be available through system lookup.
-- **Before shipping:** inspect `bundle.json` for files, SHA-256 digests
-  and declared versions. Include any extra licenses through `notices`,
-  a destination-to-source map like `assets`. Test each target with a clean
-  environment. Staging checks binary headers, not provider authenticity,
-  ABI compatibility or transitive dependencies. The result is unsigned;
-  installers, signing and store submission are separate steps.
-
+| Detail | What to know |
+| --- | --- |
+| **Other targets** | Choose `linux`, `windows` or `macos` followed by `-x86_64` or `-aarch64`. Supply matching native files. Use `run.cmd` on Windows or `Greeting.app/Contents/MacOS/run` on macOS. This tool stages thin binaries, not universal macOS builds. |
+| **Extra runtimes** | Add `wgpu` (version `29.0.1.1`) or `accesskit` (version `0.24.0`) under `providers`, each with its own `file`, `version` and `license`. For other shared dependencies use a top-level `libraries` object keyed by loader filename with the same three fields. Omitted providers may still be available through system lookup. |
+| **Before shipping** | Inspect `bundle.json` for files, SHA-256 digests and declared versions. Include any extra licenses through `notices`, a destination-to-source map like `assets`. Test each target with a clean environment. Staging checks binary headers, not provider authenticity, ABI compatibility or transitive dependencies. The result is unsigned; installers, signing and store submission are separate steps. |
 
 ## Keep unsaved work on close
 
@@ -426,11 +435,11 @@ and then call `persist`. Handle any error before reporting that saving
 finished. Use one save at a time: canceling delivery of a reply does not
 interrupt a worker already writing.
 
-A supported same-directory replacement leaves readers with the old or
-the complete new file. Syncing the file does not promise that the new
-directory entry survives sudden power loss. This example enables
-replacement on Linux and macOS. On Windows it reports the operation as
-unsupported and leaves the previous file alone; the path helper itself
-supports Windows. Verify the actual replacement behavior on your
-target filesystem before relying on it. Don't store credentials in
-this preferences file.
+> **Replacement differs by platform.** A supported same-directory
+> replacement leaves readers with the old or the complete new file. Syncing
+> the file does not promise that the new directory entry survives sudden
+> power loss. The example enables replacement on Linux and macOS. On Windows
+> it reports the operation as unsupported and leaves the previous file alone;
+> the path helper itself supports Windows. Verify the actual replacement
+> behavior on your target filesystem before relying on it. Don't store
+> credentials in this preferences file.

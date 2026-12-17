@@ -15,6 +15,10 @@ using it as a key can move focus or selection to the wrong item after sorting.
 | `TreeView` | Hierarchies that load on expansion | Root IDs and child-loading results |
 | `ComboBox` | A searchable selection of typed options | The selected key, not the filtered row index |
 
+> **The core rule:** model rows own identity; the control owns only what is
+> visible. Derive positions from model IDs instead of storing indices across
+> sorts, inserts, deletes, or refreshes.
+
 ## Virtualize the view, not the data
 
 Virtualization means the tree contains the rows near the viewport, rather
@@ -37,10 +41,15 @@ fn main() {
 }
 ```
 
+### Load lazy branches as messages
+
 For asynchronous branches, start the fetch when the tree requests an
 expansion. Deliver success or failure as a typed message with the branch ID.
-Avoid doing the fetch in the view: a loading placeholder should not block
-scrolling, and asking for the same branch twice should not start two tasks.
+
+- Avoid doing the fetch in the view: a loading placeholder should not block
+  scrolling.
+- Asking for the same branch twice should not start two tasks.
+- Keep loading and error state in the model, keyed by branch ID.
 
 ## Find a record by name
 
@@ -187,13 +196,17 @@ fn main() {
 }
 ```
 
-Always check `row_by_source_id` before changing membership or resolving a
-marked record for a batch. Sorting and refreshing don't change the ID.
-When deleting a record, remove its mark by source ID. A record inserted
-later under the same key gets a new ID and starts unchecked. If you replace
-the whole table, reset its marks and discard queued messages for the old
-instance. Use domain keys, not table insertion IDs, if you need to save marks
-between sessions.
+Keep marked IDs consistent with the current table:
+
+- Always check `row_by_source_id` before changing membership or resolving a
+  marked record for a batch.
+- Sorting and refreshing don't change the ID.
+- When deleting a record, remove its mark by source ID.
+- A record inserted later under the same key gets a new ID and starts unchecked.
+- If you replace the whole table, reset its marks and discard queued messages
+  for the old instance.
+- Use domain keys, not table insertion IDs, if you need to save marks
+  between sessions.
 
 Membership is borrowed while building the view, not copied. A checkbox
 is present when the center of its row is visible, even if the row is partly
@@ -253,10 +266,12 @@ fn main() {
 
 `row(i)` reads the current display order. `Select` and `Edit` instead take
 the immutable insertion ID from `source_id(key)`. A new row can reuse a
-deleted key but not its ID. Pass events from `table.view` directly to
-`table.update` so queued clicks, navigation and edits keep their original
-targets. A hand-written `Commit` or `Input` is a command for the *current*
-draft, not a delayed edit for a particular record.
+deleted key but not its ID.
+
+> **Pass events straight through.** Pass events from `table.view` directly to
+> `table.update` so queued clicks, navigation and edits keep their original
+> targets. A hand-written `Commit` or `Input` is a command for the *current*
+> draft, not a delayed edit for a particular record.
 
 ## Reorder by key
 
@@ -291,6 +306,8 @@ carrot bench packages/radish data_scroll --release
 carrot bench packages/radish software_300_tiles --release
 ```
 
+### Edit cost for a sorted table
+
 To isolate the cost of editing a sorted table, build the standalone probe
 from the repository root:
 
@@ -312,6 +329,7 @@ measured **0.061 ms** after adding the stable row identities used for safe
 deletion, about 17 ns more per edit. These numbers cover a single
 unchanged-position edit sequence, not overall UI performance.
 
+### Find cost per search turn
 
 The Find probe reports median and p95 time per search turn for an ASCII
 late match and a Unicode no-match in a 100,000-row tree:

@@ -20,10 +20,12 @@ carrot run tests/s3_ui/chart
 carrot run website/native-examples/radish-capture.ct -- website/public/radish
 ```
 
-The counter checks the message and update path, stable identity, and idle
-frames. The task list saves and restores JSON in a temporary directory.
-The file browser loads a temporary directory on a task. The chart checks pixels
-and verifies that a repeated frame does not repaint its quads.
+| Example | What it proves |
+| --- | --- |
+| `counter` | Message and update path, stable identity, and idle frames. |
+| `todo` | Saves and restores JSON in a temporary directory. |
+| `browser` | Loads a temporary directory on a task. |
+| `chart` | Checks pixels and verifies that a repeated frame does not repaint its quads. |
 
 The desktop matrix builds the native examples and runs these five headless
 applications plus a shared-state multi-window test. To run that same check
@@ -37,18 +39,12 @@ deterministic font, not a system font or a browser simulation.
 
 ## Choose assertions by failure mode
 
-- **Behavior:** send pointer and keyboard input to the real application
-  `Program`; assert model state and the resulting tree. Advance the logical
-  clock rather than using sleeps.
-- **Semantics:** verify that controls have stable identity and useful accessible
-  names. A passing headless accessibility-tree test does not replace a
-  screen-reader check on a native desktop.
-- **Visuals:** render with a fixed viewport, scale, and palette. Use
-  `graphics.compare_images` with an explicit channel tolerance. Compare
-  representative pixels when a full image isn't useful.
-- **Baselines:** snapshot text for geometry, accessibility, or other structured
-  information. Review a changed snapshot before accepting it; the test runner
-  offers `--review` and `--bless`.
+| Failure mode | How to test it | Remember |
+| --- | --- | --- |
+| **Behavior** | Send pointer and keyboard input to the real application `Program`; assert model state and the resulting tree. | Advance the logical clock rather than using sleeps. |
+| **Semantics** | Verify that controls have stable identity and useful accessible names. | A passing headless accessibility-tree test does not replace a screen-reader check on a native desktop. |
+| **Visuals** | Render with a fixed viewport, scale, and palette. Use `graphics.compare_images` with an explicit channel tolerance. | Compare representative pixels when a full image isn't useful. |
+| **Baselines** | Snapshot text for geometry, accessibility, or other structured information. | Review a changed snapshot before accepting it; the test runner offers `--review` and `--bless`. |
 
 ## Verify the native path separately
 
@@ -86,6 +82,25 @@ test "the button updates the application and renders" {
     assert(driver.click("press"))?
     assert_eq(driver.program.model.presses, 1)?
     assert(driver.screenshot().is_some())?
+}
+```
+
+### Compare rendered frames with a tolerance
+
+When a screenshot check matters, compare channel differences instead of exact
+bytes so a font or backend rounding difference does not make the test brittle:
+
+```carrot
+use graphics.{Rgba, compare_images}
+use images.Image
+
+fn main() {
+    let actual = Image.filled(4, 4, Rgba.rgb(20, 40, 60)).unwrap()
+    let expected = Image.filled(4, 4, Rgba.rgb(22, 40, 60)).unwrap()
+    let diff = compare_images(&actual, &expected, 2)
+    assert(diff.matches())
+    assert_eq(diff.max_channel_difference, 2)
+    println("mean {}", diff.mean_channel_difference)
 }
 ```
 
@@ -176,3 +191,8 @@ test "edit only the second street" {
 
 A moved child keeps its ID. A removed child doesn't: the old ID returns
 `None` from `find_key_in` and cannot accidentally target a replacement.
+
+> **A quick testing recipe:** give interactive controls explicit keys, assert
+> the model and accessible role after each input, advance the clock instead
+> of sleeping, and add one image check where visual regressions matter. Test
+> native clipboard, IME, and presentation on a real desktop separately.
