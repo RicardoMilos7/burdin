@@ -397,7 +397,9 @@ Read-only and `mut` parameters are not dropped by the callee.
 Test: `m05_ownership/unit/src/drop_params_and_let_underscore`, `m05_ownership/unit/src/drop_conditional_move`.
 
 **DR4 Assignment.** `x = v` evaluates `v`, then drops the old value of `x` if it is initialized, then stores `v`.
-Test: `m05_ownership/unit/src/move_and_reinit`.
+The assignment respects earlier moves of the old value or its fields (DR7). Moving the replacement before
+scope exit does not eliminate the drop flags needed at the assignment.
+Tests: `m05_ownership/unit/src/move_and_reinit`, `m05_ownership/overwrite_drop_flags`.
 
 **DR5 Temporaries.** A temporary is dropped in reverse creation order at the end of the statement that created it, including the
 `let` statement itself. Reading a field of a temporary does not extend its life; moving a field, constant element, or

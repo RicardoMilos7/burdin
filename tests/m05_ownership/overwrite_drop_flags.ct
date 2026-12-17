@@ -1,0 +1,62 @@
+//@ carrot-test passed=3 failed=0
+// A later whole-local move cannot eliminate a flag needed at an earlier overwrite (#1593).
+// Record only integer ids; each test starts with an empty trace.
+static mut DROPS: i32 = 0
+
+struct Noisy {
+    id: i32,
+}
+
+Noisy : Drop {
+    fn drop(&mut self) {
+        unsafe { DROPS = DROPS * 10 + self.id }
+    }
+}
+
+fn take(n: Noisy): bool {
+    n.id > 0
+}
+
+fn moved_then_replaced() {
+    let mut n = Noisy { id: 1 }
+    let _ = take(n)
+    n = Noisy { id: 2 }
+    let _ = take(n)
+}
+
+test "overwriting an already moved value does not drop it a second time" {
+    moved_then_replaced()
+    assert_eq(unsafe { DROPS }, 12)?
+}
+
+fn maybe_replaced(flag: bool) {
+    let mut n = Noisy { id: 1 }
+    let _ = flag && take(n)
+    n = Noisy { id: 2 }
+    let _ = take(n)
+}
+
+test "overwrite drops the original only on the path that still owns it" {
+    maybe_replaced(true)
+    maybe_replaced(false)
+    assert_eq(unsafe { DROPS }, 1212)?
+}
+
+struct Pair {
+    first: Noisy,
+    second: Noisy,
+}
+
+fn take_pair(p: Pair) {}
+
+fn field_then_replaced() {
+    let mut pair = Pair { first: Noisy { id: 1 }, second: Noisy { id: 2 } }
+    let _ = take(pair.first)
+    pair = Pair { first: Noisy { id: 3 }, second: Noisy { id: 4 } }
+    take_pair(pair)
+}
+
+test "overwrite of a partially moved aggregate drops only the remaining fields" {
+    field_then_replaced()
+    assert_eq(unsafe { DROPS }, 1234)?
+}

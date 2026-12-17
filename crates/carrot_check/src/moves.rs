@@ -1,7 +1,7 @@
 //! The move checker: enforces the move rules of `spec/memory-rules.md` (MV) on one function body and records
 //! every place read in a move context, so that the code generator knows which drop flags to keep. It also observes
-//! every point where a scope can end, and marks a whole-local move `always_dead` when every observation saw it moved;
-//! the code generator then omits its flag and its drop (issue #427).
+//! every point where a scope can end. A whole-local move is `always_dead` if every exit saw it moved and no
+//! assignment needs its flags. The code generator then omits its flags and scope drop (issues #427, #1593).
 //!
 //! It also records the whole-local moves it can prove unconditional as debug kill sites (`spec/debug.md`, DBG4),
 //! which the code generator uses to end a local's DWARF location after the moving statement. A kill is sound only
@@ -155,8 +155,8 @@ struct Checker<'a> {
     conditional: usize,
     /// Which locals have been initialized at least once (parameters start declared).
     declared: Vec<bool>,
-    /// For every declared local: whether every observation at a drop site saw it moved. `None` before the first
-    /// observation, `Some(false)` once any exit could drop it while it is initialized.
+    /// For every declared local: whether every exit saw it moved. `None` before the first observation,
+    /// `Some(false)` once any exit could drop it or an earlier assignment needs its flags.
     dead_at_exits: Vec<Option<bool>>,
     /// Every ownership fact of the body, in source order (`spec/check.md`, CK10).
     events: Vec<tir::OwnershipEvent>,
@@ -267,18 +267,19 @@ impl<'a> Checker<'a> {
     }
 
     /// Records that the place `id` + `path` is dropped at `span`, unless it is Copy or already moved out.
-    /// `conditional` is set when the value may have moved on some path, which is what a runtime drop flag
-    /// resolves (DR7).
-    fn drop_place_event(&mut self, id: LocalId, path: &[usize], ty: &Ty, span: Span) {
+    /// Returns whether an overwrite here must consult the drop flags (DR4, DR7). Even a definitely moved
+    /// place needs its flag at an assignment: code generation must skip dropping the old value there.
+    fn drop_place_event(&mut self, id: LocalId, path: &[usize], ty: &Ty, span: Span) -> bool {
         if !self.declared[id.0] || !self.env.defs.needs_drop(ty) {
-            return;
+            return false;
         }
         let state = self.states[id.0].get(path);
         if state == Status::Moved {
-            return;
+            return true;
         }
         let conditional = state == Status::Maybe || self.states[id.0].has_moved_inside(path);
         self.event(span, Some(id), path, tir::OwnershipEventKind::Drop { conditional });
+        conditional
     }
 
     /// Records the drop of a whole local at the end of its scope.
@@ -1126,7 +1127,11 @@ impl<'a> Checker<'a> {
                         self.read_ancestors(root, &path, place.span);
                         // The old value is dropped before the new one is stored (DR4).
                         let ty = place.ty.clone();
-                        self.drop_place_event(root, &path, &ty, place.span);
+                        if self.drop_place_event(root, &path, &ty, place.span) {
+                            // A final move can make the scope drop dead, but must not erase a flag this
+                            // earlier assignment needs, including one for a moved field (#1593).
+                            self.dead_at_exits[root.0] = Some(false);
+                        }
                         self.init_place(root, &path);
                     } else {
                         // Assigning through a runtime index is not tracked; using the place only reads the base.

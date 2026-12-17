@@ -351,3 +351,17 @@ fn two_errors_with_one_code_at_one_span_are_both_reported() {
     assert_eq!(e0141[0].span, e0141[1].span);
     assert_ne!(e0141[0].message, e0141[1].message);
 }
+
+#[test]
+fn a_final_move_keeps_only_the_flags_needed_by_an_earlier_assignment() {
+    let text = "fn take(value: String) {}\nfn gate(a: String, b: String) {\n    let mut x = a\n    take(x)\n    x = b\n    take(x)\n}\nfn main() {}\n";
+    for (source, eliminated) in [(text.to_string(), false), (text.replacen("    take(x)\n", "", 1), true)] {
+        let mut db = standalone(&[("main.ct", &source)]);
+        let analysis = db.analyze().unwrap();
+        assert_eq!(render(&db, &analysis), "");
+        let moves = analysis.ownership_of("main.ct", at(&source, "fn gate", 0)).unwrap().moves;
+        let x = moves.iter().find(|m| m.local == "x").unwrap();
+        assert_eq!(x.always_moved, eliminated);
+        assert!(moves.iter().filter(|m| m.local != "x").all(|m| m.always_moved));
+    }
+}

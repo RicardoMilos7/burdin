@@ -45,6 +45,10 @@ note: for an explanation of an error code, run `carrot explain <code>`
 The fix depends on what you meant. If both names need the value, make a copy with `.clone()`: `let b = a.clone()`. If
 `b` should be the only owner, use `b` and forget `a`.
 
+You can assign a new value to a moved `let mut` binding. Assignment drops only what the binding still owns: nothing
+if the old value moved out, or the remaining fields if only part of it moved. Moving the replacement later does not
+change which values the assignment drops.
+
 ## Copy types
 
 Some types are copied instead of moved, so the old name keeps working. Integers, floats, `bool`, `char`, tuples and arrays
