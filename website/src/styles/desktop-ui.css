@@ -78,6 +78,7 @@ html[data-theme='dark'] body.radish-site {
 }
 .desktop-ui {
     min-height: 100dvh;
+    overflow-x: clip;
     background: var(--ui-bg);
     color: var(--ui-ink);
     font-family: 'Schibsted Grotesk', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -388,7 +389,6 @@ main.feature {
 .dui-hero {
     position: relative;
     isolation: isolate;
-    overflow: clip;
     display: grid;
     grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
     gap: clamp(2rem, 5vw, 4.5rem);
@@ -399,12 +399,9 @@ main.feature {
 .dui-hero::before {
     content: '';
     position: absolute;
-    inset: -18% -28% 0 -28%;
+    inset: 4% 2% 16% 38%;
     z-index: -2;
-    background:
-        radial-gradient(ellipse 40% 55% at 72% 42%, var(--ui-glow-a), transparent 70%),
-        radial-gradient(ellipse 36% 48% at 16% 76%, var(--ui-glow-b), transparent 72%),
-        radial-gradient(ellipse 30% 42% at 88% 82%, var(--ui-glow-c), transparent 72%);
+    background: radial-gradient(ellipse at 68% 48%, var(--ui-glow), transparent 68%);
     pointer-events: none;
 }
 .dui-hero::after {
