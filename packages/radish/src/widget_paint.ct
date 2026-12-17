@@ -1,7 +1,5 @@
 //! Decorations recorded into the same display list for GPU and CPU rendering.
 
-priv use fonts.Font
-
 priv use editor.Editor
 priv use render_list.DisplayList
 priv use render_style.Theme
@@ -101,9 +99,11 @@ fn paint_overlay<M>(frame: &mut DisplayList, atlas: &mut TextAtlas, theme: &Them
         }
         let text = tree.nodes[index].element.hint.as_str()
         let size = theme.caption
-        let face = if tree.system_fonts { Font.system(size) } else { Font.fallback(size) }
-        let w = (face.measure(text) + 16.0).ceil().min(tree.width)
-        let h = (face.line_height() + 10.0).ceil().min(tree.height)
+        // Measure with the exact cached face used by line(), including fractional device scales.
+        let scale = frame.device_scale()
+        let (width, height) = atlas.metrics(text, size * scale)
+        let w = (width / scale + 16.0).ceil().min(tree.width)
+        let h = (height / scale + 10.0).ceil().min(tree.height)
         let x = (anchor.x + anchor.width * 0.5 - w * 0.5).max(0.0).min(tree.width - w)
         let below = anchor.y + anchor.height + 5.0
         let y = if below + h <= tree.height { below } else { (anchor.y - h - 5.0).max(0.0) }

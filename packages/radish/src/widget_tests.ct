@@ -143,6 +143,14 @@ test "tooltip delay wakes exactly once, paints outside the control and clears on
     paint_overlay(&mut frame, &mut atlas, &Theme.light(), &app.tree)
     atlas.finish(&mut frame)
     assert(frame.len() > 1)?
+    let mut dense = DisplayList.new(300, 150, 0)
+    dense.scale(1.5)
+    let theme = Theme.light()
+    paint_overlay(&mut dense, &mut atlas, &theme, &app.tree)
+    atlas.finish(&mut dense)
+    let (width, height) = atlas.metrics("Save this file", theme.caption * 1.5)
+    assert_eq(dense.commands[0].width, (width / 1.5 + 16.0).ceil() * 1.5)?
+    assert_eq(dense.commands[0].height, (height / 1.5 + 10.0).ceil() * 1.5)?
     app.advance(50)
     assert(!app.frame())?
     let _ = app.dispatch(Input.Move(190.0, 90.0))
