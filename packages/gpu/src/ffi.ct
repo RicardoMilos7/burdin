@@ -116,6 +116,7 @@ extern "C" {
     priv fn cgp_pipeline(pass: CPtr<CVoid>, pipeline: CPtr<CVoid>): i32
     priv fn cgp_group(pass: CPtr<CVoid>, index: u32, group: CPtr<CVoid>): i32
     priv fn cgp_dispatch(pass: CPtr<CVoid>, x: u32, y: u32, z: u32): i32
+    priv fn cgp_indirect(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, offset: u64, indexed: i32): i32
     priv fn cgp_end(pass: CPtr<CVoid>): i32
     priv fn cgp_render_pipeline(
         device: CPtr<CVoid>,

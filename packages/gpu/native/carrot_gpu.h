@@ -80,6 +80,7 @@ void *cgp_compute_pass(void *encoder);
 int32_t cgp_pipeline(void *pass, void *pipeline);
 int32_t cgp_group(void *pass, uint32_t index, void *group);
 int32_t cgp_dispatch(void *pass, uint32_t x, uint32_t y, uint32_t z);
+int32_t cgp_indirect(void *pass, void *buffer, uint64_t offset, int32_t indexed);
 int32_t cgp_end(void *pass);
 
 void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,

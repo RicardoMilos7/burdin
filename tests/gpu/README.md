@@ -15,6 +15,9 @@ The background is 112233ff. Compare each channel independently within 1 LSB.
 * Triangle: vertices (1,1), (7,1), (1,7.5) in pixel coordinates. Pixel (x,y)
   is 4080bfff when x and y are both at least 1 and
   `13*(2*x-1) + 12*(2*y-1) < 156`. No sampled pixel lies on the diagonal.
+  Repeat with an indirect compute dispatch generating the GPU draw arguments.
+  Indirect and indexed-indirect draws paint opposite halves, and the complete
+  result must be byte-identical to the direct draw.
 * Quad: fill [1,7) × [1,7) with four nearest-sampled 3×3 quadrants (red,
   green, blue, yellow). The center [3,5) × [3,5) is white with alpha 128
   over those opaque colors, changing each zero channel to 128.

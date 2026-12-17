@@ -352,7 +352,8 @@ static const WGPUBackendType backends[] = {
 };
 static const WGPUFeatureName features[] = {
     WGPUFeatureName_TimestampQuery, WGPUFeatureName_ShaderF16, WGPUFeatureName_DepthClipControl,
-    WGPUFeatureName_TextureCompressionBC, WGPUFeatureName_Float32Filterable
+    WGPUFeatureName_TextureCompressionBC, WGPUFeatureName_Float32Filterable,
+    WGPUFeatureName_IndirectFirstInstance
 };
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -367,7 +368,10 @@ void *cgp_instance(int32_t backend, int32_t debug) {
     case 3: extra.backends = WGPUInstanceBackend_DX12; break;
     case 4: extra.backends = WGPUInstanceBackend_GL; break;
     }
-    extra.flags = debug ? WGPUInstanceFlag_Debugging : WGPUInstanceFlag_Empty;
+    // Indirect arguments may be written entirely on the GPU. Keep their
+    // provider-side validation on even when debug layers are disabled.
+    extra.flags = WGPUInstanceFlag_ValidationIndirectCall;
+    if (debug) extra.flags |= WGPUInstanceFlag_Debugging;
     WGPUInstanceDescriptor desc = WGPU_INSTANCE_DESCRIPTOR_INIT;
     desc.nextInChain = &extra.chain;
     Object *instance = wrap(NULL, INSTANCE, p.CreateInstance(&desc));
@@ -1877,13 +1881,20 @@ int32_t cgp_stencil(void *pass, uint32_t value) {
     p.RenderPassEncoderSetStencilReference(record->raw, value);
     return healthy(record->ctx);
 }
+static int drawing_ready(Object *record, int indexed) {
+    if (!(record->flags & HAS_PIPELINE)) { fail("set a render pipeline before drawing"); return 0; }
+    if (record->input.stride && !(record->flags & HAS_VERTEX_BUFFER)) { fail("missing vertex buffer"); return 0; }
+    if (indexed && !record->size) { fail("missing index buffer"); return 0; }
+    if (indexed && record->input.strip && record->index_format != record->input.strip_index) {
+        fail("indexed strip draw requires matching pipeline and buffer index formats"); return 0;
+    }
+    return 1;
+}
 int32_t cgp_vertices(void *pass, uint32_t count, uint32_t instances, uint32_t first,
                      uint32_t first_instance, int32_t base, int32_t indexed) {
     Object *record = pass;
-    if (!alive(record->ctx)) return 0;
-    if (!(record->flags & HAS_PIPELINE)) { fail("set a render pipeline before drawing"); return 0; }
+    if (!alive(record->ctx) || !drawing_ready(record, indexed)) return 0;
     VertexInput input = record->input;
-    if (input.stride && !(record->flags & HAS_VERTEX_BUFFER)) { fail("missing vertex buffer"); return 0; }
     if (first > UINT32_MAX - count || first_instance > UINT32_MAX - instances) {
         fail("draw range overflows u32"); return 0;
     }
@@ -1899,13 +1910,30 @@ int32_t cgp_vertices(void *pass, uint32_t count, uint32_t instances, uint32_t fi
         }
     }
     if (indexed) {
-        if (input.strip && record->index_format != input.strip_index) {
-            fail("indexed strip draw requires matching pipeline and buffer index formats"); return 0;
-        }
-        if (!record->size || (uint64_t)first + count > record->size) {
+        if ((uint64_t)first + count > record->size) {
             fail("missing or too small index buffer"); return 0;
         }
         p.RenderPassEncoderDrawIndexed(record->raw, count, instances, first, base, first_instance);
     } else p.RenderPassEncoderDraw(record->raw, count, instances, first, first_instance);
+    return healthy(record->ctx);
+}
+
+int32_t cgp_indirect(void *pass, void *buffer, uint64_t offset, int32_t indexed) {
+    Object *record = pass, *args = buffer;
+    if (!same_device(record->ctx, args)) return 0;
+    int compute = record->kind == COMPUTE_PASS;
+    uint64_t bytes = compute ? 12 : indexed ? 20 : 16;
+    if (!(args->usage & WGPUBufferUsage_Indirect) || offset % 4 || !range_ok(args, offset, bytes)) {
+        fail("expected an aligned, complete argument record in an indirect buffer");
+        return 0;
+    }
+    if (compute) {
+        if (!(record->flags & HAS_PIPELINE)) { fail("set a compute pipeline before dispatch"); return 0; }
+        p.ComputePassEncoderDispatchWorkgroupsIndirect(record->raw, args->raw, offset);
+    } else {
+        if (!drawing_ready(record, indexed)) return 0;
+        if (indexed) p.RenderPassEncoderDrawIndexedIndirect(record->raw, args->raw, offset);
+        else p.RenderPassEncoderDrawIndirect(record->raw, args->raw, offset);
+    }
     return healthy(record->ctx);
 }

@@ -180,6 +180,7 @@ struct Features : Copy, Clone, Eq, Debug {
     depth_clip_control: bool,
     texture_compression_bc: bool,
     float32_filterable: bool,
+    indirect_first_instance: bool,
 }
 
 Features {
@@ -212,6 +213,9 @@ Features {
         if self.float32_filterable {
             flags = flags | 16
         }
+        if self.indirect_first_instance {
+            flags = flags | 32
+        }
         flags
     }
 }
@@ -223,6 +227,7 @@ priv fn features(flags: u32): Features {
         depth_clip_control: flags & 4 != 0,
         texture_compression_bc: flags & 8 != 0,
         float32_filterable: flags & 16 != 0,
+        indirect_first_instance: flags & 32 != 0,
     }
 }
 
@@ -616,7 +621,7 @@ Queue {
 
 test "portable features do not implicitly enable optional capabilities" {
     assert_eq(Features.none().flags(), 0)?
-    assert_eq(features(31).flags(), 31)?
+    assert_eq(features(63).flags(), 63)?
 }
 
 test "adapter selection, limits and independently owned handles" {

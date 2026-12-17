@@ -103,6 +103,17 @@ and viewport must fit the target. Stencil write/test modes use the pass's
 8-bit stencil reference. Synchronization and shader-specific layout checks
 that depend on the driver remain the caller's responsibility.
 
+**GPU8a.** Indirect arguments are native-endian, consecutive 32-bit words in
+a `BufferUsage.indirect()` buffer. The byte offset is a multiple of four
+and the entire record must fit. `dispatch_indirect` takes three workgroup
+counts; `draw_indirect` takes vertex count, instance count, first vertex
+and first instance. `draw_indexed_indirect` takes index count, instance
+count, first index, signed base vertex and first instance. Only base vertex
+is signed. First instance must be zero unless `indirect_first_instance`
+was requested and enabled. Pipeline and vertex/index bindings follow GPU8.
+The provider validates GPU-produced arguments, including in release mode;
+the host never reads back a record to issue the command.
+
 ## Quad fast path and presentation
 
 **GPU9.** `QuadBatch` records in painter's order. Each nonempty, nontransparent

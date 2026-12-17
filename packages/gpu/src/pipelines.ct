@@ -463,6 +463,24 @@ ComputePass {
         checked(unsafe { ffi.cgp_dispatch(self.handle.ptr, x, y, z) }, "ComputePass.dispatch")
     }
 
+    /// Read three u32 workgroup counts (x, y, z) from an indirect buffer.
+    /// The byte offset is four-byte aligned. Counts can come from an earlier
+    /// compute pass without a CPU readback.
+    ///
+    /// ```
+    /// use gpu.{Buffer, ComputePass}
+    /// fn launch(pass: &mut ComputePass, arguments: &Buffer) {
+    ///     let _ = pass.dispatch_indirect(arguments)
+    /// }
+    /// ```
+    #[track_caller]
+    fn dispatch_indirect(&mut self, arguments: &Buffer, offset: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_indirect(self.handle.ptr, arguments.handle.ptr, offset, 0) },
+            "ComputePass.dispatch_indirect",
+        )
+    }
+
     /// Finish the pass and return the encoder for further recording or submission.
     ///
     /// ```

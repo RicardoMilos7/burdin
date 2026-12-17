@@ -100,6 +100,8 @@ def matrix(args, env, exe):
                 raise AssertionError(f"missing completion marker for {label}\n{out}")
             if "matmul 17.5 2 51 -23" not in out or "reduction 36" not in out or "timestamp period " not in out:
                 raise AssertionError(f"compute/extension mismatch for {label}\n{out}")
+            if "indirect triangle matches direct" not in out:
+                raise AssertionError(f"GPU-generated draw mismatch for {label}\n{out}")
             compare("triangle", out)
             compare("quad", out)
             if software:

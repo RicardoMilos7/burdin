@@ -63,7 +63,10 @@ The table is not a guarantee of any optional feature, driver or hardware.
 enabled subset. Limits cover buffer and storage binding size, maximum 2D
 dimension, bind groups, workgroups per dimension and invocations per
 workgroup. A requested larger buffer limit is checked against the adapter.
-Use the unsafe extension boundary for unsupported native capabilities.
+Indirect commands keep the provider's indirect-call validation flag enabled
+in all profiles. Query `indirect_first_instance` before requesting nonzero
+first-instance values. Use the unsafe extension boundary for unsupported
+native capabilities.
 
 **GB5 — asynchronous operations.** The pinned provider invokes adapter/device
 request and error-scope callbacks inline. Requests and enumeration run off

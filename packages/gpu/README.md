@@ -79,6 +79,12 @@ the clipped items once without redrawing the gap.
 5. For readback, record a copy into `BufferUsage.readback()`, submit it and
    call `map_async(MapMode.Read)`. End all borrowed views before `unmap()`.
 
+For GPU-generated work, combine `BufferUsage.storage()` with
+`BufferUsage.indirect()`. A compute pass can write dispatch or draw
+arguments for the following pass in the same submission. The
+[headless example](examples/headless.ct) compares a direct triangle with
+two GPU-generated draws without a CPU round trip between passes.
+
 See the [guide](../../website/src/content/docs/guide/gpu.md),
 [API rules](../../spec/gpu.md), [backend matrix](../../spec/gpu-backends.md),
 [provider licenses](native/README.md) and [full example](examples/headless.ct).

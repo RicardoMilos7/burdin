@@ -4,7 +4,19 @@
 use std.encoding.hex_encode
 use std.env
 
-use gpu.{Backend, BufferUsage, Device, Features, Instance, MapMode, Power, QuadBatch, RenderConfig, timestamp_period}
+use gpu.{
+    Backend,
+    BufferUsage,
+    Device,
+    Features,
+    IndexFormat,
+    Instance,
+    MapMode,
+    Power,
+    QuadBatch,
+    RenderConfig,
+    timestamp_period,
+}
 use math.Matrix
 
 // Row-major 2x3 times 3x2. Compare with the independent f64 implementation
@@ -161,6 +173,54 @@ fn triangle(device: &Device): Result<()> {
     device.queue()?.submit(pass.end()?.finish()?)?
     let pixels = device.read_rgba(&target)?
     println("triangle {}", hex_encode(pixels.as_slice()))
+
+    // Produce the draw record on the GPU. Dispatch, both halves of the draw,
+    // and the transition from writable storage to indirect use are ordered
+    // inside one submission, with no CPU round trip between passes.
+    let generate = device.shader(
+        "
+        @group(0) @binding(0) var<storage, read_write> draw: array<u32>;
+        @compute @workgroup_size(1) fn main() {{
+            draw[0] = 3u;
+            draw[1] = 1u;
+        }}",
+    )?
+    let producer = device.compute_pipeline(&generate)?
+    let arguments = device.buffer(20, BufferUsage.storage().combine(BufferUsage.indirect()))?
+    let groups = device.buffer(16, BufferUsage.indirect())?
+    let indices = device.buffer(12, BufferUsage.index())?
+    let counts: [u32; 4] = [0, 1, 1, 1]
+    let order: [u32; 3] = [0, 1, 2]
+    let queue = device.queue()?
+    queue.write_u32(&groups, 0, counts[0..4])?
+    queue.write_u32(&indices, 0, order[0..3])?
+    let mut bindings = producer.bind_group_layout(0)?.bindings()?
+    bindings.buffer(0, &arguments)?
+    let group = bindings.finish()?
+    let mut encoder = device.command_encoder()?
+    encoder.clear_buffer(&arguments)?
+    let mut compute = encoder.begin_compute()?
+    assert(compute.dispatch_indirect(&groups).is_err())
+    compute.set_pipeline(&producer)?
+    compute.set_bind_group(0, &group)?
+    assert(compute.dispatch_indirect(&groups, 2).is_err())
+    assert(compute.dispatch_indirect(&groups, 8).is_err())
+    compute.dispatch_indirect(&groups, 4)?
+
+    let mut indirect = compute.end()?.begin_render(&target, 0x112233ff)?
+    indirect.set_pipeline(&pipeline)?
+    assert(indirect.draw_indirect(&indices).is_err())
+    assert(indirect.draw_indirect(&arguments, u64.MAX - 3).is_err())
+    indirect.set_scissor(0, 0, 4, 8)?
+    indirect.draw_indirect(&arguments)?
+    indirect.set_scissor(4, 0, 4, 8)?
+    assert(indirect.draw_indexed_indirect(&arguments).is_err())
+    indirect.set_index_buffer(&indices, IndexFormat.Uint32)?
+    assert(indirect.draw_indexed_indirect(&groups).is_err())
+    indirect.draw_indexed_indirect(&arguments)?
+    queue.submit(indirect.end()?.finish()?)?
+    assert_eq(device.read_rgba(&target)?, pixels)
+    println("indirect triangle matches direct")
     Result.Ok(())
 }
 

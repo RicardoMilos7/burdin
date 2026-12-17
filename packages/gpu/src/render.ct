@@ -624,6 +624,42 @@ RenderPass {
         )
     }
 
+    /// Draw from four u32 arguments at a four-byte aligned byte offset:
+    /// vertex count, instance count, first vertex, first instance. Use zero
+    /// for the last field unless indirect_first_instance is enabled.
+    ///
+    /// ```
+    /// use gpu.{Buffer, RenderPass}
+    /// fn paint(pass: &mut RenderPass, arguments: &Buffer) {
+    ///     let _ = pass.draw_indirect(arguments)
+    /// }
+    /// ```
+    #[track_caller]
+    fn draw_indirect(&mut self, arguments: &Buffer, offset: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_indirect(self.handle.ptr, arguments.handle.ptr, offset, 0) },
+            "RenderPass.draw_indirect",
+        )
+    }
+
+    /// Draw from five words: index count, instance count, first index, signed
+    /// base vertex (i32), first instance. All except the base vertex are u32.
+    /// Use zero first instance unless indirect_first_instance is enabled.
+    ///
+    /// ```
+    /// use gpu.{Buffer, RenderPass}
+    /// fn paint(pass: &mut RenderPass, arguments: &Buffer) {
+    ///     let _ = pass.draw_indexed_indirect(arguments, 20)
+    /// }
+    /// ```
+    #[track_caller]
+    fn draw_indexed_indirect(&mut self, arguments: &Buffer, offset: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_indirect(self.handle.ptr, arguments.handle.ptr, offset, 1) },
+            "RenderPass.draw_indexed_indirect",
+        )
+    }
+
     /// Finish drawing and recover the encoder.
     ///
     /// ```
