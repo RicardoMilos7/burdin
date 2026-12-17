@@ -1,0 +1,149 @@
+//! Anchored panels use logical positions, clipped anchor bounds and a window-level viewport.
+
+priv use tree.{Align, Rect}
+
+/// Preferred side of an anchor. Start and End follow the horizontal reading direction.
+enum Side : Copy, Clone, Eq, Debug {
+    Below,
+    Above,
+    Start,
+    End,
+}
+
+/// Which user gestures can close an anchored panel. The application can always remove it.
+enum PopoverDismiss : Copy, Clone, Eq, Debug {
+    Any,
+    Escape,
+    Outside,
+    Manual,
+}
+
+/// Placement and dismissal policy for a panel attached to a mounted widget.
+/// The default is six logical pixels below the anchor's leading edge.
+///
+/// ```
+/// # use radish.{Popover, Rect}
+/// let filter = Popover.new("filter")
+/// let box = filter.position(Rect.new(8.0, 86.0, 24.0, 12.0), Rect.new(0.0, 0.0, 100.0, 100.0), 40.0, 24.0)
+/// assert_eq(box.y, 56.0)
+/// ```
+struct Popover : Clone {
+    priv key: String,
+    priv id: usize,
+    priv preferred: Side,
+    priv alignment: Align,
+    priv spacing: f64,
+    priv policy: PopoverDismiss,
+}
+
+priv fn cross(start: f64, anchor: f64, size: f64, align: Align, reverse: bool): f64 {
+    if align == Align.Center {
+        return start + (anchor - size) / 2.0
+    }
+    if (align == Align.End) != reverse {
+        return start + anchor - size
+    }
+    start
+}
+
+// Prefer the requested side if possible. Flip rather than squeeze; if neither side fits,
+// use the roomier side. In very small windows a usable control takes priority over the gap.
+priv fn along(start: f64, end: f64, low: f64, high: f64, size: f64, gap: f64, positive: bool): (f64, f64) {
+    let before = (start - low - gap).max(0.0)
+    let after = (high - end - gap).max(0.0)
+    let forward = if positive { after >= size || after >= before } else { before < size && after > before }
+    let space = if forward { after } else { before }
+    let extent = if space < size.min(48.0) { size } else { size.min(space) }
+    let at = if forward { end + gap } else { start - gap - extent }
+    (at.clamp(low, high - extent), extent)
+}
+
+Popover {
+    /// Resolve a unique key in the active scope on first appearance.
+    fn new(anchor: str): Popover {
+        Popover {
+            key: anchor.to_string(),
+            id: 0,
+            preferred: Side.Below,
+            alignment: Align.Start,
+            spacing: 6.0,
+            policy: PopoverDismiss.Any,
+        }
+    }
+
+    /// Use a stable mounted ID directly when keys repeat in separate subtrees.
+    fn for_id(id: usize): Popover {
+        let mut options = Popover.new("")
+        options.id = id
+        options
+    }
+
+    /// Prefer a side. The panel can flip when it reaches the edge of the window.
+    fn side(self, value: Side): Popover {
+        let mut options = self
+        options.preferred = value
+        options
+    }
+
+    /// Align along the anchor's other axis. Stretch requests at least the anchor's size.
+    fn align(self, value: Align): Popover {
+        let mut options = self
+        options.alignment = value
+        options
+    }
+
+    /// Set a nonnegative gap in logical pixels.
+    fn gap(self, value: f64): Popover {
+        let mut options = self
+        options.spacing = if value.is_finite() { value.max(0.0) } else { 6.0 }
+        options
+    }
+
+    /// Select Escape, an outside press, either (Any), or application-only dismissal.
+    fn dismissal(self, value: PopoverDismiss): Popover {
+        let mut options = self
+        options.policy = value
+        options
+    }
+
+    /// Resolve an unsnapped panel rectangle against the visible part of an anchor.
+    /// A fully clipped anchor or an empty viewport returns an empty rectangle.
+    fn position(&self, anchor: Rect, viewport: Rect, width: f64, height: f64, rtl: bool = false): Rect {
+        let visible = anchor.intersection(viewport)
+        if visible.width <= 0.0 || visible.height <= 0.0 || !(width > 0.0 && height > 0.0) {
+            return Rect.new(0.0, 0.0, 0.0, 0.0)
+        }
+        let vertical = self.preferred == Side.Below || self.preferred == Side.Above
+        let stretch = self.alignment == Align.Stretch
+        let w = if vertical && stretch { width.max(visible.width) } else { width }
+        let h = if !vertical && stretch { height.max(visible.height) } else { height }
+        let cw = w.min(viewport.width)
+        let ch = h.min(viewport.height)
+        let right = viewport.x + viewport.width
+        let bottom = viewport.y + viewport.height
+        if vertical {
+            let x = cross(visible.x, visible.width, cw, self.alignment, rtl).clamp(viewport.x, right - cw)
+            let (y, extent) = along(
+                visible.y,
+                visible.y + visible.height,
+                viewport.y,
+                bottom,
+                ch,
+                self.spacing,
+                self.preferred == Side.Below,
+            )
+            return Rect.new(x, y, cw, extent)
+        }
+        let y = cross(visible.y, visible.height, ch, self.alignment, false).clamp(viewport.y, bottom - ch)
+        let (x, extent) = along(
+            visible.x,
+            visible.x + visible.width,
+            viewport.x,
+            right,
+            cw,
+            self.spacing,
+            (self.preferred == Side.End) != rtl,
+        )
+        Rect.new(x, y, extent, ch)
+    }
+}

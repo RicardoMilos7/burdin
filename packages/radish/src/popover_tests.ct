@@ -1,0 +1,39 @@
+// Anchors, policy and actual frame output; no OS windows required.
+priv use popover.{Popover, Side}
+priv use tree.{Align, Rect}
+
+test "popover placement flips at all four corners and clamps within a nonzero viewport" {
+    let viewport = Rect.new(10.0, 20.0, 300.0, 200.0)
+    for x in [10.0, 290.0] {
+        for y in [20.0, 200.0] {
+            let anchor = Rect.new(x, y, 20.0, 20.0)
+            let panel = Popover.new("anchor").gap(5.5)
+            let below = panel.position(anchor, viewport, 70.0, 40.0)
+            assert_eq(below.x, if x == 10.0 { 10.0 } else { 240.0 })?
+            assert_eq(below.y, if y == 20.0 { 45.5 } else { 154.5 })?
+            let end = panel.side(Side.End).position(anchor, viewport, 70.0, 40.0)
+            assert_eq(end.x, if x == 10.0 { 35.5 } else { 214.5 })?
+            assert_eq(end.y, if y == 20.0 { 20.0 } else { 180.0 })?
+        }
+    }
+}
+
+test "popover direction, stretch, hidden anchor and large content are resolved before snapping" {
+    let viewport = Rect.new(0.0, 0.0, 300.0, 180.0)
+    let anchor = Rect.new(120.0, 30.0, 60.0, 24.0)
+    let p = Popover.for_id(7)
+    assert_eq(p.position(anchor, viewport, 80.0, 40.0, true).x, 100.0)?
+    assert_eq(p.clone().align(Align.End).position(anchor, viewport, 80.0, 40.0, true).x, 120.0)?
+    assert_eq(p.clone().align(Align.Center).position(anchor, viewport, 80.0, 40.0).x, 110.0)?
+    assert_eq(p.clone().align(Align.Stretch).position(anchor, viewport, 50.0, 40.0).width, 60.0)?
+    assert_eq(p.clone().side(Side.Start).position(anchor, viewport, 70.0, 40.0, true).x, 186.0)?
+    let large = p.position(anchor, viewport, 640.0, 480.0)
+    assert_eq(large.width, 300.0)?
+    assert_eq(large.height, 120.0)?
+    let partial = p.position(Rect.new(-20.0, -8.0, 50.0, 30.0), viewport, 50.0, 30.0)
+    assert_eq(partial.x, 0.0)?
+    assert_eq(partial.y, 28.0)?
+    let hidden = p.position(Rect.new(-50.0, 5.0, 40.0, 40.0), viewport, 80.0, 40.0)
+    assert_eq(hidden.width, 0.0)?
+    assert_eq(hidden.height, 0.0)?
+}
