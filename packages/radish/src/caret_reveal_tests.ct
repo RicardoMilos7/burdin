@@ -1,0 +1,119 @@
+priv use editor_widget.{text_area, text_input}
+priv use events.{Input, Key, Modifiers}
+priv use retained.Tree
+priv use tree.{Element, button, column, row, scroll, stack, text}
+priv use widgets.dialog
+
+priv fn field(value: str): Element<i32> {
+    text_input<i32>(value, "Name").key("field").height(32.0)
+}
+
+priv fn mounted(width: f64, value: str): Tree<i32> {
+    let mut tree = Tree<i32>.new(width, 32.0)
+    tree.rebuild(scroll(column([field(value), text<i32>("Details").height(32.0)])))
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    tree
+}
+
+test "caret reveal keeps the leading insertion point visible in an oversized field" {
+    let tree = mounted(128.0, "")
+    let target = tree.find_key("field").unwrap()
+    assert_eq(tree.focus_id, tree.nodes[target].id)?
+    assert_eq(tree.nodes[target].bounds.width, 160.0)?
+    assert_eq(tree.nodes[target].clip.width, 128.0)?
+    assert_eq(tree.nodes[target].editor().unwrap().cursor, 0)?
+    assert_eq(tree.nodes[0].scroll_x, 0.0)?
+    assert_eq(tree.ime_rect().unwrap().x, 8.0)?
+}
+
+test "caret reveal preserves fitting and trailing edge alignment" {
+    let wide = mounted(200.0, "")
+    assert_eq(wide.nodes[0].scroll_x, 0.0)?
+    assert_eq(wide.ime_rect().unwrap().x, 8.0)?
+    let narrow = mounted(128.0, "abcdefghijklm")
+    let target = narrow.find_key("field").unwrap()
+    assert_eq(narrow.nodes[target].editor().unwrap().cursor, 13)?
+    assert_eq(narrow.nodes[0].scroll_x, 32.0)?
+    let caret = narrow.ime_rect().unwrap()
+    assert(caret.x >= 0.0 && caret.x + caret.width <= 128.0)?
+}
+
+test "caret reveal places a displaced field inside the opening without changing vertical reveal" {
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    let controls = row([text<i32>("Label").width(100.0), field("")])
+    tree.rebuild(scroll(column([text<i32>("Above").height(32.0), controls])))
+    assert(tree.next_focus(false))?
+    assert_eq(tree.nodes[0].scroll_y, 32.0)?
+    assert_eq(tree.nodes[0].scroll_x, 100.0)?
+    let target = tree.find_key("field").unwrap()
+    assert_eq(tree.nodes[target].clip.width, 128.0)?
+    assert_eq(tree.ime_rect().unwrap().x, 8.0)?
+}
+
+test "caret reveal follows shaped text through nested ordinary scrollers at fractional scale" {
+    for value in ["", "אב", "abcdefghijklm", "e\u{301}"] {
+        let mut tree = Tree<i32>.new(128.0, 32.0)
+        tree.set_scale(1.5)
+        tree.rebuild(scroll(scroll(field(value)).width(144.0).height(32.0)))
+        assert(tree.next_focus(false))?
+        let caret = tree.ime_rect().unwrap()
+        assert(caret.x >= 0.0 && caret.x + caret.width <= 128.0)?
+        if value.is_empty() {
+            assert_eq(tree.nodes[0].scroll_x, 0.0)?
+            assert_eq(tree.nodes[1].scroll_x, 0.0)?
+        }
+    }
+}
+
+test "caret reveal keeps an inner modal editor in scope without moving its covered page" {
+    let mut tree = Tree<i32>.new(128.0, 128.0)
+    let body = scroll(field("")).width(128.0).height(32.0).key("inner")
+    let review = dialog("Review", body, 0).width(160.0)
+    tree.rebuild(scroll(stack([review]).width(320.0).height(240.0)))
+    let target = tree.find_key("field").unwrap()
+    assert_eq(tree.focus_id, tree.nodes[target].id)?
+    assert(tree.modal_index != 0)?
+    let inner = tree.find_key("inner").unwrap()
+    assert_eq(tree.nodes[inner].scroll_x, 0.0)?
+    assert_eq(tree.nodes[0].scroll_x, 0.0)?
+    assert_eq(tree.ime_rect().unwrap().x, 24.0)?
+}
+
+test "caret reveal leaves buttons and read only text on their usual edge" {
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    tree.rebuild(scroll(button("Open").on_press(1).width(160.0).height(32.0)))
+    assert(tree.next_focus(false))?
+    assert_eq(tree.nodes[0].scroll_x, 32.0)?
+    let mut label = Tree<i32>.new(128.0, 32.0)
+    label.rebuild(scroll(text<i32>("A").width(160.0).height(32.0).allow_selection()))
+    assert(label.next_focus(false))?
+    assert_eq(label.nodes[0].scroll_x, 32.0)?
+    assert(label.ime_rect().is_none())?
+}
+
+test "caret reveal respects an intentional horizontal wheel while the field stays focused" {
+    let mut tree = mounted(128.0, "")
+    let id = tree.focus_id
+    let _ = tree.dispatch(Input.Scroll(8.0, 8.0, 32.0, 0.0))
+    assert_eq(tree.nodes[0].scroll_x, 32.0)?
+    assert(tree.ime_rect().is_none())?
+    tree.arrange()
+    tree.resize(126.0, 32.0)
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[0].scroll_x, 32.0)?
+    assert(tree.ime_rect().is_none())?
+}
+
+test "caret reveal works for a multiline field and a viewport narrower than its caret" {
+    let mut area = Tree<i32>.new(128.0, 96.0)
+    area.rebuild(scroll(text_area<i32>("").height(96.0)))
+    assert(area.next_focus(false))?
+    assert_eq(area.ime_rect().unwrap().x, 8.0)?
+    let empty = mounted(0.0, "")
+    assert_eq(empty.nodes[0].scroll_x, 0.0)?
+    assert(empty.ime_rect().is_none())?
+    let tiny = mounted(1.0, "")
+    let caret = tiny.ime_rect().unwrap()
+    assert_eq(caret.x, 0.0)?
+    assert_eq(caret.width, 1.0)?
+}

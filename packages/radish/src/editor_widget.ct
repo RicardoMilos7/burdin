@@ -92,6 +92,20 @@ Node<M> {
         Rect.new(self.bounds.x + x, self.bounds.y + y, self.bounds.width - 2.0 * x, self.bounds.height - 2.0 * y)
     }
 
+    // The editor clips to its own content area. Keep ancestor clipping out of
+    // this calculation so focus can reveal a caret that is currently outside.
+    priv fn editable_caret(&self): Option<Rect> {
+        let editor = self.editor() orelse return Option.None
+        if editor.readonly {
+            return Option.None
+        }
+        let caret = editor.viewport(self.editor_area(), editor.font_size).caret
+        if caret.width > 0.0 && caret.height > 0.0 {
+            return Option.Some(caret)
+        }
+        Option.None
+    }
+
     priv fn configure_editor(&mut self, system: bool) {
         if self.editing.is_empty() {
             return
@@ -217,18 +231,11 @@ Editor {
 Tree<M> {
     /// Candidate window anchor for a platform IME. None for labels, hidden or unfocused controls.
     fn ime_rect(&self): Option<Rect> {
-        if let Option.Some(i) = self.index_of(self.focus_id) {
-            if let Option.Some(editor) = self.nodes[i].editor() {
-                if editor.readonly {
-                    return Option.None
-                }
-                let area = self.nodes[i].editor_area()
-                let view = editor.viewport(area, editor.font_size)
-                let caret = view.caret.intersection(self.nodes[i].clip)
-                if caret.width > 0.0 && caret.height > 0.0 {
-                    return Option.Some(caret)
-                }
-            }
+        let index = self.index_of(self.focus_id) orelse return Option.None
+        let caret = self.nodes[index].editable_caret() orelse return Option.None
+        let visible = caret.intersection(self.nodes[index].clip)
+        if visible.width > 0.0 && visible.height > 0.0 {
+            return Option.Some(visible)
         }
         Option.None
     }

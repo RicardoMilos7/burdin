@@ -171,9 +171,14 @@ directly. See `desktop_paste_tests.ct`.
 
 `Input.Preedit` changes the inline composition and candidate anchor without
 sending a model message. `Input.Text` commits. `Tree.ime_rect()` returns the
-clipped logical caret for the focused editable widget. `editor.viewport(area,
-font_size)` returns only visible rows, selection boxes, composition underlines
-and the caret. Wrapping prefers Unicode line opportunities, falling back to
+clipped logical caret for the focused editable widget. When an ordinary
+scroll view reveals a wider writable field, it retains normal horizontal
+alignment if the shaped caret fits. Otherwise it pans to keep the insertion
+point in view. This does not pin focus during wheel browsing. See
+`caret_reveal_tests.ct`.
+
+`editor.viewport(area, font_size)` returns only visible rows, selection boxes,
+composition underlines and the caret. Wrapping prefers Unicode line opportunities, falling back to
 graphemes where a word exceeds the available width. A logical line with a
 right-to-left base direction reverses hit testing and visual arrow movement.
 

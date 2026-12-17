@@ -211,7 +211,29 @@ Tree<M> {
     priv fn reveal_in(&mut self, parent: usize, index: usize) {
         let bounds = self.nodes[index].bounds
         let viewport = self.nodes[parent].scroll_viewport()
-        let dx = (bounds.x - viewport.x).min(0.0) + (bounds.x + bounds.width - viewport.x - viewport.width).max(0.0)
+        let left = bounds.x - viewport.x
+        let right = bounds.x + bounds.width - viewport.x - viewport.width
+        let mut dx = left.min(0.0) + right.max(0.0)
+        if bounds.width > viewport.width && self.nodes[parent].element.kind == Kind.Scroll {
+            if let Option.Some(caret) = self.nodes[index].editable_caret() {
+                // Revealing an inner field can open a modal. Never pan its
+                // covered document or follow a target that just lost focus.
+                if parent < self.modal_index || self.nodes[index].id != self.focus_id {
+                    return
+                }
+                // Keep the normal edge alignment when the shaped caret fits.
+                // Otherwise reveal it with the smallest pan that also fills
+                // the opening with the field, not just a sliver at one edge.
+                let start = caret.x - viewport.x
+                let end = start + caret.width - viewport.width
+                if viewport.width <= 0.0 {
+                    dx = 0.0
+                } else if start < dx || end > dx {
+                    let pan = if caret.width > viewport.width { start } else { start.min(0.0) + end.max(0.0) }
+                    dx = pan.max(left).min(right)
+                }
+            }
+        }
         // A command taller than the opening cannot show both edges. Align its
         // top consistently instead of alternating edges on each focus request.
         let dy = if bounds.height > viewport.height && self.nodes[parent].modal_menu() {

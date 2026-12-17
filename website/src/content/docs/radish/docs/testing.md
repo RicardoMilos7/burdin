@@ -111,6 +111,12 @@ view, just as it does for `AccessAction.Focus`. During IME composition,
 Tab belongs to the input method. Use `AccessAction.Focus` to check that
 the selection and preedit survive refocusing the same field.
 
+For a text field wider than its scroll view, check the caret as well as
+the field. Tab into an empty 160-pixel field inside a 128-pixel viewport.
+`driver.program.tree.ime_rect()` should return a visible rectangle. Repeat
+with the cursor at the end of a long value. A positive field clip alone
+doesn’t show whether the insertion point is on screen.
+
 ## Find a control inside a repeated child
 
 `find_key("street")` returns the first match in the whole window. When two
