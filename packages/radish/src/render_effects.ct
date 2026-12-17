@@ -73,9 +73,9 @@ priv fn sweep(src: &Image, dst: &mut Image, radius: usize, vertical: bool) {
 ///
 /// ```
 /// # use graphics
-/// # use ui
+/// # use radish
 /// let image = graphics.Image.filled(3, 3, graphics.Rgba.white()).unwrap()
-/// let soft = ui.blurred(&image, 1)
+/// let soft = radish.blurred(&image, 1)
 /// assert_eq(soft.get_pixel(1, 1).unwrap().a, 255)
 /// assert_eq(soft.get_pixel(0, 0).unwrap().a, 113)
 /// ```
@@ -102,9 +102,9 @@ ShadowCache {
     /// Start a foreground shadow cache, capped at 32 masks or 4 MiB of RGBA pixels.
     ///
     /// ```
-    /// # use ui
-    /// let mut cache = ui.ShadowCache.new()
-    /// let mut frame = ui.DisplayList.new(60, 60, 0)
+    /// # use radish
+    /// let mut cache = radish.ShadowCache.new()
+    /// let mut frame = radish.DisplayList.new(60, 60, 0)
     /// cache.draw(&mut frame, 5.0, 5.0, 40.0, 40.0, 4.0, 3.0, 0x11223340)
     /// assert_eq(frame.images.len(), 1)
     /// ```
@@ -202,8 +202,8 @@ DisplayList {
     /// Blur support is capped at 128 physical pixels. Reuse a ShadowCache for frequent shadows.
     ///
     /// ```
-    /// # use ui
-    /// let mut frame = ui.DisplayList.new(320, 80, 0xffffffff)
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(320, 80, 0xffffffff)
     /// frame.shadow(8.0, 12.0, 300.0, 56.0, 8.0, 4.0, 0x10203040)
     /// frame.rect(8.0, 8.0, 300.0, 56.0, 8.0, 0xffffffff)
     /// assert_eq(frame.images.len(), 1)
