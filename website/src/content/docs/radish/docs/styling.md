@@ -289,8 +289,23 @@ and Dismiss move to a new line when they won't fit beside the message.
 Keep the message short. If the text is clipped, screen readers still get
 the full message.
 
-Notices without a lifetime remain
-visible until dismissed, replaced, or evicted on overflow. When using
+In a short window, put the queue inside a single scroll view. Tab reveals
+each action, and the wheel lets users browse the stack without changing
+focus. Keep the key on the inner queue so `protect_view` can find its cards.
+If the stack overlays other controls, `.pointer_children_only()` on the
+outer scroll view lets clicks through the gaps.
+
+```carrot
+use radish.{Element, NoticeEvent, NoticeQueue, Theme, scroll}
+
+fn notice_panel(queue: &NoticeQueue<i32>, theme: Theme): Element<NoticeEvent> {
+    let cards = queue.view<NoticeEvent>(theme, |event| event).key("notices")
+    scroll(cards).pointer_children_only()
+}
+```
+
+Notices without a lifetime remain visible until dismissed, replaced or
+evicted on overflow. When using
 `.expire_after(ms)`, call `protect_view(&tree, "notices")` on pointer/focus
 changes to pause a notice the user is reading or using. Schedule the next
 `expire(now_ms)` for `next_deadline()`; no polling is necessary when that

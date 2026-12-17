@@ -6,7 +6,10 @@ use radish.{
     App,
     Driver,
     Element,
+    Input,
+    Key,
     Kind,
+    Modifiers,
     Notice,
     NoticeEvent,
     NoticeQueue,
@@ -17,6 +20,7 @@ use radish.{
     button,
     column,
     row,
+    scroll,
     text,
 }
 
@@ -67,10 +71,11 @@ Model : App<Msg> {
         }
         let mut headline = Style.new()
         headline.font_size = 32.0
+        let cards = self.notices.view(self.theme, Msg.Notice).key("notices")
         column([
             text<Msg>("Market shortlist").styled(headline).height(44.0),
             text<Msg>("Changes stay in the window. Use Undo to restore a task.").height(28.0),
-            self.notices.view(self.theme, Msg.Notice).key("notices"),
+            scroll(cards).pointer_children_only(),
             Element<Msg>.group(Kind.Column, rows).spacing(8.0).align_children(Align.Stretch),
         ]).padding(36.0).spacing(10.0).align_children(Align.Stretch)
     }
@@ -136,4 +141,36 @@ test "a live notice restores the removed row at its original index once" {
     let _ = driver.program.frame()
     assert_eq(driver.program.model.tasks.len(), 3)?
     assert(driver.program.model.notices.is_empty())?
+}
+
+test "a short window keeps the third Undo reachable by wheel and keyboard" {
+    let mut driver = Driver<Model, Msg>.new(Model.new(), 560.0, 360.0)
+    assert(driver.click("remove-3"))?
+    assert(driver.click("remove-2"))?
+    assert(driver.click("remove-1"))?
+    assert(driver.program.model.tasks.is_empty())?
+    let before = driver.semantics()
+    let first = driver.find_key("notice-1").unwrap()
+    let last = driver.find_key("notice-3").unwrap()
+    let first_undo = driver.find_key_in(first, "action").unwrap()
+    let last_undo = driver.find_key_in(last, "action").unwrap()
+    driver.resize(280.0, 260.0, 1.0)
+    assert(driver.point(last_undo).is_none())?
+    let start = driver.bounds(first).unwrap()
+    let _ = driver.input(Input.Scroll(start.x + 16.0, start.y + 16.0, 0.0, 800.0))
+    assert(driver.point(last_undo).is_some())?
+    assert(driver.focus_id(first_undo))?
+    assert(driver.point(first_undo).is_some())?
+    for _ in 0..4 {
+        let _ = driver.press(Key.Tab, Modifiers.none())
+    }
+    let after = driver.semantics()
+    assert_eq(after.focus, last_undo)?
+    assert_eq(after.get(last_undo).unwrap().clip.height, 32.0)?
+    assert(driver.point(last_undo).is_some())?
+    assert(after.announcements(&before).is_empty())?
+    let _ = driver.press(Key.Enter, Modifiers.none())
+    assert_eq(driver.program.model.tasks.len(), 1)?
+    assert_eq(driver.program.model.tasks[0].id, 1)?
+    assert(!driver.click_id(last_undo))?
 }
