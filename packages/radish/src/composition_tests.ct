@@ -215,3 +215,10 @@ test "mapped child dismissal, slider and bubbled activation take the correct rou
     assert_eq(scene.activate(scene.nodes[1].id), Option.Some(Outer.Right(Local.Pressed)))?
     assert_eq(calls.get().load(), 1)?
 }
+
+test "mapping an anchored panel preserves its geometry policy and maps its dismiss message" {
+    let panel = popover.popover("anchor", tree.text<i32>("Panel body"), 3)
+    let mapped = panel.map(|message: i32| message + 10)
+    assert(mapped.popover.is_some())?
+    assert_eq(mapped.dismiss_message, Option.Some(13))?
+}

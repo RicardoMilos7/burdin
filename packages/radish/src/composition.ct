@@ -93,6 +93,7 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         border_width: item.border_width,
         border_color: item.border_color,
         split_vertical: item.split_vertical,
+        popover: item.popover,
         dismiss_message: map_optional(item.dismiss_message, route),
         children: map_list(item.children, route),
         message: map_optional(item.message, route),
