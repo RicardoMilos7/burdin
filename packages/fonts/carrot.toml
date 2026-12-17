@@ -2,3 +2,7 @@
 name = "fonts"
 version = "0.1.0"
 edition = "2027"
+
+# HarfBuzz and FreeType are loaded on demand, never link-time dependencies.
+[target.'cfg(target_os = "linux")'.link]
+libs = ["dl"]

@@ -29,3 +29,28 @@ masks, but still move the pen. To measure a line without obtaining glyphs use `f
 A cluster is identified by its **original byte offset**, so a selection maps back to the UTF-8 string.
 The embedded mono fallback covers printable ASCII and Latin-1. It keeps joined emoji and combining sequences
 together for cursor motion, but substitutes unsupported glyphs rather than providing a full system font.
+
+## Use a system font
+
+For application text use `Font.system`. When HarfBuzz, FreeType and a system face are available, this uses
+OpenType positioning and substitutions, including contextual ligatures in Arabic and Devanagari when covered
+by the face. The name of the selected sans-serif font depends on the system. Keep the font rather than
+reopening it on each frame.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    let font = Font.system(18.0)
+    let width = font.measure("office")
+    println("line width: {width}")
+    if !font.is_native() {
+        println("using the embedded fallback")
+    }
+}
+```
+
+To select an exact face, use `Font.open(path, size)` or `Font.from_bytes(data, size)`. These return a
+`Result<Font, FontError>` rather than silently selecting a different face. A font loaded from bytes owns
+its own copy. A nominal character lookup with `font.has_glyph(ch)` can help select a face covering a script.
+Do not assume that each Unicode character produces exactly one glyph: a ligature may represent several.

@@ -23,3 +23,28 @@ grapheme cluster gets one glyph, using its initial scalar or a replacement for u
 complex-script shaper. A single terminal column advances by 5/8 of the pixel size. The line height is 29/24 of the
 size, with ascent 23/24. Masks are resampled bilinearly. Invalid sizes outside [1,512], including NaN and infinity,
 select a 16-pixel default. Fixed masks and metrics let headless rendering tests run independently of installed fonts.
+
+## FONT3. Native faces and ownership
+
+The native backend uses HarfBuzz OpenType shaping and FreeType 2 outline rasterization through an official C
+bridge. This avoids separate, incompatible layout rules per desktop OS. Both libraries load dynamically; failing
+to load either is a normal condition. `Font.system` selects a sans-serif face through Fontconfig on Linux (with
+standard font paths as a fallback), the system Fonts directory on Windows, or the system fonts collection on macOS.
+When discovery or initialization fails it returns the embedded face; `is_native()` distinguishes the two.
+
+`Font.open` and `Font.from_bytes` instead report a `FontError`. Input sizes must be in [1,512] pixels and font data
+at most 256 MiB. The first face in a supplied collection is used. Each native handle owns the font bytes, library
+handles, shape buffer and reusable mask storage; Carrot copies glyph positions and coverage before reusing them.
+Font data is processed by the installed libraries. Keep them up to date; do not treat the bridge as a sandbox.
+
+For native shaping, the shaper reads the face's cmap, advances, kerning and OpenType substitutions/positioning.
+Positions are scaled to 1/64 pixel before converting to Carrot `f64`. A missing character may map to the face's
+.notdef glyph. FreeType loads the outline without hinting or embedded strikes, with grayscale coverage. Unsupported
+pixel modes, invalid ids and empty glyphs produce empty masks. The bridge limits a coverage mask to 4096 per side.
+
+## FONT4. Verification
+
+`tests/s3_fonts/vectors` embeds small, renamed Noto subsets and an original CFF fixture. It checks Latin kerning,
+ligatures and accent normalization, Arabic lam-alef and RTL cluster order, Indic conjuncts and reordering, and
+TrueType and CFF coverage. It also checks a deterministic embedded face on every platform. Set
+`CARROT_FONTS_REQUIRE_NATIVE=1` to fail when the two optional runtime libraries are missing.

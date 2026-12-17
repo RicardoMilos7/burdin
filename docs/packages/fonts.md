@@ -10,3 +10,10 @@ and [coordinate conventions](../../spec/fonts.md).
 | `font.line_height(): f64` | Ascent plus descent |
 | `font.shape(text: str): GlyphRun` | Width, ascent, descent and positioned glyphs |
 | `font.rasterize(id: u32): Bitmap` | Owned 8-bit coverage and signed bearings |
+| `Font.system(size: f64): Font` | System sans-serif face, or the embedded mono face |
+| `Font.open(path: str, size: f64): Result<Font, FontError>` | First face from a file |
+| `Font.from_bytes(data: [u8], size: f64): Result<Font, FontError>` | First face from owned or embedded data |
+| `font.is_native(): bool` | Whether the font uses the HarfBuzz and FreeType bridge |
+| `font.has_glyph(ch: char): bool` | Nominal coverage for one Unicode scalar |
+
+For runtime library locations and the test command see the [package README](../../packages/fonts/README.md).

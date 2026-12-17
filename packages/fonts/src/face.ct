@@ -1,0 +1,166 @@
+//! Owned native handle. All C pointers are confined to this module.
+
+priv use bitmap.empty_bitmap
+priv use fonts.{Bitmap, FontError, Glyph}
+
+priv struct Info : Copy repr(C) {
+    id: u32,
+    mask: u32,
+    cluster: u32,
+    private1: u32,
+    private2: u32,
+}
+
+priv struct Position : Copy repr(C) {
+    dx: i32,
+    dy: i32,
+    x: i32,
+    y: i32,
+    private1: u32,
+}
+
+priv struct Shape : Copy repr(C) {
+    info: CPtr<Info>,
+    positions: CPtr<Position>,
+    count: usize,
+    width: i64,
+}
+
+extern "C" {
+    priv fn carrot_fonts_open(
+        data: CPtr<u8>,
+        len: usize,
+        scale: i32,
+        status: CPtr<i32>,
+    ): CPtr<CVoid>
+    priv fn carrot_fonts_close(handle: CPtr<CVoid>)
+    priv fn carrot_fonts_metrics(handle: CPtr<CVoid>, ascent: CPtr<i32>, descent: CPtr<i32>)
+    priv fn carrot_fonts_has(handle: CPtr<CVoid>, scalar: u32): i32
+    priv fn carrot_fonts_shape(
+        handle: CPtr<CVoid>,
+        data: CPtr<u8>,
+        len: usize,
+        rtl: i32,
+        shape: CPtr<Shape>,
+    ): i32
+    priv fn carrot_fonts_bitmap(handle: CPtr<CVoid>, id: u32, bounds: CPtr<i32>): CPtr<u8>
+}
+
+priv struct Face {
+    priv handle: CPtr<CVoid>,
+    ascent: f64,
+    descent: f64,
+}
+
+Face : Drop {
+    fn drop(&mut self) {
+        unsafe { carrot_fonts_close(self.handle) }
+    }
+}
+
+Face {
+    fn fallback(size: f64): Face {
+        unsafe { Face { handle: CPtr.null(), ascent: size * 23.0 / 24.0, descent: size / 4.0 } }
+    }
+
+    fn system(size: f64): Face {
+        match unsafe { open_face(CPtr.null(), 0, size) } {
+            Result.Ok(face) => face,
+            Result.Err(_) => Face.fallback(size),
+        }
+    }
+
+    fn load(bytes: [u8], size: f64): Result<Face, FontError> {
+        if bytes.len() < 12 || bytes.len() > 268435456 {
+            return Result.Err(FontError.InvalidFont)
+        }
+        // The native side copies before returning, so neither the bytes nor a path must remain alive.
+        unsafe { open_face((&bytes[0]) as CPtr<u8>, bytes.len(), size) }
+    }
+
+    fn available(&self): bool {
+        unsafe { !self.handle.is_null() }
+    }
+
+    fn has_glyph(&self, ch: char): bool {
+        unsafe { carrot_fonts_has(self.handle, ch as u32) != 0 }
+    }
+
+    // The returned C arrays borrow the face's reusable shaping buffer. Copy them immediately into the caller's
+    // output and never call another native function in the loop. HarfBuzz positions are in 26.6 pixel units.
+    fn append(
+        &self,
+        text: str,
+        rtl: bool,
+        origin: f64,
+        offset: usize,
+        glyphs: &mut List<Glyph>,
+        emit: bool,
+    ): f64 {
+        if text.is_empty() {
+            return 0.0
+        }
+        let bytes = text.as_bytes()
+        let direction: i32 = if rtl { 1 } else { 0 }
+        unsafe {
+            let mut out = Shape { info: CPtr.null(), positions: CPtr.null(), count: 0, width: 0 }
+            let success = carrot_fonts_shape(
+                self.handle,
+                (&bytes[0]) as CPtr<u8>,
+                bytes.len(),
+                direction,
+                &mut out as CPtr<Shape>,
+            )
+            if success == 0 {
+                return 0.0
+            }
+            if emit {
+                let mut x = origin
+                let mut i: usize = 0
+                while i < out.count {
+                    let info = *(out.info + i)
+                    let pos = *(out.positions + i)
+                    let advance = pos.dx as f64 / 64.0
+                    glyphs.push(Glyph {
+                        id: info.id,
+                        cluster: offset + info.cluster as usize,
+                        x: x + pos.x as f64 / 64.0,
+                        y: 0.0 - pos.y as f64 / 64.0,
+                        advance: advance,
+                    })
+                    x += advance
+                    i += 1
+                }
+            }
+            out.width as f64 / 64.0
+        }
+    }
+
+    fn rasterize(&self, id: u32): Bitmap {
+        unsafe {
+            let mut bounds: [i32; 4] = [0, 0, 0, 0]
+            let data = carrot_fonts_bitmap(self.handle, id, (&mut bounds[0]) as CPtr<i32>)
+            if data.is_null() {
+                return empty_bitmap()
+            }
+            let width = bounds[0] as usize
+            let height = bounds[1] as usize
+            // The C shim has validated the dimensions, removed pitch and limited each edge to 4096.
+            let coverage = __slice_raw(data, width * height).to_list()
+            Bitmap { width: width, height: height, left: bounds[2], top: bounds[3], coverage: coverage }
+        }
+    }
+}
+
+priv unsafe fn open_face(bytes: CPtr<u8>, len: usize, size: f64): Result<Face, FontError> {
+    let mut status: i32 = 0
+    let scale = (size * 64.0).round() as i32
+    let handle = carrot_fonts_open(bytes, len, scale, &mut status as CPtr<i32>)
+    if handle.is_null() {
+        return Result.Err(if status == 1 { FontError.BackendUnavailable } else { FontError.InvalidFont })
+    }
+    let mut up: i32 = 0
+    let mut down: i32 = 0
+    carrot_fonts_metrics(handle, &mut up as CPtr<i32>, &mut down as CPtr<i32>)
+    Result.Ok(Face { handle: handle, ascent: up as f64 / 64.0, descent: down as f64 / 64.0 })
+}

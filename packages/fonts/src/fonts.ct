@@ -1,8 +1,27 @@
+priv use std.fs
 priv use unicode
 
 //! Single-line shaping and grayscale glyph masks. Raster origins use a y-down baseline.
 
 priv use bitmap.{mono_bitmap, mono_glyph}
+priv use face.Face
+
+/// Errors opening explicit font data. System discovery instead falls back to the embedded face.
+///
+/// ```
+/// use fonts.FontError
+/// assert(FontError.InvalidFont.to_string().contains("font"))
+/// ```
+error enum FontError : Clone, Eq, Debug {
+    /// Size is not a finite value between 1 and 512 pixels.
+    InvalidSize "font size must be in [1,512] pixels",
+    /// Opening a file failed.
+    Read "unable to read font file",
+    /// Data is malformed, exceeds the per-face limit, or uses an unsupported font format.
+    InvalidFont "invalid or unsupported font data",
+    /// Both HarfBuzz and FreeType are required to open explicit files.
+    BackendUnavailable "font backend unavailable: install HarfBuzz and FreeType",
+}
 
 /// A positioned glyph. The id belongs to the originating font, not to Unicode.
 ///
@@ -73,6 +92,7 @@ struct Bitmap {
 /// ```
 struct Font {
     priv size: f64,
+    priv face: Face,
 }
 
 priv fn checked_size(size: f64): f64 {
@@ -93,7 +113,85 @@ Font {
     /// assert_eq(mono.line_height(), 29.0)
     /// ```
     fn fallback(size: f64): Font {
-        Font { size: checked_size(size) }
+        let px = checked_size(size)
+        Font { size: px, face: Face.fallback(px) }
+    }
+
+    /// The platform sans-serif face, or the embedded fallback if no backend or system font is available.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let system = Font.system(18.0)
+    /// assert(system.measure("Carrot") > 0.0)
+    /// ```
+    fn system(size: f64): Font {
+        let px = checked_size(size)
+        Font { size: px, face: Face.system(px) }
+    }
+
+    /// Open a font file at a pixel size. Unlike system discovery, this reports a missing font or backend.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(Font.open("", 16.0).is_err())
+    /// ```
+    fn open(path: str, size: f64): Result<Font, FontError> {
+        if size != checked_size(size) {
+            return Result.Err(FontError.InvalidSize)
+        }
+        if path.is_empty() || path.contains("\u{0}") {
+            return Result.Err(FontError.Read)
+        }
+        let meta = match fs.metadata(path) {
+            Result.Ok(meta) => meta,
+            Result.Err(_) => return Result.Err(FontError.Read),
+        }
+        if meta.size > 268435456 {
+            return Result.Err(FontError.InvalidFont)
+        }
+        let bytes = match fs.read(path) {
+            Result.Ok(data) => data,
+            Result.Err(_) => return Result.Err(FontError.Read),
+        }
+        Font.from_bytes(bytes.as_slice(), size)
+    }
+
+    /// Load the first face in an OpenType/TrueType buffer. The font owns a copy of the input.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(Font.from_bytes("not a font".as_bytes(), 16.0).is_err())
+    /// ```
+    fn from_bytes(bytes: [u8], size: f64): Result<Font, FontError> {
+        if size != checked_size(size) {
+            return Result.Err(FontError.InvalidSize)
+        }
+        let face = Face.load(bytes, size)?
+        Result.Ok(Font { size: size, face: face })
+    }
+
+    /// Whether this font is a native OpenType face rather than the embedded fallback.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(!Font.fallback(16.0).is_native())
+    /// ```
+    fn is_native(&self): bool {
+        self.face.available()
+    }
+
+    /// Whether the face includes a nominal glyph for this scalar. Contextual substitutions may differ.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(Font.fallback(18.0).has_glyph('é'))
+    /// ```
+    fn has_glyph(&self, ch: char): bool {
+        if self.is_native() {
+            return self.face.has_glyph(ch)
+        }
+        let cp = ch as u32
+        (cp >= 32 && cp <= 126) || (cp >= 160 && cp <= 255) || cp == 0xFFFD
     }
 
     /// The height of the line box, including ascent and descent.
@@ -103,7 +201,7 @@ Font {
     /// assert(Font.fallback(16.0).line_height() > 0.0)
     /// ```
     fn line_height(&self): f64 {
-        self.size * 29.0 / 24.0
+        self.face.ascent + self.face.descent
     }
 
     /// Advance in pixels for a single line, without materializing a list of positions.
@@ -113,6 +211,10 @@ Font {
     /// assert_eq(Font.fallback(16.0).measure("e\u{301}"), 10.0)
     /// ```
     fn measure(&self, text: str): f64 {
+        if self.is_native() {
+            let mut empty = List<Glyph>.new()
+            return self.face.append(text, unicode.is_rtl(text), 0.0, 0, &mut empty, false)
+        }
         unicode.display_width(text) as f64 * self.size * 0.625
     }
 
@@ -124,6 +226,11 @@ Font {
     /// assert_eq(run.glyphs[1].cluster, 3)
     /// ```
     fn shape(&self, text: str): GlyphRun {
+        if self.is_native() {
+            let mut out = List<Glyph>.new()
+            let width = self.face.append(text, unicode.is_rtl(text), 0.0, 0, &mut out, true)
+            return GlyphRun { glyphs: out, width: width, ascent: self.face.ascent, descent: self.face.descent }
+        }
         let stops = unicode.grapheme_boundaries(text)
         let mut glyphs = List<Glyph>.with_capacity(stops.len() - 1)
         let mut x = 0.0
@@ -151,6 +258,9 @@ Font {
     /// assert_eq(font.rasterize(run.glyphs[0].id).width, 0)
     /// ```
     fn rasterize(&self, id: u32): Bitmap {
+        if self.is_native() {
+            return self.face.rasterize(id)
+        }
         mono_bitmap(id, self.size)
     }
 }

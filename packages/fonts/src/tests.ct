@@ -47,3 +47,18 @@ test "scaled masks retain coverage, invalid sizes choose a bounded default" {
     assert_eq(Font.fallback(-1.0).measure("X"), 10.0)?
     assert_eq(Font.fallback(100000.0).measure("X"), 10.0)?
 }
+
+test "system discovery returns a usable face and data errors do not silently select another font" {
+    let font = Font.system(20.0)
+    let run = font.shape("Hello")
+    assert(run.width > 0.0)?
+    assert_eq(run.width, font.measure("Hello"))?
+    assert_eq(run.ascent + run.descent, font.line_height())?
+    assert(font.has_glyph('H'))?
+    assert(!font.rasterize(run.glyphs[0].id).coverage.is_empty())?
+    assert(Font.open("missing-font-file.ttf", 20.0).is_err())?
+    assert(Font.open("font\u{0}.ttf", 20.0).is_err())?
+    assert(Font.from_bytes("this is not a font".as_bytes(), 20.0).is_err())?
+    assert(Font.from_bytes("".as_bytes(), 16.0).is_err())?
+    assert(Font.from_bytes("".as_bytes(), 0.0).is_err())?
+}
