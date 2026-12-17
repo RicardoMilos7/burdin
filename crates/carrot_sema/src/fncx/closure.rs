@@ -300,7 +300,10 @@ impl FnCx<'_> {
         // inference hole: the body's value is what `U` stands for. A written annotation is always enforced.
         let ret_ty = match declared_ret.clone() {
             Some(_) if open_return && !child.open_closure_return() => child.ret.clone(),
-            Some(_) if open_return && body_ty != Ty::Never => body_ty.clone(),
+            // A diverging body supplies no evidence about the result. Keep Never until generic
+            // inference can use a later argument or the caller's expected type, not the callee's
+            // unresolved parameter (which would incorrectly bind T to itself).
+            Some(_) if open_return => body_ty.clone(),
             Some(t) => t,
             None => {
                 if body_ty == Ty::Never {

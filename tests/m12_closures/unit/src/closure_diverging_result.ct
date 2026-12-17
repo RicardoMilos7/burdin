@@ -1,0 +1,32 @@
+// #1576: a closure with no reachable result must not bind T to the callee's own T.
+fn maybe<T, F: Fn(i32): T>(make: F, run: bool): Option<T> {
+    if run {
+        return Option.Some(make(1))
+    }
+    Option.None
+}
+
+fn fallback<T, F: Fn(i32): T>(make: F, value: T): T {
+    value
+}
+
+fn indirect<T>(make: Fn(i32): T): Option<T> {
+    Option.None
+}
+
+test "a diverging callback uses the expected result without leaking a symbolic call" {
+    let n: Option<i32> = maybe(|i| { panic("not called") }, false)
+    assert(n.is_none())?
+    let s: Option<String> = maybe(run: false, make: |i| { return panic("not called") })
+    assert(s.is_none())?
+}
+
+test "a later argument can determine the result of a diverging callback" {
+    let n = fallback(|i| { panic("not called") }, 3)
+    assert_eq(n, 3)?
+}
+
+test "an open function type can be completed by an expected result" {
+    let n: Option<i32> = indirect(|i| { panic("not called") })
+    assert(n.is_none())?
+}

@@ -143,6 +143,7 @@ impl FnCx<'_> {
         if let Some(expected) = expect {
             globals.unify(&pattern.ret, expected, &mut bindings);
         }
+        self.finish_diverging_args(&info.params, &info.bounds, &pattern.params, &slots, &mut checked, &mut bindings);
         let mut targs = Vec::new();
         for pname in &info.params {
             match bindings.iter().find(|(n, _)| n == pname) {
@@ -446,6 +447,9 @@ impl FnCx<'_> {
         let per_arg: Vec<Option<tir::Expr>> = written.iter().cloned().map(Some).collect();
         bound_fn_inference(globals, own, bounds, params, &per_arg, &mut bindings);
         bound_iterator_inference(globals, own, bounds, &self.bounds, &mut bindings);
+        for (p, arg) in params.iter().zip(&mut written) {
+            self.finish_diverging_arg(own, bounds, p, arg, &mut bindings);
+        }
         for pname in own {
             if !bindings.iter().any(|(n, _)| n == pname) {
                 self.diags.error(
@@ -1187,6 +1191,14 @@ impl FnCx<'_> {
             globals.unify(&pattern.ret, expected, &mut bindings);
         }
         bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
+        self.finish_diverging_args(
+            &params,
+            &bounds,
+            &pattern.params[1..pat_rest_end],
+            &slots,
+            &mut checked,
+            &mut bindings,
+        );
         let written: Vec<tir::Expr> = checked.into_iter().flatten().collect();
         let mut targs = Vec::new();
         for pname in &params {
@@ -1308,6 +1320,7 @@ impl FnCx<'_> {
             globals.unify(&pattern.ret, expected, &mut bindings);
         }
         bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
+        self.finish_diverging_args(&params, &bounds, &pattern.params, &slots, &mut checked, &mut bindings);
         let written: Vec<tir::Expr> = checked.into_iter().flatten().collect();
         let mut targs = Vec::new();
         for pname in &params {
@@ -1438,6 +1451,14 @@ impl FnCx<'_> {
             slots.iter().map(|slot| slot.and_then(|ai| checked[ai].clone())).collect();
         bound_fn_inference(globals, &params, &bounds, &pattern.params[1..pat_rest_end], &per_param, &mut bindings);
         bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
+        self.finish_diverging_args(
+            &params,
+            &bounds,
+            &pattern.params[1..pat_rest_end],
+            &slots,
+            &mut checked,
+            &mut bindings,
+        );
         let written: Vec<tir::Expr> = checked.into_iter().flatten().collect();
         let mut targs = Vec::new();
         for pname in &params {
@@ -1505,6 +1526,61 @@ impl FnCx<'_> {
             checked.push_hidden(self.caller_loc_expr(span));
         }
         mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
+    }
+
+    /// Only after all arguments and the expected result have contributed to inference can a
+    /// callback with no returning path acquire its result ABI. The slots keep named arguments
+    /// paired with their own parameter; defaults have no expression to update.
+    fn finish_diverging_args(
+        &self,
+        names: &[String],
+        bounds: &[Vec<Bound>],
+        params: &[ParamSig],
+        slots: &[Option<usize>],
+        checked: &mut [Option<tir::Expr>],
+        bindings: &mut [(String, Ty)],
+    ) {
+        for (p, slot) in params.iter().zip(slots) {
+            if let Some(i) = slot
+                && let Some(arg) = &mut checked[*i]
+            {
+                self.finish_diverging_arg(names, bounds, p, arg, bindings);
+            }
+        }
+    }
+
+    fn finish_diverging_arg(
+        &self,
+        names: &[String],
+        bounds: &[Vec<Bound>],
+        param: &ParamSig,
+        arg: &mut tir::Expr,
+        bindings: &mut [(String, Ty)],
+    ) {
+        let Ty::Fn { sig, .. } = &mut arg.ty else { return };
+        if *sig.ret != Ty::Never {
+            return;
+        }
+        let tir::ExprKind::Closure { closure, .. } = &arg.kind else { return };
+        let Some(Ty::Fn { sig: want, .. }) = generic_hint(self.globals, &param.ty, names, bounds, bindings) else {
+            return;
+        };
+        if !self.symbolic && self.globals.ty_has_param(&want.ret) {
+            // Leave an unresolved parameter for the normal missing-type diagnostic.
+            return;
+        }
+        std::sync::Arc::make_mut(sig).ret = want.ret.clone();
+        let mut closures = self.closures.borrow_mut();
+        let def = &mut closures[*closure];
+        def.sig.ret = want.ret.clone();
+        def.func.ret = (*want.ret).clone();
+        // For F: Fn(..): T, F itself was bound to this provisional closure type.
+        if let Ty::Param(name) = &param.ty
+            && let Some((_, ty)) = bindings.iter_mut().find(|(n, _)| n == name.as_ref())
+            && matches!(ty, Ty::Fn { sig, .. } if *sig.ret == Ty::Never)
+        {
+            *ty = arg.ty.clone();
+        }
     }
 }
 

@@ -164,7 +164,9 @@ signature, and the expected type binds what remains. A parameter that nothing de
 (`fn apply<U>(self, f: Fn(i32): U)`) still supplies the closure's parameter types; the return is the body's type, and
 `|n| n + 1` is accepted without annotating `n`. When the result of a contextual closure is still open, the first
 non-diverging explicit `return` supplies its type (a bare `return` supplies `()`). Later exits and the reachable
-tail must agree. Nested closures infer their own result independently. A closure with no expected signature still
+tail must agree. A closure with no returning path supplies no result type; a later argument or the expected call
+result must determine it, otherwise the call reports E0003. Nested closures infer their own result independently.
+A closure with no expected signature still
 needs a written result type when it uses `return`. Explicit type arguments are accepted on a method or associated
 function with parameters of its own (TA1-TA5) and seed the inference.
 

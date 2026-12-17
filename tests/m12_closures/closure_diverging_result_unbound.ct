@@ -1,0 +1,10 @@
+//@ compile-fail
+
+// #1576: a diverging closure supplies no evidence for T, so ask the caller.
+fn build<T, F: Fn(i32): T>(make: F): T {
+    make(1)
+}
+
+fn main() {
+    let _ = build(|i| { panic("never") }) //~ E0003
+}
