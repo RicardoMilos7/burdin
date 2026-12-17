@@ -29,8 +29,11 @@ the same update function as the desktop window and inspect the resulting tree.
 
 ## Desktop rendering
 
-Use the existing Carrot `window` package for events, clipboard, and presentation
-handles. Use the existing `graphics`/image packages for deterministic software
+Keep the desktop host behind a platform adapter. The existing Carrot `window`
+package provides the event vocabulary, but its synthetic handles are not suitable
+for native GPU surfaces. Use a runtime-loaded SDL3 host for real windows, input,
+IME and presentation handles. SDL3 is [zlib-licensed](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt).
+Use the existing `graphics`/image packages for deterministic software
 drawing, the new `gpu` package for accelerated drawing, and the Unicode and
 font packages for cluster boundaries and glyph runs. A single ordered draw list
 with explicit clipping is shared by the software and GPU paths. Preserve the
@@ -56,8 +59,9 @@ The native wrapper follows the official package policy: pin the ABI and audit
 the native boundary; don't download or execute arbitrary project code to
 select the software path. [wgpu-native](https://github.com/gfx-rs/wgpu-native)
 is MIT OR Apache-2.0. Any text backend or data distribution must carry the
-notices for the exact versions shipped. Keep native libraries outside the
-software-only executable. Track the release binary size and warm and cold
+notices for the exact versions shipped. The windowless software renderer does not require SDL3 or wgpu-native; a
+desktop software window still uses its native host. Keep provider libraries
+outside the software-only executable. Track the release binary size and warm and cold
 startup of the smallest counter separately for software and GPU before setting
 a regression threshold.
 

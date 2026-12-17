@@ -1,4 +1,6 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
+use inspect_stats.{FrameSample, FrameStats}
+use inspect_theme.{ThemeFile, ThemeFileError, parse_theme}
 use render_style.{Style, Theme}
 use tree.{
     Action,
