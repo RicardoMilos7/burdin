@@ -2,9 +2,10 @@
 
 use datetime.{Date, Weekday}
 
+priv use calendar_labels.{CalendarLabel, CalendarLabels, standard_calendar_text}
 priv use editor_widget.text_input
 priv use events.{Input, Key}
-priv use tree.{Align, Element, Kind, Semantic, button, column, row, spacer, text}
+priv use tree.{Align, Element, Kind, Semantic, button, row, spacer, text}
 priv use widgets.dialog
 
 error enum DatePickerError : Copy, Clone, Eq, Debug {
@@ -40,7 +41,9 @@ struct CalendarDay : Copy, Clone, Eq, Debug {
 
 priv fn parse_draft(input: str): Result<Option<Date>, DatePickerError> {
     let source = input.trim()
-    if source.is_empty() { return Result.Ok(Option.None) }
+    if source.is_empty() {
+        return Result.Ok(Option.None)
+    }
     // Date.parse additionally accepts basic, ordinal and week dates.
     if let Result.Ok(date) = Date.parse(source) {
         if date.year >= 1 && date.year <= 9999 && date.to_string().as_str() == source {
@@ -58,6 +61,8 @@ struct DatePicker {
     priv lower: Option<Date>,
     priv upper: Option<Date>,
     priv restore_field: bool,
+    priv locale: List<CalendarLabels>,
+    right_to_left: bool,
     first_weekday: Weekday,
     open: bool,
     draft: String,
@@ -67,10 +72,14 @@ struct DatePicker {
 priv fn bound(date: Date, lower: Option<Date>, upper: Option<Date>): Date {
     let mut result = date
     if let Option.Some(minimum) = lower {
-        if result < minimum { result = minimum }
+        if result < minimum {
+            result = minimum
+        }
     }
     if let Option.Some(maximum) = upper {
-        if result > maximum { result = maximum }
+        if result > maximum {
+            result = maximum
+        }
     }
     result
 }
@@ -99,17 +108,66 @@ DatePicker {
         let requested_high = upper.unwrap_or(civil_high)
         let bottom = if requested_low < civil_low { civil_low } else { requested_low }
         let top = if requested_high > civil_high { civil_high } else { requested_high }
-        if bottom > top { return Result.Err(DatePickerError.InvertedRange) }
+        if bottom > top {
+            return Result.Err(DatePickerError.InvertedRange)
+        }
         let lower = Option.Some(bottom)
         let upper = Option.Some(top)
         let focus = bound(selection.unwrap_or(today), lower, upper)
         if let Option.Some(date) = selection {
-            if date != focus { return Result.Err(DatePickerError.Unavailable) }
+            if date != focus {
+                return Result.Err(DatePickerError.Unavailable)
+            }
         }
         Result.Ok(DatePicker {
-            selected: selection, today, focus, preferred_day: focus.day, lower, upper,
-            first_weekday: Weekday.Monday, restore_field: false, open: false, draft: date_text(selection), problem: Option.None,
+            selected: selection,
+            today,
+            focus,
+            preferred_day: focus.day,
+            lower,
+            upper,
+            first_weekday: Weekday.Monday,
+            restore_field: false,
+            locale: List<CalendarLabels>.new(),
+            right_to_left: false,
+            open: false,
+            draft: date_text(selection),
+            problem: Option.None,
         })
+    }
+
+    /// Replace translated labels without changing cursor, draft or selection.
+    fn set_labels(&mut self, words: CalendarLabels) {
+        if self.locale.is_empty() {
+            self.locale.push(words)
+        } else {
+            self.locale[0] = words
+        }
+    }
+
+    fn use_english_labels(&mut self) {
+        self.locale.clear()
+    }
+
+    priv fn label(&self, role: CalendarLabel): str {
+        if let Option.Some(words) = self.locale.first() {
+            return words.text(role)
+        }
+        standard_calendar_text(role)
+    }
+
+    priv fn month_label(&self): str {
+        if let Option.Some(words) = self.locale.first() {
+            return words.months[self.focus.month as usize - 1].as_str()
+        }
+        self.focus.month_enum().name()
+    }
+
+    priv fn weekday_label(&self, index: usize): str {
+        if let Option.Some(words) = self.locale.first() {
+            return words.weekdays[index].as_str()
+        }
+        WEEKDAYS[index]
     }
 
     fn selection(&self): Option<Date> {
@@ -165,7 +223,11 @@ DatePicker {
         self.restore_field = self.open
         self.open = false
         self.reset_draft()
-        if changed { DateChange.Committed(date) } else { DateChange.Unchanged }
+        if changed {
+            DateChange.Committed(date)
+        } else {
+            DateChange.Unchanged
+        }
     }
 
     priv fn accept_text(&mut self): DateChange {
@@ -222,12 +284,14 @@ DatePicker {
     }
 }
 
-priv fn navigation(input: Input, date: Date): Option<DateEvent> {
+priv fn navigation(input: Input, date: Date, mirrored: bool): Option<DateEvent> {
     if let Input.KeyDown(key, mods) = input {
-        if mods.ctrl || mods.alt || mods.meta || mods.shift { return Option.None }
+        if mods.ctrl || mods.alt || mods.meta || mods.shift {
+            return Option.None
+        }
         let days = match key {
-            Key.Left => -1,
-            Key.Right => 1,
+            Key.Left => if mirrored { 1 } else { -1 }
+            Key.Right => if mirrored { -1 } else { 1 }
             Key.Up => -7,
             Key.Down => 7,
             Key.PageUp => return Option.Some(DateEvent.MoveMonth(-1)),
@@ -249,25 +313,41 @@ DatePicker {
         let edits = routes.clone()
         let keys = routes.clone()
         let dispatch = routes.get()
-        let input = text_input<M>(self.draft.as_str(), "YYYY-MM-DD")
-            .named(label).key("date-text").autofocus(self.restore_field).grow()
+        let input = text_input<M>(self.draft.as_str(), self.label(CalendarLabel.Placeholder))
+            .named(label)
+            .key("date-text")
+            .autofocus(self.restore_field)
+            .grow()
             .on_input(|value| {
                 let send = edits.get()
                 send(DateEvent.Edit(value))
-            }).on_event(|event: Input|: Option<M> {
+            })
+            .on_event(|event: Input|: Option<M> {
                 if let Input.KeyDown(key, _) = event {
                     let send = keys.get()
-                    if key == Key.Enter { return Option.Some(send(DateEvent.AcceptText)) }
-                    if key == Key.Escape { return Option.Some(send(DateEvent.Cancel)) }
+                    if key == Key.Enter {
+                        return Option.Some(send(DateEvent.AcceptText))
+                    }
+                    if key == Key.Escape {
+                        return Option.Some(send(DateEvent.Cancel))
+                    }
                 }
                 Option.None
             })
         let mut children = List<Element<M>>.new()
-        children.push(row([input, button("Calendar").on_press(dispatch(DateEvent.Open)).key("date-open")])
-            .spacing(8.0).align_children(Align.Center))
+        children.push(
+            row([input, button(self.label(CalendarLabel.Open)).on_press(dispatch(DateEvent.Open)).key("date-open")])
+                .spacing(8.0)
+                .align_children(Align.Center)
+                .mirrored(self.right_to_left),
+        )
         if let Option.Some(reason) = self.problem {
-            let error_text = reason.to_string()
-            children.push(text<M>(error_text.as_str()).key("date-error").live_region())
+            let error_text = if reason == DatePickerError.InvalidText {
+                self.label(CalendarLabel.Invalid)
+            } else {
+                self.label(CalendarLabel.Unavailable)
+            }
+            children.push(text<M>(error_text).key("date-error").live_region())
         }
         Element<M>.group(Kind.Column, children).spacing(4.0)
     }
@@ -277,24 +357,33 @@ DatePicker {
     fn calendar<M>(
         &self,
         map: Fn(DateEvent): M,
-        weekdays: [str; 7] = WEEKDAYS,
+        weekdays: Option<[str; 7]> = Option.None,
     ): Element<M> {
         let routes = Shared.new(map)
         let dispatch = routes.get()
-        let title = format("{} {}", self.focus.month_enum().name(), self.focus.year)
+        let title = format("{} {}", self.month_label(), self.focus.year)
+        let mirrored = self.right_to_left
         let first = self.first_weekday.number_from_monday() as usize - 1
         let mut week_headers = List<Element<M>>.with_capacity(7)
         for col in (0 as usize)..7 {
-            week_headers.push(text<M>(weekdays[(col + first) % 7]).width(34.0).height(24.0))
+            let index = (col + first) % 7
+            let label = if let Option.Some(custom) = weekdays { custom[index] } else { self.weekday_label(index) }
+            week_headers.push(text<M>(label).width(34.0).height(24.0))
         }
         let cells = self.days()
         let mut rows = List<Element<M>>.with_capacity(9)
         rows.push(row([
-            button("‹").on_press(dispatch(DateEvent.MoveMonth(-1))).key("date-previous").named("Previous month"),
-            text<M>(title.as_str()).grow().live_region().key("date-month"),
-            button("›").on_press(dispatch(DateEvent.MoveMonth(1))).key("date-next").named("Next month"),
-        ]).spacing(5.0).align_children(Align.Center))
-        rows.push(Element<M>.group(Kind.Row, week_headers).spacing(5.0))
+                button(if mirrored { "›" } else { "‹" })
+                    .on_press(dispatch(DateEvent.MoveMonth(-1)))
+                    .key("date-previous")
+                    .named(self.label(CalendarLabel.Previous)),
+                text<M>(title.as_str()).grow().live_region().key("date-month"),
+                button(if mirrored { "‹" } else { "›" })
+                    .on_press(dispatch(DateEvent.MoveMonth(1)))
+                    .key("date-next")
+                    .named(self.label(CalendarLabel.Next)),
+            ]).spacing(5.0).align_children(Align.Center).mirrored(mirrored))
+        rows.push(Element<M>.group(Kind.Row, week_headers).spacing(5.0).mirrored(mirrored))
         for week in (0 as usize)..6 {
             let mut days = List<Element<M>>.with_capacity(7)
             for column_index in (0 as usize)..7 {
@@ -302,34 +391,49 @@ DatePicker {
                 if let Option.Some(date) = cell.date {
                     let keys = routes.clone()
                     let label = date.day.to_string()
-                    let name = format("{date}{}", if cell.today { ", today" } else { "" })
+                    let name = if cell.today {
+                        format("{date}, {}", self.label(CalendarLabel.Today))
+                    } else {
+                        date.to_string()
+                    }
                     let key = format("day-{date}")
-                    days.push(button(label.as_str()).on_press(dispatch(DateEvent.Choose(date)))
-                        .named(name.as_str()).semantic(Semantic.Cell(cell.selected))
-                        .key(key.as_str()).autofocus(cell.focused).disabled(!cell.enabled)
-                        .width(34.0).height(30.0)
-                        .on_event(|input: Input|: Option<M> {
-                            let send = keys.get()
-                            if let Option.Some(event) = navigation(input, date) { return Option.Some(send(event)) }
-                            Option.None
-                        }))
+                    days.push(
+                        button(label.as_str())
+                            .on_press(dispatch(DateEvent.Choose(date)))
+                            .named(name.as_str())
+                            .semantic(Semantic.Cell(cell.selected))
+                            .key(key.as_str())
+                            .autofocus(cell.focused)
+                            .disabled(!cell.enabled)
+                            .width(34.0)
+                            .height(30.0)
+                            .on_event(|input: Input|: Option<M> {
+                                let send = keys.get()
+                                if let Option.Some(event) = navigation(input, date, mirrored) {
+                                    return Option.Some(send(event))
+                                }
+                                Option.None
+                            }),
+                    )
                 } else {
                     days.push(spacer<M>().width(34.0).height(30.0))
                 }
             }
-            rows.push(Element<M>.group(Kind.Row, days).spacing(5.0))
+            rows.push(Element<M>.group(Kind.Row, days).spacing(5.0).mirrored(mirrored))
         }
         rows.push(row([
-            button("Clear date").on_press(dispatch(DateEvent.Clear)).key("date-clear"),
-            button("Cancel").on_press(dispatch(DateEvent.Cancel)).key("date-cancel"),
-        ]).spacing(8.0))
+                button(self.label(CalendarLabel.Clear)).on_press(dispatch(DateEvent.Clear)).key("date-clear"),
+                button(self.label(CalendarLabel.Cancel)).on_press(dispatch(DateEvent.Cancel)).key("date-cancel"),
+            ]).spacing(8.0).mirrored(mirrored))
         Element<M>.group(Kind.Column, rows).spacing(4.0).width(268.0)
     }
 
     /// Mount as a separate final child of the window's overlay stack so the
     /// dialog can use the viewport rather than the field's own bounds.
     fn popup<M>(&self, label: str, map: Fn(DateEvent): M): Option<Element<M>> {
-        if !self.open { return Option.None }
+        if !self.open {
+            return Option.None
+        }
         let dismiss = map(DateEvent.Cancel)
         let body = self.calendar(map)
         Option.Some(dialog(label, body, dismiss).key("date-dialog"))

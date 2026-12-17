@@ -1,0 +1,99 @@
+//! Owned labels installed once per date picker or on a language change.
+
+/// Text for the built-in date editor. Month order starts with January;
+/// weekday order starts with Monday, regardless of display direction.
+struct CalendarLabels {
+    months: [String; 12],
+    weekdays: [String; 7],
+    open: String,
+    placeholder: String,
+    previous: String,
+    next: String,
+    clear: String,
+    cancel: String,
+    today: String,
+    invalid: String,
+    unavailable: String,
+}
+
+CalendarLabels {
+    /// Start from English, then replace the labels your application translates.
+    fn english(): CalendarLabels {
+        CalendarLabels {
+            months: [
+                "January".to_string(),
+                "February".to_string(),
+                "March".to_string(),
+                "April".to_string(),
+                "May".to_string(),
+                "June".to_string(),
+                "July".to_string(),
+                "August".to_string(),
+                "September".to_string(),
+                "October".to_string(),
+                "November".to_string(),
+                "December".to_string(),
+            ],
+            weekdays: [
+                "Mon".to_string(),
+                "Tue".to_string(),
+                "Wed".to_string(),
+                "Thu".to_string(),
+                "Fri".to_string(),
+                "Sat".to_string(),
+                "Sun".to_string(),
+            ],
+            open: "Calendar".to_string(),
+            placeholder: "YYYY-MM-DD".to_string(),
+            previous: "Previous month".to_string(),
+            next: "Next month".to_string(),
+            clear: "Clear date".to_string(),
+            cancel: "Cancel".to_string(),
+            today: "today".to_string(),
+            invalid: "Enter a date as YYYY-MM-DD".to_string(),
+            unavailable: "Choose a date in the available range".to_string(),
+        }
+    }
+}
+
+enum CalendarLabel : Copy, Clone {
+    Open,
+    Placeholder,
+    Previous,
+    Next,
+    Clear,
+    Cancel,
+    Today,
+    Invalid,
+    Unavailable,
+}
+
+CalendarLabels {
+    fn text(&self, role: CalendarLabel): str {
+        match role {
+            CalendarLabel.Open => self.open.as_str(),
+            CalendarLabel.Placeholder => self.placeholder.as_str(),
+            CalendarLabel.Previous => self.previous.as_str(),
+            CalendarLabel.Next => self.next.as_str(),
+            CalendarLabel.Clear => self.clear.as_str(),
+            CalendarLabel.Cancel => self.cancel.as_str(),
+            CalendarLabel.Today => self.today.as_str(),
+            CalendarLabel.Invalid => self.invalid.as_str(),
+            CalendarLabel.Unavailable => self.unavailable.as_str(),
+        }
+    }
+}
+
+fn standard_calendar_text(role: CalendarLabel): str {
+    match role {
+        CalendarLabel.Open => "Calendar",
+        CalendarLabel.Placeholder => "YYYY-MM-DD",
+        CalendarLabel.Previous => "Previous month",
+        CalendarLabel.Next => "Next month",
+        CalendarLabel.Clear => "Clear date",
+        CalendarLabel.Cancel => "Cancel",
+        CalendarLabel.Today => "today",
+        CalendarLabel.Invalid => "Enter a date as YYYY-MM-DD",
+        CalendarLabel.Unavailable => "Choose a date in the available range",
+    }
+}

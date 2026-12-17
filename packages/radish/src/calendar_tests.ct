@@ -46,7 +46,9 @@ test "date bounds disable cells and clamp cursor motion but do not change the se
     assert_eq(cal.problem, Option.Some(DatePickerError.Unavailable))?
     let mut enabled = 0
     for cell in cal.days() {
-        if cell.enabled { enabled += 1 }
+        if cell.enabled {
+            enabled += 1
+        }
     }
     assert_eq(enabled, 3)?
     assert(DatePicker.new(start, Option.None, Option.Some(limit), Option.Some(start)).is_err())?
@@ -127,4 +129,50 @@ test "date field rejects invalid input, cancels navigation and commits exactly o
     assert_eq(driver.program.model.changes, 1)?
     assert(driver.find_role(Role.Dialog).is_none())?
     assert(driver.screenshot().is_some())?
+}
+
+test "calendar labels change in place and RTL arrow keys follow the mirrored week" {
+    let day = at(2026, 12, 17)
+    let picker = DatePicker.new(day, Option.Some(day)).unwrap()
+    let mut driver = Driver<Booking, DateEvent>.new(Booking { picker, changes: 0 }, 500.0, 425.0)
+    assert(driver.focus("date-text"))?
+    let stable = driver.program.tree.focus_id
+    driver.program.send(DateEvent.Edit("2026-02-29".to_string()))
+    driver.program.send(DateEvent.AcceptText)
+    let mut labels = calendar_labels.CalendarLabels.english()
+    labels.open = "Calendario".to_string()
+    labels.previous = "Mes anterior".to_string()
+    labels.cancel = "Cancelar".to_string()
+    labels.today = "hoy".to_string()
+    labels.invalid = "Escribe una fecha AAAA-MM-DD".to_string()
+    labels.months[11] = "Diciembre".to_string()
+    labels.weekdays[6] = "Dom".to_string()
+    driver.program.model.picker.set_labels(labels)
+    driver.program.model.picker.right_to_left = true
+    driver.program.model.picker.first_weekday = Weekday.Sunday
+    driver.program.tree.set_scale(1.5)
+    let _ = driver.program.frame()
+    assert_eq(driver.program.tree.focus_id, stable)?
+    assert_eq(driver.program.model.picker.selection(), Option.Some(day))?
+    assert_eq(driver.program.model.picker.draft.as_str(), "2026-02-29")?
+    assert(driver.find_role(Role.Label, "Escribe una fecha AAAA-MM-DD").is_some())?
+    assert(driver.find_role(Role.Button, "Calendario").is_some())?
+
+    assert(driver.click("date-open"))?
+    assert(driver.find_role(Role.Button, "Mes anterior").is_some())?
+    assert(driver.find_role(Role.Button, "Cancelar").is_some())?
+    assert(driver.find_role(Role.Label, "Diciembre 2026").is_some())?
+    assert(driver.find_role(Role.Cell, "2026-12-17, hoy").is_some())?
+    assert(driver.find_text("Dom").is_some())?
+    let yesterday = driver.bounds(driver.find_key("day-2026-12-16").unwrap()).unwrap()
+    let today = driver.bounds(driver.find_key("day-2026-12-17").unwrap()).unwrap()
+    assert(yesterday.x > today.x)?
+    assert(driver.press(Key.Right, Modifiers.none()))?
+    assert_eq(driver.program.model.picker.focused_date(), at(2026, 12, 16))?
+    driver.program.send(DateEvent.Navigate(at(2026, 12, 31)))
+    let _ = driver.program.frame()
+    assert(driver.press(Key.Left, Modifiers.none()))?
+    assert_eq(driver.program.model.picker.focused_date(), at(2027, 1, 1))?
+    assert_eq(driver.program.model.changes, 0)?
+    assert_eq(driver.program.model.picker.selection(), Option.Some(day))?
 }

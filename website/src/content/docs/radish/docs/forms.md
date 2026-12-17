@@ -61,9 +61,13 @@ as the last child of a window-sized stack when it returns `Some`. The overlay
 can then use available window space rather than the field's narrow rectangle.
 The field accepts `YYYY-MM-DD`; Arrow keys move by a day or week, Page Up
 and Page Down move between months, and Enter accepts the focused day.
-Use `calendar(map, weekdays)` for an inline calendar and to supply localized
-weekday labels in Monday-first order. Set `first_weekday` independently of
-label order to control which column starts the week.
+Use `calendar(map, Option.None)` for an inline calendar, or pass an explicit
+array of seven labels in `Option.Some` to override its weekdays. To translate
+the whole control, customize `CalendarLabels.english()` and call
+`picker.set_labels(labels)`; the draft, cursor, and selection stay intact.
+Calendar label arrays always use Monday-first order. Set `first_weekday` for
+the locale's first day and `right_to_left` independently for mirrored layout
+and keyboard navigation.
 
 From the repository root, run the sample as a native app:
 
