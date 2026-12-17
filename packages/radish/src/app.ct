@@ -517,8 +517,7 @@ EffectQueue<M> where M: Clone {
     priv fn discard_scope(&mut self, path: str) {
         let mut kept: usize = 0
         for i in 0..self.timers.len() {
-            let remove = self.timers[i].scope.as_str().starts_with(path)
-            if !remove {
+            if !self.timers[i].scope.as_str().starts_with(path) {
                 if i != kept {
                     self.timers.swap(kept, i)
                 }
@@ -528,8 +527,7 @@ EffectQueue<M> where M: Clone {
         self.timers.truncate(kept)
         kept = 0
         for i in 0..self.subscriptions.len() {
-            let remove = self.subscriptions[i].scope.as_str().starts_with(path)
-            if !remove {
+            if !self.subscriptions[i].scope.as_str().starts_with(path) {
                 if i != kept {
                     self.subscriptions.swap(kept, i)
                 }
