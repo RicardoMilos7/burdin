@@ -1,0 +1,434 @@
+//! Owned, UTF-8 text editing state. Selection offsets are byte positions, always
+//! snapped to extended grapheme boundaries by the public movement API.
+
+priv use unicode
+
+priv use fonts.Font
+
+priv use events.{Key, Modifiers}
+
+/// A replacement delta, not a snapshot of the document. The before selection
+/// is kept in its original direction, including a backwards mouse selection.
+struct Revision {
+    start: usize,
+    removed: String,
+    inserted: String,
+    cursor: usize,
+    anchor: usize,
+}
+
+/// Plain-text buffer used by single-line, multiline and read-only selectable widgets.
+/// Editor instances are retained by widget ID; text belongs to the application model.
+struct Editor {
+    text: String,
+    cursor: usize,
+    anchor: usize,
+    multiline: bool,
+    readonly: bool,
+    secret: bool,
+    placeholder: String,
+    preedit: String,
+    validator: Option<Fn(str): bool>,
+    line_starts: List<usize>,
+    history: List<Revision>,
+    future: List<Revision>,
+    history_bytes: usize,
+    first: usize,
+    preferred_column: Option<usize>,
+    preferred_x: Option<f64>,
+    upstream: bool,
+    face: Font,
+    native_face: bool,
+    font_size: f64,
+}
+
+priv fn normalize(text: str, multiline: bool): String {
+    if multiline {
+        return text.to_string()
+    }
+    if !text.contains("\n") && !text.contains("\r") {
+        return text.to_string()
+    }
+    let mut out = String.with_capacity(text.len())
+    for ch in text.chars() {
+        if ch != '\n' && ch != '\r' {
+            out.push(ch)
+        }
+    }
+    out
+}
+
+priv fn line_index(text: str): List<usize> {
+    let mut starts = List<usize>.new()
+    starts.push(0)
+    for (offset, _) in text.find_all("\n") {
+        starts.push(offset + 1)
+    }
+    starts
+}
+
+priv fn boundary(text: str, pos: usize): usize {
+    if pos == 0 {
+        return 0
+    }
+    if pos >= text.len() {
+        return text.len()
+    }
+    let before = unicode.previous_grapheme(text, pos)
+    if unicode.next_grapheme(text, before) == pos {
+        return pos
+    }
+    before
+}
+
+priv fn replace_span(source: str, lo: usize, hi: usize, replacement: str): String {
+    let mut next = String.with_capacity(source.len() - (hi - lo) + replacement.len())
+    next.push_str(source[0..lo])
+    next.push_str(replacement)
+    next.push_str(source[hi..source.len()])
+    next
+}
+
+Editor {
+    /// Start with the caret at the end. Single-line editors discard pasted newlines.
+    fn new(text: str, multiline: bool = false): Editor {
+        let value = normalize(text, multiline)
+        let line_starts = line_index(value.as_str())
+        let cursor = value.len()
+        Editor {
+            text: value,
+            cursor,
+            anchor: cursor,
+            multiline,
+            readonly: false,
+            secret: false,
+            placeholder: String.new(),
+            preedit: String.new(),
+            validator: Option.None,
+            line_starts,
+            history: List<Revision>.new(),
+            future: List<Revision>.new(),
+            history_bytes: 0,
+            first: 0,
+            preferred_column: Option.None,
+            preferred_x: Option.None,
+            upstream: false,
+            face: Font.fallback(16.0),
+            native_face: false,
+            font_size: 16.0,
+        }
+    }
+
+    /// The half-open byte range of the current selection, in ascending order.
+    fn selection(&self): (usize, usize) {
+        (self.cursor.min(self.anchor), self.cursor.max(self.anchor))
+    }
+
+    /// Select a byte range in either direction. Invalid UTF-8/grapheme positions
+    /// snap left; positions after the document clamp to its end.
+    fn select(&mut self, anchor: usize, cursor: usize) {
+        self.anchor = boundary(self.text.as_str(), anchor)
+        self.cursor = boundary(self.text.as_str(), cursor)
+        self.upstream = false
+        self.preferred_x = Option.None
+        self.preferred_column = Option.None
+        self.preedit.clear()
+    }
+
+    /// Select the entire document.
+    fn select_all(&mut self) {
+        self.anchor = 0
+        self.cursor = self.text.len()
+        self.upstream = false
+        self.preferred_x = Option.None
+        self.preferred_column = Option.None
+        self.preedit.clear()
+    }
+
+    /// Return selected text for the clipboard. Password widgets never export it.
+    fn copy(&self): Option<String> {
+        if self.secret || self.anchor == self.cursor {
+            return Option.None
+        }
+        let (lo, hi) = self.selection()
+        Option.Some(self.text.as_str()[lo..hi].to_string())
+    }
+
+    /// Cut only when both exporting and deleting the selection are allowed.
+    fn cut(&mut self): Option<String> {
+        let value = self.copy()
+        if value.is_some() && self.insert("") {
+            return value
+        }
+        Option.None
+    }
+
+    /// Find a zero-based hard line by binary search. The final empty line after
+    /// a newline has a real index and can hold a caret.
+    fn line_at(&self, byte: usize): usize {
+        let mut low: usize = 0
+        let mut high = self.line_starts.len()
+        while low + 1 < high {
+            let mid = low + (high - low) / 2
+            if self.line_starts[mid] <= byte {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        low
+    }
+
+    /// Byte range of a hard line, excluding CRLF or LF.
+    fn line_range(&self, line: usize): (usize, usize) {
+        if line >= self.line_starts.len() {
+            return (self.text.len(), self.text.len())
+        }
+        let start = self.line_starts[line]
+        let mut end = self.text.len()
+        if line + 1 < self.line_starts.len() {
+            end = self.line_starts[line + 1] - 1
+            if end > start && self.text.as_bytes()[end - 1] == 13 {
+                end -= 1
+            }
+        }
+        (start, end)
+    }
+
+    // Only newline positions in the edited span need rescanning. Reuse the
+    // unaffected prefix and adjust suffix offsets without decoding the rest.
+    priv fn patch_lines(&mut self, lo: usize, hi: usize, replacement: str) {
+        let first = self.line_at(lo) + 1
+        let last = self.line_at(hi) + 1
+        if first == last && !replacement.contains("\n") {
+            if replacement.len() != hi - lo {
+                for i in first..self.line_starts.len() {
+                    self.line_starts[i] = self.line_starts[i] - (hi - lo) + replacement.len()
+                }
+            }
+            return
+        }
+        let mut starts = List<usize>.with_capacity(self.line_starts.len())
+        for i in 0..first {
+            starts.push(self.line_starts[i])
+        }
+        for (offset, _) in replacement.find_all("\n") {
+            starts.push(lo + offset + 1)
+        }
+        for i in last..self.line_starts.len() {
+            starts.push(self.line_starts[i] - (hi - lo) + replacement.len())
+        }
+        self.line_starts = starts
+    }
+
+    priv fn commit_text(&mut self, lo: usize, hi: usize, replacement: str, next: String) {
+        self.patch_lines(lo, hi, replacement)
+        self.text = next
+        // New combining sequences can straddle the edited edges. Never leave
+        // the cursor or the first visible byte inside such a sequence.
+        let at = lo + replacement.len()
+        self.cursor = if at == 0 {
+            0 as usize
+        } else {
+            unicode.next_grapheme(self.text.as_str(), unicode.previous_grapheme(self.text.as_str(), at))
+        }
+        self.anchor = self.cursor
+        self.first = boundary(self.text.as_str(), self.first.min(lo))
+        self.upstream = false
+        self.preferred_x = Option.None
+        self.preferred_column = Option.None
+        self.preedit.clear()
+    }
+
+    /// Replace the selection. Validation sees the entire proposed document
+    /// before the selection, text or undo history is changed.
+    fn insert(&mut self, text: str): bool {
+        if self.readonly {
+            return false
+        }
+        let (lo, hi) = self.selection()
+        let inserted = normalize(text, self.multiline)
+        if lo == hi && inserted.is_empty() {
+            return false
+        }
+        let next = replace_span(self.text.as_str(), lo, hi, inserted.as_str())
+        if let Option.Some(validate) = self.validator {
+            if !validate(next.as_str()) {
+                return false
+            }
+        }
+        let old_cursor = self.cursor
+        let old_anchor = self.anchor
+        let removed = self.text.as_str()[lo..hi].to_string()
+        self.commit_text(lo, hi, inserted.as_str(), next)
+        self.future.clear()
+        self.history_bytes += removed.len() + inserted.len()
+        self.history.push(Revision { start: lo, removed, inserted, cursor: old_cursor, anchor: old_anchor })
+        // Keep the most recent edit even when it replaces an entire large file.
+        while self.history.len() > 1 && (self.history.len() > 256 || self.history_bytes > 4194304) {
+            let item = self.history.remove(0)
+            self.history_bytes -= item.removed.len() + item.inserted.len()
+        }
+        true
+    }
+
+    /// Undo one delta and restore the old selection, including its direction.
+    fn undo(&mut self): bool {
+        if self.readonly {
+            return false
+        }
+        if let Option.Some(item) = self.history.pop() {
+            let hi = item.start + item.inserted.len()
+            let next = replace_span(self.text.as_str(), item.start, hi, item.removed.as_str())
+            self.commit_text(item.start, hi, item.removed.as_str(), next)
+            self.anchor = item.anchor
+            self.cursor = item.cursor
+            self.history_bytes -= item.inserted.len() + item.removed.len()
+            self.future.push(item)
+            return true
+        }
+        false
+    }
+
+    /// Reapply one undone edit. A fresh insertion discards the redo branch.
+    fn redo(&mut self): bool {
+        if self.readonly {
+            return false
+        }
+        if let Option.Some(item) = self.future.pop() {
+            let hi = item.start + item.removed.len()
+            let next = replace_span(self.text.as_str(), item.start, hi, item.inserted.as_str())
+            self.commit_text(item.start, hi, item.inserted.as_str(), next)
+            self.history_bytes += item.inserted.len() + item.removed.len()
+            self.history.push(item)
+            return true
+        }
+        false
+    }
+
+    priv fn word(&self, from: usize, previous: bool): usize {
+        let (lo, hi) = self.line_range(self.line_at(from))
+        let text = self.text.as_str()
+        if previous && from <= lo {
+            return unicode.previous_grapheme(text, from)
+        }
+        if !previous && from >= hi {
+            return unicode.next_grapheme(text, from)
+        }
+        let stops = unicode.word_boundaries(text[lo..hi])
+        if previous {
+            let mut k = stops.len()
+            while k > 0 {
+                k -= 1
+                let pos = lo + stops[k]
+                if pos < from {
+                    return pos
+                }
+            }
+            return lo
+        }
+        for i in 0..stops.len() {
+            if lo + stops[i] > from {
+                return lo + stops[i]
+            }
+        }
+        hi
+    }
+
+    /// Select the word or punctuation span containing the byte under the pointer.
+    fn select_word(&mut self, offset: usize) {
+        let at = boundary(self.text.as_str(), offset)
+        let next = if at == self.text.len() { at } else { self.word(at, false) }
+        let previous = self.word(next, true)
+        self.select(previous, next)
+    }
+
+    priv fn vertical(&mut self, up: bool, count: usize): usize {
+        let current = self.line_at(self.cursor)
+        let (start, _) = self.line_range(current)
+        let column = match self.preferred_column {
+            Option.Some(col) => col,
+            Option.None => unicode.grapheme_boundaries(self.text.as_str()[start..self.cursor]).len() - 1,
+        }
+        self.preferred_column = Option.Some(column)
+        let line = if up { current.saturating_sub(count) } else { (current + count).min(self.line_starts.len() - 1) }
+        let (left, right) = self.line_range(line)
+        let mut pos = left
+        let mut n: usize = 0
+        while n < column && pos < right {
+            pos = unicode.next_grapheme(self.text.as_str(), pos)
+            n += 1
+        }
+        pos
+    }
+
+    /// Move by grapheme, word, hard line or page. Shift extends the selection;
+    /// Ctrl/Option moves by word; Ctrl/Command Home and End reach document edges.
+    fn navigate(&mut self, key: Key, mods: Modifiers, page_lines: usize = 10): bool {
+        let line = self.line_at(self.cursor)
+        let (start, end) = self.line_range(line)
+        let command = mods.ctrl || mods.meta
+        let mut next = self.cursor
+        if key == Key.Up || key == Key.Down || key == Key.PageUp || key == Key.PageDown {
+            let count = if key == Key.PageUp || key == Key.PageDown { page_lines } else { 1 as usize }
+            next = self.vertical(key == Key.Up || key == Key.PageUp, count)
+        } else {
+            self.upstream = false
+            self.preferred_x = Option.None
+            self.preferred_column = Option.None
+            if key == Key.Home {
+                next = if command { 0 as usize } else { start }
+            } else if key == Key.End {
+                next = if command { self.text.len() } else { end }
+            } else if key == Key.Left || key == Key.Right {
+                let rtl = unicode.is_rtl(self.text.as_str()[start..end])
+                let previous = (key == Key.Left) != rtl
+                if !mods.shift && self.cursor != self.anchor {
+                    let (lo, hi) = self.selection()
+                    next = if previous { lo } else { hi }
+                } else if mods.meta {
+                    next = if previous { start } else { end }
+                } else if mods.ctrl || mods.alt {
+                    next = self.word(self.cursor, previous)
+                } else if previous {
+                    next = unicode.previous_grapheme(self.text.as_str(), self.cursor)
+                } else {
+                    next = unicode.next_grapheme(self.text.as_str(), self.cursor)
+                }
+            } else {
+                return false
+            }
+        }
+        self.cursor = next
+        if !mods.shift {
+            self.anchor = next
+        }
+        self.preedit.clear()
+        true
+    }
+
+    /// Delete one selection, extended grapheme or word, restoring the old
+    /// selection if validation rejects the proposed deletion.
+    fn erase(&mut self, previous: bool, by_word: bool = false): bool {
+        if self.readonly {
+            return false
+        }
+        let anchor = self.anchor
+        if self.cursor == anchor {
+            self.anchor = if by_word {
+                self.word(self.cursor, previous)
+            } else if previous {
+                unicode.previous_grapheme(self.text.as_str(), self.cursor)
+            } else {
+                unicode.next_grapheme(self.text.as_str(), self.cursor)
+            }
+        }
+        if self.insert("") {
+            let i = self.history.len() - 1
+            self.history[i].anchor = anchor
+            return true
+        }
+        self.anchor = anchor
+        false
+    }
+}

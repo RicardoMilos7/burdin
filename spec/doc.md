@@ -259,13 +259,15 @@ usual message for each, and `--coverage` prints one report per member. `-o` name
 selected member.
 
 **DC22. Loading and status.** `carrot doc` loads the target the way `carrot build` does, including build scripts and
-compile-time evaluation, with `test` blocks treated as tests (so a library package needs no `main`). A package that
+compile-time evaluation, with `test` blocks treated as tests (so a library package needs no `main`). Assertion
+handling follows `carrot lint` (LN1): ordinary functions keep their build assertions. A package that
 does not compile is reported with its errors and documented not at all: the exit status is 1 and no file is written.
 A usage error (no target, an unknown option, a second target, an unknown `--output-format`, `-o` with `--coverage`, a
 missing option value) prints the usage text and exits with status 2. Warnings alone leave the status at 0 unless
 `--deny-warnings` is given; a failed write is a status of 2. In `json` diagnostic format the last line is
 `{"type":"doc-summary","warnings":N}`.
-Tests: `check_doc.py` (the command line, `tests/doc/errors/type_error.ct`, `--deny-warnings`).
+Tests: `check_doc.py` (the command line, `tests/doc/errors/type_error.ct`, `--deny-warnings`),
+`lint_and_doc_agree_on_assertion_context` (`crates/carrot_driver/tests/parity.rs`).
 
 **DC23. Where the output goes.** For HTML, `-o` names a directory; the default is `<package>/target/doc`, or
 `target/doc` beside a single file. The directory must be empty or one an earlier `carrot doc` wrote: a directory with

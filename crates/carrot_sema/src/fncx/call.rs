@@ -4,7 +4,7 @@
 /// (`spec/check.md`, CK11; issue #593).
 const EXCLUSIVITY_HELP: &str = "run `carrot check --explain` to trace the path to this error";
 use super::pattern::is_removed_prelude_name;
-use super::{FnCx, PathTy, error_expr, mk};
+use super::{AssertionScope, FnCx, PathTy, error_expr, mk};
 use crate::builtins::{builtin, builtin_sig, method};
 use crate::globals::{Callee, Global, Globals, adt_key};
 use crate::types::check_storable;
@@ -13,7 +13,25 @@ use carrot_syntax::ast;
 use carrot_tir::place::{Place, is_place_expr, place_mentions, place_root, places_overlap};
 use carrot_tir::{self as tir, AssertKind, Builtin, FloatTy, FuncId, IntTy, Method, ParamSig, Pat, Ty};
 
+/// Source arguments, defaults and inference must never consume the hidden
+/// caller location appended to a tracked signature by resolve (#1564).
+pub(super) fn call_params(sig: &tir::Signature) -> &[ParamSig] {
+    &sig.params[..sig.params.len() - usize::from(sig.track_caller)]
+}
+
 impl FnCx<'_> {
+    /// Select the assertion implementation, not whether an already fallible call needs handling (ERR9).
+    fn use_test_assertions(&self, span: Span, expect: Option<&Ty>) -> bool {
+        let typed = match self.assertions {
+            AssertionScope::Prelude => true,
+            AssertionScope::Build => false,
+            AssertionScope::Helper(operand) => {
+                operand == Some(span) || expect.is_some_and(|t| self.is_assert_result_ty(t))
+            }
+        };
+        typed && self.can_propagate_assert_error()
+    }
+
     pub(super) fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span, expect: Option<&Ty>) -> tir::Expr {
         if let ast::ExprKind::Name { name, args: explicit } = &callee.kind
             && let Some(op) = tir::SimdOp::named(&name.name)
@@ -94,7 +112,7 @@ impl FnCx<'_> {
                         // enclosing body can propagate `AssertError` with `?` (a `test` block or a `Result` helper).
                         // Plain functions keep the panicking assertion so helpers do not stop checking under `carrot test`.
                         if self.globals.test_assert == Some(f) {
-                            if self.can_propagate_assert_error() {
+                            if self.use_test_assertions(span, expect) {
                                 return self.test_assert_call(f, args, span);
                             }
                             if args.len() > 1 {
@@ -121,12 +139,7 @@ impl FnCx<'_> {
                         } else {
                             self.check_unsafe_call(f, &id.name, id.span);
                             let sig = &self.globals.sigs[f.0];
-                            let params = if sig.track_caller {
-                                sig.params[..sig.params.len() - 1].to_vec()
-                            } else {
-                                sig.params.clone()
-                            };
-                            (params, sig.ret.clone(), Callee::User(f))
+                            (call_params(sig).to_vec(), sig.ret.clone(), Callee::User(f))
                         }
                     }
                     Some(Global::Generic(g)) => {
@@ -134,7 +147,7 @@ impl FnCx<'_> {
                             return self.reject_type_args(&id.name, type_args, args, span);
                         }
                         if self.globals.test_assert_eq == Some(g) {
-                            if self.can_propagate_assert_error() {
+                            if self.use_test_assertions(span, expect) {
                                 return self.test_assert_eq_call(g, id, args, span, expect);
                             }
                             if args.len() >= 2 {
@@ -144,7 +157,7 @@ impl FnCx<'_> {
                             return self.generic_call(panic_gen, id, args, type_args, span, expect);
                         }
                         if self.globals.test_assert_ne == Some(g) {
-                            if self.can_propagate_assert_error() {
+                            if self.use_test_assertions(span, expect) {
                                 return self.test_assert_ne_call(g, id, args, span, expect);
                             }
                             if args.len() >= 2 {
@@ -269,10 +282,7 @@ impl FnCx<'_> {
         let kind = match target {
             Callee::User(f) => {
                 if self.globals.sigs[f.0].track_caller {
-                    checked.args.push(self.caller_loc_expr(span));
-                    if !checked.order.is_empty() {
-                        checked.order.push(checked.args.len() - 1);
-                    }
+                    checked.push_hidden(self.caller_loc_expr(span));
                 }
                 tir::ExprKind::Call(f, checked.args, checked.order)
             }
@@ -422,6 +432,7 @@ impl FnCx<'_> {
         pattern: &ast::Pattern,
         guard: Option<&ast::Expr>,
         span: Span,
+        expect: Option<&Ty>,
     ) -> tir::Expr {
         let match_expr = ast::Expr {
             kind: ast::ExprKind::Match(
@@ -445,7 +456,7 @@ impl FnCx<'_> {
         };
         let arg = ast::Arg { name: None, mut_marker: false, synthetic: true, mut_span: None, expr: match_expr };
         if let Some(f) = self.globals.test_assert
-            && self.can_propagate_assert_error()
+            && self.use_test_assertions(span, expect)
         {
             return self.test_assert_call(f, &[arg], span);
         }
@@ -1532,11 +1543,10 @@ impl FnCx<'_> {
         if let Some((receiver, exclusive)) = receiver {
             let mut places = Vec::new();
             place_mentions(receiver, &mut places);
-            // A chain that is computed here (`xs.iter()`) is a temporary view of the places it mentions, not a
-            // place the call borrows exclusively: its loans are the borrow checker's business (RF5), so `xs.iter()`
-            // as the receiver of `zip` may sit beside another argument that reads `xs`.
-            let temporary_view = receiver.ty.is_second_class() && !is_place_expr(receiver);
-            entries.push((exclusive && !temporary_view, receiver.span, places));
+            // An exclusive receiver that is a temporary, e.g. `Label.new("row {i}")`, consumes or mutates
+            // the result, not the places read to produce it. Keep those reads for conflicts with a different
+            // exclusive argument. Loans through a temporary view such as `xs.iter()` are checked by RF5.
+            entries.push((exclusive && is_place_expr(receiver), receiver.span, places));
         }
         for (p, a) in params.iter().zip(args) {
             let mut places = Vec::new();
@@ -1753,7 +1763,7 @@ impl FnCx<'_> {
         if let Some((target, item)) = self.module_member(recv, name) {
             return self.module_call(target, &item, explicit, args, span, expect);
         }
-        let recv = self.expr(recv, None);
+        let recv = self.handled_operand(recv);
         // `x.is<T>()` and `x.downcast<T>()` on an `any` value (AN6) are compiler-known methods, not templates.
         if !explicit.is_empty() && matches!(name.name.as_str(), "is" | "downcast") && self.is_any_like(&recv.ty) {
             return self.member_type_args_call(recv, name, explicit, args, span);
@@ -1965,10 +1975,7 @@ impl FnCx<'_> {
             };
             let mut checked = checked.with_receiver(recv);
             if track_caller {
-                checked.args.push(self.caller_loc_expr(span));
-                if !checked.order.is_empty() {
-                    checked.order.push(checked.args.len() - 1);
-                }
+                checked.push_hidden(self.caller_loc_expr(span));
             }
             return mk(tir::ExprKind::Call(f, checked.args, checked.order), ret, span);
         }
@@ -2334,10 +2341,7 @@ impl FnCx<'_> {
         };
         let mut checked = checked.with_receiver(recv);
         if track_caller {
-            checked.args.push(self.caller_loc_expr(span));
-            if !checked.order.is_empty() {
-                checked.order.push(checked.args.len() - 1);
-            }
+            checked.push_hidden(self.caller_loc_expr(span));
         }
         mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
     }
@@ -2348,6 +2352,27 @@ impl FnCx<'_> {
         let Ty::Struct(a) = &recv.ty else { return None };
         let (index, field) = self.globals.structs[a.id].fields.iter().enumerate().find(|(_, f)| f.name == name)?;
         self.globals.fn_call_sig(&field.ty, &self.bounds).map(|_| (index, field.ty.clone()))
+    }
+
+    /// Finish a resolved function call without a receiver. Generic associated
+    /// calls have already checked the written arguments for inference. Both
+    /// paths append the caller location only after filling visible defaults.
+    pub(super) fn resolved_call(
+        &mut self,
+        f: FuncId,
+        name: &str,
+        args: &[ast::Arg],
+        span: Span,
+        pre: Option<Vec<tir::Expr>>,
+    ) -> tir::Expr {
+        let sig = &self.globals.sigs[f.0];
+        let Some(mut checked) = self.args_pre_ordered(name, call_params(sig), args, None, span, pre) else {
+            return error_expr(span);
+        };
+        if sig.track_caller {
+            checked.push_hidden(self.caller_loc_expr(span));
+        }
+        mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret.clone(), span)
     }
 
     /// A function or constant found through a module path: `math.add(...)`, `sh.area(...)`.
@@ -2378,21 +2403,7 @@ impl FnCx<'_> {
                     return mk(tir::ExprKind::Call(parse_fn, vec![loc], Vec::new()), ret, span);
                 }
                 self.check_unsafe_call(f, &item.name, item.span);
-                let sig = &self.globals.sigs[f.0];
-                let track_caller = sig.track_caller;
-                let params =
-                    if track_caller { sig.params[..sig.params.len() - 1].to_vec() } else { sig.params.clone() };
-                let ret = sig.ret.clone();
-                let Some(mut checked) = self.args_ordered(&item.name, &params, args, None, span) else {
-                    return error_expr(span);
-                };
-                if track_caller {
-                    checked.args.push(self.caller_loc_expr(span));
-                    if !checked.order.is_empty() {
-                        checked.order.push(checked.args.len() - 1);
-                    }
-                }
-                mk(tir::ExprKind::Call(f, checked.args, checked.order), ret, span)
+                self.resolved_call(f, &item.name, args, span, None)
             }
             Some(Global::Generic(g)) => self.generic_call(g, item, args, explicit, span, expect),
             Some(Global::Extern(e)) => self.extern_call(item, e, args, span),
@@ -3059,10 +3070,7 @@ impl FnCx<'_> {
         {
             return self.generic_assoc_method_call(info, &name.name, explicit, args, None, span, expect);
         }
-        let sig = &self.globals.sigs[f.0];
-        let (params, ret) = (sig.params.clone(), sig.ret.clone());
-        let Some(checked) = self.args_ordered(&name.name, &params, args, None, span) else { return error_expr(span) };
-        mk(tir::ExprKind::Call(f, checked.args, checked.order), ret, span)
+        self.resolved_call(f, &name.name, args, span, None)
     }
 }
 
@@ -3074,6 +3082,15 @@ pub(super) struct CheckedArgs {
 }
 
 impl CheckedArgs {
+    /// Hidden arguments have no source position in a named argument list.
+    /// Always evaluate them after written arguments and omitted defaults.
+    pub(super) fn push_hidden(&mut self, value: tir::Expr) {
+        if !self.order.is_empty() {
+            self.order.push(self.args.len());
+        }
+        self.args.push(value);
+    }
+
     /// Prepends a method receiver, shifting any non-empty evaluation order so the receiver runs first.
     pub(super) fn with_receiver(mut self, recv: tir::Expr) -> Self {
         self.args.insert(0, recv);

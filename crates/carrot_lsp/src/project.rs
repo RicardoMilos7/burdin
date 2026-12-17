@@ -103,7 +103,7 @@ impl Package {
         }
         let name = workspace.packages[workspace.entry_package].name.clone();
         let lint = workspace.packages[workspace.entry_package].lint.clone();
-        let db = Db::from_workspace(&workspace, &overrides, Options { mode: EntryMode::Test, ..Options::default() })?;
+        let db = Db::from_workspace(&workspace, &overrides, Options { mode: EntryMode::Lint, ..Options::default() })?;
         Ok(Package::new(root, name, db, lint, shared_indexes))
     }
 

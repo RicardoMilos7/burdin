@@ -1,0 +1,476 @@
+use unicode
+
+use caret.collect_carets
+use fonts.{Bitmap, Font, GlyphCache, LayoutCache}
+
+priv fn total(mask: &Bitmap): usize {
+    let mut sum: usize = 0
+    for px in mask.coverage {
+        sum += px as usize
+    }
+    sum
+}
+
+test "fallback shapes complete clusters and never breaks a flag or joiner" {
+    let font = Font.fallback(16.0)
+    let text = "éA\u{301}🇪🇸👩‍💻"
+    let run = font.shape(text)
+    assert_eq(run.glyphs.len(), 4)?
+    assert_eq(run.glyphs[0].cluster, 0)?
+    assert_eq(run.glyphs[1].cluster, 2)?
+    assert_eq(run.glyphs[2].cluster, 5)?
+    assert_eq(run.glyphs[3].cluster, 13)?
+    assert_eq(run.glyphs[3].x, 40.0)?
+    assert_eq(run.glyphs[3].advance, 20.0)?
+    assert_eq(run.width, 60.0)?
+    assert_eq(run.width, font.measure(text))?
+    assert_eq(font.shape("").glyphs.len(), 0)?
+}
+
+test "reference masks and the replacement glyph are independent of system fonts" {
+    let font = Font.fallback(24.0)
+    let run = font.shape("Aé界 ")
+    let a = font.rasterize(run.glyphs[0].id)
+    assert_eq(a.width, 15)?
+    assert_eq(a.height, 29)?
+    assert_eq(a.top, 23)?
+    assert_eq(total(&a), 23988)?
+    assert_eq(total(&font.rasterize(run.glyphs[1].id)), 21775)?
+    assert_eq(total(&font.rasterize(run.glyphs[2].id)), 43218)?
+    assert_eq(total(&font.rasterize(run.glyphs[3].id)), 0)?
+    assert_eq(total(&font.rasterize(0xFFFFFFFF)), 43218)?
+}
+
+test "scaled masks retain coverage, invalid sizes choose a bounded default" {
+    let font = Font.fallback(18.5)
+    let run = font.shape("a")
+    let mask = font.rasterize(run.glyphs[0].id)
+    assert_eq(mask.coverage.len(), mask.width * mask.height)?
+    assert(total(&mask) > 0)?
+    assert_eq(Font.fallback(-1.0).measure("X"), 10.0)?
+    assert_eq(Font.fallback(100000.0).measure("X"), 10.0)?
+}
+
+test "system discovery returns a usable face and data errors do not silently select another font" {
+    let font = Font.system(20.0)
+    let run = font.shape("Hello")
+    assert(run.width > 0.0)?
+    assert_eq(run.width, font.measure("Hello"))?
+    assert_eq(run.ascent + run.descent, font.line_height())?
+    assert(font.has_glyph('H'))?
+    assert(!font.rasterize(run.glyphs[0].id).coverage.is_empty())?
+    assert(Font.open("missing-font-file.ttf", 20.0).is_err())?
+    assert(Font.open("font\u{0}.ttf", 20.0).is_err())?
+    assert(Font.from_bytes("this is not a font".as_bytes(), 20.0).is_err())?
+    assert(Font.from_bytes("".as_bytes(), 16.0).is_err())?
+    assert(Font.from_bytes("".as_bytes(), 0.0).is_err())?
+}
+
+test "glyph cache keeps recently used masks and releases coverage on eviction" {
+    let mut cache = GlyphCache.new(Font.fallback(24.0), 2)
+    let line = cache.font().shape("AB ")
+    let a = line.glyphs[0].id
+    let b = line.glyphs[1].id
+    let space = line.glyphs[2].id
+    assert_eq(cache.get(a).coverage.len(), 435)?
+    assert_eq(cache.get(space).coverage.len(), 0)?
+    assert_eq(cache.get(a).coverage.len(), 435)?
+    assert_eq(cache.coverage_bytes(), 435)?
+    assert_eq(cache.get(b).coverage.len(), 435)?
+    assert_eq(cache.len(), 2)?
+    assert_eq(cache.coverage_bytes(), 870)?
+    cache.clear()
+    assert_eq(cache.len(), 0)?
+    assert_eq(cache.coverage_bytes(), 0)?
+    let mut one = GlyphCache.new(Font.fallback(24.0), 0)
+    assert_eq(one.get(a).width, 15)?
+    assert_eq(one.get(space).width, 0)?
+    assert_eq(one.len(), 1)?
+    assert_eq(one.coverage_bytes(), 0)?
+}
+
+test "fallback draws decomposed Latin accents without changing the source offset" {
+    let font = Font.fallback(24.0)
+    let line = font.shape("e\u{301}é")
+    assert_eq(line.glyphs.len(), 2)?
+    assert_eq(line.glyphs[0].id, line.glyphs[1].id)?
+    assert_eq(line.glyphs[1].cluster, 3)?
+    assert_eq(total(&font.rasterize(line.glyphs[0].id)), 21775)?
+    let ignored = font.shape("\u{200B}")
+    assert_eq(ignored.width, 0.0)?
+    assert(font.rasterize(ignored.glyphs[0].id).coverage.is_empty())?
+}
+
+test "mixed-direction labels preserve logical byte offsets and resolved visual order" {
+    let font = Font.fallback(16.0)
+    let image = font.shape("A אב 12")
+    assert_eq(image.glyphs.len(), 7)?
+    assert_eq(image.glyphs[0].cluster, 0)?
+    assert_eq(image.glyphs[2].cluster, 7)?
+    assert_eq(image.glyphs[3].cluster, 8)?
+    assert_eq(image.glyphs[5].cluster, 4)?
+    assert_eq(image.glyphs[6].cluster, 2)?
+    assert_eq(image.width, font.measure("A אב 12"))?
+    let parentheses = font.shape("(אב)")
+    let normal = font.shape("()")
+    assert_eq(parentheses.glyphs[0].id, normal.glyphs[0].id)?
+    assert_eq(parentheses.glyphs[0].cluster, 5)?
+    assert_eq(parentheses.glyphs[3].id, normal.glyphs[1].id)?
+}
+
+test "available system script fallback keeps original glyph ids stable" {
+    let font = Font.system(18.0)
+    let latin = font.shape("A")
+    let first = latin.glyphs[0].id
+    let mask = font.rasterize(first)
+    if font.is_native() && font.has_glyph('س') && font.has_glyph('क') {
+        let text = "A سلام क्षि"
+        let line = font.shape(text)
+        assert_eq(line.width, font.measure(text))?
+        assert_eq(line.glyphs[0].id, first)?
+        assert_eq(font.rasterize(first).coverage, mask.coverage)?
+        assert(line.glyphs.len() > 5)?
+        assert(line.ascent >= latin.ascent)?
+    }
+}
+
+test "caret map snaps to graphemes rather than scalar or UTF-8 boundaries" {
+    let font = Font.fallback(16.0)
+    let empty = font.carets("")
+    assert_eq(empty.hit_test(99.0), 0)?
+    assert_eq(empty.x_at(1), 0.0)?
+    assert_eq(empty.x_before(1), 0.0)?
+    assert(empty.selection(0, 1).is_empty())?
+    let map = font.carets("a👩‍💻e\u{301}")
+    assert_eq(map.width, 40.0)?
+    assert_eq(map.hit_test(-30.0), 0)?
+    assert_eq(map.hit_test(19.0), 1)?
+    assert_eq(map.hit_test(21.0), 12)?
+    assert_eq(map.hit_test(99.0), 15)?
+    assert_eq(map.x_at(9), 10.0)?
+    assert_eq(map.x_at(12), 30.0)?
+    assert_eq(map.x_at(100), 40.0)?
+    let partial = map.selection(3, 10)
+    assert_eq(partial.len(), 1)?
+    assert_eq(partial[0].x, 10.0)?
+    assert_eq(partial[0].width, 20.0)?
+    assert(map.selection(10, 10).is_empty())?
+}
+
+test "direction changes can have dual carets and disjoint selection rectangles" {
+    let font = Font.fallback(16.0)
+    let map = font.carets("A אב 12")
+    assert_eq(map.x_at(2), 70.0)?
+    assert_eq(map.x_before(2), 20.0)?
+    assert_eq(map.hit_test(69.0), 2)?
+    assert_eq(map.hit_test(61.0), 4)?
+    assert_eq(map.hit_test(29.0), 8)?
+    let parts = map.selection(4, 0)
+    assert_eq(parts.len(), 2)?
+    assert_eq(parts[0].x, 0.0)?
+    assert_eq(parts[0].width, 20.0)?
+    assert_eq(parts[1].x, 60.0)?
+    assert_eq(parts[1].width, 10.0)?
+    let whole = map.selection(0, 9)
+    assert_eq(whole.len(), 1)?
+    assert_eq(whole[0].width, map.width)?
+    let rtl = font.carets("אב")
+    assert_eq(rtl.hit_test(-10.0), 4)?
+    assert_eq(rtl.hit_test(100.0), 0)?
+    assert_eq(rtl.x_at(0), 20.0)?
+    assert_eq(rtl.x_at(4), 0.0)?
+}
+
+test "layout LRU shares hits, evicts the cold line and preserves external references" {
+    let mut cache = LayoutCache.new(Font.fallback(16.0), 2, 16384)
+    let save = cache.shape("Save")
+    let cancel = cache.shape("Cancel")
+    assert_eq(cache.measure("Save"), save.get().width)?
+    let _ = cache.shape("Close")
+    let hit = cache.shape("Save")
+    assert(Shared.ptr_eq(&save, &hit))?
+    let miss = cache.shape("Cancel")
+    assert(!Shared.ptr_eq(&cancel, &miss))?
+    assert_eq(cache.len(), 2)?
+    assert(cache.bytes() <= 16384)?
+    cache.clear()
+    assert_eq(cache.len(), 0)?
+    assert_eq(cache.bytes(), 0)?
+    assert_eq(cancel.get().width, 60.0)?
+}
+
+test "oversized labels do not evict residents and either zero budget bypasses caching" {
+    let mut cache = LayoutCache.new(Font.fallback(16.0), 8, 1024)
+    let small = cache.shape("abc")
+    let long = "X".repeat(512)
+    assert_eq(cache.shape(long.as_str()).get().width, 5120.0)?
+    let still_cached = cache.shape("abc")
+    assert(Shared.ptr_eq(&small, &still_cached))?
+    let mut disabled = LayoutCache.new(Font.fallback(16.0), 0, 100000)
+    assert_eq(disabled.measure("abc"), 30.0)?
+    assert_eq(disabled.len(), 0)?
+    let mut zero = LayoutCache.new(Font.fallback(16.0), 64, 0)
+    let _ = zero.shape("abc")
+    assert_eq(zero.bytes(), 0)?
+    assert_eq(zero.len(), 0)?
+}
+
+test "wrapping keeps hard separators out of the display and consumes the complete source" {
+    let font = Font.fallback(16.0)
+    let text = "one two\r\n\u{85}三四\u{2028}end\n"
+    let lines = font.wrap(text, 50.0)
+    assert_eq(lines.len(), 6)?
+    assert_eq(text[lines[0].start..lines[0].end], "one ")?
+    assert_eq(text[lines[1].start..lines[1].end], "two")?
+    assert_eq(text[lines[1].end..lines[1].next], "\r\n")?
+    assert(lines[1].hard_break)?
+    assert_eq(text[lines[2].start..lines[2].end], "")?
+    assert_eq(text[lines[3].start..lines[3].end], "三四")?
+    assert_eq(lines[5].start, text.len())?
+    let mut at: usize = 0
+    for line in lines {
+        assert_eq(line.start, at)?
+        assert_eq(line.width, font.measure(text[line.start..line.end]))?
+        assert(line.width <= 50.0)?
+        at = line.next
+    }
+    assert_eq(at, text.len())?
+    assert_eq(font.wrap("", 100.0).len(), 1)?
+}
+
+test "wrapping falls back to one complete grapheme at zero or impossible widths" {
+    let font = Font.fallback(16.0)
+    let text = "👩‍💻e\u{301}🇪🇸"
+    let lines = font.wrap(text, 0.0)
+    assert_eq(lines.len(), 3)?
+    assert_eq(lines[0].end, 11)?
+    assert_eq(lines[1].end, 14)?
+    assert_eq(lines[2].end, text.len())?
+    let wide = font.wrap("界\n", 1.0)
+    assert_eq(wide.len(), 2)?
+    assert(wide[0].hard_break)?
+    assert_eq(wide[0].width, 20.0)?
+    assert_eq(font.fit_line("unbreakable", 31.0).end, 3)?
+    assert_eq(font.fit_line("界界界", 40.0).end, 6)?
+    assert_eq(font.fit_line("A\u{A0}B C", 41.0).end, 5)?
+}
+
+test "a small viewport can fit the first row of a megabyte paragraph" {
+    let font = Font.fallback(16.0)
+    let text = "x".repeat(1048576)
+    let first = font.fit_line(text.as_str(), 600.0)
+    assert_eq(first.end, 60)?
+    assert_eq(first.width, 600.0)?
+}
+
+test "embedded UI labels, password bullets and navigation symbols have genuine masks" {
+    let mono = Font.fallback(24.0)
+    let text = "•–−…€⇧⌘✓←→עאבΔήЯЖŁ"
+    let run = mono.shape(text)
+    let replacement = mono.shape("界").glyphs[0].id
+    assert(!mono.has_glyph('界'))?
+    for ch in text.chars() {
+        assert(mono.has_glyph(ch))?
+    }
+    for glyph in run.glyphs {
+        assert(glyph.id != replacement)?
+        let mask = mono.rasterize(glyph.id)
+        assert(mask.width == 15 && mask.height == 29 && total(&mask) > 0)?
+    }
+    let greek = mono.shape("ήη\u{301}")
+    assert_eq(greek.glyphs[0].id, greek.glyphs[1].id)?
+    let scaled = Font.fallback(16.0)
+    let bullet = scaled.shape("•")
+    assert(total(&scaled.rasterize(bullet.glyphs[0].id)) > 0)?
+}
+
+test "long flag sequences retain paired regional indicators when wrapping from known boundaries" {
+    let font = Font.fallback(16.0)
+    let text = "🇪🇸".repeat(4096)
+    let row = font.fit_line(text.as_str(), 40000.0)
+    assert_eq(row.end, 16000)?
+    assert_eq(row.width, 40000.0)?
+    let mixed = "🇦🇧🇨🇩🇪e\u{301}👩‍💻क्‍ष"
+    let rows = font.wrap(mixed, 1.0)
+    let stops = unicode.grapheme_boundaries(mixed)
+    assert_eq(rows.len() + 1, stops.len())?
+    for (i, line) in rows.iter().enumerate() {
+        assert_eq(line.start, stops[i])?
+        assert_eq(line.end, stops[i + 1])?
+    }
+}
+
+test "fixed-column caret maps keep pixel and source edges exact without per-byte storage" {
+    let font = Font.fallback(17.3)
+    let mut chars = String.new()
+    for n in 32..127 {
+        chars.push((n as u32).to_char().unwrap())
+    }
+    let line = chars.as_str()
+    let map = font.carets(line)
+    let run = font.shape(line)
+    assert_eq(map.width, run.width)?
+    assert_eq(map.width, font.measure(line))?
+    assert_eq(map.hit_test(-50.0), 0)?
+    assert_eq(map.hit_test(map.width + 10.0), line.len())?
+    assert_eq(map.x_at(line.len() + 1), map.width)?
+    assert_eq(map.x_before(line.len() + 1), map.width)?
+    assert_eq(map.selection(95, 1024).len(), 0)?
+    assert_eq(map.selection(100, 2)[0].width, map.width - map.x_at(2))?
+    for (i, glyph) in run.glyphs.iter().enumerate() {
+        assert_eq(glyph.cluster, i)?
+        assert_eq(glyph.id, (i + 32) as u32)?
+        assert_eq(glyph.x, map.x_at(i))?
+        assert_eq(glyph.x, map.x_before(i))?
+        assert_eq(map.hit_test(glyph.x), i)?
+    }
+    let long = "x".repeat(1048576)
+    let large = Font.fallback(16.0).carets(long.as_str())
+    assert_eq(large.hit_test(10000005.0), 1000001)?
+    assert_eq(large.x_at(1048576), 10485760.0)?
+    assert_eq(large.selection(1048575, 1048576)[0].width, 10.0)?
+}
+
+test "ASCII caret paths agree with complete Unicode geometry, including kerning and ligatures" {
+    let labels = ["", "AV fi office", "1 + 2 = 3", "    ", "[File] 28.5%"]
+    let faces = [Font.fallback(16.0), Font.system(16.0)]
+    for face in faces {
+        for text in labels {
+            let shaped = face.shape(text)
+            let line = unicode.bidi_line(text, unicode.Direction.Auto)
+            let expected = collect_carets(text, &line, &shaped)
+            let map = face.carets(text)
+            assert_eq(map.width, expected.width)?
+            let mut i: usize = 0
+            while i <= text.len() {
+                let x = map.x_at(i)
+                assert_eq(x, expected.x_at(i))?
+                assert_eq(map.x_before(i), expected.x_before(i))?
+                assert_eq(map.hit_test(x), expected.hit_test(x))?
+                assert_eq(map.selection(0, i).len(), expected.selection(0, i).len())?
+                i += 1
+            }
+        }
+    }
+}
+
+test "interpolated line probes match exhaustive grapheme and Unicode break searches" {
+    let labels = [
+        "unbroken_abcdefghijklmnopqrstuvwxyz_0123456789",
+        "alpha beta 12,300.55 foo-bar words and words 0123456789 end",
+        "e\u{301} 甲乙丙 🇪🇸👩‍💻 W\u{200B}abcde אבג 42 ...",
+        "a\u{200B}\u{200B}\u{200B}b\u{200B}c\u{200B}d\u{200B}e\u{200B}f",
+    ]
+    let font = Font.fallback(16.0)
+    for text in labels {
+        let stops = unicode.grapheme_boundaries(text)
+        let breaks = unicode.line_breaks(text)
+        let mut widths = List<f64>.new()
+        for stop in stops {
+            widths.push(font.measure(text[0..stop]))
+        }
+        for tick in 0..250 {
+            let width = tick as f64 * 2.5
+            let mut last = stops[1]
+            let mut legal: usize = 0
+            let mut i: usize = 1
+            while i < stops.len() && widths[i] <= width {
+                last = stops[i]
+                if breaks.contains(&last) {
+                    legal = last
+                }
+                i += 1
+            }
+            let expected = if legal != 0 { legal } else { last }
+            let line = font.fit_line(text, width)
+            assert_eq(line.end, expected)?
+            assert_eq(line.next, expected)?
+            assert_eq(line.width, font.measure(text[0..expected]))?
+            assert_eq(line.ascent + line.descent, font.line_height())?
+        }
+    }
+}
+
+test "byte-limited glyph caches evict by weight but still return oversized masks" {
+    let mut budget = GlyphCache.with_limits(Font.fallback(24.0), 10, 870)
+    let line = budget.font().shape("ABC ")
+    let a = line.glyphs[0].id
+    let b = line.glyphs[1].id
+    let c = line.glyphs[2].id
+    let space = line.glyphs[3].id
+    for glyph in line.glyphs {
+        let _ = budget.get(glyph.id)
+    }
+    assert_eq(budget.len(), 3)?
+    assert_eq(budget.coverage_bytes(), 870)?
+    assert_eq(total(budget.get(a)), 23988)?
+    assert_eq(budget.coverage_bytes(), 870)?
+    let mut small = GlyphCache.with_limits(Font.fallback(24.0), 4, 434)
+    let _ = small.get(space)
+    assert_eq(small.len(), 1)?
+    assert_eq(total(small.get(a)), 23988)?
+    assert_eq(small.len(), 1)?
+    assert_eq(small.coverage_bytes(), 0)?
+    assert_eq(small.get(b).width, 15)?
+    assert_eq(small.get(space).width, 0)?
+    small.clear()
+    assert_eq(small.len(), 0)?
+    let mut no_bytes = GlyphCache.with_limits(Font.fallback(24.0), 1, 0)
+    let mut no_entries = GlyphCache.with_limits(Font.fallback(24.0), 0, 100000)
+    assert_eq(no_bytes.get(c).width, 15)?
+    assert_eq(no_bytes.get(space).width, 0)?
+    assert_eq(no_entries.get(a).width, 15)?
+    assert_eq(no_bytes.len(), 0)?
+    assert_eq(no_entries.len(), 0)?
+}
+
+test "explicit base direction controls neutral carets, line metrics and cache identity" {
+    let font = Font.fallback(16.0)
+    let rtl = unicode.Direction.RightToLeft
+    let ltr = unicode.Direction.LeftToRight
+    let text = "!?"
+    let right = font.carets_in(text, rtl)
+    let left = font.carets_in(text, ltr)
+    assert_eq(right.width, font.measure_in(text, rtl))?
+    assert_eq(right.x_before(0), 20.0)?
+    assert_eq(right.x_at(2), 0.0)?
+    assert_eq(right.hit_test(20.0), 0)?
+    assert_eq(right.selection(0, 1)[0].x, 10.0)?
+    assert_eq(left.selection(0, 1)[0].x, 0.0)?
+    let para = "!?\r\nאב 12 ?"
+    let rows = font.wrap_in(para, 35.0, rtl)
+    assert(rows[0].hard_break && rows[0].next == 4)?
+    for row in rows {
+        let span = para[row.start..row.end]
+        let run = font.shape_in(span, rtl)
+        assert_eq(row.width, run.width)?
+        assert_eq(row.width, font.carets_in(span, rtl).width)?
+    }
+    let mut cache = LayoutCache.new(font, 4, 1024)
+    let auto = cache.shape(text)
+    let forward = cache.shape_in(text, ltr)
+    let reverse = cache.shape_in(text, rtl)
+    assert_eq(cache.len(), 3)?
+    assert_eq(forward.get().glyphs[0].cluster, 0)?
+    assert_eq(reverse.get().glyphs[0].cluster, 1)?
+    assert(Shared.ptr_eq(&auto, &cache.shape_in(text, unicode.Direction.Auto)))?
+    assert(Shared.ptr_eq(&reverse, &cache.shape_in(text, rtl)))?
+    assert_eq(cache.measure_in(text, rtl), right.width)?
+    assert_eq(cache.len(), 3)?
+}
+
+test "direction-aware measurement and carets agree for ASCII controls and mixed labels" {
+    let font = Font.system(18.0)
+    for dir in [unicode.Direction.Auto, unicode.Direction.RightToLeft, unicode.Direction.LeftToRight] {
+        for text in ["", "!? 123", "a\u{0}b", "\u{0}x\u{0}", "אב 23 (ملف) 42", "\u{2067}!?\u{2069}"] {
+            let shape = font.shape_in(text, dir)
+            let map = font.carets_in(text, dir)
+            let row = font.fit_line_in(text, shape.width + 1.0, dir)
+            assert_eq(map.width, shape.width)?
+            assert_eq(map.ascent, shape.ascent)?
+            assert_eq(map.descent, shape.descent)?
+            assert_eq(font.measure_in(text, dir), shape.width)?
+            assert_eq(row.width, shape.width)?
+        }
+    }
+}

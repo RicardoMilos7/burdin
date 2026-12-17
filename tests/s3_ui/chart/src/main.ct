@@ -1,0 +1,27 @@
+//@ run
+//> chart bars=4 kept=0
+use graphics.Rgba
+use radish.{DisplayList, Software}
+
+priv fn draw(values: [u32]): DisplayList {
+    let mut list = DisplayList.new(60, 32, 0x182439ff)
+    list.rect(2.0, 27.0, 56.0, 1.0, 0.0, 0x9caec9ff)
+    for i in 0..values.len() {
+        let bar = values[i].min(24) as f64
+        list.rect(4.0 + (i as f64) * 14.0, 27.0 - bar, 10.0, bar, 1.0, 0x7cc4ffff)
+    }
+    list
+}
+
+fn main() {
+    let values: [u32; 4] = [8, 14, 20, 4]
+    let mut canvas = Software.new()
+    canvas.paint(draw(values[0..values.len()]))
+    let image = canvas.image().unwrap()
+    assert_eq(image.get_pixel(8, 23).unwrap(), Rgba.rgb(124, 196, 255))
+    assert_eq(image.get_pixel(8, 10).unwrap(), Rgba.rgb(24, 36, 57))
+    assert_eq(image.get_pixel(36, 10).unwrap(), Rgba.rgb(124, 196, 255))
+    canvas.paint(draw(values[0..values.len()]))
+    assert(canvas.stats.damage.empty())
+    println("chart bars={values.len()} kept={canvas.stats.drawn}")
+}

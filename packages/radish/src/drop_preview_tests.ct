@@ -1,0 +1,58 @@
+//! Headless preview routing: two live panes and recycled model keys.
+priv use platform_events.DropPreview
+priv use platform_windows.{WindowApp, WindowSet}
+priv use tree.{Element, text}
+
+priv struct PreviewLog {
+    events: List<(usize, DropPreview)>,
+}
+
+PreviewLog : WindowApp<DropPreview> {
+    fn view(&self, key: usize): Element<DropPreview> {
+        text<DropPreview>("Window {key}")
+    }
+
+    fn update(&mut self, key: usize, event: DropPreview) {
+        self.events.push((key, event))
+    }
+}
+
+test "desktop drag preview stays opt-in, modal-scoped and isolated across reused window keys" {
+    let mut windows = WindowSet<PreviewLog, DropPreview>.new(PreviewLog { events: List<(usize, DropPreview)>.new() })
+    assert(windows.mount(11, 120, 60))?
+    assert(windows.mount(22, 120, 60))?
+    let a = DropPreview.Over(7.25, 3.5)
+    let b = DropPreview.Over(18.5, 5.5)
+    windows.route_drop_preview(11, a)
+    assert(windows.model.events.is_empty())?
+    windows.on_drop_preview(|_key, event| Option.Some(event))
+    windows.route_drop_preview(11, a)
+    windows.route_drop_preview(11, a)
+    windows.route_drop_preview(22, b)
+    windows.route_drop_preview(44, a)
+    windows.route_drop_preview(22, DropPreview.Ended)
+    assert(windows.close(22))?
+    assert(windows.mount(22, 120, 60))?
+    // Reopening a logical key cannot inherit the old preview or its dedup.
+    windows.route_drop_preview(22, DropPreview.Ended)
+    windows.route_drop_preview(22, b)
+    assert(windows.mount(33, 80, 48, 11))?
+    windows.route_drop_preview(11, a)
+    windows.route_drop_preview(33, a)
+    assert(windows.close(33))?
+    windows.route_drop_preview(11, a)
+    assert(windows.close(11))?
+    assert(windows.close(22))?
+    assert_eq(windows.model.events, List<(usize, DropPreview)>.from([
+            (11, a),
+            (22, b),
+            (22, DropPreview.Ended),
+            (22, b),
+            (11, DropPreview.Ended),
+            (33, a),
+            (33, DropPreview.Ended),
+            (11, a),
+            (11, DropPreview.Ended),
+            (22, DropPreview.Ended),
+        ]))?
+}

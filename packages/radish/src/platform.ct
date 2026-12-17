@@ -1,0 +1,309 @@
+//! Main-thread desktop windows. Native code owns each SDL object; only IDs cross
+//! the boundary. A modal child keeps its native parent alive until it closes.
+priv use std.cstring.CString
+priv use std.io.IoError
+
+priv use window.{RawWindowHandle, WindowError, WindowId}
+
+priv use tree.Rect
+
+extern "C" {
+    priv fn carrot_ui_open(title: CPtr<CChar>, width: i32, height: i32, parent: u32): u32
+    priv fn carrot_ui_close(id: u32)
+    priv fn carrot_ui_error(): CPtr<CChar>
+    priv fn carrot_ui_metrics(id: u32, values: CPtr<f64>): i32
+    priv fn carrot_ui_native(id: u32, a: CPtr<u64>, b: CPtr<u64>): i32
+    priv fn carrot_ui_release_metal(id: u32)
+    priv fn carrot_ui_present(id: u32, w: i32, h: i32, pixels: CPtr<u8>, length: usize): i32
+    priv fn carrot_ui_title(id: u32, title: CPtr<CChar>): i32
+    priv fn carrot_ui_edit(id: u32, active: i32, x: f64, y: f64, width: f64, height: f64): i32
+    priv fn carrot_ui_restore(id: u32, x: i32, y: i32, maximized: i32): i32
+    priv fn carrot_ui_dark(): i32
+}
+
+fn last_error(): String {
+    unsafe { CStr.to_string(carrot_ui_error()) }
+}
+
+fn checked(ok: i32): Result<(), WindowError> {
+    if ok == 0 {
+        return Result.Err(WindowError.BackendError(last_error()))
+    }
+    Result.Ok(())
+}
+
+/// Persistent placement in *window* units, not physical framebuffer pixels.
+/// Negative positions are normal on a multi-monitor desktop.
+struct WindowState : Clone, Copy, Eq, Debug {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    maximized: bool,
+}
+
+WindowState {
+    /// A versioned, locale-independent value suitable for app preferences.
+    fn encode(&self): String {
+        let maxed: i32 = if self.maximized { 1 } else { 0 }
+        format("v1,{},{},{},{},{}", self.x, self.y, self.width, self.height, maxed)
+    }
+
+    /// Reject corrupt, oversized and future-version state rather than
+    /// accidentally opening a huge or invisible window.
+    fn parse(value: str): Option<WindowState> {
+        if value.len() > 80 {
+            return Option.None
+        }
+        let fields = value.split(",").collect<List<String>>()
+        if fields.len() != 6 || fields[0].as_str() != "v1" {
+            return Option.None
+        }
+        let mut numbers: [i32; 5] = [0; 5]
+        for index in 0..5 {
+            let i = index as usize
+            match i32.parse(fields[i + 1].as_str()) {
+                Result.Ok(v) => numbers[i] = v,
+                Result.Err(_) => return Option.None,
+            }
+        }
+        if numbers[2] < 1
+            || numbers[2] > 32768
+            || numbers[3] < 1
+            || numbers[3] > 32768
+            || (numbers[4] != 0 && numbers[4] != 1) {
+            return Option.None
+        }
+        Option.Some(WindowState {
+            x: numbers[0],
+            y: numbers[1],
+            width: numbers[2],
+            height: numbers[3],
+            maximized: numbers[4] == 1,
+        })
+    }
+
+    /// Save to an app-chosen path. Nothing is written automatically.
+    fn save(&self, path: str): Result<(), IoError> {
+        fs.write(path, self.encode().as_bytes())
+    }
+
+    /// Missing, unreadable and invalid preferences all use the caller's defaults.
+    fn load(path: str): Option<WindowState> {
+        if let Result.Ok(mut file) = fs.File.open(path) {
+            // Read at most one byte past the format limit, including on
+            // short reads. An unrelated large file must not be loaded.
+            let mut bytes = List<u8>.with_capacity(81)
+            while bytes.len() <= 80 {
+                let remaining = 81 - bytes.len()
+                match file.read(&mut bytes, remaining) {
+                    Result.Ok(0) => break,
+                    Result.Ok(_) => (),
+                    Result.Err(_) => return Option.None,
+                }
+            }
+            if let Result.Ok(value) = str.from_utf8(bytes.as_slice()) {
+                return WindowState.parse(value)
+            }
+        }
+        Option.None
+    }
+}
+
+/// Physical framebuffer size, pixels per layout unit and restorable placement.
+struct DesktopMetrics : Clone, Copy, Debug {
+    width: i32,
+    height: i32,
+    scale: f64,
+    state: WindowState,
+}
+
+DesktopMetrics {
+    /// Width to pass to the retained tree.
+    fn logical_width(&self): f64 {
+        (self.width as f64) / self.scale
+    }
+
+    /// Height to pass to the retained tree.
+    fn logical_height(&self): f64 {
+        (self.height as f64) / self.scale
+    }
+}
+
+/// Non-owning surface descriptor for the GPU package.
+enum NativeSurface : Clone, Copy, Debug {
+    Window(RawWindowHandle),
+    Metal(u64),
+}
+
+/// An SDL desktop host. Create, pump and drop it on the process main thread.
+/// Drop a GPU surface before the window, and modal windows before their parent.
+struct Desktop {
+    priv native_id: WindowId,
+}
+
+Desktop {
+    /// Non-owning ID for matching DesktopEvent.window_id. This cannot be
+    /// reassigned or used to construct another owner of the native window.
+    fn id(&self): WindowId {
+        self.native_id
+    }
+
+    /// Open an independent resizable window or return a descriptive error.
+    fn open(title: str, width: i32 = 800, height: i32 = 600): Result<Desktop, WindowError> {
+        Desktop.create(title, width, height, 0)
+    }
+
+    /// Restore a saved size and placement. If the saved monitor was removed,
+    /// keep the window manager's default placement on a visible monitor.
+    fn restore(title: str, state: WindowState): Result<Desktop, WindowError> {
+        let host = Desktop.open(title, state.width, state.height)?
+        let flag: i32 = if state.maximized { 1 } else { 0 }
+        checked(unsafe { carrot_ui_restore(host.number(), state.x, state.y, flag) })?
+        Result.Ok(host)
+    }
+
+    /// Open a child which prevents input to this window while it is alive.
+    fn modal(&self, title: str, width: i32, height: i32): Result<Desktop, WindowError> {
+        if self.number() == 0 {
+            return Result.Err(WindowError.InvalidHandle)
+        }
+        Desktop.create(title, width, height, self.number())
+    }
+
+    priv fn create(title: str, width: i32, height: i32, parent: u32): Result<Desktop, WindowError> {
+        if title.contains("\0") {
+            return Result.Err(WindowError.CreationFailed("Title contains a null byte".to_string()))
+        }
+        let name = CString.from(title)
+        let raw = unsafe { carrot_ui_open(name.as_ptr(), width, height, parent) }
+        if raw == 0 {
+            return Result.Err(WindowError.CreationFailed(last_error()))
+        }
+        Result.Ok(Desktop { native_id: WindowId.new(raw as u64) })
+    }
+
+    priv fn number(&self): u32 {
+        self.native_id.raw as u32
+    }
+
+    /// Update the title without recreating the GPU surface.
+    fn set_title(&self, title: str): Result<(), WindowError> {
+        if title.contains("\0") {
+            return Result.Err(WindowError.BackendError("Title contains a null byte".to_string()))
+        }
+        let name = CString.from(title)
+        checked(unsafe { carrot_ui_title(self.number(), name.as_ptr()) })
+    }
+
+    /// Query the current native size, position, scale and maximized state.
+    /// A minimized desktop reports zero drawable pixels but retains its saved placement.
+    fn metrics(&self): Result<DesktopMetrics, WindowError> {
+        let mut fields: [f64; 8] = [0.0; 8]
+        checked(unsafe { carrot_ui_metrics(self.number(), (&mut fields[0]) as CPtr<f64>) })?
+        let state = WindowState {
+            x: fields[3] as i32,
+            y: fields[4] as i32,
+            width: fields[5] as i32,
+            height: fields[6] as i32,
+            maximized: fields[7] != 0.0,
+        }
+        Result.Ok(DesktopMetrics {
+            width: fields[0] as i32,
+            height: fields[1] as i32,
+            scale: fields[2],
+            state,
+        })
+    }
+
+    /// Whether the system has requested a dark theme.
+    fn dark(&self): bool {
+        unsafe { carrot_ui_dark() != 0 }
+    }
+
+    /// Enable native IME composition over the focused editor, or disable it.
+    fn edit(&self, area: Option<Rect>): Result<(), WindowError> {
+        if let Option.Some(r) = area {
+            return checked(unsafe { carrot_ui_edit(self.number(), 1, r.x, r.y, r.width, r.height) })
+        }
+        checked(unsafe { carrot_ui_edit(self.number(), 0, 0.0, 0.0, 0.0, 0.0) })
+    }
+
+    /// Present straight RGBA8 pixels. The buffer must match the native
+    /// framebuffer exactly; the host never stores a pointer to borrowed pixels.
+    fn present(&self, width: i32, height: i32, rgba: [u8]): Result<(), WindowError> {
+        if rgba.is_empty() {
+            return Result.Err(WindowError.BackendError("Empty frame".to_string()))
+        }
+        checked(unsafe { carrot_ui_present(self.number(), width, height, (&rgba[0]) as CPtr<u8>, rgba.len()) })
+    }
+
+    /// Query real platform handles. Keep this window alive until all
+    /// surfaces created with the descriptor have been dropped.
+    fn native_surface(&self): Result<NativeSurface, WindowError> {
+        let mut a: u64 = 0
+        let mut b: u64 = 0
+        let tag = unsafe { carrot_ui_native(self.number(), &mut a as CPtr<u64>, &mut b as CPtr<u64>) }
+        match tag {
+            1 => Result.Ok(NativeSurface.Window(RawWindowHandle.Win32 { hwnd: a, hinstance: b })),
+            2 => Result.Ok(NativeSurface.Window(RawWindowHandle.Wayland { display: a, surface: b })),
+            3 => Result.Ok(NativeSurface.Window(RawWindowHandle.Xlib { display: a, window: b, visual_id: 0 })),
+            4 => Result.Ok(NativeSurface.Metal(a)),
+            _ => Result.Err(WindowError.UnsupportedPlatform(last_error())),
+        }
+    }
+
+    /// Retire a host without dropping its owner. All GPU surfaces borrowing
+    /// this window must be released first. Later drops are harmless.
+    unsafe fn release(&mut self) {
+        if self.number() != 0 {
+            carrot_ui_close(self.number())
+            self.native_id = WindowId.new(0)
+        }
+    }
+
+    /// Remove the Metal view when switching to CPU presentation. No GPU
+    /// surface backed by this window may be live at this point.
+    unsafe fn release_surface(&self) {
+        carrot_ui_release_metal(self.number())
+    }
+}
+
+Desktop : Drop {
+    fn drop(&mut self) {
+        unsafe { self.release() }
+    }
+}
+
+test "desktop placement preserves negative coordinates and rejects malformed state" {
+    let saved = WindowState { x: -1100, y: 30, width: 800, height: 600, maximized: true }
+    assert_eq(WindowState.parse(saved.encode().as_str()), Option.Some(saved))?
+    assert(WindowState.parse("v2,0,0,800,600,0").is_none())?
+    assert(WindowState.parse("v1,0,0,-1,600,0").is_none())?
+    assert(WindowState.parse("v1,0,0,800,2147483648,1").is_none())?
+    assert(WindowState.parse("v1,0,0,800,600,2").is_none())?
+    assert(WindowState.parse("v1,0,0,800,600").is_none())?
+}
+
+test "desktop invalid requests need no SDL installation" {
+    assert(Desktop.open("bad\0title").is_err())?
+    assert(Desktop.open("bad size", 0, 100).is_err())?
+}
+
+test "desktop placement file loading is bounded and rejects bad bytes" {
+    let path = "placement.txt"
+    assert(WindowState.load(path).is_none())?
+    let saved = WindowState { x: 8, y: -4, width: 640, height: 480, maximized: true }
+    saved.save(path).unwrap()
+    assert_eq(WindowState.load(path), Option.Some(saved))?
+    let mut bytes = List<u8>.new()
+    bytes.push(255)
+    fs.write(path, bytes.as_slice()).unwrap()
+    assert(WindowState.load(path).is_none())?
+    bytes.clear()
+    for _ in 0..4096 {
+        bytes.push(48)
+    }
+    fs.write(path, bytes.as_slice()).unwrap()
+    assert(WindowState.load(path).is_none())?
+}

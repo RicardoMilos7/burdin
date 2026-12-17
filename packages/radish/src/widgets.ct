@@ -1,0 +1,328 @@
+//! Compound widgets remain plain typed view values. Selection, open state and
+//! split ratios are application data, not a second hidden model.
+priv use tree.{Align, Element, Kind, Rect, Semantic, button, column, radio, text}
+
+/// Map an image to its layout box. The renderer clips oversize images to the box.
+enum Fit : Copy, Clone, Eq, Debug {
+    Fill,
+    Contain,
+    Cover,
+    Native,
+}
+
+Fit {
+    /// Center the destination, preserving the original aspect ratio unless using Fill.
+    fn rect(self, bounds: Rect, width: f64, height: f64): Rect {
+        if width <= 0.0 || height <= 0.0 || bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return Rect.new(bounds.x, bounds.y, 0.0, 0.0)
+        }
+        let x = bounds.width / width
+        let y = bounds.height / height
+        let scale = match self {
+            Fit.Fill => return bounds,
+            Fit.Contain => x.min(y),
+            Fit.Cover => x.max(y),
+            Fit.Native => 1.0,
+        }
+        let w = width * scale
+        let h = height * scale
+        Rect.new(bounds.x + (bounds.width - w) / 2.0, bounds.y + (bounds.height - h) / 2.0, w, h)
+    }
+}
+
+/// A styled run of text. Colors use straight-alpha 0xRRGGBBAA, like Style.
+struct Span {
+    text: String,
+    ink: Option<u32>,
+    fill: Option<u32>,
+    underline: bool,
+    strike: bool,
+}
+
+Span {
+    /// Inherit foreground and background from the enclosing label.
+    fn new(text: str): Span {
+        Span { text: text.to_string(), ink: Option.None, fill: Option.None, underline: false, strike: false }
+    }
+
+    /// Override this run's foreground.
+    fn color(self, rgba: u32): Span {
+        let mut out = self
+        out.ink = Option.Some(rgba)
+        out
+    }
+
+    /// Highlight only this run.
+    fn highlight(self, rgba: u32): Span {
+        let mut out = self
+        out.fill = Option.Some(rgba)
+        out
+    }
+
+    /// Underline this run.
+    fn underlined(self): Span {
+        let mut out = self
+        out.underline = true
+        out
+    }
+
+    /// Draw a strikethrough on this run.
+    fn struck(self): Span {
+        let mut out = self
+        out.strike = true
+        out
+    }
+}
+
+/// Rich text exposes a single plain-text value for selection and accessibility.
+fn rich_text<M, const N: usize>(spans: [Span; N]): Element<M> {
+    let mut node = Element<M>.new(Kind.RichText).allow_selection()
+    node.spans = List<Span>.from<N>(spans)
+    for part in node.spans {
+        node.label.push_str(part.text.as_str())
+    }
+    node
+}
+
+Element<M> {
+    /// Select how an image fits inside the allocated bounds.
+    fn fit(self, mode: Fit): Element<M> {
+        let mut out = self
+        out.fit_mode = mode
+        out
+    }
+
+    /// Fill a container behind its children.
+    fn background(self, rgba: u32): Element<M> {
+        let mut out = self
+        out.style.fill = Option.Some(rgba)
+        out
+    }
+
+    /// Reserve an inner border independent of the order of padding and border calls.
+    fn border(self, width: f64, rgba: u32): Element<M> {
+        let mut out = self
+        let pad = (out.inset - out.border_width).max(0.0)
+        out.border_width = width.max(0.0)
+        out.border_color = rgba
+        out.inset = pad + out.border_width
+        out
+    }
+
+    /// Stack a split vertically rather than horizontally.
+    fn vertical(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.split_vertical = enabled
+        out
+    }
+
+    /// Dismiss a modal surface with Escape or a pointer press outside it.
+    fn on_dismiss(self, message: M): Element<M> {
+        let mut out = self
+        out.dismiss_message = Option.Some(message)
+        out
+    }
+}
+
+/// An option for a typed radio group.
+struct Choice<M> {
+    label: String,
+    message: M,
+}
+
+/// Label and activation message for one radio option.
+fn choice<M>(label: str, message: M): Choice<M> {
+    Choice<M> { label: label.to_string(), message }
+}
+
+/// Inline radio options. Arrow keys move within the group and Space activates.
+fn radio_group<M, const N: usize>(name: str, selected: usize, choices: [Choice<M>; N]): Element<M> {
+    let mut items = List<Element<M>>.with_capacity(N)
+    let mut index: usize = 0
+    for option in choices.into_iter() {
+        let widget = radio(option.label.as_str(), index == selected).on_press(option.message)
+        items.push(widget)
+        index += 1
+    }
+    Element<M>.group(Kind.Row, items).named(name).spacing(8.0)
+}
+
+/// One selectable page. Distinct titles provide sibling identity by default.
+struct Tab<M> {
+    title: String,
+    message: M,
+    body: Element<M>,
+}
+
+/// Associate an activation message and content with a tab title.
+fn tab<M>(title: str, message: M, body: Element<M>): Tab<M> {
+    Tab<M> { title: title.to_string(), message, body }
+}
+
+/// A tab strip and the selected body. Values in inactive pages should live in
+/// the model. Out-of-range selection falls back to the last available tab.
+fn tabs<M, const N: usize>(selected: usize, pages: [Tab<M>; N]): Element<M> {
+    let active = selected.min(N.saturating_sub(1))
+    let mut header = Element<M>.new(Kind.Tabs).named("Tabs").tab_stop(false).spacing(4.0)
+    let mut body = Element<M>.new(Kind.Spacer)
+    let mut index: usize = 0
+    for page in pages.into_iter() {
+        let button_view = button(page.title.as_str()).on_press(page.message)
+        let mut item = button_view.key(page.title.as_str())
+        item.checked = index == active
+        if index == active {
+            body = page.body
+        }
+        header.children.push(item.grow())
+        index += 1
+    }
+    column([header, body.grow()]).align_children(Align.Stretch)
+}
+
+/// A model-owned disclosure. Opening or closing sends `toggle`; the
+/// caller applies the change. Build the body only when it is expanded.
+/// Give sections with equal labels distinct keys in the enclosing view.
+fn disclosure<M, F: FnOnce(): Element<M>>(label: str, expanded: bool, toggle: M, body: F): Element<M> {
+    let mark = if expanded { "-" } else { "+" }
+    let header = button("{mark} {label}")
+        .on_press(toggle)
+        .key("disclosure-header")
+        .named(label)
+        .semantic(Semantic.Disclosure(expanded))
+    let section = Element<M>.new(Kind.Column).key(label).align_children(Align.Stretch).spacing(6.0).child(header)
+    if expanded {
+        section.child(body())
+    } else {
+        section
+    }
+}
+
+/// A horizontal resizable split. Attach on_change to feed the normalized
+/// divider position back into your model. Use vertical() for stacked panes.
+fn split<M>(name: str, ratio: f64, first: Element<M>, second: Element<M>): Element<M> {
+    let mut node = Element<M>.new(Kind.Split).named(name).spacing(8.0)
+    node.value = ratio.max(0.0).min(1.0)
+    node.child(first).child(second)
+}
+
+/// A keyboard-navigable list of actions. Nest it in a stack for an overlay.
+fn menu<M, const N: usize>(items: [Element<M>; N]): Element<M> {
+    Element<M>
+        .group(Kind.Menu, List<Element<M>>.from<N>(items))
+        .named("Menu")
+        .align_children(Align.Stretch)
+        .spacing(2.0)
+        .padding(4.0)
+}
+
+/// A dismissible menu anchored at the context-click position. Placement clamps
+/// it to its parent's content box, including right and bottom edge clicks.
+/// Rows retain their height when the menu overflows. Scroll within the menu or
+/// move focus with the arrow keys to bring another command into view.
+///
+/// ```
+/// # use radish.{Input, Key, Modifiers, Tree, button, context_menu, stack}
+/// let commands = [button("Copy").on_press(1), button("Paste").on_press(2)]
+/// let mut tree = Tree<i32>.new(160.0, 48.0)
+/// tree.rebuild(stack([context_menu(12.0, 8.0, commands, 0)]))
+/// let _ = tree.dispatch(Input.KeyDown(Key.Up, Modifiers.none()))
+/// assert_eq(tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(2))
+/// ```
+fn context_menu<M, const N: usize>(x: f64, y: f64, items: [Element<M>; N], dismiss: M): Element<M> {
+    menu<M, N>(items).scope().at(x, y).on_dismiss(dismiss)
+}
+
+/// A named, modal dialog with a heading and one body subtree. Mount it last in
+/// a stack so its paint order, input order and accessibility scope agree.
+fn dialog<M>(title: str, body: Element<M>, dismiss: M): Element<M> {
+    let content = column([text<M>(title), body]).spacing(12.0).align_children(Align.Stretch)
+    Element<M>.new(Kind.Dialog).named(title).child(content).padding(16.0).on_dismiss(dismiss)
+}
+
+Element<M> {
+    /// Request focus on mount or a false-to-true edge. A continuously enabled
+    /// field does not steal focus on later updates or sibling reordering.
+    fn autofocus(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.focus_on_mount = enabled
+        out
+    }
+}
+
+priv use retained.{Node, Tree}
+
+Node<M> {
+    /// Return the logical draggable handle, accounting for minimum pane sizes,
+    /// padding, orientation and right-to-left layout.
+    fn divider(&self): Rect {
+        let pad = self.element.inset
+        let box = Rect.new(
+            self.bounds.x + pad,
+            self.bounds.y + pad,
+            self.bounds.width - 2.0 * pad,
+            self.bounds.height - 2.0 * pad,
+        )
+        if self.element.split_vertical {
+            return Rect.new(box.x, box.y + self.content_height, box.width, self.element.gap.min(box.height))
+        }
+        let gap = self.element.gap.min(box.width)
+        let x = if self.element.rtl { box.x + box.width - gap - self.content_width } else { box.x + self.content_width }
+        Rect.new(x, box.y, gap, box.height)
+    }
+
+    priv fn modal_menu(&self): bool {
+        self.element.kind == Kind.Menu && self.element.dismiss_message.is_some()
+    }
+
+    priv fn modal_surface(&self): bool {
+        (self.element.kind == Kind.Dialog && !self.popover_hidden()) || self.modal_menu()
+    }
+
+    // A menu can sit inside a clipped application scroller. Its rows should
+    // move within the visible opening, not scroll the covered application.
+    priv fn scroll_viewport(&self): Rect {
+        let b = self.bounds
+        let pad = self.element.inset
+        let inner = Rect.new(b.x + pad, b.y + pad, b.width - 2.0 * pad, b.height - 2.0 * pad)
+        if self.modal_menu() {
+            inner.intersection(self.clip)
+        } else {
+            inner
+        }
+    }
+
+    priv fn scroll_surface(&self): bool {
+        self.element.kind == Kind.Scroll || (self.modal_menu() && self.content_height > self.scroll_viewport().height)
+    }
+}
+
+Tree<M> {
+    /// The visible tooltip target, if hover has remained on a live widget long enough.
+    fn tooltip_target(&self): Option<usize> {
+        if self.capture_id != 0 || self.now_ms.saturating_sub(self.hover_since) < self.tooltip_delay {
+            return Option.None
+        }
+        self.hinted_node()
+    }
+
+    priv fn hinted_node(&self): Option<usize> {
+        if let Option.Some(index) = self.index_of(self.hover_id) {
+            // Children can inherit a dialog's own hint, never the covered
+            // application's. Use the same scope for scheduling and paint.
+            if index < self.modal_index || index >= self.nodes[self.modal_index].end {
+                return Option.None
+            }
+            let mut i = index
+            loop {
+                if !self.nodes[i].element.hint.is_empty() {
+                    return Option.Some(i)
+                }
+                if i == self.modal_index || self.nodes[i].element.stop {
+                    break
+                }
+                i = self.nodes[i].parent
+            }
+        }
+        Option.None
+    }
+}

@@ -1,0 +1,87 @@
+// The right side of && / || is a branch, not an unconditional move (#1586). A consumed argument
+// drops inside the call, a skipped one at the end of the enclosing scope after marker 200.
+use droplog
+
+struct Noisy {
+    id: i32,
+}
+
+Noisy : Drop {
+    fn drop(&mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn consume(value: Noisy, result: bool): bool {
+    droplog.record(100 + value.id)
+    result
+}
+
+fn conjunction(lhs: bool, value: Noisy): bool {
+    let result = lhs && consume(value, true)
+    droplog.record(200)
+    result
+}
+
+fn disjunction(lhs: bool): bool {
+    let local = Noisy { id: 2 }
+    let result = lhs || consume(local, false)
+    droplog.record(200)
+    result
+}
+
+test "short circuit drops a skipped parameter or local exactly once" {
+    assert(!conjunction(false, Noisy { id: 1 }))?
+    assert(conjunction(true, Noisy { id: 1 }))?
+    assert(disjunction(true))?
+    assert(!disjunction(false))?
+    assert_eq(droplog.text().as_str(), "200 1 101 1 200 200 2 102 2 200")?
+}
+
+fn nested(lhs: bool) {
+    let first = Noisy { id: 1 }
+    let second = Noisy { id: 2 }
+    let third = Noisy { id: 3 }
+    let _ = consume(first, lhs) && (consume(second, true) || consume(third, false))
+    droplog.record(200)
+}
+
+test "nested short circuits preserve left-to-right moves and reverse drop order" {
+    nested(false)
+    nested(true)
+    assert_eq(droplog.text().as_str(), "101 1 200 3 2 101 1 102 2 200 3")?
+}
+
+fn early_return(lhs: bool, value: Noisy): bool {
+    let _ = lhs && { return consume(value, true) }
+    // This path skipped the RHS, so value is still initialized.
+    consume(value, false)
+}
+
+test "a returning RHS does not move from the fallthrough path" {
+    assert(early_return(true, Noisy { id: 1 }))?
+    assert(!early_return(false, Noisy { id: 2 }))?
+    assert_eq(droplog.text().as_str(), "101 1 102 2")?
+}
+
+fn nonempty(s: String): bool {
+    !s.is_empty()
+}
+
+fn run<F: FnOnce(): bool>(f: F): bool {
+    f()
+}
+
+fn yes(): bool {
+    true
+}
+
+fn gate<F: FnOnce(): bool>(active: bool, s: String, f: F): bool {
+    active && nonempty(s) && run(f)
+}
+
+test "short circuits do not leak owned strings or FnOnce closures" {
+    assert(!gate(false, "not empty".to_string(), yes))?
+    assert(!gate(true, String.new(), yes))?
+    assert(gate(true, "ok".to_string(), yes))?
+}

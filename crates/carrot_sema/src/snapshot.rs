@@ -325,6 +325,7 @@ carrot_ctlib::codec_enum!(EntryMode {
     1 => Test,
     2 => Bench,
     3 => Fuzz,
+    4 => Lint,
 });
 carrot_ctlib::codec_struct!(Start {
     module,
@@ -689,6 +690,7 @@ pub(crate) fn save(sema: &Sema) -> Vec<u8> {
         export_srcs,
         generic_fn_bounds,
         pending_assoc,
+        pending_defaults,
         default_const_ids,
         drop_checks,
         tests,
@@ -754,12 +756,14 @@ pub(crate) fn save(sema: &Sema) -> Vec<u8> {
         module_asts,
         entry: _,
         mode: _,
+        test_functions: _,
         traces: _,
         sources: _,
         // A program on top of the library reads its own ([`Sema::settle`]).
         declared_files: _,
         snapshot_source,
     } = sema;
+    debug_assert!(pending_defaults.is_empty(), "a checked library has resolved its inherited methods");
     let mut numbers: HashMap<(usize, usize), DeclNum> = HashMap::new();
     for (m, ast) in module_asts.iter().enumerate() {
         // An item decoded alone is a value of its own, so both are named.
@@ -1010,6 +1014,7 @@ fn read<'t>(
         export_srcs,
         generic_fn_bounds,
         pending_assoc,
+        pending_defaults: Vec::new(),
         default_const_ids,
         drop_checks,
         tests,
@@ -1075,6 +1080,7 @@ fn read<'t>(
         deferred_srcs,
         module_asts,
         entry: 0,
+        test_functions: 0..0,
         mode,
         traces,
         sources,

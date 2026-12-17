@@ -1,0 +1,245 @@
+//! Discover where a desktop app can keep preferences without changing the filesystem.
+
+priv use std.env
+priv use std.path.Path
+priv use std.target.{Os, os}
+
+/// Why a per-user settings path could not be resolved.
+///
+/// ```
+/// # use radish.{PreferencesError, preferences_dir}
+/// let failed = preferences_dir("../shared")
+/// assert_eq(failed.err(), Option.Some(PreferencesError.InvalidIdentifier))
+/// ```
+error enum PreferencesError : Copy, Clone, Eq, Debug {
+    InvalidIdentifier "Use a lower-case reverse-DNS application identifier, such as org.example.notes",
+    MissingRoot "No absolute per-user settings directory is configured",
+}
+
+priv fn alpha_numeric(value: u8): bool {
+    (value >= 97 && value <= 122) || (value >= 48 && value <= 57)
+}
+
+priv fn reserved_first_part(part: str): bool {
+    if part == "con" || part == "prn" || part == "aux" || part == "nul" {
+        return true
+    }
+    if part.len() == 4 && (part.starts_with("com") || part.starts_with("lpt")) {
+        let last = part.as_bytes()[3]
+        return last >= 48 && last <= 57
+    }
+    false
+}
+
+priv fn valid_identifier(id: str): bool {
+    if id.len() > 128 {
+        return false
+    }
+    let mut count: usize = 0
+    for part in id.split(".") {
+        let bytes = part.as_bytes()
+        if bytes.is_empty() || !alpha_numeric(bytes[0]) || !alpha_numeric(bytes[bytes.len() - 1]) {
+            return false
+        }
+        for b in bytes {
+            if !alpha_numeric(b) && b != 45 {
+                return false
+            }
+        }
+        if count == 0 && reserved_first_part(part) {
+            return false
+        }
+        count += 1
+    }
+    count >= 2
+}
+
+priv fn separator(byte: u8): bool {
+    byte == 47 || byte == 92
+}
+
+priv fn next_separator(bytes: [u8], start: usize): usize {
+    let mut at = start
+    while at < bytes.len() && !separator(bytes[at]) {
+        at += 1
+    }
+    at
+}
+
+// Path.is_absolute accepts any leading double slash under Windows rules.
+// Require a complete ordinary UNC share; do not accept a device namespace.
+priv fn windows_root(value: str): Option<Path> {
+    let root = Path.windows(value)
+    if !root.is_absolute() || value.contains("\0") {
+        return Option.None
+    }
+    let bytes = value.as_bytes()
+    if bytes[1] == 58 {
+        return Option.Some(root)
+    }
+    let server_end = next_separator(bytes, 2)
+    if server_end == 2 || server_end == bytes.len() {
+        return Option.None
+    }
+    let server = value[2..server_end]
+    let share_start = server_end + 1
+    let share_end = next_separator(bytes, share_start)
+    let share = value[share_start..share_end]
+    if server == "?" || server == "." || server == ".." || share.is_empty() || share == "." || share == ".." {
+        return Option.None
+    }
+    Option.Some(root)
+}
+
+priv fn unix_root(value: str): Option<Path> {
+    if value.starts_with("/") && !value.contains("\0") {
+        return Option.Some(Path.unix(value))
+    }
+    Option.None
+}
+
+// The only inputs are explicit path strings, so all desktop path rules can
+// be tested on one host. A relative XDG_CONFIG_HOME counts as unset.
+priv fn resolve_preferences(system: Os, id: str, config: str, home: str): Result<Path, PreferencesError> {
+    if !valid_identifier(id) {
+        return Result.Err(PreferencesError.InvalidIdentifier)
+    }
+    let base = match system {
+        Os.Linux => {
+            if let Option.Some(root) = unix_root(config) {
+                return Result.Ok(root.join(id))
+            }
+            unix_root(home).map(|root| root.join(".config"))
+        }
+        Os.MacOs => unix_root(home).map(|root| root.join("Library").join("Application Support")),
+        Os.Windows => windows_root(config),
+    }
+    match base {
+        Option.Some(root) => Result.Ok(root.join(id)),
+        Option.None => Result.Err(PreferencesError.MissingRoot),
+    }
+}
+
+/// Resolve the path for this user's settings, without creating directories or
+/// checking for a file. Use at least two dot-separated labels. Each starts
+/// and ends with a lower-case ASCII letter or digit; internal hyphens are
+/// allowed. The limit is 128 bytes. Keep the ID stable across versions.
+///
+/// Linux uses absolute XDG_CONFIG_HOME, otherwise absolute HOME/.config.
+/// macOS uses HOME/Library/Application Support; Windows uses roaming APPDATA.
+/// A missing or relative root never falls back to the working directory.
+///
+/// ```
+/// # use radish.preferences_dir
+/// assert(preferences_dir("notes/backup").is_err())
+/// if let Result.Ok(dir) = preferences_dir("org.example.notes") {
+///     assert(dir.is_absolute())
+///     assert_eq(dir.file_name().unwrap().as_str(), "org.example.notes")
+/// }
+/// ```
+fn preferences_dir(app_id: str): Result<Path, PreferencesError> {
+    if os == Os.Windows {
+        let roaming = env.get("APPDATA") orelse String.new()
+        return resolve_preferences(os, app_id, roaming.as_str(), "")
+    }
+    let home = env.get("HOME") orelse String.new()
+    let config = if os == Os.Linux { env.get("XDG_CONFIG_HOME") orelse String.new() } else { String.new() }
+    resolve_preferences(os, app_id, config.as_str(), home.as_str())
+}
+
+test "Radish settings use the host's absolute per-user config root without touching the filesystem" {
+    let app = "org.example.tea-notes"
+    let linux = resolve_preferences(Os.Linux, app, "/scheme/équipe", "/ignored").unwrap()
+    assert_eq(linux.as_str(), "/scheme/équipe/org.example.tea-notes")?
+    let fallback = resolve_preferences(Os.Linux, app, "relative", "/home/Zoë").unwrap()
+    assert_eq(fallback.as_str(), "/home/Zoë/.config/org.example.tea-notes")?
+    let mac = resolve_preferences(Os.MacOs, app, "/ignored", "/Users/Zoë").unwrap()
+    assert_eq(mac.as_str(), "/Users/Zoë/Library/Application Support/org.example.tea-notes")?
+    let win = resolve_preferences(Os.Windows, app, "C:\\Users\\Zoë\\AppData\\Roaming", "/ignored").unwrap()
+    assert_eq(win.as_str(), "C:\\Users\\Zoë\\AppData\\Roaming\\org.example.tea-notes")?
+    let unc = resolve_preferences(Os.Windows, app, "\\\\server\\share\\équipe", "").unwrap()
+    assert_eq(unc.as_str(), "\\\\server\\share\\équipe\\org.example.tea-notes")?
+}
+
+test "Radish settings reject relative roots, invalid UNC roots and unsafe identifiers" {
+    let id = "org.example.notes"
+    for value in [
+        "",
+        ".",
+        "single",
+        "-org.notes",
+        "../preferences",
+        "/tmp/settings",
+        "org/windows",
+        "org\\escape",
+        "c:drive",
+        "org..notes",
+        "org.notes.",
+        "org.-notes",
+        "org.notes-",
+        "Org.Notes",
+        "équipe.notes",
+        "org\0.notes",
+        "con.notes",
+        "nul.notes",
+        "com1.notes",
+        "lpt9.notes",
+    ] {
+        assert_eq(
+            resolve_preferences(Os.Linux, value, "/tmp", "").err(),
+            Option.Some(PreferencesError.InvalidIdentifier),
+        )?
+    }
+    let long = "app.".repeat(40)
+    assert_eq(
+        resolve_preferences(Os.Linux, long.as_str(), "/tmp", "").err(),
+        Option.Some(PreferencesError.InvalidIdentifier),
+    )?
+    for root in [
+        "",
+        "relative",
+        "\\rooted",
+        "C:relative",
+        "\\\\server",
+        "\\\\?\\C:\\prefs",
+        "//./C:/prefs",
+        "\\\\server\\..",
+        "\\\\server\\.\\prefs",
+    ] {
+        assert_eq(
+            resolve_preferences(Os.Windows, id, root, "/ignored").err(),
+            Option.Some(PreferencesError.MissingRoot),
+        )?
+    }
+    assert_eq(
+        resolve_preferences(Os.Windows, id, "C:\\Remote\0drive", "").err(),
+        Option.Some(PreferencesError.MissingRoot),
+    )?
+    assert_eq(resolve_preferences(Os.Linux, id, "", "relative").err(), Option.Some(PreferencesError.MissingRoot))?
+    assert_eq(resolve_preferences(Os.MacOs, id, "", "").err(), Option.Some(PreferencesError.MissingRoot))?
+}
+
+priv use tempfile.TempDir
+
+test "Radish settings discovery follows the process environment and never writes a directory" {
+    let scratch = TempDir.new().unwrap()
+    let root = scratch.join("uncreated")
+    let other = scratch.join("arbitrary-cwd")
+    fs.create_dir(other.as_str()).unwrap()
+    if os == Os.Windows {
+        env.set("APPDATA", root.as_str()).unwrap()
+    } else {
+        env.set("HOME", root.as_str()).unwrap()
+        if os == Os.Linux {
+            env.set("XDG_CONFIG_HOME", "relative").unwrap()
+        }
+    }
+    let original = env.current_dir().unwrap()
+    let before = preferences_dir("org.example.notes").unwrap()
+    env.set_current_dir(other.as_str()).unwrap()
+    let after = preferences_dir("org.example.notes").unwrap()
+    env.set_current_dir(original.as_str()).unwrap()
+    assert_eq(before.as_str(), after.as_str())?
+    assert(before.as_str().starts_with(root.as_str()))?
+    assert(!fs.exists(root.as_str()))?
+}

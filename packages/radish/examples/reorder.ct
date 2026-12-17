@@ -1,0 +1,499 @@
+// Drag a crate, or focus the list and use Alt + Up / Down. Pass a PNG
+// filename to capture a deterministic mid-drag frame without a window.
+use images
+
+use radish.{
+    Align,
+    App,
+    Driver,
+    Effect,
+    Element,
+    Input,
+    Justify,
+    Key,
+    Program,
+    Reorder,
+    ReorderEvent,
+    ReorderItems,
+    ReorderList,
+    Runner,
+    Style,
+    VirtualList,
+    button,
+    column,
+    row,
+    text,
+}
+
+// The keys stay with their crates. Only the order changes, and a dense reverse
+// index gives constant-time lookup without scanning 100,000 items on motion.
+struct Crates {
+    order: List<u64>,
+    positions: List<usize>,
+}
+
+Crates : ReorderItems {
+    fn len(&self): usize {
+        self.order.len()
+    }
+
+    fn key_at(&self, index: usize): u64 {
+        self.order[index]
+    }
+
+    fn locate(&self, key: u64): Option<usize> {
+        if key < 1001 || key - 1001 >= self.positions.len() as u64 {
+            return Option.None
+        }
+        Option.Some(self.positions[(key - 1001) as usize])
+    }
+}
+
+Crates {
+    fn new(count: usize): Crates {
+        let mut crates = Crates {
+            order: List<u64>.with_capacity(count),
+            positions: List<usize>.with_capacity(count),
+        }
+        for i in 0..count {
+            crates.order.push(1001 + i as u64)
+            crates.positions.push(i)
+        }
+        crates
+    }
+
+    // Touch only the interval that actually moves, once on commit.
+    fn reorder(&mut self, from: usize, to: usize) {
+        let key = self.order[from]
+        let mut i = from
+        while i != to {
+            let next = if i < to { i + 1 } else { i - 1 }
+            let displaced = self.order[next]
+            self.order[i] = displaced
+            self.positions[(displaced - 1001) as usize] = i
+            i = next
+        }
+        self.order[to] = key
+        self.positions[(key - 1001) as usize] = to
+    }
+}
+
+struct Queue {
+    items: Crates,
+    list: ReorderList,
+    status: String,
+    moves: usize,
+}
+
+fn crop(key: u64): str {
+    match (key - 1001) % 6 {
+        0 => "Scarlet radish",
+        1 => "Rainbow carrots",
+        2 => "Sugar snap peas",
+        3 => "Butterhead lettuce",
+        4 => "Golden beets",
+        _ => "Cherry tomatoes",
+    }
+}
+
+fn delivery(key: u64): str {
+    match (key - 1001) % 4 {
+        0 => "North Market",
+        1 => "Riverside Co-op",
+        2 => "Station Square",
+        _ => "Market Hall",
+    }
+}
+
+fn label(value: str, size: f64, color: u32): Element<ReorderEvent> {
+    let mut style = Style.new().foreground(color)
+    style.font_size = size
+    text<ReorderEvent>(value).styled(style)
+}
+
+Queue {
+    fn new(count: usize): Queue {
+        let items = Crates.new(count)
+        let mut list = ReorderList.new(7, VirtualList.fixed(count, 48.0, 288.0))
+        let _ = list.update(ReorderEvent.Select(1001), &items)
+        Queue { items, list, status: String.from("Drag a crate or use the move buttons."), moves: 0 }
+    }
+
+    fn tile(&self, i: usize, selected: bool, dragging: bool): Element<ReorderEvent> {
+        let key = self.items.key_at(i)
+        let name = crop(key)
+        let destination = delivery(key)
+        let rank = i + 1
+        let background: u32 = if dragging { 0xffdbe3ff } else if selected { 0xffedf1ff } else { 0xffffffff }
+        let detail = if dragging { "Moving" } else if selected { "Selected" } else { "" }
+        row([
+            label("{rank}", 15.0, 0x7b5862ff).width(84.0),
+            label(name, 17.0, 0x34202bff).width(265.0),
+            label("#{key}", 15.0, 0x725b64ff).width(161.0),
+            label(destination, 15.0, 0x725b64ff).width(210.0),
+            label(detail, 14.0, 0x9f1239ff),
+        ]).align_children(Align.Center).padding(12.0).named("{name}, crate {key}, {destination}, position {rank}").styled(Style.new().background(background))
+    }
+
+    // This is the only place where a gesture can change the order.
+    fn apply(&mut self, action: Reorder) {
+        let (from, to) = self.list.resolve(action, &self.items) orelse return
+        self.items.reorder(from, to)
+        let _ = self.list.update(ReorderEvent.Refresh, &self.items)
+        let _ = self.list.rows.reveal(to)
+        self.moves += 1
+        self.status = format("Moved crate {} to position {} of {}.", action.source.key, to + 1, self.items.len())
+    }
+}
+
+Queue : App<ReorderEvent> {
+    fn view(&self): Element<ReorderEvent> {
+        let count = self.items.len()
+        let list = self.list
+            .view(
+                &self.items,
+                "Packing order",
+                844.0,
+                |i, selected, dragging| self.tile(i, selected, dragging),
+                |event| event,
+            )
+            .key("queue")
+        let title = row([
+            label("Harvest queue", 30.0, 0x34202bff),
+            label("{count} crates", 15.0, 0x9f1239ff),
+        ]).width(844.0).height(40.0).align_children(Align.Center).justify(Justify.SpaceBetween)
+        let columns = row([
+            label("", 13.0, 0x70535fff).width(12.0),
+            label("ORDER", 13.0, 0x70535fff).width(84.0),
+            label("PRODUCE", 13.0, 0x70535fff).width(265.0),
+            label("CRATE", 13.0, 0x70535fff).width(161.0),
+            label("DELIVERY", 13.0, 0x70535fff).width(210.0),
+            label("STATE", 13.0, 0x70535fff),
+        ]).height(18.0)
+        let index = self.items.locate(self.list.selected() orelse 0)
+        let can_up = (index orelse 0) > 0
+        let can_down = (index orelse count) + 1 < count
+        let button_style = Style.new().background(0xb71943ff).foreground(0xffffffff).rounded(8.0)
+        let controls = row([
+            button("Move up")
+                .on_press(ReorderEvent.Move(Key.Up))
+                .key("earlier")
+                .width(110.0)
+                .height(38.0)
+                .styled(button_style)
+                .disabled(!can_up),
+            button("Move down")
+                .on_press(ReorderEvent.Move(Key.Down))
+                .key("later")
+                .width(128.0)
+                .height(38.0)
+                .styled(button_style)
+                .disabled(!can_down),
+            label("Alt + Up / Down to reorder", 14.0, 0x70535fff),
+        ]).align_children(Align.Center).spacing(14.0)
+        column([
+            label("RADISH    /    PACKING HOUSE", 13.0, 0xb71943ff).height(18.0),
+            title,
+            columns,
+            list,
+            controls,
+            label(self.status.as_str(), 15.0, 0x704452ff).live_region().key("status").height(24.0),
+        ]).padding(28.0).spacing(10.0).styled(Style.new().background(0xfff6f8ff))
+    }
+
+    fn update_effect(&mut self, event: ReorderEvent): Effect<ReorderEvent> {
+        let scrolling = self.list.scrolling()
+        let before = self.list.source()
+        let previous = self.list.selected()
+        if let Option.Some(action) = self.list.update(event, &self.items) {
+            self.apply(action)
+        } else if let Option.Some(source) = self.list.source() {
+            if before.is_none() {
+                self.status = format("Moving crate {}. Press Escape to cancel.", source.key)
+            }
+        } else if before.is_some() {
+            self.status = String.from("Move cancelled.")
+        } else if self.list.selected() != previous {
+            if let Option.Some(key) = self.list.selected() {
+                self.status = format("Selected crate {key}.")
+            }
+        }
+        // Replacing a timer on every motion would starve it at high input rates.
+        if scrolling != self.list.scrolling() {
+            if scrolling {
+                return Effect.cancel_timer("queue-edge")
+            }
+            return Effect.every("queue-edge", 16, ReorderEvent.Tick(16))
+        }
+        Effect.none()
+    }
+}
+
+// Observe once at mount and after each frame. This also sees capture loss
+// when the OS blurs the window without delivering another pointer event.
+fn sync(program: &mut Program<Queue, ReorderEvent>) {
+    if let Option.Some(event) = program.model.list.observe(&program.tree, "queue") {
+        program.send(event)
+    }
+}
+
+fn headless(count: usize): Driver<Queue, ReorderEvent> {
+    let mut driver = Driver<Queue, ReorderEvent>.new(Queue.new(count), 900.0, 532.0)
+    sync(&mut driver.program)
+    let _ = driver.program.frame()
+    driver
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 2 {
+        let mut driver = headless(100000)
+        let area = driver.bounds(driver.find_key("queue").unwrap()).unwrap()
+        let x = area.x + 60.0
+        let _ = driver.input(Input.Down(x, area.y + 72.0))
+        let _ = driver.input(Input.Move(x, area.y + 176.0))
+        images.save(&driver.screenshot().unwrap(), args[1].as_str())?
+        return Result.Ok(())
+    }
+    let program = Program<Queue, ReorderEvent>.new(Queue.new(100000), 900.0, 532.0)
+    let mut runner = Runner<Queue, ReorderEvent>.open(program, "Radish · Harvest queue")?
+    sync(&mut runner.program)
+    while runner.step()? {
+        sync(&mut runner.program)
+    }
+    Result.Ok(())
+}
+
+use graphics.{ColorType, Image, Rgba, compare_images}
+
+use radish.{AccessAction, Modifiers, Rect, Role, access_action, check_accessibility}
+
+fn viewport(d: &Driver<Queue, ReorderEvent>): Rect {
+    d.bounds(d.find_key("queue").unwrap()).unwrap()
+}
+
+// Compare the marker and the white rows above and below it without sampling
+// font-dependent pixels. The four marker rows straddle y=192 in this viewport.
+fn marker_matches(image: &Image, area: Rect): bool {
+    let mut actual = Image.new(16, 16, ColorType.Rgba8).unwrap()
+    let mut expected = Image.new(16, 16, ColorType.Rgba8).unwrap()
+    for y in 0..16 {
+        let color = if y >= 6 && y < 10 { Rgba.rgb(225, 29, 72) } else { Rgba.white() }
+        for x in 0..16 {
+            let px = x as u32
+            let py = y as u32
+            let sample = image.get_pixel(area.x as u32 + 540 + px, area.y as u32 + 184 + py).unwrap()
+            actual.set_pixel(px, py, sample)
+            expected.set_pixel(px, py, color)
+        }
+    }
+    compare_images(&actual, &expected, 0).matches()
+}
+
+test "harvest drag uses the real threshold, a hit-transparent marker and a single stable move" {
+    let mut d = headless(12)
+    let list = d.find_role(Role.ListView, "Packing order").unwrap()
+    let id = d.find_key("7:1002").unwrap()
+    let area = viewport(&d)
+    let x = area.x + 80.0
+    let y = area.y + 72.0
+    let _ = d.input(Input.Down(x, y))
+    let _ = d.input(Input.Move(x + 4.0, y))
+    assert_eq(d.program.model.list.selected(), Option.Some(1002))?
+    assert(d.program.model.list.source().is_none())?
+    assert_eq(d.program.model.moves, 0)?
+    let before = d.semantics()
+    assert_eq(before.focus, list)?
+    let _ = d.input(Input.Move(x, area.y + 176.0))
+    let preview = d.semantics()
+    assert_eq(preview.announcements(&before)[0].as_str(), "Moving crate 1002. Press Escape to cancel.")?
+    assert_eq(d.program.model.list.marker().unwrap().marker_y, 192.0)?
+    assert_eq(d.program.model.items.key_at(1), 1002)?
+    assert(marker_matches(&d.screenshot().unwrap(), area))?
+    let hit = d.program.tree.hit_test(x, area.y + 192.0).unwrap()
+    assert_eq(d.program.tree.nodes[hit].id, d.find_key("7:surface").unwrap())?
+    let _ = d.input(Input.Up(x, area.y + 176.0))
+    let _ = d.input(Input.Up(x, area.y + 176.0))
+    assert_eq(d.program.model.moves, 1)?
+    assert_eq(d.program.model.items.key_at(3), 1002)?
+    assert_eq(d.program.model.items.locate(1002), Option.Some(3))?
+    assert_eq(d.find_key("7:1002"), Option.Some(id))?
+    assert(d.find_key("7:marker").is_none())?
+    let after = d.semantics()
+    assert_eq(after.focus, list)?
+    assert_eq(after.get(id).unwrap().role, Role.ListItem)?
+    assert_eq(after.get(id).unwrap().selected, Option.Some(true))?
+    assert_eq(after.announcements(&preview)[0].as_str(), "Moved crate 1002 to position 4 of 12.")?
+    assert(check_accessibility(&d.program.tree).is_ok())?
+}
+
+test "harvest drag scrolls on the clock and keeps its capture through a 50000-row jump" {
+    let mut d = headless(100000)
+    let area = viewport(&d)
+    let x = area.x + 30.0
+    let y = area.y + area.height - 1.0
+    let source = d.find_key("7:1001").unwrap()
+    let surface = d.find_key("7:surface").unwrap()
+    let _ = d.input(Input.Down(x, area.y + 22.0))
+    let _ = d.input(Input.Move(x, y))
+    let first = d.program.model.list.marker().unwrap()
+    assert_eq(d.program.timers.len(), 1)?
+    d.advance(16)
+    let offset = d.program.model.list.rows.offset()
+    assert(offset > 0.0 && offset <= 7.68)?
+    for _ in 0..19 {
+        d.advance(16)
+        sync(&mut d.program)
+    }
+    assert(d.bounds(source).is_none())?
+    assert_eq(d.program.tree.capture_id, surface)?
+    assert(d.program.model.list.marker().unwrap().target != first.target)?
+    assert(d.scroll("queue", 0.0, 2400000.0))?
+    sync(&mut d.program)
+    let current = d.program.model.list.marker().unwrap()
+    assert(current.target.key > 51000)?
+    assert_eq(d.program.model.list.source().unwrap().key, 1001)?
+    let anchor = d.program.model.items.locate(current.target.key).unwrap()
+    let to = if current.after { anchor } else { anchor - 1 }
+    let window = d.program.model.list.rows.window()
+    assert(window.end - window.first <= 9)?
+    // One list, one marker, one capture surface and six nodes per built
+    // row (a group plus five labels), regardless of the data set size.
+    let list = d.program.tree.find_key("queue").unwrap()
+    let mounted = d.program.tree.nodes[list].end - list
+    assert_eq(mounted, 3 + 6 * (window.end - window.first))?
+    assert_eq(d.program.tree.capture_id, surface)?
+    let _ = d.input(Input.Up(x, y))
+    assert_eq(d.program.model.moves, 1)?
+    assert_eq(d.program.model.items.key_at(to), 1001)?
+    assert_eq(d.program.model.items.locate(1001), Option.Some(to))?
+    assert_eq(d.program.model.items.locate(1002), Option.Some(0))?
+    assert_eq(d.program.model.items.key_at(99999), 101000)?
+    assert(d.program.timers.is_empty())?
+    assert(d.program.model.list.source().is_none())?
+    assert(d.program.model.list.marker().is_none())?
+    assert(d.find_key("7:1001").unwrap() != source)?
+}
+
+test "harvest pointer, keyboard, assistive selection and visible move controls agree" {
+    let mut pointer = headless(10)
+    let area = viewport(&pointer)
+    let x = area.x + 24.0
+    pointer.drag(x, area.y + 72.0, x, area.y + 132.0)
+    assert_eq(pointer.program.model.moves, 1)?
+    let mut keys = headless(10)
+    assert(keys.focus("queue"))?
+    let _ = keys.press(Key.Down, Modifiers.none())
+    let mut alt = Modifiers.none()
+    alt.alt = true
+    let _ = keys.press(Key.Down, alt)
+    assert_eq(keys.program.model.items.order, pointer.program.model.items.order)?
+    assert_eq(keys.program.model.status, pointer.program.model.status)?
+    assert_eq(keys.semantics().focus, keys.find_key("queue").unwrap())?
+    let mut controls = headless(10)
+    let id = controls.find_key("7:1002").unwrap()
+    let select = access_action(&mut controls.program.tree, id, AccessAction.Activate).unwrap()
+    controls.program.send(select)
+    let _ = controls.program.frame()
+    assert(controls.click("later"))?
+    assert_eq(controls.program.model.items.order, pointer.program.model.items.order)?
+    assert(controls.click("earlier"))?
+    assert_eq(controls.program.model.items.key_at(1), 1002)?
+    let _ = keys.press(Key.End, alt)
+    assert_eq(keys.program.model.items.key_at(9), 1002)?
+    assert(!keys.click("later"))?
+    let _ = keys.press(Key.Home, alt)
+    assert_eq(keys.program.model.items.key_at(0), 1002)?
+    assert(!keys.click("earlier"))?
+}
+
+test "harvest cancels on Escape, blur, source removal, lost focus or a clipped release" {
+    for cause in 0..5 {
+        let mut d = headless(12)
+        let area = viewport(&d)
+        let x = area.x + 20.0
+        let y = area.y + area.height - 1.0
+        let _ = d.input(Input.Down(x, area.y + 72.0))
+        let _ = d.input(Input.Move(x, y))
+        let moving = d.semantics()
+        assert_eq(d.program.timers.len(), 1)?
+        match cause {
+            0 => {
+                let _ = d.press(Key.Escape, Modifiers.none())
+            }
+            1 => {
+                let _ = d.input(Input.Blur)
+            }
+            2 => {
+                d.program.model.items.order.truncate(1)
+                d.program.model.items.positions.truncate(1)
+                d.program.send(ReorderEvent.Refresh)
+            }
+            3 => { assert(d.focus("later"))? }
+            _ => {
+                d.resize(240.0, 200.0, 1.0)
+                sync(&mut d.program)
+                assert(d.program.model.list.marker().is_none())?
+                let _ = d.input(Input.Up(x, y))
+            }
+        }
+        sync(&mut d.program)
+        let _ = d.program.frame()
+        assert(d.program.model.list.source().is_none())?
+        assert(d.program.model.list.marker().is_none())?
+        assert(d.program.timers.is_empty())?
+        let _ = d.input(Input.Move(x, y))
+        let _ = d.input(Input.Up(x, y))
+        assert_eq(d.program.model.moves, 0)?
+        let cancelled = d.semantics()
+        assert_eq(cancelled.announcements(&moving)[0].as_str(), "Move cancelled.")?
+    }
+}
+
+use radish.{Tree, scroll}
+
+test "harvest refuses a stale drop and refreshes the preview after leaving the viewport" {
+    let mut d = headless(12)
+    let area = viewport(&d)
+    let x = area.x + 72.0
+    let y = area.y + 176.0
+    let _ = d.input(Input.Down(x, area.y + 24.0))
+    let _ = d.input(Input.Move(x, y))
+    assert_eq(d.program.model.list.marker().unwrap().target.key, 1004)?
+    let _ = d.input(Input.Move(area.x + area.width, y))
+    assert(d.program.model.list.marker().is_none())?
+    let _ = d.input(Input.Move(x, y))
+    assert_eq(d.program.model.list.marker().unwrap().target.key, 1004)?
+    // A data update raced the release. A new crate is at the same coordinates,
+    // but it is not the accepted target from the previous frame.
+    d.program.model.items.reorder(3, 9)
+    let _ = d.input(Input.Up(x, y))
+    assert_eq(d.program.model.moves, 0)?
+    assert_eq(d.program.model.items.key_at(0), 1001)?
+    assert_eq(d.program.model.items.key_at(3), 1005)?
+    assert_eq(d.program.model.status.as_str(), "Move cancelled.")?
+}
+
+test "harvest passes wheel input to an outer scroller only at the virtual limit" {
+    let mut queue = Queue.new(12)
+    let mut tree = Tree<ReorderEvent>.new(648.0, 320.0)
+    tree.rebuild(scroll(queue.view()))
+    let region = tree.find_key("queue").unwrap()
+    let bounds = tree.nodes[region].bounds
+    let x = bounds.x + 20.0
+    let y = bounds.y + 20.0
+    let wheel = tree.dispatch(Input.Scroll(x, y, 0.0, 1000.0)).unwrap()
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+    let _ = queue.update_effect(wheel)
+    assert_eq(queue.list.rows.offset(), queue.list.rows.max_offset())?
+    tree.rebuild(scroll(queue.view()))
+    assert(tree.dispatch(Input.Scroll(x, y, 0.0, 25.0)).is_none())?
+    assert_eq(tree.nodes[0].scroll_y, 25.0)?
+    let event = queue.list.observe(&tree, "queue").unwrap()
+    let _ = queue.update_effect(event)
+    assert(queue.list.observe(&tree, "queue").is_none())?
+    // Parent scroll moved the child by 25 px. The same point now selects
+    // the second visible item at the new origin, not a stale window index.
+    let _ = queue.update_effect(ReorderEvent.Down(x, y + 8.0))
+    assert_eq(queue.list.selected(), Option.Some(1008))?
+}

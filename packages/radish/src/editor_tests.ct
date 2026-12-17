@@ -1,0 +1,287 @@
+priv use editor.Editor
+priv use events.{Key, Modifiers}
+
+test "grapheme-safe edits, bounded UTF-8 selection and reversible replacement" {
+    let mut buffer = Editor.new("a🇪🇸e\u{301}")
+    assert(buffer.erase(true))?
+    assert_eq(buffer.text.as_str(), "a🇪🇸")?
+    assert(buffer.undo())?
+    assert_eq(buffer.text.as_str(), "a🇪🇸e\u{301}")?
+    assert(buffer.redo())?
+    buffer.select(4, 99)
+    assert_eq(buffer.selection(), (1 as usize, 9 as usize))?
+    assert_eq(buffer.copy().unwrap().as_str(), "🇪🇸")?
+    assert(buffer.insert("b\r\nc"))?
+    assert_eq(buffer.text.as_str(), "abc")?
+    assert(!buffer.redo())?
+    assert(buffer.undo())?
+    assert_eq(buffer.copy().unwrap().as_str(), "🇪🇸")?
+}
+
+test "word and line navigation keeps selection direction and preferred grapheme column" {
+    let mut buffer = Editor.new("one two\r\nx\nthree\n", true)
+    assert_eq(buffer.line_starts.len(), 4)?
+    assert_eq(buffer.line_range(0), (0 as usize, 7 as usize))?
+    buffer.select(3, 3)
+    let bare = Modifiers.none()
+    assert(buffer.navigate(Key.Down, bare))?
+    assert_eq(buffer.cursor, 10)?
+    assert(buffer.navigate(Key.Down, bare))?
+    assert_eq(buffer.cursor, 14)?
+    let mut extend = bare
+    extend.shift = true
+    extend.ctrl = true
+    assert(buffer.navigate(Key.Left, extend))?
+    assert_eq(buffer.cursor, 11)?
+    assert_eq(buffer.copy().unwrap().as_str(), "thr")?
+    buffer.select_word(5)
+    assert_eq(buffer.copy().unwrap().as_str(), "two")?
+    assert(buffer.insert("a\nb"))?
+    assert_eq(buffer.line_starts.len(), 5)?
+    assert(buffer.undo())?
+    assert_eq(buffer.line_starts.len(), 4)?
+    assert_eq(buffer.line_range(2), (11 as usize, 16 as usize))?
+}
+
+test "passwords refuse clipboard export and validation rejects edits atomically" {
+    let mut buffer = Editor.new("1234")
+    buffer.secret = true
+    buffer.select_all()
+    assert(buffer.copy().is_none())?
+    assert(buffer.cut().is_none())?
+    assert_eq(buffer.text.as_str(), "1234")?
+    let validate: Fn(str): bool = |proposed| proposed.len() == 4 && !proposed.contains("x")
+    buffer.validator = Option.Some(validate)
+    assert(!buffer.insert("x000"))?
+    assert_eq(buffer.history.len(), 0)?
+    assert_eq(buffer.selection(), (0 as usize, 4 as usize))?
+    assert(buffer.insert("9876"))?
+    assert(!buffer.erase(true))?
+    assert_eq(buffer.cursor, buffer.anchor)?
+    assert_eq(buffer.text.as_str(), "9876")?
+}
+
+test "one-megabyte text edits retain deltas, not full undo snapshots" {
+    let document = "abcdefghijklmno\n".repeat(65536)
+    let mut buffer = Editor.new(document.as_str(), true)
+    assert_eq(buffer.text.len(), 1048576)?
+    buffer.select(524288, 524288)
+    assert(buffer.insert("x"))?
+    assert_eq(buffer.history_bytes, 1)?
+    assert_eq(buffer.line_range(32768), (524288 as usize, 524304 as usize))?
+    assert(buffer.undo())?
+    assert_eq(buffer.text.as_str(), document.as_str())?
+    assert_eq(buffer.line_starts.len(), 65537)?
+}
+
+bench "edit_and_undo_middle_of_1_mib" {
+    let document = "abcdefghijklmno\n".repeat(65536)
+    let mut buffer = Editor.new(document.as_str(), true)
+    for _ in 0..10 {
+        buffer.select(524288, 524288)
+        black_box(buffer.insert("x"))
+        black_box(buffer.undo())
+    }
+    black_box(buffer.text.len())
+}
+
+priv use app.{App, Program}
+priv use editor_widget.{text_area, text_input}
+priv use events.Input
+priv use retained.Tree
+priv use tree.{Element, Rect, button, column, text}
+
+priv enum Edit : Clone {
+    Replace(String),
+}
+
+priv struct Document {
+    value: String,
+}
+
+Document : App<Edit> {
+    fn view(&self): Element<Edit> {
+        text_input<Edit>(self.value.as_str(), "Name")
+            .key("name")
+            .on_input(|value| Edit.Replace(value))
+            .validate(|s| !s.contains("!"))
+    }
+    fn update(&mut self, message: Edit) {
+        match message {
+            Edit.Replace(value) => { self.value = value }
+        }
+    }
+}
+
+test "IME preedit is transient and candidate geometry follows the retained selection" {
+    let mut p = Program<Document, Edit>.new(Document { value: String.new() }, 180.0, 40.0)
+    let id = p.tree.nodes[0].id
+    assert(p.tree.focus(id))?
+    let initial = p.tree.ime_rect().unwrap()
+    assert_eq(initial.x, 8.0)?
+    assert(p.tree.nodes[0].editor().unwrap().viewport(Rect.new(0.0, 0.0, 80.0, 24.0), 16.0).placeholder)?
+    let _ = p.dispatch(Input.Preedit("ab".to_string()))
+    assert(p.model.value.is_empty())?
+    assert_eq(p.tree.ime_rect().unwrap().x, 28.0)?
+    let _ = p.dispatch(Input.Text("é".to_string()))
+    assert(p.frame())?
+    assert_eq(p.model.value.as_str(), "é")?
+    assert_eq(p.tree.nodes[0].id, id)?
+    assert_eq(p.tree.ime_rect().unwrap().x, 18.0)?
+    assert(p.tree.nodes[0].editor().unwrap().preedit.is_empty())?
+    let _ = p.dispatch(Input.Text("!".to_string()))
+    assert_eq(p.model.value.as_str(), "é")?
+    let mut cmd = Modifiers.none()
+    cmd.meta = true
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('a'), cmd))
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('x'), cmd))
+    assert_eq(p.tree.clipboard.as_str(), "é")?
+    assert(p.tree.clipboard_changed)?
+    assert(p.model.value.is_empty())?
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('v'), cmd))
+    assert_eq(p.model.value.as_str(), "é")?
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('z'), cmd))
+    assert(p.model.value.is_empty())?
+    let _ = p.dispatch(Input.KeyDown(Key.Letter('y'), cmd))
+    assert_eq(p.model.value.as_str(), "é")?
+    let _ = p.dispatch(Input.Blur)
+    assert(p.tree.ime_rect().is_none())?
+}
+
+test "pointer selection in read-only text, composited password display and disabled export" {
+    let mut tree = Tree<i32>.new(160.0, 120.0)
+    tree.rebuild(column([text<i32>("abcde").allow_selection(), text_input<i32>("xy🇪🇸").password()]))
+    let _ = tree.dispatch(Input.Down(1.0, 8.0))
+    let _ = tree.dispatch(Input.Move(29.0, 8.0))
+    let _ = tree.dispatch(Input.Up(29.0, 8.0))
+    let mut cmd = Modifiers.none()
+    cmd.ctrl = true
+    let _ = tree.dispatch(Input.KeyDown(Key.Letter('c'), cmd))
+    assert_eq(tree.clipboard.as_str(), "abc")?
+    assert(tree.ime_rect().is_none())?
+    let _ = tree.dispatch(Input.Text("ignored".to_string()))
+    assert_eq(tree.nodes[1].element.label.as_str(), "abcde")?
+    assert_eq(tree.nodes[2].element.label.as_str(), "•••")?
+    assert(tree.next_focus(false))?
+    let _ = tree.dispatch(Input.KeyDown(Key.Letter('a'), cmd))
+    let _ = tree.dispatch(Input.KeyDown(Key.Letter('c'), cmd))
+    assert_eq(tree.clipboard.as_str(), "abc")?
+    let area = tree.nodes[2].editor_area()
+    let view = tree.nodes[2].editor().unwrap().viewport(area, 16.0)
+    assert_eq(view.lines[0].text.as_str(), "•••")?
+    assert_eq(view.selection.len(), 1)?
+}
+
+test "line wrapping, RTL hit testing and visual rows around a large document caret" {
+    let area = Rect.new(10.0, 10.0, 50.0, 60.0)
+    let mut buffer = Editor.new("one two\nend", true)
+    buffer.select(1, 6)
+    let view = buffer.viewport(area, 16.0)
+    assert_eq(view.lines.len(), 3)?
+    assert_eq(view.lines[0].text.as_str(), "one ")?
+    assert_eq(view.lines[1].text.as_str(), "two")?
+    assert_eq(view.lines[2].text.as_str(), "end")?
+    assert_eq(view.selection.len(), 2)?
+    assert_eq(view.caret.x, 30.0)?
+    assert_eq(view.caret.y, 30.0)?
+    let rtl = Editor.new("שלום", false)
+    let right = rtl.viewport(area, 16.0)
+    assert(right.lines[0].rtl)?
+    assert_eq(rtl.offset_at(area, 60.0, 20.0), 0)?
+    assert_eq(rtl.offset_at(area, 10.0, 20.0), rtl.text.len())?
+    let huge = "abcdefghijklmno\n".repeat(65536)
+    let mut large = Editor.new(huge.as_str(), true)
+    large.reveal(area)
+    let partial = large.viewport(area, 16.0)
+    assert(partial.lines.len() <= 3)?
+    assert_eq(partial.last, large.text.len())?
+    assert(partial.caret.height > 0.0)?
+}
+
+test "multiline Enter, Backspace and soft wrapping stay on grapheme boundaries" {
+    let mut tree = Tree<String>.new(90.0, 100.0)
+    tree.rebuild(text_area<String>("e\u{301}👩‍💻").on_input(|value| value))
+    assert(tree.next_focus(false))?
+    let bare = Modifiers.none()
+    let changed = tree.dispatch(Input.KeyDown(Key.Enter, bare)).unwrap()
+    assert_eq(changed.as_str(), "e\u{301}👩‍💻\n")?
+    let _ = tree.dispatch(Input.KeyDown(Key.Backspace, bare))
+    let changed = tree.dispatch(Input.KeyDown(Key.Backspace, bare)).unwrap()
+    assert_eq(changed.as_str(), "e\u{301}")?
+    let _ = tree.dispatch(Input.KeyDown(Key.Backspace, bare))
+    assert(tree.nodes[0].element.label.is_empty())?
+}
+
+test "mixed-direction selection uses visual intervals and shaped hit positions" {
+    let area = Rect.new(4.0, 3.0, 120.0, 28.0)
+    let mut buffer = Editor.new("A אב 12")
+    buffer.select(4, 0)
+    let view = buffer.viewport(area, 16.0)
+    assert_eq(view.selection.len(), 2)?
+    assert_eq(view.selection[0].x, 4.0)?
+    assert_eq(view.selection[0].width, 20.0)?
+    assert_eq(view.selection[1].x, 64.0)?
+    assert_eq(view.selection[1].width, 10.0)?
+    assert_eq(buffer.offset_at(area, 73.0, 10.0), 2)?
+    assert_eq(buffer.offset_at(area, 65.0, 10.0), 4)?
+    assert_eq(buffer.offset_at(area, 33.0, 10.0), 8)?
+}
+
+test "visual keyboard movement follows soft wraps and wheel scroll leaves selection alone" {
+    let mut tree = Tree<i32>.new(66.0, 46.0)
+    tree.rebuild(text_area<i32>("one two six red"))
+    let _ = tree.dispatch(Input.Down(18.0, 12.0))
+    let _ = tree.dispatch(Input.Up(18.0, 12.0))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 1)?
+    let bare = Modifiers.none()
+    let _ = tree.dispatch(Input.KeyDown(Key.Down, bare))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 5)?
+    let _ = tree.dispatch(Input.KeyDown(Key.Home, bare))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 4)?
+    let _ = tree.dispatch(Input.KeyDown(Key.End, bare))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 8)?
+    let _ = tree.dispatch(Input.Scroll(18.0, 12.0, 0.0, 20.0))
+    assert_eq(tree.nodes[0].editor().unwrap().cursor, 8)?
+    assert_eq(tree.nodes[0].editor().unwrap().first, 4)?
+    let _ = tree.dispatch(Input.Scroll(18.0, 12.0, 0.0, -20.0))
+    assert_eq(tree.nodes[0].editor().unwrap().first, 0)?
+}
+
+test "a long single paragraph reveals only visible rows at the end" {
+    let text = "a".repeat(1048576)
+    let mut editor = Editor.new(text.as_str(), true)
+    let area = Rect.new(0.0, 0.0, 120.0, 100.0)
+    editor.reveal(area)
+    let view = editor.viewport(area, 16.0)
+    assert_eq(view.last, 1048576)?
+    assert(view.caret.height > 0.0)?
+    assert(view.lines.len() <= 5)?
+}
+
+test "root shortcuts work before focus and respect editor chords and IME composition" {
+    let mut scene = Tree<i32>.new(220.0, 100.0)
+    let mut ctrl = Modifiers.none()
+    ctrl.ctrl = true
+    let bare = Modifiers.none()
+    let content = column([text_input<i32>("abc"), button("All").on_press(9).shortcut(Key.Letter('a'), ctrl)])
+    scene.rebuild(content.on_event(|event| match event {
+            Input.KeyDown(_, _) => Option.Some(8),
+            _ => Option.None,
+        }))
+    assert_eq(scene.focus_id, 0)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('k'), ctrl)), Option.Some(8))?
+    assert(scene.next_focus(false))?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('a'), ctrl)), Option.None)?
+    let mut cmd = bare
+    cmd.meta = true
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('c'), cmd)), Option.None)?
+    assert_eq(scene.clipboard.as_str(), "abc")?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Down, bare)), Option.Some(8))?
+    let _ = scene.dispatch(Input.Preedit("候".to_string()))
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Down, bare)), Option.None)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, bare)), Option.None)?
+    assert_eq(scene.nodes[1].editor().unwrap().preedit.as_str(), "候")?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Escape, bare)), Option.None)?
+    assert(scene.nodes[1].editor().unwrap().preedit.is_empty())?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, bare)), Option.Some(8))?
+}

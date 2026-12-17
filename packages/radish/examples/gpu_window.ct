@@ -1,0 +1,28 @@
+// A strict GPU surface smoke test, deliberately without a CPU fallback.
+// Run on a real desktop, or using xvfb-run with Vulkan software drivers.
+use gpu.{Device, QuadBatch}
+
+use radish.{Desktop, NativeSurface}
+
+fn main() {
+    // Drop order matters: surfaces and textures must go before the host.
+    let host = Desktop.open("Carrot GPU", 192, 128).unwrap()
+    let metrics = host.metrics().unwrap()
+    let width = metrics.width as u32
+    let height = metrics.height as u32
+    let mut device = Device.open().unwrap()
+    let mut surface = match host.native_surface().unwrap() {
+        NativeSurface.Window(raw) => unsafe { device.surface(&raw, width, height) }.unwrap(),
+        NativeSurface.Metal(layer) => unsafe { device.metal_surface(layer, width, height) }.unwrap(),
+    }
+    let white: [u8; 4] = [255, 255, 255, 255]
+    let atlas = device.rgba_texture(1, 1, white[0..4]).unwrap()
+    let target = device.render_target(width, height).unwrap()
+    let mut batch = QuadBatch.new()
+    batch.rect(12.0, 12.0, 128.0, 80.0, 10.0, 0x126052ff)
+    device.draw_batch(&target, &batch, &atlas, 0xe9f2efff).unwrap()
+    surface.present(&mut device, &target).unwrap()
+    surface.resize(&mut device, 0, 0).unwrap()
+    surface.resize(&mut device, width, height).unwrap()
+    surface.present(&mut device, &target).unwrap()
+}

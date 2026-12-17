@@ -1,0 +1,94 @@
+// Click in either window. The count is shared, but each window has its
+// own confirmation timer. Rapid clicks extend only that window's notice.
+use radish.{Effect, Element, Input, Key, Modifiers, WindowApp, WindowSet, button, column, text}
+
+enum Msg : Copy, Clone {
+    Add,
+    ClearNotice,
+}
+
+struct Counter {
+    count: i32,
+    notices: [bool; 2],
+}
+
+Counter : WindowApp<Msg> {
+    fn view(&self, key: usize): Element<Msg> {
+        let amount = if key == 1 { 1 } else { 10 }
+        let caption = format("Add {}", amount)
+        let status = if self.notices[key - 1] { format("Added {} here", amount) } else { String.new() }
+        column([
+            text<Msg>(format("Shared count: {}", self.count).as_str()),
+            button(caption.as_str()).on_press(Msg.Add),
+            text<Msg>(status.as_str()).key("notice").live_region(),
+        ]).padding(24.0).spacing(12.0)
+    }
+
+    fn init_effect(&mut self, key: usize): Effect<Msg> {
+        self.notices[key - 1] = false
+        Effect<Msg>.none()
+    }
+
+    fn update_effect(&mut self, key: usize, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Add => {
+                self.count += if key == 1 { 1 } else { 10 }
+                self.notices[key - 1] = true
+                // No need to put the window key in the timer's name.
+                Effect<Msg>.debounce("notice", 1200, Msg.ClearNotice)
+            }
+            Msg.ClearNotice => {
+                self.notices[key - 1] = false
+                Effect<Msg>.none()
+            }
+        }
+    }
+}
+
+fn counter(): WindowSet<Counter, Msg> {
+    WindowSet<Counter, Msg>.new(Counter { count: 0, notices: [false; 2] })
+}
+
+fn main() {
+    let mut windows = counter()
+    windows.open(1, "Ones", 320, 180).unwrap()
+    windows.open(2, "Tens", 320, 180).unwrap()
+    windows.run().unwrap()
+}
+
+// The same application mounted without native windows or a display.
+test "the two windows update the same count from independent focus chains" {
+    let mut windows = counter()
+    assert(windows.mount(1, 320, 180))?
+    assert(windows.mount(2, 320, 180))?
+    windows.frame().unwrap()
+    assert(windows.dispatch(2, Input.KeyDown(Key.Tab, Modifiers.none())).unwrap())?
+    assert_eq(windows.tree(1).unwrap().focus_id, 0)?
+    assert(windows.dispatch(2, Input.KeyDown(Key.Enter, Modifiers.none())).unwrap())?
+    windows.frame().unwrap()
+    assert_eq(windows.model.count, 10)?
+    assert_eq(windows.tree(1).unwrap().nodes[1].element.label.as_str(), "Shared count: 10")?
+    assert_eq(windows.tree(2).unwrap().nodes[1].element.label.as_str(), "Shared count: 10")?
+    assert_eq(windows.tree(2).unwrap().nodes[3].element.label.as_str(), "Added 10 here")?
+    assert(!windows.model.notices[0])?
+}
+
+test "debouncing one window never cancels the other window's confirmation" {
+    let mut windows = counter()
+    assert(windows.mount(1, 320, 180))?
+    assert(windows.mount(2, 320, 180))?
+    windows.send(1, Msg.Add)
+    windows.send(2, Msg.Add)
+    windows.advance(500)
+    windows.send(1, Msg.Add)
+    windows.advance(700)
+    windows.frame().unwrap()
+    assert_eq(windows.model.count, 12)?
+    assert(windows.model.notices[0])?
+    assert(!windows.model.notices[1])?
+    assert_eq(windows.next_delay_ms(2000), 500)?
+    windows.advance(500)
+    windows.frame().unwrap()
+    assert(!windows.model.notices[0])?
+    assert_eq(windows.tree(1).unwrap().nodes[3].element.label.as_str(), "")?
+}

@@ -1,0 +1,16 @@
+//@ compile-fail
+
+enum Msg {
+    Left(i32),
+    Empty,
+}
+
+fn value(msg: Msg): i32 {
+    match msg {
+        Msg.Empty | Msg.Left(n) => 0, //~ E0003
+    }
+}
+
+fn main() {
+    let _ = value(Msg.Empty)
+}

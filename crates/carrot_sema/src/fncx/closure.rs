@@ -27,12 +27,32 @@ pub(super) struct CaptureCx {
     parents: Vec<LocalId>,
     /// The context stores or returns the closure, so every capture moves.
     move_captures: bool,
+    /// The caller still needs to infer this closure's result from a concrete exit (GM3).
+    open_return: bool,
     /// A non-Copy capture would have to move out of a read-only place. The move checker reports E0101; the
     /// capability mismatch that follows from it is not reported a second time.
     illegal_move: bool,
 }
 
 impl FnCx<'_> {
+    pub(super) fn open_closure_return(&self) -> bool {
+        self.capture.as_ref().is_some_and(|capture| capture.open_return)
+    }
+
+    /// The caller's type parameter is not a literal expected type for an early return. The first
+    /// non-diverging value determines the result; later exits must agree, just like an annotation.
+    pub(super) fn bind_closure_return(&mut self, ty: &Ty) -> Ty {
+        // A nested return in the operand may already have supplied the result.
+        if let Some(capture) = self.capture.as_mut()
+            && capture.open_return
+            && !matches!(ty, Ty::Never | Ty::Error)
+        {
+            self.ret = ty.clone();
+            capture.open_return = false;
+        }
+        self.ret.clone()
+    }
+
     /// Whether the enclosing function has a local called `name` that this closure can capture.
     pub(super) fn captures_name(&self, name: &str) -> bool {
         self.capture.as_ref().is_some_and(|ctx| ctx.outer.iter().any(|o| o.name == name))
@@ -219,6 +239,7 @@ impl FnCx<'_> {
         let self_ty = self.self_ty.clone();
         let module = self.module;
         let is_unsafe = self.unsafe_depth > 0;
+        let open_return = annotated.is_none() && declared_ret.as_ref().is_some_and(|t| self.globals.ty_has_param(t));
         let child_ret = declared_ret.clone().unwrap_or(Ty::Error);
         let mut child = FnCx::new(
             self.globals,
@@ -236,8 +257,15 @@ impl FnCx<'_> {
         child.bounds = bounds;
         child.infer_returns = self.infer_returns;
         child.generated = self.generated;
-        child.capture =
-            Some(CaptureCx { outer, captures: Vec::new(), parents: Vec::new(), move_captures, illegal_move: false });
+        child.assertions = self.assertions;
+        child.capture = Some(CaptureCx {
+            outer,
+            captures: Vec::new(),
+            parents: Vec::new(),
+            move_captures,
+            open_return,
+            illegal_move: false,
+        });
         let mut param_ids = Vec::new();
         let mut param_stmts = Vec::new();
         for (i, (p, ty)) in params.iter().zip(&param_tys).enumerate() {
@@ -256,7 +284,6 @@ impl FnCx<'_> {
         // An expected return type that still mentions a type parameter (`Option<U>` in `F: Fn(T): Option<U>`) is
         // only partly known, so it cannot steer the body's literals: the body's type is what the parameter
         // stands for.
-        let open_return = annotated.is_none() && declared_ret.as_ref().is_some_and(|t| self.globals.ty_has_param(t));
         let body_expect = if open_return { None } else { declared_ret.clone() };
         let (mut block, body_ty) = match &body.kind {
             ast::ExprKind::Block(b) => child.block(b, body_expect.as_ref()),
@@ -273,7 +300,11 @@ impl FnCx<'_> {
         // An expected return type that is still a type parameter (`F: Fn(T): U` in a generic method) is an
         // inference hole: the body's value is what `U` stands for. A written annotation is always enforced.
         let ret_ty = match declared_ret.clone() {
-            Some(_) if open_return && body_ty != Ty::Never => body_ty.clone(),
+            Some(_) if open_return && !child.open_closure_return() => child.ret.clone(),
+            // A diverging body supplies no evidence about the result. Keep Never until generic
+            // inference can use a later argument or the caller's expected type, not the callee's
+            // unresolved parameter (which would incorrectly bind T to itself).
+            Some(_) if open_return => body_ty.clone(),
             Some(t) => t,
             None => {
                 if body_ty == Ty::Never {
@@ -283,8 +314,9 @@ impl FnCx<'_> {
                 }
             }
         };
-        if !open_return && !compatible(&body_ty, &ret_ty) {
-            child.mismatch(body.span, &ret_ty, &body_ty);
+        if !compatible(&body_ty, &ret_ty) {
+            let at = if open_return { block.tail.as_ref().map_or(body.span, |tail| tail.span) } else { body.span };
+            child.mismatch(at, &ret_ty, &body_ty);
         }
         let generic_instance = !child.symbolic && !child.subst.is_empty();
         if !child.infer_returns && !generic_instance {
@@ -1056,7 +1088,11 @@ fn pattern_names(pat: &ast::Pattern, out: &mut Vec<String>) {
                 }
             }
         }
-        ast::PatternKind::Or(alts) => alts.iter().for_each(|p| pattern_names(p, out)),
+        ast::PatternKind::Or(alts) => {
+            if let Some(first) = alts.first() {
+                pattern_names(first, out);
+            }
+        }
         ast::PatternKind::At(name, inner) => {
             out.push(name.name.clone());
             pattern_names(inner, out);

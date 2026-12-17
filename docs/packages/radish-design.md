@@ -1,0 +1,113 @@
+# Radish desktop UI design
+
+This is the design for [#271](https://github.com/RicardoMilos7/carrot/issues/271).
+It specifies the framework's intended contracts, not a list of supported features.
+A backend or widget is supported only after its tests and public API land.
+
+## Application state
+
+Use Elm's model–view–update loop with an application-owned model. A view is an
+owned value built from a shared borrow of the model. Widgets emit typed messages;
+only the update function borrows the model mutably. Window effects and long
+tasks return messages to the UI thread rather than retaining a model reference
+or blocking input.
+
+An immediate-mode API has a simple lifetime model but pays to reconstruct
+identity and geometry at each frame. Retained mutable widget objects avoid that
+rebuild but split application state between the model and widget callbacks.
+Declarative values reconciled into a retained tree keep the model authoritative
+while giving focus, edit state, measured layout, and render resources a stable
+home. Keyed siblings retain identity when reordered; unkeyed siblings are
+matched positionally. Paint and layout invalidation are recorded separately so
+a theme or animation change need not remeasure unrelated layout. The UI loop
+does not redraw unchanged idle frames.
+
+The core only needs owned structs, enums, generics, interfaces, tasks and
+channels. Annotations can add metadata or generate adapters, but the normal
+counter and event loop must not require them. The counter's test should drive
+the same update function as the desktop window and inspect the resulting tree.
+
+The [architecture comparison](radish-architecture-comparison.md) includes runnable counter and task
+prototypes, comparable reference pixels, and deliberately narrow CPU measurements.
+
+## Desktop rendering
+
+Keep the desktop host behind a platform adapter. The existing Carrot `window`
+package provides the event vocabulary, but its synthetic handles are not suitable
+for native GPU surfaces. Use a runtime-loaded SDL3 host for real windows, input,
+IME and presentation handles. SDL3 is [zlib-licensed](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt).
+Use the existing `graphics`/image packages for deterministic software
+drawing, the new `gpu` package for accelerated drawing, and the Unicode and
+font packages for cluster boundaries and glyph runs. A single ordered draw list
+with explicit clipping is shared by the software and GPU paths. Preserve the
+order of translucent draws when batching. Keep glyph and texture resources
+across unchanged frames; do not make a per-frame GPU readback part of the ideal
+presentation path.
+
+| Host | Preferred GPU | Software path |
+| --- | --- | --- |
+| Linux desktop | Vulkan, then available GLES support | In-process rasterizer |
+| macOS | Metal | In-process rasterizer |
+| Windows | Direct3D 12, then available Vulkan support | In-process rasterizer |
+
+Adapter choice is ultimately gated by the display surface and the available
+native library. Automatic mode falls back for unavailable adapters or device
+loss; explicitly requiring GPU must return a useful error instead. Headless
+tests request software directly so fixtures do not depend on GPU drivers. GPU
+tests separately demonstrate that a native adapter really submits work. A
+software GPU adapter is useful for CI correctness but is not evidence of
+physical GPU acceleration. Mobile and web are not part of this desktop plan.
+
+The native wrapper follows the official package policy: pin the ABI and audit
+the native boundary; don't download or execute arbitrary project code to
+select the software path. [wgpu-native](https://github.com/gfx-rs/wgpu-native)
+is MIT OR Apache-2.0. Any text backend or data distribution must carry the
+notices for the exact versions shipped. The windowless software renderer requires
+neither SDL3 nor wgpu-native. A desktop software window still uses its native
+host. Keep provider libraries outside the software-only executable.
+See [first-frame budgets and measurement instructions](../../spec/ui-platform.md#budgets-and-checks)
+and the [release checklist](radish-release-checklist.md) for what to verify on each target.
+
+## Verification
+
+- Use the headless driver to assert message order, keyed identity, geometry,
+  clipping, focus order, and accessibility roles. Compare images through the
+  same software renderer used by automatic fallback.
+- Exercise Unicode clusters, IME composition, and text caret behavior with
+  fixtures. A test font should be pinned and redistributable.
+- Run the headless suite on Linux, macOS and Windows. Test native presentation,
+  accessibility, and input per platform separately; don't infer those
+  capabilities from a headless pass.
+- Measure unchanged frames, localized edits, large virtual lists, and resize
+  separately from cold startup. Use these measurements to decide where caching
+  or batching is warranted rather than making a blanket performance claim.
+
+### Initial software measurement
+
+On one Linux x86-64 cloud runner, in release, the 640×480 software benchmark
+created and painted 300 tiles before processing another 16 frames. The median
+of ten samples was 2.61 ms for the unchanged frames (no quads redrawn) and
+2.88 ms for small edits (at most three intersecting quads per frame). Each
+number includes construction of the display lists and the initial full paint;
+it is not a desktop input-to-present latency or GPU measurement.
+
+Repeat with
+`carrot bench packages/radish software_300_tiles --release --sample-count 10 --warmup 150 --sample-time 100`.
+
+### GPU batching and atlas uploads
+
+On Linux with Mesa llvmpipe/lavapipe (LLVM 19.1.7), the release-mode
+`packages/gpu/benchmarks/quad_batch.ct` probe recorded these medians across three runs of nine
+alternating paired samples with `LP_NUM_THREADS=2`. Each pair checked equivalent output, waited for
+queue completion, and used a warm provider.
+
+| API-path comparison | Vulkan | GL |
+| --- | ---: | ---: |
+| 4 frames × 64 rounded quads, individual submits → one batch per frame | 33.41 → 2.44 ms | 16.96 → 1.61 ms |
+| 16 atlas updates, 512×512 transfers → dirty 16×16 regions | 3.79 → 1.14 ms | 7.79 → 0.12 ms |
+
+These tests isolate submission and upload overhead on software GPU adapters.
+They are not ratios for an entire Radish application and do not predict
+hardware frame rates. Run either path with
+`LP_NUM_THREADS=2 carrot run packages/gpu/benchmarks/quad_batch.ct --release -- Vulkan`
+or replace `Vulkan` with `GL` on a compatible machine.

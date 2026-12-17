@@ -69,6 +69,33 @@ the more specific arms first.
 Matching a number or a `str` needs an `_` arm, because there are too many possible values to list. The compiler reports
 the missing case when you forget it.
 
+## Or-patterns
+
+Separate alternatives with `|`. When the alternatives bind a name, every alternative must bind the same names with
+the same types, and they share one binding:
+
+```carrot
+enum Message {
+    Left(i32),
+    Right(i32),
+    Empty,
+}
+
+fn value(message: Message): i32 {
+    match message {
+        Message.Left(n) | Message.Right(n) => n,
+        Message.Empty => 0,
+    }
+}
+
+fn main() {
+    println("{value(Message.Left(4))} {value(Message.Right(7))} {value(Message.Empty)}")
+}
+```
+
+Only the alternative that matches moves its payload. A guard on an or-pattern arm behaves the same way: if it fails,
+the payload is still in the scrutinee for the next arm.
+
 ## Options and Results are enums
 
 `Option<T>` is `Option.Some(value)` or `Option.None`. `Result<T, E>` is `Result.Ok(value)` or `Result.Err(error)`. Both are ordinary enums, so they

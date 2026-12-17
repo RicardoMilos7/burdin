@@ -1,0 +1,464 @@
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{Role, accessibility, check_accessibility}
+priv use platform_commands.{AppCommand, CommandError, CommandEvent, CommandPalette}
+priv use platform_menu.MenuSignal
+priv use retained.Tree
+priv use tree.{Element, button}
+priv use widgets.dialog
+
+priv fn control(): Modifiers {
+    Modifiers { ctrl: true, shift: false, alt: false, meta: false }
+}
+
+priv fn registry(): CommandPalette<i32> {
+    let mut list = CommandPalette<i32>.new(84.0)
+    list.set_opener('p', control()).unwrap()
+    list.register(AppCommand.new(12, "Open", 100).group("File").keywords("load").shortcut('o', control())).unwrap()
+    list.register(AppCommand.new(80, "Print", 200).group("File").disabled()).unwrap()
+    list.register(AppCommand.new(71, "Café", 300).group("View").keywords("Straße")).unwrap()
+    list
+}
+
+priv fn scene(list: &CommandPalette<i32>, width: f64 = 320.0): Element<CommandEvent> {
+    let trigger = button("Actions").on_press(CommandEvent.Open).key("trigger")
+    list.view<CommandEvent>(trigger, width, |event| event)
+}
+
+test "command metadata and availability are shared with generated menus and conflicting bindings are atomic" {
+    let mut list = registry()
+    let menu = list.menu_bar()
+    assert(menu.valid())?
+    assert_eq(menu.sections.len(), 2)?
+    assert_eq(menu.sections[0].commands[0].id, 12)?
+    assert_eq(menu.sections[0].commands[0].caption().as_str(), "Open   Ctrl+O")?
+    assert(!menu.sections[0].commands[1].enabled)?
+    assert_eq(list.update(CommandEvent.Menu(MenuSignal.Command(12))), Option.Some(100))?
+    assert_eq(list.update(CommandEvent.Shortcut(12)), Option.Some(100))?
+    assert(list.update(CommandEvent.Menu(MenuSignal.Command(80))).is_none())?
+    assert_eq(list.register(AppCommand.new(12, "Duplicate", 42)).unwrap_err(), CommandError.DuplicateId(12))?
+    assert_eq(list.register(AppCommand.new(0, "Invalid", 42)).unwrap_err(), CommandError.InvalidId(0))?
+    assert_eq(list.register(AppCommand.new(99, " ", 42)).unwrap_err(), CommandError.InvalidLabel)?
+    let taken = AppCommand.new(33, "Other", 42).shortcut('O', control())
+    assert_eq(list.register(taken).unwrap_err(), CommandError.ShortcutInUse(12))?
+    assert_eq(list.set_opener('o', control()).unwrap_err(), CommandError.ShortcutInUse(12))?
+    let reserved = AppCommand.new(33, "Other", 42).shortcut('P', control())
+    assert_eq(list.register(reserved).unwrap_err(), CommandError.ReservedShortcut)?
+    let bare = AppCommand.new(33, "Typed", 42).shortcut('x', Modifiers.none())
+    assert_eq(list.register(bare).unwrap_err(), CommandError.InvalidShortcut)?
+    assert_eq(list.match_count(), 3)?
+    assert_eq(list.invoke(12), Option.Some(100))?
+    assert(list.set_enabled(12, false))?
+    assert(!list.menu_bar().sections[0].commands[0].enabled)?
+    assert(list.update(CommandEvent.Shortcut(12)).is_none())?
+}
+
+test "palette filters folded keywords groups and labels and never executes stale choices" {
+    let mut list = registry()
+    let _ = list.update(CommandEvent.Open)
+    let _ = list.update(CommandEvent.Filter("  STRASSE  ".to_string()))
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+    let _ = list.update(CommandEvent.Filter("cafe\u{301}".to_string()))
+    assert_eq(list.match_count(), 1)?
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+    let _ = list.update(CommandEvent.Filter("file".to_string()))
+    assert_eq(list.match_count(), 2)?
+    assert(list.update(CommandEvent.Choose(71)).is_none())?
+    assert(list.update(CommandEvent.Choose(80)).is_none())?
+    let _ = list.update(CommandEvent.Filter("LOAD".to_string()))
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+    assert(list.set_enabled(12, false))?
+    assert(list.update(CommandEvent.Choose(12)).is_none())?
+    assert(list.set_enabled(12, true))?
+    assert(list.remove(12))?
+    assert(list.update(CommandEvent.Choose(12)).is_none())?
+    assert(list.is_open() && list.selected_id().is_none())?
+    assert_eq(list.match_count(), 0)?
+    let mut tree = Tree<CommandEvent>.new(320.0, 210.0)
+    tree.rebuild(scene(&list))
+    let snapshot = accessibility(&tree)
+    let mut empty = false
+    for node in snapshot.nodes {
+        if node.value.as_str() == "No matching commands" {
+            empty = node.live
+        }
+    }
+    assert(empty)?
+    assert(tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).is_none())?
+    let _ = list.update(CommandEvent.Dismiss)
+    assert(list.update(CommandEvent.Choose(71)).is_none())?
+    assert(list.update(CommandEvent.Shortcut(12)).is_none())?
+    assert(list.register(AppCommand.new(9, "Replacement", 500).shortcut('o', control())).is_ok())?
+}
+
+test "one physical shortcut yields one typed message and modal keyboard navigation restores focus" {
+    let mut list = registry()
+    let mut tree = Tree<CommandEvent>.new(320.0, 210.0)
+    tree.rebuild(scene(&list))
+    let o = Key.Letter('o')
+    let first = tree.dispatch(Input.KeyDown(o, control())).unwrap()
+    assert_eq(list.update(first), Option.Some(100))?
+    assert(tree.dispatch(Input.KeyUp(o, control())).is_none())?
+    assert(tree.queued.is_empty())?
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    let invoking = tree.focus_id
+    assert(invoking != 0)?
+    let open = tree.dispatch(Input.KeyDown(Key.Letter('p'), control())).unwrap()
+    assert_eq(open, CommandEvent.Open)?
+    let _ = list.update(open)
+    tree.rebuild(scene(&list))
+    assert(tree.focus_id != 0 && tree.focus_id != invoking)?
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes[0].role, Role.Dialog)?
+    assert_eq(snapshot.get(snapshot.focus).unwrap().name.as_str(), "Search commands")?
+    assert(check_accessibility(&tree).is_ok())?
+    let next = tree.dispatch(Input.KeyDown(Key.Down, Modifiers.none())).unwrap()
+    let _ = list.update(next)
+    tree.rebuild(scene(&list))
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+    let enter = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(list.update(enter), Option.Some(300))?
+    tree.rebuild(scene(&list))
+    assert_eq(tree.focus_id, invoking)?
+    let _ = list.update(CommandEvent.Open)
+    tree.rebuild(scene(&list))
+    let escape = tree.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())).unwrap()
+    assert_eq(escape, CommandEvent.Dismiss)?
+    let _ = list.update(escape)
+    tree.rebuild(scene(&list))
+    assert_eq(tree.focus_id, invoking)?
+}
+
+test "palette leaves unrelated modals editor shortcuts and IME candidate keys alone" {
+    let mut list = registry()
+    list.register(AppCommand.new(77, "Copy record", 400).shortcut('c', control())).unwrap()
+    let mut tree = Tree<CommandEvent>.new(320.0, 210.0)
+    let modal = dialog("Existing", button("Dismiss").on_press(CommandEvent.Dismiss), CommandEvent.Dismiss)
+    tree.rebuild(list.view<CommandEvent>(modal, 320.0, |event| event))
+    assert(tree.dispatch(Input.KeyDown(Key.Letter('p'), control())).is_none())?
+    let field = text_input<CommandEvent>("Note").named("Notes").autofocus()
+    tree.rebuild(list.view<CommandEvent>(field, 320.0, |event| event))
+    assert(tree.dispatch(Input.KeyDown(Key.Letter('c'), control())).is_none())?
+    let _ = list.update(CommandEvent.Open)
+    tree.rebuild(scene(&list))
+    let _ = tree.dispatch(Input.Preedit("計".to_string()))
+    assert(tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).is_none())?
+    assert(tree.dispatch(Input.KeyDown(Key.Down, Modifiers.none())).is_none())?
+    let query = tree.dispatch(Input.Text("open".to_string())).unwrap()
+    let _ = list.update(query)
+    assert_eq(list.query(), "open")?
+    assert_eq(list.match_count(), 1)?
+}
+
+test "palette pointer hit uses the displayed command ID and visible accessible name" {
+    let mut list = registry()
+    let _ = list.update(CommandEvent.Open)
+    let mut tree = Tree<CommandEvent>.new(320.0, 210.0)
+    tree.rebuild(scene(&list))
+    let snapshot = accessibility(&tree)
+    let mut clicked = false
+    for option in snapshot.nodes {
+        if option.role == Role.ComboOption && option.name.as_str() == "File: Open   Ctrl+O" {
+            assert(option.can_activate && option.selected == Option.Some(true))?
+            let x = option.bounds.x + 6.0
+            let y = option.bounds.y + 6.0
+            let _ = tree.dispatch(Input.Down(x, y))
+            let event = tree.dispatch(Input.Up(x, y)).unwrap()
+            assert_eq(event, CommandEvent.Choose(12))?
+            assert_eq(list.update(event), Option.Some(100))?
+            clicked = true
+        }
+    }
+    assert(clicked && !list.is_open())?
+}
+
+priv use graphics.{ColorType, Image, Rgba, compare_images}
+
+priv use render.Renderer
+
+// A fixed 8×84 RGBA reference for the right edge of a 132px-wide palette.
+// It covers all three result rows but not platform-dependent glyph pixels.
+priv fn result_band(frame: &Image, selected: usize): bool {
+    let mut actual = Image.new(8, 84, ColorType.Rgba8).unwrap()
+    let mut expected = Image.new(8, 84, ColorType.Rgba8).unwrap()
+    for y in 0..84 {
+        let color = if (y as usize) / 28 == selected { Rgba.rgb(40, 88, 207) } else { Rgba.rgb(255, 255, 255) }
+        for x in 0..8 {
+            let tx = x as u32
+            let ty = y as u32
+            actual.set_pixel(tx, ty, frame.get_pixel(100 + tx, 92 + ty).unwrap())
+            expected.set_pixel(tx, ty, color)
+        }
+    }
+    compare_images(&actual, &expected, 1).matches()
+}
+
+test "ten thousand commands mount only three visible rows in a narrow palette and match the RGBA reference" {
+    let mut list = CommandPalette<i32>.new(84.0)
+    for i in 1..10001 {
+        let label = format("Go {}", i)
+        list.register(AppCommand.new(i as u32, label.as_str(), i as i32).group("Tools")).unwrap()
+    }
+    let _ = list.update(CommandEvent.Open)
+    let mut tree = Tree<CommandEvent>.new(132.0, 204.0)
+    tree.rebuild(scene(&list, 132.0))
+    let snapshot = accessibility(&tree)
+    assert_eq(list.match_count(), 10000)?
+    assert_eq(snapshot.nodes[0].bounds.width, 132.0)?
+    let mut count: usize = 0
+    for node in snapshot.nodes {
+        if node.role == Role.ComboOption {
+            assert_eq(node.bounds.x, 16.0)?
+            assert_eq(node.bounds.width, 100.0)?
+            assert_eq(node.clip.height, 28.0)?
+            assert_eq(node.selected, Option.Some(count == 0))?
+            count += 1
+        }
+    }
+    assert_eq(count, 3)?
+    let mut renderer = Renderer.new()
+    renderer.paint(&tree, 132, 204, 1.0)
+    assert(result_band(&renderer.image().unwrap(), 0))?
+    let down = tree.dispatch(Input.KeyDown(Key.Down, Modifiers.none())).unwrap()
+    let _ = list.update(down)
+    tree.rebuild(scene(&list, 132.0))
+    renderer.paint(&tree, 132, 204, 1.0)
+    assert(result_band(&renderer.image().unwrap(), 1))?
+    let _ = list.update(CommandEvent.Navigate(Key.End))
+    tree.rebuild(scene(&list, 132.0))
+    let last = accessibility(&tree)
+    assert_eq(list.selected_id(), Option.Some(10000 as u32))?
+    assert_eq(last.nodes.last().unwrap().name.as_str(), "Tools: Go 10000")?
+    assert_eq(last.nodes.last().unwrap().selected, Option.Some(true))?
+    assert_eq(last.nodes.last().unwrap().clip.height, 28.0)?
+
+    assert(set_recents(&mut list, [10000 as u32, 9999, 10000]))?
+    tree.rebuild(scene(&list, 132.0))
+    assert_eq(list.match_count(), 10000)?
+    assert_eq(list.selected_id(), Option.Some(10000 as u32))?
+    let names = option_names(&tree)
+    assert_eq(names.len(), 3)?
+    assert_eq(names[0].as_str(), "Recent: Tools: Go 10000")?
+    assert_eq(names[1].as_str(), "Recent: Tools: Go 9999")?
+    assert_eq(names[2].as_str(), "Tools: Go 1")?
+}
+
+test "client menu and a custom managed shortcut each dispatch exactly one current application action" {
+    let mut list = registry()
+    let title = list.client_menu<CommandEvent>(|event| event)
+    let mut tree = Tree<CommandEvent>.new(320.0, 210.0)
+    tree.rebuild(list.view<CommandEvent>(title, 320.0, |event| event))
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    let show = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(show, CommandEvent.Menu(MenuSignal.Toggle(0)))?
+    let _ = list.update(show)
+    let menu = list.client_menu<CommandEvent>(|event| event)
+    tree.rebuild(list.view<CommandEvent>(menu, 320.0, |event| event))
+    let selected = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(selected, CommandEvent.Menu(MenuSignal.Command(12)))?
+    assert_eq(list.update(selected), Option.Some(100))?
+    assert(tree.queued.is_empty())?
+}
+
+test "palette refinements preserve order and broaden again after deletion or Unicode composition" {
+    let mut list = registry()
+    list.register(AppCommand.new(42, "Cafe", 5).group("View")).unwrap()
+    let _ = list.update(CommandEvent.Open)
+    let _ = list.update(CommandEvent.Filter("file".to_string()))
+    assert_eq(list.match_count(), 2)?
+    let _ = list.update(CommandEvent.Filter("file pr".to_string()))
+    assert_eq(list.match_count(), 1)?
+    assert(list.selected_id().is_none())?
+    assert(list.set_enabled(80, true))?
+    assert_eq(list.selected_id(), Option.Some(80 as u32))?
+    let _ = list.update(CommandEvent.Filter("FILE".to_string()))
+    assert_eq(list.match_count(), 2)?
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+    let _ = list.update(CommandEvent.Filter("cafe".to_string()))
+    assert_eq(list.selected_id(), Option.Some(42 as u32))?
+    let _ = list.update(CommandEvent.Filter("cafe\u{301}".to_string()))
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+    let _ = list.update(CommandEvent.Filter("stras".to_string()))
+    let _ = list.update(CommandEvent.Filter("  STRASSE ".to_string()))
+    assert_eq(list.match_count(), 1)?
+    assert(list.remove(71))?
+    let _ = list.update(CommandEvent.Filter("strassen".to_string()))
+    assert_eq(list.match_count(), 0)?
+    list.register(AppCommand.new(82, "Strassenbahn", 6)).unwrap()
+    let _ = list.update(CommandEvent.Filter("strassenb".to_string()))
+    assert_eq(list.selected_id(), Option.Some(82 as u32))?
+    let _ = list.update(CommandEvent.Filter("".to_string()))
+    assert_eq(list.match_count(), 4)?
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+}
+
+priv fn result_ids(list: &CommandPalette<i32>): List<u32> {
+    let mut ids = List<u32>.new()
+    for i in 0..list.matches.len() {
+        ids.push(list.commands[list.matches[i]].item.id)
+    }
+    ids
+}
+
+priv fn set_recents<const N: usize>(list: &mut CommandPalette<i32>, ids: [u32; N]): bool {
+    list.set_recent_ids(ids[0..N])
+}
+
+priv fn option_names(tree: &Tree<CommandEvent>): List<String> {
+    let mut names = List<String>.new()
+    let snapshot = accessibility(tree)
+    for node in snapshot.nodes {
+        if node.role == Role.ComboOption {
+            names.push(node.name.clone())
+        }
+    }
+    names
+}
+
+test "recent commands fit one compact row with a visible marker and one keyboard stop" {
+    let mut list = registry()
+    assert(list.fit_window(96.0))?
+    assert(set_recents(&mut list, [71 as u32, 71, 999, 80, 12]))?
+    let mut tree = Tree<CommandEvent>.new(320.0, 96.0)
+    tree.rebuild(scene(&list))
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    let invoking = tree.focus_id
+    assert(invoking != 0)?
+    let open = tree.dispatch(Input.KeyDown(Key.Letter('p'), control())).unwrap()
+    assert_eq(open, CommandEvent.Open)?
+    let _ = list.update(open)
+    tree.rebuild(scene(&list))
+
+    let field = tree.focus_id
+    assert(field != 0 && field != invoking)?
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+    let first = tree.find_key("71").unwrap()
+    assert_eq(tree.nodes[first].element.label.as_str(), "Recent · Café")?
+    assert_eq(option_names(&tree), List<String>.from(["Recent: View: Café".to_string()]))?
+    let a11y = accessibility(&tree)
+    assert_eq(a11y.get(field).unwrap().name.as_str(), "Search commands")?
+    let option = a11y.get(tree.nodes[first].id).unwrap()
+    assert(option.can_activate && !option.can_focus)?
+    assert_eq(option.selected, Option.Some(true))?
+    assert(check_accessibility(&tree).is_ok())?
+
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(tree.focus_id, field)?
+    let down = tree.dispatch(Input.KeyDown(Key.Down, Modifiers.none())).unwrap()
+    let _ = list.update(down)
+    tree.rebuild(scene(&list))
+    assert_eq(tree.focus_id, field)?
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+    assert_eq(option_names(&tree), List<String>.from(["Recent: File: Open   Ctrl+O".to_string()]))?
+    let enter = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(enter, CommandEvent.Choose(12))?
+    assert_eq(list.update(enter), Option.Some(100))?
+    tree.rebuild(scene(&list))
+    assert_eq(tree.focus_id, invoking)?
+}
+
+test "recent commands survive availability changes without displacing a valid selected ID" {
+    let mut list = registry()
+    assert(set_recents(&mut list, [80 as u32, 71, 12]))?
+    let _ = list.update(CommandEvent.Open)
+    assert_eq(result_ids(&list), List<u32>.from([71, 12, 80]))?
+    assert_eq(list.recent_count, 2)?
+    let _ = list.update(CommandEvent.Navigate(Key.Down))
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+    assert(list.set_enabled(80, true))?
+    assert_eq(result_ids(&list), List<u32>.from([80, 71, 12]))?
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+    assert(list.set_enabled(71, false))?
+    assert_eq(result_ids(&list), List<u32>.from([80, 12, 71]))?
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+    let mut tree = Tree<CommandEvent>.new(320.0, 210.0)
+    tree.rebuild(scene(&list))
+    let snapshot = accessibility(&tree)
+    let disabled = tree.find_key("71").unwrap()
+    let option = snapshot.get(tree.nodes[disabled].id).unwrap()
+    assert_eq(option.name.as_str(), "View: Café")?
+    assert(!option.can_activate)?
+    assert(list.update(CommandEvent.Choose(71)).is_none())?
+
+    assert(list.set_enabled(12, false))?
+    assert_eq(list.selected_id(), Option.Some(80 as u32))?
+    assert(list.remove(80))?
+    assert(list.selected_id().is_none())?
+    assert(list.update(CommandEvent.Choose(80)).is_none())?
+    assert(list.set_enabled(71, true))?
+    list.register(AppCommand.new(80, "Print", 200).group("File")).unwrap()
+    assert_eq(result_ids(&list), List<u32>.from([71, 12, 80]))?
+    assert_eq(list.recent_count, 1)?
+    let empty = List<u32>.new()
+    assert(list.set_recent_ids(empty.as_slice()))?
+    assert(!list.set_recent_ids(empty.as_slice()))?
+    assert_eq(result_ids(&list), List<u32>.from([12, 71, 80]))?
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+}
+
+test "recent commands do not alter Unicode search order, menu positions or shortcuts" {
+    let mut list = registry()
+    list.register(AppCommand.new(42, "Strassenbahn", 42).group("View")).unwrap()
+    list.register(AppCommand.new(99, "Café timetable", 99).group("View").keywords("Straße")).unwrap()
+    assert(set_recents(&mut list, [99 as u32, 71, 80, 12]))?
+    assert(!set_recents(&mut list, [99 as u32, 999, 71, 80, 12, 99]))?
+    let _ = list.update(CommandEvent.Open)
+    assert_eq(result_ids(&list), List<u32>.from([99, 71, 12, 80, 42]))?
+    let _ = list.update(CommandEvent.Filter("  STRASSE  ".to_string()))
+    assert_eq(result_ids(&list), List<u32>.from([71, 42, 99]))?
+    assert_eq(list.recent_count, 0)?
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+    let _ = list.update(CommandEvent.Filter("STRASSEN".to_string()))
+    assert_eq(result_ids(&list), List<u32>.from([42]))?
+    let _ = list.update(CommandEvent.Filter("cafe\u{301}".to_string()))
+    assert_eq(result_ids(&list), List<u32>.from([71, 99]))?
+    assert(set_recents(&mut list, [12 as u32, 99, 80, 71]))?
+    assert_eq(result_ids(&list), List<u32>.from([71, 99]))?
+    assert_eq(list.selected_id(), Option.Some(71 as u32))?
+    let _ = list.update(CommandEvent.Filter("   ".to_string()))
+    assert_eq(result_ids(&list), List<u32>.from([12, 99, 71, 80, 42]))?
+    assert_eq(list.recent_count, 3)?
+    let _ = list.update(CommandEvent.Dismiss)
+    let menu = list.menu_bar()
+    assert_eq(menu.sections[0].commands[0].id, 12)?
+    assert_eq(menu.sections[0].commands[1].id, 80)?
+    assert_eq(menu.sections[1].commands[0].id, 71)?
+    assert_eq(menu.sections[1].commands[1].id, 42)?
+    assert_eq(menu.sections[1].commands[2].id, 99)?
+    assert_eq(list.update(CommandEvent.Shortcut(12)), Option.Some(100))?
+    assert_eq(list.update(CommandEvent.Menu(MenuSignal.Command(99))), Option.Some(99))?
+    assert(list.update(CommandEvent.Menu(MenuSignal.Command(80))).is_none())?
+    let _ = list.update(CommandEvent.Open)
+    assert_eq(list.query(), "")?
+    assert_eq(result_ids(&list), List<u32>.from([12, 99, 71, 80, 42]))?
+}
+
+test "recent command input examines sixteen entries and never creates duplicate or future rows" {
+    let mut list = CommandPalette<i32>.new()
+    for i in 1..25 {
+        list.register(AppCommand.new(i as u32, "Command", i)).unwrap()
+    }
+    let mut recent = List<u32>.new()
+    recent.push(13)
+    for _ in 1..15 {
+        recent.push(13)
+    }
+    recent.push(24)
+    // A valid command beyond the first sixteen positions cannot sneak in.
+    recent.push(22)
+    assert(list.set_recent_ids(recent.as_slice()))?
+    let _ = list.update(CommandEvent.Open)
+    let ordered = result_ids(&list)
+    assert_eq(ordered.len(), 24)?
+    assert_eq(ordered[0], 13)?
+    assert_eq(ordered[1], 24)?
+    assert_eq(ordered[2], 1)?
+    assert_eq(ordered[22], 22)?
+    assert_eq(ordered[23], 23)?
+    assert_eq(list.recent_count, 2)?
+    assert(set_recents(&mut list, [100 as u32, 13]))?
+    list.register(AppCommand.new(100, "Registered later", 100)).unwrap()
+    assert_eq(list.recent_count, 1)?
+    let after = result_ids(&list)
+    assert_eq(*after.last().unwrap(), 100)?
+}

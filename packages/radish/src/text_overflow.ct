@@ -1,0 +1,66 @@
+//! Bounded display prefixes for plain labels and tooltips. Never mutate the
+//! underlying text or use the shortened string as an accessible name.
+priv use unicode
+
+priv use render_text.TextAtlas
+
+priv const BYTE_LIMIT: usize = 4096
+
+priv fn preview_end(text: str): usize {
+    if text.len() > BYTE_LIMIT {
+        unicode.previous_grapheme(text, BYTE_LIMIT + 1)
+    } else {
+        text.len()
+    }
+}
+
+priv fn separator(ch: char): bool {
+    let cp = ch as u32
+    (cp >= 10 && cp <= 13) || cp == 0x85 || cp == 0x2028 || cp == 0x2029
+}
+
+priv fn first_line_end(text: str): usize {
+    let end = preview_end(text)
+    for (at, ch) in text[0..end].char_indices() {
+        if separator(ch) {
+            return at
+        }
+    }
+    end
+}
+
+// The input is already bounded and the marker fits. Shape the combined
+// candidate as one run, so kerning, fallback and bidi apply to the mark too.
+priv fn fit_tail(atlas: &mut TextAtlas, raw: str, size: f64, width: f64, height: f64, mark: f64): String {
+    let cut = atlas.fit_line(raw, size, width - mark)
+    if cut.width + mark <= width && cut.end > 0 {
+        let prefix = raw[0..cut.end].trim_end()
+        // If the cut removed the first strong character (e.g. "123 שלום"),
+        // automatic bidi would now put the marker to the right of the digits.
+        // Preserve the source direction only in this display-only string.
+        let combined = if !prefix.is_empty() && unicode.is_rtl(raw) && !unicode.is_rtl(prefix) {
+            format("\u{200f}{}…", prefix)
+        } else {
+            format("{}…", prefix)
+        }
+        let (w, h) = atlas.metrics(combined.as_str(), size)
+        if w <= width && h <= height {
+            return combined
+        }
+    }
+    "…".to_string()
+}
+
+// None means the original fits: leave its paint path and alignment unchanged.
+// Width and size are both physical, as in TextAtlas.line after DPI scaling.
+priv fn shortened_label(atlas: &mut TextAtlas, text: str, size: f64, width: f64): Option<String> {
+    let end = first_line_end(text)
+    if end == text.len() && atlas.metrics(text, size).0 <= width {
+        return Option.None
+    }
+    let (mark, _) = atlas.metrics("…", size)
+    if mark > width {
+        return Option.Some(String.new())
+    }
+    Option.Some(fit_tail(atlas, text[0..end], size, width, f64.INFINITY, mark))
+}

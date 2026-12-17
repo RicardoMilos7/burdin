@@ -1,0 +1,106 @@
+//! Headless visual assertions use the same retained tree, clips, shaping and CPU compositor as
+//! native presentation. Capturing a screenshot never advances time or polls a subscription.
+
+priv use graphics.{Image, ImageDiff, compare_images}
+
+priv use app.App
+priv use driver.Driver
+
+Driver<A, M>
+where
+    A: App<M>,
+    M: Clone,
+{
+    /// Capture the last committed view as a straight RGBA8 image at the configured DPI.
+    /// A zero, non-finite or oversized framebuffer returns None without allocating pixels.
+    ///
+    /// ```
+    /// # use radish.{App, Driver, Element, text}
+    /// struct Label {}
+    /// Label : App<i32> {
+    ///     fn view(&self): Element<i32> { text<i32>("OK") }
+    ///     fn update(&mut self, value: i32) { let _ = value }
+    /// }
+    /// let mut driver = Driver<Label, i32>.new(Label {}, 50.0, 24.0)
+    /// driver.resize(50.0, 24.0, 2.0)
+    /// assert_eq(driver.screenshot().unwrap().width(), 100)
+    /// ```
+    fn screenshot(&mut self): Option<Image> {
+        let scale = self.program.tree.scale
+        let w = (self.program.tree.width * scale).ceil()
+        let h = (self.program.tree.height * scale).ceil()
+        if !(w > 0.0 && h > 0.0 && w <= 16384.0 && h <= 16384.0) {
+            return Option.None
+        }
+        self.renderer.paint(&self.program.tree, w as i32, h as i32, scale)
+        self.renderer.image()
+    }
+
+    /// Compare all four channels with the supplied per-channel byte tolerance. Size mismatches
+    /// are reported by ImageDiff, even at tolerance 255. An invalid viewport returns None.
+    fn compare(&mut self, expected: &Image, tolerance: u8 = 0): Option<ImageDiff> {
+        let actual = self.screenshot() orelse return Option.None
+        Option.Some(compare_images(&actual, expected, tolerance))
+    }
+
+    /// Exact match by default; invalid viewports never match a reference image.
+    fn matches(&mut self, expected: &Image, tolerance: u8 = 0): bool {
+        if let Option.Some(diff) = self.compare(expected, tolerance) {
+            return diff.matches()
+        }
+        false
+    }
+
+    /// A deterministic, preorder description for assert_snapshot. Includes mounted identities,
+    /// parent identities, logical bounds and effective clips. No raw text input is included.
+    fn layout_snapshot(&self): String {
+        let mut out = String.new()
+        for item in self.program.tree.nodes {
+            let b = item.bounds
+            let c = item.clip
+            let parent = self.program.tree.nodes[item.parent].id
+            out.push_str(
+                format(
+                    "{}:{} {:?} {:?} [{},{},{},{}] clip [{},{},{},{}]\n",
+                    item.id,
+                    parent,
+                    item.element.kind,
+                    item.element.key_name,
+                    b.x,
+                    b.y,
+                    b.width,
+                    b.height,
+                    c.x,
+                    c.y,
+                    c.width,
+                    c.height,
+                ).as_str(),
+            )
+        }
+        out
+    }
+
+    /// The screen-reader projection in document order, including focus and control state.
+    /// Password fields are represented by the same masked text as the accessibility adapter.
+    fn semantics_snapshot(&self): String {
+        let mut out = String.new()
+        let tree = self.semantics()
+        for node in tree.nodes {
+            let parent = tree.nodes[node.parent].id
+            out.push_str(
+                format(
+                    "{}:{} {:?} {:?} value={:?} enabled={} focused={} checked={:?}\n",
+                    node.id,
+                    parent,
+                    node.role,
+                    node.name,
+                    node.value,
+                    node.enabled,
+                    node.focused,
+                    node.checked,
+                ).as_str(),
+            )
+        }
+        out
+    }
+}

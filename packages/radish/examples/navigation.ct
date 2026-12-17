@@ -1,0 +1,257 @@
+// A three-screen native packet notebook. Pass one PNG path after -- to
+// capture the real view after editing a packet, previewing it and going Back.
+use images
+
+use radish
+use radish.{
+    Align,
+    App,
+    Driver,
+    Element,
+    Justify,
+    Key,
+    Modifiers,
+    Role,
+    ScreenMessage,
+    ScreenStack,
+    Style,
+    button,
+    column,
+    row,
+    spacer,
+    text,
+    text_input,
+}
+
+enum Page : Copy, Clone, Eq, Debug {
+    Shelf,
+    Packet,
+    Preview,
+}
+
+struct Screen {
+    page: Page,
+    batch: usize,
+    note: String,
+}
+
+enum Action : Clone {
+    Open(usize),
+    Write(String),
+    Preview,
+    Another,
+    Back,
+}
+
+struct Catalog {
+    pages: ScreenStack<Screen>,
+}
+
+fn title(batch: usize): str {
+    if batch == 1 {
+        "French Breakfast"
+    } else {
+        "Cherry Belle"
+    }
+}
+
+fn label(value: str, size: f64, ink: u32): Element<Action> {
+    let mut style = Style.new().foreground(ink)
+    style.font_size = size
+    text<Action>(value).styled(style)
+}
+
+fn control(title: str, key: str, action: Action, primary: bool = false): Element<Action> {
+    let mut style = Style.new().background(0xfae7edff).foreground(0x901637ff).rounded(10.0)
+    style.hover = Option.Some(0xf4d0ddff)
+    style.active = Option.Some(0xeca7c1ff)
+    style.focus = Option.Some(0x651325ff)
+    if primary {
+        style = style.background(0xb42148ff).foreground(0xffffffff)
+        style.hover = Option.Some(0x9f1d41ff)
+        style.active = Option.Some(0x77122cff)
+    }
+    button(title).on_press(action).key(key).height(42.0).styled(style)
+}
+
+fn selection(batch: usize, key: str): Element<Action> {
+    let days = if batch == 1 { "24 days" } else { "22 days" }
+    row([
+        label(title(batch), 21.0, 0x35212dff),
+        spacer<Action>(),
+        label(days, 16.0, 0x7b626fff),
+        control("Open packet", key, Action.Open(batch)).named("Open {title(batch)}"),
+    ]).padding(16.0).align_children(Align.Center).spacing(22.0).styled(Style.new().background(0xffffffff).rounded(15.0))
+}
+
+fn shelf(): Element<Action> {
+    column([
+        label("Seed shelf", 34.0, 0x34242cff),
+        label("Pick a variety to start a planting note.", 18.0, 0x7a5e69ff),
+        selection(1, "first"),
+        selection(2, "second"),
+    ]).align_children(Align.Stretch).spacing(14.0)
+}
+
+fn packet(screen: &Screen): Element<Action> {
+    let first = screen.batch == 1
+    let badge = if first { "01   /   HEIRLOOM" } else { "02   /   EARLY CROP" }
+    let days = if first { "24" } else { "22" }
+    let detail = if first { "Long, mild roots" } else { "Round, crisp roots" }
+    let card = column([
+        label(badge, 15.0, 0xffd9e0ff),
+        spacer<Action>(),
+        label(days, 68.0, 0xffffffff),
+        label("days to harvest", 18.0, 0xffe9efff),
+        spacer<Action>(),
+        label(detail, 16.0, 0xffffffff),
+    ]).padding(24.0).spacing(6.0).width(256.0).styled(Style.new().background(0xa41840ff).rounded(20.0))
+    let edit = text_input<Action>(screen.note.as_str(), "Bed, spacing or planting date")
+        .key("note")
+        .named("Planting note")
+        .on_input(Action.Write)
+        .height(46.0)
+        .padding(10.0)
+    let buttons = row([
+        control("Back", "back", Action.Back),
+        spacer<Action>(),
+        control("Preview note", "preview", Action.Preview, true),
+    ]).align_children(Align.Center).spacing(10.0)
+    let editor = column([
+        label("PACKET DETAILS", 15.0, 0xa41840ff),
+        label(title(screen.batch), 32.0, 0x382430ff),
+        label("Planting note", 17.0, 0x795961ff),
+        edit,
+        spacer<Action>(),
+        buttons,
+    ]).align_children(Align.Stretch).padding(24.0).spacing(14.0).grow().styled(Style.new().background(0xffffffff).rounded(20.0))
+    row([card, editor]).align_children(Align.Stretch).spacing(20.0).height(320.0)
+}
+
+fn preview(screen: &Screen): Element<Action> {
+    let note = if screen.note.is_empty() { "No note added" } else { screen.note.as_str() }
+    column([
+        label("NOTE PREVIEW", 15.0, 0xa41840ff),
+        label(title(screen.batch), 32.0, 0x382430ff),
+        label(note, 20.0, 0x674654ff),
+        label("Switching variety replaces this preview, not your draft.", 16.0, 0x775966ff),
+        row([
+            control("Back to draft", "back", Action.Back),
+            spacer<Action>(),
+            control("Compare variety", "another", Action.Another, true),
+        ]),
+    ]).align_children(Align.Stretch).padding(26.0).spacing(20.0).styled(Style.new().background(0xffffffff).rounded(20.0))
+}
+
+Catalog {
+    fn new(): Catalog {
+        let root = Screen { page: Page.Shelf, batch: 0, note: String.new() }
+        Catalog { pages: ScreenStack<Screen>.new(root, 8) }
+    }
+}
+
+Catalog : App<ScreenMessage<Action>> {
+    fn view(&self): Element<ScreenMessage<Action>> {
+        let screen = &self.pages.state
+        let body = match screen.page {
+            Page.Shelf => shelf(),
+            Page.Packet => packet(screen),
+            Page.Preview => preview(screen),
+        }
+        let trail = match screen.page {
+            Page.Shelf => "Shelf",
+            Page.Packet => "Shelf   /   Packet",
+            Page.Preview => "Shelf   /   Packet   /   Preview",
+        }
+        let hint = if self.pages.can_back() { "Alt + Left    Back" } else { "Choose a packet" }
+        let top = row([label("FIELD LIBRARY", 17.0, 0x9f1a42ff), label(trail, 16.0, 0x785563ff)])
+            .align_children(Align.Center)
+            .justify(Justify.SpaceBetween)
+        let bottom = row([label("RADISH   /   NAVIGATION", 14.0, 0x9f1a42ff), label(hint, 15.0, 0x785563ff)])
+            .align_children(Align.Center)
+            .justify(Justify.SpaceBetween)
+        let page = column([top, body, bottom])
+            .padding(36.0)
+            .align_children(Align.Stretch)
+            .justify(Justify.SpaceBetween)
+            .background(0xfaf1f3ff)
+        self.pages.view(page, Action.Back)
+    }
+
+    fn update(&mut self, event: ScreenMessage<Action>) {
+        let action = self.pages.accept(event) orelse return
+        match action {
+            Action.Open(batch) => {
+                let key = if batch == 1 { "first" } else { "second" }
+                let _ = self.pages.push(Screen { page: Page.Packet, batch, note: String.new() }, key)
+            }
+            Action.Write(note) => { self.pages.state.note = note }
+            Action.Preview => {
+                let batch = self.pages.state.batch
+                let note = self.pages.state.note.clone()
+                let _ = self.pages.push(Screen { page: Page.Preview, batch, note }, "preview")
+            }
+            Action.Another => {
+                let batch: usize = if self.pages.state.batch == 1 { 2 } else { 1 }
+                let note = self.pages.state.note.clone()
+                let _ = self.pages.replace(Screen { page: Page.Preview, batch, note })
+            }
+            Action.Back => {
+                let _ = self.pages.back()
+            }
+        }
+    }
+}
+
+fn chord(): Modifiers {
+    let mut keys = Modifiers.none()
+    keys.alt = true
+    keys
+}
+
+fn edited(): Driver<Catalog, ScreenMessage<Action>> {
+    let mut d = Driver<Catalog, ScreenMessage<Action>>.new(Catalog.new(), 900.0, 532.0)
+    let _ = d.click("first")
+    let _ = d.focus("note")
+    let _ = d.type_text("Bed 04, sow in two rows")
+    let _ = d.click("preview")
+    let _ = d.click("another")
+    let _ = d.press(Key.Left, chord())
+    d
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 2 {
+        let mut d = edited()
+        images.save(&d.screenshot().unwrap(), args[1].as_str())?
+        return Result.Ok(())
+    }
+    radish.run<Catalog, ScreenMessage<Action>>(Catalog.new(), "Radish · Field library", 900, 532)
+}
+
+test "the packet draft and keyed initiator survive a preview replacement and keyboard back" {
+    let mut d = edited()
+    assert_eq(d.program.model.pages.state.page, Page.Packet)?
+    assert_eq(d.program.model.pages.state.batch, 1)?
+    assert_eq(d.program.model.pages.state.note.as_str(), "Bed 04, sow in two rows")?
+    assert_eq(d.program.model.pages.history_len(), 1)?
+    assert_eq(d.program.tree.focus_id, d.find_key("preview").unwrap())?
+    assert_eq(d.find_role(Role.TextInput, "Planting note"), d.find_key("note"))?
+    assert(d.find_key("another").is_none())?
+    assert(d.find_key("first").is_none())?
+    let packet = d.screenshot().unwrap()
+    assert_eq(packet.width(), 900)?
+    assert_eq(packet.height(), 532)?
+    let old = d.find_key("preview").unwrap()
+    assert(d.press(Key.Left, chord()))?
+    assert_eq(d.program.model.pages.state.page, Page.Shelf)?
+    assert_eq(d.program.tree.focus_id, d.find_key("first").unwrap())?
+    assert(!d.click_id(old))?
+    assert(d.find_role(Role.TextInput, "Planting note").is_none())?
+    let _ = d.press(Key.Left, chord())
+    assert_eq(d.program.model.pages.state.page, Page.Shelf)?
+    assert(d.click("second"))?
+    assert(d.program.model.pages.state.note.is_empty())?
+    assert_eq(d.program.model.pages.state.batch, 2)?
+}

@@ -1,0 +1,146 @@
+priv use data_list.VirtualList
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, access_action, accessibility}
+priv use popover.popover
+priv use retained.Tree
+priv use tree.{Element, button, column, scroll, stack, text}
+
+priv fn undo(): Element<i32> {
+    button("Undo").on_press(1).key("undo").height(32.0)
+}
+
+priv fn details(): Element<i32> {
+    text<i32>("Details").key("details").height(32.0)
+}
+
+priv fn single_action(): Tree<i32> {
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    tree.rebuild(scroll(column([undo(), details()])))
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    tree
+}
+
+test "explicit refocus by Tab and Shift Tab reveals a sole action without pointer or activation events" {
+    let mut tree = single_action()
+    let target = tree.find_key("undo").unwrap()
+    let id = tree.nodes[target].id
+    for reverse in [false, true] {
+        let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 32.0))
+        // Passive browsing alone must not jump back to the focused action.
+        assert_eq(tree.focus_id, id)?
+        assert_eq(tree.nodes[0].scroll_y, 32.0)?
+        assert_eq(tree.nodes[target].clip.height, 0.0)?
+        let mut mods = Modifiers.none()
+        mods.shift = reverse
+        assert(tree.dispatch(Input.KeyDown(Key.Tab, mods)).is_none())?
+        assert_eq(tree.focus_id, id)?
+        assert_eq(tree.nodes[target].clip.height, 32.0)?
+        assert_eq(tree.hit_test(12.0, 12.0), Option.Some(target))?
+        assert_eq(tree.hover_id, 0)?
+        assert(tree.queued.is_empty())?
+    }
+}
+
+test "explicit refocus leaves partial clips alone and assistive Focus reveals a fully hidden button" {
+    let mut tree = single_action()
+    let target = tree.find_key("undo").unwrap()
+    let id = tree.nodes[target].id
+    let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 16.0))
+    assert(tree.focus(id))?
+    assert_eq(tree.nodes[target].clip.height, 16.0)?
+    assert_eq(tree.nodes[0].scroll_y, 16.0)?
+    let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 16.0))
+    assert_eq(tree.nodes[target].clip.height, 0.0)?
+    assert(access_action(&mut tree, id, AccessAction.Focus).is_none())?
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.focus, id)?
+    assert_eq(snapshot.get(id).unwrap().clip.height, 32.0)?
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+}
+
+test "explicit refocus follows a moved keyed row and refuses its stale ID after replacement" {
+    let mut tree = single_action()
+    let before = tree.find_key("undo").unwrap()
+    let id = tree.nodes[before].id
+    assert(tree.scroll_by(0, 0.0, 32.0))?
+    tree.rebuild(scroll(column([text<i32>("Earlier").height(64.0).key("earlier"), undo(), details()])))
+    let after = tree.find_key("undo").unwrap()
+    assert(before != after)?
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[after].clip.height, 0.0)?
+    assert(tree.focus(id))?
+    assert_eq(tree.nodes[0].scroll_y, 64.0)?
+    assert_eq(tree.hit_test(12.0, 12.0), Option.Some(after))?
+    let replacement = button("Retry").on_press(2).height(32.0).key("retry")
+    tree.rebuild(scroll(column([text<i32>("Earlier").height(64.0).key("earlier"), replacement, details()])))
+    assert(!tree.focus(id))?
+    assert_eq(tree.focus_id, 0)?
+    assert_eq(tree.nodes[0].scroll_y, 64.0)?
+}
+
+test "explicit refocus restores an IME caret without blurring selection or preedit" {
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    tree.rebuild(scroll(column([text_input<i32>("abc").height(32.0).key("field"), details()])))
+    let field = tree.find_key("field").unwrap()
+    let id = tree.nodes[field].id
+    assert(tree.focus(id))?
+    let mut command = Modifiers.none()
+    command.ctrl = true
+    let _ = tree.dispatch(Input.KeyDown(Key.Letter('a'), command))
+    let _ = tree.dispatch(Input.Preedit("xy".to_string()))
+    assert(tree.ime_rect().is_some())?
+    assert(tree.scroll_by(0, 0.0, 32.0))?
+    assert(tree.ime_rect().is_none())?
+    // Preedit owns candidate keys. Tab must stay with the IME; an explicit
+    // assistive request can reveal the same field without simulating a blur.
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(tree.nodes[0].scroll_y, 32.0)?
+    assert(access_action(&mut tree, id, AccessAction.Focus).is_none())?
+    assert_eq(tree.focus_id, id)?
+    assert(tree.ime_rect().is_some())?
+    let editor = tree.nodes[field].editor().unwrap()
+    assert_eq(editor.selection(), (0 as usize, 3 as usize))?
+    assert_eq(editor.preedit.as_str(), "xy")?
+    assert_eq(editor.text.as_str(), "abc")?
+}
+
+test "explicit refocus does not pan the containing page of a model-owned list" {
+    let rows = VirtualList.fixed(4, 32.0, 64.0)
+    let list = rows.view(128.0, |i| button("Row").on_press(i as i32), |_| 99)
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    tree.rebuild(scroll(list))
+    let target = tree.find_key("0").unwrap()
+    let id = tree.nodes[target].id
+    assert(tree.focus(id))?
+    assert(tree.scroll_by(0, 0.0, 32.0))?
+    assert_eq(tree.nodes[target].clip.height, 0.0)?
+    let _ = access_action(&mut tree, id, AccessAction.Focus)
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[0].scroll_y, 32.0)?
+    assert_eq(tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 32.0)), Option.Some(99))?
+}
+
+priv fn pane(): Element<i32> {
+    scroll(column([undo(), details()])).key("pane").width(128.0).height(32.0).at(0.0, 0.0)
+}
+
+test "explicit refocus stops at a newly activated popover instead of continuing up the old target path" {
+    let mut tree = Tree<i32>.new(180.0, 96.0)
+    tree.rebuild(scroll(stack([pane()]).width(180.0).height(300.0)))
+    let target = tree.find_key("undo").unwrap()
+    let id = tree.nodes[target].id
+    assert(tree.focus(id))?
+    let inner = tree.find_key("pane").unwrap()
+    assert(tree.scroll_by(inner, 0.0, 32.0))?
+    assert(tree.scroll_by(0, 0.0, 24.0))?
+    let panel = popover("undo", button("Apply").on_press(2).key("apply"), 0).key("panel")
+    tree.rebuild(scroll(stack([pane(), panel]).width(180.0).height(300.0)))
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.modal_index, 0)?
+    let _ = tree.focus(id)
+    assert_eq(tree.modal_index, tree.find_key("panel").unwrap())?
+    let apply = tree.find_key("apply").unwrap()
+    assert_eq(tree.focus_id, tree.nodes[apply].id)?
+    assert_eq(tree.nodes[0].scroll_y, 24.0)?
+}

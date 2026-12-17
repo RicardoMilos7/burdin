@@ -122,6 +122,17 @@ rule (`existentials.md`, AN6).
 are type syntax. A comparison written that way is parenthesized, `f((a < b), c > (d))`. Any other comparison that
 contains an operator, a string, or a keyword between its `<` and a later `>` stays a comparison.
 
+## Array element inference (issue #1571)
+
+An array with an expected element type checks every element against that type. Otherwise the first element
+normally determines the element type. A leading sequence of calls to generic functions with type parameters
+only in their return type is checked using the type of the first following element instead. This includes
+module-qualified functions: `[util.absent(), Option.Some(1)]` gives `absent<T>(): Option<T>` the type argument
+`i32`. A call with explicit type arguments or a generic input is not skipped. If no element determines the
+type, give an annotation or an explicit argument (E0003). Elements still **evaluate exactly once in source order**.
+
+Tests: `m07_generics/unit/src/array_context.ct`, `m07_generics/array_context_errors.ct`.
+
 ## Method-level type parameters (issue #391)
 
 A method, associated function, or extension method may declare type parameters of its own. The rules below are their
@@ -151,7 +162,12 @@ that appears only in another parameter's `Fn` bound is inferred by matching that
 signature, and the expected type binds what remains. A parameter that nothing determines is E0003
 ("cannot tell what `U` stands for"). A closure parameter written as a function type with an open return
 (`fn apply<U>(self, f: Fn(i32): U)`) still supplies the closure's parameter types; the return is the body's type, and
-`|n| n + 1` is accepted without annotating `n`. Explicit type arguments are accepted on a method or associated
+`|n| n + 1` is accepted without annotating `n`. When the result of a contextual closure is still open, the first
+non-diverging explicit `return` supplies its type (a bare `return` supplies `()`). Later exits and the reachable
+tail must agree. A closure with no returning path supplies no result type; a later argument or the expected call
+result must determine it, otherwise the call reports E0003. Nested closures infer their own result independently.
+A closure with no expected signature still
+needs a written result type when it uses `return`. Explicit type arguments are accepted on a method or associated
 function with parameters of its own (TA1-TA5) and seed the inference.
 
 **GM4. Bounds.** A method-level parameter's bounds come from its inline list and from the method's `where` clause. Every

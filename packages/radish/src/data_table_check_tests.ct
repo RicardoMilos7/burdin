@@ -1,0 +1,253 @@
+//! Verify opt-in row marking without changing cell selection and draft semantics.
+priv use std.atomic.AtomicI32
+
+priv use app.App
+priv use data_table.{DataTable, TableCheckEvent, TableColumn, TableEvent, TableRow}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
+priv use retained.Tree
+priv use tree.Element
+
+priv enum Msg : Clone {
+    Table(TableEvent),
+    Check(TableCheckEvent),
+    Mode(bool),
+    ReinsertMadrid,
+}
+
+priv struct Sheet {
+    table: DataTable,
+    checked: Set<usize>,
+    show_checks: bool,
+    changes: usize,
+}
+
+priv fn check_name(row: &TableRow): String {
+    format("Mark {}", row.cells[0])
+}
+
+Sheet {
+    fn new(show_checks: bool): Sheet {
+        let columns = List<TableColumn>.from([TableColumn.new("City", 110.0), TableColumn.new("Country", 120.0)])
+        let mut table = DataTable.new(columns, 112.0)
+        assert(table.push(TableRow.new("mad", ["Madrid", "Spain"])))
+        assert(table.push(TableRow.new("dub", ["Dublin", "Ireland"])))
+        assert(table.push(TableRow.new("bcn", ["Barcelona", "Spain"])))
+        Sheet { table, checked: Set<usize>.new(), show_checks, changes: 0 }
+    }
+}
+
+Sheet : App<Msg> {
+    fn view(&self): Element<Msg> {
+        if self.show_checks {
+            return self.table.view_with_row_checks(&self.checked, check_name, Msg.Table, Msg.Check)
+        }
+        self.table.view(Msg.Table)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Table(event) => {
+                let _ = self.table.update(event)
+            }
+            Msg.Check(TableCheckEvent.Toggle(id)) => {
+                if self.table.row_by_source_id(id).is_none() {
+                    return
+                }
+                if !self.checked.remove(&id) {
+                    let _ = self.checked.insert(id)
+                }
+                self.changes += 1
+            }
+            Msg.Mode(show) => { self.show_checks = show }
+            Msg.ReinsertMadrid => {
+                let old = self.table.source_id("mad").unwrap()
+                let _ = self.checked.remove(&old)
+                assert(self.table.remove_row("mad"))
+                assert(self.table.push(TableRow.new("mad", ["Alicante", "Spain"])))
+            }
+        }
+    }
+}
+
+test "table row checks respond to Space, pointer and assistive activation without selecting a cell" {
+    let mut d = Driver<Sheet, Msg>.new(Sheet.new(true), 320.0, 160.0)
+    let mad = d.program.model.table.source_id("mad").unwrap()
+    let dub = d.program.model.table.source_id("dub").unwrap()
+    let a = d.find_role(Role.Checkbox, "Mark Madrid").unwrap()
+    let b = d.find_role(Role.Checkbox, "Mark Dublin").unwrap()
+    let mark_head = d.find_role(Role.ColumnHeader, "Mark").unwrap()
+    let initial = d.semantics()
+    let item = initial.get(a).unwrap()
+    assert_eq(item.checked, Option.Some(false))?
+    assert_eq(initial.nodes[item.parent].role, Role.Cell)?
+    assert(item.can_activate && item.can_focus)?
+    assert(!initial.get(mark_head).unwrap().can_activate)?
+    assert(check_accessibility(&d.program.tree).is_ok())?
+    assert(d.program.model.table.selected().is_none())?
+
+    assert(d.focus_id(a))?
+    assert(d.press(Key.Space, Modifiers.none()))?
+    assert(d.program.model.checked.contains(&mad))?
+    assert_eq(d.program.model.changes, 1)?
+    assert_eq(d.semantics().get(a).unwrap().checked, Option.Some(true))?
+    assert_eq(d.program.tree.focus_id, a)?
+    assert(d.program.model.table.selected().is_none())?
+
+    let cell = d.find_role(Role.Cell, "City: Madrid").unwrap()
+    assert(d.click_id(cell))?
+    assert_eq(d.program.model.table.selected_column(), Option.Some(0))?
+    assert(d.click_id(b))?
+    assert_eq(d.program.model.changes, 2)?
+    assert(d.program.model.checked.contains(&dub))?
+    assert_eq(d.semantics().get(b).unwrap().checked, Option.Some(true))?
+    assert_eq(d.program.model.table.selected().unwrap().key.as_str(), "mad")?
+    assert_eq(d.semantics().get(cell).unwrap().selected, Option.Some(true))?
+
+    let from_access = access_action(&mut d.program.tree, a, AccessAction.Activate).unwrap()
+    d.program.send(from_access)
+    let _ = d.program.frame()
+    assert_eq(d.program.model.changes, 3)?
+    assert(!d.program.model.checked.contains(&mad))?
+    assert_eq(d.semantics().get(a).unwrap().checked, Option.Some(false))?
+    assert_eq(d.program.model.table.selected().unwrap().key.as_str(), "mad")?
+}
+
+test "table row checks mode change and marking preserve a focused draft caret and original data column" {
+    let mut d = Driver<Sheet, Msg>.new(Sheet.new(false), 340.0, 160.0)
+    let city = d.find_role(Role.ColumnHeader, "City").unwrap()
+    let grip = d.find_role(Role.Label, "Resize City").unwrap()
+    assert(d.find_role(Role.Checkbox).is_none())?
+    let bcn = d.program.model.table.source_id("bcn").unwrap()
+    d.program.send(Msg.Table(TableEvent.Edit(bcn, 1)))
+    let _ = d.program.frame()
+    let field = d.find_role(Role.TextInput, "Edit Country").unwrap()
+    let bounds = d.bounds(field).unwrap()
+    assert_eq(d.program.tree.focus_id, field)?
+    assert(d.type_text("!"))?
+    let mut shift = Modifiers.none()
+    shift.shift = true
+    let _ = d.press(Key.Left, shift)
+    let _ = d.input(Input.Preedit("é".to_string()))
+    let index = d.program.tree.index_of(field).unwrap()
+    let selection = d.program.tree.nodes[index].editor().unwrap().selection()
+
+    d.program.send(Msg.Mode(true))
+    let _ = d.program.frame()
+    assert_eq(d.find_role(Role.TextInput, "Edit Country"), Option.Some(field))?
+    assert_eq(d.program.tree.focus_id, field)?
+    assert(d.program.tree.index_of(city).is_none() && d.program.tree.index_of(grip).is_none())?
+    assert(access_action(&mut d.program.tree, city, AccessAction.Activate).is_none())?
+    let widened = d.bounds(field).unwrap()
+    assert_eq(widened.x - bounds.x, 52.0)?
+    assert_eq(widened.width, bounds.width)?
+    let check = d.find_role(Role.Checkbox, "Mark Madrid").unwrap()
+    let checked = access_action(&mut d.program.tree, check, AccessAction.Activate).unwrap()
+    d.program.send(checked)
+    let _ = d.program.frame()
+    assert_eq(d.program.tree.focus_id, field)?
+    let at = d.program.tree.index_of(field).unwrap()
+    assert_eq(d.program.tree.nodes[at].editor().unwrap().selection(), selection)?
+    assert_eq(d.program.tree.nodes[at].editor().unwrap().preedit.as_str(), "é")?
+    assert_eq(d.semantics().get(field).unwrap().value.as_str(), "Spain!")?
+    assert(d.program.model.table.editing())?
+    assert_eq(d.program.model.table.selected_column(), Option.Some(1))?
+    assert_eq(d.program.model.table.selected().unwrap().key.as_str(), "bcn")?
+    assert_eq(d.program.model.table.selected().unwrap().cells[1].as_str(), "Spain")?
+    assert(d.click_id(check))?
+    assert(d.program.model.table.editing())?
+    assert_eq(d.program.model.table.selected().unwrap().cells[1].as_str(), "Spain")?
+    assert(d.focus_id(field))?
+    let _ = d.press(Key.Escape, Modifiers.none())
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert(!d.program.model.table.editing())?
+    assert_eq(d.program.model.table.selected().unwrap().cells[1].as_str(), "Spain")?
+}
+
+test "table row checks follow sort and reject a queued retired identity even before same-key remount" {
+    let mut d = Driver<Sheet, Msg>.new(Sheet.new(true), 320.0, 160.0)
+    let mad = d.program.model.table.source_id("mad").unwrap()
+    let bcn = d.program.model.table.source_id("bcn").unwrap()
+    let old = d.find_role(Role.Checkbox, "Mark Madrid").unwrap()
+    let keep = d.find_role(Role.Checkbox, "Mark Barcelona").unwrap()
+    assert(d.click_id(old) && d.click_id(keep))?
+    d.program.send(Msg.Table(TableEvent.Sort(0)))
+    let _ = d.program.frame()
+    assert_eq(d.program.model.table.row(0).unwrap().key.as_str(), "bcn")?
+    assert_eq(d.find_role(Role.Checkbox, "Mark Barcelona"), Option.Some(keep))?
+    assert_eq(d.find_role(Role.Checkbox, "Mark Madrid"), Option.Some(old))?
+    assert_eq(d.semantics().get(old).unwrap().checked, Option.Some(true))?
+    assert_eq(d.program.model.table.row_by_source_id(bcn).unwrap().key.as_str(), "bcn")?
+
+    d.program.send(Msg.ReinsertMadrid)
+    // The previous view can still deliver its queued action until commit.
+    let pending = access_action(&mut d.program.tree, old, AccessAction.Activate).unwrap()
+    d.program.send(pending)
+    assert_eq(d.program.model.changes, 2)?
+    assert(d.program.model.table.row_by_source_id(mad).is_none())?
+    assert(!d.program.model.checked.contains(&mad))?
+    let fresh = d.program.model.table.source_id("mad").unwrap()
+    assert(fresh != mad)?
+    assert(!d.program.model.checked.contains(&fresh))?
+    let _ = d.program.frame()
+    let again = d.find_role(Role.Checkbox, "Mark Alicante").unwrap()
+    assert(again != old)?
+    assert(access_action(&mut d.program.tree, old, AccessAction.Activate).is_none())?
+    assert_eq(d.semantics().get(again).unwrap().checked, Option.Some(false))?
+    assert_eq(d.semantics().get(keep).unwrap().checked, Option.Some(true))?
+    assert_eq(d.program.model.table.row(0).unwrap().cells[0].as_str(), "Alicante")?
+    assert(d.click_id(again))?
+    assert(d.program.model.checked.contains(&fresh))?
+    assert(d.program.model.checked.contains(&bcn))?
+    assert_eq(d.program.model.changes, 3)?
+}
+
+test "table row checks build only actionable visible controls and passive overscan at 100000 rows" {
+    let columns = List<TableColumn>.from([TableColumn.new("City", 112.0)])
+    let mut table = DataTable.new(columns, 56.0)
+    let mut marked = Set<usize>.new()
+    let records: usize = 100000
+    for index in 0..records {
+        assert(table.push(TableRow.new("row-{index}", ["Record"])))?
+        if index % 2 == 1 {
+            let _ = marked.insert(index)
+        }
+    }
+    assert_eq(marked.len(), 50000)?
+    assert(table.update(TableEvent.Scroll(50000.0 * 28.0 + 15.0)))?
+    let plain = table.view(Msg.Table)
+    let count = plain.children[1].children.len()
+    assert_eq(count, 5)?
+    let mut old = Tree<Msg>.new(180.0, 86.0)
+    old.rebuild(plain)
+
+    let visits = Shared.new(AtomicI32.new(0))
+    let counter = visits.clone()
+    let view = table.view_with_row_checks(
+        &marked,
+        |row| {
+            let _ = counter.get().fetch_add(1)
+            format("Mark {}", row.key)
+        },
+        Msg.Table,
+        Msg.Check,
+    )
+    assert_eq(view.children[1].children.len(), count)?
+    assert_eq(visits.get().load(), 2)?
+    let mut tree = Tree<Msg>.new(180.0, 86.0)
+    tree.rebuild(view)
+    assert(tree.find_key("row-0").is_none() && tree.find_key("row-99999").is_none())?
+    assert_eq(tree.nodes.len(), old.nodes.len() + count + 2 + 1)?
+    // Retain both neighboring records but don't mount an invisible check.
+    assert(tree.find_key("row-49999").is_some() && tree.find_key("row-50003").is_some())?
+    assert(tree.find_key("check:49999").is_none() && tree.find_key("check:50003").is_none())?
+    assert(tree.find_key("row-50000").is_some() && tree.find_key("check:50000").is_none())?
+    let partial = tree.nodes[tree.find_key("check:50002").unwrap()].id
+    let full = tree.nodes[tree.find_key("check:50001").unwrap()].id
+    let semantic = accessibility(&tree)
+    assert_eq(semantic.get(partial).unwrap().clip.height, 15.0)?
+    assert_eq(semantic.get(full).unwrap().checked, Option.Some(true))?
+    assert_eq(semantic.get(full).unwrap().name.as_str(), "Mark row-50001")?
+    assert(table.selected().is_none())?
+}

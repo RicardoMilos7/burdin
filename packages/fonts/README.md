@@ -1,0 +1,87 @@
+# fonts
+
+See the [guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/guide/fonts.md), [API](https://github.com/RicardoMilos7/carrot/blob/main/docs/packages/fonts.md) and
+[coordinate conventions](https://github.com/RicardoMilos7/carrot/blob/main/spec/fonts.md). The package depends on the official `unicode` package.
+
+`Font.fallback` embeds Carrot Mono, a compact set of grayscale masks derived from DejaVu Sans Mono and DejaVu
+Sans 2.37. The checked-in data needs no build dependencies. A maintainer can regenerate it with Pillow 13
+and FontTools 4.61. Keep DejaVuSans.ttf beside DejaVuSansMono.ttf when regenerating:
+
+```sh
+python3 packages/fonts/generate_fallback.py /path/to/DejaVuSansMono.ttf
+carrot test packages/fonts
+```
+
+See [LICENSE-DEJAVU.txt](https://github.com/RicardoMilos7/carrot/blob/main/packages/fonts/LICENSE-DEJAVU.txt) for the font license and required notice.
+
+## Native fonts
+
+The official compiler embeds the bridge in `native/carrot_fonts.c`. Applications using `Font.system`, `Font.open`
+or `Font.from_bytes` can use dynamically loaded HarfBuzz and FreeType 2. On Linux the corresponding shared objects
+are `libharfbuzz.so.0` and `libfreetype.so.6`. Fontconfig is optional. On macOS the bridge checks the normal loader
+and Homebrew paths for `libharfbuzz.0.dylib` and `libfreetype.6.dylib`. On Windows put `harfbuzz.dll` and
+`freetype.dll` (or `libharfbuzz-0.dll` and `libfreetype-6.dll`) and their dependencies beside the executable or
+in a trusted DLL search directory. Their source and licenses are not part of this package.
+
+Run from the repo root with a compiler built from this checkout:
+
+```sh
+carrot test packages/fonts
+CARROT_FONTS_REQUIRE_NATIVE=1 carrot run tests/s3_fonts/vectors
+```
+
+The test fonts are not bundled in applications. Reproduce the TrueType subsets and original CFF fixture with
+`python3 tests/s3_fonts/vectors/generate.py /path/to/noto` and FontTools 4.61. See
+[the fixture notice](https://github.com/RicardoMilos7/carrot/blob/main/tests/s3_fonts/vectors/LICENSE-NOTO.txt) for the exact font versions and license.
+
+For a warm-cache CPU microbenchmark run `carrot run --release packages/fonts/benchmarks/cache.ct`. It compares
+the same positioned line with and without a per-font `GlyphCache`; it does not measure text layout or GPU uploads.
+
+### Optional color rasterization
+
+`Font.rasterize_color` uses the existing HarfBuzz/FreeType bridge. Its first verified path is FreeType's
+[default COLR v0 rendering](https://freetype.org/freetype2/docs/reference/ft2-glyph_retrieval.html#ft_load_color)
+and CPAL. It requests no bitmap-only strikes or external SVG renderer. Rebuild the compiler after changing
+the embedded C bridge. From the repository root, require real native color output with:
+
+```sh
+CARROT_FONTS_REQUIRE_COLOR=1 carrot run tests/s3_fonts/color
+```
+
+The tiny original test faces are generated from rectangles and a ZWJ ligature by
+`python3 tests/s3_fonts/color/generate.py` with FontTools 4.61. No other font or download is needed.
+The fixture tests channel order, transparency, overlap, primary and fallback face slots, output limits
+and unchanged caret/selection geometry. Setting `CARROT_UI_REQUIRE_GPU=1` additionally requires the
+Radish renderer to match GPU readback to the software image within 2 levels per 8-bit channel. Use
+`CARROT_UI_TEST_BACKEND=vulkan`, `gl`, `metal` or `dx12` to require one specific backend.
+
+Verified on Linux x86-64 (FreeType 2.13.3, HarfBuzz 10.2.0) using the original scalable COLR v0 fixture.
+Both Vulkan and GL on Mesa llvmpipe (LLVM 19.1.7) matched the CPU reference exactly for all six
+64×40 frames, including quarter-pixel translation at 1.25× scale and text at half opacity. A seventh
+frame with Latin masks and a retained color glyph on a resized 72×36 target also matched exactly.
+These were software adapters, not physical GPU tests. Other platforms, bitmap-only strikes, SVG and COLR v1
+paint graphs are not covered by this result.
+
+### Reproducible captures
+
+For cross-machine screenshot comparisons, fix the output size and scale, choose `Font.fallback(24.0)` and
+labels covered by the embedded face (check with `has_glyph`). At this size the 15×29 masks need no resampling; the baseline is 23 pixels
+below the top. Settle the background and disable blinking carets before capturing. This path does not require
+external font libraries. Use the same embedded native font file and library versions to compare richer scripts,
+not the machine-dependent `Font.system`. The latter performs bounded, lazy per-script fallback discovery.
+
+For mixed-script labels use `font.add_fallback(bytes)` to provide a matching Arabic or Devanagari face. Glyph
+ids remain local to the root font and select the proper native slot during rasterization. The family is limited
+to 16 total faces and 256 MiB. The optional bounded `GlyphCache` uses the official `collections` package.
+
+`carrot run --release packages/fonts/benchmarks/layout.ct` compares repeated shaping with returning a shared
+run from a warm, byte-bounded layout cache. It reports five samples each for embedded, native and mixed-script
+labels; these isolate text layout, without glyph uploads or presentation.
+
+`carrot run --release packages/fonts/benchmarks/wrap.ct` stresses wrapping a long run of regional indicators.
+It measures fitting 2,000 flags from 4,096 pairs at an intentionally extreme width, not normal UI frame time.
+
+`carrot run --release packages/fonts/benchmarks/editor.ct` measures 1,000 ASCII editor operations per sample:
+caret map plus hit testing and selection, fitting the first wrapped row, and shaping glyphs without painting.
+It also measures caret geometry on mixed-direction text and records whether the host supplied a native face.
+Use the same font and library versions for comparisons.

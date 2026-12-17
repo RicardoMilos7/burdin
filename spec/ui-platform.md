@@ -1,0 +1,329 @@
+# Desktop host and renderer selection (#668)
+
+**Decision.** The application, event dispatch, retained tree, accessibility
+semantics, layout and display list live in Carrot. The host is a transport,
+not another widget toolkit. A normal app uses `radish.run`; an embedding that
+already has a frame loop can open individual `radish.Desktop` windows:
+
+```carrot
+use radish.Desktop
+
+fn main() {
+    let host = Desktop.open("Carrot", 640, 480).unwrap()
+    let metrics = host.metrics().unwrap()
+    assert(metrics.scale > 0.0)
+}
+```
+
+- **Window.** Use SDL 3.2+ through the private C11 bridge in
+  `packages/radish/native/carrot_ui.c`. Consume `window`'s IDs, event vocabulary
+  and raw surface handles (#623). The host supplies real HWND, Xlib or
+  Wayland handles, or an SDL-owned CAMetalLayer. Synthetic handles are
+  never passed to a graphics driver. No extra GUI event loop (GTK, Qt,
+  GLFW) or native widget hierarchy. One process main thread owns windows
+  and pumps events for *all* of them. Convert SDL window coordinates to
+  device pixels using pixel density and then to layout units using the
+  display scale. The two factors need not agree.
+- **Painting.** Prefer `gpu` (#625) with reusable device, target and surface;
+  present directly without readback when the host has a compatible surface.
+  If a GPU device works but there is no surface, `GpuReadback` instead
+  transfers the rendered texture to SDL. If the device or provider fails,
+  Auto mode rasterizes the same display list in software and retries the
+  GPU only on future dirty frames, with a bounded backoff.
+  Software presentation wraps the RGBA buffer without taking ownership;
+  SDL blits to the window's native format. Use `graphics` (#619) for path
+  layers and source-over, not a second Skia runtime. Headless rendering
+  must not open a window or require SDL, a GPU or a display server.
+  Explicit GPU-only requests must report failure, not silently benchmark
+  the software path. Drop GPU resources before destroying their window.
+- **Text.** Use `fonts` (#621) and `unicode` rather than independently
+  linking a shaping stack into the UI package. Keep deterministic headless
+  glyphs available where host fonts are missing.
+- **Accessibility.** Build a platform-independent semantic tree with
+  stable identities. Use AccessKit's C ABI (#249) for UI Automation,
+  NSAccessibility and AT-SPI instead of three implementations of widget
+  semantics. A missing adapter does not disable keyboard navigation or
+  headless validation.
+- **Distribution.** Ship the Carrot sources and the narrow C bridge with
+  the official package (#536). The bridge uses private function tables:
+  callbacks, borrowed pointer lifetimes and C unions stay on the C side.
+  Do not require per-app bindgen, download dependencies at build time or
+  link optional runtimes into headless applications. Load SDL via the
+  OS loader (`libSDL3.so.0` on Linux, `libSDL3.dylib` on macOS, `SDL3.dll`
+  in approved DLL directories on Windows). Install it via the OS package
+  manager or ship it with the app and configure its loader paths.
+  The GPU provider, text libraries and accessibility adapter have
+  independent availability. Use the GPU package's pinned provider, not an
+  arbitrary WebGPU library with a potentially incompatible C ABI.
+
+## Asynchronous file filters (#1597)
+
+`choose_file_filtered(host, request, kind, filters, location)` takes a
+borrowed slice of at most 32 `FileFilter` values. `location` is optional.
+The empty slice follows the existing `choose_file` path and passes no
+filters to SDL. Both calls select a single path without reading or writing
+the file. A filter is a chooser hint, not a file-validation policy.
+
+`FileFilter.new(label, pattern)` accepts a nonblank, control-free label and
+either `*` or semicolon-separated extensions (no leading dot or glob).
+An extension may have multiple dot-separated components, each one or more
+ASCII letters, digits, hyphens or underscores. Both fields are limited to
+255 UTF-8 bytes, so the entire NUL-delimited native payload is at most
+16 KiB. The input is validated before dispatch. The main-thread C bridge
+copies this payload and the starting path into one allocation that lives
+through the SDL callback, even when the window is already gone.
+
+The result is `DesktopAction.File(request, answer)` as before. A selected
+path, cancellation and failure remain distinct. The native queue uses the
+window generation token; a late answer is not forwarded to another window.
+Applications distinguish overlapping requests within one window by ID.
+The platform's selected-filter index is deliberately not required.
+
+## Asynchronous folder selection (#1606)
+
+`choose_folder(host, request, location = "")` requests one folder using
+SDL's `SDL_ShowOpenFolderDialog` with multiple selection disabled. A
+nonempty starting location is a platform hint; the call rejects an embedded
+NUL. The request owns its copy until the same callback used by file dialogs
+posts `DesktopAction.File(request, answer)`. No new action, filter type or
+`FileDialog` variant is needed. Use distinct request IDs within each window
+when more than one request can be pending.
+
+If an SDL runtime does not export the folder entry point, the request returns
+`WindowError.UnsupportedPlatform` immediately, without affecting other
+desktop services or queuing an answer. An error reported from SDL's callback
+is still `DialogResult.Failed`. A retired window receives neither answer.
+The selected path is not proof of existence, permission or suitability.
+
+## Native file-drop batches (#1616)
+
+A desktop drop starts with SDL's `DROP_BEGIN`, contributes one path per
+`DROP_FILE`, and ends at `DROP_COMPLETE`. Radish emits one
+`DesktopAction.Files(List<String>)` for a nonempty completed gesture, in
+the order provided by SDL, for the original window. An unframed file
+event still delivers a one-item list. Text drops, pointer motion, and
+windowless drops keep their existing behavior.
+
+Each live native host owns its accumulator. A new begin discards an
+unfinished drop. Closing or destroying the host releases the old batch,
+including any completed result still borrowed by the event adapter.
+SDL-owned strings are copied before another event is read. The typed
+adapter owns its path strings after delivery; boundaries do not use
+whitespace or line delimiters.
+
+Each framed gesture is limited to 256 paths and 1 MiB of path bytes,
+including one terminator per path. Oversized or malformed gestures are
+discarded through their next boundary, never delivered as a partial
+list. A completed empty gesture sends no file action.
+
+## Licences
+
+SDL3 uses the zlib licence. The GPU package pins wgpu-native (MIT or
+Apache-2.0) and WebGPU headers (BSD-3-Clause). AccessKit C is MIT or
+Apache-2.0. The optional text stack uses HarfBuzz (MIT-style), FreeType
+(FTL or GPLv2), and Fontconfig (permissive, see its COPYING) on Linux;
+font licences remain with each font. The bundled glyph masks use the
+Bitstream Vera/DejaVu licence; Unicode tables use Unicode License v3.
+On Linux, optional native preferences use GIO/GLib (LGPL-2.1-or-later)
+and notifications use libnotify (LGPL-2.1-or-later). macOS AppKit and
+Windows Shell APIs are supplied by their respective operating systems.
+No external shared libraries are redistributed by this package. If
+redistributing providers, include their applicable notices and licences.
+
+## Budgets and checks
+
+Targets, not measurements: a stripped release hello-window executable
+under 10 MiB excluding shared providers, first 640×480 software frame in
+under 100 ms and first GPU frame in under 500 ms (median of 20 warm
+process launches on a desktop, excluding build time). Report platform,
+provider, driver and cold start separately. Do not equate opening an SDL
+dummy window with drawing the first application frame.
+
+From `packages/radish` on Linux with SDL 3.2 installed:
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/native_host.c -ldl -o /tmp/ui-host
+SDL_VIDEODRIVER=dummy /tmp/ui-host
+```
+
+Add `-DCARROT_CHECK_SDL_ABI` and the SDL include path to check the event
+layout against upstream headers and inject keyboard, wheel and text
+events. The test exercises independent window lifetimes and actual
+software presentation. It rejects invalid extents, orphaned modals, stale
+windows and truncated or resized frame buffers. The dummy driver is **not**
+a test of native menus, assistive technology or GPU presentation.
+
+### Local release diagnostics
+
+Use [the desktop doctor](../packages/radish/examples/doctor.ct) to check a
+particular runtime. Unlike a benchmark it draws one small sample, reports the
+observed path and exits. The default binary checks an in-memory software
+frame with built-in text. It opens no window or GPU device, writes no files,
+installs nothing, and sends no telemetry or network requests. The compiler
+may use its normal build cache. Native providers may use system caches when
+you opt into them.
+
+```sh
+carrot run packages/radish/examples/doctor.ct
+carrot run packages/radish/examples/doctor.ct -- --gpu
+carrot run packages/radish/examples/doctor.ct -- --window software
+carrot run packages/radish/examples/doctor.ct -- --window auto
+carrot run packages/radish/examples/doctor.ct -- --window gpu
+```
+
+- **No flag** and **`--gpu`** check the size and non-uniform content of the
+  offscreen RGBA frame. The latter requires a working GPU provider, device,
+  render target and readback. Neither checks SDL or native presentation;
+  their scale of 1 is synthetic.
+- Only **`--window`** opens a desktop host. It defaults to `auto`. Use
+  `software` to isolate SDL 3.2+ and the display session. Use `gpu` to
+  disallow raster fallback. If `auto` succeeds with software, read the
+  reported GPU failure and check the staged provider and driver. The window
+  probe waits for a first presented frame, not just a device or a window;
+  a closed or persistently hidden window is not a successful result.
+- `GpuReadback` means GPU commands rendered a texture and SDL blitted its
+  pixels; `GpuSurface` means direct presentation. Neither proves physical
+  hardware. A CPU adapter such as lavapipe still runs GPU commands. A
+  non-CPU report can include virtual devices. The doctor queries
+  `Runner.adapter_info()` on the live presenter, never an unrelated second
+  device. `Presenter.adapter_info()` also works through
+  `windows.presenter(key)` in multi-window apps. The owned report is absent
+  before device initialization, after retirement and on software frames.
+- Framebuffer dimensions and scale come from SDL. AccessKit is optional:
+  an idle adapter is installed but no assistive client is active. An
+  unavailable adapter can also indicate an unsupported window backend.
+  Check the loader names and pins in [offline staging](#offline-staging-1584).
+- Exit codes: **0** for a successful check (including an identified Auto
+  fallback) or help, **1** for runtime failure, **2** for invalid arguments.
+  Output is local. Review device names and provider error paths before sharing.
+
+### First-frame probe
+
+From the repository root, with the Radish-enabled compiler and SDL3 on
+the library search path (Linux):
+
+```sh
+carrot build --release packages/radish/examples/first_frame.ct -o /tmp/radish-first
+strip -o /tmp/radish-first-stripped /tmp/radish-first
+python3 packages/radish/tools/first_frame.py /tmp/radish-first-stripped --gpu
+```
+
+Omit `--gpu` if no GPU provider is installed. Add `--native` to open
+actual desktop windows. Add `--require-surface` to reject GPU readback. On a
+release target with a stripped binary and real desktop, use `--enforce-budgets`
+to require a direct GPU surface and fail if either median or the executable size
+misses its target. The script does not install or download anything.
+It times one first launch, then 20 independent process launches per
+backend, reporting the median and 95th percentile. A monotonic timer inside the application measures entry to
+`main` through return from presentation of a 640×480 text view. The
+external process measurement also includes launch and teardown. Neither
+measurement includes compositor scanout. The strict GPU probe fails
+rather than silently measuring a software fallback.
+
+Reference run on Debian 13 x86-64, AMD EPYC 9V74, release build, SDL
+3.2.10 dummy driver, stripped ELF **3,005,456 bytes** excluding providers:
+
+| Backend | First launch to frame | Median to frame | Median process |
+| --- | ---: | ---: | ---: |
+| Software | 31.21 ms | 26.66 ms | 29.31 ms |
+| wgpu-native v29.0.1.1, Vulkan lavapipe, readback | 102.81 ms | 99.26 ms | 113.89 ms |
+
+The first run may already have warm system and shader caches. These are
+headless regression baselines, **not** a hardware-GPU or native swapchain
+benchmark. The dummy driver has no surface for direct GPU presentation;
+the Vulkan path renders a texture, reads it back and presents it via SDL.
+Only the `gpu-surface` result measures direct presentation.
+
+## Offline staging (#1584)
+
+`python packages/radish/tools/stage.py app.json NEW_DIRECTORY` is a
+distribution step for an **already built** desktop app. It requires Python
+3.9+ on the staging host, not on the target. It never searches for libraries,
+downloads a provider, links an executable, invokes a build script, runs
+target code, signs, installs or publishes anything.
+
+The UTF-8 JSON object has six required keys:
+
+- `name`: a portable executable stem (ASCII letter, then letters, numbers,
+  underscores or hyphens; at most 63 characters). Do not include an extension.
+- `identifier`: reverse-DNS bundle identifier. `version`: one to three
+  dot-separated decimal numbers. Both are strings.
+- `target`: `linux`, `macos` or `windows`, a hyphen, then `x86_64` or `aarch64`.
+- `executable`: path to an existing native application of that target.
+- `providers`: object with mandatory `sdl3` (3.x, at least 3.2.0) and optional
+  `wgpu` (29.0.1.1) and `accesskit` (0.24.0). Each entry requires a local
+  `file`, a declared `version` and a separate, nonempty `license` file.
+  A selected but missing optional component is an error.
+
+Optional objects:
+
+- `assets` and `notices` map relative destination names to local source
+  files. They go under `$RADISH_RESOURCES/assets` and
+  `$RADISH_RESOURCES/licenses`, respectively. Each provider and additional
+  library already gets its own `licenses/<key>.txt`. Place any other
+  required notices here, including the application's and its assets'.
+- `libraries` maps an exact target loader basename (such as
+  `libsndio.so.7`) to the same three fields as a provider. Use this only
+  for explicitly approved additional dependencies. These entries cannot
+  override a reserved provider filename, including one not selected.
+
+Inputs are single regular files, never globs or directory trees. A relative
+source must resolve inside the manifest's directory, including across links.
+For files outside that directory use an explicit absolute local path; a
+linked file must stay within its named parent. Only use trusted local
+manifests and immutable inputs. Loader names are fixed by the providers;
+destination paths use portable, slash-separated components. Empty, absolute,
+traversing, drive-qualified, reserved, duplicate and case/normalization-
+colliding destinations are rejected. The tool checks the target header
+of each executable and library (64-bit little-endian ELF, thin Mach-O or
+PE32+). On Linux an executable must have an entry point; supply ordinary
+non-runnable shared objects for providers, not dual-use executables.
+Header checks do **not** authenticate an input, verify a declared
+version, infer dependencies or guarantee ABI compatibility.
+
+| Target | Launcher relative to output | Executable | Libraries | Resources |
+| --- | --- | --- | --- | --- |
+| Linux | `run` | `bin/NAME` | `lib/` | `resources/` |
+| macOS | `NAME.app/Contents/MacOS/run` | `Contents/MacOS/NAME` in the app | `Contents/Frameworks/` | `Contents/Resources/` |
+| Windows | `run.cmd` | `NAME.exe` | next to the executable | `resources/` |
+
+The launchers preserve the working directory and supply an absolute
+`RADISH_RESOURCES`. They set the packaged search path on Linux and macOS
+and set absolute GPU and AccessKit overrides for bundled providers. If a
+provider is omitted the normal system lookup can still succeed. Use
+`RenderMode.Software` for guaranteed software rendering. A bundle is not a
+sandbox. Test from an unrelated directory on the target OS: the OS loader,
+display server, system frameworks, drivers, font stack and any additional
+dependencies are still relevant. In particular this is an **unsigned**
+macOS staging layout, not a hardened-runtime or notarized build.
+
+Validation precedes copying. The tool assembles a fresh sibling directory,
+then renames it into place. It refuses to overwrite an existing destination.
+`bundle.json` records the app, target, entry point, runtime versions,
+license paths and SHA-256 of every staged file except itself. The manifest
+contains no build path or timestamp. For the same inputs the file contents
+are repeatable. Save the printed `bundle.json` SHA-256 separately from the
+bundle if it will be copied or transported.
+
+`python packages/radish/tools/stage.py --verify DIRECTORY [--sha256 DIGEST]`
+checks a stationary, unsigned staging tree offline without executing it or
+requiring the original inputs. It rechecks the layout, provider declarations,
+binary headers, notices, file digests and, on POSIX hosts for non-Windows
+targets, owner-execute bits on the app and launcher. Extra or missing files,
+empty extra directories, portable path collisions, symbolic and hard links,
+reparse points and non-regular files fail verification. Do not modify the
+directory during verification.
+
+Without a trusted digest this is an internal consistency check only: a
+changed file and matching replacement manifest can agree. `--sha256` checks
+the exact manifest bytes against the independently retained digest. Neither
+mode signs a bundle or establishes who built it. Review notices, launch on
+each target, then apply platform-specific packaging and signing to a copy.
+Signing may change the digests.
+
+`python packages/radish/tools/test_stage.py` exercises the six target
+layouts with fake headers and checks rejected inputs, deterministic
+output and verification of damaged or altered bundles.
+`tests/check_radish_native.sh` additionally launches a real staged
+Linux app with SDL's dummy driver. These do not certify a native window,
+physical GPU or screen-reader session on any desktop.

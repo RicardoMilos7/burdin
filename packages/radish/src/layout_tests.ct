@@ -1,0 +1,79 @@
+priv use retained.Tree
+priv use tree.{Element, Track, column, grid, scroll, stack, text, wrap}
+
+priv fn chips(): Element<i32> {
+    wrap([
+        text<i32>("A").width(50.0).height(12.0),
+        text<i32>("B").width(50.0).height(12.0),
+        text<i32>("C").width(50.0).height(12.0),
+    ]).spacing(4.0).padding(2.0)
+}
+
+test "nested wrapping reserves exactly the required lines as the window changes width" {
+    let mut scene = Tree<i32>.new(108.0, 100.0)
+    scene.rebuild(column([chips(), text<i32>("next")]))
+    assert_eq(scene.nodes[1].bounds.height, 32.0)?
+    assert_eq(scene.nodes[4].clip.height, 12.0)?
+    assert_eq(scene.nodes[5].bounds.y, 32.0)?
+    scene.resize(58.0, 100.0)
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    assert_eq(scene.nodes[5].bounds.y, 48.0)?
+    scene.resize(180.0, 100.0)
+    assert_eq(scene.nodes[1].bounds.height, 16.0)?
+    assert_eq(scene.nodes[5].bounds.y, 16.0)?
+    assert_eq(scene.measured, 0)?
+}
+
+test "wrapping inside a column scrolls vertically instead of expanding the horizontal viewport" {
+    let mut scene = Tree<i32>.new(58.0, 30.0)
+    scene.rebuild(scroll(column([chips(), text<i32>("next")])))
+    assert_eq(scene.nodes[0].content_width, 58.0)?
+    assert_eq(scene.nodes[0].content_height, 68.0)?
+    assert(scene.scroll_by(0, 50.0, 400.0))?
+    assert_eq(scene.nodes[0].scroll_x, 0.0)?
+    assert_eq(scene.nodes[0].scroll_y, 38.0)?
+    assert_eq(scene.nodes[6].clip.height, 20.0)?
+    assert_eq(scene.measured, 0)?
+    scene.resize(180.0, 100.0)
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    scene.resize(58.0, 30.0)
+    scene.rebuild(scroll(chips().width(176.0)))
+    assert_eq(scene.nodes[0].content_width, 176.0)?
+    assert(scene.scroll_by(0, 20.0, 0.0))?
+    assert_eq(scene.nodes[0].scroll_x, 20.0)?
+}
+
+test "column reserves only the actual rows of horizontally scrolling content" {
+    let mut scene = Tree<i32>.new(58.0, 100.0)
+    scene.rebuild(column([scroll(chips().width(176.0)), text<i32>("next")]))
+    assert_eq(scene.nodes[1].content_width, 176.0)?
+    assert_eq(scene.nodes[1].bounds.height, 16.0)?
+    assert_eq(scene.nodes[6].bounds.y, 16.0)?
+    assert(scene.scroll_by(1, 44.0, 0.0))?
+    scene.rebuild(column([scroll(chips()), text<i32>("next")]))
+    assert_eq(scene.nodes[1].scroll_x, 0.0)?
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    assert_eq(scene.nodes[6].bounds.y, 48.0)?
+}
+
+test "fractional grid cells and overlaid children allocate wrapped height before clipping" {
+    let mut scene = Tree<i32>.new(110.0, 140.0)
+    scene.rebuild(grid([Track.Fraction(1.0), Track.Fraction(1.0)], [chips(), text<i32>("B"), text<i32>("C")]))
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    assert_eq(scene.nodes[6].bounds.y, 48.0)?
+    scene.rebuild(stack([chips()]))
+    assert_eq(scene.nodes[1].bounds.height, 32.0)?
+    scene.rebuild(column([chips().height(16.0), text<i32>("next")]))
+    assert_eq(scene.nodes[5].bounds.y, 16.0)?
+}
+
+test "density and scrolling change placement without remeasuring text" {
+    let mut scene = Tree<i32>.new(100.0, 20.0)
+    scene.rebuild(scroll(column([text<i32>("first"), text<i32>("second")])))
+    scene.set_scale(1.5)
+    assert_eq(scene.measured, 0)?
+    assert(scene.arranged > 0)?
+    assert(scene.scroll_by(0, 0.0, 8.0))?
+    assert_eq(scene.measured, 0)?
+    assert_eq(scene.nodes[2].bounds.y, -8.0)?
+}

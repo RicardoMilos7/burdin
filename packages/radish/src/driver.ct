@@ -1,0 +1,222 @@
+//! Deterministic interaction driver. No display, wall clock or OS event queue
+//! is used. Each operation runs the real Program dispatch and frame paths.
+
+priv use app.{App, Program}
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{Accessibility, Role, accessibility}
+priv use render.Renderer
+priv use tree.Rect
+
+/// A headless window. Queries return stable widget IDs, never transient indices.
+/// Inspect the model and committed tree through `program`.
+struct Driver<A: App<M>, M: Clone> {
+    program: Program<A, M>,
+    renderer: Renderer,
+}
+
+Driver<A, M>
+where
+    A: App<M>,
+    M: Clone,
+{
+    /// Mount the model and consume its first frame.
+    fn new(model: A, width: f64, height: f64): Driver<A, M> {
+        let mut program = Program<A, M>.new(model, width, height)
+        let _ = program.frame()
+        Driver<A, M> { program, renderer: Renderer.new() }
+    }
+
+    /// The first explicit key in document order.
+    fn find_key(&self, key: str): Option<usize> {
+        if let Option.Some(i) = self.program.tree.find_key(key) {
+            return Option.Some(self.program.tree.nodes[i].id)
+        }
+        Option.None
+    }
+
+    /// First matching descendant of a mounted widget, in document order.
+    /// Repeated components can share local keys. The parent itself is excluded;
+    /// an empty key or an old ID never falls back to a global lookup.
+    ///
+    /// ```
+    /// # use radish.{App, Driver, Element, column, text}
+    /// # struct Model {}
+    /// # Model : App<i32> {
+    /// #     fn view(&self): Element<i32> { column([text<i32>("Tea").key("name")]).key("row") }
+    /// # }
+    /// let d = Driver<Model, i32>.new(Model {}, 160.0, 80.0)
+    /// let row = d.find_key("row").unwrap()
+    /// assert(d.find_key_in(row, "name").is_some())
+    /// ```
+    fn find_key_in(&self, parent: usize, key: str): Option<usize> {
+        if !key.is_empty() {
+            if let Option.Some(root) = self.program.tree.index_of(parent) {
+                let nodes = &self.program.tree.nodes
+                for i in (root + 1)..nodes[root].end {
+                    if nodes[i].element.key_name.as_str() == key {
+                        return Option.Some(nodes[i].id)
+                    }
+                }
+            }
+        }
+        Option.None
+    }
+
+    /// Find a displayed label exactly. Password contents are not label text.
+    fn find_text(&self, text: str): Option<usize> {
+        for node in self.program.tree.nodes {
+            if node.element.label.as_str() == text {
+                return Option.Some(node.id)
+            }
+        }
+        Option.None
+    }
+
+    /// Snapshot of the accessible subtree, including name, state, actions and focus.
+    fn semantics(&self): Accessibility {
+        accessibility(&self.program.tree)
+    }
+
+    /// Match a semantic role, optionally with its exact accessible name.
+    fn find_role(&self, role: Role, name: str = ""): Option<usize> {
+        let snapshot = self.semantics()
+        for node in snapshot.nodes {
+            if node.role == role && (name.is_empty() || name == node.name.as_str()) {
+                return Option.Some(node.id)
+            }
+        }
+        Option.None
+    }
+
+    /// Logical bounds of a currently mounted ID. A removed ID cannot address a new widget.
+    fn bounds(&self, id: usize): Option<Rect> {
+        if let Option.Some(i) = self.program.tree.index_of(id) {
+            return Option.Some(self.program.tree.nodes[i].bounds)
+        }
+        Option.None
+    }
+
+    /// A usable point in the clipped box. Hidden, disabled or occluded targets are not clickable.
+    fn point(&self, id: usize): Option<(f64, f64)> {
+        if let Option.Some(i) = self.program.tree.index_of(id) {
+            let rect = self.program.tree.nodes[i].clip
+            if rect.width <= 0.0 || rect.height <= 0.0 {
+                return Option.None
+            }
+            let x = rect.x + rect.width * 0.5
+            let y = rect.y + rect.height * 0.5
+            if let Option.Some(hit) = self.program.tree.hit_test(x, y) {
+                if hit >= i && hit < self.program.tree.nodes[i].end {
+                    return Option.Some((x, y))
+                }
+            }
+        }
+        Option.None
+    }
+
+    /// Route any synthetic input, then commit a frame. Returns whether a frame changed.
+    fn input(&mut self, input: Input): bool {
+        if !self.renderer.inspect_input(&mut self.program.tree, &input) {
+            let _ = self.program.dispatch(input)
+        }
+        self.program.frame()
+    }
+
+    /// Click a live widget by ID. Returns false if the target is no longer actionable.
+    fn click_id(&mut self, id: usize): bool {
+        if let Option.Some((x, y)) = self.point(id) {
+            let _ = self.input(Input.Down(x, y))
+            let _ = self.input(Input.Up(x, y))
+            return true
+        }
+        false
+    }
+
+    /// Click the center of the visible part of a keyed widget.
+    fn click(&mut self, key: str): bool {
+        if let Option.Some(id) = self.find_key(key) {
+            return self.click_id(id)
+        }
+        false
+    }
+
+    /// Move the pointer to a keyed widget without clicking it.
+    fn hover(&mut self, key: str): bool {
+        if let Option.Some(id) = self.find_key(key) {
+            if let Option.Some((x, y)) = self.point(id) {
+                let _ = self.input(Input.Move(x, y))
+                return true
+            }
+        }
+        false
+    }
+
+    /// Focus a keyed widget through the same enabled and modal checks as the OS adapter.
+    fn focus(&mut self, key: str): bool {
+        if let Option.Some(id) = self.find_key(key) {
+            return self.focus_id(id)
+        }
+        false
+    }
+
+    /// Focus a mounted widget by ID, including fields with repeated local keys.
+    /// Uses the same enabled and modal checks as a focus request by key.
+    ///
+    /// ```
+    /// # use radish.{App, Driver, Element, text_input}
+    /// # struct Model {}
+    /// # Model : App<i32> {
+    /// #     fn view(&self): Element<i32> { text_input<i32>("").key("title") }
+    /// # }
+    /// let mut d = Driver<Model, i32>.new(Model {}, 160.0, 80.0)
+    /// let field = d.find_key("title").unwrap()
+    /// assert(d.focus_id(field))
+    /// ```
+    fn focus_id(&mut self, id: usize): bool {
+        let result = self.program.tree.focus(id)
+        let _ = self.program.frame()
+        result
+    }
+
+    /// Send a key press and release with explicit modifier state.
+    fn press(&mut self, key: Key, mods: Modifiers): bool {
+        let down = self.input(Input.KeyDown(key, mods))
+        let up = self.input(Input.KeyUp(key, mods))
+        down || up
+    }
+
+    /// Send committed UTF-8 text. IME previews can be sent separately with input.
+    fn type_text(&mut self, value: str): bool {
+        self.input(Input.Text(value.to_string()))
+    }
+
+    /// Scroll the keyed region at its visible midpoint.
+    fn scroll(&mut self, key: str, dx: f64, dy: f64): bool {
+        if let Option.Some(id) = self.find_key(key) {
+            if let Option.Some((x, y)) = self.point(id) {
+                return self.input(Input.Scroll(x, y, dx, dy))
+            }
+        }
+        false
+    }
+
+    /// Simulate a captured drag between arbitrary logical coordinates.
+    fn drag(&mut self, x: f64, y: f64, end_x: f64, end_y: f64) {
+        let _ = self.input(Input.Down(x, y))
+        let _ = self.input(Input.Move(end_x, end_y))
+        let _ = self.input(Input.Up(end_x, end_y))
+    }
+
+    /// Advance timers, input timeouts and animations by a deterministic delta.
+    fn advance(&mut self, milliseconds: u64) {
+        self.program.advance(milliseconds)
+        let _ = self.program.frame()
+    }
+
+    /// Change viewport and device pixel scale without accessing a display.
+    fn resize(&mut self, width: f64, height: f64, scale: f64) {
+        self.program.tree.resize(width, height)
+        self.program.tree.set_scale(scale)
+        let _ = self.program.frame()
+    }
+}

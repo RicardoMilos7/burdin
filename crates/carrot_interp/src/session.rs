@@ -126,8 +126,8 @@ fn pattern_ids(pat: &Pat, out: &mut Vec<LocalId>) {
             }
         }
         Pat::Or(alts) => {
-            for alt in alts {
-                pattern_ids(alt, out);
+            if let Some(first) = alts.first() {
+                pattern_ids(first, out);
             }
         }
         Pat::Wild | Pat::Bool(_) | Pat::Int(_) | Pat::Char(_) | Pat::Str(_) | Pat::Range(..) => {}

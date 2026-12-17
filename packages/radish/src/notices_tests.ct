@@ -1,0 +1,258 @@
+priv use graphics.Rgba
+
+priv use app.App
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use notices.{Notice, NoticeEvent, NoticeLevel, NoticeQueue}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use render_style.Theme
+priv use retained.Tree
+priv use tree.{Align, Element, button, column, stack}
+priv use widgets.dialog
+
+test "notice expiry pauses for hover or focus, and replacement invalidates the old ID" {
+    let mut queue = NoticeQueue<i32>.new(2)
+    let id = queue.enqueue(100, Notice<i32>.new("Removed").expire_after(80).with_action("Undo", 3))
+    assert_eq(queue.next_deadline(), Option.Some(180))?
+    queue.protect(120, Option.Some(id), Option.None)
+    assert_eq(queue.next_deadline(), Option.None)?
+    assert_eq(queue.expire(1000), 0)?
+    queue.protect(1000, Option.None, Option.Some(id))
+    assert_eq(queue.next_deadline(), Option.None)?
+    queue.protect(2000, Option.None, Option.None)
+    assert_eq(queue.next_deadline(), Option.Some(2060))?
+    assert_eq(queue.expire(2059), 0)?
+    let new_id = queue.replace(id, 2059, Notice<i32>.new("Updated").with_action("Undo", 7)).unwrap()
+    assert(id != new_id)?
+    assert_eq(queue.expire(2060), 0)?
+    assert_eq(queue.activate(id), Option.None)?
+    assert_eq(queue.activate(new_id), Option.Some(7))?
+    assert_eq(queue.activate(new_id), Option.None)?
+    assert(queue.is_empty())?
+}
+
+test "notice queue bounds rapid additions and never expires a sticky error" {
+    let mut queue = NoticeQueue<i32>.new(2)
+    let old = queue.enqueue(0, Notice<i32>.new("Old").with_action("Undo", 1))
+    let fault = queue.enqueue(0, Notice<i32>.new("Disk unavailable", NoticeLevel.Error))
+    let current = queue.enqueue(10, Notice<i32>.new("Saved").expire_after(10))
+    assert_eq(queue.len(), 2)?
+    assert_eq(queue.activate(old), Option.None)?
+    assert_eq(queue.expire(19), 0)?
+    assert_eq(queue.expire(20), 1)?
+    assert(!queue.dismiss(current))?
+    assert_eq(queue.expire(4000), 0)?
+    assert(queue.dismiss(fault))?
+    assert(queue.is_empty())?
+}
+
+priv enum Message : Clone {
+    Show,
+    Work,
+    Notice(NoticeEvent),
+}
+
+priv struct Model {
+    notices: NoticeQueue<usize>,
+    removed: usize,
+}
+
+Model : App<Message> {
+    fn view(&self): Element<Message> {
+        column([
+            button("Other work").on_press(Message.Work).key("work"),
+            self.notices.view(Theme.light(), |event| Message.Notice(event)).key("board-notices"),
+        ]).spacing(12.0)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Show => {
+                self.removed += 1
+                let _ = self.notices.enqueue(
+                    0,
+                    Notice<usize>.new("Item removed").with_action("Undo", 1).expire_after(120),
+                )
+            }
+            Message.Work => (),
+            Message.Notice(NoticeEvent.Activate(id)) => {
+                if let Option.Some(n) = self.notices.activate(id) {
+                    self.removed -= n
+                }
+            }
+            Message.Notice(NoticeEvent.Dismiss(id)) => {
+                let _ = self.notices.dismiss(id)
+            }
+        }
+    }
+}
+
+test "the rendered notice is live, leaves focus alone, and Undo only acts once" {
+    let model = Model { notices: NoticeQueue<usize>.new(), removed: 0 }
+    let mut driver = Driver<Model, Message>.new(model, 450.0, 170.0)
+    assert(driver.focus("work"))?
+    let focus = driver.program.tree.focus_id
+    let previous = driver.semantics()
+    driver.program.send(Message.Show)
+    let _ = driver.program.frame()
+    assert_eq(driver.program.tree.focus_id, focus)?
+    let newer = driver.semantics()
+    assert_eq(newer.announcements(&previous), ["Item removed".to_string()].to_list())?
+    driver.program.send(Message.Work)
+    let _ = driver.program.frame()
+    assert(driver.semantics().announcements(&newer).is_empty())?
+    let label = driver.find_role(Role.Label, "Item removed").unwrap()
+    assert(driver.semantics().get(label).unwrap().live)?
+    assert(driver.screenshot().is_some())?
+    assert(driver.click("action"))?
+    assert_eq(driver.program.model.removed, 0)?
+    driver.program.send(Message.Notice(NoticeEvent.Activate(1)))
+    let _ = driver.program.frame()
+    assert_eq(driver.program.model.removed, 0)?
+    assert(driver.program.model.notices.is_empty())?
+}
+
+test "focus in an actual notice view pauses its deadline until focus moves away" {
+    let model = Model { notices: NoticeQueue<usize>.new(), removed: 0 }
+    let mut driver = Driver<Model, Message>.new(model, 450.0, 170.0)
+    driver.program.send(Message.Show)
+    let _ = driver.program.frame()
+    driver.advance(40)
+    assert(driver.focus("action"))?
+    driver.program.model.notices.protect_view(&driver.program.tree, "board-notices")
+    assert_eq(driver.program.model.notices.next_deadline(), Option.None)?
+    driver.advance(1000)
+    assert_eq(driver.program.model.notices.expire(1040), 0)?
+    assert(driver.focus("work"))?
+    driver.program.model.notices.protect_view(&driver.program.tree, "board-notices")
+    assert_eq(driver.program.model.notices.next_deadline(), Option.Some(1120))?
+    assert_eq(driver.program.model.notices.expire(1119), 0)?
+    assert_eq(driver.program.model.notices.expire(1120), 1)?
+}
+
+test "narrow notice wraps full-size actions, clips long text and keeps keyboard and live identity" {
+    let model = Model { notices: NoticeQueue<usize>.new(), removed: 1 }
+    let mut driver = Driver<Model, Message>.new(model, 126.0, 200.0)
+    assert(driver.focus("work"))?
+    let focus = driver.program.tree.focus_id
+    let previous = driver.semantics()
+    let title = "A very long message ".repeat(40)
+    let notice = Notice<usize>.new(title.as_str()).with_action("Undo", 1).expire_after(500)
+    let id = driver.program.model.notices.enqueue(0, notice)
+    driver.program.send(Message.Work)
+    let _ = driver.program.frame()
+    assert_eq(driver.program.tree.focus_id, focus)?
+    let narrow = driver.semantics()
+    assert_eq(narrow.announcements(&previous), [title.clone()].to_list())?
+    let label = driver.find_role(Role.Label, title.as_str()).unwrap()
+    let undo = driver.find_role(Role.Button, "Undo").unwrap()
+    let dismiss = driver.find_role(Role.Button, "Dismiss").unwrap()
+    let text_box = narrow.get(label).unwrap().clip
+    let restore = narrow.get(undo).unwrap().clip
+    let close = narrow.get(dismiss).unwrap().clip
+    assert_eq(text_box.width, 104.0)?
+    assert_eq(restore.width, 64.0)?
+    assert_eq(close.width, 94.0)?
+    assert_eq(restore.height, 32.0)?
+    assert_eq(close.height, 32.0)?
+    assert(restore.y >= text_box.y + text_box.height)?
+    assert(close.y >= restore.y + restore.height)?
+    // Reference strips in the default embedded-font frame. The text may
+    // reach x=115 but never bleed into the right inset. Both actions must
+    // still paint the full left interior of their own rows.
+    let image = driver.screenshot().unwrap()
+    for y in 55..75 {
+        for x in 116..122 {
+            assert_eq(image.get_pixel(x as u32, y as u32).unwrap(), Rgba.white())?
+        }
+    }
+    for top in [93, 133] {
+        for y in top..(top + 12) {
+            for x in 16..21 {
+                assert_eq(image.get_pixel(x as u32, y as u32).unwrap(), Rgba.rgb(36, 84, 202))?
+            }
+        }
+    }
+    let _ = driver.press(Key.Tab, Modifiers.none())
+    assert_eq(driver.program.tree.focus_id, undo)?
+    driver.program.model.notices.protect_view(&driver.program.tree, "board-notices")
+    assert(driver.program.model.notices.next_deadline().is_none())?
+    driver.resize(228.0, 200.0, 1.0)
+    let wider = driver.semantics()
+    assert_eq(wider.focus, undo)?
+    assert_eq(wider.get(undo).unwrap().clip.y, wider.get(dismiss).unwrap().clip.y)?
+    assert(wider.announcements(&narrow).is_empty())?
+    driver.resize(126.0, 200.0, 1.0)
+    let _ = driver.press(Key.Tab, Modifiers.none())
+    assert_eq(driver.program.tree.focus_id, dismiss)?
+    assert(driver.point(dismiss).is_some())?
+    assert(driver.click_id(undo))?
+    assert_eq(driver.program.model.removed, 0)?
+    assert(driver.program.model.notices.activate(id).is_none())?
+}
+
+test "narrow notice stays below the active modal and disabled actions cannot be invoked" {
+    let mut queue = NoticeQueue<i32>.new()
+    let id = queue.enqueue(0, Notice<i32>.new("Long ".repeat(80).as_str()).with_action("Undo", 7))
+    let mut tree = Tree<NoticeEvent>.new(126.0, 180.0)
+    let front = dialog("Review", button("OK").on_press(NoticeEvent.Dismiss(0)), NoticeEvent.Dismiss(0))
+    tree.rebuild(stack([queue.view(Theme.light(), |event| event), front]))
+    let undo = tree.nodes[tree.find_key("action").unwrap()].id
+    assert(!tree.focus(undo))?
+    assert(tree.activate(undo).is_none())?
+    assert(accessibility(&tree).get(undo).is_none())?
+    tree.rebuild(stack([queue.view(Theme.light(), |event| event).disabled()]))
+    assert_eq(tree.nodes[tree.find_key("action").unwrap()].id, undo)?
+    assert(!tree.focus(undo))?
+    assert(access_action(&mut tree, undo, AccessAction.Activate).is_none())?
+    tree.rebuild(stack([queue.view(Theme.light(), |event| event)]))
+    assert(tree.focus(undo))?
+    let event = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none()))
+    assert_eq(event, Option.Some(NoticeEvent.Activate(id)))?
+    assert_eq(queue.activate(id), Option.Some(7))?
+    assert(queue.activate(id).is_none())?
+}
+
+priv fn notice_overlay(queue: &NoticeQueue<i32>, disabled: bool = false): Element<NoticeEvent> {
+    let work = button("Work").on_press(NoticeEvent.Dismiss(99)).key("work")
+    let host = queue.view<NoticeEvent>(Theme.light(), |event| event).key("host").disabled(disabled)
+    stack([work, host]).align_children(Align.Stretch)
+}
+
+test "empty stretched notice host leaves application clicks and focus alone" {
+    let queue = NoticeQueue<i32>.new()
+    let mut tree = Tree<NoticeEvent>.new(420.0, 240.0)
+    tree.rebuild(notice_overlay(&queue))
+    let _ = tree.dispatch(Input.Down(210.0, 170.0))
+    assert_eq(tree.dispatch(Input.Up(210.0, 170.0)), Option.Some(NoticeEvent.Dismiss(99)))?
+    assert_eq(tree.focus_id, tree.nodes[tree.find_key("work").unwrap()].id)?
+}
+
+test "gaps between notices pass through but visible and disabled cards still block the app" {
+    let mut queue = NoticeQueue<i32>.new()
+    let first = queue.enqueue(0, Notice<i32>.new("A"))
+    let _ = queue.enqueue(0, Notice<i32>.new("B"))
+    let mut tree = Tree<NoticeEvent>.new(420.0, 240.0)
+    tree.rebuild(notice_overlay(&queue))
+    let card = tree.find_key("notice-1").unwrap()
+    let a = tree.nodes[card].clip
+    let b = tree.nodes[tree.find_key("notice-2").unwrap()].clip
+    let bottom = a.y + a.height
+    assert(b.y > bottom)?
+    let gap = (bottom + b.y) * 0.5
+    assert_eq(tree.hit_test(18.0, gap), tree.find_key("work"))?
+    assert_eq(tree.hit_test(4.0, 4.0), Option.Some(card))?
+    let button_index = tree.find_key("dismiss").unwrap()
+    let id = tree.nodes[button_index].id
+    let close = tree.nodes[button_index].clip
+    assert(accessibility(&tree).get(id).unwrap().can_activate)?
+    let x = close.x + 4.0
+    let y = close.y + 4.0
+    let _ = tree.dispatch(Input.Down(x, y))
+    assert_eq(tree.dispatch(Input.Up(x, y)), Option.Some(NoticeEvent.Dismiss(first)))?
+    tree.rebuild(notice_overlay(&queue, true))
+    assert(!accessibility(&tree).get(id).unwrap().can_activate)?
+    assert(tree.hit_test(4.0, 4.0).is_none())?
+    assert(tree.hit_test(x, y).is_none())?
+    assert_eq(tree.hit_test(18.0, gap), tree.find_key("work"))?
+}

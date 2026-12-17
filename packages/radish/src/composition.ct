@@ -1,0 +1,129 @@
+//! Compose owned child views without adding indirection to ordinary elements.
+
+priv use events.Input
+priv use tree.Element
+
+Element<M> {
+    /// Lift an owned child view into a parent message type, preserving local keys,
+    /// layout and retained state. Give each sibling instance a different root key.
+    /// Use a pure constructor: stored messages are converted as values, whereas
+    /// input, custom event and deferred builders run only at their normal points.
+    ///
+    /// ```
+    /// # use radish.button
+    /// let child = button("Add").on_press(1).key("add")
+    /// let parent = child.map<String>(|n| "Add {n}")
+    /// assert_eq(parent.key_name.as_str(), "add")
+    /// assert_eq(parent.message.unwrap().as_str(), "Add 1")
+    /// ```
+    fn map<N>(self, lift: Fn(M): N): Element<N> {
+        let route = Shared.new(lift)
+        map_item(self, &route)
+    }
+}
+
+priv fn map_optional<M, N>(message: Option<M>, route: &Shared<Fn(M): N>): Option<N> {
+    if let Option.Some(value) = message {
+        let lift = route.get()
+        return Option.Some(lift(value))
+    }
+    Option.None
+}
+
+priv fn map_handler<A, M, N>(handler: Option<Fn(A): M>, route: &Shared<Fn(M): N>): Option<Fn(A): N> {
+    if let Option.Some(callback) = handler {
+        let owner = (*route).clone()
+        return Option.Some(|input: A| {
+            let lift = owner.get()
+            lift(callback(input))
+        })
+    }
+    Option.None
+}
+
+priv fn map_event<M, N>(handler: Option<Fn(Input): Option<M>>, route: &Shared<Fn(M): N>): Option<Fn(Input): Option<N>> {
+    if let Option.Some(callback) = handler {
+        let owner = (*route).clone()
+        return Option.Some(|input: Input| map_optional(callback(input), &owner))
+    }
+    Option.None
+}
+
+priv fn map_deferred<M, N>(builder: Option<FnOnce(): List<Element<M>>>, route: &Shared<Fn(M): N>): Option<
+    FnOnce(): List<Element<N>>,
+> {
+    if let Option.Some(build) = builder {
+        let owner = (*route).clone()
+        let deferred: FnOnce(): List<Element<N>> = || map_list(build(), &owner)
+        return Option.Some(deferred)
+    }
+    Option.None
+}
+
+priv fn map_list<M, N>(items: List<Element<M>>, route: &Shared<Fn(M): N>): List<Element<N>> {
+    let mut result = List<Element<N>>.with_capacity(items.len())
+    for child in items.into_iter() {
+        result.push(map_item(child, route))
+    }
+    result
+}
+
+// Keep this exhaustive: adding a new message producer to Element should fail
+// to compile until it is routed here. Non-message fields move straight across.
+priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
+    Element<N> {
+        kind: item.kind,
+        label: item.label,
+        key_name: item.key_name,
+        accessible_name: item.accessible_name,
+        hint: item.hint,
+        field_error: item.field_error,
+        placeholder: item.placeholder,
+        secret: item.secret,
+        validator: item.validator,
+        enabled: item.enabled,
+        focusable: item.focusable,
+        checked: item.checked,
+        selectable: item.selectable,
+        live: item.live,
+        ellipsis: item.ellipsis,
+        value: item.value,
+        style: item.style,
+        motion: item.motion,
+        fit_mode: item.fit_mode,
+        spans: item.spans,
+        border_width: item.border_width,
+        border_color: item.border_color,
+        split_vertical: item.split_vertical,
+        popover: item.popover,
+        dismiss_message: map_optional(item.dismiss_message, route),
+        children: map_list(item.children, route),
+        message: map_optional(item.message, route),
+        limits: item.limits,
+        preferred_width: item.preferred_width,
+        preferred_height: item.preferred_height,
+        flex_grow: item.flex_grow,
+        flex_shrink: item.flex_shrink,
+        align_items: item.align_items,
+        justify_items: item.justify_items,
+        inset: item.inset,
+        gap: item.gap,
+        tracks: item.tracks,
+        position: item.position,
+        revision: item.revision,
+        deferred: map_deferred(item.deferred, route),
+        rtl: item.rtl,
+        stop: item.stop,
+        skip_self_hit: item.skip_self_hit,
+        drawing: item.drawing,
+        paint_handler: item.paint_handler,
+        paint_token: item.paint_token,
+        event_handler: map_event(item.event_handler, route),
+        value_handler: map_handler(item.value_handler, route),
+        input_handler: map_handler(item.input_handler, route),
+        accelerator: item.accelerator,
+        focus_scope: item.focus_scope,
+        focus_on_mount: item.focus_on_mount,
+        semantic_hint: item.semantic_hint,
+    }
+}

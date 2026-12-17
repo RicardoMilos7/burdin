@@ -442,8 +442,8 @@ impl<'a> Analyzer<'a> {
                 self.bind_pattern(inner, origin, allow_temp, span);
             }
             Pat::Or(alts) => {
-                if let Some(first) = alts.first() {
-                    self.bind_pattern(first, origin, allow_temp, span);
+                for alt in alts {
+                    self.bind_pattern(alt, origin, allow_temp, span);
                 }
             }
             Pat::Product(subs) | Pat::Variant(_, subs) => {

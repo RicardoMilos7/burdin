@@ -1,0 +1,12 @@
+// The normal entry point and its closures keep build assertions, even when returning Result (#1585).
+fn main(): Result<()> {
+    assert(true)
+    let check = assert
+    check(true)
+    let verify = ||: Result<()> {
+        assert_matches(Option.Some(1), Option.Some(n) if n > 0)
+        Result.Ok(())
+    }
+    verify()?
+    Result.Ok(())
+}

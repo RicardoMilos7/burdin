@@ -1,0 +1,351 @@
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+
+test "close guard never starts a second save or accepts an old retry" {
+    let mut guard = CloseGuard.new(true)
+    let _ = guard.update(CloseEvent.request(8, 1))
+    let ticket = guard.ticket().unwrap()
+    assert_eq(ticket.key, 8)?
+    let _ = guard.update(CloseEvent.request(8, 2))
+    assert_eq(guard.ticket().unwrap(), ticket)?
+    assert_eq(guard.update(CloseEvent.Save(ticket)), Option.Some(ticket))?
+    assert(guard.update(CloseEvent.Save(ticket)).is_none())?
+    let _ = guard.update(CloseEvent.request(8, 3))
+    let _ = guard.update(CloseEvent.Discard(ticket))
+    assert_eq(guard.phase(), ClosePhase.Saving)?
+    let _ = guard.update(CloseEvent.Failed(ticket))
+    assert_eq(guard.phase(), ClosePhase.Failed)?
+    assert(guard.dirty())?
+    let retry = guard.ticket().unwrap()
+    assert(retry != ticket)?
+    assert(guard.update(CloseEvent.Save(ticket)).is_none())?
+    assert_eq(guard.update(CloseEvent.Save(retry)), Option.Some(retry))?
+    let _ = guard.update(CloseEvent.Saved(ticket))
+    assert_eq(guard.phase(), ClosePhase.Saving)?
+    let _ = guard.update(CloseEvent.Saved(retry))
+    assert_eq(guard.phase(), ClosePhase.Accepted)?
+    assert(!guard.dirty())?
+    assert(guard.ticket().is_none())?
+}
+
+test "close guard separates windows and cancelled generations" {
+    let mut a = CloseGuard.new(true)
+    let mut b = CloseGuard.new(true)
+    let _ = a.update(CloseEvent.request(1, 1))
+    let _ = b.update(CloseEvent.request(2, 1))
+    let first = a.ticket().unwrap()
+    let other = b.ticket().unwrap()
+    assert_eq(a.update(CloseEvent.Save(first)), Option.Some(first))?
+    let _ = a.update(CloseEvent.Saved(other))
+    let _ = a.update(CloseEvent.Destroyed(2))
+    assert_eq(a.phase(), ClosePhase.Saving)?
+    let _ = a.update(CloseEvent.Cancel(first))
+    let _ = a.update(CloseEvent.request(1, 1))
+    assert_eq(a.phase(), ClosePhase.Idle)?
+    let _ = a.update(CloseEvent.request(1, 2))
+    let _ = a.update(CloseEvent.Saved(first))
+    let _ = a.update(CloseEvent.Discard(first))
+    assert_eq(a.phase(), ClosePhase.Prompt)?
+    assert(a.dirty())?
+    let _ = b.update(CloseEvent.Discard(other))
+    assert_eq(b.phase(), ClosePhase.Accepted)?
+    let second = a.ticket().unwrap()
+    let _ = a.update(CloseEvent.Cancel(second))
+    assert_eq(a.phase(), ClosePhase.Idle)?
+}
+
+test "close guard preserves edits after snapshot and treats destruction as terminal" {
+    let mut guard = CloseGuard.new()
+    let _ = guard.update(CloseEvent.request(1, 1))
+    assert_eq(guard.phase(), ClosePhase.Accepted)?
+    guard.set_dirty()
+    assert_eq(guard.phase(), ClosePhase.Idle)?
+    let _ = guard.update(CloseEvent.request(1, 2))
+    let before_edit = guard.ticket().unwrap()
+    guard.set_dirty()
+    let _ = guard.update(CloseEvent.Discard(before_edit))
+    assert_eq(guard.phase(), ClosePhase.Prompt)?
+    let ticket = guard.ticket().unwrap()
+    let _ = guard.update(CloseEvent.Save(ticket))
+    guard.set_dirty()
+    let _ = guard.update(CloseEvent.Saved(ticket))
+    assert_eq(guard.phase(), ClosePhase.Prompt)?
+    assert(guard.dirty())?
+    let retry = guard.ticket().unwrap()
+    let _ = guard.update(CloseEvent.Save(retry))
+    let _ = guard.update(CloseEvent.Destroyed(1))
+    let _ = guard.update(CloseEvent.Saved(retry))
+    let _ = guard.update(CloseEvent.request(1, 3))
+    assert_eq(guard.phase(), ClosePhase.Destroyed)?
+    assert(guard.dirty())?
+    assert(guard.ticket().is_none())?
+}
+
+priv use platform_windows.{WindowApp, WindowSet}
+priv use tree.{Element, text}
+
+priv struct Drafts {
+    guards: [CloseGuard; 3],
+    requests: usize,
+    saves: usize,
+    destroyed: usize,
+}
+
+Drafts : WindowApp<CloseEvent> {
+    fn view(&self, key: usize): Element<CloseEvent> {
+        text<CloseEvent>("Draft")
+    }
+
+    fn update(&mut self, key: usize, event: CloseEvent) {
+        if let CloseEvent.Requested(_) = event {
+            self.requests += 1
+        }
+        if let CloseEvent.Destroyed(_) = event {
+            self.destroyed += 1
+        }
+        if self.guards[key - 1].update(event).is_some() {
+            self.saves += 1
+        }
+    }
+}
+
+priv fn drafts(): WindowSet<Drafts, CloseEvent> {
+    let mut group = WindowSet<Drafts, CloseEvent>.new(Drafts {
+        guards: [CloseGuard.new(true); 3],
+        requests: 0,
+        saves: 0,
+        destroyed: 0,
+    })
+    group.on_close(|model, key| model.guards[key - 1], |event| event)
+    group
+}
+
+test "close guard isolates two mounted drafts and preserves failed work" {
+    let mut group = drafts()
+    assert(group.mount(1, 200, 80))?
+    assert(group.mount(2, 200, 80))?
+    group.request_quit()
+    group.request_quit()
+    assert(group.request_close(2))?
+    assert_eq(group.model.requests, 2)?
+    let first = group.model.guards[0].ticket().unwrap()
+    let second = group.model.guards[1].ticket().unwrap()
+    group.send(1, CloseEvent.Cancel(first))
+    group.send(2, CloseEvent.Save(second))
+    group.send(2, CloseEvent.Save(second))
+    assert(group.request_close(2))?
+    assert_eq(group.model.saves, 1)?
+    assert_eq(group.model.requests, 2)?
+    group.send(2, CloseEvent.Failed(second))
+    group.frame().unwrap()
+    assert(group.tree(1).is_some())?
+    assert(group.tree(2).is_some())?
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Idle)?
+    assert_eq(group.model.guards[1].phase(), ClosePhase.Failed)?
+    let retry = group.model.guards[1].ticket().unwrap()
+    group.send(2, CloseEvent.Save(retry))
+    group.send(2, CloseEvent.Saved(second))
+    group.frame().unwrap()
+    assert(group.tree(2).is_some())?
+    group.send(2, CloseEvent.Saved(retry))
+    group.frame().unwrap()
+    assert(group.tree(2).is_none())?
+    assert(group.tree(1).is_some())?
+    assert_eq(group.model.destroyed, 1)?
+    assert(group.request_close(1))?
+    let again = group.model.guards[0].ticket().unwrap()
+    group.send(1, CloseEvent.Discard(again))
+    group.frame().unwrap()
+    assert(group.tree(1).is_none())?
+    assert_eq(group.model.destroyed, 2)?
+}
+
+test "close guard ignores a stale completion after forced release and key reuse" {
+    let mut group = drafts()
+    assert(group.mount(1, 200, 80))?
+    assert(group.request_close(1))?
+    let old = group.model.guards[0].ticket().unwrap()
+    group.send(1, CloseEvent.Save(old))
+    assert(group.close(1))?
+    group.send(1, CloseEvent.Saved(old))
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Destroyed)?
+    assert(group.tree(1).is_none())?
+    group.model.guards[0] = CloseGuard.new(true)
+    assert(group.mount(1, 160, 60))?
+    assert(group.request_close(1))?
+    let new = group.model.guards[0].ticket().unwrap()
+    assert(old != new)?
+    group.send(1, CloseEvent.Save(new))
+    group.send(1, CloseEvent.Saved(old))
+    group.frame().unwrap()
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Saving)?
+    assert(group.tree(1).is_some())?
+}
+
+test "close guard resolves modal chains leaf first and cancels the pending ancestor quit" {
+    let mut group = drafts()
+    assert(group.mount(1, 200, 80))?
+    assert(group.mount(2, 160, 60, 1))?
+    assert(group.mount(3, 100, 50, 2))?
+    assert(!group.request_close(1))?
+    group.request_quit()
+    assert_eq(group.model.requests, 1)?
+    let leaf = group.model.guards[2].ticket().unwrap()
+    group.send(3, CloseEvent.Cancel(leaf))
+    group.frame().unwrap()
+    assert(group.close(3))?
+    group.frame().unwrap()
+    assert_eq(group.model.requests, 1)?
+    assert(group.tree(1).is_some())?
+    assert(group.tree(2).is_some())?
+    group.request_quit()
+    let child = group.model.guards[1].ticket().unwrap()
+    group.send(2, CloseEvent.Discard(child))
+    group.frame().unwrap()
+    assert(group.tree(2).is_none())?
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Prompt)?
+    assert_eq(group.model.requests, 3)?
+    group.model.guards[0].set_dirty(false)
+    group.invalidate()
+    group.frame().unwrap()
+    assert(group.tree(1).is_none())?
+}
+
+priv use app.{App, Effect, Program}
+priv use platform_events.{DesktopAction, DesktopSignal}
+priv use render_run.{Presentation, RenderMode, Runner}
+
+priv struct HostDraft {
+    guard: CloseGuard,
+    requests: usize,
+    writes: usize,
+    destroyed: usize,
+}
+
+HostDraft : App<CloseEvent> {
+    fn view(&self): Element<CloseEvent> {
+        text<CloseEvent>("Draft")
+    }
+
+    fn update_effect(&mut self, event: CloseEvent): Effect<CloseEvent> {
+        if let CloseEvent.Requested(_) = event {
+            self.requests += 1
+        }
+        if let CloseEvent.Destroyed(_) = event {
+            self.destroyed += 1
+        }
+        if let Option.Some(ticket) = self.guard.update(event) {
+            self.writes += 1
+            // A zero-delay reply still crosses a real event-pump turn.
+            if self.writes == 1 {
+                return Effect<CloseEvent>.after(0, CloseEvent.Failed(ticket))
+            }
+            return Effect<CloseEvent>.after(0, CloseEvent.Saved(ticket))
+        }
+        Effect<CloseEvent>.none()
+    }
+}
+
+priv fn guarded_runner(dirty: bool): Runner<HostDraft, CloseEvent> {
+    let model = HostDraft { guard: CloseGuard.new(dirty), requests: 0, writes: 0, destroyed: 0 }
+    let program = Program<HostDraft, CloseEvent>.new(model, 180.0, 100.0)
+    let mut runner = Runner<HostDraft, CloseEvent>.open(program, "Draft", RenderMode.Software).unwrap()
+    runner.on_close(|model| model.guard, |event| event)
+    runner
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "close guard Runner keeps a failed draft open and consumes exactly one save completion" {
+    let mut runner = guarded_runner(true)
+    assert(runner.step(0).unwrap())?
+    let id = runner.desktop().id()
+    runner.handle(DesktopAction.Close).unwrap()
+    runner.handle(DesktopAction.Quit).unwrap()
+    assert_eq(runner.program.model.requests, 1)?
+    let first = runner.program.model.guard.ticket().unwrap()
+    runner.program.send(CloseEvent.Save(first))
+    runner.program.send(CloseEvent.Save(first))
+    assert(runner.step(0).unwrap())?
+    assert_eq(runner.desktop().id(), id)?
+    assert_eq(runner.program.model.writes, 1)?
+    assert_eq(runner.program.model.guard.phase(), ClosePhase.Failed)?
+    assert(runner.program.model.guard.dirty())?
+    let retry = runner.program.model.guard.ticket().unwrap()
+    runner.program.send(CloseEvent.Save(retry))
+    runner.program.send(CloseEvent.Saved(first))
+    assert_eq(runner.program.model.guard.phase(), ClosePhase.Saving)?
+    let frames = runner.stats.frames
+    assert(!runner.step(0).unwrap())?
+    assert_eq(runner.stats.frames, frames)?
+    assert_eq(runner.program.model.writes, 2)?
+    assert_eq(runner.program.model.destroyed, 1)?
+    assert_eq(runner.desktop().id().raw, 0)?
+    runner.handle_signal(DesktopSignal.Destroyed).unwrap()
+    runner.handle(DesktopAction.Resize).unwrap()
+    assert_eq(runner.program.model.destroyed, 1)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "close guard Runner clean close and forced destruction never wait for a save" {
+    let mut clean = guarded_runner(false)
+    clean.request_close()
+    assert(!clean.step(0).unwrap())?
+    assert_eq(clean.program.model.requests, 1)?
+    assert_eq(clean.program.model.destroyed, 1)?
+    let mut dirty = guarded_runner(true)
+    dirty.request_close()
+    let old = dirty.program.model.guard.ticket().unwrap()
+    dirty.program.send(CloseEvent.Save(old))
+    dirty.handle_signal(DesktopSignal.Destroyed).unwrap()
+    assert(!dirty.step(0).unwrap())?
+    assert_eq(dirty.program.model.destroyed, 1)?
+    assert_eq(dirty.program.model.guard.phase(), ClosePhase.Destroyed)?
+    assert(dirty.program.model.guard.dirty())?
+    assert_eq(dirty.stats.frames, 0)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "close guard native window IDs route requests and forced teardown independently" {
+    let mut group = drafts()
+    group.open(1, "First", 160, 80, 0, RenderMode.Software).unwrap()
+    group.open(2, "Second", 180, 100, 0, RenderMode.Software).unwrap()
+    let first = group.desktop(1).unwrap().id()
+    let second = group.desktop(2).unwrap().id()
+    group.handle_signal(first, DesktopSignal.Action(DesktopAction.Close)).unwrap()
+    group.handle_signal(second, DesktopSignal.Action(DesktopAction.Quit)).unwrap()
+    assert(group.step(0).unwrap())?
+    assert_eq(group.presentation(1), Option.Some(Presentation.Software))?
+    assert_eq(group.presentation(2), Option.Some(Presentation.Software))?
+    assert_eq(group.model.requests, 2)?
+    let one = group.model.guards[0].ticket().unwrap()
+    let two = group.model.guards[1].ticket().unwrap()
+    group.send(1, CloseEvent.Save(one))
+    group.send(2, CloseEvent.Cancel(two))
+    group.handle_signal(first, DesktopSignal.Destroyed).unwrap()
+    group.handle_signal(first, DesktopSignal.Destroyed).unwrap()
+    group.send(1, CloseEvent.Saved(one))
+    assert(group.step(0).unwrap())?
+    assert(group.desktop(1).is_none())?
+    assert_eq(group.desktop(2).unwrap().id(), second)?
+    assert_eq(group.model.destroyed, 1)?
+    assert_eq(group.model.guards[1].phase(), ClosePhase.Idle)?
+    assert(group.close(2))?
+    assert(!group.step(0).unwrap())?
+}

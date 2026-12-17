@@ -1,0 +1,349 @@
+priv use app.{App, Program}
+priv use events.{Input, Key, Modifiers}
+priv use render_list.DisplayList
+priv use render_style.Theme
+priv use render_text.TextAtlas
+priv use retained.Tree
+priv use tree.{Align, Element, Kind, Limits, Rect, Semantic, button, column, image, row, stack, text}
+priv use widget_paint.{paint_details, paint_overlay}
+priv use widgets.{Fit, Span, choice, context_menu, dialog, radio_group, rich_text, split, tab, tabs}
+
+test "split dividers respect minimums, send normalized drag messages and work vertically" {
+    let mut scene = Tree<i32>.new(208.0, 108.0)
+    let limits = Limits.new(60.0, 10.0, 180.0, 1000.0)
+    let left = text<i32>("first").constrain(limits)
+    let right = text<i32>("second")
+    scene.rebuild(split("Pane width", 0.1, left, right).on_change(|x| (x * 100.0) as i32))
+    assert_eq(scene.nodes[1].bounds.width, 60.0)?
+    assert_eq(scene.nodes[0].divider().x, 60.0)?
+    assert_eq(scene.nodes[2].bounds.x, 68.0)?
+    let _ = scene.dispatch(Input.Down(64.0, 2.0))
+    assert_eq(scene.dispatch(Input.Move(154.0, 3.0)), Option.Some(75))?
+    let _ = scene.dispatch(Input.Up(154.0, 2.0))
+    scene.rebuild(
+        split("Pane height", 0.4, text<i32>("a"), text<i32>("b")).vertical().on_change(|x| (100.0 * x) as i32),
+    )
+    assert_eq(scene.nodes[0].divider().y, 40.0)?
+    assert_eq(scene.nodes[2].bounds.y, 48.0)?
+    let _ = scene.dispatch(Input.Down(5.0, 44.0))
+    assert_eq(scene.dispatch(Input.Move(5.0, 74.0)), Option.Some(70))?
+}
+
+test "tab strip mounts only the selected page and arrows navigate headers" {
+    let mut scene = Tree<i32>.new(340.0, 180.0)
+    scene.rebuild(tabs(1, [
+            tab("One", 1, text<i32>("first")),
+            tab("Two", 2, text<i32>("second")),
+        ]))
+    assert_eq(scene.nodes.len(), 5)?
+    assert_eq(scene.nodes[1].element.kind, Kind.Tabs)?
+    assert_eq(scene.nodes[4].element.label.as_str(), "second")?
+    assert(scene.nodes[3].element.checked)?
+    assert(scene.nodes[3].bounds.x > scene.nodes[2].bounds.x)?
+    assert(scene.next_focus(false))?
+    let bare = Modifiers.none()
+    let _ = scene.dispatch(Input.KeyDown(Key.Right, bare))
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Space, bare)), Option.Some(2))?
+    scene.rebuild(radio_group("Size", 1, [choice("Small", 1), choice("Big", 2)]))
+    assert(!scene.nodes[1].element.checked)?
+    assert(scene.nodes[2].element.checked)?
+}
+
+priv fn opener(): Element<i32> {
+    button("Open").on_press(1).key("open").autofocus().on_event(|event| match event {
+            Input.ContextMenu(_, _) => Option.Some(2),
+            _ => Option.None,
+        })
+}
+
+test "context click opens a clamped, keyboard scoped menu and focus returns after dismissal" {
+    let mut scene = Tree<i32>.new(220.0, 144.0)
+    scene.rebuild(stack([opener()]))
+    let open = scene.focus_id
+    assert_eq(open, scene.nodes[1].id)?
+    assert_eq(scene.dispatch(Input.ContextMenu(2.0, 2.0)), Option.Some(2))?
+    scene.rebuild(stack([
+            opener(),
+            context_menu(218.0, 140.0, [button("Select").on_press(3), button("Cancel").on_press(4)], 5),
+        ]))
+    assert_eq(scene.modal_index, 2)?
+    assert_eq(scene.focus_id, scene.nodes[3].id)?
+    assert(!scene.focus(open))?
+    let bounds = scene.nodes[2].bounds
+    assert_eq(bounds.x + bounds.width, 220.0)?
+    assert_eq(bounds.y + bounds.height, 144.0)?
+    assert(scene.nodes[3].bounds.y < scene.nodes[4].bounds.y)?
+    assert_eq(scene.dispatch(Input.Down(1.0, 1.0)), Option.Some(5))?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())), Option.Some(5))?
+    scene.rebuild(stack([opener()]))
+    assert_eq(scene.focus_id, open)?
+    scene.rebuild(stack([opener(), dialog("Confirm", button("OK").on_press(6), 7)]).align_children(Align.Center))
+    assert_eq(scene.modal_index, 2)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(6))?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())), Option.Some(7))?
+}
+
+test "steady autofocus does not steal focus on later renders" {
+    let mut scene = Tree<i32>.new(180.0, 120.0)
+    scene.rebuild(column([opener(), button("Other").on_press(2)]))
+    assert(scene.next_focus(false))?
+    let other = scene.nodes[2].id
+    assert_eq(scene.focus_id, other)?
+    scene.rebuild(column([opener(), button("Other").on_press(2)]))
+    assert_eq(scene.focus_id, other)?
+}
+
+test "image aspect modes and decorated rich text record bounded display commands" {
+    let bounds = Rect.new(10.0, 5.0, 100.0, 100.0)
+    let fit = image<i32>("sample", 100.0, 100.0).fit(Fit.Contain)
+    let contain = fit.fit_mode.rect(bounds, 200.0, 100.0)
+    assert_eq(contain.y, 30.0)?
+    assert_eq(contain.height, 50.0)?
+    assert_eq(Fit.Cover.rect(bounds, 200.0, 100.0).x, -40.0)?
+    assert_eq(Fit.Native.rect(bounds, 40.0, 70.0).x, 40.0)?
+    let mut scene = Tree<i32>.new(180.0, 50.0)
+    let label = rich_text<i32, 2>(
+        [Span.new("Hello ").color(0xff0000ff), Span.new("world").underlined().highlight(0xffff00ff)],
+    )
+        .border(1.0, 0x000000ff)
+        .padding(2.0)
+        .background(0xffffffff)
+    scene.rebuild(label)
+    assert_eq(scene.nodes[0].element.label.as_str(), "Hello world")?
+    assert_eq(scene.nodes[0].element.inset, 3.0)?
+    let mut frame = DisplayList.new(180, 50, 0)
+    let mut atlas = TextAtlas.new()
+    paint_details(&mut frame, &mut atlas, &Theme.light(), &scene.nodes[0])
+    atlas.finish(&mut frame)
+    assert(frame.len() >= 10)?
+}
+
+priv struct TipModel {}
+
+TipModel : App<i32> {
+    fn view(&self): Element<i32> {
+        column([button("Save").on_press(1).tooltip("Save this file")])
+    }
+    fn update(&mut self, message: i32) {}
+}
+
+test "tooltip delay wakes exactly once, paints outside the control and clears on leave" {
+    let mut app = Program<TipModel, i32>.new(TipModel {}, 200.0, 100.0)
+    let _ = app.frame()
+    let _ = app.dispatch(Input.Move(2.0, 2.0))
+    let _ = app.frame()
+    assert_eq(app.next_delay_ms(1000), 500)?
+    app.advance(499)
+    assert(!app.frame())?
+    app.advance(1)
+    assert(app.frame())?
+    assert_eq(app.tree.tooltip_target(), Option.Some(1))?
+    let mut frame = DisplayList.new(200, 100, 0)
+    let mut atlas = TextAtlas.new()
+    paint_overlay(&mut frame, &mut atlas, &Theme.light(), &app.tree)
+    atlas.finish(&mut frame)
+    assert(frame.len() > 1)?
+    let mut dense = DisplayList.new(300, 150, 0)
+    dense.scale(1.5)
+    let theme = Theme.light()
+    paint_overlay(&mut dense, &mut atlas, &theme, &app.tree)
+    atlas.finish(&mut dense)
+    let (width, height) = atlas.metrics("Save this file", theme.caption * 1.5)
+    assert_eq(dense.commands[0].width, (width / 1.5 + 16.0).ceil() * 1.5)?
+    assert_eq(dense.commands[0].height, (height / 1.5 + 10.0).ceil() * 1.5)?
+    app.advance(50)
+    assert(!app.frame())?
+    let _ = app.dispatch(Input.Move(190.0, 90.0))
+    assert(app.tree.tooltip_target().is_none())?
+}
+
+test "an autofocus rising edge selects a mounted row but memo reuse stays passive" {
+    let mut scene = Tree<i32>.new(180.0, 120.0)
+    scene.rebuild(column([button("A").on_press(1).autofocus(), button("B").on_press(2)]))
+    let a = scene.nodes[1].id
+    let b = scene.nodes[2].id
+    assert_eq(scene.focus_id, a)?
+    scene.rebuild(column([button("A").on_press(1), button("B").on_press(2).autofocus().memo(1)]))
+    assert_eq(scene.focus_id, b)?
+    assert(scene.focus(a))?
+    scene.rebuild(column([button("A").on_press(1), button("B").on_press(2).autofocus().memo(1)]))
+    assert_eq(scene.focus_id, a)?
+}
+
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, Image, compare_images}
+
+priv use platform_access.accessibility
+priv use render_cpu.Software
+priv use render_gpu.GpuPainter
+priv use tooltip.TooltipLayout
+
+test "tooltip preserves grapheme clusters and recognizes soft, CRLF and Unicode line breaks" {
+    let mut atlas = TextAtlas.new()
+    let text = "one two\r\nlast\u{2028}line"
+    let layout = TooltipLayout.measure(&mut atlas, text, 16.0, 50.0, 300.0)
+    assert_eq(layout.count, 4)?
+    assert(layout.tail.is_empty())?
+    let expected = ["one", "two", "last", "line"]
+    for i in 0..layout.count {
+        let row = layout.lines[i]
+        assert_eq(text[row.start..row.end], expected[i])?
+    }
+    let cluster = "e\u{301}"
+    let joined = cluster.repeat(3)
+    let (width, _) = atlas.metrics(cluster, 16.0)
+    let narrow = TooltipLayout.measure(&mut atlas, joined.as_str(), 16.0, width, 300.0)
+    assert_eq(narrow.count, 3)?
+    for i in 0..narrow.count {
+        assert_eq(narrow.lines[i].start, i * cluster.len())?
+        assert_eq(narrow.lines[i].end, (i + 1) * cluster.len())?
+    }
+}
+
+test "tooltip bounds preview work and truncates only at a grapheme boundary" {
+    let mut atlas = TextAtlas.new()
+    let long = "a".repeat(1048576)
+    let layout = TooltipLayout.measure(&mut atlas, long.as_str(), 16.0, 64.0, 500.0)
+    assert_eq(layout.count, 6)?
+    assert(layout.lines[5].end <= 48)?
+    assert(layout.tail.as_str().ends_with("…"))?
+    assert(atlas.metrics(layout.tail.as_str(), 16.0).0 <= 64.0)?
+    let cluster = format("a{}", "\u{301}".repeat(4096))
+    let giant = TooltipLayout.measure(&mut atlas, cluster.as_str(), 16.0, 120.0, 100.0)
+    assert_eq(giant.count, 1)?
+    assert_eq(giant.tail.as_str(), "…")?
+    let (_, height) = atlas.metrics("one", 16.0)
+    let short = TooltipLayout.measure(&mut atlas, "one\ntwo", 16.0, 120.0, height)
+    assert_eq(short.count, 1)?
+    assert_eq(short.tail.as_str(), "one…")?
+    let tiny = TooltipLayout.measure(&mut atlas, "one\ntwo", 16.0, 1.0, 1.0)
+    assert_eq(tiny.count, 0)?
+}
+
+test "tooltip aligns RTL rows at the right edge and leaves the complete accessible description intact" {
+    let mut scene = Tree<i32>.new(132.0, 240.0)
+    scene.tooltip_delay = 0
+    let hint = "אב\nabcdefgh\nthird\nfourth\nfifth\nsixth\nseventh"
+    scene.rebuild(stack([button("A").on_press(1).width(32.0).height(20.0).tooltip(hint)]))
+    let _ = scene.dispatch(Input.Move(6.0, 6.0))
+    let mut atlas = TextAtlas.new()
+    let mut frame = DisplayList.new(132, 240, 0xffffffff)
+    paint_overlay(&mut frame, &mut atlas, &Theme.light(), &scene)
+    atlas.finish(&mut frame)
+    let panel = frame.commands[0]
+    assert_eq(panel.x, 0.0)?
+    assert_eq(panel.y, 25.0)?
+    assert(frame.commands[1].x > panel.width * 0.5)?
+    let snapshot = accessibility(&scene)
+    assert_eq(snapshot.get(scene.nodes[1].id).unwrap().description.as_str(), hint)?
+    scene.resize(8.0, 8.0)
+    let mut tiny = DisplayList.new(8, 8, 0xffffffff)
+    paint_overlay(&mut tiny, &mut atlas, &Theme.light(), &scene)
+    atlas.finish(&mut tiny)
+    assert_eq(tiny.len(), 0)?
+}
+
+priv fn hint_dialog(hint: str): Element<i32> {
+    let body = button("Close").on_press(1).key("close")
+    let modal = dialog("Details", body, 9).at(8.0, 8.0).tooltip(hint)
+    stack([modal]).tooltip("Background help")
+}
+
+test "tooltip inheritance stops at the active dialog but includes its own description" {
+    let mut scene = Tree<i32>.new(300.0, 160.0)
+    scene.tooltip_delay = 0
+    scene.rebuild(hint_dialog(""))
+    let close = scene.find_key("close").unwrap()
+    let box = scene.nodes[close].clip
+    let _ = scene.dispatch(Input.Move(box.x + 4.0, box.y + 4.0))
+    assert_eq(scene.hover_id, scene.nodes[close].id)?
+    assert(scene.tooltip_target().is_none())?
+    scene.rebuild(hint_dialog("Dialog help"))
+    assert_eq(scene.tooltip_target(), Option.Some(scene.modal_index))?
+}
+
+// A two-line reference made from the same font but explicit lines and fixed
+// right and bottom anchors. No tooltip placement or wrapping code is shared.
+priv fn tooltip_reference(): Image {
+    let theme = Theme.light()
+    let mut atlas = TextAtlas.new()
+    let size = theme.caption
+    let (w1, h1) = atlas.metrics("Open", size * 1.5)
+    let (w2, h2) = atlas.metrics("File", size * 1.5)
+    let width = (w1.max(w2) / 1.5 + 16.0).ceil()
+    let height = ((h1 + h2) / 1.5 + 10.0).ceil()
+    let x = 134.0 - width
+    let y = 93.0 - height
+    let top = y + (height - (h1 + h2) / 1.5) * 0.5
+    let mut frame = DisplayList.new(201, 180, 0xffffffff)
+    frame.scale(1.5)
+    frame.rect(x, y, width, height, theme.radius, theme.text)
+    let _ = atlas.line(&mut frame, "Open", x + 8.0, top, width - 16.0, h1 / 1.5, 0.0, size, theme.background)
+    let _ = atlas.line(&mut frame, "File", x + 8.0, top + h1 / 1.5, width - 16.0, h2 / 1.5, 0.0, size, theme.background)
+    atlas.finish(&mut frame)
+    let mut software = Software.new()
+    software.paint(frame)
+    software.image().unwrap()
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "tooltip matches a two-line reference at the bottom right at fractional DPI on CPU and GPU" {
+    let mut scene = Tree<i32>.new(134.0, 120.0)
+    scene.set_scale(1.5)
+    scene.tooltip_delay = 0
+    let trigger = button("A").on_press(1).tooltip("Open\r\nFile").width(24.0).height(22.0).at(110.0, 98.0)
+    scene.rebuild(stack([trigger]))
+    let _ = scene.dispatch(Input.Move(120.0, 108.0))
+    assert_eq(scene.tooltip_target(), Option.Some(1))?
+    assert_eq(accessibility(&scene).get(scene.nodes[1].id).unwrap().description.as_str(), "Open\r\nFile")?
+    let mut frame = DisplayList.new(201, 180, 0xffffffff)
+    frame.scale(1.5)
+    let mut atlas = TextAtlas.new()
+    paint_overlay(&mut frame, &mut atlas, &Theme.light(), &scene)
+    atlas.finish(&mut frame)
+    let expected = tooltip_reference()
+    let mut cpu = Software.new()
+    cpu.paint(frame.clone())
+    assert(compare_images(&cpu.image().unwrap(), &expected, 1).matches())?
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => {
+            let target = device.render_target(201, 180)?
+            let mut gpu = GpuPainter.new()
+            gpu.paint(frame, &mut device, &target)?
+            let actual = Image.from_raw(201, 180, ColorType.Rgba8, device.read_rgba(&target)?)?
+            assert(compare_images(&actual, &expected, 2).matches())?
+        }
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+        }
+    }
+}
+
+test "menu bar arrows move between headers while Tab can leave the closed menu" {
+    let mut scene = Tree<i32>.new(320.0, 100.0)
+    let headers = row([button("File").on_press(1), button("Edit").on_press(2)]).semantic(Semantic.MenuBar)
+    scene.rebuild(column([headers, button("Body").on_press(3)]))
+    let bare = Modifiers.none()
+    assert(scene.next_focus(false))?
+    assert_eq(scene.focus_id, scene.nodes[2].id)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Right, bare))
+    assert_eq(scene.focus_id, scene.nodes[3].id)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Tab, bare))
+    assert_eq(scene.focus_id, scene.nodes[4].id)?
+}

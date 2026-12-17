@@ -1,0 +1,78 @@
+struct Entry {
+    id: i32,
+}
+
+struct Palette {
+    commands: List<Entry>,
+    cursor: usize,
+}
+
+Palette {
+    fn point_to(&mut self, index: usize): i32 {
+        let entry = &self.commands[index]
+        self.cursor = index
+        entry.id
+    }
+}
+
+test "an owned list field stays borrowed across a direct sibling write" {
+    let commands = List<Entry>.from([Entry { id: 40 }, Entry { id: 51 }])
+    let mut palette = Palette { commands, cursor: 0 }
+    assert_eq(palette.point_to(1), 51)?
+    assert_eq(palette.cursor, 1)?
+}
+
+struct InlineValues {
+    values: [i32; 2],
+    cursor: usize,
+}
+
+InlineValues {
+    fn point_to(&mut self, index: usize): i32 {
+        let value = (&self.values[index])
+        self.cursor = index
+        *value
+    }
+
+    fn overwrite_after_a_bool_block(&mut self, index: usize) {
+        for _ in 0..1 {
+            let was_positive = {
+                let value = &self.values[index]
+                *value > 0
+            }
+            if was_positive {
+                self.values[index] = 80
+            }
+        }
+    }
+
+    fn overwrite_after_an_arm_copy(&mut self, index: usize, should_change: bool): i32 {
+        match should_change {
+            true => {
+                let value = &self.values[index]
+                let copied = *value
+                self.values[index] = copied + 2
+                copied
+            }
+            false => 0,
+        }
+    }
+}
+
+test "an inline array field stays borrowed across a direct sibling write" {
+    let mut data = InlineValues { values: [40, 51], cursor: 0 }
+    assert_eq(data.point_to(1), 51)?
+    assert_eq(data.cursor, 1)?
+}
+
+test "an indexed field loan still ends at a proven Bool block boundary" {
+    let mut data = InlineValues { values: [40, 51], cursor: 0 }
+    data.overwrite_after_a_bool_block(1)
+    assert_eq(data.values[1], 80)?
+}
+
+test "an indexed field loan still ends at a proven final arm copy" {
+    let mut data = InlineValues { values: [40, 51], cursor: 0 }
+    assert_eq(data.overwrite_after_an_arm_copy(1, true), 51)?
+    assert_eq(data.values[1], 53)?
+}

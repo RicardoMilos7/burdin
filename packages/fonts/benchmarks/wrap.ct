@@ -1,0 +1,16 @@
+// Stress the long regional-indicator run path, not typical viewport or rendering performance.
+use std.time.Instant
+
+use fonts.Font
+
+fn main() {
+    let font = Font.fallback(16.0)
+    let text = "🇪🇸".repeat(4096)
+    for _ in 0..5 {
+        let start = Instant.now()
+        let row = font.fit_line(text.as_str(), 40000.0)
+        let us = start.elapsed().as_micros()
+        assert(row.end == 16000 && row.width == 40000.0)
+        println("regional 4096: {us} microseconds")
+    }
+}

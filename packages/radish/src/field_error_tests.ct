@@ -1,0 +1,206 @@
+//! Error metadata rides the same retained editor and accessibility projection.
+priv use app.App
+priv use driver.Driver
+priv use editor_widget.{text_area, text_input}
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use retained.Tree
+priv use tree.{Element, button, column, stack, text}
+priv use widgets.dialog
+
+priv const ERROR: str = "Enter at least six characters."
+priv const HINT: str = "Printed on the label."
+
+priv enum Draft : Clone {
+    Edit(String),
+    Submit,
+    Clear,
+}
+
+priv struct Form {
+    value: String,
+    invalid: bool,
+}
+
+Form : App<Draft> {
+    fn view(&self): Element<Draft> {
+        let problem = if self.invalid { ERROR } else { "" }
+        column([
+            text_input<Draft>(self.value.as_str(), "Name")
+                .key("name")
+                .named("Display name")
+                .tooltip(HINT)
+                .validation_error(problem)
+                .validate(|value| !value.contains("!"))
+                .on_input(Draft.Edit)
+                .height(30.0),
+            text<Draft>(problem).key("inline-error").height(28.0).live_region(self.invalid),
+        ])
+    }
+
+    fn update(&mut self, message: Draft) {
+        match message {
+            Draft.Edit(value) => { self.value = value }
+            Draft.Submit => self.invalid = self.value.len() < 6,
+            Draft.Clear => self.invalid = false,
+        }
+    }
+}
+
+test "field error attaches to the existing focused editor and clears without resetting IME, caret or undo" {
+    let mut d = Driver<Form, Draft>.new(Form { value: "Seed".to_string(), invalid: false }, 280.0, 120.0)
+    assert(d.focus("name"))?
+    assert(d.type_text("s"))?
+    let id = d.find_key("name").unwrap()
+    let index = d.program.tree.index_of(id).unwrap()
+    let mut extend = Modifiers.none()
+    extend.shift = true
+    let _ = d.press(Key.Left, extend)
+    let _ = d.press(Key.Left, extend)
+    let _ = d.input(Input.Preedit("é".to_string()))
+    let editor = d.program.tree.nodes[index].editor().unwrap()
+    let cursor = editor.cursor
+    let anchor = editor.anchor
+    let caret = d.program.tree.ime_rect().unwrap()
+    assert(anchor > cursor)?
+    assert_eq(editor.preedit.as_str(), "é")?
+    let before = d.semantics()
+    assert_eq(before.get(id).unwrap().description.as_str(), HINT)?
+
+    d.program.send(Draft.Submit)
+    let _ = d.program.frame()
+    let shown = d.semantics()
+    let field = shown.get(id).unwrap()
+    assert_eq(shown.focus, id)?
+    assert_eq(field.role, Role.TextInput)?
+    assert_eq(field.name.as_str(), "Display name")?
+    assert_eq(field.value.as_str(), "Seeds")?
+    assert_eq(field.description.as_str(), "Enter at least six characters.\nPrinted on the label.")?
+    assert(field.can_edit && !field.live)?
+    assert_eq(shown.announcements(&before), List<String>.from([ERROR.to_string()]))?
+    d.program.send(Draft.Submit)
+    let _ = d.program.frame()
+    assert(d.semantics().announcements(&shown).is_empty())?
+
+    let editor = d.program.tree.nodes[index].editor().unwrap()
+    let still = d.program.tree.ime_rect().unwrap()
+    assert_eq((editor.cursor, editor.anchor), (cursor, anchor))?
+    assert_eq(editor.preedit.as_str(), "é")?
+    assert_eq((still.x, still.y, still.width, still.height), (caret.x, caret.y, caret.width, caret.height))?
+    assert(d.hover("name"))?
+    d.advance(500)
+    assert_eq(d.program.tree.tooltip_target(), Option.Some(index))?
+    assert_eq(d.program.tree.nodes[index].element.hint.as_str(), HINT)?
+
+    d.program.send(Draft.Clear)
+    let _ = d.program.frame()
+    let cleared = d.semantics()
+    assert_eq(cleared.focus, id)?
+    assert_eq(cleared.get(id).unwrap().description.as_str(), HINT)?
+    assert(cleared.announcements(&shown).is_empty())?
+    let editor = d.program.tree.nodes[index].editor().unwrap()
+    assert_eq((editor.cursor, editor.anchor), (cursor, anchor))?
+    assert_eq(editor.preedit.as_str(), "é")?
+    let _ = d.type_text("!")
+    assert_eq(d.program.model.value.as_str(), "Seeds")?
+    assert(d.type_text("é"))?
+    assert_eq(d.program.model.value.as_str(), "Seeé")?
+    let mut primary = Modifiers.none()
+    primary.ctrl = true
+    let _ = d.press(Key.Letter('z'), primary)
+    assert_eq(d.program.model.value.as_str(), "Seeds")?
+    let _ = d.press(Key.Letter('z'), primary)
+    assert_eq(d.program.model.value.as_str(), "Seed")?
+    assert_eq(d.find_key("name"), Option.Some(id))?
+    assert_eq(shown.get(id).unwrap().description.as_str(), "Enter at least six characters.\nPrinted on the label.")?
+}
+
+priv enum Mapped : Clone, Eq, Debug {
+    Credential(String),
+    Note(String),
+    Dismiss,
+}
+
+priv fn composed(with_dialog: bool): Element<Mapped> {
+    let credentials = column([
+        text_input<String>("never a label")
+            .password()
+            .named("Passphrase")
+            .key("editor")
+            .tooltip("Use a unique passphrase.")
+            .validation_error("Choose a longer passphrase.")
+            .on_input(|value| value)
+            .live_region(),
+    ]).map<Mapped>(Mapped.Credential).key("credentials")
+    let note = column([
+        text_area<String>("Field notes")
+            .named("Notes")
+            .key("editor")
+            .on_input(|value| value)
+            .tooltip("Visible to your team."),
+    ]).map<Mapped>(Mapped.Note).key("notes")
+    let mut page = stack([column([credentials, note])])
+    if with_dialog {
+        let contact = text_input<Mapped>("").named("Contact").key("contact").validation_error("Provide a contact name.")
+        page = page.child(dialog("Review", contact, Mapped.Dismiss))
+    }
+    page
+}
+
+test "field error is preserved through mapping and modal isolation without exposing a password or leaking to siblings" {
+    let mut tree = Tree<Mapped>.new(320.0, 240.0)
+    tree.rebuild(composed(false))
+    let credentials = tree.find_key("credentials").unwrap()
+    let notes = tree.find_key("notes").unwrap()
+    let secret = tree.nodes[credentials + 1].id
+    let note = tree.nodes[notes + 1].id
+    let before = accessibility(&tree)
+    let password = before.get(secret).unwrap()
+    assert_eq(password.role, Role.PasswordInput)?
+    assert_eq(password.name.as_str(), "Passphrase")?
+    assert(password.value.is_empty() && !password.live)?
+    assert_eq(password.description.as_str(), "Choose a longer passphrase.\nUse a unique passphrase.")?
+    assert_eq(before.get(note).unwrap().description.as_str(), "Visible to your team.")?
+    assert_eq(before.get(note).unwrap().role, Role.MultilineTextInput)?
+    assert_eq(tree.nodes[credentials + 1].element.hint.as_str(), "Use a unique passphrase.")?
+    assert(before.announcements(&before).is_empty())?
+
+    tree.rebuild(composed(true))
+    let hidden = accessibility(&tree)
+    assert(hidden.get(secret).is_none() && hidden.get(note).is_none())?
+    assert(access_action(&mut tree, secret, AccessAction.SetText("not admitted".to_string())).is_none())?
+    let contact = tree.nodes[tree.find_key("contact").unwrap()].id
+    assert_eq(hidden.get(contact).unwrap().description.as_str(), "Provide a contact name.")?
+
+    tree.rebuild(composed(false))
+    let restored = accessibility(&tree)
+    assert_eq(restored.get(secret).unwrap().description.as_str(), password.description.as_str())?
+    let change = AccessAction.SetText("another secret".to_string())
+    assert_eq(access_action(&mut tree, secret, change), Option.Some(Mapped.Credential("another secret".to_string())))?
+    let after = accessibility(&tree)
+    assert(after.get(secret).unwrap().value.is_empty())?
+    assert_eq(after.get(secret).unwrap().description.as_str(), password.description.as_str())?
+    assert_eq(after.get(note).unwrap().description.as_str(), "Visible to your team.")?
+    assert(after.announcements(&restored).is_empty())?
+}
+
+test "field error clears on whitespace and bounds the C-compatible message at a UTF-8 boundary" {
+    let mut tree = Tree<i32>.new(250.0, 110.0)
+    let prefix = "x".repeat(511)
+    let long = format("{}é tail", prefix)
+    tree.rebuild(text_area<i32>("").named("Details").validation_error(long.as_str()))
+    assert_eq(accessibility(&tree).nodes[0].description.as_str(), prefix.as_str())?
+    let id = tree.nodes[0].id
+    tree.rebuild(text_area<i32>("").named("Details").tooltip("Hint.").validation_error("Écrire.\0private extra"))
+    assert_eq(accessibility(&tree).get(id).unwrap().description.as_str(), "Écrire.\nHint.")?
+    tree.rebuild(
+        text_area<i32>("").named("Details").validation_error("Stale").validation_error(" \n\t ").tooltip("Hint."),
+    )
+    assert_eq(accessibility(&tree).get(id).unwrap().description.as_str(), "Hint.")?
+    assert(tree.nodes[0].element.field_error.is_none())?
+    tree.rebuild(text_area<i32>("").named("Details").tooltip("Hint.").validation_error("\0ignored"))
+    assert_eq(accessibility(&tree).get(id).unwrap().description.as_str(), "Hint.")?
+    tree.rebuild(button("Save").on_press(1).tooltip("Keep changes.").validation_error("Ignored").key("save"))
+    assert_eq(accessibility(&tree).nodes[0].description.as_str(), "Keep changes.")?
+    assert(tree.nodes[0].element.field_error.is_none())?
+}

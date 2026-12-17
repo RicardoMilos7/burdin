@@ -1,0 +1,300 @@
+// Two instances of one child, with identical local keys and independent timers.
+// Run normally for a desktop window, or pass one PNG path after -- for a capture.
+use images
+
+use radish
+use radish.{
+    Align,
+    App,
+    Driver,
+    Effect,
+    Element,
+    Input,
+    Key,
+    Kind,
+    Modifiers,
+    Role,
+    Style,
+    button,
+    column,
+    row,
+    scroll,
+    spacer,
+    text,
+    text_input,
+}
+
+enum Find : Clone {
+    Edit(String),
+    Apply,
+    Clear,
+}
+
+struct Pane {
+    title: String,
+    draft: String,
+    filter: String,
+    waiting: bool,
+}
+
+Pane {
+    fn new(title: str): Pane {
+        Pane { title: title.to_string(), draft: String.new(), filter: String.new(), waiting: false }
+    }
+}
+
+fn label<M>(value: str, size: f64, ink: u32): Element<M> {
+    let mut style = Style.new().foreground(ink)
+    style.font_size = size
+    text<M>(value).styled(style)
+}
+
+fn action<M>(title: str, message: M, primary: bool = false): Element<M> {
+    let mut style = Style.new().foreground(0x8d1a3eff).background(0xf9e8edff).rounded(9.0)
+    style.hover = Option.Some(0xf5d4ddff)
+    style.active = Option.Some(0xeeb5c5ff)
+    style.focus = Option.Some(0x9b1943ff)
+    if primary {
+        style = style.foreground(0xffffffff).background(0xb42046ff)
+        style.hover = Option.Some(0x98183dff)
+        style.active = Option.Some(0x74112eff)
+    }
+    button(title).on_press(message).height(40.0).styled(style)
+}
+
+fn result(name: str, group: str, color: u32): Element<Find> {
+    let dot = Element<Find>.new(Kind.Spacer).width(15.0).height(15.0).styled(Style.new().background(color).rounded(8.0))
+    row([dot, label<Find>(name, 18.0, 0x37212bff), spacer<Find>(), label<Find>(group, 15.0, 0x796572ff)])
+        .key(name)
+        .padding(14.0)
+        .spacing(12.0)
+        .height(50.0)
+        .align_children(Align.Center)
+        .styled(Style.new().background(0xfaf7f8ff).rounded(10.0))
+}
+
+Pane : App<Find> {
+    fn update_effect(&mut self, message: Find): Effect<Find> {
+        match message {
+            Find.Edit(value) => {
+                self.draft = value
+                self.waiting = true
+                Effect<Find>.debounce("filter", 180, Find.Apply)
+            }
+            Find.Apply => {
+                self.filter = self.draft.as_str().trim().to_ascii_lowercase()
+                self.waiting = false
+                Effect<Find>.none()
+            }
+            Find.Clear => {
+                self.draft = String.new()
+                self.filter = String.new()
+                self.waiting = false
+                Effect<Find>.cancel_timer("filter")
+            }
+        }
+    }
+
+    fn view(&self): Element<Find> {
+        let crops: [(str, str, str, u32); 11] = [
+            ("Cabbage", "cabbage", "Leaves", 0x659b6bff),
+            ("Carrot", "carrot", "Roots", 0xf48238ff),
+            ("Cauliflower", "cauliflower", "Flowers", 0xe0b34eff),
+            ("Cayenne", "cayenne", "Peppers", 0xc33825ff),
+            ("Fennel", "fennel", "Bulbs", 0x6fa986ff),
+            ("Leek", "leek", "Stems", 0x467757ff),
+            ("Pea", "pea", "Pods", 0x95ad53ff),
+            ("Radicchio", "radicchio", "Leaves", 0x8c315eff),
+            ("Radish", "radish", "Roots", 0xd73057ff),
+            ("Rainbow chard", "rainbow chard", "Stems", 0xed9c2fff),
+            ("Rapini", "rapini", "Greens", 0x318368ff),
+        ]
+        let mut matches = List<Element<Find>>.new()
+        for (name, terms, group, color) in crops {
+            if terms.contains(self.filter.as_str()) {
+                matches.push(result(name, group, color))
+            }
+        }
+        let count = matches.len()
+        let status = if self.waiting {
+            String.from("Filtering…")
+        } else if count == 0 {
+            String.from("No matches")
+        } else if count == 1 {
+            String.from("1 match")
+        } else {
+            format("{count} matches")
+        }
+        let summary = row([
+            label<Find>(self.title.as_str(), 23.0, 0x37212bff),
+            spacer<Find>(),
+            label<Find>(status.as_str(), 15.0, 0x9c2445ff).key("count").live_region(),
+        ]).align_children(Align.Center)
+        let mut field = Style.new().foreground(0x37212bff).background(0xfdfbfcff).rounded(9.0)
+        field.focus = Option.Some(0xb42046ff)
+        let title = self.title.as_str()
+        let controls = row([
+            text_input<Find>(self.draft.as_str(), "Vegetable name")
+                .key("query")
+                .named("{title} query")
+                .height(40.0)
+                .styled(field)
+                .on_input(Find.Edit)
+                .grow(),
+            action("Clear", Find.Clear)
+                .key("clear")
+                .named("Clear {title}")
+                .width(80.0)
+                .disabled(self.draft.is_empty() && !self.waiting),
+        ]).spacing(10.0)
+        let list = Element<Find>.group(Kind.Column, matches).spacing(8.0).align_children(Align.Stretch)
+        column([summary, controls, scroll(list).key("results").height(0.0).grow()])
+            .padding(22.0)
+            .spacing(18.0)
+            .align_children(Align.Stretch)
+            .styled(Style.new().background(0xffffffff).rounded(18.0))
+    }
+}
+
+enum Msg : Clone {
+    First(Find),
+    Second(Find),
+    Swap,
+    Toggle,
+}
+
+struct Market {
+    first: Pane,
+    second: Pane,
+    show_second: bool,
+    swapped: bool,
+}
+
+Market {
+    fn new(): Market {
+        Market { first: Pane.new("Search A"), second: Pane.new("Search B"), show_second: true, swapped: false }
+    }
+}
+
+Market : App<Msg> {
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
+        match message {
+            Msg.First(local) => self.first.update_effect(local).map<Msg>("a", Msg.First),
+            Msg.Second(local) => {
+                if !self.show_second {
+                    return Effect<Msg>.none()
+                }
+                self.second.update_effect(local).map<Msg>("b", Msg.Second)
+            }
+            Msg.Swap => {
+                self.swapped = !self.swapped
+                Effect<Msg>.none()
+            }
+            Msg.Toggle => {
+                self.show_second = !self.show_second
+                if !self.show_second {
+                    self.second = Pane.new("Search B")
+                    return Effect<Msg>.cancel_scope("b")
+                }
+                Effect<Msg>.none()
+            }
+        }
+    }
+
+    fn view(&self): Element<Msg> {
+        let title = column([
+            label<Msg>("MARKET DIRECTORY", 14.0, 0xb42046ff),
+            label<Msg>("Compare produce", 32.0, 0x37212bff),
+        ]).spacing(5.0)
+        let toggle = if self.show_second { "Close B" } else { "Add B" }
+        let header = row([
+            title,
+            spacer<Msg>(),
+            action("Swap sides", Msg.Swap, true).key("swap").width(134.0).disabled(!self.show_second),
+            action(toggle, Msg.Toggle).key("toggle").width(102.0),
+        ]).align_children(Align.Center).spacing(12.0)
+        let a = self.first.view().map<Msg>(Msg.First).key("a").width(0.0).grow()
+        let panes = if self.show_second {
+            let b = self.second.view().map<Msg>(Msg.Second).key("b").width(0.0).grow()
+            if self.swapped {
+                row([b, a])
+            } else {
+                row([a, b])
+            }
+        } else {
+            row([a])
+        }
+        column([header, panes.spacing(18.0).align_children(Align.Stretch).grow()])
+            .padding(32.0)
+            .spacing(24.0)
+            .align_children(Align.Stretch)
+            .styled(Style.new().background(0xf7f1f3ff))
+    }
+}
+
+fn preview(): Driver<Market, Msg> {
+    let mut d = Driver<Market, Msg>.new(Market.new(), 900.0, 532.0)
+    let a = d.find_key("a").unwrap()
+    let b = d.find_key("b").unwrap()
+    let left = d.find_key_in(a, "query").unwrap()
+    let right = d.find_key_in(b, "query").unwrap()
+    let _ = d.focus_id(left)
+    let _ = d.type_text("ca")
+    let _ = d.focus_id(right)
+    let _ = d.type_text("ra")
+    d.advance(180)
+    let _ = d.input(Input.Blur)
+    d
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 2 {
+        let mut d = preview()
+        images.save(&d.screenshot().unwrap(), args[1].as_str())?
+        return Result.Ok(())
+    }
+    radish.run<Market, Msg>(Market.new(), "Radish · Compare produce", 900, 532)
+}
+
+test "two local search keys route edits, timers and keyboard activation independently" {
+    let mut d = preview()
+    let a = d.find_key("a").unwrap()
+    let b = d.find_key("b").unwrap()
+    let left = d.find_key_in(a, "query").unwrap()
+    let right = d.find_key_in(b, "query").unwrap()
+    assert_eq(d.find_role(Role.TextInput, "Search A query"), Option.Some(left))?
+    assert_eq(d.find_role(Role.TextInput, "Search B query"), Option.Some(right))?
+    assert_eq(d.find_role(Role.Button, "Clear Search B"), d.find_key_in(b, "clear"))?
+    assert(d.find_key_in(a, "Carrot").is_some())?
+    assert(d.find_key_in(a, "Radish").is_none())?
+    assert(d.find_key_in(b, "Radish").is_some())?
+    assert(d.find_key_in(b, "Carrot").is_none())?
+    let viewport = d.bounds(d.find_key_in(b, "results").unwrap()).unwrap()
+    let last = d.bounds(d.find_key_in(b, "Rapini").unwrap()).unwrap()
+    assert(last.y + last.height <= viewport.y + viewport.height)?
+    assert(d.focus_id(right))?
+    let _ = d.press(Key.Tab, Modifiers.none())
+    assert_eq(d.program.tree.focus_id, d.find_key_in(b, "clear").unwrap())?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.first.draft.as_str(), "ca")?
+    assert(d.program.model.second.draft.is_empty())?
+    assert(d.click("swap"))?
+    assert_eq(d.find_key_in(b, "query"), Option.Some(right))?
+    assert(d.bounds(right).unwrap().x < d.bounds(left).unwrap().x)?
+    assert(d.focus_id(left))?
+    assert(d.type_text("r"))?
+    assert(d.focus_id(right))?
+    assert(d.type_text("pea"))?
+    d.advance(179)
+    assert_eq(d.program.timers.len(), 2)?
+    assert(d.click("toggle"))?
+    assert_eq(d.program.timers.len(), 1)?
+    assert(!d.focus_id(right))?
+    d.advance(1)
+    assert_eq(d.program.model.first.filter.as_str(), "car")?
+    assert(d.program.timers.is_empty())?
+    assert(d.click("toggle"))?
+    assert(d.program.model.second.draft.is_empty())?
+    assert(d.find_key_in(b, "query").is_none())?
+}

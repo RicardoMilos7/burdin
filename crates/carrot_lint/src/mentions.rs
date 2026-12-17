@@ -21,6 +21,33 @@ impl Mentions {
         path.iter().for_each(|i| self.add(&i.name));
     }
 
+    /// Count names even in runner bodies not type-checked by this invocation. In particular,
+    /// a benchmark-only import must survive `lint --fix`, which runs the front end in test mode.
+    pub fn runners(&mut self, file: &Tree) {
+        self.test_scope(&file.tests, &file.groups);
+        for bench in &file.benches {
+            self.function(&bench.func);
+        }
+        for fuzz in &file.fuzzes {
+            self.function(&fuzz.func);
+        }
+    }
+
+    fn test_scope(&mut self, tests: &[TestDecl], groups: &[TestGroupDecl]) {
+        for test in tests {
+            self.annotations(&test.annotations);
+            self.function(&test.body_func);
+        }
+        for group in groups {
+            self.annotations(&group.annotations);
+            // Group-local helpers, hooks and fixtures are items, not test bodies.
+            for item in &group.items {
+                self.item(item);
+            }
+            self.test_scope(&group.tests, &group.groups);
+        }
+    }
+
     pub fn function(&mut self, f: &FnDecl) {
         self.annotations(&f.annotations);
         self.generics(&f.generics);

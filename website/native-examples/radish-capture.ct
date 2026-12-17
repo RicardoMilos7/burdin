@@ -1,0 +1,123 @@
+// Rebuild the website's real framework screenshots from the repository root:
+// carrot run website/native-examples/radish-capture.ct -- website/public/radish
+use images.encode_png
+use std.fs
+use std.path.Path
+use radish.{App, DisplayList, Element, Program, Renderer, Software, Style, Theme, Tree, button, checkbox, column, progress, row, slider, text, text_input}
+
+enum Msg : Clone { Decrement, Increment }
+
+struct Counter { count: i32 }
+
+Counter : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let mut heading = Style.new()
+        heading.font_size = 30.0
+        column([
+            text<Msg>("RADISH / HEADLESS CAPTURE"),
+            text<Msg>("Counter").styled(heading),
+            text<Msg>("Count: {self.count}").styled(heading).key("count"),
+            row([
+                button("-").on_press(Msg.Decrement).key("down").width(66.0),
+                button("+").on_press(Msg.Increment).key("up").width(66.0),
+            ]).spacing(8.0),
+            progress<Msg>(self.count as f64 / 12.0).width(300.0).height(10.0),
+        ]).padding(26.0).spacing(12.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Decrement => self.count = (self.count - 1).max(0),
+            Msg.Increment => self.count = (self.count + 1).min(12),
+        }
+    }
+}
+
+priv fn save(renderer: &Renderer, folder: str, file: str): Result<()> {
+    let frame = renderer.image().unwrap()
+    let bytes = encode_png(&frame)?
+    let path = Path.new(folder).join(file)
+    fs.write(path.as_str(), bytes.as_slice())?
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let mut heading = Style.new()
+    heading.font_size = 27.0
+    let argv = env.args()
+    assert(argv.len() == 2, "usage: ui-capture OUTPUT_DIRECTORY")
+    let folder = argv[1].as_str()
+    let mut counter = Program<Counter, Msg>.new(Counter { count: 6 }, 450.0, 266.0)
+    let _ = counter.frame()
+    let mut renderer = Renderer.new()
+    renderer.theme = Theme.light()
+    renderer.theme.accent = 0x9a1840ff
+    renderer.theme.background = 0xfff0eeff
+    renderer.theme.text = 0x341221ff
+    renderer.paint(&counter.tree, 900, 532, 2.0)
+    save(&renderer, folder, "counter-day.png")?
+    renderer.theme = Theme.dark()
+    renderer.theme.accent = 0xff9bb3ff
+    renderer.theme.background = 0x28111cff
+    renderer.theme.text = 0xffeef0ff
+    renderer.paint(&counter.tree, 900, 532, 2.0)
+    save(&renderer, folder, "counter-night.png")?
+    let mut controls = Tree<i32>.new(450.0, 266.0)
+    controls.rebuild(column([
+        text<i32>("RADISH / SOFTWARE RENDERER"),
+        text<i32>("Control panel"),
+        checkbox("Show advanced settings", true).on_press(1).key("advanced"),
+        slider<i32>("Brightness", 0.72).width(300.0),
+        progress<i32>(0.43).width(300.0).height(12.0),
+        row([button("Apply").on_press(2), button("Cancel").on_press(3)]).spacing(8.0),
+    ]).padding(26.0).spacing(12.0))
+    controls.layout()
+    renderer.paint(&controls, 900, 532, 2.0)
+    save(&renderer, folder, "controls.png")?
+    renderer.theme = Theme.light()
+    renderer.theme.accent = 0x9a1840ff
+    renderer.theme.background = 0xfff0eeff
+    renderer.theme.text = 0x341221ff
+    controls.rebuild(column([
+        text<i32>("RADISH / PERSISTED TASKS"),
+        text<i32>("Today").styled(heading),
+        checkbox("Design the first screen", true).on_press(1),
+        checkbox("Test keyboard navigation", false).on_press(2),
+        checkbox("Check dark mode", false).on_press(3),
+        button("Add task").on_press(4),
+    ]).padding(25.0).spacing(10.0))
+    renderer.paint(&controls, 900, 532, 2.0)
+    save(&renderer, folder, "tasks.png")?
+    controls.rebuild(column([
+        text<i32>("RADISH / FORM VALIDATION"),
+        text<i32>("Create profile").styled(heading),
+        text<i32>("Display name"),
+        text_input<i32>("Alex", "Name").named("Display name").width(300.0),
+        text<i32>("Ready to save"),
+        button("Save profile").on_press(1),
+    ]).padding(25.0).spacing(10.0))
+    renderer.paint(&controls, 900, 532, 2.0)
+    save(&renderer, folder, "form.png")?
+    controls.rebuild(column([
+        text<i32>("RADISH / ASYNC FILE BROWSER"),
+        text<i32>("Project files").styled(heading),
+        button("notes.txt").on_press(1).width(300.0),
+        button("todo.txt").on_press(2).width(300.0),
+        text<i32>("Loaded on a background task"),
+    ]).padding(25.0).spacing(10.0))
+    renderer.paint(&controls, 900, 532, 2.0)
+    save(&renderer, folder, "browser.png")?
+    let mut chart = DisplayList.new(900, 532, 0x28111cff)
+    chart.rect(60.0, 459.0, 780.0, 2.0, 0.0, 0xff9bb3ff)
+    let values = [120.0, 199.0, 292.0, 159.0]
+    for i in 0..values.len() {
+        let bar = values[i]
+        chart.rect(110.0 + (i as f64) * 195.0, 459.0 - bar, 105.0, bar, 11.0, 0xff9bb3ff)
+    }
+    let mut software = Software.new()
+    software.paint(chart)
+    let canvas = software.image().unwrap()
+    let bytes = encode_png(&canvas)?
+    fs.write(Path.new(folder).join("chart.png").as_str(), bytes.as_slice())?
+    Result.Ok(())
+}

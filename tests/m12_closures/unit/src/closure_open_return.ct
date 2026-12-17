@@ -1,0 +1,74 @@
+// #1575: a callee's unknown result type is not an expected concrete type.
+fn build<T, F: Fn(i32): T>(make: F): T {
+    make(1)
+}
+
+fn apply<T>(n: i32, make: Fn(i32): T): T {
+    make(n)
+}
+
+struct Item<T> {
+    value: T,
+}
+
+fn render<T, F: Fn(i32): Item<T>>(make: F): Item<T> {
+    make(5)
+}
+
+test "an inferred result accepts a matching early return and tail" {
+    let n: i32 = build(|i: i32| {
+        if i > 0 {
+            return i
+        }
+        0
+    })
+    assert_eq(n, 1)?
+    let m = apply(0, |i| {
+        if i > 0 {
+            return i
+        }
+        7
+    })
+    assert_eq(m, 7)?
+}
+
+test "an open result can come entirely from early exits, including a bare return" {
+    let n = build(|i| {
+        if i > 0 {
+            return 9
+        }
+        return 2
+    })
+    assert_eq(n, 9)?
+    let _ = apply(1, |i| {
+        if i > 0 {
+            return
+        }
+    })
+}
+
+test "an early return binds a type nested in the expected closure result" {
+    let item: Item<f64> = render(|i| {
+        if i == 5 {
+            return Item<f64> { value: 1.25 }
+        }
+        Item<f64> { value: 0.0 }
+    })
+    assert_eq(item.value, 1.25)?
+}
+
+test "a nested closure infers its own early return independently" {
+    let n = build(|i| {
+        let positive = apply(4, |j| {
+            if j > 0 {
+                return true
+            }
+            false
+        })
+        if positive {
+            return i
+        }
+        0
+    })
+    assert_eq(n, 1)?
+}

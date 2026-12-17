@@ -1,0 +1,231 @@
+//! Exercise the actual retained tree, message dispatch and editor across page switches.
+
+priv use std.atomic.AtomicI32
+
+priv use app.App
+priv use driver.Driver
+priv use editor_widget.text_input
+priv use events.{Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action}
+priv use tab_pages.{TabHeader, TabKeyError, keyed_tabs}
+priv use tree.{Element, Kind, text}
+
+priv fn count_body(
+    selected: Option<str>,
+    pages: List<TabHeader<i32>>,
+    builds: Shared<AtomicI32>,
+): Result<Element<i32>, TabKeyError> {
+    keyed_tabs(selected, pages, || {
+        let _ = builds.get().fetch_add(1)
+        text<i32>("Selected note")
+    })
+}
+
+priv fn two_headers(): List<TabHeader<i32>> {
+    List<TabHeader<i32>>.from([TabHeader.new("draft-a", "Untitled", 1), TabHeader.new("draft-b", "Untitled", 2)])
+}
+
+test "keyed tabs build one active body without an unnecessary wrapper and ignore missing selection" {
+    let builds = Shared.new(AtomicI32.new(0))
+    let active = count_body(Option.Some("draft-b"), two_headers(), builds.clone()).unwrap()
+    assert_eq(builds.get().load(), 1)?
+    assert_eq(active.children.len(), 2)?
+    assert_eq(active.children[0].kind, Kind.Tabs)?
+    assert_eq(active.children[0].children[0].key_name.as_str(), "draft-a")?
+    assert(active.children[0].children[1].checked)?
+    assert_eq(active.children[1].kind, Kind.Text)?
+    assert_eq(active.children[1].label.as_str(), "Selected note")?
+
+    let none = count_body(Option.None, two_headers(), builds.clone()).unwrap()
+    assert(!none.children[0].children[0].checked && !none.children[0].children[1].checked)?
+    assert_eq(none.children[1].kind, Kind.Spacer)?
+    let absent = count_body(Option.Some("removed"), two_headers(), builds.clone()).unwrap()
+    assert(!absent.children[0].children[0].checked && !absent.children[0].children[1].checked)?
+    assert_eq(absent.children[1].kind, Kind.Spacer)?
+    let empty = count_body(Option.Some("draft-a"), List<TabHeader<i32>>.new(), builds.clone()).unwrap()
+    assert(empty.children[0].children.is_empty())?
+    assert_eq(builds.get().load(), 1)?
+}
+
+test "keyed tabs reject invalid IDs before invoking a selected builder" {
+    let builds = Shared.new(AtomicI32.new(0))
+    let duplicate = List<TabHeader<i32>>.from([
+        TabHeader.new("doc", "First", 1),
+        TabHeader.new("doc", "Second", 2),
+    ])
+    let result = count_body(Option.Some("doc"), duplicate, builds.clone())
+    assert_eq(result.err(), Option.Some(TabKeyError.DuplicateId))?
+    for id in ["", "   "] {
+        let invalid = List<TabHeader<i32>>.from([
+            TabHeader.new("doc", "Valid", 1),
+            TabHeader.new(id, "Invalid", 2),
+        ])
+        let result = count_body(Option.Some("doc"), invalid, builds.clone())
+        assert_eq(result.err(), Option.Some(TabKeyError.EmptyId))?
+    }
+    assert_eq(builds.get().load(), 0)?
+}
+
+priv enum Page : Copy, Clone, Eq, Debug {
+    First,
+    Second,
+}
+
+Page {
+    fn id(self): str {
+        match self {
+            Page.First => "draft-a",
+            Page.Second => "draft-b",
+        }
+    }
+}
+
+priv enum Msg : Clone {
+    Open(Page),
+    Rearrange,
+    Write(Page, String),
+}
+
+priv struct Notes {
+    active: Page,
+    arranged: bool,
+    first: String,
+    second: String,
+}
+
+Notes {
+    fn new(): Notes {
+        Notes {
+            active: Page.First,
+            arranged: false,
+            first: String.from("seed"),
+            second: String.from("seedX"),
+        }
+    }
+}
+
+Notes : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let name = if self.arranged { "Historique" } else { "Untitled" }
+        let a = TabHeader.new(Page.First.id(), "Untitled", Msg.Open(Page.First))
+        let b = TabHeader.new(Page.Second.id(), name, Msg.Open(Page.Second))
+        let pages = if self.arranged { [b, a] } else { [a, b] }
+        let active = self.active
+        keyed_tabs(Option.Some(active.id()), List<TabHeader<Msg>>.from(pages), || {
+            let content = if active == Page.First { self.first.as_str() } else { self.second.as_str() }
+            text_input<Msg>(content).key("editor").named("Note").on_input(|value| Msg.Write(active, value))
+        }).unwrap()
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Open(page) => { self.active = page }
+            Msg.Rearrange => { self.arranged = !self.arranged }
+            Msg.Write(page, next) => {
+                if page == Page.First {
+                    self.first = next
+                } else {
+                    self.second = next
+                }
+            }
+        }
+    }
+}
+
+test "keyed tabs retain header focus and accessible identity when localized and reordered" {
+    let mut d = Driver<Notes, Msg>.new(Notes.new(), 380.0, 200.0)
+    let first = d.find_key("draft-a").unwrap()
+    let second = d.find_key("draft-b").unwrap()
+    let before = d.semantics()
+    let strip = d.find_role(Role.TabList, "Tabs").unwrap()
+    assert_eq(before.get(first).unwrap().name.as_str(), "Untitled")?
+    assert_eq(before.get(second).unwrap().name.as_str(), "Untitled")?
+    assert_eq(before.get(first).unwrap().selected, Option.Some(true))?
+    assert_eq(before.get(second).unwrap().selected, Option.Some(false))?
+    assert(d.focus_id(second))?
+
+    d.program.send(Msg.Rearrange)
+    assert(d.program.frame())?
+    assert_eq(d.program.tree.focus_id, second)?
+    assert_eq(d.find_key("draft-a"), Option.Some(first))?
+    assert_eq(d.find_key("draft-b"), Option.Some(second))?
+    assert(d.bounds(second).unwrap().x < d.bounds(first).unwrap().x)?
+    let after = d.semantics()
+    let b = after.get(second).unwrap()
+    assert_eq(b.name.as_str(), "Historique")?
+    assert_eq(b.role, Role.Tab)?
+    assert_eq(after.nodes[b.parent].id, strip)?
+    assert(b.focused && b.can_activate)?
+    assert_eq(b.selected, Option.Some(false))?
+    let none = Modifiers.none()
+    let _ = d.press(Key.Space, none)
+    assert_eq(d.program.model.active, Page.Second)?
+    assert_eq(d.semantics().get(second).unwrap().selected, Option.Some(true))?
+    let _ = d.press(Key.Right, none)
+    assert_eq(d.program.tree.focus_id, first)?
+    assert_eq(d.program.model.active, Page.Second)?
+    let _ = d.press(Key.Enter, none)
+    assert_eq(d.program.model.active, Page.First)?
+    let assistive = access_action(&mut d.program.tree, second, AccessAction.Activate).unwrap()
+    d.program.send(assistive)
+    assert(d.program.frame())?
+    assert_eq(d.program.model.active, Page.Second)?
+}
+
+test "keyed tabs preserve the mounted editor on reorder but never carry its undo state to another page" {
+    let mut d = Driver<Notes, Msg>.new(Notes.new(), 380.0, 200.0)
+    let editor = d.find_key("editor").unwrap()
+    assert(d.focus_id(editor))?
+    assert(d.type_text("X"))?
+    assert_eq(d.program.model.first.as_str(), "seedX")?
+    let _ = d.press(Key.Left, Modifiers.none())
+    let i = d.program.tree.index_of(editor).unwrap()
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 4)?
+    d.program.send(Msg.Rearrange)
+    assert(d.program.frame())?
+    assert_eq(d.find_key("editor"), Option.Some(editor))?
+    assert_eq(d.program.tree.focus_id, editor)?
+    let i = d.program.tree.index_of(editor).unwrap()
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 4)?
+
+    d.program.send(Msg.Open(Page.Second))
+    assert(d.program.frame())?
+    let next = d.find_key("editor").unwrap()
+    assert(next != editor)?
+    assert(d.program.tree.index_of(editor).is_none())?
+    assert(access_action(&mut d.program.tree, editor, AccessAction.SetText("stale".to_string())).is_none())?
+    assert(d.focus_id(next))?
+    let mut undo = Modifiers.none()
+    undo.ctrl = true
+    let _ = d.press(Key.Letter('z'), undo)
+    assert_eq(d.program.model.second.as_str(), "seedX")?
+    assert(d.type_text("!"))?
+    assert_eq(d.program.model.second.as_str(), "seedX!")?
+    assert_eq(d.program.model.first.as_str(), "seedX")?
+}
+
+priv use retained.Tree
+priv use widgets.{tab, tabs}
+
+test "keyed tabs keep the eager tab geometry while preserving a named body root" {
+    let mut legacy = Tree<i32>.new(380.0, 200.0)
+    legacy.rebuild(tabs(0, [
+            tab("First", 1, text_input<i32>("draft").key("body")),
+            tab("Second", 2, text<i32>("inactive")),
+        ]))
+    let expected = legacy.nodes[legacy.find_key("body").unwrap()].bounds
+    let mut dynamic = Tree<i32>.new(380.0, 200.0)
+    let heads = List<TabHeader<i32>>.from([
+        TabHeader.new("draft-a", "First", 1),
+        TabHeader.new("draft-b", "Second", 2),
+    ])
+    let view = keyed_tabs(Option.Some("draft-a"), heads, || text_input<i32>("draft").key("body")).unwrap()
+    dynamic.rebuild(view)
+    let index = dynamic.find_key("body").unwrap()
+    let actual = dynamic.nodes[index].bounds
+    assert_eq(dynamic.nodes[index].element.key_name.as_str(), "body")?
+    assert_eq(actual.x, expected.x)?
+    assert_eq(actual.y, expected.y)?
+    assert_eq(actual.width, expected.width)?
+    assert_eq(actual.height, expected.height)?
+}

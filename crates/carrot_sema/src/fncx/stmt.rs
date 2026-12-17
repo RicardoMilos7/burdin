@@ -23,7 +23,10 @@ impl FnCx<'_> {
                         }
                         None => (None, Vec::new()),
                     };
-                    let checked = self.expr(init, declared.as_ref());
+                    let checked = match &declared {
+                        Some(ty) => self.expr(init, Some(ty)),
+                        None => self.handled_operand(init),
+                    };
                     if ty.is_none() {
                         self.deprecated_copy_of_param(&checked, init);
                     }

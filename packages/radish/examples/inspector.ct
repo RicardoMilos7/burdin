@@ -1,0 +1,156 @@
+// Explicit development entry point. Only watch a file or capture a PNG on request.
+use std.env
+use std.time.Instant
+
+use images
+
+use radish.{
+    Align,
+    App,
+    Driver,
+    Element,
+    Inspector,
+    Key,
+    Modifiers,
+    Program,
+    Runner,
+    Style,
+    ThemeFile,
+    button,
+    column,
+    text,
+    toggle,
+}
+
+enum Msg : Clone {
+    Harvest,
+    Weather,
+    Water,
+    Apply,
+}
+
+struct Reminders {
+    harvest: bool,
+    weather: bool,
+    water: bool,
+    applied: bool,
+}
+
+Reminders {
+    fn new(): Reminders {
+        Reminders { harvest: true, weather: false, water: true, applied: false }
+    }
+}
+
+Reminders : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let mut title = Style.new()
+        title.font_size = 30.0
+        let fields = column([
+            toggle("Harvest dates", self.harvest).on_press(Msg.Harvest).key("harvest"),
+            toggle("Weather changes", self.weather).on_press(Msg.Weather).key("weather"),
+            toggle("Watering schedule", self.water).on_press(Msg.Water).key("water"),
+        ]).spacing(18.0)
+        let apply = button("Apply settings")
+            .on_press(Msg.Apply)
+            .key("apply")
+            .height(44.0)
+            .styled(Style.new().rounded(10.0))
+        let status = if self.applied { "Changes applied" } else { "Press Esc to try the switches." }
+        let content = column([
+            text<Msg>("Garden reminders").styled(title),
+            text<Msg>("Choose what to include in your daily list."),
+            fields,
+            apply,
+            text<Msg>(status).live_region(),
+        ]).key("preferences").width(360.0).spacing(24.0).align_children(Align.Stretch)
+        column([content]).padding(42.0)
+    }
+
+    fn update(&mut self, event: Msg) {
+        self.applied = false
+        match event {
+            Msg.Harvest => self.harvest = !self.harvest,
+            Msg.Weather => self.weather = !self.weather,
+            Msg.Water => self.water = !self.water,
+            Msg.Apply => self.applied = true,
+        }
+    }
+}
+
+test "the developer overlay consumes clicks without changing reminder settings" {
+    let mut driver = Driver<Reminders, Msg>.new(Reminders.new(), 900.0, 532.0)
+    driver.renderer.inspector = Option.Some(Inspector.new())
+    assert(driver.click("apply"))?
+    assert(!driver.program.model.applied)?
+    assert(driver.renderer.inspector.unwrap().pinned)?
+    assert(driver.press(Key.Letter('t'), Modifiers.none()))?
+    assert(driver.renderer.inspector.unwrap().show_tree)?
+    assert(driver.press(Key.Left, Modifiers.none()))?
+    assert_eq(driver.renderer.inspector.unwrap().selected(&driver.program.tree).unwrap().key.as_str(), "preferences")?
+    assert(driver.press(Key.Letter('t'), Modifiers.none()))?
+    assert(!driver.renderer.inspector.unwrap().show_tree)?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    assert(driver.click("weather"))?
+    assert(driver.program.model.weather)?
+    assert(driver.click("apply"))?
+    assert(driver.program.model.applied)?
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 3 && (args[1].as_str() == "--capture" || args[1].as_str() == "--capture-tree") {
+        let mut driver = Driver<Reminders, Msg>.new(Reminders.new(), 900.0, 532.0)
+        driver.program.tree.use_system_fonts(true)
+        driver.renderer.theme.accent = 0xb42046ff
+        driver.renderer.theme.background = 0xfaf5f6ff
+        let _ = driver.screenshot()
+        driver.renderer.inspector = Option.Some(Inspector.new())
+        if !driver.click("apply") {
+            panic("Apply button was not visible")
+        }
+        if args[1].as_str() == "--capture-tree" {
+            let _ = driver.press(Key.Letter('t'), Modifiers.none())
+        }
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    if args.len() != 1 && (args.len() != 3 || args[1].as_str() != "--theme") {
+        println("Usage: inspector [--theme file.toml | --capture output.png | --capture-tree tree.png]")
+        return Result.Ok(())
+    }
+    let app = Program<Reminders, Msg>.new(Reminders.new(), 900.0, 532.0)
+    let mut runner = Runner<Reminders, Msg>.open(app, "Radish · Inspector")?
+    runner.enable_inspector()
+    if args.len() == 1 {
+        return runner.run()
+    }
+
+    // Only this explicit developer mode polls a theme file, never the render callback.
+    let mut theme = ThemeFile.new(args[2].as_str(), runner.renderer.theme)
+    let mut last = Instant.now()
+    let mut initial = true
+    let mut reported = false
+    while runner.step(250)? {
+        if !initial && last.elapsed().as_millis() < 500 {
+            continue
+        }
+        initial = false
+        last = Instant.now()
+        match theme.reload() {
+            Result.Ok(updated) => {
+                if updated {
+                    runner.set_theme(theme.current)
+                }
+                reported = false
+            }
+            Result.Err(err) => {
+                if !reported {
+                    println("Keeping previous theme: {}", err)
+                    reported = true
+                }
+            }
+        }
+    }
+    Result.Ok(())
+}

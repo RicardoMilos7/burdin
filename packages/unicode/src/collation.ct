@@ -1,0 +1,410 @@
+//! Unicode Collation Algorithm (UTS #10), using the 15.1 Default Unicode Collation Element Table.
+
+priv use mapping.read32
+priv use normalize.{Scalar, decomposition}
+
+/// Which distinctions are significant. Higher strengths include all lower levels.
+///
+/// ```
+/// use unicode.{Collator, CollationStrength}
+/// let search = Collator.new().strength(CollationStrength.Primary)
+/// assert(search.compare("café", "CAFE") == Ordering.Equal)
+/// ```
+enum CollationStrength : Copy, Clone, Eq, Debug {
+    /// Base letters.
+    Primary,
+    /// Also compare diacritics.
+    Secondary,
+    /// Also compare case and other variants (the default).
+    Tertiary,
+    /// Also compare variable elements moved here by shifted weighting.
+    Quaternary,
+    /// Break remaining ties by the sequence of canonically decomposed scalar values.
+    Identical,
+}
+
+/// A reusable DUCET sort key. Only compare keys made with the same options and Unicode version.
+///
+/// ```
+/// use unicode.{Collator, CollationKey}
+/// let order = Collator.new()
+/// let first: CollationKey = order.key("école")
+/// assert(first < order.key("fruit"))
+/// ```
+struct CollationKey : Clone, Eq, Debug {
+    priv weights: List<u32>,
+}
+
+CollationKey : Ord {
+    fn lt(&self, other: &CollationKey): bool {
+        self.cmp(other) == Ordering.Less
+    }
+
+    fn cmp(&self, other: &CollationKey): Ordering {
+        let mut i: usize = 0
+        while i < self.weights.len() && i < other.weights.len() {
+            if self.weights[i] != other.weights[i] {
+                return self.weights[i].cmp(&other.weights[i])
+            }
+            i += 1
+        }
+        self.weights.len().cmp(&other.weights.len())
+    }
+}
+
+/// Locale-independent Unicode ordering. This does not select a language's tailored alphabet.
+///
+/// ```
+/// use unicode.Collator
+/// let order = Collator.new()
+/// assert(order.key("é") == order.key("e\u{301}"))
+/// ```
+struct Collator : Copy, Clone, Eq, Debug {
+    priv level: u8,
+    priv shift: bool,
+}
+
+Collator {
+    /// Use the default table, non-ignorable variables and tertiary strength.
+    ///
+    /// ```
+    /// use unicode.Collator
+    /// assert(Collator.new().compare("a", "A") == Ordering.Less)
+    /// ```
+    fn new(): Collator {
+        Collator { level: 3, shift: false }
+    }
+
+    /// Return a copy with the requested strength.
+    ///
+    /// ```
+    /// use unicode.{Collator, CollationStrength}
+    /// let order = Collator.new().strength(CollationStrength.Secondary)
+    /// assert(order.key("cat") == order.key("CAT"))
+    /// ```
+    fn strength(self, value: CollationStrength): Collator {
+        let level: u8 = match value {
+            CollationStrength.Primary => 1,
+            CollationStrength.Secondary => 2,
+            CollationStrength.Tertiary => 3,
+            CollationStrength.Quaternary => 4,
+            CollationStrength.Identical => 5,
+        }
+        Collator { level: level, shift: self.shift }
+    }
+
+    /// Shift variable elements (including spaces and punctuation) to the fourth level.
+    ///
+    /// ```
+    /// use unicode.Collator
+    /// let order = Collator.new().shifted(true)
+    /// assert(order.key("a-b") == order.key("ab"))
+    /// ```
+    fn shifted(self, enabled: bool): Collator {
+        Collator { level: self.level, shift: enabled }
+    }
+
+    /// Compare strings directly. When sorting many strings, compute their keys just once instead.
+    ///
+    /// ```
+    /// use unicode.Collator
+    /// assert(Collator.new().compare("z", "á") == Ordering.Greater)
+    /// ```
+    fn compare(self, left: str, right: str): Ordering {
+        if left == right {
+            return Ordering.Equal
+        }
+        self.key(left).cmp(&self.key(right))
+    }
+
+    /// Produce an orderable key. Canonically equivalent strings always give equal keys.
+    ///
+    /// ```
+    /// use unicode.Collator
+    /// let order = Collator.new()
+    /// assert(order.key("abc") < order.key("abd"))
+    /// ```
+    fn key(self, text: str): CollationKey {
+        let table: [u8] = embed("tables/collation.bin")
+        let mut levels = Levels {
+            options: self,
+            after_variable: false,
+            primary: List<u32>.with_capacity(text.len()),
+            secondary: List<u32>.new(),
+            tertiary: List<u32>.new(),
+            quaternary: List<u32>.new(),
+            identical: List<u32>.new(),
+        }
+        if text.is_ascii() {
+            // No contractions consist solely of ASCII in DUCET 15.1.
+            for ch in text.chars() {
+                let code = ch as u32
+                expand(&mut levels, table, singleton(table, code))
+                if self.level == 5 {
+                    levels.identical.push(code + 1)
+                }
+            }
+        } else {
+            let mut input = decomposition(text, false)
+            if self.level == 5 {
+                for item in input {
+                    levels.identical.push(item.code + 1)
+                }
+            }
+            collect(&mut levels, table, &mut input)
+        }
+        finish(levels)
+    }
+}
+
+priv struct Levels {
+    options: Collator,
+    after_variable: bool,
+    primary: List<u32>,
+    secondary: List<u32>,
+    tertiary: List<u32>,
+    quaternary: List<u32>,
+    identical: List<u32>,
+}
+
+priv fn finish(levels: Levels): CollationKey {
+    let mut weights = levels.primary
+    if levels.options.level >= 2 {
+        weights.push(0)
+        weights.append(levels.secondary)
+    }
+    if levels.options.level >= 3 {
+        weights.push(0)
+        weights.append(levels.tertiary)
+    }
+    if levels.options.level >= 4 {
+        weights.push(0)
+        weights.append(levels.quaternary)
+    }
+    if levels.options.level == 5 {
+        weights.push(0)
+        weights.append(levels.identical)
+    }
+    CollationKey { weights: weights }
+}
+
+// DUCET elements fit in 32 bits: 16 primary, 10 secondary, 5 tertiary and one variable marker.
+priv fn append_element(levels: &mut Levels, element: u32) {
+    if element == 0 {
+        return
+    }
+    let primary = element >> 16
+    let secondary = (element >> 6) & 0x3FF
+    let tertiary = (element >> 1) & 0x1F
+    let level = levels.options.level
+    if levels.options.shift {
+        if primary != 0 {
+            levels.after_variable = (element & 1) != 0
+        }
+        if levels.after_variable {
+            if level >= 4 && primary != 0 {
+                levels.quaternary.push(primary)
+            }
+            return
+        }
+        if level >= 4 {
+            levels.quaternary.push(0xFFFF)
+        }
+    }
+    if primary != 0 {
+        levels.primary.push(primary)
+    }
+    if level >= 2 && secondary != 0 {
+        levels.secondary.push(secondary)
+    }
+    if level >= 3 && tertiary != 0 {
+        levels.tertiary.push(tertiary)
+    }
+}
+
+// See generate_collation.py. A page contains 128 scalars; most entries inline one element.
+priv const MISSING: u32 = 0xFFFFFFFF
+priv const CONSUMED: u32 = 0x110000
+
+priv fn singleton(table: [u8], code: u32): u32 {
+    let cp = code as usize
+    let at = 12 + cp / 128 * 2
+    let page = (table[at] as usize) | ((table[at + 1] as usize) << 8)
+    read32(table, 12 + 17408 + 4 * (page * 128 + cp % 128))
+}
+
+priv fn prefix(descriptor: u32): bool {
+    descriptor != MISSING && (descriptor & 0xC0000000) == 0xC0000000
+}
+
+priv fn expand(levels: &mut Levels, table: [u8], descriptor: u32) {
+    if (descriptor & 0x80000000) == 0 {
+        append_element(levels, descriptor)
+        return
+    }
+    let mut offset = (descriptor & 0xFFFFFF) as usize
+    let end = offset + 4 * ((descriptor >> 24) & 31) as usize
+    while offset < end {
+        append_element(levels, read32(table, offset))
+        offset += 4
+    }
+}
+
+// UTS #10 Table 16. The generated exceptions cover assigned siniform and unified ideographs only.
+priv fn implicit(levels: &mut Levels, table: [u8], code: u32) {
+    let mut at = read32(table, 0) as usize + 16 * read32(table, 4) as usize
+    let end = at + 16 * read32(table, 8) as usize
+    let mut base: u32 = 0xFBC0
+    let mut offset: u32 = 0
+    while at < end && read32(table, at) <= code {
+        if code < read32(table, at + 4) {
+            base = read32(table, at + 8)
+            offset = read32(table, at + 12)
+            break
+        }
+        at += 16
+    }
+    let relative = code - offset
+    let first = base + (relative >> 15)
+    let second = (relative & 0x7FFF) | 0x8000
+    append_element(levels, (first << 16) | (0x20 << 6) | (2 << 1))
+    append_element(levels, second << 16)
+}
+
+// Contractions have two or three scalars in this table. Zero pads a pair, not a U+0000 in the input.
+priv fn contraction(table: [u8], a: u32, b: u32, c: u32): u32 {
+    let start = read32(table, 0) as usize
+    let mut lo: usize = 0
+    let mut hi = read32(table, 4) as usize
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let at = start + mid * 16
+        let first = read32(table, at)
+        let second = read32(table, at + 4)
+        let third = read32(table, at + 8)
+        if first == a && second == b && third == c {
+            return read32(table, at + 12)
+        }
+        if first < a || (first == a && (second < b || (second == b && third < c))) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    MISSING
+}
+
+// NFD puts equal combining classes together. Only the first live mark of each class can
+// extend a match; earlier unconsumed marks of the same class block everything after them.
+// Retain each class's cursor so repeated combining contractions do not rescan long runs.
+priv struct MarkGroup : Copy, Clone {
+    first: usize,
+    end: usize,
+}
+
+priv fn next_live(input: [Scalar], at: usize): usize {
+    let mut i = at
+    while i < input.len() && input[i].code == CONSUMED {
+        i += 1
+    }
+    i
+}
+
+priv fn extend(
+    input: &mut List<Scalar>,
+    groups: &mut List<MarkGroup>,
+    table: [u8],
+    at: usize,
+    a: u32,
+    second: u32,
+    descriptor: u32,
+): u32 {
+    if at >= input.len() || input[at].ccc == 0 {
+        return descriptor
+    }
+    if groups.is_empty() || groups[groups.len() - 1].end <= at {
+        groups.clear()
+        let mut i = at
+        while i < input.len() && input[i].ccc != 0 {
+            let first = i
+            i += 1
+            while i < input.len() && input[i].ccc == input[first].ccc {
+                i += 1
+            }
+            groups.push(MarkGroup { first: first, end: i })
+        }
+    }
+    let mut result = descriptor
+    let mut b = second
+    let mut g: usize = 0
+    while g < groups.len() {
+        let end = groups[g].end
+        let mut i = at.max(groups[g].first)
+        while i < end {
+            if input[i].code == CONSUMED {
+                i += 1
+                continue
+            }
+            let candidate = input[i].code
+            let found = if b == 0 { contraction(table, a, candidate, 0) } else { contraction(table, a, b, candidate) }
+            if found == MISSING {
+                break
+            }
+            input[i] = Scalar { code: CONSUMED, ccc: input[i].ccc }
+            i += 1
+            groups[g] = MarkGroup { first: i, end: end }
+            result = found
+            if !prefix(found) {
+                return result
+            }
+            b = candidate
+        }
+        groups[g] = MarkGroup { first: i, end: end }
+        g += 1
+    }
+    result
+}
+
+priv fn collect(levels: &mut Levels, table: [u8], input: &mut List<Scalar>) {
+    let mut groups = List<MarkGroup>.new()
+    let mut i: usize = 0
+    while i < input.len() {
+        let a = input[i].code
+        i += 1
+        if a == CONSUMED {
+            continue
+        }
+        let mut descriptor = singleton(table, a)
+        if descriptor == MISSING {
+            implicit(levels, table, a)
+            continue
+        }
+        // S2.1: find the longest contiguous match, even when its two-scalar prefix has no entry.
+        if prefix(descriptor) {
+            i = next_live(input.as_slice(), i)
+            if i < input.len() {
+                let b = input[i].code
+                let third = next_live(input.as_slice(), i + 1)
+                if third < input.len() && input[third].code != 0 {
+                    let triple = contraction(table, a, b, input[third].code)
+                    if triple != MISSING {
+                        expand(levels, table, triple)
+                        i = third + 1
+                        continue
+                    }
+                }
+                let pair = contraction(table, a, b, 0)
+                let mut second: u32 = 0
+                if pair != MISSING {
+                    descriptor = pair
+                    second = b
+                    i += 1
+                }
+                if prefix(descriptor) {
+                    descriptor = extend(input, &mut groups, table, i, a, second, descriptor)
+                }
+            }
+        }
+        expand(levels, table, descriptor)
+    }
+}

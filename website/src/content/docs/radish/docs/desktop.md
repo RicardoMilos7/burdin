@@ -1,0 +1,436 @@
+---
+title: Run on the desktop
+description: Set up native windowing, choose a renderer, and verify Radish on the platforms you ship.
+---
+
+The Radish package separates the model and layout from the native window.
+`radish.run` opens a window and drives a `Program`; the same view can run
+headlessly without SDL3 or a GPU provider. Desktop use needs a compatible SDL3
+runtime. A test that passes headlessly doesn't establish that system clipboard,
+IME, native menus, or a screen reader works on your desktop.
+
+## Choose a backend
+
+| Mode | When to use it | What happens when GPU is unavailable |
+| --- | --- | --- |
+| `RenderMode.Auto` | Development and normal desktop use | The runner uses software and can retry the GPU on a future frame. |
+| `RenderMode.Gpu` | Tests and deployments that require GPU | A missing provider or failure is reported rather than silently falling back. |
+| `RenderMode.Software` | Deterministic output or diagnosing a rendering difference | No GPU provider is loaded for drawing. The desktop window still needs SDL3. |
+
+The default is automatic. This one-window example uses explicit software; use
+the same signature with `RenderMode.Gpu` for a strict test.
+
+```carrot
+use radish.{App, Element, RenderMode, button, run}
+
+struct Board { taps: i32 }
+
+Board : App<i32> {
+    fn view(&self): Element<i32> {
+        button("Clicked {self.taps}").on_press(1)
+    }
+
+    fn update(&mut self, step: i32) {
+        self.taps += step
+    }
+}
+
+fn main(): Result<()> {
+    run<Board, i32>(Board { taps: 0 }, "Radish", 400, 260, mode: RenderMode.Software)
+}
+```
+
+## Install or bundle the window runtime
+
+Desktop apps use SDL 3.2 or newer in the 3.x series. Use a package from your
+platform or [SDL's official releases](https://github.com/libsdl-org/SDL/releases)
+that matches the architecture of the application.
+
+| Platform | Runtime file Radish looks for |
+| --- | --- |
+| Linux | `libSDL3.so.0` on the system library path, or a controlled development library path |
+| macOS | `libSDL3.dylib` on the app's library search path; bundled apps should set their own runtime path |
+| Windows | `SDL3.dll` next to the executable or in an approved DLL search directory; the current directory is not implicitly searched |
+
+A headless test does not need SDL. A desktop app with software rendering still
+uses SDL for the window. Bundle the runtime for the architecture you ship and
+verify the app without developer tools on its library path.
+
+## Bring a GPU provider
+
+From the repository root, `packages/gpu/tools/provider.py` downloads only the
+pinned wgpu-native runtime to a directory you choose and verifies its SHA-256
+digest. This is an explicit setup command, not part of building or launching
+your application. Native and GPU runtime loading are separate: installing
+wgpu-native does not supply SDL3.
+
+On a POSIX shell:
+
+```shell
+export CARROT_WGPU_LIBRARY="$(python3 packages/gpu/tools/provider.py target/wgpu)"
+carrot run website/native-examples/radish-counter.ct
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:CARROT_WGPU_LIBRARY = python packages/gpu/tools/provider.py target/wgpu
+carrot run website/native-examples/radish-counter.ct
+```
+
+See the [GPU API guide](../../../guide/gpu/) for buffer, pipeline and adapter details. Set `CARROT_WGPU_LIBRARY` to an absolute provider path. Radish's graphics layer
+can select Vulkan, Metal, Direct3D 12, or an available GL provider. Which one
+can present depends on the OS, driver, native surface, and adapter.
+
+## Diagnose a desktop launch
+
+Run the desktop doctor from a Carrot checkout. Its default check renders
+a label in memory without loading SDL or a GPU provider. Add one of the
+following options to isolate the part that fails:
+
+```shell
+carrot run packages/radish/examples/doctor.ct
+carrot run packages/radish/examples/doctor.ct -- --gpu
+carrot run packages/radish/examples/doctor.ct -- --window auto
+carrot run packages/radish/examples/doctor.ct -- --window gpu
+```
+
+`--gpu` checks offscreen rendering and readback. Only `--window` opens a
+window and reports its presentation path. The doctor identifies the
+adapter when either check uses one. `auto` may fall back; `gpu` fails
+if it cannot use the GPU path. Choose
+`--window software` to check SDL without probing the GPU. None of these
+checks downloads a provider. An adapter report alone is not proof of
+hardware acceleration or that a frame reached a real display.
+
+## Report platform behavior accurately
+
+- Record the OS, architecture, SDL version, adapter name, renderer mode, and
+  whether the run actually presented in a window.
+- A software Vulkan adapter can verify GPU API and shader correctness in CI.
+  It is not a measurement of physical GPU performance.
+- Open a native window and test scaling, text entry, and accessibility
+  separately from [headless tests](../testing/).
+
+## Paste into a focused editor
+
+Scroll a text field out of view without moving keyboard focus. Ctrl+V or
+Command+V still pastes the current clipboard text into that field. The page
+stays where you scrolled. A missing `ime_rect()` can mean the caret is
+off screen even though the field still has focus.
+
+`Runner` and attached `WindowSet` panes skip clipboard reads during IME
+composition and for read-only, disabled or covered controls. If the clipboard
+is unavailable, Radish skips that paste and keeps the window responsive.
+In a headless test, set `tree.clipboard` to a synthetic value before
+dispatching the shortcut. This checks editing without reading the system
+clipboard.
+
+## Open and save by file type
+
+Show the formats your app accepts in the native file picker. Call this
+from the desktop loop, not from `view` or a background worker:
+
+```carrot
+use radish.{Desktop, FileDialog, FileFilter, choose_file_filtered}
+use window.WindowError
+
+fn open_image(host: &Desktop, request: u32): Result<(), WindowError> {
+    let filters = List<FileFilter>.from([
+        FileFilter.new("Images", "png;jpg;jpeg")?,
+    ])
+    choose_file_filtered(host, request, FileDialog.Open, filters.as_slice())
+}
+```
+
+The function returns after starting the request. Handle an immediate
+`Err` there, then use `Runner.on_service` to match a later
+`DesktopAction.File(request, answer)`. Check the request ID before changing
+your model. `DialogResult.Selected(path)` gives you a path, not file data.
+`Cancelled` means the user backed out; `Failed(reason)` is a platform error.
+Your local filter list can go out of scope immediately.
+
+For a destination, pass `FileDialog.Save` and an optional final argument
+such as `"untitled.png"`. To omit filters, pass an empty list or keep
+using `choose_file`. A filter takes semicolon-separated extensions without
+leading dots (`tar.gz;zip` is valid), or `*` on its own. The picker accepts
+32 filters at most and 255 UTF-8 bytes per label and pattern. A platform
+can let the user ignore these hints. Verify the file's actual contents
+before decoding and apply your own save and overwrite policy.
+
+For example, SDL 3.2.28's macOS backend combines all the groups instead
+of showing separate choices. It treats `tar.gz` as `gz` and skips the
+extension restriction if any filter is `*`. Omit the wildcard if you want
+the picker to suggest just the formats your app supports.
+
+```shell
+carrot run packages/radish/examples/file_picker.ct
+```
+
+This example shows a chosen path but never reads or writes it. On each
+of Windows, macOS and Linux, try Open and Save as, change the file type if
+the platform offers a selector, and cancel and reopen the dialog. Check
+that each completed request updates only the original window.
+
+## Pick a workspace folder
+
+Use `choose_folder` to open a workspace or choose an export directory. It
+accepts an optional starting location, which the system picker may ignore:
+
+```carrot
+use radish.{Desktop, choose_folder}
+use window.WindowError
+
+fn pick_workspace(host: &Desktop, request: u32, previous: str): Result<(), WindowError> {
+    choose_folder(host, request, previous)
+}
+```
+
+Call from the desktop loop. The folder picker returns one path via
+`DesktopAction.File(request, answer)`, with the same `Selected`, `Cancelled`
+and `Failed` results as the file picker. Give folder and file requests
+different IDs if they can overlap in the same window. If a request returns
+`WindowError.UnsupportedPlatform`, the SDL library lacks the folder picker
+entry point and no answer will arrive. If the native picker reports an
+error after the request starts, handle `DialogResult.Failed` instead.
+Your app must still check the selected directory before opening a workspace
+or writing exports.
+
+In the `file_picker.ct` example above, choose **Open folder…** to display
+the selected path. On each desktop platform, try selecting a directory
+with a non-ASCII name, cancelling and reopening, and closing the requesting
+window while its picker is open. The example never uses the returned path
+to read or write anything.
+
+## Import a batch of dropped files
+
+Drag several files from the desktop file manager to receive one
+`DesktopAction.Files(paths)` action for the completed drop. Route the
+whole list through `Runner.on_service` instead of launching an unrelated
+effect per file:
+
+```carrot
+use radish.DesktopAction
+
+fn import_paths(action: DesktopAction): Option<List<String>> {
+    match action {
+        DesktopAction.Files(paths) => Option.Some(paths),
+        _ => Option.None,
+    }
+}
+```
+
+Paths are owned, retain the platform's order, and can include spaces or
+newlines. A standalone file drop still gives you a list of one. A
+framed gesture that exceeds 256 paths or 1 MiB of path storage is
+ignored rather than sending only some files. Radish doesn't open the
+files; validate and handle the batch in your app.
+
+In the `file_picker.ct` example, try dragging multiple files at once.
+Check that the count and scrollable list update together, then try
+dropping onto a second window and cancelling a drag without releasing.
+Test the file manager on each desktop platform separately from synthetic
+SDL event tests.
+
+### Give an external drag a visual cue
+
+Register a separate `Runner.on_drop_preview` mapper to turn
+`DropPreview.Over(x, y)` and `DropPreview.Ended` into application messages.
+`WindowSet.on_drop_preview` also passes the application window key. The
+coordinates are logical pixels in that window. Use them to highlight a
+visible candidate region, not to accept the payload. Preview does not
+change pointer focus, select files, expose their names, or negotiate the
+native cursor. A text drag may produce exactly the same preview as a file
+drag.
+
+Use SDL's default compositor scale policy on Wayland for drag hit testing.
+With the nondefault `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1`, SDL 3.2.28
+scales ordinary pointer and drag positions differently. On a fractionally
+scaled display, the preview can be offset from the pointer. Leave the
+setting unset or set it to `0` when testing the cue. The injected DPI
+test checks Radish's coordinate conversion, not a real compositor.
+
+```carrot
+use radish.DropPreview
+
+fn drag_cue(event: DropPreview): bool {
+    match event {
+        DropPreview.Over(x, y) => x >= 0.0 && y >= 0.0,
+        DropPreview.Ended => false,
+    }
+}
+
+fn main() {
+    assert(drag_cue(DropPreview.Over(3.25, 8.5)))
+    assert(!drag_cue(DropPreview.Ended))
+}
+```
+
+`Ended` clears an active cue when the backend reports drop completion or
+cancellation. Radish also clears it when SDL reports a new drag beginning,
+or when the window is hidden, minimized or torn down. Some backends can
+reject a drag without reporting an end. In that case, the cue can remain
+until a later drag event that ends or resets it, or a window lifecycle
+change. The existing `DesktopAction.Files` message still carries the whole
+batch after the drop. Keep validating that batch in the app and retain an
+ordinary Open button. If SDL only reports completed drops, such as
+Windows' legacy `WM_DROPFILES` fallback, the app still imports files but
+never shows a preview.
+
+Run `carrot run packages/radish/examples/file_picker.ct` and move an
+external drag over the window. The banner reacts when the provider
+reports positions. The path list does not change until a file batch
+arrives. The dummy native fixture injects SDL events; use a real file
+manager to verify the behavior on each desktop.
+
+## Stage an app with its assets
+
+To try the offline staging tool, build the small greeting app and give it
+one line of text. These commands assume Linux x86-64, Python 3.9 or newer,
+and an existing local SDL build. The staging step never downloads anything.
+
+```shell
+mkdir -p target/greeting
+carrot build packages/radish/examples/bundled.ct -o target/greeting/greeting
+printf 'Fresh Radish\n' > target/greeting/greeting.txt
+```
+
+Save this as `target/greeting/app.json`. Replace the two SDL paths and
+the version with the **actual** library and license you intend to ship.
+
+```json
+{
+  "name": "Greeting",
+  "identifier": "org.example.greeting",
+  "version": "1.0.0",
+  "target": "linux-x86_64",
+  "executable": "greeting",
+  "assets": { "greeting.txt": "greeting.txt" },
+  "providers": {
+    "sdl3": {
+      "file": "/opt/SDL/lib/libSDL3.so.0",
+      "version": "3.2.28",
+      "license": "/opt/SDL/LICENSE.txt"
+    }
+  }
+}
+```
+
+Stage into a **new** directory, then run from somewhere else. Use
+`--smoke` to print the asset and first frame's renderer and exit, or
+omit it to keep the window open.
+
+```shell
+python3 packages/radish/tools/stage.py target/greeting/app.json dist/greeting
+python3 packages/radish/tools/stage.py --verify dist/greeting
+launcher="$PWD/dist/greeting/run"
+(cd /tmp && "$launcher" --smoke)
+```
+
+The launcher sets `RADISH_RESOURCES` to an absolute path. The example
+joins it with `assets/greeting.txt` instead of assuming a working directory.
+Relative input files must stay inside the manifest directory, including
+through symlinks. Use an explicit absolute path for another local file.
+
+The verification step reads the staged folder without running the app. It
+rejects changed, missing or extra files, links and conflicting paths. If
+you copy the folder to another machine, keep the printed `bundle.json`
+SHA-256 separately and add `--sha256 DIGEST` to the verification command
+there, replacing `DIGEST` with that value. Otherwise a changed file and
+a rewritten manifest can agree. Verify before signing, not after.
+
+- **Other targets:** choose `linux`, `windows` or `macos` followed by
+  `-x86_64` or `-aarch64`. Supply matching native files. Use `run.cmd` on
+  Windows or `Greeting.app/Contents/MacOS/run` on macOS. This tool stages
+  thin binaries, not universal macOS builds.
+- **Extra runtimes:** add `wgpu` (version `29.0.1.1`) or `accesskit`
+  (version `0.24.0`) under `providers`, each with its own `file`, `version`
+  and `license`. For other shared dependencies use a top-level
+  `libraries` object keyed by loader filename with the same three fields.
+  Omitted providers may still be available through system lookup.
+- **Before shipping:** inspect `bundle.json` for files, SHA-256 digests
+  and declared versions. Include any extra licenses through `notices`,
+  a destination-to-source map like `assets`. Test each target with a clean
+  environment. Staging checks binary headers, not provider authenticity,
+  ABI compatibility or transitive dependencies. The result is unsigned;
+  installers, signing and store submission are separate steps.
+
+
+## Keep unsaved work on close
+
+A window can opt into a close guard. Leave it unguarded for immediate closure.
+For a document, prompt only when its current revision is dirty. Use the guard's
+request and save-attempt identifiers to associate an asynchronous reply with
+the same window and revision. If a save fails or the document changes while
+saving, keep the window open rather than discarding the newer draft. A desktop
+window the OS has already destroyed cannot be reopened by the guard.
+
+Try the [Field Notes screenshot](../../#dui-screens-title), or run the native
+sample from the repository root:
+
+```shell
+carrot run packages/radish/examples/unsaved_note.ct
+```
+
+Edit the example note and request close to exercise Save, Discard, and Cancel.
+The headless tests use their own temporary files.
+
+## Remember window placement between launches
+
+A desktop launcher, installed app, or test may start from any working
+directory. Use `radish.preferences_dir` rather than keeping settings next to
+the executable. Choose a stable, lower-case application ID, such as
+`org.example.notes`. Change the file's format version when needed, not the
+application ID.
+
+| Target | Where preferences go |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/org.example.notes` when the root is absolute, otherwise `$HOME/.config/org.example.notes` |
+| macOS | `$HOME/Library/Application Support/org.example.notes` |
+| Windows | `%APPDATA%\org.example.notes` (roaming AppData) |
+
+Resolving the path neither creates a directory nor checks permissions.
+Missing or unusable roots return an error. Don't fall back to the working
+directory or mix preferences with installed resources.
+
+```carrot
+use radish.preferences_dir
+
+fn main() {
+    if let Result.Ok(dir) = preferences_dir("org.example.notes") {
+        let settings = dir.join("window-state.txt")
+        assert(settings.is_absolute())
+    }
+}
+```
+
+Run the workspace settings example from the repository root:
+
+```shell
+carrot run packages/radish/examples/preferences.ct
+carrot test packages/radish/examples/preferences.ct
+```
+
+Move or resize the window, click **Remember window**, and wait for
+**Saved**. Reopen to restore the placement. If its file is missing or
+invalid, the example opens the default window. When a saved monitor is
+unavailable, `Desktop.restore` leaves positioning to the window manager.
+Nothing is written just because the app opened or closed. The tests work
+without a display and write only inside temporary directories.
+
+For your own settings, snapshot the model or read window metrics in the
+shell. Give an `Effect.perform` worker owned data, not a window handle or
+a model borrow. In that worker, create the directory, write the whole
+value into a `TempFile.new_in` next to its destination, call `sync_all`,
+and then call `persist`. Handle any error before reporting that saving
+finished. Use one save at a time: canceling delivery of a reply does not
+interrupt a worker already writing.
+
+A supported same-directory replacement leaves readers with the old or
+the complete new file. Syncing the file does not promise that the new
+directory entry survives sudden power loss. This example enables
+replacement on Linux and macOS. On Windows it reports the operation as
+unsupported and leaves the previous file alone; the path helper itself
+supports Windows. Verify the actual replacement behavior on your
+target filesystem before relying on it. Don't store credentials in
+this preferences file.

@@ -1,0 +1,73 @@
+// Fixed-capacity frame samples for the development inspector. Recording a frame never allocates.
+
+const FRAME_WINDOW: usize = 120
+
+/// One observed frame. Durations are measured on the UI thread, not estimated from its frame budget.
+struct FrameSample : Copy, Clone, Debug {
+    elapsed: Duration,
+    rebuilt: usize,
+    damaged_area: f64,
+}
+
+/// A trailing window of frame timings. Samples older than 120 frames are discarded.
+struct FrameStats {
+    priv times: [u64; FRAME_WINDOW],
+    priv next: usize,
+    priv used: usize,
+    frames: u64,
+    rebuilds: u64,
+    last: Option<FrameSample>,
+}
+
+FrameStats {
+    /// An empty inspector with no wall-clock dependency.
+    ///
+    /// ```
+    /// # use radish.{FrameSample, FrameStats}
+    /// let mut stats = FrameStats.new()
+    /// stats.record(FrameSample { elapsed: Duration.from_millis(4), rebuilt: 1, damaged_area: 40.0 })
+    /// assert_eq(stats.mean_millis(), 4.0)
+    /// ```
+    fn new(): FrameStats {
+        FrameStats { times: [0; FRAME_WINDOW], next: 0, used: 0, frames: 0, rebuilds: 0, last: Option.None }
+    }
+
+    /// Records a completed frame and the amount of visible damage in logical square pixels.
+    fn record(&mut self, sample: FrameSample) {
+        self.times[self.next] = sample.elapsed.as_nanos()
+        self.next = (self.next + 1) % FRAME_WINDOW
+        if self.used < FRAME_WINDOW {
+            self.used = self.used + 1
+        }
+        self.frames = self.frames.saturating_add(1)
+        self.rebuilds = self.rebuilds.saturating_add(sample.rebuilt as u64)
+        self.last = Option.Some(sample)
+    }
+
+    /// Arithmetic mean over the trailing window, or zero when no frame was recorded.
+    fn mean_millis(&self): f64 {
+        if self.used == 0 {
+            return 0.0
+        }
+        let mut sum = 0.0
+        let mut at: usize = 0
+        while at < self.used {
+            sum = sum + self.times[at] as f64
+            at = at + 1
+        }
+        sum / (self.used as f64) / 1000000.0
+    }
+
+    /// Worst recorded frame in the trailing window, or zero if it is empty.
+    fn max_millis(&self): f64 {
+        let mut largest: u64 = 0
+        let mut at: usize = 0
+        while at < self.used {
+            if self.times[at] > largest {
+                largest = self.times[at]
+            }
+            at = at + 1
+        }
+        (largest as f64) / 1000000.0
+    }
+}

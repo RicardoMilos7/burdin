@@ -147,9 +147,11 @@ A run of `use` declarations (adjacent, with no other item between them, blank li
    (a path whose first name is `std` or one of the standard modules), then the dependencies named in the package's
    `carrot.toml`, then the package itself. A group with no declaration has no blank line. Inside a group the
    declarations are sorted by path.
-4. **Comments travel with their declaration.** A comment that leads a `use` stays in front of it, and a comment that
-   trails it stays after it. A declaration with a comment is never merged with another, so no comment is dropped or
-   moved to another declaration.
+4. **Comments travel with their declaration.** A module header (the leading `//!` lines or a detached `//`
+   overview recognized by [DC3](doc.md#doc-comments)) belongs to the file, not to its first import. It stays above
+   the sorted run, including when that import merges with another (#1566). Other comments that lead a `use`
+   stay in front of it, and a comment that trails it stays after it. A declaration with a comment is never
+   merged with another, so no comment is dropped or moved to another declaration.
 5. A `priv use` run is sorted and grouped on its own, and never mixed with plain `use` declarations: in a package's
    root module, whether an import is re-exported is part of what it means.
 

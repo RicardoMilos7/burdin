@@ -1,0 +1,534 @@
+// Anchors, policy and actual frame output; no OS windows required.
+priv use popover.{Popover, Side}
+priv use tree.{Align, Rect}
+
+test "popover placement flips at all four corners and clamps within a nonzero viewport" {
+    let viewport = Rect.new(10.0, 20.0, 300.0, 200.0)
+    for x in [10.0, 290.0] {
+        for y in [20.0, 200.0] {
+            let anchor = Rect.new(x, y, 20.0, 20.0)
+            let panel = Popover.new("anchor").gap(5.5)
+            let below = panel.position(anchor, viewport, 70.0, 40.0)
+            assert_eq(below.x, if x == 10.0 { 10.0 } else { 240.0 })?
+            assert_eq(below.y, if y == 20.0 { 45.5 } else { 154.5 })?
+            let end = panel.side(Side.End).position(anchor, viewport, 70.0, 40.0)
+            assert_eq(end.x, if x == 10.0 { 35.5 } else { 214.5 })?
+            assert_eq(end.y, if y == 20.0 { 20.0 } else { 180.0 })?
+        }
+    }
+}
+
+test "popover direction, stretch, hidden anchor and large content are resolved before snapping" {
+    let viewport = Rect.new(0.0, 0.0, 300.0, 180.0)
+    let anchor = Rect.new(120.0, 30.0, 60.0, 24.0)
+    let p = Popover.for_id(7)
+    assert_eq(p.position(anchor, viewport, 80.0, 40.0, true).x, 100.0)?
+    assert_eq(p.clone().align(Align.End).position(anchor, viewport, 80.0, 40.0, true).x, 120.0)?
+    assert_eq(p.clone().align(Align.Center).position(anchor, viewport, 80.0, 40.0).x, 110.0)?
+    assert_eq(p.clone().align(Align.Stretch).position(anchor, viewport, 50.0, 40.0).width, 60.0)?
+    assert_eq(p.clone().side(Side.Start).position(anchor, viewport, 70.0, 40.0, true).x, 186.0)?
+    let large = p.position(anchor, viewport, 640.0, 480.0)
+    assert_eq(large.width, 300.0)?
+    assert_eq(large.height, 120.0)?
+    let partial = p.position(Rect.new(-20.0, -8.0, 50.0, 30.0), viewport, 50.0, 30.0)
+    assert_eq(partial.x, 0.0)?
+    assert_eq(partial.y, 28.0)?
+    let hidden = p.position(Rect.new(-50.0, 5.0, 40.0, 40.0), viewport, 80.0, 40.0)
+    assert_eq(hidden.width, 0.0)?
+    assert_eq(hidden.height, 0.0)?
+}
+
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use popover.{PopoverDismiss, popover}
+priv use retained.Tree
+priv use tree.{Element, Kind, button, column, scroll, stack, text, wrap}
+priv use widgets.dialog
+
+priv fn anchor(x: f64, y: f64): Element<i32> {
+    button("Filter").on_press(1).key("filters").width(60.0).height(24.0).at(x, y)
+}
+
+priv fn choice(label: str, action: i32): Element<i32> {
+    button(label).on_press(action).key(label).width(92.0).height(24.0)
+}
+
+priv fn panel(policy: PopoverDismiss = PopoverDismiss.Any): Element<i32> {
+    Popover
+        .new("filters")
+        .dismissal(policy)
+        .show(column([choice("All", 2), choice("Open", 3)]), 9)
+        .named("Choose filter")
+        .key("panel")
+}
+
+priv fn key_id(tree: &Tree<i32>, key: str): usize {
+    tree.nodes[tree.find_key(key).unwrap()].id
+}
+
+priv fn escape(): Input {
+    Input.KeyDown(Key.Escape, Modifiers.none())
+}
+
+test "popover captures normal events, cycles focus, restores the anchor and dismisses once" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    let root = scene.find_key("panel").unwrap()
+    let control = key_id(&scene, "filters")
+    let first = key_id(&scene, "All")
+    let second = key_id(&scene, "Open")
+    assert_eq(scene.modal_index, root)?
+    assert_eq(scene.nodes[root].popover_anchor, control)?
+    assert_eq(scene.nodes[root].bounds.x, 20.0)?
+    assert_eq(scene.nodes[root].bounds.y, 40.0)?
+    assert_eq(scene.focus_id, first)?
+    let snapshot = accessibility(&scene)
+    assert_eq(snapshot.nodes[0].role, Role.Dialog)?
+    assert_eq(snapshot.nodes[0].name.as_str(), "Choose filter")?
+    assert_eq(snapshot.focus, first)?
+    assert(snapshot.get(control).is_none())?
+    assert(scene.activate(control).is_none())?
+    let _ = scene.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(scene.focus_id, second)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(scene.focus_id, first)?
+    assert(scene.dispatch(Input.Down(40.0, 82.0)).is_none())?
+    assert_eq(scene.dispatch(Input.Up(40.0, 82.0)), Option.Some(3))?
+    assert_eq(scene.modal_index, root)?
+    assert_eq(scene.dispatch(escape()), Option.Some(9))?
+    assert(scene.dispatch(escape()).is_none())?
+    assert_eq(scene.focus_id, control)?
+    assert_eq(scene.modal_index, 0)?
+    assert(scene.nodes[root].popover_hidden())?
+    assert(accessibility(&scene).get(first).is_none())?
+    assert(access_action(&mut scene, first, AccessAction.Activate).is_none())?
+    assert_eq(scene.activate(control), Option.Some(1))?
+    // A redraw before the model unmounts the panel does not arm it again.
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    assert_eq(scene.modal_index, 0)?
+    scene.rebuild(stack([anchor(20.0, 10.0)]))
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    assert_eq(scene.dispatch(Input.Down(40.0, 20.0)), Option.Some(9))?
+    assert(scene.dispatch(Input.Up(40.0, 20.0)).is_none())?
+    assert_eq(scene.focus_id, control)?
+}
+
+test "popover dismissal policies consume the outside press without activating the underlying control" {
+    for mode in [PopoverDismiss.Outside, PopoverDismiss.Escape, PopoverDismiss.Manual] {
+        let mut scene = Tree<i32>.new(320.0, 180.0)
+        scene.rebuild(stack([anchor(20.0, 10.0), panel(mode)]))
+        if mode != PopoverDismiss.Outside {
+            assert(scene.dispatch(Input.Down(40.0, 20.0)).is_none())?
+            assert(scene.dispatch(Input.Up(40.0, 20.0)).is_none())?
+        }
+        if mode != PopoverDismiss.Escape {
+            assert(scene.dispatch(escape()).is_none())?
+        }
+        assert_eq(scene.modal_index, scene.find_key("panel").unwrap())?
+        if mode == PopoverDismiss.Escape {
+            assert_eq(scene.dispatch(escape()), Option.Some(9))?
+        } else if mode == PopoverDismiss.Outside {
+            assert_eq(scene.dispatch(Input.Down(40.0, 20.0)), Option.Some(9))?
+            assert(scene.dispatch(Input.Up(40.0, 20.0)).is_none())?
+        }
+        scene.rebuild(stack([anchor(20.0, 10.0)]))
+        assert_eq(scene.focus_id, key_id(&scene, "filters"))?
+        assert_eq(scene.modal_index, 0)?
+    }
+}
+
+test "popover follows clipped anchor scrolling, relocation, resize and device scale" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    scene.set_scale(1.25)
+    let content = stack([anchor(24.0, 32.0)]).width(170.0).height(220.0)
+    let window = scroll(content).key("scroll").width(170.0).height(48.0)
+    scene.rebuild(stack([window, panel()]))
+    let scroller = scene.find_key("scroll").unwrap()
+    let overlay = scene.find_key("panel").unwrap()
+    assert_eq(scene.nodes[overlay].bounds.y, 54.4)?
+    assert(scene.nodes[overlay].clip.height > 48.0)?
+    assert(scene.scroll_by(scroller, 0.0, 24.0))?
+    assert_eq(scene.nodes[overlay].bounds.y, 38.4)?
+    assert(scene.scroll_by(scroller, 0.0, 80.0))?
+    assert(scene.nodes[overlay].popover_hidden())?
+    assert_eq(scene.modal_index, 0)?
+    assert_eq(scene.focus_id, 0)?
+    assert_eq(scene.nodes[scroller].scroll_y, 104.0)?
+    assert(scene.scroll_by(scroller, 0.0, -104.0))?
+    assert_eq(scene.modal_index, overlay)?
+    assert_eq(scene.focus_id, key_id(&scene, "All"))?
+    scene.resize(100.0, 100.0)
+    assert(scene.nodes[overlay].clip.width <= 100.0)?
+    assert(scene.nodes[overlay].clip.height <= 100.0)?
+    let mut moved = Tree<i32>.new(320.0, 180.0)
+    moved.rebuild(stack([anchor(24.0, 10.0), panel()]))
+    let mounted = key_id(&moved, "filters")
+    moved.rebuild(stack([anchor(32.0, 128.0), panel()]).mirrored())
+    assert_eq(key_id(&moved, "filters"), mounted)?
+    assert_eq(moved.nodes[moved.modal_index].bounds.x, 180.0)?
+    assert_eq(moved.nodes[moved.modal_index].bounds.y, 58.0)?
+}
+
+test "popover detaches from removed or replaced IDs and does not steal focus or semantics" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    let saved = key_id(&scene, "filters")
+    scene.rebuild(stack([panel(), column([choice("Other", 4)]).key("group")]))
+    assert_eq(scene.modal_index, 0)?
+    assert_eq(scene.focus_id, 0)?
+    let other = key_id(&scene, "Other")
+    let accessible = accessibility(&scene)
+    let owner = accessible.get(other).unwrap().parent
+    assert_eq(accessible.nodes[owner].id, key_id(&scene, "group"))?
+    assert(accessible.get(key_id(&scene, "panel")).is_none())?
+    scene.rebuild(stack([text<i32>("Changed").key("filters"), panel()]))
+    assert(key_id(&scene, "filters") != saved)?
+    assert_eq(scene.modal_index, 0)?
+    assert(scene.nodes[scene.find_key("panel").unwrap()].popover_hidden())?
+    scene.rebuild(stack([anchor(20.0, 10.0), panel()]))
+    assert_eq(scene.modal_index, 0)?
+    let hidden = key_id(&scene, "Open")
+    assert(!scene.focus(hidden))?
+}
+
+test "popover respects nested dialogs and cannot attach to a background modal scope" {
+    let mut scene = Tree<i32>.new(420.0, 300.0)
+    let outside = anchor(10.0, 10.0)
+    let inner = dialog("Settings", choice("Other", 4), 7).key("dialog")
+    scene.rebuild(stack([outside, inner, panel()]))
+    assert_eq(scene.modal_index, scene.find_key("dialog").unwrap())?
+    assert_eq(scene.focus_id, key_id(&scene, "Other"))?
+    assert(scene.nodes[scene.find_key("panel").unwrap()].popover_hidden())?
+    let inner = dialog("Settings", choice("Filter", 1).key("inside"), 7).key("dialog")
+    let content = popover("inside", choice("Detail", 5), 9).key("child")
+    scene.rebuild(stack([inner, content]))
+    assert_eq(scene.modal_index, scene.find_key("child").unwrap())?
+    assert_eq(scene.focus_id, key_id(&scene, "Detail"))?
+    assert_eq(scene.dispatch(escape()), Option.Some(9))?
+    assert_eq(scene.modal_index, scene.find_key("dialog").unwrap())?
+    assert_eq(scene.focus_id, key_id(&scene, "inside"))?
+    assert_eq(scene.dispatch(escape()), Option.Some(7))?
+}
+
+test "popover oversized contents scroll to each keyboard focus target" {
+    let mut scene = Tree<i32>.new(160.0, 112.0)
+    let content = column([choice("First", 1), choice("Second", 2), choice("Third", 3), choice("Last", 4)])
+    let panel = popover("filters", content, 0).key("list")
+    scene.rebuild(stack([anchor(8.0, 4.0), panel]))
+    let scroll = scene.modal_index + 1
+    assert_eq(scene.nodes[scroll].element.kind, Kind.Scroll)?
+    assert_eq(scene.focus_id, key_id(&scene, "First"))?
+    for _ in 0..3 {
+        let _ = scene.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    }
+    let last = scene.find_key("Last").unwrap()
+    assert_eq(scene.focus_id, scene.nodes[last].id)?
+    assert(scene.nodes[scroll].scroll_y > 0.0)?
+    assert_eq(scene.nodes[last].clip.height, scene.nodes[last].bounds.height)?
+}
+
+priv fn actions(): Element<i32> {
+    wrap([choice("Cancel", 2), choice("Apply", 3)]).spacing(8.0)
+}
+
+test "popover flips after wrapping and fits below again when the window widens" {
+    let mut tree = Tree<i32>.new(136.0, 180.0)
+    tree.rebuild(stack([anchor(8.0, 108.0), popover("filters", actions(), 9)]))
+    let panel = tree.modal_index
+    let apply = tree.find_key("Apply").unwrap()
+    let mounted = tree.nodes[apply].id
+    // A single line would fit below, but the second one would be clipped.
+    assert_eq(tree.nodes[panel].bounds.y, 30.0)?
+    assert_eq(tree.nodes[panel].bounds.height, 72.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+    assert_eq(tree.nodes[panel + 1].scroll_y, 0.0)?
+    tree.resize(300.0, 180.0)
+    assert_eq(tree.nodes[apply].id, mounted)?
+    assert_eq(tree.nodes[panel].bounds.y, 138.0)?
+    assert_eq(tree.nodes[panel].bounds.height, 40.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+    let box = tree.nodes[apply].clip
+    let _ = tree.dispatch(Input.Down(box.x + 4.0, box.y + 4.0))
+    assert_eq(tree.dispatch(Input.Up(box.x + 4.0, box.y + 4.0)), Option.Some(3))?
+}
+
+test "popover side placement reflows at the available width and respects explicit height" {
+    let mut tree = Tree<i32>.new(286.0, 240.0)
+    let side = Popover.new("filters").side(Side.End).align(Align.Center)
+    tree.rebuild(stack([anchor(100.0, 100.0), side.clone().show(actions(), 9)]))
+    let panel = tree.modal_index
+    let apply = tree.find_key("Apply").unwrap()
+    assert_eq(tree.nodes[panel].bounds.width, 120.0)?
+    assert_eq(tree.nodes[panel].bounds.y, 76.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+    tree.rebuild(stack([anchor(100.0, 100.0), side.show(actions(), 9).height(40.0)]))
+    assert_eq(tree.nodes[panel].bounds.height, 40.0)?
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(tree.focus_id, tree.nodes[apply].id)?
+    assert(tree.nodes[panel + 1].scroll_y > 0.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+}
+
+test "popover respects a horizontally scrollable body with an explicit width" {
+    let mut tree = Tree<i32>.new(136.0, 180.0)
+    tree.rebuild(stack([anchor(8.0, 108.0), popover("filters", actions().width(222.0), 9)]))
+    let panel = tree.modal_index
+    let apply = tree.find_key("Apply").unwrap()
+    // An explicit body width still has enough room for a single row.
+    assert_eq(tree.nodes[panel].bounds.height, 40.0)?
+    assert_eq(tree.nodes[panel].bounds.y, 138.0)?
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    assert_eq(tree.focus_id, tree.nodes[apply].id)?
+    assert(tree.nodes[panel + 1].scroll_x > 0.0)?
+    assert_eq(tree.nodes[apply].clip.width, 92.0)?
+    assert_eq(tree.nodes[apply].clip.height, 24.0)?
+}
+
+test "popover uses its snapped width to resolve a line break at fractional DPI" {
+    let mut tree = Tree<i32>.new(300.0, 180.0)
+    tree.set_scale(1.25)
+    // A 208.2-wide panel snaps to 208, leaving 192 logical pixels for 192.2 of buttons.
+    let row = wrap([choice("Cancel", 2).width(92.1), choice("Apply", 3).width(92.1)]).spacing(8.0)
+    tree.rebuild(stack([anchor(8.0, 108.0), popover("filters", row, 9)]))
+    let panel = tree.modal_index
+    let apply = tree.find_key("Apply").unwrap()
+    assert_eq(tree.nodes[panel].bounds.width, 208.0)?
+    assert(tree.nodes[panel].bounds.y < 108.0)?
+    assert_eq(tree.nodes[apply].clip.height, tree.nodes[apply].bounds.height)?
+    assert_eq(tree.nodes[panel + 1].scroll_y, 0.0)?
+}
+
+test "popover key lookup refuses ambiguity and explicit IDs follow the same mounted anchor" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    let left = column([choice("Filter A", 3).key("filters")]).at(20.0, 10.0).key("a")
+    let right = column([choice("Filter B", 4).key("filters")]).at(180.0, 10.0).key("b")
+    scene.rebuild(stack([left, right, panel()]))
+    let selected = scene.nodes[scene.find_key("b").unwrap() + 1].id
+    assert_eq(scene.modal_index, 0)?
+    assert(scene.nodes[scene.find_key("panel").unwrap()].popover_hidden())?
+    let left = column([choice("Filter A", 3).key("filters")]).at(20.0, 10.0).key("a")
+    let right = column([choice("Filter B", 4).key("filters")]).at(180.0, 10.0).key("b")
+    let popup = Popover.for_id(selected).show(choice("Choose", 5), 7).key("panel")
+    scene.rebuild(stack([right, left, popup]))
+    assert_eq(scene.nodes[scene.modal_index].bounds.x, 180.0)?
+    assert_eq(scene.nodes[scene.modal_index].popover_anchor, selected)?
+    assert_eq(scene.dispatch(escape()), Option.Some(7))?
+    assert_eq(scene.focus_id, selected)?
+}
+
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, Image, Rgba, compare_images}
+
+priv use render.Renderer
+priv use render_style.Style
+
+priv fn tile(w: f64, h: f64, color: u32): Element<i32> {
+    Element<i32>.new(Kind.Spacer).width(w).height(h).styled(Style.new().background(color))
+}
+
+priv fn fixture(): Tree<i32> {
+    let mut scene = Tree<i32>.new(16.0, 12.0)
+    let trigger = tile(4.0, 2.0, 0x008877ff).at(2.0, 1.0).key("tile")
+    let panel = Popover.new("tile").gap(1.0).show(tile(6.0, 4.0, 0xff8800ff), 9).padding(0.0)
+    let inside = stack([trigger, panel]).width(16.0).height(20.0)
+    let scroller = scroll(inside).width(16.0).height(3.0).at(0.0, 0.0)
+    let behind = tile(16.0, 4.0, 0x2244aaff).at(0.0, 4.0)
+    scene.rebuild(stack([scroller, behind]).memo(1))
+    scene
+}
+
+priv fn reference(open: bool): Image {
+    let rows = [
+        "................",
+        "..TTTT..........",
+        "..TTTT..........",
+        "................",
+        "BBPPPPPPBBBBBBBB",
+        "BBPPPPPPBBBBBBBB",
+        "BBPPPPPPBBBBBBBB",
+        "BBPPPPPPBBBBBBBB",
+        "................",
+        "................",
+        "................",
+        "................",
+    ]
+    let mut image = Image.filled(16, 12, Rgba.white()).unwrap()
+    for y in 0..rows.len() {
+        let row = rows[y].as_bytes()
+        for x in 0..row.len() {
+            let color = match row[x] {
+                84 => Rgba.rgb(0, 136, 119),
+                80 => if open { Rgba.rgb(255, 136, 0) } else { Rgba.rgb(34, 68, 170) }
+                66 => Rgba.rgb(34, 68, 170),
+                _ => Rgba.white(),
+            }
+            image.set_pixel(x as u32, y as u32, color)
+        }
+    }
+    image
+}
+
+priv fn visual_renderer(): Renderer {
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0xffffffff
+    renderer.theme.elevation = 0.0
+    renderer
+}
+
+test "popover escapes a memoized scroll clip and closing it restores the stored RGBA reference" {
+    let mut scene = fixture()
+    let mut renderer = visual_renderer()
+    renderer.paint(&scene, 16, 12, 1.0)
+    assert(compare_images(&renderer.image().unwrap(), &reference(true), 1).matches())?
+    assert(scene.hit_test(4.0, 6.0).is_some())?
+    assert_eq(scene.dispatch(Input.Down(8.0, 10.0)), Option.Some(9))?
+    renderer.paint(&scene, 16, 12, 1.0)
+    assert_eq(renderer.cache_hits, 1)?
+    assert(compare_images(&renderer.image().unwrap(), &reference(false), 1).matches())?
+    assert_eq(renderer.stats.repainted_pixels, 24)?
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "popover GPU parity covers showing and dismissing across a cached scroller" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => {
+            let mut scene = fixture()
+            let mut renderer = visual_renderer()
+            let target = device.render_target(16, 12).unwrap()
+            for open in [true, false] {
+                if !open {
+                    assert_eq(scene.dispatch(escape()), Option.Some(9))?
+                }
+                renderer.draw_gpu(&scene, 16, 12, 1.0, &mut device, &target).unwrap()
+                let frame = Image.from_raw(16, 12, ColorType.Rgba8, device.read_rgba(&target).unwrap()).unwrap()
+                assert(compare_images(&frame, &reference(open), 2).matches())?
+            }
+        }
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+            skip("No GPU adapter; use CARROT_UI_REQUIRE_GPU=1 to require popover parity")
+        }
+    }
+}
+
+test "popover and memoized body layers share the window budget without changing pixels" {
+    for cache_panel in [true, false] {
+        let mut scene = Tree<i32>.new(16.0, 12.0)
+        let trigger = tile(4.0, 2.0, 0x008877ff).at(2.0, 1.0).key("tile")
+        let body = tile(6.0, 4.0, 0xff8800ff).memo(3)
+        let panel = Popover.new("tile").gap(1.0).show(body, 9).padding(0.0)
+        let overlay = if cache_panel { panel.memo(2) } else { panel }
+        let behind = tile(16.0, 4.0, 0x2244aaff).at(0.0, 4.0)
+        scene.rebuild(stack([trigger, overlay, behind]).memo(1))
+        let mut renderer = visual_renderer()
+        let background: usize = 16 * 12 * 4
+        let both = background + 6 * 4 * 4
+        renderer.layer_budget_bytes = both
+        renderer.paint(&scene, 16, 12, 1.0)
+        assert(compare_images(&renderer.image().unwrap(), &reference(true), 1).matches())?
+        assert_eq(renderer.layer_cache_bytes, both)?
+        renderer.paint(&scene, 16, 12, 1.0)
+        assert_eq(renderer.cache_hits, 2)?
+        renderer.layer_budget_bytes = background
+        renderer.paint(&scene, 16, 12, 1.0)
+        assert_eq(renderer.layer_cache_bytes, background)?
+        assert_eq(renderer.cache_hits, 1)?
+        assert(compare_images(&renderer.image().unwrap(), &reference(true), 1).matches())?
+        assert_eq(scene.dispatch(escape()), Option.Some(9))?
+        renderer.paint(&scene, 16, 12, 1.0)
+        assert(compare_images(&renderer.image().unwrap(), &reference(false), 1).matches())?
+    }
+}
+
+test "popover paint respects the foremost dialog even when it opens its own anchored panel" {
+    let mut scene = Tree<i32>.new(40.0, 24.0)
+    let trigger = tile(4.0, 2.0, 0x008877ff).at(2.0, 1.0).key("tile")
+    let background = Popover.new("tile").gap(1.0).show(tile(6.0, 4.0, 0xff8800ff), 9).padding(0.0)
+    let foreground = Element<i32>
+        .new(Kind.Dialog)
+        .key("front")
+        .at(0.0, 0.0)
+        .width(40.0)
+        .height(24.0)
+        .styled(Style.new().background(0x2244aaff).rounded(0.0))
+        .child(tile(4.0, 2.0, 0x008877ff).at(20.0, 1.0).key("inside"))
+    let panel = Popover.new("inside").gap(1.0).show(tile(6.0, 4.0, 0xdd3388ff), 8).padding(0.0).key("active")
+    scene.rebuild(stack([trigger, background, foreground, panel]))
+    assert_eq(scene.modal_index, scene.find_key("active").unwrap())?
+    let mut renderer = visual_renderer()
+    renderer.paint(&scene, 40, 24, 1.0)
+    let open = renderer.image().unwrap()
+    assert_eq(open.get_pixel(21, 5).unwrap(), Rgba.rgb(221, 51, 136))?
+    assert_eq(open.get_pixel(4, 5).unwrap(), Rgba.rgb(34, 68, 170))?
+    assert_eq(scene.dispatch(escape()), Option.Some(8))?
+    assert_eq(scene.modal_index, scene.find_key("front").unwrap())?
+    renderer.paint(&scene, 40, 24, 1.0)
+    let closed = renderer.image().unwrap()
+    assert_eq(closed.get_pixel(21, 5).unwrap(), Rgba.rgb(34, 68, 170))?
+    assert_eq(closed.get_pixel(4, 5).unwrap(), Rgba.rgb(34, 68, 170))?
+}
+
+test "popover inside a disabled parent releases focus and removes its pixels and accessibility subtree" {
+    let mut scene = Tree<i32>.new(320.0, 180.0)
+    let mut renderer = visual_renderer()
+    for disabled in [false, true, false] {
+        scene.rebuild(stack([anchor(20.0, 10.0), stack([panel()]).disabled(disabled)]))
+        let child = key_id(&scene, "All")
+        let root = scene.find_key("panel").unwrap()
+        renderer.paint(&scene, 320, 180, 1.0)
+        let frame = renderer.image().unwrap()
+        assert_eq(scene.nodes[root].popover_hidden(), disabled)?
+        assert_eq(accessibility(&scene).get(child).is_none(), disabled)?
+        assert_eq(frame.get_pixel(36, 58).unwrap() == Rgba.white(), disabled)?
+        if disabled {
+            assert_eq(scene.modal_index, 0)?
+            assert_eq(scene.focus_id, key_id(&scene, "filters"))?
+            assert(!scene.focus(child))?
+        } else {
+            assert_eq(scene.modal_index, root)?
+            assert_eq(scene.focus_id, child)?
+        }
+    }
+}
+
+test "popover layers keep an outer panel visible beneath a sibling panel anchored to its content" {
+    let mut scene = Tree<i32>.new(40.0, 24.0)
+    let trigger = tile(4.0, 2.0, 0x008877ff).at(2.0, 1.0).key("tile")
+    let target = tile(6.0, 4.0, 0xff8800ff).key("inside").tab_stop()
+    let outer = Popover.new("tile").gap(1.0).show(target, 9).padding(0.0).key("outer").memo(4)
+    let inner = Popover.new("inside").gap(1.0).show(tile(6.0, 4.0, 0xdd3388ff), 8).padding(0.0).key("inner")
+    scene.rebuild(stack([trigger, outer, inner]))
+    assert_eq(scene.modal_index, scene.find_key("inner").unwrap())?
+    let mut renderer = visual_renderer()
+    renderer.paint(&scene, 40, 24, 1.0)
+    let both = renderer.image().unwrap()
+    assert_eq(both.get_pixel(4, 5).unwrap(), Rgba.rgb(255, 136, 0))?
+    assert_eq(both.get_pixel(4, 10).unwrap(), Rgba.rgb(221, 51, 136))?
+    assert_eq(scene.dispatch(escape()), Option.Some(8))?
+    assert_eq(scene.modal_index, scene.find_key("outer").unwrap())?
+    assert_eq(scene.focus_id, key_id(&scene, "inside"))?
+    renderer.paint(&scene, 40, 24, 1.0)
+    let one = renderer.image().unwrap()
+    assert_eq(one.get_pixel(4, 5).unwrap(), Rgba.rgb(255, 136, 0))?
+    assert_eq(one.get_pixel(4, 10).unwrap(), Rgba.white())?
+    assert_eq(scene.dispatch(escape()), Option.Some(9))?
+    assert_eq(scene.modal_index, 0)?
+    renderer.paint(&scene, 40, 24, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(4, 5).unwrap(), Rgba.white())?
+}

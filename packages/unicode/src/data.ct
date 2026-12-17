@@ -1,0 +1,13 @@
+//! Two-stage UCD lookup. See generate.py for the table layout.
+
+priv fn properties(): [u8] {
+    embed("tables/properties.bin")
+}
+
+priv fn prop(ch: char, field: usize): u8 {
+    let code = ch as u32 as usize
+    let table = properties()
+    let index = code / 64 * 2
+    let page = (table[index] as usize) | ((table[index + 1] as usize) << 8)
+    table[34816 + (page * 64 + code % 64) * 8 + field]
+}

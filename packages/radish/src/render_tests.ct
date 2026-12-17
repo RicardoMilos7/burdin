@@ -1,0 +1,670 @@
+// Display list and retained pixel tests; no adapter, native window or system font required.
+priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
+
+priv use render_cpu.Software
+priv use render_list.{DisplayList, Scissor}
+priv use render_text.TextAtlas
+
+test "nested clips and transforms match a stored 4x3 RGBA reference" {
+    let mut list = DisplayList.new(4, 3, 0x0000ffff)
+    list.save()
+    list.translate(1.0, 0.0)
+    list.scale(2.0)
+    list.clip(0.0, 0.5, 1.0, 2.0)
+    list.rect(-2.0, 0.0, 10.0, 10.0, 0.0, 0xff000080)
+    list.restore()
+    list.rect(0.0, 0.0, 1.0, 1.0, 0.0, 0x00ff00ff)
+    let mut cpu = Software.new()
+    cpu.paint(list)
+    let expected = Image.from_raw(4, 3, ColorType.Rgba8, List<u8>.from([
+                0,
+                255,
+                0,
+                255,
+                0,
+                0,
+                255,
+                255,
+                0,
+                0,
+                255,
+                255,
+                0,
+                0,
+                255,
+                255,
+                0,
+                0,
+                255,
+                255,
+                128,
+                0,
+                127,
+                255,
+                128,
+                0,
+                127,
+                255,
+                0,
+                0,
+                255,
+                255,
+                0,
+                0,
+                255,
+                255,
+                128,
+                0,
+                127,
+                255,
+                128,
+                0,
+                127,
+                255,
+                0,
+                0,
+                255,
+                255,
+            ])).unwrap()
+    assert(compare_images(&cpu.image().unwrap(), &expected, 1).matches())?
+}
+
+priv fn moving(x: f64): DisplayList {
+    let mut list = DisplayList.new(20, 10, 0xffffffff)
+    list.rect(1.0, 1.0, 10.0, 8.0, 0.0, 0x123456ff)
+    list.rect(x, 3.0, 2.0, 2.0, 0.0, 0x00ff00ff)
+    list.rect(5.0, 2.0, 4.0, 4.0, 0.0, 0xff000080)
+    list.rect(17.0, 0.0, 2.0, 2.0, 0.0, 0x336699ff)
+    list
+}
+
+test "damage erases the old position, respects translucency and skips unrelated quads" {
+    let mut cpu = Software.new()
+    cpu.paint(moving(4.0))
+    assert_eq(cpu.stats.drawn, 4)?
+    cpu.paint(moving(6.0))
+    assert_eq(cpu.stats.damage, Scissor.new(4, 3, 8, 5))?
+    assert_eq(cpu.stats.drawn, 3)?
+    let mut fresh = Software.new()
+    fresh.paint(moving(6.0))
+    assert(compare_images(&cpu.image().unwrap(), &fresh.image().unwrap(), 0).matches())?
+    cpu.paint(moving(6.0))
+    assert(cpu.stats.damage.empty())?
+    assert_eq(cpu.stats.drawn, 0)?
+    cpu.paint(DisplayList.new(20, 10, 0xffffffff))
+    assert_eq(cpu.image().unwrap().get_pixel(7, 4).unwrap(), Rgba.white())?
+}
+
+priv fn sprites(img: Shared<Image>): DisplayList {
+    let mut list = DisplayList.new(8, 4, 0)
+    let id = list.texture(img)
+    list.sprite(id, 1.0, 0.0, 1.0, 1.0, 2.0, 0.0, 4.0, 4.0, 0xff8000ff)
+    list
+}
+
+test "immutable texture reuse and rebinding the same slot invalidate correctly" {
+    let source = Shared.new(Image.filled(2, 1, Rgba.white()).unwrap())
+    let mut cpu = Software.new()
+    cpu.paint(sprites(source.clone()))
+    assert_eq(cpu.image().unwrap().get_pixel(5, 3).unwrap(), Rgba.rgb(255, 128, 0))?
+    cpu.paint(sprites(source))
+    assert_eq(cpu.stats.drawn, 0)?
+    let mut replacement = Image.filled(2, 1, Rgba.white()).unwrap()
+    replacement.set_pixel(1, 0, Rgba.new(255, 0, 0, 127))
+    cpu.paint(sprites(Shared.new(replacement)))
+    assert_eq(cpu.stats.damage, Scissor.new(2, 0, 6, 4))?
+    assert_eq(cpu.image().unwrap().get_pixel(5, 3).unwrap(), Rgba.new(255, 0, 0, 127))?
+}
+
+test "rounded corners use continuous coverage; invisible or invalid commands are culled" {
+    let mut list = DisplayList.new(8, 8, 0)
+    list.rect(0.0, 0.0, 8.0, 8.0, 40.0, 0xffffffff)
+    list.rect(0.0, 0.0, -1.0, 4.0, 0.0, 0xffffffff)
+    list.rect(0.0, 0.0, 8.0, 8.0, 0.0, 0)
+    list.rect(-5.0, -1.0, 5.0, 1.0, 0.0, 0xffffffff)
+    list.sprite(42, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    assert_eq(list.len(), 1)?
+    let mut cpu = Software.new()
+    cpu.paint(list)
+    let img = cpu.image().unwrap()
+    assert_eq(img.get_pixel(0, 0).unwrap().a, 0)?
+    assert_eq(img.get_pixel(4, 4).unwrap().a, 255)?
+    let edge = img.get_pixel(1, 0).unwrap().a
+    assert(edge > 0 && edge < 255)?
+    cpu.paint(DisplayList.new(0, 4, 0))
+    assert(cpu.image().is_none())?
+    cpu.paint(DisplayList.new(65536, 65536, 0))
+    assert_eq(cpu.bytes().len(), 0)?
+}
+
+test "bounded vector texture keeps path transform and clip in physical space" {
+    let mut list = DisplayList.new(16, 16, 0)
+    list.translate(4.0, 6.0)
+    list.scale(2.0)
+    list.clip(1.0, 0.0, 2.0, 2.0)
+    list.path(&Path.rect(0.0, 0.0, 4.0, 4.0), &Paint.rgb(0, 255, 0))
+    let mut cpu = Software.new()
+    cpu.paint(list)
+    let img = cpu.image().unwrap()
+    assert_eq(img.get_pixel(5, 7).unwrap().a, 0)?
+    assert_eq(img.get_pixel(6, 7).unwrap(), Rgba.rgb(0, 255, 0))?
+    assert_eq(img.get_pixel(9, 9).unwrap(), Rgba.rgb(0, 255, 0))?
+    assert_eq(img.get_pixel(10, 9).unwrap().a, 0)?
+}
+
+test "the atlas preserves positioned glyphs, shares immutable pages and never mutates old frames" {
+    let mut atlas = TextAtlas.new()
+    let mut frame = DisplayList.new(144, 48, 0)
+    frame.scale(2.0)
+    let width = atlas.text(&mut frame, "Ab A", 0.125, 16.0, 16.0, 0xe8410aff)
+    assert_eq(width, 40.0)?
+    assert_eq(atlas.glyphs(), 3)?
+    assert_eq(frame.len(), 3)?
+    assert_eq(frame.images.len(), 1)?
+    assert_eq(frame.commands[2].x - frame.commands[0].x, 60.0)?
+    assert_eq(frame.commands[0].x - frame.commands[0].x.floor(), 0.25)?
+    let mut next = DisplayList.new(144, 48, 0)
+    next.scale(2.0)
+    let _ = atlas.text(&mut next, "Ab A", 0.125, 16.0, 16.0, 0xe8410aff)
+    assert(Shared<Image>.ptr_eq(&frame.images[0], &next.images[0]))?
+    let mut changed = DisplayList.new(144, 48, 0)
+    changed.scale(2.0)
+    let _ = atlas.text(&mut changed, "Ab C", 0.125, 16.0, 16.0, 0xe8410aff)
+    assert(!Shared<Image>.ptr_eq(&frame.images[0], &changed.images[0]))?
+    let mut cpu = Software.new()
+    cpu.paint(frame)
+    let bytes = cpu.bytes()
+    let mut count: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i + 3] > 0 {
+            assert_eq(bytes[i], 232)?
+            assert_eq(bytes[i + 1], 65)?
+            assert_eq(bytes[i + 2], 10)?
+            count += 1
+        }
+        i += 4
+    }
+    assert(count > 30)?
+    cpu.paint(next)
+    assert_eq(cpu.stats.drawn, 0)?
+    cpu.paint(changed)
+    assert(cpu.stats.drawn > 0)?
+}
+
+test "multiple labels can share one frozen page and clipped lines need no mask" {
+    let mut atlas = TextAtlas.new()
+    let mut frame = DisplayList.new(80, 48, 0)
+    let _ = atlas.line(&mut frame, "Hi", 0.0, 0.0, 80.0, 24.0, 0.5, 16.0, 0xffffffff)
+    let _ = atlas.line(&mut frame, "OK", 0.0, 24.0, 80.0, 24.0, 0.5, 16.0, 0x223344ff)
+    let _ = atlas.line(&mut frame, "offscreen", 500.0, 0.0, 80.0, 20.0, 0.0, 16.0, 0xffffffff)
+    atlas.finish(&mut frame)
+    assert_eq(frame.images.len(), 1)?
+    assert_eq(frame.len(), 4)?
+    assert_eq(atlas.glyphs(), 4)?
+}
+
+priv use events.Input
+priv use render.Renderer
+priv use render_style.{Style, Theme}
+priv use retained.Tree
+priv use tree.{button, checkbox, column, image, progress, slider, text, toggle}
+
+// Each character is one RGBA pixel. The fixed, external-to-the-renderer palette intentionally
+// catches changes to state precedence, color packing, ring geometry, DPI and clipping.
+priv fn pressed_fixture(): Image {
+    let rows = [
+        "FFFFFFFFFFFF",
+        "FFFFFFFFFFFF",
+        "FF........FF",
+        "FF.AAAAAA.FF",
+        "FF.AAAAAA.FF",
+        "FF.AAAAAA.FF",
+        "FF.AAAAAA.FF",
+        "FF........FF",
+        "FFFFFFFFFFFF",
+        "FFFFFFFFFFFF",
+    ]
+    let mut image = Image.filled(12, 10, Rgba.white()).unwrap()
+    for y in 0..rows.len() {
+        let row = rows[y].as_bytes()
+        for x in 0..row.len() {
+            if row[x] == 70 {
+                image.set_pixel(x as u32, y as u32, Rgba.rgb(20, 56, 152))
+            }
+            if row[x] == 65 {
+                image.set_pixel(x as u32, y as u32, Rgba.rgb(16, 55, 147))
+            }
+        }
+    }
+    image
+}
+
+test "synthetic input controls focus, press and hover in the headless reference image" {
+    let mut scene = Tree<i32>.new(12.0, 10.0)
+    scene.rebuild(button("").on_press(7).key("go").named("Go").styled(Style.new().rounded(0.0)))
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 12, 10, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(6, 4).unwrap(), Rgba.rgb(36, 84, 202))?
+    let _ = scene.dispatch(Input.Move(6.0, 4.0))
+    renderer.paint(&scene, 12, 10, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(6, 4).unwrap(), Rgba.rgb(25, 68, 182))?
+    let _ = scene.dispatch(Input.Down(6.0, 4.0))
+    renderer.paint(&scene, 12, 10, 1.0)
+    let target = &scene.nodes[0]
+    assert_snapshot(
+        format(
+            "({:?}, {}, {}, {}, {})",
+            target.element.kind,
+            target.bounds.width as usize,
+            target.bounds.height as usize,
+            target.pressed,
+            target.focused,
+        ),
+        @"(Button, 12, 10, true, true)",
+        display: true,
+    )
+    assert(compare_images(&renderer.image().unwrap(), &pressed_fixture(), 1).matches())?
+    assert_eq(scene.dispatch(Input.Up(6.0, 4.0)), Option.Some(7))?
+    scene.rebuild(button("").on_press(7).key("go").disabled())
+    renderer.paint(&scene, 12, 10, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(6, 4).unwrap(), Rgba.rgb(220, 226, 237))?
+    renderer.theme = Theme.preferences(true, true, true)
+    renderer.paint(&scene, 12, 10, 1.0)
+    assert_eq(renderer.image().unwrap().get_pixel(6, 4).unwrap(), Rgba.black())?
+}
+
+test "memo layers reuse pixels, and interaction, palette, resource and viewport changes invalidate them" {
+    let mut scene = Tree<i32>.new(140.0, 80.0)
+    scene.rebuild(column([button("Go").on_press(7), image<i32>("logo", 20.0, 20.0)]).memo(42))
+    let mut renderer = Renderer.new()
+    renderer.register_image("logo", Image.filled(2, 2, Rgba.white()).unwrap())
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(renderer.stats.commands, 1)?
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 1)?
+    assert_eq(renderer.stats.drawn, 0)?
+    let _ = scene.dispatch(Input.Down(5.0, 5.0))
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(renderer.stats.drawn, 1)?
+    renderer.theme = Theme.dark()
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 0)?
+    renderer.register_image("logo", Image.filled(2, 2, Rgba.black()).unwrap())
+    renderer.paint(&scene, 140, 80, 1.0)
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(renderer.image().unwrap().get_pixel(4, 40).unwrap(), Rgba.black())?
+    renderer.paint(&scene, 280, 160, 2.0)
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(renderer.image().unwrap().get_pixel(8, 80).unwrap(), Rgba.black())?
+}
+
+test "the same control tree can render at multiple DPIs and a dark high contrast palette" {
+    let mut scene = Tree<i32>.new(200.0, 180.0)
+    scene.rebuild(column([
+            text<i32>("Settings"),
+            checkbox("Visible", true).on_press(1),
+            toggle("Adaptive", false).on_press(2),
+            progress<i32>(0.6),
+            slider<i32>("Gain", 0.4),
+        ]).padding(6.0).spacing(4.0))
+    let mut renderer = Renderer.new()
+    renderer.theme = Theme.preferences(true, true, true)
+    renderer.paint(&scene, 300, 270, 1.5)
+    assert_eq(renderer.stats.damaged_area(1.5), 36000.0)?
+    assert(renderer.stats.commands > 12)?
+    assert_eq(renderer.image().unwrap().get_pixel(0, 0).unwrap(), Rgba.black())?
+    renderer.paint(&scene, 300, 270, 1.5)
+    assert_eq(renderer.stats.drawn, 0)?
+}
+
+priv use editor_widget.text_input
+priv use events.{Key, Modifiers}
+priv use platform_access.{Role, accessibility}
+
+test "IME, selection and accessible value agree with the painted editor viewport" {
+    let mut scene = Tree<i32>.new(120.0, 40.0)
+    scene.rebuild(text_input<i32>("", "Hint").named("Name"))
+    let id = scene.nodes[0].id
+    assert(scene.focus(id))?
+    let mut renderer = Renderer.new()
+    let _ = scene.dispatch(Input.Preedit("AB".to_string()))
+    let caret = scene.ime_rect().unwrap()
+    assert_eq(caret.x, 28.0)?
+    let a11y = accessibility(&scene)
+    let field = a11y.get(id).unwrap()
+    assert_eq(field.role, Role.TextInput)?
+    assert_eq(field.name.as_str(), "Name")?
+    assert_eq(field.value.as_str(), "")?
+    assert(field.focused)?
+    renderer.paint(&scene, 120, 40, 1.0)
+    let preview = renderer.image().unwrap()
+    assert_eq(preview.get_pixel(caret.x as u32, 16).unwrap(), Rgba.rgb(23, 34, 58))?
+    assert_eq(preview.get_pixel(10, 29).unwrap(), Rgba.rgb(20, 56, 152))?
+    let _ = scene.dispatch(Input.Text("AB".to_string()))
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    let _ = scene.dispatch(Input.KeyDown(Key.Letter('a'), mods))
+    renderer.paint(&scene, 120, 40, 1.0)
+    let committed = renderer.image().unwrap()
+    assert(committed.get_pixel(8, 10).unwrap() != Rgba.white())?
+    assert_eq(committed.get_pixel(31, 10).unwrap(), Rgba.white())?
+    let after = accessibility(&scene)
+    assert_eq(after.get(id).unwrap().value.as_str(), "AB")?
+}
+
+test "password rendering never paints a raw input or leaks it through accessibility" {
+    let mut a = Tree<i32>.new(120.0, 40.0)
+    let mut b = Tree<i32>.new(120.0, 40.0)
+    a.rebuild(text_input<i32>("ABC").password().named("Password"))
+    b.rebuild(text_input<i32>("xyz").password().named("Password"))
+    let mut renderer = Renderer.new()
+    renderer.paint(&a, 120, 40, 1.0)
+    let first = renderer.image().unwrap()
+    renderer.paint(&b, 120, 40, 1.0)
+    assert(compare_images(&first, &renderer.image().unwrap(), 0).matches())?
+    assert(accessibility(&a).nodes[0].value.is_empty())?
+}
+
+test "recycled frames clear all state and consumed layers retain immutable pixels" {
+    let mut cpu = Software.new()
+    let mut frame = DisplayList.new(22, 18, 0)
+    frame.save()
+    frame.scale(2.0)
+    frame.clip(3.0, 3.0, 1.0, 1.0)
+    frame.image(Shared.new(Image.filled(1, 1, Rgba.white()).unwrap()), 3.0, 3.0, 1.0, 1.0)
+    cpu.paint(frame)
+    let mut spare = cpu.exchange(DisplayList.new(22, 18, 0))
+    spare.reset(12, 14, 0x110055ff)
+    spare.restore()
+    assert_eq(spare.device_scale(), 1.0)?
+    assert_eq(spare.images.len(), 0)?
+    assert_eq(spare.len(), 0)?
+    spare.rect(11.0, 12.0, 1.0, 1.0, 0.0, 0xffffffff)
+    cpu.paint(spare)
+    let (source, layer) = cpu.into_layer().unwrap()
+    assert_eq(source.width, 12)?
+    assert_eq(layer.get().get_pixel(11, 12).unwrap(), Rgba.white())?
+    assert_eq(layer.get().get_pixel(0, 0).unwrap(), Rgba.rgb(17, 0, 85))?
+    assert(Software.new().into_layer().is_none())?
+}
+
+priv use app.App
+priv use driver.Driver
+priv use tree.Element
+
+priv struct SwitchModel {
+    clicks: i32,
+}
+
+SwitchModel : App<i32> {
+    fn view(&self): Element<i32> {
+        button("").on_press(1).key("go").named("Go").styled(Style.new().rounded(0.0))
+    }
+    fn update(&mut self, message: i32) {
+        self.clicks += message
+    }
+}
+
+test "visual driver checks layout, accessibility, tolerance and the model through the same input" {
+    let mut driver = Driver<SwitchModel, i32>.new(SwitchModel { clicks: 0 }, 12.0, 10.0)
+    let id = driver.find_key("go").unwrap()
+    assert_eq(driver.find_role(Role.Button, "Go").unwrap(), id)?
+    let (x, y) = driver.point(id).unwrap()
+    assert(driver.input(Input.Down(x, y)))?
+    let layout = driver.layout_snapshot()
+    let semantics = driver.semantics_snapshot()
+    assert_snapshot(layout.trim(), @r#"1:1 Button "go" [0,0,12,10] clip [0,0,12,10]"#, display: true)
+    assert_snapshot(
+        semantics.trim(),
+        @r#"1:1 Button "Go" value="" enabled=true focused=true checked=None"#,
+        display: true,
+    )
+    let mut reference = pressed_fixture()
+    assert(driver.matches(&reference))?
+    reference.set_pixel(0, 0, Rgba.rgb(21, 56, 152))
+    let changed = driver.compare(&reference).unwrap()
+    assert_eq(changed.differing_pixels, 1)?
+    assert(driver.matches(&reference, 1))?
+    assert_eq(driver.renderer.stats.drawn, 0)?
+    assert(driver.input(Input.Up(x, y)))?
+    assert_eq(driver.program.model.clicks, 1)?
+    assert(!driver.matches(&reference, 1))?
+    driver.resize(12.0, 10.0, 1.5)
+    assert_eq(driver.screenshot().unwrap().width(), 18)?
+    assert(!driver.matches(&reference, 255))?
+    driver.resize(0.0, 0.0, 1.0)
+    assert(driver.screenshot().is_none())?
+    assert(!driver.matches(&reference, 255))?
+}
+
+test "the layer budget bounds retained bytes and a disabled cache still produces the same frame" {
+    let mut scene = Tree<i32>.new(80.0, 40.0)
+    scene.rebuild(button("Go").on_press(1).memo(5))
+    let mut renderer = Renderer.new()
+    renderer.layer_budget_bytes = 12800
+    renderer.paint(&scene, 80, 40, 1.0)
+    let cached = renderer.image().unwrap()
+    assert_eq(renderer.layer_cache_bytes, 12800)?
+    renderer.layer_budget_bytes = 0
+    renderer.paint(&scene, 80, 40, 1.0)
+    assert_eq(renderer.layer_cache_bytes, 0)?
+    assert_eq(renderer.cache_hits, 0)?
+    assert(compare_images(&renderer.image().unwrap(), &cached, 1).matches())?
+}
+
+bench "render_text_48_labels_then_16_counters" {
+    let mut atlas = TextAtlas.new()
+    let mut lines = List<String>.new()
+    for i in 0..48 {
+        lines.push(format("Metric {}", i))
+    }
+    let mut frame = DisplayList.new(800, 600, 0)
+    for count in 0..17 {
+        frame.reset(800, 600, 0)
+        for i in 0..lines.len() {
+            let x = ((i / 24) * 400) as f64
+            let y = ((i % 24) * 24) as f64
+            let _ = atlas.line(&mut frame, lines[i].as_str(), x, y, 360.0, 24.0, 0.0, 16.0, 0xffffffff)
+        }
+        let label = format("Latest: {}", count)
+        let _ = atlas.line(&mut frame, label.as_str(), 0.0, 576.0, 800.0, 24.0, 0.0, 16.0, 0xffffffff)
+        atlas.finish(&mut frame)
+        black_box(frame.len())
+    }
+    assert_eq(frame.images.len(), 1)
+}
+
+priv fn editable(atlas: &mut TextAtlas, label: str): DisplayList {
+    let mut list = DisplayList.new(240, 150, 0xffffffff)
+    let _ = atlas.line(&mut list, label, 0.0, 0.0, 120.0, 24.0, 0.0, 16.0, 0x112233ff)
+    let _ = atlas.line(&mut list, "B", 220.0, 100.0, 20.0, 24.0, 0.0, 16.0, 0x772200ff)
+    list.rect(210.0, 130.0, 20.0, 8.0, 4.0, 0x88114480)
+    atlas.finish(&mut list)
+    list
+}
+
+test "typing and erasing a new atlas glyph preserve existing text and trailing controls" {
+    let mut atlas = TextAtlas.new()
+    let mut cpu = Software.new()
+    let start = editable(&mut atlas, "A")
+    cpu.paint(start.clone())
+    let original = cpu.image().unwrap()
+    let insert = editable(&mut atlas, "AC")
+    let patch = insert.texture_patch(&start, 0).unwrap()
+    assert(patch.left > 0 && patch.right <= 32 && patch.bottom <= 20)?
+    let glyph = insert.commands[1].extent()
+    cpu.paint(insert.clone())
+    assert_eq(cpu.stats.damage, glyph)?
+    assert_eq(cpu.stats.drawn, 1)?
+    let mut fresh = Software.new()
+    fresh.paint(insert)
+    assert(compare_images(&fresh.image().unwrap(), &cpu.image().unwrap(), 0).matches())?
+    cpu.paint(editable(&mut atlas, "A"))
+    assert_eq(cpu.stats.damage, glyph)?
+    assert_eq(cpu.stats.drawn, 0)?
+    assert(compare_images(&original, &cpu.image().unwrap(), 0).matches())?
+}
+
+test "coalesced texture patches require the exact predecessor and replacement" {
+    let original = Shared.new(Image.filled(4, 4, Rgba.white()).unwrap())
+    let mut start = DisplayList.new(8, 8, 0)
+    start.image(original, 0.0, 0.0, 8.0, 8.0)
+    let mut first = start.clone()
+    let mut a = (*first.images[0].get()).clone()
+    a.set_pixel(1, 1, Rgba.rgb(0, 0, 255))
+    first.update_texture(0, Shared.new(a), Scissor.new(1, 1, 2, 2))
+    let mut next = first.clone()
+    let mut b = (*next.images[0].get()).clone()
+    b.set_pixel(3, 2, Rgba.rgb(0, 255, 0))
+    next.update_texture(0, Shared.new(b), Scissor.new(3, 2, 5, 3))
+    assert_eq(next.texture_patch(&start, 0), Option.Some(Scissor.new(1, 1, 4, 3)))?
+    assert(next.texture_patch(&first, 0).is_none())?
+    let mut cpu = Software.new()
+    cpu.paint(start.clone())
+    cpu.paint(next.clone())
+    let img = cpu.image().unwrap()
+    assert_eq(img.get_pixel(6, 4).unwrap(), Rgba.rgb(0, 255, 0))?
+    assert_eq(img.get_pixel(2, 2).unwrap(), Rgba.rgb(0, 0, 255))?
+    next.images[0] = Shared.new(Image.filled(4, 4, Rgba.rgb(255, 0, 0)).unwrap())
+    assert(next.texture_patch(&start, 0).is_none())?
+}
+
+test "retained damage matches a fresh compositing pass through fractional motion and icon insertion" {
+    let a = Shared.new(Image.filled(6, 4, Rgba.new(16, 200, 80, 175)).unwrap())
+    let b = Shared.new(Image.filled(2, 2, Rgba.rgb(29, 66, 88)).unwrap())
+    let mut retained = Software.new()
+    for step in 0..48 {
+        let mut frame = DisplayList.new(60, 32, 0x112233ff)
+        frame.save()
+        frame.clip(2.0, 3.0, 55.0, 27.0)
+        frame.scale(1.25)
+        if step % 4 == 2 || step % 4 == 3 {
+            frame.image(b.clone(), 1.0, 3.0, 3.0, 3.0)
+        }
+        let x = 6.0 + ((step / 4) as f64) * 0.25
+        frame.rect(x, 6.25, 16.5, 12.75, 4.0, 0xff2266ba)
+        frame.rect(12.0, 4.0, 15.0, 9.0, 2.0, 0x88aa33b0)
+        frame.image(a.clone(), 34.0, 6.0, 9.5, 8.5)
+        frame.restore()
+        retained.paint(frame.clone())
+        let mut fresh = Software.new()
+        fresh.paint(frame)
+        assert(compare_images(&fresh.image().unwrap(), &retained.image().unwrap(), 0).matches())?
+        if step % 4 == 2 {
+            assert_eq(retained.stats.drawn, 1)?
+            assert_eq(retained.stats.damage.right, 5)?
+        }
+        if step % 2 == 1 {
+            assert_eq(retained.stats.drawn, 0)?
+            assert(retained.stats.damage.empty())?
+        }
+    }
+}
+
+test "atlas metrics agree with shaped paint at two scales without rasterizing during measurement" {
+    let mut atlas = TextAtlas.new()
+    let (width, height) = atlas.metrics("Open", 16.0)
+    assert_eq(width, 40.0)?
+    assert(height >= 16.0)?
+    assert_eq(atlas.glyphs(), 0)?
+    let mut frame = DisplayList.new(100, 50, 0)
+    frame.scale(2.0)
+    let (physical, tall) = atlas.metrics("Open", 32.0)
+    assert(tall >= 32.0)?
+    assert_eq(atlas.text(&mut frame, "Open", 0.0, 16.0, 16.0, 0xffffffff), physical / 2.0)?
+}
+
+priv fn phase_alpha(atlas: &mut TextAtlas, offset: f64, scale: f64): List<u8> {
+    let mut list = DisplayList.new(48, 32, 0)
+    list.translate(offset, 0.0)
+    list.scale(scale)
+    let _ = atlas.text(&mut list, "K", 0.0, 24.0 / scale, 16.0 / scale, 0xffffffff)
+    let mut cpu = Software.new()
+    cpu.paint(list)
+    cpu.bytes().to_list()
+}
+
+test "fractional glyphs shift coverage in quarter pixels, including translated and clipped origins" {
+    let mut atlas = TextAtlas.new()
+    let baseline = phase_alpha(&mut atlas, 0.0, 1.0)
+    for quarter in -3..5 {
+        let shifted = phase_alpha(&mut atlas, (quarter as f64) / 4.0, 1.25)
+        let phase = ((quarter + 4) % 4) as u32
+        let integer = if quarter < 0 { -1 } else { quarter / 4 }
+        for y in 0..32 {
+            for x in 0..47 {
+                let index = ((y * 48 + x) * 4 + 3) as usize
+                let s = x - integer
+                let now = if s >= 0 { baseline[((y * 48 + s) * 4 + 3) as usize] as u32 } else { 0 }
+                let prev = if s > 0 { baseline[((y * 48 + s - 1) * 4 + 3) as usize] as u32 } else { 0 }
+                let expected = ((4 - phase) * now + phase * prev + 2) / 4
+                assert_eq(shifted[index] as u32, expected)?
+            }
+        }
+    }
+    assert_eq(atlas.glyphs(), 4)?
+    assert_eq(phase_alpha(&mut atlas, 0.4999, 1.0), phase_alpha(&mut atlas, 0.5001, 1.0))?
+    assert_eq(atlas.glyphs(), 4)?
+}
+
+priv fn corner_scene(on: bool, background: u32): DisplayList {
+    let mut list = DisplayList.new(128, 96, background)
+    list.rect(0.0, 0.0, 128.0, 96.0, 0.0, 0x33445599)
+    list.rect(40.0, 30.0, 40.0, 26.0, 4.0, 0xff8800a0)
+    if on {
+        list.rect(0.0, 0.0, 8.0, 8.0, 0.0, 0xe7d9c0ff)
+        list.rect(120.0, 88.0, 8.0, 8.0, 0.0, 0x117760ff)
+    }
+    list
+}
+
+test "opposite corners skip untouched artwork while retaining accurate aggregate damage bounds" {
+    let backgrounds: [u32; 3] = [0x112233ff, 0x11223380, 0]
+    for bg in backgrounds {
+        let mut cpu = Software.new()
+        cpu.paint(corner_scene(false, bg))
+        for on in [true, false, true] {
+            cpu.paint(corner_scene(on, bg))
+            let mut reference = Software.new()
+            reference.paint(corner_scene(on, bg))
+            assert_eq(cpu.bytes().to_list(), reference.bytes().to_list())?
+            assert_eq(cpu.stats.damage, Scissor.new(0, 0, 128, 96))?
+            assert_eq(cpu.stats.damaged_area(2.0), 3072.0)?
+            assert_eq(cpu.stats.damage_regions, 2)?
+            assert_eq(cpu.stats.repainted_pixels, 128)?
+            assert_eq(cpu.stats.repainted_area(2.0), 32.0)?
+            assert_eq(cpu.stats.drawn, if on { 3 } else { 1 })?
+        }
+    }
+}
+
+test "merging disjoint damage restarts after bridges, caps fragmentation and never double blends" {
+    let mut cpu = Software.new()
+    for i in 0..5 {
+        let mut list = DisplayList.new(320, 40, 0x18202bff)
+        list.rect(0.0, 0.0, 320.0, 40.0, 0.0, 0x73452280)
+        if i == 1 {
+            // The first box only intersects the bounding union of the second and third.
+            list.rect(6.0, 6.0, 6.0, 6.0, 0.0, 0x10101080)
+            list.rect(0.0, 20.0, 30.0, 4.0, 0.0, 0x2288dd80)
+            list.rect(20.0, 0.0, 4.0, 30.0, 0.0, 0x77446680)
+        } else if i == 3 {
+            for j in 0..10 {
+                list.rect((j * 33) as f64, 0.0, 6.0, 6.0, 0.0, 0x77446680)
+            }
+        }
+        let mut fresh = Software.new()
+        fresh.paint(list.clone())
+        cpu.paint(list)
+        assert_eq(cpu.bytes().to_list(), fresh.bytes().to_list())?
+        assert_eq(cpu.stats.damage_regions, 1)?
+        if i == 1 || i == 2 {
+            assert_eq(cpu.stats.repainted_pixels, 900)?
+        } else if i > 2 {
+            assert_eq(cpu.stats.repainted_pixels, 303 * 6)?
+        }
+    }
+}

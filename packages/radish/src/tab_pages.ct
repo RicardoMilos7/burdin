@@ -1,0 +1,96 @@
+//! Model-owned tab navigation. Build one body and scope its retained state to the selected ID.
+
+priv use tree.{Align, Element, Kind, button, column}
+
+/// Metadata for a page header; no body is built or stored here. Use an
+/// application ID that won't change when the display title is edited.
+///
+/// ```
+/// # use radish.TabHeader
+/// let page = TabHeader.new("document-42", "Untitled", 42)
+/// ```
+struct TabHeader<M> {
+    priv id: String,
+    priv title: String,
+    priv message: M,
+}
+
+TabHeader<M> {
+    /// Own a stable ID, a visible and accessible title, and an activation
+    /// message. IDs must be unique within a strip; titles can be repeated.
+    ///
+    /// ```
+    /// # use radish.TabHeader
+    /// let header = TabHeader.new("inbox", "Inbox", 1)
+    /// ```
+    fn new(id: str, title: str, message: M): TabHeader<M> {
+        TabHeader<M> { id: id.to_string(), title: title.to_string(), message }
+    }
+}
+
+/// Invalid metadata is rejected before the selected body is built.
+///
+/// ```
+/// # use radish.{TabHeader, TabKeyError, keyed_tabs, text}
+/// let heads = List<TabHeader<i32>>.from([TabHeader.new("", "Inbox", 1)])
+/// let view = keyed_tabs(Option.None, heads, || text<i32>("Inbox"))
+/// assert_eq(view.err(), Option.Some(TabKeyError.EmptyId))
+/// ```
+error enum TabKeyError : Copy, Clone, Eq, Debug {
+    EmptyId "A tab ID cannot be empty or blank",
+    DuplicateId "Tab IDs must be unique within a strip",
+}
+
+/// Show a tab strip and build only the selected page. `None` or an ID
+/// that is no longer present builds no page and selects no header. The
+/// application owns selection, durable page state and effect lifetimes.
+///
+/// Use distinct IDs even if titles are identical. A selected page with no
+/// root key uses its tab ID for retained identity at no extra tree depth.
+/// A page with its own root key keeps it inside an ID-scoped wrapper.
+///
+/// ```
+/// # use radish.{TabHeader, keyed_tabs, text}
+/// let heads = List<TabHeader<i32>>.from([TabHeader.new("left", "Untitled", 1), TabHeader.new("right", "Untitled", 2)])
+/// let view = keyed_tabs(Option.Some("right"), heads, || text<i32>("Second draft")).unwrap()
+/// assert_eq(view.children[1].label.as_str(), "Second draft")
+/// ```
+fn keyed_tabs<M, F: FnOnce(): Element<M>>(
+    selected: Option<str>,
+    pages: List<TabHeader<M>>,
+    build: F,
+): Result<Element<M>, TabKeyError> {
+    let selected_id = selected orelse ""
+    let mut ids = Set<String>.new()
+    let mut items = List<Element<M>>.with_capacity(pages.len())
+    let mut has_selection = false
+    for page in pages.into_iter() {
+        if page.id.as_str().trim().is_empty() {
+            return Result.Err(TabKeyError.EmptyId)
+        }
+        if !ids.insert(page.id.clone()) {
+            return Result.Err(TabKeyError.DuplicateId)
+        }
+        let mut item = button(page.title.as_str()).on_press(page.message)
+        item.checked = page.id.as_str() == selected_id
+        has_selection = has_selection || item.checked
+        item.key_name = page.id
+        items.push(item.grow())
+    }
+    let header = Element<M>.group(Kind.Tabs, items).named("Tabs").tab_stop(false).spacing(4.0)
+    if !has_selection {
+        return Result.Ok(column([header, Element<M>.new(Kind.Spacer).grow()]).align_children(Align.Stretch))
+    }
+
+    let mut body = build().grow()
+    let pane_key = format("tab-pane:{selected_id}")
+    if body.key_name.is_empty() {
+        body.key_name = pane_key
+    } else {
+        // A caller's explicit root key remains discoverable. Don't let two
+        // different pages with the same local editor keys share their state.
+        body = column([body]).align_children(Align.Stretch).grow()
+        body.key_name = pane_key
+    }
+    Result.Ok(column([header, body]).align_children(Align.Stretch))
+}

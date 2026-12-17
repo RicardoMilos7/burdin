@@ -1,0 +1,176 @@
+// Remove an item and undo it through an in-window notice, with no OS notification.
+use images
+
+use radish.{
+    Align,
+    App,
+    Driver,
+    Element,
+    Input,
+    Key,
+    Kind,
+    Modifiers,
+    Notice,
+    NoticeEvent,
+    NoticeQueue,
+    Program,
+    Runner,
+    Style,
+    Theme,
+    button,
+    column,
+    row,
+    scroll,
+    text,
+}
+
+struct Task {
+    id: i32,
+    name: String,
+}
+
+struct Undo {
+    at: usize,
+    task: Task,
+}
+
+enum Msg : Clone {
+    Remove(i32),
+    Notice(NoticeEvent),
+}
+
+struct Model {
+    tasks: List<Task>,
+    notices: NoticeQueue<Undo>,
+    theme: Theme,
+}
+
+Model {
+    fn new(): Model {
+        let mut tasks = List<Task>.new()
+        tasks.push(Task { id: 1, name: "Pick the first carrots".to_string() })
+        tasks.push(Task { id: 2, name: "Wash the radishes".to_string() })
+        tasks.push(Task { id: 3, name: "Label the market crates".to_string() })
+        Model { tasks, notices: NoticeQueue<Undo>.new(4), theme: Theme.light() }
+    }
+}
+
+Model : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let mut rows = List<Element<Msg>>.new()
+        if self.tasks.is_empty() {
+            rows.push(text<Msg>("No tasks are left. Active notices can still undo a removal."))
+        }
+        for task in self.tasks {
+            let label = format("Remove {}", task.name)
+            let key = format("remove-{}", task.id)
+            rows.push(row([
+                    text<Msg>(task.name.as_str()).grow(),
+                    button("Remove").on_press(Msg.Remove(task.id)).key(key.as_str()).named(label.as_str()),
+                ]).spacing(10.0).height(44.0).align_children(Align.Center))
+        }
+        let mut headline = Style.new()
+        headline.font_size = 32.0
+        let cards = self.notices.view(self.theme, Msg.Notice).key("notices")
+        column([
+            text<Msg>("Market shortlist").styled(headline).height(44.0),
+            text<Msg>("Changes stay in the window. Use Undo to restore a task.").height(28.0),
+            scroll(cards).pointer_children_only(),
+            Element<Msg>.group(Kind.Column, rows).spacing(8.0).align_children(Align.Stretch),
+        ]).padding(36.0).spacing(10.0).align_children(Align.Stretch)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Remove(id) => {
+                for i in 0..self.tasks.len() {
+                    if self.tasks[i].id == id {
+                        let task = self.tasks.remove(i)
+                        let _ = self.notices.enqueue(
+                            0,
+                            Notice<Undo>.new("Task removed").with_action("Undo", Undo { at: i, task }),
+                        )
+                        break
+                    }
+                }
+            }
+            Msg.Notice(NoticeEvent.Activate(id)) => {
+                if let Option.Some(undo) = self.notices.activate(id) {
+                    let position = undo.at.min(self.tasks.len())
+                    self.tasks.insert(position, undo.task)
+                }
+            }
+            Msg.Notice(NoticeEvent.Dismiss(id)) => {
+                let _ = self.notices.dismiss(id)
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 2 {
+        let mut driver = Driver<Model, Msg>.new(Model.new(), 900.0, 532.0)
+        let mut theme = Theme.light()
+        theme.accent = 0x9a2043ff
+        theme.hover = 0x801938ff
+        theme.active = 0x65132aff
+        driver.renderer.theme = theme
+        driver.program.model.theme = theme
+        let _ = driver.click("remove-2")
+        images.save(&driver.screenshot().unwrap(), args[1].as_str())?
+        return Result.Ok(())
+    }
+    let app = Program<Model, Msg>.new(Model.new(), 680.0, 440.0)
+    let mut runner = Runner<Model, Msg>.open(app, "Radish · Market shortlist")?
+    let theme = radish.system_theme(runner.desktop())
+    runner.program.model.theme = theme
+    runner.program.view_dirty = true
+    runner.run()
+}
+
+test "a live notice restores the removed row at its original index once" {
+    let mut driver = Driver<Model, Msg>.new(Model.new(), 560.0, 360.0)
+    assert(driver.click("remove-2"))?
+    assert_eq(driver.program.model.tasks.len(), 2)?
+    assert(driver.find_role(radish.Role.Label, "Task removed").is_some())?
+    assert(driver.click("action"))?
+    assert_eq(driver.program.model.tasks.len(), 3)?
+    assert_eq(driver.program.model.tasks[1].id, 2)?
+    driver.program.send(Msg.Notice(NoticeEvent.Activate(1)))
+    let _ = driver.program.frame()
+    assert_eq(driver.program.model.tasks.len(), 3)?
+    assert(driver.program.model.notices.is_empty())?
+}
+
+test "a short window keeps the third Undo reachable by wheel and keyboard" {
+    let mut driver = Driver<Model, Msg>.new(Model.new(), 560.0, 360.0)
+    assert(driver.click("remove-3"))?
+    assert(driver.click("remove-2"))?
+    assert(driver.click("remove-1"))?
+    assert(driver.program.model.tasks.is_empty())?
+    let before = driver.semantics()
+    let first = driver.find_key("notice-1").unwrap()
+    let last = driver.find_key("notice-3").unwrap()
+    let first_undo = driver.find_key_in(first, "action").unwrap()
+    let last_undo = driver.find_key_in(last, "action").unwrap()
+    driver.resize(280.0, 260.0, 1.0)
+    assert(driver.point(last_undo).is_none())?
+    let start = driver.bounds(first).unwrap()
+    let _ = driver.input(Input.Scroll(start.x + 16.0, start.y + 16.0, 0.0, 800.0))
+    assert(driver.point(last_undo).is_some())?
+    assert(driver.focus_id(first_undo))?
+    assert(driver.point(first_undo).is_some())?
+    for _ in 0..4 {
+        let _ = driver.press(Key.Tab, Modifiers.none())
+    }
+    let after = driver.semantics()
+    assert_eq(after.focus, last_undo)?
+    assert_eq(after.get(last_undo).unwrap().clip.height, 32.0)?
+    assert(driver.point(last_undo).is_some())?
+    assert(after.announcements(&before).is_empty())?
+    let _ = driver.press(Key.Enter, Modifiers.none())
+    assert_eq(driver.program.model.tasks.len(), 1)?
+    assert_eq(driver.program.model.tasks[0].id, 1)?
+    assert(!driver.click_id(last_undo))?
+}

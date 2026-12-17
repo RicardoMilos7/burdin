@@ -1,0 +1,189 @@
+//! AccessKit C adapters for UI Automation, NSAccessibility and AT-SPI.
+priv use std.cstring.CString
+
+priv use platform.Desktop
+priv use platform_access.{AccessNode, Role, accessibility}
+priv use retained.Tree
+
+extern "C" {
+    priv fn carrot_ui_access_status(id: u32): i32
+    priv fn carrot_ui_access_begin(id: u32, count: usize, focus: u64): i32
+    priv fn carrot_ui_access_node(
+        id: u32,
+        node: u64,
+        parent: usize,
+        role: i32,
+        flags: u32,
+        name: CPtr<CChar>,
+        description: CPtr<CChar>,
+        value: CPtr<CChar>,
+        number: f64,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        level: usize,
+    ): i32
+    priv fn carrot_ui_access_range(id: u32, minimum: f64, maximum: f64, step: f64)
+    priv fn carrot_ui_access_scroll(id: u32, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32)
+    priv fn carrot_ui_access_commit(id: u32): i32
+}
+
+/// Whether an adapter is installed and an assistive client is listening.
+enum AccessStatus : Copy, Clone, Eq, Debug {
+    Unavailable,
+    Idle,
+    Active,
+}
+
+/// Inspect the adapter without creating or marshaling a widget tree.
+fn accessibility_status(host: &Desktop): AccessStatus {
+    match unsafe { carrot_ui_access_status(host.id().raw as u32) } {
+        1 => AccessStatus.Idle,
+        2 => AccessStatus.Active,
+        _ => AccessStatus.Unavailable,
+    }
+}
+
+// These are bridge-local tags, not AccessKit's ABI discriminants.
+priv fn role_number(role: Role): i32 {
+    match role {
+        Role.Group => 0,
+        Role.Label => 1,
+        Role.Button => 2,
+        Role.Checkbox => 3,
+        Role.Radio => 4,
+        Role.Switch => 5,
+        Role.Slider => 6,
+        Role.Progress => 7,
+        Role.Image => 8,
+        Role.ScrollView => 9,
+        Role.Splitter => 10,
+        Role.TabList => 11,
+        Role.Menu => 12,
+        Role.Tooltip => 13,
+        Role.Dialog => 14,
+        Role.TextInput => 15,
+        Role.MultilineTextInput => 16,
+        Role.ListView => 17,
+        Role.Table => 18,
+        Role.TreeView => 19,
+        Role.ComboBox => 20,
+        Role.Canvas => 21,
+        Role.PasswordInput => 22,
+        Role.MenuItem => 23,
+        Role.Tab => 24,
+        Role.MenuBar => 25,
+        Role.ListItem => 26,
+        Role.RowGroup => 27,
+        Role.Row => 28,
+        Role.ColumnHeader => 29,
+        Role.Cell => 30,
+        Role.TreeItem => 31,
+        Role.ComboOption => 32,
+        Role.SpinButton => 33,
+    }
+}
+
+priv fn properties(node: &AccessNode): u32 {
+    let mut flags: u32 = 0
+    if !node.enabled {
+        flags = flags | 1
+    }
+    if node.can_focus {
+        flags = flags | 2
+    }
+    if node.can_activate {
+        flags = flags | 4
+    }
+    if node.live {
+        flags = flags | 8
+    }
+    if let Option.Some(checked) = node.checked {
+        flags = flags | 16
+        if checked {
+            flags = flags | 32
+        }
+    }
+    if let Option.Some(selected) = node.selected {
+        flags = flags | 512
+        if selected {
+            flags = flags | 1024
+        }
+    }
+    if let Option.Some(open) = node.expanded {
+        flags = flags | 2048
+        if open {
+            flags = flags | 4096
+        }
+        if (node.role == Role.TreeItem && node.can_focus)
+            || ((node.role == Role.ComboBox || node.role == Role.Button) && node.can_activate) {
+            flags = flags | 8192
+        }
+    }
+    if node.can_edit || node.can_set_number {
+        flags = flags | 256
+    }
+    if node.can_adjust {
+        flags = flags | 64
+    }
+    if node.number.is_some() {
+        flags = flags | 128
+    }
+    flags
+}
+
+/// Submit a full frame to a listening accessibility client. Embedders should
+/// call this after layout, including on Redraw (a reader may have just
+/// connected). Returns false without projecting the tree when inactive.
+fn update_accessibility<M>(host: &Desktop, tree: &Tree<M>, scale: f64): bool {
+    if accessibility_status(host) != AccessStatus.Active {
+        return false
+    }
+    let id = host.id().raw as u32
+    let snapshot = accessibility(tree)
+    if unsafe { carrot_ui_access_begin(id, snapshot.nodes.len(), snapshot.focus as u64) } == 0 {
+        return false
+    }
+    let mut i: usize = 0
+    while i < snapshot.nodes.len() {
+        let n = &snapshot.nodes[i]
+        let label = CString.from(n.name.as_str())
+        let description = CString.from(n.description.as_str())
+        let value = CString.from(n.value.as_str())
+        let parent: usize = if i == 0 { 0 } else { n.parent + 1 }
+        let bounds = n.bounds
+        let ok = unsafe {
+            carrot_ui_access_node(
+                id,
+                n.id as u64,
+                parent,
+                role_number(n.role),
+                properties(n),
+                label.as_ptr(),
+                description.as_ptr(),
+                value.as_ptr(),
+                n.number.unwrap_or(0.0),
+                bounds.x * scale,
+                bounds.y * scale,
+                bounds.width * scale,
+                bounds.height * scale,
+                n.level.unwrap_or(0),
+            )
+        }
+        if ok == 0 {
+            return false
+        }
+        if n.role == Role.SpinButton {
+            unsafe {
+                carrot_ui_access_range(id, n.minimum.unwrap_or(0.0), n.maximum.unwrap_or(0.0), n.step.unwrap_or(1.0))
+            }
+        }
+        if let Option.Some((x, y, xmax, ymax)) = n.scroll {
+            let enabled: i32 = if n.enabled { 1 } else { 0 }
+            unsafe { carrot_ui_access_scroll(id, x * scale, y * scale, xmax * scale, ymax * scale, enabled) }
+        }
+        i += 1
+    }
+    unsafe { carrot_ui_access_commit(id) != 0 }
+}

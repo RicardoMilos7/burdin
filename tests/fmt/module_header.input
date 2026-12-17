@@ -1,0 +1,9 @@
+//! Rendering utilities.
+//! These lines document the module, not the clock.
+
+priv use std.time.Instant
+priv use std.mem
+// Keep this comment with the filesystem.
+priv use std.fs
+
+fn number(): i32 { 9 }

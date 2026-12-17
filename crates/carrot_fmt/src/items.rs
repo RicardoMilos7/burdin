@@ -23,9 +23,36 @@ pub struct Unit {
 }
 
 impl Fmt<'_> {
+    /// DC3 headers belong to the module, not to whichever import happened to be first (#1566).
+    /// Give the header its own unit before FM9 sorts or merges declarations. Range formatting
+    /// does not reorder imports, and an explicitly skipped or disabled unit stays verbatim.
+    fn module_header(&mut self, units: &mut Vec<Unit>) {
+        if self.range.is_some()
+            || !self.at_use()
+            || self.tok().lead.is_empty()
+            || self.lead_turns_off()
+            || self.lead_has_skip()
+        {
+            return;
+        }
+        let Some(header) = carrot_syntax::docs::module_docs(carrot_diag::FileId(0), self.src) else {
+            return;
+        };
+        let start = header.span.lo as usize;
+        let end = header.span.hi as usize;
+        let first = &mut self.toks[self.pos];
+        let count = first.lead.partition_point(|comment| comment.lo < end);
+        let lines = first.lead.drain(..count).map(|comment| comment.text).collect::<Vec<_>>();
+        first.start = first.lead.first().map_or(first.lo, |comment| comment.lo);
+        self.comments += count;
+        let doc = Doc::Verbatim(lines.join("\n"));
+        units.push(Unit { start, end, doc, blank_before: false, use_entry: None });
+    }
+
     /// Reads the whole file: its units and the comments after the last token.
     pub fn file(&mut self) -> R<(Vec<Unit>, Vec<Comment>)> {
         let mut units = Vec::new();
+        self.module_header(&mut units);
         while !self.at_eof() {
             self.nl_stack.clear();
             self.stmt_start = usize::MAX;
@@ -107,6 +134,7 @@ impl Fmt<'_> {
     /// recovery point (issue #778).
     pub fn file_partial(&mut self, error_spans: &[(usize, usize)]) -> (Vec<Unit>, Vec<Comment>) {
         let mut units = Vec::new();
+        self.module_header(&mut units);
         while !self.at_eof() {
             self.nl_stack.clear();
             self.stmt_start = usize::MAX;

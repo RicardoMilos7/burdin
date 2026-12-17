@@ -1,0 +1,149 @@
+//! Decorations recorded into the same display list for GPU and CPU rendering.
+
+priv use unicode
+
+priv use editor.Editor
+priv use render_list.DisplayList
+priv use render_style.Theme
+priv use render_text.TextAtlas
+priv use retained.{Node, Tree}
+priv use tooltip.TooltipLayout
+priv use tree.{Kind, Rect}
+
+priv fn fill(frame: &mut DisplayList, rect: Rect, color: u32) {
+    frame.rect(rect.x, rect.y, rect.width, rect.height, 0.0, color)
+}
+
+priv fn outline(frame: &mut DisplayList, bounds: Rect, thickness: f64, color: u32) {
+    let edge = thickness.min(bounds.width * 0.5).min(bounds.height * 0.5)
+    if edge <= 0.0 {
+        return
+    }
+    frame.rect(bounds.x, bounds.y, bounds.width, edge, 0.0, color)
+    frame.rect(bounds.x, bounds.y + bounds.height - edge, bounds.width, edge, 0.0, color)
+    frame.rect(bounds.x, bounds.y + edge, edge, bounds.height - edge * 2.0, 0.0, color)
+    frame.rect(bounds.x + bounds.width - edge, bounds.y + edge, edge, bounds.height - edge * 2.0, 0.0, color)
+}
+
+priv fn rich<M>(frame: &mut DisplayList, atlas: &mut TextAtlas, theme: &Theme, node: &Node<M>, editor: &Editor) {
+    let area = node.editor_area()
+    let size = node.element.style.text_size(theme)
+    let view = editor.viewport(area, size)
+    let normal = node.element.style.ink orelse theme.text
+    let text = node.element.label.as_str()
+    frame.save()
+    frame.clip(area.x, area.y, area.width, area.height)
+    for line in view.lines {
+        let mut start: usize = 0
+        for part in node.element.spans {
+            let end = start + part.text.len()
+            let lo = line.start.max(start)
+            let hi = line.end.min(end)
+            if lo < hi {
+                let piece = text[lo..hi]
+                let before = editor.face.measure(text[line.start..lo])
+                let width = editor.face.measure(piece)
+                let mut x = line.x + before
+                if line.rtl {
+                    x = line.x + editor.face.measure(text[hi..line.end])
+                }
+                let ink = if node.element.enabled { part.ink orelse normal } else { theme.muted }
+                if let Option.Some(color) = part.fill {
+                    frame.rect(x, line.y, width, line.height, 0.0, color)
+                }
+                let _ = atlas.line(frame, piece, x, line.y, width, line.height, 0.0, size, ink)
+                if part.underline {
+                    frame.rect(x, line.y + line.height - 2.0, width, 1.0, 0.0, ink)
+                }
+                if part.strike {
+                    frame.rect(x, line.y + line.height * 0.5, width, 1.0, 0.0, ink)
+                }
+            }
+            start = end
+        }
+    }
+    for i in 0..view.selection.len() {
+        fill(frame, view.selection[i], (theme.accent & 0xffffff00) | 0x55)
+    }
+    frame.restore()
+}
+
+/// Paint per-node decorations under the node's scissor, after ordinary controls.
+fn paint_details<M>(frame: &mut DisplayList, atlas: &mut TextAtlas, theme: &Theme, node: &Node<M>) {
+    let el = &node.element
+    if el.kind == Kind.RichText && !el.spans.is_empty() {
+        if let Option.Some(editor) = node.editor() {
+            rich(frame, atlas, theme, node, editor)
+        } else {
+            let editor = Editor.new(el.label.as_str(), true)
+            rich(frame, atlas, theme, node, &editor)
+        }
+    }
+    if el.kind == Kind.Split {
+        let divider = node.divider()
+        let color = if node.focused { theme.focus } else if node.hovered { theme.hover } else { theme.border }
+        fill(frame, divider, color)
+    }
+    if el.kind == Kind.Button && el.checked {
+        let r = node.bounds
+        frame.rect(r.x + 4.0, r.y + r.height - 4.0, r.width - 8.0, 2.0, 1.0, theme.on_accent)
+    }
+    if el.border_width > 0.0 {
+        outline(frame, node.bounds, el.border_width, el.border_color)
+    }
+}
+
+/// Paint a delayed tooltip outside nested child clips, constrained to the window.
+fn paint_overlay<M>(frame: &mut DisplayList, atlas: &mut TextAtlas, theme: &Theme, tree: &Tree<M>) {
+    if let Option.Some(index) = tree.tooltip_target() {
+        let anchor = tree.nodes[index].clip
+        if anchor.width <= 0.0 || anchor.height <= 0.0 {
+            return
+        }
+        let text = tree.nodes[index].element.hint.as_str()
+        let size = theme.caption
+        let scale = frame.device_scale()
+        let width = (tree.width - 16.0).min(320.0) * scale
+        let below = anchor.y + anchor.height + 5.0
+        let above = anchor.y - 5.0
+        let mut room = above.max(tree.height - below)
+        let mut layout = TooltipLayout.measure(atlas, text, size * scale, width, (room - 10.0) * scale)
+        if layout.count == 0 {
+            // A control can fill the window. In that case overlap it rather than
+            // losing the hint entirely, but never draw a partial line.
+            room = tree.height
+            layout = TooltipLayout.measure(atlas, text, size * scale, width, (room - 10.0) * scale)
+            if layout.count == 0 {
+                return
+            }
+        }
+        let w = (layout.width / scale + 16.0).ceil().min(tree.width)
+        let h = (layout.height / scale + 10.0).ceil().min(room)
+        let x = (anchor.x + anchor.width * 0.5 - w * 0.5).max(0.0).min(tree.width - w)
+        let y = if below + h <= tree.height {
+            below
+        } else if above >= h || above >= tree.height - below {
+            (above - h).max(0.0)
+        } else {
+            tree.height - h
+        }
+        frame.save()
+        frame.clip(0.0, 0.0, tree.width, tree.height)
+        frame.rect(x, y, w, h, theme.radius, theme.text)
+        frame.clip(x + 4.0, y, (w - 8.0).max(0.0), h)
+        let mut top = y + (h - layout.height / scale) * 0.5
+        for i in 0..layout.count {
+            let line = layout.lines[i]
+            let row = if i + 1 == layout.count && !layout.tail.is_empty() {
+                layout.tail.as_str()
+            } else {
+                text[line.start..line.end]
+            }
+            let align = if unicode.is_rtl(row) { 1.0 } else { 0.0 }
+            let height = line.height / scale
+            let _ = atlas.line(frame, row, x + 8.0, top, w - 16.0, height, align, size, theme.background)
+            top += height
+        }
+        frame.restore()
+    }
+}

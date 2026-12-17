@@ -1,0 +1,45 @@
+fn get_or_record(values: &mut Map<usize, usize>, key: usize, fresh: usize): usize {
+    if let Option.Some(slot) = values.get(&key) {
+        *slot
+    } else {
+        values.insert(key, fresh)
+        fresh
+    }
+}
+
+test "an absent direct shared map lookup can insert, and a hit keeps the old value" {
+    let mut values = Map<usize, usize>.new()
+    assert_eq(get_or_record(&mut values, 12, 40), 40)?
+    assert_eq(get_or_record(&mut values, 12, 50), 40)?
+    assert_eq(get_or_record(&mut values, 13, 60), 60)?
+    assert_eq(values.len(), 2)?
+}
+
+struct Slots {
+    output: usize,
+    visited: Map<usize, usize>,
+}
+
+Slots {
+    fn bind(&mut self, source: usize, output: usize): usize {
+        match self.visited.get(&source) {
+            Option.Some(slot) => { self.output = *slot }
+            Option.None => {
+                self.output = output
+                if output != 0 {
+                    self.visited.insert(source, self.output)
+                }
+            }
+        }
+        self.output
+    }
+}
+
+test "a direct shared field lookup allows an insert inside its explicit None arm" {
+    let mut slots = Slots { output: 0, visited: Map<usize, usize>.new() }
+    assert_eq(slots.bind(18, 0), 0)?
+    assert_eq(slots.visited.len(), 0)?
+    assert_eq(slots.bind(18, 4), 4)?
+    assert_eq(slots.bind(18, 5), 4)?
+    assert_eq(slots.visited.len(), 1)?
+}

@@ -1,0 +1,21 @@
+//@ compile-fail
+// An extra positional argument cannot override the hidden location (#1564).
+
+struct Factory {}
+
+Factory {
+    #[track_caller]
+    fn open(value: i32 = 7): i32 {
+        value
+    }
+}
+
+#[track_caller]
+fn retain<T>(value: T): T {
+    value
+}
+
+fn main() {
+    let _ = Factory.open(5, "extra") //~ E0004
+    let _ = retain(7, "extra") //~ E0004
+}

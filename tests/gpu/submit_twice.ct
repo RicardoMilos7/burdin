@@ -1,0 +1,11 @@
+// expect: E0100
+// Queue.submit consumes its command buffer (GPU7).
+use gpu.Device
+
+fn main() {
+    let device = Device.open().unwrap()
+    let queue = device.queue().unwrap()
+    let commands = device.command_encoder().unwrap().finish().unwrap()
+    queue.submit(commands).unwrap()
+    queue.submit(commands).unwrap()
+}

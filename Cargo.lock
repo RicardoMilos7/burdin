@@ -112,6 +112,7 @@ dependencies = [
  "carrot_sha256",
  "carrot_syntax",
  "carrot_tir",
+ "cc",
  "clap",
 ]
 

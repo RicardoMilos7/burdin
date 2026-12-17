@@ -1,0 +1,202 @@
+// An anchored, dismissible filter. Pass one PNG path after -- for a real headless capture.
+use std.env
+
+use images
+
+use radish
+use radish.{
+    Align,
+    App,
+    Driver,
+    Element,
+    Justify,
+    Key,
+    Kind,
+    Modifiers,
+    Popover,
+    Role,
+    Style,
+    button,
+    column,
+    radio,
+    row,
+    stack,
+    text,
+}
+
+enum Stage : Copy, Clone, Eq {
+    All,
+    Ready,
+    Growing,
+    Planned,
+}
+
+Stage {
+    fn label(self): str {
+        match self {
+            Stage.All => "All crops",
+            Stage.Ready => "Ready to pick",
+            Stage.Growing => "Growing",
+            Stage.Planned => "Planned",
+        }
+    }
+}
+
+enum Msg : Clone {
+    Open,
+    Select(Stage),
+    Cancel,
+    Apply,
+}
+
+// The draft exists only while the popover is open. Escape and Cancel discard it.
+struct Garden {
+    applied: Stage,
+    draft: Option<Stage>,
+}
+
+fn label(value: str, size: f64, ink: u32): Element<Msg> {
+    let mut style = Style.new().foreground(ink)
+    style.font_size = size
+    text<Msg>(value).styled(style)
+}
+
+fn action(title: str, message: Msg): Element<Msg> {
+    let mut style = Style.new().background(0xb42046ff).foreground(0xffffffff).rounded(9.0)
+    style.hover = Option.Some(0x971b3dff)
+    style.active = Option.Some(0x71112dff)
+    button(title).on_press(message).height(40.0).styled(style)
+}
+
+fn filters(selected: Stage): Element<Msg> {
+    let mut body = column([label("Harvest stage", 20.0, 0x33232bff)]).spacing(10.0).align_children(Align.Stretch)
+    for stage in [Stage.All, Stage.Ready, Stage.Growing, Stage.Planned] {
+        let mut style = Style.new().background(0xb42046ff).foreground(0x33232bff)
+        style.hover = Option.Some(0xce2956ff)
+        style.active = Option.Some(0x971b3dff)
+        style.focus = Option.Some(0x6d102fff)
+        let option = radio(stage.label(), stage == selected)
+            .on_press(Msg.Select(stage))
+            .key(stage.label())
+            .height(30.0)
+            .styled(style)
+        body = body.child(option)
+    }
+    let mut secondary = Style.new().background(0xf6edf0ff).foreground(0x771a39ff).rounded(9.0)
+    secondary.hover = Option.Some(0xefdce2ff)
+    secondary.active = Option.Some(0xe8ced8ff)
+    let buttons = row([
+        button("Cancel").on_press(Msg.Cancel).key("cancel").height(40.0).styled(secondary).grow(),
+        action("Apply", Msg.Apply).key("apply").grow(),
+    ]).spacing(10.0)
+    Popover
+        .new("filter")
+        .align(Align.End)
+        .gap(10.0)
+        .show(body.child(buttons).width(224.0), Msg.Cancel)
+        .named("Filter by harvest stage")
+        .padding(20.0)
+        .styled(Style.new().background(0xffffffff).rounded(14.0))
+}
+
+fn crop(name: str, bed: str, color: u32, stage: Stage): Element<Msg> {
+    let dot = Element<Msg>.new(Kind.Spacer).width(14.0).height(14.0).styled(Style.new().background(color).rounded(7.0))
+    let (ink, fill): (u32, u32) = match stage {
+        Stage.Ready => (0x14583fff, 0xe2f5eaff),
+        Stage.Growing => (0x7c4b15ff, 0xfff2d6ff),
+        _ => (0x4e506dff, 0xeeeef7ff),
+    }
+    let mut badge_style = Style.new().foreground(ink).background(fill).rounded(7.0)
+    badge_style.font_size = 14.0
+    let badge = text<Msg>(stage.label()).padding(8.0).styled(badge_style)
+    row([dot, label(name, 18.0, 0x33232bff).width(212.0), badge, radish.spacer<Msg>(), label(bed, 15.0, 0x705861ff)])
+        .key(name)
+        .padding(14.0)
+        .spacing(14.0)
+        .align_children(Align.Center)
+        .styled(Style.new().background(0xffffffff).rounded(12.0))
+}
+
+Garden : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let title = column([
+            label("NORTH GARDEN", 14.0, 0xb42046ff),
+            label("Harvest planner", 32.0, 0x33232bff),
+        ]).spacing(4.0)
+        let header = row([title, action("Filter crops", Msg.Open).width(146.0).key("filter")])
+            .justify(Justify.SpaceBetween)
+            .align_children(Align.Center)
+        let mut list = column([label(self.applied.label(), 16.0, 0x705861ff).live_region()])
+            .spacing(10.0)
+            .align_children(Align.Stretch)
+        let crops: [(str, str, u32, Stage); 5] = [
+            ("French Breakfast", "Bed 01", 0xce2956ff, Stage.Ready),
+            ("Nantes carrot", "Bed 02", 0xef8238ff, Stage.Growing),
+            ("Tuscan kale", "Bed 03", 0x347953ff, Stage.Ready),
+            ("Sugar snap pea", "Bed 04", 0x88a43aff, Stage.Planned),
+            ("Golden beet", "Bed 05", 0xe4a72aff, Stage.Growing),
+        ]
+        for (name, bed, color, stage) in crops {
+            if self.applied == Stage.All || stage == self.applied {
+                list = list.child(crop(name, bed, color, stage))
+            }
+        }
+        let content = column([header, radish.scroll(list).grow()])
+            .padding(32.0)
+            .spacing(22.0)
+            .align_children(Align.Stretch)
+            .background(0xf9f4f5ff)
+        let mut scene = stack([content]).align_children(Align.Stretch)
+        if let Option.Some(stage) = self.draft {
+            scene = scene.child(filters(stage))
+        }
+        scene
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Open => self.draft = Option.Some(self.applied),
+            Msg.Select(stage) => self.draft = Option.Some(stage),
+            Msg.Cancel => self.draft = Option.None,
+            Msg.Apply => {
+                self.applied = self.draft orelse self.applied
+                self.draft = Option.None
+            }
+        }
+    }
+}
+
+test "the draft survives redraws but not Escape; only Apply filters the list" {
+    let mut window = Driver<Garden, Msg>.new(Garden { applied: Stage.All, draft: Option.None }, 900.0, 532.0)
+    let trigger = window.find_key("filter").unwrap()
+    assert(window.click("filter"))?
+    assert(window.find_role(Role.Dialog, "Filter by harvest stage").is_some())?
+    assert(window.click("Ready to pick"))?
+    assert(window.find_key("Golden beet").is_some())?
+    let _ = window.press(Key.Escape, Modifiers.none())
+    assert_eq(window.program.tree.focus_id, trigger)?
+    assert(window.program.model.applied == Stage.All)?
+    assert(window.click("filter"))?
+    assert(window.program.model.draft == Option.Some(Stage.All))?
+    assert(window.click("Growing"))?
+    assert(window.click("apply"))?
+    assert(window.find_role(Role.Dialog).is_none())?
+    assert(window.find_key("Golden beet").is_some())?
+    assert(window.find_key("French Breakfast").is_none())?
+    assert_eq(window.program.tree.focus_id, trigger)?
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let model = Garden { applied: Stage.All, draft: Option.None }
+    if args.len() == 2 {
+        let mut window = Driver<Garden, Msg>.new(model, 900.0, 532.0)
+        window.program.tree.use_system_fonts(true)
+        if !window.click("filter") || !window.click("Ready to pick") {
+            panic("The filter capture could not reach its controls")
+        }
+        images.save(&window.screenshot().unwrap(), args[1].as_str()).unwrap()
+        return Result.Ok(())
+    }
+    radish.run<Garden, Msg>(model, "Radish · Harvest planner", 900, 532)
+}

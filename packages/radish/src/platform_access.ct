@@ -1,0 +1,551 @@
+//! Accessibility is a projection of the retained tree, not of rendered pixels.
+//! No display, screen reader or platform libraries are needed to inspect it.
+priv use events.{Input, Key, Modifiers}
+priv use retained.Tree
+priv use tree.{Element, Kind, Rect, Semantic}
+
+/// Semantic roles shared by the headless and native accessibility backends.
+enum Role : Copy, Clone, Eq, Debug {
+    Group,
+    Label,
+    Button,
+    Checkbox,
+    Radio,
+    Switch,
+    Slider,
+    Progress,
+    Image,
+    ScrollView,
+    Splitter,
+    TabList,
+    Menu,
+    Tooltip,
+    Dialog,
+    TextInput,
+    MultilineTextInput,
+    ListView,
+    Table,
+    TreeView,
+    ComboBox,
+    Canvas,
+    PasswordInput,
+    MenuItem,
+    Tab,
+    MenuBar,
+    ListItem,
+    RowGroup,
+    Row,
+    ColumnHeader,
+    Cell,
+    TreeItem,
+    ComboOption,
+    SpinButton,
+}
+
+priv fn role_for(kind: Kind): Role {
+    match kind {
+        Kind.Text | Kind.RichText => Role.Label,
+        Kind.Button | Kind.IconButton => Role.Button,
+        Kind.Checkbox => Role.Checkbox,
+        Kind.Radio => Role.Radio,
+        Kind.Toggle => Role.Switch,
+        Kind.Slider => Role.Slider,
+        Kind.Progress => Role.Progress,
+        Kind.Image => Role.Image,
+        Kind.Scroll => Role.ScrollView,
+        Kind.Split => Role.Splitter,
+        Kind.Tabs => Role.TabList,
+        Kind.Menu => Role.Menu,
+        Kind.Tooltip => Role.Tooltip,
+        Kind.Dialog => Role.Dialog,
+        Kind.Input => Role.TextInput,
+        Kind.TextArea => Role.MultilineTextInput,
+        Kind.ListView => Role.ListView,
+        Kind.Table => Role.Table,
+        Kind.TreeView => Role.TreeView,
+        Kind.ComboBox => Role.ComboBox,
+        Kind.Canvas => Role.Canvas,
+        Kind.Row | Kind.Column | Kind.Grid | Kind.Wrap | Kind.Stack | Kind.Custom | Kind.Spacer => Role.Group,
+    }
+}
+
+/// A widget's semantic state. Parent is a snapshot index (the root points
+/// to itself); use the stable id, not an array index, in deferred actions.
+struct AccessNode : Clone, Debug {
+    id: usize,
+    parent: usize,
+    role: Role,
+    name: String,
+    description: String,
+    value: String,
+    number: Option<f64>,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    step: Option<f64>,
+    checked: Option<bool>,
+    selected: Option<bool>,
+    expanded: Option<bool>,
+    /// One-based depth for a tree item. None for other roles.
+    level: Option<usize>,
+    enabled: bool,
+    focused: bool,
+    live: bool,
+    can_focus: bool,
+    can_activate: bool,
+    can_adjust: bool,
+    can_set_number: bool,
+    can_edit: bool,
+    /// Current x/y offsets and maximum x/y offsets in logical pixels.
+    scroll: Option<(f64, f64, f64, f64)>,
+    bounds: Rect,
+    clip: Rect,
+}
+
+/// A focused control without a name. The key helps find it after reordering.
+struct MissingName : Clone, Eq, Debug {
+    id: usize,
+    kind: Kind,
+    key: String,
+}
+
+// Auditing never needs to own the name. Copy only when producing a
+// snapshot that must outlive the next view reconciliation.
+priv fn name_of<M>(element: &Element<M>): str {
+    if !element.accessible_name.as_str().trim().is_empty() {
+        return element.accessible_name.as_str()
+    }
+    if element.secret {
+        return ""
+    }
+    // A user-entered value, glyph or resource path is not a name.
+    match element.kind {
+        Kind.Input | Kind.TextArea | Kind.Image | Kind.IconButton | Kind.Canvas => "",
+        _ => element.label.as_str(),
+    }
+}
+
+/// Require a meaningful name on every focusable element (including disabled
+/// controls which may be enabled in the next frame). In a test, call
+/// `check_accessibility(&tree).unwrap()` to fail on the first missing name.
+fn check_accessibility<M>(tree: &Tree<M>): Result<(), MissingName> {
+    let mut i: usize = 0
+    while i < tree.nodes.len() {
+        let n = &tree.nodes[i]
+        if n.element.focusable && name_of(&n.element).trim().is_empty() {
+            return Result.Err(MissingName { id: n.id, kind: n.element.kind, key: n.element.key_name.clone() })
+        }
+        i += 1
+    }
+    Result.Ok(())
+}
+
+/// A fully owned snapshot, safe to retain across the next tree commit.
+struct Accessibility {
+    nodes: List<AccessNode>,
+    focus: usize,
+    indices: Map<usize, usize>,
+}
+
+Accessibility {
+    /// Return the current node for a stable element ID.
+    fn get(&self, id: usize): Option<&AccessNode> {
+        if let Option.Some(index) = self.indices.get(&id) {
+            return Option.Some(&self.nodes[*index])
+        }
+        Option.None
+    }
+
+    /// New or changed live-region text in tree order. A keyed reorder, focus
+    /// change or unchanged frame does not repeat an announcement.
+    fn announcements(&self, previous: &Accessibility): List<String> {
+        let mut result = List<String>.new()
+        let mut i: usize = 0
+        while i < self.nodes.len() {
+            let item = &self.nodes[i]
+            i += 1
+            if !item.live {
+                continue
+            }
+            if let Option.Some(old) = previous.get(item.id) {
+                if old.live && old.name == item.name && old.value == item.value {
+                    continue
+                }
+            }
+            if !item.value.is_empty() {
+                result.push(item.value.clone())
+            } else if !item.name.is_empty() {
+                result.push(item.name.clone())
+            }
+        }
+        result
+    }
+}
+
+// Resolve role hints without allocating an accessibility tree or copying an editor's value.
+// The developer inspector and full platform projection intentionally use the same mapping.
+priv struct Projection {
+    role: Role,
+    number: Option<f64>,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    step: Option<f64>,
+    selected: Option<bool>,
+    expanded: Option<bool>,
+    level: Option<usize>,
+}
+
+Element<M> {
+    priv fn access_projection(&self, owner: Kind): Projection {
+        let el = self
+        let mut number = match el.kind {
+            Kind.Progress | Kind.Slider | Kind.Split => Option.Some(el.value),
+            _ => Option.None,
+        }
+        let mut minimum = if number.is_some() { Option.Some(0.0) } else { Option.None }
+        let mut maximum = if number.is_some() { Option.Some(1.0) } else { Option.None }
+        let mut step = if el.kind == Kind.Slider || el.kind == Kind.Split { Option.Some(0.05) } else { Option.None }
+        let mut selected: Option<bool> = Option.None
+        let mut expanded: Option<bool> = Option.None
+        let mut level: Option<usize> = Option.None
+        // A virtual row may be painted as a styled label, but the platform
+        // needs its actual role and state. Hints never override privacy.
+        let role = if el.secret {
+            Role.PasswordInput
+        } else {
+            match el.semantic_hint {
+                Semantic.Automatic => {
+                    if el.kind == Kind.Button && owner == Kind.Tabs {
+                        selected = Option.Some(el.checked)
+                        Role.Tab
+                    } else if (el.kind == Kind.Button || el.kind == Kind.IconButton) && owner == Kind.Menu {
+                        Role.MenuItem
+                    } else if el.kind == Kind.Text && el.message.is_some() && !el.selectable {
+                        Role.Button
+                    } else {
+                        role_for(el.kind)
+                    }
+                }
+                Semantic.MenuBar => Role.MenuBar,
+                Semantic.MenuItem => Role.MenuItem,
+                Semantic.RowGroup => Role.RowGroup,
+                Semantic.Row => Role.Row,
+                Semantic.ColumnHeader => Role.ColumnHeader,
+                Semantic.Cell(active) => {
+                    selected = Option.Some(active)
+                    Role.Cell
+                }
+                Semantic.ListItem(active) => {
+                    selected = Option.Some(active)
+                    Role.ListItem
+                }
+                Semantic.TreeItem(active, open, depth) => {
+                    selected = Option.Some(active)
+                    expanded = open
+                    level = Option.Some(depth.max(1))
+                    Role.TreeItem
+                }
+                Semantic.ComboOption(active) => {
+                    selected = Option.Some(active)
+                    Role.ComboOption
+                }
+                Semantic.SpinButton(current, low, high, increment) => {
+                    step = Option.Some(increment.max(1) as f64)
+                    number = Option.Some(current as f64)
+                    minimum = Option.Some(low as f64)
+                    maximum = Option.Some(high as f64)
+                    Role.SpinButton
+                }
+                Semantic.ComboBox(open) => {
+                    expanded = Option.Some(open)
+                    Role.ComboBox
+                }
+                Semantic.Disclosure(open) => {
+                    expanded = Option.Some(open)
+                    Role.Button
+                }
+            }
+        }
+        Projection { role, number, minimum, maximum, step, selected, expanded, level }
+    }
+
+    priv fn inspected_role(&self, owner: Kind): Role {
+        self.access_projection(owner).role
+    }
+
+    priv fn inspected_name(&self): str {
+        if self.kind == Kind.ComboBox && self.accessible_name.as_str().trim().is_empty() {
+            return ""
+        }
+        name_of(self)
+    }
+}
+
+priv fn description_of<M>(element: &Element<M>): String {
+    if element.kind == Kind.Input || element.kind == Kind.TextArea {
+        if let Option.Some(problem) = element.field_error.clone() {
+            let mut detail = problem.get().as_str().to_string()
+            if !element.hint.is_empty() {
+                detail.push('\n')
+                detail.push_str(element.hint.as_str())
+            }
+            return detail
+        }
+    }
+    element.hint.clone()
+}
+
+/// Project the foremost modal subtree, or the whole tree when there is no
+/// modal. Hidden background controls cannot steal assistive-technology focus.
+fn accessibility<M>(tree: &Tree<M>): Accessibility {
+    let mut result = Accessibility { nodes: List<AccessNode>.new(), focus: 0, indices: Map<usize, usize>.new() }
+    if tree.nodes.is_empty() {
+        return result
+    }
+    // Use the exact modal scope used by hit testing and focus traversal.
+    let start = tree.modal_index
+    let end = tree.nodes[start].end
+    result.nodes = List<AccessNode>.with_capacity(end - start)
+    result.indices.reserve(end - start)
+    let mut ancestor = start
+    let mut enabled = true
+    while ancestor > 0 {
+        ancestor = tree.nodes[ancestor].parent
+        enabled = enabled && tree.nodes[ancestor].element.enabled
+    }
+    let mut i = start
+    while i < end {
+        let node = &tree.nodes[i]
+        if node.popover_hidden() {
+            i = node.end
+            continue
+        }
+        let el = &node.element
+        let root = i == start
+        let parent: usize = if root {
+            0
+        } else if result.nodes.len() == i - start {
+            node.parent - start
+        } else {
+            // Hidden panels remove contiguous ranges from the accessibility projection.
+            let parent_id = tree.nodes[node.parent].id
+            *result.indices.get(&parent_id).unwrap()
+        }
+        let active = el.enabled && (if root { enabled } else { result.nodes[parent].enabled })
+        let focusable = active && el.focusable
+        let focused = focusable && node.focused
+        if focused {
+            result.focus = node.id
+        }
+        let projection = el.access_projection(tree.nodes[node.parent].element.kind)
+        let role = projection.role
+        let mut value = match el.kind {
+            Kind.Text | Kind.RichText | Kind.Input | Kind.TextArea => {
+                if el.secret {
+                    String.new()
+                } else {
+                    el.label.clone()
+                }
+            }
+            Kind.Progress | Kind.Slider | Kind.Split => el.value.to_string(),
+            _ => String.new(),
+        }
+        if !el.secret {
+            if let Semantic.SpinButton(current, _, _, _) = el.semantic_hint {
+                // Preserve all i64 digits for announcements even when the
+                // platform's numeric API has only double precision.
+                value = current.to_string()
+            }
+        }
+        let checked = match el.kind {
+            Kind.Checkbox | Kind.Toggle | Kind.Radio => Option.Some(el.checked),
+            _ => Option.None,
+        }
+        let scroll = if node.scroll_surface() {
+            let viewport = node.scroll_viewport()
+            let xmax = (node.content_width - viewport.width).max(0.0)
+            let ymax = (node.content_height - viewport.height).max(0.0)
+            Option.Some((node.scroll_x, node.scroll_y, xmax, ymax))
+        } else {
+            Option.None
+        }
+        result.indices.insert(node.id, result.nodes.len())
+        result.nodes.push(AccessNode {
+            id: node.id,
+            parent,
+            role,
+            name: name_of(el).to_string(),
+            description: description_of(el),
+            value,
+            number: projection.number,
+            minimum: projection.minimum,
+            maximum: projection.maximum,
+            step: projection.step,
+            checked,
+            selected: projection.selected,
+            expanded: projection.expanded,
+            level: projection.level,
+            enabled: active,
+            focused,
+            live: el.live && !el.secret,
+            can_focus: focusable,
+            can_activate: active
+                && (el.message.is_some() || (el.focusable && role != Role.SpinButton && el.event_handler.is_some())),
+            can_adjust: focusable
+                && (
+                    (role == Role.SpinButton && el.event_handler.is_some())
+                        || (el.value_handler.is_some() && (el.kind == Kind.Slider || el.kind == Kind.Split))
+                ),
+            can_set_number: focusable
+                && el.value_handler.is_some()
+                && (role == Role.SpinButton || el.kind == Kind.Slider || el.kind == Kind.Split),
+            can_edit: focusable && (el.kind == Kind.Input || el.kind == Kind.TextArea),
+            scroll,
+            bounds: node.bounds,
+            clip: node.clip,
+        })
+        i += 1
+    }
+    result
+}
+
+/// Commands supported by the native adapter. Requests can race with a model
+/// update, so the tree checks identity and availability again at dispatch.
+enum AccessAction : Clone, Eq, Debug {
+    Focus,
+    Activate,
+    Expand,
+    Collapse,
+    Increment,
+    Decrement,
+    SetText(String),
+    SetNumber(f64),
+    ScrollUp,
+    ScrollDown,
+    ScrollLeft,
+    ScrollRight,
+}
+
+priv fn available<M>(tree: &Tree<M>, index: usize): bool {
+    let modal = tree.modal_index
+    if index < modal || index >= tree.nodes[modal].end {
+        return false
+    }
+    let mut i = index
+    loop {
+        if !tree.nodes[i].element.enabled || tree.nodes[i].popover_hidden() {
+            return false
+        }
+        if i == 0 {
+            return true
+        }
+        i = tree.nodes[i].parent
+    }
+}
+
+/// Invoke the same focus, activation and keyboard paths as user input.
+/// Pass any returned message to the application update function.
+fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction): Option<M> {
+    let index = match tree.index_of(id) {
+        Option.Some(i) => i,
+        Option.None => return Option.None,
+    }
+    if !available(&*tree, index) {
+        return Option.None
+    }
+    let kind = tree.nodes[index].element.kind
+    match action {
+        AccessAction.Focus => {
+            let _ = tree.focus(id)
+            Option.None
+        }
+        AccessAction.Activate => tree.activate(id),
+        AccessAction.Expand | AccessAction.Collapse => {
+            let open = action == AccessAction.Expand
+            match tree.nodes[index].element.semantic_hint {
+                Semantic.TreeItem(_, Option.Some(current), _) => {
+                    if open == current || !tree.focus(id) {
+                        return Option.None
+                    }
+                    let key = if open { Key.Right } else { Key.Left }
+                    tree.dispatch(Input.KeyDown(key, Modifiers.none()))
+                }
+                Semantic.ComboBox(current) => {
+                    if open == current || tree.nodes[index].element.message.is_none() {
+                        return Option.None
+                    }
+                    tree.activate(id)
+                }
+                Semantic.Disclosure(current) => {
+                    if kind != Kind.Button || open == current {
+                        return Option.None
+                    }
+                    tree.activate(id)
+                }
+                _ => Option.None,
+            }
+        }
+        AccessAction.SetText(value) => {
+            if (kind != Kind.Input && kind != Kind.TextArea)
+                || tree.nodes[index].editing.is_empty()
+                || !tree.focus(id) {
+                return Option.None
+            }
+            tree.nodes[index].editing[0].select_all()
+            tree.dispatch(Input.Text(value))
+        }
+        AccessAction.SetNumber(value) => {
+            if !value.is_finite() {
+                return Option.None
+            }
+            if let Semantic.SpinButton(_, low, high, _) = tree.nodes[index].element.semantic_hint {
+                if low > high || !tree.focus(id) {
+                    return Option.None
+                }
+                if let Option.Some(handler) = tree.nodes[index].element.value_handler {
+                    return Option.Some(handler(value.clamp(low as f64, high as f64)))
+                }
+                return Option.None
+            }
+            if (kind != Kind.Slider && kind != Kind.Split) || !tree.focus(id) {
+                return Option.None
+            }
+            if let Option.Some(handler) = tree.nodes[index].element.value_handler {
+                return Option.Some(handler(value.clamp(0.0, 1.0)))
+            }
+            Option.None
+        }
+        AccessAction.ScrollUp | AccessAction.ScrollDown | AccessAction.ScrollLeft | AccessAction.ScrollRight => {
+            let viewport = if tree.nodes[index].modal_menu() {
+                tree.nodes[index].scroll_viewport()
+            } else {
+                tree.nodes[index].bounds
+            }
+            let dx = viewport.width * 0.8
+            let dy = viewport.height * 0.8
+            let _ = match action {
+                AccessAction.ScrollUp => tree.scroll_by(index, 0.0, -dy),
+                AccessAction.ScrollDown => tree.scroll_by(index, 0.0, dy),
+                AccessAction.ScrollLeft => tree.scroll_by(index, -dx, 0.0),
+                _ => tree.scroll_by(index, dx, 0.0),
+            }
+            Option.None
+        }
+        AccessAction.Increment | AccessAction.Decrement => {
+            if let Semantic.SpinButton(_, _, _, _) = tree.nodes[index].element.semantic_hint {
+                if tree.nodes[index].element.event_handler.is_none() || !tree.focus(id) {
+                    return Option.None
+                }
+                let key = if action == AccessAction.Increment { Key.Up } else { Key.Down }
+                return tree.dispatch(Input.KeyDown(key, Modifiers.none()))
+            }
+            if (kind != Kind.Slider && kind != Kind.Split) || tree.nodes[index].element.value_handler.is_none() {
+                return Option.None
+            }
+            if !tree.focus(id) {
+                return Option.None
+            }
+            let key = if action == AccessAction.Increment { Key.Right } else { Key.Left }
+            tree.dispatch(Input.KeyDown(key, Modifiers.none()))
+        }
+    }
+}

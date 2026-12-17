@@ -1,0 +1,189 @@
+priv use graphics.{Rgba, compare_images}
+
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use platform_commands.{AppCommand, CommandEvent, CommandPalette}
+priv use render.Renderer
+priv use retained.Tree
+priv use tree.{Element, Kind, Semantic, button, stack, text}
+priv use widgets.dialog
+
+priv fn commands(height: f64 = 168.0): CommandPalette<i32> {
+    let mut list = CommandPalette<i32>.new(height)
+    for i in 1..13 {
+        let name = format("Item {}", i)
+        list.register(AppCommand.new(i as u32, name.as_str(), i as i32).disabled(i == 2)).unwrap()
+    }
+    let _ = list.update(CommandEvent.Open)
+    list
+}
+
+priv fn view(list: &CommandPalette<i32>): Element<CommandEvent> {
+    list.view<CommandEvent>(button("Actions").on_press(CommandEvent.Open), 220.0, |event| event)
+}
+
+priv fn key(value: Key): Input {
+    Input.KeyDown(value, Modifiers.none())
+}
+
+priv fn fit(list: &mut CommandPalette<i32>, tree: &mut Tree<CommandEvent>, height: f64) {
+    let _ = list.fit_window(height)
+    tree.resize(220.0, height)
+    tree.rebuild(view(&*list))
+}
+
+priv fn options(tree: &Tree<CommandEvent>): (usize, f64) {
+    let snapshot = accessibility(tree)
+    let mut count: usize = 0
+    let mut selected = 0.0
+    for item in snapshot.nodes {
+        if item.role == Role.ComboOption {
+            count += 1
+            if item.selected == Option.Some(true) {
+                selected = item.clip.height
+            }
+        }
+    }
+    (count, selected)
+}
+
+test "palette fit pages through the visible rows, keeps the final command in view and accepts its click" {
+    let mut list = commands()
+    let mut tree = Tree<CommandEvent>.new(220.0, 156.0)
+    fit(&mut list, &mut tree, 156.0)
+    assert(!list.fit_window(156.0))?
+    let search = tree.focus_id
+    let (count, initial) = options(&tree)
+    assert_eq(count, 2)?
+    assert_eq(initial, 28.0)?
+    for expected in [3, 5, 7, 9, 11, 12] {
+        let next = tree.dispatch(key(Key.PageDown)).unwrap()
+        let _ = list.update(next)
+        tree.rebuild(view(&list))
+        assert_eq(list.selected_id(), Option.Some(expected as u32))?
+        assert_eq(tree.focus_id, search)?
+        let (visible, height) = options(&tree)
+        assert_eq(visible, 2)?
+        assert_eq(height, 28.0)?
+    }
+    let last = tree.nodes[tree.find_key("12").unwrap()].clip
+    let mut renderer = Renderer.new()
+    renderer.paint(&tree, 220, 156, 1.0)
+    let frame = renderer.image().unwrap()
+    assert_eq(frame.get_pixel(186, 124).unwrap(), Rgba.rgb(40, 88, 207))?
+    let _ = tree.dispatch(Input.Down(last.x + 4.0, last.y + 4.0))
+    let clicked = tree.dispatch(Input.Up(last.x + 4.0, last.y + 4.0)).unwrap()
+    assert_eq(list.update(clicked), Option.Some(12))?
+}
+
+test "palette fit handles compact, partial and zero rows without losing editor or running a hidden command" {
+    let mut list = commands(84.0)
+    let mut tree = Tree<CommandEvent>.new(220.0, 300.0)
+    let _ = list.update(CommandEvent.Navigate(Key.End))
+    tree.rebuild(view(&list))
+    let search = tree.focus_id
+    let mut renderer = Renderer.new()
+    renderer.paint(&tree, 220, 300, 1.0)
+    let original = renderer.image().unwrap()
+    for height in [156.0, 113.0, 96.0, 65.0, 58.0, 52.0, 20.0, 0.0, 96.0, 300.0] {
+        fit(&mut list, &mut tree, height)
+        assert_eq(tree.focus_id, search)?
+        assert_eq(list.selected_id(), Option.Some(12 as u32))?
+        let editor = tree.nodes[tree.find_key("search").unwrap()].clip
+        assert_eq(editor.height, height.min(30.0))?
+        let (count, selected) = options(&tree)
+        if height <= 30.0 {
+            assert_eq(count, 0)?
+            assert(tree.dispatch(key(Key.Enter)).is_none())?
+        } else {
+            assert_eq(selected, (height - 30.0).min(28.0))?
+            assert_eq(tree.dispatch(key(Key.Enter)), Option.Some(CommandEvent.Choose(12)))?
+        }
+    }
+    let (restored, _) = options(&tree)
+    assert_eq(restored, 3)?
+    assert(!list.fit_window(-1.0))?
+    assert(!list.fit_window(500.0))?
+    renderer.paint(&tree, 220, 300, 1.0)
+    assert(compare_images(&original, &renderer.image().unwrap(), 0).matches())?
+}
+
+test "palette fit preserves active IME input when the heading disappears and returns" {
+    let mut list = commands()
+    let mut tree = Tree<CommandEvent>.new(220.0, 300.0)
+    tree.rebuild(view(&list))
+    let search = tree.focus_id
+    let _ = tree.dispatch(Input.Preedit("計".to_string()))
+    for height in [96.0, 300.0] {
+        fit(&mut list, &mut tree, height)
+        assert_eq(tree.focus_id, search)?
+        assert(tree.dispatch(key(Key.Enter)).is_none())?
+        assert(tree.dispatch(key(Key.Down)).is_none())?
+    }
+    let filter = tree.dispatch(Input.Text("Item 12".to_string())).unwrap()
+    let _ = list.update(filter)
+    assert_eq(list.query(), "Item 12")?
+    assert_eq(list.match_count(), 1)?
+    assert_eq(list.selected_id(), Option.Some(12 as u32))?
+}
+
+test "palette fit lets the wheel browse over disabled options without enabling or focusing them" {
+    let mut list = commands()
+    let mut tree = Tree<CommandEvent>.new(220.0, 156.0)
+    fit(&mut list, &mut tree, 156.0)
+    let search = tree.focus_id
+    let disabled = tree.find_key("2").unwrap()
+    let id = tree.nodes[disabled].id
+    let box = tree.nodes[disabled].clip
+    let x = box.x + 2.0
+    let y = box.y + 2.0
+    assert(tree.hit_test(x, y).is_none())?
+    assert(!tree.focus(id))?
+    assert(access_action(&mut tree, id, AccessAction.Activate).is_none())?
+    let wheel = tree.dispatch(Input.Scroll(x, y, 0.0, 28.0)).unwrap()
+    assert_eq(wheel, CommandEvent.Scroll(28.0))?
+    let _ = list.update(wheel)
+    tree.rebuild(view(&list))
+    assert_eq(tree.focus_id, search)?
+    assert_eq(list.selected_id(), Option.Some(1 as u32))?
+    assert(tree.find_key("1").is_none())?
+    assert(tree.find_key("3").is_some())?
+    let down = tree.dispatch(key(Key.Down)).unwrap()
+    let _ = list.update(down)
+    tree.rebuild(view(&list))
+    assert_eq(list.selected_id(), Option.Some(3 as u32))?
+    let unavailable = tree.nodes[tree.find_key("2").unwrap()].clip
+    let _ = tree.dispatch(Input.Down(x, unavailable.y + 2.0))
+    assert(tree.dispatch(Input.Up(x, unavailable.y + 2.0)).is_none())?
+    assert(list.update(CommandEvent.Choose(2)).is_none())?
+}
+
+priv fn disabled_list(stop: bool): Element<i32> {
+    let option = text<i32>("Unavailable")
+        .semantic(Semantic.ComboOption(false))
+        .on_press(1)
+        .disabled(true)
+        .stop_bubbling(stop)
+        .width(120.0)
+        .height(28.0)
+    Element<i32>.new(Kind.ListView).child(option).on_event(|event| {
+            if let Input.Scroll(_, _, _, _) = event {
+                return Option.Some(2)
+            }
+            Option.None
+        })
+}
+
+test "palette fit wheel fallback respects disabled list owners, propagation stops and the active modal" {
+    let mut tree = Tree<i32>.new(240.0, 100.0)
+    let wheel = Input.Scroll(4.0, 4.0, 0.0, 15.0)
+    tree.rebuild(stack([disabled_list(false)]))
+    assert_eq(tree.dispatch(wheel.clone()), Option.Some(2))?
+    tree.rebuild(stack([disabled_list(false).disabled(true)]))
+    assert(tree.dispatch(wheel.clone()).is_none())?
+    tree.rebuild(stack([disabled_list(true)]))
+    assert(tree.dispatch(wheel.clone()).is_none())?
+    let front = dialog("Front", button("OK").on_press(3), 4).at(150.0, 0.0)
+    tree.rebuild(stack([disabled_list(false), front]))
+    assert(tree.dispatch(wheel).is_none())?
+}

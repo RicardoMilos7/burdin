@@ -1,0 +1,57 @@
+// One counter click, one task click and one other task click, forty times.
+// Includes model setup and UI state/layout work, not rasterization.
+priv use prototypes.{Model, Retained, click, immediate, program}
+
+priv fn y(step: i32): f64 {
+    16.0 + 32.0 * (step % 3) as f64
+}
+
+priv fn retained_trace(): i32 {
+    let mut widgets = Retained.new()
+    for i in 0..120 {
+        widgets.click(150.0, y(i))
+        assert(widgets.tree.focus_id != 0)
+    }
+    let first = widgets.tree.find_key("task-8").unwrap()
+    let last = widgets.tree.find_key("task-9").unwrap()
+    assert(!widgets.tree.nodes[first].element.checked && !widgets.tree.nodes[last].element.checked)
+    widgets.count
+}
+
+priv fn immediate_trace(): i32 {
+    let mut values = Model.new()
+    for i in 0..120 {
+        let scratch = immediate(&mut values, Option.Some((150.0, y(i))))
+        assert(scratch.focus_id != 0)
+    }
+    assert(!values.todos[0].done && !values.todos[1].done)
+    values.count
+}
+
+priv fn elm_trace(): i32 {
+    let mut app = program()
+    for i in 0..120 {
+        click(&mut app, 150.0, y(i))
+        assert(app.tree.focus_id != 0)
+    }
+    assert(!app.model.todos[0].done && !app.model.todos[1].done)
+    app.model.count
+}
+
+test "all three benchmark traces preserve the 120 activation contract" {
+    assert_eq(retained_trace(), 40)?
+    assert_eq(immediate_trace(), 40)?
+    assert_eq(elm_trace(), 40)?
+}
+
+bench "architecture_retained_120_activations" {
+    black_box(retained_trace())
+}
+
+bench "architecture_immediate_120_activations" {
+    black_box(immediate_trace())
+}
+
+bench "architecture_elm_120_activations" {
+    black_box(elm_trace())
+}

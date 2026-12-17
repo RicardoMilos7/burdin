@@ -28,6 +28,39 @@ fn every_error_of_a_file_is_published_with_its_code_and_span() {
     assert_eq!(client.shutdown(), 0);
 }
 
+/// Adding a test in the editor should never turn an ordinary assertion into a discarded Result (#1585).
+#[test]
+fn only_test_assertions_need_propagation_in_mixed_files() {
+    let path = fresh_dir("assertion-context").join("main.ct");
+    let main = "fn main(): Result<()> {\n    assert(true)\n    Result.Ok(())\n}\n";
+    std::fs::write(&path, main).unwrap();
+    let mut client = Client::new(&[]);
+    let (uri, _) = client.open(&path);
+    assert!(client.diagnostics(&uri, |_| true).is_empty());
+
+    let mixed = format!("{main}\ntest \"actual\" {{\n    assert(true)\n}}\n");
+    client.change(&uri, 2, &mixed);
+    let errors = client.diagnostics(&uri, |p| p.get("version").as_i64() == Some(2));
+    assert_eq!(codes(&errors), ["E0306"]);
+    assert_eq!(line_char(errors[0].at(&["range", "start"])).0, 6);
+
+    // Ask for every quick fix, not only the test range: no edit may touch main.
+    let context =
+        Json::obj().with("diagnostics", Json::Arr(errors)).with("only", Json::Arr(vec![Json::from("quickfix")]));
+    let range = carrot_lsp::text::range_json(0, 0, mixed.lines().count() as u32 + 1, 0);
+    let actions = client.call("textDocument/codeAction", doc(&uri).with("range", range).with("context", context));
+    assert_eq!(actions.as_array().len(), 1, "{}", actions.to_text());
+    let action = &actions.as_array()[0];
+    assert_eq!(action.get("isPreferred").as_bool(), Some(true));
+    let edits = action.at(&["edit", "changes", &uri]).as_array();
+    let fixed = apply(&mixed, edits, client.encoding);
+    assert_eq!(fixed, format!("{main}\ntest \"actual\" {{\n    assert(true)?\n}}\n"));
+    client.change(&uri, 3, &fixed);
+    let errors = client.diagnostics(&uri, |p| p.get("version").as_i64() == Some(3));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(client.shutdown(), 0);
+}
+
 #[test]
 fn a_fix_clears_the_diagnostics_and_a_syntax_error_is_reported() {
     let root = fixture("broken");

@@ -135,7 +135,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         }
     };
     let output = dir.path.join(&loaded.stem).with_extension(std::env::consts::EXE_EXTENSION);
-    if let Err(code) = emit_program(&program, &sources, &loaded.stem, &output, &options, &rust_libs, &[]) {
+    if let Err(code) = emit_program(&program, &sources, &loaded.stem, &output, &options, &rust_libs, &loaded) {
         return code;
     }
     let object = artifact_path(&output, EmitKind::Obj);

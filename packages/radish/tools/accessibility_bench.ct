@@ -1,0 +1,33 @@
+// carrot run --release packages/radish/tools/accessibility_bench.ct
+// Time the audit and owned snapshot separately from building the control tree.
+// Run multiple times and compare medians on the same host and compiler.
+use std.time.Instant
+
+use radish.{Element, Kind, Tree, accessibility, button, check_accessibility}
+
+fn main() {
+    let count: usize = 1000
+    let mut list = List<Element<usize>>.with_capacity(count)
+    for i in 0..count {
+        list.push(button("A representative command name").on_press(i))
+    }
+    let mut tree = Tree<usize>.new(300.0, 40000.0)
+    tree.rebuild(Element<usize>.group(Kind.Column, list))
+    let start = Instant.now()
+    for _ in 0..200 {
+        assert(check_accessibility(&tree).is_ok())
+    }
+    let audit = start.elapsed().as_micros()
+    let snap = Instant.now()
+    for _ in 0..100 {
+        let data = accessibility(&tree)
+        assert_eq(data.nodes.len(), count + 1)
+        assert_eq(data.get(tree.nodes[count].id).unwrap().name.as_str(), "A representative command name")
+    }
+    let project = snap.elapsed().as_micros()
+    println(
+        "1000 controls, mean microseconds per audit: {}, snapshot: {}",
+        audit as f64 / 200.0,
+        project as f64 / 100.0,
+    )
+}

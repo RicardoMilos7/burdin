@@ -1,0 +1,16 @@
+//@ compile-fail
+
+enum Msg {
+    Count(i32),
+    Name(String),
+}
+
+fn value(msg: Msg): i32 {
+    match msg {
+        Msg.Count(n) | Msg.Name(n) => 0, //~ E0003
+    }
+}
+
+fn main() {
+    let _ = value(Msg.Count(1))
+}

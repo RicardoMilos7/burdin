@@ -1,0 +1,305 @@
+//! Text editing integration. The per-node list is empty for ordinary widgets,
+priv use std.mem
+priv use unicode
+
+//! and has one editor for a text field or selectable label.
+priv use editor.Editor
+priv use events.{Input, Key, Modifiers}
+priv use retained.{Node, Tree}
+priv use tree.{Element, Kind, Rect, Semantic}
+
+priv const FIELD_ERROR_BYTES: usize = 512
+
+/// A controlled single-line text field. Use on_input to map edits into messages.
+fn text_input<M>(value: str, placeholder: str = ""): Element<M> {
+    let mut field = Element<M>.new(Kind.Input, value)
+    field.placeholder = placeholder.to_string()
+    field
+}
+
+/// A controlled, line-wrapped multi-line text area.
+fn text_area<M>(value: str, placeholder: str = ""): Element<M> {
+    let mut field = Element<M>.new(Kind.TextArea, value)
+    field.placeholder = placeholder.to_string()
+    field
+}
+
+Element<M> {
+    /// Mask the displayed value and disable clipboard export for this field.
+    fn password(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.secret = enabled
+        out
+    }
+
+    /// Reject edits that would produce an invalid value.
+    fn validate(self, validator: Fn(str): bool): Element<M> {
+        let mut out = self
+        out.validator = Option.Some(validator)
+        out
+    }
+
+    /// Describe a model-owned error on a single-line or multiline editor.
+    /// Empty or whitespace-only text clears it. The message stops before a
+    /// NUL or at a UTF-8 character boundary within 512 bytes. It never changes
+    /// the draft, accepts or rejects edits, changes focus, or replaces the
+    /// tooltip. Render your own visible message, optionally in a live region.
+    /// Supply a user-facing explanation, never the contents of a secret field.
+    ///
+    /// ```
+    /// # use radish.text_input
+    /// let field = text_input<i32>("", "Name").validation_error("Enter a name.")
+    /// let _ = field.validation_error("")
+    /// ```
+    fn validation_error(self, message: str): Element<M> {
+        let mut out = self
+        // Do not allocate for the ordinary editor (or non-editor) path.
+        out.field_error = Option.None
+        if (out.kind != Kind.Input && out.kind != Kind.TextArea) || message.is_empty() {
+            return out
+        }
+        let bytes = message.as_bytes()
+        let limit = bytes.len().min(FIELD_ERROR_BYTES)
+        let mut end: usize = 0
+        while end < limit && bytes[end] != 0 {
+            end += 1
+        }
+        while !message.is_char_boundary(end) {
+            end -= 1
+        }
+        let detail = message[0..end]
+        if !detail.trim().is_empty() {
+            out.field_error = Option.Some(Shared.new(detail.to_string()))
+        }
+        out
+    }
+
+    /// Enable read-only selection and keyboard copy on ordinary text.
+    fn allow_selection(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.selectable = enabled
+        out.focusable = enabled
+        out
+    }
+}
+
+Node<M> {
+    /// Read the retained editing state if this node is an editor or selectable text.
+    fn editor(&self): Option<&Editor> {
+        self.editing.first()
+    }
+
+    priv fn refresh_label(&mut self) {
+        if self.editing[0].secret {
+            let count = unicode.grapheme_boundaries(self.editing[0].text.as_str()).len() - 1
+            self.element.label = "•".repeat(count)
+        } else {
+            self.element.label = self.editing[0].text.clone()
+        }
+    }
+
+    priv fn attach_editor(&mut self) {
+        let kind = self.element.kind
+        let selectable = self.element.selectable && (kind == Kind.Text || kind == Kind.RichText)
+        if kind != Kind.Input && kind != Kind.TextArea && !selectable {
+            self.editing.clear()
+            return
+        }
+        let multiline = kind == Kind.TextArea || selectable
+        if self.editing.is_empty()
+            || self.editing[0].text != self.element.label
+            || self.editing[0].secret != self.element.secret {
+            self.editing.clear()
+            self.editing.push(Editor.new(self.element.label.as_str(), multiline))
+        }
+        self.editing[0].readonly = selectable
+        self.editing[0].secret = self.element.secret
+        self.editing[0].placeholder = self.element.placeholder.clone()
+        self.editing[0].validator = self.element.validator.take()
+        if self.element.secret || self.editing[0].text != self.element.label {
+            self.refresh_label()
+        }
+    }
+
+    /// The same logical content rectangle used by the text renderer.
+    fn editor_area(&self): Rect {
+        let extra = self.element.kind == Kind.Input || self.element.kind == Kind.TextArea
+        let x = self.element.inset + if extra { 8.0 } else { 0.0 }
+        let y = self.element.inset + if extra { 3.0 } else { 0.0 }
+        Rect.new(self.bounds.x + x, self.bounds.y + y, self.bounds.width - 2.0 * x, self.bounds.height - 2.0 * y)
+    }
+
+    // The editor clips to its own content area. Keep ancestor clipping out of
+    // this calculation so focus can reveal a caret that is currently outside.
+    priv fn editable_caret(&self): Option<Rect> {
+        let editor = self.editor() orelse return Option.None
+        if editor.readonly {
+            return Option.None
+        }
+        let caret = editor.viewport(self.editor_area(), editor.font_size).caret
+        if caret.width > 0.0 && caret.height > 0.0 {
+            return Option.Some(caret)
+        }
+        Option.None
+    }
+
+    priv fn configure_editor(&mut self, system: bool) {
+        if self.editing.is_empty() {
+            return
+        }
+        let size = if self.element.style.font_size > 0.0 { self.element.style.font_size } else { 16.0 }
+        self.editing[0].configure_font(system, size)
+        if self.focused {
+            let area = self.editor_area()
+            self.editing[0].reveal(area)
+        }
+    }
+}
+
+Editor {
+    // A single-line editor normally strips newlines. In a numeric field
+    // concatenating separate clipboard rows ("1\n2" -> "12") changes their
+    // meaning. Reject the entire insertion before changing text or history.
+    priv fn insert_fragment(&mut self, value: str, numeric: bool): bool {
+        if numeric && (value.contains("\r") || value.contains("\n")) {
+            return false
+        }
+        self.insert(value)
+    }
+
+    priv fn key_edit(
+        &mut self,
+        key: Key,
+        mods: Modifiers,
+        clipboard: &mut String,
+        exported: &mut bool,
+        area: Rect,
+        numeric: bool,
+    ): bool {
+        if mods.ctrl || mods.meta {
+            if let Key.Letter(ch) = key {
+                match ch.to_ascii_lowercase() {
+                    'a' => { self.select_all() }
+                    'c' => {
+                        if let Option.Some(text) = self.copy() {
+                            *clipboard = text
+                            *exported = true
+                        }
+                    }
+                    'x' => {
+                        if let Option.Some(text) = self.cut() {
+                            *clipboard = text
+                            *exported = true
+                            return true
+                        }
+                    }
+                    'v' => return self.insert_fragment(clipboard.as_str(), numeric),
+                    'z' => return if mods.shift { self.redo() } else { self.undo() },
+                    'y' => return self.redo(),
+                    _ => {}
+                }
+                return false
+            }
+        }
+        if key == Key.Enter && self.multiline {
+            return self.insert("\n")
+        }
+        if key == Key.Backspace || key == Key.Delete {
+            return self.erase(key == Key.Backspace, mods.ctrl || mods.alt)
+        }
+        if key == Key.Escape {
+            self.preedit.clear()
+        }
+        if self.visual_move(area, key, mods) {
+            return false
+        }
+        let count = ((area.height / self.face.line_height().ceil().max(1.0)) as usize).max(1)
+        let _ = self.navigate(key, mods, count)
+        false
+    }
+
+    priv fn respond(
+        &mut self,
+        event: &Input,
+        area: Rect,
+        clipboard: &mut String,
+        exported: &mut bool,
+        numeric: bool,
+    ): bool {
+        let mut changed = false
+        match (*event).clone() {
+            Input.Text(value) => {
+                self.preedit.clear()
+                changed = self.insert_fragment(value.as_str(), numeric)
+            }
+            Input.Preedit(value) => {
+                if !self.readonly {
+                    self.preedit = value
+                }
+            }
+            Input.KeyDown(key, mods) => { changed = self.key_edit(key, mods, clipboard, exported, area, numeric) }
+            Input.Down(x, y) => {
+                let pos = self.offset_at(area, x, y)
+                self.select(pos, pos)
+            }
+            Input.Drag(x, y) => {
+                if y < area.y {
+                    let _ = self.scroll_rows(area, -1)
+                }
+                if y >= area.y + area.height {
+                    let _ = self.scroll_rows(area, 1)
+                }
+                let pos = self.offset_at(area, x, y)
+                let anchor = self.anchor
+                self.select(anchor, pos)
+            }
+            Input.DoubleClick(x, y) => {
+                let pos = self.offset_at(area, x, y)
+                self.select_word(pos)
+            }
+            Input.Blur => { self.preedit.clear() }
+            _ => {}
+        }
+        self.reveal(area)
+        changed
+    }
+}
+
+Tree<M> {
+    /// Candidate window anchor for a platform IME. None for labels, hidden or unfocused controls.
+    fn ime_rect(&self): Option<Rect> {
+        let index = self.index_of(self.focus_id) orelse return Option.None
+        let caret = self.nodes[index].editable_caret() orelse return Option.None
+        let visible = caret.intersection(self.nodes[index].clip)
+        if visible.width > 0.0 && visible.height > 0.0 {
+            return Option.Some(visible)
+        }
+        Option.None
+    }
+
+    priv fn edit(&mut self, index: usize, event: &Input): Option<M> {
+        if self.nodes[index].editing.is_empty() {
+            return Option.None
+        }
+        let area = self.nodes[index].editor_area()
+        let mut clipboard = mem.take(&mut self.clipboard)
+        let mut exported = false
+        let numeric = match self.nodes[index].element.semantic_hint {
+            Semantic.SpinButton(_, _, _, _) => true,
+            _ => false,
+        }
+        let changed = self.nodes[index].editing[0].respond(event, area, &mut clipboard, &mut exported, numeric)
+        self.clipboard = clipboard
+        if exported {
+            self.clipboard_changed = true
+        }
+        self.dirty = true
+        if changed {
+            self.nodes[index].refresh_label()
+            if let Option.Some(callback) = self.nodes[index].element.input_handler {
+                return Option.Some(callback(self.nodes[index].editing[0].text.clone()))
+            }
+        }
+        Option.None
+    }
+}

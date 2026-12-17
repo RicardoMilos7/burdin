@@ -1,0 +1,126 @@
+//@ compile-fail
+
+struct Rows {
+    items: List<String>,
+}
+
+Rows {
+    fn row(&self, index: usize): Option<&String> {
+        self.items.get(index)
+    }
+
+    fn reveal(&mut self) {
+        self.items.push(String.from("revealed"))
+    }
+}
+
+fn main() {}
+
+fn a_borrowed_block_result_still_holds_the_row(rows: &mut Rows) {
+    for i in 0..(1 as usize) {
+        let held = {
+            let row = rows.row(i).unwrap()
+            row
+        }
+        rows.reveal() //~ E0111
+        let _ = held.as_str()
+    }
+}
+
+fn an_earlier_loan_stays_live(rows: &mut Rows) {
+    for i in 0..(1 as usize) {
+        let earlier = rows.row(i).unwrap()
+        let matched = {
+            let row = rows.row(i).unwrap()
+            row.as_str().starts_with("a")
+        }
+        if matched {
+            rows.reveal() //~ E0111
+            let _ = earlier.as_str()
+        }
+    }
+}
+
+fn a_view_assigned_to_an_outer_holder_remains_live(rows: &mut Rows) {
+    let backup = String.from("")
+    let mut held = &backup
+    for i in 0..(1 as usize) {
+        let matched = {
+            let row = rows.row(i).unwrap()
+            held = row
+            row.as_str().starts_with("a")
+        }
+        if matched {
+            rows.reveal() //~ E0111
+            let _ = held.as_str()
+        }
+    }
+}
+
+fn a_mutation_before_the_scalar_read_conflicts(rows: &mut Rows) {
+    for i in 0..(1 as usize) {
+        let matched = {
+            let row = rows.row(i).unwrap()
+            rows.reveal() //~ E0111
+            row.as_str().starts_with("a")
+        }
+        let _ = matched
+    }
+}
+
+// A view capture is outside this closed-read exception, even when the closure is local.
+fn a_closure_does_not_prove_a_closed_read(rows: &mut Rows) {
+    for i in 0..(1 as usize) {
+        let matched = {
+            let row = rows.row(i).unwrap()
+            let predicate = || row.as_str().starts_with("a")
+            predicate()
+        }
+        if matched {
+            rows.reveal() //~ E0111
+        }
+    }
+}
+
+fn the_collection_iteration_loan_is_not_local_to_the_boolean() {
+    let mut values = [1, 2, 3]
+    for value in values {
+        let is_positive = {
+            let first = &values[0]
+            *first > 0
+        }
+        if is_positive {
+            values[0] = value //~ E0111
+        }
+    }
+}
+
+fn a_mutable_view_is_outside_the_scalar_exception() {
+    let mut values = [1, 2, 3]
+    for i in 0..(3 as usize) {
+        let is_positive = {
+            let value = &mut values[i]
+            *value > 0
+        }
+        if is_positive {
+            values[i] += 10 //~ E0111
+        }
+    }
+}
+
+fn user_predicate(row: &String): bool {
+    row.as_str().starts_with("a")
+}
+
+// Returning Bool alone is not proof that a user call cannot export a view.
+fn an_opaque_predicate_is_not_a_closed_tail(rows: &mut Rows) {
+    for i in 0..(1 as usize) {
+        let matched = {
+            let row = rows.row(i).unwrap()
+            user_predicate(row)
+        }
+        if matched {
+            rows.reveal() //~ E0111
+        }
+    }
+}

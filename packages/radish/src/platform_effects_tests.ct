@@ -1,0 +1,277 @@
+//! Window-scoped scheduling runs identically in headless and desktop panes.
+priv use std.channel.{Channel, TryRecv}
+priv use std.task
+priv use std.time.Instant
+
+priv use app.{Effect, Poll, Source}
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use platform_events.DesktopSignal
+priv use platform_windows.{WindowApp, WindowSet}
+priv use render_run.RenderMode
+priv use tree.{Element, text}
+
+priv enum Work : Clone, Eq, Debug {
+    Add(i32),
+    Later(i32),
+    Again,
+    Close(CloseEvent),
+}
+
+priv struct Reply {
+    channel: Channel<Work>,
+}
+
+Reply : Source<Work> {
+    fn poll(&mut self): Poll<Work> {
+        match self.channel.try_recv() {
+            TryRecv.Value(msg) => Poll.Ready(msg),
+            TryRecv.Empty => Poll.Pending,
+            TryRecv.Closed => Poll.Closed,
+        }
+    }
+}
+
+priv fn load(channel: Channel<Work>): Effect<Work> {
+    let source: any Source<Work> = Reply { channel }
+    Effect<Work>.request("load", source)
+}
+
+priv struct Panes {
+    values: [i32; 2],
+    opens: [usize; 2],
+    guards: [CloseGuard; 2],
+    initial: bool,
+}
+
+Panes : WindowApp<Work> {
+    fn view(&self, key: usize): Element<Work> {
+        let total = self.values[0] + self.values[1]
+        let opened = self.opens[key - 1]
+        text<Work>("generation {opened}: {total}")
+    }
+
+    fn init_effect(&mut self, key: usize): Effect<Work> {
+        self.opens[key - 1] += 1
+        self.guards[key - 1] = CloseGuard.new(true)
+        if self.initial {
+            return Effect<Work>.after(5, Work.Add(1))
+        }
+        Effect<Work>.none()
+    }
+
+    fn update_effect(&mut self, key: usize, msg: Work): Effect<Work> {
+        match msg {
+            Work.Add(value) => { self.values[key - 1] += value }
+            Work.Later(value) => { return Effect<Work>.debounce("add", 12, Work.Add(value)) }
+            Work.Again => {
+                self.values[key - 1] += 1
+                return Effect<Work>.after(0, Work.Again)
+            }
+            Work.Close(event) => {
+                if let Option.Some(ticket) = self.guards[key - 1].update(event) {
+                    return Effect<Work>.latest("save", || {
+                        let result = if ticket.key == 1 { CloseEvent.Saved(ticket) } else { CloseEvent.Failed(ticket) }
+                        Work.Close(result)
+                    })
+                }
+            }
+        }
+        Effect<Work>.none()
+    }
+}
+
+priv fn panes(initial: bool = false): WindowSet<Panes, Work> {
+    WindowSet<Panes, Work>.new(Panes {
+        values: [0; 2],
+        opens: [0; 2],
+        guards: [CloseGuard.new(); 2],
+        initial,
+    })
+}
+
+test "window initialization and debouncing use independent clocks and refresh shared views" {
+    let mut group = panes(true)
+    assert(group.mount(1, 300, 100))?
+    assert(!group.mount(1, 300, 100))?
+    assert_eq(group.model.opens[0], 1)?
+    assert_eq(group.tree(1).unwrap().nodes[0].element.label.as_str(), "generation 1: 0")?
+    group.advance(2)
+    assert(group.mount(2, 300, 100))?
+    group.frame().unwrap()
+    assert_eq(group.next_delay_ms(500), 3)?
+    group.advance(3)
+    assert_eq(group.model.values[0], 1)?
+    assert_eq(group.model.values[1], 0)?
+    group.send(1, Work.Later(100))
+    group.send(2, Work.Later(10))
+    group.advance(2)
+    assert_eq(group.model.values[1], 1)?
+    group.send(1, Work.Later(4))
+    group.frame().unwrap()
+    assert_eq(group.next_delay_ms(500), 10)?
+    group.advance(10)
+    assert_eq(group.model.values[0], 1)?
+    assert_eq(group.model.values[1], 11)?
+    group.advance(2)
+    group.frame().unwrap()
+    assert_eq(group.model.values[0], 5)?
+    assert_eq(group.tree(2).unwrap().nodes[0].element.label.as_str(), "generation 1: 16")?
+    assert_eq(group.next_delay_ms(500), 500)?
+}
+
+test "window child cancellation does not cross to a sibling with identical task and timer keys" {
+    let mut group = panes()
+    assert(group.mount(1, 300, 100))?
+    assert(group.mount(2, 300, 100))?
+    let stale = Channel<Work>.bounded(1)
+    let live = Channel<Work>.bounded(1)
+    for index in 0..group.model.values.len() {
+        let i = index + 1
+        let pipe = if i == 1 { stale.clone() } else { live.clone() }
+        let nested = Effect<Work>
+            .batch([load(pipe), Effect<Work>.after(7, Work.Add(2))])
+            .map<Work>("results", |msg| msg)
+            .map<Work>("sidebar", |msg| msg)
+        assert(group.submit(i, nested))?
+    }
+    assert(group.submit(1, Effect<Work>.cancel_scope("sidebar")))?
+    assert(stale.send(Work.Add(100)).is_ok())?
+    assert(live.send(Work.Add(3)).is_ok())?
+    group.advance(7)
+    group.frame().unwrap()
+    assert_eq(group.model.values[0], 0)?
+    assert_eq(group.model.values[1], 5)?
+    assert_eq(group.next_delay_ms(500), 500)?
+}
+
+test "removed generations retire pending and ready replies, nested modals and repeats" {
+    let mut group = panes()
+    assert(group.mount(1, 300, 100))?
+    assert(group.mount(2, 300, 100, 1))?
+    let pending = Channel<Work>.bounded(1)
+    let ready = Channel<Work>.bounded(1)
+    assert(group.submit(1, load(pending.clone())))?
+    assert(group.submit(2, load(ready.clone())))?
+    group.frame().unwrap()
+    assert_eq(group.next_delay_ms(500), 16)?
+    assert(group.submit(2, Effect<Work>.every("tick", 1, Work.Add(9))))?
+    assert(ready.send(Work.Add(100)).is_ok())?
+    assert(group.close(1))?
+    assert(!group.submit(1, Effect<Work>.after(0, Work.Add(99))))?
+    assert(group.mount(1, 300, 100))?
+    assert(group.mount(2, 300, 100))?
+    assert(pending.send(Work.Add(200)).is_ok())?
+    group.send(1, Work.Add(3))
+    group.advance(100)
+    group.frame().unwrap()
+    assert_eq(group.model.values[0], 3)?
+    assert_eq(group.model.values[1], 0)?
+    assert_eq(group.tree(2).unwrap().nodes[0].element.label.as_str(), "generation 2: 3")?
+    assert_eq(group.next_delay_ms(500), 500)?
+}
+
+test "window timer budget rotates through panes and defers recursively posted zero delays" {
+    let mut group = panes()
+    assert(group.mount(1, 300, 100))?
+    assert(group.mount(2, 300, 100))?
+    for _ in 0..80 {
+        assert(group.submit(1, Effect<Work>.after(0, Work.Add(1))))?
+        assert(group.submit(2, Effect<Work>.after(0, Work.Add(1))))?
+    }
+    group.advance(0)
+    assert_eq(group.model.values[0], 64)?
+    assert_eq(group.model.values[1], 0)?
+    group.advance(0)
+    assert_eq(group.model.values[1], 64)?
+    group.advance(0)
+    assert_eq(group.model.values[0], 80)?
+    assert_eq(group.model.values[1], 80)?
+    group.send(1, Work.Again)
+    group.advance(0)
+    assert_eq(group.model.values[0], 82)?
+    group.advance(0)
+    assert_eq(group.model.values[0], 83)?
+    group.request_quit()
+    group.advance(0)
+    assert_eq(group.model.values[0], 83)?
+}
+
+test "window async save effects resolve independent guarded close requests" {
+    let mut group = panes()
+    group.on_close(|model, key| model.guards[key - 1], |event| Work.Close(event))
+    assert(group.mount(1, 300, 100))?
+    assert(group.mount(2, 300, 100))?
+    group.request_quit()
+    for index in 0..group.model.guards.len() {
+        let key = index + 1
+        let ticket = group.model.guards[key - 1].ticket().unwrap()
+        group.send(key, Work.Close(CloseEvent.Save(ticket)))
+    }
+    let start = Instant.now()
+    while (group.tree(1).is_some() || group.model.guards[1].phase() == ClosePhase.Saving)
+        && start.elapsed().as_millis() < 5000 {
+        task.yield()
+        group.frame().unwrap()
+    }
+    assert(group.tree(1).is_none())?
+    assert_eq(group.model.guards[0].phase(), ClosePhase.Destroyed)?
+    assert(group.tree(2).is_some())?
+    assert_eq(group.model.guards[1].phase(), ClosePhase.Failed)?
+    assert(group.model.guards[1].dirty())?
+    assert_eq(group.next_delay_ms(500), 500)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "desktop window destruction drops pending work before a key is reused" {
+    let mut group = panes()
+    group.open(1, "Original", 220, 90, 0, RenderMode.Software).unwrap()
+    let id = group.desktop(1).unwrap().id()
+    let late = Channel<Work>.bounded(1)
+    assert(group.submit(1, load(late.clone())))?
+    assert(group.submit(1, Effect<Work>.after(0, Work.Add(100))))?
+    group.handle_signal(id, DesktopSignal.Destroyed).unwrap()
+    group.open(1, "Replacement", 220, 90, 0, RenderMode.Software).unwrap()
+    assert(late.send(Work.Add(200)).is_ok())?
+    assert(group.submit(1, Effect<Work>.after(0, Work.Add(1))))?
+    assert(group.step(0).unwrap())?
+    assert_eq(group.model.values[0], 1)?
+    assert_eq(group.model.opens[0], 2)?
+    group.request_quit()
+    assert(!group.step(0).unwrap())?
+}
+
+priv struct Immediate {}
+
+Immediate : Source<Work> {
+    fn poll(&mut self): Poll<Work> {
+        Poll.Ready(Work.Add(1))
+    }
+}
+
+test "window reply budget gives each busy pane a turn" {
+    let mut group = panes()
+    assert(group.mount(1, 300, 100))?
+    assert(group.mount(2, 300, 100))?
+    for i in 0..80 {
+        let name = format("task-{}", i)
+        let a: any Source<Work> = Immediate {}
+        let b: any Source<Work> = Immediate {}
+        assert(group.submit(1, Effect<Work>.request(name.as_str(), a)))?
+        assert(group.submit(2, Effect<Work>.request(name.as_str(), b)))?
+    }
+    group.frame().unwrap()
+    assert_eq(group.model.values[0], 64)?
+    assert_eq(group.model.values[1], 0)?
+    group.frame().unwrap()
+    assert_eq(group.model.values[1], 64)?
+    group.frame().unwrap()
+    assert_eq(group.model.values[0], 80)?
+    assert_eq(group.model.values[1], 80)?
+    assert_eq(group.next_delay_ms(500), 500)?
+}

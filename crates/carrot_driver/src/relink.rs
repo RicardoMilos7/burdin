@@ -217,6 +217,7 @@ pub(crate) fn attempt(
             &Libraries { checked: &checked, parsed: &parsed },
             &sources,
             &opened.rust_libs,
+            &opened.loaded,
         )
     });
     if let Some(staged) = linked {
@@ -292,6 +293,7 @@ fn link_again(
     libraries: &Libraries<'_>,
     sources: &SourceMap,
     rust_libs: &[String],
+    loaded: &carrot_query::package::Workspace,
 ) -> Option<PathBuf> {
     // The linker reads copies: another build of the package may replace the recorded objects meanwhile.
     let dir = TempDir::new().ok()?;
@@ -321,6 +323,7 @@ fn link_again(
     }
     let version_script = crate::write_version_script(&dir.path, &archives, &record.defines, &record.needs).ok()?;
     objects.extend(archives.paths);
+    crate::native::append_objects(&mut objects, loaded, &dir.path).ok()?;
     let staged = plan.staging().ok()?;
     let libs: Vec<String> = options.link_libs.iter().chain(rust_libs).cloned().collect();
     let started = std::time::Instant::now();

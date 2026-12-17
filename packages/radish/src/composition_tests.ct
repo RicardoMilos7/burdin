@@ -1,0 +1,232 @@
+//! Reuse the same child type and keys on both sides of a keyed reorder.
+
+priv use std.atomic.AtomicI32
+
+priv use app.App
+priv use driver.Driver
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use render.Renderer
+priv use render_canvas.{Widget, WidgetInfo, WidgetState, custom}
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.{Element, Kind, Limits, Rect, button, column, row, slider, text}
+priv use widgets.dialog
+
+priv enum Local : Clone, Eq, Debug {
+    Edited(String),
+    Pressed,
+    Dismiss,
+}
+
+priv enum Outer : Clone, Eq, Debug {
+    Left(Local),
+    Right(Local),
+    Swap,
+}
+
+priv struct Part {
+    draft: String,
+    presses: usize,
+}
+
+Part : App<Local> {
+    fn view(&self): Element<Local> {
+        column([
+            text_input<Local>(self.draft.as_str())
+                .key("field")
+                .validate(|s| !s.contains("!"))
+                .on_input(Local.Edited)
+                .width(130.0),
+            button("Apply").on_press(Local.Pressed).key("apply"),
+        ])
+    }
+
+    fn update(&mut self, message: Local) {
+        match message {
+            Local.Edited(value) => { self.draft = value }
+            Local.Pressed => { self.presses += 1 }
+            Local.Dismiss => {}
+        }
+    }
+}
+
+priv struct Pair {
+    left: Part,
+    right: Part,
+    flipped: bool,
+}
+
+Pair : App<Outer> {
+    fn view(&self): Element<Outer> {
+        let left = self.left.view().map<Outer>(Outer.Left).key("left")
+        let right = self.right.view().map<Outer>(Outer.Right).key("right")
+        if self.flipped {
+            return row([right, left])
+        }
+        row([left, right])
+    }
+
+    fn update(&mut self, message: Outer) {
+        match message {
+            Outer.Left(child) => { self.left.update(child) }
+            Outer.Right(child) => { self.right.update(child) }
+            Outer.Swap => { self.flipped = !self.flipped }
+        }
+    }
+}
+
+test "mapped child keys, focus and edit history stay local through sibling moves" {
+    let pair = Pair {
+        left: Part { draft: String.new(), presses: 0 },
+        right: Part { draft: String.new(), presses: 0 },
+        flipped: false,
+    }
+    let mut d = Driver<Pair, Outer>.new(pair, 320.0, 120.0)
+    let a = d.find_key("left").unwrap()
+    let b = d.find_key("right").unwrap()
+    let left = d.find_key_in(a, "field").unwrap()
+    let right = d.find_key_in(b, "field").unwrap()
+    let first = d.find_key_in(a, "apply").unwrap()
+    let second = d.find_key_in(b, "apply").unwrap()
+    assert(d.find_key_in(a, "left").is_none())?
+    assert(d.find_key_in(a, "right").is_none())?
+    assert(d.find_key_in(a, "").is_none())?
+    assert(left != right && first != second)?
+    assert(d.focus_id(left))?
+    assert(d.type_text("chard"))?
+    let _ = d.type_text("!")
+    assert(d.focus_id(right))?
+    assert(d.type_text("pea"))?
+    let _ = d.press(Key.Left, Modifiers.none())
+    d.program.send(Outer.Swap)
+    assert(d.program.frame())?
+    assert_eq(d.program.tree.focus_id, right)?
+    assert_eq(d.find_key_in(a, "field"), Option.Some(left))?
+    assert_eq(d.find_key_in(b, "field"), Option.Some(right))?
+    let i = d.program.tree.index_of(right).unwrap()
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 2)?
+    assert(d.type_text("t"))?
+    assert_eq(d.program.model.left.draft.as_str(), "chard")?
+    assert_eq(d.program.model.right.draft.as_str(), "peta")?
+    let mut ctrl = Modifiers.none()
+    ctrl.ctrl = true
+    let _ = d.press(Key.Letter('z'), ctrl)
+    assert_eq(d.program.model.right.draft.as_str(), "pea")?
+    assert(d.click_id(first))?
+    assert_eq(d.program.model.left.presses, 1)?
+    assert_eq(d.program.model.right.presses, 0)?
+    assert(d.click_id(second))?
+    assert_eq(d.program.model.left.presses, 1)?
+    assert_eq(d.program.model.right.presses, 1)?
+    d.program.tree.rebuild(column([text_input<Outer>("").key("field")]).key("replacement"))
+    assert(d.find_key("field").is_some())?
+    assert(d.find_key_in(a, "field").is_none())?
+    assert(!d.focus_id(left))?
+}
+
+priv struct Probe {
+    events: Shared<AtomicI32>,
+    paints: Shared<AtomicI32>,
+}
+
+Probe : Widget<Local> {
+    fn measure(&self, limits: Limits): (f64, f64) {
+        (limits.max_width, limits.max_height)
+    }
+
+    fn layout(&self, rect: Rect): Rect {
+        rect
+    }
+
+    fn paint(&self, frame: &mut DisplayList, rect: Rect, state: WidgetState) {
+        let _ = self.paints.get().fetch_add(1)
+        frame.rect(0.0, 0.0, rect.width, rect.height, 0.0, 0xff3300ff)
+    }
+
+    fn event(&self, input: Input): Option<Local> {
+        let _ = self.events.get().fetch_add(1)
+        if let Input.Activate = input {
+            return Option.Some(Local.Pressed)
+        }
+        Option.None
+    }
+
+    fn accessibility(&self): WidgetInfo {
+        WidgetInfo.new("Color")
+    }
+}
+
+priv fn lazy_probe(
+    builds: Shared<AtomicI32>,
+    events: Shared<AtomicI32>,
+    paints: Shared<AtomicI32>,
+    version: u64,
+): Element<Outer> {
+    Element<Local>
+        .new(Kind.Column)
+        .lazy_children(version, || {
+            let _ = builds.get().fetch_add(1)
+            let probe = custom<Probe, Local>(Probe { events, paints }, Limits.new(0.0, 0.0, 12.0, 8.0))
+            let mut items = List<Element<Local>>.new()
+            items.push(probe.key("color"))
+            items
+        })
+        .map<Outer>(Outer.Right)
+}
+
+test "mapped child deferred builders and custom callback lifecycle stay lazy" {
+    let builds = Shared.new(AtomicI32.new(0))
+    let events = Shared.new(AtomicI32.new(0))
+    let paints = Shared.new(AtomicI32.new(0))
+    let mut scene = Tree<Outer>.new(48.0, 24.0)
+    let view = lazy_probe(builds.clone(), events.clone(), paints.clone(), 1)
+    assert_eq(builds.get().load(), 0)?
+    scene.rebuild(view)
+    let id = scene.nodes[scene.find_key("color").unwrap()].id
+    scene.rebuild(lazy_probe(builds.clone(), events.clone(), paints.clone(), 1))
+    assert_eq(scene.memo_hits, 1)?
+    assert_eq(builds.get().load(), 1)?
+    assert_eq(events.get().load(), 0)?
+    assert_eq(paints.get().load(), 0)?
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 48, 24, 1.0)
+    assert_eq(paints.get().load(), 1)?
+    assert_eq(scene.activate(id), Option.Some(Outer.Right(Local.Pressed)))?
+    assert_eq(events.get().load(), 1)?
+    scene.rebuild(lazy_probe(builds.clone(), events.clone(), paints.clone(), 2))
+    assert_eq(builds.get().load(), 2)?
+    assert_eq(scene.nodes[scene.find_key("color").unwrap()].id, id)?
+    assert_eq(events.get().load(), 1)?
+}
+
+test "mapped child dismissal, slider and bubbled activation take the correct route" {
+    let mut scene = Tree<Outer>.new(300.0, 120.0)
+    let value = slider<Local>("Level", 0.0).on_change(|_| Local.Pressed).key("level")
+    let menu = dialog("Level", value, Local.Dismiss)
+    scene.rebuild(menu.map<Outer>(Outer.Left))
+    let level = scene.nodes[scene.find_key("level").unwrap()].id
+    assert(scene.focus(level))?
+    let changed = scene.dispatch(Input.KeyDown(Key.Right, Modifiers.none()))
+    assert_eq(changed, Option.Some(Outer.Left(Local.Pressed)))?
+    let closed = scene.dispatch(Input.KeyDown(Key.Escape, Modifiers.none()))
+    assert_eq(closed, Option.Some(Outer.Left(Local.Dismiss)))?
+    let calls = Shared.new(AtomicI32.new(0))
+    let event_calls = calls.clone()
+    let child = text<Local>("Pass through").on_event(|_| {
+        let _ = event_calls.get().fetch_add(1)
+        Option.None
+    })
+    let wrapper = column([child]).on_press(Local.Pressed)
+    scene.rebuild(wrapper.map<Outer>(Outer.Right))
+    assert_eq(calls.get().load(), 0)?
+    assert_eq(scene.activate(scene.nodes[1].id), Option.Some(Outer.Right(Local.Pressed)))?
+    assert_eq(calls.get().load(), 1)?
+}
+
+test "mapping an anchored panel preserves its geometry policy and maps its dismiss message" {
+    let panel = popover.popover("anchor", tree.text<i32>("Panel body"), 3)
+    let mapped = panel.map(|message: i32| message + 10)
+    assert(mapped.popover.is_some())?
+    assert_eq(mapped.dismiss_message, Option.Some(13))?
+}

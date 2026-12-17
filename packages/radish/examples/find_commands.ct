@@ -1,0 +1,210 @@
+// A real retained view captured without a display, OS input, or browser.
+// carrot run packages/radish/examples/find_commands.ct -- find-commands.png
+use graphics.Rgba
+use images
+
+use radish.{
+    Align,
+    App,
+    AppCommand,
+    CommandEvent,
+    CommandPalette,
+    Driver,
+    Effect,
+    Element,
+    Key,
+    Modifiers,
+    Role,
+    Style,
+    Theme,
+    TreeEntry,
+    TreeEvent,
+    TreeFind,
+    TreeFindEvent,
+    TreeView,
+    button,
+    column,
+    row,
+    spacer,
+    text,
+}
+
+const WIDTH: f64 = 450.0
+const HEIGHT: f64 = 266.0
+const LEFT: f64 = 194.0
+const RIGHT: f64 = 220.0
+const PANE_HEIGHT: f64 = 192.0
+const INK: u32 = 0x3b1d2cff
+const MUTED: u32 = 0x6f4e5dff
+const RADISH: u32 = 0xa81f49ff
+
+enum Msg : Clone {
+    Find(TreeFindEvent),
+    Places(TreeEvent),
+    Commands(CommandEvent),
+}
+
+struct Market {
+    places: TreeFind,
+    commands: CommandPalette<u32>,
+    status: String,
+}
+
+Market {
+    fn new(): Market {
+        let mut places = TreeView.new(60.0, 20.0)
+        assert(places.push(TreeEntry.new("canal", "Canal Market")))
+        assert(places.push(TreeEntry.new("street", "Straße")))
+        assert(places.push(TreeEntry.new("orchard", "West Orchard")))
+        places.selection_style = Style.new().background(0xf9dfe7ff).foreground(INK)
+        let mut commands = CommandPalette<u32>.new(84.0)
+        commands.register(AppCommand.new(1, "Browse directory", 1 as u32).group("Market")).unwrap()
+        commands.register(AppCommand.new(2, "Open map", 2 as u32).group("Market")).unwrap()
+        commands.register(AppCommand.new(3, "Show hours", 3 as u32).group("Market")).unwrap()
+        // Seed the same app-owned IDs a successful action would record.
+        let recent = List<u32>.from([2 as u32, 3])
+        assert(commands.set_recent_ids(recent.as_slice()))
+        let _ = commands.fit_window(PANE_HEIGHT - 8.0)
+        commands.highlight = Style.new().background(RADISH).foreground(0xffffffff).rounded(4.0)
+        Market { places: TreeFind.new(places), commands, status: String.from("Choose a market action.") }
+    }
+}
+
+fn label(value: str, size: f64, ink: u32): Element<Msg> {
+    let mut style = Style.new().foreground(ink)
+    style.font_size = size
+    text<Msg>(value).styled(style)
+}
+
+Market : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let heading = column([
+            label("RADISH / FIELD TOOLS", 10.0, RADISH).height(13.0),
+            label("Market directory", 23.0, INK).height(28.0),
+        ])
+        let mut chip = Style.new().background(0xf7dfe8ff).foreground(RADISH).rounded(5.0)
+        chip.font_size = 10.0
+        let badge = text<Msg>("FIND + ACT").height(23.0).padding(5.0).styled(chip)
+        let header = row([heading, spacer<Msg>(), badge]).align_children(Align.Center)
+        let places = column([
+            label("Places", 17.0, INK).height(22.0),
+            self.places.view(LEFT - 24.0, Msg.Places, Msg.Find),
+            label("All 3 records visible.", 10.0, MUTED).height(14.0),
+        ]).width(LEFT).height(PANE_HEIGHT).key("places").padding(12.0).spacing(4.0).styled(Style.new().background(0xffffffff).rounded(10.0))
+        let actions = column([
+            label("Actions", 17.0, INK).height(22.0),
+            button("Open commands").on_press(Msg.Commands(CommandEvent.Open)).key("open-commands").height(30.0),
+            label(self.status.as_str(), 11.0, MUTED).live_region(),
+        ]).height(PANE_HEIGHT).padding(12.0).spacing(8.0)
+        let commands = self.commands
+            .view<Msg>(actions, RIGHT, Msg.Commands)
+            .width(RIGHT)
+            .height(PANE_HEIGHT)
+            .key("actions")
+        column([header, row([places, commands]).spacing(12.0)])
+            .padding(12.0)
+            .spacing(8.0)
+            .align_children(Align.Stretch)
+            .styled(Style.new().background(0xfff1f4ff))
+    }
+
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Find(event) => self.places.update(event).map<Msg>("market-find", Msg.Find),
+            Msg.Places(event) => {
+                let _ = self.places.update_tree(event)
+                Effect<Msg>.none()
+            }
+            Msg.Commands(event) => {
+                if let Option.Some(id) = self.commands.update(event) {
+                    self.status = match id {
+                        2 => String.from("Map selected."),
+                        3 => String.from("Hours selected."),
+                        _ => String.from("Directory selected."),
+                    }
+                }
+                Effect<Msg>.none()
+            }
+        }
+    }
+}
+
+fn searched(): Driver<Market, Msg> {
+    let mut d = Driver<Market, Msg>.new(Market.new(), WIDTH, HEIGHT)
+    let mut theme = Theme.light()
+    theme.accent = RADISH
+    theme.focus = RADISH
+    theme.text = INK
+    theme.muted = MUTED
+    theme.border = 0xd9c1cbff
+    theme.background = 0xfff1f4ff
+    theme.body = 13.0
+    d.renderer.theme = theme
+    d.resize(WIDTH, HEIGHT, 2.0)
+    assert(d.focus("tree-find-query"))
+    assert(d.type_text("STRASSE"))
+    d
+}
+
+fn open_palette(d: &mut Driver<Market, Msg>) {
+    assert(d.click("open-commands"))
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 {
+        panic("usage: find_commands OUTPUT.png")
+    }
+    let mut d = searched()
+    open_palette(&mut d)
+    images.save(&d.screenshot().unwrap(), args[1].as_str())?
+    Result.Ok(())
+}
+
+test "market capture shows Unicode Find and recent commands without overlapping panes" {
+    let mut d = searched()
+    let input = d.find_role(Role.TextInput, "Find in tree").unwrap()
+    let match_label = d.find_text("Match: Straße").unwrap()
+    assert_eq(d.program.tree.focus_id, input)?
+    assert_eq(d.semantics().get(input).unwrap().value.as_str(), "STRASSE")?
+    assert(d.semantics().get(match_label).unwrap().live)?
+    assert_eq(d.program.model.places.preview().unwrap().key.as_str(), "street")?
+    assert(d.program.model.places.tree().selected().is_none())?
+    assert_eq(d.program.model.places.tree().visible_count(), 3)?
+
+    open_palette(&mut d)
+    let dialog = d.find_role(Role.Dialog, "Commands").unwrap()
+    let search = d.find_role(Role.TextInput, "Search commands").unwrap()
+    assert_eq(d.program.tree.focus_id, search)?
+    assert(d.find_role(Role.TextInput, "Find in tree").is_none())?
+    assert(!d.focus_id(input))?
+    assert_eq(d.find_text("Match: Straße"), Option.Some(match_label))?
+    let places = d.bounds(d.find_key("places").unwrap()).unwrap()
+    let commands = d.bounds(dialog).unwrap()
+    assert(places.x + places.width <= commands.x)?
+    assert(commands.x + commands.width <= WIDTH && commands.y + commands.height <= HEIGHT)?
+    let first = d.find_role(Role.ComboOption, "Recent: Market: Open map").unwrap()
+    let second = d.find_role(Role.ComboOption, "Recent: Market: Show hours").unwrap()
+    let third = d.find_role(Role.ComboOption, "Market: Browse directory").unwrap()
+    assert(d.find_text("Recent · Open map").is_some())?
+    assert(d.find_text("Recent · Show hours").is_some())?
+    assert_eq(d.semantics().get(first).unwrap().selected, Option.Some(true))?
+    assert(d.bounds(first).unwrap().y < d.bounds(second).unwrap().y)?
+    let last = d.bounds(third).unwrap()
+    assert(last.y + last.height <= commands.y + commands.height)?
+    let selected = d.bounds(first).unwrap()
+    let x = ((selected.x + selected.width - 8.0) * 2.0) as u32
+    let y = ((selected.y + selected.height / 2.0) * 2.0) as u32
+    let frame = d.screenshot().unwrap()
+    assert_eq(frame.width(), 900)?
+    assert_eq(frame.height(), 532)?
+    assert_eq(frame.get_pixel(x, y).unwrap(), Rgba.rgb(168, 31, 73))?
+    assert(d.matches(&frame))?
+
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert(d.find_role(Role.Dialog).is_none())?
+    assert_eq(d.program.tree.focus_id, d.find_key("open-commands").unwrap())?
+    assert(d.focus_id(input))?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.places.tree().selected().unwrap().key.as_str(), "street")?
+}

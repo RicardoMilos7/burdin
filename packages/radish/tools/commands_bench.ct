@@ -1,0 +1,39 @@
+// carrot run --release packages/radish/tools/commands_bench.ct
+// No native services. Measure filter/update alone after registering 10,000
+// commands, then verify the visible row count independently of that timing.
+use std.time.Instant
+
+use radish.{AppCommand, CommandEvent, CommandPalette, Role, Tree, accessibility, text}
+
+fn main() {
+    let mut commands = CommandPalette<usize>.new(168.0)
+    for i in 1..10001 {
+        let label = format("Command {}", i)
+        commands.register(AppCommand.new(i as u32, label.as_str(), i as usize).group("Tools")).unwrap()
+    }
+    let _ = commands.update(CommandEvent.Open)
+    let queries = ["comm", "command 1", "command 123", "missing"]
+    let mut seen: usize = 0
+    let start = Instant.now()
+    for _ in 0..50 {
+        for query in queries {
+            let _ = commands.update(CommandEvent.Filter(query.to_string()))
+            seen += commands.match_count()
+        }
+    }
+    let elapsed = start.elapsed().as_micros()
+    assert_eq(seen, (10000 + 1112 + 11) * 50)
+    let _ = commands.update(CommandEvent.Filter("tools".to_string()))
+    let mut tree = Tree<CommandEvent>.new(220.0, 320.0)
+    tree.rebuild(commands.view<CommandEvent>(text<CommandEvent>("App"), 220.0, |event| event))
+    let snapshot = accessibility(&tree)
+    let mut mounted: usize = 0
+    for node in snapshot.nodes {
+        if node.role == Role.ComboOption {
+            mounted += 1
+        }
+    }
+    assert_eq(commands.match_count(), 10000)
+    assert_eq(mounted, 6)
+    println("10000 commands, 200 filters: {} us/filter; mounted rows: {}", elapsed as f64 / 200.0, mounted)
+}

@@ -1,0 +1,144 @@
+// Dev-only node inspection and highlight paint. Neither changes application state.
+priv use platform_access.Role
+priv use render_list.DisplayList
+priv use render_style.Style
+priv use retained.Tree
+priv use tree.{Kind, Rect}
+
+const INSPECTOR_ROWS: usize = 8
+
+/// Read-only snapshot of the topmost visible node under the inspector pointer.
+struct InspectedNode : Clone, Debug {
+    id: usize,
+    parent: usize,
+    kind: Kind,
+    /// Semantic role including compound control hints, not just the painted primitive.
+    role: Role,
+    key: String,
+    label: String,
+    accessible_name: String,
+    hint: String,
+    bounds: Rect,
+    visible: Rect,
+    style: Style,
+    enabled: bool,
+    focused: bool,
+}
+
+InspectedNode {
+    /// Outline the node at the end of a display list. Coordinates are logical pixels.
+    /// The caller sets the viewport scale on the list before applying the overlay.
+    fn highlight(&self, list: &mut DisplayList, color: u32) {
+        let r = self.visible
+        if r.width <= 0.0 || r.height <= 0.0 {
+            return
+        }
+        let line = 1.0.min(r.width * 0.5).min(r.height * 0.5)
+        list.rect(r.x, r.y, r.width, line, 0.0, color)
+        list.rect(r.x, r.y + r.height - line, r.width, line, 0.0, color)
+        list.rect(r.x, r.y + line, line, r.height - line * 2.0, 0.0, color)
+        list.rect(r.x + r.width - line, r.y + line, line, r.height - line * 2.0, 0.0, color)
+    }
+}
+
+Tree<M> {
+    // Unlike hit testing, inspection must include disabled controls. Modal boundaries
+    // still matter: a later non-modal sibling can paint underneath a portal.
+    priv fn inspect_index(&self, x: f64, y: f64): Option<usize> {
+        if self.nodes.is_empty() {
+            return Option.None
+        }
+        let mut at = self.nodes[self.modal_index].end
+        while at > self.modal_index {
+            at -= 1
+            let n = &self.nodes[at]
+            if n.clip.contains(x, y) && n.bounds.contains(x, y) {
+                return Option.Some(at)
+            }
+        }
+        Option.None
+    }
+
+    priv fn inspect_visible(&self, index: usize): bool {
+        if index >= self.nodes.len() || index < self.modal_index || index >= self.nodes[self.modal_index].end {
+            return false
+        }
+        let visible = self.nodes[index].bounds.intersection(self.nodes[index].clip)
+        visible.width > 0.0 && visible.height > 0.0
+    }
+
+    // A constant-size window over the current tree. No application strings or
+    // indices survive this paint. Missing rows use nodes.len() as the sentinel.
+    priv fn inspect_rows(&self, selected: Option<usize>, capacity: usize): [usize; INSPECTOR_ROWS] {
+        let mut rows = [self.nodes.len(); INSPECTOR_ROWS]
+        let limit = capacity.min(INSPECTOR_ROWS)
+        if self.nodes.is_empty() || limit == 0 {
+            return rows
+        }
+        let root = self.modal_index
+        let end = self.nodes[root].end
+        let mut center = selected orelse root
+        if !self.inspect_visible(center) {
+            center = root
+        }
+        // Leave room for the selected widget. At the bottom, fill unused rows
+        // with predecessors. Bound scans even across thousands of clipped siblings.
+        let before = (limit / 2).max(limit.saturating_sub(end - center))
+        let mut at = center
+        let mut found: usize = 0
+        while at > root && found < before && center - at < 4 * INSPECTOR_ROWS {
+            at -= 1
+            if self.inspect_visible(at) {
+                found += 1
+            }
+        }
+        let mut count: usize = 0
+        for _ in 0..(8 * INSPECTOR_ROWS) {
+            if at >= end || count >= limit {
+                break
+            }
+            if self.inspect_visible(at) {
+                rows[count] = at
+                count += 1
+                at += 1
+            } else {
+                at = self.nodes[at].end
+            }
+        }
+        rows
+    }
+
+    priv fn inspect_node(&self, index: usize): Option<InspectedNode> {
+        if !self.inspect_visible(index) {
+            return Option.None
+        }
+        let n = &self.nodes[index]
+        let visible = n.bounds.intersection(n.clip)
+        let el = &n.element
+        // Values typed into a field are not labels and must never end up in a debug overlay.
+        let private = el.secret || el.kind == Kind.Input || el.kind == Kind.TextArea || el.kind == Kind.ComboBox
+        let label = if private { String.new() } else { el.label.clone() }
+        Option.Some(InspectedNode {
+            id: n.id,
+            parent: n.parent,
+            kind: el.kind,
+            role: el.inspected_role(self.nodes[n.parent].element.kind),
+            key: el.key_name.clone(),
+            label,
+            accessible_name: el.inspected_name().to_string(),
+            hint: el.hint.clone(),
+            bounds: n.bounds,
+            visible,
+            style: el.style,
+            enabled: self.enabled_at(index),
+            focused: n.focused,
+        })
+    }
+}
+
+/// Inspect the frontmost painted node in the active modal scope, including disabled
+/// controls. The pointer is in logical window coordinates. Editor values and passwords are omitted.
+fn inspect_at<M>(tree: &Tree<M>, x: f64, y: f64): Option<InspectedNode> {
+    let index = tree.inspect_index(x, y) orelse return Option.None
+    tree.inspect_node(index)
+}

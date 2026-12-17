@@ -1,0 +1,528 @@
+//! Single-line shaping, grayscale masks and optional native color glyphs. Raster origins use a y-down baseline.
+
+priv use std.fs
+priv use unicode
+
+priv use bitmap.{mono_bitmap, mono_glyph, mono_supports}
+priv use face.Face
+use cache.{GlyphCache, LayoutCache}
+use wrap.WrappedLine
+priv use wrap.{fit, lines}
+use caret.{CaretMap, SelectionSpan}
+priv use caret.{collect_carets, collect_latin, fixed_columns}
+
+/// Errors opening explicit font data. System discovery instead falls back to the embedded face.
+///
+/// ```
+/// use fonts.FontError
+/// assert(FontError.InvalidFont.to_string().contains("font"))
+/// ```
+error enum FontError : Clone, Eq, Debug {
+    /// Size is not a finite value between 1 and 512 pixels.
+    InvalidSize "font size must be in [1,512] pixels",
+    /// Opening a file failed.
+    Read "unable to read font file",
+    /// Data is malformed, exceeds the per-face limit, or uses an unsupported font format.
+    InvalidFont "invalid or unsupported font data",
+    /// More than 15 additional faces or 256 MiB in one font family.
+    FallbackLimit "font fallback family is full",
+    /// Both HarfBuzz and FreeType are required to open explicit files.
+    BackendUnavailable "font backend unavailable: install HarfBuzz and FreeType",
+}
+
+/// A positioned glyph. The id belongs to the originating font, not to Unicode.
+///
+/// ```
+/// use fonts.Font
+/// let run = Font.fallback(16.0).shape("Hi")
+/// assert_eq(run.glyphs[1].cluster, 1)
+/// ```
+struct Glyph : Copy, Clone, Debug {
+    /// Opaque id for `Font.rasterize`.
+    id: u32,
+    /// Start byte of the source cluster, in the original UTF-8 string.
+    cluster: usize,
+    /// Horizontal origin relative to the start of the baseline.
+    x: f64,
+    /// Vertical origin relative to the baseline; positive is down.
+    y: f64,
+    /// Horizontal pen advance, in pixels.
+    advance: f64,
+}
+
+/// A single shaped line. Positions already include glyph offsets and kerning.
+///
+/// ```
+/// use fonts.Font
+/// let run = Font.fallback(16.0).shape("abc")
+/// assert_eq(run.width, 30.0)
+/// ```
+struct GlyphRun {
+    /// Positioned glyphs in drawing order.
+    glyphs: List<Glyph>,
+    /// Advance across the complete run.
+    width: f64,
+    /// Positive distance above the baseline.
+    ascent: f64,
+    /// Positive distance below the baseline.
+    descent: f64,
+}
+
+/// A tightly packed, row-major coverage mask. Draw its top left at origin + (left, -top).
+///
+/// ```
+/// use fonts.Font
+/// let font = Font.fallback(24.0)
+/// let run = font.shape("A")
+/// let mask = font.rasterize(run.glyphs[0].id)
+/// assert_eq(mask.coverage.len(), mask.width * mask.height)
+/// ```
+struct Bitmap {
+    /// Number of columns.
+    width: usize,
+    /// Number of rows.
+    height: usize,
+    /// Horizontal bearing, positive to the right.
+    left: i32,
+    /// Vertical bearing, positive above the baseline.
+    top: i32,
+    /// Alpha coverage from 0 to 255. No stride padding or baked foreground color.
+    coverage: List<u8>,
+}
+
+/// An owned native color glyph in straight (not premultiplied) sRGB RGBA8.
+/// Draw at the original baseline plus (left, -top), without tinting RGB.
+///
+/// ```
+/// use fonts.{ColorBitmap, Font}
+/// let face = Font.fallback(16.0)
+/// let picture: Option<ColorBitmap> = face.rasterize_color(face.shape("A").glyphs[0].id)
+/// assert(picture.is_none())
+/// ```
+struct ColorBitmap {
+    /// Number of columns.
+    width: usize,
+    /// Number of rows.
+    height: usize,
+    /// Horizontal bearing, positive to the right.
+    left: i32,
+    /// Vertical bearing, positive above the baseline.
+    top: i32,
+    /// Tightly packed R, G, B, A bytes in top-to-bottom order.
+    rgba: List<u8>,
+}
+
+/// A face at a fixed pixel size. Keep it alive while shaping and rasterizing its glyphs.
+///
+/// ```
+/// use fonts.Font
+/// let font = Font.fallback(16.0)
+/// assert_eq(font.measure("Hello"), 50.0)
+/// ```
+struct Font {
+    priv size: f64,
+    priv face: Face,
+}
+
+// These bytes are all single-cell, single-grapheme labels with no bidi controls.
+priv fn printable_ascii(text: str): bool {
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] < 32 || bytes[i] > 126 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// A wrapping probe needs the actual line metrics, but not a list of positions. Return them
+// together so the chosen prefix need not be shaped again merely to discover its height.
+priv fn line_metrics(font: &Font, text: str, direction: unicode.Direction): (f64, f64, f64) {
+    if !font.is_native() || text.is_empty() {
+        return (font.measure_in(text, direction), font.face.ascent, font.face.descent)
+    }
+    let line = font.layout(text, direction, false)
+    (line.width, line.ascent, line.descent)
+}
+
+priv fn checked_size(size: f64): f64 {
+    if size >= 1.0 && size <= 512.0 {
+        size
+    } else {
+        16.0
+    }
+}
+
+Font {
+    /// A deterministic mono face for Latin, Greek, Cyrillic, Hebrew letters and common UI symbols. Unsupported
+    /// graphemes use a replacement glyph.
+    /// Sizes outside 1–512 pixels (including non-finite sizes) select the 16-pixel default.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let mono = Font.fallback(24.0)
+    /// assert_eq(mono.line_height(), 29.0)
+    /// ```
+    fn fallback(size: f64): Font {
+        let px = checked_size(size)
+        Font { size: px, face: Face.fallback(px) }
+    }
+
+    /// The platform sans-serif face, or the embedded fallback if no backend or system font is available.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let system = Font.system(18.0)
+    /// assert(system.measure("Carrot") > 0.0)
+    /// ```
+    fn system(size: f64): Font {
+        let px = checked_size(size)
+        Font { size: px, face: Face.system(px) }
+    }
+
+    /// Open a font file at a pixel size. Unlike system discovery, this reports a missing font or backend.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(Font.open("", 16.0).is_err())
+    /// ```
+    fn open(path: str, size: f64): Result<Font, FontError> {
+        if size != checked_size(size) {
+            return Result.Err(FontError.InvalidSize)
+        }
+        if path.is_empty() || path.contains("\u{0}") {
+            return Result.Err(FontError.Read)
+        }
+        let meta = match fs.metadata(path) {
+            Result.Ok(meta) => meta,
+            Result.Err(_) => return Result.Err(FontError.Read),
+        }
+        if meta.size > 268435456 {
+            return Result.Err(FontError.InvalidFont)
+        }
+        let bytes = match fs.read(path) {
+            Result.Ok(data) => data,
+            Result.Err(_) => return Result.Err(FontError.Read),
+        }
+        Font.from_bytes(bytes.as_slice(), size)
+    }
+
+    /// Load the first face in an OpenType/TrueType buffer. The font owns a copy of the input.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(Font.from_bytes("not a font".as_bytes(), 16.0).is_err())
+    /// ```
+    fn from_bytes(bytes: [u8], size: f64): Result<Font, FontError> {
+        if size != checked_size(size) {
+            return Result.Err(FontError.InvalidSize)
+        }
+        let face = Face.load(bytes, size)?
+        Result.Ok(Font { size: size, face: face })
+    }
+
+    /// Append another OpenType face to try when the primary face lacks a character. The bytes are copied.
+    /// Fallback glyphs keep stable ids in this font, so a cache can retain them alongside primary glyphs.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let mut font = Font.fallback(16.0)
+    /// assert(font.add_fallback("not a font".as_bytes()).is_err())
+    /// ```
+    fn add_fallback(&mut self, bytes: [u8]): Result<(), FontError> {
+        self.face.add_fallback(bytes)
+    }
+
+    /// Whether this font is a native OpenType face rather than the embedded fallback.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(!Font.fallback(16.0).is_native())
+    /// ```
+    fn is_native(&self): bool {
+        self.face.available()
+    }
+
+    /// Whether the family includes a nominal glyph for this scalar. System faces may discover a fallback.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(Font.fallback(18.0).has_glyph('é'))
+    /// ```
+    fn has_glyph(&self, ch: char): bool {
+        if self.is_native() {
+            return self.face.has_glyph(ch)
+        }
+        mono_supports(ch as u32)
+    }
+
+    /// The physical pixel size selected when this font was created.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert_eq(Font.fallback(18.5).pixel_size(), 18.5)
+    /// ```
+    fn pixel_size(&self): f64 {
+        self.size
+    }
+
+    /// The primary line height. A mixed run may have larger ascent or descent for fallback faces.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert(Font.fallback(16.0).line_height() > 0.0)
+    /// ```
+    fn line_height(&self): f64 {
+        self.face.ascent + self.face.descent
+    }
+
+    /// Advance in pixels for a single line, without materializing a list of positions.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// assert_eq(Font.fallback(16.0).measure("e\u{301}"), 10.0)
+    /// ```
+    fn measure(&self, text: str): f64 {
+        self.measure_in(text, unicode.Direction.Auto)
+    }
+
+    /// The advance measured with the same base direction as shape_in, without a glyph list.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let face = Font.fallback(16.0)
+    /// assert_eq(face.measure_in("!?", Direction.RightToLeft), 20.0)
+    /// ```
+    fn measure_in(&self, text: str, direction: unicode.Direction): f64 {
+        if !self.is_native() {
+            let columns = if printable_ascii(text) { text.len() } else { unicode.display_width(text) }
+            return columns as f64 * (self.size * 0.625)
+        }
+        self.layout(text, direction, false).width
+    }
+
+    /// Shape a single line of UTF-8, preserving original cluster offsets for selection and hit testing.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let run = Font.fallback(16.0).shape("e\u{301}!")
+    /// assert_eq(run.glyphs[1].cluster, 3)
+    /// ```
+    fn shape(&self, text: str): GlyphRun {
+        self.layout(text, unicode.Direction.Auto, true)
+    }
+
+    /// Shape a line with an explicit paragraph direction, for example a neutral label in an RTL interface.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let line = Font.fallback(16.0).shape_in("!?", Direction.RightToLeft)
+    /// assert_eq(line.glyphs[0].cluster, 1)
+    /// ```
+    fn shape_in(&self, text: str, direction: unicode.Direction): GlyphRun {
+        self.layout(text, direction, true)
+    }
+
+    priv fn empty_run(&self): GlyphRun {
+        GlyphRun {
+            glyphs: List<Glyph>.new(),
+            width: 0.0,
+            ascent: self.face.ascent,
+            descent: self.face.descent,
+        }
+    }
+
+    priv fn layout(&self, text: str, direction: unicode.Direction, emit: bool): GlyphRun {
+        if text.is_empty() {
+            return self.empty_run()
+        }
+        // Only printable labels qualify: ASCII controls can affect bidi levels or be removed by X9.
+        if direction != unicode.Direction.RightToLeft && self.face.basic_latin && printable_ascii(text) {
+            let mut result = self.empty_run()
+            if self.is_native() {
+                self.face.append(text, false, 0, 0, &mut result, emit)
+            } else {
+                let step = self.size * 0.625
+                let bytes = text.as_bytes()
+                result.glyphs.reserve(bytes.len())
+                let mut i: usize = 0
+                while i < bytes.len() {
+                    result.glyphs.push(Glyph {
+                        id: bytes[i] as u32,
+                        cluster: i,
+                        x: i as f64 * step,
+                        y: 0.0,
+                        advance: step,
+                    })
+                    i += 1
+                }
+                result.width = bytes.len() as f64 * step
+            }
+            return result
+        }
+        let line = unicode.bidi_line(text, direction)
+        self.resolved(text, &line, emit)
+    }
+
+    // Caret construction also needs the resolved levels, so do not recompute the UAX #9 pass.
+    priv fn resolved(&self, text: str, line: &unicode.BidiLine, emit: bool): GlyphRun {
+        let mut result = self.empty_run()
+        let native = self.is_native()
+        if !native && line.runs.is_empty() {
+            self.append_mono(text, false, 0, &mut result)
+        }
+        for span in line.runs {
+            if native {
+                self.face.append_run(text, span, &mut result, emit)
+            } else {
+                self.append_mono(text[span.start..span.end], span.is_rtl(), span.start, &mut result)
+            }
+        }
+        result
+    }
+
+    priv fn append_mono(&self, text: str, rtl: bool, origin: usize, result: &mut GlyphRun) {
+        let stops = unicode.grapheme_boundaries(text)
+        let mut i: usize = 0
+        while i + 1 < stops.len() {
+            let at = if rtl { stops.len() - 2 - i } else { i }
+            let cluster = stops[at]
+            let chars = text[cluster..stops[at + 1]]
+            let advance = unicode.display_width(chars) as f64 * self.size * 0.625
+            let mut id: u32 = if advance == 0.0 { 32 } else { mono_glyph(chars) }
+            if rtl {
+                id = unicode.mirrored(id.to_char().unwrap()) as u32
+            }
+            result.glyphs.push(Glyph {
+                id: id,
+                cluster: origin + cluster,
+                x: result.width,
+                y: 0.0,
+                advance: advance,
+            })
+            result.width += advance
+            i += 1
+        }
+    }
+
+    /// Measure the first wrapped line, preferring Unicode opportunities and breaking overlong words only at
+    /// grapheme boundaries. A nonempty input always advances next, even at zero width.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let line = Font.fallback(16.0).fit_line("one two", 50.0)
+    /// assert_eq(line.end, 4)
+    /// assert_eq(line.width, 40.0)
+    /// ```
+    fn fit_line(&self, text: str, max_width: f64): WrappedLine {
+        fit(self, text, max_width, unicode.Direction.Auto)
+    }
+
+    /// Fit a visible row with an explicit paragraph direction, including neutral prefixes.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let row = Font.fallback(16.0).fit_line_in("!? 123", 35.0, Direction.RightToLeft)
+    /// assert_eq(row.end, 3)
+    /// ```
+    fn fit_line_in(&self, text: str, max_width: f64, direction: unicode.Direction): WrappedLine {
+        fit(self, text, max_width, direction)
+    }
+
+    /// Wrap text into measured byte ranges. A terminal hard break creates a final empty line.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let rows = Font.fallback(16.0).wrap("one two\n", 50.0)
+    /// assert_eq(rows.len(), 3)
+    /// assert_eq(rows[1].start, 4)
+    /// ```
+    fn wrap(&self, text: str, max_width: f64): List<WrappedLine> {
+        lines(self, text, max_width, unicode.Direction.Auto)
+    }
+
+    /// Wrap using a fixed base direction on every line instead of guessing it from each prefix.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let rows = Font.fallback(16.0).wrap_in("!?\n12", 50.0, Direction.RightToLeft)
+    /// assert_eq(rows.len(), 2)
+    /// ```
+    fn wrap_in(&self, text: str, max_width: f64, direction: unicode.Direction): List<WrappedLine> {
+        lines(self, text, max_width, direction)
+    }
+
+    /// Shape once and retain grapheme-safe geometry for pointer hits, carets and selections.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let map = Font.fallback(16.0).carets("a👩‍💻")
+    /// assert_eq(map.width, 30.0)
+    /// assert_eq(map.hit_test(29.0), 12)
+    /// ```
+    fn carets(&self, text: str): CaretMap {
+        self.carets_in(text, unicode.Direction.Auto)
+    }
+
+    /// Caret and selection geometry for a label drawn with shape_in. Pass the same direction to both calls.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let map = Font.fallback(16.0).carets_in("!?", Direction.RightToLeft)
+    /// assert_eq(map.x_at(0), 20.0)
+    /// assert_eq(map.hit_test(0.0), 2)
+    /// ```
+    fn carets_in(&self, text: str, direction: unicode.Direction): CaretMap {
+        if direction != unicode.Direction.RightToLeft && printable_ascii(text) {
+            if !self.is_native() {
+                return fixed_columns(text.len(), self.size * 0.625, self.face.ascent, self.face.descent)
+            }
+            let shaped = self.shape_in(text, direction)
+            return collect_latin(text.len(), &shaped)
+        }
+        let line = unicode.bidi_line(text, direction)
+        let shaped = self.resolved(text, &line, true)
+        collect_carets(text, &line, &shaped)
+    }
+
+    /// Ask FreeType for a color glyph, currently tested with COLR v0/CPAL.
+    /// A missing provider, unsupported glyph or output larger than max_bytes
+    /// (or 1024 pixels per edge) returns None. Use rasterize with the same
+    /// glyph id on a miss. This never changes shaping or caret positions.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(16.0)
+    /// let id = font.shape("A").glyphs[0].id
+    /// assert(font.rasterize_color(id, 4096).is_none())
+    /// assert(font.rasterize(id).width > 0)
+    /// ```
+    fn rasterize_color(&self, id: u32, max_bytes: usize = 4194304): Option<ColorBitmap> {
+        if !self.is_native() || max_bytes < 4 {
+            return Option.None
+        }
+        self.face.rasterize_color(id, max_bytes)
+    }
+
+    /// Rasterize a glyph from this face without changing the shaped advance. Whitespace has an empty bitmap.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(16.0)
+    /// let run = font.shape(" ")
+    /// assert_eq(font.rasterize(run.glyphs[0].id).width, 0)
+    /// ```
+    fn rasterize(&self, id: u32): Bitmap {
+        if self.is_native() {
+            return self.face.rasterize(id)
+        }
+        mono_bitmap(id, self.size)
+    }
+}

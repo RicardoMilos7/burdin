@@ -1,0 +1,487 @@
+//! Optional services associated with an open desktop window.
+priv use std.cstring.CString
+priv use std.target.{Os, os}
+
+priv use images
+priv use window.WindowError
+
+priv use events.{Input, Key}
+priv use platform.{Desktop, checked, last_error}
+priv use render_style.Theme
+priv use retained.Tree
+
+extern "C" {
+    priv fn carrot_ui_notify(id: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
+    priv fn carrot_ui_preferences(id: u32): i32
+    priv fn carrot_ui_set_text(id: u32, text: CPtr<CChar>): i32
+    priv fn carrot_ui_text(id: u32): CPtr<CChar>
+    priv fn carrot_ui_free(data: CPtr<u8>)
+    priv fn carrot_ui_set_image(id: u32, bytes: CPtr<u8>, size: usize): i32
+    priv fn carrot_ui_image(id: u32, size: CPtr<usize>): CPtr<u8>
+    priv fn carrot_ui_message(id: u32, style: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
+    priv fn carrot_ui_file_dialog(id: u32, request: u32, save: i32, location: CPtr<CChar>): i32
+    priv fn carrot_ui_folder_dialog(id: u32, request: u32, location: CPtr<CChar>): i32
+    priv fn carrot_ui_filtered_dialog(
+        id: u32,
+        request: u32,
+        save: i32,
+        location: CPtr<CChar>,
+        data: CPtr<u8>,
+        size: usize,
+        count: usize,
+    ): i32
+    priv fn carrot_ui_tray(id: u32, label: CPtr<CChar>, rgba: CPtr<u8>, length: usize, width: i32, height: i32): i32
+    priv fn carrot_ui_tray_item(id: u32, label: CPtr<CChar>, command: u32, enabled: i32): i32
+    priv fn carrot_ui_hide_tray(id: u32)
+}
+
+priv fn valid_text(value: str): Result<(), WindowError> {
+    if value.contains("\0") {
+        return Result.Err(WindowError.BackendError("Embedded null byte in desktop text".to_string()))
+    }
+    Result.Ok(())
+}
+
+/// Read system appearance and accessibility preferences. Call on startup
+/// and on DesktopAction.Theme, rather than polling every frame.
+fn system_theme(host: &Desktop): Theme {
+    let flags = unsafe { carrot_ui_preferences(host.id().raw as u32) }
+    Theme.preferences(host.dark(), (flags & 1) != 0, (flags & 2) != 0)
+}
+
+/// Request a system notification. The OS decides whether to display it
+/// under the current application identity, permissions and quiet hours.
+fn notify(host: &Desktop, title: str, message: str): Result<(), WindowError> {
+    valid_text(title)?
+    valid_text(message)?
+    if title.is_empty() {
+        return Result.Err(WindowError.BackendError("Notification title cannot be empty".to_string()))
+    }
+    let name = CString.from(title)
+    let body = CString.from(message)
+    checked(unsafe { carrot_ui_notify(host.id().raw as u32, name.as_ptr(), body.as_ptr()) })
+}
+
+Tree<M> {
+    // IME geometry can disappear while the editor still owns the keyboard.
+    // Check the same paste chord as the editor, not the clipped caret. False
+    // suppresses a paste into an inactive editor or from an unavailable
+    // clipboard, without terminating the event loop or using cached text.
+    priv fn prepare_paste<H, F: Fn(&H): Result<String, WindowError>>(
+        &mut self,
+        input: &Input,
+        host: &H,
+        read: F,
+    ): bool {
+        match *input {
+            Input.KeyDown(Key.Letter(ch), mods) => {
+                if !(mods.ctrl || mods.meta) || ch.to_ascii_lowercase() != 'v' {
+                    return true
+                }
+            }
+            _ => return true,
+        }
+        let index = self.index_of(self.focus_id) orelse return true
+        // Non-editors may bind this chord as an application shortcut.
+        let editor = self.nodes[index].editor() orelse return true
+        let scope = self.modal_index
+        if editor.readonly
+            || !editor.preedit.is_empty()
+            || index < scope
+            || index >= self.nodes[scope].end
+            || !self.nodes[index].focused
+            || !self.nodes[index].element.focusable
+            || !self.enabled_at(index) {
+            return false
+        }
+        match read(host) {
+            Result.Ok(value) => { self.clipboard = value }
+            Result.Err(_) => return false,
+        }
+        true
+    }
+}
+
+/// Read UTF-8 text. An empty clipboard produces an empty string.
+fn clipboard_text(host: &Desktop): Result<String, WindowError> {
+    unsafe {
+        let data = carrot_ui_text(host.id().raw as u32)
+        if data.is_null() {
+            return Result.Err(WindowError.ClipboardError(last_error()))
+        }
+        let text = CStr.to_string(data)
+        carrot_ui_free(data as CPtr<u8>)
+        Result.Ok(text)
+    }
+}
+
+/// Copy text to the OS clipboard. Pass an empty string to clear it.
+fn set_clipboard_text(host: &Desktop, text: str): Result<(), WindowError> {
+    valid_text(text)?
+    let encoded = CString.from(text)
+    if unsafe { carrot_ui_set_text(host.id().raw as u32, encoded.as_ptr()) } == 0 {
+        return Result.Err(WindowError.ClipboardError(last_error()))
+    }
+    Result.Ok(())
+}
+
+priv fn encode_image(image: &images.Image): Result<List<u8>, WindowError> {
+    let encoded = if os == Os.Windows { images.encode_bmp(image) } else { images.encode_png(image) }
+    match encoded {
+        Result.Ok(bytes) => Result.Ok(bytes),
+        Result.Err(_) => Result.Err(WindowError.ClipboardError("Cannot encode clipboard image".to_string())),
+    }
+}
+
+priv fn decode_image(bytes: [u8]): Result<images.Image, WindowError> {
+    let limits = images.Limits.default()
+    let decoded = if os == Os.Windows { images.decode_bmp(bytes, limits) } else { images.decode_png(bytes, limits) }
+    match decoded {
+        Result.Ok(image) => Result.Ok(image),
+        Result.Err(_) => Result.Err(WindowError.ClipboardError("Invalid clipboard image".to_string())),
+    }
+}
+
+/// Publish a native image (PNG, or BMP/CF_DIB on Windows). The clipboard
+/// provider owns its copy; the model need not retain the source image.
+fn set_clipboard_image(host: &Desktop, image: &images.Image): Result<(), WindowError> {
+    let data = encode_image(image)?
+    if data.is_empty() {
+        return Result.Err(WindowError.ClipboardError("Empty clipboard image".to_string()))
+    }
+    let status = unsafe { carrot_ui_set_image(host.id().raw as u32, (&data[0]) as CPtr<u8>, data.len()) }
+    if status == 0 {
+        return Result.Err(WindowError.ClipboardError(last_error()))
+    }
+    Result.Ok(())
+}
+
+/// Decode a clipboard image with the images package's standard safety limits.
+fn clipboard_image(host: &Desktop): Result<images.Image, WindowError> {
+    let mut length: usize = 0
+    let data = unsafe { carrot_ui_image(host.id().raw as u32, &mut length as CPtr<usize>) }
+    if unsafe { data.is_null() } {
+        return Result.Err(WindowError.ClipboardError(last_error()))
+    }
+    let mut bytes = List<u8>.with_capacity(length)
+    for i in 0..length {
+        bytes.push(unsafe { *(data + i) })
+    }
+    unsafe { carrot_ui_free(data) }
+    decode_image(bytes.as_slice())
+}
+
+/// Platform message box appearance.
+enum MessageKind : Clone, Copy, Eq, Debug {
+    Information,
+    Warning,
+    Error,
+}
+
+/// Display a modal information, warning or error dialog.
+fn show_message(host: &Desktop, title: str, message: str, kind: MessageKind = MessageKind.Information): Result<
+    (),
+    WindowError,
+> {
+    valid_text(title)?
+    valid_text(message)?
+    let name = CString.from(title)
+    let body = CString.from(message)
+    let style: u32 = match kind {
+        MessageKind.Information => 64,
+        MessageKind.Warning => 32,
+        MessageKind.Error => 16,
+    }
+    checked(unsafe { carrot_ui_message(host.id().raw as u32, style, name.as_ptr(), body.as_ptr()) })
+}
+
+/// Choose an existing file or a destination. Neither operation reads or writes a file.
+enum FileDialog : Clone, Copy, Eq, Debug {
+    Open,
+    Save,
+}
+
+/// One named group of file extensions for an Open or Save dialog.
+/// A platform may ignore the filter or allow a different path.
+///
+/// ```
+/// # use radish.FileFilter
+/// let images = FileFilter.new("Images", "png;jpg;jpeg").unwrap()
+/// let any_file = FileFilter.new("All files", "*").unwrap()
+/// assert(images != any_file)
+/// ```
+struct FileFilter : Clone, Eq, Debug {
+    priv label: String,
+    priv pattern: String,
+}
+
+priv fn extension_pattern(pattern: str): bool {
+    if pattern == "*" {
+        return true
+    }
+    let mut component = false
+    for ch in pattern.chars() {
+        if ch == ';' || ch == '.' {
+            if !component {
+                return false
+            }
+            component = false
+        } else if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            component = true
+        } else {
+            return false
+        }
+    }
+    component
+}
+
+FileFilter {
+    /// Use semicolon-separated extensions without a leading dot, or a
+    /// single `*` to show all files. Each field is at most 255 UTF-8 bytes.
+    ///
+    /// ```
+    /// # use radish.FileFilter
+    /// assert(FileFilter.new("Archives", "tar.gz;zip").is_ok())
+    /// assert(FileFilter.new("Archives", "*.zip").is_err())
+    /// ```
+    fn new(label: str, pattern: str): Result<FileFilter, WindowError> {
+        if label.len() > 255 || label.trim().is_empty() {
+            return Result.Err(WindowError.BackendError("Expected a file filter label of 1 to 255 bytes".to_string()))
+        }
+        for ch in label.chars() {
+            if ch.is_control() {
+                return Result.Err(WindowError.BackendError("Control character in file filter label".to_string()))
+            }
+        }
+        if pattern.len() > 255 || !extension_pattern(pattern) {
+            return Result.Err(
+                WindowError.BackendError("Expected extensions such as png;jpg or * (max 255 bytes)".to_string()),
+            )
+        }
+        Result.Ok(FileFilter { label: label.to_string(), pattern: pattern.to_string() })
+    }
+}
+
+// Only NUL-free strings from FileFilter.new are stored here. The 32-pair
+// limit bounds the complete payload at 16 KiB, including terminators.
+priv fn encode_filters(filters: [FileFilter]): Result<String, WindowError> {
+    if filters.len() > 32 {
+        return Result.Err(WindowError.BackendError("A file dialog accepts at most 32 filters".to_string()))
+    }
+    let mut length: usize = 0
+    for i in 0..filters.len() {
+        length += filters[i].label.len() + filters[i].pattern.len() + 2
+    }
+    let mut packed = String.with_capacity(length)
+    for i in 0..filters.len() {
+        packed.push_str(filters[i].label.as_str())
+        packed.push('\0')
+        packed.push_str(filters[i].pattern.as_str())
+        packed.push('\0')
+    }
+    Result.Ok(packed)
+}
+
+/// Show an asynchronous platform file picker. An answer arrives as
+/// `DesktopAction.File(request, result)` on the same window. SDL uses
+/// the XDG desktop portal first on Linux, falling back to Zenity.
+fn choose_file(host: &Desktop, request: u32, kind: FileDialog, location: str = ""): Result<(), WindowError> {
+    valid_text(location)?
+    let start = CString.from(location)
+    let save: i32 = if kind == FileDialog.Save { 1 } else { 0 }
+    checked(unsafe { carrot_ui_file_dialog(host.id().raw as u32, request, save, start.as_ptr()) })
+}
+
+/// Start an asynchronous file picker with up to 32 labeled filters.
+/// An empty slice is equivalent to `choose_file`. The host copies the
+/// filters and optional location before returning. Match the request ID
+/// in `DesktopAction.File` and validate the selected file in your app.
+///
+/// ```
+/// use radish.{Desktop, FileDialog, FileFilter, choose_file_filtered}
+/// fn pick(host: &Desktop) {
+///     let filters = List<FileFilter>.from([FileFilter.new("Images", "png;jpg").unwrap()])
+///     choose_file_filtered(host, 7, FileDialog.Open, filters.as_slice()).unwrap()
+/// }
+/// ```
+fn choose_file_filtered(
+    host: &Desktop,
+    request: u32,
+    kind: FileDialog,
+    filters: [FileFilter],
+    location: str = "",
+): Result<(), WindowError> {
+    if filters.is_empty() {
+        return choose_file(host, request, kind, location)
+    }
+    valid_text(location)?
+    let packed = encode_filters(filters)?
+    let bytes = packed.as_bytes()
+    let start = CString.from(location)
+    let save: i32 = if kind == FileDialog.Save { 1 } else { 0 }
+    checked(
+        unsafe {
+            carrot_ui_filtered_dialog(
+                host.id().raw as u32,
+                request,
+                save,
+                start.as_ptr(),
+                &bytes[0] as CPtr<u8>,
+                bytes.len(),
+                filters.len(),
+            )
+        },
+    )
+}
+
+/// Ask the platform to select one folder. Call on the desktop thread.
+/// An empty location uses the platform default. The answer arrives as
+/// `DesktopAction.File(request, result)`, just like a file picker.
+/// The result does not guarantee that your app can access the directory.
+///
+/// `UnsupportedPlatform` means the SDL library has no folder picker
+/// entry point. If SDL starts the request but cannot show a dialog,
+/// it reports `DialogResult.Failed` through the normal event.
+///
+/// ```
+/// use radish.{Desktop, choose_folder}
+/// use window.WindowError
+///
+/// fn pick_workspace(host: &Desktop, request: u32): Result<(), WindowError> {
+///     choose_folder(host, request)
+/// }
+/// ```
+fn choose_folder(host: &Desktop, request: u32, location: str = ""): Result<(), WindowError> {
+    valid_text(location)?
+    let start = CString.from(location)
+    let status = unsafe { carrot_ui_folder_dialog(host.id().raw as u32, request, start.as_ptr()) }
+    if status < 0 {
+        return Result.Err(WindowError.UnsupportedPlatform(last_error()))
+    }
+    checked(status)
+}
+
+/// Create or replace this window's system tray or status item. The icon is
+/// copied, and subsequent tray actions arrive as DesktopAction.Command.
+fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), WindowError> {
+    valid_text(tooltip)?
+    if icon.width == 0 || icon.height == 0 || icon.width > 1024 || icon.height > 1024 {
+        return Result.Err(WindowError.BackendError("Invalid tray icon dimensions".to_string()))
+    }
+    let image = icon.to_rgba8()
+    let tip = CString.from(tooltip)
+    checked(
+        unsafe {
+            carrot_ui_tray(
+                host.id().raw as u32,
+                tip.as_ptr(),
+                (&image.data[0]) as CPtr<u8>,
+                image.data.len(),
+                image.width as i32,
+                image.height as i32,
+            )
+        },
+    )
+}
+
+/// Add a menu command to the current tray icon.
+fn tray_item(host: &Desktop, label: str, command: u32, enabled: bool = true): Result<(), WindowError> {
+    valid_text(label)?
+    let name = CString.from(label)
+    let active: i32 = if enabled { 1 } else { 0 }
+    checked(unsafe { carrot_ui_tray_item(host.id().raw as u32, name.as_ptr(), command, active) })
+}
+
+/// Remove the tray icon early. Window teardown also removes it.
+fn hide_tray(host: &Desktop) {
+    unsafe { carrot_ui_hide_tray(host.id().raw as u32) }
+}
+
+test "image clipboard codec round trips pixels and rejects non-image data" {
+    let color = images.Rgba.new(18, 30, 42, 255)
+    let source = images.Image.filled(3, 2, color).unwrap()
+    let encoded = encode_image(&source).unwrap()
+    let decoded = decode_image(encoded.as_slice()).unwrap()
+    assert_eq(decoded.to_rgba8(), source)?
+    assert(decode_image("not an image".as_bytes()).is_err())?
+    assert(valid_text("file\0name").is_err())?
+}
+
+test "file filters keep UTF-8 names, extension groups and a separate wildcard in order" {
+    let filters = List<FileFilter>.from([
+        FileFilter.new("Imágenes", "png;jpg;JPG").unwrap(),
+        FileFilter.new("Archives", "tar.gz;7z;my_ext;my-file").unwrap(),
+        FileFilter.new("All files", "*").unwrap(),
+    ])
+    let data = encode_filters(filters.as_slice()).unwrap()
+    assert_eq(data.as_str(), "Imágenes\0png;jpg;JPG\0Archives\0tar.gz;7z;my_ext;my-file\0All files\0*\0")?
+}
+
+test "file filters reject empty entries, control characters and glob syntax" {
+    for label in ["", "  ", "One\nTwo", "A\0B"] {
+        assert(FileFilter.new(label, "ct").is_err())?
+    }
+    for pattern in ["", ".ct", "ct.", "ct..gz", "ct;*", "*.ct", "ct;;txt", ";ct", "ct;", "a/b", "a b", "ñ", "x\0y"] {
+        assert(FileFilter.new("Code", pattern).is_err())?
+    }
+}
+
+test "file filters bound each UTF-8 field and the entire list before native dispatch" {
+    let max = "x".repeat(255)
+    assert(FileFilter.new("ñ".repeat(128), "ct").is_err())?
+    assert(FileFilter.new("Other", "x".repeat(256)).is_err())?
+    let group = FileFilter.new(max.as_str(), max.as_str()).unwrap()
+    let mut filters = List<FileFilter>.new()
+    assert(encode_filters(filters.as_slice()).unwrap().is_empty())?
+    for _ in 0..32 {
+        filters.push(group.clone())
+    }
+    assert_eq(encode_filters(filters.as_slice()).unwrap().len(), 16384)?
+    filters.push(group)
+    assert(encode_filters(filters.as_slice()).is_err())?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "file filters reject a retired host and keep empty-list behavior without showing a dialog" {
+    let mut host = Desktop.open("Picker", 64, 40).unwrap()
+    // No surface is attached to this window. Retire it before calling the
+    // actual native entry points so a test can never open an OS picker.
+    unsafe { host.release() }
+    let empty = List<FileFilter>.new()
+    let filters = List<FileFilter>.from([FileFilter.new("Source", "ct").unwrap()])
+    let invalid = "bad\0path"
+    let expected = choose_file(&host, 1, FileDialog.Open, invalid).unwrap_err()
+    assert_eq(choose_file_filtered(&host, 1, FileDialog.Open, empty.as_slice(), invalid).unwrap_err(), expected)?
+    assert_eq(choose_file_filtered(&host, 2, FileDialog.Save, filters.as_slice(), invalid).unwrap_err(), expected)?
+    let closed = choose_file(&host, 3, FileDialog.Save).unwrap_err()
+    assert(expected != closed)?
+    assert_eq(choose_file_filtered(&host, 4, FileDialog.Save, empty.as_slice()).unwrap_err(), closed)?
+    assert_eq(choose_file_filtered(&host, 5, FileDialog.Open, filters.as_slice()).unwrap_err(), closed)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "folder picker rejects a retired host and rejects an embedded null before dispatch" {
+    let mut host = Desktop.open("Folder picker", 64, 40).unwrap()
+    // The test has no GPU surface. Retire it before invoking either
+    // picker so even a failing regression cannot open a desktop dialog.
+    unsafe { host.release() }
+    let invalid = "bad\0folder"
+    assert_eq(
+        choose_folder(&host, 1, invalid).unwrap_err(),
+        choose_file(&host, 1, FileDialog.Open, invalid).unwrap_err(),
+    )?
+    let closed = choose_file(&host, 2, FileDialog.Open).unwrap_err()
+    assert_eq(choose_folder(&host, 2).unwrap_err(), closed)?
+    assert_eq(choose_folder(&host, 3, "/tmp/Workspace").unwrap_err(), closed)?
+}

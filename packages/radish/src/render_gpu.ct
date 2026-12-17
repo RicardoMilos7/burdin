@@ -1,0 +1,471 @@
+//! Upload only changed image slots. Preserve painter order across texture switches in one
+//! render pass and one submission; solid fills can join a neighboring textured run.
+
+priv use std.mem
+priv use std.time.Instant
+
+priv use gpu.{Device, GpuError, QuadBatch, Region, Texture}
+priv use graphics.Image
+
+priv use render_cpu.{DamagePlan, MAX_REGIONS, RendererStats, Software, plan_damage}
+priv use render_list.{DisplayList, Quad, Scissor}
+priv use tree.Rect
+
+priv fn emit(batch: &mut QuadBatch, q: Quad, frame: &DisplayList, clip: Scissor) {
+    batch.clip(clip.left as f32, clip.top as f32, (clip.right - clip.left) as f32, (clip.bottom - clip.top) as f32)
+    let x = q.x as f32
+    let y = q.y as f32
+    let w = q.width as f32
+    let h = q.height as f32
+    if let Option.Some(id) = q.image {
+        let image = frame.images[id].get()
+        let iw = image.width() as f64
+        let ih = image.height() as f64
+        // Interpolated UVs at an exact texel boundary can round down by one ULP on a GPU.
+        // Bias ties toward floor(pixel-center) like the software sampler, by at most
+        // a quarter of one destination pixel even at extreme magnification.
+        let u = 0.0001.min(0.25 * q.sw / q.width)
+        let v = 0.0001.min(0.25 * q.sh / q.height)
+        batch.image(
+            x,
+            y,
+            w,
+            h,
+            ((q.sx + u) / iw) as f32,
+            ((q.sy + v) / ih) as f32,
+            ((q.sx + q.sw + u) / iw) as f32,
+            ((q.sy + q.sh + v) / ih) as f32,
+            q.color,
+        )
+    } else {
+        batch.rect(x, y, w, h, q.radius as f32, q.color)
+    }
+}
+
+// Rotate two adjacent runs in linear time without cloning non-copy GPU handles.
+priv fn reverse(textures: &mut List<Texture>, start: usize, end: usize) {
+    let mut left = start
+    let mut right = end
+    while left < right {
+        right -= 1
+        if left < right {
+            textures.swap(left, right)
+        }
+        left += 1
+    }
+}
+
+// Exactly one image at an end of the changed span moved to the other end.
+// Identity includes the immutable generation, not merely size or slot.
+priv fn rotated_images(
+    before: &List<Shared<Image>>,
+    after: &List<Shared<Image>>,
+    first: usize,
+    end: usize,
+    left: bool,
+): bool {
+    for i in first..end {
+        let from = if left {
+            if i + 1 == end {
+                first
+            } else {
+                i + 1
+            }
+        } else if i == first {
+            end - 1
+        } else {
+            i - 1
+        }
+        if !Shared<Image>.ptr_eq(&before[from], &after[i]) {
+            return false
+        }
+    }
+    true
+}
+
+// Every surviving image kept shared identity when a clipped strip scrolled one
+// item in one direction. The changed span is [first, end): the entering image is
+// the last one for a left shift (images move toward lower indices) and the first
+// one for a right shift.
+priv fn shifted_images(
+    before: &List<Shared<Image>>,
+    after: &List<Shared<Image>>,
+    first: usize,
+    end: usize,
+    left: bool,
+): bool {
+    for i in first..(end - 1) {
+        let (old, new) = if left { (i + 1, i) } else { (i, i + 1) }
+        if !Shared<Image>.ptr_eq(&before[old], &after[new]) {
+            return false
+        }
+    }
+    true
+}
+
+/// A retained drawing context for one GPU target. Surfaces present the target directly;
+/// readback is only needed for screenshot tests or hosts without native presentation.
+///
+/// ```
+/// # use radish
+/// let context = radish.GpuPainter.new()
+/// assert_eq(context.stats.batches, 0)
+/// ```
+struct GpuPainter {
+    priv previous: DisplayList,
+    priv device_id: usize,
+    priv target_id: usize,
+    priv valid: bool,
+    priv batch: QuadBatch,
+    priv textures: List<Texture>,
+    stats: RendererStats,
+}
+
+GpuPainter {
+    /// Allocate no native resources until the first paint.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut gpu = radish.GpuPainter.new()
+    /// gpu.invalidate()
+    /// ```
+    fn new(): GpuPainter {
+        GpuPainter {
+            previous: DisplayList.new(0, 0, 0),
+            device_id: 0,
+            target_id: 0,
+            valid: false,
+            batch: QuadBatch.new(),
+            textures: List<Texture>.new(),
+            stats: Software.new().stats,
+        }
+    }
+
+    /// Discard this context's texture cache after a device loss or third-party drawing to the target.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut gpu = radish.GpuPainter.new()
+    /// gpu.invalidate()
+    /// ```
+    fn invalidate(&mut self) {
+        self.textures.clear()
+        self.previous = DisplayList.new(0, 0, 0)
+        self.valid = false
+    }
+
+    // Called only at equal image counts with a known identical prefix. Do
+    // not move owned textures until the entire remaining mapping is proven.
+    priv fn reuse_rotation(&mut self, frame: &DisplayList, first: usize, count: usize): bool {
+        if count - first < 2 || !frame.patches.is_empty() {
+            return false
+        }
+        let mut end = count
+        while end > first + 1 && Shared<Image>.ptr_eq(&self.previous.images[end - 1], &frame.images[end - 1]) {
+            end -= 1
+        }
+        if end - first < 2 {
+            return false
+        }
+        // Texture zero is a placeholder. All image slots are one-based here.
+        if rotated_images(&self.previous.images, &frame.images, first, end, true) {
+            for i in first..(end - 1) {
+                self.textures.swap(i + 1, i + 2)
+            }
+            return true
+        }
+        if rotated_images(&self.previous.images, &frame.images, first, end, false) {
+            let mut i = end - 1
+            while i > first {
+                self.textures.swap(i + 1, i)
+                i -= 1
+            }
+            return true
+        }
+        false
+    }
+
+    // Upload only the entering edge image after every surviving handle in an
+    // equal-count one-item scroll is proven by shared identity. Do not move any
+    // texture until the whole remaining mapping is proven, and fall back to the
+    // ordinary path for a patch, a different permutation or a size change.
+    priv fn reuse_scroll(
+        &mut self,
+        frame: &DisplayList,
+        first: usize,
+        count: usize,
+        device: &Device,
+    ): Result<bool, GpuError> {
+        if count - first < 2 || !frame.patches.is_empty() {
+            return Result.Ok(false)
+        }
+        let mut end = count
+        while end > first + 1 && Shared<Image>.ptr_eq(&self.previous.images[end - 1], &frame.images[end - 1]) {
+            end -= 1
+        }
+        if end - first < 2 {
+            return Result.Ok(false)
+        }
+        let left = shifted_images(&self.previous.images, &frame.images, first, end, true)
+        let right = if left { false } else { shifted_images(&self.previous.images, &frame.images, first, end, false) }
+        if !left && !right {
+            return Result.Ok(false)
+        }
+        if left {
+            for i in first..(end - 1) {
+                self.textures.swap(i + 1, i + 2)
+            }
+            self.upload_entering(device, end, &frame.images[end - 1])?
+        } else {
+            let mut i = end - 1
+            while i > first {
+                self.textures.swap(i + 1, i)
+                i -= 1
+            }
+            self.upload_entering(device, first + 1, &frame.images[first])?
+        }
+        Result.Ok(true)
+    }
+
+    // Upload the entering image of a scroll into the slot its evicted predecessor
+    // held, using the same update/replacement paths as the ordinary upload loop.
+    priv fn upload_entering(
+        &mut self,
+        device: &Device,
+        slot: usize,
+        image: &Shared<Image>,
+    ): Result<(), GpuError> {
+        let src = image.get()
+        if self.textures[slot].width() == src.width() && self.textures[slot].height() == src.height() {
+            device.update_rgba(&self.textures[slot], src.as_bytes())?
+        } else {
+            self.textures[slot] = device.rgba_texture(src.width(), src.height(), src.as_bytes())?
+        }
+        self.stats.uploaded_bytes += src.as_bytes().len()
+        Result.Ok(())
+    }
+
+    priv fn upload(&mut self, device: &Device, frame: &DisplayList): Result<(), GpuError> {
+        // Slot zero is the required placeholder for texture-free frames.
+        if self.textures.is_empty() {
+            let white: [u8; 4] = [255; 4]
+            self.textures.push(device.rgba_texture(1, 1, white[0..4])?)
+        }
+        // Preserve the longest identical trailing run. A newly inserted icon should not
+        // re-upload every glyph page and picture that follows it, or duplicate GPU resources.
+        let mut before = self.previous.images.len()
+        let mut after = frame.images.len()
+        let mut first: usize = 0
+        if before == after {
+            while first < after && Shared<Image>.ptr_eq(&self.previous.images[first], &frame.images[first]) {
+                first += 1
+            }
+            if first == after || self.reuse_rotation(frame, first, after) {
+                return Result.Ok(())
+            }
+            if self.reuse_scroll(frame, first, after, device)? {
+                return Result.Ok(())
+            }
+        } else {
+            while before > 0
+                && after > 0
+                && Shared<Image>.ptr_eq(&self.previous.images[before - 1], &frame.images[after - 1]) {
+                before -= 1
+                after -= 1
+            }
+        }
+        let mut i = first
+        while i < after {
+            let slot = i + 1
+            let src = frame.images[i].get()
+            if i >= before {
+                self.textures.push(device.rgba_texture(src.width(), src.height(), src.as_bytes())?)
+                self.stats.uploaded_bytes += src.as_bytes().len()
+            } else if !Shared<Image>.ptr_eq(&self.previous.images[i], &frame.images[i]) {
+                if let Option.Some(area) = frame.texture_patch(&self.previous, i) {
+                    let bytes = src.as_bytes()
+                    let stride = src.width() * 4
+                    let first = (area.top as usize) * (stride as usize) + (area.left as usize) * 4
+                    let width = (area.right - area.left) as u32
+                    let height = (area.bottom - area.top) as u32
+                    device.update_rgba_region(
+                        &self.textures[slot],
+                        area.left as u32,
+                        area.top as u32,
+                        width,
+                        height,
+                        bytes[first..bytes.len()],
+                        stride,
+                    )?
+                    self.stats.uploaded_bytes += (width as usize) * (height as usize) * 4
+                } else {
+                    if self.textures[slot].width() == src.width() && self.textures[slot].height() == src.height() {
+                        device.update_rgba(&self.textures[slot], src.as_bytes())?
+                    } else {
+                        self.textures[slot] = device.rgba_texture(src.width(), src.height(), src.as_bytes())?
+                    }
+                    self.stats.uploaded_bytes += src.as_bytes().len()
+                }
+            }
+            i += 1
+        }
+        let kept = frame.images.len() - after
+        if kept > 0 && after > before {
+            // Uploaded additions currently follow the preserved suffix: rotate them in front.
+            let start = before + 1
+            let middle = start + kept
+            let end = frame.images.len() + 1
+            reverse(&mut self.textures, start, middle)
+            reverse(&mut self.textures, middle, end)
+            reverse(&mut self.textures, start, end)
+        } else if kept > 0 && after < before {
+            for j in 0..kept {
+                self.textures.swap(after + j + 1, before + j + 1)
+            }
+        }
+        self.textures.truncate(frame.images.len() + 1)
+        Result.Ok(())
+    }
+
+    /// Composite into an RGBA8 render target of the same dimensions. Retain the target across
+    /// frames for clipped redraw; an unchanged frame issues no draw calls. A failed submission
+    /// invalidates retained content so the next attempt cannot accidentally reuse a partial frame.
+    ///
+    /// ```
+    /// # use radish
+    /// # use gpu.Device
+    /// fn draw(device: &mut Device): Result<()> {
+    ///     let mut context = radish.GpuPainter.new()
+    ///     let target = device.render_target(32, 16)?
+    ///     context.paint(radish.DisplayList.new(32, 16, 0xff0000ff), device, &target)?
+    ///     Result.Ok(())
+    /// }
+    /// ```
+    fn paint(&mut self, frame: DisplayList, device: &mut Device, target: &Texture): Result<(), GpuError> {
+        let _ = self.exchange(frame, device, target)?
+        Result.Ok(())
+    }
+
+    /// Paint and return spare display-list storage for reuse after a successful submission.
+    fn exchange(&mut self, frame: DisplayList, device: &mut Device, target: &Texture): Result<DisplayList, GpuError> {
+        self.exchange_regions(frame, device, target, Option.None)
+    }
+
+    priv fn exchange_regions(
+        &mut self,
+        frame: DisplayList,
+        device: &mut Device,
+        target: &Texture,
+        regions: Option<&mut List<Rect>>,
+    ): Result<DisplayList, GpuError> {
+        let start = Instant.now()
+        if !frame.valid_size() || frame.width as u32 != target.width() || frame.height as u32 != target.height() {
+            return Result.Err(
+                GpuError {
+                    operation: "GpuPainter.paint".to_string(),
+                    message: "invalid or mismatched target dimensions".to_string(),
+                },
+            )
+        }
+        let full = Scissor.new(0, 0, frame.width, frame.height)
+        let same_device = self.valid && self.device_id == device.id()
+        let plan = if same_device && self.target_id == target.id() {
+            plan_damage(&self.previous, &frame)
+        } else {
+            DamagePlan.new(full)
+        }
+        let dirty = plan.bounds
+        self.stats = RendererStats {
+            commands: frame.len(),
+            drawn: 0,
+            damage: dirty,
+            damage_regions: plan.count,
+            repainted_pixels: plan.pixels(),
+            batches: 0,
+            submissions: 0,
+            uploaded_bytes: 0,
+            elapsed: start.elapsed(),
+        }
+        if dirty.empty() {
+            if let Option.Some(output) = regions {
+                output.clear()
+            }
+            self.stats.elapsed = start.elapsed()
+            return Result.Ok(frame)
+        }
+        if !same_device {
+            self.invalidate()
+        }
+        self.valid = false
+        self.batch.clear()
+        self.upload(&*device, &frame)?
+        let clear = plan.count == 1 && dirty == full
+        let replace = !clear && (frame.background & 255) != 255
+        // An opaque source-over quad can replace a scissor for free in the first run.
+        // On translucent targets use an unblended replacement draw in the same pass.
+        if !clear && !replace {
+            for region in 0..plan.count {
+                let area = plan.areas[region]
+                self.batch.rect(
+                    area.left as f32,
+                    area.top as f32,
+                    (area.right - area.left) as f32,
+                    (area.bottom - area.top) as f32,
+                    0.0,
+                    frame.background,
+                )
+            }
+        }
+        let mut i: usize = 0
+        while i < frame.len() {
+            let q = frame.commands[i]
+            let bounds = dirty.intersect(q.extent())
+            if !bounds.empty() {
+                let mut emitted = false
+                for region in 0..plan.count {
+                    let clip = if plan.count == 1 { bounds } else { bounds.intersect(plan.areas[region]) }
+                    if !clip.empty() {
+                        if !emitted {
+                            if let Option.Some(slot) = q.image {
+                                self.batch.bind(slot + 1)
+                            }
+                            self.stats.drawn += 1
+                            emitted = true
+                        }
+                        emit(&mut self.batch, q, &frame, clip)
+                    }
+                }
+            }
+            i += 1
+        }
+        if replace {
+            let mut clears = [Region { x: 0, y: 0, width: 0, height: 0 }; MAX_REGIONS]
+            for i in 0..plan.count {
+                let area = plan.areas[i]
+                clears[i] = Region {
+                    x: area.left as u32,
+                    y: area.top as u32,
+                    width: (area.right - area.left) as u32,
+                    height: (area.bottom - area.top) as u32,
+                }
+            }
+            device.draw_regions(target, &self.batch, self.textures.as_slice(), frame.background, clears[0..plan.count])?
+            self.stats.batches = self.batch.draw_count() + plan.count
+        } else {
+            device.draw_batches(target, &self.batch, self.textures.as_slice(), frame.background, clear)?
+            self.stats.batches = self.batch.draw_count()
+        }
+        self.stats.submissions = 1
+        self.batch.clear()
+        // A failed submit must not publish a partial frame's proposed damage.
+        if let Option.Some(output) = regions {
+            plan.collect(output, frame.device_scale())
+        }
+        let previous = mem.replace(&mut self.previous, frame.into_retained())
+        self.device_id = device.id()
+        self.target_id = target.id()
+        self.valid = true
+        self.stats.elapsed = start.elapsed()
+        Result.Ok(previous)
+    }
+}

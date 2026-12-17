@@ -1,0 +1,19 @@
+// A host for an existing event loop. The app-level runner owns this loop
+// for normal applications; this smoke test deliberately exits after one frame.
+use radish.{Desktop, WindowState}
+
+fn main() {
+    let host = Desktop.open("Carrot", 640, 480).unwrap()
+    let metrics = host.metrics().unwrap()
+    assert(metrics.scale > 0.0)
+    let restored = WindowState.parse(metrics.state.encode().as_str()).unwrap()
+    assert(restored == metrics.state)
+    let mut rgba = List<u8>.with_capacity((metrics.width * metrics.height * 4) as usize)
+    for _ in 0..(metrics.width * metrics.height) {
+        rgba.push(22)
+        rgba.push(95)
+        rgba.push(82)
+        rgba.push(255)
+    }
+    host.present(metrics.width, metrics.height, rgba.as_slice()).unwrap()
+}

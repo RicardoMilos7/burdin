@@ -181,6 +181,37 @@ fn library_errors(db: &Db, analysis: &carrot_query::Analysis, real_path: Option<
     errors
 }
 
+/// Both analyzers check test bodies but must keep ordinary assertions usable in a normal build (#1585).
+#[test]
+fn lint_and_doc_agree_on_assertion_context() {
+    let fixtures = repo_root().join("tests/lint");
+    for (file, lines) in [
+        ("correctness/ordinary_assertions.ct", &[][..]),
+        ("correctness/ordinary_with_tests.ct", &[]),
+        ("correctness/test_assertion_helpers.ct", &[]),
+        ("fix/assertion_context.ct", &[16, 22, 28]),
+        ("fix/assertion_context.fixed.ct", &[]),
+    ] {
+        for command in ["lint", "doc"] {
+            let mut cli = Command::new(env!("CARGO_BIN_EXE_carrot"));
+            cli.arg(command).arg(fixtures.join(file)).arg("--diagnostic-format=short");
+            if command == "doc" {
+                cli.arg("--output-format=json");
+            }
+            let output = cli.output().expect("the compiler runs");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            let expected = if lines.is_empty() { 0 } else { 1 };
+            assert_eq!(output.status.code(), Some(expected), "{command} {file}: {errors}");
+            let found: Vec<_> = cli_errors(&errors).into_iter().map(|(_, line, code)| (line, code)).collect();
+            let want: Vec<_> = lines.iter().map(|&line| (line, "E0306".to_string())).collect();
+            assert_eq!(found, want, "{command} {file}: {errors}");
+            if command == "doc" {
+                assert_eq!(output.stdout.is_empty(), !lines.is_empty(), "{file}: {errors}");
+            }
+        }
+    }
+}
+
 const SHARDS: usize = 4;
 
 fn run_shard(shard: usize) {
@@ -213,6 +244,7 @@ fn run_shard(shard: usize) {
                                 carrot_query::EntryMode::Test => "test",
                                 carrot_query::EntryMode::Bench => "bench",
                                 carrot_query::EntryMode::Fuzz => "fuzz",
+                                carrot_query::EntryMode::Lint => "lint",
                             };
                             let output = Command::new(binary)
                                 .arg(command)

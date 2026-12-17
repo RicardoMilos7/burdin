@@ -1,0 +1,363 @@
+//! Anchored panels use logical positions, clipped anchor bounds and a window-level viewport.
+
+priv use tree.{Align, Rect}
+
+/// Preferred side of an anchor. Start and End follow the horizontal reading direction.
+enum Side : Copy, Clone, Eq, Debug {
+    Below,
+    Above,
+    Start,
+    End,
+}
+
+/// Which user gestures can close an anchored panel. The application can always remove it.
+enum PopoverDismiss : Copy, Clone, Eq, Debug {
+    Any,
+    Escape,
+    Outside,
+    Manual,
+}
+
+/// Placement and dismissal policy for a panel attached to a mounted widget.
+/// The default is six logical pixels below the anchor's leading edge.
+///
+/// ```
+/// # use radish.{Popover, Rect}
+/// let filter = Popover.new("filter")
+/// let box = filter.position(Rect.new(8.0, 86.0, 24.0, 12.0), Rect.new(0.0, 0.0, 100.0, 100.0), 40.0, 24.0)
+/// assert_eq(box.y, 56.0)
+/// ```
+struct Popover : Clone {
+    priv key: String,
+    priv id: usize,
+    priv preferred: Side,
+    priv alignment: Align,
+    priv spacing: f64,
+    priv policy: PopoverDismiss,
+}
+
+priv fn cross(start: f64, anchor: f64, size: f64, align: Align, reverse: bool): f64 {
+    if align == Align.Center {
+        return start + (anchor - size) / 2.0
+    }
+    if (align == Align.End) != reverse {
+        return start + anchor - size
+    }
+    start
+}
+
+// Prefer the requested side if possible. Flip rather than squeeze; if neither side fits,
+// use the roomier side. In very small windows a usable control takes priority over the gap.
+priv fn along(start: f64, end: f64, low: f64, high: f64, size: f64, gap: f64, positive: bool): (f64, f64) {
+    let before = (start - low - gap).max(0.0)
+    let after = (high - end - gap).max(0.0)
+    let forward = if positive { after >= size || after >= before } else { before < size && after > before }
+    let space = if forward { after } else { before }
+    let extent = if space < size.min(48.0) { size } else { size.min(space) }
+    let at = if forward { end + gap } else { start - gap - extent }
+    (at.clamp(low, high - extent), extent)
+}
+
+Popover {
+    /// Resolve a unique key in the active scope on first appearance.
+    fn new(anchor: str): Popover {
+        Popover {
+            key: anchor.to_string(),
+            id: 0,
+            preferred: Side.Below,
+            alignment: Align.Start,
+            spacing: 6.0,
+            policy: PopoverDismiss.Any,
+        }
+    }
+
+    /// Use a stable mounted ID directly when keys repeat in separate subtrees.
+    fn for_id(id: usize): Popover {
+        let mut options = Popover.new("")
+        options.id = id
+        options
+    }
+
+    /// Prefer a side. The panel can flip when it reaches the edge of the window.
+    fn side(self, value: Side): Popover {
+        let mut options = self
+        options.preferred = value
+        options
+    }
+
+    /// Align along the anchor's other axis. Stretch requests at least the anchor's size.
+    fn align(self, value: Align): Popover {
+        let mut options = self
+        options.alignment = value
+        options
+    }
+
+    /// Set a nonnegative gap in logical pixels.
+    fn gap(self, value: f64): Popover {
+        let mut options = self
+        options.spacing = if value.is_finite() { value.max(0.0) } else { 6.0 }
+        options
+    }
+
+    /// Select Escape, an outside press, either (Any), or application-only dismissal.
+    fn dismissal(self, value: PopoverDismiss): Popover {
+        let mut options = self
+        options.policy = value
+        options
+    }
+
+    /// Resolve an unsnapped panel rectangle against the visible part of an anchor.
+    /// A fully clipped anchor or an empty viewport returns an empty rectangle.
+    fn position(&self, anchor: Rect, viewport: Rect, width: f64, height: f64, rtl: bool = false): Rect {
+        let visible = anchor.intersection(viewport)
+        if visible.width <= 0.0 || visible.height <= 0.0 || !(width > 0.0 && height > 0.0) {
+            return Rect.new(0.0, 0.0, 0.0, 0.0)
+        }
+        let vertical = self.preferred == Side.Below || self.preferred == Side.Above
+        let stretch = self.alignment == Align.Stretch
+        let w = if vertical && stretch { width.max(visible.width) } else { width }
+        let h = if !vertical && stretch { height.max(visible.height) } else { height }
+        let cw = w.min(viewport.width)
+        let ch = h.min(viewport.height)
+        let right = viewport.x + viewport.width
+        let bottom = viewport.y + viewport.height
+        if vertical {
+            let x = cross(visible.x, visible.width, cw, self.alignment, rtl).clamp(viewport.x, right - cw)
+            let (y, extent) = along(
+                visible.y,
+                visible.y + visible.height,
+                viewport.y,
+                bottom,
+                ch,
+                self.spacing,
+                self.preferred == Side.Below,
+            )
+            return Rect.new(x, y, cw, extent)
+        }
+        let y = cross(visible.y, visible.height, ch, self.alignment, false).clamp(viewport.y, bottom - ch)
+        let (x, extent) = along(
+            visible.x,
+            visible.x + visible.width,
+            viewport.x,
+            right,
+            cw,
+            self.spacing,
+            (self.preferred == Side.End) != rtl,
+        )
+        Rect.new(x, y, extent, ch)
+    }
+}
+
+priv use std.sync.Shared
+
+priv use retained.{Node, Tree}
+priv use tree.{Element, Kind, scroll}
+
+Popover {
+    /// Mount as the last child of a stack, after its anchor. The panel is an ordinary
+    /// modal dialog with a scrollable body, so large controls remain keyboard reachable.
+    /// Remove it from the view in response to the dismissal message to allow reopening.
+    ///
+    /// ```
+    /// # use radish.{Popover, Side, button, stack}
+    /// let control = button("Filter").on_press(1).key("filters")
+    /// let panel = Popover.new("filters").side(Side.End).show(button("All").on_press(2), 0)
+    /// let view = stack([control, panel.named("Filter results")])
+    /// assert_eq(view.children.len(), 2)
+    /// ```
+    fn show<M>(self, body: Element<M>, dismiss: M): Element<M> {
+        let mut panel = Element<M>
+            .new(Kind.Dialog)
+            .named("Popover")
+            .at(0.0, 0.0)
+            .align_children(Align.Stretch)
+            .padding(8.0)
+            .child(scroll(body))
+            .on_dismiss(dismiss)
+            .stop_bubbling()
+        panel.popover = Option.Some(Shared.new(self))
+        panel
+    }
+}
+
+/// Place arbitrary interactive content below a keyed anchor. Escape and an outside
+/// press request dismissal. Use Popover.new to customize placement and policy.
+///
+/// ```
+/// # use radish.{popover, button, stack}
+/// let filter = button("Filter").on_press(1).key("filters")
+/// let panel = popover("filters", button("Reset").on_press(2), 0)
+/// let view = stack([filter, panel])
+/// ```
+fn popover<M>(anchor: str, body: Element<M>, dismiss: M): Element<M> {
+    Popover.new(anchor).show(body, dismiss)
+}
+
+Element<M> {
+    // Replacing a regular dialog with a panel, or changing the anchor, starts a new mount.
+    priv fn same_anchor(&self, before: &Element<M>): bool {
+        if let Option.Some(now) = self.popover.clone() {
+            if let Option.Some(old) = before.popover.clone() {
+                return old.get().id == now.get().id && old.get().key == now.get().key
+            }
+            return false
+        }
+        before.popover.is_none()
+    }
+}
+
+Node<M> {
+    /// Hidden panels stay mounted but are absent from painting, input and accessibility.
+    fn popover_hidden(&self): bool {
+        self.element.popover.is_some() && (self.popover_closed || self.clip.width <= 0.0 || self.clip.height <= 0.0)
+    }
+}
+
+Tree<M> {
+    // A name resolves at most once per mount. Never retarget when a different widget reuses
+    // the same name. An ambiguous key is deliberately not resolved; use Popover.for_id instead.
+    priv fn anchor_for(&self, panel: usize, options: &Popover): Option<usize> {
+        let mut scope: usize = 0
+        let mut i = panel
+        while i > 0 {
+            i -= 1
+            if self.nodes[i].modal_surface() && self.enabled_at(i) {
+                scope = i
+                break
+            }
+        }
+        let bound = self.nodes[panel].popover_anchor
+        let id = if bound != 0 { bound } else { options.id }
+        let end = panel.min(self.nodes[scope].end)
+        if id != 0 {
+            if let Option.Some(index) = self.index_of(id) {
+                if index >= scope && index < end && self.enabled_at(index) {
+                    return Option.Some(index)
+                }
+            }
+            return Option.None
+        }
+        if options.key.is_empty() {
+            return Option.None
+        }
+        let mut found: Option<usize> = Option.None
+        for index in scope..end {
+            if self.nodes[index].element.key_name == options.key && self.enabled_at(index) {
+                if found.is_some() {
+                    return Option.None
+                }
+                found = Option.Some(index)
+            }
+        }
+        found
+    }
+
+    priv fn panel_rect(&mut self, panel: usize, viewport: Rect): Rect {
+        let empty = Rect.new(0.0, 0.0, 0.0, 0.0)
+        if panel == 0
+            || self.nodes[panel].popover_closed
+            || !self.nodes[panel].element.enabled
+            || !self.enabled_at(self.nodes[panel].parent) {
+            return empty
+        }
+        let config = self.nodes[panel].element.popover.clone().unwrap()
+        let options = config.get()
+        let anchor = self.anchor_for(panel, options) orelse return empty
+        let id = self.nodes[anchor].id
+        self.nodes[panel].popover_anchor = id
+        self.nodes[panel].return_focus = id
+        let visible = self.nodes[anchor].clip
+        let mut rtl = self.nodes[panel].element.rtl
+        let mut parent = anchor
+        loop {
+            rtl = rtl || self.nodes[parent].element.rtl
+            if rtl || parent == 0 {
+                break
+            }
+            parent = self.nodes[parent].parent
+        }
+        let width = self.nodes[panel].natural_width
+        let height = self.nodes[panel].natural_height
+        let bounds = options.position(visible, viewport, width, height, rtl)
+        if self.nodes[panel].width_sensitive && bounds.width > 0.0 {
+            // Horizontal space is independent of height. Reflow at the width the
+            // panel will actually occupy, then reconsider the side and alignment.
+            let measured = self.panel_height(panel, bounds)
+            if measured != height {
+                return options.position(visible, viewport, width, measured, rtl)
+            }
+        }
+        bounds
+    }
+
+    // An active popover can itself sit over a regular modal. Do not lift unrelated
+    // earlier panels over that modal. Ancestor panels remain visible behind their children.
+    priv fn panel_floor(&self): usize {
+        let mut modal = self.modal_index
+        if self.popovers.len() > 1 && self.nodes[modal].element.popover.is_some() {
+            while modal > self.popovers[0] {
+                modal -= 1
+                let node = &self.nodes[modal]
+                if node.element.popover.is_none() && node.modal_surface() && self.enabled_at(modal) {
+                    break
+                }
+            }
+        }
+        modal
+    }
+
+    priv fn restore_panel_focus(&mut self, id: usize) {
+        if let Option.Some(index) = self.index_of(id) {
+            let clip = self.nodes[index].clip
+            // Do not scroll a hidden anchor back into view just because its panel disappeared.
+            if clip.width > 0.0 && clip.height > 0.0 {
+                let _ = self.focus(id)
+            }
+        }
+    }
+
+    // Layout-only changes (resize, scroll or animation) can hide or re-expose an anchor
+    // without going through view reconciliation. Keep modal capture and keyboard scope live.
+    priv fn sync_panel_scope(&mut self) {
+        let next = self.find_modal()
+        let old = self.modal_index
+        if next == old {
+            return
+        }
+        let closing = self.nodes[old].popover_hidden()
+        let restore = self.nodes[old].return_focus
+        self.modal_index = next
+        self.release()
+        self.blur_focus()
+        if let Option.Some(i) = self.index_of(self.hover_id) {
+            self.nodes[i].hovered = false
+        }
+        self.hover_id = 0
+        if closing {
+            self.restore_panel_focus(restore)
+        }
+        if self.focus_id == 0 && self.nodes[next].modal_surface() {
+            let _ = self.focus_in(next, false)
+        }
+        self.dirty = true
+    }
+}
+
+Tree<M> where M: Clone {
+    priv fn dismiss_surface(&mut self, index: usize, outside: bool): Option<M> {
+        if let Option.Some(settings) = self.nodes[index].element.popover.clone() {
+            let policy = settings.get().policy
+            if self.nodes[index].popover_closed
+                || policy == PopoverDismiss.Manual
+                || (outside && policy == PopoverDismiss.Escape)
+                || (!outside && policy == PopoverDismiss.Outside) {
+                return Option.None
+            }
+            // Latch before returning the message. Multiple events can arrive before the next
+            // Elm update; neither repeated Escape nor an outside release should activate a child.
+            self.nodes[index].popover_closed = true
+            self.arrange()
+        }
+        self.nodes[index].element.dismiss_message.clone()
+    }
+}

@@ -1,0 +1,92 @@
+priv use data_list.VirtualList
+priv use events.{Input, Key}
+priv use retained.Tree
+priv use tree.{Element, text}
+
+priv fn painted(i: usize): Element<f64> {
+    let item = text<f64>("Item {i}")
+    item.key("record-{i}")
+}
+
+test "data list builds a bounded stable-key window of 100000 rows and routes fractional scrolling" {
+    let mut list = VirtualList.fixed(100000, 20.0, 100.0)
+    assert_eq(list.max_offset(), 1999900.0)?
+    assert(list.scroll_to(1000000.0))?
+    let window = list.window()
+    assert_eq(window.first, 49999)?
+    assert_eq(window.end, 50006)?
+    assert_eq(window.top, -20.0)?
+    let mut tree = Tree<f64>.new(200.0, 100.0)
+    tree.rebuild(list.view(200.0, painted, |dy| dy))
+    assert_eq(tree.nodes.len(), 8)?
+    let key = tree.find_key("record-50001").unwrap()
+    let id = tree.nodes[key].id
+    assert_eq(tree.nodes[key].bounds.y, 20.0)?
+    let delta = tree.dispatch(Input.Scroll(45.0, 53.0, 0.0, 20.25)).unwrap()
+    assert(list.scroll_by(delta))?
+    tree.rebuild(list.view(200.0, painted, |dy| dy))
+    assert_eq(tree.nodes[tree.find_key("record-50001").unwrap()].id, id)?
+    assert_eq(list.offset(), 1000020.25)?
+    assert_eq(list.row_at(19.75), Option.Some(50002))?
+    assert_eq(list.row_at(100.0), Option.None)?
+    assert(list.reveal(99999))?
+    assert_eq(list.window().end, 100000)?
+    assert(!list.scroll_by(1.0))?
+    tree.rebuild(list.view(200.0, painted, |dy| dy))
+    assert(tree.dispatch(Input.Scroll(45.0, 53.0, 0.0, 1.0)).is_none())?
+}
+
+test "data variable rows keep exact half-open boundaries and anchor measurement corrections" {
+    let heights = List<f64>.from([10.0, 15.0, 50.0, 25.0, 10.0])
+    let mut list = VirtualList.variable(heights.as_slice(), 25.0)
+    list.overscan = 0
+    assert_eq(list.window().end, 2)?
+    assert_eq(list.top(5), 110.0)?
+    assert_eq(list.row_at(10.0), Option.Some(1))?
+    assert_eq(list.row_at(25.0), Option.None)?
+    assert(list.scroll_to(32.0))?
+    assert_eq(list.window().first, 2)?
+    assert_eq(list.window().end, 3)?
+    assert_eq(list.window().top, -7.0)?
+    assert(list.set_height(0, 14.0))?
+    assert_eq(list.offset(), 36.0)?
+    assert_eq(list.window().top, -7.0)?
+    assert_eq(list.top(5), 114.0)?
+    assert(list.reveal(2))?
+    assert_eq(list.offset(), 29.0)?
+    assert(!list.set_height(2, 0.0))?
+    assert(!list.set_height(99, 34.0))?
+    list.set_count(3)
+    assert_eq(list.max_offset(), 54.0)?
+    list.set_count(5)
+    assert_eq(list.top(5), 81.0)?
+}
+
+test "data variable windows match a linear scan on every scroll and at page boundaries" {
+    let mut list = VirtualList.fixed(127, 10.0, 80.0)
+    list.overscan = 0
+    for i in 0..list.len() {
+        let _ = list.set_height(i, 3.0 + (i % 7) as f64)
+    }
+    for p in 0..128 {
+        let _ = list.scroll_to(p as f64 * 5.25)
+        let bounds = list.window()
+        let mut y = 0.0
+        for i in 0..list.len() {
+            assert_eq(list.top(i), y)?
+            let next = y + list.row_height(i)
+            let visible = next > list.offset() && y < list.offset() + list.height()
+            assert_eq(i >= bounds.first && i < bounds.end, visible)?
+            y = next
+        }
+    }
+    assert_eq(list.navigate(Option.None, Key.Down), Option.Some(0))?
+    assert_eq(list.navigate(Option.None, Key.End), Option.Some(126))?
+    assert_eq(list.navigate(Option.Some(126), Key.PageDown), Option.Some(126))?
+    assert_eq(list.navigate(Option.Some(2), Key.PageUp), Option.Some(0))?
+    list.resize(0.0)
+    assert_eq(list.window().end, 0)?
+    list.set_count(0)
+    assert(list.row_at(0.0).is_none())?
+    assert_eq(list.navigate(Option.None, Key.Home), Option.None)?
+}

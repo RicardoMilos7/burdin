@@ -1,0 +1,167 @@
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{Role, accessibility, check_accessibility}
+priv use platform_menu.{MenuBar, MenuCommand, MenuSection, MenuSignal}
+priv use platform_windows.{WindowApp, WindowSet}
+priv use render.Renderer
+priv use render_run.{Presentation, RenderMode}
+priv use retained.Tree
+priv use tree.{Element, button, column, text}
+
+priv struct SharedCount {
+    value: i32,
+    last: usize,
+}
+
+SharedCount : WindowApp<i32> {
+    fn view(&self, key: usize): Element<i32> {
+        column([text<i32>(format("Count {}", self.value).as_str()), button("Add").on_press(key as i32)])
+    }
+
+    fn update(&mut self, key: usize, delta: i32) {
+        self.last = key
+        self.value += delta
+    }
+}
+
+test "independent window trees keep focus local and rebuild from the same model" {
+    let mut group = WindowSet<SharedCount, i32>.new(SharedCount { value: 0, last: 0 })
+    assert(group.mount(1, 200, 80))?
+    assert(group.mount(2, 320, 120))?
+    group.advance(16)
+    assert_eq(group.tree(1).unwrap().now_ms, 16)?
+    assert(group.renderer(2).is_some())?
+    assert(!group.mount(1, 200, 80))?
+    assert(!group.mount(0, 320, 120))?
+    group.frame().unwrap()
+    assert(group.dispatch(2, Input.KeyDown(Key.Tab, Modifiers.none())).unwrap())?
+    assert_eq(group.tree(1).unwrap().focus_id, 0)?
+    assert(group.tree(2).unwrap().focus_id != 0)?
+    assert(group.dispatch(2, Input.KeyDown(Key.Enter, Modifiers.none())).unwrap())?
+    group.frame().unwrap()
+    assert_eq(group.model.value, 2)?
+    assert_eq(group.model.last, 2)?
+    let a = group.tree(1).unwrap()
+    let b = group.tree(2).unwrap()
+    assert_eq(a.width, 200.0)?
+    assert_eq(b.width, 320.0)?
+    assert_eq(a.nodes[1].element.label.as_str(), "Count 2")?
+    assert_eq(b.nodes[1].element.label.as_str(), "Count 2")?
+    assert(check_accessibility(a).is_ok())?
+    let semantics = accessibility(b)
+    assert_eq(semantics.nodes[2].role, Role.Button)?
+    assert(semantics.nodes[2].focused)?
+    let mut renderer = Renderer.new()
+    let image = renderer.draw(a, 200, 80, 1.0)
+    assert_eq(image.len(), 64000)?
+}
+
+test "a modal blocks its owner but not unrelated windows and closes descendants first" {
+    let mut group = WindowSet<SharedCount, i32>.new(SharedCount { value: 0, last: 0 })
+    assert(group.mount(1, 300, 180))?
+    assert(group.mount(2, 240, 100))?
+    assert(!group.mount(3, 80, 60, 99))?
+    assert(group.mount(3, 80, 60, 1))?
+    assert(!group.mount(4, 80, 60, 1))?
+    assert(!group.dispatch(1, Input.Down(1.0, 1.0)).unwrap())?
+    assert(group.dispatch(2, Input.Down(1.0, 1.0)).unwrap())?
+    assert(group.mount(4, 80, 60, 3))?
+    assert(!group.dispatch(3, Input.Down(1.0, 1.0)).unwrap())?
+    assert(group.dispatch(4, Input.Down(1.0, 1.0)).unwrap())?
+    assert(group.close(1))?
+    assert(group.tree(1).is_none())?
+    assert(group.tree(3).is_none())?
+    assert(group.tree(4).is_none())?
+    assert(group.tree(2).is_some())?
+    assert(!group.close(1))?
+    assert(!group.dispatch(4, Input.Up(1.0, 1.0)).unwrap())?
+}
+
+priv fn menu_window(bar: &MenuBar): Element<MenuSignal> {
+    let menu = bar.view<MenuSignal>(|signal| signal)
+    column([menu, button("Body").on_press(MenuSignal.Command(2)).key("body")])
+}
+
+test "client menu does not trap Tab and restores focus after dismissing its popup" {
+    let section = MenuSection.new("File").item(MenuCommand.new("Save", 1))
+    let mut bar = MenuBar.new().section(section)
+    let mut tree = Tree<MenuSignal>.new(320.0, 180.0)
+    tree.rebuild(menu_window(&bar))
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    let title = tree.focus_id
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.get(title).unwrap().role, Role.MenuItem)?
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    let body = tree.nodes[tree.find_key("body").unwrap()].id
+    assert_eq(tree.focus_id, body)?
+    assert(tree.focus(title))?
+    let toggle = tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())).unwrap()
+    assert_eq(toggle, MenuSignal.Toggle(0))?
+    let _ = bar.update(toggle)
+    tree.rebuild(menu_window(&bar))
+    let open = accessibility(&tree)
+    assert_eq(open.nodes[0].role, Role.Menu)?
+    assert_eq(open.get(open.focus).unwrap().name.as_str(), "Save")?
+    assert(!tree.focus(body))?
+    let escape = tree.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())).unwrap()
+    assert_eq(escape, MenuSignal.Dismiss)?
+    let _ = bar.update(escape)
+    tree.rebuild(menu_window(&bar))
+    assert_eq(tree.focus_id, title)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "desktop WindowSet presents each pane, allows independent closure and exits after the final window" {
+    let mut group = WindowSet<SharedCount, i32>.new(SharedCount { value: 0, last: 0 })
+    group.open(1, "Primary", 200, 80, 0, RenderMode.Software).unwrap()
+    group.open(2, "Inspector", 240, 100, 0, RenderMode.Software).unwrap()
+    assert(group.presentation(1).is_none())?
+    assert(group.step(0).unwrap())?
+    assert_eq(group.presentation(1), Option.Some(Presentation.Software))?
+    assert_eq(group.presentation(2), Option.Some(Presentation.Software))?
+    // No application updates: don't throw away the last successful paths.
+    assert(group.step(0).unwrap())?
+    assert_eq(group.presentation(2), Option.Some(Presentation.Software))?
+    assert(group.close(1))?
+    group.send(2, 3)
+    assert(group.step(0).unwrap())?
+    assert_eq(group.tree(2).unwrap().nodes[1].element.label.as_str(), "Count 3")?
+    assert(group.close(2))?
+    assert(!group.step(0).unwrap())?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "an unavailable GPU can be diagnosed and retried on just one desktop pane" {
+    let _ = env.set("CARROT_WGPU_LIBRARY", "missing-radish-multi-test-provider")
+    let mut group = WindowSet<SharedCount, i32>.new(SharedCount { value: 0, last: 0 })
+    assert(group.mount(3, 80, 60))?
+    assert(group.presenter(3).is_none())?
+    assert(!group.retry_gpu(3))?
+    group.open(1, "Primary", 200, 80, 0, RenderMode.Auto).unwrap()
+    group.open(2, "Inspector", 240, 100, 0, RenderMode.Software).unwrap()
+    group.frame().unwrap()
+    assert_eq(group.presentation(1), Option.Some(Presentation.Software))?
+    assert(group.presenter(1).unwrap().fallback_reason.is_some())?
+    assert(group.presenter(2).unwrap().fallback_reason.is_none())?
+    let attempts = group.presenter(1).unwrap().gpu_attempts
+    assert(group.retry_gpu(1))?
+    assert(group.tree(1).unwrap().dirty)?
+    assert(!group.tree(2).unwrap().dirty)?
+    group.frame().unwrap()
+    assert_eq(group.presenter(1).unwrap().gpu_attempts, attempts + 1)?
+    assert_eq(group.presenter(2).unwrap().gpu_attempts, 0)?
+    assert(group.close(1))?
+    assert(group.presenter(1).is_none())?
+    assert(!group.retry_gpu(1))?
+}

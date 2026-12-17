@@ -1,0 +1,33 @@
+//@ compile-fail
+
+enum Msg {
+    Idle,
+    Edit(String),
+    Move(i32, i32),
+    Named { label: String },
+}
+
+enum Envelope<T> {
+    Item(T),
+}
+
+fn dispatch(handler: Fn(String): Msg): Msg {
+    handler("abc".to_string())
+}
+
+fn unconstrained<T>(handler: Fn(T): Envelope<T>) {
+    let _ = handler
+}
+
+fn main() {
+    let wrong_payload: Fn(i32): Msg = Msg.Edit //~ E0003
+    let wrong_arity: Fn(i32): Msg = Msg.Move //~ E0003
+    let wrong_result: Fn(String): String = Msg.Edit //~ E0003
+    let not_positional: Fn(String): Msg = Msg.Named //~ E0003
+    let unit_is_a_value: Fn(): Msg = Msg.Idle //~ E0003
+    let no_context = Msg.Edit //~ E0003
+    let _ = dispatch(Msg.Move) //~ E0003
+    let conflicting: Fn(String): Envelope<i32> = Envelope.Item //~ E0003
+    let view: Fn(str): Envelope<str> = Envelope.Item //~ E0171
+    unconstrained(Envelope.Item) //~ E0003
+}

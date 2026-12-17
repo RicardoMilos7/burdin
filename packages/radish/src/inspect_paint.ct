@@ -1,0 +1,284 @@
+//! Local, display-list-only development controls. No application widget is mounted,
+//! no timer drives repaint, and no rendering or projection runs when not enabled.
+priv use inspect_dev.Inspector
+priv use inspect_overlay.{INSPECTOR_ROWS, InspectedNode}
+priv use render_cpu.RendererStats
+priv use render_list.DisplayList
+priv use render_style.Theme
+priv use render_text.TextAtlas
+priv use retained.Tree
+priv use tree.Rect
+
+priv const ACCENT: u32 = 0xff527aff
+priv const VALUE: u32 = 0xfff6f8ff
+priv const DIM: u32 = 0xd6bfcaff
+priv const MINT: u32 = 0x87ebc8ff
+
+// Bound shaping work for labels/keys. Never treat application text as a format string.
+priv fn short(value: str): String {
+    let mut line = String.new()
+    for ch in value.chars() {
+        if line.len() >= 60 {
+            line.push_str("...")
+            break
+        }
+        line.push(if ch < ' ' { ' ' } else { ch })
+    }
+    line
+}
+
+priv fn rgba(value: Option<u32>): String {
+    match value {
+        Option.Some(color) => format("#{:08x}", color),
+        Option.None => "theme".to_string(),
+    }
+}
+
+priv fn geometry(rect: Rect): String {
+    format("{:.1}, {:.1}    {:.1} x {:.1}", rect.x, rect.y, rect.width, rect.height)
+}
+
+priv fn path<M>(tree: &Tree<M>, index: usize): String {
+    let mut at = index
+    let mut label = format("{:?}", tree.nodes[at].element.kind)
+    for _ in 0..3 {
+        if at <= tree.modal_index {
+            return label
+        }
+        at = tree.nodes[at].parent
+        label = format("{:?} / {}", tree.nodes[at].element.kind, label)
+    }
+    if at > tree.modal_index {
+        format("... / {}", label)
+    } else {
+        label
+    }
+}
+
+priv fn outline(frame: &mut DisplayList, area: Rect, color: u32) {
+    let line = 1.0.min(area.width * 0.5).min(area.height * 0.5)
+    if line <= 0.0 {
+        return
+    }
+    frame.rect(area.x, area.y, area.width, line, 0.0, color)
+    frame.rect(area.x, area.y + area.height - line, area.width, line, 0.0, color)
+    frame.rect(area.x, area.y + line, line, area.height - 2.0 * line, 0.0, color)
+    frame.rect(area.x + area.width - line, area.y + line, line, area.height - 2.0 * line, 0.0, color)
+}
+
+priv struct Panel : Copy, Clone {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+Panel {
+    priv fn draw(
+        &self,
+        frame: &mut DisplayList,
+        atlas: &mut TextAtlas,
+        x: f64,
+        y: f64,
+        text: str,
+        color: u32,
+        size: f64,
+    ) {
+        let _ = atlas.line(frame, text, self.x + x, self.y + y, self.width - x - 16.0, 20.0, 0.0, size, color)
+    }
+
+    priv fn field(&self, frame: &mut DisplayList, atlas: &mut TextAtlas, y: f64, title: str, value: str) {
+        self.draw(frame, atlas, 16.0, y, title, DIM, 13.0)
+        self.draw(frame, atlas, 94.0, y, value, VALUE, 13.0)
+    }
+
+    priv fn details<M>(
+        &self,
+        frame: &mut DisplayList,
+        atlas: &mut TextAtlas,
+        theme: &Theme,
+        tree: &Tree<M>,
+        index: usize,
+        item: &InspectedNode,
+    ) {
+        let title = format("{:?}  #{}    {}", item.kind, item.id, short(item.key.as_str()))
+        self.draw(frame, atlas, 16.0, 42.0, title.as_str(), VALUE, 18.0)
+        self.draw(frame, atlas, 16.0, 69.0, path(tree, index).as_str(), DIM, 13.0)
+        self.field(frame, atlas, 100.0, "Bounds", geometry(item.bounds).as_str())
+        self.field(frame, atlas, 122.0, "Visible", geometry(item.visible).as_str())
+        let colors = format("{}  /  {}", rgba(item.style.fill), rgba(item.style.ink))
+        self.field(frame, atlas, 144.0, "Fill / ink", colors.as_str())
+        let style = format(
+            "{:.1}px    radius {:.1}",
+            item.style.text_size(theme),
+            item.style.radius orelse theme.radius,
+        )
+        self.field(frame, atlas, 166.0, "Style", style.as_str())
+        // Project only this control's role. Do not clone a whole accessibility snapshot
+        // or touch unrelated editable values while the pointer moves.
+        let name = short(item.accessible_name.as_str())
+        let role = format("{:?}  {}", item.role, name)
+        let focus = if item.focused { "focused" } else { "not focused" }
+        let enabled = if item.enabled { "enabled" } else { "disabled" }
+        self.field(frame, atlas, 188.0, "Access", role.as_str())
+        self.field(frame, atlas, 210.0, "State", format("{}  /  {}", enabled, focus).as_str())
+    }
+
+    priv fn hierarchy<M>(
+        &self,
+        frame: &mut DisplayList,
+        atlas: &mut TextAtlas,
+        tree: &Tree<M>,
+        selected: Option<usize>,
+    ) {
+        let capacity = ((self.height - 50.0) / 24.0) as usize
+        let rows = tree.inspect_rows(selected, capacity)
+        if rows[0] == tree.nodes.len() {
+            self.draw(frame, atlas, 16.0, 42.0, "No visible widgets", DIM, 13.0)
+            return
+        }
+        for row in 0..INSPECTOR_ROWS {
+            let index = rows[row]
+            if index >= tree.nodes.len() {
+                break
+            }
+            let node = &tree.nodes[index]
+            let current = selected == Option.Some(index)
+            let y = 43.0 + (row as f64) * 24.0
+            if current {
+                frame.rect(self.x + 12.0, self.y + y - 1.0, self.width - 24.0, 22.0, 4.0, 0x583043ff)
+                frame.rect(self.x + 12.0, self.y + y, 3.0, 20.0, 1.5, ACCENT)
+            }
+            // Limit indentation and parent walks even for deeply nested views.
+            let mut left = 22.0
+            let mut parent = index
+            for _ in 0..5 {
+                if parent <= tree.modal_index {
+                    break
+                }
+                frame.rect(self.x + left, self.y + y, 1.0, 20.0, 0.0, 0x755768ff)
+                left += 12.0
+                parent = tree.nodes[parent].parent
+            }
+            // Deliberately use only type, ID and role, never an editor value,
+            // application label, hint, key or an accessibility snapshot.
+            let kind = format("{:?}", node.element.kind)
+            let role = format("{:?}", node.element.inspected_role(tree.nodes[node.parent].element.kind))
+            let label = if kind == role {
+                format("#{}  {}", node.id, kind)
+            } else {
+                format("#{}  {}   /   {}", node.id, kind, role)
+            }
+            self.draw(frame, atlas, left, y, label.as_str(), if current { MINT } else { VALUE }, 13.0)
+        }
+    }
+}
+
+Inspector {
+    priv fn paint<M>(
+        &self,
+        frame: &mut DisplayList,
+        atlas: &mut TextAtlas,
+        theme: &Theme,
+        tree: &Tree<M>,
+        stats: RendererStats,
+        regions: [Rect],
+    ) {
+        if self.show_damage {
+            for area in regions {
+                outline(frame, area, MINT)
+            }
+        }
+        let mut selected = self.current(tree)
+        if let Option.Some(index) = selected {
+            if !tree.inspect_visible(index) {
+                selected = Option.None
+            }
+        }
+        self.card(frame, atlas, theme, tree, stats, selected)
+    }
+
+    priv fn card<M>(
+        &self,
+        frame: &mut DisplayList,
+        atlas: &mut TextAtlas,
+        theme: &Theme,
+        tree: &Tree<M>,
+        stats: RendererStats,
+        selected: Option<usize>,
+    ) {
+        let mut left = false
+        let mut top = true
+        if let Option.Some(index) = selected {
+            let node = &tree.nodes[index]
+            let visible = node.bounds.intersection(node.clip)
+            outline(frame, visible, ACCENT)
+            left = visible.x + visible.width * 0.5 > tree.width * 0.5
+            top = visible.y + visible.height * 0.5 > tree.height * 0.5
+        }
+        // Tiny test surfaces and very small windows keep just the selection outline.
+        if tree.width < 244.0 || tree.height < 146.0 {
+            return
+        }
+        let width = (tree.width - 24.0).min(358.0)
+        let height = (tree.height - 24.0).min(334.0)
+        let x = if left { 12.0 } else { tree.width - width - 12.0 }
+        let y = if top { 12.0 } else { tree.height - height - 12.0 }
+        let card = Panel { x, y, width, height }
+        frame.save()
+        frame.rect(x, y, width, height, 12.0, 0x5d3d4aff)
+        frame.rect(x + 1.0, y + 1.0, width - 2.0, height - 2.0, 11.0, 0x281d27ff)
+        frame.clip(x + 8.0, y + 8.0, width - 16.0, height - 16.0)
+        frame.rect(x + 16.0, y + 19.0, 8.0, 8.0, 4.0, ACCENT)
+        let heading = if self.show_tree {
+            if width < 260.0 {
+                "WIDGETS"
+            } else {
+                "RADISH  /  WIDGET TREE"
+            }
+        } else {
+            if width < 260.0 {
+                "INSPECTOR"
+            } else {
+                "RADISH  /  INSPECTOR"
+            }
+        }
+        card.draw(frame, atlas, 31.0, 13.0, heading, VALUE, 13.0)
+        card.draw(frame, atlas, width - 73.0, 13.0, if self.pinned { "PINNED" } else { "PICK" }, MINT, 13.0)
+        if self.show_tree {
+            card.hierarchy(frame, atlas, tree, selected)
+        } else if let Option.Some(index) = selected {
+            if let Option.Some(item) = tree.inspect_node(index) {
+                card.details(frame, atlas, theme, tree, index, &item)
+            }
+        } else {
+            let state = if self.pinned { "Selection unavailable" } else { "Point to a widget" }
+            card.draw(frame, atlas, 16.0, 42.0, state, VALUE, 18.0)
+            card.draw(frame, atlas, 16.0, 72.0, "Tab moves through visible widgets.", DIM, 13.0)
+            card.draw(frame, atlas, 16.0, 94.0, "Left / Right selects a parent or child.", DIM, 13.0)
+            card.draw(frame, atlas, 16.0, 116.0, "Click or Space pins the selection.", DIM, 13.0)
+            card.draw(frame, atlas, 16.0, 138.0, "D toggles the last redraw regions.", DIM, 13.0)
+            card.draw(frame, atlas, 16.0, 160.0, "Esc returns input to the app.", DIM, 13.0)
+            card.draw(frame, atlas, 16.0, 182.0, "Ctrl/Cmd + Shift + I reopens.", DIM, 13.0)
+            card.draw(frame, atlas, 16.0, 204.0, "T switches to the widget tree.", DIM, 13.0)
+        }
+        frame.rect(x + 16.0, y + 242.0, width - 32.0, 1.0, 0.0, 0x634853ff)
+        let timing = if self.frames > 0 {
+            let unit = if self.rebuilds == 1 { "rebuild" } else { "rebuilds" }
+            format("Frame {}    {:.2} ms    {} {}", self.frames, self.elapsed_us as f64 / 1000.0, self.rebuilds, unit)
+        } else {
+            format("Headless    {} commands    {} drawn", stats.commands, stats.drawn)
+        }
+        let unit = if stats.damage_regions == 1 { "region" } else { "regions" }
+        let damage = format("{} {}    {} px repainted", stats.damage_regions, unit, stats.repainted_pixels)
+        card.draw(frame, atlas, 16.0, 251.0, timing.as_str(), VALUE, 13.0)
+        card.draw(frame, atlas, 16.0, 273.0, damage.as_str(), if self.show_damage { MINT } else { DIM }, 13.0)
+        let shortcuts = if self.show_tree {
+            "Tab  browse    T  details    Esc  exit"
+        } else {
+            "Tab  browse    D  damage    Esc  exit"
+        }
+        card.draw(frame, atlas, 16.0, 301.0, shortcuts, MINT, 13.0)
+        frame.restore()
+    }
+}

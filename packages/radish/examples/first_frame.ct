@@ -1,0 +1,43 @@
+// A repeatable first-presentation probe, not an idle event-loop benchmark.
+// RADISH_STARTUP_GPU=1 requires gpu; it cannot silently use software.
+use std.time.Instant
+
+use radish.{App, Element, Presentation, Program, RenderMode, Runner, text}
+
+struct Hello {
+    title: String,
+}
+
+Hello : App<i32> {
+    fn view(&self): Element<i32> {
+        text<i32>(self.title.as_str()).padding(16.0)
+    }
+
+    fn update(&mut self, message: i32) {
+        let _ = message
+    }
+}
+
+fn main() {
+    let start = Instant.now()
+    let gpu = env.get("RADISH_STARTUP_GPU") == Option.Some("1".to_string())
+    let mode = if gpu { RenderMode.Gpu } else { RenderMode.Software }
+    let app = Program<Hello, i32>.new(Hello { title: "Hello, Radish".to_string() }, 640.0, 480.0)
+    let mut runner = Runner<Hello, i32>.open(app, "Hello", mode).unwrap()
+    assert(runner.step(0).unwrap())
+    // A swapchain timeout is not a displayed frame. Let the presenter's
+    // normal retry cadence run, including the wait in the measurement.
+    while runner.presentation.is_none() {
+        if start.elapsed().as_millis() >= 10_000 {
+            panic("No first frame was presented within 10 seconds")
+        }
+        assert(runner.step(250).unwrap())
+    }
+    let elapsed = start.elapsed().as_micros()
+    let path = match runner.presentation.unwrap() {
+        Presentation.Software => "software",
+        Presentation.GpuReadback => "gpu-readback",
+        Presentation.GpuSurface => "gpu-surface",
+    }
+    println("{} {}", path, elapsed)
+}

@@ -325,8 +325,52 @@ fn check_cross(_args: &List<String>): i32 {
         ),
     ])
 
+    // #1567: XC11 checks a normal executable without a linker. Manifest libraries (PKG34) do not imply
+    // a host-only [rust.crates] shim (XC12), even though both contribute to the final link command.
+    {
+        let project = format("{}/linkonly", work_path)
+        write_text(
+            format("{}/carrot.toml", project).as_str(),
+            "[package]\nname = \"linkonly\"\nversion = \"0.1.0\"\n[link]\nlibs = [\"example\"]\n",
+        )
+        write_text(format("{}/src/main.ct", project).as_str(), hello_text.as_str())
+        let triple = if host.as_str() == "aarch64-unknown-linux-gnu" {
+            "x86_64-unknown-linux-gnu"
+        } else {
+            "aarch64-unknown-linux-gnu"
+        }
+        let checked = run_command(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), project, "--target".to_string(), triple.to_string()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            checked.code == Option.Some(0),
+            format("check --target with manifest [link] libraries: {}", err37(&checked)).as_str(),
+        )
+    }
+
+    // A library initializer follows the target object format, not the host. An ELF .init_array section in
+    // a Mach-O object aborts LLVM. A manifest link library is not a host Rust shim, even on a cross build.
+    let library_dir = format("{}/crosslib", work_path)
+    write_text(
+        format("{}/carrot.toml", library_dir).as_str(),
+        "[package]\nname = \"crosslib\"\nversion = \"0.1.0\"\n[lib]\nkind = \"shared\"\n[link]\nlibs = [\"example\"]\n",
+    )
+    write_text(
+        format("{}/src/lib.ct", library_dir).as_str(),
+        "extern \"C\" fn answer(): i32 {{\n    42\n}}\n",
+    )
     for spec in targets.iter() {
         let (triple, kind, machine, _, _) = (spec.0.clone(), spec.1.clone(), spec.2, spec.3.clone(), spec.4.clone())
+        let library = build37(library_dir.as_str(), triple.as_str(), &List<String>.new(), &base_envs)
+        checker.check(
+            library.code == Option.Some(0),
+            format("{}: library build failed: {}", triple, err37(&library)).as_str(),
+        )
         let out_path = format("{}/hello-{}", work_path, triple)
         let _ = fs.remove_file(record.as_str())
         let built = build37(
@@ -464,7 +508,7 @@ fn check_cross(_args: &List<String>): i32 {
             &removals,
         )
         checker.check(
-            linux_ir.contains("@lstat(") && !linux_ir.contains("@_stat64"),
+            linux_ir.contains("@lstat(") && !linux_ir.contains("@_wstat64"),
             "linux: the metadata call is not `lstat`",
         )
         let intel_mac = declared37(
@@ -499,7 +543,23 @@ fn check_cross(_args: &List<String>): i32 {
             &base_envs,
             &removals,
         )
-        checker.check(windows_ir.contains("@_stat64("), "windows: the metadata call is not `_stat64`")
+        for symbol in [
+            "_wstat64",
+            "GetFileAttributesW",
+            "_wmkdir",
+            "_wopen",
+            "_commit",
+            "_wunlink",
+            "_wrmdir",
+            "MoveFileExW",
+            "MultiByteToWideChar",
+        ] {
+            let call = format("@{}(", symbol)
+            checker.check(
+                windows_ir.contains(call.as_str()),
+                format("windows: missing settings path call {}", symbol).as_str(),
+            )
+        }
         let x86_linux = declared37(
             &mut checker,
             carrot.as_str(),
@@ -730,6 +790,11 @@ fn check_cross(_args: &List<String>): i32 {
             lonely_err.contains(variable37("CARROT_CC", absent).as_str())
                 && lonely_err.contains(variable37("CARROT_SYSROOT", absent).as_str()),
             format("no-linker error: {}", lonely_err).as_str(),
+        )
+        // #1572: --emit is additive. The object survives a failing link; it does not prevent the attempt.
+        checker.check(
+            lonely_err.contains("`--emit obj` writes an object file but does not skip linking"),
+            format("no-linker error misstates --emit behavior: {}", lonely_err).as_str(),
         )
         checker.check(
             is_file(format("{}/lonely.o", work_path).as_str()),

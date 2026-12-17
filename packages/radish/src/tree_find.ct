@@ -1,0 +1,385 @@
+//! Accessible prefix search over loaded, visible tree rows. Ordinary TreeView values store no search state.
+
+priv use unicode
+
+priv use app.Effect
+priv use data_tree.{TreeEntry, TreeEvent, TreeView}
+priv use editor_widget.text_input
+priv use events.{Input, Key}
+priv use tree.{Align, Element, column, text}
+
+priv const QUERY_BYTES: usize = 64
+priv const LABEL_BYTES: usize = 384
+priv const ROWS_PER_TURN: usize = 256
+priv const CONTINUE_KEY: str = "tree-find/continue"
+
+/// Input for a named Find field. Forward continuations back to the same
+/// finder; they become no-ops when its query or visible tree changes.
+///
+/// ```
+/// # use radish.TreeFindEvent
+/// let query = TreeFindEvent.Changed("radish".to_string())
+/// ```
+enum TreeFindEvent : Clone, Debug {
+    Changed(String),
+    Continue(u64),
+    Commit(u64),
+    Clear,
+}
+
+priv struct Found {
+    position: usize,
+    // TreeView interns every unique key into a stable arena slot. Don't
+    // copy an arbitrary-length application key during a search step.
+    source: usize,
+}
+
+// Discard a potentially partial last grapheme when capping an unusually
+// long label. Both UTF-8 boundary adjustment and grapheme work stay bounded.
+priv fn label_prefix(value: str): str {
+    if value.len() <= LABEL_BYTES {
+        return value
+    }
+    let bytes = value.as_bytes()
+    let mut end = LABEL_BYTES
+    while (bytes[end] & 0xc0) == 0x80 {
+        end -= 1
+    }
+    let prefix = value[0..end]
+    prefix[0..unicode.previous_grapheme(prefix, prefix.len())]
+}
+
+priv fn folded(value: str): String {
+    if value.is_ascii() {
+        return value.to_ascii_lowercase()
+    }
+    let before = unicode.nfc(value)
+    let lower = unicode.case_fold(before.as_str())
+    unicode.nfc(lower.as_str())
+}
+
+priv fn matches(value: str, needle: str, ascii: bool): bool {
+    let prefix = label_prefix(value)
+    if prefix.is_ascii() {
+        if !ascii || prefix.len() < needle.len() {
+            return false
+        }
+        let a = prefix.as_bytes()
+        let b = needle.as_bytes()
+        for i in 0..b.len() {
+            let byte = a[i]
+            let lower = if byte >= 65 && byte <= 90 { byte + 32 } else { byte }
+            if lower != b[i] {
+                return false
+            }
+        }
+        return true
+    }
+    folded(prefix).as_str().starts_with(needle)
+}
+
+/// Own a tree and an optional Find field. Searches inspect visible preorder
+/// without filtering, expanding, loading, or allocating an index of labels.
+/// Compare a bounded, complete-grapheme label prefix; an extreme label may
+/// not match beyond it. Each turn examines at most 256 rows; the app opts
+/// into later turns by returning the effect from `update`. Reserve a
+/// separate effect scope for each finder if the app has more than one.
+///
+/// ```
+/// # use radish.{TreeEntry, TreeFind, TreeFindEvent, TreeView}
+/// let mut tree = TreeView.new(120.0)
+/// assert(tree.push(TreeEntry.new("one", "Straße")))
+/// let mut finder = TreeFind.new(tree)
+/// let _ = finder.update(TreeFindEvent.Changed("STRASSE".to_string()))
+/// assert_eq(finder.preview().unwrap().key.as_str(), "one")
+/// assert(finder.tree().selected().is_none())
+/// ```
+struct TreeFind {
+    priv tree: TreeView,
+    priv query: String,
+    priv needle: String,
+    priv generation: u64,
+    priv pending: Option<usize>,
+    priv found: Option<Found>,
+    priv interrupted: bool,
+    priv field_focus: bool,
+    priv visited: usize,
+}
+
+TreeFind {
+    /// Attach a finder without walking or copying the tree's records.
+    ///
+    /// ```
+    /// # use radish.{TreeFind, TreeView}
+    /// let finder = TreeFind.new(TreeView.new(120.0))
+    /// assert(finder.tree().visible_count() == 0)
+    /// ```
+    fn new(tree: TreeView): TreeFind {
+        TreeFind {
+            tree,
+            query: String.new(),
+            needle: String.new(),
+            generation: 0,
+            pending: Option.None,
+            found: Option.None,
+            interrupted: false,
+            field_focus: false,
+            visited: 0,
+        }
+    }
+
+    /// Read the ordinary tree, including the committed selection.
+    ///
+    /// ```
+    /// # use radish.{TreeFind, TreeView}
+    /// let finder = TreeFind.new(TreeView.new(100.0))
+    /// assert(finder.tree().selected().is_none())
+    /// ```
+    fn tree(&self): &TreeView {
+        &self.tree
+    }
+
+    /// Mutate rows or supply lazy children. Arbitrary mutation invalidates
+    /// any pending scan and preview, including changes with equal row counts.
+    /// The query remains in the field; change or resubmit it to search again.
+    ///
+    /// ```
+    /// # use radish.{TreeEntry, TreeFind, TreeView}
+    /// let mut finder = TreeFind.new(TreeView.new(100.0))
+    /// assert(finder.tree_mut().push(TreeEntry.new("seed", "Seeds")))
+    /// ```
+    fn tree_mut(&mut self): &mut TreeView {
+        self.interrupt()
+        &mut self.tree
+    }
+
+    /// The current editor text, before canonical normalization.
+    ///
+    /// ```
+    /// # use radish.{TreeFind, TreeView}
+    /// let finder = TreeFind.new(TreeView.new(100.0))
+    /// assert(finder.query().is_empty())
+    /// ```
+    fn query(&self): str {
+        self.query.as_str()
+    }
+
+    /// The current match, not necessarily selected. Results never refer to
+    /// a hidden, unloaded or superseded record.
+    ///
+    /// ```
+    /// # use radish.{TreeFind, TreeView}
+    /// let finder = TreeFind.new(TreeView.new(100.0))
+    /// assert(finder.preview().is_none())
+    /// ```
+    fn preview(&self): Option<&TreeEntry> {
+        if let Option.Some(found) = self.found {
+            if self.tree.search_identity(found.position) == Option.Some(found.source) {
+                return self.tree.row(found.position)
+            }
+        }
+        Option.None
+    }
+
+    priv fn interrupt(&mut self) {
+        self.interrupted = !self.needle.is_empty()
+        self.pending = Option.None
+        self.found = Option.None
+    }
+
+    /// Forward ordinary hierarchy actions, retaining the branch-load result
+    /// of `TreeView.update`. A change to visible preorder ends the scan.
+    ///
+    /// ```
+    /// # use radish.{Key, TreeEvent, TreeFind, TreeView}
+    /// let mut finder = TreeFind.new(TreeView.new(100.0))
+    /// assert(finder.update_tree(TreeEvent.Navigate(Key.Down)).is_none())
+    /// ```
+    fn update_tree(&mut self, event: TreeEvent): Option<String> {
+        let before = self.tree.visible_count()
+        let moving_focus = match event {
+            TreeEvent.Scroll(_) => false,
+            _ => true,
+        }
+        let request = self.tree.update(event)
+        // A single existing TreeEvent toggles at most one branch; an
+        // expansion/closure changes order only when its row count changes.
+        // Bulk changes through tree_mut are always fenced, even at equal size.
+        if before != self.tree.visible_count() {
+            self.interrupt()
+        }
+        if moving_focus {
+            self.field_focus = false
+        }
+        request
+    }
+
+    priv fn scan(&self, start: usize, end: usize): Option<Found> {
+        let ascii = self.needle.as_str().is_ascii()
+        for i in start..end {
+            let row = self.tree.row(i).unwrap()
+            if matches(row.label.as_str(), self.needle.as_str(), ascii) {
+                let source = self.tree.search_identity(i).unwrap()
+                return Option.Some(Found { position: i, source })
+            }
+        }
+        Option.None
+    }
+
+    priv fn step(&mut self): Effect<TreeFindEvent> {
+        let start = self.pending orelse return Effect<TreeFindEvent>.none()
+        let count = self.tree.visible_count()
+        if start >= count {
+            self.pending = Option.None
+            return Effect<TreeFindEvent>.none()
+        }
+        let end = start.saturating_add(ROWS_PER_TURN).min(count)
+        if let Option.Some(found) = self.scan(start, end) {
+            let position = found.position
+            self.found = Option.Some(found)
+            self.visited += position - start + 1
+            self.pending = Option.None
+            self.tree.reveal_search_result(position)
+            return Effect<TreeFindEvent>.none()
+        }
+        self.visited += end - start
+        if end < count {
+            self.pending = Option.Some(end)
+            return Effect<TreeFindEvent>.debounce(CONTINUE_KEY, 0, TreeFindEvent.Continue(self.generation))
+        }
+        self.pending = Option.None
+        Effect<TreeFindEvent>.none()
+    }
+
+    /// Handle a query or a queued continuation. Enter commits the match by
+    /// stable key. Empty or oversized queries never start work; a new query
+    /// replaces the previous continuation at the next clock turn.
+    ///
+    /// ```
+    /// # use radish.{TreeFind, TreeFindEvent, TreeView}
+    /// let mut finder = TreeFind.new(TreeView.new(100.0))
+    /// let _ = finder.update(TreeFindEvent.Changed("map".to_string()))
+    /// assert_eq(finder.query(), "map")
+    /// ```
+    fn update(&mut self, event: TreeFindEvent): Effect<TreeFindEvent> {
+        match event {
+            TreeFindEvent.Changed(value) => {
+                if value.len() > QUERY_BYTES {
+                    return Effect<TreeFindEvent>.none()
+                }
+                self.interrupt()
+                self.interrupted = false
+                self.query = value
+                self.needle = folded(self.query.as_str().trim())
+                self.field_focus = true
+                self.visited = 0
+                if !self.needle.is_empty() && self.generation < u64.MAX {
+                    self.generation += 1
+                    self.pending = Option.Some(0)
+                    let later = self.step()
+                    return Effect<TreeFindEvent>.batch([Effect<TreeFindEvent>.cancel_timer(CONTINUE_KEY), later])
+                }
+                Effect<TreeFindEvent>.cancel_timer(CONTINUE_KEY)
+            }
+            TreeFindEvent.Continue(generation) => {
+                if generation != self.generation {
+                    return Effect<TreeFindEvent>.none()
+                }
+                self.step()
+            }
+            TreeFindEvent.Commit(generation) => {
+                if generation != self.generation {
+                    return Effect<TreeFindEvent>.none()
+                }
+                if let Option.Some(found) = self.found {
+                    if self.tree.search_identity(found.position) == Option.Some(found.source) {
+                        self.tree.select_search_result(found.source)
+                        self.field_focus = false
+                    }
+                }
+                Effect<TreeFindEvent>.none()
+            }
+            TreeFindEvent.Clear => {
+                self.interrupt()
+                self.query.clear()
+                self.needle.clear()
+                self.interrupted = false
+                self.field_focus = true
+                self.visited = 0
+                Effect<TreeFindEvent>.cancel_timer(CONTINUE_KEY)
+            }
+        }
+    }
+
+    priv fn status(&self): String {
+        if let Option.Some(item) = self.preview() {
+            let name = label_prefix(item.label.as_str())
+            "Match: {name}"
+        } else if self.pending.is_some() {
+            String.from("Searching…")
+        } else if self.interrupted {
+            String.from("Tree changed. Edit the query to search again.")
+        } else if self.needle.is_empty() {
+            String.new()
+        } else {
+            String.from("No matching name")
+        }
+    }
+
+    /// Render the real named editor, an announced match, and just the
+    /// tree's viewport. Editing does not select or expand a record. Enter
+    /// selects; Escape clears when the IME or an enclosing modal does not
+    /// consume it first.
+    ///
+    /// ```
+    /// # use radish.{TreeEvent, TreeFind, TreeFindEvent, TreeView}
+    /// let finder = TreeFind.new(TreeView.new(100.0))
+    /// let shown = finder.view(180.0, |input: TreeEvent| 0, |find: TreeFindEvent| 1)
+    /// assert_eq(shown.children.len(), 3)
+    /// ```
+    fn view<M>(&self, width: f64, tree_event: Fn(TreeEvent): M, find_event: Fn(TreeFindEvent): M): Element<M> {
+        let route = Shared.new(find_event)
+        let letters = route.clone()
+        let has_query = !self.query.is_empty()
+        let has_match = self.preview().is_some()
+        let generation = self.generation
+        let search = text_input<M>(self.query.as_str(), "Name starts with…")
+            .key("tree-find-query")
+            .named("Find in tree")
+            .validate(|candidate| candidate.len() <= QUERY_BYTES)
+            .on_input(|value| {
+                let send = letters.get()
+                send(TreeFindEvent.Changed(value))
+            })
+            .on_event(|event: Input|: Option<M> {
+                let send = route.get()
+                match event {
+                    Input.KeyDown(Key.Enter, mods) if has_match && !mods.ctrl && !mods.alt && !mods.meta => {
+                        Option.Some(send(TreeFindEvent.Commit(generation)))
+                    }
+                    Input.KeyDown(Key.Escape, _) if has_query => Option.Some(send(TreeFindEvent.Clear)),
+                    _ => Option.None,
+                }
+            })
+            .height(28.0)
+        let status = self.status()
+        let notice = text<M>(status.as_str()).key("tree-find-status").live_region().height(24.0)
+        let rows = self.tree.view_with_selection_focus(width, tree_event, !self.field_focus)
+        column([search, notice, rows]).spacing(6.0).width(width).align_children(Align.Stretch)
+    }
+}
+
+test "tree find never normalizes a partial UTF-8 character or a truncated final grapheme" {
+    let short = "a".repeat(LABEL_BYTES - 1)
+    let boundary = "{short}éfinal"
+    let stem = label_prefix(boundary.as_str())
+    assert_eq(stem.len(), LABEL_BYTES - 2)?
+    assert(stem.is_ascii())?
+    let marks = "́".repeat(LABEL_BYTES)
+    let long_grapheme = "e{marks}"
+    assert(label_prefix(long_grapheme.as_str()).is_empty())?
+    assert(!matches(long_grapheme.as_str(), "é", false))?
+    assert(matches("Café", "café", false))?
+    assert(matches("Straße", "strasse", true))?
+    assert(!matches("Roses", "é", false))?
+}

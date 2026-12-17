@@ -1,0 +1,214 @@
+//@ run
+//> fonts: ok
+
+use std.env
+use std.fs
+
+use fonts.{Font, FontError, GlyphCache}
+use tempfile.TempDir
+
+priv fn check_file() {
+    // Use a private scratch directory, not the current directory or a platform-specific font path.
+    let dir = TempDir.new().unwrap()
+    let path = dir.join("Latin Font.ttf")
+    assert(Font.open(path.as_str(), 24.0).is_err())
+    fs.write(path.as_str(), embed("data/latin.ttf")).unwrap()
+    let font = Font.open(path.as_str(), 24.0).unwrap()
+    // Loading owns the bytes; replacing the original cannot alter the live face.
+    fs.write(path.as_str(), "not a valid face".as_bytes()).unwrap()
+    assert(Font.open(path.as_str(), 24.0).is_err())
+    dir.close().unwrap()
+    let run = font.shape("fi")
+    assert(run.glyphs.len() == 1 && run.glyphs[0].id != 0)
+    assert(font.rasterize(run.glyphs[0].id).width > 0)
+}
+
+priv fn check_mask_budget() {
+    // A wide mask must not displace a narrow resident when the wide one cannot fit even alone.
+    let font = Font.from_bytes(embed("data/latin.ttf"), 24.0).unwrap()
+    let run = font.shape("iA")
+    let narrow = run.glyphs[0].id
+    let wide = run.glyphs[1].id
+    let cap = font.rasterize(narrow).coverage.len()
+    let large = font.rasterize(wide)
+    assert(cap > 0 && cap < large.coverage.len())
+    let mut cache = GlyphCache.with_limits(font, 4, cap)
+    assert(cache.get(narrow).coverage.len() == cap)
+    assert(cache.get(wide).coverage == large.coverage)
+    assert(cache.len() == 1 && cache.coverage_bytes() == cap)
+    assert(cache.get(narrow).coverage.len() == cap)
+}
+
+priv fn joining_form(font: &Font, text: str): u32 {
+    let run = font.shape(text)
+    let mut id: u32 = 0
+    for glyph in run.glyphs {
+        if glyph.advance > 0.0 {
+            assert(id == 0)
+            id = glyph.id
+        }
+    }
+    assert(id != 0 && run.width == font.measure(text))
+    assert(font.carets(text).width == run.width)
+    id
+}
+
+priv fn check_joiners(font: &Font) {
+    // At either edge a ZWJ changes the contextual form of SEEN, even though X9 omits it from visual order.
+    let isolated = joining_form(font, "س")
+    let initial = joining_form(font, "س\u{200d}")
+    let final_form = joining_form(font, "\u{200d}س")
+    let medial = joining_form(font, "\u{200d}س\u{200d}")
+    assert(isolated != initial && isolated != final_form && isolated != medial)
+    assert(initial != final_form && initial != medial && final_form != medial)
+    assert(joining_form(font, "\u{200c}س\u{200c}") == isolated)
+}
+
+priv fn check_native(latin: &Font) {
+    // The test face is intentionally tiny. These exercise cmap, hmtx, GPOS kerning and a GSUB ligature.
+    assert(latin.is_native())
+    assert(latin.has_glyph('é'))
+    assert(!latin.has_glyph('界'))
+    assert(latin.measure("AV") < latin.measure("A") + latin.measure("V"))
+    let run = latin.shape("AV fi é")
+    assert(run.glyphs.len() == 6)
+    assert(run.glyphs[3].cluster == 3 && run.glyphs[4].cluster == 5)
+    assert(run.width == latin.measure("AV fi é"))
+    assert(run.ascent + run.descent == latin.line_height())
+    assert(latin.shape("e\u{301}").glyphs[0].id == run.glyphs[5].id)
+    assert(latin.shape("").glyphs.is_empty())
+    let ligature = latin.carets("fi")
+    assert(ligature.width == latin.measure("fi"))
+    assert(ligature.x_at(1) == ligature.width / 2.0)
+    assert(ligature.hit_test(ligature.width * 0.55) == 1)
+    assert(ligature.selection(1, 2)[0].width == ligature.width / 2.0)
+    let a = latin.rasterize(run.glyphs[0].id)
+    let space = latin.rasterize(run.glyphs[2].id)
+    assert(space.coverage.is_empty())
+    assert(a.width > 0 && a.height > 0 && a.top > 0 && a.coverage.len() == a.width * a.height)
+    let mut gray = false
+    for px in a.coverage {
+        gray = gray || (px > 0 && px < 255)
+    }
+    assert(gray)
+    assert(latin.rasterize(0xFFFFFFFF).coverage.is_empty())
+
+    // RTL glyph order and lam-alef shaping. Clusters must be original UTF-8 bytes.
+    let arabic = Font.from_bytes(embed("data/arabic.ttf"), 24.0).unwrap()
+    check_joiners(&arabic)
+    let rtl = arabic.shape("سلام")
+    assert(rtl.glyphs.len() == 3)
+    assert(rtl.glyphs[0].cluster == 6 && rtl.glyphs[1].cluster == 2 && rtl.glyphs[2].cluster == 0)
+    assert(rtl.width > 0.0 && rtl.width == arabic.measure("سلام"))
+    assert(rtl.glyphs[2].x > rtl.glyphs[0].x)
+
+    // Pre-base vowel and conjunct shaping in Devanagari, including a zero-advance mark.
+    let deva = Font.from_bytes(embed("data/devanagari.ttf"), 24.0).unwrap()
+    let conjunct = deva.shape("क्षि")
+    assert(conjunct.glyphs.len() == 2)
+    assert(conjunct.glyphs[0].cluster == 0 && conjunct.glyphs[1].cluster == 0)
+    let phrase = deva.shape("नमस्ते")
+    assert(phrase.glyphs.len() == 5)
+    assert(phrase.glyphs[4].advance == 0.0)
+    assert(phrase.glyphs[4].id != 0 && phrase.glyphs[4].cluster == 12)
+
+    // A cubic outline in an OpenType CFF table, not a TrueType glyf table.
+    let cff = Font.from_bytes(embed("data/arch.otf"), 24.0).unwrap()
+    let arch = cff.shape("A")
+    assert(arch.glyphs.len() == 1 && arch.glyphs[0].id == 1)
+    assert(arch.width > 14.39 && arch.width < 14.42)
+    let mask = cff.rasterize(arch.glyphs[0].id)
+    assert(mask.width > 0 && mask.height > 0 && mask.coverage.len() == mask.width * mask.height)
+}
+
+priv fn check_combining_fallback() {
+    // The arch includes A but no marks. The second face includes both A and combining acute.
+    let mut font = Font.from_bytes(embed("data/arch.otf"), 24.0).unwrap()
+    let plain = font.shape("A")
+    let broken = font.shape("A\u{301}")
+    assert(broken.glyphs.len() == 2 && broken.glyphs[1].id == 0)
+    font.add_fallback(embed("data/latin.ttf")).unwrap()
+    let accented = font.shape("A\u{301}")
+    assert(accented.glyphs.len() == 2)
+    assert(accented.glyphs[0].id != plain.glyphs[0].id)
+    assert(accented.glyphs[0].cluster == 0 && accented.glyphs[1].cluster == 0)
+    assert(accented.glyphs[1].advance == 0.0)
+    assert(font.rasterize(accented.glyphs[1].id).width > 0)
+    assert(font.measure("A\u{301}") == accented.width)
+    assert(font.shape("A").glyphs[0].id == plain.glyphs[0].id)
+    assert(font.shape("A\u{fe0f}").glyphs[0].id == plain.glyphs[0].id)
+}
+
+priv fn check_family() {
+    let mut font = Font.from_bytes(embed("data/latin.ttf"), 24.0).unwrap()
+    assert(!font.has_glyph('س'))
+    assert(font.add_fallback("not a font".as_bytes()).is_err())
+    font.add_fallback(embed("data/arabic.ttf")).unwrap()
+    assert(font.has_glyph('س'))
+    check_joiners(&font)
+    let before = font.shape("سلام")
+    let mask_before = font.rasterize(before.glyphs[0].id)
+    assert(mask_before.width > 0)
+    font.add_fallback(embed("data/devanagari.ttf")).unwrap()
+    assert(font.has_glyph('क'))
+    let text = "AV سلام क्षि"
+    let line = font.shape(text)
+    assert(line.glyphs.len() == 9)
+    assert(line.width == font.measure(text))
+    assert(line.glyphs[3].cluster == 9 && line.glyphs[4].cluster == 5 && line.glyphs[5].cluster == 3)
+    assert(line.glyphs[7].cluster == 12 && line.glyphs[8].cluster == 12)
+    assert(line.glyphs[3].id == before.glyphs[0].id)
+    assert(font.rasterize(line.glyphs[3].id).coverage == mask_before.coverage)
+    assert(font.rasterize(line.glyphs[7].id).width > 0)
+    assert(line.ascent >= before.ascent && line.descent >= before.descent)
+    let all = font.fit_line(text, line.width)
+    assert(all.end == text.len() && all.width == line.width)
+    assert(all.ascent == line.ascent && all.descent == line.descent)
+    let mixed = "AV سلام क्षि AV سلام क्षि AV سلام क्षि AV سلام क्षि"
+    for tick in 0..80 {
+        let width = tick as f64 * 4.0
+        let fit = font.fit_line(mixed, width)
+        let prefix = font.shape(mixed[0..fit.end])
+        assert(fit.width == prefix.width)
+        assert(fit.ascent == prefix.ascent && fit.descent == prefix.descent)
+        assert(fit.width <= width || fit.end == 1)
+    }
+    let carets = font.carets(text)
+    assert(carets.width == line.width)
+    assert(carets.x_at(3) > carets.x_before(3))
+    assert(carets.selection(0, 5).len() == 2)
+    assert(carets.selection(0, text.len()).len() == 1)
+    let adjacent = font.shape("fiक्षि")
+    assert(adjacent.glyphs.len() == 3)
+    assert(adjacent.glyphs[0].cluster == 0 && adjacent.glyphs[1].cluster == 2)
+    for _ in 0..13 {
+        font.add_fallback(embed("data/latin.ttf")).unwrap()
+    }
+    assert(font.add_fallback(embed("data/latin.ttf")).is_err())
+    assert(font.shape(text).width == line.width)
+}
+
+fn main() {
+    let mono = Font.fallback(24.0)
+    assert(mono.measure("👩‍💻") == 30.0)
+    assert(mono.shape("e\u{301}").glyphs.len() == 1)
+    assert(Font.system(16.0).measure("Hello") > 0.0)
+    assert(Font.from_bytes(embed("data/latin.ttf"), 0.0).is_err())
+    assert(Font.from_bytes("this is not a valid sfnt".as_bytes(), 24.0).is_err())
+    match Font.from_bytes(embed("data/latin.ttf"), 24.0) {
+        Result.Ok(latin) => {
+            check_file()
+            check_mask_budget()
+            check_native(&latin)
+            check_family()
+            check_combining_fallback()
+        }
+        Result.Err(FontError.BackendUnavailable) => {
+            if let Option.Some(value) = env.get("CARROT_FONTS_REQUIRE_NATIVE") {
+                assert(value.as_str() != "1", "HarfBuzz and FreeType are required for native fixture coverage")
+            }
+        }
+        Result.Err(err) => panic("cannot open the Latin fixture: {err}"),
+    }
+    println("fonts: ok")
+}

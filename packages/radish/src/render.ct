@@ -1,0 +1,516 @@
+//! Tree-to-display-list bridge. Device-independent layout and semantic state belong to the retained
+//! tree; pixel buffers, shaped glyphs, immutable layer textures and device resources belong here.
+
+priv use std.mem
+priv use std.time.Instant
+
+priv use gpu.{Device, GpuError, Texture}
+priv use graphics.{ColorType, Image}
+
+priv use inspect_dev.Inspector
+priv use render_controls.{check_mark, paint_control}
+priv use render_cpu.{RendererStats, Software, damage}
+priv use render_effects.ShadowCache
+priv use render_gpu.GpuPainter
+priv use render_list.DisplayList
+priv use render_style.Theme
+priv use render_text.TextAtlas
+priv use retained.{Node, Tree}
+priv use tree.{Kind, Rect}
+priv use widget_paint.{paint_details, paint_overlay}
+
+// A memoized callback owns its drawing inputs until its retained token changes. Bounds,
+// clip, DPI, interaction and mutable decorations can change independently of that token.
+priv struct CanvasState : Copy, Clone, Eq {
+    bounds: (f64, f64, f64, f64),
+    clip: (f64, f64, f64, f64),
+    scale: f64,
+    interaction: (bool, bool, bool),
+    fill: Option<u32>,
+    radius: Option<f64>,
+    border_width: f64,
+    border_color: u32,
+}
+
+priv fn canvas_state<M>(node: &Node<M>, scale: f64): CanvasState {
+    let b = node.bounds
+    let c = node.clip
+    let el = &node.element
+    CanvasState {
+        bounds: (b.x, b.y, b.width, b.height),
+        clip: (c.x, c.y, c.width, c.height),
+        scale,
+        interaction: (node.hovered, node.pressed, node.focused),
+        fill: el.style.fill,
+        radius: el.style.radius,
+        border_width: el.border_width,
+        border_color: el.border_color,
+    }
+}
+
+priv struct Layer {
+    source: DisplayList,
+    image: Shared<Image>,
+    canvas: Option<(Shared<u8>, CanvasState)>,
+}
+
+/// A renderer is kept across frames and can be shared by all widgets in one window.
+/// A new renderer uses the light theme, embedded fonts and no external images.
+///
+/// ```
+/// # use radish
+/// # use radish.Tree
+/// let mut tree = Tree<i32>.new(80.0, 32.0)
+/// tree.rebuild(radish.button("Go").on_press(1))
+/// let mut renderer = radish.Renderer.new()
+/// let pixels = renderer.draw(&tree, 80, 32, 1.0)
+/// assert_eq(pixels.len(), 80 * 32 * 4)
+/// ```
+struct Renderer {
+    theme: Theme,
+    stats: RendererStats,
+    /// None by default. Set to Some(Inspector.new()) to inspect a headless view or
+    /// call Runner.enable_inspector() to include desktop keyboard and pointer control.
+    inspector: Option<Inspector>,
+    priv inspected_damage: List<Rect>,
+    cache_hits: usize,
+    /// Limit for RGBA pixels retained by memoized subtrees. Set zero to draw directly.
+    layer_budget_bytes: usize,
+    /// Bytes of cached layer pixels in the latest frame, excluding display lists and glyph atlases.
+    layer_cache_bytes: usize,
+    priv atlas: TextAtlas,
+    priv shadows: ShadowCache,
+    priv images: Map<String, Shared<Image>>,
+    priv layers: Map<usize, Layer>,
+    priv check: Shared<Image>,
+    priv software: Software,
+    priv gpu: GpuPainter,
+    priv scratch: DisplayList,
+}
+
+Renderer {
+    /// Create a renderer without opening a native window, display server, or GPU.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut renderer = radish.Renderer.new()
+    /// renderer.theme = radish.Theme.dark()
+    /// ```
+    fn new(): Renderer {
+        let software = Software.new()
+        Renderer {
+            theme: Theme.light(),
+            stats: software.stats,
+            inspector: Option.None,
+            inspected_damage: List<Rect>.new(),
+            cache_hits: 0,
+            layer_budget_bytes: 33554432,
+            layer_cache_bytes: 0,
+            atlas: TextAtlas.new(),
+            shadows: ShadowCache.new(),
+            images: Map<String, Shared<Image>>.new(),
+            layers: Map<usize, Layer>.new(),
+            check: check_mark(),
+            software,
+            gpu: GpuPainter.new(),
+            scratch: DisplayList.new(0, 0, 0),
+        }
+    }
+
+    /// Allow native color glyphs up to this resident tile budget. A zero
+    /// budget restores grayscale-only rendering. Request a new frame after
+    /// changing the budget on a running window.
+    ///
+    /// ```
+    /// # use radish.Renderer
+    /// let mut renderer = Renderer.new()
+    /// renderer.set_color_budget(1048576)
+    /// assert_eq(renderer.color_bytes(), 0)
+    /// ```
+    fn set_color_budget(&mut self, bytes: usize) {
+        if self.atlas.set_color_budget(bytes) {
+            self.layers.clear()
+            self.layer_cache_bytes = 0
+        }
+    }
+
+    /// Number of RGBA glyph bytes retained by this renderer’s atlas.
+    ///
+    /// ```
+    /// # use radish.Renderer
+    /// assert_eq(Renderer.new().color_bytes(), 0)
+    /// ```
+    fn color_bytes(&self): usize {
+        self.atlas.color_bytes()
+    }
+
+    /// Register or replace a named image. A widget key has priority over the image resource name.
+    ///
+    /// ```
+    /// # use radish
+    /// # use graphics
+    /// let mut renderer = radish.Renderer.new()
+    /// renderer.register_image("logo", graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap())
+    /// let view = radish.image<i32>("logo", 24.0, 24.0).named("Logo")
+    /// ```
+    fn register_image(&mut self, name: str, image: Image) {
+        // Convert once at registration. Repeated conversion would change identity and force uploads.
+        let rgba = if image.color_type() == ColorType.Rgba8 { image } else { image.to_rgba8() }
+        self.images.insert(name.to_string(), Shared.new(rgba))
+    }
+
+    /// Remove a named image. In-flight frames keep their own handles until repaint.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut renderer = radish.Renderer.new()
+    /// renderer.remove_image("logo")
+    /// ```
+    fn remove_image(&mut self, name: str) {
+        let _ = self.images.remove(&name.to_string())
+    }
+
+    // Paint the outer halo within the parent's clip, outside the content's own clip/cache.
+    priv fn elevation<M>(&mut self, frame: &mut DisplayList, tree: &Tree<M>, i: usize) {
+        let node = &tree.nodes[i]
+        let kind = node.element.kind
+        let lift = self.theme.elevation
+        if lift <= 0.0 || (kind != Kind.Dialog && kind != Kind.Tooltip) {
+            return
+        }
+        let clip = if node.element.popover.is_some() {
+            Rect.new(0.0, 0.0, tree.width, tree.height)
+        } else {
+            tree.nodes[node.parent].clip
+        }
+        let r = node.bounds
+        frame.save()
+        frame.clip(clip.x, clip.y, clip.width, clip.height)
+        let radius = node.element.style.radius orelse self.theme.radius
+        self.shadows.draw(frame, r.x, r.y + lift, r.width, r.height, radius, 2.0 * lift, self.theme.shadow)
+        frame.restore()
+    }
+
+    priv fn paint_node<M>(&mut self, frame: &mut DisplayList, node: &Node<M>) {
+        let clip = node.clip
+        if clip.width <= 0.0 || clip.height <= 0.0 || !frame.visible(clip.x, clip.y, clip.width, clip.height) {
+            return
+        }
+        frame.save()
+        frame.clip(clip.x, clip.y, clip.width, clip.height)
+        paint_control(frame, &mut self.atlas, &self.theme, node, &self.check)
+        let el = &node.element
+        let r = node.bounds
+        if el.kind == Kind.Image || el.kind == Kind.Canvas || el.kind == Kind.Custom {
+            if let Option.Some(draw) = el.paint_handler {
+                // A separate local list prevents user save/restore or reset calls from escaping
+                // the element's clip. Record paths at device scale; replay quads without readback.
+                let dpi = frame.device_scale()
+                let w = (r.width * dpi).ceil().clamp(0.0, 16384.0) as i32
+                let h = (r.height * dpi).ceil().clamp(0.0, 16384.0) as i32
+                let mut local = DisplayList.new(w, h, 0)
+                if local.valid_size() {
+                    local.scale(dpi)
+                    draw(&mut local, Rect.new(0.0, 0.0, r.width, r.height), node.hovered, node.pressed, node.focused)
+                    frame.replay(&local, r.x, r.y, 1.0 / dpi)
+                }
+            } else if let Option.Some(drawing) = el.drawing.clone() {
+                frame.replay(drawing.get(), r.x, r.y)
+            } else {
+                let key = if !el.key_name.is_empty() && self.images.contains_key(&el.key_name) {
+                    &el.key_name
+                } else {
+                    &el.label
+                }
+                if let Option.Some(image) = self.images.get(key) {
+                    let pixels = image.get()
+                    let dest = el.fit_mode.rect(r, pixels.width() as f64, pixels.height() as f64)
+                    frame.image((*image).clone(), dest.x, dest.y, dest.width, dest.height)
+                }
+            }
+        }
+        paint_details(frame, &mut self.atlas, &self.theme, node)
+        frame.restore()
+    }
+
+    // Replay a memoized span into local coordinates. Comparing commands rather than just the model
+    // revision also invalidates a layer when hover, focus, clipping, DPI, theme or resources change.
+    priv fn layer<M>(
+        &mut self,
+        tree: &Tree<M>,
+        index: usize,
+        scale: f64,
+        left: f64,
+        top: f64,
+        width: i32,
+        height: i32,
+        previous: &mut Map<usize, Layer>,
+    ): Shared<Image> {
+        let root = &tree.nodes[index]
+        let mut canvas: Option<(Shared<u8>, CanvasState)> = Option.None
+        if root.end == index + 1 && (root.element.kind == Kind.Canvas || root.element.kind == Kind.Custom) {
+            if let Option.Some(token) = root.element.paint_token.clone() {
+                let key = canvas_state(root, scale)
+                if let Option.Some(old) = previous.remove(&root.id) {
+                    if let Option.Some((identity, state)) = old.canvas.clone() {
+                        if Shared<u8>.ptr_eq(&identity, &token) && key == state {
+                            let cached = old.image.clone()
+                            self.layers.insert(root.id, old)
+                            self.cache_hits += 1
+                            return cached
+                        }
+                    }
+                }
+                canvas = Option.Some((token, key))
+            }
+        }
+        let mut local = DisplayList.new(width, height, 0)
+        local.translate(-left, -top)
+        local.scale(scale)
+        let mut i = index
+        while i < root.end {
+            if i != index && tree.nodes[i].element.popover.is_some() {
+                i = tree.nodes[i].end
+                continue
+            }
+            if i != index {
+                self.elevation(&mut local, tree, i)
+            }
+            self.paint_node(&mut local, &tree.nodes[i])
+            i += 1
+        }
+        self.atlas.finish(&mut local)
+        if let Option.Some(old) = previous.remove(&root.id) {
+            if damage(&old.source, &local).empty() {
+                let cached = old.image.clone()
+                self.layers.insert(root.id, old)
+                self.cache_hits += 1
+                return cached
+            }
+        }
+        let mut raster = Software.new()
+        raster.paint(local)
+        let (source, pixels) = raster.into_layer().unwrap()
+        // The token replaces a callback's command comparison. Drop the intermediate path
+        // masks, glyph pages and source images rather than retaining them behind the pixels.
+        let saved = if canvas.is_some() { DisplayList.new(0, 0, 0) } else { source }
+        self.layers.insert(root.id, Layer { source: saved, image: pixels.clone(), canvas })
+        pixels
+    }
+
+    // Apply the same clip, elevation and memo-layer rules to the base scene and each portal.
+    // Portal descendants get their own pass instead of being flattened into a parent's pixels.
+    priv fn paint_span<M>(
+        &mut self,
+        frame: &mut DisplayList,
+        tree: &Tree<M>,
+        start: usize,
+        end: usize,
+        previous: &mut Map<usize, Layer>,
+    ) {
+        let dpi = frame.device_scale()
+        // All spans share a single retained-pixel budget, including memoized panel content.
+        let mut remaining = (self.layer_budget_bytes.saturating_sub(self.layer_cache_bytes) / 4) as f64
+        let mut i = start
+        while i < end {
+            let node = &tree.nodes[i]
+            let c = node.clip
+            if (i != start && node.element.popover.is_some())
+                || c.width <= 0.0
+                || c.height <= 0.0
+                || !frame.visible(c.x, c.y, c.width, c.height) {
+                i = node.end
+                continue
+            }
+            self.elevation(frame, tree, i)
+            if node.element.revision.is_some() {
+                let left = (c.x * dpi).floor()
+                let top = (c.y * dpi).floor()
+                let w = ((c.x + c.width) * dpi).ceil() - left
+                let h = ((c.y + c.height) * dpi).ceil() - top
+                if w > 0.0 && h > 0.0 && w <= 16384.0 && h <= 16384.0 && w * h <= remaining {
+                    self.atlas.finish(frame)
+                    let image = self.layer(tree, i, dpi, left, top, w as i32, h as i32, previous)
+                    frame.image(image, left / dpi, top / dpi, w / dpi, h / dpi)
+                    remaining -= w * h
+                    self.layer_cache_bytes += (w as usize) * (h as usize) * 4
+                    i = node.end
+                    continue
+                }
+            }
+            self.paint_node(frame, node)
+            i += 1
+        }
+    }
+
+    /// Record a complete frame from the last committed layout in logical coordinates.
+    /// The dimensions are physical pixels; a non-positive scale selects 1×.
+    ///
+    /// ```
+    /// # use radish
+    /// # use radish.Tree
+    /// let mut scene = Tree<i32>.new(100.0, 40.0)
+    /// scene.rebuild(radish.text<i32>("Hi"))
+    /// let mut renderer = radish.Renderer.new()
+    /// let frame = renderer.record(&scene, 200, 80, 2.0)
+    /// assert_eq(frame.len(), 2)
+    /// ```
+    fn record<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64): DisplayList {
+        let mut frame = mem.replace(&mut self.scratch, DisplayList.new(0, 0, 0))
+        frame.reset(width, height, self.theme.background)
+        self.cache_hits = 0
+        self.layer_cache_bytes = 0
+        if !frame.valid_size() {
+            self.layers.clear()
+            return frame
+        }
+        self.atlas.use_system_fonts(tree.system_fonts)
+        frame.scale(scale)
+        let mut previous = mem.replace(&mut self.layers, Map<usize, Layer>.new())
+        self.paint_span(&mut frame, tree, 0, tree.nodes.len(), &mut previous)
+        if !tree.popovers.is_empty() {
+            let floor = tree.panel_floor()
+            for root in tree.popovers {
+                let item = &tree.nodes[root]
+                if item.end > floor && !item.popover_hidden() {
+                    self.paint_span(&mut frame, tree, root, item.end, &mut previous)
+                }
+            }
+        }
+        paint_overlay(&mut frame, &mut self.atlas, &self.theme, tree)
+        if let Option.Some(tools) = self.inspector {
+            if tools.visible {
+                tools.paint(
+                    &mut frame,
+                    &mut self.atlas,
+                    &self.theme,
+                    tree,
+                    self.stats,
+                    self.inspected_damage.as_slice(),
+                )
+            }
+        }
+        self.atlas.finish(&mut frame)
+        frame
+    }
+
+    /// Logical redraw rectangles from the most recent paint while the inspector was visible.
+    /// This slice is empty outside inspection and after a frame with no damage.
+    fn inspector_regions(&self): [Rect] {
+        if self.inspector.is_some_and(|tools| tools.visible) {
+            return self.inspected_damage.as_slice()
+        }
+        self.inspected_damage[0..0]
+    }
+
+    /// Paint a native GPU target without readback. The target must belong to `device` and
+    /// remain unchanged between frames. Call `release_gpu` before drawing externally into it.
+    ///
+    /// ```
+    /// # use radish
+    /// # use gpu.Device
+    /// # use radish.Tree
+    /// fn paint(device: &mut Device): Result<()> {
+    ///     let mut renderer = radish.Renderer.new()
+    ///     let target = device.render_target(80, 40)?
+    ///     renderer.draw_gpu(&Tree<i32>.new(80.0, 40.0), 80, 40, 1.0, device, &target)?
+    ///     Result.Ok(())
+    /// }
+    /// ```
+    fn draw_gpu<M>(
+        &mut self,
+        tree: &Tree<M>,
+        width: i32,
+        height: i32,
+        scale: f64,
+        device: &mut Device,
+        target: &Texture,
+    ): Result<(), GpuError> {
+        let start = Instant.now()
+        let frame = self.record(tree, width, height, scale)
+        if self.inspector.is_some_and(|tools| tools.visible) {
+            self.scratch = self.gpu.exchange_regions(frame, device, target, Option.Some(&mut self.inspected_damage))?
+        } else {
+            self.scratch = self.gpu.exchange(frame, device, target)?
+            if !self.inspected_damage.is_empty() {
+                self.inspected_damage.clear()
+            }
+        }
+        self.scratch.reset(0, 0, 0)
+        self.stats = self.gpu.stats
+        self.stats.elapsed = start.elapsed()
+        Result.Ok(())
+    }
+
+    /// Release cached device images and force a full repaint on the next GPU frame.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut renderer = radish.Renderer.new()
+    /// renderer.release_gpu()
+    /// ```
+    fn release_gpu(&mut self) {
+        self.gpu.invalidate()
+    }
+
+    /// Repaint the software surface in place. Use `bytes` for direct native presentation.
+    ///
+    /// ```
+    /// # use radish
+    /// # use radish.Tree
+    /// let mut renderer = radish.Renderer.new()
+    /// renderer.paint(&Tree<i32>.new(8.0, 4.0), 8, 4, 1.0)
+    /// assert_eq(renderer.bytes().len(), 128)
+    /// ```
+    fn paint<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64) {
+        let start = Instant.now()
+        let frame = self.record(tree, width, height, scale)
+        if self.inspector.is_some_and(|tools| tools.visible) {
+            self.scratch = self.software.exchange_regions(frame, Option.Some(&mut self.inspected_damage))
+        } else {
+            self.scratch = self.software.exchange(frame)
+            if !self.inspected_damage.is_empty() {
+                self.inspected_damage.clear()
+            }
+        }
+        self.scratch.reset(0, 0, 0)
+        self.stats = self.software.stats
+        self.stats.elapsed = start.elapsed()
+    }
+
+    /// Borrow the most recent software frame as tightly packed, top-left RGBA8 rows.
+    ///
+    /// ```
+    /// # use radish
+    /// let renderer = radish.Renderer.new()
+    /// assert_eq(renderer.bytes().len(), 0)
+    /// ```
+    fn bytes(&self): [u8] {
+        self.software.bytes()
+    }
+
+    /// Capture the last software frame as a graphics image for pixel comparisons.
+    ///
+    /// ```
+    /// # use radish
+    /// let renderer = radish.Renderer.new()
+    /// assert(renderer.image().is_none())
+    /// ```
+    fn image(&self): Option<Image> {
+        self.software.image()
+    }
+
+    /// Produce an independent copy of the straight-alpha RGBA8 frame; invalid sizes return an empty list.
+    ///
+    /// ```
+    /// # use radish
+    /// # use radish.Tree
+    /// let mut renderer = radish.Renderer.new()
+    /// let rgba = renderer.draw(&Tree<i32>.new(10.0, 8.0), 20, 16, 2.0)
+    /// assert_eq(rgba.len(), 1280)
+    /// ```
+    fn draw<M>(&mut self, tree: &Tree<M>, width: i32, height: i32, scale: f64): List<u8> {
+        self.paint(tree, width, height, scale)
+        self.bytes().to_list()
+    }
+}

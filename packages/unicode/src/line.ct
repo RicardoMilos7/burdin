@@ -1,0 +1,342 @@
+//! Default line breaking (UAX #14), including the numerical-expression rule used by LineBreakTest.
+
+priv use data.prop
+
+priv const XX: u8 = 0
+priv const AL: u8 = 1
+priv const BK: u8 = 2
+priv const CR: u8 = 3
+priv const LF: u8 = 4
+priv const CM: u8 = 5
+priv const NL: u8 = 6
+priv const WJ: u8 = 7
+priv const ZW: u8 = 8
+priv const GL: u8 = 9
+priv const SP: u8 = 10
+priv const ZWJ: u8 = 11
+priv const B2: u8 = 12
+priv const BA: u8 = 13
+priv const BB: u8 = 14
+priv const HY: u8 = 15
+priv const CB: u8 = 16
+priv const CL: u8 = 17
+priv const CP: u8 = 18
+priv const EX: u8 = 19
+priv const IN: u8 = 20
+priv const NS: u8 = 21
+priv const OP: u8 = 22
+priv const QU: u8 = 23
+priv const IS: u8 = 24
+priv const NU: u8 = 25
+priv const PO: u8 = 26
+priv const PR: u8 = 27
+priv const SY: u8 = 28
+priv const AI: u8 = 29
+priv const AK: u8 = 30
+priv const AP: u8 = 31
+priv const AS: u8 = 32
+priv const CJ: u8 = 33
+priv const EB: u8 = 34
+priv const EM: u8 = 35
+priv const H2: u8 = 36
+priv const H3: u8 = 37
+priv const HL: u8 = 38
+priv const ID: u8 = 39
+priv const JL: u8 = 40
+priv const JV: u8 = 41
+priv const JT: u8 = 42
+priv const RI: u8 = 43
+priv const SA: u8 = 44
+priv const SG: u8 = 45
+priv const VF: u8 = 46
+priv const VI: u8 = 47
+priv const END: u8 = 255
+
+priv struct Unit : Copy {
+    kind: u8,
+    ch: char,
+    flags: u8,
+}
+
+priv fn resolve(ch: char): Unit {
+    let kind = prop(ch, 4)
+    let flags = prop(ch, 7)
+    let resolved = if kind == XX || kind == SG || kind == AI {
+        AL
+    } else if kind == SA {
+        if (flags & 8) != 0 {
+            CM
+        } else {
+            AL
+        }
+    } else if kind == CJ {
+        NS
+    } else {
+        kind
+    }
+    Unit { kind: resolved, ch: ch, flags: flags }
+}
+
+priv fn hard(kind: u8): bool {
+    kind == BK || kind == NL || kind == CR || kind == LF
+}
+
+priv fn letter(kind: u8): bool {
+    kind == AL || kind == HL
+}
+
+priv fn ideograph(kind: u8): bool {
+    kind == ID || kind == EB || kind == EM
+}
+
+priv fn affix(kind: u8): bool {
+    kind == PR || kind == PO
+}
+
+priv fn close(kind: u8): bool {
+    kind == CL || kind == CP
+}
+
+priv fn hangul(kind: u8): bool {
+    kind == JL || kind == JV || kind == JT || kind == H2 || kind == H3
+}
+
+priv fn aksara(unit: Unit): bool {
+    unit.kind == AK || unit.kind == AS || unit.ch as u32 == 0x25CC
+}
+
+// Called only after characters that can take combining marks under LB9.
+priv fn next_kind(rest: str): u8 {
+    for ch in rest.chars() {
+        let kind = resolve(ch).kind
+        if kind != CM && kind != ZWJ {
+            return kind
+        }
+    }
+    END
+}
+
+priv fn opening_context(kind: u8): bool {
+    kind == END || hard(kind) || kind == OP || kind == QU || kind == GL || kind == SP || kind == ZW
+}
+
+priv fn closing_context(kind: u8): bool {
+    kind == END
+        || hard(kind)
+        || kind == SP
+        || kind == GL
+        || kind == WJ
+        || close(kind)
+        || kind == QU
+        || kind == EX
+        || kind == IS
+        || kind == SY
+        || kind == ZW
+}
+
+// History is bounded. Tracking numeric suffixes, the last non-space and RI parity
+// avoids scanning arbitrary prefixes again on long lines.
+priv struct History {
+    left: Unit,
+    prior: Unit,
+    nonspace: Unit,
+    before_nonspace: u8,
+    joiner: bool,
+    number: bool,
+    closed_number: bool,
+    odd_ri: bool,
+}
+
+History {
+    priv fn advance(&mut self, unit: Unit, joiner: bool) {
+        let kind = unit.kind
+        if kind != SP {
+            self.nonspace = unit
+            self.before_nonspace = self.left.kind
+        }
+        self.joiner = joiner
+        self.closed_number = self.number && close(kind)
+        self.number = kind == NU || (self.number && (kind == IS || kind == SY))
+        self.odd_ri = kind == RI && !self.odd_ri
+        self.prior = self.left
+        self.left = unit
+    }
+
+    priv fn split(&self, right: Unit, rest: str): bool {
+        let a = self.left.kind
+        let b = right.kind
+        let base = self.nonspace.kind
+        // LB4–LB8a: mandatory breaks, explicit opportunities and ZWJ.
+        if a == CR && b == LF {
+            return false
+        }
+        if hard(a) {
+            return true
+        }
+        if hard(b) || b == SP || b == ZW {
+            return false
+        }
+        if base == ZW {
+            return true
+        }
+        if self.joiner {
+            return false
+        }
+        // LB11–LB17: non-breaking characters, punctuation, quotation and spacing.
+        if a == WJ || b == WJ || a == GL || (b == GL && a != SP && a != BA && a != HY) {
+            return false
+        }
+        if b == EX || (a != NU && (close(b) || b == IS || b == SY)) || base == OP {
+            return false
+        }
+        if base == QU && (self.nonspace.flags & 16) != 0 && opening_context(self.before_nonspace) {
+            return false
+        }
+        if b == QU && (right.flags & 32) != 0 && closing_context(next_kind(rest)) {
+            return false
+        }
+        if (close(base) && b == NS) || (base == B2 && b == B2) {
+            return false
+        }
+        if a == SP {
+            return true
+        }
+        if a == QU || b == QU {
+            return false
+        }
+        if a == CB || b == CB {
+            return true
+        }
+        // LB21–LB24: hyphens, Hebrew, inseparables, numbers and currency.
+        if b == BA || b == HY || b == NS || a == BB || b == IN {
+            return false
+        }
+        if (self.prior.kind == HL && (a == HY || a == BA)) || (a == SY && b == HL) {
+            return false
+        }
+        if (letter(a) && b == NU) || (a == NU && letter(b)) {
+            return false
+        }
+        if (a == PR && ideograph(b)) || (ideograph(a) && b == PO) {
+            return false
+        }
+        if (affix(a) && letter(b)) || (letter(a) && affix(b)) {
+            return false
+        }
+        // LB25: the recommended numeric expression tailoring used by the UCD test vectors.
+        if affix(a) && (b == NU || ((b == OP || b == HY) && next_kind(rest) == NU)) {
+            return false
+        }
+        if (a == OP || a == HY) && b == NU {
+            return false
+        }
+        if self.number && (b == NU || b == SY || b == IS || close(b)) {
+            return false
+        }
+        if (self.number || self.closed_number) && affix(b) {
+            return false
+        }
+        // LB26–LB28: Hangul syllables, alphabetics and Brahmic orthographic syllables.
+        if a == JL && (b == JL || b == JV || b == H2 || b == H3) {
+            return false
+        }
+        if (a == JV || a == H2) && (b == JV || b == JT) {
+            return false
+        }
+        if (a == JT || a == H3) && b == JT {
+            return false
+        }
+        if (hangul(a) && b == PO) || (a == PR && hangul(b)) || (letter(a) && letter(b)) {
+            return false
+        }
+        if (a == AP && aksara(right)) || (aksara(self.left) && (b == VF || b == VI)) {
+            return false
+        }
+        if aksara(self.prior) && a == VI && (b == AK || right.ch as u32 == 0x25CC) {
+            return false
+        }
+        if aksara(self.left) && aksara(right) && next_kind(rest) == VF {
+            return false
+        }
+        // LB29–LB31: suffixes, narrow parentheses, flags and emoji modifiers.
+        if a == IS && letter(b) {
+            return false
+        }
+        if (letter(a) || a == NU) && b == OP && (right.flags & 2) == 0 {
+            return false
+        }
+        if a == CP && (self.left.flags & 2) == 0 && (letter(b) || b == NU) {
+            return false
+        }
+        if self.odd_ri && b == RI {
+            return false
+        }
+        if b == EM && (a == EB || ((self.left.flags & 64) != 0 && (prop(self.left.ch, 1) & 4) != 0)) {
+            return false
+        }
+        true
+    }
+}
+
+/// Legal line-wrap positions in bytes (UAX #14), plus zero as a cursor sentinel. Both mandatory and optional
+/// breaks are included. Wrap a line by selecting a fitting opportunity up to the first mandatory break.
+///
+/// ```
+/// use unicode
+/// let stops = unicode.line_breaks("one two")
+/// assert_eq(stops[1], 4)
+/// assert_eq(stops[2], 7)
+/// ```
+fn line_breaks(text: str): List<usize> {
+    let none = Unit { kind: END, ch: ' ', flags: 0 }
+    let mut state = History {
+        left: none,
+        prior: none,
+        nonspace: none,
+        before_nonspace: END,
+        joiner: false,
+        number: false,
+        closed_number: false,
+        odd_ri: false,
+    }
+    let mut breaks = List<usize>.new()
+    for (at, ch) in text.char_indices() {
+        let mut unit = resolve(ch)
+        let joiner = unit.kind == ZWJ
+        // LB9–LB10: retain the base of a combining sequence, but keep the raw joiner for LB8a.
+        if unit.kind == CM || joiner {
+            let left = state.left.kind
+            if left != END && !hard(left) && left != SP && left != ZW {
+                state.joiner = joiner
+                continue
+            }
+            unit.kind = AL
+        }
+        if at == 0 || state.split(unit, text[at + ch.len_utf8()..text.len()]) {
+            breaks.push(at)
+        }
+        state.advance(unit, joiner)
+    }
+    breaks.push(text.len())
+    breaks
+}
+
+/// Whether a byte position ends the string or follows a mandatory line terminator. CRLF is indivisible.
+/// A non-boundary inside a UTF-8 scalar or beyond the string returns false.
+///
+/// ```
+/// use unicode
+/// assert(!unicode.is_mandatory_break("a\r\nb", 2))
+/// assert(unicode.is_mandatory_break("a\r\nb", 3))
+/// ```
+fn is_mandatory_break(text: str, offset: usize): bool {
+    if offset == text.len() {
+        return true
+    }
+    if offset == 0 || !text.is_char_boundary(offset) {
+        return false
+    }
+    let mut before = text[0..offset].chars()
+    let kind = prop(before.next_back().unwrap(), 4)
+    hard(kind) && !(kind == CR && text.as_bytes()[offset] == 10)
+}

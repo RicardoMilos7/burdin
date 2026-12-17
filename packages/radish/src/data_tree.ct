@@ -1,0 +1,412 @@
+//! A flat arena backs the hierarchy. Expanding a branch requests children once, not every time view runs.
+priv use std.sync.Shared
+
+priv use data_list.VirtualList
+priv use events.{Input, Key}
+priv use render_style.Style
+priv use tree.{Element, Kind, Semantic, text}
+
+/// A globally unique key, a readable label and whether the node can request children.
+struct TreeEntry {
+    key: String,
+    label: String,
+    branch: bool,
+}
+
+TreeEntry {
+    /// Create a terminal item or a lazily loaded branch.
+    fn new(key: str, label: str, branch: bool = false): TreeEntry {
+        TreeEntry { key: key.to_string(), label: label.to_string(), branch }
+    }
+}
+
+/// A tree action. The return value of `TreeView.update` tells the application which branch to load.
+enum TreeEvent : Clone, Debug {
+    Select(String),
+    Toggle(String),
+    Navigate(Key),
+    // A nonselected label can be focused by Tab or an accessibility action.
+    // Carry the selection observed by the mounted view so a second key in
+    // the same frame continues from the first key's result.
+    NavigateFrom(String, Option<usize>, Key),
+    Scroll(f64),
+}
+
+priv struct Item {
+    data: TreeEntry,
+    depth: usize,
+    parent: Option<usize>,
+    children: List<usize>,
+    expanded: bool,
+    loaded: bool,
+    pending: bool,
+    position: Option<usize>,
+}
+
+/// Virtual tree with on-demand children and persistent selection by key. No data fetch happens during rendering.
+///
+/// ```
+/// # use radish.{TreeEntry, TreeEvent, TreeView}
+/// let mut folders = TreeView.new(200.0)
+/// assert(folders.push(TreeEntry.new("docs", "Documents", true)))
+/// let request = folders.update(TreeEvent.Toggle("docs".to_string()))
+/// assert_eq(request.unwrap().as_str(), "docs")
+/// ```
+struct TreeView {
+    /// Horizontal indentation per hierarchy level.
+    indent: f64,
+    /// Style applied to the selected label.
+    selection_style: Style,
+    priv items: List<Item>,
+    priv keys: Map<String, usize>,
+    priv roots: List<usize>,
+    priv visible: List<usize>,
+    priv viewport: VirtualList,
+    priv selected: Option<usize>,
+}
+
+TreeView {
+    /// Create a tree whose visible rows are virtualized.
+    fn new(viewport_height: f64, row_height: f64 = 26.0): TreeView {
+        TreeView {
+            indent: 18.0,
+            selection_style: Style.new().background(0x2858cfff).foreground(0xffffffff),
+            items: List<Item>.new(),
+            keys: Map<String, usize>.new(),
+            roots: List<usize>.new(),
+            visible: List<usize>.new(),
+            viewport: VirtualList.fixed(0, row_height, viewport_height),
+            selected: Option.None,
+        }
+    }
+
+    /// Insert a root in constant amortized time. Keys are unique across the entire tree.
+    fn push(&mut self, entry: TreeEntry): bool {
+        if entry.key.is_empty() || self.keys.contains_key(&entry.key) {
+            return false
+        }
+        let index = self.add(entry, Option.None, 0)
+        self.roots.push(index)
+        let position = self.visible.len()
+        self.items[index].position = Option.Some(position)
+        self.visible.push(index)
+        self.viewport.set_count(position + 1)
+        true
+    }
+
+    priv fn add(&mut self, entry: TreeEntry, parent: Option<usize>, depth: usize): usize {
+        let index = self.items.len()
+        self.keys.insert(entry.key.clone(), index)
+        self.items.push(Item {
+            data: entry,
+            parent,
+            depth,
+            children: List<usize>.new(),
+            expanded: false,
+            loaded: false,
+            pending: false,
+            position: Option.None,
+        })
+        index
+    }
+
+    priv fn lookup(&self, key: &String): Option<usize> {
+        if let Option.Some(id) = self.keys.get(key) {
+            return Option.Some(*id)
+        }
+        Option.None
+    }
+
+    /// Supply the children of an outstanding request atomically. Duplicate keys, stale responses and unknown
+    /// parents are rejected. A response to a collapsed branch is cached, never forcibly reopened.
+    fn supply(&mut self, key: str, children: List<TreeEntry>): bool {
+        let parent = self.lookup(&key.to_string()) orelse return false
+        if !self.items[parent].pending {
+            return false
+        }
+        let mut seen = Map<String, bool>.new()
+        for child in children {
+            if child.key.is_empty() || self.keys.contains_key(&child.key) || seen.contains_key(&child.key) {
+                return false
+            }
+            seen.insert(child.key.clone(), true)
+        }
+        let depth = self.items[parent].depth + 1
+        let mut ids = List<usize>.with_capacity(children.len())
+        for child in children.into_iter() {
+            ids.push(self.add(child, Option.Some(parent), depth))
+        }
+        self.items[parent].pending = false
+        self.items[parent].loaded = true
+        if ids.is_empty() {
+            self.items[parent].data.branch = false
+            self.items[parent].expanded = false
+        }
+        self.items[parent].children = ids
+        if self.items[parent].expanded {
+            self.rebuild()
+        }
+        true
+    }
+
+    /// Release a failed load. Reopening the branch can now request it again.
+    fn failed(&mut self, key: str): bool {
+        let index = self.lookup(&key.to_string()) orelse return false
+        if !self.items[index].pending {
+            return false
+        }
+        self.items[index].pending = false
+        self.items[index].expanded = false
+        true
+    }
+
+    /// Number of items not hidden by collapsed ancestors, including rows outside the viewport.
+    fn visible_count(&self): usize {
+        self.visible.len()
+    }
+
+    /// Item in visible preorder.
+    fn row(&self, index: usize): Option<&TreeEntry> {
+        if index >= self.visible.len() {
+            return Option.None
+        }
+        Option.Some(&self.items[self.visible[index]].data)
+    }
+
+    /// The selected item, falling back to the nearest visible ancestor on collapse.
+    fn selected(&self): Option<&TreeEntry> {
+        if let Option.Some(i) = self.selected {
+            return Option.Some(&self.items[i].data)
+        }
+        Option.None
+    }
+
+    /// Update the clipped height without changing expansion.
+    fn resize(&mut self, height: f64) {
+        self.viewport.resize(height)
+    }
+
+    // Iterative preorder: a deep hierarchy does not consume one call frame per level. This runs on changes
+    // to the expanded structure only. Scroll and keyboard movement need no traversal of offscreen records.
+    priv fn rebuild(&mut self) {
+        for j in 0..self.visible.len() {
+            let index = self.visible[j]
+            self.items[index].position = Option.None
+        }
+        self.visible.clear()
+        let mut pending = List<usize>.new()
+        let mut i = self.roots.len()
+        while i > 0 {
+            i -= 1
+            pending.push(self.roots[i])
+        }
+        while let Option.Some(index) = pending.pop() {
+            self.items[index].position = Option.Some(self.visible.len())
+            self.visible.push(index)
+            if self.items[index].expanded {
+                let mut n = self.items[index].children.len()
+                while n > 0 {
+                    n -= 1
+                    pending.push(self.items[index].children[n])
+                }
+            }
+        }
+        let count = self.visible.len()
+        self.viewport.set_count(count)
+        while let Option.Some(id) = self.selected {
+            if self.items[id].position.is_some() {
+                break
+            }
+            self.selected = self.items[id].parent
+        }
+    }
+
+    priv fn select(&mut self, index: usize) {
+        if let Option.Some(position) = self.items[index].position {
+            self.selected = Option.Some(index)
+            let _ = self.viewport.reveal(position)
+        }
+    }
+
+    priv fn toggle(&mut self, index: usize): Option<String> {
+        if !self.items[index].data.branch || self.items[index].position.is_none() {
+            return Option.None
+        }
+        self.select(index)
+        self.items[index].expanded = !self.items[index].expanded
+        if self.items[index].expanded && !self.items[index].loaded {
+            if self.items[index].pending {
+                return Option.None
+            }
+            self.items[index].pending = true
+            return Option.Some(self.items[index].data.key.clone())
+        }
+        self.rebuild()
+        Option.None
+    }
+
+    priv fn navigate(&mut self, key: Key): Option<String> {
+        if self.visible.is_empty() {
+            return Option.None
+        }
+        let index = self.selected orelse self.visible[0]
+        if key == Key.Enter || key == Key.Space {
+            return self.toggle(index)
+        }
+        if key == Key.Right {
+            if !self.items[index].expanded {
+                return self.toggle(index)
+            }
+            if !self.items[index].children.is_empty() {
+                let first = self.items[index].children[0]
+                self.select(first)
+            }
+        } else if key == Key.Left {
+            if self.items[index].expanded {
+                return self.toggle(index)
+            }
+            if let Option.Some(parent) = self.items[index].parent {
+                self.select(parent)
+            }
+        } else {
+            let at = if self.selected.is_some() { self.items[index].position } else { Option.None }
+            if let Option.Some(to) = self.viewport.navigate(at, key) {
+                let next = self.visible[to]
+                self.select(next)
+            }
+        }
+        Option.None
+    }
+
+    /// Returns a branch key only on the first expansion that needs data. Use it to issue an Elm effect;
+    /// later deliver the result through `supply` or `failed`.
+    fn update(&mut self, event: TreeEvent): Option<String> {
+        match event {
+            TreeEvent.Scroll(delta) => {
+                let _ = self.viewport.scroll_by(delta)
+            }
+            TreeEvent.Select(key) => {
+                if let Option.Some(index) = self.lookup(&key) {
+                    self.select(index)
+                }
+            }
+            TreeEvent.Toggle(key) => {
+                if let Option.Some(index) = self.lookup(&key) {
+                    return self.toggle(index)
+                }
+            }
+            TreeEvent.Navigate(key) => return self.navigate(key),
+            TreeEvent.NavigateFrom(origin, previous, key) => {
+                let index = self.lookup(&origin) orelse return Option.None
+                if self.items[index].position.is_none() {
+                    return Option.None
+                }
+                if previous == self.selected {
+                    self.select(index)
+                }
+                return self.navigate(key)
+            }
+        }
+        Option.None
+    }
+
+    priv fn build_row<M>(
+        &self,
+        position: usize,
+        width: f64,
+        route: &Shared<Fn(TreeEvent): M>,
+        focus_selection: bool,
+    ): Element<M> {
+        let source = self.visible[position]
+        let item = &self.items[source]
+        let dispatch = route.get()
+        let left = self.indent.max(0.0) * item.depth as f64
+        let h = self.viewport.row_height(position)
+        let title = item.data.label.as_str()
+        let key = item.data.key.as_str()
+        let mut parts = List<Element<M>>.with_capacity(2)
+        if item.data.branch {
+            let sign = if item.pending { "..." } else if item.expanded { "-" } else { "+" }
+            let action = if item.expanded { "Collapse" } else { "Expand" }
+            let message = dispatch(TreeEvent.Toggle(item.data.key.clone()))
+            let arrow = text<M>(sign).named("{action} {title}").on_press(message)
+            parts.push(arrow.width(20.0).height(h).at(left, 0.0))
+        }
+        let selected = self.selected == Option.Some(source)
+        let expanded = if item.data.branch { Option.Some(item.expanded) } else { Option.None }
+        let hint = Semantic.TreeItem(selected, expanded, item.depth + 1)
+        let message = dispatch(TreeEvent.Select(item.data.key.clone()))
+        let label = text<M>(title)
+        let mut row = label.named(title).semantic(hint).on_press(message)
+        if selected {
+            row = row.styled(self.selection_style).autofocus(focus_selection)
+        }
+        let w = (width - left - 20.0).max(0.0)
+        parts.push(row.width(w).height(h).at(left + 20.0, 0.0))
+        let events = (*route).clone()
+        let record = key.to_string()
+        let previous = self.selected
+        Element<M>.group(Kind.Row, parts).key(key).on_event(|input: Input|: Option<M> {
+                let send = events.get()
+                match input {
+                    Input.DoubleClick(_, _) => Option.Some(send(TreeEvent.Toggle(record.clone()))),
+                    Input.KeyDown(key, _) => match key {
+                        Key.Up
+                            | Key.Down
+                            | Key.Left
+                            | Key.Right
+                            | Key.PageUp
+                            | Key.PageDown
+                            | Key.Home
+                            | Key.End
+                            | Key.Enter
+                            | Key.Space => {
+                            let action = if selected {
+                                TreeEvent.Navigate(key)
+                            } else {
+                                TreeEvent.NavigateFrom(record.clone(), previous, key)
+                            }
+                            Option.Some(send(action))
+                        }
+                        _ => Option.None,
+                    }
+                    _ => Option.None,
+                }
+            })
+    }
+
+    /// Build just the displayed rows; the application supplies the enclosing message constructor.
+    fn view<M>(&self, width: f64, wrap: Fn(TreeEvent): M): Element<M> {
+        self.view_with_selection_focus(width, wrap, true)
+    }
+
+    // Find previews may bring a selected row back into view. Don't let
+    // its autofocus take the keyboard while the search editor is active.
+    priv fn view_with_selection_focus<M>(&self, width: f64, wrap: Fn(TreeEvent): M, focus_selection: bool): Element<M> {
+        let route = Shared.new(wrap)
+        let wheel = route.clone()
+        let mut view = self.viewport.view(width, |i: usize| self.build_row(i, width, &route, focus_selection), |dy| {
+            let send = wheel.get()
+            send(TreeEvent.Scroll(dy))
+        })
+        view.kind = Kind.TreeView
+        view
+    }
+
+    priv fn reveal_search_result(&mut self, position: usize) {
+        let _ = self.viewport.reveal(position)
+    }
+
+    // Source slots are permanent identities while the unique key is in
+    // this append-only arena. Finder commits verify they're still visible.
+    priv fn search_identity(&self, position: usize): Option<usize> {
+        if position < self.visible.len() {
+            return Option.Some(self.visible[position])
+        }
+        Option.None
+    }
+
+    priv fn select_search_result(&mut self, source: usize) {
+        self.select(source)
+    }
+}

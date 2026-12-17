@@ -1,4 +1,4 @@
-//! Function values: a named function, a built-in function, or `Some` used where a closure value is expected.
+//! Function values: a named function, a built-in function, or a variant constructor in a closure context.
 //!
 //! Each one becomes an ordinary closure with no captures whose body forwards to the function, so the call,
 //! storage, and drop rules are the closure rules (CL11 in `spec/memory-rules.md`).
@@ -42,6 +42,12 @@ impl FnCx<'_> {
     /// A named, non-generic function used as a value. Its closure parameter list is the function's parameter
     /// types; every argument is passed by value (CL6) and then forwarded with the function's own conventions.
     pub(super) fn function_value(&mut self, f: FuncId, span: Span) -> tir::Expr {
+        // An ordinary `let check = assert` must see the one-argument build function, not the test helper.
+        let f = if self.assertions != super::AssertionScope::Prelude && self.globals.test_assert == Some(f) {
+            self.globals.assert_fn.unwrap_or(f)
+        } else {
+            f
+        };
         if self.globals.fn_unsafe[f.0] {
             self.diags.error(
                 Code::UNSAFE_REQUIRED,
@@ -202,6 +208,58 @@ impl FnCx<'_> {
                 Ctor::Ok => Globals::mk_result(true, arg, result, span),
                 Ctor::Err => Globals::mk_result(false, arg, result, span),
             }
+        })
+    }
+
+    /// For an unqualified generic owner like `Message.Edit`, the callback result names the enum,
+    /// not the callback itself. Infer any remaining type arguments from known payloads, just as
+    /// for a direct tuple-variant call. Do not bind a type parameter still open in the caller.
+    pub(super) fn member_instance(
+        &mut self,
+        g: usize,
+        name: &ast::Ident,
+        expect: Option<&Ty>,
+        span: Span,
+    ) -> Option<Ty> {
+        let globals = self.globals;
+        let (is_enum, id) = globals.generic_adts[g].identity;
+        if is_enum
+            && let Some(Ty::Fn { sig, .. }) = expect
+            && let Some(v) = globals.enums[id].variants.iter().find(|v| v.name == name.name)
+            && v.shape == tir::VariantShape::Tuple
+        {
+            let mut bindings = Vec::new();
+            for (field, payload) in v.fields.iter().zip(&sig.params) {
+                globals.unify(&field.ty, payload, &mut bindings);
+            }
+            bindings.retain(|(_, ty)| !self.is_open(ty));
+            return self.template_instance(g, bindings, Some(&sig.ret), span);
+        }
+        self.template_instance(g, Vec::new(), expect, span)
+    }
+
+    /// A user-defined tuple constructor consumes its arguments in field order. Always derive the
+    /// signature from the instantiated variant rather than trusting the caller's hint: normal
+    /// closure checking must still reject mismatched parameter types, arity and results.
+    pub(super) fn variant_constructor_value(
+        &mut self,
+        result: Ty,
+        index: usize,
+        params: Vec<Ty>,
+        span: Span,
+    ) -> tir::Expr {
+        if result.is_second_class() {
+            self.diags.error(
+                Code::CLOSURE_ESCAPES,
+                span,
+                "a variant containing a view cannot be constructed through a closure value",
+            );
+            return error_expr(span);
+        }
+        let sig = FnSig { params, ret: Box::new(result.clone()) };
+        self.value_closure(sig, &[], span, |args| {
+            let fields = args.into_iter().enumerate().collect();
+            mk(tir::ExprKind::Variant(index, fields), result, span)
         })
     }
 

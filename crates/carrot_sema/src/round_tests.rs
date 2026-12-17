@@ -216,6 +216,54 @@ fn a_snapshot_read_back_gives_the_program_the_state_that_wrote_it() {
     assert_eq!(format!("{read:?}"), format!("{direct:?}"));
 }
 
+#[test]
+fn a_snapshot_preserves_nested_interface_defaults_and_can_specialize_new_receivers() {
+    let lib = r"
+struct Envelope<T> { payload: T }
+interface Relay<M> {
+    fn echo(&self, value: M): M { value }
+}
+struct Form {}
+Form : Relay<Envelope<i32>> {}
+type MessageAlias = Envelope<Envelope<i32>>
+struct Aliased {}
+Aliased : Relay<MessageAlias> {}
+struct Generic<T> { marker: T }
+Generic<T> : Relay<Envelope<T>> {}
+";
+    let main = r"
+use std.lib
+fn main() {
+    let form = lib.Form {}
+    let a = form.echo(lib.Envelope<i32> { payload: 7 })
+    let generic = lib.Generic<bool> { marker: false }
+    let b = generic.echo(lib.Envelope<bool> { payload: true })
+    let wrapped = lib.MessageAlias { payload: a }
+    let c = lib.Aliased {}.echo(wrapped)
+    let _: (i32, bool) = (c.payload.payload, b.payload)
+}
+";
+    let f = files_with(lib, main);
+    let packages = packages(&f);
+    let mut cache = CheckCache::disabled();
+    let sema = check_library(&packages, &f.sources, &mut cache).expect("the library checks");
+    let bytes = Box::leak(snapshot::save(&sema).into_boxed_slice());
+    let loaded = snapshot::load(bytes, vec![&f.lib_ast], vec![f.lib_file], EntryMode::Build, false, &f.sources)
+        .expect("the snapshot reads back");
+    let mut diags = Diagnostics::default();
+    let program =
+        program_round(loaded, &packages, (1, 0), EntryMode::Build, &mut diags, &mut cache).expect("the program checks");
+    assert!(errors(&diags).is_empty(), "{:?}", errors(&diags));
+    for (name, ty) in
+        [("Form.echo", "Envelope<i32>"), ("Aliased.echo", "Envelope<i32>>"), ("Generic<bool>.echo", "Envelope<bool>")]
+    {
+        let found = program.functions.iter().find(|f| f.name.ends_with(name)).expect("inherited method");
+        assert!(found.body_checked, "{name}");
+        assert!(found.ret.to_string().ends_with(ty), "{}: {}", found.name, found.ret);
+        assert_eq!(found.locals[found.params[1].0].ty, found.ret);
+    }
+}
+
 /// The library's files have other ids in a program with other files: everything a snapshot keeps about a file follows
 /// them. An `unsafe` iterator's items are told apart by the place of its `next` (`spec/memory-rules.md`, RT6).
 #[test]

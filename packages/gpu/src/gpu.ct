@@ -1,0 +1,723 @@
+//! Runtime-selected, headless or windowed GPU access (spec/gpu.md, spec/gpu-backends.md).
+priv use std.build
+
+priv use ffi
+use commands.{Buffer, BufferUsage, CommandBuffer, CommandEncoder, MapMode}
+use drawing.{QuadBatch, Region, Sampler, Texture, TextureFormat, TextureView}
+use pipelines.{
+    BindGroup,
+    BindGroupBuilder,
+    BindGroupLayout,
+    Binding,
+    BindingType,
+    ComputePass,
+    ComputePipeline,
+    PipelineLayout,
+    ShaderModule,
+    ShaderStage,
+    timestamp_period,
+}
+use presentation.{FrameStatus, Surface}
+use render.{
+    BlendMode,
+    Compare,
+    CullMode,
+    IndexFormat,
+    RenderConfig,
+    RenderPass,
+    RenderPipeline,
+    StencilMode,
+    Topology,
+    VertexAttribute,
+    VertexFormat,
+}
+
+/// A provider, validation or device error with the failing operation.
+///
+/// ```
+/// use gpu.GpuError
+/// let err = GpuError { operation: "map".to_string(), message: "unaligned".to_string() }
+/// assert_eq(format("{}", err).as_str(), "map: unaligned")
+/// ```
+struct GpuError : Clone, Eq, Debug {
+    operation: String,
+    message: String,
+}
+
+GpuError : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.operation.as_str())
+        f.write_str(": ")
+        f.write_str(self.message.as_str())
+    }
+}
+
+GpuError : Error {}
+
+#[track_caller]
+priv fn invalid(operation: str, message: str): GpuError {
+    let site = testing.caller()
+    GpuError {
+        operation: operation.to_string(),
+        message: format("{} ({}:{}:{})", message, site.file, site.line, site.col),
+    }
+}
+
+#[track_caller]
+priv fn failed(operation: str): GpuError {
+    let message = unsafe { CStr.to_string(ffi.cgp_error()) }
+    invalid(operation, message.as_str())
+}
+
+#[track_caller]
+priv fn checked(status: i32, operation: str): Result<(), GpuError> {
+    if status == 0 {
+        return Result.Err(failed(operation))
+    }
+    Result.Ok(())
+}
+
+// Every public owner contains one of these. No raw pointer is Copy through
+// the public API, and a failed native allocation never constructs a Handle.
+priv struct Handle {
+    ptr: CPtr<CVoid>,
+}
+
+Handle : Drop {
+    fn drop(&mut self) {
+        unsafe { ffi.cgp_release(self.ptr) }
+    }
+}
+
+#[track_caller]
+priv fn handle(ptr: CPtr<CVoid>, operation: str): Result<Handle, GpuError> {
+    if unsafe { ptr.is_null() } {
+        return Result.Err(failed(operation))
+    }
+    Result.Ok(Handle { ptr: unsafe { ptr } })
+}
+
+priv struct Job {
+    ptr: CPtr<CVoid>,
+}
+
+Job : Drop {
+    fn drop(&mut self) {
+        unsafe { ffi.cgp_close_job(self.ptr) }
+    }
+}
+
+// Keep the fast path local when the provider can complete immediately.
+// Otherwise a blocking extern parks this task and waits on an IO4 helper.
+#[track_caller]
+priv fn wait(ptr: CPtr<CVoid>, operation: str): Result<Job, GpuError> {
+    if unsafe { ptr.is_null() } {
+        return Result.Err(failed(operation))
+    }
+    let job = Job { ptr: unsafe { ptr } }
+    loop {
+        let status = unsafe { ffi.cgp_check_job(job.ptr) }
+        if status > 0 {
+            return Result.Ok(job)
+        }
+        if status < 0 {
+            return Result.Err(failed(operation))
+        }
+        unsafe { ffi.cgp_drive(job.ptr) }
+    }
+}
+
+#[track_caller]
+priv fn requested(ptr: CPtr<CVoid>, operation: str): Result<Handle, GpuError> {
+    let job = unsafe { wait(ptr, operation) }?
+    handle(unsafe { ffi.cgp_take(job.ptr) }, operation)
+}
+
+/// Backend preference. Auto prefers hardware, then a software adapter.
+///
+/// ```
+/// use gpu.Backend
+/// assert(Backend.Vulkan != Backend.Auto)
+/// ```
+enum Backend : Copy, Clone, Eq, Debug {
+    Auto,
+    Vulkan,
+    Metal,
+    Dx12,
+    GL,
+}
+
+priv fn backend_id(backend: Backend): i32 {
+    match backend {
+        Backend.Auto => 0,
+        Backend.Vulkan => 1,
+        Backend.Metal => 2,
+        Backend.Dx12 => 3,
+        Backend.GL => 4,
+    }
+}
+
+/// Prefer an integrated or a high-throughput adapter.
+///
+/// ```
+/// use gpu.Power
+/// assert(Power.Low != Power.High)
+/// ```
+enum Power : Copy, Clone, Eq, Debug {
+    High,
+    Low,
+}
+
+/// Optional GPU capabilities. Require only what the workload actually uses.
+///
+/// ```
+/// use gpu.Features
+/// assert(!Features.none().shader_f16)
+/// ```
+struct Features : Copy, Clone, Eq, Debug {
+    timestamp_query: bool,
+    shader_f16: bool,
+    depth_clip_control: bool,
+    texture_compression_bc: bool,
+    float32_filterable: bool,
+    indirect_first_instance: bool,
+}
+
+Features {
+    /// An empty feature set for a portable device.
+    ///
+    /// ```
+    /// use gpu.Features
+    /// let mut required = Features.none()
+    /// required.timestamp_query = true
+    /// assert(required.timestamp_query)
+    /// ```
+    fn none(): Features {
+        features(0)
+    }
+
+    priv fn flags(&self): u32 {
+        let mut flags: u32 = 0
+        if self.timestamp_query {
+            flags = flags | 1
+        }
+        if self.shader_f16 {
+            flags = flags | 2
+        }
+        if self.depth_clip_control {
+            flags = flags | 4
+        }
+        if self.texture_compression_bc {
+            flags = flags | 8
+        }
+        if self.float32_filterable {
+            flags = flags | 16
+        }
+        if self.indirect_first_instance {
+            flags = flags | 32
+        }
+        flags
+    }
+}
+
+priv fn features(flags: u32): Features {
+    Features {
+        timestamp_query: flags & 1 != 0,
+        shader_f16: flags & 2 != 0,
+        depth_clip_control: flags & 4 != 0,
+        texture_compression_bc: flags & 8 != 0,
+        float32_filterable: flags & 16 != 0,
+        indirect_first_instance: flags & 32 != 0,
+    }
+}
+
+/// Supported adapter limits or enabled device limits, in bytes or elements.
+///
+/// ```
+/// use gpu.{Backend, Device}
+/// if let Result.Ok(device) = Device.open(Backend.Auto) { assert(device.limits().max_buffer_size > 0) }
+/// ```
+struct Limits : Copy, Clone, Eq, Debug {
+    max_buffer_size: u64,
+    max_texture_dimension_2d: u32,
+    max_bind_groups: u32,
+    max_storage_buffer_binding_size: u64,
+    max_compute_workgroups_per_dimension: u32,
+    max_compute_invocations_per_workgroup: u32,
+}
+
+priv fn limits(ptr: CPtr<CVoid>): Limits {
+    unsafe {
+        Limits {
+            max_buffer_size: ffi.cgp_limit(ptr, 0),
+            max_texture_dimension_2d: ffi.cgp_limit(ptr, 1) as u32,
+            max_bind_groups: ffi.cgp_limit(ptr, 2) as u32,
+            max_storage_buffer_binding_size: ffi.cgp_limit(ptr, 3),
+            max_compute_workgroups_per_dimension: ffi.cgp_limit(ptr, 4) as u32,
+            max_compute_invocations_per_workgroup: ffi.cgp_limit(ptr, 5) as u32,
+        }
+    }
+}
+
+/// The actual selected adapter, not merely the requested preference.
+///
+/// ```
+/// use gpu.{Backend, Device}
+/// if let Result.Ok(device) = Device.open(Backend.Auto) { println("{}", device.info().name) }
+/// ```
+struct AdapterInfo : Clone, Eq, Debug {
+    name: String,
+    backend: Backend,
+    software: bool,
+}
+
+priv fn info(ptr: CPtr<CVoid>): AdapterInfo {
+    let backend = match unsafe { ffi.cgp_backend(ptr) } {
+        1 => Backend.Vulkan,
+        2 => Backend.Metal,
+        3 => Backend.Dx12,
+        4 => Backend.GL,
+        _ => Backend.Auto,
+    }
+    AdapterInfo {
+        name: unsafe { CStr.to_string(ffi.cgp_name(ptr)) },
+        backend: backend,
+        software: unsafe { ffi.cgp_software(ptr) != 0 },
+    }
+}
+
+/// Runtime provider connection. A missing provider is an error, not a link failure.
+///
+/// ```
+/// use gpu.{Backend, Instance}
+/// let _ = Instance.new(Backend.Auto)
+/// ```
+struct Instance {
+    priv handle: Handle,
+    priv backend: Backend,
+    priv validation: bool,
+}
+
+Instance {
+    /// Open the pinned runtime. Enable backend validation by default on debug builds.
+    ///
+    /// ```
+    /// use gpu.{Backend, Instance}
+    /// let _ = Instance.new(Backend.Vulkan)
+    /// ```
+    fn new(backend: Backend = Backend.Auto, validation: bool = build.debug): Result<Instance, GpuError> {
+        let raw = unsafe { ffi.cgp_instance(backend_id(backend), if validation { 1 } else { 0 }) }
+        Result.Ok(
+            Instance { handle: handle(unsafe { raw }, "Instance.new")?, backend: backend, validation: validation },
+        )
+    }
+
+    /// Enumerate adapters exposed by this instance's backends. Unlike
+    /// request_adapter, this returns an empty list when no adapters match.
+    ///
+    /// ```
+    /// use gpu.Instance
+    /// if let Result.Ok(instance) = Instance.new() {
+    ///     if let Result.Ok(adapters) = instance.enumerate_adapters() {
+    ///         for i in 0..adapters.len() { println("{:?}", adapters[i].info()) }
+    ///     }
+    /// }
+    /// ```
+    #[track_caller]
+    fn enumerate_adapters(&self): Result<List<Adapter>, GpuError> {
+        let list = requested(unsafe { ffi.cgp_enumerate(self.handle.ptr) }, "Instance.enumerate_adapters")?
+        let count = unsafe { ffi.cgp_adapter_count(list.ptr) }
+        let mut adapters = List<Adapter>.with_capacity(count)
+        for i in 0..count {
+            let item = unsafe { handle(ffi.cgp_adapter_take(list.ptr, i), "Instance.enumerate_adapters") }?
+            let identity = unsafe { info(item.ptr) }
+            adapters.push(Adapter {
+                handle: item,
+                selection: Selection {
+                    backend: identity.backend,
+                    validation: self.validation,
+                    power: Power.High,
+                    fallback: identity.software,
+                },
+            })
+        }
+        Result.Ok(adapters)
+    }
+
+    /// Choose an adapter. Set fallback to require a software device.
+    ///
+    /// ```
+    /// use gpu.{Instance, Power}
+    /// if let Result.Ok(instance) = Instance.new() { let _ = instance.request_adapter(Power.Low, true) }
+    /// ```
+    #[track_caller]
+    fn request_adapter(&self, power: Power = Power.High, fallback: bool = false): Result<Adapter, GpuError> {
+        let raw = unsafe {
+            ffi.cgp_request_adapter(
+                self.handle.ptr,
+                if power == Power.Low { 1 } else { 0 },
+                if fallback { 1 } else { 0 },
+            )
+        }
+        Result.Ok(Adapter {
+            handle: requested(unsafe { raw }, "Instance.request_adapter")?,
+            selection: Selection {
+                backend: self.backend,
+                validation: self.validation,
+                power: power,
+                fallback: fallback,
+            },
+        })
+    }
+}
+
+// Preserve the original request rather than querying a potentially lost
+// device when recovering. Auto may move to another available backend.
+priv struct Selection : Copy {
+    backend: Backend,
+    validation: bool,
+    power: Power,
+    fallback: bool,
+}
+
+/// A physical or software adapter. A device retains its own adapter reference.
+///
+/// ```
+/// use gpu.Instance
+/// if let Result.Ok(instance) = Instance.new() { let _ = instance.request_adapter() }
+/// ```
+struct Adapter {
+    priv handle: Handle,
+    priv selection: Selection,
+}
+
+Adapter {
+    /// Open a device, optionally requiring features and a larger buffer limit.
+    /// A zero size selects the portable provider default.
+    ///
+    /// ```
+    /// use gpu.Instance
+    /// if let Result.Ok(instance) = Instance.new() {
+    ///     if let Result.Ok(adapter) = instance.request_adapter() { let _ = adapter.request_device() }
+    /// }
+    /// ```
+    #[track_caller]
+    fn request_device(&self, required: Features = Features.none(), max_buffer_size: u64 = 0): Result<Device, GpuError> {
+        if max_buffer_size > self.limits().max_buffer_size {
+            return Result.Err(invalid("Adapter.request_device", "requested max_buffer_size exceeds adapter limits"))
+        }
+        let raw = unsafe { ffi.cgp_request_device(self.handle.ptr, required.flags(), max_buffer_size) }
+        Result.Ok(Device {
+            handle: requested(unsafe { raw }, "Adapter.request_device")?,
+            selection: self.selection,
+            required: required,
+            max_buffer_size: max_buffer_size,
+            atlas_table: List<CPtr<CVoid>>.new(),
+        })
+    }
+}
+
+/// A logical GPU and its device-local resource caches.
+///
+/// ```
+/// use gpu.{Device, Backend}
+/// let _ = Device.open(Backend.Auto)
+/// ```
+struct Device {
+    priv handle: Handle,
+    priv selection: Selection,
+    priv required: Features,
+    priv max_buffer_size: u64,
+    // Empty between calls; reuse the scratch allocation across frames.
+    priv atlas_table: List<CPtr<CVoid>>,
+}
+
+Device {
+    /// The common setup path: open a provider, choose an adapter and request a device.
+    ///
+    /// ```
+    /// use gpu.{Device, Backend}
+    /// if let Result.Ok(device) = Device.open(Backend.Auto) { println("{}", device.info().name) }
+    /// ```
+    fn open(backend: Backend = Backend.Auto): Result<Device, GpuError> {
+        let instance = Instance.new(backend)?
+        let adapter = instance.request_adapter()?
+        adapter.request_device()
+    }
+
+    /// Open a fresh device with the original backend, adapter preference,
+    /// validation, feature and limit requests. On failure keep the current
+    /// device. On success recreate surfaces, pipelines, textures and buffers;
+    /// old objects can be dropped normally but belong to a different device.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// fn recover(device: &mut Device) {
+    ///     if device.lost_message().is_some() {
+    ///         let _ = device.recreate()
+    ///     }
+    /// }
+    /// ```
+    #[track_caller]
+    fn recreate(&mut self): Result<(), GpuError> {
+        let selection = self.selection
+        let instance = Instance.new(selection.backend, selection.validation)?
+        let adapter = instance.request_adapter(selection.power, selection.fallback)?
+        let next = adapter.request_device(self.required, self.max_buffer_size)?
+        *self = next
+        Result.Ok(())
+    }
+
+    /// A queue retaining the device, usable after dropping the original Device.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() { let _ = device.queue() }
+    /// ```
+    #[track_caller]
+    fn queue(&self): Result<Queue, GpuError> {
+        Result.Ok(Queue { handle: handle(unsafe { ffi.cgp_queue(self.handle.ptr) }, "Device.queue")? })
+    }
+
+    /// Poll once without blocking. Device loss remains an error on later polls.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() { let _ = device.poll() }
+    /// ```
+    #[track_caller]
+    fn poll(&self): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_health(self.handle.ptr) }, "Device.poll")
+    }
+}
+
+/// The submission and upload queue of a device.
+///
+/// ```
+/// use gpu.Device
+/// if let Result.Ok(device) = Device.open() { let _ = device.queue() }
+/// ```
+struct Queue {
+    priv handle: Handle,
+}
+
+Instance {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.Instance
+    /// if let Result.Ok(instance) = Instance.new() { let _ = unsafe { instance.raw_handle() } }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+Adapter {
+    /// Adapter identity and selected backend.
+    ///
+    /// ```
+    /// use gpu.Instance
+    /// if let Result.Ok(instance) = Instance.new() {
+    ///     if let Result.Ok(adapter) = instance.request_adapter() { let _ = adapter.info() }
+    /// }
+    /// ```
+    fn info(&self): AdapterInfo {
+        unsafe { info(self.handle.ptr) }
+    }
+
+    /// Supported features.
+    ///
+    /// ```
+    /// use gpu.Instance
+    /// if let Result.Ok(instance) = Instance.new() {
+    ///     if let Result.Ok(adapter) = instance.request_adapter() { let _ = adapter.features() }
+    /// }
+    /// ```
+    fn features(&self): Features {
+        features(unsafe { ffi.cgp_features(self.handle.ptr) })
+    }
+
+    /// Hardware limits.
+    ///
+    /// ```
+    /// use gpu.Instance
+    /// if let Result.Ok(instance) = Instance.new() {
+    ///     if let Result.Ok(adapter) = instance.request_adapter() { let _ = adapter.limits() }
+    /// }
+    /// ```
+    fn limits(&self): Limits {
+        unsafe { limits(self.handle.ptr) }
+    }
+
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.Instance
+    /// if let Result.Ok(instance) = Instance.new() {
+    ///     if let Result.Ok(adapter) = instance.request_adapter() { let _ = unsafe { adapter.raw_handle() } }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+Device {
+    /// Adapter identity and selected backend.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() { let _ = device.info() }
+    /// ```
+    fn info(&self): AdapterInfo {
+        unsafe { info(self.handle.ptr) }
+    }
+
+    /// Features enabled on this device.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() { let _ = device.features() }
+    /// ```
+    fn features(&self): Features {
+        features(unsafe { ffi.cgp_features(self.handle.ptr) })
+    }
+
+    /// Limits enabled on this device.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() { let _ = device.limits() }
+    /// ```
+    fn limits(&self): Limits {
+        unsafe { limits(self.handle.ptr) }
+    }
+
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() { let _ = unsafe { device.raw_handle() } }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+Queue {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() {
+    ///     if let Result.Ok(queue) = device.queue() { let _ = unsafe { queue.raw_handle() } }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+test "portable features do not implicitly enable optional capabilities" {
+    assert_eq(Features.none().flags(), 0)?
+    assert_eq(features(63).flags(), 63)?
+}
+
+test "adapter selection, limits and independently owned handles" {
+    // A provider is optional for package tests. Backend matrix tests require
+    // an adapter and fail rather than skip on a configured CI runner.
+    if let Result.Ok(instance) = Instance.new() {
+        if let Result.Ok(adapter) = instance.request_adapter() {
+            drop(instance)
+            assert(adapter.info().backend != Backend.Auto)?
+            assert(adapter.request_device(Features.none(), u64.MAX).is_err())?
+            let device = adapter.request_device()?
+            assert_eq(device.info().backend, adapter.info().backend)?
+            assert(device.limits().max_texture_dimension_2d > 0)?
+            drop(adapter)
+            let queue = device.queue()?
+            device.poll()?
+            drop(device)
+            assert(unsafe { !queue.raw_handle().is_null() })?
+        }
+    }
+}
+
+test "recreation changes identity and rejects stale resources" {
+    if let Result.Ok(mut device) = Device.open() {
+        let old_id = device.id()
+        let old_queue = device.queue()?
+        let old_target = device.render_target(2, 2)?
+        let old_buffer = device.buffer(4, BufferUsage.storage())?
+        device.recreate()?
+        assert(device.id() != old_id)?
+        assert(device.read_rgba(&old_target).is_err())?
+        let queue = device.queue()?
+        assert(queue.write_buffer(&old_buffer, 0, "abcd".as_bytes()).is_err())?
+        old_queue.write_buffer(&old_buffer, 0, "abcd".as_bytes())?
+        let new_target = device.render_target(2, 2)?
+        assert_eq(device.read_rgba(&new_target)?.len(), 16)?
+    }
+}
+
+test "enumerated adapters retain instance and report real backend" {
+    if let Result.Ok(instance) = Instance.new() {
+        let choices = instance.enumerate_adapters()?
+        drop(instance)
+        for i in 0..choices.len() {
+            assert(choices[i].info().backend != Backend.Auto)?
+            assert(choices[i].limits().max_buffer_size > 0)?
+        }
+    }
+}
+
+test "resource, pipeline and draw validation point to the caller rather than the wrapper" {
+    if let Result.Ok(mut device) = Device.open() {
+        match device.render_target(0, 8) {
+            Result.Err(err) => assert(err.message.contains("gpu.ct:"))?,
+            Result.Ok(_) => assert(false)?,
+        }
+        let shader = device.shader("@compute @workgroup_size(1) fn main() {{ return; }}")?
+        match device.compute_pipeline(&shader, "") {
+            Result.Err(err) => assert(err.message.contains("gpu.ct:"))?,
+            Result.Ok(_) => assert(false)?,
+        }
+        let target = device.render_target(8, 8)?
+        let mut pass = device.command_encoder()?.begin_render(&target)?
+        match pass.draw(3) {
+            Result.Err(err) => assert(err.message.contains("gpu.ct:"))?,
+            Result.Ok(_) => assert(false)?,
+        }
+        drop(pass.end()?)
+        let batch = QuadBatch.new()
+        match device.append_batch(&target, &batch, &target) {
+            Result.Err(err) => {
+                assert_eq(err.operation.as_str(), "Device.append_batch")?
+                assert(err.message.contains("gpu.ct:"))?
+            }
+            Result.Ok(_) => assert(false)?,
+        }
+    }
+}
+
+test "one scheduler worker can drive concurrent GPU requests" {
+    task.set_workers(1)
+    if let Result.Ok(device) = Device.open() {
+        let backend = device.info().backend
+        drop(device)
+        // Each task creates and drops its own handles. Only plain values
+        // cross the task boundary; callbacks cannot borrow either stack.
+        let mapped = task.spawn(|| {
+            let device = Device.open(backend).unwrap()
+            let target = device.render_target(2, 2).unwrap()
+            device.read_rgba(&target).unwrap().len()
+        })
+        let done = task.spawn(|| {
+            let device = Device.open(backend).unwrap()
+            device.queue().unwrap().on_submitted_work_done().is_ok()
+        })
+        assert_eq(mapped.join(), 16)?
+        assert(done.join())?
+    }
+}

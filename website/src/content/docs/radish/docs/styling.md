@@ -1,0 +1,469 @@
+---
+title: Style and inspect an application
+description: Use semantic theme tokens, make a reusable control style, and inspect pixels and focus without changing app state.
+---
+
+Give a window a palette, then use a local style only where a control needs to
+be different. A theme uses semantic tokens such as `surface`, `text`, and
+`accent`. Most controls should inherit those tokens instead of choosing a
+new set of colors. Sizes and radii are logical pixels; colors are straight
+alpha in `0xRRGGBBAA` order.
+
+## Customize one control
+
+Apply `.styled` after adding the button's message. An unset override inherits
+the active theme. A background of zero means transparent, not inherited.
+
+```carrot
+use radish.{Element, Style, button}
+
+fn save_button(): Element<i32> {
+    let mut style = Style.new()
+        .background(0x9a2043ff)
+        .foreground(0xffffffff)
+        .rounded(10.0)
+    let hover: u32 = 0x801938ff
+    let active: u32 = 0x65132aff
+    style.hover = Option.Some(hover)
+    style.active = Option.Some(active)
+    button("Save changes").on_press(1).key("save").styled(style)
+}
+```
+
+Check the resting, hovered, pressed, disabled and keyboard-focused states.
+In particular, changing the fill or foreground can reduce contrast, even when
+the theme's original palette had sufficient contrast. Keep a distinct focus
+indicator and don't use color as the only signal for a selected value.
+
+### Keep a label on one line
+
+Ordinary labels clip at their edges. Opt in to `.ellipsize()` for a file
+name or title that needs to signal more text. Give it a width or let its
+parent constrain it:
+
+```carrot
+use radish.{Element, text}
+
+fn file_name(name: str): Element<i32> {
+    text<i32>(name).width(160.0).ellipsize().tooltip(name)
+}
+```
+
+Radish fits whole characters, including joined emoji and combining marks,
+using the selected font at the window's scale. The ellipsis goes at the
+end of the text, on the left for a right-to-left line. A box narrower
+than the ellipsis shows no glyph.
+
+This is a bounded preview: it stops at the first hard line break or 4 KiB
+of source text, whichever comes first. Screen readers and live announcements
+still receive the complete label. Use `.ellipsize(false)` to switch back.
+Rich text, selectable labels, editors and password fields keep their own
+display rules.
+
+### Add a hint
+
+Use a tooltip for extra context, not the only explanation of a required
+action. Keep the button's name meaningful even when the hint is hidden.
+
+```carrot
+use radish.{Element, button}
+
+fn export_button(): Element<i32> {
+    button("Export CSV")
+        .on_press(2)
+        .tooltip("Save the filtered rows.\nHidden columns are excluded.")
+}
+```
+
+Hover for half a second to see the hint. Radish wraps the text to the
+available width and honors line breaks. It shows up to six lines, using an
+ellipsis when there isn't room for the rest. Assistive technology receives
+the full description. A child can inherit its parent's hint, but never a
+hint from behind an open dialog. For interactive help, use an
+[anchored panel](#anchor-a-filter-panel-to-a-button) instead.
+
+## Prefer platform settings
+
+The desktop runner follows system appearance by default. To preview
+high-contrast or reduced-motion behavior in a test, construct the preference
+explicitly with `Theme.preferences(dark, high_contrast, reduced_motion)`.
+Calling `runner.set_theme(theme)` pins an application theme. If you derive a
+custom palette, preserve the user's high-contrast and reduced-motion choices
+instead of substituting a fixed set of accessibility flags.
+
+## Animate a change in the model
+
+Attach a motion policy to a stable key. The first mount starts at its
+destination; later view updates animate the geometry or explicit style
+values. Inherited theme tokens switch discretely rather than animating.
+Removing the element stops its transition. The desktop runner snaps
+transitions when reduced motion is enabled.
+
+```carrot
+use radish.{Easing, Element, Motion, Style, text}
+
+fn status(ready: bool): Element<i32> {
+    let fill: u32 = if ready { 0x126052ff } else { 0x9a2043ff }
+    text<i32>(if ready { "Ready" } else { "Working…" })
+        .key("status")
+        .styled(Style.new().background(fill).foreground(0xffffffff))
+        .transition(Motion.tween(0.18, Easing.EaseOut))
+}
+```
+
+For a custom value, `Animation<T>` takes an interpolation function.
+`Motion.spring(hz, damping_ratio)` offers spring motion; a damping ratio of
+1 avoids overshoot. Motion durations use seconds. To test a whole view with
+a [headless driver](../testing/#drive-a-real-radish-model), advance the
+driver's clock in milliseconds.
+
+## Reload a development theme
+
+[Run an app](../desktop/) in development, then poll a chosen local file from a
+development timer, not from paint. `ThemeFile.new(path, base)` does no I/O.
+When `reload()` returns `Ok(true)`, pass its `current` theme to
+`runner.set_theme`. Invalid edits leave the last valid theme in place. Theme
+TOML accepts at most 64 KiB, and unknown tokens are errors.
+
+```toml
+background = 0xfff7f8ff
+surface = 0xffffffff
+accent = 0x9a2043ff
+on_accent = 0xffffffff
+focus = 0x60122aff
+spacing = 10.0
+radius = 10.0
+```
+
+## Inspect layout and rendering
+
+The inspector is local to a single window. A normal runner has no inspector
+shortcut, background timer or output file. To add one for development,
+enable it after opening the window:
+
+```carrot
+use radish.{App, Program, Runner}
+
+fn debug_window<A: App<M>, M: Clone>(app: Program<A, M>): Result<()> {
+    let mut runner = Runner<A, M>.open(app, "My app")?
+    runner.enable_inspector()
+    runner.run()
+}
+```
+
+Move the pointer over a widget. The outline is its **visible** rectangle.
+Compare it with **Bounds**, the size and position the layout assigned
+before ancestor clipping. A short parent path identifies the widget in the
+tree. The card also shows its key, stable ID, style overrides, semantic role
+and name, and focus and enabled state. Disabled controls are inspectable.
+Editors' values and passwords are omitted. Very small windows show only
+the outline.
+
+| Gesture | Action |
+| --- | --- |
+| Click | Pin a widget by ID. Click it again to follow the pointer. |
+| Tab / Shift+Tab, Down / Up | Inspect the next or previous visible widget in the active modal scope. |
+| Left / Right | Inspect the parent or first visible descendant. |
+| Home / End | Jump to the first or last visible node. |
+| Space or Enter | Pin or unpin the selection. |
+| T | Switch between widget details and the hierarchy, keeping the same selection. |
+| D | Outline the previous frame’s redraw regions. |
+| Escape | Hide the overlay and give input back to the application. |
+| Ctrl+Shift+I or Cmd+Shift+I | Toggle an installed inspector. |
+
+While the overlay is open, clicking a button or pressing a key inspects
+the view instead of updating the model. Hidden or removed selections
+are unavailable; a replacement with the same key cannot inherit a pin.
+Use `runner.enable_inspector(false)` to uninstall it completely.
+
+### Follow a widget through the tree
+
+Pin **Apply settings** in the example below and press **T**. The highlighted
+row shows the same button as the outline. Press **Left** to inspect its
+parent, then **T** again to check that container's bounds. If a dialog opens,
+navigation stays inside it.
+
+<img src="../../inspector-tree.png" width="900" height="532" loading="lazy" alt="Garden reminders with the Apply settings button outlined and its row highlighted in the Radish widget tree" />
+
+Each row shows a stable ID, the widget kind, and the accessibility role if
+it differs from the kind. Indentation shows the nesting. This is a small
+window around the selection, not a full tree dump: at most eight visible
+rows are drawn. The tree pane never uses application labels, keys or editor
+contents for its rows.
+
+### Try it on a real view
+
+From the repository root, run one of these commands:
+
+```shell
+carrot run packages/radish/examples/inspector.ct
+carrot run packages/radish/examples/inspector.ct -- --theme dev-theme.toml
+carrot run packages/radish/examples/inspector.ct -- --capture inspector.png
+carrot run packages/radish/examples/inspector.ct -- --capture-tree inspector-tree.png
+```
+
+The first opens Garden reminders. Pick **Apply settings**, hit Escape,
+then try the same button in the app. The second watches the file you name
+at most twice a second. Edit a token from the [theme example](#reload-a-development-theme);
+valid edits change the running view without resetting its model, while
+invalid edits keep the previous theme. Only the last two commands write
+PNGs. They use the [headless driver](../testing/) and system fonts to
+reproduce the [details card](../../#dui-screens-title) and widget tree
+without a window.
+
+For a test, assign `driver.renderer.inspector = Option.Some(Inspector.new())`
+before sending input. The driver uses the same picker and display list as
+the desktop runner. To query an individual node without an overlay, use
+`inspect_at(&tree, x, y)` with logical window coordinates or call
+`node.highlight(&mut list, color)` on the returned node.
+
+### Read the frame numbers
+
+The card describes the **previous** frame, including the inspector's own
+drawing. On the desktop, frame time is UI-thread work, not time measured at
+the monitor. Rebuilds count view updates, not pointer moves used to inspect
+the view. A headless capture reports draw commands in place of desktop
+timing. Green outlines show the individual regions actually repainted by the
+software or GPU renderer. The pixel count excludes gaps between regions.
+For a test, read `renderer.inspector_regions()` after drawing to get the
+same rectangles in logical pixels. No regions are collected when the
+inspector is hidden or uninstalled. There is no refresh
+timer just to keep numbers changing.
+
+`runner.stats` summarizes the last 120 completed frames. Use
+`mean_millis()`, `max_millis()`, and the last sample's rebuild count and
+damage area to find expensive changes. Hide the overlay and use the
+[rendering probes](../rendering/#repeat-the-performance-probes) for
+an isolated CPU or GPU comparison.
+
+## Put controls over a clickable surface
+
+Use `.pointer_children_only()` on a full-size overlay so the spaces between
+its controls don't block the map, canvas or button underneath.
+
+```carrot
+use radish.{Align, Input, Tree, button, column, stack}
+
+fn main() {
+    let work = button("Work").on_press(1)
+    let tools = column([button("Help").on_press(2)]).pointer_children_only()
+    let mut tree = Tree<i32>.new(240.0, 120.0)
+    tree.rebuild(stack([work, tools]).align_children(Align.Stretch))
+    let _ = tree.dispatch(Input.Down(180.0, 80.0))
+    assert_eq(tree.dispatch(Input.Up(180.0, 80.0)), Option.Some(1))
+    let _ = tree.dispatch(Input.Down(8.0, 8.0))
+    assert_eq(tree.dispatch(Input.Up(8.0, 8.0)), Option.Some(2))
+}
+```
+
+This skips only the overlay's own hit box. Children still block the area
+they occupy, even when disabled. Events from children can still bubble up.
+The flag doesn't bypass a modal or change keyboard or screen reader access.
+Use `.pointer_children_only(false)` to restore the default behavior.
+
+## Show a notice with Undo
+
+Use `NoticeQueue<A>` for status inside the app rather than a system
+notification. Keep it in the model. The action value `A` is separate from
+the app's message type; map `NoticeEvent` to a message, then call
+`activate(id)` or `dismiss(id)` in your update. `activate` only returns
+the action once, so a second press or a delayed message can't repeat Undo.
+
+```carrot
+use radish.{Notice, NoticeLevel, NoticeQueue}
+
+fn main() {
+    let mut notices = NoticeQueue<i32>.new(4)
+    let id = notices.enqueue(0, Notice<i32>.new("Item removed", NoticeLevel.Info)
+        .with_action("Undo", 42))
+    assert_eq(notices.activate(id), Option.Some(42))
+    assert(notices.activate(id).is_none())
+}
+```
+
+Mount `notices.view(theme, map).key("notices")` above your application content
+and below any modal. You can leave it mounted when empty. Only the cards
+intercept pointer input, and new notices don't take focus. Use the same theme as
+the window for consistent contrast. Let the stack choose its height: Undo
+and Dismiss move to a new line when they won't fit beside the message.
+Keep the message short. If the text is clipped, screen readers still get
+the full message.
+
+In a short window, put the queue inside a single scroll view. Tab reveals
+each action, and the wheel lets users browse the stack without changing
+focus. Keep the key on the inner queue so `protect_view` can find its cards.
+If the stack overlays other controls, `.pointer_children_only()` on the
+outer scroll view lets clicks through the gaps.
+
+```carrot
+use radish.{Element, NoticeEvent, NoticeQueue, Theme, scroll}
+
+fn notice_panel(queue: &NoticeQueue<i32>, theme: Theme): Element<NoticeEvent> {
+    let cards = queue.view<NoticeEvent>(theme, |event| event).key("notices")
+    scroll(cards).pointer_children_only()
+}
+```
+
+Notices without a lifetime remain visible until dismissed, replaced or
+evicted on overflow. When using
+`.expire_after(ms)`, call `protect_view(&tree, "notices")` after focus or
+pointer changes, including wheel scrolling. This pauses the notice under
+the pointer even if the user scrolls without moving the mouse. Schedule the next
+`expire(now_ms)` for `next_deadline()`; no polling is necessary when that
+returns `None`.
+
+Run `carrot run packages/radish/examples/undo_notice.ct` for a native demo.
+It gives Undo no deadline, so a user can reach it at their own pace. To
+regenerate the [gallery screenshot](../../#dui-screens-title), add
+`-- website/public/radish/undo-notice.png` to the command from the repository
+root. It captures the same model after the headless driver removes a row.
+
+
+## Open a menu at the pointer
+
+Use `context_menu(x, y, commands, Msg.Dismiss)` for a list of actions at a
+context click. Put it last in a `stack`. Pass buttons as direct children so
+each command keeps its menu-item role. In `update`, remove the menu after
+handling a command or receiving `Dismiss` from Escape or an outside press.
+
+In a short window, commands keep their height. Scroll over the menu or use
+the arrow keys to reveal another command, then press Enter to activate it.
+For a quick keyboard check, open the menu and press Up: focus wraps from
+the first enabled command to the last, even if it started offscreen.
+Assistive scroll actions use the same viewport. This also applies to
+`MenuBar.view` in the client area. The system handles native menu bars.
+
+You can open a menu or dialog over a scrollable document. When an inner
+list reaches its end, the wheel can still scroll an enclosing pane inside
+the dialog. It won't move the document behind the dialog or menu, even if
+all the commands already fit.
+
+### Let users search the same commands
+
+Keep a `CommandPalette` in your model so menus, shortcuts, and search share
+command IDs and availability. Try `carrot run packages/radish/examples/commands.ct`.
+Use Ctrl+K (Cmd+K on macOS), type “plus”, and press Enter. It runs the same
+action as **Counter → Add one**.
+
+Pass the maximum result height to `CommandPalette.new`, not the height of
+the whole dialog. For a resizable window, send a message when the logical
+dimensions change. In `update`, call `commands.fit_window(height)` with the
+available height, then pass the width to `commands.view`. The example reads
+both values from `runner.program.tree`.
+
+Page Up and Page Down now use the space left below the search field. The
+heading disappears in a short window, but the field keeps focus. You can
+scroll over a disabled command without activating it. When only the search
+field fits, Enter won't run an invisible result. Enlarge the window to
+restore the original result limit.
+
+### Show recently used commands
+
+The app owns the history. Keep stable command IDs, newest first, and call
+`set_recent_ids` after registering commands. Only the first 16 input entries
+are inspected. Known, enabled commands go first when the query is empty
+or only whitespace. The same result row is labeled **Recent** and keeps its
+keyboard behavior. Typed searches, native menus and shortcuts keep their
+original order. Pass an empty slice to clear the list.
+
+Record IDs on **success**, not when somebody presses Enter or starts a
+request. For async actions, update the list from the completion message.
+The framework does not write a history file. In the
+[Market directory screenshot](../../#capture-find-commands), Open map
+and Show hours appear above the other results for an empty query. The palette has focus,
+so the visible tree cannot receive keyboard input until the palette closes.
+
+```carrot
+use radish.{AppCommand, CommandEvent, CommandPalette}
+
+// Call from update when a typed worker reply confirms the action finished.
+fn action_finished(commands: &mut CommandPalette<i32>, recent: &mut List<u32>, id: u32, success: bool) {
+    if !success || commands.get(id).is_none() {
+        return
+    }
+    recent.retain(|previous| *previous != id)
+    recent.insert(0, id)
+    recent.truncate(16)
+    let _ = commands.set_recent_ids(recent.as_slice())
+}
+
+fn main() {
+    let mut commands = CommandPalette<i32>.new()
+    commands.register(AppCommand.new(1, "Open report", 101)).unwrap()
+    commands.register(AppCommand.new(2, "Export summary", 102)).unwrap()
+    let mut recent = List<u32>.new()
+    action_finished(&mut commands, &mut recent, 2, false)
+    assert(recent.is_empty())
+    action_finished(&mut commands, &mut recent, 2, true)
+    let _ = commands.update(CommandEvent.Open)
+    assert_eq(commands.selected_id(), Option.Some(2 as u32))
+}
+```
+
+## Anchor a filter panel to a button
+
+Use a popover for controls that belong to a particular widget, such as a
+filter or a color chooser. Mount the panel **after** the control in the
+same window. It can hold any Radish view, including a form. The model owns
+whether it is open.
+
+```carrot
+use radish.{Align, Element, Popover, button, column, stack}
+
+enum Msg : Clone { Open, Clear, Cancel }
+
+fn view(open: bool): Element<Msg> {
+    let trigger = button("Filter crops").on_press(Msg.Open).key("filter")
+    let mut page = stack([trigger])
+    if open {
+        let actions = column([
+            button("Clear filters").on_press(Msg.Clear),
+            button("Cancel").on_press(Msg.Cancel),
+        ]).spacing(8.0)
+        let panel = Popover.new("filter").align(Align.End).gap(10.0)
+            .show(actions, Msg.Cancel).named("Filter crops")
+        page = page.child(panel)
+    }
+    page
+}
+```
+
+In `update`, handle `Open` by setting `open` to true. Set it to false on
+`Clear` or `Cancel` and only reset your filters on `Clear`. Escape and an
+outside press both send `Cancel` in this example. The outside press does
+not activate the control underneath. Dismissal is latched: remove the
+panel from the next view before opening it again.
+
+- **Placement.** `popover(key, body, cancel)` is the short form for a
+  leading-edge panel six logical pixels below its anchor. Use
+  `.side(Side.Above)`, `Side.Start` or `Side.End` for another preference.
+  Horizontal start and end follow reading direction. The panel tracks
+  the visible part of its anchor, escapes scroll clipping, and flips or
+  shrinks near window edges. Put adjacent actions in `wrap([...])` to
+  let the panel grow taller when it gets narrower. If the rows still
+  don't fit, or you set a fixed height, the body scrolls as focus moves.
+- **Identity.** Use a unique key within the active modal scope or pass
+  a mounted widget ID to `Popover.for_id(id)`. A fully clipped anchor
+  hides its panel until it returns. A replacement with the same key
+  but a different ID cannot inherit an open panel; remount the panel to
+  bind it again.
+- **Keyboard and accessibility.** Give the panel a specific name. Tab
+  cycles inside its dialog and closing it restores focus to a visible,
+  focusable anchor. To limit dismissal, call
+  `.dismissal(PopoverDismiss.Escape)`, `Outside` or `Manual` before
+  `.show`. Include a keyboard-reachable Cancel action for manual dismissal.
+
+The [harvest planner screenshot](../../#dui-screens-title) shows a draft
+selection before Apply. Try closing the panel with Escape, then reopening
+it. The example keeps the original list and selection until you apply
+a change. From the repository root:
+
+```shell
+carrot run packages/radish/examples/filters.ct
+carrot test packages/radish/examples/filters.ct
+carrot run packages/radish/examples/filters.ct -- filters.png
+```
+
+The last command clicks the button and a radio option with the
+[headless driver](../testing/) and saves the resulting frame. It uses
+system fonts, so text metrics can vary by platform.

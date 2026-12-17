@@ -130,6 +130,7 @@ The checker offers a suggestion only when it is the one edit that can be meant:
 | `E0002` | A name in another module of the package is spelled right; nothing else is close | `use <module>.<name>` after the last `use` | machine |
 | `E0002` | A name is not in scope and exactly one name in scope is a near miss | the near name | machine |
 | `E0002` | Several names are close | `help:` line naming them | — |
+| `E0003` | A written clone of a shared reference yields the reference, but its concrete owned `Clone` referent is expected | `(*value).clone()` | maybe-incorrect |
 | `E0005` | A write to an immutable `let` or `for` binding | `mut ` before the binding's name | machine |
 | `E0100` | A moved value is used again; the type is `Clone` and not `Copy` | `.clone()` at the move | maybe-incorrect |
 | `E0113` | A `mut` parameter is passed without the marker | remove the marker, or take the binding `mut` | machine |

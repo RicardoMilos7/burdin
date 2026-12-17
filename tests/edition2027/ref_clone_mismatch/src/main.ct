@@ -1,0 +1,26 @@
+//@ compile-fail
+//@ suggest: E0003 maybe-incorrect: clone the value behind the reference
+//@ suggest: E0003 maybe-incorrect: clone the value behind the reference
+//@ fixed-error: E0003
+
+fn read_memory(value: &String): Result<String, i32> {
+    Result.Ok(value.clone()) //~ E0003
+}
+
+fn own_directly(value: &String): String {
+    value.clone() //~ E0003
+}
+
+struct NoClone {
+    value: i32,
+}
+
+fn read_nonclone(value: &NoClone): Result<NoClone, i32> {
+    Result.Ok(value.clone()) //~ E0003
+}
+
+fn retain_reference(value: &String): &String {
+    value.clone()
+}
+
+fn main() {}

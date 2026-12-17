@@ -1,0 +1,32 @@
+//@ compile-fail
+
+fn take(s: String): bool {
+    !s.is_empty()
+}
+
+fn gate(flag: bool) {
+    let mut value = "original".to_string()
+    take(value)
+    let _ =
+        flag
+        || {
+            value = "replacement".to_string()
+            true
+        }
+    // The branch can be skipped, so value is still maybe moved.
+    let _ = take(value) //~ E0100
+}
+
+fn post_move(flag: bool, left: String, right: String, other: String) {
+    let _ = take(left) && take(right)
+    let _ = flag || take(other)
+    // The left operand ran; the other two may have run. None is safe to use again.
+    let _ = take(left) //~ E0100
+    let _ = take(right) //~ E0100
+    let _ = take(other) //~ E0100
+}
+
+fn main() {
+    gate(true)
+    post_move(true, String.new(), String.new(), String.new())
+}

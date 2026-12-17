@@ -1,0 +1,184 @@
+//! An opt-in, model-owned close policy. The UI submits a choice, the model
+//! starts a save effect, and only a matching completion can release a draft.
+
+/// Identifies one decision for one window. Carry this value through the
+/// asynchronous save; a retry gets a different ticket even on the same pane.
+struct CloseTicket : Copy, Clone, Eq, Debug {
+    key: usize,
+    priv request: u64,
+    priv attempt: u64,
+}
+
+/// Map these into the application's message type. A request is cancellable;
+/// destruction is a notification, never a request to reopen a native window.
+enum CloseEvent : Copy, Clone, Eq, Debug {
+    Requested(CloseTicket),
+    Save(CloseTicket),
+    Discard(CloseTicket),
+    Cancel(CloseTicket),
+    Saved(CloseTicket),
+    Failed(CloseTicket),
+    Destroyed(usize),
+}
+
+CloseEvent {
+    /// For custom hosts and headless tests. Use monotonically increasing
+    /// serial numbers, starting at one, even when a key is reused.
+    fn request(key: usize, serial: u64): CloseEvent {
+        CloseEvent.Requested(CloseTicket { key, request: serial, attempt: 0 })
+    }
+
+    /// WindowSet's application key, or 1 for a single-window Runner.
+    fn key(&self): usize {
+        match *self {
+            CloseEvent.Requested(t) => t.key,
+            CloseEvent.Save(t) => t.key,
+            CloseEvent.Discard(t) => t.key,
+            CloseEvent.Cancel(t) => t.key,
+            CloseEvent.Saved(t) => t.key,
+            CloseEvent.Failed(t) => t.key,
+            CloseEvent.Destroyed(key) => key,
+        }
+    }
+}
+
+enum ClosePhase : Copy, Clone, Eq, Debug {
+    Idle,
+    Prompt,
+    Saving,
+    Failed,
+    Accepted,
+    Destroyed,
+}
+
+/// Keep one guard per open document. Pass every edit to set_dirty, including
+/// edits made during a save. Do not reuse the guard after destruction.
+///
+/// ```
+/// # use radish.{CloseEvent, CloseGuard, ClosePhase}
+/// let mut guard = CloseGuard.new(true)
+/// let _ = guard.update(CloseEvent.request(1, 1))
+/// let ticket = guard.ticket().unwrap()
+/// let work = guard.update(CloseEvent.Save(ticket)).unwrap()
+/// // Later, on the UI thread, after the write really succeeded:
+/// let _ = guard.update(CloseEvent.Saved(work))
+/// assert_eq(guard.phase(), ClosePhase.Accepted)
+/// ```
+struct CloseGuard : Copy, Clone, Eq, Debug {
+    priv stage: ClosePhase,
+    priv current: CloseTicket,
+    priv unsaved: bool,
+    priv edited: bool,
+}
+
+CloseGuard {
+    /// Pass true for a document that starts with uncommitted changes.
+    fn new(dirty: bool = false): CloseGuard {
+        CloseGuard {
+            stage: ClosePhase.Idle,
+            current: CloseTicket { key: 0, request: 0, attempt: 0 },
+            unsaved: dirty,
+            edited: false,
+        }
+    }
+
+    fn phase(&self): ClosePhase {
+        self.stage
+    }
+
+    fn dirty(&self): bool {
+        self.unsaved
+    }
+
+    /// The current prompt or in-flight ticket, never an old accepted choice.
+    fn ticket(&self): Option<CloseTicket> {
+        match self.stage {
+            ClosePhase.Prompt | ClosePhase.Failed | ClosePhase.Saving => Option.Some(self.current),
+            _ => Option.None,
+        }
+    }
+
+    /// Mark an edit, or pass false after an independent, successful save.
+    /// A completion for an older snapshot must never close over a newer edit.
+    fn set_dirty(&mut self, dirty: bool = true) {
+        if self.stage == ClosePhase.Destroyed {
+            return
+        }
+        self.unsaved = dirty
+        if !dirty {
+            if self.ticket().is_some() {
+                self.stage = ClosePhase.Accepted
+            }
+        } else if self.stage == ClosePhase.Saving {
+            self.edited = true
+        } else if self.stage == ClosePhase.Prompt || self.stage == ClosePhase.Failed {
+            // Do not discard a new revision from a queued click on the old prompt.
+            self.retry(ClosePhase.Prompt)
+        } else if self.stage == ClosePhase.Accepted {
+            self.stage = ClosePhase.Idle
+        }
+    }
+
+    /// Apply one message. Only a *new* Save decision returns a ticket. Start
+    /// exactly one effect for it and return Saved(ticket) or Failed(ticket).
+    /// Cancelling suppresses late delivery, not the underlying write.
+    fn update(&mut self, event: CloseEvent): Option<CloseTicket> {
+        if self.stage == ClosePhase.Destroyed {
+            return Option.None
+        }
+        if self.current.key != 0 && self.current.key != event.key() {
+            return Option.None
+        }
+        match event {
+            CloseEvent.Requested(t) => {
+                if self.stage == ClosePhase.Idle && t.key != 0 && t.request > self.current.request {
+                    self.current = t
+                    self.stage = if self.unsaved { ClosePhase.Prompt } else { ClosePhase.Accepted }
+                }
+            }
+            CloseEvent.Destroyed(_) => { self.stage = ClosePhase.Destroyed }
+            CloseEvent.Cancel(t) => {
+                if self.ticket() == Option.Some(t) {
+                    self.stage = ClosePhase.Idle
+                }
+            }
+            CloseEvent.Discard(t) => {
+                if self.can_decide(t) {
+                    self.stage = ClosePhase.Accepted
+                }
+            }
+            CloseEvent.Save(t) => {
+                if self.can_decide(t) {
+                    self.stage = ClosePhase.Saving
+                    self.edited = false
+                    return Option.Some(t)
+                }
+            }
+            CloseEvent.Saved(t) => {
+                if self.stage == ClosePhase.Saving && t == self.current {
+                    if self.edited {
+                        self.retry(ClosePhase.Prompt)
+                    } else {
+                        self.unsaved = false
+                        self.stage = ClosePhase.Accepted
+                    }
+                }
+            }
+            CloseEvent.Failed(t) => {
+                if self.stage == ClosePhase.Saving && t == self.current {
+                    self.retry(ClosePhase.Failed)
+                }
+            }
+        }
+        Option.None
+    }
+
+    priv fn can_decide(&self, ticket: CloseTicket): bool {
+        self.current == ticket && (self.stage == ClosePhase.Prompt || self.stage == ClosePhase.Failed)
+    }
+
+    priv fn retry(&mut self, stage: ClosePhase) {
+        self.current.attempt += 1
+        self.stage = stage
+    }
+}

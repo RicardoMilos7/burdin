@@ -1,0 +1,64 @@
+use std.fs
+use std.io.read_to_string
+
+//@ run
+//> todo done=1 restored=2
+use json
+use tempfile.TempDir
+use radish.{App, Element, Kind, Program, checkbox, text}
+
+struct Item : Serialize, Deserialize {
+    id: i64,
+    name: String,
+    done: bool,
+}
+
+enum Msg : Clone {
+    Toggle(i64),
+}
+
+struct Todo {
+    items: List<Item>,
+}
+
+Todo : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let mut rows = List<Element<Msg>>.new()
+        rows.push(text<Msg>("Tasks"))
+        for item in self.items {
+            let key = format("task-{item.id}")
+            let row = checkbox(item.name.as_str(), item.done).on_press(Msg.Toggle(item.id)).key(key.as_str())
+            rows.push(row)
+        }
+        Element<Msg>.group(Kind.Column, rows).padding(10.0).spacing(6.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        let id = match message {
+            Msg.Toggle(id) => id,
+        }
+        for i in 0..self.items.len() {
+            if self.items[i].id == id {
+                self.items[i].done = !self.items[i].done
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let dir = TempDir.new()?
+    let path = dir.join("todo.json")
+    let mut items = List<Item>.new()
+    items.push(Item { id: 1, name: String.from("Test UI"), done: false })
+    items.push(Item { id: 2, name: String.from("Write guide"), done: false })
+    let mut app = Program<Todo, Msg>.new(Todo { items }, 320.0, 180.0)
+    app.frame()
+    app.send(Msg.Toggle(1))
+    app.frame()
+    fs.write(path.as_str(), json.to_string(&app.model.items)?.as_bytes())?
+    let restored = json.from_str<List<Item>>(read_to_string(path.as_str())?.as_str())?
+    let done = restored[0].done && !restored[1].done
+    assert(done)
+    println("todo done={if done { 1 } else { 0 }} restored={restored.len()}")
+    Result.Ok(())
+}

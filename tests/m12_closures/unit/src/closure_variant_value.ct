@@ -1,0 +1,64 @@
+// A tuple variant in a callback position forwards its owned payload into the enum (CL11).
+enum Msg : Eq, Debug {
+    Idle,
+    Edit(String),
+    Move(i32, i32),
+}
+
+fn dispatch(handler: Fn(String): Msg): Msg {
+    handler("abc".to_string())
+}
+
+test "enum constructor handlers accept owned text without a forwarding lambda" {
+    assert_eq(dispatch(Msg.Edit), Msg.Edit("abc".to_string()))?
+    let edit: Fn(String): Msg = Msg.Edit
+    assert_eq(edit("one".to_string()), Msg.Edit("one".to_string()))?
+    assert_eq(edit("two".to_string()), Msg.Edit("two".to_string()))?
+    let idle = Msg.Idle
+    assert_eq(idle, Msg.Idle)?
+}
+
+test "tuple constructor handlers preserve field order and closure capability" {
+    let move_point: FnOnce(i32, i32): Msg = Msg.Move
+    assert_eq(move_point(3, 5), Msg.Move(3, 5))?
+    let mut again: FnMut(i32, i32): Msg = Msg.Move
+    assert_eq(again(8, 2), Msg.Move(8, 2))?
+}
+
+enum Envelope<T> {
+    Item(T),
+}
+
+enum Reply<T, E> {
+    Value(T),
+    Failure(E),
+}
+
+fn wrap<T>(value: T): Envelope<T> {
+    let make: Fn(T): Envelope<T> = Envelope.Item
+    make(value)
+}
+
+test "a receiver can fix the variant payload or infer an open callback result" {
+    let words: Fn(String): Envelope<String> = Envelope<String>.Item
+    let word = match words("abc".to_string()) {
+        Envelope.Item(value) => value,
+    }
+    assert_eq(word.as_str(), "abc")?
+    let xs = [1, 2, 3]
+    let mut items = xs.iter().map(Envelope.Item).to_list()
+    let last = match items.pop().unwrap() {
+        Envelope.Item(value) => value,
+    }
+    assert_eq(last, 3)?
+    let number = match wrap(7) {
+        Envelope.Item(value) => value,
+    }
+    assert_eq(number, 7)?
+    let reply: Fn(i32): Reply<i32, String> = Reply.Value
+    let value = match reply(12) {
+        Reply.Value(n) => n,
+        Reply.Failure(_) => -1,
+    }
+    assert_eq(value, 12)?
+}

@@ -1,0 +1,62 @@
+priv use render_cpu.Software
+priv use render_list.DisplayList
+
+priv fn tiles(cursor: i32): DisplayList {
+    let mut list = DisplayList.new(640, 480, 0x182439ff)
+    for y in 0..15 {
+        for x in 0..20 {
+            let at = y * 20 + x
+            let color: u32 = if at == cursor { 0x7cc4ffff } else { 0x374963ff }
+            list.rect((x * 32 + 3) as f64, (y * 32 + 3) as f64, 26.0, 26.0, 3.0, color)
+        }
+    }
+    list
+}
+
+bench "software_300_tiles_then_16_idle_frames" {
+    let mut renderer = Software.new()
+    renderer.paint(tiles(1))
+    for _ in 0..16 {
+        renderer.paint(tiles(1))
+        assert_eq(renderer.stats.drawn, 0)
+    }
+    black_box(renderer.stats)
+}
+
+bench "software_300_tiles_then_16_local_edits" {
+    let mut renderer = Software.new()
+    renderer.paint(tiles(1))
+    for i in 1..17 {
+        renderer.paint(tiles(i + 1))
+        assert(renderer.stats.drawn <= 3)
+    }
+    black_box(renderer.stats)
+}
+
+priv use events.Input
+priv use inspect_dev.Inspector
+priv use render.Renderer
+priv use retained.Tree
+priv use tree.{Element, Kind, button}
+
+// A diagnostic overlay must not project the whole accessibility tree just to identify
+// one control. Deliberately place the chosen control after a large clipped region.
+bench "inspect_visible_button_after_2048_clipped_siblings_100_frames" {
+    let mut scene = Tree<i32>.new(800.0, 500.0)
+    let mut slots = List<Element<i32>>.with_capacity(2049)
+    for _ in 0..2048 {
+        slots.push(Element<i32>.new(Kind.Spacer).at(820.0, 530.0).width(4.0).height(4.0))
+    }
+    slots.push(button("Select").on_press(1).key("target").at(8.0, 8.0))
+    scene.rebuild(Element<i32>.group(Kind.Stack, slots))
+    let mut renderer = Renderer.new()
+    renderer.inspector = Option.Some(Inspector.new())
+    let _ = renderer.inspect_input(&mut scene, &Input.Move(10.0, 10.0))
+    assert_eq(renderer.inspector.unwrap().selected(&scene).unwrap().key.as_str(), "target")
+    let mut commands: usize = 0
+    for _ in 0..100 {
+        let frame = renderer.record(&scene, 800, 500, 1.0)
+        commands += frame.len()
+    }
+    black_box(commands)
+}

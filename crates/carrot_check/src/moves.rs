@@ -1,18 +1,18 @@
 //! The move checker: enforces the move rules of `spec/memory-rules.md` (MV) on one function body and records
 //! every place read in a move context, so that the code generator knows which drop flags to keep. It also observes
-//! every point where a scope can end, and marks a whole-local move `always_dead` when every observation saw it moved;
-//! the code generator then omits its flag and its drop (issue #427).
+//! every point where a scope can end. A whole-local move is `always_dead` if every exit saw it moved and no
+//! assignment needs its flags. The code generator then omits its flags and scope drop (issues #427, #1593).
 //!
 //! It also records the whole-local moves it can prove unconditional as debug kill sites (`spec/debug.md`, DBG4),
 //! which the code generator uses to end a local's DWARF location after the moving statement. A kill is sound only
-//! where the moving statement dominates everything after it in the instruction stream, so a move inside a
-//! conditional branch (an `if` or `match` arm, a `let ... else` block) is not recorded, and neither is a move
-//! inside a loop of a local that was already in scope when the loop started — a path that runs the loop zero
+//! where the moving statement dominates everything after it in the instruction stream. Moves in an `if` or
+//! `match` arm, a `let ... else` block, or the right operand of `&&` or `||` are conditional. So is a move
+//! inside a loop of a local that was already in scope when the loop started: a path that runs the loop zero
 //! times keeps that local alive.
 //!
 //! The analysis walks the typed tree in source order and keeps an initialization state for every local, as a
 //! map from field paths to [`Status`]. A path with no entry of its own inherits its parent's state. `if`,
-//! `match`, and loops merge the states of their branches; a place that is moved on some paths becomes
+//! `match`, short-circuit operators, and loops merge branch states; a place moved on only some paths becomes
 //! `Maybe`, which is what a runtime drop flag resolves.
 
 use crate::Env;
@@ -140,6 +140,8 @@ struct Checker<'a> {
     locals: &'a [tir::Local],
     diags: &'a mut Diagnostics,
     states: Vec<LocalState>,
+    /// For each enclosing short-circuit RHS, the state on its skipped path of just the locals it changes.
+    skipped: Vec<HashMap<LocalId, LocalState>>,
     /// The function's parameters: owned by the callee and dropped at its exits, but never in a scope frame.
     params: Vec<LocalId>,
     /// The locals in scope, innermost scope last.
@@ -148,13 +150,13 @@ struct Checker<'a> {
     moved: Vec<tir::MovedPlace>,
     /// The whole-local moves that end a local's debug location after them (`spec/debug.md`, DBG4).
     debug_kills: Vec<tir::DebugKill>,
-    /// How many conditional constructs (an `if` branch, a `match` arm, a `let ... else` block) enclose the
-    /// statement being checked. A move at depth zero happens on every path that reaches the code after it.
+    /// How many conditional constructs enclose the expression being checked. A move at depth zero happens
+    /// on every path that reaches the code after it (except in loops, checked separately).
     conditional: usize,
     /// Which locals have been initialized at least once (parameters start declared).
     declared: Vec<bool>,
-    /// For every declared local: whether every observation at a drop site saw it moved. `None` before the first
-    /// observation, `Some(false)` once any exit could drop it while it is initialized.
+    /// For every declared local: whether every exit saw it moved. `None` before the first observation,
+    /// `Some(false)` once any exit could drop it or an earlier assignment needs its flags.
     dead_at_exits: Vec<Option<bool>>,
     /// Every ownership fact of the body, in source order (`spec/check.md`, CK10).
     events: Vec<tir::OwnershipEvent>,
@@ -176,6 +178,7 @@ pub(crate) fn check_function(
         locals: &f.locals,
         diags,
         states: vec![LocalState::default(); f.locals.len()],
+        skipped: Vec::new(),
         params: f.params.clone(),
         scopes: vec![Vec::new()],
         loops: Vec::new(),
@@ -264,18 +267,19 @@ impl<'a> Checker<'a> {
     }
 
     /// Records that the place `id` + `path` is dropped at `span`, unless it is Copy or already moved out.
-    /// `conditional` is set when the value may have moved on some path, which is what a runtime drop flag
-    /// resolves (DR7).
-    fn drop_place_event(&mut self, id: LocalId, path: &[usize], ty: &Ty, span: Span) {
+    /// Returns whether an overwrite here must consult the drop flags (DR4, DR7). Even a definitely moved
+    /// place needs its flag at an assignment: code generation must skip dropping the old value there.
+    fn drop_place_event(&mut self, id: LocalId, path: &[usize], ty: &Ty, span: Span) -> bool {
         if !self.declared[id.0] || !self.env.defs.needs_drop(ty) {
-            return;
+            return false;
         }
         let state = self.states[id.0].get(path);
         if state == Status::Moved {
-            return;
+            return true;
         }
         let conditional = state == Status::Maybe || self.states[id.0].has_moved_inside(path);
         self.event(span, Some(id), path, tir::OwnershipEventKind::Drop { conditional });
+        conditional
     }
 
     /// Records the drop of a whole local at the end of its scope.
@@ -444,6 +448,16 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Save a local's state before the first move or assignment in each enclosing RHS. A read-only
+    /// predicate then needs no local snapshots, no matter how many bindings the function has.
+    fn state_mut(&mut self, root: LocalId) -> &mut LocalState {
+        let state = &mut self.states[root.0];
+        for skipped in &mut self.skipped {
+            skipped.entry(root).or_insert_with(|| state.clone());
+        }
+        state
+    }
+
     /// Moves the place at `path` out of `root` (MV1, MV7, MV5). Reports the errors that make a move illegal.
     fn move_place(&mut self, root: LocalId, path: &[usize], span: Span) {
         self.read_place(root, path, span);
@@ -460,7 +474,7 @@ impl<'a> Checker<'a> {
             return;
         }
         self.check_partial_move(&local.ty.clone(), path, span);
-        self.states[root.0].move_out(path, span);
+        self.state_mut(root).move_out(path, span);
         self.record_move(root, path, span);
         let target = self.move_dest.clone();
         self.event(span, Some(root), path, tir::OwnershipEventKind::Move { target });
@@ -540,8 +554,8 @@ impl<'a> Checker<'a> {
             }
             Pat::At(_, _, inner) => self.check_pattern_drop_moves(inner, root_ty, ty, path, span),
             Pat::Or(alts) => {
-                if let Some(first) = alts.first() {
-                    self.check_pattern_drop_moves(first, root_ty, ty, path, span);
+                for alt in alts {
+                    self.check_pattern_drop_moves(alt, root_ty, ty, path, span);
                 }
             }
             Pat::Slice { prefix, rest, suffix } => {
@@ -591,7 +605,7 @@ impl<'a> Checker<'a> {
     }
 
     fn init_place(&mut self, root: LocalId, path: &[usize]) {
-        self.states[root.0].reinit(path);
+        self.state_mut(root).reinit(path);
         if path.is_empty() {
             if !self.declared[root.0] {
                 let span = self.locals[root.0].span;
@@ -1113,7 +1127,11 @@ impl<'a> Checker<'a> {
                         self.read_ancestors(root, &path, place.span);
                         // The old value is dropped before the new one is stored (DR4).
                         let ty = place.ty.clone();
-                        self.drop_place_event(root, &path, &ty, place.span);
+                        if self.drop_place_event(root, &path, &ty, place.span) {
+                            // A final move can make the scope drop dead, but must not erase a flag this
+                            // earlier assignment needs, including one for a moved field (#1593).
+                            self.dead_at_exits[root.0] = Some(false);
+                        }
                         self.init_place(root, &path);
                     } else {
                         // Assigning through a runtime index is not tracked; using the place only reads the base.
@@ -1128,6 +1146,22 @@ impl<'a> Checker<'a> {
             K::CompoundAssign(_, place, value) => {
                 self.expr(value, Mode::Use);
                 self.expr(place, Mode::Use);
+            }
+            K::Binary(tir::BinOp::And | tir::BinOp::Or, l, r) => {
+                self.expr(l, Mode::Use);
+                // Only the LHS runs on both paths. A move or reinitialization in the RHS may be skipped,
+                // so it cannot kill a debug location (DBG4) or prove a value dead at all exits (DR7).
+                self.skipped.push(HashMap::new());
+                self.conditional += 1;
+                self.expr(r, Mode::Use);
+                self.conditional -= 1;
+                for (id, before) in self.skipped.pop().expect("a short-circuit RHS is open") {
+                    if r.ty == Ty::Never {
+                        self.states[id.0] = before;
+                    } else {
+                        self.states[id.0].merge_with(&before);
+                    }
+                }
             }
             K::Binary(_, l, r) => {
                 self.expr(l, Mode::Use);
@@ -1427,8 +1461,8 @@ impl<'a> Checker<'a> {
                 self.bind_pattern(inner, ty, path, root, span);
             }
             Pat::Or(alts) => {
-                if let Some(first) = alts.first() {
-                    self.bind_pattern(first, ty, path, root, span);
+                for alt in alts {
+                    self.bind_pattern(alt, ty, path, root, span);
                 }
             }
             Pat::Slice { prefix, rest, suffix } => {
@@ -1664,7 +1698,11 @@ fn collect_bindings(pat: &Pat, out: &mut Vec<LocalId>) {
             out.push(*id);
             collect_bindings(inner, out);
         }
-        Pat::Or(alts) => alts.iter().for_each(|a| collect_bindings(a, out)),
+        Pat::Or(alts) => {
+            if let Some(first) = alts.first() {
+                collect_bindings(first, out);
+            }
+        }
         Pat::Product(subs) | Pat::Variant(_, subs) => subs.iter().for_each(|s| collect_bindings(s, out)),
         Pat::Slice { prefix, rest, suffix } => {
             for s in prefix.iter().chain(rest.as_deref()).chain(suffix) {

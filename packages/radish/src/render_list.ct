@@ -1,0 +1,671 @@
+//! A display list in painter's order. Recording resolves transforms and clips once;
+//! the software compositor and the GPU backend consume the same physical quads.
+
+priv use graphics.{Canvas, ColorType, Image, Paint, Path, Stroke, Transform}
+
+/// A half-open scissor in physical pixels. Display-list scissors are bounded by the viewport.
+///
+/// ```
+/// # use radish
+/// assert(!radish.Scissor.new(0, 0, 40, 40).empty())
+/// ```
+struct Scissor : Copy, Clone, Eq, Debug {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+Scissor {
+    /// Start and end are edges, not widths.
+    fn new(x: i32, y: i32, right: i32, bottom: i32): Scissor {
+        Scissor { left: x, top: y, right: right, bottom: bottom }
+    }
+
+    /// Return the overlap of both scissors.
+    fn intersect(&self, b: Scissor): Scissor {
+        Scissor.new(self.left.max(b.left), self.top.max(b.top), self.right.min(b.right), self.bottom.min(b.bottom))
+    }
+
+    /// True if the scissor covers no pixel centers.
+    fn empty(&self): bool {
+        self.left >= self.right || self.top >= self.bottom
+    }
+
+    /// Smallest bounding box containing both nonempty inputs.
+    fn union(&self, b: Scissor): Scissor {
+        if self.empty() {
+            return b
+        }
+        if b.empty() {
+            return *self
+        }
+        Scissor.new(self.left.min(b.left), self.top.min(b.top), self.right.max(b.right), self.bottom.max(b.bottom))
+    }
+}
+
+priv struct Space : Copy, Clone {
+    x: f64,
+    y: f64,
+    scale: f64,
+    clip: Scissor,
+}
+
+// All raster inputs are bounded before conversion; casting out-of-range floats is not portable.
+priv fn edge(value: f64): i32 {
+    if value.is_nan() {
+        return 0
+    }
+    value.clamp(-1048576.0, 1048576.0).ceil() as i32
+}
+
+/// A physical-space rectangle or sprite after clipping and transformation.
+///
+/// ```
+/// # use radish
+/// let mut frame = radish.DisplayList.new(2, 2, 0)
+/// frame.rect(0.0, 0.0, 4.0, 4.0, 0.0, 0xffffffff)
+/// assert_eq(frame.commands[0].extent().right, 2)
+/// ```
+struct Quad : Copy, Clone, Eq {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+    color: u32,
+    clip: Scissor,
+    // No image = a filled rounded rectangle. A source rectangle uses pixel, not normalized, coordinates.
+    image: Option<usize>,
+    sx: f64,
+    sy: f64,
+    sw: f64,
+    sh: f64,
+}
+
+Quad {
+    /// Pixel centers that can be affected by this command.
+    fn extent(&self): Scissor {
+        // The shader expands rounded geometry by half a pixel before evaluating the SDF.
+        // Include neighboring pixel centers with fractional edge coverage in damage and CPU paint.
+        if self.radius > 0.0 {
+            return self.clip.intersect(
+                Scissor.new(
+                    edge(self.x.floor()),
+                    edge(self.y.floor()),
+                    edge(self.x + self.width),
+                    edge(self.y + self.height),
+                ),
+            )
+        }
+        self.clip.intersect(
+            Scissor.new(
+                edge(self.x - 0.5),
+                edge(self.y - 0.5),
+                edge(self.x + self.width - 0.5),
+                edge(self.y + self.height - 0.5),
+            ),
+        )
+    }
+}
+
+// Use the same predicate before reserving a replay texture as for a direct draw.
+priv fn recordable(q: &Quad): bool {
+    q.width > 0.0
+        && q.height > 0.0
+        && q.width.is_finite()
+        && q.height.is_finite()
+        && q.radius.is_finite()
+        && q.x.is_finite()
+        && q.y.is_finite()
+        && (q.color & 255) != 0
+        && !q.extent().empty()
+}
+
+priv fn sprite_source(src: &Image, sx: f64, sy: f64, sw: f64, sh: f64): bool {
+    sx >= 0.0 && sy >= 0.0 && sw > 0.0 && sh > 0.0 && sx + sw <= src.width() as f64 && sy + sh <= src.height() as f64
+}
+
+// Index by the *source slot*, not by destination draw order or image size.
+// Keep the hot slot outside the map. Zero/one visible source slot (including
+// most replayed glyph runs) never allocates a mapping. Hidden slots cost no space.
+priv struct ReplaySlots {
+    recent: usize,
+    output: usize,
+    visited: Map<usize, usize>,
+}
+
+ReplaySlots {
+    fn new(): ReplaySlots {
+        ReplaySlots { recent: usize.MAX, output: 0, visited: Map<usize, usize>.new() }
+    }
+
+    fn bind(&mut self, frame: &mut DisplayList, source: usize, image: &Shared<Image>): usize {
+        if source != self.recent {
+            if self.recent != usize.MAX && self.visited.is_empty() {
+                self.visited.insert(self.recent, self.output)
+            }
+            if let Option.Some(slot) = self.visited.get(&source) {
+                self.output = *slot
+            } else {
+                self.output = frame.texture((*image).clone())
+                if self.recent != usize.MAX {
+                    self.visited.insert(source, self.output)
+                }
+            }
+            self.recent = source
+        }
+        self.output
+    }
+}
+
+// A region is a valid incremental hint only between these *exact* immutable images.
+// Dropping an intermediate frame, reordering slots or rebinding an image forces a full upload.
+priv struct Patch : Clone {
+    slot: usize,
+    before: Shared<Image>,
+    after: Shared<Image>,
+    area: Scissor,
+}
+
+/// A frame of clipped, ordered draw commands. Dimensions are physical pixels; scale the drawing space for DPI.
+///
+/// ```
+/// # use radish
+/// let mut frame = radish.DisplayList.new(100, 40, 0xffffffff)
+/// frame.rect(10.0, 8.0, 80.0, 24.0, 6.0, 0x295bdfff)
+/// assert_eq(frame.len(), 1)
+/// ```
+struct DisplayList : Clone {
+    width: i32,
+    height: i32,
+    background: u32,
+    commands: List<Quad>,
+    images: List<Shared<Image>>,
+    priv patches: List<Patch>,
+    priv state: Space,
+    priv stack: List<Space>,
+}
+
+DisplayList {
+    /// Start a new frame, clamping negative dimensions to zero.
+    ///
+    /// ```
+    /// # use radish
+    /// let frame = radish.DisplayList.new(1, 1, 0)
+    /// assert_eq(frame.background, 0)
+    /// ```
+    fn new(width: i32, height: i32, background: u32): DisplayList {
+        let w = width.max(0)
+        let h = height.max(0)
+        DisplayList {
+            width: w,
+            height: h,
+            background: background,
+            commands: List<Quad>.new(),
+            images: List<Shared<Image>>.new(),
+            patches: List<Patch>.new(),
+            state: Space { x: 0.0, y: 0.0, scale: 1.0, clip: Scissor.new(0, 0, w, h) },
+            stack: List<Space>.new(),
+        }
+    }
+
+    /// Reuse storage for another frame, discarding the old transform, clips and textures.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(4, 4, 0)
+    /// frame.scale(2.0)
+    /// frame.reset(10, 10, 0xffffffff)
+    /// assert_eq(frame.device_scale(), 1.0)
+    /// ```
+    fn reset(&mut self, width: i32, height: i32, background: u32) {
+        self.width = width.max(0)
+        self.height = height.max(0)
+        self.background = background
+        self.commands.clear()
+        self.images.clear()
+        self.patches.clear()
+        self.stack.clear()
+        self.state = Space { x: 0.0, y: 0.0, scale: 1.0, clip: Scissor.new(0, 0, self.width, self.height) }
+    }
+
+    /// Reject zero-sized, minimized, or excessively large render targets before allocating.
+    ///
+    /// ```
+    /// # use radish
+    /// assert(!radish.DisplayList.new(0, 10, 0).valid_size())
+    /// ```
+    fn valid_size(&self): bool {
+        valid_size(self.width, self.height)
+    }
+
+    /// Current ratio of physical pixels to local drawing units.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(10, 10, 0)
+    /// frame.scale(1.5)
+    /// assert_eq(frame.device_scale(), 1.5)
+    /// ```
+    fn device_scale(&self): f64 {
+        self.state.scale
+    }
+
+    /// Map a point, including fractional translation, from local units to physical pixels.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(16, 8, 0)
+    /// frame.translate(0.25, 0.0)
+    /// frame.scale(2.0)
+    /// assert_eq(frame.device_point(1.0, 3.0), (2.25, 6.0))
+    /// ```
+    fn device_point(&self, x: f64, y: f64): (f64, f64) {
+        (self.state.x + self.state.scale * x, self.state.y + self.state.scale * y)
+    }
+
+    /// Check the current scissor before preparing an expensive shape.
+    ///
+    /// ```
+    /// # use radish
+    /// let frame = radish.DisplayList.new(10, 10, 0)
+    /// assert(!frame.visible(11.0, 0.0, 4.0, 4.0))
+    /// ```
+    fn visible(&self, x: f64, y: f64, width: f64, height: f64): bool {
+        let s = self.state
+        let x0 = s.x + x * s.scale - 0.5
+        let y0 = s.y + y * s.scale - 0.5
+        !s.clip
+            .intersect(Scissor.new(edge(x0), edge(y0), edge(x0 + width * s.scale), edge(y0 + height * s.scale)))
+            .empty()
+    }
+
+    /// Number of commands visible in the viewport.
+    ///
+    /// ```
+    /// # use radish
+    /// assert_eq(radish.DisplayList.new(1, 1, 0).len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.commands.len()
+    }
+
+    /// Push the current transform and clip. Restore them with `restore`.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
+    /// frame.save()
+    /// frame.translate(2.0, 3.0)
+    /// frame.restore()
+    /// ```
+    fn save(&mut self) {
+        self.stack.push(self.state)
+    }
+
+    /// Pop one saved transform and clip. With no saved state this is a no-op.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
+    /// frame.restore()
+    /// ```
+    fn restore(&mut self) {
+        if let Option.Some(space) = self.stack.pop() {
+            self.state = space
+        }
+    }
+
+    /// Move the local origin by `(dx,dy)` logical pixels.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
+    /// frame.translate(5.0, -2.0)
+    /// ```
+    fn translate(&mut self, dx: f64, dy: f64) {
+        self.state.x = self.state.x + self.state.scale * dx
+        self.state.y = self.state.y + self.state.scale * dy
+    }
+
+    /// Multiply subsequent coordinates by a positive zoom or DPI scale.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
+    /// frame.scale(2.0)
+    /// ```
+    fn scale(&mut self, factor: f64) {
+        if factor > 0.0 && factor.is_finite() {
+            self.state.scale = (self.state.scale * factor).clamp(0.0001, 16384.0)
+        }
+    }
+
+    /// Intersect the device scissor with a rectangle in the current drawing space. A zero extent clips everything.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(20, 20, 0)
+    /// frame.clip(0.0, 0.0, 4.0, 4.0)
+    /// frame.rect(10.0, 10.0, 1.0, 1.0, 0.0, 0xffffffff)
+    /// assert_eq(frame.len(), 0)
+    /// ```
+    fn clip(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        let s = self.state
+        let x0 = s.x + x * s.scale - 0.5
+        let y0 = s.y + y * s.scale - 0.5
+        self.state.clip = s.clip.intersect(
+            Scissor.new(edge(x0), edge(y0), edge(x0 + width * s.scale), edge(y0 + height * s.scale)),
+        )
+    }
+
+    /// Draw a straight-alpha `0xRRGGBBAA` rounded rectangle. Radius zero gives square corners.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut frame = radish.DisplayList.new(16, 8, 0)
+    /// frame.rect(1.0, 1.0, 14.0, 6.0, 2.0, 0x2454caff)
+    /// assert_eq(frame.len(), 1)
+    /// ```
+    fn rect(&mut self, x: f64, y: f64, width: f64, height: f64, radius: f64, rgba: u32) {
+        let s = self.state
+        let q = Quad {
+            x: s.x + s.scale * x,
+            y: s.y + s.scale * y,
+            width: s.scale * width,
+            height: s.scale * height,
+            radius: s.scale * radius.max(0.0).min(width * 0.5).min(height * 0.5),
+            color: rgba,
+            clip: s.clip,
+            image: Option.None,
+            sx: 0.0,
+            sy: 0.0,
+            sw: 0.0,
+            sh: 0.0,
+        }
+        self.record(q)
+    }
+
+    priv fn record(&mut self, q: Quad) {
+        if recordable(&q) {
+            self.commands.push(q)
+        }
+    }
+
+    /// Register one immutable image in the frame and return its slot. Reuse the slot for sprite sheets.
+    ///
+    /// ```
+    /// # use radish
+    /// # use graphics
+    /// let mut frame = radish.DisplayList.new(2, 2, 0)
+    /// let img = graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap()
+    /// assert_eq(frame.texture(Shared.new(img)), 0)
+    /// ```
+    fn texture(&mut self, image: Shared<Image>): usize {
+        let index = self.images.len()
+        // Coalesce nearby calls using the same atlas/icon without a full-frame linear search.
+        let mut i = index
+        while i > 0 && index - i < 8 {
+            i -= 1
+            if Shared<Image>.ptr_eq(&self.images[i], &image) {
+                return i
+            }
+        }
+        if image.get().color_type() == ColorType.Rgba8 {
+            self.images.push(image)
+        } else {
+            self.images.push(Shared.new(image.get().to_rgba8()))
+        }
+        index
+    }
+
+    /// Rebind an RGBA8 atlas to a new immutable image of the same size. All pixels outside
+    /// `changed` must be identical. Consecutive changes to the same slot coalesce within a frame.
+    fn update_texture(&mut self, slot: usize, image: Shared<Image>, changed: Scissor) {
+        if slot >= self.images.len() {
+            return
+        }
+        let src = image.get()
+        let old = self.images[slot].clone()
+        if src.color_type() != ColorType.Rgba8
+            || src.width() != old.get().width()
+            || src.height() != old.get().height() {
+            return
+        }
+        let area = changed.intersect(Scissor.new(0, 0, src.width() as i32, src.height() as i32))
+        if area.empty() || Shared<Image>.ptr_eq(&old, &image) {
+            return
+        }
+        let mut i: usize = 0
+        while i < self.patches.len() {
+            if self.patches[i].slot == slot && Shared<Image>.ptr_eq(&self.patches[i].after, &old) {
+                let merged = self.patches[i].area.union(area)
+                self.patches[i].area = merged
+                self.patches[i].after = image.clone()
+                self.images[slot] = image
+                return
+            }
+            i += 1
+        }
+        self.patches.push(Patch { slot, before: old, after: image.clone(), area })
+        self.images[slot] = image
+    }
+
+    /// The conservative changed rectangle for an exact pair of texture generations, if known.
+    fn texture_patch(&self, previous: &DisplayList, slot: usize): Option<Scissor> {
+        if slot < previous.images.len() && slot < self.images.len() {
+            for patch in self.patches.iter() {
+                if patch.slot == slot
+                    && Shared<Image>.ptr_eq(&patch.before, &previous.images[slot])
+                    && Shared<Image>.ptr_eq(&patch.after, &self.images[slot]) {
+                    return Option.Some(patch.area)
+                }
+            }
+        }
+        Option.None
+    }
+
+    /// Release predecessor image handles after damage tracking and any texture uploads.
+    fn into_retained(self): DisplayList {
+        let mut frame = self
+        frame.patches.clear()
+        frame
+    }
+
+    /// Stretch a registered source rectangle over a local rectangle. Tint is straight `0xRRGGBBAA`.
+    /// Invalid slots or source rectangles are ignored.
+    ///
+    /// ```
+    /// # use radish
+    /// # use graphics
+    /// let mut frame = radish.DisplayList.new(8, 8, 0)
+    /// let id = frame.texture(Shared.new(graphics.Image.filled(2, 2, graphics.Rgba.white()).unwrap()))
+    /// frame.sprite(id, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 8.0, 8.0, 0xff0000ff)
+    /// assert_eq(frame.len(), 1)
+    /// ```
+    fn sprite(
+        &mut self,
+        id: usize,
+        sx: f64,
+        sy: f64,
+        sw: f64,
+        sh: f64,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        tint: u32,
+    ) {
+        if id >= self.images.len() {
+            return
+        }
+        if !sprite_source(self.images[id].get(), sx, sy, sw, sh) {
+            return
+        }
+        let s = self.state
+        let q = Quad {
+            x: s.x + s.scale * x,
+            y: s.y + s.scale * y,
+            width: s.scale * width,
+            height: s.scale * height,
+            radius: 0.0,
+            color: tint,
+            clip: s.clip,
+            image: Option.Some(id),
+            sx: sx,
+            sy: sy,
+            sw: sw,
+            sh: sh,
+        }
+        self.record(q)
+    }
+
+    /// Paint a shared image or cached layer without cloning its pixels.
+    ///
+    /// ```
+    /// # use radish
+    /// # use graphics
+    /// let mut frame = radish.DisplayList.new(8, 8, 0)
+    /// let layer = Shared.new(graphics.Image.filled(1, 1, graphics.Rgba.white()).unwrap())
+    /// frame.image(layer.clone(), 0.0, 0.0, 8.0, 8.0)
+    /// assert_eq(frame.len(), 1)
+    /// ```
+    fn image(&mut self, image: Shared<Image>, x: f64, y: f64, width: f64, height: f64) {
+        if !self.visible(x, y, width, height) {
+            return
+        }
+        let sw = image.get().width() as f64
+        let sh = image.get().height() as f64
+        let id = self.texture(image)
+        self.sprite(id, 0.0, 0.0, sw, sh, x, y, width, height, 0xffffffff)
+    }
+
+    /// Replay a reusable drawing at a local origin. Treat the drawing's physical units as local units.
+    /// Both its clips and the destination scissor remain in force.
+    /// Only sprites that survive the clip register a destination texture.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut symbol = radish.DisplayList.new(8, 8, 0)
+    /// symbol.rect(1.0, 1.0, 6.0, 6.0, 3.0, 0xff7700ff)
+    /// let mut frame = radish.DisplayList.new(24, 16, 0)
+    /// frame.replay(&symbol, 4.0, 0.0, 2.0)
+    /// assert_eq(frame.commands[0].x, 6.0)
+    /// ```
+    fn replay(&mut self, drawing: &DisplayList, x: f64, y: f64, zoom: f64 = 1.0) {
+        if zoom <= 0.0 || !zoom.is_finite() || !drawing.valid_size() {
+            return
+        }
+        self.save()
+        self.translate(x, y)
+        self.scale(zoom)
+        self.clip(0.0, 0.0, drawing.width as f64, drawing.height as f64)
+        if !self.state.clip.empty() {
+            self.rect(0.0, 0.0, drawing.width as f64, drawing.height as f64, 0.0, drawing.background)
+            let mut slots = ReplaySlots.new()
+            let base = self.state
+            for item in drawing.commands.iter() {
+                self.state = base
+                let c = item.clip
+                self.clip(c.left as f64, c.top as f64, (c.right - c.left) as f64, (c.bottom - c.top) as f64)
+                match item.image {
+                    Option.Some(slot) => self.replay_sprite(item, drawing, slot, &mut slots),
+                    Option.None => self.rect(item.x, item.y, item.width, item.height, item.radius, item.color),
+                }
+            }
+        }
+        self.restore()
+    }
+
+    priv fn replay_sprite(&mut self, item: Quad, drawing: &DisplayList, source: usize, slots: &mut ReplaySlots) {
+        let s = self.state
+        let mut sprite = item
+        sprite.x = s.x + s.scale * item.x
+        sprite.y = s.y + s.scale * item.y
+        sprite.width = s.scale * item.width
+        sprite.height = s.scale * item.height
+        sprite.radius = 0.0
+        sprite.clip = s.clip
+        // Test the exact emitted geometry, including half-pixel raster edges.
+        // A nonempty item scissor alone does not imply this sprite is visible.
+        if !recordable(&sprite) || source >= drawing.images.len() {
+            return
+        }
+        let image = &drawing.images[source]
+        if sprite_source(image.get(), sprite.sx, sprite.sy, sprite.sw, sprite.sh) {
+            sprite.image = Option.Some(slots.bind(self, source, image))
+            self.commands.push(sprite)
+        }
+    }
+
+    /// Rasterize a filled vector path to a bounded texture using the graphics package.
+    ///
+    /// ```
+    /// # use radish
+    /// # use graphics
+    /// let mut frame = radish.DisplayList.new(16, 16, 0)
+    /// frame.path(&graphics.Path.circle(8.0, 8.0, 6.0), &graphics.Paint.rgb(255, 0, 0))
+    /// assert_eq(frame.len(), 1)
+    /// ```
+    fn path(&mut self, outline: &Path, paint: &Paint) {
+        self.vector(outline, paint, 0.0)
+    }
+
+    /// Stroke the outline of a path. Width is in local logical pixels.
+    ///
+    /// ```
+    /// # use radish
+    /// # use graphics
+    /// let mut frame = radish.DisplayList.new(10, 10, 0)
+    /// frame.stroke(&graphics.Path.line(0.0, 0.0, 9.0, 9.0), &graphics.Paint.rgb(10, 20, 30), 1.0)
+    /// ```
+    fn stroke(&mut self, outline: &Path, paint: &Paint, width: f64) {
+        if width > 0.0 {
+            self.vector(outline, paint, width)
+        }
+    }
+
+    priv fn vector(&mut self, outline: &Path, paint: &Paint, width: f64) {
+        let bounds = outline.bounds() orelse return
+        let s = self.state
+        // The default miter limit is 4 half-widths. A pixel of slack covers scanline antialiasing.
+        let margin = width * s.scale * 2.0 + 1.0
+        let area = s.clip.intersect(
+            Scissor.new(
+                edge((s.x + s.scale * bounds.x - margin).floor()),
+                edge((s.y + s.scale * bounds.y - margin).floor()),
+                edge(s.x + s.scale * bounds.right() + margin),
+                edge(s.y + s.scale * bounds.bottom() + margin),
+            ),
+        )
+        if area.empty() || !valid_size(area.right - area.left, area.bottom - area.top) {
+            return
+        }
+        let mut canvas = Canvas.new((area.right - area.left) as u32, (area.bottom - area.top) as u32).unwrap()
+        canvas.transform(&Transform.translate(s.x - (area.left as f64), s.y - (area.top as f64)))
+        canvas.transform(&Transform.scale_uniform(s.scale))
+        if width > 0.0 {
+            canvas.stroke(outline, paint, &Stroke.new(width))
+        } else {
+            canvas.fill(outline, paint)
+        }
+        self.save()
+        self.state.x = 0.0
+        self.state.y = 0.0
+        self.state.scale = 1.0
+        self.image(
+            Shared.new(canvas.into_image()),
+            area.left as f64,
+            area.top as f64,
+            (area.right - area.left) as f64,
+            (area.bottom - area.top) as f64,
+        )
+        self.restore()
+    }
+}
+
+// Honor the images package's default image limits and reject empty frames before allocating.
+priv fn valid_size(w: i32, h: i32): bool {
+    w > 0 && h > 0 && w <= 16384 && h <= 16384 && (w as u64) * (h as u64) <= 67108864
+}

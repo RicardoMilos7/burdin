@@ -1,0 +1,53 @@
+priv use util
+
+struct Item<M> {
+    caption: i32,
+    message: Option<M>,
+}
+
+fn passive<M>(caption: i32): Item<M> {
+    Item<M> { caption, message: Option.None }
+}
+
+fn action<M>(value: M): Item<M> {
+    Item<M> { caption: 0, message: Option.Some(value) }
+}
+
+fn trio<M>(items: [Item<M>; 3]): [Item<M>; 3] {
+    items
+}
+
+fn stamp(log: &mut i32, n: i32): i32 {
+    *log = *log * 10 + n
+    n
+}
+
+test "a later array element supplies the return-only type without reordering or repeating calls" {
+    let mut log = 0
+    let row = trio([
+        passive(stamp(&mut log, 1)),
+        passive(stamp(&mut log, 2)),
+        action(stamp(&mut log, 3)),
+    ])
+    assert_eq(log, 123)?
+    assert_eq(row[0].caption, 1)?
+    assert_eq(row[1].caption, 2)?
+    assert_eq(row[2].message, Option.Some(3))?
+}
+
+test "a module-qualified factory takes context from an array sibling" {
+    let values = [util.absent(), Option.Some(true), util.absent()]
+    assert_eq(values[0], Option.None)?
+    assert_eq(values[1], Option.Some(true))?
+    assert_eq(values[2], Option.None)?
+}
+
+test "explicit array context and inference from generic inputs keep precedence" {
+    let annotated: [Option<u8>; 2] = [util.absent(), Option.Some(42)]
+    let value: u8 = annotated[1].unwrap()
+    assert_eq(value, 42)?
+    let ints = [util.pick(1), util.convert(2)]
+    assert_eq(ints[1], 2)?
+    let explicit = [passive<bool>(3), action(false)]
+    assert_eq(explicit[0].caption, 3)?
+}

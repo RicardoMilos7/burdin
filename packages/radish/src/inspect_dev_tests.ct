@@ -1,0 +1,454 @@
+// Input picking, keyboard navigation and password hygiene for the development overlay.
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use inspect_dev.Inspector
+priv use inspect_overlay.inspect_at
+priv use platform_access.{Role, accessibility}
+priv use popover.popover
+priv use retained.Tree
+priv use tree.{Element, Kind, Semantic, button, column, stack}
+
+priv fn shortcut(): Modifiers {
+    Modifiers { ctrl: true, shift: true, alt: false, meta: false }
+}
+
+priv fn control(key: str): Element<i32> {
+    button(key).on_press(1).key(key).height(30.0).width(100.0)
+}
+
+priv fn keydown(key: Key): Input {
+    Input.KeyDown(key, Modifiers.none())
+}
+
+test "inspector picks disabled descendants, never copies a password and obeys the modal boundary" {
+    let mut scene = Tree<i32>.new(320.0, 200.0)
+    let private = text_input<i32>("clear text").password().key("secret")
+    let group = column([private, control("Disabled")]).disabled()
+    scene.rebuild(stack([group]))
+    let secret = inspect_at(&scene, 2.0, 2.0).unwrap()
+    assert_eq(secret.kind, Kind.Input)?
+    assert_eq(secret.role, Role.PasswordInput)?
+    assert(secret.label.is_empty())?
+    assert(secret.accessible_name.is_empty())?
+    assert(!secret.enabled)?
+    let target = scene.nodes[scene.find_key("Disabled").unwrap()].clip
+    let disabled = inspect_at(&scene, target.x + 1.0, target.y + 1.0).unwrap()
+    assert(!disabled.enabled)?
+    assert_eq(disabled.accessible_name.as_str(), "Disabled")?
+    scene.rebuild(text_input<i32>("draft text").named("Search"))
+    let draft = inspect_at(&scene, 2.0, 2.0).unwrap()
+    assert(draft.label.is_empty())?
+    assert_eq(draft.accessible_name.as_str(), "Search")?
+    scene.rebuild(control("Cell").semantic(Semantic.Cell(true)))
+    let picked = inspect_at(&scene, 2.0, 2.0).unwrap()
+    assert_eq(picked.role, Role.Cell)?
+    assert_eq(picked.role, accessibility(&scene).nodes[0].role)?
+    let anchor = control("Open").at(10.0, 10.0)
+    let overlay = popover("Open", control("Inside"), 3)
+    let behind = control("Background").at(0.0, 0.0).width(320.0).height(200.0)
+    scene.rebuild(stack([anchor, overlay, behind]))
+    let target = scene.nodes[scene.find_key("Inside").unwrap()].clip
+    assert(inspect_at(&scene, 12.0, 12.0).is_none())?
+    let picked = inspect_at(&scene, target.x + 2.0, target.y + 2.0).unwrap()
+    assert_eq(picked.key.as_str(), "Inside")?
+    let access = accessibility(&scene)
+    assert_eq(access.get(picked.id).unwrap().role, Role.Button)?
+}
+
+test "inspector pin follows a stable ID but does not retarget after removal" {
+    let mut scene = Tree<i32>.new(320.0, 200.0)
+    scene.rebuild(column([control("A"), control("B")]))
+    let mut tools = Inspector.new()
+    assert(tools.handle(&scene, &Input.Move(6.0, 6.0)))?
+    let id = tools.selected(&scene).unwrap().id
+    assert(tools.handle(&scene, &Input.Down(6.0, 6.0)))?
+    assert(tools.handle(&scene, &Input.Up(6.0, 6.0)))?
+    assert(tools.pinned)?
+    scene.rebuild(column([control("B"), control("A")]))
+    assert(tools.handle(&scene, &Input.Move(7.0, 7.0)))?
+    assert_eq(tools.selected(&scene).unwrap().id, id)?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    scene.rebuild(column([control("B")]))
+    scene.rebuild(column([control("B"), control("A")]))
+    assert(tools.selected(&scene).is_none())?
+    assert(tools.handle(&scene, &keydown(Key.Home)))?
+    assert_eq(tools.selected(&scene).unwrap().kind, Kind.Column)?
+    assert(tools.handle(&scene, &keydown(Key.Right)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "B")?
+    assert(tools.handle(&scene, &keydown(Key.Down)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    assert(tools.handle(&scene, &keydown(Key.Left)))?
+    assert_eq(tools.selected(&scene).unwrap().kind, Kind.Column)?
+    assert(tools.handle(&scene, &keydown(Key.Up)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    assert_eq(scene.focus_id, 0)?
+    assert_eq(scene.capture_id, 0)?
+}
+
+test "inspector consumes paired releases and repeated toggles without reactivating a control" {
+    let mut scene = Tree<i32>.new(120.0, 40.0)
+    scene.rebuild(control("Go"))
+    let mut tools = Inspector.new()
+    assert(tools.handle(&scene, &Input.Down(4.0, 4.0)))?
+    assert(tools.handle(&scene, &keydown(Key.Escape)))?
+    assert(tools.handle(&scene, &keydown(Key.Escape)))?
+    assert(tools.handle(&scene, &Input.KeyUp(Key.Escape, Modifiers.none())))?
+    assert(!tools.visible)?
+    assert(tools.handle(&scene, &Input.Up(4.0, 4.0)))?
+    assert(!tools.handle(&scene, &Input.Down(4.0, 4.0)))?
+    assert(!tools.handle(&scene, &keydown(Key.Letter('i'))))?
+    let toggle = Input.KeyDown(Key.Letter('I'), shortcut())
+    assert(tools.handle(&scene, &toggle))?
+    assert(tools.handle(&scene, &toggle))?
+    assert(tools.visible)?
+    assert(tools.handle(&scene, &Input.KeyUp(Key.Letter('i'), Modifiers.none())))?
+    assert(tools.handle(&scene, &keydown(Key.Letter('d'))))?
+    assert(tools.show_damage)?
+    assert(!tools.handle(&scene, &Input.Blur))?
+}
+
+priv use graphics.{Image, Rgba}
+
+priv use app.{App, Program}
+priv use driver.Driver
+priv use platform_events.DesktopAction
+priv use render_run.{RenderMode, Runner}
+priv use render_style.Style
+
+priv struct Counter {
+    clicks: i32,
+}
+
+Counter : App<i32> {
+    fn view(&self): Element<i32> {
+        button("").on_press(1).key("ok").named("Confirm").styled(Style.new().background(0x145841ff).rounded(0.0))
+    }
+    fn update(&mut self, amount: i32) {
+        self.clicks += amount
+    }
+}
+
+priv fn reference(): Image {
+    let rows = [
+        "XXXXXXXXXXXX",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "XXXXXXXXXXXX",
+    ]
+    let mut image = Image.filled(12, 10, Rgba.rgb(20, 88, 65)).unwrap()
+    for y in 0..rows.len() {
+        let row = rows[y].as_bytes()
+        for x in 0..row.len() {
+            if row[x] == 88 {
+                image.set_pixel(x as u32, y as u32, Rgba.rgb(255, 82, 122))
+            }
+        }
+    }
+    image
+}
+
+test "inspector driver preserves layout semantics and model input and matches a full RGBA fixture" {
+    let mut driver = Driver<Counter, i32>.new(Counter { clicks: 0 }, 12.0, 10.0)
+    let before = driver.screenshot().unwrap()
+    let layout = driver.layout_snapshot()
+    let semantics = driver.semantics_snapshot()
+    assert_snapshot(layout.trim(), @r#"1:1 Button "ok" [0,0,12,10] clip [0,0,12,10]"#, display: true)
+    assert_snapshot(
+        semantics.trim(),
+        @r#"1:1 Button "Confirm" value="" enabled=true focused=false checked=None"#,
+        display: true,
+    )
+    assert(driver.renderer.inspector.is_none())?
+    driver.renderer.inspector = Option.Some(Inspector.new())
+    assert(driver.input(Input.Move(1.0, 1.0)))?
+    assert(!driver.input(Input.Move(2.0, 2.0)))?
+    assert(driver.click("ok"))?
+    assert_eq(driver.program.model.clicks, 0)?
+    assert_eq(driver.layout_snapshot(), layout)?
+    assert_eq(driver.semantics_snapshot(), semantics)?
+    assert(driver.matches(&reference(), 1))?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    assert(driver.matches(&before, 1))?
+    assert(driver.click("ok"))?
+    assert_eq(driver.program.model.clicks, 1)?
+}
+
+test "inspector displays the same dialog card and outline at fractional DPI without taking focus" {
+    let mut driver = Driver<Counter, i32>.new(Counter { clicks: 0 }, 800.0, 480.0)
+    driver.resize(800.0, 480.0, 1.25)
+    driver.renderer.inspector = Option.Some(Inspector.new())
+    assert(driver.input(Input.Move(6.0, 6.0)))?
+    let first = driver.screenshot().unwrap()
+    assert_eq(first.width(), 1000)?
+    assert_eq(first.height(), 600)?
+    assert_eq(first.get_pixel(0, 0).unwrap(), Rgba.rgb(255, 82, 122))?
+    assert_eq(first.get_pixel(990, 560).unwrap(), Rgba.rgb(20, 88, 65))?
+    assert_eq(first.get_pixel(970, 240).unwrap(), Rgba.rgb(40, 29, 39))?
+    assert_eq(driver.program.tree.focus_id, 0)?
+    assert(driver.press(Key.Letter('d'), Modifiers.none()))?
+    assert(driver.renderer.inspector.unwrap().show_damage)?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    let clean = driver.screenshot().unwrap()
+    assert_eq(clean.get_pixel(970, 240).unwrap(), Rgba.rgb(20, 88, 65))?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "inspector runner consumes a pinned click and returns keyboard and pointer to the app on exit" {
+    let program = Program<Counter, i32>.new(Counter { clicks: 0 }, 600.0, 400.0)
+    let mut runner = Runner<Counter, i32>.open(program, "Inspector", RenderMode.Software)?
+    assert(runner.step(0)?)?
+    let toggle = DesktopAction.Input(Input.KeyDown(Key.Letter('i'), shortcut()))
+    runner.handle(toggle)?
+    assert(runner.renderer.inspector.is_none())?
+    runner.enable_inspector()
+    runner.handle(DesktopAction.Input(Input.Down(20.0, 40.0)))?
+    runner.handle(DesktopAction.Input(Input.Up(20.0, 40.0)))?
+    assert(runner.step(0)?)?
+    assert(runner.renderer.inspector.unwrap().pinned)?
+    assert_eq(runner.program.model.clicks, 0)?
+    assert_eq(runner.program.tree.focus_id, 0)?
+    runner.handle(DesktopAction.Input(keydown(Key.Escape)))?
+    runner.handle(DesktopAction.Input(Input.KeyUp(Key.Escape, Modifiers.none())))?
+    runner.handle(DesktopAction.Input(Input.Down(20.0, 40.0)))?
+    runner.handle(DesktopAction.Input(Input.Up(20.0, 40.0)))?
+    assert_eq(runner.program.model.clicks, 1)?
+    runner.enable_inspector(false)
+    assert(runner.renderer.inspector.is_none())?
+    runner.handle(DesktopAction.Close)?
+}
+
+test "inspector follows changing content under a stationary pointer until pinned" {
+    let mut scene = Tree<i32>.new(320.0, 200.0)
+    scene.rebuild(column([control("A"), control("B")]))
+    let mut tools = Inspector.new()
+    assert(tools.handle(&scene, &Input.Move(4.0, 4.0)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    scene.rebuild(column([control("B"), control("A")]))
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "B")?
+    assert(tools.handle(&scene, &keydown(Key.Space)))?
+    scene.rebuild(column([control("A"), control("B")]))
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "B")?
+    assert(tools.handle(&scene, &keydown(Key.Space)))?
+    assert_eq(tools.selected(&scene).unwrap().key.as_str(), "A")?
+    assert(tools.handle(&scene, &Input.Leave))?
+    assert(tools.selected(&scene).is_none())?
+}
+
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, compare_images}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "inspector GPU highlight matches the software reference and clears when hidden" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => {
+            let mut driver = Driver<Counter, i32>.new(Counter { clicks: 0 }, 12.0, 10.0)
+            let clean = driver.screenshot().unwrap()
+            driver.renderer.inspector = Option.Some(Inspector.new())
+            assert(driver.input(Input.Move(1.0, 1.0)))?
+            let target = device.render_target(12, 10)?
+            for expected in [reference(), clean] {
+                driver.renderer.draw_gpu(&driver.program.tree, 12, 10, 1.0, &mut device, &target)?
+                let pixels = Image.from_raw(12, 10, ColorType.Rgba8, device.read_rgba(&target)?)?
+                assert(compare_images(&pixels, &expected, 2).matches())?
+                let _ = driver.press(Key.Escape, Modifiers.none())
+            }
+            assert(driver.renderer.inspector_regions().is_empty())?
+            let mut scene = Tree<i32>.new(120.0, 32.0)
+            let mut renderer = Renderer.new()
+            renderer.inspector = Option.Some(Inspector.new())
+            let surface = device.render_target(120, 32)?
+            scene.rebuild(islands(0xaa2255ff))
+            renderer.draw_gpu(&scene, 120, 32, 1.0, &mut device, &surface)?
+            scene.rebuild(islands(0x145841ff))
+            renderer.draw_gpu(&scene, 120, 32, 1.0, &mut device, &surface)?
+            assert_eq(renderer.inspector_regions().len(), 2)?
+            assert_eq(renderer.stats.repainted_pixels, 128)?
+            assert(renderer.inspect_input(&mut scene, &keydown(Key.Letter('d'))))?
+            renderer.draw_gpu(&scene, 120, 32, 1.0, &mut device, &surface)?
+            let frame = Image.from_raw(120, 32, ColorType.Rgba8, device.read_rgba(&surface)?)?
+            assert_eq(frame.get_pixel(8, 8).unwrap(), Rgba.rgb(135, 235, 200))?
+            assert_eq(frame.get_pixel(104, 8).unwrap(), Rgba.rgb(135, 235, 200))?
+            assert_eq(frame.get_pixel(55, 8).unwrap(), Rgba.white())?
+            assert(renderer.inspect_input(&mut scene, &keydown(Key.Escape)))?
+            renderer.draw_gpu(&scene, 120, 32, 1.0, &mut device, &surface)?
+            assert(renderer.inspector_regions().is_empty())?
+        }
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+            skip("No GPU adapter; set CARROT_UI_REQUIRE_GPU=1 to require inspector parity")
+        }
+    }
+}
+
+priv use render.Renderer
+
+priv fn islands(color: u32): Element<i32> {
+    let first = Element<i32>.new(Kind.Spacer).width(8.0).height(8.0).at(8.0, 8.0).background(color)
+    let last = Element<i32>.new(Kind.Spacer).width(8.0).height(8.0).at(104.0, 8.0).background(color)
+    stack([first, last]).background(0xffffffff)
+}
+
+test "inspector shows disjoint redraws at their original logical scale without bridging untouched pixels" {
+    let mut scene = Tree<i32>.new(120.0, 32.0)
+    scene.set_scale(2.0)
+    scene.rebuild(islands(0xaa2255ff))
+    let mut renderer = Renderer.new()
+    renderer.inspector = Option.Some(Inspector.new())
+    renderer.paint(&scene, 240, 64, 2.0)
+    scene.rebuild(islands(0x145841ff))
+    renderer.paint(&scene, 240, 64, 2.0)
+    assert_eq(renderer.stats.damage_regions, 2)?
+    assert_eq(renderer.stats.repainted_pixels, 512)?
+    let regions = renderer.inspector_regions()
+    assert_eq(regions.len(), 2)?
+    assert_eq(regions[0].width, 8.0)?
+    assert_eq(regions[1].height, 8.0)?
+    assert(renderer.inspect_input(&mut scene, &keydown(Key.Letter('d'))))?
+    scene.set_scale(1.0)
+    renderer.paint(&scene, 120, 32, 1.0)
+    let frame = renderer.image().unwrap()
+    assert_eq(frame.get_pixel(8, 8).unwrap(), Rgba.rgb(135, 235, 200))?
+    assert_eq(frame.get_pixel(104, 8).unwrap(), Rgba.rgb(135, 235, 200))?
+    assert_eq(frame.get_pixel(55, 8).unwrap(), Rgba.white())?
+    assert_eq(frame.get_pixel(10, 10).unwrap(), Rgba.rgb(20, 88, 65))?
+}
+
+test "inspector only collects visible frames and clears stale regions when hidden or idle" {
+    let mut scene = Tree<i32>.new(120.0, 32.0)
+    scene.rebuild(islands(0x145841ff))
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert(renderer.inspector_regions().is_empty())?
+    assert_eq(renderer.stats.damage_regions, 1)?
+    renderer.inspector = Option.Some(Inspector.new())
+    scene.rebuild(islands(0xaa2255ff))
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert_eq(renderer.inspector_regions().len(), 2)?
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert_eq(renderer.stats.damage_regions, 0)?
+    assert(renderer.inspector_regions().is_empty())?
+    scene.rebuild(islands(0x145841ff))
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert_eq(renderer.inspector_regions().len(), 2)?
+    assert(renderer.inspect_input(&mut scene, &keydown(Key.Escape)))?
+    assert(renderer.inspector_regions().is_empty())?
+    scene.rebuild(islands(0xaa2255ff))
+    renderer.paint(&scene, 120, 32, 1.0)
+    assert_eq(renderer.stats.damage_regions, 2)?
+    assert(renderer.inspector_regions().is_empty())?
+    renderer.inspector = Option.Some(Inspector.new())
+    assert(renderer.inspector_regions().is_empty())?
+    renderer.paint(&scene, 0, 0, 1.0)
+    assert(renderer.inspector_regions().is_empty())?
+}
+
+test "inspector hierarchy windows follow the selected row, clip and live modal scope" {
+    let mut scene = Tree<i32>.new(800.0, 480.0)
+    assert_eq(scene.inspect_rows(Option.None, 8)[0], 0)?
+    let mut children = List<Element<i32>>.new()
+    for i in 0..12 {
+        children.push(control(format("Row {}", i).as_str()))
+    }
+    scene.rebuild(Element<i32>.group(Kind.Column, children))
+    let window = scene.inspect_rows(Option.Some(7), 200)
+    assert_eq(window.len(), 8)?
+    assert_eq(window[0], 3)?
+    assert_eq(window[4], 7)?
+    assert_eq(window[7], 10)?
+    let short = scene.inspect_rows(Option.Some(12), 3)
+    assert_eq(short[0], 10)?
+    assert_eq(short[2], 12)?
+    assert_eq(short[3], scene.nodes.len())?
+    let mut offscreen = List<Element<i32>>.new()
+    for _ in 0..128 {
+        offscreen.push(Element<i32>.new(Kind.Spacer).width(4.0).height(4.0).at(10.0, 600.0))
+    }
+    offscreen.push(control("Visible"))
+    scene.rebuild(Element<i32>.group(Kind.Stack, offscreen))
+    let only = scene.inspect_rows(scene.find_key("Visible"), 8)
+    assert_eq(only[0], scene.find_key("Visible").unwrap())?
+    assert_eq(only[1], scene.nodes.len())?
+    let panel = popover("Open", control("Inside"), 3)
+    scene.rebuild(stack([control("Open"), panel, control("Behind")]))
+    let active = scene.inspect_rows(scene.find_key("Behind"), 8)
+    assert_eq(active[0], scene.modal_index)?
+    assert_eq(active[2], scene.find_key("Inside").unwrap())?
+    assert_eq(active[3], scene.nodes.len())?
+}
+
+test "inspector tree toggle is repeat safe and drawing it never changes app state" {
+    let mut driver = Driver<Counter, i32>.new(Counter { clicks: 0 }, 800.0, 480.0)
+    let layout = driver.layout_snapshot()
+    let access = driver.semantics_snapshot()
+    driver.renderer.inspector = Option.Some(Inspector.new())
+    assert(driver.input(Input.Move(20.0, 20.0)))?
+    assert(driver.input(keydown(Key.Letter('t'))))?
+    assert(!driver.input(keydown(Key.Letter('T'))))?
+    assert(driver.renderer.inspector.unwrap().show_tree)?
+    let tree = driver.screenshot().unwrap()
+    assert_eq(tree.get_pixel(443, 187).unwrap(), Rgba.rgb(255, 82, 122))?
+    assert_eq(tree.get_pixel(450, 187).unwrap(), Rgba.rgb(88, 48, 67))?
+    assert_eq(driver.program.model.clicks, 0)?
+    assert_eq(driver.layout_snapshot(), layout)?
+    assert_eq(driver.semantics_snapshot(), access)?
+    let _ = driver.input(Input.KeyUp(Key.Letter('t'), Modifiers.none()))
+    assert(driver.press(Key.Letter('t'), Modifiers.none()))?
+    assert(!driver.renderer.inspector.unwrap().show_tree)?
+    assert(driver.input(keydown(Key.Letter('d'))))?
+    assert(!driver.input(keydown(Key.Letter('d'))))?
+    assert(driver.renderer.inspector.unwrap().show_damage)?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    assert(driver.renderer.inspect_input(&mut driver.program.tree, &Input.KeyUp(Key.Letter('d'), Modifiers.none())))?
+    assert(driver.click("ok"))?
+    assert_eq(driver.program.model.clicks, 1)?
+}
+
+priv fn password_hierarchy(value: str): Image {
+    let mut tree = Tree<i32>.new(800.0, 480.0)
+    tree.rebuild(column([text_input<i32>(value).password().key(value).named(value), control("OK")]))
+    let mut renderer = Renderer.new()
+    renderer.inspector = Option.Some(Inspector.new())
+    let _ = renderer.inspect_input(&mut tree, &Input.Move(6.0, 6.0))
+    let _ = renderer.inspect_input(&mut tree, &keydown(Key.Letter('t')))
+    renderer.paint(&tree, 800, 480, 1.0)
+    renderer.image().unwrap()
+}
+
+test "inspector hierarchy paints identical pixels for different editor values, keys and names" {
+    let first = password_hierarchy("first")
+    let second = password_hierarchy("not the same value")
+    // Only compare the entire inspector card; the password mask itself must change.
+    for y in 134..468 {
+        for x in 430..788 {
+            assert_eq(first.get_pixel(x as u32, y as u32), second.get_pixel(x as u32, y as u32))?
+        }
+    }
+}

@@ -1,8 +1,8 @@
 //! The entry points of body checking: one constant, or one function.
 
-use super::FnCx;
+use super::{AssertionScope, FnCx};
 use crate::globals::Globals;
-use crate::session::FnItem;
+use crate::session::{FnItem, Sema};
 use crate::types::compatible;
 use carrot_diag::{Code, Diagnostics, SourceMap};
 use carrot_syntax::ast;
@@ -215,40 +215,33 @@ fn stub(item: &FnItem) -> tir::Function {
 
 /// Checks the body of one function against its signature.
 pub(crate) fn check_function(
-    globals: &Globals,
-    item: &FnItem,
-    sig: &Signature,
+    sema: &Sema,
+    index: usize,
     closures: std::rc::Rc<std::cell::RefCell<Vec<tir::Closure>>>,
-    sources: &SourceMap,
     diags: &mut Diagnostics,
 ) -> tir::Function {
-    check_function_with(globals, item, sig, closures, sources, diags, false).0
+    check_function_with(sema, index, closures, diags, false).0
 }
 
 /// The types a function with `impl Interface` as its return type returns: its tail and every `return`, with the
 /// declared result not checked (`crate::opaque`). Empty when the function has no body to check.
-pub(crate) fn infer_return(
-    globals: &Globals,
-    item: &FnItem,
-    sig: &Signature,
-    sources: &SourceMap,
-    diags: &mut Diagnostics,
-) -> Vec<Ty> {
+pub(crate) fn infer_return(sema: &Sema, index: usize, diags: &mut Diagnostics) -> Vec<Ty> {
     let closures = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    check_function_with(globals, item, sig, closures, sources, diags, true).1
+    check_function_with(sema, index, closures, diags, true).1
 }
 
 /// Checks one function body. With `infer`, the result is not declared, and the second value is the types the body
 /// returns (the tail and each `return`, without `!`).
 fn check_function_with(
-    globals: &Globals,
-    item: &FnItem,
-    sig: &Signature,
+    sema: &Sema,
+    index: usize,
     closures: std::rc::Rc<std::cell::RefCell<Vec<tir::Closure>>>,
-    sources: &SourceMap,
     diags: &mut Diagnostics,
     infer: bool,
 ) -> (tir::Function, Vec<Ty>) {
+    let globals = &sema.globals;
+    let item = &sema.fn_items[index];
+    let sig = &globals.sigs[index];
     if !item.check_body || !item.decl.has_body {
         return (stub(item), Vec::new());
     }
@@ -269,9 +262,20 @@ fn check_function_with(
         item.is_unsafe,
         item.symbolic,
         closures,
-        sources,
+        sema.sources,
         f.name.name.clone(),
     );
+    if sema.mode == crate::EntryMode::Lint && !sema.test_functions.contains(&index) {
+        let entry = &globals.modules[sema.entry];
+        cx.assertions = if !sema.test_functions.is_empty()
+            && globals.modules[item.module].package == entry.package
+            && !entry.values.contains_key("main")
+        {
+            AssertionScope::Helper(None)
+        } else {
+            AssertionScope::Build
+        };
+    }
     cx.ret_span = f.ret.as_ref().map(|r| r.span);
     cx.origin = globals.instance_origins.get(&item.name).copied();
     cx.infer_returns = infer;
@@ -308,7 +312,14 @@ fn check_function_with(
             format!("expected `{ret}` because of return type")
         };
         let origin = cx.ret_span.map(|s| (s, origin_msg.as_str()));
-        cx.report_mismatch_with(span, &ret, &body_ty, origin);
+        if let Some(tail) = body.tail.as_deref()
+            && tail.span == span
+            && tail.ty == body_ty
+        {
+            cx.report_expr_mismatch_with(tail, &ret, origin);
+        } else {
+            cx.report_mismatch_with(span, &ret, &body_ty, origin);
+        }
     }
     let mut candidates = std::mem::take(&mut cx.returned);
     if body_ty != Ty::Never {

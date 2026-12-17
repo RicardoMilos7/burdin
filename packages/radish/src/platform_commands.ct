@@ -1,0 +1,736 @@
+//! One application-owned registry for menus, scoped keyboard shortcuts and
+//! a searchable, virtualized command palette. Views carry stable IDs, never
+//! executable callbacks or row indices into an older version of the model.
+priv use std.sync.Shared
+priv use std.target.{Os, os}
+priv use unicode
+
+priv use window.WindowError
+
+priv use data_list.VirtualList
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use platform.Desktop
+priv use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal, valid_label}
+priv use render_style.Style
+priv use tree.{Align, Element, Kind, Semantic, column, text}
+priv use widgets.dialog
+
+/// A typed application message with the same stable ID and accelerator as
+/// the corresponding menu item. Group headings and keywords are searchable.
+struct AppCommand<M> {
+    item: MenuCommand,
+    group_name: String,
+    search_terms: String,
+    message: M,
+}
+
+AppCommand<M> {
+    /// IDs use the same positive 16-bit range as MenuCommand.
+    fn new(id: u32, label: str, message: M): AppCommand<M> {
+        AppCommand<M> {
+            item: MenuCommand.new(label, id),
+            group_name: "Commands".to_string(),
+            search_terms: String.new(),
+            message,
+        }
+    }
+
+    /// Name the menu section. Sections and items retain registration order.
+    fn group(self, title: str): AppCommand<M> {
+        let mut out = self
+        out.group_name = title.to_string()
+        out
+    }
+
+    /// Additional aliases not shown in the menu or results.
+    fn keywords(self, terms: str): AppCommand<M> {
+        let mut out = self
+        out.search_terms = terms.to_string()
+        out
+    }
+
+    /// Register a platform-appropriate Cmd or Ctrl shortcut.
+    fn primary(self, key: char): AppCommand<M> {
+        let mut mods = Modifiers.none()
+        mods.meta = os == Os.MacOs
+        mods.ctrl = !mods.meta
+        self.shortcut(key, mods)
+    }
+
+    /// Bind an ASCII letter or digit with at least Ctrl, Alt or Meta.
+    fn shortcut(self, key: char, mods: Modifiers): AppCommand<M> {
+        let mut out = self
+        out.item.key = Option.Some(key.to_ascii_lowercase())
+        out.item.modifiers = mods
+        out
+    }
+
+    /// Disabled commands remain discoverable but cannot be invoked.
+    fn disabled(self, disabled: bool = true): AppCommand<M> {
+        let mut out = self
+        out.item.enabled = !disabled
+        out
+    }
+}
+
+/// Registration is atomic. Conflicts report the already bound command's ID.
+enum CommandError : Copy, Clone, Eq, Debug {
+    InvalidId(u32),
+    DuplicateId(u32),
+    InvalidLabel,
+    InvalidShortcut,
+    ShortcutInUse(u32),
+    ReservedShortcut,
+}
+
+/// Wrap in your Elm message. Pointer and Enter both name the ID visible
+/// at the time of input; the registry resolves its current availability.
+enum CommandEvent : Clone, Eq, Debug {
+    Open,
+    Dismiss,
+    Filter(String),
+    Navigate(Key),
+    Scroll(f64),
+    Choose(u32),
+    Shortcut(u32),
+    Menu(MenuSignal),
+}
+
+priv struct Binding : Copy, Clone {
+    key: char,
+    mods: Modifiers,
+    id: u32,
+}
+
+priv fn valid_binding(key: char, mods: Modifiers): bool {
+    ((key >= 'a' && key <= 'z') || (key >= '0' && key <= '9')) && (mods.ctrl || mods.alt || mods.meta)
+}
+
+priv fn find_binding(bindings: &List<Binding>, key: char, mods: Modifiers): Option<u32> {
+    let ch = key.to_ascii_lowercase()
+    for i in 0..bindings.len() {
+        let item = bindings[i]
+        if item.key == ch && item.mods == mods {
+            return Option.Some(item.id)
+        }
+    }
+    Option.None
+}
+
+priv fn folded(value: str): String {
+    if value.is_ascii() {
+        return value.to_ascii_lowercase()
+    }
+    let lower = unicode.case_fold(value)
+    unicode.nfc(lower.as_str())
+}
+
+// Keep the model's virtual window and the actual dialog in lockstep. On a
+// short display drop the heading first, then reduce padding and the gap.
+// One full editor (30) and one result (28) take precedence over decoration.
+priv struct PaletteFit : Copy, Clone, Eq {
+    heading: bool,
+    inset: f64,
+    field: f64,
+    gap: f64,
+    results: f64,
+}
+
+PaletteFit {
+    priv fn new(height: f64, limit: f64): PaletteFit {
+        // Show a 20px heading with a 12px gap only once a full row,
+        // field and gap (64px) still fit with at least 8px on each edge.
+        let heading = height >= 112.0
+        let room = if heading { height - 20.0 - 12.0 } else { height }
+        let field = room.min(30.0)
+        let gap = (room - field - 28.0).clamp(0.0, 6.0)
+        let space = room - field - gap
+        // An odd spare pixel stays outside the dialog instead of clipping
+        // the last logical row against a half-pixel content boundary.
+        let margin = (space - 28.0).clamp(0.0, 32.0)
+        let inset = (margin / 2.0).floor()
+        let results = (space - margin).min(limit)
+        PaletteFit { heading, inset, field, gap, results }
+    }
+}
+
+priv const RECENT_LIMIT: usize = 16
+
+/// Keep this in the application model. Register once, then apply CommandEvent
+/// values in update. Reinstall native menus after editing the registry.
+struct CommandPalette<M> {
+    highlight: Style,
+    priv commands: List<AppCommand<M>>,
+    priv ids: Map<u32, usize>,
+    priv bindings: List<Binding>,
+    priv opener: Binding,
+    priv normalized: List<String>,
+    priv matches: List<usize>,
+    priv recent_ids: List<u32>,
+    // Only the enabled recent prefix of matches, never registry metadata.
+    priv recent_count: usize,
+    priv query: String,
+    priv needle: String,
+    priv cursor: Option<usize>,
+    priv result_limit: f64,
+    priv fit: Option<PaletteFit>,
+    priv viewport: VirtualList,
+    priv opened: bool,
+    priv section: Option<usize>,
+}
+
+CommandPalette<M> where M: Clone {
+    /// Default opener: Ctrl+K, or Cmd+K on macOS. Height is the result
+    /// viewport, not a row count. The search field is always visible.
+    fn new(height: f64 = 168.0): CommandPalette<M> {
+        let primary = MenuCommand.new("Commands", 1).primary('k')
+        let mut rows = VirtualList.fixed(0, 28.0, height.max(28.0))
+        // No offscreen options in a screen reader's active result list.
+        rows.overscan = 0
+        CommandPalette<M> {
+            commands: List<AppCommand<M>>.new(),
+            ids: Map<u32, usize>.new(),
+            bindings: List<Binding>.new(),
+            opener: Binding { key: 'k', mods: primary.modifiers, id: 0 },
+            normalized: List<String>.new(),
+            matches: List<usize>.new(),
+            recent_ids: List<u32>.new(),
+            recent_count: 0,
+            query: String.new(),
+            needle: String.new(),
+            cursor: Option.None,
+            result_limit: rows.height(),
+            fit: Option.None,
+            viewport: rows,
+            opened: false,
+            section: Option.None,
+            highlight: Style.new().background(0x2858cfff).foreground(0xffffffff),
+        }
+    }
+
+    /// Fit the open or next palette to the available logical height before
+    /// building its view. Growing the window restores the original result
+    /// limit. Returns false for invalid sizes or unchanged layout.
+    ///
+    /// ```
+    /// # use radish.CommandPalette
+    /// let mut commands = CommandPalette<i32>.new(168.0)
+    /// assert(commands.fit_window(156.0))
+    /// assert(!commands.fit_window(156.0))
+    /// assert(commands.fit_window(320.0))
+    /// ```
+    fn fit_window(&mut self, height: f64): bool {
+        if height < 0.0 || !height.is_finite() {
+            return false
+        }
+        let next = PaletteFit.new(height.floor(), self.result_limit)
+        if self.fit == Option.Some(next) {
+            return false
+        }
+        self.fit = Option.Some(next)
+        self.viewport.resize(next.results)
+        if let Option.Some(selected) = self.cursor {
+            let _ = self.viewport.reveal(selected)
+        }
+        true
+    }
+
+    /// Supply command IDs in app-owned order after registering them. Only
+    /// the first 16 entries are inspected. Known, enabled commands appear
+    /// once at the front of an empty search; disabled ones can be promoted
+    /// once enabled. Unknown and duplicate IDs are ignored. Menus and
+    /// nonempty searches never use this order. Pass an empty slice to clear.
+    /// Returns true if the admitted IDs changed; no actions are recorded.
+    fn set_recent_ids(&mut self, ids: [u32]): bool {
+        let mut recent = List<u32>.new()
+        for i in 0..ids.len().min(RECENT_LIMIT) {
+            let id = ids[i]
+            if self.ids.contains_key(&id) && !recent.contains(&id) {
+                recent.push(id)
+            }
+        }
+        if self.recent_ids == recent {
+            return false
+        }
+        let keep = if self.opened && self.needle.is_empty() { self.selected_id() } else { Option.None }
+        self.recent_ids = recent
+        if self.needle.is_empty() {
+            self.refresh(false, keep)
+        }
+        true
+    }
+
+    /// Reserve a non-typing chord for opening the palette.
+    fn set_opener(&mut self, key: char, mods: Modifiers): Result<(), CommandError> {
+        let ch = key.to_ascii_lowercase()
+        if !valid_binding(ch, mods) {
+            return Result.Err(CommandError.InvalidShortcut)
+        }
+        if let Option.Some(id) = find_binding(&self.bindings, ch, mods) {
+            return Result.Err(CommandError.ShortcutInUse(id))
+        }
+        self.opener = Binding { key: ch, mods, id: 0 }
+        Result.Ok(())
+    }
+
+    /// Add a command without replacing any existing action or key binding.
+    fn register(&mut self, command: AppCommand<M>): Result<(), CommandError> {
+        let id = command.item.id
+        if id == 0 || id > 65535 {
+            return Result.Err(CommandError.InvalidId(id))
+        }
+        if self.ids.contains_key(&id) {
+            return Result.Err(CommandError.DuplicateId(id))
+        }
+        if !valid_label(command.item.label.as_str()) || !valid_label(command.group_name.as_str()) {
+            return Result.Err(CommandError.InvalidLabel)
+        }
+        if let Option.Some(ch) = command.item.key {
+            let mods = command.item.modifiers
+            if !valid_binding(ch, mods) {
+                return Result.Err(CommandError.InvalidShortcut)
+            }
+            if self.opener.key == ch && self.opener.mods == mods {
+                return Result.Err(CommandError.ReservedShortcut)
+            }
+            if let Option.Some(existing) = find_binding(&self.bindings, ch, mods) {
+                return Result.Err(CommandError.ShortcutInUse(existing))
+            }
+            self.bindings.push(Binding { key: ch, mods, id })
+        }
+        let index = self.commands.len()
+        let searchable = format("{} {} {}", command.group_name, command.item.label, command.search_terms)
+        let normalized = folded(searchable.as_str())
+        if self.needle.is_empty() || normalized.as_str().contains(self.needle.as_str()) {
+            if self.cursor.is_none() && command.item.enabled {
+                self.cursor = Option.Some(self.matches.len())
+            }
+            self.matches.push(index)
+            self.viewport.set_count(self.matches.len())
+        }
+        self.ids.insert(id, index)
+        self.normalized.push(normalized)
+        self.commands.push(command)
+        Result.Ok(())
+    }
+
+    /// Read current metadata, even if an item is disabled or filtered out.
+    fn get(&self, id: u32): Option<&AppCommand<M>> {
+        if let Option.Some(index) = self.ids.get(&id) {
+            return Option.Some(&self.commands[*index])
+        }
+        Option.None
+    }
+
+    /// Discard an action and release its shortcut. Queued clicks on it become no-ops.
+    fn remove(&mut self, id: u32): bool {
+        let keep = if self.opened && self.needle.is_empty() && !self.recent_ids.is_empty() {
+            self.selected_id()
+        } else {
+            Option.None
+        }
+        let index = self.ids.remove(&id) orelse return false
+        self.recent_ids.retain(|recent| *recent != id)
+        let _ = self.commands.remove(index)
+        let _ = self.normalized.remove(index)
+        for i in index..self.commands.len() {
+            let moving = self.commands[i].item.id
+            self.ids.insert(moving, i)
+        }
+        for i in 0..self.bindings.len() {
+            if self.bindings[i].id == id {
+                let _ = self.bindings.remove(i)
+                break
+            }
+        }
+        self.section = Option.None
+        self.refresh(false, keep)
+        true
+    }
+
+    /// Update availability in both the generated menu and the palette.
+    fn set_enabled(&mut self, id: u32, enabled: bool): bool {
+        let index = match self.ids.get(&id) {
+            Option.Some(i) => *i,
+            Option.None => return false,
+        }
+        let reorder =
+            self.needle.is_empty() && self.commands[index].item.enabled != enabled && self.recent_ids.contains(&id)
+        let keep = if reorder && self.opened { self.selected_id() } else { Option.None }
+        self.commands[index].item.enabled = enabled
+        if reorder {
+            self.refresh(false, keep)
+        } else if self.cursor.is_none() || (!enabled && self.selected_id() == Option.Some(id)) {
+            self.first_enabled()
+        }
+        true
+    }
+
+    /// Resolve a current command by ID, never by its position in old results.
+    fn invoke(&self, id: u32): Option<M> {
+        let command = self.get(id) orelse return Option.None
+        if !command.item.enabled {
+            return Option.None
+        }
+        Option.Some(command.message.clone())
+    }
+
+    /// Build a menu from the same authoritative command records. This is
+    /// separate from view so large registries need not build a menu per key.
+    fn menu_bar(&self): MenuBar {
+        let mut bar = MenuBar.new()
+        let mut sections = Map<String, usize>.new()
+        for i in 0..self.commands.len() {
+            let c = &self.commands[i]
+            let name = &c.group_name
+            if !sections.contains_key(name) {
+                sections.insert((*name).clone(), bar.sections.len())
+                bar.sections.push(MenuSection.new(name.as_str()))
+            }
+            let at = *sections.get(name).unwrap()
+            bar.sections[at].commands.push(c.item.clone())
+        }
+        bar.opened = self.section
+        bar
+    }
+
+    /// Route native clicks through DesktopAction.Command; the physical
+    /// keystroke stays in the active tree, never a second OS binding.
+    fn install(&self, host: &Desktop): Result<MenuPlacement, WindowError> {
+        self.menu_bar().attach(host, false)
+    }
+
+    /// In client-menu mode include this inside the content passed to view.
+    fn client_menu<T>(&self, wrap: Fn(CommandEvent): T): Element<T> {
+        self.menu_bar().view<T>(|signal| wrap(CommandEvent.Menu(signal)))
+    }
+
+    /// Report whether the palette owns the current modal scope.
+    fn is_open(&self): bool {
+        self.opened
+    }
+
+    /// Original query as entered (not the normalized search key).
+    fn query(&self): str {
+        self.query.as_str()
+    }
+
+    /// Number of matching actions, including offscreen and disabled rows.
+    fn match_count(&self): usize {
+        self.matches.len()
+    }
+
+    /// Current keyboard candidate, if any.
+    fn selected_id(&self): Option<u32> {
+        if let Option.Some(i) = self.cursor {
+            return Option.Some(self.commands[self.matches[i]].item.id)
+        }
+        Option.None
+    }
+
+    priv fn first_enabled(&mut self) {
+        self.cursor = Option.None
+        for i in 0..self.matches.len() {
+            if self.commands[self.matches[i]].item.enabled {
+                self.cursor = Option.Some(i)
+                let _ = self.viewport.reveal(i)
+                return
+            }
+        }
+    }
+
+    priv fn fill_empty_query(&mut self) {
+        // Emit recents in app order. A sorted scratch list of just these
+        // registry indices excludes them from the following registry scan.
+        let mut promoted = [0 as usize; RECENT_LIMIT]
+        for i in 0..self.recent_ids.len() {
+            let id = self.recent_ids[i]
+            let index = match self.ids.get(&id) {
+                Option.Some(value) => *value,
+                Option.None => continue,
+            }
+            if !self.commands[index].item.enabled {
+                continue
+            }
+            self.matches.push(index)
+            let mut slot = self.recent_count
+            while slot > 0 && promoted[slot - 1] > index {
+                promoted[slot] = promoted[slot - 1]
+                slot -= 1
+            }
+            promoted[slot] = index
+            self.recent_count += 1
+        }
+        let mut next: usize = 0
+        for index in 0..self.commands.len() {
+            if next < self.recent_count && index == promoted[next] {
+                next += 1
+            } else {
+                self.matches.push(index)
+            }
+        }
+    }
+
+    priv fn refresh(&mut self, narrow: bool = false, keep: Option<u32> = Option.None) {
+        self.recent_count = 0
+        if narrow {
+            // A stricter normalized query cannot add a previously hidden
+            // row. Compact the old candidates in order, without allocating.
+            let mut count: usize = 0
+            for i in 0..self.matches.len() {
+                let index = self.matches[i]
+                if self.normalized[index].as_str().contains(self.needle.as_str()) {
+                    self.matches[count] = index
+                    count += 1
+                }
+            }
+            self.matches.truncate(count)
+        } else {
+            self.matches.clear()
+            if self.needle.is_empty() && !self.recent_ids.is_empty() {
+                self.fill_empty_query()
+            } else {
+                for i in 0..self.normalized.len() {
+                    if self.needle.is_empty() || self.normalized[i].as_str().contains(self.needle.as_str()) {
+                        self.matches.push(i)
+                    }
+                }
+            }
+        }
+        self.viewport.set_count(self.matches.len())
+        if let Option.Some(id) = keep {
+            for i in 0..self.matches.len() {
+                let at = self.matches[i]
+                if self.commands[at].item.id == id && self.commands[at].item.enabled {
+                    self.cursor = Option.Some(i)
+                    let _ = self.viewport.reveal(i)
+                    return
+                }
+            }
+        }
+        let _ = self.viewport.scroll_to(0.0)
+        self.first_enabled()
+    }
+
+    priv fn navigate(&mut self, key: Key) {
+        let mut at = self.viewport.navigate(self.cursor, key) orelse return
+        let up = key == Key.Up || key == Key.PageUp || key == Key.End
+        while !self.commands[self.matches[at]].item.enabled {
+            if up {
+                if at == 0 {
+                    return
+                }
+                at -= 1
+            } else {
+                if at + 1 == self.matches.len() {
+                    return
+                }
+                at += 1
+            }
+        }
+        self.cursor = Option.Some(at)
+        let _ = self.viewport.reveal(at)
+    }
+
+    /// Reduce one event and return at most one current application message.
+    /// No actions run on stale results, disabled commands or a closed palette.
+    fn update(&mut self, event: CommandEvent): Option<M> {
+        if !self.opened {
+            match event {
+                CommandEvent.Open => {
+                    self.opened = true
+                    self.section = Option.None
+                    self.query = String.new()
+                    self.needle = String.new()
+                    self.refresh()
+                }
+                CommandEvent.Shortcut(id) => {
+                    if self.section.is_none() {
+                        return self.invoke(id)
+                    }
+                }
+                CommandEvent.Menu(signal) => {
+                    if let MenuSignal.Command(id) = signal {
+                        self.section = Option.None
+                        return self.invoke(id)
+                    }
+                    let mut bar = self.menu_bar()
+                    let _ = bar.update(signal)
+                    self.section = bar.opened
+                }
+                _ => {}
+            }
+            return Option.None
+        }
+        match event {
+            CommandEvent.Dismiss => self.opened = false,
+            CommandEvent.Filter(value) => {
+                let next = folded(value.as_str().trim())
+                // Check containment after folding and NFC: typing an accent
+                // can change the last character *instead of* appending one.
+                let narrow =
+                    !self.needle.is_empty()
+                    && !next.is_empty()
+                    && self.matches.len() < self.normalized.len()
+                    && next.as_str().contains(self.needle.as_str())
+                self.needle = next
+                self.query = value
+                self.refresh(narrow)
+            }
+            CommandEvent.Navigate(key) => self.navigate(key),
+            CommandEvent.Scroll(delta) => {
+                let _ = self.viewport.scroll_by(delta)
+            }
+            CommandEvent.Choose(id) => {
+                let index = self.ids.get(&id) orelse return Option.None
+                if !self.needle.is_empty() && !self.normalized[*index].as_str().contains(self.needle.as_str()) {
+                    return Option.None
+                }
+                let message = self.invoke(id) orelse return Option.None
+                self.opened = false
+                return Option.Some(message)
+            }
+            _ => {}
+        }
+        Option.None
+    }
+}
+
+CommandPalette<M> where M: Clone {
+    priv fn row<T>(&self, i: usize, route: &Shared<Fn(CommandEvent): T>): Element<T> {
+        let c = &self.commands[self.matches[i]]
+        let send = route.get()
+        let id = c.item.id
+        let caption = c.item.caption()
+        let recent = i < self.recent_count
+        let name = if recent { "Recent: {c.group_name}: {caption}" } else { "{c.group_name}: {caption}" }
+        let label = if recent { "Recent · {caption}" } else { caption }
+        let selected = self.cursor == Option.Some(i)
+        let choose = send(CommandEvent.Choose(id))
+        let mut row = text<T>(label.as_str())
+            .key(id.to_string().as_str())
+            .named(name.as_str())
+            .semantic(Semantic.ComboOption(selected))
+            .on_press(choose)
+            .disabled(!c.item.enabled)
+            .padding(4.0)
+        // The text editor remains the only tab stop. Assistive clients
+        // still get a labeled, activatable option for each visible row.
+        row.focusable = false
+        if selected {
+            row = row.styled(self.highlight).live_region()
+        }
+        row
+    }
+
+    priv fn panel<T>(&self, width: f64, route: &Shared<Fn(CommandEvent): T>): Element<T> {
+        let w = width.min(520.0).max(1.0)
+        let fit =
+            self.fit
+            orelse PaletteFit {
+                heading: true,
+                inset: 16.0,
+                field: 30.0,
+                gap: 6.0,
+                results: self.result_limit,
+            }
+        let inner = (w - 2.0 * fit.inset).max(1.0)
+        let input_route = (*route).clone()
+        let editor = text_input<T>(self.query.as_str(), "Search commands")
+            .named("Search commands")
+            .autofocus()
+            .key("search")
+            .height(fit.field)
+            .width(inner)
+            .on_input(|value| {
+                let send = input_route.get()
+                send(CommandEvent.Filter(value))
+            })
+        let wheel = (*route).clone()
+        let results = if self.matches.is_empty() {
+            text<T>("No matching commands").live_region().width(inner).height(fit.results.min(28.0))
+        } else {
+            self.viewport
+                .view(inner, |i: usize| self.row(i, route), |delta| {
+                    let send = wheel.get()
+                    send(CommandEvent.Scroll(delta))
+                })
+                .named("Commands")
+        }
+        let body = column([editor, results]).width(inner).spacing(fit.gap).align_children(Align.Stretch)
+        let keyboard = (*route).clone()
+        let selection = if fit.results > 0.0 { self.selected_id() } else { Option.None }
+        let send = route.get()
+        let dismiss = send(CommandEvent.Dismiss)
+        let left = ((width - w) / 2.0).max(0.0)
+        let panel = if self.fit.is_some() {
+            // Keep the editor at the same tree path through compact/normal
+            // transitions. Its focus, selection and IME session belong to it.
+            let heading = if fit.heading {
+                text<T>("Commands").height(20.0)
+            } else {
+                Element<T>.new(Kind.Spacer).height(0.0)
+            }
+            let content = column([heading, body])
+                .spacing(if fit.heading { 12.0 } else { 0.0 })
+                .align_children(Align.Stretch)
+            Element<T>.new(Kind.Dialog).named("Commands").child(content).padding(fit.inset).on_dismiss(dismiss)
+        } else {
+            dialog<T>("Commands", body, dismiss)
+        }
+        let surface = panel.width(w).key("command-palette").at(left, 8.0).scope()
+        surface.on_event(|input: Input|: Option<T> {
+            if let Input.KeyDown(key, mods) = input {
+                if mods != Modifiers.none() {
+                    return Option.None
+                }
+                let emit = keyboard.get()
+                match key {
+                    Key.Up | Key.Down | Key.PageUp | Key.PageDown => {
+                        return Option.Some(emit(CommandEvent.Navigate(key)))
+                    }
+                    Key.Enter => {
+                        if let Option.Some(id) = selection {
+                            return Option.Some(emit(CommandEvent.Choose(id)))
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Option.None
+        })
+    }
+
+    /// Wrap the ordinary application view on every frame, even when closed,
+    /// so the invoking control keeps its identity. The overlay uses only the
+    /// rows that intersect the configured result viewport.
+    fn view<T>(&self, content: Element<T>, width: f64, wrap: Fn(CommandEvent): T): Element<T> {
+        let mut layers = List<Element<T>>.with_capacity(2)
+        layers.push(content)
+        let route = Shared.new(wrap)
+        if self.opened {
+            layers.push(self.panel(width, &route))
+        }
+        let root = Element<T>.group(Kind.Stack, layers).align_children(Align.Stretch)
+        if self.opened {
+            return root
+        }
+        let opener = self.opener
+        // Do not copy the command catalog into a view closure. The number
+        // of bindings is bounded by the available distinct key chords.
+        let bindings = self.bindings.clone()
+        root.on_event(|input: Input|: Option<T> {
+            if let Input.KeyDown(Key.Letter(ch), mods) = input {
+                let send = route.get()
+                if ch.to_ascii_lowercase() == opener.key && mods == opener.mods {
+                    return Option.Some(send(CommandEvent.Open))
+                }
+                if let Option.Some(id) = find_binding(&bindings, ch, mods) {
+                    return Option.Some(send(CommandEvent.Shortcut(id)))
+                }
+            }
+            Option.None
+        })
+    }
+}

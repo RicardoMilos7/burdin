@@ -1,0 +1,792 @@
+use commands.{Buffer, BufferUsage, CommandEncoder}
+use drawing.{Texture, TextureFormat}
+use ffi
+use gpu.{Device, GpuError, Handle, checked, handle, invalid}
+use pipelines.{BindGroup, BindGroupLayout, PipelineLayout, ShaderModule}
+
+/// A cached graphics pipeline for one color format and optional depth/stencil.
+///
+/// ```
+/// use gpu.RenderPipeline
+/// fn example(pipeline: &RenderPipeline) {
+///     let _ = pipeline.bind_group_layout(0)
+/// }
+/// ```
+struct RenderPipeline {
+    priv handle: Handle,
+}
+
+/// Owns the encoder until the render pass ends.
+///
+/// ```
+/// use gpu.RenderPass
+/// fn example(pass: &mut RenderPass) {
+///     let _ = pass.draw(3)
+/// }
+/// ```
+struct RenderPass {
+    priv handle: Handle,
+    priv encoder: CommandEncoder,
+}
+
+/// Input representation of one shader vertex attribute.
+///
+/// ```
+/// use gpu.{VertexAttribute, VertexFormat}
+/// let _ = VertexAttribute.new(0, VertexFormat.Float32x2, 0)
+/// ```
+enum VertexFormat : Copy, Clone, Eq, Debug {
+    Float32,
+    Float32x2,
+    Float32x3,
+    Float32x4,
+    Unorm8x4,
+    Uint32,
+    Sint32,
+}
+
+/// Width of a vertex index.
+///
+/// ```
+/// use gpu.IndexFormat
+/// assert(IndexFormat.Uint16 != IndexFormat.Uint32)
+/// ```
+enum IndexFormat : Copy, Clone, Eq, Debug {
+    Uint16,
+    Uint32,
+}
+
+/// Grouping of vertex invocations into primitives.
+///
+/// ```
+/// use gpu.{RenderConfig, Topology}
+/// let mut config = RenderConfig.new()
+/// config.topology = Topology.Lines
+/// ```
+enum Topology : Copy, Clone, Eq, Debug {
+    Points,
+    Lines,
+    LineStrip,
+    Triangles,
+    TriangleStrip,
+}
+
+/// Counter-clockwise faces are front-facing.
+///
+/// ```
+/// use gpu.{RenderConfig, CullMode}
+/// let mut config = RenderConfig.new()
+/// config.cull = CullMode.Back
+/// ```
+enum CullMode : Copy, Clone, Eq, Debug {
+    Off,
+    Front,
+    Back,
+}
+
+/// Replace, or source-over with premultiplied or straight fragment output.
+///
+/// ```
+/// use gpu.{RenderConfig, BlendMode}
+/// let mut config = RenderConfig.new()
+/// config.blend = BlendMode.Straight
+/// ```
+enum BlendMode : Copy, Clone, Eq, Debug {
+    Replace,
+    Premultiplied,
+    Straight,
+}
+
+/// Depth test comparison.
+///
+/// ```
+/// use gpu.{RenderConfig, Compare}
+/// let mut config = RenderConfig.new()
+/// config.compare = Compare.GreaterEqual
+/// ```
+enum Compare : Copy, Clone, Eq, Debug {
+    Never,
+    Less,
+    Equal,
+    LessEqual,
+    Greater,
+    NotEqual,
+    GreaterEqual,
+    Always,
+}
+
+/// Optional 8-bit stencil masking with a dynamic reference.
+///
+/// ```
+/// use gpu.{RenderConfig, StencilMode}
+/// let mut config = RenderConfig.new()
+/// config.stencil = StencilMode.TestEqual
+/// ```
+enum StencilMode : Copy, Clone, Eq, Debug {
+    Off,
+    Write,
+    TestEqual,
+}
+
+/// One attribute in an interleaved vertex or instance record.
+///
+/// ```
+/// use gpu.{VertexAttribute, VertexFormat}
+/// let _ = VertexAttribute.new(0, VertexFormat.Float32x2, 0)
+/// ```
+struct VertexAttribute : Copy repr(C) {
+    priv location: u32,
+    priv format: u32,
+    priv offset: u64,
+}
+
+VertexAttribute {
+    /// Specify a WGSL location, data format and byte offset.
+    ///
+    /// ```
+    /// use gpu.{VertexAttribute, VertexFormat}
+    /// let _ = VertexAttribute.new(0, VertexFormat.Float32x2, 0)
+    /// ```
+    fn new(location: u32, format: VertexFormat, offset: u64): VertexAttribute {
+        let kind: u32 = match format {
+            VertexFormat.Float32 => 0,
+            VertexFormat.Float32x2 => 1,
+            VertexFormat.Float32x3 => 2,
+            VertexFormat.Float32x4 => 3,
+            VertexFormat.Unorm8x4 => 4,
+            VertexFormat.Uint32 => 5,
+            VertexFormat.Sint32 => 6,
+        }
+        VertexAttribute { location: location, format: kind, offset: offset }
+    }
+}
+
+/// Graphics state. Start with procedural triangles and override just the
+/// fields required by the shader and attachment formats.
+///
+/// ```
+/// use gpu.{RenderConfig, Topology}
+/// let mut config = RenderConfig.new()
+/// config.topology = Topology.TriangleStrip
+/// ```
+struct RenderConfig {
+    vertex_entry: String,
+    fragment_entry: String,
+    color: TextureFormat,
+    depth: Option<TextureFormat>,
+    depth_write: bool,
+    compare: Compare,
+    stencil: StencilMode,
+    blend: BlendMode,
+    topology: Topology,
+    cull: CullMode,
+    strip_index: Option<IndexFormat>,
+    stride: u64,
+    per_instance: bool,
+    attributes: List<VertexAttribute>,
+}
+
+priv struct RenderOptions : Copy repr(C) {
+    color: u32,
+    depth: u32,
+    write: u32,
+    compare: u32,
+    stencil: u32,
+    blend: u32,
+    topology: u32,
+    cull: u32,
+    step: u32,
+    strip: u32,
+    stride: u64,
+}
+
+priv fn format_id(format: TextureFormat): u32 {
+    match format {
+        TextureFormat.Rgba8Unorm => 0,
+        TextureFormat.Bgra8Unorm => 2,
+        TextureFormat.Depth24Plus => 3,
+        TextureFormat.Depth24PlusStencil8 => 4,
+    }
+}
+
+RenderConfig {
+    /// Defaults to vs and fs entry points, no vertex buffer, RGBA8,
+    /// triangle list, no blending, no face culling and no depth buffer.
+    ///
+    /// ```
+    /// use gpu.RenderConfig
+    /// assert_eq(RenderConfig.new().stride, 0)
+    /// ```
+    fn new(): RenderConfig {
+        RenderConfig {
+            vertex_entry: "vs".to_string(),
+            fragment_entry: "fs".to_string(),
+            color: TextureFormat.Rgba8Unorm,
+            depth: Option.None,
+            depth_write: true,
+            compare: Compare.LessEqual,
+            stencil: StencilMode.Off,
+            blend: BlendMode.Replace,
+            topology: Topology.Triangles,
+            cull: CullMode.Off,
+            strip_index: Option.None,
+            stride: 0,
+            per_instance: false,
+            attributes: List<VertexAttribute>.new(),
+        }
+    }
+
+    #[track_caller]
+    priv fn options(&self): Result<RenderOptions, GpuError> {
+        if self.vertex_entry.len() == 0 || self.fragment_entry.len() == 0 {
+            return Result.Err(invalid("Device.render_pipeline", "vertex and fragment entry points cannot be empty"))
+        }
+        let depth: u32 = match self.depth {
+            Option.None => 0,
+            Option.Some(format) => format_id(format),
+        }
+        if self.depth.is_some() && depth < 3 {
+            return Result.Err(invalid("Device.render_pipeline", "expected a depth/stencil format"))
+        }
+        let compare: u32 = match self.compare {
+            Compare.Never => 1,
+            Compare.Less => 2,
+            Compare.Equal => 3,
+            Compare.LessEqual => 4,
+            Compare.Greater => 5,
+            Compare.NotEqual => 6,
+            Compare.GreaterEqual => 7,
+            Compare.Always => 8,
+        }
+        let strip: u32 = match self.strip_index {
+            Option.None => 0,
+            Option.Some(IndexFormat.Uint16) => 1,
+            Option.Some(IndexFormat.Uint32) => 2,
+        }
+        Result.Ok(RenderOptions {
+            color: format_id(self.color),
+            depth: depth,
+            write: if self.depth_write { 1 } else { 0 },
+            compare: compare,
+            stencil: match self.stencil {
+                StencilMode.Off => 0,
+                StencilMode.Write => 1,
+                StencilMode.TestEqual => 2,
+            },
+            blend: match self.blend {
+                BlendMode.Replace => 0,
+                BlendMode.Premultiplied => 1,
+                BlendMode.Straight => 2,
+            },
+            topology: match self.topology {
+                Topology.Points => 1,
+                Topology.Lines => 2,
+                Topology.LineStrip => 3,
+                Topology.Triangles => 4,
+                Topology.TriangleStrip => 5,
+            },
+            cull: match self.cull {
+                CullMode.Off => 1,
+                CullMode.Front => 2,
+                CullMode.Back => 3,
+            },
+            step: if self.per_instance { 1 } else { 0 },
+            strip: strip,
+            stride: self.stride,
+        })
+    }
+}
+
+Device {
+    #[track_caller]
+    priv unsafe fn graphics(&self, shader: &ShaderModule, config: &RenderConfig, layout: CPtr<CVoid>): Result<
+        RenderPipeline,
+        GpuError,
+    > {
+        let options = config.options()?
+        let vertex = config.vertex_entry.as_bytes()
+        let fragment = config.fragment_entry.as_bytes()
+        let attributes: CPtr<CVoid> = if config.attributes.len() == 0 {
+            CPtr.null()
+        } else {
+            &config.attributes[0] as CPtr<CVoid>
+        }
+        let ptr = ffi.cgp_render_pipeline(
+            self.handle.ptr,
+            shader.handle.ptr,
+            layout,
+            &vertex[0] as CPtr<u8>,
+            vertex.len(),
+            &fragment[0] as CPtr<u8>,
+            fragment.len(),
+            &options as CPtr<CVoid>,
+            attributes,
+            config.attributes.len(),
+        )
+        Result.Ok(RenderPipeline { handle: handle(ptr, "Device.render_pipeline")? })
+    }
+
+    /// Build a graphics pipeline, inferring resource groups from the shader.
+    ///
+    /// ```
+    /// use gpu.{Device, RenderConfig, ShaderModule}
+    /// fn example(device: &Device, shader: &ShaderModule, state: &RenderConfig) {
+    ///     let _ = device.render_pipeline(shader, state)
+    /// }
+    /// ```
+    #[track_caller]
+    fn render_pipeline(&self, shader: &ShaderModule, config: &RenderConfig): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, CPtr.null()) }
+    }
+
+    /// Use explicit shared group layouts instead of shader inference.
+    ///
+    /// ```
+    /// use gpu.{Device, PipelineLayout, RenderConfig, ShaderModule}
+    /// fn example(device: &Device, shader: &ShaderModule, state: &RenderConfig, layout: &PipelineLayout) {
+    ///     let _ = device.render_pipeline_with_layout(shader, state, layout)
+    /// }
+    /// ```
+    #[track_caller]
+    fn render_pipeline_with_layout(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, layout.handle.ptr) }
+    }
+}
+
+RenderPipeline {
+    /// Look up the explicit or inferred layout for one group.
+    ///
+    /// ```
+    /// use gpu.RenderPipeline
+    /// fn example(pipeline: &RenderPipeline) {
+    ///     let _ = pipeline.bind_group_layout(0)
+    /// }
+    /// ```
+    #[track_caller]
+    fn bind_group_layout(&self, index: u32): Result<BindGroupLayout, GpuError> {
+        let owner = unsafe {
+            handle(ffi.cgp_pipeline_group(self.handle.ptr, index), "RenderPipeline.bind_group_layout")
+        }?
+        Result.Ok(BindGroupLayout { handle: owner })
+    }
+}
+
+CommandEncoder {
+    #[track_caller]
+    priv unsafe fn render(
+        self,
+        color: &Texture,
+        depth: CPtr<CVoid>,
+        clear: u32,
+        depth_clear: f32,
+        stencil_clear: u32,
+        load: bool,
+    ): Result<RenderPass, GpuError> {
+        let ptr = ffi.cgp_render_pass(
+            self.handle.ptr,
+            color.handle.ptr,
+            depth,
+            clear,
+            depth_clear,
+            stencil_clear,
+            if load { 1 } else { 0 },
+        )
+        Result.Ok(RenderPass { handle: handle(ptr, "CommandEncoder.begin_render")?, encoder: self })
+    }
+
+    /// Clear a color attachment to 0xRRGGBBAA and begin rendering.
+    ///
+    /// ```
+    /// use gpu.{CommandEncoder, Texture}
+    /// fn example(cmd: CommandEncoder, target: &Texture) {
+    ///     let _ = cmd.begin_render(target, 0x112233ff)
+    /// }
+    /// ```
+    #[track_caller]
+    fn begin_render(self, target: &Texture, clear: u32 = 0): Result<RenderPass, GpuError> {
+        unsafe { self.render(target, CPtr.null(), clear, 1.0, 0, false) }
+    }
+
+    /// Begin rendering over an existing color attachment without clearing.
+    ///
+    /// ```
+    /// use gpu.{CommandEncoder, Texture}
+    /// fn example(cmd: CommandEncoder, target: &Texture) {
+    ///     let _ = cmd.load_render(target)
+    /// }
+    /// ```
+    #[track_caller]
+    fn load_render(self, target: &Texture): Result<RenderPass, GpuError> {
+        unsafe { self.render(target, CPtr.null(), 0, 1.0, 0, true) }
+    }
+
+    /// Clear matching color and depth/stencil attachments. Clear depth
+    /// must be in [0,1] and clear stencil in [0,255].
+    ///
+    /// ```
+    /// use gpu.{CommandEncoder, Texture}
+    /// fn example(cmd: CommandEncoder, target: &Texture, depth: &Texture) {
+    ///     let _ = cmd.begin_render_depth(target, depth)
+    /// }
+    /// ```
+    #[track_caller]
+    fn begin_render_depth(
+        self,
+        target: &Texture,
+        depth: &Texture,
+        clear: u32 = 0,
+        depth_clear: f32 = 1.0,
+        stencil_clear: u32 = 0,
+    ): Result<RenderPass, GpuError> {
+        unsafe { self.render(target, depth.handle.ptr, clear, depth_clear, stencil_clear, false) }
+    }
+
+    /// Resume rendering with the existing color and depth/stencil contents.
+    ///
+    /// ```
+    /// use gpu.{CommandEncoder, Texture}
+    /// fn example(cmd: CommandEncoder, target: &Texture, depth: &Texture) {
+    ///     let _ = cmd.load_render_depth(target, depth)
+    /// }
+    /// ```
+    #[track_caller]
+    fn load_render_depth(self, target: &Texture, depth: &Texture): Result<RenderPass, GpuError> {
+        unsafe { self.render(target, depth.handle.ptr, 0, 1.0, 0, true) }
+    }
+}
+
+RenderPass {
+    /// Select a pipeline compatible with this pass's attachment formats.
+    ///
+    /// ```
+    /// use gpu.{RenderPass, RenderPipeline}
+    /// fn example(pass: &mut RenderPass, pipeline: &RenderPipeline) {
+    ///     let _ = pass.set_pipeline(pipeline)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_pipeline(&mut self, pipeline: &RenderPipeline): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_pipeline(self.handle.ptr, pipeline.handle.ptr) }, "RenderPass.set_pipeline")
+    }
+
+    /// Bind one resource group.
+    ///
+    /// ```
+    /// use gpu.{BindGroup, RenderPass}
+    /// fn example(pass: &mut RenderPass, group: &BindGroup) {
+    ///     let _ = pass.set_bind_group(0, group)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_bind_group(&mut self, index: u32, group: &BindGroup): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_group(self.handle.ptr, index, group.handle.ptr) }, "RenderPass.set_bind_group")
+    }
+
+    /// Bind an interleaved vertex or instance stream. Zero size means the remainder.
+    ///
+    /// ```
+    /// use gpu.{Buffer, RenderPass}
+    /// fn example(pass: &mut RenderPass, data: &Buffer) {
+    ///     let _ = pass.set_vertex_buffer(data)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u64 = 0, size: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_vertex(self.handle.ptr, buffer.handle.ptr, offset, size) },
+            "RenderPass.set_vertex_buffer",
+        )
+    }
+
+    /// Bind 16-bit or 32-bit indices. Zero size means the remainder.
+    ///
+    /// ```
+    /// use gpu.{Buffer, IndexFormat, RenderPass}
+    /// fn example(pass: &mut RenderPass, data: &Buffer, kind: IndexFormat) {
+    ///     let _ = pass.set_index_buffer(data, kind)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_index_buffer(&mut self, buffer: &Buffer, format: IndexFormat, offset: u64 = 0, size: u64 = 0): Result<
+        (),
+        GpuError,
+    > {
+        checked(
+            unsafe {
+                ffi.cgp_index(
+                    self.handle.ptr,
+                    buffer.handle.ptr,
+                    if format == IndexFormat.Uint32 { 1 } else { 0 },
+                    offset,
+                    size,
+                )
+            },
+            "RenderPass.set_index_buffer",
+        )
+    }
+
+    /// Restrict fragments to an integer, half-open pixel rectangle.
+    ///
+    /// ```
+    /// use gpu.RenderPass
+    /// fn example(pass: &mut RenderPass) {
+    ///     let _ = pass.set_scissor(2, 2, 32, 32)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_scissor(&mut self, x: u32, y: u32, width: u32, height: u32): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_scissor(self.handle.ptr, x, y, width, height) }, "RenderPass.set_scissor")
+    }
+
+    /// Set the physical viewport and normalized depth range.
+    ///
+    /// ```
+    /// use gpu.RenderPass
+    /// fn example(pass: &mut RenderPass) {
+    ///     let _ = pass.set_viewport(0.0, 0.0, 320.0, 240.0)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_viewport(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        near_value: f32 = 0.0,
+        far_value: f32 = 1.0,
+    ): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_viewport(self.handle.ptr, x, y, width, height, near_value, far_value) },
+            "RenderPass.set_viewport",
+        )
+    }
+
+    /// Dynamic reference for stencil writes and comparisons.
+    ///
+    /// ```
+    /// use gpu.RenderPass
+    /// fn example(pass: &mut RenderPass) {
+    ///     let _ = pass.set_stencil_reference(1)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_stencil_reference(&mut self, value: u32): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_stencil(self.handle.ptr, value) }, "RenderPass.set_stencil_reference")
+    }
+
+    /// Draw a range of vertices, optionally instanced.
+    ///
+    /// ```
+    /// use gpu.RenderPass
+    /// fn example(pass: &mut RenderPass) {
+    ///     let _ = pass.draw(3)
+    /// }
+    /// ```
+    #[track_caller]
+    fn draw(&mut self, vertices: u32, instances: u32 = 1, first_vertex: u32 = 0, first_instance: u32 = 0): Result<
+        (),
+        GpuError,
+    > {
+        checked(
+            unsafe { ffi.cgp_vertices(self.handle.ptr, vertices, instances, first_vertex, first_instance, 0, 0) },
+            "RenderPass.draw",
+        )
+    }
+
+    /// Draw indexed primitives with an optional signed base vertex.
+    ///
+    /// ```
+    /// use gpu.RenderPass
+    /// fn example(pass: &mut RenderPass) {
+    ///     let _ = pass.draw_indexed(6, 8)
+    /// }
+    /// ```
+    #[track_caller]
+    fn draw_indexed(
+        &mut self,
+        indices: u32,
+        instances: u32 = 1,
+        first_index: u32 = 0,
+        base_vertex: i32 = 0,
+        first_instance: u32 = 0,
+    ): Result<(), GpuError> {
+        checked(
+            unsafe {
+                ffi.cgp_vertices(self.handle.ptr, indices, instances, first_index, first_instance, base_vertex, 1)
+            },
+            "RenderPass.draw_indexed",
+        )
+    }
+
+    /// Draw from four u32 arguments at a four-byte aligned byte offset:
+    /// vertex count, instance count, first vertex, first instance. Use zero
+    /// for the last field unless indirect_first_instance is enabled.
+    ///
+    /// ```
+    /// use gpu.{Buffer, RenderPass}
+    /// fn paint(pass: &mut RenderPass, arguments: &Buffer) {
+    ///     let _ = pass.draw_indirect(arguments)
+    /// }
+    /// ```
+    #[track_caller]
+    fn draw_indirect(&mut self, arguments: &Buffer, offset: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_indirect(self.handle.ptr, arguments.handle.ptr, offset, 0) },
+            "RenderPass.draw_indirect",
+        )
+    }
+
+    /// Draw from five words: index count, instance count, first index, signed
+    /// base vertex (i32), first instance. All except the base vertex are u32.
+    /// Use zero first instance unless indirect_first_instance is enabled.
+    ///
+    /// ```
+    /// use gpu.{Buffer, RenderPass}
+    /// fn paint(pass: &mut RenderPass, arguments: &Buffer) {
+    ///     let _ = pass.draw_indexed_indirect(arguments, 20)
+    /// }
+    /// ```
+    #[track_caller]
+    fn draw_indexed_indirect(&mut self, arguments: &Buffer, offset: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_indirect(self.handle.ptr, arguments.handle.ptr, offset, 1) },
+            "RenderPass.draw_indexed_indirect",
+        )
+    }
+
+    /// Finish drawing and recover the encoder.
+    ///
+    /// ```
+    /// use gpu.RenderPass
+    /// fn example(pass: RenderPass) {
+    ///     let _ = pass.end()
+    /// }
+    /// ```
+    #[track_caller]
+    fn end(self): Result<CommandEncoder, GpuError> {
+        checked(unsafe { ffi.cgp_end(self.handle.ptr) }, "RenderPass.end")?
+        Result.Ok(self.encoder)
+    }
+}
+
+RenderPass {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.RenderPass
+    /// fn example(owner: &RenderPass) {
+    ///     let _ = unsafe { owner.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+RenderPipeline {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.RenderPipeline
+    /// fn example(owner: &RenderPipeline) {
+    ///     let _ = unsafe { owner.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+test "indexed vertices, scissor, depth and stencil" {
+    assert_eq(VertexAttribute.size(), 16)?
+    assert_eq(RenderOptions.size(), 48)?
+    if let Result.Ok(device) = Device.open() {
+        let queue = device.queue()?
+        let source = "
+            @vertex fn vs(@location(0) pos: vec2f) -> @builtin(position) vec4f {{
+                return vec4f(pos, 0.25, 1.0);
+            }}
+            @fragment fn fs() -> @location(0) vec4f {{ return vec4f(0, 1, 0, 1); }}"
+        let shader = device.shader(source)?
+        let vertices = device.buffer(24, BufferUsage.vertex())?
+        let indices = device.buffer(12, BufferUsage.index())?
+        let pos: [f32; 6] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]
+        let order: [u32; 3] = [0, 1, 2]
+        queue.write_f32(&vertices, 0, pos[0..6])?
+        queue.write_u32(&indices, 0, order[0..3])?
+        let target = device.render_target(8, 8)?
+        let depth = device.texture(8, 8, TextureFormat.Depth24PlusStencil8)?
+        let mut config = RenderConfig.new()
+        config.depth = Option.Some(TextureFormat.Depth24PlusStencil8)
+        config.stencil = StencilMode.Write
+        config.stride = 8
+        config.attributes.push(VertexAttribute.new(0, VertexFormat.Float32x2, 0))
+        let pipeline = device.render_pipeline(&shader, &config)?
+        let mut pass = device.command_encoder()?.begin_render_depth(&target, &depth, 0xff0000ff)?
+        assert(pass.draw(3).is_err())?
+        assert(pass.set_scissor(u32.MAX, 0, 1, 1).is_err())?
+        pass.set_pipeline(&pipeline)?
+        assert(pass.draw(3).is_err())?
+        pass.set_scissor(2, 2, 4, 4)?
+        pass.set_viewport(0.0, 0.0, 8.0, 8.0)?
+        pass.set_stencil_reference(1)?
+        pass.set_vertex_buffer(&vertices)?
+        pass.set_index_buffer(&indices, IndexFormat.Uint32)?
+        assert(pass.draw_indexed(4).is_err())?
+        pass.draw_indexed(3)?
+        queue.submit(pass.end()?.finish()?)?
+        let pixels = device.read_rgba(&target)?
+        assert_eq(pixels[0], 255)?
+        assert_eq(pixels[4 * 18 + 1], 255)?
+    }
+}
+
+test "validate bound input ranges, strip formats and pipeline switches before recording" {
+    if let Result.Ok(device) = Device.open() {
+        let source = "
+            @vertex fn vs(@location(0) pos: vec2f) -> @builtin(position) vec4f {{
+                return vec4f(pos, 0.0, 1.0);
+            }}
+            @fragment fn fs() -> @location(0) vec4f {{ return vec4f(0, 1, 0, 1); }}"
+        let shader = device.shader(source)?
+        let vertices = device.buffer(64, BufferUsage.vertex())?
+        let indices = device.buffer(12, BufferUsage.index())?
+        let target = device.render_target(8, 8)?
+        let mut config = RenderConfig.new()
+        config.stride = 16
+        config.attributes.push(VertexAttribute.new(0, VertexFormat.Float32x2, 0))
+        let direct = device.render_pipeline(&shader, &config)?
+        config.per_instance = true
+        config.topology = Topology.TriangleStrip
+        config.strip_index = Option.Some(IndexFormat.Uint32)
+        let instanced = device.render_pipeline(&shader, &config)?
+        config.attributes.push(VertexAttribute.new(0, VertexFormat.Float32x2, 8))
+        assert(device.render_pipeline(&shader, &config).is_err())?
+
+        let mut pass = device.command_encoder()?.begin_render(&target)?
+        // Three vertices, last one without the optional eight padding bytes.
+        pass.set_vertex_buffer(&vertices, 8, 40)?
+        pass.set_index_buffer(&indices, IndexFormat.Uint16)?
+        pass.set_pipeline(&direct)?
+        assert(pass.draw(4).is_err())?
+        assert(pass.draw(3, 1, 1).is_err())?
+        assert(pass.draw(2, 1, u32.MAX).is_err())?
+        pass.draw(3)?
+        pass.set_pipeline(&instanced)?
+        assert(pass.draw_indexed(3).is_err())?
+        pass.set_index_buffer(&indices, IndexFormat.Uint32)?
+        assert(pass.draw_indexed(3, 3, 0, 0, 1).is_err())?
+        assert(pass.draw(4, 4).is_err())?
+        pass.draw_indexed(3, 3)?
+        pass.set_pipeline(&direct)?
+        assert(pass.draw(4).is_err())?
+        pass.draw(2, 1, 1)?
+        device.queue()?.submit(pass.end()?.finish()?)?
+    }
+}

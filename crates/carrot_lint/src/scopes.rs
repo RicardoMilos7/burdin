@@ -34,9 +34,7 @@ fn imports(cx: &Ctx, source: &Source, out: &mut Vec<Finding>) {
     for item in &file.items {
         mentions.item(item);
     }
-    for t in &file.tests {
-        mentions.function(&t.body_func);
-    }
+    mentions.runners(file);
     let text = cx.text(source.file);
     for decl in &file.uses {
         // A library root's `use` re-exports the name: it is part of the package's interface even when nothing here

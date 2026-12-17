@@ -270,7 +270,7 @@ fn rename(from: str, to: str): Result<(), IoError> {
 }
 
 /// What the system reports about `path`. The entry itself is read (`lstat` on Unix), so a symbolic link reports
-/// its own kind; on Windows the CRT's `_stat64` follows a link, so its size and times may describe the target.
+/// its own kind; on Windows the CRT's `_wstat64` follows a link, so its size and times may describe the target.
 ///
 /// ```
 /// write("carrot-doc-metadata.txt", "abc".as_bytes()).unwrap()
@@ -2072,7 +2072,7 @@ File {
     }
 
     /// The file's descriptor, for a package that hands it to an operating-system call (`spec/io.md`, IO9): the C
-    /// runtime's descriptor on every system (a `_open` descriptor on Windows, not a `HANDLE`). The `File` still owns
+    /// runtime's descriptor on every system (a CRT descriptor on Windows, not a `HANDLE`). The `File` still owns
     /// it: do not close it, and keep the `File` alive while the descriptor is in use.
     ///
     /// ```

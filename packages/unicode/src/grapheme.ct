@@ -1,0 +1,239 @@
+//! Extended grapheme boundaries (UAX #29), terminal columns and paragraph direction.
+
+priv use data.prop
+
+priv const CR: u8 = 1
+priv const LF: u8 = 2
+priv const CONTROL: u8 = 3
+priv const EXTEND: u8 = 4
+priv const ZWJ: u8 = 5
+priv const RI: u8 = 6
+priv const PREPEND: u8 = 7
+priv const SPACING: u8 = 8
+priv const L: u8 = 9
+priv const V: u8 = 10
+priv const T: u8 = 11
+priv const LV: u8 = 12
+priv const LVT: u8 = 13
+
+priv fn gcb(ch: char): u8 {
+    if ch >= ' ' && ch <= '~' {
+        return 0
+    }
+    prop(ch, 0)
+}
+
+// GB9c: a linker and zero or more InCB extenders between two consonants.
+priv fn after_linker(before: str): bool {
+    let mut chars = before.chars()
+    let mut linked = false
+    while let Option.Some(c) = chars.next_back() {
+        let kind = prop(c, 1) & 3
+        if kind == 3 {
+            linked = true
+        } else if kind != 2 {
+            return linked && kind == 1
+        }
+    }
+    false
+}
+
+priv fn after_pictograph(before: str): bool {
+    let mut chars = before.chars()
+    // The character immediately before this position is the joiner.
+    let _ = chars.next_back()
+    while let Option.Some(c) = chars.next_back() {
+        if gcb(c) != EXTEND {
+            return (prop(c, 1) & 4) != 0
+        }
+    }
+    false
+}
+
+priv fn regional_parity(before: str): bool {
+    let mut odd = false
+    let mut chars = before.chars()
+    while let Option.Some(c) = chars.next_back() {
+        if gcb(c) != RI {
+            break
+        }
+        odd = !odd
+    }
+    odd
+}
+
+// An incremental scan already knows the parity of the preceding RI run.
+priv fn boundary(before: str, left: u8, right: u8, ch: char, odd_ri: bool): bool {
+    if left == CR && right == LF {
+        return false
+    }
+    if (left >= CR && left <= CONTROL) || (right >= CR && right <= CONTROL) {
+        return true
+    }
+    if left == L && (right == L || right == V || right == LV || right == LVT) {
+        return false
+    }
+    if (left == LV || left == V) && (right == V || right == T) {
+        return false
+    }
+    if (left == LVT || left == T) && right == T {
+        return false
+    }
+    if right == EXTEND || right == ZWJ || right == SPACING || left == PREPEND {
+        return false
+    }
+    if ch as u32 >= 128 && (prop(ch, 1) & 3) == 1 && after_linker(before) {
+        return false
+    }
+    if left == ZWJ && (prop(ch, 1) & 4) != 0 && after_pictograph(before) {
+        return false
+    }
+    !(left == RI && right == RI && odd_ri)
+}
+
+priv fn cursor_break(text: str, at: usize): bool {
+    let before = text[0..at]
+    let mut back = before.chars()
+    let mut forward = text[at..text.len()].chars()
+    let left = gcb(back.next_back().unwrap())
+    let ch = forward.next().unwrap()
+    let right = gcb(ch)
+    boundary(before, left, right, ch, left == RI && right == RI && regional_parity(before))
+}
+
+/// The next extended grapheme boundary strictly after a byte offset, clamped to the end. An offset may be
+/// inside a multi-byte character. Adjacent cursor moves need no allocation.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.next_grapheme("aé!", 2), 3)
+/// ```
+fn next_grapheme(text: str, offset: usize): usize {
+    if offset >= text.len() {
+        return text.len()
+    }
+    let mut pos = offset + 1
+    while pos < text.len() {
+        if text.is_char_boundary(pos) && cursor_break(text, pos) {
+            break
+        }
+        pos += 1
+    }
+    pos
+}
+
+/// The preceding extended grapheme boundary, never below zero. Offsets beyond the end are clamped first.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.previous_grapheme("x🇪🇸", 9), 1)
+/// ```
+fn previous_grapheme(text: str, offset: usize): usize {
+    let mut pos = if offset > text.len() { text.len() } else { offset }
+    while pos > 0 {
+        pos -= 1
+        if pos == 0 || (text.is_char_boundary(pos) && cursor_break(text, pos)) {
+            break
+        }
+    }
+    pos
+}
+
+/// All extended grapheme boundaries, including zero and the byte length exactly once.
+///
+/// ```
+/// use unicode
+/// let breaks = unicode.grapheme_boundaries("e\u{301}!")
+/// assert_eq(breaks.len(), 3)
+/// assert_eq(breaks[1], 3)
+/// ```
+fn grapheme_boundaries(text: str): List<usize> {
+    let mut breaks = List<usize>.new()
+    let mut left: u8 = 0
+    let mut odd_ri = false
+    for (at, ch) in text.char_indices() {
+        let right = gcb(ch)
+        if at == 0 || boundary(text[0..at], left, right, ch, odd_ri) {
+            breaks.push(at)
+        }
+        odd_ri = right == RI && !odd_ri
+        left = right
+    }
+    breaks.push(text.len())
+    breaks
+}
+
+priv fn scalar_width(ch: char): usize {
+    if ch >= ' ' && ch <= '~' {
+        return 1
+    }
+    let flags = prop(ch, 1)
+    let category = prop(ch, 7)
+    if (category & 4) != 0 || (flags & 32) != 0 {
+        return 0
+    }
+    if (flags & 64) != 0 || (category & 1) != 0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Display columns for monospaced text, not font advances. Wide/fullwidth scalars and emoji clusters use two
+/// columns; controls, marks and default-ignorables have no extra width. East Asian ambiguous is narrow.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.display_width("e\u{301}界👩‍💻"), 5)
+/// ```
+fn display_width(text: str): usize {
+    let mut columns: usize = 0
+    let mut width: usize = 0
+    let mut left: u8 = 0
+    let mut odd_ri = false
+    let mut emoji = false
+    let mut keycap = false
+    for (at, ch) in text.char_indices() {
+        let right = gcb(ch)
+        if at == 0 || boundary(text[0..at], left, right, ch, odd_ri) {
+            columns += width
+            width = 0
+            keycap = ch == '#' || ch == '*' || (ch >= '0' && ch <= '9')
+            emoji = ch as u32 >= 128 && (prop(ch, 1) & 4) != 0
+        }
+        let w = scalar_width(ch)
+        if (ch as u32 == 0xFE0F && emoji) || (ch as u32 == 0x20E3 && keycap) {
+            width = 2
+        } else if w > width {
+            width = w
+        }
+        odd_ri = right == RI && !odd_ri
+        left = right
+    }
+    columns + width
+}
+
+/// The first paragraph's default direction (UAX #9 P2–P3). Strong characters in isolates are skipped.
+/// Neutral paragraphs default to left-to-right.
+///
+/// ```
+/// use unicode
+/// assert(unicode.is_rtl("123 שלום"))
+/// ```
+fn is_rtl(text: str): bool {
+    let mut depth: usize = 0
+    for ch in text.chars() {
+        let kind = prop(ch, 5)
+        if kind == 10 {
+            break
+        }
+        if kind >= 19 && kind <= 21 {
+            depth += 1
+        } else if kind == 22 && depth > 0 {
+            depth -= 1
+        } else if depth == 0 && kind <= 2 {
+            return kind != 0
+        }
+    }
+    false
+}

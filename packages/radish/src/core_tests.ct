@@ -1,0 +1,464 @@
+priv use tree.{Align, Kind, Rect, Track, button, checkbox, column, grid, row, text}
+
+priv enum CounterMsg : Clone, Eq, Debug {
+    Plus,
+    Minus,
+}
+
+test "view builders move typed messages into nested arrays and retain semantics" {
+    let view = column(
+        [
+            text("Count: 0"),
+            row(
+                [button("-").on_press(CounterMsg.Minus), button("+").on_press(CounterMsg.Plus).key("increment")],
+            ).spacing(8.0),
+        ],
+    ).padding(16.0)
+    assert_eq(view.kind, Kind.Column)?
+    assert_eq(view.inset, 16.0)?
+    assert_eq(view.children[1].gap, 8.0)?
+    assert_eq(view.children[1].children[1].key_name.as_str(), "increment")?
+    assert_eq(&view.children[1].children[1].message, &Option.Some(CounterMsg.Plus))?
+    let g = grid([Track.Auto, Track.Fraction(1.0)], [checkbox("Enabled", true).on_press(1)]).align_children(
+        Align.Center,
+    )
+    assert(g.children[0].checked)?
+    assert_eq(g.tracks.len(), 2)?
+}
+
+test "half-open clipped bounds share pixel edges" {
+    let a = Rect.new(0.0, 0.0, 8.3, 1.0).snap(1.5)
+    let b = Rect.new(8.3, 0.0, 8.3, 1.0).snap(1.5)
+    assert_eq(a.x + a.width, b.x)?
+    assert(!a.contains(b.x, 0.5))?
+    assert_eq(a.intersection(b).width, 0.0)?
+}
+
+priv use retained.{Phase, Tree}
+priv use tree.{Element, Justify, Limits, scroll, stack, wrap}
+
+test "keyed siblings move, unkeyed widgets use their ordinal, duplicate keys leave the tree untouched" {
+    let mut scene = Tree<i32>.new(300.0, 100.0)
+    scene.rebuild(row([button("A").on_press(1).key("a"), button("B").on_press(2).key("b"), text<i32>("C")]))
+    assert_eq(scene.nodes.len(), 4)?
+    assert_eq(scene.nodes[0].end, 4)?
+    assert_eq(scene.nodes[1].parent, 0)?
+    assert_eq(scene.changes[0].phase, Phase.Mount)?
+    let a = scene.nodes[1].id
+    let b = scene.nodes[2].id
+    let c = scene.nodes[3].id
+    scene.nodes[1].focused = true
+    scene.rebuild(row([button("B").on_press(3).key("b"), button("A2").on_press(4).key("a"), text<i32>("CCC")]))
+    assert_eq(scene.nodes[1].id, b)?
+    assert_eq(scene.nodes[2].id, a)?
+    assert_eq(scene.nodes[3].id, c)?
+    assert_eq(scene.focus_id, a)?
+    assert_eq(scene.changes[1].phase, Phase.Move)?
+    assert(!scene.try_rebuild(row([text<i32>("x").key("bad"), text<i32>("y").key("bad")])))?
+    assert_eq(scene.nodes[2].id, a)?
+    scene.rebuild(row([text<i32>("replacement").key("a")]))
+    assert_eq(scene.focus_id, 0)?
+    assert(scene.nodes[1].id != a)?
+    assert_eq(scene.changes[2].phase, Phase.Unmount)?
+    assert(scene.index_of(a).is_none())?
+}
+
+test "memoized subtree moves preserve IDs, rebase indices and skip measurement" {
+    let mut scene = Tree<i32>.new(300.0, 120.0)
+    scene.rebuild(row([column([text<i32>("A")]).key("memo").memo(5), text<i32>("B").key("peer")]))
+    let a = scene.nodes[2].id
+    scene.rebuild(row([text<i32>("B").key("peer"), Element<i32>.new(Kind.Column).key("memo").memo(5)]))
+    assert_eq(scene.nodes[3].id, a)?
+    assert_eq(scene.nodes[3].parent, 2)?
+    assert_eq(scene.nodes[2].end, 4)?
+    assert_eq(scene.memo_hits, 1)?
+    assert_eq(scene.measured, 1)?
+    scene.rebuild(row([text<i32>("B").key("peer"), column([text<i32>("C")]).key("memo").memo(6)]))
+    assert_eq(scene.measured, 3)?
+    assert_eq(scene.nodes[3].element.label.as_str(), "C")?
+    scene.layout()
+    assert_eq(scene.arranged, 0)?
+}
+
+test "flex growth redistributes around limits and respects alignment, gaps, absolute overlays and RTL" {
+    let mut scene = Tree<i32>.new(210.0, 80.0)
+    let limit = Limits.new(0.0, 0.0, 60.0, 100.0)
+    scene.rebuild(row([
+            text<i32>("a").width(40.0).grow().constrain(limit),
+            text<i32>("b").width(40.0).grow(),
+            text<i32>("!").at(15.0, 8.0),
+        ]).padding(5.0).spacing(10.0).align_children(Align.Center).mirrored())
+    assert_eq(scene.nodes[1].bounds.width, 60.0)?
+    assert_eq(scene.nodes[1].bounds.x, 145.0)?
+    assert_eq(scene.nodes[1].bounds.y, 30.0)?
+    assert_eq(scene.nodes[2].bounds.width, 130.0)?
+    assert_eq(scene.nodes[2].bounds.x, 5.0)?
+    assert_eq(scene.nodes[3].bounds.x, 180.0)?
+    scene.resize(60.0, 80.0)
+    assert_eq(scene.nodes[1].bounds.width, 20.0)?
+    assert_eq(scene.nodes[2].bounds.width, 20.0)?
+    scene.rebuild(row([text<i32>("a"), text<i32>("b")]).justify(Justify.SpaceBetween))
+    assert_eq(scene.nodes[2].bounds.x, 50.0)?
+}
+
+test "grid allocates fixed, auto, and fractional tracks, wrap starts lines, stack clips" {
+    let mut scene = Tree<i32>.new(120.0, 80.0)
+    scene.rebuild(
+        grid(
+            [Track.Fixed(20.0), Track.Auto, Track.Fraction(2.0), Track.Fraction(1.0)],
+            [text<i32>("a"), text<i32>("test"), text<i32>("b"), text<i32>("c"), text<i32>("d")],
+        ).spacing(2.0),
+    )
+    assert_eq(scene.nodes[1].bounds.width, 20.0)?
+    assert_eq(scene.nodes[2].bounds.width, 40.0)?
+    assert_eq(scene.nodes[3].bounds.width, 36.0)?
+    assert_eq(scene.nodes[4].bounds.width, 18.0)?
+    assert_eq(scene.nodes[5].bounds.y, 22.0)?
+    scene.rebuild(wrap([text<i32>("a").width(65.0), text<i32>("b").width(65.0)]).spacing(3.0))
+    assert_eq(scene.nodes[2].bounds.y, 23.0)?
+    scene.rebuild(stack([text<i32>("a").width(30.0).at(100.0, 0.0)]))
+    assert_eq(scene.nodes[1].clip.width, 20.0)?
+    scene.rebuild(scroll(column([text<i32>("a").height(500.0)])))
+    assert_eq(scene.nodes[2].bounds.height, 500.0)?
+    assert_eq(scene.nodes[2].clip.height, 80.0)?
+}
+
+bench "mount_and_reverse_10000_keyed_rows" {
+    let mut scene = Tree<i32>.new(800.0, 600.0)
+    let mut first = List<Element<i32>>.with_capacity(10000)
+    let mut second = List<Element<i32>>.with_capacity(10000)
+    for i in 0..10000 {
+        let j = 9999 - i
+        first.push(text<i32>("Row {i}").key("{i}"))
+        second.push(text<i32>("Row {j}").key("{j}"))
+    }
+    scene.rebuild(scroll(Element<i32>.group(Kind.Column, first)))
+    scene.rebuild(scroll(Element<i32>.group(Kind.Column, second)))
+    black_box(scene.nodes[2].id)
+}
+
+priv use app.{App, Program}
+priv use events.{Input, Key, Modifiers}
+priv use tree.{radio, slider}
+
+priv struct Counter {
+    count: i32,
+}
+
+Counter : App<CounterMsg> {
+    fn view(&self): Element<CounterMsg> {
+        let n = self.count
+        column([
+            text<CounterMsg>("Count: {n}").live_region(),
+            button("+").on_press(CounterMsg.Plus).key("increment"),
+            button("-").on_press(CounterMsg.Minus).disabled(self.count == 0),
+        ])
+    }
+
+    fn update(&mut self, message: CounterMsg) {
+        match message {
+            CounterMsg.Plus => { self.count += 1 }
+            CounterMsg.Minus => { self.count -= 1 }
+        }
+    }
+}
+
+test "Elm update is immediate, view and presentation are coalesced, timer ticks never accumulate" {
+    let mut p = Program<Counter, CounterMsg>.new(Counter { count: 0 }, 250.0, 100.0)
+    assert(p.frame())?
+    assert(!p.frame())?
+    assert(!p.dispatch(Input.Down(4.0, 65.0)))?
+    assert(p.dispatch(Input.Down(4.0, 25.0)))?
+    assert(p.dispatch(Input.Up(4.0, 25.0)))?
+    assert_eq(p.model.count, 1)?
+    assert_eq(p.tree.nodes[1].element.label.as_str(), "Count: 0")?
+    p.send(CounterMsg.Plus)
+    assert(p.frame())?
+    assert_eq(p.tree.nodes[1].element.label.as_str(), "Count: 2")?
+    assert_eq(p.frames, 2)?
+    assert(!p.frame())?
+    let repeating = p.every(10, CounterMsg.Plus)
+    let one = p.after(25, CounterMsg.Minus)
+    assert_eq(p.next_delay_ms(500), 10)?
+    p.advance(21)
+    assert_eq(p.model.count, 3)?
+    assert(p.frame())?
+    assert_eq(p.next_delay_ms(500), 4)?
+    p.advance(4)
+    assert_eq(p.model.count, 2)?
+    assert(!p.cancel(one))?
+    assert(p.cancel(repeating))?
+    p.advance(30)
+    assert_eq(p.model.count, 2)?
+}
+
+test "pointer capture, drag threshold, double click, enter leave, z order and clipping" {
+    let mut scene = Tree<i32>.new(200.0, 80.0)
+    let front = button("front").on_press(2).on_event(|event| match event {
+            Input.DoubleClick(_, _) => Option.Some(3),
+            Input.Drag(_, _) => Option.Some(4),
+            Input.Enter => Option.Some(5),
+            Input.Leave => Option.Some(6),
+            _ => Option.None,
+        })
+    scene.rebuild(stack([button("back").on_press(1), front]))
+    assert_eq(scene.hit_test(4.0, 4.0), Option.Some(2))?
+    assert_eq(scene.dispatch(Input.Down(3.0, 3.0)), Option.None)?
+    assert_eq(scene.queued[0], 5)?
+    assert_eq(scene.dispatch(Input.Up(4.0, 3.0)), Option.Some(2))?
+    scene.now_ms = 250
+    let _ = scene.dispatch(Input.Down(3.0, 3.0))
+    assert_eq(scene.dispatch(Input.Up(3.0, 3.0)), Option.Some(3))?
+    let _ = scene.dispatch(Input.Down(4.0, 3.0))
+    assert_eq(scene.dispatch(Input.Move(201.0, 3.0)), Option.Some(4))?
+    assert_eq(scene.queued[1], 6)?
+    assert_eq(scene.dispatch(Input.Up(4.0, 3.0)), Option.None)?
+    assert_eq(scene.capture_id, 0)?
+    assert(!scene.nodes[2].pressed)?
+    let _ = scene.dispatch(Input.Blur)
+    assert_eq(scene.hover_id, 0)?
+    assert_eq(scene.focus_id, 0)?
+}
+
+test "pointer children only survives message mapping without changing capture or bubbling" {
+    let mut scene = Tree<i32>.new(240.0, 120.0)
+    let work = button("Work").on_press(1).key("work").on_event(|event| match event {
+            Input.Scroll(_, _, _, _) => Option.Some(4),
+            _ => Option.None,
+        })
+    let tools = column([button("Help").on_press(2).key("help")])
+        .on_event(|event| match event {
+            Input.ContextMenu(_, _) => Option.Some(3),
+            _ => Option.None,
+        })
+        .pointer_children_only()
+        .map<i32>(|n| n + 10)
+    scene.rebuild(stack([work, tools]).align_children(Align.Stretch))
+    let _ = scene.dispatch(Input.Move(180.0, 80.0))
+    assert_eq(scene.hover_id, scene.nodes[scene.find_key("work").unwrap()].id)?
+    assert_eq(scene.dispatch(Input.Scroll(180.0, 80.0, 0.0, 10.0)), Option.Some(4))?
+    assert_eq(scene.dispatch(Input.ContextMenu(8.0, 8.0)), Option.Some(13))?
+    let _ = scene.dispatch(Input.Down(8.0, 8.0))
+    assert_eq(scene.capture_id, scene.nodes[scene.find_key("help").unwrap()].id)?
+    assert(scene.dispatch(Input.Up(180.0, 80.0)).is_none())?
+    let _ = scene.dispatch(Input.Down(8.0, 8.0))
+    assert_eq(scene.dispatch(Input.Up(8.0, 8.0)), Option.Some(12))?
+}
+
+test "pointer children only is opt-in and never crosses a modal boundary" {
+    let mut scene = Tree<i32>.new(240.0, 120.0)
+    let overlay = Element<i32>.new(Kind.Column).key("tools")
+    scene.rebuild(stack([button("Work").on_press(1).key("work"), overlay]).align_children(Align.Stretch))
+    assert_eq(scene.hit_test(180.0, 80.0), scene.find_key("tools"))?
+    let id = scene.nodes[scene.find_key("tools").unwrap()].id
+    let overlay = Element<i32>.new(Kind.Column).key("tools").pointer_children_only()
+    scene.rebuild(stack([button("Work").on_press(1).key("work"), overlay]).align_children(Align.Stretch))
+    assert_eq(scene.nodes[scene.find_key("tools").unwrap()].id, id)?
+    assert_eq(scene.hit_test(180.0, 80.0), scene.find_key("work"))?
+    let overlay = Element<i32>.new(Kind.Column).key("tools").pointer_children_only().pointer_children_only(false)
+    scene.rebuild(stack([button("Work").on_press(1).key("work"), overlay]).align_children(Align.Stretch))
+    assert_eq(scene.hit_test(180.0, 80.0), scene.find_key("tools"))?
+    let dialog = Element<i32>.new(Kind.Dialog).child(button("OK").on_press(2)).on_dismiss(3).pointer_children_only()
+    scene.rebuild(stack([button("Work").on_press(1), dialog]).align_children(Align.Stretch))
+    assert(scene.hit_test(180.0, 80.0).is_none())?
+    let _ = scene.dispatch(Input.Down(8.0, 8.0))
+    assert_eq(scene.dispatch(Input.Up(8.0, 8.0)), Option.Some(2))?
+}
+
+test "scoped keyboard traversal, disabled ancestors, shortcuts and bubbling" {
+    let mut scene = Tree<i32>.new(400.0, 200.0)
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    scene.rebuild(column([
+            row([radio("A", true).on_press(1), radio("B", false).on_press(2)]).scope(),
+            button("hidden").on_press(3).disabled(),
+            button("save").on_press(4).shortcut(Key.Letter('s'), mods),
+        ]))
+    let bare = Modifiers.none()
+    assert(scene.next_focus(false))?
+    assert_eq(scene.focus_id, scene.nodes[2].id)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Right, bare))
+    assert_eq(scene.focus_id, scene.nodes[3].id)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, bare)), Option.Some(2))?
+    let _ = scene.dispatch(Input.KeyDown(Key.Tab, bare))
+    assert_eq(scene.focus_id, scene.nodes[2].id)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('s'), mods)), Option.Some(4))?
+    scene.rebuild(column([text<i32>("child")]).on_press(9))
+    assert_eq(scene.activate(scene.nodes[1].id), Option.Some(9))?
+    scene.rebuild(column([text<i32>("child").stop_bubbling()]).on_press(9))
+    assert_eq(scene.activate(scene.nodes[1].id), Option.None)?
+    scene.rebuild(column([button("child").on_press(7)]).disabled())
+    let id = scene.nodes[1].id
+    assert(!scene.focus(id))?
+    assert_eq(scene.activate(id), Option.None)?
+}
+
+test "nested scroll bounds, keyboard reveal and typed continuous changes" {
+    let mut scene = Tree<i32>.new(100.0, 50.0)
+    scene.rebuild(scroll(column([text<i32>("top").height(100.0), button("end").on_press(8)])))
+    let _ = scene.dispatch(Input.Scroll(4.0, 4.0, 0.0, 20.0))
+    assert_eq(scene.nodes[0].scroll_y, 20.0)?
+    assert(scene.next_focus(false))?
+    assert_eq(scene.nodes[0].scroll_y, 82.0)?
+    let factor = 100
+    scene.rebuild(slider<i32>("Volume", 0.0).on_change(|x| (x * (factor as f64)) as i32))
+    assert_eq(scene.dispatch(Input.Down(50.0, 10.0)), Option.Some(50))?
+    assert_eq(scene.dispatch(Input.Move(150.0, 10.0)), Option.Some(100))?
+    let _ = scene.dispatch(Input.Up(150.0, 10.0))
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Right, Modifiers.none())), Option.Some(5))?
+}
+
+priv use std.channel.Channel
+priv use std.task
+priv use std.time.Instant
+
+priv use app.Derived
+
+test "derived values, streams and joined commands are delivered on frame polls" {
+    let mut derived = Derived<i32, i32>.new(4, |k| *k * 2)
+    assert(!derived.refresh(4, |_| 0))?
+    assert_eq(derived.value, 8)?
+    assert(derived.refresh(5, |k| *k * 3))?
+    assert_eq(derived.value, 15)?
+    assert_eq(derived.revisions, 2)?
+    let mut p = Program<Counter, CounterMsg>.new(Counter { count: 0 }, 250.0, 100.0)
+    let stream = Channel<CounterMsg>.bounded(4)
+    let token = p.subscribe(stream.clone())
+    assert(stream.send(CounterMsg.Plus).is_ok())?
+    assert(stream.send(CounterMsg.Plus).is_ok())?
+    p.poll_sources(1)
+    assert_eq(p.model.count, 1)?
+    assert(p.frame())?
+    assert_eq(p.model.count, 2)?
+    assert(p.cancel(token))?
+    assert(stream.send(CounterMsg.Plus).is_err())?
+    let _ = p.perform(|| CounterMsg.Minus)
+    let start = Instant.now()
+    while !p.subscriptions.is_empty() && start.elapsed().as_millis() < 5000 {
+        task.yield()
+        let _ = p.frame()
+    }
+    assert_eq(p.model.count, 1)?
+    assert(p.subscriptions.is_empty())?
+}
+
+test "multiline text metrics, opt-in system fonts and disabling an active ancestor" {
+    let mut scene = Tree<i32>.new(300.0, 120.0)
+    scene.rebuild(column([text("first\nsecond"), button("go").on_press(1)]))
+    assert_eq(scene.nodes[1].natural_width, 60.0)?
+    assert_eq(scene.nodes[1].natural_height, 40.0)?
+    scene.use_system_fonts(true)
+    assert(scene.nodes[1].natural_width > 0.0)?
+    assert_eq(scene.font_cache.len(), 1)?
+    scene.use_system_fonts(false)
+    assert_eq(scene.nodes[1].natural_height, 40.0)?
+    let _ = scene.dispatch(Input.Down(1.0, 45.0))
+    assert(scene.focus_id != 0)?
+    scene.rebuild(column([text("first\nsecond"), button("go").on_press(1)]).disabled())
+    assert_eq(scene.capture_id, 0)?
+    assert_eq(scene.focus_id, 0)?
+    assert_eq(scene.hover_id, 0)?
+}
+
+priv use driver.Driver
+priv use platform_access.Role
+
+test "headless driver shares semantic IDs, dispatch and layout and ignores hidden or disabled targets" {
+    let mut driver = Driver<Counter, CounterMsg>.new(Counter { count: 0 }, 250.0, 100.0)
+    let id = driver.find_key("increment").unwrap()
+    assert_eq(driver.find_role(Role.Button, "+"), Option.Some(id))?
+    assert_eq(driver.find_text("+"), Option.Some(id))?
+    assert_eq(driver.bounds(id).unwrap().y, 20.0)?
+    let minus = driver.find_role(Role.Button, "-").unwrap()
+    assert(!driver.click_id(minus))?
+    assert(driver.click("increment"))?
+    assert(driver.find_text("Count: 1").is_some())?
+    assert_eq(driver.semantics().focus, id)?
+    assert(driver.click_id(minus))?
+    assert_eq(driver.program.model.count, 0)?
+    assert(driver.focus("increment"))?
+    assert(driver.press(Key.Space, Modifiers.none()))?
+    assert_eq(driver.program.model.count, 1)?
+    let _ = driver.program.after(100, CounterMsg.Minus)
+    driver.advance(99)
+    assert_eq(driver.program.model.count, 1)?
+    driver.advance(1)
+    assert_eq(driver.program.model.count, 0)?
+    driver.resize(0.0, 0.0, 2.0)
+    assert(!driver.click_id(id))?
+}
+
+priv use retained.Change
+
+test "lazy view builders run once per mounted revision and observers see only committed lifecycle" {
+    let events = Channel<Change>.unbounded()
+    let sender = events.clone()
+    let mut scene = Tree<i32>.new(180.0, 100.0)
+    scene.observe(|change| {
+        let _ = sender.send(change)
+    })
+    let mut initial = List<Element<i32>>.new()
+    initial.push(text<i32>("first").key("sample"))
+    scene.rebuild(Element<i32>.new(Kind.Column).lazy_children(1, || initial))
+    assert_eq(scene.nodes.len(), 2)?
+    let first = scene.nodes[1].id
+    assert_eq(events.recv().unwrap().phase, Phase.Mount)?
+    assert_eq(events.recv().unwrap().id, first)?
+    scene.dirty = false
+    scene.rebuild(Element<i32>.new(Kind.Column).lazy_children(1, || panic("memo hit built hidden children")))
+    assert_eq(scene.nodes[1].id, first)?
+    assert_eq(scene.memo_hits, 1)?
+    assert_eq(scene.changes.len(), 0)?
+    assert(!scene.dirty)?
+    assert_eq(scene.arranged, 0)?
+    let broken = Element<i32>.new(Kind.Column).lazy_children(2, || {
+            let mut children = List<Element<i32>>.new()
+            children.push(text<i32>("A").key("same"))
+            children.push(text<i32>("B").key("same"))
+            children
+        })
+    assert(!scene.try_rebuild(broken))?
+    assert_eq(scene.nodes[1].id, first)?
+    scene.rebuild(Element<i32>.new(Kind.Column).lazy_children(2, || List<Element<i32>>.new()))
+    assert_eq(events.recv().unwrap().phase, Phase.Update)?
+    let removed = events.recv().unwrap()
+    assert_eq(removed.phase, Phase.Unmount)?
+    assert_eq(removed.id, first)?
+    assert_eq(scene.nodes.len(), 1)?
+    events.close()
+    assert(events.recv().is_none())?
+}
+
+test "equal grid tracks avoid invalidation, changing a track reflows cells" {
+    let mut scene = Tree<i32>.new(120.0, 80.0)
+    for _ in 0..2 {
+        scene.rebuild(grid([Track.Fixed(20.0), Track.Fraction(1.0)], [text<i32>("a"), text<i32>("b")]))
+    }
+    assert_eq(scene.measured, 0)?
+    assert_eq(scene.arranged, 0)?
+    scene.rebuild(grid([Track.Fixed(40.0), Track.Fraction(1.0)], [text<i32>("a"), text<i32>("b")]))
+    assert_eq(scene.measured, 1)?
+    assert_eq(scene.nodes[2].bounds.x, 40.0)?
+}
+
+priv use std.sync.Shared
+
+priv fn memo_painter(revision: u64): Element<i32> {
+    let mut node = Element<i32>.new(Kind.Custom)
+    node.paint_handler = Option.Some(|_frame, _bounds, _hovered, _pressed, _focused| {})
+    node.memo(revision)
+}
+
+test "memoized custom drawing keeps a token for the lifetime of the retained callback" {
+    let mut scene = Tree<i32>.new(150.0, 40.0)
+    scene.rebuild(text<i32>("plain").memo(1))
+    assert(scene.nodes[0].element.paint_token.is_none())?
+    scene.rebuild(memo_painter(2))
+    let first = scene.nodes[0].element.paint_token.clone().unwrap()
+    scene.rebuild(memo_painter(2))
+    let same = scene.nodes[0].element.paint_token.clone().unwrap()
+    assert(Shared.ptr_eq(&first, &same))?
+    scene.rebuild(memo_painter(3))
+    let changed = scene.nodes[0].element.paint_token.clone().unwrap()
+    assert(!Shared.ptr_eq(&first, &changed))?
+}

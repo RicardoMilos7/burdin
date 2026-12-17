@@ -171,7 +171,7 @@ impl<'t> Sema<'t> {
             for item in &mod_ast.items {
                 self.annotate_item(module, item, diags);
             }
-            if self.mode == crate::EntryMode::Test {
+            if self.mode.includes_tests() {
                 let root = self.globals.modules[self.entry].package;
                 if self.globals.modules[module].package == root {
                     for test in &mod_ast.tests {

@@ -316,7 +316,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         incremental: false,
         link_libs: &[],
         // Test blocks are fixed too, and a library package has no `main`.
-        mode: EntryMode::Test,
+        mode: EntryMode::Lint,
         diagnostics: &args.diagnostics,
         const_steps: args.const_steps,
         emit_deps: None,

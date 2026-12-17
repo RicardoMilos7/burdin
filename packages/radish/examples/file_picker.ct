@@ -1,0 +1,273 @@
+// Open a file or folder, choose a save location, or drop files as a batch.
+// This example displays paths only; it never reads or writes a file.
+use radish.{
+    App,
+    DesktopAction,
+    DialogResult,
+    DropPreview,
+    Element,
+    FileDialog,
+    FileFilter,
+    Kind,
+    MenuBar,
+    MenuCommand,
+    MenuPlacement,
+    MenuSection,
+    MenuSignal,
+    Program,
+    Runner,
+    Style,
+    button,
+    choose_file_filtered,
+    choose_folder,
+    column,
+    row,
+    scroll,
+    text,
+}
+
+enum Message : Clone {
+    Installed(MenuPlacement),
+    Menu(MenuSignal),
+    Started,
+    Preview(DropPreview),
+    Dropped(List<String>),
+    Answer(u32, DialogResult),
+}
+
+enum Request : Clone, Copy, Eq, Debug {
+    File(FileDialog),
+    Folder,
+}
+
+struct Picker {
+    menu: MenuBar,
+    client_menu: bool,
+    request: Option<Request>,
+    ticket: u32,
+    busy: bool,
+    drag_here: bool,
+    status: String,
+    dropped: List<String>,
+}
+
+Picker : App<Message> {
+    fn view(&self): Element<Message> {
+        let open = Message.Menu(MenuSignal.Command(1))
+        let save = Message.Menu(MenuSignal.Command(2))
+        let folder = Message.Menu(MenuSignal.Command(3))
+        let actions = row([
+            button("Open file…").on_press(open).disabled(self.busy),
+            button("Save as…").on_press(save).disabled(self.busy),
+            button("Open folder…").on_press(folder).disabled(self.busy),
+        ]).spacing(8.0)
+        let status = text<Message>(self.status.as_str()).live_region()
+        // This example considers the window a candidate, not a promise
+        // to accept files. A text drag can produce the same preview.
+        let hint = if self.drag_here { "External drag over this window" } else { "Drop files here or use Open file" }
+        let fill: u32 = if self.drag_here { 0xffe2eaff } else { 0xf3eef0ff }
+        let cue = text<Message>(hint)
+            .key("drop-preview")
+            .named("Drop area")
+            .padding(8.0)
+            .height(34.0)
+            .styled(Style.new().background(fill).foreground(0x641f38ff).rounded(8.0))
+        let mut sections = List<Element<Message>>.from([actions, cue, status])
+        if !self.dropped.is_empty() {
+            let mut paths = List<Element<Message>>.with_capacity(self.dropped.len())
+            for i in 0..self.dropped.len() {
+                // Quote control characters so a newline in a path is not a new row.
+                let path = format("{:?}", self.dropped[i].as_str())
+                paths.push(text<Message>(path.as_str()))
+            }
+            let list = Element<Message>.group(Kind.Column, paths).spacing(4.0)
+            sections.push(scroll(list).key("dropped-paths").height(108.0))
+        }
+        let content = Element<Message>.group(Kind.Column, sections).padding(16.0).spacing(12.0)
+        if self.client_menu {
+            let bar = self.menu.view<Message>(Message.Menu)
+            return column([bar, content])
+        }
+        content
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Installed(placement) => self.client_menu = placement == MenuPlacement.Client,
+            Message.Menu(signal) => {
+                let id = self.menu.update(signal) orelse return
+                if !self.busy {
+                    let request = match id {
+                        1 => Request.File(FileDialog.Open),
+                        2 => Request.File(FileDialog.Save),
+                        3 => Request.Folder,
+                        _ => return,
+                    }
+                    self.busy = true
+                    self.drag_here = false
+                    self.ticket = self.ticket.wrapping_add(1)
+                    self.request = Option.Some(request)
+                }
+            }
+            Message.Started => self.request = Option.None,
+            Message.Preview(preview) => {
+                self.drag_here = match preview {
+                    DropPreview.Over(x, y) => !self.busy && x >= 0.0 && y >= 0.0,
+                    DropPreview.Ended => false,
+                }
+            }
+            Message.Dropped(paths) => {
+                self.drag_here = false
+                if !self.busy {
+                    let count = paths.len()
+                    self.status = if count == 1 {
+                        "Dropped 1 path".to_string()
+                    } else {
+                        format("Dropped {} paths", count)
+                    }
+                    self.dropped = paths
+                }
+            }
+            Message.Answer(ticket, answer) => {
+                if !self.busy || ticket != self.ticket {
+                    return
+                }
+                self.busy = false
+                self.dropped.clear()
+                self.status = match answer {
+                    DialogResult.Selected(path) => path,
+                    DialogResult.Cancelled => "Cancelled".to_string(),
+                    DialogResult.Failed(reason) => format("Could not choose a path: {}", reason),
+                }
+            }
+        }
+    }
+}
+
+fn service(action: DesktopAction): Option<Message> {
+    match action {
+        DesktopAction.Command(id) => Option.Some(Message.Menu(MenuSignal.Command(id))),
+        DesktopAction.File(ticket, answer) => Option.Some(Message.Answer(ticket, answer)),
+        DesktopAction.Files(paths) => {
+            if !paths.is_empty() {
+                return Option.Some(Message.Dropped(paths))
+            }
+            Option.None
+        }
+        _ => Option.None,
+    }
+}
+
+fn picker(): Picker {
+    let open = MenuCommand.new("Open file…", 1).primary('o')
+    let save = MenuCommand.new("Save as…", 2).primary('s')
+    let folder = MenuCommand.new("Open folder…", 3)
+    Picker {
+        menu: MenuBar.new().section(MenuSection.new("File").item(open).item(save).item(folder)),
+        client_menu: false,
+        request: Option.None,
+        ticket: 0,
+        busy: false,
+        drag_here: false,
+        status: "Choose a file or folder, or drop files. Nothing will be written.".to_string(),
+        dropped: List<String>.new(),
+    }
+}
+
+fn main() {
+    let filters = List<FileFilter>.from([
+        FileFilter.new("Carrot source", "ct").unwrap(),
+        FileFilter.new("Text documents", "txt;md").unwrap(),
+    ])
+    let app = Program<Picker, Message>.new(picker(), 540.0, 290.0)
+    let mut runner = Runner<Picker, Message>.open(app, "Choose a path").unwrap()
+    let placement = runner.program.model.menu.install(runner.desktop()).unwrap()
+    runner.program.send(Message.Installed(placement))
+    runner.on_service(service)
+    runner.on_drop_preview(|event| Option.Some(Message.Preview(event)))
+    while runner.step().unwrap() {
+        // The native operation belongs in the shell, not view or update.
+        if let Option.Some(request) = runner.program.model.request {
+            let ticket = runner.program.model.ticket
+            runner.program.send(Message.Started)
+            let result = match request {
+                Request.File(kind) => {
+                    let location = if kind == FileDialog.Save { "untitled.ct" } else { "" }
+                    choose_file_filtered(runner.desktop(), ticket, kind, filters.as_slice(), location)
+                }
+                Request.Folder => choose_folder(runner.desktop(), ticket),
+            }
+            if let Result.Err(reason) = result {
+                runner.program.send(Message.Answer(ticket, DialogResult.Failed(format("{}", reason))))
+            }
+        }
+    }
+}
+
+test "file picker routes Open and Save once and ignores stale replies" {
+    let mut model = picker()
+    model.update(service(DesktopAction.Command(1)).unwrap())
+    assert_eq(model.request, Option.Some(Request.File(FileDialog.Open)))?
+    let first = model.ticket
+    model.update(Message.Started)
+    model.update(service(DesktopAction.Command(2)).unwrap())
+    assert(model.busy && model.request.is_none())?
+    model.update(service(DesktopAction.File(first, DialogResult.Cancelled)).unwrap())
+    assert(!model.busy && model.status == "Cancelled")?
+    model.update(service(DesktopAction.Command(2)).unwrap())
+    assert_eq(model.request, Option.Some(Request.File(FileDialog.Save)))?
+    let next = model.ticket
+    model.update(Message.Started)
+    model.update(service(DesktopAction.File(first, DialogResult.Failed("late".to_string()))).unwrap())
+    assert(model.busy && model.ticket != first)?
+    let answer = DialogResult.Selected("notes.ct".to_string())
+    model.update(service(DesktopAction.File(next, answer)).unwrap())
+    model.update(service(DesktopAction.File(next, DialogResult.Cancelled)).unwrap())
+    assert(!model.busy && model.status == "notes.ct")?
+}
+
+test "folder picker shares result routing and reopens after failure" {
+    let mut model = picker()
+    model.update(service(DesktopAction.Command(3)).unwrap())
+    assert_eq(model.request, Option.Some(Request.Folder))?
+    let first = model.ticket
+    model.update(Message.Started)
+    let failed = DialogResult.Failed("Picker unavailable".to_string())
+    model.update(service(DesktopAction.File(first, failed)).unwrap())
+    assert(!model.busy && model.status == "Could not choose a path: Picker unavailable")?
+    model.update(service(DesktopAction.Command(3)).unwrap())
+    let next = model.ticket
+    assert(next != first && model.busy)?
+    model.update(Message.Started)
+    model.update(service(DesktopAction.File(first, DialogResult.Cancelled)).unwrap())
+    let selected = DialogResult.Selected("/tmp/Mañana".to_string())
+    model.update(service(DesktopAction.File(next, selected)).unwrap())
+    assert(!model.busy && model.status == "/tmp/Mañana")?
+}
+
+test "file picker displays the complete dropped batch" {
+    let mut model = picker()
+    let paths = List<String>.from(["/tmp/first file".to_string(), "/tmp/campaña\nsecond file".to_string()])
+    model.update(service(DesktopAction.Files(paths)).unwrap())
+    assert_eq(model.status.as_str(), "Dropped 2 paths")?
+    assert_eq(model.dropped.len(), 2)?
+    assert_eq(model.dropped[0].as_str(), "/tmp/first file")?
+    assert_eq(model.dropped[1].as_str(), "/tmp/campaña\nsecond file")?
+    assert(service(DesktopAction.Files(List<String>.new())).is_none())?
+}
+
+test "file picker previews an external drag without showing payload paths or affecting imports" {
+    let mut model = picker()
+    model.update(Message.Preview(DropPreview.Over(20.0, 40.0)))
+    assert(model.drag_here && model.dropped.is_empty())?
+    assert(service(DesktopAction.DropText("not files".to_string())).is_none())?
+    model.update(Message.Preview(DropPreview.Ended))
+    assert(!model.drag_here && model.dropped.is_empty())?
+    model.update(Message.Preview(DropPreview.Over(40.0, 16.0)))
+    assert(model.drag_here)?
+    let paths = List<String>.from(["/tmp/one".to_string(), "/tmp/two".to_string()])
+    model.update(service(DesktopAction.Files(paths)).unwrap())
+    assert(!model.drag_here)?
+    assert_eq(model.status.as_str(), "Dropped 2 paths")?
+    assert_eq(model.dropped[1].as_str(), "/tmp/two")?
+}

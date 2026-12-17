@@ -48,7 +48,9 @@ borrows and does not move.
 Tests: `m05_ownership/unit/src/move_and_reinit`, `m05_ownership/unit/src/copy_and_clone`.
 
 **MV2 Use of a moved value.** Any use of a place that is *moved* or *maybe moved* is E0100, reported at the use.
-Tests: `use_after_move`, `use_after_let_move`, `maybe_moved_branch` (all in `m05_ownership`).
+The right operand of `&&` or `||` may be skipped. A move or reinitialization there counts only on paths that
+evaluate it and reach the next statement.
+Tests: `use_after_move`, `use_after_let_move`, `maybe_moved_branch`, `short_circuit_reinit` (all in `m05_ownership`).
 
 **MV3 Moves in loops.** A move of a place declared outside a loop, inside that loop, with no reinitialization before the
 next iteration, is E0104 at the move.
@@ -91,6 +93,8 @@ value, with no `&` written: reading it, passing it to a read-only parameter, and
 to it is E0005 and moving out of it is E0101. A binding is dropped at the end of its arm.
 A temporary scrutinee is moved into a compiler-made local of the same statement, so its untouched parts still drop
 once and a failed guard restores the parts an earlier arm bound.
+An or-pattern whose alternatives bind the same name (`spec/grammar.md`, rule 7.3) binds it once: only the alternative
+that matched moves its payload, and if a guard fails the moved parts are restored before the next arm is tried.
 A `..` in a pattern (`spec/rest-patterns.md`, RP2) binds nothing, so the parts it stands for stay in the scrutinee
 exactly as a `_` would leave them. A struct update's taken fields are moved out of its base the same way
 (`spec/struct-update.md`, SU4 and SU5), and a base that is a temporary is held in a compiler-made local of the literal.
@@ -191,10 +195,14 @@ indices, and dereferences do not make it a smaller place). Two elements of one a
 separate places even though they are different fields of different elements.
 
 **EX3** Each call is checked on its own. A `mut` borrow ends when the call returns, unless the call's result is a reference derived
-from that argument (RF5).
+from that argument (RF5). A method on a temporary receiver consumes or mutates the temporary, not the places read
+to compute it: `Label.new("row {i}").key("{i}")` may read `i` twice. Those reads still conflict with an exclusive
+argument of the method, as in `Label.new(i).swap(&mut i)`.
 Tests (allowed): `m06_conventions/unit/src/exclusivity_ok`, `m06_conventions/unit/src/disjoint_field_borrows`.
+Test (temporary receiver): `m06_conventions/unit/src/exclusivity_temporary_receiver`.
 Tests (E0110): `exclusivity_same_twice`, `exclusivity_arg_reads_value`, `exclusivity_mut_and_read`, `exclusivity_same_field`,
-`exclusivity_struct_and_field`, `exclusivity_through_index`, `exclusivity_through_heap` (all in `m06_conventions`).
+`exclusivity_struct_and_field`, `exclusivity_through_index`, `exclusivity_through_heap`, `exclusivity_receiver_alias`
+(all in `m06_conventions`).
 
 ## 5. References and borrows (RF)
 
@@ -207,13 +215,52 @@ Tests: `m06_conventions/unit/src/references_basic`.
 **RF2 Liveness.** A borrow is live from where it is created to the last use of the reference or of any value derived
 from it. It is not tied to a scope. Stage 0 computes liveness per top-level statement, so a use anywhere inside a loop
 keeps the loan live for the whole loop; that is conservative, not a full CFG analysis.
-Test: `m06_conventions/unit/src/borrow_ends_at_last_use`.
+For a plain boolean `if` whose condition consists only of known built-in reads, views, and scalar predicates,
+a temporary loan created in the condition and held by no binding or task ends once the **whole** condition
+has been evaluated, before either branch. This also applies to such an `if` inside a loop; it changes
+neither the evaluation of `&&` and `||` operands nor the liveness of existing or named loans. Conditions
+with opaque calls, blocks, raw pointers, or owned temporaries with cleanup that can run later retain
+conservative statement-level liveness. Pattern bindings in `if let` are checked as matches, not boolean conditions.
+When an unguarded match consumes a fresh `Option<&mut T>`, its exclusive loan is inactive in the `None`
+or wildcard arm, including the `else` of `if let`. This applies only to a single unambiguous loan with no
+other holder. For example, an absent `Map.get_mut` or `List.get_mut` lookup can insert a missing key or grow
+an empty list. A binding in a successful arm and any view copied out of that arm still keep the element
+borrowed through their last use.
+A direct shared `Map.get` can similarly release just the new receiver-result loan in the absent branch of
+`if let Option.Some(value) = map.get(&key)` or the equivalent `Some(binding)`-then-`None` match. It applies outside loops to a
+unit or primitive scalar result with no guards, source-level scrutinee binding, or escaped/pinned result loan.
+It leaves the lookup loan active in the successful branch and after the match where needed. Earlier loans,
+loans of the key or other arguments, and non-lookup borrows remain subject to the ordinary checks.
+An unguarded match outside loops also ends a shared scalar borrow confined to one arm. This covers a new immutable
+reference binding in the arm's block, used only to copy out primitive scalars directly into local bindings. This
+borrow ends after the final such copy statement completes, not between copies, and does not affect sibling arms.
+Loans from outside the arm or its pattern, references used in other expressions or in nested blocks, and captured
+or exported views keep the ordinary rules.
+Inside a loop, a Bool initializer block with one new, immutable shared reference and a closed built-in read as
+its tail can end that reference's loan at the closing brace. This applies to a direct shared borrow or a shared
+receiver view obtained via `getter(index).unwrap()` with a single checked receiver origin. Only the new loan held
+solely by that block-local binding ends. The surrounding collection iteration, earlier loans, mutable loans,
+and any potentially exported, captured, or task-pinned views keep their ordinary lifetimes.
+Tests: `m06_conventions/unit/src/borrow_ends_at_last_use`, `m06_conventions/unit/src/temporary_lookup`,
+`m06_conventions/option_lookup_loan`, `m06_conventions/unit/src/temporary_if_condition`,
+`m06_conventions/temporary_if_condition_conflicts`, `m06_conventions/unit/src/match_arm_scalar_loans`,
+`m06_conventions/match_arm_scalar_loan_conflicts`,
+`m06_conventions/unit/src/shared_map_lookup`, `m06_conventions/shared_map_lookup_conflicts`,
+`m06_conventions/unit/src/loop_bool_block_loan`, `m06_conventions/loop_bool_block_loan_conflicts`.
 
 **RF3 Conflicts.** While a shared borrow of `P` is live, an overlapping place may not be assigned, moved, borrowed with `&mut`,
 or passed as `mut`. While a mutable borrow of `P` is live, an overlapping place may not be read, assigned, borrowed, or moved
 at all. Violation: E0111, reported at the conflicting access.
+For an explicit shared borrow through a single built-in index of an owned array or a standard Global-allocated
+List field, the loan keeps the owning container field prefix. This permits writes to a direct sibling field
+while the borrow is still live. The path still stops before the index: different elements and fields of
+indexed elements are not treated as distinct. The exception does not apply to compiler-synthesized borrows
+(such as repeated positional format arguments) or through stored references, slices, heap or raw dereferences,
+or user-defined indexing. Whole-owner and same-container conflicts, index-expression checks and the separate
+EX1 call-argument check are unchanged.
 Tests: `write_while_borrowed`, `two_mut_refs`, `shared_and_mut_ref`, `move_while_borrowed`, `derived_borrow_keeps_arg_borrowed`
 (all in `m06_conventions`).
+Also `edition2027/unit/src/indexed_owned_field_loans` and `edition2027/indexed_loan_conflicts`.
 
 **RF4 Copying.** `&T`, `str`, `[T]`, and `CPtr<T>` are Copy without deriving anything: reading one copies it, and it
 stays usable. `&mut T` is not: assigning it to another local without a type (`let b = a`), returning it, or storing
@@ -385,7 +432,9 @@ Read-only and `mut` parameters are not dropped by the callee.
 Test: `m05_ownership/unit/src/drop_params_and_let_underscore`, `m05_ownership/unit/src/drop_conditional_move`.
 
 **DR4 Assignment.** `x = v` evaluates `v`, then drops the old value of `x` if it is initialized, then stores `v`.
-Test: `m05_ownership/unit/src/move_and_reinit`.
+The assignment respects earlier moves of the old value or its fields (DR7). Moving the replacement before
+scope exit does not eliminate the drop flags needed at the assignment.
+Tests: `m05_ownership/unit/src/move_and_reinit`, `m05_ownership/overwrite_drop_flags`.
 
 **DR5 Temporaries.** A temporary is dropped in reverse creation order at the end of the statement that created it, including the
 `let` statement itself. Reading a field of a temporary does not extend its life; moving a field, constant element, or
@@ -406,8 +455,9 @@ Tests: `m05_ownership/unit/src/drop_early_return`, `m09_stdlib/unit/src/question
 **DR7 Partial and conditional moves.** Remaining fields of a partially moved owner are dropped at its scope end (in field order;
 an array or `List` drops its remaining elements in index order, and a `Heap` drops the remaining pointee fields and frees).
 When a place is moved on only some paths, the compiler tracks it with a runtime drop flag and drops it only when the flag says it is
-initialized.
-Tests: `m05_ownership/unit/src/partial_move_ok`, `m05_ownership/unit/src/drop_conditional_move`.
+initialized. A short circuit leaves the value with its original owner if it skips the expression that would move it.
+Tests: `m05_ownership/unit/src/partial_move_ok`, `m05_ownership/unit/src/drop_conditional_move`,
+`m05_ownership/unit/src/drop_short_circuit`.
 
 **DR8 Types with Drop.** A type that implements `Drop` cannot be Copy (E0130), and its fields cannot be moved out (E0103).
 A generic type implements `Drop` once for every instance (`Type<T>: Drop { ... }`), and each instance's drop glue calls
@@ -532,7 +582,7 @@ E0002 and putting one in a derived comparison is E0130. A closure may be stored 
 `Option`, or `Result` only when it owns its captures (CL3).
 
 **CL11 Function values.** A non-generic function name, a built-in function name (`println`, `panic`, the runtime
-helpers), or one of the prelude constructors `Option.Some`, `Result.Ok`, or `Result.Err` may be used where a closure type is expected. It
+helpers), or a tuple variant constructor may be used where a closure type is expected. It
 becomes a captureless closure of kind `Fn` whose body forwards its arguments to the function, so CL6's rule applies:
 every closure parameter is owned and each argument is moved into the call. Forwarding uses the function's own
 conventions (a read-only or `mut` parameter is passed by address, an `own` parameter by value). The value is
@@ -542,7 +592,13 @@ returns (E0171). An `unsafe fn` cannot be used as a value either, because a clos
 (E0161); write a closure that calls it in an `unsafe` block. A generic function or an `extern` function as a value is
 E9000 for now.
 
-A constructor has no signature, so the expected closure type fixes its type arguments. The closure has exactly one
+A tuple variant constructor such as `Msg.Edit` in a `Fn(String): Msg` position forwards its arguments into the
+variant in declaration order. The instantiated variant determines the actual parameter and result types; a wrong
+arity, payload or result is E0003. A generic enum's arguments can be inferred from the callback's payloads and
+result. A unit variant is still an enum value, not a zero-argument function, and named fields require a literal.
+Without an expected closure type a payload variant still requires its arguments.
+
+For the prelude constructors the expected closure type fixes their type arguments. The closure has exactly one
 parameter, the payload: `Option.Some`, `Result.Ok`, and `Result.Err` each take one argument, so a closure with another number of parameters
 is E0003. `Option.Some` builds `Option<P>` from the payload alone, so its result may be open in the call that takes it (a
 `map` whose result is still `U` binds `U` to `Option<P>`). `Result.Ok` and `Result.Err` also need the argument the payload does not
@@ -561,6 +617,7 @@ moves it too. A receiver that is any other expression, and a method with type pa
 message says to bind the receiver to a name or to write a closure.
 
 Tests: `tests/m12_closures/` (`unit/src/closure_function_value.ct`, `unit/src/closure_constructor_value.ct`,
+`unit/src/closure_variant_value.ct`, `closure_variant_mismatch.ct`,
 `unit/src/closure_method_value.ct`,
 and the compile-fail `closure_constructor_untyped.ct`, `closure_constructor_mismatch.ct`, `closure_constructor_open.ct`,
 `closure_method_value_errors.ct`).

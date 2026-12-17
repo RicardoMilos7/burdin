@@ -1,0 +1,99 @@
+// Private scalar ABI. The Carrot caller validates views; no borrowed memory is
+// retained across the call. Only unsafe raw_handle() bypasses these wrappers.
+#ifndef CARROT_GPU_H
+#define CARROT_GPU_H
+#include <stddef.h>
+#include <stdint.h>
+
+const char *cgp_error(void);
+void cgp_release(void *object);
+void *cgp_raw(void *object);
+size_t cgp_id(void *object);
+
+void *cgp_instance(int32_t backend, int32_t debug);
+void *cgp_enumerate(void *instance);
+size_t cgp_adapter_count(void *list);
+void *cgp_adapter_take(void *list, size_t index);
+void *cgp_request_adapter(void *instance, int32_t power, int32_t fallback);
+void *cgp_request_device(void *adapter, uint32_t features, uint64_t max_buffer_size);
+int32_t cgp_check_job(void *job);
+void cgp_drive(void *job);
+void *cgp_take(void *job);
+void cgp_close_job(void *job);
+
+int32_t cgp_backend(void *object);
+int32_t cgp_software(void *object);
+const char *cgp_name(void *object);
+uint32_t cgp_features(void *object);
+uint64_t cgp_limit(void *object, uint32_t field);
+void *cgp_queue(void *device);
+int32_t cgp_health(void *device);
+
+void *cgp_texture(void *device, uint32_t width, uint32_t height, uint32_t kind);
+void *cgp_view(void *texture);
+void *cgp_sampler(void *device, int32_t linear);
+int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count);
+int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, uint32_t width,
+                          uint32_t height, const uint8_t *bytes, size_t count, uint32_t stride);
+void *cgp_download(void *device, void *texture);
+int32_t cgp_unpack(void *staging, uint8_t *bytes, size_t count);
+void *cgp_map(void *buffer, int32_t write);
+const uint8_t *cgp_mapped(void *buffer);
+int32_t cgp_unmap(void *buffer);
+void *cgp_submitted(void *queue);
+int32_t cgp_draw(void *device, void *target, void *atlas, const void *instances,
+                 size_t count, uint32_t background, int32_t clear);
+int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size_t atlas_count,
+                          const void *runs, size_t run_count, const void *instances, size_t count,
+                          uint32_t background, int32_t clear, const void *regions, size_t region_count);
+
+void *cgp_surface(void *device, int32_t platform, uint64_t display, uint64_t window,
+                  uint32_t width, uint32_t height);
+int32_t cgp_resize(void *surface, void *device, uint32_t width, uint32_t height);
+int32_t cgp_present(void *surface, void *device, void *target);
+
+void *cgp_buffer(void *device, uint64_t size, uint32_t usage);
+int32_t cgp_write(void *queue, void *buffer, uint64_t offset, const void *data, size_t count);
+int32_t cgp_write_map(void *buffer, uint64_t offset, const uint8_t *data, size_t count);
+void *cgp_encoder(void *device);
+int32_t cgp_clear_buffer(void *encoder, void *buffer, uint64_t offset, uint64_t size);
+int32_t cgp_copy_buffer(void *encoder, void *src, uint64_t src_offset,
+                        void *dst, uint64_t dst_offset, uint64_t count);
+int32_t cgp_copy_pixels(void *encoder, void *texture, void *buffer, uint64_t offset, int32_t upload);
+int32_t cgp_copy_texture(void *encoder, void *src, void *dst);
+void *cgp_finish(void *encoder);
+int32_t cgp_submit(void *queue, void *commands);
+
+int32_t cgp_push_scope(void *device);
+int32_t cgp_pop_scope(void *device);
+const char *cgp_lost(void *device);
+float cgp_timestamp_period(void *raw_queue);
+void *cgp_shader(void *device, const uint8_t *source, size_t count);
+void *cgp_layout(void *device, const void *bindings, size_t count);
+void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count);
+void *cgp_bindings(void *layout);
+int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offset, uint64_t size);
+void *cgp_bind_group(void *builder);
+void *cgp_compute_pipeline(void *device, void *shader, const uint8_t *entry, size_t count, void *layout);
+void *cgp_pipeline_group(void *pipeline, uint32_t index);
+void *cgp_compute_pass(void *encoder);
+int32_t cgp_pipeline(void *pass, void *pipeline);
+int32_t cgp_group(void *pass, uint32_t index, void *group);
+int32_t cgp_dispatch(void *pass, uint32_t x, uint32_t y, uint32_t z);
+int32_t cgp_indirect(void *pass, void *buffer, uint64_t offset, int32_t indexed);
+int32_t cgp_end(void *pass);
+
+void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,
+                          size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                          const void *options, const void *attributes, size_t count);
+void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
+                      float depth_clear, uint32_t stencil_clear, int32_t load);
+int32_t cgp_vertex(void *pass, void *buffer, uint64_t offset, uint64_t size);
+int32_t cgp_index(void *pass, void *buffer, int32_t wide, uint64_t offset, uint64_t size);
+int32_t cgp_scissor(void *pass, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
+int32_t cgp_viewport(void *pass, float x, float y, float width, float height, float near_value, float far_value);
+int32_t cgp_stencil(void *pass, uint32_t value);
+int32_t cgp_vertices(void *pass, uint32_t count, uint32_t instances, uint32_t first,
+                     uint32_t first_instance, int32_t base, int32_t indexed);
+
+#endif

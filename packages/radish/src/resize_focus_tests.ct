@@ -1,0 +1,142 @@
+priv use data_list.VirtualList
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.accessibility
+priv use popover.popover
+priv use retained.Tree
+priv use tree.{button, column, row, scroll, stack}
+priv use widgets.dialog
+
+priv fn focused_second(): Tree<i32> {
+    let mut tree = Tree<i32>.new(126.0, 64.0)
+    tree.rebuild(scroll(column([
+                button("First").on_press(1).height(32.0),
+                button("Second").on_press(2).height(32.0).key("second"),
+                button("Third").on_press(3).height(32.0),
+                button("Fourth").on_press(4).height(32.0),
+            ])))
+    let _ = tree.next_focus(false)
+    let _ = tree.next_focus(false)
+    tree
+}
+
+test "resize focus restores the same keyboard target, hit and accessible clip without inventing hover" {
+    let mut tree = focused_second()
+    let target = tree.find_key("second").unwrap()
+    let id = tree.nodes[target].id
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[target].clip.height, 32.0)?
+    tree.resize(126.0, 32.0)
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.focus, id)?
+    assert_eq(snapshot.get(id).unwrap().clip.height, 32.0)?
+    assert_eq(tree.nodes[0].scroll_y, 32.0)?
+    assert_eq(tree.measured, 0)?
+    assert_eq(tree.hover_id, 0)?
+    assert_eq(tree.hit_test(12.0, 12.0), Option.Some(target))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(2))?
+}
+
+test "resize focus preserves deliberate wheel browsing when the target was already hidden" {
+    let mut tree = focused_second()
+    let target = tree.find_key("second").unwrap()
+    let id = tree.nodes[target].id
+    let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 64.0))
+    assert_eq(tree.nodes[target].clip.height, 0.0)?
+    assert_eq(tree.nodes[0].scroll_y, 64.0)?
+    tree.resize(126.0, 32.0)
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[target].clip.height, 0.0)?
+    assert_eq(tree.nodes[0].scroll_y, 64.0)?
+}
+
+test "resize focus leaves a partial clip alone until it disappears and tolerates a sub-row viewport" {
+    let mut tree = focused_second()
+    let target = tree.find_key("second").unwrap()
+    tree.resize(126.0, 48.0)
+    assert_eq(tree.nodes[target].clip.height, 16.0)?
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+    tree.resize(126.0, 16.0)
+    assert_eq(tree.nodes[target].clip.height, 16.0)?
+    let position = tree.nodes[0].scroll_y
+    tree.resize(120.0, 16.0)
+    assert_eq(tree.nodes[0].scroll_y, position)?
+    assert_eq(tree.focus_id, tree.nodes[target].id)?
+}
+
+test "resize focus does not pan a minimized window or an empty padded viewport" {
+    let mut tree = focused_second()
+    let id = tree.focus_id
+    tree.resize(126.0, 0.0)
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+    tree.resize(126.0, 64.0)
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[tree.index_of(id).unwrap()].clip.height, 32.0)?
+    let mut padded = Tree<i32>.new(144.0, 80.0)
+    let items = column([button("First").on_press(1).height(32.0), button("Next").on_press(2).height(32.0)])
+    padded.rebuild(scroll(items).padding(8.0))
+    assert(padded.next_focus(false))?
+    assert(padded.next_focus(false))?
+    padded.resize(144.0, 16.0)
+    assert_eq(padded.nodes[0].scroll_y, 0.0)?
+}
+
+test "resize focus reveals horizontally through nested scroll views at fractional scale" {
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    tree.set_scale(1.5)
+    let strip = row([button("First").on_press(1).width(64.0), button("Next").on_press(2).width(64.0).key("next")])
+    tree.rebuild(scroll(scroll(strip).width(128.0).height(32.0)))
+    let target = tree.find_key("next").unwrap()
+    let id = tree.nodes[target].id
+    assert(tree.focus(id))?
+    tree.resize(64.0, 32.0)
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[1].scroll_x, 0.0)?
+    assert_eq(tree.nodes[0].scroll_x, 64.0)?
+    assert_eq(tree.nodes[target].clip.width, 64.0)?
+    assert_eq(tree.hit_test(12.0, 12.0), Option.Some(target))?
+}
+
+test "resize focus never moves the covered page to reach a dialog control" {
+    let mut tree = Tree<i32>.new(220.0, 160.0)
+    let panel = dialog("Review", button("OK").on_press(1).key("ok"), 0)
+    tree.rebuild(scroll(stack([panel]).width(220.0).height(400.0)))
+    let target = tree.find_key("ok").unwrap()
+    let id = tree.nodes[target].id
+    assert_eq(tree.focus_id, id)?
+    assert(tree.nodes[target].clip.height > 0.0)?
+    tree.resize(220.0, 32.0)
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[target].clip.height, 0.0)?
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+}
+
+test "resize focus discards a stale target when an anchored panel loses its anchor" {
+    let mut tree = Tree<i32>.new(180.0, 180.0)
+    let anchor = button("Open").on_press(1).key("trigger").at(8.0, 96.0)
+    let panel = popover("trigger", button("Apply").on_press(2).key("apply"), 0).key("panel")
+    tree.rebuild(scroll(stack([anchor, panel]).width(180.0).height(360.0)))
+    let target = tree.find_key("apply").unwrap()
+    let overlay = tree.find_key("panel").unwrap()
+    assert_eq(tree.focus_id, tree.nodes[target].id)?
+    assert(tree.nodes[target].clip.height > 0.0)?
+    tree.resize(180.0, 40.0)
+    assert(tree.nodes[overlay].popover_hidden())?
+    assert_eq(tree.modal_index, 0)?
+    assert_eq(tree.focus_id, 0)?
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+}
+
+test "resize focus leaves a model-driven virtual window and its enclosing page alone" {
+    let rows = VirtualList.fixed(4, 32.0, 64.0)
+    let list = rows.view(126.0, |i| button("Row").on_press(i as i32), |_| 99)
+    let mut tree = Tree<i32>.new(126.0, 64.0)
+    tree.rebuild(scroll(list))
+    let target = tree.find_key("1").unwrap()
+    let id = tree.nodes[target].id
+    assert(tree.focus(id))?
+    assert_eq(tree.nodes[target].clip.height, 32.0)?
+    tree.resize(126.0, 32.0)
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+    assert_eq(tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 32.0)), Option.Some(99))?
+}

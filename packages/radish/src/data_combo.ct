@@ -1,0 +1,355 @@
+//! A controlled select or searchable combo box. Folded labels are cached once; only matches in the viewport
+//! become widgets. Search and keyboard highlight never mutate the committed selection.
+priv use std.sync.Shared
+priv use unicode
+
+priv use data_list.VirtualList
+priv use editor_widget.text_input
+priv use events.{Input, Key}
+priv use render_style.Style
+priv use tree.{Element, Kind, Semantic, text}
+
+/// A stable selection key, a readable label and availability.
+struct Choice {
+    key: String,
+    label: String,
+    enabled: bool,
+}
+
+Choice {
+    /// An option. Disabled entries are shown but skipped by pointer and keyboard selection.
+    fn new(key: str, label: str, enabled: bool = true): Choice {
+        Choice { key: key.to_string(), label: label.to_string(), enabled }
+    }
+}
+
+/// Actions sent by a select or combo box.
+enum ComboEvent : Clone, Debug {
+    Toggle,
+    Filter(String),
+    Navigate(Key),
+    Select(String),
+    Scroll(f64),
+    Clear,
+}
+
+priv fn folded(value: str): String {
+    if value.is_ascii() {
+        return value.to_ascii_lowercase()
+    }
+    let lower = unicode.case_fold(value)
+    unicode.nfc(lower.as_str())
+}
+
+/// A single-selection control. Set `searchable` to false for an ordinary select without an editor.
+///
+/// ```
+/// # use radish.{ComboBox, ComboChoice}
+/// let mut city = ComboBox.new("City")
+/// assert(city.push(ComboChoice.new("mad", "Madrid")))
+/// assert(city.select("mad"))
+/// assert_eq(city.selected().unwrap().label.as_str(), "Madrid")
+/// ```
+struct ComboBox {
+    searchable: bool,
+    highlight_style: Style,
+    priv label: String,
+    priv choices: List<Choice>,
+    priv keys: Map<String, usize>,
+    priv normalized: List<String>,
+    priv matches: List<usize>,
+    priv viewport: VirtualList,
+    priv selected: Option<usize>,
+    priv highlighted: Option<usize>,
+    priv query: String,
+    priv needle: String,
+    priv open: bool,
+    priv restore_focus: bool,
+}
+
+ComboBox {
+    /// New control with a descriptive accessible name and a virtual menu.
+    fn new(label: str, menu_height: f64 = 180.0, row_height: f64 = 28.0): ComboBox {
+        ComboBox {
+            label: label.to_string(),
+            searchable: true,
+            highlight_style: Style.new().background(0x2858cfff).foreground(0xffffffff),
+            choices: List<Choice>.new(),
+            keys: Map<String, usize>.new(),
+            normalized: List<String>.new(),
+            matches: List<usize>.new(),
+            viewport: VirtualList.fixed(0, row_height, menu_height),
+            selected: Option.None,
+            highlighted: Option.None,
+            query: String.new(),
+            needle: String.new(),
+            open: false,
+            restore_focus: false,
+        }
+    }
+
+    /// Append an option; duplicate or empty keys leave the list unchanged.
+    fn push(&mut self, choice: Choice): bool {
+        if choice.key.is_empty() || self.keys.contains_key(&choice.key) {
+            return false
+        }
+        let index = self.choices.len()
+        let label = folded(choice.label.as_str())
+        if self.needle.is_empty() || label.as_str().contains(self.needle.as_str()) {
+            let at = self.matches.len()
+            self.matches.push(index)
+            self.viewport.set_count(at + 1)
+            if choice.enabled && self.highlighted.is_none() {
+                self.highlighted = Option.Some(at)
+            }
+        }
+        self.keys.insert(choice.key.clone(), index)
+        self.normalized.push(label)
+        self.choices.push(choice)
+        true
+    }
+
+    /// The committed selection, even when it does not match the current search.
+    fn selected(&self): Option<&Choice> {
+        if let Option.Some(id) = self.selected {
+            return Option.Some(&self.choices[id])
+        }
+        Option.None
+    }
+
+    /// Current keyboard candidate, not committed until Enter or a click.
+    fn highlighted(&self): Option<&Choice> {
+        if let Option.Some(i) = self.highlighted {
+            return Option.Some(&self.choices[self.matches[i]])
+        }
+        Option.None
+    }
+
+    /// Number of choices matching the current search, whether in view or not.
+    fn match_count(&self): usize {
+        self.matches.len()
+    }
+
+    /// Whether the menu is visible.
+    fn is_open(&self): bool {
+        self.open
+    }
+
+    /// The original query, not its case-folded search key.
+    fn query(&self): str {
+        self.query.as_str()
+    }
+
+    /// Select by stable key. Disabled and unknown choices cannot change the selection.
+    fn select(&mut self, key: str): bool {
+        let id = self.lookup(&key.to_string()) orelse return false
+        self.choose(id)
+    }
+
+    priv fn lookup(&self, key: &String): Option<usize> {
+        if let Option.Some(index) = self.keys.get(key) {
+            return Option.Some(*index)
+        }
+        Option.None
+    }
+
+    priv fn choose(&mut self, id: usize): bool {
+        if !self.choices[id].enabled {
+            return false
+        }
+        self.selected = Option.Some(id)
+        self.close()
+        true
+    }
+
+    priv fn refresh(&mut self, raw: String) {
+        self.needle = folded(raw.as_str())
+        self.query = raw
+        self.matches.clear()
+        self.highlighted = Option.None
+        for i in 0..self.normalized.len() {
+            if self.needle.is_empty() || self.normalized[i].as_str().contains(self.needle.as_str()) {
+                let position = self.matches.len()
+                self.matches.push(i)
+                if self.choices[i].enabled && (self.highlighted.is_none() || self.selected == Option.Some(i)) {
+                    self.highlighted = Option.Some(position)
+                }
+            }
+        }
+        let count = self.matches.len()
+        self.viewport.set_count(count)
+        let _ = self.viewport.scroll_to(0.0)
+        if let Option.Some(index) = self.highlighted {
+            let _ = self.viewport.reveal(index)
+        }
+    }
+
+    priv fn close(&mut self) {
+        self.restore_focus = self.open
+        self.open = false
+    }
+
+    priv fn show(&mut self) {
+        self.restore_focus = false
+        self.open = true
+        self.refresh(String.new())
+    }
+
+    priv fn navigate(&mut self, key: Key): bool {
+        if key == Key.Escape {
+            let changed = self.open
+            self.close()
+            return changed
+        }
+        if !self.open {
+            self.show()
+            return true
+        }
+        if key == Key.Enter || key == Key.Space {
+            if let Option.Some(i) = self.highlighted {
+                let id = self.matches[i]
+                return self.choose(id)
+            }
+            return false
+        }
+        let mut i = self.viewport.navigate(self.highlighted, key) orelse return false
+        let up = key == Key.Up || key == Key.PageUp || key == Key.End
+        while !self.choices[self.matches[i]].enabled {
+            if up {
+                if i == 0 {
+                    return false
+                }
+                i -= 1
+            } else {
+                if i + 1 == self.matches.len() {
+                    return false
+                }
+                i += 1
+            }
+        }
+        self.highlighted = Option.Some(i)
+        let _ = self.viewport.reveal(i)
+        true
+    }
+
+    /// Apply a control event. Escape discards the candidate, not the previously selected value.
+    fn update(&mut self, event: ComboEvent): bool {
+        match event {
+            ComboEvent.Toggle => {
+                if self.open {
+                    self.close()
+                } else {
+                    self.show()
+                }
+                true
+            }
+            ComboEvent.Filter(value) => {
+                if !self.searchable {
+                    return false
+                }
+                self.restore_focus = false
+                self.open = true
+                self.refresh(value)
+                true
+            }
+            ComboEvent.Navigate(key) => self.navigate(key),
+            ComboEvent.Select(key) => self.select(key.as_str()),
+            ComboEvent.Scroll(delta) => self.open && self.viewport.scroll_by(delta),
+            ComboEvent.Clear => {
+                self.close()
+                self.selected.take().is_some()
+            }
+        }
+    }
+
+    priv fn option<M>(&self, i: usize, route: &Shared<Fn(ComboEvent): M>): Element<M> {
+        let index = self.matches[i]
+        let choice = &self.choices[index]
+        let label = choice.label.as_str()
+        let selected = self.selected == Option.Some(index)
+        let dispatch = route.get()
+        let message = dispatch(ComboEvent.Select(choice.key.clone()))
+        let row = text<M>(label).key(choice.key.as_str())
+        let mut item = row
+            .named(label)
+            .semantic(Semantic.ComboOption(selected))
+            .on_press(message)
+            .disabled(!choice.enabled)
+            .padding(4.0)
+        if self.highlighted == Option.Some(i) {
+            item = item.styled(self.highlight_style)
+        }
+        item
+    }
+
+    /// Render a select or editable combo. Arrow keys move the highlight, Enter commits and Escape cancels.
+    fn view<M>(&self, width: f64, wrap: Fn(ComboEvent): M): Element<M> {
+        let route = Shared.new(wrap)
+        let w = width.max(30.0)
+        let title = self.label.as_str()
+        let mut parts = List<Element<M>>.with_capacity(2)
+        let editing = self.open && self.searchable
+        let dispatch = route.get()
+        if editing {
+            let filter = route.clone()
+            let input = text_input<M>(self.query.as_str(), title)
+            let field = input.named(title).autofocus().on_input(|value| {
+                    let send = filter.get()
+                    send(ComboEvent.Filter(value))
+                })
+            let close = text<M>("-").named("Close {title}").on_press(dispatch(ComboEvent.Toggle))
+            let items = List<Element<M>>.from([
+                field.width(w - 26.0).height(30.0).at(0.0, 0.0),
+                close.width(26.0).height(30.0).at(w - 26.0, 0.0),
+            ])
+            let mut editor = Element<M>
+                .group(Kind.ComboBox, items)
+                .key("search")
+                .named(title)
+                .semantic(Semantic.ComboBox(true))
+                .width(w)
+                .height(30.0)
+            editor.focusable = false
+            parts.push(editor)
+        } else {
+            let current = if let Option.Some(index) = self.selected {
+                self.choices[index].label.as_str()
+            } else {
+                title
+            }
+            let display = Element<M>.new(Kind.ComboBox, current)
+            let name = if self.selected.is_some() { format("{title}: {current}") } else { title.to_string() }
+            let control = display
+                .named(name.as_str())
+                .semantic(Semantic.ComboBox(self.open))
+                .on_press(dispatch(ComboEvent.Toggle))
+                .autofocus(self.restore_focus)
+            parts.push(control.width(w).height(30.0))
+        }
+        let mut height = 30.0
+        if self.open {
+            let wheel = route.clone()
+            let list = self.viewport.view(w, |index: usize| self.option(index, &route), |dy| {
+                let send = wheel.get()
+                send(ComboEvent.Scroll(dy))
+            })
+            parts.push(list)
+            height += self.viewport.height()
+        }
+        let events = route.clone()
+        Element<M>.group(Kind.Column, parts).width(w).height(height).on_event(|input: Input|: Option<M> {
+                if let Input.KeyDown(key, _) = input {
+                    let navigate = match key {
+                        Key.Up | Key.Down | Key.PageUp | Key.PageDown | Key.Enter | Key.Escape => true,
+                        Key.Home | Key.End | Key.Space => !editing,
+                        _ => false,
+                    }
+                    if navigate {
+                        let send = events.get()
+                        return Option.Some(send(ComboEvent.Navigate(key)))
+                    }
+                }
+                Option.None
+            })
+    }
+}

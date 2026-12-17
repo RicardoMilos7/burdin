@@ -1,0 +1,85 @@
+priv use graphics
+use std.fs
+
+use tempfile
+
+use inspect_stats.{FrameSample, FrameStats}
+
+test "frame stats drop the oldest timing without losing lifetime counts" {
+    let mut stats = FrameStats.new()
+    assert_eq(stats.mean_millis(), 0.0)?
+    assert_eq(stats.max_millis(), 0.0)?
+    stats.record(FrameSample { elapsed: Duration.from_millis(80), rebuilt: 5, damaged_area: 120.0 })
+    assert_eq(stats.max_millis(), 80.0)?
+    for _ in 0..120 {
+        stats.record(FrameSample { elapsed: Duration.from_millis(4), rebuilt: 1, damaged_area: 20.0 })
+    }
+    assert_eq(stats.mean_millis(), 4.0)?
+    assert_eq(stats.max_millis(), 4.0)?
+    assert_eq(stats.frames, 121)?
+    assert_eq(stats.rebuilds, 125)?
+    assert_eq(stats.last.unwrap().damaged_area, 20.0)?
+}
+
+test "theme reload preserves the last valid palette and resets removed overrides" {
+    let dir = tempfile.TempDir.new()?
+    let path = dir.join("theme.toml")
+    let mut watcher = inspect_theme.ThemeFile.new(path.as_str(), render_style.Theme.dark())
+    let original = watcher.current.accent
+    fs.write(path.as_str(), "accent = 0x112233ff\nspacing = 12\n".as_bytes())?
+    assert(watcher.reload()?)?
+    assert_eq(watcher.current.accent, 0x112233ff as u32)?
+    assert(!watcher.reload()?)?
+    fs.write(path.as_str(), "spacing = -1\n".as_bytes())?
+    assert(watcher.reload().is_err())?
+    assert_eq(watcher.current.spacing, 12.0)?
+    fs.write(path.as_str(), "spacing = 10\n".as_bytes())?
+    assert(watcher.reload()?)?
+    assert_eq(watcher.current.accent, original)?
+    assert_eq(watcher.current.spacing, 10.0)?
+}
+
+test "theme reload rejects oversize and malformed UTF-8 without changing the palette" {
+    let dir = tempfile.TempDir.new()?
+    let path = dir.join("theme.toml")
+    let mut watcher = inspect_theme.ThemeFile.new(path.as_str(), render_style.Theme.dark())
+    let prefix = "spacing = 10\n#"
+    let mut source = prefix.to_string()
+    source.push_str("x".repeat(65536 - prefix.len()).as_str())
+    fs.write(path.as_str(), source.as_bytes())?
+    assert(watcher.reload()?)?
+    assert_eq(watcher.current.spacing, 10.0)?
+    source.push_str("x")
+    fs.write(path.as_str(), source.as_bytes())?
+    assert(watcher.reload().is_err())?
+    let bad: [u8; 1] = [255]
+    fs.write(path.as_str(), bad[0..1])?
+    assert(watcher.reload().is_err())?
+    assert_eq(watcher.current.spacing, 10.0)?
+}
+
+priv use inspect_overlay.inspect_at
+priv use render_cpu.Software
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.{Kind, button, row}
+
+test "inspector picks a visible widget and paints its outline" {
+    let mut scene = Tree<i32>.new(120.0, 40.0)
+    scene.rebuild(row([button("First").on_press(1).key("first"), button("Second").on_press(2).key("second")]))
+    scene.layout()
+    let button = scene.nodes[1].bounds
+    let node = inspect_at(&scene, button.x + button.width * 0.5, button.y + button.height * 0.5).unwrap()
+    assert_eq(node.kind, Kind.Button)?
+    assert_eq(node.key.as_str(), "first")?
+    assert_snapshot(node.key.as_str(), display: true, @"first")
+    assert_eq(node.accessible_name.as_str(), "First")?
+    assert(inspect_at(&scene, -1.0, 0.0).is_none())?
+    let mut list = DisplayList.new(120, 40, 0x000000ff)
+    node.highlight(&mut list, 0xff00ffff)
+    assert_eq(list.len(), 4)?
+    let mut software = Software.new()
+    software.paint(list)
+    let image = software.image().unwrap()
+    assert_eq(image.get_pixel(button.x as u32, button.y as u32).unwrap(), graphics.Rgba.rgb(255, 0, 255))?
+}

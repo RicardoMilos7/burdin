@@ -1,0 +1,651 @@
+use commands.{Buffer, BufferUsage, CommandEncoder, MapMode}
+use drawing.{Sampler, TextureView}
+use ffi
+use gpu.{Device, GpuError, Handle, checked, failed, handle, invalid}
+
+/// A WGSL module with provider-validated entry points.
+///
+/// ```
+/// use gpu.{Device, ShaderModule}
+/// fn example(device: &Device, shader: &ShaderModule) {
+///     let _ = device.compute_pipeline(shader)
+/// }
+/// ```
+struct ShaderModule {
+    priv handle: Handle,
+}
+
+/// A reusable description of the resource slots in one shader group.
+///
+/// ```
+/// use gpu.BindGroupLayout
+/// fn example(layout: &BindGroupLayout) {
+///     let _ = layout.bindings()
+/// }
+/// ```
+struct BindGroupLayout {
+    priv handle: Handle,
+}
+
+/// Ordered group layouts shared by compatible pipelines.
+///
+/// ```
+/// use gpu.{Device, PipelineLayout, ShaderModule}
+/// fn example(device: &Device, shader: &ShaderModule, layout: &PipelineLayout) {
+///     let _ = device.compute_pipeline_with_layout(shader, layout)
+/// }
+/// ```
+struct PipelineLayout {
+    priv handle: Handle,
+}
+
+/// An immutable group of resources bound together at pass recording time.
+///
+/// ```
+/// use gpu.{BindGroup, ComputePass}
+/// fn example(pass: &mut ComputePass, group: &BindGroup) {
+///     let _ = pass.set_bind_group(0, group)
+/// }
+/// ```
+struct BindGroup {
+    priv handle: Handle,
+}
+
+/// Owns the entries added so far, so callers may drop temporary views.
+///
+/// ```
+/// use gpu.BindGroupBuilder
+/// fn example(builder: BindGroupBuilder) {
+///     let _ = builder.finish()
+/// }
+/// ```
+struct BindGroupBuilder {
+    priv handle: Handle,
+}
+
+/// A compiled compute pipeline. Cache and reuse it between dispatches.
+///
+/// ```
+/// use gpu.ComputePipeline
+/// fn example(pipeline: &ComputePipeline) {
+///     let _ = pipeline.bind_group_layout(0)
+/// }
+/// ```
+struct ComputePipeline {
+    priv handle: Handle,
+}
+
+/// A pass temporarily owns its encoder. End the pass to recover the encoder.
+///
+/// ```
+/// use gpu.ComputePass
+/// fn example(pass: &mut ComputePass) {
+///     let _ = pass.dispatch(64)
+/// }
+/// ```
+struct ComputePass {
+    priv handle: Handle,
+    priv encoder: CommandEncoder,
+}
+
+/// Supported resource kinds for explicit group layouts.
+///
+/// ```
+/// use gpu.{Binding, BindingType, ShaderStage}
+/// let _ = Binding.new(0, BindingType.Storage, ShaderStage.Compute)
+/// ```
+enum BindingType : Copy, Clone, Eq, Debug {
+    Uniform,
+    Storage,
+    ReadOnlyStorage,
+    Texture,
+    Sampler,
+}
+
+/// Stages which may access a binding.
+///
+/// ```
+/// use gpu.{Binding, BindingType, ShaderStage}
+/// let _ = Binding.new(0, BindingType.Storage, ShaderStage.Compute)
+/// ```
+enum ShaderStage : Copy, Clone, Eq, Debug {
+    Vertex,
+    Fragment,
+    Graphics,
+    Compute,
+    All,
+}
+
+/// A single slot in an explicit group layout.
+///
+/// ```
+/// use gpu.{Binding, BindingType, ShaderStage}
+/// let _ = Binding.new(0, BindingType.Storage, ShaderStage.Compute)
+/// ```
+struct Binding : Copy repr(C) {
+    priv index: u32,
+    priv kind: u32,
+    priv visibility: u32,
+}
+
+Binding {
+    /// Describe one binding. Limit visibility to the stages that need it.
+    ///
+    /// ```
+    /// use gpu.{Binding, BindingType, ShaderStage}
+    /// let _ = Binding.new(0, BindingType.Storage, ShaderStage.Compute)
+    /// ```
+    fn new(index: u32, kind: BindingType, stage: ShaderStage): Binding {
+        let resource: u32 = match kind {
+            BindingType.Uniform => 0,
+            BindingType.Storage => 1,
+            BindingType.ReadOnlyStorage => 2,
+            BindingType.Texture => 3,
+            BindingType.Sampler => 4,
+        }
+        let visible: u32 = match stage {
+            ShaderStage.Vertex => 1,
+            ShaderStage.Fragment => 2,
+            ShaderStage.Graphics => 3,
+            ShaderStage.Compute => 4,
+            ShaderStage.All => 7,
+        }
+        Binding { index: index, kind: resource, visibility: visible }
+    }
+}
+
+Device {
+    /// Start a nested validation scope. Invalid operations still return Err
+    /// immediately rather than returning invalid GPU owners.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// fn example(device: &mut Device) {
+    ///     let _ = device.push_error_scope()
+    /// }
+    /// ```
+    #[track_caller]
+    fn push_error_scope(&mut self): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_push_scope(self.handle.ptr) }, "Device.push_error_scope")
+    }
+
+    /// Return the first provider validation error in the innermost scope.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// fn example(device: &mut Device) {
+    ///     let _ = device.pop_error_scope()
+    /// }
+    /// ```
+    #[track_caller]
+    fn pop_error_scope(&mut self): Result<Option<String>, GpuError> {
+        let status = unsafe { ffi.cgp_pop_scope(self.handle.ptr) }
+        if status < 0 {
+            return Result.Err(failed("Device.pop_error_scope"))
+        }
+        if status == 0 {
+            return Result.Ok(Option.None)
+        }
+        Result.Ok(Option.Some(unsafe { CStr.to_string(ffi.cgp_error()) }))
+    }
+
+    /// Most recent device-lost callback. On loss, recreate the device and its resources.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// fn example(device: &Device) {
+    ///     let _ = device.lost_message()
+    /// }
+    /// ```
+    fn lost_message(&self): Option<String> {
+        unsafe {
+            let text = ffi.cgp_lost(self.handle.ptr)
+            if text.is_null() {
+                return Option.None
+            }
+            Option.Some(CStr.to_string(text))
+        }
+    }
+
+    /// Compile WGSL source. Invalid source returns a diagnostic from Naga with
+    /// the offending WGSL line and the Carrot call site.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// fn example(device: &Device) {
+    ///     let _ = device.shader("@compute @workgroup_size(1) fn main() {{ return; }}")
+    /// }
+    /// ```
+    #[track_caller]
+    fn shader(&self, source: str): Result<ShaderModule, GpuError> {
+        if source.len() == 0 {
+            return Result.Err(invalid("Device.shader", "empty WGSL source"))
+        }
+        let owner = unsafe {
+            let bytes = source.as_bytes()
+            handle(ffi.cgp_shader(self.handle.ptr, &bytes[0] as CPtr<u8>, source.len()), "Device.shader")
+        }?
+        Result.Ok(ShaderModule { handle: owner })
+    }
+
+    /// Create an explicit group layout. Skip this step when using automatic pipeline layouts.
+    ///
+    /// ```
+    /// use gpu.{Binding, Device}
+    /// fn example(device: &Device, slots: [Binding]) {
+    ///     let _ = device.bind_group_layout(slots)
+    /// }
+    /// ```
+    #[track_caller]
+    fn bind_group_layout(&self, bindings: [Binding]): Result<BindGroupLayout, GpuError> {
+        let owner = unsafe {
+            let data: CPtr<CVoid> = if bindings.len() == 0 { CPtr.null() } else { &bindings[0] as CPtr<CVoid> }
+            handle(ffi.cgp_layout(self.handle.ptr, data, bindings.len()), "Device.bind_group_layout")
+        }?
+        Result.Ok(BindGroupLayout { handle: owner })
+    }
+
+    /// Create a reusable pipeline layout from group slots 0 through n-1.
+    ///
+    /// ```
+    /// use gpu.{BindGroupLayout, Device}
+    /// fn example(device: &Device, groups: [BindGroupLayout]) {
+    ///     let _ = device.pipeline_layout(groups)
+    /// }
+    /// ```
+    #[track_caller]
+    fn pipeline_layout(&self, layouts: [BindGroupLayout]): Result<PipelineLayout, GpuError> {
+        let owner = unsafe {
+            let mut raw = List<CPtr<CVoid>>.with_capacity(layouts.len())
+            for i in 0..layouts.len() {
+                raw.push(layouts[i].handle.ptr)
+            }
+            let ptr: CPtr<CPtr<CVoid>> = if raw.len() == 0 { CPtr.null() } else { &raw[0] as CPtr<CPtr<CVoid>> }
+            handle(ffi.cgp_pipeline_layout(self.handle.ptr, ptr, raw.len()), "Device.pipeline_layout")
+        }?
+        Result.Ok(PipelineLayout { handle: owner })
+    }
+
+    #[track_caller]
+    priv unsafe fn compute(&self, shader: &ShaderModule, entry: str, layout: CPtr<CVoid>): Result<
+        ComputePipeline,
+        GpuError,
+    > {
+        if entry.len() == 0 {
+            return Result.Err(invalid("Device.compute_pipeline", "empty entry point"))
+        }
+        let bytes = entry.as_bytes()
+        let ptr = ffi.cgp_compute_pipeline(
+            self.handle.ptr,
+            shader.handle.ptr,
+            &bytes[0] as CPtr<u8>,
+            entry.len(),
+            layout,
+        )
+        Result.Ok(ComputePipeline { handle: handle(ptr, "Device.compute_pipeline")? })
+    }
+
+    /// Infer resource layouts from the WGSL compute entry point.
+    ///
+    /// ```
+    /// use gpu.{Device, ShaderModule}
+    /// fn example(device: &Device, shader: &ShaderModule) {
+    ///     let _ = device.compute_pipeline(shader, "main")
+    /// }
+    /// ```
+    #[track_caller]
+    fn compute_pipeline(&self, shader: &ShaderModule, entry: str = "main"): Result<ComputePipeline, GpuError> {
+        unsafe { self.compute(shader, entry, CPtr.null()) }
+    }
+
+    /// Compile a compute entry point against shared group layouts.
+    ///
+    /// ```
+    /// use gpu.{Device, PipelineLayout, ShaderModule}
+    /// fn example(device: &Device, shader: &ShaderModule, layout: &PipelineLayout) {
+    ///     let _ = device.compute_pipeline_with_layout(shader, layout)
+    /// }
+    /// ```
+    #[track_caller]
+    fn compute_pipeline_with_layout(&self, shader: &ShaderModule, layout: &PipelineLayout, entry: str = "main"): Result<
+        ComputePipeline,
+        GpuError,
+    > {
+        unsafe { self.compute(shader, entry, layout.handle.ptr) }
+    }
+}
+
+BindGroupLayout {
+    /// Begin assembling a group for this layout.
+    ///
+    /// ```
+    /// use gpu.BindGroupLayout
+    /// fn example(layout: &BindGroupLayout) {
+    ///     let _ = layout.bindings()
+    /// }
+    /// ```
+    #[track_caller]
+    fn bindings(&self): Result<BindGroupBuilder, GpuError> {
+        let owner = unsafe { handle(ffi.cgp_bindings(self.handle.ptr), "BindGroupLayout.bindings") }?
+        Result.Ok(BindGroupBuilder { handle: owner })
+    }
+}
+
+BindGroupBuilder {
+    /// Bind an aligned uniform or storage range. Size zero selects the remainder.
+    ///
+    /// ```
+    /// use gpu.{BindGroupBuilder, Buffer}
+    /// fn example(builder: &mut BindGroupBuilder, buffer: &Buffer) {
+    ///     let _ = builder.buffer(0, buffer)
+    /// }
+    /// ```
+    #[track_caller]
+    fn buffer(&mut self, binding: u32, resource: &Buffer, offset: u64 = 0, size: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_bind(self.handle.ptr, binding, resource.handle.ptr, offset, size) },
+            "BindGroupBuilder.buffer",
+        )
+    }
+
+    /// Bind a sampleable image.
+    ///
+    /// ```
+    /// use gpu.{BindGroupBuilder, TextureView}
+    /// fn example(builder: &mut BindGroupBuilder, image: &TextureView) {
+    ///     let _ = builder.texture(1, image)
+    /// }
+    /// ```
+    #[track_caller]
+    fn texture(&mut self, binding: u32, view: &TextureView): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_bind(self.handle.ptr, binding, view.handle.ptr, 0, 0) }, "BindGroupBuilder.texture")
+    }
+
+    /// Bind a sampler.
+    ///
+    /// ```
+    /// use gpu.{BindGroupBuilder, Sampler}
+    /// fn example(builder: &mut BindGroupBuilder, sampler: &Sampler) {
+    ///     let _ = builder.sampler(2, sampler)
+    /// }
+    /// ```
+    #[track_caller]
+    fn sampler(&mut self, binding: u32, sampler: &Sampler): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_bind(self.handle.ptr, binding, sampler.handle.ptr, 0, 0) }, "BindGroupBuilder.sampler")
+    }
+
+    /// Validate the complete descriptor and create an immutable bind group.
+    ///
+    /// ```
+    /// use gpu.BindGroupBuilder
+    /// fn example(builder: BindGroupBuilder) {
+    ///     let _ = builder.finish()
+    /// }
+    /// ```
+    #[track_caller]
+    fn finish(self): Result<BindGroup, GpuError> {
+        let owner = unsafe { handle(ffi.cgp_bind_group(self.handle.ptr), "BindGroupBuilder.finish") }?
+        Result.Ok(BindGroup { handle: owner })
+    }
+}
+
+ComputePipeline {
+    /// Look up the explicit or inferred layout for one group.
+    ///
+    /// ```
+    /// use gpu.ComputePipeline
+    /// fn example(pipeline: &ComputePipeline) {
+    ///     let _ = pipeline.bind_group_layout(0)
+    /// }
+    /// ```
+    #[track_caller]
+    fn bind_group_layout(&self, index: u32): Result<BindGroupLayout, GpuError> {
+        let owner = unsafe {
+            handle(ffi.cgp_pipeline_group(self.handle.ptr, index), "ComputePipeline.bind_group_layout")
+        }?
+        Result.Ok(BindGroupLayout { handle: owner })
+    }
+}
+
+CommandEncoder {
+    /// Begin a compute pass. This moves the encoder, preventing overlapping recording.
+    ///
+    /// ```
+    /// use gpu.CommandEncoder
+    /// fn example(encoder: CommandEncoder) {
+    ///     let _ = encoder.begin_compute()
+    /// }
+    /// ```
+    #[track_caller]
+    fn begin_compute(self): Result<ComputePass, GpuError> {
+        let owner = unsafe { handle(ffi.cgp_compute_pass(self.handle.ptr), "CommandEncoder.begin_compute") }?
+        Result.Ok(ComputePass { handle: owner, encoder: self })
+    }
+}
+
+ComputePass {
+    /// Select a compute pipeline from the same device.
+    ///
+    /// ```
+    /// use gpu.{ComputePass, ComputePipeline}
+    /// fn example(pass: &mut ComputePass, pipeline: &ComputePipeline) {
+    ///     let _ = pass.set_pipeline(pipeline)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_pipeline(&mut self, pipeline: &ComputePipeline): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_pipeline(self.handle.ptr, pipeline.handle.ptr) }, "ComputePass.set_pipeline")
+    }
+
+    /// Bind a resource group at the given slot.
+    ///
+    /// ```
+    /// use gpu.{BindGroup, ComputePass}
+    /// fn example(pass: &mut ComputePass, group: &BindGroup) {
+    ///     let _ = pass.set_bind_group(0, group)
+    /// }
+    /// ```
+    #[track_caller]
+    fn set_bind_group(&mut self, index: u32, group: &BindGroup): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_group(self.handle.ptr, index, group.handle.ptr) }, "ComputePass.set_bind_group")
+    }
+
+    /// Dispatch workgroups, not individual invocations.
+    ///
+    /// ```
+    /// use gpu.ComputePass
+    /// fn example(pass: &mut ComputePass) {
+    ///     let _ = pass.dispatch(8, 8, 1)
+    /// }
+    /// ```
+    #[track_caller]
+    fn dispatch(&mut self, x: u32, y: u32 = 1, z: u32 = 1): Result<(), GpuError> {
+        checked(unsafe { ffi.cgp_dispatch(self.handle.ptr, x, y, z) }, "ComputePass.dispatch")
+    }
+
+    /// Read three u32 workgroup counts (x, y, z) from an indirect buffer.
+    /// The byte offset is four-byte aligned. Counts can come from an earlier
+    /// compute pass without a CPU readback.
+    ///
+    /// ```
+    /// use gpu.{Buffer, ComputePass}
+    /// fn launch(pass: &mut ComputePass, arguments: &Buffer) {
+    ///     let _ = pass.dispatch_indirect(arguments)
+    /// }
+    /// ```
+    #[track_caller]
+    fn dispatch_indirect(&mut self, arguments: &Buffer, offset: u64 = 0): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_indirect(self.handle.ptr, arguments.handle.ptr, offset, 0) },
+            "ComputePass.dispatch_indirect",
+        )
+    }
+
+    /// Finish the pass and return the encoder for further recording or submission.
+    ///
+    /// ```
+    /// use gpu.ComputePass
+    /// fn example(pass: ComputePass) {
+    ///     let _ = pass.end()
+    /// }
+    /// ```
+    #[track_caller]
+    fn end(self): Result<CommandEncoder, GpuError> {
+        checked(unsafe { ffi.cgp_end(self.handle.ptr) }, "ComputePass.end")?
+        Result.Ok(self.encoder)
+    }
+}
+
+/// Native extension: nanoseconds per timestamp tick. Pass only a live queue's raw handle.
+///
+/// ```
+/// use gpu.{Queue, timestamp_period}
+/// fn tick(q: &Queue) {
+///     println("{}", unsafe { timestamp_period(q.raw_handle()) })
+/// }
+/// ```
+unsafe fn timestamp_period(raw_queue: CPtr<CVoid>): f32 {
+    ffi.cgp_timestamp_period(raw_queue)
+}
+
+ShaderModule {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.ShaderModule
+    /// fn example(owner: &ShaderModule) {
+    ///     let _ = unsafe { owner.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+BindGroupLayout {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.BindGroupLayout
+    /// fn example(owner: &BindGroupLayout) {
+    ///     let _ = unsafe { owner.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+BindGroup {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.BindGroup
+    /// fn example(owner: &BindGroup) {
+    ///     let _ = unsafe { owner.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+PipelineLayout {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.PipelineLayout
+    /// fn example(owner: &PipelineLayout) {
+    ///     let _ = unsafe { owner.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+ComputePipeline {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.ComputePipeline
+    /// fn example(owner: &ComputePipeline) {
+    ///     let _ = unsafe { owner.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+ComputePass {
+    /// Borrow the native handle. Do not release it or use it after its owner drops.
+    ///
+    /// ```
+    /// use gpu.ComputePass
+    /// fn example(owner: &ComputePass) {
+    ///     let _ = unsafe { owner.raw_handle() }
+    /// }
+    /// ```
+    unsafe fn raw_handle(&self): CPtr<CVoid> {
+        ffi.cgp_raw(self.handle.ptr)
+    }
+}
+
+test "WGSL diagnostics and nested validation scopes survive invalid modules" {
+    if let Result.Ok(mut device) = Device.open() {
+        assert(device.lost_message().is_none())?
+        assert(device.pop_error_scope().is_err())?
+        device.push_error_scope()?
+        device.push_error_scope()?
+        match device.shader("not valid WGSL;") {
+            Result.Err(err) => {
+                assert(err.message.contains("wgsl:1"))?
+                assert(err.message.contains("pipelines.ct:"))?
+            }
+            Result.Ok(_) => assert(false)?,
+        }
+        assert(device.pop_error_scope()?.is_some())?
+        assert(device.pop_error_scope()?.is_none())?
+        let shader = device.shader("@compute @workgroup_size(1) fn main() {{ return; }}")?
+        let _ = device.compute_pipeline(&shader)?
+        device.poll()?
+    }
+}
+
+test "explicit compute group layout and dispatch with typed readback" {
+    if let Result.Ok(device) = Device.open() {
+        let queue = device.queue()?
+        let source = "@group(0) @binding(0) var<storage, read_write> dst: array<u32>;
+            @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {{
+                dst[id.x] = dst[id.x] * 2u + 3u;
+            }}"
+        let shader = device.shader(source)?
+        let gpu = device.buffer(16, BufferUsage.storage())?
+        let mut result = device.buffer(16, BufferUsage.readback())?
+        let data: [u32; 4] = [1, 2, 3, 4]
+        queue.write_u32(&gpu, 0, data[0..4])?
+        let bindings = [Binding.new(0, BindingType.Storage, ShaderStage.Compute)]
+        let layout = device.bind_group_layout(bindings[0..1])?
+        let groups = [layout]
+        let descriptor = device.pipeline_layout(groups[0..1])?
+        let pipe = device.compute_pipeline_with_layout(&shader, &descriptor)?
+        let mut builder = pipe.bind_group_layout(0)?.bindings()?
+        builder.buffer(0, &gpu)?
+        assert(builder.buffer(0, &gpu).is_err())?
+        let group = builder.finish()?
+        let mut pass = device.command_encoder()?.begin_compute()?
+        assert(pass.dispatch(1).is_err())?
+        pass.set_pipeline(&pipe)?
+        pass.set_bind_group(0, &group)?
+        assert(pass.dispatch(u32.MAX).is_err())?
+        pass.dispatch(4)?
+        let mut encoder = pass.end()?
+        encoder.copy_buffer(&gpu, 0, &result, 0, 16)?
+        queue.submit(encoder.finish()?)?
+        result.map_async(MapMode.Read)?
+        assert_eq(result.mapped_u32()[0], 5)?
+        assert_eq(result.mapped_u32()[3], 11)?
+        result.unmap()?
+    }
+}

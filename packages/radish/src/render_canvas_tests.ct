@@ -1,0 +1,194 @@
+priv use graphics.{Image, Rgba}
+
+priv use events.Input
+priv use platform_access.{Role, accessibility}
+priv use render.Renderer
+priv use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, picture}
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.{Limits, Rect, image, stack}
+priv use widgets.Fit
+
+priv struct Badge {
+    label: String,
+}
+
+Badge : Widget<i32> {
+    fn measure(&self, limits: Limits): (f64, f64) {
+        (limits.max_width, 10.0)
+    }
+    fn layout(&self, area: Rect): Rect {
+        Rect.new(area.x + 1.0, area.y + 1.0, area.width - 2.0, area.height - 2.0)
+    }
+    fn paint(&self, frame: &mut DisplayList, area: Rect, state: WidgetState) {
+        let color: u32 = if state.focused { 0x11aaffff } else { 0xff7700ff }
+        frame.rect(-100.0, -100.0, 500.0, 500.0, 0.0, color)
+        frame.save()
+        frame.translate(area.width, area.height)
+    }
+    fn event(&self, input: Input): Option<i32> {
+        if let Input.Activate = input {
+            return Option.Some(7)
+        }
+        Option.None
+    }
+    fn accessibility(&self): WidgetInfo {
+        let mut info = WidgetInfo.new(self.label.as_str())
+        info.focusable = true
+        info
+    }
+}
+
+test "custom measurement, local clipping, typed activation and accessibility share one widget" {
+    let mut scene = Tree<i32>.new(48.0, 24.0)
+    let badge = Badge { label: "Change color".to_string() }
+    let item = custom<Badge, i32>(badge, Limits.new(0.0, 0.0, 18.0, 20.0))
+    let dot = canvas<i32>(8.0, 8.0, |draw, area| { draw.rect(0.0, 0.0, area.width, area.height, 0.0, 0x4455aaff) })
+    scene.rebuild(stack([item.at(3.0, 4.0), dot.at(30.0, 4.0).named("Status")]))
+    assert_eq(scene.nodes[1].bounds.width, 18.0)?
+    assert_eq(scene.nodes[1].bounds.height, 10.0)?
+    let a11y = accessibility(&scene)
+    assert_eq(a11y.nodes[1].name.as_str(), "Change color")?
+    assert_eq(a11y.nodes[2].role, Role.Canvas)?
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0
+    renderer.paint(&scene, 96, 48, 2.0)
+    let result = renderer.image().unwrap()
+    assert_eq(result.get_pixel(6, 8).unwrap(), Rgba.transparent())?
+    assert_eq(result.get_pixel(8, 10).unwrap(), Rgba.rgb(255, 119, 0))?
+    assert_eq(result.get_pixel(61, 11).unwrap(), Rgba.rgb(68, 85, 170))?
+    let _ = scene.dispatch(Input.Down(8.0, 6.0))
+    assert_eq(scene.dispatch(Input.Up(8.0, 6.0)), Option.Some(7))?
+    renderer.paint(&scene, 96, 48, 2.0)
+    assert_eq(renderer.image().unwrap().get_pixel(8, 10).unwrap(), Rgba.rgb(17, 170, 255))?
+}
+
+test "picture replay preserves sprite identities and image fit clips outside the allocated box" {
+    let mut scene = Tree<i32>.new(44.0, 20.0)
+    let icon = Shared.new(Image.filled(4, 2, Rgba.rgb(10, 20, 30)).unwrap())
+    let mut drawing = DisplayList.new(12, 12, 0)
+    drawing.image(icon.clone(), 1.0, 1.0, 4.0, 2.0)
+    drawing.image(icon, 7.0, 6.0, 4.0, 2.0)
+    let layer = picture<i32>(Shared.new(drawing)).named("Dots")
+    let logo = image<i32>("logo", 20.0, 20.0).fit(Fit.Contain).named("Logo")
+    scene.rebuild(stack([layer.at(0.0, 0.0), logo.at(20.0, 0.0)]))
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0
+    renderer.register_image("logo", Image.filled(8, 4, Rgba.white()).unwrap())
+    let frame = renderer.record(&scene, 44, 20, 1.0)
+    assert_eq(frame.images.len(), 2)?
+    renderer.paint(&scene, 44, 20, 1.0)
+    let result = renderer.image().unwrap()
+    assert_eq(result.get_pixel(1, 1).unwrap(), Rgba.rgb(10, 20, 30))?
+    assert_eq(result.get_pixel(8, 7).unwrap(), Rgba.rgb(10, 20, 30))?
+    assert_eq(result.get_pixel(20, 4).unwrap(), Rgba.transparent())?
+    assert_eq(result.get_pixel(20, 5).unwrap(), Rgba.white())?
+    assert_eq(result.get_pixel(39, 14).unwrap(), Rgba.white())?
+    assert_eq(result.get_pixel(39, 15).unwrap(), Rgba.transparent())?
+}
+
+priv use app.App
+priv use driver.Driver
+priv use tree.Element
+
+priv struct Palette {
+    selected: i32,
+}
+
+Palette : App<i32> {
+    fn view(&self): Element<i32> {
+        let badge = Badge { label: "Teal".to_string() }
+        custom<Badge, i32>(badge, Limits.new(0.0, 0.0, 8.0, 4.0)).key("teal")
+    }
+    fn update(&mut self, value: i32) {
+        self.selected = value
+    }
+}
+
+test "custom activation matches stored layout, accessible state and a full RGBA fixture" {
+    let mut driver = Driver<Palette, i32>.new(Palette { selected: 0 }, 8.0, 4.0)
+    driver.renderer.theme.background = 0
+    assert(driver.click("teal"))?
+    assert_eq(driver.program.model.selected, 7)?
+    let layout = driver.layout_snapshot()
+    let semantics = driver.semantics_snapshot()
+    assert_snapshot(layout.trim(), @r#"1:1 Custom "teal" [0,0,8,4] clip [0,0,8,4]"#, display: true)
+    assert_snapshot(
+        semantics.trim(),
+        @r#"1:1 Group "Teal" value="" enabled=true focused=true checked=None"#,
+        display: true,
+    )
+    let rows = ["........", ".TTTTTT.", ".TTTTTT.", "........"]
+    let mut reference = Image.filled(8, 4, Rgba.transparent()).unwrap()
+    for y in 0..rows.len() {
+        let row = rows[y].as_bytes()
+        for x in 0..row.len() {
+            if row[x] == 84 {
+                reference.set_pixel(x as u32, y as u32, Rgba.rgb(17, 170, 255))
+            }
+        }
+    }
+    assert(driver.matches(&reference, 1))?
+}
+
+priv use graphics.{Paint, Path}
+
+bench "render_memo_canvas_one_fill_and_16_exposures" {
+    let mut scene = Tree<i32>.new(240.0, 100.0)
+    let diagram = canvas<i32>(240.0, 100.0, |frame, _area| {
+        for i in 0..8 {
+            let path = Path.circle(16.0 + (i as f64) * 28.0, 50.0, 12.0)
+            frame.path(&path, &Paint.rgb(20, 98, 79))
+        }
+    })
+    scene.rebuild(diagram.memo(1))
+    let mut renderer = Renderer.new()
+    for _ in 0..17 {
+        renderer.paint(&scene, 240, 100, 1.0)
+        black_box(renderer.stats.drawn)
+    }
+    assert_eq(renderer.bytes().len(), 96000)
+}
+
+priv use std.atomic.AtomicI32
+
+priv fn diagram(count: Shared<AtomicI32>, version: u64): Element<i32> {
+    canvas<i32>(32.0, 24.0, |frame, _area| {
+        let _ = count.get().fetch_add(1)
+        frame.path(&Path.circle(12.0, 12.0, 9.0), &Paint.rgb(20, 98, 79))
+    }).key("chart").memo(version)
+}
+
+test "memoized paths skip drawing until input, DPI, revision or mount identity changes" {
+    let calls = Shared.new(AtomicI32.new(0))
+    let mut scene = Tree<i32>.new(32.0, 24.0)
+    scene.rebuild(diagram(calls.clone(), 1))
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 32, 24, 1.0)
+    let original = renderer.image().unwrap()
+    assert_eq(calls.get().load(), 1)?
+    scene.rebuild(diagram(calls.clone(), 1))
+    renderer.paint(&scene, 32, 24, 1.0)
+    assert_eq(calls.get().load(), 1)?
+    assert_eq(renderer.cache_hits, 1)?
+    assert_eq(renderer.stats.drawn, 0)?
+    scene.nodes[0].hovered = true
+    renderer.paint(&scene, 32, 24, 1.0)
+    assert_eq(calls.get().load(), 2)?
+    renderer.paint(&scene, 64, 48, 2.0)
+    assert_eq(calls.get().load(), 3)?
+    scene.rebuild(diagram(calls.clone(), 2))
+    renderer.paint(&scene, 64, 48, 2.0)
+    assert_eq(calls.get().load(), 4)?
+    // IDs and numeric revisions can restart in a separate tree.
+    let mut other = Tree<i32>.new(32.0, 24.0)
+    other.rebuild(diagram(calls.clone(), 2))
+    other.nodes[0].hovered = scene.nodes[0].hovered
+    renderer.paint(&other, 64, 48, 2.0)
+    assert_eq(calls.get().load(), 5)?
+    renderer.layer_budget_bytes = 0
+    renderer.paint(&other, 32, 24, 1.0)
+    assert_eq(calls.get().load(), 6)?
+    assert_eq(renderer.cache_hits, 0)?
+    assert_eq(original.data, renderer.image().unwrap().data)?
+}

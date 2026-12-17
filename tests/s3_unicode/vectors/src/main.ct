@@ -1,0 +1,149 @@
+//@ run
+//> grapheme=1187 word=1826 sentence=512 line=10274 normalization=19074 stable=270317 fold=1530 failures=0
+
+use unicode
+
+priv fn read16(data: [u8], at: usize): usize {
+    (data[at] as usize) | ((data[at + 1] as usize) << 8)
+}
+
+priv fn check_vectors(data: [u8], kind: u8): (usize, usize) {
+    let mut at: usize = 0
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+    while at < data.len() {
+        let size = read16(data, at)
+        let count = read16(data, at + 2)
+        at += 4
+        let text = String.from_utf8(data[at..at + size].to_list()).unwrap()
+        at += size
+        let got = match kind {
+            0 => unicode.grapheme_boundaries(text.as_str()),
+            1 => unicode.word_boundaries(text.as_str()),
+            2 => unicode.sentence_boundaries(text.as_str()),
+            _ => unicode.line_breaks(text.as_str()),
+        }
+        let mut ok = got.len() == count
+        let mut i: usize = 0
+        while i < count {
+            let expected = read16(data, at)
+            at += 2
+            if i >= got.len() || got[i] != expected {
+                ok = false
+            }
+            if kind == 0 && i > 0 && i < got.len() {
+                ok = ok && unicode.previous_grapheme(text.as_str(), got[i]) == got[i - 1]
+                ok = ok && unicode.next_grapheme(text.as_str(), got[i - 1]) == got[i]
+            }
+            i += 1
+        }
+        cases += 1
+        if !ok {
+            failures += 1
+            if failures < 10 {
+                println("failed vector {kind}:{cases}")
+            }
+        }
+    }
+    (cases, failures)
+}
+
+priv fn read32(data: [u8], at: usize): u32 {
+    (read16(data, at) as u32) | ((read16(data, at + 2) as u32) << 16)
+}
+
+priv fn check_normalization(data: [u8]): (usize, usize, usize) {
+    let count = read16(data, 0)
+    let mut at: usize = 2
+    let mut stable: usize = 0
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+    // NormalizationTest Part 1: every other assigned scalar is unchanged by all four forms.
+    while at < 2 + count * 8 {
+        let mut cp = read32(data, at)
+        let end = read32(data, at + 4)
+        at += 8
+        while cp < end {
+            let input = cp.to_char().unwrap().to_string()
+            let text = input.as_str()
+            if unicode.nfc(text).as_str() != text
+                || unicode.nfd(text).as_str() != text
+                || unicode.nfkc(text).as_str() != text
+                || unicode.nfkd(text).as_str() != text {
+                failures += 1
+            }
+            cp += 1
+            stable += 1
+        }
+    }
+    while at < data.len() {
+        let mut columns = List<String>.with_capacity(5)
+        while columns.len() < 5 {
+            let code = data[at] as usize
+            at += 1
+            if code >= 128 {
+                let copy = columns[code - 128].clone()
+                columns.push(copy)
+            } else {
+                columns.push(String.from_utf8(data[at..at + code].to_list()).unwrap())
+                at += code
+            }
+        }
+        // Every row of NormalizationTest.txt has 20 required equalities, including idempotence.
+        let mut i: usize = 0
+        let mut ok = true
+        while i < 5 {
+            let input = columns[i].as_str()
+            let canonical: usize = if i < 3 { 1 } else { 3 }
+            ok = ok && unicode.nfc(input).as_str() == columns[canonical].as_str()
+            ok = ok && unicode.nfd(input).as_str() == columns[canonical + 1].as_str()
+            ok = ok && unicode.nfkc(input).as_str() == columns[3].as_str()
+            ok = ok && unicode.nfkd(input).as_str() == columns[4].as_str()
+            i += 1
+        }
+        cases += 1
+        if !ok {
+            failures += 1
+            if failures < 10 {
+                println("failed normalization row {cases}")
+            }
+        }
+    }
+    (cases, stable, failures)
+}
+
+priv fn check_folding(data: [u8]): (usize, usize) {
+    let mut at: usize = 0
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+    while at < data.len() {
+        let size = data[at] as usize
+        let len = data[at + 1] as usize
+        at += 2
+        let input = String.from_utf8(data[at..at + size].to_list()).unwrap()
+        at += size
+        let expected = String.from_utf8(data[at..at + len].to_list()).unwrap()
+        at += len
+        if unicode.case_fold(input.as_str()).as_str() != expected.as_str() {
+            failures += 1
+        }
+        cases += 1
+    }
+    (cases, failures)
+}
+
+fn main() {
+    let (grapheme, gf) = check_vectors(embed("data/grapheme.bin"), 0)
+    let (word, wf) = check_vectors(embed("data/word.bin"), 1)
+    let (sentence, sf) = check_vectors(embed("data/sentence.bin"), 2)
+    let (line, lf) = check_vectors(embed("data/line.bin"), 3)
+    let (normalization, stable, nf) = check_normalization(embed("data/normalization.bin"))
+    let (fold, ff) = check_folding(embed("data/fold.bin"))
+    let failures = gf + wf + sf + lf + nf + ff
+    println(
+        "grapheme={grapheme} word={word} sentence={sentence} line={line} normalization={normalization} stable={stable} fold={fold} failures={failures}",
+    )
+    if failures > 0 {
+        panic("Unicode conformance mismatch")
+    }
+}

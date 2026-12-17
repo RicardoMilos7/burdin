@@ -226,7 +226,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         }
     };
     let output = dir.path.join("program");
-    if let Err(code) = emit_program(&program, &sources, &loaded.stem, &output, &options, &rust_libs, &[]) {
+    if let Err(code) = emit_program(&program, &sources, &loaded.stem, &output, &options, &rust_libs, &loaded) {
         return code;
     }
     let artifact = emit.path(&output, kind);

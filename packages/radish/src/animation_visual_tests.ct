@@ -1,0 +1,68 @@
+priv use graphics.{ColorType, Image, Rgba, compare_images}
+
+priv use animation.{Easing, Motion}
+priv use app.{App, Program}
+priv use events.Input
+priv use platform_access.accessibility
+priv use render.Renderer
+priv use render_style.Style
+priv use tree.{Element, stack, text}
+
+priv struct Lamp {
+    on: bool,
+}
+
+Lamp : App<i32> {
+    fn view(&self): Element<i32> {
+        let color: u32 = if self.on { 0x0000ffff } else { 0xff0000ff }
+        let x = if self.on { 4.0 } else { 0.0 }
+        let light = text<i32>("").named("Lamp").key("lamp").on_press(1).width(2.0).height(2.0).at(x, 1.0)
+        stack([light.styled(Style.new().background(color)).transition(Motion.tween(0.2, Easing.Linear))])
+    }
+
+    fn update(&mut self, message: i32) {
+        self.on = message == 1
+    }
+}
+
+// A fixed 8x4 reference, independent of the renderer and fonts. P is the midpoint between red and blue.
+priv fn reference(): Image {
+    let rows = ["........", "..PP....", "..PP....", "........"]
+    let mut image = Image.new(8, 4, ColorType.Rgba8).unwrap()
+    for y in 0..rows.len() {
+        for x in 0..rows[y].len() {
+            if rows[y].as_bytes()[x] == 80 {
+                image.set_pixel(x as u32, y as u32, Rgba.new(128, 0, 128, 255))
+            }
+        }
+    }
+    image
+}
+
+test "animation midpoint matches the headless layout accessibility and RGBA reference" {
+    let mut app = Program<Lamp, i32>.new(Lamp { on: false }, 8.0, 4.0)
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0
+    assert(app.frame())?
+    renderer.paint(&app.tree, 8, 4, 1.0)
+    let id = app.tree.nodes[1].id
+    app.dispatch(Input.Down(1.0, 2.0))
+    app.dispatch(Input.Up(1.0, 2.0))
+    assert(app.model.on)?
+    assert(app.frame())?
+    app.advance(100)
+    assert(app.frame())?
+    assert_eq(app.tree.nodes[1].bounds.x, 2.0)?
+    assert_eq(app.tree.nodes[1].bounds.width, 2.0)?
+    let snapshot = accessibility(&app.tree)
+    let lamp = snapshot.get(id).unwrap()
+    assert_eq(lamp.name.as_str(), "Lamp")?
+    assert_eq(lamp.bounds.x, 2.0)?
+    assert_eq(lamp.bounds.y, 1.0)?
+    renderer.paint(&app.tree, 8, 4, 1.0)
+    let expected = reference()
+    let actual = renderer.image().unwrap()
+    let diff = compare_images(&actual, &expected, 1)
+    assert_eq(diff.differing_pixels, 0)?
+    assert(diff.matches())?
+}

@@ -1,0 +1,22 @@
+use std.time.Instant
+
+use radish.{DataTable, TableColumn, TableEvent, TableRow}
+
+fn main() {
+    let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Status", 160.0)]), 168.0)
+    for i in 0..100000 {
+        let value = if i < 50000 { "A" } else if i == 50000 { "M" } else { "Z" }
+        assert(table.push(TableRow.new("row-{i}", [value])))
+    }
+    assert(table.sort(0, false))
+    let start = Instant.now()
+    for i in 0..300 {
+        assert(table.update(TableEvent.Edit(50000, 0)))
+        let value = if i % 2 == 0 { "N" } else { "M" }
+        assert(table.update(TableEvent.Input(value.to_string())))
+        assert(table.update(TableEvent.Commit))
+    }
+    let micros = start.elapsed().as_micros()
+    assert_eq(table.row(50000).unwrap().cells[0].as_str(), "M")
+    println("{}", micros)
+}

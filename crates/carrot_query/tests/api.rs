@@ -289,6 +289,31 @@ fn ownership_reports_a_move_out_of_a_local() {
     assert!(consume.owned.iter().any(|l| l.name == "p" && l.is_parameter), "{:?}", consume.owned);
 }
 
+#[test]
+fn only_the_left_operand_of_a_short_circuit_can_kill_a_debug_location() {
+    use carrot_query::OwnershipEventKind::{Drop, DropFlag};
+
+    let text = "fn take(value: String): bool { true }\nfn gate(a: String, b: String): bool { take(a) && take(b) }\nfn main() {}\n";
+    for source in [text.to_string(), text.replace("&&", "||")] {
+        let mut db = standalone(&[("main.ct", &source)]);
+        let analysis = db.analyze().unwrap();
+        assert_eq!(render(&db, &analysis), "");
+        let offset = at(&source, "fn gate", 0);
+        let moves = analysis.ownership_of("main.ct", offset).unwrap().moves;
+        assert_eq!(
+            moves.iter().map(|m| (m.local.as_str(), m.always_moved)).collect::<Vec<_>>(),
+            [("a", true), ("b", false)]
+        );
+        let events = analysis.ownership_at("main.ct", offset).unwrap().events;
+        let rhs = |kind| events.iter().any(|e| e.local.as_deref() == Some("b") && e.kind == kind);
+        assert!(rhs(DropFlag));
+        assert!(rhs(Drop { conditional: true }));
+        let gate = analysis.program.as_ref().unwrap().functions.iter().find(|f| f.name.ends_with(".gate")).unwrap();
+        assert_eq!(gate.memory.debug_kills.len(), 1);
+        assert_eq!(gate.memory.debug_kills[0].local, gate.params[0]);
+    }
+}
+
 /// A syntax error in one function leaves the typed answers of the code the parser kept (`spec/query.md`, QL10): the
 /// program is not handed out, but the position queries read the one checked against the partial tree, and a dangling
 /// dot keeps its receiver.
@@ -325,4 +350,18 @@ fn two_errors_with_one_code_at_one_span_are_both_reported() {
     assert_eq!(e0141.len(), 2, "expected both unmet bounds at one span: {:#?}", e0141);
     assert_eq!(e0141[0].span, e0141[1].span);
     assert_ne!(e0141[0].message, e0141[1].message);
+}
+
+#[test]
+fn a_final_move_keeps_only_the_flags_needed_by_an_earlier_assignment() {
+    let text = "fn take(value: String) {}\nfn gate(a: String, b: String) {\n    let mut x = a\n    take(x)\n    x = b\n    take(x)\n}\nfn main() {}\n";
+    for (source, eliminated) in [(text.to_string(), false), (text.replacen("    take(x)\n", "", 1), true)] {
+        let mut db = standalone(&[("main.ct", &source)]);
+        let analysis = db.analyze().unwrap();
+        assert_eq!(render(&db, &analysis), "");
+        let moves = analysis.ownership_of("main.ct", at(&source, "fn gate", 0)).unwrap().moves;
+        let x = moves.iter().find(|m| m.local == "x").unwrap();
+        assert_eq!(x.always_moved, eliminated);
+        assert!(moves.iter().filter(|m| m.local != "x").all(|m| m.always_moved));
+    }
 }

@@ -1,0 +1,767 @@
+// Run with CARROT_UI_REQUIRE_GPU=1 to require an adapter. Standard tests still exercise
+// software rendering on hosts deliberately configured without any native provider.
+priv use std.env
+
+priv use gpu.{Backend, Device, Texture}
+priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
+
+priv use render.Renderer
+priv use render_canvas.picture
+priv use render_cpu.Software
+priv use render_gpu.{GpuPainter, rotated_images, shifted_images}
+priv use render_list.{DisplayList, Scissor}
+priv use render_text.TextAtlas
+priv use retained.Tree
+priv use tree.{button, checkbox, column, text}
+
+priv fn gpu_image(device: &Device, target: &Texture): Image {
+    let bytes = device.read_rgba(target).unwrap()
+    Image.from_raw(target.width(), target.height(), ColorType.Rgba8, bytes).unwrap()
+}
+
+priv fn compare_frame(device: &Device, target: &Texture, expected: Image) {
+    let actual = gpu_image(device, target)
+    let diff = compare_images(&actual, &expected, 2)
+    if !diff.matches() {
+        println("device {:?}: {:?}", device.info(), diff)
+    }
+    assert(diff.matches())
+}
+
+priv fn fixture(x: f64, icon: Shared<Image>): DisplayList {
+    let mut list = DisplayList.new(64, 40, 0x112233ff)
+    list.rect(1.7, 2.4, 22.8, 30.1, 7.0, 0xff9933c0)
+    list.image(icon.clone(), 32.0, 3.0, 12.0, 12.0)
+    list.save()
+    list.clip(8.0, 4.0, 24.0, 18.0)
+    list.rect(x, 6.0, 12.0, 17.0, 3.0, 0x1133aa99)
+    list.restore()
+    list.path(&Path.circle(42.0, 22.0, 8.0), &Paint.rgb(50, 180, 90))
+    list.image(icon, 2.0, 12.0, 12.0, 12.0)
+    list
+}
+
+priv fn labels(atlas: &mut TextAtlas, value: str): DisplayList {
+    let mut list = DisplayList.new(64, 40, 0xddeeffff)
+    let _ = atlas.line(&mut list, value, 0.0, 0.0, 60.0, 20.0, 0.0, 16.0, 0x123456ff)
+    let _ = atlas.line(&mut list, "B", 52.0, 20.0, 12.0, 20.0, 0.0, 16.0, 0x336611ff)
+    atlas.finish(&mut list)
+    list
+}
+
+priv fn shifted_icons(
+    a: Shared<Image>,
+    b: Shared<Image>,
+    x: f64,
+    added: bool,
+): DisplayList {
+    let mut frame = DisplayList.new(64, 40, 0x221133ff)
+    if added {
+        frame.image(Shared.new(Image.filled(2, 2, Rgba.rgb(29, 66, 88)).unwrap()), 2.0, 3.0, 5.0, 5.0)
+        frame.image(Shared.new(Image.filled(1, 1, Rgba.rgb(90, 77, 99)).unwrap()), 8.0, 3.0, 5.0, 5.0)
+    }
+    frame.image(a, x, 20.0, 12.0, 12.0)
+    frame.image(b, x + 20.0, 20.0, 12.0, 12.0)
+    frame
+}
+
+priv fn check_rebinding(device: &mut Device, target: &Texture) {
+    let mut context = GpuPainter.new()
+    let mut software = Software.new()
+    let a = Shared.new(Image.filled(8, 8, Rgba.rgb(17, 200, 80)).unwrap())
+    let b = Shared.new(Image.filled(4, 4, Rgba.rgb(80, 90, 220)).unwrap())
+    // After slot moves a fresh target forces both preserved handles to be sampled.
+    let other = device.render_target(64, 40).unwrap()
+    for i in 0..5 {
+        let added = i == 1 || i == 2
+        let frame = shifted_icons(a.clone(), b.clone(), 20.0, added)
+        software.paint(frame.clone())
+        let out = if i == 2 || i == 3 { &other } else { target }
+        context.paint(frame, device, out).unwrap()
+        if i == 1 || i == 3 {
+            assert_eq(context.stats.damage.right, 13)
+            assert_eq(context.stats.damage.bottom, 8)
+            assert_eq(context.stats.damage, software.stats.damage)
+        }
+        let bytes: usize = if i == 0 { 320 } else if added { 20 } else { 0 }
+        assert_eq(context.stats.uploaded_bytes, bytes)
+        compare_frame(&*device, out, software.image().unwrap())
+    }
+}
+
+priv const PHOTO_COUNT: usize = 48
+priv const PHOTO_BYTES: usize = PHOTO_COUNT * 128 * 128 * 4
+
+priv fn photo_row(
+    lead: Shared<Image>,
+    photos: &List<Shared<Image>>,
+    tail: Shared<Image>,
+    shifted: bool,
+): DisplayList {
+    let mut frame = DisplayList.new(320, 224, 0x201325ff)
+    // These slots, and their bind groups, must stay outside the rotation.
+    frame.image(lead, 16.0, 1.0, 12.0, 10.0)
+    for i in 0..photos.len() {
+        let x = (i % 8 * 40 + 3) as f64
+        let y = (i / 8 * 32 + 14) as f64
+        let photo = if shifted { (i + photos.len() - 1) % photos.len() } else { i }
+        frame.rect(x, y, 34.0, 28.0, 3.0, 0x51394bff)
+        frame.image(photos[photo].clone(), x + 1.0, y + 1.0, 32.0, 26.0)
+    }
+    frame.image(tail, 298.0, 208.0, 10.0, 10.0)
+    frame
+}
+
+test "one-image slot rotations require exact identities over the whole changed span" {
+    let a = Shared.new(Image.filled(1, 1, Rgba.black()).unwrap())
+    let b = Shared.new(Image.filled(1, 1, Rgba.white()).unwrap())
+    let c = Shared.new(Image.filled(1, 1, Rgba.rgb(192, 94, 128)).unwrap())
+    let added = Shared.new((*b.get()).clone())
+    let before = List<Shared<Image>>.from([c.clone(), a.clone(), b.clone(), c.clone(), a.clone()])
+    let left = List<Shared<Image>>.from([c.clone(), b.clone(), c.clone(), a.clone(), a.clone()])
+    let right = List<Shared<Image>>.from([c.clone(), c.clone(), a.clone(), b.clone(), a.clone()])
+    let mixed = List<Shared<Image>>.from([c.clone(), c.clone(), a.clone(), added, a.clone()])
+    let complex = List<Shared<Image>>.from([c.clone(), c.clone(), b, a.clone(), a])
+    assert(rotated_images(&before, &left, 1, 4, true))?
+    assert(rotated_images(&before, &right, 1, 4, false))?
+    assert(!rotated_images(&before, &mixed, 1, 4, false))?
+    assert(!rotated_images(&before, &complex, 1, 4, true))?
+    assert(!rotated_images(&before, &complex, 1, 4, false))?
+}
+
+test "one-item scrolls require every shifted survivor to keep its identity" {
+    let lead = Shared.new(Image.filled(1, 1, Rgba.black()).unwrap())
+    let a = Shared.new(Image.filled(1, 1, Rgba.white()).unwrap())
+    let b = Shared.new(Image.filled(1, 1, Rgba.rgb(192, 94, 128)).unwrap())
+    let c = Shared.new(Image.filled(1, 1, Rgba.rgb(60, 140, 20)).unwrap())
+    let d = Shared.new(Image.filled(1, 1, Rgba.rgb(10, 30, 200)).unwrap())
+    let tail = Shared.new(Image.filled(1, 1, Rgba.rgb(90, 42, 120)).unwrap())
+    let entering = Shared.new((*a.get()).clone())
+    let before = List<Shared<Image>>.from([
+        lead.clone(),
+        a.clone(),
+        b.clone(),
+        c.clone(),
+        d.clone(),
+        tail.clone(),
+    ])
+    let left = List<Shared<Image>>.from([
+        lead.clone(),
+        b.clone(),
+        c.clone(),
+        d.clone(),
+        entering.clone(),
+        tail.clone(),
+    ])
+    let right = List<Shared<Image>>.from([
+        lead.clone(),
+        entering.clone(),
+        a.clone(),
+        b.clone(),
+        c.clone(),
+        tail.clone(),
+    ])
+    let late = List<Shared<Image>>.from([
+        lead.clone(),
+        b.clone(),
+        c.clone(),
+        entering.clone(),
+        d.clone(),
+        tail,
+    ])
+    assert(shifted_images(&before, &left, 1, 5, true))?
+    assert(!shifted_images(&before, &left, 1, 5, false))?
+    assert(shifted_images(&before, &right, 1, 5, false))?
+    assert(!shifted_images(&before, &right, 1, 5, true))?
+    assert(!shifted_images(&before, &late, 1, 5, true))?
+    assert(!shifted_images(&before, &late, 1, 5, false))?
+}
+
+priv const SCROLL_RETAINED: usize = 25
+priv const SCROLL_VISIBLE: usize = 24
+priv const SCROLL_BYTES: usize = 128 * 128 * 4
+
+priv fn scroll_color(i: usize): Rgba {
+    Rgba.new(
+        ((47 + i * 13) % 256) as u8,
+        (217 - i * 3) as u8,
+        ((67 + i * 19) % 256) as u8,
+        (160 + i) as u8,
+    )
+}
+
+priv fn scroll_strip(
+    lead: Shared<Image>,
+    photos: &List<Shared<Image>>,
+    tail: Shared<Image>,
+    start: usize,
+): DisplayList {
+    let mut frame = DisplayList.new(320, 200, 0x201325ff)
+    frame.image(lead, 16.0, 1.0, 12.0, 10.0)
+    for i in 0..SCROLL_VISIBLE {
+        let x = (i % 8 * 38 + 3) as f64
+        let y = (i / 8 * 32 + 14) as f64
+        frame.rect(x, y, 34.0, 28.0, 3.0, 0x51394bff)
+        frame.image(photos[start + i].clone(), x + 1.0, y + 1.0, 32.0, 26.0)
+    }
+    frame.image(tail, 298.0, 186.0, 10.0, 10.0)
+    frame
+}
+
+priv fn check_texture_scroll(device: &mut Device) {
+    let lead = Shared.new(Image.filled(2, 2, Rgba.rgb(240, 189, 64)).unwrap())
+    let tail = Shared.new(Image.filled(1, 1, Rgba.rgb(90, 42, 120)).unwrap())
+    let mut photos = List<Shared<Image>>.with_capacity(SCROLL_RETAINED)
+    for i in 0..SCROLL_RETAINED {
+        photos.push(Shared.new(Image.filled(128, 128, scroll_color(i)).unwrap()))
+    }
+    let base = scroll_strip(lead.clone(), &photos, tail.clone(), 0)
+    let shifted = scroll_strip(lead.clone(), &photos, tail.clone(), 1)
+    let target = device.render_target(320, 200).unwrap()
+    let mut painter = GpuPainter.new()
+    let mut software = Software.new()
+    let cold = SCROLL_VISIBLE * SCROLL_BYTES + 20
+
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, cold)
+    assert_eq(painter.stats.submissions, 1)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    // Shift left: A0..A23 becomes A1..A24. Only the entering A24 is uploaded.
+    software.paint(shifted.clone())
+    painter.paint(shifted.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, SCROLL_BYTES)
+    assert_eq(painter.stats.submissions, 1)
+    let hot_draws = painter.stats.drawn
+    let hot_batches = painter.stats.batches
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    // Shift right: A1..A24 becomes A0..A23. Only the entering A0 is uploaded.
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, SCROLL_BYTES)
+    assert_eq(painter.stats.submissions, 1)
+    assert_eq(painter.stats.drawn, hot_draws)
+    assert_eq(painter.stats.batches, hot_batches)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    assert_eq(painter.stats.submissions, 0)
+
+    // A fresh target samples the moved handles without uploading them again.
+    let fresh = device.render_target(320, 200).unwrap()
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &fresh).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    assert_eq(painter.stats.repainted_pixels, 320 * 200)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+
+    // A different-sized entering image replaces the evicted edge texture.
+    let mut resized = List<Shared<Image>>.with_capacity(SCROLL_RETAINED)
+    for i in 0..SCROLL_RETAINED {
+        if i == SCROLL_RETAINED - 1 {
+            resized.push(Shared.new(Image.filled(64, 64, Rgba.rgb(25, 201, 166)).unwrap()))
+        } else {
+            resized.push(photos[i].clone())
+        }
+    }
+    let resized_shift = scroll_strip(lead.clone(), &resized, tail.clone(), 1)
+    software.paint(resized_shift.clone())
+    painter.paint(resized_shift.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, 64 * 64 * 4)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    // Restore the base frame, then fail the scroll proof at a late survivor.
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    compare_frame(&*device, &target, software.image().unwrap())
+    let mut late = shifted.clone()
+    late.images[23] = Shared.new(Image.filled(128, 128, Rgba.rgb(25, 201, 166)).unwrap())
+    software.paint(late.clone())
+    painter.paint(late.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, SCROLL_VISIBLE * SCROLL_BYTES)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    // A region-patched atlas generation uses the ordinary patch and upload path.
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    let mut mixed = shifted.clone()
+    let mut icon = (*lead.get()).clone()
+    icon.set_pixel(0, 0, Rgba.rgb(67, 174, 238))
+    mixed.update_texture(0, Shared.new(icon), Scissor.new(0, 0, 1, 1))
+    software.paint(mixed.clone())
+    painter.paint(mixed, device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, SCROLL_VISIBLE * SCROLL_BYTES + 4)
+    compare_frame(&*device, &target, software.image().unwrap())
+
+    painter.invalidate()
+    software.paint(base.clone())
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, cold)
+    compare_frame(&*device, &target, software.image().unwrap())
+}
+
+priv fn check_texture_rotation(device: &mut Device) {
+    let lead = Shared.new(Image.filled(2, 2, Rgba.rgb(240, 189, 64)).unwrap())
+    let tail = Shared.new(Image.filled(1, 1, Rgba.rgb(90, 42, 120)).unwrap())
+    let mut photos = List<Shared<Image>>.with_capacity(PHOTO_COUNT)
+    for i in 0..PHOTO_COUNT {
+        let color = Rgba.new(
+            ((47 + i * 13) % 256) as u8,
+            (217 - i * 3) as u8,
+            ((67 + i * 19) % 256) as u8,
+            (160 + i) as u8,
+        )
+        photos.push(Shared.new(Image.filled(128, 128, color).unwrap()))
+    }
+    let base = photo_row(lead.clone(), &photos, tail.clone(), false)
+    let shifted = photo_row(lead.clone(), &photos, tail, true)
+    let target = device.render_target(320, 224).unwrap()
+    let mut painter = GpuPainter.new()
+    let mut software = Software.new()
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, PHOTO_BYTES + 20)
+    let mut batches: usize = 0
+    for frame in [shifted.clone(), base.clone()] {
+        software.paint(frame.clone())
+        painter.paint(frame.clone(), device, &target).unwrap()
+        assert_eq(painter.stats.uploaded_bytes, 0)
+        assert_eq(painter.stats.submissions, 1)
+        if batches > 0 {
+            assert_eq(painter.stats.batches, batches)
+        }
+        batches = painter.stats.batches
+        compare_frame(&*device, &target, software.image().unwrap())
+    }
+    painter.paint(base.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.submissions, 0)
+    assert_eq(painter.stats.uploaded_bytes, 0)
+
+    // A fresh target must sample every moved texture, not merely retain old pixels.
+    let fresh = device.render_target(320, 224).unwrap()
+    software.paint(shifted.clone())
+    painter.paint(shifted.clone(), device, &fresh).unwrap()
+    assert_eq(painter.stats.repainted_pixels, 320 * 224)
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+
+    // A new atlas generation mixed into the rotation follows the old path.
+    // Preserve the exact four-byte patch and verify every re-uploaded thumbnail.
+    let mut mixed = base.clone()
+    let mut icon = (*lead.get()).clone()
+    icon.set_pixel(0, 0, Rgba.rgb(67, 174, 238))
+    mixed.update_texture(0, Shared.new(icon), Scissor.new(0, 0, 1, 1))
+    software.paint(mixed.clone())
+    painter.paint(mixed, device, &fresh).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, PHOTO_BYTES + 4)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+
+    painter.invalidate()
+    software.paint(base.clone())
+    painter.paint(base, device, &fresh).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, PHOTO_BYTES + 20)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+
+    // The proposed right rotation matches until its last photo. An upload
+    // fallback must still use the original slots, not a partially moved cache.
+    let mut replaced = shifted
+    replaced.images[PHOTO_COUNT] = Shared.new(Image.filled(128, 128, Rgba.rgb(25, 201, 166)).unwrap())
+    software.paint(replaced.clone())
+    painter.paint(replaced, device, &fresh).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, PHOTO_BYTES)
+    compare_frame(&*device, &fresh, software.image().unwrap())
+}
+
+priv fn check_alpha_damage(device: &mut Device, target: &Texture, background: u32) {
+    let mut context = GpuPainter.new()
+    let mut software = Software.new()
+    let stationary = Shared.new(Image.filled(3, 3, Rgba.rgb(30, 200, 80)).unwrap())
+    let overlay = Shared.new(Image.filled(2, 2, Rgba.rgb(250, 140, 70)).unwrap())
+    for i in 0..4 {
+        let mut frame = DisplayList.new(64, 40, background)
+        frame.image(stationary.clone(), 42.0, 20.0, 12.0, 12.0)
+        if i < 2 {
+            let x = if i == 0 { 2.0 } else { 10.0 }
+            frame.rect(x, 5.0, 8.0, 8.0, 0.0, 0xff000080)
+            frame.image(overlay.clone(), x + 2.0, 7.0, 4.0, 4.0)
+        }
+        software.paint(frame.clone())
+        context.paint(frame, device, target).unwrap()
+        assert_eq(context.stats.damage, software.stats.damage)
+        if i == 1 {
+            assert_eq(context.stats.damage, Scissor.new(2, 5, 18, 13))
+            assert_eq(context.stats.drawn, 2)
+            assert_eq(context.stats.batches, 2)
+            assert_eq(context.stats.submissions, 1)
+        }
+        if i == 2 {
+            // Erasure alone still needs the replacement pass even with an empty command buffer.
+            assert_eq(context.stats.damage, Scissor.new(10, 5, 18, 13))
+            assert_eq(context.stats.drawn, 0)
+            assert_eq(context.stats.batches, 1)
+            assert_eq(context.stats.submissions, 1)
+        }
+        if i == 3 {
+            assert_eq(context.stats.submissions, 0)
+        }
+        compare_frame(&*device, target, software.image().unwrap())
+    }
+}
+
+priv fn check_sparse_damage(device: &mut Device, target: &Texture, background: u32) {
+    let icon = Shared.new(Image.filled(3, 3, Rgba.rgb(20, 92, 81)).unwrap())
+    let mut context = GpuPainter.new()
+    let mut software = Software.new()
+    for i in 0..4 {
+        let mut frame = DisplayList.new(64, 40, background)
+        frame.image(icon.clone(), 0.0, 0.0, 64.0, 40.0)
+        frame.rect(12.0, 12.0, 20.0, 12.0, 2.0, 0x448866ff)
+        if i % 2 == 1 {
+            frame.rect(0.0, 0.0, 5.0, 5.0, 0.0, 0xff334480)
+            frame.rect(59.0, 35.0, 5.0, 5.0, 0.0, 0x3344ff80)
+        }
+        let mut fresh = Software.new()
+        fresh.paint(frame.clone())
+        software.paint(frame.clone())
+        context.paint(frame, device, target).unwrap()
+        assert_eq(software.bytes().to_list(), fresh.bytes().to_list())
+        assert_eq(context.stats.repainted_pixels, software.stats.repainted_pixels)
+        assert_eq(context.stats.drawn, software.stats.drawn)
+        assert_eq(context.stats.submissions, 1)
+        if i != 0 {
+            assert_eq(context.stats.damage, Scissor.new(0, 0, 64, 40))
+            assert_eq(context.stats.damage_regions, 2)
+            assert_eq(context.stats.repainted_pixels, 50)
+            assert_eq(context.stats.drawn, if i % 2 == 1 { 3 } else { 1 })
+            assert_eq(context.stats.batches, if (background & 255) == 255 { 1 } else { 3 })
+            assert_eq(context.stats.uploaded_bytes, 0)
+        }
+        compare_frame(&*device, target, fresh.image().unwrap())
+    }
+}
+
+priv const REPLAY_THUMBNAILS: usize = 32
+priv const REPLAY_BYTES: usize = 256 * 256 * 4
+
+priv fn thumbnail_color(i: usize): Rgba {
+    Rgba.rgb((40 + 5 * i) as u8, (180 - 3 * i) as u8, (90 + i) as u8)
+}
+
+priv fn replay_gallery(): DisplayList {
+    let mut sheet = DisplayList.new((16 * REPLAY_THUMBNAILS) as i32, 16, 0)
+    for i in 0..REPLAY_THUMBNAILS {
+        let tile = Image.filled(256, 256, thumbnail_color(i)).unwrap()
+        sheet.image(Shared.new(tile), (16 * i) as f64, 0.0, 16.0, 16.0)
+    }
+    sheet
+}
+
+priv fn thumbnail_view(sheet: &DisplayList, index: usize): DisplayList {
+    let mut frame = DisplayList.new(16, 16, 0x212533ff)
+    frame.replay(sheet, -((index * 16) as f64), 0.0)
+    frame
+}
+
+test "replay registers only the visible thumbnail of a partially clipped picture" {
+    let sheet = replay_gallery()
+    assert_eq(sheet.images.len(), REPLAY_THUMBNAILS)?
+    let mut cpu = Software.new()
+    for index in [0 as usize, 1, REPLAY_THUMBNAILS - 1] {
+        let frame = thumbnail_view(&sheet, index)
+        assert_eq(frame.len(), 1)?
+        assert_eq(frame.images.len(), 1)?
+        assert_eq(frame.commands[0].image, Option.Some(0))?
+        assert(Shared<Image>.ptr_eq(&frame.images[0], &sheet.images[index]))?
+        cpu.paint(frame)
+        assert_eq(cpu.image().unwrap().get_pixel(8, 8).unwrap(), thumbnail_color(index))?
+    }
+
+    // A real picture uses the same replay path under the ancestor clip.
+    let mut tree = Tree<i32>.new(16.0, 16.0)
+    tree.rebuild(picture<i32>(Shared.new(sheet)))
+    let mut renderer = Renderer.new()
+    let frame = renderer.record(&tree, 16, 16, 1.0)
+    assert_eq(frame.images.len(), 1)?
+    cpu.paint(frame)
+    assert_eq(cpu.image().unwrap().get_pixel(8, 8).unwrap(), thumbnail_color(0))?
+}
+
+test "replay uses source slots once even when first-use order differs and sprites are far apart" {
+    let mut drawing = DisplayList.new(13, 2, 0)
+    for i in 0..(12 as usize) {
+        let _ = drawing.texture(Shared.new(Image.filled(1, 1, thumbnail_color(i)).unwrap()))
+    }
+    let extra = drawing.texture(Shared.new(Image.filled(1, 1, Rgba.white()).unwrap()))
+    for i in 0..(12 as usize) {
+        drawing.sprite(11 - i, 0.0, 0.0, 1.0, 1.0, i as f64, 0.0, 1.0, 1.0, 0xffffffff)
+    }
+    drawing.sprite(11, 0.0, 0.0, 1.0, 1.0, 12.0, 0.0, 1.0, 1.0, 0xffffffff)
+    // Invalid/transparent sprites must not acquire a destination slot.
+    drawing.sprite(extra, 0.5, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0xffffffff)
+    drawing.sprite(extra, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0xff000000)
+    drawing.sprite(extra, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0xffffffff)
+    drawing.commands[13].image = Option.Some(usize.MAX)
+    drawing.sprite(extra, 0.0, 0.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0xffffffff)
+    drawing.commands[14].sx = 1.0
+
+    let mut frame = DisplayList.new(13, 2, 0x121212ff)
+    let anchor = Shared.new(Image.filled(1, 1, Rgba.black()).unwrap())
+    assert_eq(frame.texture(anchor.clone()), 0)?
+    frame.replay(&drawing, 0.0, 0.0)
+    assert_eq(frame.len(), 13)?
+    // Deliberate registrations outside replay remain intact.
+    assert_eq(frame.images.len(), 13)?
+    assert(Shared<Image>.ptr_eq(&frame.images[0], &anchor))?
+    assert_eq(frame.commands[0].image, Option.Some(1))?
+    assert_eq(frame.commands[12].image, Option.Some(1))?
+    assert(Shared<Image>.ptr_eq(&frame.images[1], &drawing.images[11]))?
+    let mut cpu = Software.new()
+    cpu.paint(frame)
+    let pixels = cpu.image().unwrap()
+    for i in 0..(12 as usize) {
+        assert_eq(pixels.get_pixel(i as u32, 0).unwrap(), thumbnail_color(11 - i))?
+    }
+    assert_eq(pixels.get_pixel(12, 0).unwrap(), thumbnail_color(11))?
+    assert_eq(pixels.get_pixel(2, 1).unwrap(), Rgba.rgb(18, 18, 18))?
+}
+
+test "replay preserves fractional sprite edges, nested clipping, source UVs, boxes and glyphs" {
+    let mut drawing = DisplayList.new(20, 12, 0)
+    let mut amber_green = Image.filled(2, 1, Rgba.rgb(255, 150, 40)).unwrap()
+    amber_green.set_pixel(1, 0, Rgba.rgb(10, 210, 120))
+    let slot = drawing.texture(Shared.new(amber_green))
+    drawing.save()
+    drawing.clip(2.0, 1.0, 8.0, 6.0)
+    drawing.rect(0.0, 0.0, 20.0, 12.0, 0.0, 0x112233ff)
+    drawing.sprite(slot, 1.0, 0.0, 1.0, 1.0, 1.5, 1.0, 7.0, 4.0, 0xffffffff)
+    drawing.sprite(slot, 0.0, 0.0, 1.0, 1.0, 2.0, 5.0, 5.0, 2.0, 0xffffffff)
+    drawing.restore()
+    drawing.image(Shared.new(Image.filled(1, 1, Rgba.black()).unwrap()), 12.0, 0.0, 8.0, 12.0)
+
+    let mut middle = DisplayList.new(20, 12, 0)
+    middle.clip(0.0, 0.0, 10.0, 12.0)
+    middle.replay(&drawing, 0.5, 0.0)
+    assert_eq(middle.images.len(), 1)?
+    let mut frame = DisplayList.new(12, 8, 0xece2ddff)
+    frame.save()
+    frame.clip(1.0, 2.0, 8.0, 4.0)
+    frame.replay(&middle, -0.5, 1.0, 0.75)
+    assert_eq(frame.images.len(), 1)?
+    assert_eq(frame.len(), 3)?
+    assert_eq(frame.commands[1].extent(), Scissor.new(1, 2, 6, 5))?
+    assert_eq(frame.commands[2].extent(), Scissor.new(1, 5, 5, 6))?
+    frame.restore()
+    frame.rect(9.0, 0.0, 3.0, 1.0, 0.0, 0x882244ff)
+    let mut cpu = Software.new()
+    cpu.paint(frame)
+    let image = cpu.image().unwrap()
+    assert_eq(image.get_pixel(0, 2).unwrap(), Rgba.rgb(236, 226, 221))?
+    assert_eq(image.get_pixel(1, 2).unwrap(), Rgba.rgb(10, 210, 120))?
+    assert_eq(image.get_pixel(6, 2).unwrap(), Rgba.rgb(17, 34, 51))?
+    assert_eq(image.get_pixel(4, 5).unwrap(), Rgba.rgb(255, 150, 40))?
+    assert_eq(image.get_pixel(5, 5).unwrap(), Rgba.rgb(17, 34, 51))?
+    assert_eq(image.get_pixel(9, 0).unwrap(), Rgba.rgb(136, 34, 68))?
+
+    let mut glyphs = DisplayList.new(42, 20, 0)
+    let mut atlas = TextAtlas.new()
+    let _ = atlas.text(&mut glyphs, "Radish", 0.0, 16.0, 16.0, 0x112233ff)
+    let mut empty = DisplayList.new(7, 20, 0)
+    empty.clip(0.0, 0.0, 0.0, 20.0)
+    empty.replay(&glyphs, 0.0, 0.0)
+    assert(empty.images.is_empty() && empty.len() == 0)?
+    // The visible first glyph still resolves its original atlas after clipping.
+    let mut clipped = DisplayList.new(7, 20, 0)
+    clipped.replay(&glyphs, 0.0, 0.0)
+    assert_eq(clipped.images.len(), 1)?
+    assert(clipped.len() > 0)?
+    let mut direct = DisplayList.new(7, 20, 0)
+    let _ = atlas.text(&mut direct, "Radish", 0.0, 16.0, 16.0, 0x112233ff)
+    cpu.paint(clipped)
+    let sample = cpu.image().unwrap()
+    cpu.paint(direct)
+    assert(compare_images(&sample, &cpu.image().unwrap(), 0).matches())?
+}
+
+priv fn check_clipped_replay(device: &mut Device) {
+    let sheet = replay_gallery()
+    let target = device.render_target(16, 16).unwrap()
+    let first = thumbnail_view(&sheet, 0)
+    let mut eager = first.clone()
+    // In the pre-fix frame, the visible first slot is followed by all unused
+    // source images. Reproduce that exact registration without new GPU hooks.
+    for i in 1..sheet.images.len() {
+        let _ = eager.texture(sheet.images[i].clone())
+    }
+    let mut cpu = Software.new()
+    cpu.paint(first.clone())
+    let expected = cpu.image().unwrap()
+    let mut baseline = GpuPainter.new()
+    let old_slots = eager.images.len()
+    baseline.paint(eager, device, &target).unwrap()
+    compare_frame(&*device, &target, expected.clone())
+    assert_eq(old_slots, REPLAY_THUMBNAILS)
+    assert_eq(baseline.textures.len(), REPLAY_THUMBNAILS + 1)
+    assert_eq(baseline.stats.uploaded_bytes, REPLAY_THUMBNAILS * REPLAY_BYTES)
+
+    let mut painter = GpuPainter.new()
+    let new_slots = first.images.len()
+    painter.paint(first, device, &target).unwrap()
+    compare_frame(&*device, &target, expected)
+    assert_eq(new_slots, 1)
+    assert_eq(painter.textures.len(), 2)
+    assert_eq(painter.stats.uploaded_bytes, REPLAY_BYTES)
+    println(
+        "clipped replay: registrations {} -> {}; GPU slots {} -> {} (including placeholder); uploaded bytes {} -> {}",
+        old_slots,
+        new_slots,
+        baseline.textures.len(),
+        painter.textures.len(),
+        baseline.stats.uploaded_bytes,
+        painter.stats.uploaded_bytes,
+    )
+    baseline.invalidate()
+
+    let next = thumbnail_view(&sheet, 1)
+    cpu.paint(next.clone())
+    painter.paint(next.clone(), device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, REPLAY_BYTES)
+    assert_eq(painter.textures.len(), 2)
+    assert_eq(cpu.image().unwrap().get_pixel(8, 8).unwrap(), thumbnail_color(1))
+    compare_frame(&*device, &target, cpu.image().unwrap())
+    painter.paint(next, device, &target).unwrap()
+    assert_eq(painter.stats.uploaded_bytes, 0)
+    assert_eq(painter.stats.submissions, 0)
+}
+
+priv fn verify_gpu(device: &mut Device) {
+    println("device: {:?}", device.info())
+    let target = device.render_target(64, 40).unwrap()
+    check_rebinding(device, &target)
+    check_texture_rotation(device)
+    check_texture_scroll(device)
+    check_clipped_replay(device)
+    check_sparse_damage(device, &target, 0)
+    check_sparse_damage(device, &target, 0x11223380)
+    check_sparse_damage(device, &target, 0x112233ff)
+    check_alpha_damage(device, &target, 0)
+    check_alpha_damage(device, &target, 0x11223380)
+    let mut context = GpuPainter.new()
+    let mut software = Software.new()
+    let icon = Shared.new(Image.filled(3, 3, Rgba.new(16, 200, 80, 145)).unwrap())
+    let list = fixture(2.0, icon.clone())
+    software.paint(list.clone())
+    context.paint(list.clone(), device, &target).unwrap()
+    assert_eq(context.stats.batches, 3)
+    assert_eq(context.stats.submissions, 1)
+    assert(context.stats.uploaded_bytes > 36)
+    compare_frame(&*device, &target, software.image().unwrap())
+    context.paint(list.clone(), device, &target).unwrap()
+    assert_eq(context.stats.batches, 0)
+    assert_eq(context.stats.submissions, 0)
+    assert_eq(context.stats.uploaded_bytes, 0)
+    let mut moved = list.clone()
+    moved.commands[2].x = 15.0
+    software.paint(moved.clone())
+    context.paint(moved, device, &target).unwrap()
+    assert_eq(context.stats.uploaded_bytes, 0)
+    assert_eq(context.stats.damage.left, 8)
+    assert_eq(context.stats.damage.right, 27)
+    compare_frame(&*device, &target, software.image().unwrap())
+    let replacement = Shared.new(Image.filled(3, 3, Rgba.rgb(248, 180, 18)).unwrap())
+    let changed = fixture(15.0, replacement)
+    software.paint(changed.clone())
+    context.paint(changed.clone(), device, &target).unwrap()
+    compare_frame(&*device, &target, software.image().unwrap())
+    let new_target = device.render_target(64, 40).unwrap()
+    context.paint(changed.clone(), device, &new_target).unwrap()
+    assert_eq(context.stats.damaged_area(1.0), 2560.0)
+    assert_eq(context.stats.uploaded_bytes, 0)
+    compare_frame(&*device, &new_target, software.image().unwrap())
+    let invalid = device.render_target(1, 1).unwrap()
+    assert(context.paint(changed, device, &invalid).is_err())
+    let blank = DisplayList.new(64, 40, 0xff0022ff)
+    software.paint(blank.clone())
+    context.paint(blank, device, &new_target).unwrap()
+    compare_frame(&*device, &new_target, software.image().unwrap())
+
+    let mut effect = DisplayList.new(64, 40, 0xffffffff)
+    effect.shadow(5.0, 7.0, 54.0, 27.0, 3.0, 4.0, 0x0a1622b0)
+    effect.rect(5.0, 4.0, 54.0, 27.0, 3.0, 0x7ab1ffff)
+    software.paint(effect.clone())
+    context.paint(effect, device, &new_target).unwrap()
+    assert_eq(context.stats.batches, 1)
+    compare_frame(&*device, &new_target, software.image().unwrap())
+
+    let mut atlas = TextAtlas.new()
+    context.paint(labels(&mut atlas, "A"), device, &new_target).unwrap()
+    assert_eq(context.stats.uploaded_bytes, 256 * 256 * 4)
+    let added = labels(&mut atlas, "AC")
+    let glyph = added.commands[1]
+    software.paint(added.clone())
+    context.paint(added, device, &new_target).unwrap()
+    assert_eq(context.stats.drawn, 1)
+    assert_eq(context.stats.damage, glyph.extent())
+    assert_eq(context.stats.uploaded_bytes, (glyph.sw as usize) * (glyph.sh as usize) * 4)
+    println("glyph patch: {} bytes", context.stats.uploaded_bytes)
+    compare_frame(&*device, &new_target, software.image().unwrap())
+    // An unsubmitted frame changed this atlas. Never apply a later patch to stale GPU data.
+    let _ = labels(&mut atlas, "ACX")
+    let skipped = labels(&mut atlas, "ACXY")
+    software.paint(skipped.clone())
+    context.paint(skipped, device, &new_target).unwrap()
+    assert_eq(context.stats.uploaded_bytes, 256 * 256 * 4)
+    compare_frame(&*device, &new_target, software.image().unwrap())
+
+    // Keep the frame width and atlas live while alternating phases across the half-pixel
+    // sampling boundary. A clipped first character also exercises negative origins.
+    for offset in [-0.75, -0.5, 0.0, 0.25, 0.4999, 0.5001, 0.75, 0.0] {
+        let mut shifted = DisplayList.new(64, 40, 0x112233ff)
+        shifted.translate(offset, 0.0)
+        shifted.scale(1.25)
+        let _ = atlas.text(&mut shifted, "Pace", 0.0, 22.0, 16.0, 0xe7f7ffff)
+        software.paint(shifted.clone())
+        context.paint(shifted, device, &new_target).unwrap()
+        compare_frame(&*device, &new_target, software.image().unwrap())
+    }
+
+    let mut scene = Tree<i32>.new(160.0, 112.0)
+    scene.rebuild(
+        column([text<i32>("Ready"), button("Next").on_press(1), checkbox("On", true).on_press(2)])
+            .padding(5.0)
+            .spacing(4.0),
+    )
+    let mut renderer = Renderer.new()
+    let output = device.render_target(160, 112).unwrap()
+    renderer.paint(&scene, 160, 112, 1.0)
+    renderer.draw_gpu(&scene, 160, 112, 1.0, device, &output).unwrap()
+    compare_frame(&*device, &output, renderer.image().unwrap())
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("XDG_CACHE_HOME"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LP_NUM_THREADS"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "GPU render target matches software: atlas switches, damage, alpha, paths, glyphs and controls" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => verify_gpu(&mut device),
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+            skip("No GPU adapter; use CARROT_UI_REQUIRE_GPU=1 to require the parity test")
+        }
+    }
+}

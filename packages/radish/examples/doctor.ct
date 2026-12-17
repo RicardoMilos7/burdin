@@ -1,0 +1,304 @@
+// Local release checks. The default path renders in memory using built-in
+// glyphs. Opening a native window or loading a GPU provider is opt-in.
+use std.process
+use std.time.Instant
+
+use gpu.{AdapterInfo, Backend, Device, GpuError}
+
+use radish.{
+    AccessStatus,
+    App,
+    Element,
+    Presentation,
+    Program,
+    RenderMode,
+    Renderer,
+    Runner,
+    Tree,
+    accessibility_status,
+    text,
+}
+
+priv const USAGE: str = "Usage: doctor [--gpu | --window [auto|software|gpu] | --help]"
+priv const GPU_HELP: str = "Check the GPU driver, the pinned wgpu-native provider and CARROT_WGPU_LIBRARY. Use --window software to isolate SDL."
+priv const WINDOW_HELP: str = "Check SDL 3.2+ (major 3), the loader search path and an active display session. Omit --window for an offscreen check."
+
+priv enum Probe : Copy, Clone, Eq, Debug {
+    Software,
+    Gpu,
+    Window(RenderMode),
+    Help,
+}
+
+priv fn parse(args: &List<String>): Option<Probe> {
+    if args.len() == 1 {
+        return Option.Some(Probe.Software)
+    }
+    if args.len() == 2 {
+        return match args[1].as_str() {
+            "--gpu" => Option.Some(Probe.Gpu),
+            "--window" => Option.Some(Probe.Window(RenderMode.Auto)),
+            "--help" | "-h" => Option.Some(Probe.Help),
+            _ => Option.None,
+        }
+    }
+    if args.len() == 3 && args[1].as_str() == "--window" {
+        return match args[2].as_str() {
+            "auto" => Option.Some(Probe.Window(RenderMode.Auto)),
+            "software" => Option.Some(Probe.Window(RenderMode.Software)),
+            "gpu" => Option.Some(Probe.Window(RenderMode.Gpu)),
+            _ => Option.None,
+        }
+    }
+    Option.None
+}
+
+priv struct Sample {}
+
+Sample : App<i32> {
+    fn view(&self): Element<i32> {
+        text<i32>("Radish desktop check").padding(16.0)
+    }
+}
+
+priv fn describe(info: &AdapterInfo): String {
+    // A non-CPU adapter may be virtual. This field alone cannot attest to
+    // physical hardware or prove that a window reached a display.
+    let kind = if info.software {
+        "software (CPU)"
+    } else if info.backend == Backend.Auto && info.name.is_empty() {
+        "unknown"
+    } else {
+        "non-CPU reported (physical hardware unverified)"
+    }
+    let name = if info.name.is_empty() { "unnamed" } else { info.name.as_str() }
+    format("GPU provider: active\nAdapter: {} | {:?} | {}", kind, info.backend, name)
+}
+
+priv fn access(status: AccessStatus): str {
+    match status {
+        AccessStatus.Active => "active",
+        AccessStatus.Idle => "available, no active client",
+        AccessStatus.Unavailable => "unavailable (optional; check AccessKit C 0.24.0 and CARROT_ACCESSKIT_LIBRARY)",
+    }
+}
+
+// A provider accepting an empty draw is not an offscreen smoke test. The
+// built-in label must leave visible pixels different from its background.
+priv fn has_content(pixels: [u8]): bool {
+    if pixels.len() != 320 * 120 * 4 {
+        return false
+    }
+    let mut i: usize = 4
+    while i < pixels.len() {
+        if pixels[i] != pixels[0] || pixels[i + 1] != pixels[1] || pixels[i + 2] != pixels[2] {
+            return true
+        }
+        i += 4
+    }
+    false
+}
+
+priv fn offscreen_gpu(tree: &Tree<i32>): Result<(AdapterInfo, bool), GpuError> {
+    let mut device = Device.open()?
+    let target = device.render_target(320, 120)?
+    let mut renderer = Renderer.new()
+    renderer.draw_gpu(tree, 320, 120, 1.0, &mut device, &target)?
+    let pixels = device.read_rgba(&target)?
+    Result.Ok((device.info(), has_content(pixels.as_slice())))
+}
+
+priv fn headless(gpu: bool): Result<String, String> {
+    let program = Program<Sample, i32>.new(Sample {}, 320.0, 120.0)
+    let (backend, visible) = if gpu {
+        match offscreen_gpu(&program.tree) {
+            Result.Ok((info, valid)) => (format("GPU readback\n{}", describe(&info)), valid),
+            Result.Err(err) => return Result.Err(format("Offscreen GPU check failed: {}\n{}", err, GPU_HELP)),
+        }
+    } else {
+        let mut renderer = Renderer.new()
+        renderer.paint(&program.tree, 320, 120, 1.0)
+        ("Software\nGPU provider: not probed (use --gpu)".to_string(), has_content(renderer.bytes()))
+    }
+    if !visible {
+        return Result.Err(
+            format("Blank or incomplete offscreen RGBA frame: {}. Check the renderer and glyph atlas.", backend),
+        )
+    }
+    Result.Ok(
+        format(
+            "Offscreen render: {}\nPixels: 320x120, scale: 1 (synthetic)\nSDL3 and AccessKit: not probed\nPresentation: not tested (use --window)",
+            backend,
+        ),
+    )
+}
+
+priv fn path_name(path: Presentation): str {
+    match path {
+        Presentation.Software => "Software (SDL blit)",
+        Presentation.GpuReadback => "GpuReadback (GPU to SDL, no direct swapchain)",
+        Presentation.GpuSurface => "GpuSurface (direct)",
+    }
+}
+
+priv fn window(mode: RenderMode): Result<String, String> {
+    let program = Program<Sample, i32>.new(Sample {}, 320.0, 120.0)
+    let mut runner = match Runner<Sample, i32>.open(program, "Radish desktop check", mode) {
+        Result.Ok(value) => value,
+        Result.Err(err) => return Result.Err(format("Window unavailable: {}\n{}", err, WINDOW_HELP)),
+    }
+    let start = Instant.now()
+    while runner.presentation.is_none() {
+        if start.elapsed().as_millis() >= 10_000 {
+            return Result.Err(
+                format(
+                    "No frame presented after 10 s; surface: {:?}. Uncover the window and retry.",
+                    runner.surface_status(),
+                ),
+            )
+        }
+        match runner.step(100) {
+            Result.Ok(true) => {}
+            Result.Ok(false) => return Result.Err(
+                "Window closed before its first frame. Run again and leave the window visible.".to_string(),
+            ),
+            Result.Err(err) => {
+                let hint = if mode == RenderMode.Gpu { GPU_HELP } else { WINDOW_HELP }
+                return Result.Err(format("First frame failed ({:?}): {}\n{}", mode, err, hint))
+            }
+        }
+    }
+    let metrics = match runner.desktop().metrics() {
+        Result.Ok(value) => value,
+        Result.Err(err) => return Result.Err(format("Window metrics unavailable: {}\n{}", err, WINDOW_HELP)),
+    }
+    let path = runner.presentation.unwrap()
+    let mut report = format(
+        "SDL3: available (opened window)\nRequested: {:?}\nPresentation: {}\nPixels: {}x{}, scale: {}\nAccessKit: {}\nGPU attempts: {}\n",
+        mode,
+        path_name(path),
+        metrics.width,
+        metrics.height,
+        metrics.scale,
+        access(accessibility_status(runner.desktop())),
+        runner.gpu_attempts(),
+    )
+    match runner.adapter_info() {
+        Option.Some(info) => report.push_str(describe(&info).as_str()),
+        Option.None => {
+            if let Option.Some(reason) = runner.fallback_reason {
+                report.push_str(format("GPU unavailable; Auto used software: {}\n{}", reason, GPU_HELP).as_str())
+            } else if mode == RenderMode.Software {
+                report.push_str("GPU provider: not probed (software requested)")
+            } else {
+                report.push_str("GPU adapter information unavailable")
+            }
+        }
+    }
+    Result.Ok(report)
+}
+
+fn main() {
+    let args = env.args()
+    let probe =
+        parse(&args)
+        orelse {
+            eprintln("{}", USAGE)
+            process.exit(2)
+        }
+    let report = match probe {
+        Probe.Software => headless(false),
+        Probe.Gpu => headless(true),
+        Probe.Window(mode) => window(mode),
+        Probe.Help => {
+            println("{}", USAGE)
+            println(
+                "Default: offscreen software. --gpu: strict offscreen GPU. --window: open one native window and report its first presented frame.",
+            )
+            return
+        }
+    }
+    match report {
+        Result.Ok(text) => println("{}", text),
+        Result.Err(reason) => {
+            eprintln("{}", reason)
+            process.exit(1)
+        }
+    }
+}
+
+test "doctor default is software only, native windows and GPU probes are explicit" {
+    let app = "doctor".to_string()
+    let start = List<String>.from([app.clone()])
+    assert_eq(parse(&start), Option.Some(Probe.Software))?
+    let headless = List<String>.from([app.clone(), "--gpu".to_string()])
+    assert_eq(parse(&headless), Option.Some(Probe.Gpu))?
+    let native = List<String>.from([app.clone(), "--window".to_string()])
+    assert_eq(parse(&native), Option.Some(Probe.Window(RenderMode.Auto)))?
+    let strict = List<String>.from([app.clone(), "--window".to_string(), "gpu".to_string()])
+    assert_eq(parse(&strict), Option.Some(Probe.Window(RenderMode.Gpu)))?
+    let invalid = List<String>.from([app.clone(), "--window".to_string(), "typo".to_string()])
+    assert(parse(&invalid).is_none())?
+    let extra = List<String>.from([app, "--gpu".to_string(), "--window".to_string()])
+    assert(parse(&extra).is_none())?
+}
+
+test "doctor does not mistake software adapters or readback for direct hardware presentation" {
+    let cpu = AdapterInfo { name: "Software Vulkan".to_string(), backend: Backend.Vulkan, software: true }
+    assert(describe(&cpu).as_str().contains("software (CPU)"))?
+    let other = AdapterInfo { name: "Virtual".to_string(), backend: Backend.Dx12, software: false }
+    assert(describe(&other).as_str().contains("physical hardware unverified"))?
+    let unknown = AdapterInfo { name: String.new(), backend: Backend.Auto, software: false }
+    assert(describe(&unknown).as_str().contains("unknown"))?
+    assert(path_name(Presentation.GpuReadback).contains("no direct swapchain"))?
+    assert(path_name(Presentation.GpuSurface).contains("direct"))?
+    assert(access(AccessStatus.Idle).contains("available"))?
+    assert(access(AccessStatus.Unavailable).contains("optional"))?
+}
+
+test "doctor default renders without a display or optional providers" {
+    let report = headless(false).unwrap()
+    assert(report.as_str().contains("Offscreen render: Software"))?
+    assert(report.as_str().contains("GPU provider: not probed"))?
+    assert(report.as_str().contains("SDL3 and AccessKit: not probed"))?
+    assert(report.as_str().contains("Presentation: not tested"))?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "doctor separates forced software, optional fallback and failed strict GPU on an SDL dummy host" {
+    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
+    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let _ = env.set("CARROT_WGPU_LIBRARY", "missing-radish-doctor-provider")
+    let software = window(RenderMode.Software).unwrap()
+    assert(software.as_str().contains("Presentation: Software"))?
+    assert(software.as_str().contains("GPU attempts: 0"))?
+    let auto = window(RenderMode.Auto).unwrap()
+    assert(auto.as_str().contains("Auto used software"))?
+    assert(auto.as_str().contains("CARROT_WGPU_LIBRARY"))?
+    assert(window(RenderMode.Gpu).is_err())?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_GPU_DESKTOP"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_CACHE_HOME"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "doctor checks real offscreen readback separately from GPU presentation on an SDL dummy host" {
+    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
+    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let capability = headless(true).unwrap()
+    assert(capability.as_str().contains("Presentation: not tested"))?
+    let native = window(RenderMode.Gpu).unwrap()
+    assert(native.as_str().contains("Presentation: GpuReadback"))?
+    assert(native.as_str().contains("GPU attempts: 1"))?
+    assert(native.as_str().contains("Adapter: "))?
+}

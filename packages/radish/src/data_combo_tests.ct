@@ -1,0 +1,131 @@
+priv use app.{App, Program}
+priv use data_combo.{Choice, ComboBox, ComboEvent}
+priv use events.{Input, Key, Modifiers}
+priv use tree.Element
+
+priv fn cities(): ComboBox {
+    let mut city = ComboBox.new("City", 90.0, 30.0)
+    assert(city.push(Choice.new("l", "León")))
+    assert(city.push(Choice.new("m", "Madrid", false)))
+    assert(city.push(Choice.new("s", "Straße")))
+    assert(city.push(Choice.new("b", "Barcelona")))
+    city
+}
+
+test "data combo folds Unicode and normalizes canonically equivalent labels without losing the selection" {
+    let mut city = cities()
+    assert(!city.push(Choice.new("l", "Duplicate")))?
+    assert(!city.select("missing"))?
+    assert(!city.select("m"))?
+    assert(city.select("l"))?
+    assert(city.update(ComboEvent.Filter("STRASSE".to_string())))?
+    assert_eq(city.match_count(), 1)?
+    assert_eq(city.highlighted().unwrap().key.as_str(), "s")?
+    assert_eq(city.selected().unwrap().key.as_str(), "l")?
+    assert(city.update(ComboEvent.Navigate(Key.Escape)))?
+    assert(!city.is_open())?
+    assert_eq(city.selected().unwrap().key.as_str(), "l")?
+    assert(city.update(ComboEvent.Filter("leo\u{301}n".to_string())))?
+    assert_eq(city.match_count(), 1)?
+    assert_eq(city.highlighted().unwrap().key.as_str(), "l")?
+    assert(city.update(ComboEvent.Filter("Madrid".to_string())))?
+    assert_eq(city.match_count(), 1)?
+    assert(city.highlighted().is_none())?
+    assert(!city.update(ComboEvent.Navigate(Key.Enter)))?
+    assert(city.update(ComboEvent.Filter("Nowhere".to_string())))?
+    assert_eq(city.match_count(), 0)?
+    assert(!city.update(ComboEvent.Navigate(Key.Down)))?
+}
+
+test "data select skips disabled choices on arrow, Home and End and only commits on Enter" {
+    let mut city = cities()
+    city.searchable = false
+    assert(!city.update(ComboEvent.Filter("a".to_string())))?
+    assert(city.update(ComboEvent.Toggle))?
+    assert(city.update(ComboEvent.Navigate(Key.Down)))?
+    assert_eq(city.highlighted().unwrap().key.as_str(), "s")?
+    assert(city.selected().is_none())?
+    assert(city.update(ComboEvent.Navigate(Key.Home)))?
+    assert_eq(city.highlighted().unwrap().key.as_str(), "l")?
+    assert(city.update(ComboEvent.Navigate(Key.End)))?
+    assert(city.update(ComboEvent.Navigate(Key.Enter)))?
+    assert_eq(city.selected().unwrap().key.as_str(), "b")?
+    assert(!city.is_open())?
+    assert(city.update(ComboEvent.Clear))?
+    assert(city.selected().is_none())?
+}
+
+priv struct CityPicker {
+    city: ComboBox,
+}
+
+CityPicker : App<ComboEvent> {
+    fn view(&self): Element<ComboEvent> {
+        self.city.view(180.0, |event: ComboEvent| event)
+    }
+
+    fn update(&mut self, message: ComboEvent) {
+        let _ = self.city.update(message)
+    }
+}
+
+test "data combo maps pointer, editor text, filtered keyboard selection and reopening without stale filters" {
+    let mut app = Program<CityPicker, ComboEvent>.new(CityPicker { city: cities() }, 180.0, 120.0)
+    app.frame()
+    app.dispatch(Input.Down(40.0, 12.0))
+    app.dispatch(Input.Up(40.0, 12.0))
+    assert(app.model.city.is_open())?
+    app.frame()
+    app.dispatch(Input.Text("Bar".to_string()))
+    app.frame()
+    assert_eq(app.model.city.query(), "Bar")?
+    assert_eq(app.model.city.match_count(), 1)?
+    app.dispatch(Input.KeyDown(Key.Enter, Modifiers.none()))
+    app.frame()
+    assert(!app.model.city.is_open())?
+    assert_eq(app.model.city.selected().unwrap().key.as_str(), "b")?
+    assert(app.tree.focus_id != 0)?
+    app.dispatch(Input.KeyDown(Key.Down, Modifiers.none()))
+    app.frame()
+    assert(app.model.city.is_open())?
+    assert_eq(app.model.city.match_count(), 4)?
+    assert_eq(app.model.city.query(), "")?
+    assert_eq(app.model.city.highlighted().unwrap().key.as_str(), "b")?
+}
+
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+
+test "data select distinguishes disabled, committed and highlighted options in the accessibility tree" {
+    let mut city = cities()
+    city.searchable = false
+    assert(city.select("l"))?
+    let mut app = Program<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+    assert(app.frame())?
+    let closed = accessibility(&app.tree)
+    let trigger = closed.nodes[1].id
+    assert_eq(closed.nodes[1].role, Role.ComboBox)?
+    assert_eq(closed.nodes[1].expanded, Option.Some(false))?
+    let open = access_action(&mut app.tree, trigger, AccessAction.Expand).unwrap()
+    app.send(open)
+    app.send(ComboEvent.Navigate(Key.Down))
+    assert(app.frame())?
+    let snapshot = accessibility(&app.tree)
+    assert_eq(snapshot.get(trigger).unwrap().expanded, Option.Some(true))?
+    let l = app.tree.find_key("l").unwrap()
+    let m = app.tree.find_key("m").unwrap()
+    let s = app.tree.find_key("s").unwrap()
+    let first = snapshot.get(app.tree.nodes[l].id).unwrap()
+    assert_eq(first.role, Role.ComboOption)?
+    assert_eq(first.name.as_str(), "León")?
+    assert_eq(first.selected, Option.Some(true))?
+    let disabled = snapshot.get(app.tree.nodes[m].id).unwrap()
+    assert(!disabled.enabled && !disabled.can_activate)?
+    assert(access_action(&mut app.tree, disabled.id, AccessAction.Activate).is_none())?
+    let candidate = snapshot.get(app.tree.nodes[s].id).unwrap()
+    assert_eq(candidate.selected, Option.Some(false))?
+    assert_eq(app.model.city.highlighted().unwrap().key.as_str(), "s")?
+    let select = access_action(&mut app.tree, candidate.id, AccessAction.Activate).unwrap()
+    app.send(select)
+    assert(app.frame())?
+    assert_eq(app.model.city.selected().unwrap().key.as_str(), "s")?
+}

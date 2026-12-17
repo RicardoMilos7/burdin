@@ -1,0 +1,293 @@
+// A native note editor. Closing asks whether to save a new text file in the
+// current directory. Pass a PNG path after -- to preview without saving a note.
+use std.env
+use std.io.{IoError, IoErrorKind, read_to_string}
+use std.path.Path
+use std.rw.Write
+
+use images
+use tempfile.{TempDir, TempFile}
+
+use radish.{
+    Align,
+    App,
+    CloseEvent,
+    CloseGuard,
+    ClosePhase,
+    ClosePrompt,
+    CloseTicket,
+    Driver,
+    Effect,
+    Element,
+    Justify,
+    Key,
+    Modifiers,
+    Program,
+    Runner,
+    Style,
+    Theme,
+    column,
+    row,
+    text,
+    text_area,
+    text_input,
+}
+
+enum Msg : Clone {
+    Name(String),
+    Edit(String),
+    Close(CloseEvent),
+    WriteFailed(CloseTicket, String),
+}
+
+struct Note {
+    name: String,
+    body: String,
+    directory: String,
+    close: CloseGuard,
+    prompt: ClosePrompt,
+}
+
+fn valid_name(value: str): bool {
+    if value.len() > 32 {
+        return false
+    }
+    for c in value.chars() {
+        if !c.is_ascii_alphanumeric() && c != '-' && c != '_' {
+            return false
+        }
+    }
+    true
+}
+
+// Stage the whole snapshot beside its destination. If another editor wins
+// the race, keep the old file and let our user choose a different name.
+fn save(directory: str, name: str, body: str): Result<(), IoError> {
+    if name.is_empty() || !valid_name(name) {
+        return Result.Err(IoError.InvalidInput)
+    }
+    let target = Path.new(directory).join(format("{name}.txt").as_str())
+    let mut file = TempFile.new_in(directory)?
+    file.write_all(body.as_bytes())?
+    file.sync_all()?
+    file.persist_noclobber(target.as_str())
+}
+
+fn write_snapshot(ticket: CloseTicket, directory: str, name: str, body: str): Msg {
+    match save(directory, name, body) {
+        Result.Ok(_) => Msg.Close(CloseEvent.Saved(ticket)),
+        Result.Err(problem) => {
+            let reason = match problem.kind() {
+                IoErrorKind.AlreadyExists => "That file exists.\nCancel and pick another name.",
+                IoErrorKind.InvalidInput => "Enter a file name first.",
+                _ => "Could not save.\nCheck folder permissions.",
+            }
+            Msg.WriteFailed(ticket, reason.to_string())
+        }
+    }
+}
+
+fn palette(): Theme {
+    let mut theme = Theme.light()
+    theme.accent = 0xb42046ff
+    theme.focus = 0x721234ff
+    theme.hover = 0x9f1d42ff
+    theme.active = 0x751633ff
+    theme.border = 0xdec8cfff
+    theme.radius = 10.0
+    theme
+}
+
+fn label(value: str, size: f64, ink: u32): Element<Msg> {
+    let mut style = Style.new().foreground(ink)
+    style.font_size = size
+    text<Msg>(value).styled(style)
+}
+
+Note {
+    fn new(directory: str): Note {
+        let mut prompt = ClosePrompt.new()
+        prompt.question = "Save this note before closing?".to_string()
+        prompt.backdrop = 0x260b183c
+        let mut quiet = Style.new().background(0xf5edf0ff).foreground(0x593341ff).rounded(8.0)
+        quiet.hover = Option.Some(0xeadde2ff)
+        quiet.active = Option.Some(0xe3cdd5ff)
+        prompt.cancel_style = quiet
+        prompt.discard_style = quiet.foreground(0xa11c42ff)
+        prompt.save_style = Style.new().rounded(8.0)
+        Note {
+            name: "harvest-log".to_string(),
+            body: String.new(),
+            directory: directory.to_string(),
+            close: CloseGuard.new(),
+            prompt,
+        }
+    }
+}
+
+Note : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let status = if self.close.dirty() { "Unsaved" } else { "Ready" }
+        let mut badge_style = Style.new().background(0xffe5edff).foreground(0x991f42ff).rounded(8.0)
+        badge_style.font_size = 14.0
+        let badge = text<Msg>(status).padding(8.0).styled(badge_style).live_region()
+        let header = row([label("FIELD NOTES", 16.0, 0xb42046ff), badge])
+            .align_children(Align.Center)
+            .justify(Justify.SpaceBetween)
+        let name = text_input<Msg>(self.name.as_str(), "File name")
+            .named("File name")
+            .key("name")
+            .validate(valid_name)
+            .on_input(Msg.Name)
+            .height(40.0)
+            .grow()
+        let filename = row([name, label(".txt", 16.0, 0x775967ff)]).spacing(10.0).align_children(Align.Center)
+        let note = text_area<Msg>(self.body.as_str(), "What changed in your garden today?")
+            .named("Field note")
+            .key("editor")
+            .on_input(Msg.Edit)
+            .autofocus()
+            .padding(10.0)
+            .grow()
+        let content = column([
+            header,
+            label("Garden journal", 32.0, 0x35232cff),
+            filename,
+            note,
+            label("Close the window to save a new file. Existing files are never replaced.", 15.0, 0x775967ff),
+        ]).align_children(Align.Stretch).padding(32.0).spacing(16.0).background(0xfaf3f5ff)
+        self.prompt.view<Msg>(&self.close, content, "Unsaved changes", 900.0, Msg.Close)
+    }
+
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Name(name) => {
+                self.name = name
+                self.close.set_dirty()
+            }
+            Msg.Edit(next) => {
+                self.body = next
+                self.close.set_dirty()
+            }
+            Msg.Close(event) => {
+                if let Option.Some(ticket) = self.close.update(event) {
+                    // Capture one immutable snapshot. No UI state or native handle
+                    // crosses the worker boundary, just strings and a ticket.
+                    let directory = self.directory.clone()
+                    let name = self.name.clone()
+                    let body = self.body.clone()
+                    return Effect<Msg>.perform(
+                        || write_snapshot(ticket, directory.as_str(), name.as_str(), body.as_str()),
+                    )
+                }
+            }
+            Msg.WriteFailed(ticket, reason) => {
+                if self.close.phase() == ClosePhase.Saving && self.close.ticket() == Option.Some(ticket) {
+                    self.prompt.failed = reason
+                    let _ = self.close.update(CloseEvent.Failed(ticket))
+                }
+            }
+        }
+        Effect<Msg>.none()
+    }
+}
+
+fn preview(): Driver<Note, Msg> {
+    let mut d = Driver<Note, Msg>.new(Note.new("."), 900.0, 532.0)
+    d.renderer.theme = palette()
+    d.program.tree.use_system_fonts(true)
+    let _ = d.type_text(
+        "Bed 04  /  Early radishes\n\nReady: 14 bunches\nPick after watering.\nSow again on Friday.",
+    )
+    d.program.send(Msg.Close(CloseEvent.request(1, 1)))
+    let _ = d.program.frame()
+    d
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 2 {
+        let mut d = preview()
+        images.save(&d.screenshot().unwrap(), args[1].as_str())?
+        return Result.Ok(())
+    }
+    let program = Program<Note, Msg>.new(Note.new("."), 900.0, 532.0)
+    let mut runner = Runner<Note, Msg>.open(program, "Radish · Field notes")?
+    runner.set_theme(palette())
+    runner.on_close(|model| model.close, Msg.Close)
+    runner.run()
+}
+
+test "Escape from the close preview returns to the same unsaved field note" {
+    let mut d = preview()
+    let original = d.program.model.body.clone()
+    assert(original.as_str().contains("radishes"))?
+    assert_eq(d.program.model.close.phase(), ClosePhase.Prompt)?
+    assert(!d.focus("editor"))?
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert_eq(d.program.model.close.phase(), ClosePhase.Idle)?
+    assert_eq(d.program.model.body, original)?
+    assert_eq(d.program.tree.focus_id, d.find_key("editor").unwrap())?
+}
+
+test "a full UTF-8 snapshot is committed once without clobbering an existing note" {
+    let dir = TempDir.new().unwrap()
+    let path = dir.join("sample.txt")
+    save(dir.path(), "sample", "Café — mañana").unwrap()
+    assert(save(dir.path(), "sample", "other writer").is_err())?
+    assert_eq(read_to_string(path.as_str()).unwrap().as_str(), "Café — mañana")?
+    assert(save(dir.path(), "../escape", "outside").is_err())?
+    assert(save(dir.path(), "", "missing").is_err())?
+}
+
+priv use std.task
+priv use std.time.Instant
+
+priv fn drain_writes(d: &mut Driver<Note, Msg>) {
+    let start = Instant.now()
+    while !d.program.subscriptions.is_empty() && start.elapsed().as_millis() < 5000 {
+        task.yield()
+        d.advance(0)
+    }
+}
+
+test "a real save effect preserves a conflicting file and retries under a fresh name" {
+    let dir = TempDir.new().unwrap()
+    save(dir.path(), "harvest-log", "other writer").unwrap()
+    let mut d = Driver<Note, Msg>.new(Note.new(dir.path()), 900.0, 532.0)
+    assert(d.type_text("Pick the radishes"))?
+    d.program.send(Msg.Close(CloseEvent.request(1, 1)))
+    let _ = d.program.frame()
+    assert(d.click("close-save"))?
+    drain_writes(&mut d)
+    assert(d.program.subscriptions.is_empty())?
+    assert_eq(d.program.model.close.phase(), ClosePhase.Failed)?
+    assert(d.program.model.close.dirty())?
+    assert(d.program.model.prompt.failed.as_str().contains("exists"))?
+    assert_eq(read_to_string(dir.join("harvest-log.txt").as_str()).unwrap().as_str(), "other writer")?
+    assert(d.click("close-cancel"))?
+    d.program.send(Msg.Name("next-note".to_string()))
+    d.program.send(Msg.Close(CloseEvent.request(1, 2)))
+    let _ = d.program.frame()
+    assert(d.click("close-save"))?
+    drain_writes(&mut d)
+    assert(d.program.subscriptions.is_empty())?
+    assert_eq(d.program.model.close.phase(), ClosePhase.Accepted)?
+    assert_eq(read_to_string(dir.join("next-note.txt").as_str()).unwrap().as_str(), "Pick the radishes")?
+}
+
+test "a later edit stays dirty when the worker saves its original snapshot" {
+    let dir = TempDir.new().unwrap()
+    let mut d = Driver<Note, Msg>.new(Note.new(dir.path()), 900.0, 532.0)
+    d.program.send(Msg.Edit("first draft".to_string()))
+    d.program.send(Msg.Close(CloseEvent.request(1, 1)))
+    let ticket = d.program.model.close.ticket().unwrap()
+    d.program.send(Msg.Close(CloseEvent.Save(ticket)))
+    d.program.send(Msg.Edit("second draft".to_string()))
+    drain_writes(&mut d)
+    assert(d.program.subscriptions.is_empty())?
+    assert_eq(d.program.model.close.phase(), ClosePhase.Prompt)?
+    assert(d.program.model.close.dirty())?
+    assert_eq(d.program.model.body.as_str(), "second draft")?
+    assert_eq(read_to_string(dir.join("harvest-log.txt").as_str()).unwrap().as_str(), "first draft")?
+}

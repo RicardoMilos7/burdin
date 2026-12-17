@@ -1,0 +1,127 @@
+//! Run a normal desktop app. The runtime starts tasks and delivers messages;
+//! the model never borrows a runner, spawns a task or pumps the event loop.
+
+use radish
+use radish.{Align, App, Effect, Element, Style, button, column, row, text, text_input}
+
+enum Msg : Clone {
+    Edit(String),
+    Clear,
+    Search,
+    Results(String),
+}
+
+struct Catalog {
+    query: String,
+    status: String,
+}
+
+Catalog {
+    fn new(): Catalog {
+        Catalog { query: String.new(), status: String.new() }
+    }
+
+    fn edit(&mut self, value: String): Effect<Msg> {
+        self.query = value
+        if self.query.as_str().trim().is_empty() {
+            self.status = String.from("Try carrot, celery or radish.")
+            return Effect<Msg>.batch([Effect<Msg>.cancel_task("search"), Effect<Msg>.cancel_timer("search")])
+        }
+        self.status = String.from("Waiting for you to finish typing…")
+        // Invalidate in-flight work now, not 180 ms later.
+        Effect<Msg>.batch([
+            Effect<Msg>.cancel_task("search"),
+            Effect<Msg>.debounce("search", 180, Msg.Search),
+        ])
+    }
+}
+
+fn lookup(query: str): Msg {
+    let needle = query.trim().to_ascii_lowercase()
+    let mut matches = String.new()
+    for name in ["carrot", "celery", "chard", "fennel", "leek", "parsnip", "radish", "turnip"] {
+        if name.contains(needle.as_str()) {
+            if !matches.is_empty() {
+                matches.push_str(" · ")
+            }
+            matches.push_str(name)
+        }
+    }
+    if matches.is_empty() {
+        return Msg.Results(String.from("No matches"))
+    }
+    Msg.Results(matches)
+}
+
+Catalog : App<Msg> {
+    fn init_effect(&mut self): Effect<Msg> {
+        self.edit(String.new())
+    }
+
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Edit(value) => self.edit(value),
+            Msg.Clear => self.edit(String.new()),
+            Msg.Search => {
+                self.status = String.from("Searching…")
+                let query = self.query.clone()
+                Effect<Msg>.latest("search", || lookup(query.as_str()))
+            }
+            Msg.Results(value) => {
+                self.status = value
+                Effect<Msg>.none()
+            }
+        }
+    }
+
+    fn view(&self): Element<Msg> {
+        let mut heading = Style.new()
+        heading.font_size = 27.0
+        column([
+            text<Msg>("Market search").styled(heading).height(36.0),
+            row([
+                text_input<Msg>(self.query.as_str(), "Find a vegetable")
+                    .named("Search the market")
+                    .key("query")
+                    .on_input(Msg.Edit)
+                    .grow(),
+                button("Clear").on_press(Msg.Clear).key("clear").disabled(self.query.is_empty()),
+            ]).spacing(10.0).align_children(Align.Center),
+            text<Msg>(self.status.as_str()).key("results").live_region(),
+        ]).padding(24.0).spacing(16.0).align_children(Align.Stretch)
+    }
+}
+
+fn main(): Result<()> {
+    radish.run<Catalog, Msg>(Catalog.new(), "Radish · Market search", 600, 210)
+}
+
+priv use std.task
+priv use std.time.Instant
+
+priv use radish.Driver
+
+test "desktop app debounces real typing and receives the worker reply" {
+    let mut d = Driver<Catalog, Msg>.new(Catalog.new(), 600.0, 210.0)
+    assert(d.focus("query"))?
+    assert(d.type_text("C"))?
+    d.advance(120)
+    assert(d.type_text("a"))?
+    d.advance(179)
+    assert_eq(d.program.next_delay_ms(500), 1)?
+    assert(d.program.subscriptions.is_empty())?
+    d.advance(1)
+    let start = Instant.now()
+    while !d.program.subscriptions.is_empty() && start.elapsed().as_millis() < 5000 {
+        task.yield()
+        d.advance(0)
+    }
+    assert(d.find_text("carrot").is_some())?
+    assert_eq(d.program.next_delay_ms(500), 500)?
+    assert(d.type_text("x"))?
+    assert(d.click("clear"))?
+    d.advance(500)
+    assert(d.find_text("Try carrot, celery or radish.").is_some())?
+    assert(d.program.timers.is_empty())?
+    assert(d.program.subscriptions.is_empty())?
+}

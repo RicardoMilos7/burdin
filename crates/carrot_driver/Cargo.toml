@@ -29,5 +29,8 @@ carrot_inspect.workspace = true
 carrot_refactor.workspace = true
 clap.workspace = true
 
+[build-dependencies]
+cc.workspace = true
+
 [dev-dependencies]
 carrot_query.workspace = true

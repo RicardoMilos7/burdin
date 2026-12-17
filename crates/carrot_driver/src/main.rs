@@ -32,6 +32,7 @@ mod linker;
 mod lint;
 mod migrate;
 mod msvc;
+mod native;
 mod new;
 mod pack;
 mod pkg_query;
@@ -2011,10 +2012,11 @@ pub(crate) fn open_front_end(
             Ok(outcome) => {
                 script_inputs = outcome.inputs;
                 rust_libs = outcome.link_libs;
-                if platform::is_cross() && !rust_libs.is_empty() {
+                if platform::is_cross() && loaded.packages.iter().any(rust_build::has_crates) {
                     // The shim is built by `cargo` for the host (`spec/cross-compilation.md`, XC12).
                     eprintln!(
-                        "error: `--target` does not work with Rust interop: a `[rust.crates]` shim is built for the                          host, not for `{}`",
+                        "error: `--target` does not work with Rust interop: a `[rust.crates]` shim is built for the \
+                         host, not for `{}`",
                         carrot_tir::target::current().triple()
                     );
                     return Err(ExitCode::from(1));
@@ -2417,7 +2419,6 @@ fn write_executable(
     warnings: &str,
     libraries: &library_code::Libraries<'_>,
 ) -> Result<(), ExitCode> {
-    let package_flags = package_flags(loaded, &options.profile);
     let Some(plan) =
         artifact::Plan::for_build(loaded, files, sources, &program.build_inputs, rust_libs, warnings, options)
     else {
@@ -2428,7 +2429,7 @@ fn write_executable(
             output,
             options,
             rust_libs,
-            &package_flags,
+            loaded,
             None,
             Product::Program,
             Some(libraries),
@@ -2455,7 +2456,7 @@ fn write_executable(
             output,
             options,
             rust_libs,
-            &package_flags,
+            loaded,
             None,
             Product::Program,
             Some(libraries),
@@ -2470,7 +2471,7 @@ fn write_executable(
         &staged,
         options,
         rust_libs,
-        &package_flags,
+        loaded,
         Some(objects),
         Product::Program,
         Some(libraries),
@@ -2528,7 +2529,6 @@ fn write_library(
         eprintln!("error: `{flag}` does not apply to a library (spec/library.md, LB9)");
         return Err(ExitCode::from(2));
     }
-    let package_flags = package_flags(loaded, &options.profile);
     emit_program_cached(
         program,
         sources,
@@ -2536,7 +2536,7 @@ fn write_library(
         output,
         options,
         rust_libs,
-        &package_flags,
+        loaded,
         None,
         Product::Library(kind),
         None,
@@ -2665,10 +2665,10 @@ pub(crate) fn emit_program(
     output: &Path,
     options: &CompileOptions,
     rust_libs: &[String],
-    package_flags: &[carrot_codegen::PackageFlags],
+    loaded: &package::Workspace,
 ) -> Result<(), ExitCode> {
     let product = Product::Program;
-    emit_program_cached(program, sources, stem, output, options, rust_libs, package_flags, None, product, None, None)
+    emit_program_cached(program, sources, stem, output, options, rust_libs, loaded, None, product, None, None)
 }
 
 /// [`emit_program`] with the object cache of a cacheable build (`spec/target.md`, TG11), and for the product to link:
@@ -2681,7 +2681,7 @@ fn emit_program_cached(
     output: &Path,
     options: &CompileOptions,
     rust_libs: &[String],
-    package_flags: &[carrot_codegen::PackageFlags],
+    loaded: &package::Workspace,
     object_cache: Option<carrot_codegen::ObjectCache>,
     product: Product,
     libraries: Option<&library_code::Libraries<'_>>,
@@ -2707,7 +2707,7 @@ fn emit_program_cached(
         opt_level: options.profile.opt_level,
         debug_assertions: options.profile.debug_assertions,
         overflow_checks: options.profile.overflow_checks,
-        package_flags: package_flags.to_vec(),
+        package_flags: package_flags(loaded, &options.profile),
         emit_ir: options.emit_ir.map(Path::to_path_buf).or_else(|| artifact(emit::EmitKind::LlvmIr)),
         pgo_ir,
         debug: options.debug || options.profile.debug,
@@ -2802,7 +2802,7 @@ fn emit_program_cached(
     }
     let link_start = if timings::is_active() { timings::session_elapsed() } else { std::time::Duration::ZERO };
     let linking = std::time::Instant::now();
-    let objects = match options.pgo_use {
+    let mut objects = match options.pgo_use {
         Some(profile) => {
             let ir = dir.path.join("program.pgo.ll");
             pgo_object(&dir.path, &ir, profile, options.profile.opt_level).map_err(fail)?;
@@ -2810,6 +2810,7 @@ fn emit_program_cached(
         }
         None => objects.into_iter().chain(archives.into_iter().flat_map(|a| a.paths)).collect(),
     };
+    native::append_objects(&mut objects, loaded, &dir.path).map_err(fail)?;
     let program_options = LinkOptions::program(options);
     let link_opts = LinkOptions {
         // A library's exports are its C symbols already; only a program re-exports its symbols for backtraces.
@@ -3395,7 +3396,8 @@ fn cross_compiler() -> Result<String, String> {
         .ok_or_else(|| {
             format!(
                 "cannot link for `{triple}`: no cross linker was found; set {specific} (or CARROT_CC) to a clang \
-                 driver, and {} to the target's system root; `--emit obj` stops before the link",
+                 driver, and {} to the target's system root; `--emit obj` writes an object file but does not skip \
+                 linking",
                 platform::variable("CARROT_SYSROOT")
             )
         })
@@ -3408,10 +3410,9 @@ fn cross_sysroot() -> Option<String> {
         .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
 }
 
-/// The arguments that make a clang driver link for the target and the linker it uses: `--target`, the system root,
-/// and `-fuse-ld=` (lld unless `CARROT_LD` names another; the host's own linker cannot link another architecture).
-/// An MSVC-style driver (`clang-cl`) takes the Windows SDK root as `/winsysroot` and picks its linker itself.
-fn cross_prefix(cc: &str, sysroot: Option<&str>, carrot_ld: Option<&str>) -> Vec<OsString> {
+/// The target and system root for both compilation and linking. An MSVC-style driver (`clang-cl`) takes the
+/// Windows SDK root as `/winsysroot`.
+fn cross_target_args(cc: &str, sysroot: Option<&str>) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![format!("--target={}", carrot_tir::target::current().triple()).into()];
     if is_msvc_style(cc) {
         if let Some(root) = sysroot {
@@ -3422,6 +3423,16 @@ fn cross_prefix(cc: &str, sysroot: Option<&str>, carrot_ld: Option<&str>) -> Vec
     }
     if let Some(root) = sysroot {
         args.push(format!("--sysroot={root}").into());
+    }
+    args
+}
+
+/// A cross link adds `-fuse-ld=` (lld unless `CARROT_LD` names another; the host's own linker cannot link another
+/// architecture). An MSVC-style driver picks its linker itself.
+fn cross_prefix(cc: &str, sysroot: Option<&str>, carrot_ld: Option<&str>) -> Vec<OsString> {
+    let mut args = cross_target_args(cc, sysroot);
+    if is_msvc_style(cc) {
+        return args;
     }
     let linker = carrot_ld.map(str::trim).filter(|v| !v.is_empty() && !matches!(*v, "platform" | "default"));
     args.push(format!("-fuse-ld={}", linker.unwrap_or("lld")).into());

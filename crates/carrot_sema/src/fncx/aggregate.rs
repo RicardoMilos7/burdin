@@ -9,7 +9,7 @@ use carrot_tir::place::{is_place_expr, place_root};
 use carrot_tir::{self as tir, IntTy, Ty};
 
 impl FnCx<'_> {
-    /// `base.name`: a field of a struct, a unit variant (`Color.Red`), or a constant of a module.
+    /// `base.name`: a field, variant, method value, or constant of a module.
     pub(super) fn field(&mut self, base: &ast::Expr, name: &ast::Ident, expect: Option<&Ty>, span: Span) -> tir::Expr {
         if let Some(literal) = self.reflect_member_of_loop_variable(base, name, span) {
             return literal;
@@ -21,7 +21,7 @@ impl FnCx<'_> {
         if let Some(path) = self.type_path(base) {
             let ty = match path {
                 PathTy::Ty(ty) => ty,
-                PathTy::Template(g) => match self.template_instance(g, Vec::new(), expect, span) {
+                PathTy::Template(g) => match self.member_instance(g, name, expect, span) {
                     Some(ty) => ty,
                     None => return error_expr(span),
                 },
@@ -32,7 +32,7 @@ impl FnCx<'_> {
             if self.is_assoc_const(&ty, &name.name) {
                 return self.assoc_const_read(&ty, name, span, expect);
             }
-            return self.unit_variant(ty, name, span);
+            return self.type_member_value(ty, name, expect, span);
         }
         if let Some(ty) = self.qualified_type(base) {
             if let Some(member) = self.reflect_member(&ty, name, span) {
@@ -41,7 +41,7 @@ impl FnCx<'_> {
             if self.is_assoc_const(&ty, &name.name) {
                 return self.assoc_const_read(&ty, name, span, expect);
             }
-            return self.unit_variant(ty, name, span);
+            return self.type_member_value(ty, name, expect, span);
         }
         if let Some((target, item)) = self.module_member(base, name) {
             self.check_value_visibility(target, &item.name, item.span);
@@ -132,8 +132,14 @@ impl FnCx<'_> {
         mk(tir::ExprKind::Field(Box::new(base), index), ty, span)
     }
 
-    /// `Color.Red`: a unit variant of an enum type.
-    pub(super) fn unit_variant(&mut self, ty: Ty, name: &ast::Ident, span: Span) -> tir::Expr {
+    /// `Color.Red` is a unit variant; `Msg.Edit` in a callback position is a tuple constructor (CL11).
+    pub(super) fn type_member_value(
+        &mut self,
+        ty: Ty,
+        name: &ast::Ident,
+        expect: Option<&Ty>,
+        span: Span,
+    ) -> tir::Expr {
         // `u32.MAX`: an integer type's constants are `std` constants named `<type>_<name>`.
         if let Ty::Int(i) = &ty
             && let Some(Global::Const(c)) = self.globals.std_value(&format!("{}_{}", i.name(), name.name))
@@ -149,7 +155,12 @@ impl FnCx<'_> {
         if let Ty::Enum(a) = &ty
             && let Some(index) = self.globals.enums[a.id].variants.iter().position(|v| v.name == name.name)
         {
-            if self.globals.enums[a.id].variants[index].shape != tir::VariantShape::Unit {
+            let variant = &self.globals.enums[a.id].variants[index];
+            if variant.shape == tir::VariantShape::Tuple && matches!(expect, Some(Ty::Fn { .. })) {
+                let params = variant.fields.iter().map(|field| field.ty.clone()).collect();
+                return self.variant_constructor_value(ty, index, params, span);
+            }
+            if variant.shape != tir::VariantShape::Unit {
                 self.diags.error(
                     Code::TYPE_MISMATCH,
                     span,
@@ -808,6 +819,27 @@ impl FnCx<'_> {
         }
     }
 
+    /// A generic function whose type parameters occur only in its result cannot determine an array's
+    /// element type by itself. Resolve the name without checking the call or evaluating any argument.
+    fn context_only_call(&self, e: &ast::Expr) -> bool {
+        use ast::ExprKind as K;
+        let K::Call(callee, _) = &e.kind else { return false };
+        let value = match &callee.kind {
+            K::Name { name, args }
+                if args.is_empty() && self.lookup(&name.name).is_none() && !self.captures_name(&name.name) =>
+            {
+                self.globals.value(self.module, &name.name)
+            }
+            K::Field(base, name) => self
+                .module_member(base, name)
+                .and_then(|(module, item)| self.globals.exported_value(module, &item.name)),
+            _ => None,
+        };
+        let Some(Global::Generic(g)) = value else { return false };
+        let sig = &self.globals.sigs[self.globals.generic_fns[g].identity.0];
+        self.globals.ty_has_param(&sig.ret) && !sig.params.iter().any(|p| self.globals.ty_has_param(&p.ty))
+    }
+
     pub(super) fn array(&mut self, elems: &[ast::Expr], expect: Option<&Ty>, span: Span) -> tir::Expr {
         // The expected element type of a generic call's parameter (`[T; N]`) can be a parameter of the callee that
         // is not bound yet; it says nothing about the elements, which then decide `T` themselves.
@@ -815,8 +847,27 @@ impl FnCx<'_> {
             Some(Ty::Array(t, _)) if !self.is_foreign_param(t) => Some((**t).clone()),
             _ => None,
         };
-        let mut checked = Vec::new();
-        for e in elems {
+        // With no expected type, skip a leading run of context-only calls for inference, not evaluation.
+        // Check the first other sibling once, then put its checked expression back at its source position.
+        let seed = if elem_ty.is_none() && elems.len() > 1 {
+            elems.iter().position(|e| !self.context_only_call(e)).unwrap_or(0)
+        } else {
+            0
+        };
+        let mut inferred = (seed != 0).then(|| self.expr(&elems[seed], None));
+        if let Some(value) = &inferred
+            && !matches!(value.ty, Ty::Error | Ty::Never)
+        {
+            elem_ty = Some(value.ty.clone());
+        }
+        let mut checked = Vec::with_capacity(elems.len());
+        for (i, e) in elems.iter().enumerate() {
+            if i == seed
+                && let Some(value) = inferred.take()
+            {
+                checked.push(value);
+                continue;
+            }
             let c = self.expr(e, elem_ty.as_ref());
             let c = match &elem_ty {
                 Some(t) => {

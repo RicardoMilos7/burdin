@@ -1,0 +1,28 @@
+// Run server and desktop in separate processes, or run the real local stack headlessly.
+
+use backend.{Board, bind, prepare}
+use frontend.open
+
+priv const LOCAL_ADDRESS: str = "127.0.0.1:8127"
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 3 && args[1].as_str() == "--server" {
+        let database = args[2].as_str()
+        prepare(database)?
+        let server = bind(LOCAL_ADDRESS)?
+        let authority = server.local_addr()
+        println("Harvest Sync listening on http://{authority}")
+        server.serve(Board { database: database.to_string(), authority })?
+        return Result.Ok(())
+    }
+    if (args.len() == 2 || args.len() == 3) && args[1].as_str() == "--self-test" {
+        let capture = if args.len() == 3 { Option.Some(args[2].as_str()) } else { Option.None }
+        return smoke.run(capture)
+    }
+    if args.len() != 1 {
+        println("Usage: harvest_sync [--server PATH | --self-test [PNG]]")
+        return Result.Ok(())
+    }
+    open(LOCAL_ADDRESS)
+}

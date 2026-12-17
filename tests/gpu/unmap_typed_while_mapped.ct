@@ -1,0 +1,12 @@
+// expect: E0111
+// Typed float views borrow their owner until their last use (GPU4).
+use gpu.{BufferUsage, Device, MapMode}
+
+fn main() {
+    let device = Device.open().unwrap()
+    let mut buffer = device.buffer(16, BufferUsage.readback()).unwrap()
+    buffer.map_async(MapMode.Read).unwrap()
+    let view = buffer.mapped_f32()
+    buffer.unmap().unwrap()
+    println("{}", view[0])
+}

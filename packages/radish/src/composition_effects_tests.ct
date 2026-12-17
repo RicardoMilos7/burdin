@@ -1,0 +1,232 @@
+//! Independent component lifetimes in the ordinary, single-threaded Elm pump.
+
+priv use std.atomic.AtomicI32
+priv use std.channel.{Channel, TryRecv}
+priv use std.task
+priv use std.time.Instant
+
+priv use app.{App, Effect, Poll, Program, Source}
+priv use tree.{Element, text}
+
+priv enum Reply : Clone, Eq, Debug {
+    Root(i32),
+    Left(i32),
+    Right(i32),
+    Unmount,
+}
+
+priv struct Inbox {
+    received: List<Reply>,
+    mounted: bool,
+}
+
+Inbox : App<Reply> {
+    fn view(&self): Element<Reply> {
+        if self.mounted {
+            return text<i32>("Left pane").map<Reply>(Reply.Left).key("left")
+        }
+        text<Reply>("Removed")
+    }
+
+    fn update_effect(&mut self, message: Reply): Effect<Reply> {
+        if let Reply.Unmount = message {
+            self.mounted = false
+            return Effect<Reply>.cancel_scope("left")
+        }
+        self.received.push(message)
+        Effect<Reply>.none()
+    }
+}
+
+priv fn inbox(): Program<Inbox, Reply> {
+    let model = Inbox { received: List<Reply>.new(), mounted: true }
+    Program<Inbox, Reply>.new(model, 140.0, 60.0)
+}
+
+priv struct Controlled {
+    queue: Channel<i32>,
+}
+
+Controlled : Source<i32> {
+    fn poll(&mut self): Poll<i32> {
+        match self.queue.try_recv() {
+            TryRecv.Value(n) => Poll.Ready(n),
+            TryRecv.Closed => Poll.Closed,
+            TryRecv.Empty => Poll.Pending,
+        }
+    }
+}
+
+priv fn fetch(queue: Channel<i32>): Effect<i32> {
+    let source: any Source<i32> = Controlled { queue }
+    Effect<i32>.request("refresh", source)
+}
+
+test "scoped effects keep root, sibling, timer and request keys independent" {
+    let mut p = inbox()
+    let stale = Channel<i32>.bounded(1)
+    let current = Channel<i32>.bounded(1)
+    let peer = Channel<i32>.bounded(1)
+    p.submit(Effect<Reply>.batch([
+            Effect<Reply>.debounce("refresh", 5, Reply.Root(1)),
+            Effect<i32>
+                .batch([fetch(stale.clone()), Effect<i32>.debounce("refresh", 5, 2)])
+                .map<Reply>("left", Reply.Left),
+            Effect<i32>
+                .batch([fetch(peer.clone()), Effect<i32>.debounce("refresh", 5, 3)])
+                .map<Reply>("right", Reply.Right),
+            fetch(current.clone()).map<Reply>("left", Reply.Left),
+        ]))
+    assert_eq(p.timers.len(), 3)?
+    assert_eq(p.subscriptions.len(), 2)?
+    assert(stale.send(77).is_ok())?
+    let _ = p.frame()
+    assert(p.model.received.is_empty())?
+    p.submit(Effect<i32>.cancel_timer("refresh").map<Reply>("right", Reply.Right))
+    p.submit(Effect<i32>.cancel_task("refresh").map<Reply>("left", Reply.Left))
+    assert(current.send(88).is_ok())?
+    assert(peer.send(4).is_ok())?
+    assert(p.frame())?
+    p.advance(5)
+    assert_eq(p.model.received.len(), 3)?
+    assert_eq(p.model.received[0], Reply.Right(4))?
+    assert_eq(p.model.received[1], Reply.Root(1))?
+    assert_eq(p.model.received[2], Reply.Left(2))?
+    assert(p.timers.is_empty() && p.subscriptions.is_empty())?
+}
+
+test "scoped effects discard work on unmount without skipping peers in the same clock turn" {
+    let mut p = inbox()
+    let stale = Channel<i32>.bounded(1)
+    let peer = Channel<i32>.bounded(1)
+    p.submit(Effect<Reply>.batch([
+            Effect<i32>.every("pulse", 50, 90).map<Reply>("left", Reply.Left),
+            Effect<i32>.after(50, 91).map<Reply>("left", Reply.Left),
+            Effect<Reply>.after(0, Reply.Unmount),
+            Effect<i32>.after(0, 92).map<Reply>("left", Reply.Left),
+            Effect<i32>.after(0, 4).map<Reply>("left/", Reply.Right),
+            Effect<i32>.after(0, 93).map<i32>("sub", |n| n).map<Reply>("left", Reply.Left),
+            Effect<Reply>.after(0, Reply.Root(5)),
+            fetch(stale.clone()).map<Reply>("left", Reply.Left),
+            fetch(peer.clone()).map<Reply>("left/sub", Reply.Right),
+        ]))
+    assert(stale.send(94).is_ok())?
+    assert(peer.send(6).is_ok())?
+    p.advance(0)
+    assert(p.frame())?
+    assert(!p.model.mounted)?
+    assert(p.tree.find_key("left").is_none())?
+    assert_eq(p.model.received.len(), 3)?
+    assert_eq(p.model.received[0], Reply.Right(4))?
+    assert_eq(p.model.received[1], Reply.Root(5))?
+    assert_eq(p.model.received[2], Reply.Right(6))?
+    assert(p.timers.is_empty() && p.subscriptions.is_empty())?
+    p.advance(100)
+    assert_eq(p.model.received.len(), 3)?
+}
+
+test "scoped effects can cancel a nested child, reuse its scope and distinguish literal delimiters" {
+    let mut p = inbox()
+    let local = Effect<i32>.batch([
+        Effect<i32>.after(0, 70).map<i32>("é/:", |n| n),
+        Effect<i32>.after(0, 1).map<i32>("é", |n| n),
+        Effect<i32>.cancel_scope("é/:"),
+        Effect<i32>.after(0, 2).map<i32>("é/:", |n| n + 1),
+    ])
+    p.submit(local.map<Reply>("", Reply.Left))
+    p.submit(Effect<Reply>.debounce("0:4:é/:", 0, Reply.Root(4)))
+    p.submit(Effect<i32>.after(0, 5).map<Reply>("é/:", Reply.Right))
+    p.advance(0)
+    assert_eq(p.model.received.len(), 4)?
+    assert_eq(p.model.received[0], Reply.Left(1))?
+    assert_eq(p.model.received[1], Reply.Left(3))?
+    assert_eq(p.model.received[2], Reply.Root(4))?
+    assert_eq(p.model.received[3], Reply.Right(5))?
+}
+
+test "scoped effects keep workers lazy and lift only delivered replies" {
+    let mut p = inbox()
+    let calls = Shared.new(AtomicI32.new(0))
+    let starts = calls.clone()
+    let lifts = Shared.new(AtomicI32.new(0))
+    let replies = lifts.clone()
+    let task_effect = Effect<i32>.latest("work", || {
+        let _ = starts.get().fetch_add(1)
+        21
+    })
+    let work = task_effect.map<Reply>("left", |value| {
+        let _ = replies.get().fetch_add(1)
+        Reply.Left(value * 2)
+    })
+    assert_eq(calls.get().load(), 0)?
+    assert_eq(lifts.get().load(), 0)?
+    p.submit(work)
+    let start = Instant.now()
+    while !p.subscriptions.is_empty() && start.elapsed().as_millis() < 5000 {
+        task.yield()
+        let _ = p.frame()
+    }
+    assert_eq(calls.get().load(), 1)?
+    assert_eq(lifts.get().load(), 1)?
+    assert_eq(p.model.received.len(), 1)?
+    assert_eq(p.model.received[0], Reply.Left(42))?
+    assert(p.subscriptions.is_empty())?
+}
+
+test "scoped effects drop stale sources mid-poll and never map a closed stream" {
+    let mut p = inbox()
+    let dormant = Channel<i32>.bounded(1)
+    let closed = Channel<i32>.bounded(1)
+    let trigger = Channel<i32>.bounded(1)
+    let stale = Channel<i32>.bounded(1)
+    let peer = Channel<i32>.bounded(1)
+    closed.close()
+    assert(trigger.send(1).is_ok())?
+    assert(stale.send(80).is_ok())?
+    assert(peer.send(7).is_ok())?
+    let lifts = Shared.new(AtomicI32.new(0))
+    let closed_lifts = lifts.clone()
+    p.submit(Effect<Reply>.batch([
+            fetch(dormant).map<i32>("previous", |n| n).map<Reply>("left", Reply.Left),
+            fetch(closed).map<Reply>("closed", |n| {
+                let _ = closed_lifts.get().fetch_add(1)
+                Reply.Left(n)
+            }),
+            fetch(trigger).map<Reply>("parent", |_| Reply.Unmount),
+            fetch(stale).map<Reply>("left", Reply.Left),
+            fetch(peer).map<Reply>("right", Reply.Right),
+        ]))
+    assert(p.frame())?
+    assert_eq(lifts.get().load(), 0)?
+    assert(!p.model.mounted)?
+    assert_eq(p.model.received.len(), 1)?
+    assert_eq(p.model.received[0], Reply.Right(7))?
+    assert(p.subscriptions.is_empty())?
+}
+
+test "scoped effects retire replaced keys and stale tasks across repeated mount cycles" {
+    let mut p = inbox()
+    for turn in 0..(128 as usize) {
+        let stale = Channel<i32>.bounded(1)
+        let current = Channel<i32>.bounded(1)
+        let id = turn as i32
+        p.submit(Effect<i32>.batch([
+                    fetch(stale.clone()),
+                    Effect<i32>.debounce("refresh", 1000, 999),
+                    fetch(current.clone()),
+                    Effect<i32>.debounce("refresh", 100, 998),
+                ]).map<Reply>("search", Reply.Left))
+        assert_eq(p.timers.len(), 1)?
+        assert_eq(p.subscriptions.len(), 1)?
+        assert(current.send(id).is_ok())?
+        assert(p.frame())?
+        assert(stale.send(997).is_ok())?
+        assert(!p.frame())?
+        assert_eq(p.model.received.len(), turn + 1)?
+        assert_eq(p.model.received[turn], Reply.Left(id))?
+        p.submit(Effect<Reply>.cancel_scope("search"))
+        p.advance(1000)
+        assert(p.timers.is_empty() && p.subscriptions.is_empty())?
+        assert_eq(p.next_delay_ms(500), 500)?
+    }
+}

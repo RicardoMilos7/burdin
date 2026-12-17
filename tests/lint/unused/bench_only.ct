@@ -1,0 +1,19 @@
+priv use std.time.Duration as Delay //~ L0006
+// #1573: both Clock and timed_work are used only by the benchmark.
+priv use std.time.Instant as Clock
+
+priv fn timed_work(): i32 {
+    42
+}
+
+priv fn unrelated(): i32 { //~ L0010
+    0
+}
+
+bench "work" {
+    let start = Clock.now()
+    black_box(timed_work())
+    black_box(start.elapsed())
+}
+
+fn main() {}

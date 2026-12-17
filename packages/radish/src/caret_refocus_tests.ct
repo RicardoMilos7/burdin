@@ -1,0 +1,167 @@
+priv use data_list.VirtualList
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, access_action}
+priv use retained.Tree
+priv use tree.{Element, button, column, scroll, stack, text}
+priv use widgets.dialog
+
+priv fn field(value: str): Element<i32> {
+    text_input<i32>(value, "Name").height(32.0).key("field")
+}
+
+priv fn mounted(value: str, scale: f64 = 1.0): Tree<i32> {
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    tree.set_scale(scale)
+    tree.rebuild(scroll(column([field(value), text<i32>("Details").height(32.0)])))
+    let _ = tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    tree
+}
+
+test "caret refocus by Tab and Shift Tab reveals the insertion point only on explicit focus" {
+    let mut tree = mounted("")
+    let index = tree.find_key("field").unwrap()
+    let id = tree.nodes[index].id
+    assert_eq(tree.ime_rect().unwrap().x, 8.0)?
+    for reverse in [false, true] {
+        let _ = tree.dispatch(Input.Scroll(8.0, 8.0, 32.0, 0.0))
+        assert_eq(tree.focus_id, id)?
+        assert_eq(tree.nodes[0].scroll_x, 32.0)?
+        assert_eq(tree.nodes[index].clip.width, 128.0)?
+        assert(tree.ime_rect().is_none())?
+        let mut mods = Modifiers.none()
+        mods.shift = reverse
+        assert(tree.dispatch(Input.KeyDown(Key.Tab, mods)).is_none())?
+        assert_eq(tree.focus_id, id)?
+        assert_eq(tree.nodes[0].scroll_x, 8.0)?
+        assert_eq(tree.nodes[0].scroll_y, 0.0)?
+        assert_eq(tree.nodes[index].clip.width, 128.0)?
+        assert_eq(tree.ime_rect().unwrap().x, 0.0)?
+    }
+}
+
+test "caret refocus by assistive Focus preserves composition selection and vertical browsing" {
+    let mut tree = mounted("a")
+    let index = tree.find_key("field").unwrap()
+    let id = tree.nodes[index].id
+    let mut cmd = Modifiers.none()
+    cmd.ctrl = true
+    let _ = tree.dispatch(Input.KeyDown(Key.Letter('a'), cmd))
+    let _ = tree.dispatch(Input.Preedit("x".to_string()))
+    assert(tree.ime_rect().is_some())?
+    let _ = tree.dispatch(Input.Scroll(8.0, 8.0, 32.0, 4.0))
+    assert(tree.ime_rect().is_none())?
+    assert(tree.dispatch(Input.KeyDown(Key.Tab, Modifiers.none())).is_none())?
+    assert_eq(tree.nodes[0].scroll_x, 32.0)?
+    assert_eq(tree.nodes[0].scroll_y, 4.0)?
+    assert(access_action(&mut tree, id, AccessAction.Focus).is_none())?
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[0].scroll_y, 4.0)?
+    assert(tree.ime_rect().is_some())?
+    let edit = tree.nodes[index].editor().unwrap()
+    assert_eq(edit.selection(), (0 as usize, 1 as usize))?
+    assert_eq(edit.preedit.as_str(), "x")?
+    assert_eq(edit.text.as_str(), "a")?
+}
+
+test "caret refocus does not move a partly visible caret or one hidden vertically" {
+    let mut tree = mounted("", 2.0)
+    let id = tree.focus_id
+    let index = tree.find_key("field").unwrap()
+    assert(tree.scroll_by(0, 8.5, 0.0))?
+    assert_eq(tree.ime_rect().unwrap().width, 1.0)?
+    assert(tree.focus(id))?
+    assert_eq(tree.nodes[0].scroll_x, 8.5)?
+    assert(tree.scroll_by(0, 23.5, 31.0))?
+    assert_eq(tree.nodes[index].clip.height, 1.0)?
+    assert(tree.ime_rect().is_none())?
+    assert(tree.focus(id))?
+    assert_eq(tree.nodes[0].scroll_x, 32.0)?
+    assert_eq(tree.nodes[0].scroll_y, 31.0)?
+    assert(tree.ime_rect().is_none())?
+}
+
+test "caret refocus restores an obscured trailing insertion point without changing text" {
+    let mut tree = mounted("WWWWWWWWWWWWWWWWWWWW")
+    let id = tree.focus_id
+    assert_eq(tree.nodes[0].scroll_x, 32.0)?
+    assert(tree.scroll_by(0, -32.0, 0.0))?
+    assert(tree.ime_rect().is_none())?
+    assert(tree.focus(id))?
+    assert(tree.nodes[0].scroll_x > 0.0 && tree.nodes[0].scroll_x < 32.0)?
+    assert(tree.ime_rect().is_some())?
+    let index = tree.find_key("field").unwrap()
+    assert_eq(tree.nodes[index].editor().unwrap().cursor, 20)?
+}
+
+test "caret refocus follows nested ordinary viewports at fractional scale" {
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    tree.set_scale(1.5)
+    tree.rebuild(scroll(scroll(field("e\u{301}")).key("inner").width(144.0).height(32.0)))
+    assert(tree.next_focus(false))?
+    let id = tree.focus_id
+    let inner = tree.find_key("inner").unwrap()
+    assert(tree.ime_rect().is_some())?
+    // Initial reveal can already align a trailing insertion point inside the
+    // nested pane. Start both viewports at their leading edges for this probe.
+    let _ = tree.scroll_by(inner, -32.0, 0.0)
+    let _ = tree.scroll_by(0, -32.0, 0.0)
+    assert(tree.scroll_by(inner, 16.0, 0.0))?
+    assert(tree.scroll_by(0, 16.0, 0.0))?
+    assert(tree.ime_rect().is_none())?
+    assert(tree.focus(id))?
+    assert(tree.ime_rect().is_some())?
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+    assert_eq(tree.nodes[inner].scroll_y, 0.0)?
+    let target = tree.find_key("field").unwrap()
+    assert_eq(tree.nodes[target].editor().unwrap().cursor, "e\u{301}".len())?
+}
+
+test "caret refocus leaves model-owned rows, read only fields and non-editor controls alone" {
+    let rows = VirtualList.fixed(1, 32.0, 32.0)
+    let list = rows.view(160.0, |_| field(""), |_| 99)
+    let mut tree = Tree<i32>.new(128.0, 32.0)
+    tree.rebuild(scroll(list))
+    assert(tree.next_focus(false))?
+    let id = tree.focus_id
+    assert(tree.scroll_by(0, 32.0, 0.0))?
+    assert(tree.ime_rect().is_none())?
+    assert(tree.focus(id))?
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[0].scroll_x, 32.0)?
+    assert(tree.ime_rect().is_none())?
+    for selectable in [false, true] {
+        let mut control = Tree<i32>.new(128.0, 32.0)
+        let element = if selectable { text<i32>("Read me").allow_selection() } else { button("Run").on_press(7) }
+        control.rebuild(scroll(element.width(160.0).height(32.0)))
+        assert(control.next_focus(false))?
+        assert(control.scroll_by(0, -16.0, 0.0))?
+        let id = control.focus_id
+        assert(control.focus(id))?
+        assert_eq(control.nodes[0].scroll_x, 16.0)?
+    }
+}
+
+test "caret refocus inside an active modal cannot pan its covered page" {
+    let mut tree = Tree<i32>.new(128.0, 128.0)
+    let body = scroll(field("")).width(128.0).height(32.0).key("inner")
+    let review = dialog("Review", body, 0).width(160.0)
+    let page = field("").key("page")
+    tree.rebuild(scroll(stack([page, review]).width(320.0).height(240.0)))
+    let id = tree.focus_id
+    let original_modal = tree.modal_index
+    let inner = tree.find_key("inner").unwrap()
+    let covered = tree.find_key("page").unwrap()
+    let covered_id = tree.nodes[covered].id
+    assert(original_modal != 0)?
+    assert(tree.ime_rect().is_some())?
+    assert(tree.scroll_by(inner, 32.0, 0.0))?
+    assert(tree.ime_rect().is_none())?
+    assert(!tree.focus(covered_id))?
+    assert_eq(tree.focus_id, id)?
+    assert(tree.focus(id))?
+    assert(tree.ime_rect().is_some())?
+    assert_eq(tree.modal_index, original_modal)?
+    assert_eq(tree.nodes[0].scroll_x, 0.0)?
+    assert_eq(tree.nodes[inner].scroll_y, 0.0)?
+}

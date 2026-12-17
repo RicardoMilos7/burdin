@@ -1,5 +1,5 @@
-//! `carrot lint`: the built-in linter (`spec/lint.md`). The command compiles the package the way `carrot test` does (so
-//! `test` blocks are checked too), runs the lints of `carrot_lint` on the typed program, and prints what they find with
+//! `carrot lint`: the built-in linter (`spec/lint.md`). The command checks ordinary code with build assertions and
+//! test declarations with test assertions, runs `carrot_lint` on the typed program, and prints what it finds with
 //! the same diagnostics machinery as the compiler. `--fix` applies the edits the lints and the compiler mark as safe,
 //! checks that the edited package still compiles, and writes every file or none.
 
@@ -130,7 +130,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         incremental: false,
         link_libs: &[],
         // Test blocks are linted too, and a library package has no `main`.
-        mode: EntryMode::Test,
+        mode: EntryMode::Lint,
         diagnostics: &args.diagnostics,
         const_steps: args.const_steps,
         emit_deps: None,

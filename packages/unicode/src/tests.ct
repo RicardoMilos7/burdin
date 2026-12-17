@@ -1,0 +1,227 @@
+//! Boundary cases for UI input and layout; full conformance vectors live in tests/s3_unicode.
+
+use bidi.{Direction, bidi_line, mirrored}
+use casing.{case_fold, lowercase, titlecase, uppercase}
+use collation.{CollationKey, CollationStrength, Collator}
+use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
+use line.{is_mandatory_break, line_breaks}
+use normalize.{nfc, nfd, nfkc, nfkd}
+use sentence.sentence_boundaries
+use word.word_boundaries
+
+test "cursor motion is total even at invalid byte offsets and moves one grapheme" {
+    let empty = grapheme_boundaries("")
+    assert_eq(empty.len(), 1)?
+    assert_eq(empty[0], 0)?
+    assert_eq(next_grapheme("", 0), 0)?
+    assert_eq(previous_grapheme("", 100), 0)?
+    let text = "a👩‍💻e\u{301}!"
+    let stops = grapheme_boundaries(text)
+    assert_eq(stops.len(), 5)?
+    assert_eq(stops[1], 1)?
+    assert_eq(stops[2], 12)?
+    assert_eq(stops[3], 15)?
+    assert_eq(stops[4], 16)?
+    for i in 2..12 {
+        assert_eq(next_grapheme(text, i as usize), 12)?
+        assert_eq(previous_grapheme(text, i as usize), 1)?
+    }
+    assert_eq(previous_grapheme(text, 100), 15)?
+    assert_eq(next_grapheme(text, 100), 16)?
+}
+
+test "regional pairs, Indic conjuncts, Hangul and CRLF stay intact" {
+    assert_eq(grapheme_boundaries("🇪🇸🇯🇵🇦").len(), 4)?
+    assert_eq(grapheme_boundaries("क्क").len(), 2)?
+    assert_eq(grapheme_boundaries("각").len(), 2)?
+    assert_eq(grapheme_boundaries("\r\n").len(), 2)?
+}
+
+test "column width follows presentation and cluster, not UTF-8 bytes" {
+    assert_eq(display_width("\r\n\t\u{301}"), 0)?
+    assert_eq(display_width("π🙂🖐🏽"), 5)?
+    assert_eq(display_width("A©©️🇪🇸1️⃣界"), 10)?
+    assert_eq(display_width("👨‍👩‍👧‍👦"), 2)?
+}
+
+test "paragraph direction skips isolates, neutral characters and later paragraphs" {
+    assert(is_rtl("123 (العربية)"))?
+    assert(!is_rtl("!\u{2067}אבג\u{2069} xyz"))?
+    assert(!is_rtl("123\nع"))?
+    assert(!is_rtl(""))?
+}
+
+test "default words include punctuation, numbers, contractions and whitespace" {
+    let stops = word_boundaries("don't  3.14!")
+    assert_eq(stops.len(), 5)?
+    assert_eq(stops[1], 5)?
+    assert_eq(stops[2], 7)?
+    assert_eq(stops[3], 11)?
+    assert_eq(stops[4], 12)?
+    assert_eq(word_boundaries("").len(), 1)?
+}
+
+test "sentences and line breaks keep mandatory breaks distinct from opportunities" {
+    let stops = sentence_boundaries("One. Two!\r\nLast.")
+    assert_eq(stops.len(), 4)?
+    assert_eq(stops[1], 5)?
+    assert_eq(stops[2], 11)?
+    let text = "a b\r\nc\u{A0}d"
+    let wraps = line_breaks(text)
+    assert_eq(wraps.len(), 4)?
+    assert_eq(wraps[1], 2)?
+    assert_eq(wraps[2], 5)?
+    assert(!is_mandatory_break(text, 2))?
+    assert(!is_mandatory_break(text, 4))?
+    assert(is_mandatory_break(text, 5))?
+    assert(!is_mandatory_break(text, 7))?
+    assert(is_mandatory_break(text, text.len()))?
+    assert(!is_mandatory_break(text, 100))?
+    assert_eq(line_breaks("").len(), 1)?
+    assert_eq(sentence_boundaries("").len(), 1)?
+}
+
+test "normalization distinguishes canonical and compatibility composition" {
+    assert_eq(nfc("A\u{30A}"), String.from("Å"))?
+    assert_eq(nfd("Å"), String.from("A\u{30A}"))?
+    assert_eq(nfd("각"), String.from("각"))?
+    assert_eq(nfc("각"), String.from("각"))?
+    assert_eq(nfc("ﬁ"), String.from("ﬁ"))?
+    assert_eq(nfkc("ﬁ Ａ ①"), String.from("fi A 1"))?
+    assert_eq(nfkd("ﬁÅ"), String.from("fiA\u{30A}"))?
+    assert_eq(nfc(""), String.new())?
+}
+
+test "long disordered combining sequences are stably ordered" {
+    let mut input = String.from("x")
+    let mut expected = String.from("x")
+    for _ in 0..50 {
+        input.push_str("\u{301}\u{323}\u{300}")
+        expected.push_str("\u{323}")
+    }
+    for _ in 0..50 {
+        expected.push_str("\u{301}\u{300}")
+    }
+    assert_eq(nfd(input.as_str()), expected)?
+}
+
+test "full casing handles expansions, contextual final sigma and word titlecase" {
+    assert_eq(uppercase("Straße ﬁ"), String.from("STRASSE FI"))?
+    assert_eq(lowercase("İ Σ ΟΣ ΟΣΑ"), String.from("i\u{307} σ ος οσα"))?
+    assert_eq(lowercase("Ο\u{301}Σ\u{301}"), String.from("ο\u{301}ς\u{301}"))?
+    assert_eq(titlecase("ßETA dON'T 123abc"), String.from("Sseta Don't 123Abc"))?
+    assert_eq(case_fold("Straße Σςσ"), String.from("strasse σσσ"))?
+}
+
+test "bidi produces visual runs of logical UTF-8 ranges without reversing combining marks" {
+    let text = "ab אב\u{5B0} xy"
+    let line = bidi_line(text, Direction.Auto)
+    assert_eq(line.base_level, 0)?
+    assert_eq(line.runs.len(), 3)?
+    assert(!line.runs[0].is_rtl())?
+    let rtl = line.runs[1]
+    assert(rtl.is_rtl())?
+    assert_eq(text[rtl.start..rtl.end], "אב\u{5B0}")?
+    assert_eq(line.offsets[line.offsets.len() - 1], text.len())?
+    assert_eq(line.visual[3], 5)?
+    assert_eq(mirrored('('), ')')?
+    assert_eq(mirrored('≤'), '≥')?
+    assert_eq(mirrored('X'), 'X')?
+}
+
+test "bidi handles paragraphs, isolated text and controls removed by X9" {
+    let empty = bidi_line("", Direction.RightToLeft)
+    assert_eq(empty.base_level, 1)?
+    assert_eq(empty.offsets.len(), 1)?
+    assert(empty.runs.is_empty())?
+    let nested = bidi_line("\u{2067}אב\u{2069} hi", Direction.Auto)
+    assert_eq(nested.base_level, 0)?
+    assert_eq(nested.visual[1], 2)?
+    let removed = bidi_line("a\u{202E}bc\u{202C}d", Direction.Auto)
+    assert_eq(removed.levels[1], 255)?
+    assert_eq(removed.levels[4], 255)?
+    assert_eq(removed.visual.len(), 4)?
+    assert_eq(removed.visual[1], 3)?
+    assert_eq(removed.visual[2], 2)?
+    let paragraphs = bidi_line("a\nאב", Direction.Auto)
+    assert_eq(paragraphs.levels[0], 0)?
+    assert_eq(paragraphs.levels[2], 1)?
+    assert_eq(paragraphs.visual[2], 3)?
+    assert_eq(paragraphs.visual[3], 2)?
+}
+
+test "DUCET keys compare by level, not UTF-8 bytes or per-letter case" {
+    let order = Collator.new()
+    let key: CollationKey = order.key("café")
+    assert(key == order.key("cafe\u{301}"))?
+    assert(key < order.key("cake"))?
+    assert(order.compare("A", "a") == Ordering.Greater)?
+    assert(order.compare("A", "á") == Ordering.Less)?
+    let primary = order.strength(CollationStrength.Primary)
+    assert(primary.key("résumé") == primary.key("Resume"))?
+    assert(primary.key("ﬃ") == primary.key("ffi"))?
+    let secondary = order.strength(CollationStrength.Secondary)
+    assert(secondary.key("résumé") != secondary.key("Resume"))?
+    assert(secondary.key("résumé") == secondary.key("RÉSUMÉ"))?
+}
+
+test "DUCET shifted punctuation and identical tie-breaks respect canonical equivalence" {
+    let order = Collator.new()
+    assert(order.key("a-b") != order.key("ab"))?
+    let shifted = order.shifted(true)
+    assert(shifted.key("a-b") == shifted.key("ab"))?
+    assert(shifted.key("a-\u{301}b") == shifted.key("ab"))?
+    let fourth = shifted.strength(CollationStrength.Quaternary)
+    assert(fourth.key("a-b") < fourth.key("ab"))?
+    assert(order.key("a\u{0}") == order.key("a"))?
+    let identical = order.strength(CollationStrength.Identical)
+    assert(identical.key("a") < identical.key("a\u{0}"))?
+    assert(identical.key("e\u{301}") == identical.key("é"))?
+}
+
+test "DUCET extends contractions past lower but not equal combining classes" {
+    let order = Collator.new().strength(CollationStrength.Primary)
+    // The breve is unblocked by a cedilla (202), but blocked by a diaeresis (230).
+    assert(order.key("и\u{327}\u{306}") == order.key("й"))?
+    assert(order.key("и\u{308}\u{306}") == order.key("и"))?
+    assert(order.key("и\u{34f}\u{306}") == order.key("и"))?
+    // Tibetan has three-scalar contractions without a matching two-scalar prefix.
+    assert(order.key("\u{fb2}\u{f71}\u{f80}") == order.key("\u{f77}"))?
+    // A literal NUL must not consume the pair's virtual padding scalar.
+    assert(order.key("\u{dd9}\u{dcf}\u{0}\u{dca}") != order.key("\u{dd9}\u{dcf}\u{dca}"))?
+    let mut marks = String.new()
+    for _ in 0..4096 {
+        marks.push('\u{f71}')
+    }
+    for _ in 0..4096 {
+        marks.push('\u{f72}')
+    }
+    assert(order.key(marks.as_str()) > order.key("\u{f72}"))?
+}
+
+test "DUCET implicit primaries put assigned siniform and Han before reserved scalars" {
+    let order = Collator.new()
+    assert(order.key("\u{18d00}") < order.key("\u{1b170}"))?
+    assert(order.key("\u{1b170}") < order.key("\u{18b00}"))?
+    assert(order.key("\u{18b00}") < order.key("一"))?
+    assert(order.key("一") < order.key("\u{3400}"))?
+    assert(order.key("\u{2ebf0}") < order.key("\u{378}"))?
+    assert(order.key("\u{18d7f}") > order.key("\u{3400}"))?
+}
+
+test "join controls remain available to shapers without reappearing in visual order" {
+    let text = "\u{200d}س\u{200d}"
+    let line = bidi_line(text, Direction.Auto)
+    assert_eq(line.levels[0], 255)?
+    assert_eq(line.levels[2], 255)?
+    assert_eq(line.visual.len(), 1)?
+    assert_eq(line.visual[0], 1)?
+    assert_eq(line.runs.len(), 1)?
+    assert_eq(line.runs[0].start, 0)?
+    assert_eq(line.runs[0].end, text.len())?
+    let mixed = "A\u{202b}\u{200d}س\u{200c}\u{202c}B"
+    let spans = bidi_line(mixed, Direction.Auto)
+    assert_eq(spans.runs.len(), 3)?
+    let middle = spans.runs[1]
+    assert_eq(mixed[middle.start..middle.end], "\u{200d}س\u{200c}")?
+}

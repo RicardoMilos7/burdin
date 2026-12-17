@@ -1,0 +1,79 @@
+---
+import '@fontsource/schibsted-grotesk/latin-400.css';
+import '@fontsource/schibsted-grotesk/latin-500.css';
+import '@fontsource/schibsted-grotesk/latin-700.css';
+import '@fontsource/fragment-mono/latin-400.css';
+import '../styles/theme.css';
+import '../styles/desktop-ui.css';
+
+const { title, description, page = 'home', headings = [] } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const fromRadish = (path = '') => base + 'radish/' + path;
+const docs = page === 'docs';
+---
+<!doctype html>
+<html lang="en" data-theme="light">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>{page === 'home' ? 'Radish · Desktop UI for Carrot' : title + ' | Radish'}</title>
+        <meta name="description" content={description} />
+        <link rel="icon" href={fromRadish('mark.svg')} type="image/svg+xml" />
+    </head>
+    <body class="radish-site">
+        <a class="skip" href="#main">Skip to content</a>
+        <main class="feature" id="main">
+            <div class="desktop-ui" data-desktop-ui data-style="day">
+                <header class="radish-top">
+                    <div class="radish-top-inner">
+                        <a class="radish-brand" href={fromRadish()}>
+                            <img src={fromRadish('mark.svg')} width="34" height="34" alt="" />
+                            Radish
+                        </a>
+                        <nav aria-label="Radish">
+                            <a href={fromRadish()} aria-current={page === 'home' ? 'page' : undefined}>Overview</a>
+                            <a href={fromRadish('docs/')} aria-current={docs ? 'page' : undefined}>Docs</a>
+                            <a href={fromRadish('#dui-screens-title')}>Screenshots</a>
+                        </nav>
+                        {docs && <button class="dui-theme radish-theme-mini" type="button" data-ui-theme aria-pressed="false" disabled><span aria-hidden="true">◐</span> <span data-ui-theme-label>Switch to Night</span></button>}
+                        <a href={base} class="radish-carrot">Carrot language <span aria-hidden="true">↗</span></a>
+                    </div>
+                </header>
+                {docs ? (
+                    <div class="radish-docs">
+                        <nav class="radish-docs-nav" aria-label="Radish documentation">
+                            <a href={fromRadish('docs/')} aria-current={Astro.url.pathname.replace(/\/$/, '') === fromRadish('docs/').replace(/\/$/, '') ? 'page' : undefined}>Get started</a>
+                            <a href={fromRadish('docs/migration/')} aria-current={Astro.url.pathname.includes('/docs/migration') ? 'page' : undefined}>Migrate to Radish</a>
+                            <a href={fromRadish('docs/desktop/')} aria-current={Astro.url.pathname.includes('/docs/desktop') ? 'page' : undefined}>Run on the desktop</a>
+                            <a href={fromRadish('docs/full-stack/')} aria-current={Astro.url.pathname.includes('/docs/full-stack') ? 'page' : undefined}>Connect to a service</a>
+                            <a href={fromRadish('docs/forms/')} aria-current={Astro.url.pathname.includes('/docs/forms') ? 'page' : undefined}>Build typed forms</a>
+                            <a href={fromRadish('docs/data/')} aria-current={Astro.url.pathname.includes('/docs/data') ? 'page' : undefined}>Use large data views</a>
+                            <a href={fromRadish('docs/rendering/')} aria-current={Astro.url.pathname.includes('/docs/rendering') ? 'page' : undefined}>Rendering and custom widgets</a>
+                            <a href={fromRadish('docs/styling/')} aria-current={Astro.url.pathname.includes('/docs/styling') ? 'page' : undefined}>Style and inspect</a>
+                            <a href={fromRadish('docs/status/')} aria-current={Astro.url.pathname.includes('/docs/status') ? 'page' : undefined}>Support status</a>
+                            <a href={fromRadish('docs/testing/')} aria-current={Astro.url.pathname.includes('/docs/testing') ? 'page' : undefined}>Test and capture</a>
+                        </nav>
+                        <article data-pagefind-body>
+                            <p class="dui-eyebrow"><span aria-hidden="true"></span> RADISH DOCS</p>
+                            <h1>{title}</h1>
+                            {headings.some((h) => h.depth === 2) && (
+                                <details class="radish-on-page">
+                                    <summary>On this page</summary>
+                                    <ul>{headings.filter((h) => h.depth === 2).map((h) => <li><a href={'#' + h.slug}>{h.text}</a></li>)}</ul>
+                                </details>
+                            )}
+                            <slot />
+                        </article>
+                    </div>
+                ) : <slot />}
+                <footer class="radish-footer">
+                    <a href={fromRadish()}>Radish</a>
+                    <a href={fromRadish('docs/')}>Docs</a>
+                    <a href={base}>Carrot language ↗</a>
+                    <a href="https://github.com/RicardoMilos7/carrot">GitHub ↗</a>
+                </footer>
+            </div>
+        </main>
+        <script src="../scripts/desktop-ui.ts"></script>
+    </body>
+</html>

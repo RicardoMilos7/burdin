@@ -1,0 +1,171 @@
+// Pure in-memory clipboard. No desktop handle, system clipboard or renderer.
+priv use window.WindowError
+
+priv use app.{App, Program}
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use retained.Tree
+priv use tree.{Element, button, column, scroll, stack, text}
+priv use widgets.dialog
+
+priv fn read_memory(value: &String): Result<String, WindowError> {
+    if value.as_str() == "unavailable" {
+        return Result.Err(WindowError.ClipboardError("Unavailable".to_string()))
+    }
+    if value.as_str() == "forbidden" {
+        panic("Unexpected clipboard read")
+    }
+    Result.Ok(value.as_str().to_string())
+}
+
+priv fn paste(meta: bool): Input {
+    let mut mods = Modifiers.none()
+    mods.ctrl = !meta
+    mods.meta = meta
+    Input.KeyDown(Key.Letter(if meta { 'V' } else { 'v' }), mods)
+}
+
+priv fn field(value: str): Element<String> {
+    text_input<String>(value, "Name").key("field").height(32.0).on_input(|s| s)
+}
+
+priv struct Draft {
+    value: String,
+}
+Draft : App<String> {
+    fn view(&self): Element<String> {
+        scroll(column([field(self.value.as_str()), text<String>("Details").height(32.0)]))
+    }
+
+    fn update(&mut self, message: String) {
+        self.value = message
+    }
+}
+
+priv fn document(): Program<Draft, String> {
+    let mut program = Program<Draft, String>.new(Draft { value: String.new() }, 200.0, 32.0)
+    let _ = program.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+    program
+}
+
+priv fn deliver(program: &mut Program<Draft, String>, input: Input, value: str) {
+    let host = value.to_string()
+    if program.tree.prepare_paste(&input, &host, read_memory) {
+        let _ = program.dispatch(input)
+        let _ = program.frame()
+    }
+}
+
+test "desktop paste imports fresh Ctrl and Meta values after a wheel hides a live editor" {
+    for meta in [false, true] {
+        let mut app = document()
+        let id = app.tree.focus_id
+        assert(app.tree.ime_rect().is_some())?
+        deliver(&mut app, paste(meta), "cached|")
+        assert_eq(app.model.value.as_str(), "cached|")?
+        deliver(&mut app, Input.Scroll(12.0, 12.0, 0.0, 32.0), "forbidden")
+        assert_eq(app.tree.focus_id, id)?
+        assert(app.tree.ime_rect().is_none())?
+        deliver(&mut app, paste(meta), "fresh")
+        assert_eq(app.model.value.as_str(), "cached|fresh")?
+        assert_eq(app.tree.focus_id, id)?
+        assert_eq(app.tree.nodes[0].scroll_y, 32.0)?
+        assert(!app.tree.clipboard_changed)?
+    }
+}
+
+test "desktop paste failure drops only that command without replaying the old value" {
+    let mut app = document()
+    let id = app.tree.focus_id
+    deliver(&mut app, paste(false), "cached|")
+    deliver(&mut app, paste(false), "unavailable")
+    assert_eq(app.model.value.as_str(), "cached|")?
+    let field = app.tree.find_key("field").unwrap()
+    assert_eq(app.tree.nodes[field].editor().unwrap().text.as_str(), "cached|")?
+    assert_eq(app.tree.focus_id, id)?
+    deliver(&mut app, paste(false), "fresh")
+    assert_eq(app.model.value.as_str(), "cached|fresh")?
+}
+
+test "desktop paste skips native reads during composition and for unrelated chords" {
+    let mut app = document()
+    deliver(&mut app, Input.KeyDown(Key.Letter('v'), Modifiers.none()), "forbidden")
+    deliver(&mut app, Input.Preedit("pending".to_string()), "forbidden")
+    assert(app.tree.ime_rect().is_some())?
+    deliver(&mut app, paste(false), "forbidden")
+    assert(app.model.value.is_empty())?
+    let field = app.tree.find_key("field").unwrap()
+    assert_eq(app.tree.nodes[field].editor().unwrap().preedit.as_str(), "pending")?
+    deliver(&mut app, Input.KeyDown(Key.Escape, Modifiers.none()), "forbidden")
+    deliver(&mut app, paste(true), "fresh")
+    assert_eq(app.model.value.as_str(), "fresh")?
+}
+
+test "desktop paste leaves inactive, read only, disabled and modal covered fields alone" {
+    let mut tree = Tree<String>.new(240.0, 132.0)
+    let blocked = "forbidden".to_string()
+    let key = paste(false)
+    tree.rebuild(field("Unfocused"))
+    assert(tree.prepare_paste(&key, &blocked, read_memory))?
+    assert(tree.next_focus(false))?
+    let _ = tree.dispatch(Input.Blur)
+    assert(tree.prepare_paste(&key, &blocked, read_memory))?
+    tree.rebuild(column([field("Disabled")]).disabled())
+    assert(!tree.next_focus(false))?
+    assert(tree.prepare_paste(&key, &blocked, read_memory))?
+    tree.rebuild(text<String>("Read only").allow_selection())
+    assert(tree.next_focus(false))?
+    assert(!tree.prepare_paste(&key, &blocked, read_memory))?
+    let modal = dialog("Review", button("OK").on_press("ok".to_string()), "cancel".to_string())
+    tree.rebuild(stack([field("Covered"), modal]))
+    let target = tree.find_key("field").unwrap()
+    let id = tree.nodes[target].id
+    assert(!tree.focus(id))?
+    assert(tree.prepare_paste(&key, &blocked, read_memory))?
+    assert(tree.clipboard.is_empty())?
+}
+
+test "desktop paste rejects stale editor focus without fetching or dispatching cached text" {
+    let mut app = document()
+    app.tree.clipboard = "stale".to_string()
+    let target = app.tree.find_key("field").unwrap()
+    // Model stale platform focus explicitly, including an inactive ancestor.
+    app.tree.nodes[target].focused = false
+    deliver(&mut app, paste(false), "forbidden")
+    assert(app.model.value.is_empty())?
+    assert(app.tree.nodes[target].editor().unwrap().text.is_empty())?
+    app.tree.nodes[target].focused = true
+    app.tree.nodes[0].element.enabled = false
+    deliver(&mut app, paste(true), "forbidden")
+    assert(app.model.value.is_empty())?
+    assert(app.tree.nodes[target].editor().unwrap().text.is_empty())?
+    let modal = dialog("Review", button("OK").on_press("ok".to_string()), "cancel".to_string())
+    app.tree.rebuild(stack([field("Covered"), modal]))
+    let covered = app.tree.find_key("field").unwrap()
+    let id = app.tree.nodes[covered].id
+    app.tree.focus_id = id
+    app.tree.nodes[covered].focused = true
+    deliver(&mut app, paste(false), "forbidden")
+    assert(app.model.value.is_empty())?
+    assert_eq(app.tree.nodes[covered].editor().unwrap().text.as_str(), "Covered")?
+    assert_eq(app.tree.clipboard.as_str(), "stale")?
+}
+
+test "desktop paste leaves an application shortcut on a noneditor available" {
+    let mut tree = Tree<String>.new(200.0, 48.0)
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    tree.rebuild(button("Import").on_press("custom".to_string()).shortcut(Key.Letter('v'), mods))
+    assert(tree.next_focus(false))?
+    let blocked = "forbidden".to_string()
+    let command = paste(false)
+    assert(tree.prepare_paste(&command, &blocked, read_memory))?
+    assert_eq(tree.dispatch(command).unwrap().as_str(), "custom")?
+}
+
+test "desktop paste keeps direct headless clipboard injection independent" {
+    let mut app = document()
+    app.tree.clipboard = "in memory".to_string()
+    let _ = app.dispatch(paste(false))
+    assert_eq(app.model.value.as_str(), "in memory")?
+}

@@ -12,7 +12,7 @@ use std.thread.Thread
 //   -r, --release       use the release profile (tests marked debug-only are skipped)
 //   -v, --verbose       show diffs and compiler output for failures
 //   -l, --list          list the tests that would run, without running them
-//   -t, --timeout SEC   seconds allowed per test (default 120)
+//   -t, --timeout SEC   seconds allowed per test (default 600)
 //   -j, --jobs N        tests to run in parallel (default: the CPU count, at most 8; 1 is sequential)
 //   -n, --repeat N      run each selected test N times; a test fails when any run fails
 //   --sanitize LIST     build every `run` and `carrot-test` test with `--sanitize=LIST`
@@ -56,7 +56,7 @@ fn usage_text(): String {
     out.push_str("  -r, --release       use the release profile (tests marked debug-only are skipped)\n")
     out.push_str("  -v, --verbose       show diffs and compiler output for failures\n")
     out.push_str("  -l, --list          list the tests that would run, without running them\n")
-    out.push_str("  -t, --timeout SEC   seconds allowed per test (default 120)\n")
+    out.push_str("  -t, --timeout SEC   seconds allowed per test (default 600)\n")
     out.push_str(
         "  -j, --jobs N        tests to run in parallel (default: the CPU count, at most 8; 1 is sequential)\n",
     )
@@ -1336,7 +1336,7 @@ fn conformance_main(argv: &List<String>): i32 {
     let mut verbose = false
     let mut list_only = false
     // Enough for a slow machine to also make the libraries the first tests use (`spec/ctlib.md`).
-    let mut timeout: i64 = 120
+    let mut timeout: i64 = 600
     let mut jobs: i64 = 0
     let mut repeat: i64 = 1
     let mut sanitize = String.new()

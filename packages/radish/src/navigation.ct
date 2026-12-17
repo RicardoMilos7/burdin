@@ -1,0 +1,266 @@
+//! One mounted screen, with its inactive models stored in a bounded deque.
+//! Identity combines the app's navigation region with a local entry serial.
+//! It is never a route value, index or widget ID.
+priv use std.deque.Deque
+priv use std.mem
+
+priv use app.Effect
+priv use events.{Input, Key}
+priv use tree.{Align, Element, stack}
+
+/// Stable until this entry is replaced, popped, or evicted. Back restores
+/// the original identity even when two entries have the same route.
+struct ScreenId : Copy, Clone, Eq, Debug {
+    /// Stable application key for this navigation region. Zero is the default stack.
+    namespace: u64,
+    /// Entry serial within the region. Never reused, even by reset.
+    value: u64,
+}
+
+priv struct Visit : Copy, Clone, Eq, Debug {
+    id: ScreenId,
+    generation: u64,
+}
+
+Visit {
+    fn scope(self): String {
+        let n = self.generation
+        let region = self.id.namespace
+        // Preserve the single-stack path. The extra numeric component
+        // gives scoped stacks distinct widget keys and child effects.
+        if region == 0 {
+            return "screen:{n}"
+        }
+        "screen:{region}:{n}"
+    }
+
+    fn wrap<M>(self, message: M): ScreenMessage<M> {
+        ScreenMessage<M> { visit: self, message }
+    }
+}
+
+/// A message for one visit to a screen. Unwrap with ScreenStack.accept,
+/// including for delayed work: even a return to the same entry is a new visit.
+struct ScreenMessage<M> : Clone, Debug {
+    priv visit: Visit,
+    priv message: M,
+}
+
+priv struct Previous<S> {
+    state: S,
+    id: ScreenId,
+    return_focus: String,
+}
+
+/// Own one stack per navigation region. Put the route and its durable state
+/// together in S. Only the active state needs a view; S need not be Clone.
+///
+/// ```
+/// # use radish.ScreenStack
+/// let mut pages = ScreenStack<String>.new("draft".to_string(), 8)
+/// let root = pages.id()
+/// let _ = pages.push("preview".to_string(), "edit")
+/// assert(pages.back())
+/// assert_eq(pages.state.as_str(), "draft")
+/// assert_eq(pages.id(), root)
+/// assert(!pages.back())
+/// ```
+struct ScreenStack<S> {
+    /// Application-owned route and state of the current entry.
+    state: S,
+    priv active: Visit,
+    priv history: Deque<Previous<S>>,
+    priv limit: usize,
+    priv return_focus: String,
+}
+
+ScreenStack<S> {
+    /// For one stack per Program. For multiple stacks see scoped.
+    /// The history limit excludes the active screen. Zero disables Back;
+    /// usize.MAX keeps every previous entry. Capacity grows on demand.
+    fn new(root: S, history_limit: usize = 64): ScreenStack<S> {
+        ScreenStack<S> {
+            state: root,
+            active: Visit { id: ScreenId { namespace: 0, value: 1 }, generation: 1 },
+            history: Deque<Previous<S>>.new(),
+            limit: history_limit,
+            return_focus: String.new(),
+        }
+    }
+
+    /// Use distinct stable nonzero keys for independent navigation regions
+    /// sharing a Program. Their widget identities, messages and effect scopes
+    /// stay separate. Use reset to start over without recycling a visit.
+    ///
+    /// ```
+    /// # use radish.ScreenStack
+    /// let left = ScreenStack<i32>.scoped(10, 0)
+    /// let mut right = ScreenStack<i32>.scoped(20, 0)
+    /// assert(left.id() != right.id())
+    /// assert(right.accept(left.tag(7)).is_none())
+    /// ```
+    fn scoped(namespace: u64, root: S, history_limit: usize = 64): ScreenStack<S> {
+        assert(namespace != 0, "screen namespace 0 is reserved for the default stack")
+        let mut pages = ScreenStack<S>.new(root, history_limit)
+        pages.active.id.namespace = namespace
+        pages
+    }
+
+    fn id(&self): ScreenId {
+        self.active.id
+    }
+
+    fn can_back(&self): bool {
+        !self.history.is_empty()
+    }
+
+    /// Number of entries reachable by Back, not counting the active screen.
+    fn history_len(&self): usize {
+        self.history.len()
+    }
+
+    /// Forget all previous screens without changing the active visit.
+    fn clear_history(&mut self) {
+        self.history.clear()
+    }
+
+    priv fn next_visit(&mut self) {
+        assert(self.active.generation != u64.MAX, "screen visit counter exhausted")
+        self.active.generation += 1
+        self.active.id.value = self.active.generation
+        self.return_focus.clear()
+    }
+
+    /// Remember the current state, dropping the oldest if history is full.
+    /// Give the key of the control that should receive focus on return.
+    fn push(&mut self, state: S, return_focus: str = ""): ScreenId {
+        let id = self.active.id
+        self.next_visit()
+        let previous = mem.replace(&mut self.state, state)
+        if self.limit > 0 {
+            if self.history.len() == self.limit {
+                let _ = self.history.pop_front()
+            }
+            self.history.push_back(Previous<S> { state: previous, id, return_focus: return_focus.to_string() })
+        }
+        self.active.id
+    }
+
+    /// Discard the current entry and mount a new identity at the same depth.
+    fn replace(&mut self, state: S): ScreenId {
+        self.next_visit()
+        self.state = state
+        self.active.id
+    }
+
+    /// Discard every entry and start at a fresh root. Old messages stay stale.
+    fn reset(&mut self, root: S): ScreenId {
+        self.clear_history()
+        self.replace(root)
+    }
+
+    /// Pop the current entry. At the root this is a complete no-op.
+    fn back(&mut self): bool {
+        let previous = self.history.pop_back() orelse return false
+        self.next_visit()
+        self.active.id = previous.id
+        self.state = previous.state
+        self.return_focus = previous.return_focus
+        true
+    }
+
+    /// Tag a message for the currently mounted visit.
+    fn tag<M>(&self, message: M): ScreenMessage<M> {
+        self.active.wrap(message)
+    }
+
+    /// Ignore stale input and replies from hidden, replaced or popped visits.
+    fn accept<M>(&mut self, event: ScreenMessage<M>): Option<M> {
+        if event.visit != self.active {
+            return Option.None
+        }
+        // A missing or disabled target on return must not steal focus
+        // when an unrelated later update adds it to the screen.
+        self.return_focus.clear()
+        Option.Some(event.message)
+    }
+
+    /// Route child commands, timers and subscriptions to this visit.
+    fn effect<M>(&self, work: Effect<M>): Effect<ScreenMessage<M>> {
+        let token = self.active
+        work.map<ScreenMessage<M>>(token.scope().as_str(), |message| token.wrap(message))
+    }
+
+    /// Capture before navigating away and return it from update_effect.
+    /// This stops delivery of pending work, not the underlying worker.
+    fn cancel_effects<M>(&self): Effect<ScreenMessage<M>> {
+        Effect<ScreenMessage<M>>.cancel_scope(self.active.scope().as_str())
+    }
+}
+
+// Only visit the returning page. Keep memoized children lazy, and let Tree
+// decide whether a candidate is enabled, focusable, and inside modal scope.
+priv fn restore<M>(item: &mut Element<M>, key: str) {
+    if !item.enabled {
+        return
+    }
+    if item.focusable && item.key_name.as_str() == key {
+        item.focus_on_mount = true
+    }
+    if let Option.Some(build) = item.deferred.take() {
+        let wanted = key.to_string()
+        let deferred: FnOnce(): List<Element<M>> = || {
+            let mut children = build()
+            for i in 0..children.len() {
+                restore(&mut children[i], wanted.as_str())
+            }
+            children
+        }
+        item.deferred = Option.Some(deferred)
+        return
+    }
+    for i in 0..item.children.len() {
+        restore(&mut item.children[i], key)
+    }
+}
+
+ScreenStack<S> {
+    /// Mount only the active view and tag every event with its visit.
+    /// Use a unique return key within this page. An unhandled Alt+Left
+    /// bubbles here only when Back is available. IME, modal and explicit
+    /// widget shortcuts retain the normal input routing order.
+    ///
+    /// ```
+    /// # use radish.{ScreenStack, button}
+    /// let mut pages = ScreenStack<i32>.new(1)
+    /// let stale = pages.tag(9)
+    /// let _ = pages.push(2)
+    /// let view = pages.view(button("Back").on_press(0), 0)
+    /// assert(pages.accept(stale).is_none())
+    /// ```
+    fn view<M: Clone>(&self, content: Element<M>, back: M): Element<ScreenMessage<M>> {
+        let token = self.active
+        let mut screen = content
+        if !self.return_focus.is_empty() {
+            restore(&mut screen, self.return_focus.as_str())
+        }
+        // Key the wrapper, not the app's root. Two equal routes with the
+        // same local keys must never share retained controls or capture.
+        // Map just the application's subtree. The wrapper already emits
+        // visit-tagged messages; it needs no second list or event adapter.
+        let child = screen.map<ScreenMessage<M>>(|message| token.wrap(message))
+        let mut root = stack([child]).align_children(Align.Stretch)
+        root.key_name = token.scope()
+        if self.can_back() {
+            root = root.on_event(|event: Input|: Option<ScreenMessage<M>> {
+                if let Input.KeyDown(Key.Left, mods) = event {
+                    if mods.alt && !mods.shift && !mods.ctrl && !mods.meta {
+                        return Option.Some(token.wrap(back.clone()))
+                    }
+                }
+                Option.None
+            })
+        }
+        root
+    }
+}

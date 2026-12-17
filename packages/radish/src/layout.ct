@@ -1,0 +1,826 @@
+//! Two-pass logical layout. A clean subtree with unchanged constraints and
+//! clipping can be skipped entirely, including the descendant arrangement.
+
+priv use fonts.Font
+
+priv use retained.{Node, Tree}
+priv use text_overflow.first_line_end
+priv use tree.{Align, Element, Justify, Kind, Limits, Rect, Track}
+
+priv fn clamp(value: f64, low: f64, high: f64): f64 {
+    value.max(low).min(high)
+}
+
+priv fn equal(a: Rect, b: Rect): bool {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+priv fn cross_offset(align: Align, room: f64): f64 {
+    match align {
+        Align.Center => room / 2.0,
+        Align.End => room,
+        _ => 0.0,
+    }
+}
+
+priv fn spacing(justify: Justify, count: usize, room: f64): (f64, f64) {
+    if count == 0 || room <= 0.0 {
+        return (0.0, 0.0)
+    }
+    let n = count as f64
+    match justify {
+        Justify.Start => (0.0, 0.0),
+        Justify.Center => (room / 2.0, 0.0),
+        Justify.End => (room, 0.0),
+        Justify.SpaceBetween => (0.0, room / (n - 1.0).max(1.0)),
+        Justify.SpaceAround => (room / (2.0 * n), room / n),
+        Justify.SpaceEvenly => (room / (n + 1.0), room / (n + 1.0)),
+    }
+}
+
+priv fn size_with_face<M>(element: &Element<M>, face: &Font): (f64, f64) {
+    let line_height = face.line_height().ceil().max(1.0)
+    let mut width = 0.0
+    let mut height = line_height
+    if element.plain_preview() {
+        let text = element.label.as_str()
+        let end = first_line_end(text)
+        width = if end < text.len() {
+            face.measure(format("{}…", text[0..end].trim_end()).as_str())
+        } else {
+            face.measure(text)
+        }
+    } else if element.kind == Kind.Text || element.kind == Kind.RichText {
+        height = 0.0
+        for line in element.label.split("\n") {
+            width = width.max(face.measure(line))
+            height += line_height
+        }
+    } else if element.kind != Kind.Input && element.kind != Kind.TextArea {
+        width = face.measure(element.label.as_str())
+    }
+    intrinsic(element.kind, width, height)
+}
+
+priv fn leaf_size<M>(element: &Element<M>, system: bool, cache: &mut List<(f64, Font)>): (f64, f64) {
+    let font = if element.style.font_size > 0.0 { element.style.font_size } else { 16.0 }
+    if !system {
+        return size_with_face(element, &Font.fallback(font))
+    }
+    for i in 0..cache.len() {
+        if cache[i].0 == font {
+            return size_with_face(element, &cache[i].1)
+        }
+    }
+    // A continuous size animation must not retain an unbounded set of native faces.
+    if cache.len() >= 16 {
+        let _ = cache.remove(0)
+    }
+    cache.push((font, Font.system(font)))
+    size_with_face(element, &cache[cache.len() - 1].1)
+}
+
+priv fn intrinsic(kind: Kind, width: f64, height: f64): (f64, f64) {
+    match kind {
+        Kind.Text | Kind.RichText => (width, height),
+        Kind.Button | Kind.IconButton => (width + 24.0, height + 12.0),
+        Kind.Checkbox | Kind.Toggle | Kind.Radio => (width + 32.0, height + 8.0),
+        Kind.Slider | Kind.Progress => (120.0, height + 4.0),
+        Kind.Input | Kind.ComboBox => (160.0, height + 12.0),
+        Kind.TextArea => (240.0, height * 4.0 + 12.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+priv fn natural<M>(nodes: &List<Node<M>>, index: usize, system: bool, cache: &mut List<(f64, Font)>): (f64, f64, bool) {
+    let item = &nodes[index].element
+    let kind = item.kind
+    let pad = 2.0 * item.inset
+    let (initial_w, initial_h) = leaf_size(item, system, cache)
+    let mut width = initial_w
+    let mut height = initial_h
+    let mut responsive = kind == Kind.Wrap
+    let mut n: usize = 0
+    let mut child = index + 1
+    while child < nodes[index].end {
+        let c = &nodes[child]
+        if c.element.position.is_none() {
+            responsive = responsive || c.width_sensitive
+            let gap = if n > 0 { item.gap } else { 0.0 }
+            if kind == Kind.Row
+                || kind == Kind.Wrap
+                || kind == Kind.Tabs
+                || (kind == Kind.Split && !item.split_vertical) {
+                width += gap + c.natural_width
+                height = height.max(c.natural_height)
+            } else if kind == Kind.Column
+                || kind == Kind.ListView
+                || kind == Kind.TreeView
+                || kind == Kind.Table
+                || kind == Kind.Menu
+                || (kind == Kind.Split && item.split_vertical) {
+                height += gap + c.natural_height
+                width = width.max(c.natural_width)
+            } else {
+                height = height.max(c.natural_height)
+                width = width.max(c.natural_width)
+            }
+            n += 1
+        }
+        child = c.end
+    }
+    if kind == Kind.Grid && !item.tracks.is_empty() {
+        let (cols, rows) = grid_tracks(nodes, index, -1.0)
+        width = extent(&cols, item.gap)
+        height = extent(&rows, item.gap)
+    }
+    let mut w = width + pad
+    let mut h = height + pad
+    if item.preferred_width >= 0.0 {
+        w = item.preferred_width
+    }
+    if item.preferred_height >= 0.0 {
+        h = item.preferred_height
+    }
+    let limits = item.limits
+    (
+        clamp(w, limits.min_width, limits.max_width),
+        clamp(h, limits.min_height, limits.max_height),
+        responsive && item.preferred_height < 0.0,
+    )
+}
+
+priv fn extent(values: &List<f64>, gap: f64): f64 {
+    let mut total = 0.0
+    for i in 0..values.len() {
+        if i > 0 {
+            total += gap
+        }
+        total += values[i]
+    }
+    total
+}
+
+priv fn grid_tracks<M>(nodes: &List<Node<M>>, index: usize, width: f64): (List<f64>, List<f64>) {
+    let item = &nodes[index].element
+    let n = item.tracks.len()
+    let mut cols = List<f64>.with_capacity(n)
+    let mut rows = List<f64>.new()
+    let mut weight = 0.0
+    let mut responsive = false
+    for k in 0..n {
+        match item.tracks[k] {
+            Track.Fixed(value) => cols.push(value.max(0.0)),
+            Track.Fraction(value) => {
+                weight += value.max(0.0)
+                cols.push(0.0)
+            }
+            Track.Auto => cols.push(0.0),
+        }
+    }
+    let mut child = index + 1
+    let mut seq: usize = 0
+    while child < nodes[index].end {
+        let c = &nodes[child]
+        if c.element.position.is_none() {
+            let column = seq % n
+            if column == 0 {
+                rows.push(0.0)
+            }
+            let row = seq / n
+            responsive = responsive || c.width_sensitive
+            rows[row] = rows[row].max(c.natural_height)
+            let auto = match item.tracks[column] {
+                Track.Auto => true,
+                Track.Fraction(_) => width < 0.0,
+                _ => false,
+            }
+            if auto {
+                cols[column] = cols[column].max(c.natural_width)
+            }
+            seq += 1
+        }
+        child = c.end
+    }
+    if width >= 0.0 && weight > 0.0 {
+        let unit = (width - extent(&cols, item.gap)).max(0.0) / weight
+        for k in 0..n {
+            if let Track.Fraction(value) = item.tracks[k] {
+                cols[k] = unit * value.max(0.0)
+            }
+        }
+    }
+    if responsive && width >= 0.0 {
+        // Fractional tracks only acquire their final widths after fixed and auto
+        // tracks have been resolved. Revisit only then, and only for wrapped cells.
+        child = index + 1
+        seq = 0
+        while child < nodes[index].end {
+            let c = &nodes[child]
+            if c.element.position.is_none() {
+                if c.width_sensitive {
+                    let row = seq / n
+                    let w = child_width(c, cols[seq % n], Align.Stretch)
+                    rows[row] = rows[row].max(height_for_width(nodes, child, w))
+                }
+                seq += 1
+            }
+            child = c.end
+        }
+    }
+    (cols, rows)
+}
+
+priv fn main_limit(limits: Limits, horizontal: bool): (f64, f64) {
+    if horizontal {
+        (limits.min_width, limits.max_width)
+    } else {
+        (limits.min_height, limits.max_height)
+    }
+}
+
+// Water-fill the unconstrained children. Freeze siblings at their limits and
+// redistribute their unused share rather than leaving a gap or an overflow.
+priv fn distribute<M>(
+    nodes: &List<Node<M>>,
+    indices: &List<usize>,
+    sizes: &mut List<f64>,
+    horizontal: bool,
+    space: f64,
+): f64 {
+    let mut remaining = space - extent(&*sizes, 0.0)
+    let growing = remaining > 0.0
+    let mut passes = sizes.len()
+    while passes > 0 && remaining.abs() > 0.000001 {
+        let mut weight = 0.0
+        for k in 0..indices.len() {
+            let item = &nodes[indices[k]].element
+            let (low, high) = main_limit(item.limits, horizontal)
+            if growing && sizes[k] < high {
+                weight += item.flex_grow
+            }
+            if !growing && sizes[k] > low {
+                weight += item.flex_shrink * sizes[k]
+            }
+        }
+        if weight <= 0.0 {
+            break
+        }
+        let mut used = 0.0
+        for k in 0..indices.len() {
+            let item = &nodes[indices[k]].element
+            let (low, high) = main_limit(item.limits, horizontal)
+            let mut factor = 0.0
+            if growing && sizes[k] < high {
+                factor = item.flex_grow
+            }
+            if !growing && sizes[k] > low {
+                factor = item.flex_shrink * sizes[k]
+            }
+            let size = clamp(sizes[k] + remaining * factor / weight, low, high)
+            used += size - sizes[k]
+            sizes[k] = size
+        }
+        remaining -= used
+        passes -= 1
+    }
+    remaining
+}
+
+priv fn mirror(rect: Rect, box: Rect, rtl: bool): Rect {
+    if !rtl {
+        return rect
+    }
+    Rect.new(box.x + box.width - (rect.x - box.x) - rect.width, rect.y, rect.width, rect.height)
+}
+
+// Compute the allocated width before choosing a child's cross-axis height. Ordinary
+// subtrees take the fast path and reuse the bottom-up intrinsic measurement.
+priv fn child_width<M>(child: &Node<M>, available: f64, align: Align): f64 {
+    let desired = if align == Align.Stretch { available } else { available.min(child.natural_width) }
+    clamp(desired, child.element.limits.min_width, child.element.limits.max_width)
+}
+
+// Measure and place a scroll body at the same width. A wrap's intrinsic single
+// line need not scroll horizontally, but an explicit width or minimum can opt in.
+priv fn scroll_width<M>(child: &Node<M>, available: f64): f64 {
+    if child.width_sensitive && child.element.preferred_width < 0.0 {
+        return available.max(child.element.limits.min_width)
+    }
+    child.natural_width.max(available)
+}
+
+priv fn row_height<M>(nodes: &List<Node<M>>, indices: &List<usize>, width: f64, gap: f64): f64 {
+    let mut height = 0.0
+    let mut responsive = false
+    for i in 0..indices.len() {
+        let c = &nodes[indices[i]]
+        if c.width_sensitive {
+            responsive = true
+        } else {
+            height = height.max(c.natural_height)
+        }
+    }
+    if responsive {
+        let mut widths = List<f64>.with_capacity(indices.len())
+        for i in 0..indices.len() {
+            widths.push(nodes[indices[i]].natural_width)
+        }
+        let room = width - ((indices.len() - 1) as f64) * gap
+        let _ = distribute(nodes, indices, &mut widths, true, room)
+        for i in 0..indices.len() {
+            height = height.max(height_for_width(nodes, indices[i], widths[i]))
+        }
+    }
+    height
+}
+
+priv fn height_for_width<M>(nodes: &List<Node<M>>, index: usize, width: f64): f64 {
+    let node = &nodes[index]
+    if !node.width_sensitive {
+        return node.natural_height
+    }
+    let item = &node.element
+    let kind = item.kind
+    let pad = 2.0 * item.inset
+    let room = (width - pad).max(0.0)
+    let mut height = 0.0
+    let mut child = index + 1
+    if kind == Kind.Wrap || kind == Kind.Row || kind == Kind.Tabs {
+        let mut line = List<usize>.new()
+        let mut used = 0.0
+        while child < node.end {
+            let c = &nodes[child]
+            if c.element.position.is_none() {
+                if kind == Kind.Wrap && !line.is_empty() && used + item.gap + c.natural_width > room {
+                    height += row_height(nodes, &line, room, item.gap) + item.gap
+                    used = 0.0
+                    line.clear()
+                }
+                if !line.is_empty() {
+                    used += item.gap
+                }
+                used += c.natural_width
+                line.push(child)
+            }
+            child = c.end
+        }
+        height += row_height(nodes, &line, room, item.gap)
+    } else if kind == Kind.Grid && !item.tracks.is_empty() {
+        let (_, rows) = grid_tracks(nodes, index, room)
+        height = extent(&rows, item.gap)
+    } else {
+        let column =
+            kind == Kind.Column
+            || kind == Kind.Menu
+            || kind == Kind.ListView
+            || kind == Kind.TreeView
+            || kind == Kind.Table
+            || (kind == Kind.Split && item.split_vertical)
+        let mut first = true
+        while child < node.end {
+            let c = &nodes[child]
+            if c.element.position.is_none() {
+                let w = if kind == Kind.Scroll { scroll_width(c, room) } else { child_width(c, room, item.align_items) }
+                let h = height_for_width(nodes, child, w)
+                if column {
+                    if !first {
+                        height += item.gap
+                    }
+                    height += h
+                } else {
+                    height = height.max(h)
+                }
+                first = false
+            }
+            child = c.end
+        }
+    }
+    clamp(height + pad, item.limits.min_height, item.limits.max_height)
+}
+
+priv fn flex_line<M>(
+    tree: &mut Tree<M>,
+    parent: usize,
+    indices: &List<usize>,
+    area: Rect,
+    clip: Rect,
+    horizontal: bool,
+) {
+    if indices.is_empty() {
+        return
+    }
+    let gap = tree.nodes[parent].element.gap
+    let align = tree.nodes[parent].element.align_items
+    let justify = tree.nodes[parent].element.justify_items
+    let rtl = tree.nodes[parent].element.rtl
+    let mut sizes = List<f64>.with_capacity(indices.len())
+    for k in 0..indices.len() {
+        let node = &tree.nodes[indices[k]]
+        if horizontal {
+            sizes.push(node.natural_width)
+        } else {
+            sizes.push(height_for_width(&tree.nodes, indices[k], child_width(node, area.width, align)))
+        }
+    }
+    let available = if horizontal { area.width } else { area.height }
+    let space = available - ((indices.len() - 1) as f64) * gap
+    // Keep command rows directly under their menu for keyboard and accessibility
+    // semantics. Only an overflowing modal menu bypasses ordinary flex shrink.
+    let mut scrolling = false
+    let mut origin = 0.0
+    if !horizontal && tree.nodes[parent].modal_menu() {
+        let content = extent(&sizes, gap)
+        let limit = (content - clip.height).max(0.0)
+        let y = tree.nodes[parent].scroll_y.clamp(0.0, limit)
+        tree.nodes[parent].content_width = clip.width
+        tree.nodes[parent].content_height = content
+        tree.nodes[parent].scroll_y = y
+        if limit > 0.0 {
+            scrolling = true
+            origin = clip.y - area.y - y
+        }
+    }
+    let remainder = if scrolling { 0.0 } else { distribute(&tree.nodes, indices, &mut sizes, horizontal, space) }
+    let (offset, extra) = spacing(justify, indices.len(), remainder)
+    let mut pos = origin + offset
+    for k in 0..indices.len() {
+        let idx = indices[k]
+        let (low, high) = main_limit(tree.nodes[idx].element.limits, !horizontal)
+        let cross = if horizontal { area.height } else { area.width }
+        let basis = if horizontal {
+            height_for_width(&tree.nodes, idx, sizes[k])
+        } else {
+            tree.nodes[idx].natural_width
+        }
+        let desired = if align == Align.Stretch { cross } else { basis.min(cross) }
+        let size = clamp(desired, low, high)
+        let shift = cross_offset(align, cross - size)
+        let rect = if horizontal {
+            Rect.new(area.x + pos, area.y + shift, sizes[k], size)
+        } else {
+            Rect.new(area.x + shift, area.y + pos, size, sizes[k])
+        }
+        place(tree, idx, mirror(rect, area, rtl), clip)
+        pos += sizes[k] + gap + extra
+    }
+}
+
+priv fn flex<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rect, kind: Kind) {
+    let horizontal = kind == Kind.Row || kind == Kind.Tabs || kind == Kind.Wrap
+    let gap = tree.nodes[parent].element.gap
+    let mut indices = List<usize>.new()
+    let mut child = parent + 1
+    let mut used = 0.0
+    let mut top = area.y
+    while child < tree.nodes[parent].end {
+        if tree.nodes[child].element.position.is_none() {
+            if kind == Kind.Wrap {
+                let w = tree.nodes[child].natural_width
+                if !indices.is_empty() && used + gap + w > area.width {
+                    let height = row_height(&tree.nodes, &indices, area.width, gap)
+                    flex_line(tree, parent, &indices, Rect.new(area.x, top, area.width, height), clip, true)
+                    indices.clear()
+                    top += height + gap
+                    used = 0.0
+                }
+                if !indices.is_empty() {
+                    used += gap
+                }
+                used += w
+            }
+            indices.push(child)
+        }
+        child = tree.nodes[child].end
+    }
+    let last = if kind == Kind.Wrap {
+        Rect.new(area.x, top, area.width, row_height(&tree.nodes, &indices, area.width, gap))
+    } else {
+        area
+    }
+    flex_line(tree, parent, &indices, last, clip, horizontal)
+}
+
+priv fn arrange_grid<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rect) {
+    let (cols, rows) = grid_tracks(&tree.nodes, parent, area.width)
+    let rtl = tree.nodes[parent].element.rtl
+    let gap = tree.nodes[parent].element.gap
+    let mut left = area.x
+    let mut top = area.y
+    let mut child = parent + 1
+    let mut seq: usize = 0
+    while child < tree.nodes[parent].end {
+        if tree.nodes[child].element.position.is_none() {
+            let col = seq % cols.len()
+            let row = seq / cols.len()
+            let limits = tree.nodes[child].element.limits
+            let w = clamp(cols[col], limits.min_width, limits.max_width)
+            let h = clamp(rows[row], limits.min_height, limits.max_height)
+            let cell = Rect.new(left, top, w, h)
+            place(tree, child, mirror(cell, area, rtl), clip)
+            left += cols[col] + gap
+            if col + 1 == cols.len() {
+                top += rows[row] + gap
+                left = area.x
+            }
+            seq += 1
+        }
+        child = tree.nodes[child].end
+    }
+}
+
+priv fn arrange_split<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rect) {
+    let first = parent + 1
+    let second = tree.nodes[first].end
+    if second >= tree.nodes[parent].end {
+        place(tree, first, area, clip)
+        return
+    }
+    let vertical = tree.nodes[parent].element.split_vertical
+    let rtl = tree.nodes[parent].element.rtl
+    let extent = if vertical { area.height } else { area.width }
+    let gap = tree.nodes[parent].element.gap.min(extent)
+    let room = extent - gap
+    let (a_min, a_max) = main_limit(tree.nodes[first].element.limits, !vertical)
+    let (b_min, b_max) = main_limit(tree.nodes[second].element.limits, !vertical)
+    let low = a_min.max(room - b_max).min(room)
+    let high = a_max.min(room - b_min).max(0.0)
+    let position = room * tree.nodes[parent].element.value
+    let a = if low <= high { clamp(position, low, high) } else { clamp(position, 0.0, room) }
+    let b = room - a
+    if vertical {
+        tree.nodes[parent].content_height = a
+        place(tree, first, Rect.new(area.x, area.y, area.width, a), clip)
+        place(tree, second, Rect.new(area.x, area.y + a + gap, area.width, b), clip)
+    } else {
+        tree.nodes[parent].content_width = a
+        let left = Rect.new(area.x, area.y, a, area.height)
+        let right = Rect.new(area.x + a + gap, area.y, b, area.height)
+        place(tree, first, mirror(left, area, rtl), clip)
+        place(tree, second, mirror(right, area, rtl), clip)
+    }
+}
+
+priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Rect) {
+    let rect = requested.snap(tree.scale)
+    let clip = rect.intersection(ancestor)
+    if !tree.nodes[index].layout_dirty && equal(tree.nodes[index].bounds, rect) && equal(tree.nodes[index].clip, clip) {
+        return
+    }
+    tree.arranged += 1
+    tree.nodes[index].bounds = rect
+    tree.nodes[index].clip = clip
+    tree.nodes[index].layout_dirty = false
+    let system = tree.system_fonts
+    tree.nodes[index].configure_editor(system)
+    let end = tree.nodes[index].end
+    let kind = tree.nodes[index].element.kind
+    if kind == Kind.Menu && (end == index + 1 || !tree.nodes[index].modal_menu()) {
+        tree.nodes[index].content_width = 0.0
+        tree.nodes[index].content_height = 0.0
+        tree.nodes[index].scroll_y = 0.0
+    }
+    if end == index + 1 {
+        return
+    }
+    let inset = tree.nodes[index].element.inset
+    let align = tree.nodes[index].element.align_items
+    let rtl = tree.nodes[index].element.rtl
+    let area = Rect.new(rect.x + inset, rect.y + inset, rect.width - 2.0 * inset, rect.height - 2.0 * inset)
+    let child_clip = area.intersection(clip)
+    let flow =
+        kind == Kind.Column
+        || kind == Kind.Row
+        || kind == Kind.Wrap
+        || kind == Kind.Split
+        || kind == Kind.Menu
+        || kind == Kind.Tabs
+        || kind == Kind.ListView
+        || kind == Kind.TreeView
+        || kind == Kind.Table
+    let grid = kind == Kind.Grid && !tree.nodes[index].element.tracks.is_empty()
+    if kind == Kind.Split {
+        arrange_split(tree, index, area, child_clip)
+    } else if flow {
+        flex(tree, index, area, child_clip, kind)
+    } else if grid {
+        arrange_grid(tree, index, area, child_clip)
+    }
+    let mut child = index + 1
+    while child < end {
+        let width = tree.nodes[child].natural_width
+        let height = tree.nodes[child].natural_height
+        if tree.nodes[child].element.popover.is_some() {
+            // Resolve anchored children after the normal layout, outside inherited scroll clips.
+            child = tree.nodes[child].end
+            continue
+        }
+        if let Option.Some((x, y)) = tree.nodes[child].element.position {
+            let mut bounds = Rect.new(area.x + x, area.y + y, width, height)
+            if tree.nodes[child].modal_surface() {
+                let w = width.min(area.width)
+                // A narrower modal can wrap its action row after measuring.
+                // Clamp height only after resolving that final width.
+                let h = height_for_width(&tree.nodes, child, w).min(area.height)
+                bounds = Rect.new(area.x + clamp(x, 0.0, area.width - w), area.y + clamp(y, 0.0, area.height - h), w, h)
+            }
+            place(tree, child, mirror(bounds, area, rtl), child_clip)
+        } else if kind == Kind.Scroll {
+            let w = scroll_width(&tree.nodes[child], area.width)
+            let h = height_for_width(&tree.nodes, child, w).max(area.height)
+            let sx = clamp(tree.nodes[index].scroll_x, 0.0, w - area.width)
+            let sy = clamp(tree.nodes[index].scroll_y, 0.0, h - area.height)
+            tree.nodes[index].scroll_x = sx
+            tree.nodes[index].scroll_y = sy
+            tree.nodes[index].content_width = w
+            tree.nodes[index].content_height = h
+            let bounds = Rect.new(area.x - sx, area.y - sy, w, h)
+            place(tree, child, bounds, child_clip)
+        } else if !flow && !grid {
+            let limits = tree.nodes[child].element.limits
+            let cw = child_width(&tree.nodes[child], area.width, align)
+            let h = if align == Align.Stretch {
+                area.height
+            } else {
+                area.height.min(height_for_width(&tree.nodes, child, cw))
+            }
+            let ch = clamp(h, limits.min_height, limits.max_height)
+            let x = area.x + cross_offset(align, area.width - cw)
+            let y = area.y + cross_offset(align, area.height - ch)
+            place(tree, child, mirror(Rect.new(x, y, cw, ch), area, rtl), child_clip)
+        }
+        child = tree.nodes[child].end
+    }
+}
+
+Tree<M> {
+    /// Match renderer font selection. The default embedded font is deterministic.
+    fn use_system_fonts(&mut self, enabled: bool) {
+        if self.system_fonts == enabled {
+            return
+        }
+        self.system_fonts = enabled
+        self.font_cache.clear()
+        for i in 0..self.nodes.len() {
+            self.nodes[i].layout_dirty = true
+        }
+        self.dirty = true
+        self.layout()
+    }
+
+    // A wheel or assistive scroll may have deliberately left keyboard focus
+    // off screen. Remember only a visible target, not just a nonzero focus ID.
+    priv fn visible_resize_focus(&self): Option<(usize, usize)> {
+        if self.focus_id == 0 || self.nodes[self.modal_index].modal_menu() {
+            return Option.None
+        }
+        let index = self.index_of(self.focus_id) orelse return Option.None
+        let clip = self.nodes[index].clip
+        if clip.width > 0.0 && clip.height > 0.0 {
+            return Option.Some((index, self.focus_id))
+        }
+        Option.None
+    }
+
+    priv fn reveal_hidden_focus(&mut self, index: usize, id: usize) {
+        // Layout preserves arena indices but can close a popover and move focus.
+        if self.focus_id != id || self.nodes[index].id != id || self.width <= 0.0 || self.height <= 0.0 {
+            return
+        }
+        let clip = self.nodes[index].clip
+        let bounds = self.nodes[index].bounds
+        if (clip.width > 0.0 && clip.height > 0.0) || bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return
+        }
+        let modal = self.modal_index
+        let mut at = index
+        while at > modal {
+            at = self.nodes[at].parent
+            let kind = self.nodes[at].element.kind
+            // The model owns a virtual window; do not pan its containing page.
+            if kind == Kind.ListView || kind == Kind.TreeView || kind == Kind.Table {
+                break
+            }
+            if kind == Kind.Scroll {
+                let view = self.nodes[at].scroll_viewport()
+                if view.width <= 0.0 || view.height <= 0.0 {
+                    break
+                }
+                self.reveal_in(at, index)
+                if self.focus_id != id || self.modal_index != modal {
+                    break
+                }
+            }
+        }
+    }
+
+    /// Re-layout after a viewport resize without rebuilding application state.
+    /// Ordinary scroll views reveal a previously visible focus target if the
+    /// resize hides it completely. Scrolling away first preserves browsing.
+    ///
+    /// ```
+    /// # use radish.{Tree, button, column, scroll}
+    /// let mut tree = Tree<i32>.new(128.0, 64.0)
+    /// let first = button("One").on_press(1).height(32.0)
+    /// let second = button("Two").on_press(2).height(32.0)
+    /// tree.rebuild(scroll(column([first, second])))
+    /// let _ = tree.next_focus(false)
+    /// let _ = tree.next_focus(false)
+    /// tree.resize(128.0, 32.0)
+    /// assert_eq(tree.nodes[0].scroll_y, 32.0)
+    /// ```
+    fn resize(&mut self, width: f64, height: f64) {
+        let w = width.max(0.0)
+        let h = height.max(0.0)
+        if self.width != w || self.height != h {
+            let focus = self.visible_resize_focus()
+            self.width = w
+            self.height = h
+            self.dirty = true
+            self.layout()
+            self.reveal_menu_focus()
+            if let Option.Some((index, id)) = focus {
+                self.reveal_hidden_focus(index, id)
+            }
+        }
+    }
+
+    /// Set device pixels per logical pixel. Ignore zero and non-finite scales.
+    fn set_scale(&mut self, scale: f64) {
+        if scale > 0.0 && scale.is_finite() && self.scale != scale {
+            self.scale = scale
+            for i in 0..self.nodes.len() {
+                self.nodes[i].layout_dirty = true
+            }
+            self.dirty = true
+            self.arrange()
+        }
+    }
+
+    /// Recompute only invalidated measurements, then place children within the viewport.
+    fn layout(&mut self) {
+        self.layout_pass(true, true)
+    }
+
+    /// Reuse intrinsic sizes when only scroll offsets or pixel snapping changed.
+    fn arrange(&mut self) {
+        self.layout_pass(false, true)
+    }
+
+    priv fn layout_pass(&mut self, measure: bool, sync_scope: bool) {
+        self.animations.restore(&mut self.nodes)
+        self.measured = 0
+        self.arranged = 0
+        let mut i = self.nodes.len()
+        if i == 0 {
+            self.animations.sync(&mut self.nodes, &self.changes, self.reduced_motion)
+            return
+        }
+        // Dirty descendants propagate to the root during reconciliation.
+        if !measure || !self.nodes[0].layout_dirty {
+            i = 0
+        }
+        while i > 0 {
+            i -= 1
+            if self.nodes[i].layout_dirty {
+                let (w, h, responsive) = natural(&self.nodes, i, self.system_fonts, &mut self.font_cache)
+                self.nodes[i].width_sensitive = responsive
+                self.nodes[i].natural_width = w
+                self.nodes[i].natural_height = h
+                self.measured += 1
+            }
+        }
+        let limits = self.nodes[0].element.limits
+        let rect = Rect.new(
+            0.0,
+            0.0,
+            clamp(self.width, limits.min_width, limits.max_width),
+            clamp(self.height, limits.min_height, limits.max_height),
+        )
+        let viewport = Rect.new(0.0, 0.0, self.width, self.height)
+        place(self, 0, rect, viewport)
+        self.animations.sync(&mut self.nodes, &self.changes, self.reduced_motion)
+        self.position_panels(sync_scope)
+    }
+
+    priv fn panel_height(&self, index: usize, bounds: Rect): f64 {
+        height_for_width(&self.nodes, index, bounds.snap(self.scale).width)
+    }
+
+    priv fn position_panels(&mut self, sync_scope: bool) {
+        if self.popovers.is_empty() {
+            return
+        }
+        let viewport = Rect.new(0.0, 0.0, self.width, self.height)
+        let mut slot: usize = 0
+        while slot < self.popovers.len() {
+            let index = self.popovers[slot]
+            let bounds = self.panel_rect(index, viewport)
+            place(self, index, bounds, viewport)
+            slot += 1
+        }
+        if sync_scope {
+            self.sync_panel_scope()
+        }
+    }
+}

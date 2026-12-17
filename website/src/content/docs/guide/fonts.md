@@ -1,0 +1,194 @@
+---
+title: Shaping and drawing text
+description: Measure a line, place glyphs on a baseline and use grayscale coverage masks.
+---
+
+Import `fonts` directly. Keep a `Font` for each face and pixel size, shape one line at a time, then draw the
+resulting glyphs. In a headless snapshot test, use `Font.fallback` for predictable metrics and images.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    let font = Font.fallback(16.0)
+    let line = font.shape("Café")
+    let baseline = line.ascent
+    for glyph in line.glyphs {
+        let mask = font.rasterize(glyph.id)
+        let x = glyph.x + mask.left as f64
+        let y = baseline + glyph.y - mask.top as f64
+        println("cluster {glyph.cluster}: {mask.width}x{mask.height} at {x},{y}")
+    }
+}
+```
+
+`glyph.x` already includes the advances of earlier glyphs. The mask is one byte of alpha per pixel in row-major
+order. Tint it with your foreground color and composite it at the calculated position. Spaces normally have empty
+masks, but still move the pen. To measure a line without obtaining glyphs use `font.measure(text)`.
+
+A cluster is identified by its **original byte offset**, so a selection maps back to the UTF-8 string.
+The embedded mono fallback covers printable ASCII and Latin-1, many extended Latin, Greek and Cyrillic letters,
+Hebrew letters, and common controls such as •, …, ✓ and arrows. Check `font.has_glyph(ch)` when a specific
+symbol matters. The fallback keeps joined emoji and combining sequences together for cursor motion, but uses
+a replacement glyph for unsupported content. Use a native face for complex-script shaping.
+
+## Use a system font
+
+For application text use `Font.system`. When HarfBuzz, FreeType and a system face are available, this uses
+OpenType positioning and substitutions, including contextual ligatures in Arabic and Devanagari when covered
+by the face. The name of the selected sans-serif font depends on the system. Keep the font rather than
+reopening it on each frame.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    let font = Font.system(18.0)
+    let width = font.measure("office")
+    println("line width: {width}")
+    if !font.is_native() {
+        println("using the embedded fallback")
+    }
+}
+```
+
+To select an exact face, use `Font.open(path, size)` or `Font.from_bytes(data, size)`. These return a
+`Result<Font, FontError>` rather than silently selecting a different face. A font loaded from bytes owns
+its own copy. A nominal character lookup with `font.has_glyph(ch)` can help select a face covering a script.
+Do not assume that each Unicode character produces exactly one glyph: a ligature may represent several.
+
+## Draw a native color glyph
+
+After shaping, ask `font.rasterize_color(glyph.id)` for the face’s own colors.
+When present, draw its straight RGBA8 bytes at the same baseline, using
+`left` and `top` from the color result. Preserve RGB instead of multiplying
+by your foreground color. If the result is `None`, tint the ordinary
+`font.rasterize(glyph.id)` mask instead. Neither choice changes the source
+cluster or caret positions.
+
+This path targets **COLR v0 with CPAL** on a supporting FreeType build.
+It does not select bitmap-only emoji strikes or interpret SVG or COLR v1
+paint graphs. Each result is limited to 1024 pixels per edge and 4 MiB;
+pass a smaller byte limit as the second argument for constrained caches.
+
+## Reuse coverage between frames
+
+When text stays visible, rasterizing each glyph again is unnecessary. A `GlyphCache` owns its font so ids
+cannot accidentally reuse masks from a previous font size. `GlyphCache.new(font, count)` limits the number
+of glyphs. To limit resident coverage bytes too, use `with_limits`:
+
+```carrot
+use fonts.{Font, GlyphCache}
+
+fn main() {
+    let mut cache = GlyphCache.with_limits(Font.system(18.0), 256, 1048576)
+    let line = cache.font().shape("Hello")
+    for glyph in line.glyphs {
+        let mask = cache.get(glyph.id)
+        println("mask: {mask.width} x {mask.height}")
+    }
+    println("resident bytes: {cache.coverage_bytes()}")
+}
+```
+
+The example retains up to 256 masks or one MiB of coverage, whichever limit is reached first. A larger
+glyph still renders through temporary storage without evicting smaller residents. Consume or upload each
+borrowed mask before the next mutable cache access. Call `cache.clear()` to release its masks, or replace
+the cache when the font or scale changes.
+
+## Mixed-script labels
+
+`font.shape` resolves direction from the text. If your application knows the surrounding paragraph direction,
+use `shape_in`; numbers and punctuation can otherwise appear on the wrong side of an RTL label.
+
+```carrot
+use fonts.Font
+use unicode.Direction
+
+fn main() {
+    let font = Font.system(18.0)
+    let text = "Total: سلام 42"
+    let direction = Direction.LeftToRight
+    let line = font.shape_in(text, direction)
+    let map = font.carets_in(text, direction)
+    assert_eq(map.width, line.width)
+    for glyph in line.glyphs {
+        println("source byte {glyph.cluster}, x={glyph.x}")
+    }
+}
+```
+
+Pass the same direction to `measure_in`, `carets_in`, `fit_line_in` and `wrap_in` so measurements,
+pointer hits and painting agree. A `LayoutCache` also provides `shape_in` and `measure_in`: it keeps
+opposite directions separate even if the UTF-8 bytes are identical.
+
+Source offsets may decrease across an RTL passage. Keep the original text for editing; never reverse the
+string yourself. Preserve leading and trailing joiners too: a zero-width joiner can change an Arabic
+letter's form without adding a visible character. A system face can discover missing scripts on demand. For repeatable results load your own
+primary font and call `font.add_fallback(bytes)` on the mutable font before handing it to a cache. A face that
+contains a letter may lack its accent. In that case the shaper tries the whole grapheme on another face
+rather than separating the accent from its base. If a fallback face is taller, use the shaped run's ascent
+and descent to size that line.
+
+## Place a caret and highlight a selection
+
+Measure the full line once. Measuring every prefix separately can change kerning or break a ligature,
+and a selected part of a mixed-direction line may need **two separate highlight rectangles**.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    let map = Font.fallback(16.0).carets("A אב 12")
+    let offset = map.hit_test(69.0)
+    println("source byte {offset}")
+    for region in map.selection(0, 4) {
+        println("highlight x={region.x} width={region.width}")
+    }
+}
+```
+
+All x positions are relative to the **left** of the line. Use `map.x_at(offset)` for the start of the following
+grapheme or `map.x_before(offset)` for the end of the preceding one. They may differ at a change of direction.
+The map never places a caret inside a grapheme. A ligature spanning several graphemes gets evenly spaced
+internal caret positions.
+
+## Reuse label layouts
+
+A glyph cache saves rasterization work; a **layout cache** avoids shaping a repeated label. Set both a line
+count and a memory budget. Large lines that do not fit are returned normally but not retained.
+
+```carrot
+use fonts.{Font, LayoutCache}
+
+fn main() {
+    let mut labels = LayoutCache.new(Font.system(16.0), 256, 262144)
+    let width = labels.measure("Save changes")
+    let shared = labels.shape("Save changes")
+    println("width={width}, glyphs={shared.get().glyphs.len()}")
+}
+```
+
+The shared run stays valid after eviction. For many labels, keep one cache per face and pixel size.
+Use `labels.bytes()` to inspect retained source and glyph storage. Call `labels.clear()` to release it.
+
+## Wrap paragraphs without splitting a character
+
+Use `wrap` for a complete paragraph. The width is in pixels, and every range slices the original UTF-8.
+Hard separators are consumed but not drawn; joined emoji and combining sequences stay intact.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    let font = Font.fallback(16.0)
+    let text = "one two\r\nthree"
+    for row in font.wrap(text, 50.0) {
+        println(text[row.start..row.end])
+    }
+}
+```
+
+For a scrolling editor, call `font.fit_line(remaining, width)` on just the next visible row. Display through
+`row.end`, then advance by `row.next` to skip any hard separator. A long word can break between graphemes.
+Even when no glyph fits, a nonempty input advances by at least one complete grapheme or hard separator.

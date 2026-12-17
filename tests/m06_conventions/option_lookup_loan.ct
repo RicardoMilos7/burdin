@@ -1,0 +1,48 @@
+//@ compile-fail
+
+fn main() {
+    let mut keys = Map<i32, i32>.new()
+    let key = 123
+    if let Option.Some(index) = keys.get_mut(&key) {
+        keys.insert(key, 0) //~ E0111
+        *index += 1
+    }
+
+    let mut number = -1
+    let mut held = &mut number
+    if let Option.Some(other) = keys.get_mut(&key) {
+        held = other
+    }
+    keys.insert(key, 1) //~ E0111
+    *held += 1
+}
+
+fn unrelated_loan() {
+    let mut keys = Map<i32, i32>.new()
+    let mut other = List<i32>.new()
+    let held = other.first_mut()
+    let key = 123
+    if let Option.Some(index) = keys.get_mut(&key) {
+        *index += 1
+    } else {
+        other.push(1) //~ E0111
+    }
+    if let Option.Some(value) = held {
+        *value += 1
+    }
+}
+
+fn guarded_capture() {
+    let mut keys = Map<i32, i32>.new()
+    let key = 123
+    let mut number = -1
+    let mut held = &mut number
+    match keys.get_mut(&key) {
+        Option.Some(index) if {
+            held = index
+            false
+        } => {}
+        _ => keys.insert(key, 0), //~ E0111
+    }
+    *held += 1
+}

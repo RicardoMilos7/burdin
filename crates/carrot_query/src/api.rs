@@ -810,7 +810,11 @@ fn pattern_ids(pat: &Pat, out: &mut Vec<usize>) {
                 pattern_ids(s, out);
             }
         }
-        Pat::Or(alts) => alts.iter().for_each(|a| pattern_ids(a, out)),
+        Pat::Or(alts) => {
+            if let Some(first) = alts.first() {
+                pattern_ids(first, out);
+            }
+        }
         Pat::Wild | Pat::Bool(_) | Pat::Int(_) | Pat::Char(_) | Pat::Str(_) | Pat::Range(..) => {}
     }
 }

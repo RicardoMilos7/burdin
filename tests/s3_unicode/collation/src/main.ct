@@ -1,0 +1,67 @@
+use unicode.{CollationStrength, Collator}
+
+//@ run
+//> non_ignorable=180129 shifted=196468 failures=0
+
+use compress.zlib
+
+priv fn read32(data: [u8], at: usize): usize {
+    (data[at] as usize) |
+        ((data[at + 1] as usize) << 8) |
+        ((data[at + 2] as usize) << 16) |
+        ((data[at + 3] as usize) << 24)
+}
+
+priv fn verify(compressed: [u8], shifted: bool): (usize, usize) {
+    let payload = zlib.decompress(compressed).unwrap()
+    let data = payload.as_slice()
+    let count = read32(data, 0)
+    let columns = data[4] as usize
+    let mut offsets: [usize; 5] = [0; 5]
+    let mut sizes: [usize; 5] = [0; 5]
+    let mut at = 5 + count
+    let mut c: usize = 0
+    while c < columns {
+        let size = read32(data, at)
+        offsets[c] = at + 4
+        sizes[c] = size
+        at += 4 + 3 * size
+        c += 1
+    }
+    let order = Collator.new().shifted(shifted).strength(CollationStrength.Identical)
+    let mut previous = order.key("")
+    let mut failures: usize = 0
+    let mut row: usize = 0
+    while row < count {
+        let mut text = String.new()
+        c = 0
+        while c < data[row + 5] as usize {
+            let index = offsets[c]
+            let stride = sizes[c]
+            let code =
+                (data[index] as u32) | ((data[index + stride] as u32) << 8) | ((data[index + 2 * stride] as u32) << 16)
+            text.push(code.to_char().unwrap())
+            offsets[c] += 1
+            c += 1
+        }
+        let current = order.key(text.as_str())
+        if previous > current {
+            failures += 1
+            if failures <= 12 {
+                println("shifted={shifted}: ordering failed before row {row}")
+            }
+        }
+        previous = current
+        row += 1
+    }
+    (count, failures)
+}
+
+fn main() {
+    let (non_ignorable, a) = verify(embed("non_ignorable.zlib"), false)
+    let (shifted, b) = verify(embed("shifted.zlib"), true)
+    println("non_ignorable={non_ignorable} shifted={shifted} failures={a + b}")
+    if a + b > 0 {
+        panic("Unicode collation order mismatch")
+    }
+}

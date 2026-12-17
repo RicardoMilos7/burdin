@@ -1,0 +1,50 @@
+// Time search turns, not construction, widget layout, drawing or presentation.
+use std.sort.sort_by
+use std.time.Instant
+
+use radish.{App, Effect, Element, Program, TreeEntry, TreeFind, TreeFindEvent, TreeView, text}
+
+struct Probe {
+    finder: TreeFind,
+}
+
+Probe : App<TreeFindEvent> {
+    fn view(&self): Element<TreeFindEvent> {
+        text<TreeFindEvent>("")
+    }
+
+    fn update_effect(&mut self, event: TreeFindEvent): Effect<TreeFindEvent> {
+        self.finder.update(event)
+    }
+}
+
+fn measure(kind: str, label: str, last: str, query: str, found: bool) {
+    let mut tree = TreeView.new(100.0)
+    for i in 0..100000 {
+        let name = if i == 99999 { last } else { label }
+        assert(tree.push(TreeEntry.new("row-{i}", name)))
+    }
+    let mut p = Program<Probe, TreeFindEvent>.new(Probe { finder: TreeFind.new(tree) }, 120.0, 80.0)
+    let mut timings = List<u64>.with_capacity(400)
+    let message = TreeFindEvent.Changed(query.to_string())
+    let start = Instant.now()
+    p.send(message)
+    timings.push(start.elapsed().as_nanos())
+    while !p.timers.is_empty() {
+        let start = Instant.now()
+        p.advance(0)
+        timings.push(start.elapsed().as_nanos())
+    }
+    assert_eq(timings.len(), 391)
+    assert_eq(p.model.finder.preview().is_some(), found)
+    timings.sort_by(|a, b| (*a).cmp(&*b))
+    let count = timings.len()
+    let median = timings[count / 2]
+    let p95 = timings[(count * 95 + 99) / 100 - 1]
+    println("{kind}: {count} turns; median {median} ns; p95 {p95} ns")
+}
+
+fn main() {
+    measure("ASCII late match", "Market crate", "Zebra", "zeb", true)
+    measure("Unicode names no match", "Ångström Straße", "Café", "Ω", false)
+}

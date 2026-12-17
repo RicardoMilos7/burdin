@@ -352,7 +352,12 @@ impl An<'_> {
                 self.decl.insert(*id, self.seq);
                 self.bind(inner);
             }
-            Pat::Or(ps) | Pat::Product(ps) | Pat::Variant(_, ps) => ps.iter().for_each(|p| self.bind(p)),
+            Pat::Or(ps) => {
+                if let Some(first) = ps.first() {
+                    self.bind(first);
+                }
+            }
+            Pat::Product(ps) | Pat::Variant(_, ps) => ps.iter().for_each(|p| self.bind(p)),
             Pat::Slice { prefix, rest, suffix } => {
                 for p in prefix.iter().chain(rest.as_deref()).chain(suffix) {
                     self.bind(p);

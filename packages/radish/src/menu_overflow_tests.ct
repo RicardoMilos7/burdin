@@ -1,0 +1,235 @@
+priv use graphics.Rgba
+
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use platform_menu.{MenuBar, MenuCommand, MenuSection, MenuSignal}
+priv use render.Renderer
+priv use render_style.Style
+priv use retained.Tree
+priv use tree.{Element, Kind, button, scroll, stack}
+priv use widgets.context_menu
+
+priv fn action(label: str, value: i32): Element<i32> {
+    button(label).on_press(value).key(label).width(120.0).height(24.0)
+}
+
+priv fn popup(): Element<i32> {
+    context_menu(
+        0.0,
+        0.0,
+        [
+            action("Open", 1),
+            action("Copy", 2),
+            action("Paste", 3),
+            action("Save", 4),
+            action("Export", 5),
+            action("Close", 6),
+        ],
+        0,
+    )
+}
+
+test "modal menu overflow preserves command heights instead of shrinking all rows" {
+    let mut scene = Tree<i32>.new(180.0, 66.0)
+    scene.rebuild(stack([popup()]))
+    let first = scene.find_key("Open").unwrap()
+    assert_eq(scene.nodes[first].bounds.height, 24.0)?
+    let last = scene.find_key("Close").unwrap()
+    assert_eq(scene.nodes[last].clip.height, 0.0)?
+    assert_eq(scene.nodes[scene.modal_index].content_height, 154.0)?
+    for i in first..(last + 1) {
+        assert_eq(scene.nodes[i].bounds.height, 24.0)?
+    }
+}
+
+priv fn key(value: Key): Input {
+    Input.KeyDown(value, Modifiers.none())
+}
+
+test "modal menu overflow reveals keyboard focus on wrap and resize then returns to ordinary fitting layout" {
+    let mut scene = Tree<i32>.new(180.0, 66.0)
+    scene.rebuild(stack([popup()]))
+    let menu = scene.modal_index
+    let first = scene.find_key("Open").unwrap()
+    let last = scene.find_key("Close").unwrap()
+    let command = scene.nodes[last].id
+    assert_eq(scene.focus_id, scene.nodes[first].id)?
+    let _ = scene.dispatch(key(Key.Up))
+    assert_eq(scene.focus_id, command)?
+    assert_eq(scene.nodes[menu].scroll_y, 96.0)?
+    assert_eq(scene.nodes[last].clip.height, 24.0)?
+    assert_eq(scene.nodes[first].clip.height, 0.0)?
+    assert_eq(scene.dispatch(key(Key.Enter)), Option.Some(6))?
+    scene.resize(180.0, 48.0)
+    assert_eq(scene.focus_id, command)?
+    assert_eq(scene.nodes[menu].scroll_y, 114.0)?
+    assert_eq(scene.nodes[last].clip.height, 24.0)?
+    let _ = scene.dispatch(key(Key.Down))
+    assert_eq(scene.focus_id, scene.nodes[first].id)?
+    assert_eq(scene.nodes[menu].scroll_y, 0.0)?
+    let _ = scene.dispatch(key(Key.Up))
+    scene.resize(180.0, 220.0)
+    assert_eq(scene.nodes[menu].scroll_y, 0.0)?
+    assert_eq(scene.nodes[first].bounds.y, 4.0)?
+    assert_eq(scene.nodes[last].bounds.y, 134.0)?
+    assert_eq(scene.nodes[last].id, command)?
+    assert(accessibility(&scene).nodes[0].scroll.is_none())?
+    assert_eq(scene.dispatch(key(Key.Escape)), Option.Some(0))?
+}
+
+test "modal menu overflow confines wheel and assistive scroll to its actual clip over a covered scroller" {
+    let mut scene = Tree<i32>.new(180.0, 66.0)
+    scene.rebuild(scroll(stack([popup()]).width(180.0).height(400.0)))
+    let menu = scene.modal_index
+    let menu_id = scene.nodes[menu].id
+    let last = scene.find_key("Close").unwrap()
+    let last_id = scene.nodes[last].id
+    let initial = accessibility(&scene)
+    assert_eq(initial.nodes[0].role, Role.Menu)?
+    assert_eq(initial.get(last_id).unwrap().role, Role.MenuItem)?
+    let (_, _, _, maximum) = initial.get(menu_id).unwrap().scroll.unwrap()
+    assert(maximum > 0.0)?
+    let _ = scene.dispatch(Input.Scroll(12.0, 10.0, 0.0, 500.0))
+    assert_eq(scene.nodes[menu].scroll_y, maximum)?
+    assert_eq(scene.nodes[last].clip.height, 24.0)?
+    let _ = scene.dispatch(Input.Scroll(12.0, 54.0, 0.0, 500.0))
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    let box = scene.nodes[last].clip
+    let _ = scene.dispatch(Input.Down(box.x + 4.0, box.y + 4.0))
+    assert_eq(scene.dispatch(Input.Up(box.x + 4.0, box.y + 4.0)), Option.Some(6))?
+    let _ = access_action(&mut scene, menu_id, AccessAction.ScrollUp)
+    assert(scene.nodes[menu].scroll_y < maximum)?
+    let _ = access_action(&mut scene, menu_id, AccessAction.ScrollDown)
+    assert_eq(scene.nodes[last].clip.height, 24.0)?
+    assert(scene.scroll_by(menu, 0.0, -500.0))?
+    assert_eq(scene.nodes[last].clip.height, 0.0)?
+    let _ = access_action(&mut scene, last_id, AccessAction.Focus)
+    assert_eq(scene.focus_id, last_id)?
+    assert_eq(scene.nodes[last].clip.height, 24.0)?
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    assert_eq(access_action(&mut scene, last_id, AccessAction.Activate), Option.Some(6))?
+}
+
+test "modal menu overflow remains scrollable when the pointer is over a disabled command" {
+    let mut scene = Tree<i32>.new(180.0, 66.0)
+    let mut view = popup()
+    view.children[0].enabled = false
+    scene.rebuild(stack([view]))
+    assert(scene.hit_test(12.0, 10.0).is_none())?
+    let _ = scene.dispatch(Input.Scroll(12.0, 10.0, 0.0, 42.0))
+    assert_eq(scene.nodes[scene.modal_index].scroll_y, 42.0)?
+    assert_eq(scene.dispatch(Input.Down(165.0, 40.0)), Option.Some(0))?
+}
+
+test "modal menu overflow keeps focus stable when even one command is taller than the viewport" {
+    let mut scene = Tree<i32>.new(180.0, 18.0)
+    scene.rebuild(stack([popup()]))
+    let last = scene.find_key("Close").unwrap()
+    let id = scene.nodes[last].id
+    let _ = scene.dispatch(key(Key.Up))
+    for _ in 0..3 {
+        assert_eq(scene.focus_id, id)?
+        assert_eq(scene.nodes[last].bounds.y, 4.0)?
+        assert_eq(scene.nodes[last].clip.height, 10.0)?
+        let _ = access_action(&mut scene, id, AccessAction.Focus)
+    }
+    assert_eq(scene.dispatch(key(Key.Enter)), Option.Some(6))?
+}
+
+test "modal menu overflow refreshes a stationary pointer's tooltip on wheel without stealing keyboard focus" {
+    let mut scene = Tree<i32>.new(180.0, 66.0)
+    scene.tooltip_delay = 10
+    let mut view = popup()
+    view.children[1].hint = "Copy item".to_string()
+    view.children[5].hint = "Close window".to_string()
+    scene.rebuild(stack([view]))
+    let first = scene.focus_id
+    let copy = scene.find_key("Copy").unwrap()
+    let close = scene.find_key("Close").unwrap()
+    let _ = scene.dispatch(Input.Move(12.0, 50.0))
+    scene.now_ms = 11
+    assert_eq(scene.tooltip_target(), Option.Some(copy))?
+    let _ = scene.dispatch(Input.Scroll(12.0, 50.0, 0.0, 500.0))
+    assert_eq(scene.hover_id, scene.nodes[close].id)?
+    assert_eq(scene.focus_id, first)?
+    assert(!scene.nodes[copy].hovered)?
+    assert(scene.tooltip_target().is_none())?
+    scene.now_ms = 22
+    assert_eq(scene.tooltip_target(), Option.Some(close))?
+}
+
+test "modal menu overflow does not invent hover from keyboard or assistive navigation" {
+    let mut scene = Tree<i32>.new(180.0, 66.0)
+    scene.rebuild(stack([popup()]))
+    let menu_id = scene.nodes[scene.modal_index].id
+    let _ = scene.dispatch(key(Key.Up))
+    assert_eq(scene.hover_id, 0)?
+    let _ = access_action(&mut scene, menu_id, AccessAction.ScrollUp)
+    assert_eq(scene.hover_id, 0)?
+    let _ = scene.dispatch(Input.Scroll(12.0, 50.0, 0.0, 500.0))
+    assert_eq(scene.hover_id, 0)?
+}
+
+test "modal menu overflow invalidates layout when the same sized inline menu gains or loses dismissal" {
+    let mut scene = Tree<i32>.new(180.0, 66.0)
+    let mut inline = popup().height(66.0)
+    inline.dismiss_message = Option.None
+    scene.rebuild(stack([inline]))
+    let first = scene.find_key("Open").unwrap()
+    let id = scene.nodes[first].id
+    assert_eq(scene.nodes[first].bounds.height, 8.0)?
+    scene.rebuild(stack([popup().height(66.0)]))
+    assert_eq(scene.nodes[first].id, id)?
+    assert_eq(scene.nodes[first].bounds.height, 24.0)?
+    let menu = scene.modal_index
+    assert(scene.scroll_by(menu, 0.0, 60.0))?
+    let mut restored = popup().height(66.0)
+    restored.dismiss_message = Option.None
+    scene.rebuild(stack([restored]))
+    assert_eq(scene.nodes[menu].scroll_y, 0.0)?
+    assert_eq(scene.nodes[first].bounds.height, 8.0)?
+    assert_eq(scene.nodes[first].id, id)?
+}
+
+test "modal menu overflow works for the client menu bar without changing command identity" {
+    let mut file = MenuSection.new("File")
+    for i in 1..13 {
+        file = file.item(MenuCommand.new(format("Item {}", i).as_str(), i as u32))
+    }
+    let mut bar = MenuBar.new().section(file)
+    let _ = bar.update(MenuSignal.Toggle(0))
+    let mut scene = Tree<MenuSignal>.new(210.0, 100.0)
+    scene.rebuild(bar.view<MenuSignal>(|signal| signal))
+    let menu = scene.modal_index
+    let last = scene.nodes[menu].end - 1
+    let _ = scene.dispatch(key(Key.Up))
+    assert_eq(scene.focus_id, scene.nodes[last].id)?
+    assert_eq(scene.nodes[last].clip.height, scene.nodes[last].natural_height)?
+    assert_eq(scene.dispatch(key(Key.Enter)), Option.Some(MenuSignal.Command(12)))?
+}
+
+priv fn swatch(color: u32): Element<i32> {
+    Element<i32>.new(Kind.Spacer).width(24.0).height(12.0).styled(Style.new().background(color))
+}
+
+test "modal menu overflow repaints a memoized menu without changing pixels outside its viewport" {
+    let mut scene = Tree<i32>.new(40.0, 28.0)
+    let colors = [swatch(0xff0000ff), swatch(0x00ff00ff), swatch(0x0000ffff)]
+    scene.rebuild(stack([context_menu(0.0, 0.0, colors, 0).memo(1)]))
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 40, 28, 1.0)
+    let before = renderer.image().unwrap()
+    assert_eq(before.get_pixel(10, 10).unwrap(), Rgba.rgb(255, 0, 0))?
+    let _ = scene.dispatch(Input.Scroll(10.0, 10.0, 0.0, 50.0))
+    assert_eq(scene.measured, 0)?
+    renderer.paint(&scene, 40, 28, 1.0)
+    let after = renderer.image().unwrap()
+    assert_eq(after.get_pixel(10, 20).unwrap(), Rgba.rgb(0, 0, 255))?
+    for y in 0..28 {
+        for x in 0..40 {
+            if x < 4 || x >= 28 || y < 4 || y >= 24 {
+                assert_eq(before.get_pixel(x as u32, y as u32), after.get_pixel(x as u32, y as u32))?
+            }
+        }
+    }
+}

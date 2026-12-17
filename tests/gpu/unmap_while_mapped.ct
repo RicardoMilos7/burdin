@@ -1,0 +1,12 @@
+// expect: E0111
+// A live mapped view prevents unmap (spec/gpu.md, GPU4).
+use gpu.{BufferUsage, Device, MapMode}
+
+fn main() {
+    let device = Device.open().unwrap()
+    let mut buffer = device.buffer(16, BufferUsage.readback()).unwrap()
+    buffer.map_async(MapMode.Read).unwrap()
+    let view = buffer.mapped_range()
+    buffer.unmap().unwrap()
+    println("{}", view[0])
+}

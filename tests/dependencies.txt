@@ -14,12 +14,13 @@
 # ...) and identifiers the script does not know fail the check. Because every identifier must be
 # allowed, an expression such as `MIT OR GPL-2.0-only` is rejected rather than accepted through MIT.
 #
-# The compiler has three direct external dependencies: inkwell, which wraps LLVM 23; clap, which declares
+# The compiler has four direct external dependencies: inkwell, which wraps LLVM 23; clap, which declares
 # the `carrot` command tree and renders its help (builder API only: clap -> clap_builder -> anstyle,
-# clap_lex, strsim); and libc, whose
+# clap_lex, strsim); libc, whose
 # `struct stat` and `struct dirent` layouts the generated runtime reads for the directory and metadata
 # operations (issue #411) and whose `dlopen` and `dlsym` load libclang when `carrot bindgen` runs (issue
-# #245). Everything else comes through inkwell: inkwell -> llvm-sys -> (build) anyhow,
+# #245); and cc, which also compiles the driver's official package shims at build time.
+# Everything else comes through inkwell: inkwell -> llvm-sys -> (build) anyhow,
 # cc, lazy_static, regex-lite, semver; cc -> find-msvc-tools, shlex; inkwell_internals -> proc-macro2,
 # quote, syn; thiserror -> thiserror-impl; and the macro plumbing -> unicode-ident.
 #
@@ -38,7 +39,7 @@ bitflags	2.13.2	MIT OR Apache-2.0	inkwell: attribute flags
 clap	4.6.8	MIT OR Apache-2.0	carrot_driver: the command tree, `carrot --help`, `carrot <command> --help`, and unknown-command suggestions (a direct external dependency)
 clap_builder	4.6.7	MIT OR Apache-2.0	clap: the builder API and the help renderer
 clap_lex	1.1.2	MIT OR Apache-2.0	clap_builder: splits the command line into words and flags
-cc	1.11.2	MIT OR Apache-2.0	llvm-sys build script: locates the C toolchain
+cc	1.11.2	MIT OR Apache-2.0	llvm-sys and carrot_driver build scripts: locate the C toolchain and compile native code
 find-msvc-tools	0.1.15	MIT OR Apache-2.0	cc: MSVC tool discovery on Windows
 inkwell	0.11.0	Apache-2.0	the LLVM backend bindings (a direct external dependency)
 inkwell_internals	0.16.0	Apache-2.0	inkwell's derive macros

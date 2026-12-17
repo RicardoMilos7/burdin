@@ -509,6 +509,7 @@ checks both. A machine-applicable suggestion is one `carrot fix` applies on its 
 | E0002 | At edition 2027, deleting `own` | machine-applicable | `edition2027/convention_errors` |
 | E0003 | Removing the parentheses from a call of a constant that takes no arguments (`target.os()` to `target.os`, issue #398) | machine-applicable | `m20_const/suggest_target_fact_call.ct` |
 | E0003 | At edition 2027, the `&` or `&mut` an argument is missing, the borrow of the right kind in place of the wrong one, or removing the `&` from an argument for a parameter that takes a value (BP3) | machine-applicable | `edition2027/call_site_errors` |
+| E0003 | Dereference a cloned shared reference before cloning when the exact owned referent type is expected and implements `Clone` | maybe-incorrect | `edition2027/ref_clone_mismatch` |
 | E0005 | `mut` on the binding an assignment writes | machine-applicable | `m06_conventions/suggest_mut_on_assigned_binding.ct` |
 | E0100 | `.clone()` at the move, when the moved value's type is `Clone` | maybe-incorrect | `m05_ownership/suggest_clone_before_move.ct` |
 | E0113 | `mut` on the binding a `mut` argument or `&mut` borrows | machine-applicable | `m06_conventions/suggest_mut_on_borrowed_binding`, `edition2027/exclusive_args` |
@@ -601,8 +602,8 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     last use. Its kind follows the body: `FnOnce` if it moves a captured value out, `FnMut` if it mutates one, else
     `Fn`; a value may be used at a lower capability (`Fn` as `FnMut` as `FnOnce`). Calling borrows `Fn` shared,
     `FnMut` exclusively, and moves `FnOnce`. The representation is a boxed capture record behind a code pointer, so
-    closure values are never `Copy`, `Clone`, or derived. A non-generic function, a built-in function, or `Option.Some`,
-    `Result.Ok`, or `Result.Err` is a value of a closure type when the context expects one: it becomes a captureless `Fn` closure, and the
+    closure values are never `Copy`, `Clone`, or derived. A non-generic function, a built-in function, or a tuple variant
+    constructor such as `Msg.Edit` or `Option.Some` becomes a captureless `Fn` closure when the context expects one. The
     expected closure type fixes its type arguments (CL11). `Type.name` of a non-generic struct or enum is a function
     value too, its receiver the first parameter, and `local.name` read without a call is the closure
     `|args| local.name(args)` (CL11, method values).

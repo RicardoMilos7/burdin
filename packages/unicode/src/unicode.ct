@@ -1,0 +1,18 @@
+//! Unicode 15.1 text algorithms. All offsets are byte offsets in the original UTF-8 input.
+
+use bidi.{BidiLine, BidiRun, Direction, bidi_line, mirrored}
+use casing.{case_fold, lowercase, titlecase, uppercase}
+use collation.{CollationKey, CollationStrength, Collator}
+use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
+use line.{is_mandatory_break, line_breaks}
+use normalize.{nfc, nfd, nfkc, nfkd}
+use sentence.sentence_boundaries
+use word.word_boundaries
+
+/// Unicode Character Database release shared by all the tables and test vectors.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.VERSION, "15.1.0")
+/// ```
+const VERSION: str = "15.1.0"

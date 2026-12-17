@@ -1,0 +1,59 @@
+// A typed calendar editor. Run normally for a native window, or pass a PNG path for a capture.
+use datetime.Date
+use images
+
+use radish.{Align, App, DateChange, DateEvent, DatePicker, Driver, Element, Kind, Style, column, text}
+
+struct Delivery {
+    picker: DatePicker,
+    confirmation: String,
+}
+
+Delivery : App<DateEvent> {
+    fn view(&self): Element<DateEvent> {
+        let field = self.picker.field("Delivery date", |event| event)
+        let mut title = Style.new()
+        title.font_size = 30.0
+        let content = column([
+            text<DateEvent>("Schedule a delivery").styled(title).height(44.0),
+            text<DateEvent>("Enter YYYY-MM-DD or choose a day from the calendar."),
+            field,
+            text<DateEvent>(self.confirmation.as_str()).live_region().key("confirmation"),
+        ]).padding(28.0).spacing(12.0).align_children(Align.Stretch)
+        let mut layers = List<Element<DateEvent>>.new()
+        layers.push(content)
+        if let Option.Some(popup) = self.picker.popup("Choose a delivery date", |event| event) {
+            layers.push(popup)
+        }
+        Element<DateEvent>.group(Kind.Stack, layers).align_children(Align.Center)
+    }
+
+    fn update(&mut self, message: DateEvent) {
+        if let DateChange.Committed(value) = self.picker.update(message) {
+            self.confirmation = match value {
+                Option.Some(date) => format("Delivery saved for {date}"),
+                Option.None => String.from("No delivery date selected"),
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    // The sample uses a saved schedule, so it remains reproducible as the clock
+    // changes. In your app inject the current local civil date.
+    let day = Date.new(2026, 12, 17)?
+    let min = Date.new(2026, 12, 14)?
+    let max = Date.new(2027, 1, 21)?
+    let model = Delivery {
+        picker: DatePicker.new(day, Option.Some(day), Option.Some(min), Option.Some(max))?,
+        confirmation: String.from("Delivery saved for 2026-12-17"),
+    }
+    let args = env.args()
+    if args.len() == 2 {
+        let mut driver = Driver<Delivery, DateEvent>.new(model, 900.0, 532.0)
+        let _ = driver.click("date-open")
+        images.save(&driver.screenshot().unwrap(), args[1].as_str())?
+        return Result.Ok(())
+    }
+    radish.run<Delivery, DateEvent>(model, "Radish · Delivery", 740, 460)
+}

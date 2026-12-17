@@ -1,0 +1,178 @@
+---
+title: Test and capture Radish apps
+description: Run headless GUI tests, regenerate real screenshots, and separate software tests from native GPU validation.
+---
+
+Radish's headless tests use Carrot code and the real software renderer. They do
+not drive a browser or require a display server. A test can build a real app
+model, send input to the retained tree, and assert on the next view and pixels.
+
+## Run the examples and capture pipeline
+
+From a Carrot source checkout that contains Radish:
+
+```shell
+carrot test packages/radish
+carrot run tests/s3_ui/counter
+carrot run tests/s3_ui/todo
+carrot run tests/s3_ui/browser
+carrot run tests/s3_ui/chart
+carrot run website/native-examples/radish-capture.ct -- website/public/radish
+```
+
+The counter checks the message and update path, stable identity, and idle
+frames. The task list saves and restores JSON in a temporary directory.
+The file browser loads a temporary directory on a task. The chart checks pixels
+and verifies that a repeated frame does not repaint its quads.
+
+The desktop matrix builds the native examples and runs these five headless
+applications plus a shared-state multi-window test. To run that same check
+locally, set `CARROT` to your compiler and run
+`python tests/check_radish_examples.py` from the repository root. No display
+server or GPU driver is needed for this check.
+
+The last command runs the same renderer used by headless tests to create the
+PNG files displayed on the [Radish page](../../). It uses the bundled
+deterministic font, not a system font or a browser simulation.
+
+## Choose assertions by failure mode
+
+- **Behavior:** send pointer and keyboard input to the real application
+  `Program`; assert model state and the resulting tree. Advance the logical
+  clock rather than using sleeps.
+- **Semantics:** verify that controls have stable identity and useful accessible
+  names. A passing headless accessibility-tree test does not replace a
+  screen-reader check on a native desktop.
+- **Visuals:** render with a fixed viewport, scale, and palette. Use
+  `graphics.compare_images` with an explicit channel tolerance. Compare
+  representative pixels when a full image isn't useful.
+- **Baselines:** snapshot text for geometry, accessibility, or other structured
+  information. Review a changed snapshot before accepting it; the test runner
+  offers `--review` and `--bless`.
+
+## Verify the native path separately
+
+Headless software tests should pass without GPU drivers. Offscreen tests with a
+software Vulkan or GL adapter exercise the GPU command path, but do not prove
+that a physical device or native window can present. Check presentation, DPI
+changes, IME, and system integration on Linux, macOS, and Windows separately.
+
+## Drive a real Radish model
+
+The driver looks up an explicit key, sends the input through the retained
+tree, and lets the app react normally. Give keys to controls you interact
+with from tests. Use `find_role` for assertions about accessibility rather
+than relying on where a control happens to draw.
+
+```carrot
+use radish.{App, Driver, Element, Role, button}
+
+struct Model { presses: i32 }
+
+Model : App<i32> {
+    fn view(&self): Element<i32> {
+        button("Press").on_press(1).key("press")
+    }
+
+    fn update(&mut self, n: i32) {
+        self.presses += n
+    }
+}
+
+test "the button updates the application and renders" {
+    let model = Model { presses: 0 }
+    let mut driver = Driver<Model, i32>.new(model, 160.0, 80.0)
+    assert(driver.find_role(Role.Button, "Press").is_some())?
+    assert(driver.click("press"))?
+    assert_eq(driver.program.model.presses, 1)?
+    assert(driver.screenshot().is_some())?
+}
+```
+
+## Check keyboard focus after a resize
+
+Tab to the second 32-pixel button in a 64-pixel-high `scroll` view. Save
+`driver.program.tree.focus_id`, then call `driver.resize(128.0, 32.0, 1.0)`.
+Check both the ID and the focused control’s visible `clip` in
+`accessibility(&driver.program.tree)`. The same ID can still refer to a
+control that is entirely off screen.
+
+An ordinary scroll view brings the button back into view if resizing hides
+it completely. Try a 48-pixel height first: the button is still partly
+visible, so the page should stay put. Also test scrolling away from the
+focused button **before** resizing. Radish preserves that browsing position
+rather than jumping back to the button. For a virtual list, update the
+viewport in your model instead.
+
+Now replace the second button with a noninteractive label. Tab to the
+remaining button, then scroll it off screen. Pressing Tab or Shift+Tab
+again explicitly asks for focus. The same button should come back into
+view, just as it does for `AccessAction.Focus`. During IME composition,
+Tab belongs to the input method. Use `AccessAction.Focus` to check that
+the selection and preedit survive refocusing the same field.
+
+For a text field wider than its scroll view, check the caret as well as
+the field. Tab into an empty 160-pixel field inside a 128-pixel viewport.
+`driver.program.tree.ime_rect()` should return a visible rectangle. Repeat
+with the cursor at the end of a long value. A positive field clip alone
+doesn’t show whether the insertion point is on screen. Scroll horizontally
+until the caret disappears while the field stays visible. The view should
+stay put until you explicitly refocus the field with Tab, Shift+Tab or
+assistive Focus. After refocusing, check that `ime_rect()` has a visible
+rectangle again and that the vertical scroll offset and editor state did not
+change. While composing, Tab still belongs to the IME; use assistive Focus to
+test the reveal without disturbing preedit.
+
+## Find a control inside a repeated child
+
+`find_key("street")` returns the first match in the whole window. When two
+instances use the same local key, first locate the instance, then use
+`find_key_in` with its stable ID. This searches only its descendants. Use
+`focus_id` for a field or `click_id` for a button.
+
+```carrot
+use radish.{App, Driver, Element, column, text_input}
+
+enum Changed : Clone {
+    Home(String),
+    Work(String),
+}
+struct Addresses {
+    home: String,
+    work: String,
+}
+
+fn field(value: str): Element<String> {
+    column([text_input<String>(value).key("street").on_input(|s| s)])
+}
+
+Addresses : App<Changed> {
+    fn view(&self): Element<Changed> {
+        column([
+            field(self.home.as_str()).map<Changed>(Changed.Home).key("home"),
+            field(self.work.as_str()).map<Changed>(Changed.Work).key("work"),
+        ])
+    }
+
+    fn update(&mut self, msg: Changed) {
+        match msg {
+            Changed.Home(s) => { self.home = s }
+            Changed.Work(s) => { self.work = s }
+        }
+    }
+}
+
+test "edit only the second street" {
+    let model = Addresses { home: String.new(), work: String.new() }
+    let mut d = Driver<Addresses, Changed>.new(model, 320.0, 160.0)
+    let work = d.find_key("work").unwrap()
+    let street = d.find_key_in(work, "street").unwrap()
+    assert(d.focus_id(street))?
+    assert(d.type_text("Oak Road"))?
+    assert_eq(d.program.model.work.as_str(), "Oak Road")?
+    assert(d.program.model.home.is_empty())?
+}
+```
+
+A moved child keeps its ID. A removed child doesn't: the old ID returns
+`None` from `find_key_in` and cannot accidentally target a replacement.

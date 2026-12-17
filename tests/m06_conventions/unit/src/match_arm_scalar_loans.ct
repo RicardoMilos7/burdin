@@ -1,0 +1,109 @@
+fn copy_or_append(values: &mut List<i32>, copy_first: bool): i32 {
+    match copy_first {
+        true => {
+            let first = &values[0]
+            let copy = *first
+            copy
+        }
+        false => {
+            values.push(0)
+            0
+        }
+    }
+}
+
+test "a scalar copy ends its arm loan before a sibling can mutate" {
+    let mut values = List<i32>.new()
+    values.push(23)
+    assert_eq(copy_or_append(&mut values, true), 23)?
+    assert_eq(values.len(), 1)?
+    assert_eq(copy_or_append(&mut values, false), 0)?
+    assert_eq(values.len(), 2)?
+    assert_eq(values[1], 0)?
+}
+
+enum ArmChoice {
+    Read,
+    Append,
+}
+
+fn two_arm_copies(values: &mut List<i32>, choice: ArmChoice): i32 {
+    match choice {
+        ArmChoice.Read => {
+            let first = &values[0]
+            let left = *first
+            let second = &values[1]
+            let right = *second
+            left + right
+        }
+        ArmChoice.Append => {
+            values.push(40)
+            40
+        }
+    }
+}
+
+test "several confined scalar loans can expire at the end of an enum arm" {
+    let mut values = List<i32>.new()
+    values.push(9)
+    values.push(12)
+    assert_eq(two_arm_copies(&mut values, ArmChoice.Read), 21)?
+    assert_eq(values.len(), 2)?
+    assert_eq(two_arm_copies(&mut values, ArmChoice.Append), 40)?
+    assert_eq(values.len(), 3)?
+    assert_eq(values[2], 40)?
+}
+
+fn copy_twice_then_append(values: &mut List<i32>, read: bool): i32 {
+    match read {
+        true => {
+            let first = &values[0]
+            let before = *first
+            let after = *first
+            values.push(before + after)
+            after
+        }
+        false => {
+            values.push(0)
+            0
+        }
+    }
+}
+
+test "the final direct scalar copy permits mutation within the same arm" {
+    let mut values = List<i32>.new()
+    values.push(17)
+    assert_eq(copy_twice_then_append(&mut values, true), 17)?
+    assert_eq(values.len(), 2)?
+    assert_eq(values[1], 34)?
+    assert_eq(copy_twice_then_append(&mut values, false), 0)?
+    assert_eq(values.len(), 3)?
+    assert_eq(values[2], 0)?
+}
+
+fn copy_and_append_independently(left: &mut List<i32>, right: &mut List<i32>, read: bool): i32 {
+    match read {
+        true => {
+            let first = &left[0]
+            let second = &right[0]
+            let left_copy = *first
+            left.push(left_copy)
+            let right_copy = *second
+            right.push(right_copy)
+            left_copy + right_copy
+        }
+        false => 0,
+    }
+}
+
+test "two same-arm scalar loans end independently" {
+    let mut left = List<i32>.new()
+    let mut right = List<i32>.new()
+    left.push(4)
+    right.push(9)
+    assert_eq(copy_and_append_independently(&mut left, &mut right, true), 13)?
+    assert_eq(left.len(), 2)?
+    assert_eq(right.len(), 2)?
+    assert_eq(left[1], 4)?
+    assert_eq(right[1], 9)?
+}

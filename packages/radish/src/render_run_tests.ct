@@ -1,0 +1,170 @@
+// Explicitly opt into the SDL dummy display: routine package tests never open a real window.
+priv use app.{App, Program}
+priv use events.Input
+priv use platform_events.DesktopAction
+priv use render_run.{Presentation, RenderMode, Runner}
+priv use render_style.Theme
+priv use tree.{Element, button}
+
+priv struct Model {
+    count: i32,
+}
+
+Model : App<i32> {
+    fn view(&self): Element<i32> {
+        let count = self.count
+        button("Count: {count}").on_press(1)
+    }
+    fn update(&mut self, by: i32) {
+        self.count += by
+    }
+}
+
+priv fn check_window(mode: RenderMode, path: Presentation) {
+    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
+    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let program = Program<Model, i32>.new(Model { count: 0 }, 180.0, 100.0)
+    let mut runner = Runner<Model, i32>.open(program, "Counter", mode).unwrap()
+    assert(runner.adapter_info().is_none())
+    assert_eq(runner.gpu_attempts(), 0)
+    assert(runner.step(0).unwrap())
+    assert_eq(runner.presentation, Option.Some(path))
+    let original = runner.adapter_info()
+    assert_eq(original.is_some(), path != Presentation.Software)
+    assert_eq(runner.adapter_info(), original)
+    assert(runner.surface_status().is_none())
+    assert_eq(runner.fallback_reason.is_some(), mode == RenderMode.Auto && path == Presentation.Software)
+    assert_eq(runner.stats.frames, 1)
+    assert_eq(runner.gpu_attempts(), if mode == RenderMode.Software { 0 } else { 1 })
+    assert(runner.program.tree.system_fonts)
+    runner.handle(DesktopAction.Input(Input.Down(40.0, 35.0))).unwrap()
+    runner.handle(DesktopAction.Input(Input.Up(40.0, 35.0))).unwrap()
+    assert_eq(runner.program.model.count, 1)
+    assert(runner.step(0).unwrap())
+    assert_eq(runner.program.tree.nodes[0].element.label.as_str(), "Count: 1")
+    assert_eq(runner.stats.frames, 2)
+    assert_eq(runner.adapter_info(), original)
+    runner.set_theme(Theme.preferences(true, true, true))
+    runner.handle(DesktopAction.Theme).unwrap()
+    assert(runner.step(0).unwrap())
+    assert(runner.renderer.theme.is_dark)
+    assert(runner.program.tree.reduced_motion)
+    let _ = runner.program.after(0, 10)
+    assert(runner.step(0).unwrap())
+    assert_eq(runner.program.model.count, 11)
+    runner.on_service(|event| match event {
+        DesktopAction.Command(code) => Option.Some(code as i32),
+        _ => Option.None,
+    })
+    runner.handle(DesktopAction.Command(4)).unwrap()
+    assert_eq(runner.program.model.count, 15)
+    if mode == RenderMode.Auto {
+        let before = runner.gpu_attempts()
+        runner.retry_gpu()
+        assert(runner.step(0).unwrap())
+        assert_eq(runner.gpu_attempts(), before + 1)
+        assert_eq(runner.presentation, Option.Some(Presentation.Software))
+    }
+    runner.handle(DesktopAction.Close).unwrap()
+    assert(runner.adapter_info().is_none())
+    assert(!runner.step(0).unwrap())
+    runner.run().unwrap()
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "desktop runner software presents, coalesces updates, handles timers and closes" {
+    check_window(RenderMode.Software, Presentation.Software)
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_GPU_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_CACHE_HOME"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "desktop runner uses GPU plus readback on a dummy host without a native swapchain" {
+    check_window(RenderMode.Gpu, Presentation.GpuReadback)
+}
+
+priv use std.env
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "desktop auto falls back when the provider is unavailable, explicit GPU reports the failure" {
+    let _ = env.set("CARROT_WGPU_LIBRARY", "missing-carrot-ui-test-provider")
+    check_window(RenderMode.Auto, Presentation.Software)
+    let program = Program<Model, i32>.new(Model { count: 0 }, 160.0, 100.0)
+    let mut runner = Runner<Model, i32>.open(program, "GPU required", RenderMode.Gpu).unwrap()
+    assert(runner.step(0).is_err())?
+    assert(runner.presentation.is_none())?
+    assert(runner.adapter_info().is_none())?
+}
+
+priv use platform.Desktop
+priv use render.Renderer
+priv use render_run.Presenter
+
+#[
+    only_if(env: "CARROT_UI_TEST_GPU_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_CACHE_HOME"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "desktop adapter diagnostics observe only the current presenter across failure, retry and drop" {
+    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
+    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let program = Program<Model, i32>.new(Model { count: 0 }, 180.0, 100.0)
+    let host = Desktop.open("Adapter diagnostics", 180, 100).unwrap()
+    let metrics = host.metrics().unwrap()
+    let mut output = Presenter.new(host, RenderMode.Gpu)
+    let mut renderer = Renderer.new()
+    assert(output.adapter_info().is_none())?
+    let path = output.present(metrics, &mut renderer, &program.tree).unwrap()
+    assert_eq(path, Presentation.GpuReadback)?
+    let first = output.adapter_info().unwrap()
+    let preserved = first.clone()
+    assert_eq(output.adapter_info(), Option.Some(first.clone()))?
+    assert_eq(output.gpu_attempts, 1)?
+    // The GPU package rejects dimensions above its limit before allocation.
+    // Strict mode propagates failure without attempting a software frame.
+    let mut invalid = metrics
+    invalid.width = 1_000_000
+    invalid.height = 1
+    assert(output.present(invalid, &mut renderer, &program.tree).is_err())?
+    assert(output.adapter_info().is_none())?
+    assert(!output.presented())?
+    output.retry_gpu()
+    assert(output.adapter_info().is_none())?
+    let next = output.present(metrics, &mut renderer, &program.tree).unwrap()
+    assert_eq(next, Presentation.GpuReadback)?
+    assert_eq(output.gpu_attempts, 2)?
+    assert(output.adapter_info().is_some())?
+    // Both the retained render resources and the GPU owner precede the host.
+    drop(renderer)
+    drop(output)
+    // Owned adapter reports outlive the presenter. Read after release.
+    assert_eq(first, preserved)?
+}

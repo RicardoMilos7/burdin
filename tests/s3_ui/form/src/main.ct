@@ -1,0 +1,60 @@
+//@ run
+//> form=accepted redraws=3
+use radish.{App, Element, Input, Program, button, column, text, text_input}
+
+enum Msg : Clone {
+    Name(String),
+    Submit,
+}
+
+struct Form {
+    name: String,
+    status: String,
+}
+
+Form : App<Msg> {
+    fn view(&self): Element<Msg> {
+        column([
+            text_input<Msg>(self.name.as_str(), "Name").key("name").named("Name").on_input(|value| Msg.Name(value)),
+            button("Submit").on_press(Msg.Submit).key("submit"),
+            text<Msg>(self.status.as_str()).key("status"),
+        ]).padding(12.0).spacing(8.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Name(name) => { self.name = name }
+            Msg.Submit => {
+                self.status = if self.name.trim().is_empty() {
+                    String.from("Name is required")
+                } else {
+                    String.from("accepted")
+                }
+            }
+        }
+    }
+}
+
+priv fn click(program: &mut Program<Form, Msg>, key: str) {
+    let widget = program.tree.find_key(key).unwrap()
+    let bounds = program.tree.nodes[widget].bounds
+    let x = bounds.x + bounds.width * 0.5
+    let y = bounds.y + bounds.height * 0.5
+    program.dispatch(Input.Down(x, y))
+    let _ = program.dispatch(Input.Up(x, y))
+}
+
+fn main() {
+    let form = Form { name: String.new(), status: String.new() }
+    let mut app = Program<Form, Msg>.new(form, 360.0, 240.0)
+    app.frame()
+    click(&mut app, "submit")
+    app.frame()
+    assert_eq(app.model.status.as_str(), "Name is required")
+    click(&mut app, "name")
+    app.dispatch(Input.Text(String.from("Álex")))
+    click(&mut app, "submit")
+    app.frame()
+    assert_eq(app.model.name.as_str(), "Álex")
+    println("form={app.model.status} redraws={app.frames}")
+}

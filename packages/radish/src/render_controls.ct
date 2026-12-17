@@ -1,0 +1,218 @@
+//! Built-in widget paint functions. Layout has already resolved clipping, position and direction.
+
+priv use graphics.{Canvas, Image, Paint, Path, Stroke}
+
+priv use render_list.DisplayList
+priv use render_style.Theme
+priv use render_text.TextAtlas
+priv use retained.Node
+priv use text_overflow.shortened_label
+priv use tree.{Kind, Rect}
+
+// Retain the antialiased vector glyph rather than re-rasterizing a path on every frame.
+fn check_mark(): Shared<Image> {
+    let mut canvas = Canvas.new(32, 32).unwrap()
+    let mut path = Path.new()
+    path.move_to(5.5, 16.0)
+    path.line_to(13.0, 23.5)
+    path.line_to(26.5, 8.5)
+    canvas.stroke(&path, &Paint.rgb(255, 255, 255), &Stroke.new(4.0))
+    Shared.new(canvas.into_image())
+}
+
+priv fn inset(rect: Rect, d: f64): Rect {
+    Rect.new(rect.x + d, rect.y + d, rect.width - d * 2.0, rect.height - d * 2.0)
+}
+
+priv fn box(frame: &mut DisplayList, rect: Rect, radius: f64, color: u32) {
+    frame.rect(rect.x, rect.y, rect.width, rect.height, radius, color)
+}
+
+priv fn direction(rtl: bool): f64 {
+    if rtl {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+priv fn choice<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, mark: &Shared<Image>, area: Rect): Rect {
+    let el = &node.element
+    let toggle = el.kind == Kind.Toggle
+    let radio = el.kind == Kind.Radio
+    let height = 18.0.min(area.height)
+    let width = if toggle { 28.0 } else { height }
+    let x = if el.rtl { area.x + area.width - width } else { area.x }
+    let y = area.y + (area.height - height) * 0.5
+    let radius = if toggle || radio { height * 0.5 } else { 4.0 }
+    let outer = Rect.new(x, y, width, height)
+    let active = el.style.control_fill(theme, node.hovered, node.pressed, el.enabled)
+    let border = if node.focused {
+        el.style.focus orelse theme.focus
+    } else if node.hovered {
+        theme.accent
+    } else {
+        theme.border
+    }
+    let face = if el.checked { active } else if toggle { border } else { theme.surface }
+    box(frame, outer, radius, border)
+    let stroke = if node.focused || theme.high_contrast { 2.0 } else { 1.0 }
+    box(frame, inset(outer, stroke), radius - stroke, face)
+    let glyph = if el.enabled { theme.on_accent } else { theme.muted }
+    if toggle {
+        let shifted = el.checked != el.rtl
+        let cx = if shifted { x + width - height } else { x }
+        let knob = if el.checked { glyph } else { theme.surface }
+        box(frame, inset(Rect.new(cx, y, height, height), 3.0), radius, knob)
+    } else if el.checked && radio {
+        box(frame, inset(outer, 5.0), radius, glyph)
+    } else if el.checked {
+        let icon = frame.texture((*mark).clone())
+        frame.sprite(icon, 0.0, 0.0, 32.0, 32.0, x, y, width, height, glyph)
+    }
+    let left = if el.rtl { area.x } else { area.x + 32.0 }
+    Rect.new(left, area.y, area.width - 32.0, area.height)
+}
+
+priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: Rect) {
+    let el = &node.element
+    let slider = el.kind == Kind.Slider
+    let center = area.y + area.height * 0.5
+    let thumb = if slider { 7.0 } else { 0.0 }
+    let height = if slider { 4.0 } else { 8.0 }
+    let width = (area.width - thumb * 2.0).max(0.0)
+    let x = area.x + thumb
+    let end = width * el.value.clamp(0.0, 1.0)
+    let sx = if el.rtl { x + width - end } else { x }
+    let color = el.style.control_fill(theme, node.hovered, node.pressed, el.enabled)
+    let y = center - height * 0.5
+    frame.rect(x, y, width, height, height * 0.5, theme.border)
+    frame.rect(sx, y, end, height, height * 0.5, color)
+    if slider {
+        let cx = if el.rtl { sx } else { sx + end }
+        if node.focused {
+            frame.rect(cx - 9.0, center - 9.0, 18.0, 18.0, 9.0, el.style.focus orelse theme.focus)
+            frame.rect(cx - 8.0, center - 8.0, 16.0, 16.0, 8.0, theme.surface)
+        }
+        frame.rect(cx - thumb, center - thumb, thumb * 2.0, thumb * 2.0, thumb, color)
+    }
+}
+
+fn paint_control<M>(
+    frame: &mut DisplayList,
+    atlas: &mut TextAtlas,
+    theme: &Theme,
+    node: &Node<M>,
+    mark: &Shared<Image>,
+) {
+    let el = &node.element
+    let rect = node.bounds
+    let style = el.style
+    let radius = style.radius orelse theme.radius
+    let mut area = inset(rect, el.inset)
+    let mut ink = if el.enabled { style.ink orelse theme.text } else { theme.muted }
+    let mut align = direction(el.rtl)
+    let mut label = true
+    match el.kind {
+        Kind.Button | Kind.IconButton | Kind.Tabs | Kind.Menu => {
+            if (el.kind == Kind.Menu || el.kind == Kind.Tabs) && el.label.is_empty() {
+                box(frame, rect, radius, style.fill orelse theme.surface)
+                return
+            }
+            let fill = style.control_fill(theme, node.hovered, node.pressed, el.enabled)
+            let mut background = rect
+            let mut curve = radius
+            if node.focused {
+                box(frame, rect, radius, style.focus orelse theme.focus)
+                box(frame, inset(rect, 2.0), radius - 2.0, theme.surface)
+                background = inset(rect, 3.0)
+                curve -= 3.0
+            } else if theme.high_contrast && !el.enabled {
+                box(frame, rect, radius, theme.border)
+                background = inset(rect, 1.0)
+                curve -= 1.0
+            }
+            box(frame, background, curve, fill)
+            if el.enabled {
+                ink = style.ink orelse theme.on_accent
+            }
+            align = 0.5
+        }
+        Kind.Checkbox | Kind.Toggle | Kind.Radio => { area = choice(frame, theme, node, mark, area) }
+        Kind.Slider | Kind.Progress => {
+            track(frame, theme, node, area)
+            label = false
+        }
+        Kind.Input | Kind.TextArea | Kind.ComboBox => {
+            let border = if node.focused { style.focus orelse theme.focus } else { theme.border }
+            let stroke = if node.focused || theme.high_contrast { 2.0 } else { 1.0 }
+            box(frame, rect, radius, border)
+            let fill = if el.enabled { style.fill orelse theme.surface } else { style.disabled orelse theme.disabled }
+            box(frame, inset(rect, stroke), radius - stroke, fill)
+            area = Rect.new(area.x + 8.0, area.y + 3.0, area.width - 16.0, area.height - 6.0)
+        }
+        Kind.Dialog | Kind.Tooltip => {
+            box(frame, rect, radius, theme.border)
+            box(frame, inset(rect, 1.0), radius - 1.0, style.fill orelse theme.surface)
+            align = 0.5
+        }
+        _ => {
+            if let Option.Some(fill) = style.fill {
+                box(frame, rect, style.radius orelse 0.0, fill)
+            }
+            label = el.kind == Kind.Text || el.kind == Kind.RichText
+        }
+    }
+    if !label || (el.kind == Kind.RichText && !el.spans.is_empty()) || area.width <= 0.0 || area.height <= 0.0 {
+        return
+    }
+    frame.save()
+    frame.clip(area.x, area.y, area.width, area.height)
+    let size = style.text_size(theme)
+    if let Option.Some(editor) = node.editor() {
+        // This is the same bounded viewport used by hit testing and the platform IME.
+        // Never shape the raw model string here: password masking and wrapping live in Editor.
+        let view = editor.viewport(node.editor_area(), size)
+        let selection = (theme.accent & 0xffffff00) | 0x55
+        for highlight in view.selection {
+            box(frame, highlight, 0.0, selection)
+        }
+        let color = if view.placeholder { theme.muted } else { ink }
+        for line in view.lines {
+            let _ = atlas.line(frame, line.text.as_str(), line.x, line.y, area.width, line.height, 0.0, size, color)
+        }
+        for underline in view.preedit {
+            box(frame, underline, 0.0, theme.focus)
+        }
+        if node.focused && !editor.readonly {
+            box(frame, view.caret, 0.0, ink)
+        }
+        frame.restore()
+        return
+    }
+    let text = el.label.as_str()
+    let preview = if el.plain_preview() {
+        let scale = frame.device_scale()
+        shortened_label(atlas, text, size * scale, area.width * scale)
+    } else {
+        Option.None
+    }
+    if let Option.Some(line) = preview {
+        let _ = atlas.line(frame, line.as_str(), area.x, area.y, area.width, area.height, align, size, ink)
+    } else if text.contains("\n") {
+        let line_height = (size * 1.25).ceil().max(1.0)
+        let mut y = area.y - node.scroll_y
+        for line in text.split("\n") {
+            if y >= area.y + area.height {
+                break
+            }
+            if y + line_height > area.y {
+                let _ = atlas.line(frame, line, area.x, y, area.width, line_height, align, size, ink)
+            }
+            y += line_height
+        }
+    } else {
+        let _ = atlas.line(frame, text, area.x, area.y, area.width, area.height, align, size, ink)
+    }
+    frame.restore()
+}

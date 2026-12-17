@@ -106,9 +106,9 @@ const KIND_DIR: u64 = 2;
 const KIND_LINK: u64 = 4;
 const KIND_OTHER: u64 = 8;
 const KIND_UNKNOWN: u64 = 16;
-/// `INVALID_FILE_ATTRIBUTES`, what `GetFileAttributesA` returns on failure.
+/// `INVALID_FILE_ATTRIBUTES`, what `GetFileAttributesW` returns on failure.
 const INVALID_FILE_ATTRIBUTES: u64 = 0xFFFF_FFFF;
-/// `MOVEFILE_REPLACE_EXISTING`: `MoveFileExA` replaces an existing destination, as POSIX `rename` does.
+/// `MOVEFILE_REPLACE_EXISTING`: `MoveFileExW` replaces an existing destination, as POSIX `rename` does.
 const MOVEFILE_REPLACE_EXISTING: u64 = 1;
 /// `ERROR_GEN_FAILURE`: what the runtime reports when a failing Windows call sets neither `_doserrno` nor
 /// `GetLastError`.
@@ -117,6 +117,10 @@ const ERROR_GEN_FAILURE: u32 = 31;
 const ERROR_NO_MORE_FILES: u32 = 18;
 /// `ERROR_INVALID_NAME`: what `canonicalize` reports on Windows for a path that is not valid UTF-8.
 const ERROR_INVALID_NAME: u32 = 123;
+/// A Win32 allocation failure, distinct from an invalid path.
+const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
+/// A path byte length cannot be represented by MultiByteToWideChar's signed length.
+const ERROR_FILENAME_EXCED_RANGE: u32 = 206;
 /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`: opening a path to resolve it never blocks others.
 const FILE_SHARE_ALL: u64 = 7;
 /// `OPEN_EXISTING`, `CreateFileW`'s disposition that never creates a file.
@@ -451,7 +455,7 @@ pub(crate) fn define_library_init<'ctx>(
         b.build_call(init, &[], "").map_err(llvm_err)?;
     }
     b.build_return(None).map_err(llvm_err)?;
-    if cfg!(all(unix, not(target_os = "macos"))) {
+    if carrot_tir::target::current().os == carrot_tir::target::Os::Linux {
         // On ELF the loader runs a shared library's constructors from `.init_array` only. LLVM puts
         // `llvm.global_ctors` in `.ctors` on this target: GNU ld folds that into `.init_array`, lld does not, and a
         // shared library's `.ctors` never runs. So the initializer's address goes in `.init_array` directly, and
@@ -1479,6 +1483,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let u128_to_string = self.int128_to_string(&h, udivrem128, false)?;
         let process_pipe = self.process_pipe()?;
         let process_fork = self.process_fork()?;
+        if self.windows {
+            self.windows_fs_path()?;
+        }
         Ok(Runtime {
             print: self.print(&h)?,
             flush: self.module.get_function("carrot_rt_flush_locked").expect("the locked flush exists"),
@@ -1796,6 +1803,16 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let eio = i32_ty.const_int(libc::EIO as u64, false);
             Ok(self.b.build_select(unset, eio, code, "os.error").map_err(llvm_err)?.into_int_value())
         }
+    }
+
+    /// Read a Win32 failure before freeing any arguments. Ignore the CRT's possibly unrelated doserrno.
+    fn last_win32_error(&self) -> GenResult<IntValue<'ctx>> {
+        let i32_ty = self.i32();
+        let get_last = libc(self.module, "GetLastError", i32_ty.fn_type(&[], false));
+        let last = self.call(get_last, &[])?.expect("GetLastError returns a code").into_int_value();
+        let zero = self.b.build_int_compare(IntPredicate::EQ, last, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let fallback = i32_ty.const_int(u64::from(ERROR_GEN_FAILURE), false);
+        Ok(self.b.build_select(zero, fallback, last, "win32.error").map_err(llvm_err)?.into_int_value())
     }
 
     /// A stack buffer of `n` bytes; call it in the `entry` block only.
@@ -5170,7 +5187,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(f)
     }
 
-    /// `file_open(path, path_len, read, write, append, truncate, create, create_new) -> i32`: `open`/`_open` with
+    /// `file_open(path, path_len, read, write, append, truncate, create, create_new) -> i32`: `open`/`_wopen` with
     /// the flags the options name, returning the descriptor or -1. `create_new` implies `create`. The standard
     /// library rejects the option combinations the system would reject inconsistently (`spec/stdlib.md`, "Files and
     /// file handles").
@@ -5231,14 +5248,14 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             0x80000 // O_CLOEXEC
         };
         flags = self.b.build_or(flags, flag(private), "").map_err(llvm_err)?;
-        let cpath = self.cstring_of(path, plen, malloc)?;
+        let cpath = self.fs_path(path, plen, malloc, Some(file_error), None)?;
         let mode = i32_ty.const_int(open_create_mode(self.windows), false);
-        // `open` and `_open` are variadic: the mode is an unnamed argument. The declaration must say so, because
+        // `open` and `_wopen` are variadic: the mode is an unnamed argument. The declaration must say so, because
         // Darwin's arm64 ABI passes unnamed arguments on the stack; a fixed three-argument declaration would lose
         // the mode there and create the file with whatever the stack held.
         let open_ty = i32_ty.fn_type(&[ptr_ty.into(), i32_ty.into()], true);
         let fd = if self.windows {
-            let open = libc(self.module, "_open", open_ty);
+            let open = libc(self.module, "_wopen", open_ty);
             self.call(open, &[cpath.into(), flags.into(), mode.into()])?
         } else {
             let open = libc(self.module, "open", open_ty);
@@ -6069,16 +6086,16 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(())
     }
 
-    /// `create_dir(path, path_len) -> i32`: `mkdir`/`_mkdir`; 0, or the OS error code.
+    /// `create_dir(path, path_len) -> i32`: `mkdir`/`_wmkdir`; 0, or the OS error code.
     fn create_dir(&mut self) -> GenResult<FunctionValue<'ctx>> {
         let (usize_ty, ptr_ty, i32_ty) = (self.usize_ty, self.ptr_ty, self.i32());
         let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
         let free = libc(self.module, "free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
         let f = self.function("carrot_rt_create_dir", i32_ty.fn_type(&[ptr_ty.into(), usize_ty.into()], false));
         let (path, plen) = (Self::ptr_param(f, 0), Self::int_param(f, 1));
-        let cpath = self.cstring_of(path, plen, malloc)?;
+        let cpath = self.fs_path(path, plen, malloc, None, None)?;
         let status = if self.windows {
-            let mkdir = libc(self.module, "_mkdir", i32_ty.fn_type(&[ptr_ty.into()], false));
+            let mkdir = libc(self.module, "_wmkdir", i32_ty.fn_type(&[ptr_ty.into()], false));
             self.call(mkdir, &[cpath.into()])?
         } else {
             let mkdir = libc(self.module, "mkdir", i32_ty.fn_type(&[ptr_ty.into(), i32_ty.into()], false));
@@ -6093,14 +6110,14 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(f)
     }
 
-    /// `remove_dir(path, path_len) -> i32`: `rmdir`/`_rmdir`.
+    /// `remove_dir(path, path_len) -> i32`: `rmdir`/`_wrmdir`.
     fn remove_dir(&mut self) -> GenResult<FunctionValue<'ctx>> {
-        self.remove_path("carrot_rt_remove_dir", "rmdir", "_rmdir")
+        self.remove_path("carrot_rt_remove_dir", "rmdir", "_wrmdir")
     }
 
-    /// `remove_file(path, path_len) -> i32`: `unlink`/`_unlink` (a symbolic link is removed, not its target).
+    /// `remove_file(path, path_len) -> i32`: `unlink`/`_wunlink` (a symbolic link is removed, not its target).
     fn remove_file(&mut self) -> GenResult<FunctionValue<'ctx>> {
-        self.remove_path("carrot_rt_remove_file", "unlink", "_unlink")
+        self.remove_path("carrot_rt_remove_file", "unlink", "_wunlink")
     }
 
     /// A one-path removal: `(path, path_len) -> i32`; 0, or the OS error code.
@@ -6110,7 +6127,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let free = libc(self.module, "free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
         let f = self.function(name, i32_ty.fn_type(&[ptr_ty.into(), usize_ty.into()], false));
         let (path, plen) = (Self::ptr_param(f, 0), Self::int_param(f, 1));
-        let cpath = self.cstring_of(path, plen, malloc)?;
+        let cpath = self.fs_path(path, plen, malloc, None, None)?;
         let symbol = if self.windows { windows } else { unix };
         let remove = libc(self.module, symbol, i32_ty.fn_type(&[ptr_ty.into()], false));
         let status = self.call(remove, &[cpath.into()])?.expect("the removal returns an int").into_int_value();
@@ -6122,8 +6139,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(f)
     }
 
-    /// `rename(from, from_len, to, to_len) -> i32`: `rename`, or `MoveFileExA` with
-    /// `MOVEFILE_REPLACE_EXISTING` on Windows; 0, or the OS error code.
+    /// `rename(from, from_len, to, to_len) -> i32`: `rename`, or `MoveFileExW` with
+    /// `MOVEFILE_REPLACE_EXISTING` on Windows; 0, or the OS error code. Do not allow a cross-volume copy.
     fn rename(&mut self) -> GenResult<FunctionValue<'ctx>> {
         let (usize_ty, ptr_ty, i32_ty) = (self.usize_ty, self.ptr_ty, self.i32());
         let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
@@ -6132,19 +6149,19 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let f = self.function("carrot_rt_rename", i32_ty.fn_type(&params, false));
         let (from, flen) = (Self::ptr_param(f, 0), Self::int_param(f, 1));
         let (to, tlen) = (Self::ptr_param(f, 2), Self::int_param(f, 3));
-        let cfrom = self.cstring_of(from, flen, malloc)?;
-        let cto = self.cstring_of(to, tlen, malloc)?;
+        let cfrom = self.fs_path(from, flen, malloc, None, None)?;
+        let cto = self.fs_path(to, tlen, malloc, None, Some(cfrom))?;
         if self.windows {
             let move_file =
-                libc(self.module, "MoveFileExA", i32_ty.fn_type(&[ptr_ty.into(), ptr_ty.into(), i32_ty.into()], false));
+                libc(self.module, "MoveFileExW", i32_ty.fn_type(&[ptr_ty.into(), ptr_ty.into(), i32_ty.into()], false));
             let ok = self
                 .call(
                     move_file,
                     &[cfrom.into(), cto.into(), i32_ty.const_int(MOVEFILE_REPLACE_EXISTING, false).into()],
                 )?
-                .expect("MoveFileExA returns a flag")
+                .expect("MoveFileExW returns a flag")
                 .into_int_value();
-            let code = self.last_error(false)?;
+            let code = self.last_win32_error()?;
             self.call(free, &[cfrom.into()])?;
             self.call(free, &[cto.into()])?;
             let moved = self.b.build_int_compare(IntPredicate::NE, ok, i32_ty.const_zero(), "").map_err(llvm_err)?;
@@ -6171,7 +6188,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
         let free = libc(self.module, "free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
         let symbol = if self.windows {
-            "_stat64"
+            "_wstat64"
         } else if self.darwin && !self.aarch64 {
             // The modern 64-bit-inode layout; plain `stat` is the legacy struct on Intel macOS.
             "lstat$INODE64"
@@ -6182,7 +6199,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let params = [ptr_ty.into(), usize_ty.into(), ptr_ty.into()];
         let f = self.function("carrot_rt_metadata", i32_ty.fn_type(&params, false));
         let (path, plen, out) = (Self::ptr_param(f, 0), Self::int_param(f, 1), Self::ptr_param(f, 2));
-        let cpath = self.cstring_of(path, plen, malloc)?;
+        let cpath = self.fs_path(path, plen, malloc, None, None)?;
         let buf = self.b.build_alloca(i64_ty.array_type(self.sys.stat_words), "stat.buf").map_err(llvm_err)?;
         let status = self.call(stat, &[cpath.into(), buf.into()])?.expect("stat returns an int").into_int_value();
         let ok = self.b.build_int_compare(IntPredicate::EQ, status, i32_ty.const_zero(), "").map_err(llvm_err)?;
@@ -6211,10 +6228,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let is_dir =
             self.b.build_int_compare(IntPredicate::EQ, kind, i64_ty.const_int(S_IFDIR, false), "").map_err(llvm_err)?;
         let is_symlink = if self.windows {
-            // `_stat64` follows a link, so the kind comes from the entry's attributes instead.
-            let attributes = libc(self.module, "GetFileAttributesA", i32_ty.fn_type(&[ptr_ty.into()], false));
+            // `_wstat64` has the same layout as `_stat64` and follows a link, so read the entry's attributes too.
+            let attributes = libc(self.module, "GetFileAttributesW", i32_ty.fn_type(&[ptr_ty.into()], false));
             let attrs =
-                self.call(attributes, &[cpath.into()])?.expect("GetFileAttributesA returns an int").into_int_value();
+                self.call(attributes, &[cpath.into()])?.expect("GetFileAttributesW returns an int").into_int_value();
             let invalid = self
                 .b
                 .build_int_compare(IntPredicate::EQ, attrs, i32_ty.const_int(INVALID_FILE_ATTRIBUTES, false), "")
@@ -6400,6 +6417,89 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.call(h.alloc_string, &[out.into(), text.into(), len.into()])?;
         self.call(free, &[text.into()])?;
         self.b.build_return(Some(&i32_ty.const_zero())).map_err(llvm_err)?;
+        Ok(())
+    }
+
+    /// Materialize the path for a filesystem call. On Windows, conversion failure returns immediately:
+    /// descriptor calls store the reason in their error slot and return -1; others return the OS code.
+    /// A two-path operation also frees the first path when conversion of the second fails.
+    fn fs_path(
+        &mut self,
+        path: PointerValue<'ctx>,
+        len: IntValue<'ctx>,
+        malloc: FunctionValue<'ctx>,
+        file_error: Option<PointerValue<'ctx>>,
+        earlier: Option<PointerValue<'ctx>>,
+    ) -> GenResult<PointerValue<'ctx>> {
+        if !self.windows {
+            return self.cstring_of(path, len, malloc);
+        }
+        let (i32_ty, ptr_ty) = (self.i32(), self.ptr_ty);
+        let f = self.b.get_insert_block().and_then(|b| b.get_parent()).expect("positioned in a function");
+        let convert = self.module.get_function("carrot_rt_wide_fs_path").expect("Windows path converter exists");
+        let error = self.b.build_alloca(i32_ty, "path.error").map_err(llvm_err)?;
+        let wide = self
+            .call(convert, &[path.into(), len.into(), error.into()])?
+            .expect("path conversion returns a pointer")
+            .into_pointer_value();
+        let invalid = self.b.build_is_null(wide, "no.wide.path").map_err(llvm_err)?;
+        let fail = self.block(f, "path.fail");
+        let ready = self.block(f, "path.ready");
+        self.b.build_conditional_branch(invalid, fail, ready).map_err(llvm_err)?;
+        self.b.position_at_end(fail);
+        let code = self.b.build_load(i32_ty, error, "path.code").map_err(llvm_err)?.into_int_value();
+        if let Some(path) = earlier {
+            let free = libc(self.module, "free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
+            self.call(free, &[path.into()])?;
+        }
+        let status = if let Some(slot) = file_error {
+            self.b.build_store(slot, code).map_err(llvm_err)?;
+            i32_ty.const_all_ones()
+        } else {
+            code
+        };
+        self.b.build_return(Some(&status)).map_err(llvm_err)?;
+        self.b.position_at_end(ready);
+        Ok(wide)
+    }
+
+    /// A terminated Windows filesystem path must not truncate at an embedded NUL. The returned buffer is
+    /// CRT-allocated, and a null return leaves a Win32 error code in `error`.
+    fn windows_fs_path(&mut self) -> GenResult<()> {
+        let (ptr_ty, usize_ty, i32_ty) = (self.ptr_ty, self.usize_ty, self.i32());
+        let ty = ptr_ty.fn_type(&[ptr_ty.into(), usize_ty.into(), ptr_ty.into()], false);
+        let f = self.function("carrot_rt_wide_fs_path", ty);
+        let (path, len, error) = (Self::ptr_param(f, 0), Self::int_param(f, 1), Self::ptr_param(f, 2));
+        let max = usize_ty.const_int(i32::MAX as u64, false);
+        let too_long = self.b.build_int_compare(IntPredicate::UGT, len, max, "").map_err(llvm_err)?;
+        let limit = self.block(f, "path.limit");
+        let check = self.block(f, "path.check");
+        let scan = self.block(f, "path.scan");
+        let invalid = self.block(f, "path.nul");
+        let convert = self.block(f, "path.convert");
+        self.b.build_conditional_branch(too_long, limit, check).map_err(llvm_err)?;
+        self.b.position_at_end(limit);
+        self.b.build_store(error, i32_ty.const_int(u64::from(ERROR_FILENAME_EXCED_RANGE), false)).map_err(llvm_err)?;
+        self.b.build_return(Some(&ptr_ty.const_null())).map_err(llvm_err)?;
+        self.b.position_at_end(check);
+        let empty = self.b.build_int_compare(IntPredicate::EQ, len, usize_ty.const_zero(), "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(empty, convert, scan).map_err(llvm_err)?;
+        self.b.position_at_end(scan);
+        let memchr =
+            libc(self.module, "memchr", ptr_ty.fn_type(&[ptr_ty.into(), i32_ty.into(), usize_ty.into()], false));
+        let nul = self
+            .call(memchr, &[path.into(), i32_ty.const_zero().into(), len.into()])?
+            .expect("memchr returns a pointer")
+            .into_pointer_value();
+        let embedded = self.b.build_is_not_null(nul, "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(embedded, invalid, convert).map_err(llvm_err)?;
+        self.b.position_at_end(invalid);
+        self.b.build_store(error, i32_ty.const_int(u64::from(ERROR_INVALID_NAME), false)).map_err(llvm_err)?;
+        self.b.build_return(Some(&ptr_ty.const_null())).map_err(llvm_err)?;
+        self.b.position_at_end(convert);
+        let units = self.b.build_alloca(usize_ty, "path.units").map_err(llvm_err)?;
+        let wide = self.utf8_to_wide_status(path, len, units, Some(error))?;
+        self.b.build_return(Some(&wide)).map_err(llvm_err)?;
         Ok(())
     }
 
@@ -9524,6 +9624,16 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         len: IntValue<'ctx>,
         units_out: PointerValue<'ctx>,
     ) -> GenResult<PointerValue<'ctx>> {
+        self.utf8_to_wide_status(ptr, len, units_out, None)
+    }
+
+    fn utf8_to_wide_status(
+        &mut self,
+        ptr: PointerValue<'ctx>,
+        len: IntValue<'ctx>,
+        units_out: PointerValue<'ctx>,
+        error: Option<PointerValue<'ctx>>,
+    ) -> GenResult<PointerValue<'ctx>> {
         let (ptr_ty, usize_ty, i32_ty) = (self.ptr_ty, self.usize_ty, self.i32());
         let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
         let free = libc(self.module, "free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
@@ -9539,6 +9649,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let result = self.b.build_alloca(ptr_ty, "wide.out").map_err(llvm_err)?;
         self.b.build_store(result, ptr_ty.const_null()).map_err(llvm_err)?;
         self.b.build_store(units_out, usize_ty.const_zero()).map_err(llvm_err)?;
+        if let Some(error) = error {
+            let oom = i32_ty.const_int(u64::from(ERROR_NOT_ENOUGH_MEMORY), false);
+            self.b.build_store(error, oom).map_err(llvm_err)?;
+        }
         let done = self.block(f, "wide.done");
         // An empty string has no code units, and `MultiByteToWideChar` reports zero for it; allocate the
         // terminating NUL directly.
@@ -9575,7 +9689,15 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             .into_int_value();
         let none = self.b.build_int_compare(IntPredicate::EQ, needed, i32_ty.const_zero(), "").map_err(llvm_err)?;
         let alloc = self.block(f, "wide.alloc");
-        self.b.build_conditional_branch(none, done, alloc).map_err(llvm_err)?;
+        if let Some(error) = error {
+            let invalid = self.block(f, "wide.invalid");
+            self.b.build_conditional_branch(none, invalid, alloc).map_err(llvm_err)?;
+            self.b.position_at_end(invalid);
+            self.b.build_store(error, self.last_win32_error()?).map_err(llvm_err)?;
+            self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+        } else {
+            self.b.build_conditional_branch(none, done, alloc).map_err(llvm_err)?;
+        }
         self.b.position_at_end(alloc);
         let units = self.b.build_int_z_extend(needed, usize_ty, "").map_err(llvm_err)?;
         let size = self.b.build_int_add(units, usize_ty.const_int(1, false), "").map_err(llvm_err)?;
@@ -9594,6 +9716,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let free_wide = self.block(f, "wide.free");
         self.b.build_conditional_branch(bad, free_wide, store).map_err(llvm_err)?;
         self.b.position_at_end(free_wide);
+        if let Some(error) = error {
+            self.b.build_store(error, self.last_win32_error()?).map_err(llvm_err)?;
+        }
         self.call(free, &[wide.into()])?;
         self.b.build_unconditional_branch(done).map_err(llvm_err)?;
         self.b.position_at_end(store);
@@ -10577,7 +10702,7 @@ mod tests {
     use super::*;
 
     /// Darwin's arm64 ABI passes unnamed arguments on the stack, so `open`'s mode argument only reaches the C
-    /// library when the declaration is variadic. The Windows CRT's `_open` is variadic too.
+    /// library when the declaration is variadic. The Windows CRT's `_wopen` is variadic too.
     #[test]
     fn file_open_is_declared_variadic() {
         for windows in [false, true] {
@@ -10588,7 +10713,7 @@ mod tests {
             let string_ty = cx.struct_type(&[ptr.into(), usize_ty.into(), usize_ty.into()], false);
             generate(&cx, &module, usize_ty, string_ty, windows, false, false, false, false)
                 .expect("the runtime is generated");
-            let symbol = if windows { "_open" } else { "open" };
+            let symbol = if windows { "_wopen" } else { "open" };
             let open = module.get_function(symbol).unwrap_or_else(|| panic!("{symbol} is declared"));
             assert!(open.get_type().is_var_arg(), "{symbol} must be variadic to pass the create mode");
         }
@@ -10702,9 +10827,8 @@ mod tests {
         assert_eq!(offset_of!(WindowsProcessInformation, pid), 16);
     }
 
-    /// The runtime must verify on both platform paths. The environment and working-directory functions are the
-    /// only part of the runtime with two implementations, and the suite can execute only the host's, so this
-    /// checks the IR of the other one too.
+    /// The runtime must verify on both platform paths. The suite can execute only the host's implementation,
+    /// so verify the generated IR of the other one too.
     #[test]
     fn the_runtime_verifies_on_every_platform_path() {
         for windows in [false, true] {
@@ -10724,8 +10848,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    use std::ffi::CStr;
-    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::ffi::{CStr, CString, c_char};
+    use std::ffi::{c_int, c_void};
 
     /// The host's own `stat`/`lstat`, with the same symbol the runtime calls. The test reads the fields the
     /// runtime reads through `STAT_*_OFFSET`, so a wrong layout fails on the host that has it.
@@ -10741,15 +10865,21 @@ mod tests {
     }
     #[cfg(windows)]
     unsafe extern "C" {
-        #[link_name = "_stat64"]
-        fn host_lstat(path: *const c_char, buf: *mut c_void) -> c_int;
+        #[link_name = "_wstat64"]
+        fn host_lstat(path: *const u16, buf: *mut c_void) -> c_int;
     }
 
     fn stat_probe(path: &std::path::Path) -> Vec<i64> {
+        #[cfg(unix)]
         let cpath = CString::new(path.to_str().expect("a UTF-8 temporary path")).expect("no NUL in the path");
+        #[cfg(windows)]
+        let cpath: Vec<u16> = {
+            use std::os::windows::ffi::OsStrExt;
+            path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        };
         let mut buf = vec![0i64; SysLayout::host().stat_words as usize];
-        // SAFETY: `buf` is `size_of::<libc::stat>()` bytes rounded up to whole words and 8-byte aligned, which
-        // is what the C function writes; the path is NUL-terminated.
+        // SAFETY: `buf` contains at least the bytes the C function writes, aligned to 8 bytes.
+        // The UTF-8 path on Unix and wide path on Windows are both NUL-terminated.
         let status = unsafe { host_lstat(cpath.as_ptr(), buf.as_mut_ptr().cast()) };
         assert_eq!(status, 0, "stat of {}", path.display());
         buf
@@ -10785,7 +10915,7 @@ mod tests {
     fn stat_layout_matches_the_host() {
         let dir = std::env::temp_dir().join(format!("carrot-stat-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temporary directory");
-        let path = dir.join("probe.txt");
+        let path = dir.join("probe-設定🌱.txt");
         std::fs::write(&path, b"12345").expect("a probe file");
         let buf = stat_probe(&path);
         assert_eq!(field(&buf, SysLayout::host().stat_size_offset, 8), 5, "st_size is the file's length");

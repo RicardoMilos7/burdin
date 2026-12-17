@@ -1,0 +1,331 @@
+//! Grapheme-safe caret positions from a complete shaped line. Never measure prefixes independently: kerning,
+//! contextual substitutions and the direction of neutrals can all change at the end of a prefix.
+
+priv use unicode
+
+priv use fonts.GlyphRun
+
+/// One horizontal selection interval measured from the left edge of the line.
+///
+/// ```
+/// use fonts.Font
+/// let parts = Font.fallback(16.0).carets("abc").selection(1, 3)
+/// assert_eq(parts[0].x, 10.0)
+/// assert_eq(parts[0].width, 20.0)
+/// ```
+struct SelectionSpan : Copy, Clone, Debug {
+    /// Left edge in pixels.
+    x: f64,
+    /// Nonnegative width in pixels.
+    width: f64,
+}
+
+priv struct Cell : Copy {
+    start: usize,
+    end: usize,
+    leading: f64,
+    trailing: f64,
+    level: u8,
+    placed: bool,
+    seen: bool,
+}
+
+priv fn unplaced(start: usize, end: usize, level: u8): Cell {
+    Cell { start: start, end: end, leading: 0.0, trailing: 0.0, level: level, placed: false, seen: false }
+}
+
+/// Reusable single-line caret geometry. Offsets are source UTF-8 bytes; x positions are pixels from the left
+/// edge, even for an RTL paragraph. A single logical selection may produce several visual intervals.
+///
+/// ```
+/// use fonts.Font
+/// let carets = Font.fallback(16.0).carets("e\u{301}!")
+/// assert_eq(carets.hit_test(9.0), 3)
+/// assert_eq(carets.x_at(3), 10.0)
+/// ```
+struct CaretMap {
+    /// Shaped line advance.
+    width: f64,
+    /// Positive distance above the baseline, including fallback faces.
+    ascent: f64,
+    /// Positive distance below the baseline, including fallback faces.
+    descent: f64,
+    // Only the embedded face with printable ASCII can skip all per-character storage.
+    priv step: f64,
+    priv columns: usize,
+    priv cells: List<Cell>,
+    priv visual: List<usize>,
+}
+
+// Upper bound on logical starts, clamped to the first and last grapheme.
+priv fn locate(cells: [Cell], offset: usize): usize {
+    let mut lo: usize = 0
+    let mut hi = cells.len()
+    while lo + 1 < hi {
+        let middle = lo + (hi - lo) / 2
+        if cells[middle].start <= offset {
+            lo = middle
+        } else {
+            hi = middle
+        }
+    }
+    lo
+}
+
+CaretMap {
+    /// Downstream caret position. At a directional boundary, prefer the start of the following grapheme.
+    /// An offset inside a grapheme snaps to its start. The end saturates.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let map = Font.fallback(16.0).carets("abc")
+    /// assert_eq(map.x_at(1), 10.0)
+    /// ```
+    fn x_at(&self, offset: usize): f64 {
+        if self.step > 0.0 {
+            return offset.min(self.columns) as f64 * self.step
+        }
+        if self.cells.is_empty() {
+            return 0.0
+        }
+        let cell = self.cells[locate(self.cells.as_slice(), offset)]
+        if offset >= cell.end {
+            cell.trailing
+        } else {
+            cell.leading
+        }
+    }
+
+    /// Upstream caret position. A boundary between opposite directions can have two valid visual locations.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let map = Font.fallback(16.0).carets("x אב")
+    /// assert_eq(map.x_before(2), 20.0)
+    /// assert_eq(map.x_at(2), 40.0)
+    /// ```
+    fn x_before(&self, offset: usize): f64 {
+        if self.step > 0.0 {
+            return offset.min(self.columns) as f64 * self.step
+        }
+        if self.cells.is_empty() {
+            return 0.0
+        }
+        let i = locate(self.cells.as_slice(), offset)
+        let cell = self.cells[i]
+        if i > 0 && offset == cell.start {
+            return self.cells[i - 1].trailing
+        }
+        if offset >= cell.end {
+            cell.trailing
+        } else {
+            cell.leading
+        }
+    }
+
+    /// Nearest source grapheme boundary to a horizontal pointer position. Positions outside the line saturate at
+    /// the leftmost or rightmost visual edge.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let map = Font.fallback(16.0).carets("🇪🇸!")
+    /// assert_eq(map.hit_test(19.0), 8)
+    /// ```
+    fn hit_test(&self, x: f64): usize {
+        if self.step > 0.0 {
+            if !(x > 0.0) {
+                return 0
+            }
+            if x >= self.width {
+                return self.columns
+            }
+            let i = (x / self.step) as usize
+            let left = i as f64 * self.step
+            let right = (i + 1) as f64 * self.step
+            return if x - left < right - x { i } else { (i + 1).min(self.columns) }
+        }
+        if self.visual.is_empty() {
+            return 0
+        }
+        let mut lo: usize = 0
+        let mut hi = self.visual.len() - 1
+        while lo < hi {
+            let middle = lo + (hi - lo) / 2
+            let cell = self.cells[self.visual[middle]]
+            if cell.leading.max(cell.trailing) < x {
+                lo = middle + 1
+            } else {
+                hi = middle
+            }
+        }
+        let cell = self.cells[self.visual[lo]]
+        if (x - cell.leading).abs() < (x - cell.trailing).abs() {
+            cell.start
+        } else {
+            cell.end
+        }
+    }
+
+    /// Nonoverlapping intervals in left-to-right order, expanding partial graphemes and coalescing adjacent
+    /// cells. Both forward and reversed selections are accepted.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let map = Font.fallback(16.0).carets("A אב 12")
+    /// assert_eq(map.selection(0, 4).len(), 2)
+    /// ```
+    fn selection(&self, start: usize, end: usize): List<SelectionSpan> {
+        let mut spans = List<SelectionSpan>.new()
+        if start == end {
+            return spans
+        }
+        let low = start.min(end)
+        let high = start.max(end)
+        if self.step > 0.0 {
+            let left = self.x_at(low)
+            let right = self.x_at(high)
+            if right > left {
+                spans.push(SelectionSpan { x: left, width: right - left })
+            }
+            return spans
+        }
+        for index in self.visual {
+            let cell = self.cells[index]
+            if cell.end <= low || cell.start >= high {
+                continue
+            }
+            let left = cell.leading.min(cell.trailing)
+            let right = cell.leading.max(cell.trailing)
+            if !spans.is_empty() {
+                let last = spans.len() - 1
+                let prior = spans[last]
+                if left <= prior.x + prior.width + 0.000001 {
+                    spans[last].width = prior.width.max(right - prior.x)
+                    continue
+                }
+            }
+            spans.push(SelectionSpan { x: left, width: right - left })
+        }
+        spans
+    }
+}
+
+// A ligature may cover several graphemes; multiple glyphs or combining marks may belong to a single grapheme.
+// Accumulate the pen advances, not the glyph ink bounds. Divide ligatures evenly where no caret data is given.
+priv fn assign(cells: &mut List<Cell>, shaped: &GlyphRun, one_byte: bool) {
+    let mut pen = 0.0
+    for glyph in shaped.glyphs {
+        let i = if one_byte { glyph.cluster.min(cells.len() - 1) } else { locate(cells.as_slice(), glyph.cluster) }
+        if !cells[i].placed {
+            cells[i].leading = pen
+            cells[i].placed = true
+        }
+        cells[i].trailing += glyph.advance
+        pen += glyph.advance
+    }
+    let mut i: usize = 0
+    while i < cells.len() {
+        let cell = cells[i]
+        if !cell.placed {
+            let edge = if i > 0 { cells[i - 1].trailing } else { 0.0 }
+            cells[i].leading = edge
+            cells[i].trailing = edge
+            i += 1
+            continue
+        }
+        let mut end = i + 1
+        while end < cells.len() && !cells[end].placed && cells[end].level == cell.level {
+            end += 1
+        }
+        let unit = cell.trailing / (end - i) as f64
+        let mut j = i
+        while j < end {
+            if cell.level != 255 && cell.level % 2 == 1 {
+                cells[j].leading = cell.leading + unit * (end - j) as f64
+                cells[j].trailing = cell.leading + unit * (end - j - 1) as f64
+            } else {
+                cells[j].leading = cell.leading + unit * (j - i) as f64
+                cells[j].trailing = cell.leading + unit * (j - i + 1) as f64
+            }
+            j += 1
+        }
+        i = end
+    }
+}
+
+priv fn fixed_columns(count: usize, step: f64, ascent: f64, descent: f64): CaretMap {
+    CaretMap {
+        width: count as f64 * step,
+        ascent: ascent,
+        descent: descent,
+        step: step,
+        columns: count,
+        cells: List<Cell>.new(),
+        visual: List<usize>.new(),
+    }
+}
+
+priv fn mapped(shaped: &GlyphRun, cells: List<Cell>, visual: List<usize>): CaretMap {
+    CaretMap {
+        width: shaped.width,
+        ascent: shaped.ascent,
+        descent: shaped.descent,
+        step: 0.0,
+        columns: 0,
+        cells: cells,
+        visual: visual,
+    }
+}
+
+// Native labels still need kerning and ligature geometry. For printable ASCII we can index by
+// byte directly and avoid allocating bidi levels, a scalar-owner map and a boundary array.
+priv fn collect_latin(count: usize, shaped: &GlyphRun): CaretMap {
+    let mut cells = List<Cell>.with_capacity(count)
+    let mut i: usize = 0
+    while i < count {
+        cells.push(unplaced(i, i + 1, 0))
+        i += 1
+    }
+    if count > 0 {
+        assign(&mut cells, shaped, true)
+    }
+    let mut visual = List<usize>.with_capacity(count)
+    i = 0
+    while i < count {
+        if cells[i].leading != cells[i].trailing {
+            visual.push(i)
+        }
+        i += 1
+    }
+    mapped(shaped, cells, visual)
+}
+
+priv fn collect_carets(text: str, line: &unicode.BidiLine, shaped: &GlyphRun): CaretMap {
+    let stops = unicode.grapheme_boundaries(text)
+    let mut cells = List<Cell>.with_capacity(stops.len() - 1)
+    let mut owners = List<usize>.with_capacity(line.levels.len())
+    let mut i: usize = 0
+    while i + 1 < stops.len() {
+        let mut level: u8 = 255
+        while owners.len() < line.levels.len() && line.offsets[owners.len()] < stops[i + 1] {
+            if level == 255 {
+                level = line.levels[owners.len()]
+            }
+            owners.push(i)
+        }
+        cells.push(unplaced(stops[i], stops[i + 1], level))
+        i += 1
+    }
+    if !cells.is_empty() {
+        assign(&mut cells, shaped, false)
+    }
+    let mut visual = List<usize>.with_capacity(cells.len())
+    for scalar in line.visual {
+        let cell = owners[scalar]
+        if !cells[cell].seen && cells[cell].leading != cells[cell].trailing {
+            cells[cell].seen = true
+            visual.push(cell)
+        }
+    }
+    mapped(shaped, cells, visual)
+}

@@ -1,0 +1,65 @@
+// The same typed JSON contract is used by both halves of this demo.
+use http.{Client, Request}
+use json
+
+struct Item : Clone, Serialize, Deserialize {
+    id: i64,
+    title: String,
+    done: bool,
+}
+
+struct NewItem : Serialize, Deserialize {
+    title: String,
+}
+
+struct SetDone : Serialize, Deserialize {
+    id: i64,
+    done: bool,
+}
+
+enum Command {
+    Load,
+    Add(String),
+    Set(i64, bool),
+}
+
+fn configured_client(): Client {
+    let mut client = Client.new()
+    client.connect_timeout = Option.Some(Duration.from_secs(2))
+    client.read_timeout = Option.Some(Duration.from_secs(3))
+    client.total_timeout = Option.Some(Duration.from_secs(5))
+    client.follow_redirects = false
+    client.max_retries = 0
+    client.max_body = 131072
+    client
+}
+
+// An owned request carries data, never a borrow of UI or database state.
+priv fn request(url: str, command: Command): Result<Request> {
+    match command {
+        Command.Load => Result.Ok(Request.get(url)?),
+        Command.Add(title) => {
+            let body = json.to_string(&NewItem { title })?
+            Result.Ok(Request.post(url)?.header("Content-Type", "application/json").body_text(body.as_str()))
+        }
+        Command.Set(id, done) => {
+            let body = json.to_string(&SetDone { id, done })?
+            Result.Ok(Request.put(url)?.header("Content-Type", "application/json").body_text(body.as_str()))
+        }
+    }
+}
+
+priv error enum ServiceError {
+    Status { code: u16 } "The service returned HTTP {code}",
+}
+
+fn send(address: str, command: Command): Result<List<Item>> {
+    let endpoint = format("http://{address}/api/items")
+    let request = request(endpoint.as_str(), command)?.header("Accept", "application/json")
+    let mut response = configured_client().send(&request)?
+    if !response.is_success() {
+        return Result.Err(ServiceError.Status { code: response.status })
+    }
+    let body = response.text()?
+    Result.Ok(json.from_str<List<Item>>(body.as_str())?)
+}

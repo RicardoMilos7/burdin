@@ -1,0 +1,568 @@
+//! Frame-driven motion. No threads, timers, wall clock or fixed integration step.
+priv use render_style.Style
+priv use retained.{Change, Node, Phase}
+priv use tree.Rect
+
+/// A unit-time easing curve. Bézier x coordinates are clamped to [0, 1]; y can overshoot.
+///
+/// ```
+/// # use radish.Easing
+/// assert_eq(Easing.EaseInOut.sample(0.5), 0.5)
+/// ```
+enum Easing : Copy, Clone, Debug {
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    Bezier(f64, f64, f64, f64),
+}
+
+priv fn cubic(t: f64, a: f64, b: f64): f64 {
+    let v = 1.0 - t
+    t * (3.0 * v * (v * a + t * b) + t * t)
+}
+
+Easing {
+    /// Evaluate a curve, pinning the two endpoints exactly.
+    ///
+    /// ```
+    /// # use radish.Easing
+    /// assert_eq(Easing.EaseIn.sample(0.5), 0.125)
+    /// ```
+    fn sample(self, time: f64): f64 {
+        if time <= 0.0 || !time.is_finite() {
+            return 0.0
+        }
+        if time >= 1.0 {
+            return 1.0
+        }
+        let t = time
+        let v = 1.0 - t
+        match self {
+            Easing.Linear => t,
+            Easing.EaseIn => t * t * t,
+            Easing.EaseOut => 1.0 - v * v * v,
+            Easing.EaseInOut => if t < 0.5 { 4.0 * t * t * t } else { 1.0 - 4.0 * v * v * v }
+            Easing.Bezier(x1, y1, x2, y2) => {
+                if !x1.is_finite() || !x2.is_finite() || !y1.is_finite() || !y2.is_finite() {
+                    return t
+                }
+                // Invert x rather than treating wall time as the curve parameter. Bisection is bounded and
+                // still converges at a horizontal tangent where a Newton step would divide by zero.
+                let a = x1.max(0.0).min(1.0)
+                let b = x2.max(0.0).min(1.0)
+                let mut low = 0.0
+                let mut high = 1.0
+                for _ in 0..24 {
+                    let mid = (low + high) * 0.5
+                    let x = cubic(mid, a, b)
+                    if x == t {
+                        return cubic(mid, y1, y2)
+                    }
+                    if x < t {
+                        low = mid
+                    } else {
+                        high = mid
+                    }
+                }
+                cubic((low + high) * 0.5, y1, y2)
+            }
+        }
+    }
+}
+
+/// A reusable motion policy for a timeline, a typed animation or a widget transition.
+///
+/// ```
+/// # use radish.{Easing, Motion}
+/// let fade = Motion.tween(0.18, Easing.EaseOut)
+/// ```
+enum Motion : Copy, Clone, Debug {
+    None,
+    Tween(f64, Easing),
+    Spring(f64, f64),
+}
+
+Motion {
+    /// Travel to the destination in the given number of seconds.
+    ///
+    /// ```
+    /// # use radish.{Easing, Motion}
+    /// let _ = Motion.tween(0.25, Easing.Linear)
+    /// ```
+    fn tween(seconds: f64, easing: Easing = Easing.EaseInOut): Motion {
+        Motion.Tween(seconds, easing)
+    }
+
+    /// Natural frequency in cycles per second and damping ratio: below 1 bounces, 1 is critical, above 1 is overdamped.
+    ///
+    /// ```
+    /// # use radish.Motion
+    /// let _ = Motion.spring(3.0, 0.7)
+    /// ```
+    fn spring(frequency_hz: f64 = 3.0, damping_ratio: f64 = 1.0): Motion {
+        Motion.Spring(frequency_hz, damping_ratio)
+    }
+
+    priv fn enabled(self): bool {
+        match self {
+            Motion.None => false,
+            Motion.Tween(duration, _) => duration.is_finite() && duration > 0.0,
+            Motion.Spring(hz, ratio) => hz.is_finite() && ratio.is_finite() && hz > 0.0 && ratio > 0.0,
+        }
+    }
+}
+
+// Closed form of a unit step from rest. Return displacement from the target and velocity divided by angular
+// frequency. Their squared norm is proportional to energy: it decreases monotonically even through an overshoot.
+priv fn spring_response(t: f64, z: f64): (f64, f64) {
+    if !t.is_finite() {
+        return (0.0, 0.0)
+    }
+    if (z - 1.0).abs() < 0.000001 {
+        let decay = (-t).exp()
+        return ((1.0 + t) * decay, t * decay)
+    }
+    if z < 1.0 {
+        let k = (1.0 - z * z).sqrt()
+        let decay = (-z * t).exp()
+        let speed = decay * (k * t).sin() / k
+        return (decay * (k * t).cos() + z * speed, speed)
+    }
+    // The slow rate is 1 / fast. Subtracting nearly equal roots would lose precision at high damping.
+    let fast = z + (z * z - 1.0).sqrt()
+    let slow = 1.0 / fast
+    let a = (-slow * t).exp()
+    let b = (-fast * t).exp()
+    ((fast * a - slow * b) / (fast - slow), (a - b) / (fast - slow))
+}
+
+/// A deterministic timeline advanced in seconds. Use one progress value for as many properties as needed.
+///
+/// ```
+/// # use radish.{Motion, Timeline}
+/// let mut clock = Timeline.new(Motion.tween(1.0))
+/// clock.advance(0.5)
+/// assert_eq(clock.progress(), 0.5)
+/// ```
+struct Timeline : Copy, Clone, Debug {
+    priv motion: Motion,
+    priv elapsed: f64,
+    priv value: f64,
+    priv active: bool,
+}
+
+Timeline {
+    /// Start at zero, or at the target if the policy is instant or invalid.
+    ///
+    /// ```
+    /// # use radish.{Motion, Timeline}
+    /// assert_eq(Timeline.new(Motion.None).progress(), 1.0)
+    /// ```
+    fn new(motion: Motion): Timeline {
+        let active = motion.enabled()
+        Timeline { motion, elapsed: 0.0, value: if active { 0.0 } else { 1.0 }, active }
+    }
+
+    /// Normalized position. Springs and custom curves may overshoot.
+    ///
+    /// ```
+    /// # use radish.{Motion, Timeline}
+    /// assert_eq(Timeline.new(Motion.spring()).progress(), 0.0)
+    /// ```
+    fn progress(&self): f64 {
+        self.value
+    }
+
+    /// Whether this timeline needs another frame.
+    ///
+    /// ```
+    /// # use radish.{Motion, Timeline}
+    /// assert(!Timeline.new(Motion.None).running())
+    /// ```
+    fn running(&self): bool {
+        self.active
+    }
+
+    /// Advance by the supplied frame delta. Return true when the caller should paint, including the final frame.
+    /// Reduced motion finishes immediately, even when the frame delta is zero.
+    ///
+    /// ```
+    /// # use radish.{Motion, Timeline}
+    /// let mut t = Timeline.new(Motion.spring())
+    /// assert(t.advance(0.0, true))
+    /// assert(!t.running())
+    /// ```
+    fn advance(&mut self, seconds: f64, reduced_motion: bool = false): bool {
+        if !self.active {
+            return false
+        }
+        if !reduced_motion {
+            if seconds <= 0.0 || !seconds.is_finite() {
+                return false
+            }
+            self.elapsed += seconds
+            match self.motion {
+                Motion.None => {}
+                Motion.Tween(duration, curve) => {
+                    let t = self.elapsed / duration
+                    if t < 1.0 - 0.000000000001 {
+                        self.value = curve.sample(t)
+                        return true
+                    }
+                }
+                Motion.Spring(hz, ratio) => {
+                    let (distance, speed) = spring_response(self.elapsed * hz * 6.283185307179586, ratio)
+                    if distance * distance + speed * speed > 0.00000001 {
+                        self.value = 1.0 - distance
+                        return true
+                    }
+                }
+            }
+        }
+        self.active = false
+        self.value = 1.0
+        true
+    }
+}
+
+/// Interpolate arbitrary cloneable application values with a user-supplied mixing function.
+///
+/// ```
+/// # use radish.{Animation, Easing, Motion, lerp}
+/// let mut x = Animation<f64>.new(0.0, 10.0, Motion.tween(1.0, Easing.Linear), lerp)
+/// x.advance(0.25)
+/// assert_eq(x.value(), 2.5)
+/// ```
+struct Animation<T: Clone> {
+    priv start: T,
+    priv target: T,
+    priv clock: Timeline,
+    priv mix: Fn(T, T, f64): T,
+}
+
+Animation<T> where T: Clone {
+    /// Interpolate between two values. The third argument to the mixer is normalized progress, not seconds.
+    ///
+    /// ```
+    /// # use radish.{Animation, Motion, mix_rgba}
+    /// let _ = Animation<u32>.new(0xff0000ff, 0x00ff00ff, Motion.spring(), mix_rgba)
+    /// ```
+    fn new(start: T, target: T, motion: Motion, mix: Fn(T, T, f64): T): Animation<T> {
+        Animation<T> { start, target, clock: Timeline.new(motion), mix }
+    }
+
+    /// Read the current value without advancing time.
+    ///
+    /// ```
+    /// # use radish.{Animation, Motion, lerp}
+    /// assert_eq(Animation<f64>.new(0.0, 3.0, Motion.None, lerp).value(), 3.0)
+    /// ```
+    fn value(&self): T {
+        if !self.clock.running() {
+            return self.target.clone()
+        }
+        if self.clock.progress() == 0.0 {
+            return self.start.clone()
+        }
+        let mix = &self.mix
+        mix(self.start.clone(), self.target.clone(), self.clock.progress())
+    }
+
+    /// Start another motion from exactly the value on screen, even during overshoot.
+    ///
+    /// ```
+    /// # use radish.{Animation, Motion, lerp}
+    /// let mut x = Animation<f64>.new(0.0, 1.0, Motion.tween(0.5), lerp)
+    /// x.retarget(2.0, Motion.spring())
+    /// assert_eq(x.value(), 0.0)
+    /// ```
+    fn retarget(&mut self, target: T, motion: Motion) {
+        self.start = self.value()
+        self.target = target
+        self.clock = Timeline.new(motion)
+    }
+
+    /// Advance the frame clock; return true if a frame was produced.
+    ///
+    /// ```
+    /// # use radish.{Animation, Motion, lerp}
+    /// let mut x = Animation<f64>.new(0.0, 1.0, Motion.tween(0.5), lerp)
+    /// assert(x.advance(0.25))
+    /// ```
+    fn advance(&mut self, seconds: f64, reduced_motion: bool = false): bool {
+        self.clock.advance(seconds, reduced_motion)
+    }
+
+    /// Whether this value needs another frame.
+    ///
+    /// ```
+    /// # use radish.{Animation, Motion, lerp}
+    /// assert(!Animation<f64>.new(0.0, 1.0, Motion.None, lerp).running())
+    /// ```
+    fn running(&self): bool {
+        self.clock.running()
+    }
+}
+
+/// Interpolate two scalar values. Progress outside [0, 1] extrapolates.
+///
+/// ```
+/// # use radish.lerp
+/// assert_eq(lerp(2.0, 6.0, 0.5), 4.0)
+/// ```
+fn lerp(start: f64, target: f64, progress: f64): f64 {
+    start + (target - start) * progress
+}
+
+/// Interpolate logical positions and sizes; never produce negative extents.
+///
+/// ```
+/// # use radish.{Rect, mix_rect}
+/// let a = Rect.new(0.0, 0.0, 10.0, 20.0)
+/// assert_eq(mix_rect(a, Rect.new(20.0, 0.0, 20.0, 20.0), 0.5).width, 15.0)
+/// ```
+fn mix_rect(a: Rect, b: Rect, t: f64): Rect {
+    Rect.new(lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.width, b.width, t), lerp(a.height, b.height, t))
+}
+
+priv fn channel(a: u32, b: u32, t: f64): u32 {
+    lerp((a & 255) as f64, (b & 255) as f64, t).round() as u32
+}
+
+/// Mix 0xRRGGBBAA colors in premultiplied-alpha space, returning straight alpha for the renderer.
+///
+/// ```
+/// # use radish.mix_rgba
+/// let faded: u32 = 0xff000080
+/// assert_eq(mix_rgba(0xff0000ff, 0x00000000, 0.5), faded)
+/// ```
+fn mix_rgba(a: u32, b: u32, progress: f64): u32 {
+    if a == b || progress <= 0.0 || !progress.is_finite() {
+        return a
+    }
+    if progress >= 1.0 {
+        return b
+    }
+    let from = (a & 255) as f64 * (1.0 - progress)
+    let to = (b & 255) as f64 * progress
+    let alpha = from + to
+    if alpha == 0.0 {
+        return 0
+    }
+    let t = to / alpha
+    let red = channel(a >> 24, b >> 24, t)
+    let green = channel(a >> 16, b >> 16, t)
+    let blue = channel(a >> 8, b >> 8, t)
+    (red << 24) | (green << 16) | (blue << 8) | (alpha.round() as u32)
+}
+
+priv fn same_rect(a: Rect, b: Rect): bool {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+priv fn color(a: Option<u32>, b: Option<u32>, t: f64): Option<u32> {
+    if let Option.Some(x) = a {
+        if let Option.Some(y) = b {
+            return Option.Some(mix_rgba(x, y, t))
+        }
+    }
+    b
+}
+
+// Keep theme inheritance intact. Switching a token to or from "inherit" is discrete; explicit values interpolate.
+priv fn mix_style(a: Style, b: Style, t: f64): Style {
+    let mut style = b
+    style.fill = color(a.fill, b.fill, t)
+    style.ink = color(a.ink, b.ink, t)
+    style.hover = color(a.hover, b.hover, t)
+    style.active = color(a.active, b.active, t)
+    style.focus = color(a.focus, b.focus, t)
+    style.disabled = color(a.disabled, b.disabled, t)
+    if a.font_size > 0.0 && b.font_size > 0.0 {
+        style.font_size = lerp(a.font_size, b.font_size, t).max(0.0)
+    }
+    if let Option.Some(x) = a.radius {
+        if let Option.Some(y) = b.radius {
+            style.radius = Option.Some(lerp(x, y, t).max(0.0))
+        }
+    }
+    style
+}
+
+priv struct Pose : Copy, Clone {
+    bounds: Rect,
+    clip: Rect,
+    style: Style,
+}
+
+Pose {
+    priv fn same(self, other: Pose): bool {
+        let a = self.style
+        let b = other.style
+        same_rect(self.bounds, other.bounds)
+            && same_rect(self.clip, other.clip)
+            && a.fill == b.fill
+            && a.ink == b.ink
+            && a.hover == b.hover
+            && a.active == b.active
+            && a.focus == b.focus
+            && a.disabled == b.disabled
+            && a.radius == b.radius
+            && a.font_size == b.font_size
+    }
+
+    priv fn apply<M>(self, node: &mut Node<M>) {
+        node.bounds = self.bounds
+        node.clip = self.clip
+        node.element.style = self.style
+    }
+}
+
+priv struct Transition {
+    index: usize,
+    start: Pose,
+    target: Pose,
+    clock: Timeline,
+}
+
+Transition {
+    priv fn current(&self): Pose {
+        if !self.clock.running() {
+            return self.target
+        }
+        let t = self.clock.progress()
+        if t == 0.0 {
+            return self.start
+        }
+        let bounds = mix_rect(self.start.bounds, self.target.bounds, t)
+        Pose {
+            bounds,
+            clip: mix_rect(self.start.clip, self.target.clip, t).intersection(bounds),
+            style: mix_style(self.start.style, self.target.style, t),
+        }
+    }
+}
+
+/// Implicit style and layout transitions indexed by stable widget IDs. A tree owns one of these. Only widgets
+/// that opt into a transition retain snapshots; only currently moving widgets are visited on a clock tick.
+///
+/// ```
+/// # use radish.AnimationSet
+/// assert(!AnimationSet.new().running())
+/// ```
+struct AnimationSet {
+    priv tracks: Map<usize, Transition>,
+    priv active: List<usize>,
+}
+
+AnimationSet {
+    /// An empty set, idle until a target changes.
+    ///
+    /// ```
+    /// # use radish.AnimationSet
+    /// let _ = AnimationSet.new()
+    /// ```
+    fn new(): AnimationSet {
+        AnimationSet { tracks: Map<usize, Transition>.new(), active: List<usize>.new() }
+    }
+
+    /// Does the renderer need another frame?
+    ///
+    /// ```
+    /// # use radish.Tree
+    /// assert(!Tree<i32>.new(120.0, 40.0).animations.running())
+    /// ```
+    fn running(&self): bool {
+        !self.active.is_empty()
+    }
+
+    /// Restore the measured target before layout or reconciliation. The animation clock and its start pose
+    /// stay intact. Repeated calls before the next sync are harmless.
+    fn restore<M>(&mut self, nodes: &mut List<Node<M>>) {
+        for id in self.active {
+            if let Option.Some(track) = self.tracks.get(&id) {
+                if track.index < nodes.len() && nodes[track.index].id == id {
+                    track.target.apply(&mut nodes[track.index])
+                }
+            }
+        }
+        self.active.clear()
+    }
+
+    /// Reconcile after layout. Mounting paints immediately. A target change samples the current value first;
+    /// a rebuild with the same target continues the existing clock, even after reordering keyed siblings.
+    fn sync<M>(&mut self, nodes: &mut List<Node<M>>, changes: &List<Change>, reduced_motion: bool) {
+        self.active.clear()
+        if !self.tracks.is_empty() {
+            for change in *changes {
+                if change.phase == Phase.Unmount {
+                    let _ = self.tracks.remove(&change.id)
+                }
+            }
+        }
+        for i in 0..nodes.len() {
+            let id = nodes[i].id
+            let motion = nodes[i].element.motion
+            if !motion.enabled() {
+                if !self.tracks.is_empty() {
+                    let _ = self.tracks.remove(&id)
+                }
+                continue
+            }
+            let target = Pose { bounds: nodes[i].bounds, clip: nodes[i].clip, style: nodes[i].element.style }
+            if reduced_motion || !self.sync_existing(nodes, i, target, motion) {
+                self.tracks.insert(id, Transition { index: i, start: target, target, clock: Timeline.new(Motion.None) })
+            }
+        }
+    }
+
+    priv fn sync_existing<M>(&mut self, nodes: &mut List<Node<M>>, index: usize, target: Pose, motion: Motion): bool {
+        let id = nodes[index].id
+        if let Option.Some(track) = self.tracks.get_mut(&id) {
+            track.index = index
+            if !track.target.same(target) {
+                track.start = track.current()
+                track.target = target
+                track.clock = Timeline.new(if track.start.same(target) { Motion.None } else { motion })
+            }
+            if track.clock.running() {
+                track.current().apply(&mut nodes[index])
+                self.active.push(id)
+            }
+            return true
+        }
+        false
+    }
+
+    priv fn advance_one<M>(&mut self, id: usize, nodes: &mut List<Node<M>>, seconds: f64, reduced: bool): (bool, bool) {
+        if let Option.Some(track) = self.tracks.get_mut(&id) {
+            let index = track.index
+            if index < nodes.len() && nodes[index].id == id {
+                let changed = track.clock.advance(seconds, reduced)
+                if changed {
+                    track.current().apply(&mut nodes[index])
+                }
+                return (changed, track.clock.running())
+            }
+        }
+        (false, false)
+    }
+
+    /// Advance only active transitions, compacting their indices in place. A final settled frame is dirty too.
+    fn advance<M>(&mut self, nodes: &mut List<Node<M>>, seconds: f64, reduced_motion: bool): bool {
+        let mut dirty = false
+        let mut count: usize = 0
+        for i in 0..self.active.len() {
+            let id = self.active[i]
+            let (changed, active) = self.advance_one(id, nodes, seconds, reduced_motion)
+            dirty = dirty || changed
+            if active {
+                self.active[count] = id
+                count += 1
+            }
+        }
+        self.active.truncate(count)
+        dirty
+    }
+}

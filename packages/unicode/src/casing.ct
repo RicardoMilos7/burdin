@@ -1,0 +1,118 @@
+//! Full, locale-independent case mappings. Unlike single-scalar helpers these can change the length.
+
+priv use data.prop
+priv use mapping.{lookup, mappings, read32}
+priv use word.word_boundaries
+
+priv const LOWER: usize = 2
+priv const UPPER: usize = 3
+priv const TITLE: usize = 4
+priv const FOLD: usize = 5
+
+// The default conditional mapping for Greek capital sigma skips all case-ignorable scalars on both sides.
+priv fn final_sigma(text: str, at: usize): bool {
+    let mut before = text[0..at].chars()
+    let mut preceded = false
+    while let Option.Some(ch) = before.next_back() {
+        let flags = prop(ch, 1)
+        if (flags & 16) == 0 {
+            preceded = (flags & 8) != 0
+            break
+        }
+    }
+    if !preceded {
+        return false
+    }
+    for ch in text[at + 2..text.len()].chars() {
+        let flags = prop(ch, 1)
+        if (flags & 16) == 0 {
+            return (flags & 8) == 0
+        }
+    }
+    true
+}
+
+priv fn append(out: &mut String, text: str, at: usize, ch: char, section: usize) {
+    if section == LOWER && ch == 'Σ' && final_sigma(text, at) {
+        out.push('ς')
+        return
+    }
+    let data = mappings()
+    let (start, end) = lookup(data, section, ch as u32)
+    if start == end {
+        out.push(ch)
+    } else {
+        let mut i = start
+        while i < end {
+            out.push(read32(data, i).to_char().unwrap())
+            i += 4
+        }
+    }
+}
+
+priv fn convert(text: str, section: usize): String {
+    if text.is_ascii() {
+        return if section == UPPER { text.to_ascii_uppercase() } else { text.to_ascii_lowercase() }
+    }
+    let mut out = String.with_capacity(text.len())
+    for (at, ch) in text.char_indices() {
+        append(&mut out, text, at, ch, section)
+    }
+    out
+}
+
+/// Full default lowercase, including contextual Greek final sigma.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.lowercase("ΟΣ"), String.from("ος"))
+/// ```
+fn lowercase(text: str): String {
+    convert(text, LOWER)
+}
+
+/// Full default uppercase. A single input character may produce multiple output characters.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.uppercase("Straße"), String.from("STRASSE"))
+/// ```
+fn uppercase(text: str): String {
+    convert(text, UPPER)
+}
+
+/// Titlecase the first cased character of each default word and lowercase the remainder.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.titlecase("hELLO wORLD"), String.from("Hello World"))
+/// ```
+fn titlecase(text: str): String {
+    let stops = word_boundaries(text)
+    let mut out = String.with_capacity(text.len())
+    let mut i: usize = 1
+    while i < stops.len() {
+        let start = stops[i - 1]
+        let mut initial = true
+        for (offset, ch) in text[start..stops[i]].char_indices() {
+            if initial && (prop(ch, 1) & 8) == 0 {
+                out.push(ch)
+            } else {
+                append(&mut out, text, start + offset, ch, if initial { TITLE } else { LOWER })
+                initial = false
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Full default case folding for caseless comparisons. Does not implicitly normalize the result.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.case_fold("Straße"), unicode.case_fold("STRASSE"))
+/// ```
+fn case_fold(text: str): String {
+    convert(text, FOLD)
+}

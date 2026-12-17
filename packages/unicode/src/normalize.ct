@@ -1,0 +1,244 @@
+//! Unicode normalization forms (UAX #15).
+
+priv use data.prop
+priv use mapping.{lookup, mappings, read32}
+
+priv const HANGUL: u32 = 0xAC00
+priv const LEADING: u32 = 0x1100
+priv const VOWEL: u32 = 0x1161
+priv const TRAILING: u32 = 0x11A7
+priv const V_COUNT: u32 = 21
+priv const T_COUNT: u32 = 28
+priv const N_COUNT: u32 = 588
+priv const S_COUNT: u32 = 11172
+
+priv struct Scalar : Copy, Clone {
+    code: u32,
+    ccc: u8,
+}
+
+priv fn emit(out: &mut List<Scalar>, code: u32) {
+    let ccc: u8 = if code < 0x300 { 0 } else { prop(code.to_char().unwrap(), 6) }
+    out.push(Scalar { code: code, ccc: ccc })
+}
+
+// Non-Hangul mappings are fully expanded in the generator. Algorithmic Hangul avoids 11,172 explicit entries.
+priv fn decompose(out: &mut List<Scalar>, data: [u8], section: usize, code: u32) {
+    if code < 128 {
+        emit(out, code)
+        return
+    }
+    if code >= HANGUL && code < HANGUL + S_COUNT {
+        let syllable = code - HANGUL
+        emit(out, LEADING + syllable / N_COUNT)
+        emit(out, VOWEL + (syllable % N_COUNT) / T_COUNT)
+        if syllable % T_COUNT != 0 {
+            emit(out, TRAILING + syllable % T_COUNT)
+        }
+        return
+    }
+    let (start, end) = lookup(data, section, code)
+    if start == end {
+        emit(out, code)
+    } else {
+        let mut i = start
+        while i < end {
+            emit(out, read32(data, i))
+            i += 4
+        }
+    }
+}
+
+// Use stable counting sort for pathological, out-of-order combining sequences. Ordinary marks use a tiny
+// insertion sort without an auxiliary buffer; text already in canonical order does not sort at all.
+priv fn sort_marks(values: &mut List<Scalar>, start: usize, end: usize) {
+    if end - start <= 32 {
+        let mut i = start + 1
+        while i < end {
+            let mut j = i
+            while j > start && values[j].ccc < values[j - 1].ccc {
+                values.swap(j, j - 1)
+                j -= 1
+            }
+            i += 1
+        }
+        return
+    }
+    let mut indices: [usize; 256] = [0; 256]
+    let mut i = start
+    while i < end {
+        let key = values[i].ccc as usize
+        indices[key] += 1
+        i += 1
+    }
+    let mut at: usize = 0
+    i = 0
+    while i < 256 {
+        let count = indices[i]
+        indices[i] = at
+        at += count
+        i += 1
+    }
+    let mut scratch = List<Scalar>.new()
+    scratch.resize(end - start, values[start])
+    i = start
+    while i < end {
+        let item = values[i]
+        let key = item.ccc as usize
+        scratch[indices[key]] = item
+        indices[key] += 1
+        i += 1
+    }
+    i = start
+    while i < end {
+        values[i] = scratch[i - start]
+        i += 1
+    }
+}
+
+priv fn order(values: &mut List<Scalar>) {
+    let mut start: usize = 0
+    let mut i: usize = 0
+    let mut ordered = true
+    let mut prev: u8 = 0
+    while i < values.len() {
+        let ccc = values[i].ccc
+        if ccc == 0 {
+            if !ordered {
+                sort_marks(values, start, i)
+            }
+            start = i + 1
+            ordered = true
+        } else if ccc < prev {
+            ordered = false
+        }
+        prev = ccc
+        i += 1
+    }
+    if !ordered {
+        let end = values.len()
+        sort_marks(values, start, end)
+    }
+}
+
+priv fn compose_pair(data: [u8], a: u32, b: u32): u32 {
+    if a >= LEADING && a < LEADING + 19 && b >= VOWEL && b < VOWEL + V_COUNT {
+        return HANGUL + ((a - LEADING) * V_COUNT + (b - VOWEL)) * T_COUNT
+    }
+    if a >= HANGUL && a < HANGUL + S_COUNT && (a - HANGUL) % T_COUNT == 0 && b > TRAILING && b < TRAILING + T_COUNT {
+        return a + (b - TRAILING)
+    }
+    if b < 0x300 {
+        return 0
+    }
+    let index = read32(data, 24) as usize
+    let mut lo: usize = 0
+    let mut hi = read32(data, index) as usize
+    while lo < hi {
+        let middle = lo + (hi - lo) / 2
+        let record = index + 4 + middle * 12
+        let first = read32(data, record)
+        let second = read32(data, record + 4)
+        if first == a && second == b {
+            return read32(data, record + 8)
+        }
+        if first < a || (first == a && second < b) {
+            lo = middle + 1
+        } else {
+            hi = middle
+        }
+    }
+    0
+}
+
+priv fn compose(values: &mut List<Scalar>, data: [u8]) {
+    let mut starter: usize = 0
+    let mut prev: u8 = 0
+    let mut read: usize = 0
+    let mut written: usize = 0
+    while read < values.len() {
+        let item = values[read]
+        read += 1
+        if written > 0 && (prev == 0 || prev < item.ccc) {
+            let composite = compose_pair(data, values[starter].code, item.code)
+            if composite != 0 {
+                values[starter] = Scalar { code: composite, ccc: 0 }
+                continue
+            }
+        }
+        if item.ccc == 0 {
+            starter = written
+        }
+        values[written] = item
+        written += 1
+        prev = item.ccc
+    }
+    values.truncate(written)
+}
+
+// The UCA also needs canonical order and combining classes, without a UTF-8 round trip.
+priv fn decomposition(text: str, compatibility: bool): List<Scalar> {
+    let data = mappings()
+    let section: usize = if compatibility { 1 } else { 0 }
+    let mut values = List<Scalar>.with_capacity(text.len() / 2 + 1)
+    for ch in text.chars() {
+        decompose(&mut values, data, section, ch as u32)
+    }
+    order(&mut values)
+    values
+}
+
+priv fn normalize(text: str, compatibility: bool, composed: bool): String {
+    if text.is_ascii() {
+        return String.from(text)
+    }
+    let mut values = decomposition(text, compatibility)
+    if composed {
+        compose(&mut values, mappings())
+    }
+    let mut result = String.with_capacity(text.len())
+    for item in values {
+        result.push(item.code.to_char().unwrap())
+    }
+    result
+}
+
+/// Canonical decomposition, stable combining-class order and canonical composition.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.nfc("e\u{301}"), String.from("é"))
+/// ```
+fn nfc(text: str): String {
+    normalize(text, false, true)
+}
+
+/// Canonical decomposition and stable combining-class order.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.nfd("é"), String.from("e\u{301}"))
+/// ```
+fn nfd(text: str): String {
+    normalize(text, false, false)
+}
+
+/// Compatibility decomposition followed by canonical composition. Distinctions such as width are lost.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.nfkc("Ａﬁ"), String.from("Afi"))
+/// ```
+fn nfkc(text: str): String {
+    normalize(text, true, true)
+}
+
+/// Compatibility decomposition and stable combining-class order.
+///
+/// ```
+/// use unicode
+/// assert_eq(unicode.nfkd("ﬁé"), String.from("fie\u{301}"))
+/// ```
+fn nfkd(text: str): String {
+    normalize(text, true, false)
+}

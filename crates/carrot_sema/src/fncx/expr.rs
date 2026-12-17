@@ -38,6 +38,19 @@ impl FnCx<'_> {
         checked
     }
 
+    /// A `?` operand, binding, scrutinee or method receiver uses its value. Restrict the indication
+    /// to this expression: a call inside one of its arguments is not itself a handled assertion.
+    pub(super) fn handled_operand(&mut self, e: &ast::Expr) -> tir::Expr {
+        let scope = self.assertions;
+        if !matches!(scope, super::AssertionScope::Helper(_)) {
+            return self.expr(e, None);
+        }
+        self.assertions = super::AssertionScope::Helper(Some(e.span));
+        let value = self.expr(e, None);
+        self.assertions = scope;
+        value
+    }
+
     fn expr_inner(&mut self, e: &ast::Expr, expect: Option<&Ty>) -> tir::Expr {
         use ast::ExprKind as K;
         let span = e.span;
@@ -89,15 +102,34 @@ impl FnCx<'_> {
             K::For { pattern, iter, mutable, body } => self.for_expr(pattern, iter, *mutable, body, None, span),
             K::Match(scrutinee, arms) => self.match_expr(scrutinee, arms, expect, span),
             K::AssertMatches { value, pattern, guard } => {
-                self.assert_matches_expr(value, pattern, guard.as_deref(), span)
+                self.assert_matches_expr(value, pattern, guard.as_deref(), span, expect)
             }
             K::Break { label, value } => self.jump(label.as_ref(), true, value.as_deref(), span),
             K::Continue(label) => self.jump(label.as_ref(), false, None, span),
             K::Return(value) => {
-                let ret = self.ret.clone();
+                let open = self.open_closure_return();
+                // The declared return type still guides a constructor in an early return (for example
+                // `Result.Err` needs its error side from `Result<_, DeError>`), but an open generic
+                // closure binds its result from the value's own concrete type, not from the callee's
+                // unresolved parameter.
+                let hint = self.ret.clone();
+                let value = value.as_ref().map(|operand| self.expr(operand, Some(&hint)));
+                let ret = if open {
+                    let value_ty = value.as_ref().map_or(Ty::Unit, |operand| operand.ty.clone());
+                    if self.globals.ty_has_param(&value_ty) && self.globals.ty_has_param(&hint) {
+                        // A constructor in the return position (for example `Result.Err`) takes its
+                        // outer shape from the contextual result, but a still-open callee parameter in
+                        // that shape is not evidence for the closure's result: leave it open for the
+                        // tail or a later concrete exit to supply.
+                        hint
+                    } else {
+                        self.bind_closure_return(&value_ty)
+                    }
+                } else {
+                    hint
+                };
                 let value = match value {
                     Some(v) => {
-                        let v = self.expr(v, Some(&ret));
                         if self.infer_returns {
                             self.returned.push(v.ty.clone());
                         }

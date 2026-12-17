@@ -1,0 +1,58 @@
+priv use graphics.{Image, Rgba, compare_images}
+
+priv use render.Renderer
+priv use render_cpu.Software
+priv use render_effects.{ShadowCache, blurred}
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.{Element, Kind, column}
+
+test "blur treats invisible RGB and off-image samples as transparent" {
+    let mut source = Image.filled(3, 3, Rgba.new(255, 0, 0, 0)).unwrap()
+    source.set_pixel(1, 1, Rgba.rgb(0, 255, 0))
+    let copy = blurred(&source, 0)
+    assert(compare_images(&copy, &source, 0).matches())?
+    let soft = blurred(&source, 1)
+    let expected = Image.filled(3, 3, Rgba.new(0, 255, 0, 28)).unwrap()
+    assert(compare_images(&soft, &expected, 0).matches())?
+    assert_eq(blurred(&source, 99999).get_pixel(1, 1).unwrap().a, 0)?
+}
+
+test "nine-slice shadow reuses a compact mask across layout and tint changes" {
+    let mut cache = ShadowCache.new()
+    let mut frame = DisplayList.new(800, 600, 0)
+    cache.draw(&mut frame, 12.0, 12.0, 760.0, 570.0, 4.0, 3.0, 0x10203080)
+    let mask = frame.images[0].clone()
+    assert_eq(mask.get().width(), 21)?
+    assert_eq(mask.get().height(), 21)?
+    assert_eq(frame.len(), 9)?
+    let mut software = Software.new()
+    software.paint(frame)
+    let pixels = software.image().unwrap()
+    assert_eq(pixels.get_pixel(80, 80).unwrap(), Rgba.new(16, 32, 48, 128))?
+    assert_eq(pixels.get_pixel(80, 8).unwrap().a, 0)?
+    assert(pixels.get_pixel(80, 10).unwrap().a > 0)?
+    let mut next = DisplayList.new(80, 60, 0)
+    cache.draw(&mut next, 10.0, 10.0, 50.0, 30.0, 4.0, 3.0, 0x50110640)
+    assert(Shared<Image>.ptr_eq(&mask, &next.images[0]))?
+    cache.draw(&mut next, -100.0, 8.0, 4.0, 3.0, 1.0, 2.0, 0xffff00ff)
+    assert_eq(next.images.len(), 1)?
+    cache.draw(&mut next, 10.0, 10.0, 4.0, 3.0, 1.0, 2.0, 0xffff00ff)
+    assert_eq(next.len(), 10)?
+}
+
+test "dialog elevation survives the memoized clip and is disabled by theme" {
+    let mut tree = Tree<i32>.new(100.0, 80.0)
+    tree.rebuild(column([Element<i32>.new(Kind.Dialog).width(60.0).height(40.0).memo(1)]).padding(10.0))
+    let mut renderer = Renderer.new()
+    renderer.paint(&tree, 100, 80, 1.0)
+    let elevated = renderer.image().unwrap()
+    renderer.paint(&tree, 100, 80, 1.0)
+    assert_eq(renderer.cache_hits, 1)?
+    assert(renderer.stats.damage.empty())?
+    renderer.theme.elevation = 0.0
+    renderer.paint(&tree, 100, 80, 1.0)
+    assert_eq(renderer.cache_hits, 1)?
+    let flat = renderer.image().unwrap()
+    assert(elevated.get_pixel(28, 52).unwrap() != flat.get_pixel(28, 52).unwrap())?
+}

@@ -1,0 +1,178 @@
+priv use datetime.{Date, Weekday}
+
+priv use calendar.{DateChange, DateEvent, DatePicker, DatePickerError}
+
+priv fn at(y: i32, m: u8, d: u8): Date {
+    Date.new(y, m, d).unwrap()
+}
+
+test "calendar weeks follow the selected start and handle Gregorian century leap rules" {
+    let mut cal = DatePicker.new(at(2000, 2, 1)).unwrap()
+    let days = cal.days()
+    assert(days[0].date.is_none())?
+    assert_eq(days[1].date, Option.Some(at(2000, 2, 1)))?
+    assert_eq(days[29].date, Option.Some(at(2000, 2, 29)))?
+    assert(days[30].date.is_none())?
+    cal.first_weekday = Weekday.Sunday
+    assert_eq(cal.days()[2].date, Option.Some(at(2000, 2, 1)))?
+    let old = DatePicker.new(at(1900, 2, 1)).unwrap().days()
+    assert_eq(old[30].date, Option.Some(at(1900, 2, 28)))?
+    assert(old[31].date.is_none())?
+}
+
+test "month navigation restores the desired day and never silently commits it" {
+    let start = at(1999, 12, 31)
+    let mut cal = DatePicker.new(start, Option.Some(start)).unwrap()
+    assert_eq(cal.update(DateEvent.Open), DateChange.Unchanged)?
+    assert_eq(cal.update(DateEvent.MoveMonth(2)), DateChange.Unchanged)?
+    assert_eq(cal.focused_date(), at(2000, 2, 29))?
+    assert_eq(cal.update(DateEvent.MoveMonth(1)), DateChange.Unchanged)?
+    assert_eq(cal.focused_date(), at(2000, 3, 31))?
+    assert_eq(cal.selection(), Option.Some(start))?
+    assert_eq(cal.update(DateEvent.Cancel), DateChange.Unchanged)?
+    assert_eq(cal.focused_date(), start)?
+    assert_eq(cal.draft.as_str(), "1999-12-31")?
+    assert(!cal.open)?
+}
+
+test "date bounds disable cells and clamp cursor motion but do not change the selection" {
+    let start = at(2026, 12, 17)
+    let limit = at(2026, 12, 19)
+    let mut cal = DatePicker.new(start, Option.None, Option.Some(start), Option.Some(limit)).unwrap()
+    assert(cal.selection().is_none())?
+    assert_eq(cal.update(DateEvent.MoveDays(7)), DateChange.Unchanged)?
+    assert_eq(cal.focused_date(), limit)?
+    assert_eq(cal.update(DateEvent.Choose(at(2026, 12, 20))), DateChange.Unchanged)?
+    assert_eq(cal.problem, Option.Some(DatePickerError.Unavailable))?
+    let mut enabled = 0
+    for cell in cal.days() {
+        if cell.enabled {
+            enabled += 1
+        }
+    }
+    assert_eq(enabled, 3)?
+    assert(DatePicker.new(start, Option.None, Option.Some(limit), Option.Some(start)).is_err())?
+}
+
+test "typed dates use ISO calendar notation and preserve the last committed value on error or cancel" {
+    let start = at(2026, 1, 15)
+    let new_date = at(2026, 12, 17)
+    let mut cal = DatePicker.new(start, Option.Some(start)).unwrap()
+    let _ = cal.update(DateEvent.Open)
+    for invalid in ["2026-02-29", "20261217", "2026-12-7", "12/17/2026"] {
+        let _ = cal.update(DateEvent.Edit(invalid.to_string()))
+        assert_eq(cal.update(DateEvent.AcceptText), DateChange.Unchanged)?
+        assert_eq(cal.problem, Option.Some(DatePickerError.InvalidText))?
+        assert_eq(cal.selection(), Option.Some(start))?
+    }
+    assert_eq(cal.update(DateEvent.Cancel), DateChange.Unchanged)?
+    assert_eq(cal.draft.as_str(), "2026-01-15")?
+    let _ = cal.update(DateEvent.Edit("2026-12-17".to_string()))
+    assert_eq(cal.update(DateEvent.AcceptText), DateChange.Committed(Option.Some(new_date)))?
+    assert_eq(cal.update(DateEvent.AcceptText), DateChange.Unchanged)?
+    assert_eq(cal.update(DateEvent.Clear), DateChange.Committed(Option.None))?
+    assert_eq(cal.update(DateEvent.Clear), DateChange.Unchanged)?
+}
+
+priv use app.App
+priv use driver.Driver
+priv use events.{Key, Modifiers}
+priv use platform_access.Role
+priv use tree.{Align, Element, Kind, column, text}
+
+priv struct Booking {
+    picker: DatePicker,
+    changes: usize,
+}
+
+Booking : App<DateEvent> {
+    fn view(&self): Element<DateEvent> {
+        let field = self.picker.field("Delivery date", |event| event)
+        let content = column([text<DateEvent>("Delivery date"), field]).padding(16.0).spacing(8.0)
+        let mut contents = List<Element<DateEvent>>.from([content])
+        if let Option.Some(popup) = self.picker.popup("Choose a delivery date", |event| event) {
+            contents.push(popup)
+        }
+        Element<DateEvent>.group(Kind.Stack, contents).align_children(Align.Center)
+    }
+
+    fn update(&mut self, message: DateEvent) {
+        if let DateChange.Committed(_) = self.picker.update(message) {
+            self.changes += 1
+        }
+    }
+}
+
+test "date field rejects invalid input, cancels navigation and commits exactly one keyboard selection" {
+    let date = at(2026, 12, 17)
+    let model = Booking { picker: DatePicker.new(date).unwrap(), changes: 0 }
+    let mut driver = Driver<Booking, DateEvent>.new(model, 500.0, 420.0)
+    assert(driver.focus("date-text"))?
+    assert(driver.type_text("2026-02-29"))?
+    assert(driver.press(Key.Enter, Modifiers.none()))?
+    assert(driver.find_role(Role.Label, "Enter a date as YYYY-MM-DD").is_some())?
+    assert_eq(driver.program.model.changes, 0)?
+    assert(driver.click("date-open"))?
+    assert(driver.find_role(Role.Dialog, "Choose a delivery date").is_some())?
+    assert(driver.find_role(Role.Cell, "2026-12-17, today").is_some())?
+    assert(driver.press(Key.Right, Modifiers.none()))?
+    assert_eq(driver.program.model.picker.focused_date(), at(2026, 12, 18))?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    assert(driver.program.model.picker.selection().is_none())?
+    assert_eq(driver.program.model.changes, 0)?
+    assert_eq(driver.program.tree.focus_id, driver.find_key("date-text").unwrap())?
+
+    assert(driver.click("date-open"))?
+    assert(driver.press(Key.Right, Modifiers.none()))?
+    assert(driver.press(Key.Enter, Modifiers.none()))?
+    assert_eq(driver.program.model.picker.selection(), Option.Some(at(2026, 12, 18)))?
+    assert_eq(driver.program.model.changes, 1)?
+    assert(driver.find_role(Role.Dialog).is_none())?
+    assert(driver.screenshot().is_some())?
+}
+
+test "calendar labels change in place and RTL arrow keys follow the mirrored week" {
+    let day = at(2026, 12, 17)
+    let picker = DatePicker.new(day, Option.Some(day)).unwrap()
+    let mut driver = Driver<Booking, DateEvent>.new(Booking { picker, changes: 0 }, 500.0, 425.0)
+    assert(driver.focus("date-text"))?
+    let stable = driver.program.tree.focus_id
+    driver.program.send(DateEvent.Edit("2026-02-29".to_string()))
+    driver.program.send(DateEvent.AcceptText)
+    let mut labels = calendar_labels.CalendarLabels.english()
+    labels.open = "Calendario".to_string()
+    labels.previous = "Mes anterior".to_string()
+    labels.cancel = "Cancelar".to_string()
+    labels.today = "hoy".to_string()
+    labels.invalid = "Escribe una fecha AAAA-MM-DD".to_string()
+    labels.months[11] = "Diciembre".to_string()
+    labels.weekdays[6] = "Dom".to_string()
+    driver.program.model.picker.set_labels(labels)
+    driver.program.model.picker.right_to_left = true
+    driver.program.model.picker.first_weekday = Weekday.Sunday
+    driver.program.tree.set_scale(1.5)
+    let _ = driver.program.frame()
+    assert_eq(driver.program.tree.focus_id, stable)?
+    assert_eq(driver.program.model.picker.selection(), Option.Some(day))?
+    assert_eq(driver.program.model.picker.draft.as_str(), "2026-02-29")?
+    assert(driver.find_role(Role.Label, "Escribe una fecha AAAA-MM-DD").is_some())?
+    assert(driver.find_role(Role.Button, "Calendario").is_some())?
+
+    assert(driver.click("date-open"))?
+    assert(driver.find_role(Role.Button, "Mes anterior").is_some())?
+    assert(driver.find_role(Role.Button, "Cancelar").is_some())?
+    assert(driver.find_role(Role.Label, "Diciembre 2026").is_some())?
+    assert(driver.find_role(Role.Cell, "2026-12-17, hoy").is_some())?
+    assert(driver.find_text("Dom").is_some())?
+    let yesterday = driver.bounds(driver.find_key("day-2026-12-16").unwrap()).unwrap()
+    let today = driver.bounds(driver.find_key("day-2026-12-17").unwrap()).unwrap()
+    assert(yesterday.x > today.x)?
+    assert(driver.press(Key.Right, Modifiers.none()))?
+    assert_eq(driver.program.model.picker.focused_date(), at(2026, 12, 16))?
+    driver.program.send(DateEvent.Navigate(at(2026, 12, 31)))
+    let _ = driver.program.frame()
+    assert(driver.press(Key.Left, Modifiers.none()))?
+    assert_eq(driver.program.model.picker.focused_date(), at(2027, 1, 1))?
+    assert_eq(driver.program.model.changes, 0)?
+    assert_eq(driver.program.model.picker.selection(), Option.Some(day))?
+}

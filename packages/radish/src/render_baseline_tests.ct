@@ -1,0 +1,76 @@
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, Image, compare_images}
+
+priv use render_cpu.Software
+priv use render_gpu.GpuPainter
+priv use render_list.DisplayList
+priv use render_text.TextAtlas
+
+// Physical baseline, with a fractional transform before the 1.5x scale.
+// At 24 device pixels the embedded mask starts 23 pixels above the baseline.
+priv fn at_baseline(y: f64, translate: f64): DisplayList {
+    let mut list = DisplayList.new(48, 144, 0xffffffff)
+    list.translate(0.0, translate)
+    list.scale(1.5)
+    let mut atlas = TextAtlas.new()
+    let _ = atlas.text(&mut list, "éAb", 0.0, (y - translate) / 1.5, 16.0, 0x142338ff)
+    list
+}
+
+priv fn literal(y: f64, translate: f64): Image {
+    let mut cpu = Software.new()
+    cpu.paint(at_baseline(y, translate))
+    cpu.image().unwrap()
+}
+
+test "fractional glyph baselines resolve a half-pixel tie consistently without moving non-ties" {
+    let earlier = literal(134.0, 0.0)
+    let later = literal(135.0, 0.0)
+    assert(!compare_images(&earlier, &later, 0).matches())?
+    for shift in [0.0, 0.25, -0.375] {
+        assert(compare_images(&literal(134.5, shift), &earlier, 0).matches())?
+        assert(compare_images(&literal(134.499, shift), &earlier, 0).matches())?
+        assert(compare_images(&literal(134.501, shift), &later, 0).matches())?
+        for value in [134.499, 134.501] {
+            let frame = at_baseline(value, shift)
+            assert((frame.commands[0].y - (value - 23.0)).abs() < 0.000000001)?
+        }
+    }
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "fractional glyph baselines match a literal CPU reference on GPU without preview logic" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    match Device.open(backend) {
+        Result.Ok(mut device) => {
+            let mut gpu = GpuPainter.new()
+            let target = device.render_target(48, 144)?
+            for baseline in [26.5, 134.5] {
+                let expected = literal(baseline.floor(), 0.0)
+                let cpu = literal(baseline, 0.0)
+                gpu.paint(at_baseline(baseline, 0.0), &mut device, &target)?
+                let actual = Image.from_raw(48, 144, ColorType.Rgba8, device.read_rgba(&target)?)?
+                assert(compare_images(&actual, &cpu, 2).matches())?
+                assert(compare_images(&actual, &expected, 2).matches())?
+            }
+        }
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+        }
+    }
+}

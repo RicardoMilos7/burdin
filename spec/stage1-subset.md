@@ -242,8 +242,8 @@ code; do not invent them inside the implementation.
    the closure's last use. The body's use of the captures decides the kind: `FnOnce` if it moves one out, `FnMut` if
    it writes one, else `Fn`; a value may be used at a lower capability. The rules are `spec/memory-rules.md`
    CL1-CL11, the syntax is `spec/grammar.md` section 4, and the tests are `tests/m12_closures/`.
-   A non-generic function name, a built-in function name, or `Option.Some`, `Result.Ok`, or `Result.Err` may also be used where a closure
-   type is expected: it becomes a captureless `Fn` value that forwards to the function, and the expected closure type
+   A non-generic function name, a built-in function name, or a tuple variant constructor such as `Msg.Edit`
+   or `Option.Some` may also be used where a closure type is expected. It becomes a captureless `Fn` value, and the expected type
    fixes its type arguments (CL11). A generic or `extern` function as a value is still E9000 and belongs to the
    Stage 1 work.
 
@@ -422,6 +422,7 @@ written down.
 | Rest patterns (`..` in tuple, tuple-variant, and struct patterns) | landed | `rest-patterns.md`, RP1-RP7 | #993 |
 | Struct update syntax (`Name { field: v, ..base }`) | landed | `struct-update.md`, SU1-SU10 | #994 |
 | Array and slice patterns (`[a, ..rest]` on `[T; n]` and `[T]`, with `..` and `..name`) | landed | `array-patterns.md`, AP1-AP12 | #486 |
+| Bindings shared by or-pattern alternatives | landed | `grammar.md`, rule 7.3 | #1591 |
 | `Set<T>` and `Deque<T>` | landed | `stdlib.md`, "`Set<T>`" and "`Deque<T>`" | #190, #191 |
 | Declaration generation in comptime | landed, then removed with `comptime` (a macro system is planned) | not applicable | #280 |
 | Doc tests | landed | `test-runner.md`, "Doc tests" | #250, #650-#652 |

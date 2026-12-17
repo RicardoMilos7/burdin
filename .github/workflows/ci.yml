@@ -562,6 +562,39 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
+      - name: Check the headless UI package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/radish
+      - name: Build and smoke-test the Radish examples
+        if: matrix.part == 'tools-pkg-native'
+        run: python tests/check_radish_examples.py
+      - name: Check the Unicode package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/unicode
+      - name: Check Unicode segmentation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check Unicode bidirectional vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/bidi
+      - name: Check Unicode collation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/collation
+      - name: Check font fallback and shaping package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/fonts
+      - name: Install Linux GPU, font and display test libraries
+        if: matrix.part == 'tools-pkg-native'
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers libvulkan1 libharfbuzz0b libfreetype6 libfontconfig1 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxrender-dev
+      - name: Check font fixtures
+        if: matrix.part == 'tools-pkg-native'
+        env:
+          CARROT_FONTS_REQUIRE_NATIVE: '1'
+        run: target/ci/carrot run tests/s3_fonts/vectors
+      - name: Check Linux GPU oracle and native Radish surface
+        if: matrix.part == 'tools-pkg-native'
+        run: bash tests/check_radish_native.sh
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
@@ -738,7 +771,7 @@ jobs:
         run: target/carrot_test_driver m01 m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21
       - name: Conformance tests (m22-s3)
         if: matrix.part == 'debug-2'
-        run: target/carrot_test_driver -v m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics int128 compound_assign rest_patterns struct_update array_patterns target_typing edition2027
+        run: target/carrot_test_driver -v m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics s3_fonts s3_radish s3_ui s3_unicode int128 compound_assign rest_patterns struct_update array_patterns target_typing edition2027
       - name: Conformance tests under AddressSanitizer (scheduled)
         if: matrix.part == 'debug-1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         run: target/carrot_test_driver --sanitize address m01 m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24
@@ -748,7 +781,7 @@ jobs:
         run: target/carrot_test_driver --release m01 m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21
       - name: Conformance tests (release profile, m22-s3)
         if: matrix.part == 'release-2'
-        run: target/carrot_test_driver -v --release m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics int128 compound_assign rest_patterns struct_update array_patterns target_typing edition2027
+        run: target/carrot_test_driver -v --release m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics s3_fonts s3_radish s3_ui s3_unicode int128 compound_assign rest_patterns struct_update array_patterns target_typing edition2027
       - name: Incremental equivalence sweep
         if: matrix.part == 'unit'
         env:
@@ -1289,6 +1322,31 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
+      - name: Check the headless UI package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/radish
+      - name: Build and smoke-test the Radish examples
+        if: matrix.part == 'tools-pkg-native'
+        run: python tests/check_radish_examples.py
+      - name: Check the Unicode package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/unicode
+      - name: Check Unicode segmentation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check Unicode bidirectional vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/bidi
+      - name: Check Unicode collation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/collation
+      - name: Check font fallback and shaping package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/fonts
+      - name: Check font fixtures
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_fonts/vectors
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
@@ -1461,13 +1519,13 @@ jobs:
         run: target/carrot_test_driver -v m01 m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21
       - name: Conformance tests (m22-s3)
         if: matrix.part == 'debug-2'
-        run: target/carrot_test_driver -v m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics int128 compound_assign rest_patterns struct_update array_patterns target_typing edition2027
+        run: target/carrot_test_driver -v m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics s3_fonts s3_radish s3_ui s3_unicode int128 compound_assign rest_patterns struct_update array_patterns target_typing edition2027
       - name: Conformance tests (release profile, m01-m21)
         if: matrix.part == 'release-1'
         run: target/carrot_test_driver -v --release m01 m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21
       - name: Conformance tests (release profile, m22-s3)
         if: matrix.part == 'release-2'
-        run: target/carrot_test_driver -v --release m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics int128 compound_assign rest_patterns struct_update array_patterns target_typing edition2027
+        run: target/carrot_test_driver -v --release m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics s3_fonts s3_radish s3_ui s3_unicode int128 compound_assign rest_patterns struct_update array_patterns target_typing edition2027
       - name: Channel and shared-state stress tests (repeated, debug)
         if: matrix.part == 'debug-1'
         run: |
@@ -2083,6 +2141,31 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
+      - name: Check the headless UI package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/radish
+      - name: Build and smoke-test the Radish examples
+        if: matrix.part == 'tools-pkg-native'
+        run: python tests/check_radish_examples.py
+      - name: Check the Unicode package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/unicode
+      - name: Check Unicode segmentation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/vectors
+      - name: Check Unicode bidirectional vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/bidi
+      - name: Check Unicode collation vectors
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_unicode/collation
+      - name: Check font fallback and shaping package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot test packages/fonts
+      - name: Check font fixtures
+        if: matrix.part == 'tools-pkg-native'
+        run: target/ci/carrot run tests/s3_fonts/vectors
       - name: Check http2 package
         if: matrix.part == 'tools-pkg-net'
         run: target/carrot_test_driver check_http2
@@ -2254,13 +2337,13 @@ jobs:
         run: target/carrot_test_driver m01 m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21
       - name: Conformance tests (m22-s3)
         if: matrix.part == 'debug-2'
-        run: target/carrot_test_driver -v m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics nt128 edition2027
+        run: target/carrot_test_driver -v m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics s3_fonts s3_radish s3_ui s3_unicode int128 edition2027
       - name: Conformance tests (release profile, m01-m21)
         if: matrix.part == 'release-1'
         run: target/carrot_test_driver --release m01 m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21
       - name: Conformance tests (release profile, m22-s3)
         if: matrix.part == 'release-2'
-        run: target/carrot_test_driver -v --release m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics nt128 edition2027
+        run: target/carrot_test_driver -v --release m22 m23 m24 s2_tasks s2_channels s2_shared s2_io s3_bench s3_scripts s3_serialize s3_crypto s3_math s3_compress s3_archive s3_dns s3_http s3_proxy s3_tls s3_db s3_tui s3_regex s3_parser s3_parallel s3_glob s3_concurrency s3_subprocess s3_graphics s3_fonts s3_radish s3_ui s3_unicode int128 edition2027
       - name: Channel and shared-state stress tests (repeated, debug)
         if: matrix.part == 'debug-1'
         run: |

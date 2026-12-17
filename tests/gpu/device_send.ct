@@ -1,0 +1,9 @@
+// expect: E0280
+// A worker may open its own device, but cannot move another task’s device (GPU2).
+use gpu.Device
+
+fn main() {
+    let device = Device.open().unwrap()
+    let task = task.spawn(|| device.info().name)
+    let _ = task.join()
+}

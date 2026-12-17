@@ -1,0 +1,100 @@
+//@ compile-fail
+
+fn main() {}
+
+fn success_keeps_the_lookup_loan(values: &mut Map<i32, i32>, key: i32) {
+    if let Option.Some(slot) = values.get(&key) {
+        values.insert(key, 2) //~ E0111
+        let _ = *slot
+    } else {
+        values.insert(key, 1)
+    }
+}
+
+fn another_loan_on_the_map_stays_live(values: &mut Map<i32, i32>, key: i32) {
+    let saved = values.get(&0)
+    if let Option.Some(slot) = values.get(&key) {
+        let _ = *slot
+    } else {
+        values.insert(key, 1) //~ E0111
+    }
+    if let Option.Some(slot) = saved {
+        let _ = *slot
+    }
+}
+
+fn a_named_optional_reference_is_not_a_direct_lookup(values: &mut Map<i32, i32>, key: i32) {
+    let named = values.get(&key)
+    if let Option.Some(slot) = named {
+        let _ = *slot
+    } else {
+        values.insert(key, 1) //~ E0111
+    }
+}
+
+fn a_stored_reference_remains_live(values: &mut Map<i32, i32>, key: i32) {
+    let fallback = 0
+    let mut held = &fallback
+    if let Option.Some(slot) = values.get(&key) {
+        held = slot
+    } else {
+        values.insert(key, 1) //~ E0111
+    }
+    values.insert(key, 2) //~ E0111
+    let _ = *held
+}
+
+fn a_guard_fallback_does_not_prove_absence(values: &mut Map<i32, i32>, key: i32) {
+    match values.get(&key) {
+        Option.Some(slot) if *slot == 0 => {
+            let _ = *slot
+        }
+        _ => values.insert(key, 1), //~ E0111
+    }
+}
+
+fn a_repeated_match_stays_conservative(values: &mut Map<i32, i32>) {
+    for key in 0..2 {
+        if let Option.Some(slot) = values.get(&key) {
+            let _ = *slot
+        } else {
+            values.insert(key, 1) //~ E0111
+        }
+    }
+}
+
+fn an_independent_key_loan_is_not_the_receiver_result(values: &mut Map<i32, i32>) {
+    let mut key = 2
+    let held = &key
+    if let Option.Some(slot) = values.get(held) {
+        let _ = *slot
+    } else {
+        values.insert(key, 1)
+        key = 3 //~ E0111
+    }
+    let _ = *held
+}
+
+fn lookup_key_instead_of_value(values: &Map<i32, i32>, key: &i32): Option<&i32> {
+    if values.contains_key(key) {
+        Option.Some(key)
+    } else {
+        Option.None
+    }
+}
+
+fn a_custom_lookup_can_export_its_fresh_key_loan(values: &Map<i32, i32>) {
+    let fallback = 0
+    let mut held = &fallback
+    let mut key = 2
+    match lookup_key_instead_of_value(values, &key) {
+        Option.Some(slot) if {
+            held = slot
+            false
+        } => {}
+        _ => {
+            key = 3 //~ E0111
+        }
+    }
+    let _ = *held
+}

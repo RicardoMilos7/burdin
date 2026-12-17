@@ -1,0 +1,262 @@
+//! UI palette and per-widget overrides. All colors are straight-alpha 0xRRGGBBAA.
+
+/// Overrides inherited from the active theme when absent. Set a zero color for an explicit transparent fill.
+///
+/// ```
+/// # use radish
+/// let style = radish.Style.new().background(0x295bdfff).foreground(0xffffffff).rounded(6.0)
+/// assert_eq(style.fill, Option.Some(0x295bdfff as u32))
+/// ```
+struct Style : Copy, Clone, Debug {
+    /// Background and foreground of the resting widget.
+    fill: Option<u32>,
+    ink: Option<u32>,
+    /// Pointer, keyboard and disabled state overrides.
+    hover: Option<u32>,
+    active: Option<u32>,
+    focus: Option<u32>,
+    disabled: Option<u32>,
+    /// Radius and font size in logical pixels; zero font size means inherit.
+    radius: Option<f64>,
+    font_size: f64,
+}
+
+Style {
+    /// Inherit all tokens from the theme.
+    ///
+    /// ```
+    /// # use radish
+    /// assert(radish.Style.new().fill.is_none())
+    /// ```
+    fn new(): Style {
+        Style {
+            fill: Option.None,
+            ink: Option.None,
+            hover: Option.None,
+            active: Option.None,
+            focus: Option.None,
+            disabled: Option.None,
+            radius: Option.None,
+            font_size: 0.0,
+        }
+    }
+
+    /// Override the background color, including transparent black.
+    ///
+    /// ```
+    /// # use radish
+    /// assert_eq(radish.Style.new().background(0).fill, Option.Some(0 as u32))
+    /// ```
+    fn background(self, rgba: u32): Style {
+        let mut result = self
+        result.fill = Option.Some(rgba)
+        result
+    }
+
+    /// Set the text and icon color.
+    ///
+    /// ```
+    /// # use radish
+    /// assert_eq(radish.Style.new().foreground(0x112233ff).ink, Option.Some(0x112233ff as u32))
+    /// ```
+    fn foreground(self, rgba: u32): Style {
+        let mut result = self
+        result.ink = Option.Some(rgba)
+        result
+    }
+
+    /// Set the corner radius in logical pixels.
+    ///
+    /// ```
+    /// # use radish
+    /// assert_eq(radish.Style.new().rounded(6.0).radius, Option.Some(6.0))
+    /// ```
+    fn rounded(self, radius: f64): Style {
+        let mut result = self
+        result.radius = Option.Some(radius.max(0.0))
+        result
+    }
+}
+
+/// Semantic colors and logical-pixel measurements used throughout a frame.
+///
+/// ```
+/// # use radish
+/// let mut theme = radish.Theme.dark()
+/// theme.accent = 0xffca28ff
+/// assert(theme.is_dark)
+/// ```
+struct Theme : Copy, Clone, Debug {
+    background: u32,
+    surface: u32,
+    text: u32,
+    muted: u32,
+    border: u32,
+    accent: u32,
+    on_accent: u32,
+    hover: u32,
+    active: u32,
+    focus: u32,
+    disabled: u32,
+    shadow: u32,
+    caption: f64,
+    body: f64,
+    heading: f64,
+    spacing: f64,
+    radius: f64,
+    elevation: f64,
+    is_dark: bool,
+    high_contrast: bool,
+    reduced_motion: bool,
+}
+
+Theme {
+    /// A light palette with dark text and a blue primary action.
+    ///
+    /// ```
+    /// # use radish
+    /// assert(!radish.Theme.light().is_dark)
+    /// ```
+    fn light(): Theme {
+        Theme {
+            background: 0xf6f7fbff,
+            surface: 0xffffffff,
+            text: 0x17223aff,
+            muted: 0x515e75ff,
+            border: 0xc3ccddff,
+            accent: 0x2454caff,
+            on_accent: 0xffffffff,
+            hover: 0x1944b6ff,
+            active: 0x103793ff,
+            focus: 0x143898ff,
+            disabled: 0xdce2edff,
+            shadow: 0x0b163528,
+            caption: 13.0,
+            body: 16.0,
+            heading: 24.0,
+            spacing: 8.0,
+            radius: 6.0,
+            elevation: 3.0,
+            is_dark: false,
+            high_contrast: false,
+            reduced_motion: false,
+        }
+    }
+
+    /// A dark palette with a bright primary action.
+    ///
+    /// ```
+    /// # use radish
+    /// assert(radish.Theme.dark().is_dark)
+    /// ```
+    fn dark(): Theme {
+        let mut theme = Theme.light()
+        theme.background = 0x101522ff
+        theme.surface = 0x1e283bff
+        theme.text = 0xf6f8ffff
+        theme.muted = 0xbec9dfff
+        theme.border = 0x566785ff
+        theme.accent = 0x9dbaffff
+        theme.on_accent = 0x0d244aff
+        theme.hover = 0xb9ceffff
+        theme.active = 0x749af4ff
+        theme.focus = 0xffcf56ff
+        theme.disabled = 0x344055ff
+        theme.shadow = 0x00000068
+        theme.is_dark = true
+        theme
+    }
+}
+
+Theme {
+    /// Apply a platform preference update. High contrast removes shadows and increases outline contrast.
+    ///
+    /// ```
+    /// # use radish
+    /// let t = radish.Theme.preferences(true, true, true)
+    /// assert_eq(t.background, 0x000000ff as u32)
+    /// assert(t.reduced_motion)
+    /// ```
+    fn preferences(dark: bool, high_contrast: bool, reduced_motion: bool): Theme {
+        let mut t = if dark { Theme.dark() } else { Theme.light() }
+        t.high_contrast = high_contrast
+        t.reduced_motion = reduced_motion
+        if high_contrast {
+            t.background = if dark { 0x000000ff } else { 0xffffffff }
+            t.surface = t.background
+            t.text = if dark { 0xffffffff } else { 0x000000ff }
+            t.border = t.text
+            t.muted = t.text
+            t.accent = if dark { 0xffe641ff } else { 0x00258aff }
+            t.on_accent = t.background
+            t.focus = t.text
+            t.hover = if dark { 0x80eaffff } else { 0x440098ff }
+            t.active = t.text
+            t.disabled = t.background
+            t.shadow = 0
+            t.elevation = 0.0
+        }
+        t
+    }
+}
+
+Style {
+    /// Resolve a control's fill at paint time. Disabled wins over pressed, then hover, then resting.
+    ///
+    /// ```
+    /// # use radish
+    /// let t = radish.Theme.light()
+    /// assert_eq(radish.Style.new().control_fill(&t, true, false, true), t.hover)
+    /// ```
+    fn control_fill(&self, theme: &Theme, hovered: bool, pressed: bool, enabled: bool): u32 {
+        if !enabled {
+            self.disabled orelse theme.disabled
+        } else if pressed {
+            self.active orelse theme.active
+        } else if hovered {
+            self.hover orelse theme.hover
+        } else {
+            self.fill orelse theme.accent
+        }
+    }
+
+    /// The logical glyph size, with a non-positive override inheriting the theme's body size.
+    ///
+    /// ```
+    /// # use radish
+    /// assert_eq(radish.Style.new().text_size(&radish.Theme.dark()), 16.0)
+    /// ```
+    fn text_size(&self, theme: &Theme): f64 {
+        if self.font_size > 0.0 {
+            self.font_size
+        } else {
+            theme.body
+        }
+    }
+}
+
+test "style preserves explicit transparent values and pointer state precedence" {
+    let light = Theme.light()
+    let mut style = Style.new().background(0)
+    style.hover = Option.Some(1)
+    style.active = Option.Some(2)
+    style.disabled = Option.Some(3)
+    assert_eq(style.control_fill(&light, false, false, true), 0)?
+    assert_eq(style.control_fill(&light, true, false, true), 1)?
+    assert_eq(style.control_fill(&light, true, true, true), 2)?
+    assert_eq(style.control_fill(&light, true, true, false), 3)?
+    assert_eq(style.text_size(&light), 16.0)?
+    style.font_size = 24.0
+    assert_eq(style.text_size(&light), 24.0)?
+}
+
+test "preferences switch dark, high contrast and reduced motion independently" {
+    let a = Theme.preferences(true, false, true)
+    let b = Theme.preferences(false, true, false)
+    assert(a.is_dark && !a.high_contrast && a.reduced_motion)?
+    assert(!b.is_dark && b.high_contrast && !b.reduced_motion)?
+    assert_eq(b.text, b.border)?
+    assert_eq(b.elevation, 0.0)?
+    assert_eq(b.shadow, 0)?
+    assert(a.background != b.background)?
+}

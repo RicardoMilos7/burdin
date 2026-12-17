@@ -1,0 +1,203 @@
+priv use editor_widget.text_input
+priv use events.{Input, Key}
+priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
+priv use retained.Tree
+priv use tree.{Element, Kind, Semantic, button, checkbox, column, icon_button, scroll, slider, text}
+priv use widgets.{context_menu, tab, tabs}
+
+test "screen reader snapshot reports names values states bounds actions and stable ids" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    tree.rebuild(column([
+            icon_button("+", "Increment").on_press(1).key("plus"),
+            checkbox("Enabled", true).on_press(2).disabled(),
+            slider<i32>("Volume", 0.4).on_change(|position| (position * 100.0) as i32),
+        ]))
+    assert(check_accessibility(&tree).is_ok())?
+    let id = tree.nodes[1].id
+    assert(access_action(&mut tree, id, AccessAction.Focus).is_none())?
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.focus, id)?
+    let plus = snapshot.get(id).unwrap()
+    assert_eq(plus.name.as_str(), "Increment")?
+    assert_eq(plus.role, Role.Button)?
+    assert(plus.focused && plus.can_activate && plus.can_focus)?
+    assert(plus.bounds.width > 0.0 && plus.bounds.height > 0.0)?
+    assert_eq(plus.parent, 0)?
+    assert_eq(snapshot.nodes[2].checked, Option.Some(true))?
+    assert(!snapshot.nodes[2].enabled && !snapshot.nodes[2].can_activate)?
+    assert_eq(snapshot.nodes[3].number, Option.Some(0.4))?
+    assert(snapshot.nodes[3].can_adjust)?
+    assert_eq(access_action(&mut tree, id, AccessAction.Activate), Option.Some(1))?
+    assert(access_action(&mut tree, snapshot.nodes[2].id, AccessAction.Activate).is_none())?
+    assert_eq(access_action(&mut tree, snapshot.nodes[3].id, AccessAction.Increment), Option.Some(45))?
+    tree.rebuild(text<i32>("Removed"))
+    assert(access_action(&mut tree, id, AccessAction.Activate).is_none())?
+    assert_eq(plus.name.as_str(), "Increment")?
+}
+
+test "unnamed focusable elements fail even if they contain typed text or a pictogram" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    tree.rebuild(Element<i32>.new(Kind.Input, "Current value").key("email"))
+    let failure = check_accessibility(&tree).unwrap_err()
+    assert_eq(failure.key.as_str(), "email")?
+    tree.rebuild(icon_button("+", " ").on_press(1))
+    assert(check_accessibility(&tree).is_err())?
+    tree.rebuild(button("  ").on_press(1).named("Open"))
+    assert(check_accessibility(&tree).is_ok())?
+}
+
+test "live regions only announce changed text and ignore keyed moves" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    let mut status = text<i32>("Saving").key("status")
+    status.live = true
+    tree.rebuild(column([status, text<i32>("Title").key("title")]))
+    let before = accessibility(&tree)
+    let mut same = text<i32>("Saving").key("status")
+    same.live = true
+    tree.rebuild(column([text<i32>("Other").key("title"), same]))
+    let moved = accessibility(&tree)
+    assert(moved.announcements(&before).is_empty())?
+    let mut done = text<i32>("Saved").key("status")
+    done.live = true
+    tree.rebuild(column([text<i32>("Other").key("title"), done]))
+    let after = accessibility(&tree)
+    let announcements = after.announcements(&moved)
+    assert_eq(announcements.len(), 1)?
+    assert_eq(announcements[0].as_str(), "Saved")?
+    assert(after.announcements(&after).is_empty())?
+}
+
+test "only the front modal is exposed to assistive technology" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    let mut dialog = column([button("Confirm").on_press(2)])
+    dialog.kind = Kind.Dialog
+    tree.rebuild(column([button("Behind").on_press(1), dialog]))
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes.len(), 2)?
+    assert_eq(snapshot.nodes[0].role, Role.Dialog)?
+    assert_eq(snapshot.nodes[1].name.as_str(), "Confirm")?
+    assert(access_action(&mut tree, snapshot.nodes[1].id, AccessAction.Activate).is_some())?
+}
+
+test "popup menus own the semantic focus scope and selected tabs are identified" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    let menu = context_menu(20.0, 30.0, [button("Copy").on_press(1)], 2)
+    tree.rebuild(column([button("Behind").on_press(0), menu]))
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes.len(), 2)?
+    assert_eq(snapshot.nodes[0].role, Role.Menu)?
+    assert_eq(snapshot.nodes[1].role, Role.MenuItem)?
+    tree.rebuild(tabs(1, [tab("Left", 3, text<i32>("A")), tab("Right", 4, text<i32>("B"))]))
+    let panes = accessibility(&tree)
+    assert_eq(panes.nodes[2].role, Role.Tab)?
+    assert_eq(panes.nodes[2].selected, Option.Some(false))?
+    assert_eq(panes.nodes[3].selected, Option.Some(true))?
+}
+
+test "password fields never disclose or announce user content" {
+    let mut tree = Tree<i32>.new(320.0, 120.0)
+    tree.rebuild(text_input<i32>("not a label").named("Password").password().live_region())
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes[0].role, Role.PasswordInput)?
+    assert_eq(snapshot.nodes[0].name.as_str(), "Password")?
+    assert(snapshot.nodes[0].value.is_empty() && !snapshot.nodes[0].live)?
+}
+
+test "assistive value changes use the same validated editor and slider paths" {
+    let mut tree = Tree<String>.new(320.0, 100.0)
+    tree.rebuild(text_input<String>("before").named("Name").on_input(|value| value))
+    let id = tree.nodes[0].id
+    assert(accessibility(&tree).nodes[0].can_edit)?
+    let replace = AccessAction.SetText("mañana".to_string())
+    let changed = access_action(&mut tree, id, replace).unwrap()
+    assert_eq(changed.as_str(), "mañana")?
+    assert_eq(tree.nodes[0].element.label.as_str(), "mañana")?
+    let mut range = Tree<i32>.new(320.0, 100.0)
+    range.rebuild(slider<i32>("Volume", 0.1).on_change(|position| (position * 100.0) as i32))
+    let volume = range.nodes[0].id
+    assert_eq(access_action(&mut range, volume, AccessAction.SetNumber(1.5)), Option.Some(100))?
+    range.rebuild(slider<i32>("Volume", 0.1).on_change(|position| (position * 100.0) as i32).disabled())
+    assert(access_action(&mut range, volume, AccessAction.SetNumber(0.5)).is_none())?
+}
+
+test "assistive scrolling respects viewport bounds" {
+    let mut tree = Tree<i32>.new(200.0, 80.0)
+    tree.rebuild(scroll(text<i32>("long").height(500.0)))
+    let id = tree.nodes[0].id
+    let _ = access_action(&mut tree, id, AccessAction.ScrollDown)
+    let snapshot = accessibility(&tree)
+    let (_, y, _, limit) = snapshot.nodes[0].scroll.unwrap()
+    assert(y > 0.0 && y <= limit)?
+    let _ = access_action(&mut tree, id, AccessAction.ScrollUp)
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+}
+
+test "compound roles preserve selection, hierarchy, expansion and actionable identity" {
+    let mut tree = Tree<i32>.new(320.0, 400.0)
+    let branch = text<i32>("Folder")
+        .semantic(Semantic.TreeItem(true, Option.Some(false), 3))
+        .on_press(1)
+        .on_event(|input| match input {
+            Input.KeyDown(Key.Right, _) => Option.Some(2),
+            _ => Option.None,
+        })
+    let mut children = List<Element<i32>>.new()
+    children.push(branch)
+    children.push(text<i32>("Leaf").semantic(Semantic.TreeItem(false, Option.None, 4)))
+    children.push(text<i32>("Select").semantic(Semantic.ComboBox(false)).on_press(3))
+    children.push(text<i32>("Option").semantic(Semantic.ComboOption(true)).on_press(4))
+    children.push(text<i32>("Heading").semantic(Semantic.ColumnHeader).on_press(5))
+    children.push(text<i32>("Cell").semantic(Semantic.Cell(false)).on_press(6))
+    children.push(text<i32>("Item").semantic(Semantic.ListItem(true)))
+    children.push(text<i32>("Row").semantic(Semantic.Row))
+    children.push(text<i32>("Body").semantic(Semantic.RowGroup))
+    tree.rebuild(Element<i32>.group(Kind.Column, children))
+    let snapshot = accessibility(&tree)
+    let item = &snapshot.nodes[1]
+    assert_eq(item.role, Role.TreeItem)?
+    assert_eq(item.level, Option.Some(3))?
+    assert_eq(item.expanded, Option.Some(false))?
+    assert_eq(item.selected, Option.Some(true))?
+    assert(item.can_activate && item.can_focus)?
+    assert_eq(access_action(&mut tree, item.id, AccessAction.Expand), Option.Some(2))?
+    assert_eq(tree.focus_id, item.id)?
+    assert(access_action(&mut tree, item.id, AccessAction.Collapse).is_none())?
+    assert_eq(access_action(&mut tree, item.id, AccessAction.Activate), Option.Some(1))?
+    assert(snapshot.nodes[2].expanded.is_none())?
+    assert(access_action(&mut tree, snapshot.nodes[2].id, AccessAction.Expand).is_none())?
+    assert_eq(access_action(&mut tree, snapshot.nodes[3].id, AccessAction.Expand), Option.Some(3))?
+    assert_eq(snapshot.nodes[4].role, Role.ComboOption)?
+    assert_eq(snapshot.nodes[4].selected, Option.Some(true))?
+    assert_eq(snapshot.nodes[5].role, Role.ColumnHeader)?
+    assert_eq(snapshot.nodes[6].role, Role.Cell)?
+    assert_eq(snapshot.nodes[6].selected, Option.Some(false))?
+    assert_eq(snapshot.nodes[7].role, Role.ListItem)?
+    assert_eq(snapshot.nodes[8].role, Role.Row)?
+    assert_eq(snapshot.nodes[9].role, Role.RowGroup)?
+}
+
+test "integer spin controls expose their own range and route exact focused actions" {
+    let mut tree = Tree<i64>.new(120.0, 40.0)
+    let mut input = Element<i64>.new(Kind.Custom, "").named("Count").semantic(Semantic.SpinButton(-4, -10, 30, 2))
+    input.focusable = true
+    tree.rebuild(input.on_change(|value| value as i64).on_event(|event| {
+                match event {
+                    Input.KeyDown(Key.Up, _) => Option.Some(-2),
+                    Input.KeyDown(Key.Down, _) => Option.Some(-6),
+                    _ => Option.None,
+                }
+            }))
+    let snapshot = accessibility(&tree)
+    let n = &snapshot.nodes[0]
+    assert_eq(n.role, Role.SpinButton)?
+    assert_eq(n.number, Option.Some(-4.0))?
+    assert_eq(n.minimum, Option.Some(-10.0))?
+    assert_eq(n.maximum, Option.Some(30.0))?
+    assert_eq(n.step, Option.Some(2.0))?
+    assert_eq(n.value.as_str(), "-4")?
+    assert(n.can_adjust && n.can_set_number && !n.can_activate)?
+    assert_eq(access_action(&mut tree, n.id, AccessAction.Increment), Option.Some(-2))?
+    assert_eq(access_action(&mut tree, n.id, AccessAction.Decrement), Option.Some(-6))?
+    assert_eq(access_action(&mut tree, n.id, AccessAction.SetNumber(800.0)), Option.Some(30))?
+    assert_eq(tree.focus_id, n.id)?
+}

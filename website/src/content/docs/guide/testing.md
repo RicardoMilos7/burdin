@@ -37,6 +37,13 @@ Each assertion inside a `test` block returns a `Result`, so it must end with `?`
 reaches the test runner. Plain helper functions that do not return `Result` keep the panicking assertions of a normal
 build.
 
+In an ordinary function like `fn main(): Result<()>`, write `assert(condition)` without `?`. The language server,
+`carrot lint`, `carrot fix`, and `carrot doc` keep that behavior, even in a file with tests. A test build (`carrot test` or
+`carrot check --tests`) also makes assertions fallible in helpers that can propagate `AssertError`. Put helpers
+that use `assert(condition)?` inside a `group` so they are test-only. In a suite with no `main`, the linter also
+accepts top-level helpers that explicitly handle the result. For a shared assertion that should panic in
+both builds, use a plain helper returning `()`.
+
 `assert_eq` needs both values to have the same type. To compare a `String` with a `str`, view the `String` with `as_str()`
 first, as the [quickstart](/getting-started/quickstart/) shows.
 

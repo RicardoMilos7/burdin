@@ -1,5 +1,6 @@
 //! Calls, constructors, and literals of generic functions and types, where the type arguments are inferred.
 
+use super::call::call_params;
 use super::{FnCx, error_expr, mk};
 use crate::generics::{Bound, BoundMethodGenerics, GenericMethod, Request, SYMBOLIC_CALL};
 use crate::types::generic_args_missing;
@@ -99,7 +100,8 @@ impl FnCx<'_> {
         // Named arguments are matched to parameters before inference (`spec/arguments.md`, AG4). A parameter
         // filled by its default takes no argument and contributes nothing to inference; a default never
         // depends on a type parameter (AG3).
-        let Some(slots) = self.arg_slots(&id.name, &pattern.params, args, span) else {
+        let visible = call_params(pattern);
+        let Some(slots) = self.arg_slots(&id.name, visible, args, span) else {
             // The name or count error is already reported; check the expressions for their own errors.
             for a in args {
                 self.expr(&a.expr, None);
@@ -120,7 +122,7 @@ impl FnCx<'_> {
                 bindings.push((n.clone(), t.clone()));
             }
         }
-        for (i, p) in pattern.params.iter().enumerate() {
+        for (i, p) in visible.iter().enumerate() {
             let Some(ai) = slots[i] else { continue };
             let hint = generic_hint(globals, &p.ty, &info.params, &info.bounds, &bindings);
             let e = match pre.as_ref().and_then(|pre| pre.get(ai)) {
@@ -136,11 +138,12 @@ impl FnCx<'_> {
         // in parameter order, so a named argument written elsewhere still meets its own parameter.
         let per_param: Vec<Option<tir::Expr>> =
             slots.iter().map(|slot| slot.and_then(|ai| checked[ai].clone())).collect();
-        bound_fn_inference(globals, &info.params, &info.bounds, &pattern.params, &per_param, &mut bindings);
+        bound_fn_inference(globals, &info.params, &info.bounds, visible, &per_param, &mut bindings);
         bound_iterator_inference(globals, &info.params, &info.bounds, &self.bounds, &mut bindings);
         if let Some(expected) = expect {
             globals.unify(&pattern.ret, expected, &mut bindings);
         }
+        self.finish_diverging_args(&info.params, &info.bounds, &pattern.params, &slots, &mut checked, &mut bindings);
         let mut targs = Vec::new();
         for pname in &info.params {
             match bindings.iter().find(|(n, _)| n == pname) {
@@ -222,17 +225,13 @@ impl FnCx<'_> {
         let (params, ret, callee, track_caller) = if !concrete {
             // Inside symbolic code there is no instance to call; the types are all that matters.
             let env: Vec<(String, Ty)> = info.params.iter().cloned().zip(targs).collect();
-            let tc = pattern.track_caller;
-            let end = if tc { pattern.params.len().saturating_sub(1) } else { pattern.params.len() };
-            let params = pattern.params[..end].iter().map(|p| globals.subst_param(p, &env)).collect();
-            (params, globals.subst_ty(&pattern.ret, &env), SYMBOLIC_CALL, tc)
+            let params = visible.iter().map(|p| globals.subst_param(p, &env)).collect();
+            (params, globals.subst_ty(&pattern.ret, &env), SYMBOLIC_CALL, pattern.track_caller)
         } else {
             match globals.fn_instances.get(&(g, targs.clone())) {
                 Some(&f) => {
                     let sig = &globals.sigs[f.0];
-                    let tc = sig.track_caller;
-                    let end = if tc { sig.params.len().saturating_sub(1) } else { sig.params.len() };
-                    (sig.params[..end].to_vec(), sig.ret.clone(), f, tc)
+                    (call_params(sig).to_vec(), sig.ret.clone(), f, sig.track_caller)
                 }
                 None => {
                     let decl_span = globals.fn_spans[info.identity.0];
@@ -250,10 +249,7 @@ impl FnCx<'_> {
             return error_expr(span);
         };
         if track_caller && concrete {
-            checked.args.push(self.caller_loc_expr(span));
-            if !checked.order.is_empty() {
-                checked.order.push(checked.args.len() - 1);
-            }
+            checked.push_hidden(self.caller_loc_expr(span));
         }
         let call = mk(tir::ExprKind::Call(callee, checked.args, checked.order), ret.clone(), span);
         if checks.is_empty() {
@@ -451,6 +447,9 @@ impl FnCx<'_> {
         let per_arg: Vec<Option<tir::Expr>> = written.iter().cloned().map(Some).collect();
         bound_fn_inference(globals, own, bounds, params, &per_arg, &mut bindings);
         bound_iterator_inference(globals, own, bounds, &self.bounds, &mut bindings);
+        for (p, arg) in params.iter().zip(&mut written) {
+            self.finish_diverging_arg(own, bounds, p, arg, &mut bindings);
+        }
         for pname in own {
             if !bindings.iter().any(|(n, _)| n == pname) {
                 self.diags.error(
@@ -753,10 +752,10 @@ impl FnCx<'_> {
             );
             return self.args_then_error(args, span);
         }
-        if args.len() != pattern.params.len() {
-            let _ = self.args(&name.name, &pattern.params, args, None, span);
-            return error_expr(span);
-        }
+        let visible = call_params(&pattern);
+        let Some(slots) = self.arg_slots(&name.name, visible, args, span) else {
+            return self.args_then_error(args, span);
+        };
         // The expected type fixes the parameters it names, so `let xs: List<i64> = List.from([1, 2])` types the
         // array's literals from it.
         let mut expected = Vec::new();
@@ -764,9 +763,12 @@ impl FnCx<'_> {
             let identity_ty = if is_enum { Ty::Enum(identity.clone()) } else { Ty::Struct(identity.clone()) };
             globals.unify(&identity_ty, e, &mut expected);
         }
-        let mut checked = Vec::new();
+        let mut checked = vec![None; args.len()];
+        let mut bindings = Vec::new();
         let info = &globals.generic_adts[g];
-        for (a, p) in args.iter().zip(&pattern.params) {
+        for (slot, p) in slots.into_iter().zip(visible) {
+            let Some(index) = slot else { continue };
+            let a = &args[index];
             // An array parameter's symbolic length (`[T; N]`) comes from the literal, so only its element type is
             // the hint.
             let from_expected = match globals.subst_ty(&p.ty, &expected) {
@@ -789,16 +791,15 @@ impl FnCx<'_> {
             };
             // From edition 2027 the argument is checked against its parameter's written form, so `&x` reaches a
             // `&T` parameter as the `T` the inference reads (BP3); the values fill the call below as they are.
-            checked.push(if self.explicit_borrows() {
+            let e = if self.explicit_borrows() {
                 self.call_arg(&name.name, p, a, hint.as_ref())
             } else {
                 self.expr(&a.expr, hint.as_ref())
-            });
-        }
-        let mut bindings = Vec::new();
-        for (e, p) in checked.iter().zip(&pattern.params) {
+            };
             globals.unify(&p.ty, &e.ty, &mut bindings);
+            checked[index] = Some(e);
         }
+        let checked = checked.into_iter().flatten().collect();
         let Some(ty) = self.template_instance(g, bindings, expect, span) else { return error_expr(span) };
         if ty == Ty::Error {
             return error_expr(span);
@@ -819,11 +820,7 @@ impl FnCx<'_> {
         if let Some(info) = globals.method_templates.get(&func).cloned() {
             return self.generic_assoc_method_call(info, &name.name, explicit, args, Some(checked), span, expect);
         }
-        let sig = globals.sigs[func.0].clone();
-        let Some(checked) = self.args_pre_ordered(&name.name, &sig.params, args, None, span, Some(checked)) else {
-            return error_expr(span);
-        };
-        mk(tir::ExprKind::Call(func, checked.args, checked.order), sig.ret, span)
+        self.resolved_call(func, &name.name, args, span, Some(checked))
     }
 
     /// `Wrapper { inner: value }` for a generic struct: the type arguments come from the field values.
@@ -1194,6 +1191,14 @@ impl FnCx<'_> {
             globals.unify(&pattern.ret, expected, &mut bindings);
         }
         bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
+        self.finish_diverging_args(
+            &params,
+            &bounds,
+            &pattern.params[1..pat_rest_end],
+            &slots,
+            &mut checked,
+            &mut bindings,
+        );
         let written: Vec<tir::Expr> = checked.into_iter().flatten().collect();
         let mut targs = Vec::new();
         for pname in &params {
@@ -1259,10 +1264,7 @@ impl FnCx<'_> {
         };
         let mut checked = checked.with_receiver(recv);
         if track_caller {
-            checked.args.push(self.caller_loc_expr(span));
-            if !checked.order.is_empty() {
-                checked.order.push(checked.args.len() - 1);
-            }
+            checked.push_hidden(self.caller_loc_expr(span));
         }
         mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
     }
@@ -1286,7 +1288,8 @@ impl FnCx<'_> {
         let pattern = globals.sigs[info.identity.0].clone();
         let params = info.params.clone();
         let bounds = info.bounds.clone();
-        let Some(slots) = self.arg_slots(name, &pattern.params, args, span) else {
+        let visible = call_params(&pattern);
+        let Some(slots) = self.arg_slots(name, visible, args, span) else {
             for a in args {
                 self.expr(&a.expr, None);
             }
@@ -1299,7 +1302,7 @@ impl FnCx<'_> {
             None => return self.args_then_error(args, span),
         };
         let mut checked: Vec<Option<tir::Expr>> = (0..args.len()).map(|_| None).collect();
-        for (i, p) in pattern.params.iter().enumerate() {
+        for (i, p) in visible.iter().enumerate() {
             let Some(ai) = slots[i] else { continue };
             let hint = generic_hint(globals, &p.ty, &params, &bounds, &bindings);
             let e = match pre.as_ref().and_then(|pre| pre.get(ai)) {
@@ -1312,11 +1315,12 @@ impl FnCx<'_> {
         }
         let per_param: Vec<Option<tir::Expr>> =
             slots.iter().map(|slot| slot.and_then(|ai| checked[ai].clone())).collect();
-        bound_fn_inference(globals, &params, &bounds, &pattern.params, &per_param, &mut bindings);
+        bound_fn_inference(globals, &params, &bounds, visible, &per_param, &mut bindings);
         if let Some(expected) = expect {
             globals.unify(&pattern.ret, expected, &mut bindings);
         }
         bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
+        self.finish_diverging_args(&params, &bounds, &pattern.params, &slots, &mut checked, &mut bindings);
         let written: Vec<tir::Expr> = checked.into_iter().flatten().collect();
         let mut targs = Vec::new();
         for pname in &params {
@@ -1350,7 +1354,7 @@ impl FnCx<'_> {
         }
         let symbolic = self.symbolic || targs.iter().any(|t| globals.ty_has_param(t));
         if symbolic {
-            let ps: Vec<ParamSig> = pattern.params.iter().map(|p| globals.subst_param(p, &subst)).collect();
+            let ps: Vec<ParamSig> = visible.iter().map(|p| globals.subst_param(p, &subst)).collect();
             let ret = globals.subst_ty(&pattern.ret, &subst);
             let Some(checked) = self.args_pre_ordered(name, &ps, args, None, span, Some(written)) else {
                 return error_expr(span);
@@ -1364,11 +1368,7 @@ impl FnCx<'_> {
             }
             return error_expr(span);
         };
-        let sig = globals.sigs[f.0].clone();
-        let Some(checked) = self.args_pre_ordered(name, &sig.params, args, None, span, Some(written)) else {
-            return error_expr(span);
-        };
-        mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
+        self.resolved_call(f, name, args, span, Some(written))
     }
 
     /// A call to a generic function whose first argument is an already-checked receiver (`xs.map(f)` calls the
@@ -1451,6 +1451,14 @@ impl FnCx<'_> {
             slots.iter().map(|slot| slot.and_then(|ai| checked[ai].clone())).collect();
         bound_fn_inference(globals, &params, &bounds, &pattern.params[1..pat_rest_end], &per_param, &mut bindings);
         bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
+        self.finish_diverging_args(
+            &params,
+            &bounds,
+            &pattern.params[1..pat_rest_end],
+            &slots,
+            &mut checked,
+            &mut bindings,
+        );
         let written: Vec<tir::Expr> = checked.into_iter().flatten().collect();
         let mut targs = Vec::new();
         for pname in &params {
@@ -1515,12 +1523,64 @@ impl FnCx<'_> {
         };
         let mut checked = checked.with_receiver(recv);
         if track_caller {
-            checked.args.push(self.caller_loc_expr(span));
-            if !checked.order.is_empty() {
-                checked.order.push(checked.args.len() - 1);
-            }
+            checked.push_hidden(self.caller_loc_expr(span));
         }
         mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
+    }
+
+    /// Only after all arguments and the expected result have contributed to inference can a
+    /// callback with no returning path acquire its result ABI. The slots keep named arguments
+    /// paired with their own parameter; defaults have no expression to update.
+    fn finish_diverging_args(
+        &self,
+        names: &[String],
+        bounds: &[Vec<Bound>],
+        params: &[ParamSig],
+        slots: &[Option<usize>],
+        checked: &mut [Option<tir::Expr>],
+        bindings: &mut [(String, Ty)],
+    ) {
+        for (p, slot) in params.iter().zip(slots) {
+            if let Some(i) = slot
+                && let Some(arg) = &mut checked[*i]
+            {
+                self.finish_diverging_arg(names, bounds, p, arg, bindings);
+            }
+        }
+    }
+
+    fn finish_diverging_arg(
+        &self,
+        names: &[String],
+        bounds: &[Vec<Bound>],
+        param: &ParamSig,
+        arg: &mut tir::Expr,
+        bindings: &mut [(String, Ty)],
+    ) {
+        let Ty::Fn { sig, .. } = &mut arg.ty else { return };
+        if *sig.ret != Ty::Never {
+            return;
+        }
+        let tir::ExprKind::Closure { closure, .. } = &arg.kind else { return };
+        let Some(Ty::Fn { sig: want, .. }) = generic_hint(self.globals, &param.ty, names, bounds, bindings) else {
+            return;
+        };
+        if !self.symbolic && self.globals.ty_has_param(&want.ret) {
+            // Leave an unresolved parameter for the normal missing-type diagnostic.
+            return;
+        }
+        std::sync::Arc::make_mut(sig).ret = want.ret.clone();
+        let mut closures = self.closures.borrow_mut();
+        let def = &mut closures[*closure];
+        def.sig.ret = want.ret.clone();
+        def.func.ret = (*want.ret).clone();
+        // For F: Fn(..): T, F itself was bound to this provisional closure type.
+        if let Ty::Param(name) = &param.ty
+            && let Some((_, ty)) = bindings.iter_mut().find(|(n, _)| n == name.as_ref())
+            && matches!(ty, Ty::Fn { sig, .. } if *sig.ret == Ty::Never)
+        {
+            *ty = arg.ty.clone();
+        }
     }
 }
 

@@ -1210,9 +1210,12 @@ fn pattern_names(p: &ast::Pattern, out: &mut Vec<String>) {
     match &p.kind {
         P::Binding { name, .. } => out.push(name.name.clone()),
         P::ReflectVariant { binding, .. } => out.extend(binding.iter().map(|b| b.name.clone())),
-        P::Tuple(ps) | P::Or(ps) | P::TupleStruct(_, ps) | P::Slice(ps) => {
-            ps.iter().for_each(|p| pattern_names(p, out))
+        P::Or(ps) => {
+            if let Some(first) = ps.first() {
+                pattern_names(first, out);
+            }
         }
+        P::Tuple(ps) | P::TupleStruct(_, ps) | P::Slice(ps) => ps.iter().for_each(|p| pattern_names(p, out)),
         P::Struct(_, fields, _) => {
             for f in fields {
                 match &f.pattern {
@@ -1239,7 +1242,12 @@ fn pat_locals(p: &carrot_tir::Pat, out: &mut Vec<carrot_tir::LocalId>) {
             out.push(*id);
             pat_locals(inner, out);
         }
-        P::Or(ps) | P::Product(ps) | P::Variant(_, ps) => ps.iter().for_each(|p| pat_locals(p, out)),
+        P::Or(ps) => {
+            if let Some(first) = ps.first() {
+                pat_locals(first, out);
+            }
+        }
+        P::Product(ps) | P::Variant(_, ps) => ps.iter().for_each(|p| pat_locals(p, out)),
         P::Slice { prefix, rest, suffix } => {
             for p in prefix.iter().chain(rest.as_deref()).chain(suffix) {
                 pat_locals(p, out);

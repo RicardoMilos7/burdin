@@ -1,0 +1,54 @@
+priv use graphics.compare_images
+
+priv use editor_widget.text_input
+priv use platform_access.{Role, accessibility}
+priv use render.Renderer
+priv use render_style.Theme
+priv use retained.Tree
+priv use spin_box.{SpinBox, SpinEvent}
+priv use tree.{button, stack}
+
+// Independent absolute geometry reference: no spinbox, flex layout, state,
+// handlers or semantic hints are used to produce the comparison frame.
+priv fn reference(): Tree<i32> {
+    let mut scene = Tree<i32>.new(180.0, 32.0)
+    scene.rebuild(stack([
+            button("-").on_press(1).disabled().width(32.0).height(32.0).at(0.0, 0.0),
+            text_input<i32>("1").width(116.0).height(32.0).at(32.0, 0.0),
+            button("+").on_press(2).width(32.0).height(32.0).at(148.0, 0.0),
+        ]))
+    scene
+}
+
+test "spin box matches an independent reference at the lower bound in all contrast modes" {
+    let quantity = SpinBox.new("Quantity", 1, 1, 200).unwrap()
+    let mut scene = Tree<SpinEvent>.new(180.0, 32.0)
+    scene.rebuild(quantity.view(180.0, |event| event))
+    let fixed = reference()
+    for theme in [
+        Theme.light(),
+        Theme.dark(),
+        Theme.preferences(false, true, false),
+        Theme.preferences(true, true, false),
+    ] {
+        let mut actual = Renderer.new()
+        actual.theme = theme
+        actual.paint(&scene, 180, 32, 1.0)
+        let mut expected = Renderer.new()
+        expected.theme = theme
+        expected.paint(&fixed, 180, 32, 1.0)
+        let rendered = actual.image().unwrap()
+        let reference_image = expected.image().unwrap()
+        assert(compare_images(&rendered, &reference_image, 1).matches())?
+        let snapshot = accessibility(&scene)
+        let node = snapshot.get(scene.nodes[2].id).unwrap()
+        assert_eq(node.role, Role.SpinButton)?
+        assert_eq(node.name.as_str(), "Quantity")?
+        assert_eq(node.value.as_str(), "1")?
+        assert_eq(node.bounds.x, 32.0)?
+        assert_eq(node.bounds.width, 116.0)?
+        assert_eq(node.bounds.height, 32.0)?
+        assert(!snapshot.get(scene.nodes[1].id).unwrap().enabled)?
+        assert(snapshot.get(scene.nodes[3].id).unwrap().enabled)?
+    }
+}

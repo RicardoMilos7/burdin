@@ -1,0 +1,446 @@
+//! Shaped glyphs are placements, not characters. Preserve horizontal phases in the coverage atlas.
+//! Each mutable shelf has an immutable front image, shared by every frame until a glyph is added.
+
+priv use fonts.{Bitmap, Font, LayoutCache, WrappedLine}
+priv use graphics.{ColorType, Image}
+
+priv use render_color.{ColorCache, ColorTile}
+priv use render_list.{DisplayList, Scissor}
+
+priv fn glyph_key(face: usize, glyph: u32, phase: u32): u64 {
+    ((face as u64) << 34) | ((glyph as u64) << 2) | (phase as u64)
+}
+
+priv struct Face {
+    pixels: f64,
+    runs: LayoutCache,
+}
+
+priv struct Slot : Copy, Clone {
+    page: usize,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    left: i32,
+    top: i32,
+}
+
+priv struct Page {
+    pixels: Image,
+    front: Shared<Image>,
+    changed: Scissor,
+    binding: Option<usize>,
+    x: usize,
+    y: usize,
+    row: usize,
+}
+
+Page {
+    priv fn new(side: usize): Page {
+        let pixels = Image.new(side as u32, side as u32, ColorType.Rgba8).unwrap()
+        let front = Shared.new(pixels.clone())
+        Page { pixels, front, changed: Scissor.new(0, 0, 0, 0), binding: Option.None, x: 0, y: 0, row: 0 }
+    }
+
+    // Pack tightly: shaders use nearest filtering, so neighbouring glyphs do not bleed into each other.
+    priv fn store(&mut self, page: usize, mask: &Bitmap, phase: u32): Option<Slot> {
+        let side = self.pixels.width() as usize
+        let width = mask.width + if phase != 0 { 1 } else { 0 }
+        if width > side || mask.height > side {
+            return Option.None
+        }
+        if self.x + width > side {
+            self.x = 0
+            self.y += self.row
+            self.row = 0
+        }
+        if self.y + mask.height > side {
+            return Option.None
+        }
+        let slot = Slot {
+            page,
+            x: self.x,
+            y: self.y,
+            width,
+            height: mask.height,
+            left: mask.left,
+            top: mask.top,
+        }
+        let mut y: usize = 0
+        while y < mask.height {
+            let mut dst = ((y + self.y) * side + self.x) * 4
+            let mut x: usize = 0
+            // Cache a translated coverage mask, not a second tinted glyph. A final transparent
+            // source sample carries the last column's fractional weight into the extra texel.
+            let mut previous: u32 = 0
+            while x < width {
+                let current = if x < mask.width { mask.coverage[y * mask.width + x] as u32 } else { 0 }
+                self.pixels.data[dst] = 255
+                self.pixels.data[dst + 1] = 255
+                self.pixels.data[dst + 2] = 255
+                self.pixels.data[dst + 3] = (((4 - phase) * current + phase * previous + 2) / 4) as u8
+                previous = current
+                dst += 4
+                x += 1
+            }
+            y += 1
+        }
+        self.x += width
+        self.row = self.row.max(mask.height)
+        self.changed = self.changed.union(
+            Scissor.new(
+                slot.x as i32,
+                slot.y as i32,
+                (slot.x + slot.width) as i32,
+                (slot.y + slot.height) as i32,
+            ),
+        )
+        Option.Some(slot)
+    }
+
+    priv fn bind(&mut self, frame: &mut DisplayList): usize {
+        if let Option.Some(id) = self.binding {
+            return id
+        }
+        let id = frame.texture(self.front.clone())
+        self.binding = Option.Some(id)
+        id
+    }
+
+    priv fn finish(&mut self, frame: &mut DisplayList) {
+        if let Option.Some(id) = self.binding {
+            if !self.changed.empty() {
+                self.front = Shared.new(self.pixels.clone())
+                frame.update_texture(id, self.front.clone(), self.changed)
+                self.changed = Scissor.new(0, 0, 0, 0)
+            }
+            self.binding = Option.None
+        }
+    }
+}
+
+/// A reusable cache of shaped lines and glyph masks, keyed by face, physical size and glyph id.
+///
+/// ```
+/// # use radish
+/// let mut labels = radish.TextAtlas.new()
+/// let mut frame = radish.DisplayList.new(96, 24, 0)
+/// let width = labels.text(&mut frame, "Carrot", 0.0, 16.0, 16.0, 0xffffffff)
+/// assert_eq(width, 60.0)
+/// ```
+struct TextAtlas {
+    priv system: bool,
+    priv pinned: bool,
+    priv colors: ColorCache,
+    priv faces: List<Face>,
+    priv slots: Map<u64, Slot>,
+    priv pages: List<Page>,
+}
+
+TextAtlas {
+    /// Start empty with the deterministic embedded face used in headless tests.
+    ///
+    /// ```
+    /// # use radish
+    /// assert_eq(radish.TextAtlas.new().glyphs(), 0)
+    /// ```
+    fn new(): TextAtlas {
+        TextAtlas {
+            system: false,
+            pinned: false,
+            colors: ColorCache.new(0),
+            faces: List<Face>.new(),
+            slots: Map<u64, Slot>.new(),
+            pages: List<Page>.new(),
+        }
+    }
+
+    /// Pin one supplied face at its physical pixel size. Other sizes use the
+    /// embedded face. Switching to system fonts removes this override.
+    ///
+    /// ```
+    /// # use fonts.Font
+    /// # use radish.TextAtlas
+    /// let mut atlas = TextAtlas.with_font(Font.fallback(24.0))
+    /// assert_eq(atlas.metrics("AB", 24.0).0, 30.0)
+    /// ```
+    fn with_font(font: Font): TextAtlas {
+        let mut atlas = TextAtlas.new()
+        let pixels = font.pixel_size()
+        atlas.faces.push(Face { pixels, runs: LayoutCache.new(font, 256, 262144) })
+        atlas.pinned = true
+        atlas
+    }
+
+    /// Opt in to native color glyphs. Cap resident RGBA bytes across all
+    /// cached faces and phases, with at most 512 tiles. Zero (the default)
+    /// keeps grayscale masks. Older frames retain their own immutable images.
+    /// Return true if the budget changed and a redraw is needed.
+    ///
+    /// ```
+    /// # use radish.TextAtlas
+    /// let mut atlas = TextAtlas.new()
+    /// atlas.set_color_budget(1048576)
+    /// assert_eq(atlas.color_bytes(), 0)
+    /// ```
+    fn set_color_budget(&mut self, bytes: usize): bool {
+        if self.colors.limit != bytes {
+            self.colors = ColorCache.new(bytes)
+            // Misses include ordinary masks; a larger budget can turn them
+            // into color glyphs. Never reuse those classifications.
+            self.slots.clear()
+            self.pages.clear()
+            return true
+        }
+        false
+    }
+
+    /// Current resident straight RGBA8 tile bytes, excluding coverage pages,
+    /// native face scratch and references held by display lists.
+    ///
+    /// ```
+    /// # use radish.TextAtlas
+    /// assert_eq(TextAtlas.new().color_bytes(), 0)
+    /// ```
+    fn color_bytes(&self): usize {
+        self.colors.tiles.total_weight()
+    }
+
+    /// Switch all future lines to the system face or back to the embedded test face.
+    /// Existing display lists keep the pages of the original face.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut atlas = radish.TextAtlas.new()
+    /// atlas.use_system_fonts(true)
+    /// ```
+    fn use_system_fonts(&mut self, enabled: bool) {
+        if enabled != self.system {
+            self.system = enabled
+            self.pinned = false
+            self.colors.tiles.clear()
+            self.faces.clear()
+            self.slots.clear()
+            self.pages.clear()
+        }
+    }
+
+    /// Number of cached glyph slots, including horizontal phases and whitespace with no bitmap.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut atlas = radish.TextAtlas.new()
+    /// let mut list = radish.DisplayList.new(80, 20, 0)
+    /// let _ = atlas.text(&mut list, "abba", 0.0, 16.0, 16.0, 0xffffffff)
+    /// assert_eq(atlas.glyphs(), 2)
+    /// ```
+    fn glyphs(&self): usize {
+        self.slots.len() + self.colors.tiles.len()
+    }
+
+    priv fn face(&mut self, pixels: f64): usize {
+        // Undo only floating-point roundoff in logical size × scale.
+        // Falling through here would change the typeface, not just its size.
+        if self.pinned && (self.faces[0].pixels - pixels).abs() < 0.000000001 {
+            return 0
+        }
+        let mut i: usize = 0
+        while i < self.faces.len() {
+            if self.faces[i].pixels == pixels {
+                return i
+            }
+            i += 1
+        }
+        let font = if self.system { Font.system(pixels) } else { Font.fallback(pixels) }
+        // Keep the most frequently reused labels hot while bounding UTF-8 and glyph storage.
+        self.faces.push(Face { pixels, runs: LayoutCache.new(font, 256, 262144) })
+        i
+    }
+
+    /// Measure one line using the same cached font and shaping as painting. Both values use
+    /// the units of the requested size. Fallback glyphs can increase the nominal line height.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut atlas = radish.TextAtlas.new()
+    /// let (width, height) = atlas.metrics("Open", 16.0)
+    /// assert_eq(width, 40.0)
+    /// assert(height >= 16.0)
+    /// assert_eq(atlas.glyphs(), 0)
+    /// ```
+    fn metrics(&mut self, text: str, size: f64): (f64, f64) {
+        let pixels = if size.is_finite() { size.clamp(1.0, 512.0) } else { 16.0 }
+        let face = self.face(pixels)
+        let shaped = self.faces[face].runs.shape(text)
+        let run = shaped.get()
+        let height = self.faces[face].runs.font().line_height().max(pixels).max(run.ascent + run.descent)
+        (run.width, height)
+    }
+
+    // Wrap with the same face and physical size as metrics() and line(), including
+    // an explicitly pinned font. Only the next line, never the whole paragraph.
+    priv fn fit_line(&mut self, text: str, size: f64, width: f64): WrappedLine {
+        let pixels = if size.is_finite() { size.clamp(1.0, 512.0) } else { 16.0 }
+        let face = self.face(pixels)
+        self.faces[face].runs.font().fit_line(text, width)
+    }
+
+    priv fn color_tile(&mut self, face: usize, glyph: u32, phase: u32): Option<ColorTile> {
+        let key = glyph_key(face, glyph, phase)
+        if self.slots.contains_key(&key) {
+            return Option.None
+        }
+        if let Option.Some(hit) = self.colors.tiles.get(&key) {
+            return Option.Some((*hit).clone())
+        }
+        let bitmap = self.faces[face].runs.font().rasterize_color(glyph, self.colors.limit) orelse return Option.None
+        self.colors.store(key, bitmap, phase)
+    }
+
+    priv fn lookup(&mut self, face: usize, glyph: u32, phase: u32): Slot {
+        let key = glyph_key(face, glyph, phase)
+        if let Option.Some(cached) = self.slots.get(&key) {
+            return *cached
+        }
+        let mask = self.faces[face].runs.font().rasterize(glyph)
+        let mut slot = Slot { page: 0, x: 0, y: 0, width: 0, height: 0, left: 0, top: 0 }
+        if mask.width > 0 && mask.height > 0 {
+            let count = self.pages.len()
+            let mut placed: Option<Slot> = Option.None
+            if count > 0 {
+                let page_id = count - 1
+                placed = self.pages[count - 1].store(page_id, &mask, phase)
+            }
+            if let Option.Some(packed) = placed {
+                slot = packed
+            } else {
+                let mut page = Page.new((mask.width + 1).max(mask.height).max(256))
+                slot = page.store(count, &mask, phase).unwrap()
+                self.pages.push(page)
+            }
+        }
+        self.slots.insert(key, slot)
+        slot
+    }
+
+    // Called after the last line to freeze each modified page once, not once per glyph.
+    fn finish(&mut self, frame: &mut DisplayList) {
+        let mut i: usize = 0
+        while i < self.pages.len() {
+            self.pages[i].finish(frame)
+            i += 1
+        }
+        // Never evict a page still being assembled. Frames own the final immutable copies.
+        if self.pages.len() > 24 || self.faces.len() > 16 || self.slots.len() > 8192 {
+            self.pages.clear()
+            self.faces.truncate(if self.pinned { 1 } else { 0 })
+            self.slots.clear()
+            self.colors.tiles.clear()
+        }
+    }
+
+    /// Draw one shaped line at the given baseline. Fractional origins and advances are retained.
+    /// The returned width and all input dimensions are in local drawing units.
+    ///
+    /// ```
+    /// # use radish
+    /// let mut labels = radish.TextAtlas.new()
+    /// let mut frame = radish.DisplayList.new(128, 48, 0)
+    /// frame.scale(2.0)
+    /// assert_eq(labels.text(&mut frame, "Hi", 0.25, 16.0, 16.0, 0xffaa00ff), 20.0)
+    /// ```
+    fn text(&mut self, frame: &mut DisplayList, text: str, x: f64, baseline: f64, size: f64, color: u32): f64 {
+        let width = self.line(frame, text, x, baseline, 0.0, 0.0, 0.0, size, color)
+        self.finish(frame)
+        width
+    }
+
+    // A height of zero means y is a baseline. Otherwise center within the line box.
+    fn line(
+        &mut self,
+        frame: &mut DisplayList,
+        text: str,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        align: f64,
+        size: f64,
+        color: u32,
+    ): f64 {
+        if text.is_empty() {
+            return 0.0
+        }
+        let scale = frame.device_scale()
+        let pixels = (size * scale).clamp(1.0, 512.0)
+        let face = self.face(pixels)
+        let shaped = self.faces[face].runs.shape(text)
+        let run = shaped.get()
+        let advance = run.width / scale
+        let left = x + (width - advance) * align
+        let baseline = if height > 0.0 { y + (height + (run.ascent - run.descent) / scale) * 0.5 } else { y }
+        let mut i: usize = 0
+        while i < run.glyphs.len() {
+            let glyph = run.glyphs[i]
+            let gx = left + glyph.x / scale
+            let gy = baseline + glyph.y / scale
+            // Avoid rasterizing the entire contents of long, horizontally scrolled editor lines.
+            let margin = 2.0 * pixels / scale
+            if frame.visible(gx - margin, gy - margin, margin * 2.0 + glyph.advance / scale, margin * 2.0) {
+                let (physical_x, physical_y) = frame.device_point(gx, gy)
+                // A physical half-pixel baseline selects the earlier row under
+                // nearest sampling. Subtracting an integer glyph bearing in
+                // logical units can round that tie up on CPU but not on GPU.
+                // Align only the tied mask, keeping other baselines fractional.
+                let row = physical_y - physical_y.floor()
+                let paint_y = if (row - 0.5).abs() < 0.000000001 { gy - row / scale } else { gy }
+                let fraction = physical_x - physical_x.floor()
+                let phase = ((fraction * 4.0 + 0.5) as u32) & 3
+                // Keep both paths on the same side of the nearest-sampling
+                // half-pixel tie, even across CPU f64 and GPU f32 conversion.
+                let shift = if phase == 2 { -fraction } else if phase == 3 { -1.0 } else { 0.0 }
+                if self.colors.limit > 0 {
+                    if let Option.Some(tile) = self.color_tile(face, glyph.id, phase) {
+                        tile.paint(frame, gx + shift / scale, paint_y, scale, color)
+                        i += 1
+                        continue
+                    }
+                }
+                let slot = self.lookup(face, glyph.id, phase)
+                if slot.width > 0 {
+                    let id = self.pages[slot.page].bind(frame)
+                    let w = slot.width as f64
+                    let h = slot.height as f64
+                    frame.sprite(
+                        id,
+                        slot.x as f64,
+                        slot.y as f64,
+                        w,
+                        h,
+                        gx + (slot.left as f64 + shift) / scale,
+                        paint_y - (slot.top as f64) / scale,
+                        w / scale,
+                        h / scale,
+                        color,
+                    )
+                }
+            }
+            i += 1
+        }
+        advance
+    }
+}
+
+test "pinned text faces tolerate floating-point scale roundoff but not a different font size" {
+    let mut atlas = TextAtlas.with_font(Font.fallback(27.5))
+    assert_eq(atlas.face(25.0 * 1.1), 0)?
+    assert_eq(atlas.face(27.5001), 1)?
+    for n in 1..18 {
+        let _ = atlas.face(n as f64)
+    }
+    let mut frame = DisplayList.new(48, 32, 0xffffffff)
+    atlas.finish(&mut frame)
+    assert_eq(atlas.faces.len(), 1)?
+    assert_eq(atlas.face(25.0 * 1.1), 0)?
+}
