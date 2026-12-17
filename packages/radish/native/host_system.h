@@ -66,6 +66,8 @@ typedef struct {
     DialogFilter filters[];
 } Dialog;
 
+typedef enum { DIALOG_OPEN, DIALOG_SAVE, DIALOG_FOLDER } DialogKind;
+
 static void file_selected(void *userdata, const char *const *paths, int filter) {
     (void)filter;
     Dialog *d = userdata;
@@ -87,10 +89,14 @@ static const char *dialog_field(const char **cursor, size_t *remaining) {
     return start;
 }
 
-int carrot_ui_filtered_dialog(uint32_t id, uint32_t request, int save, const char *location,
-                              const uint8_t *data, size_t size, size_t count) {
+static int show_dialog(uint32_t id, uint32_t request, DialogKind kind, const char *location,
+                       const uint8_t *data, size_t size, size_t count) {
     Host *h = lookup(id);
     if (!h) return 0;
+    if (kind == DIALOG_FOLDER && !sdl.ShowOpenFolderDialog) {
+        fail("SDL does not provide a folder picker");
+        return -1; // Unsupported, rather than a failed launch.
+    }
     // No pointer into the caller may escape this call. The filter table,
     // strings and optional starting path share one callback-owned allocation.
     if (!location || count > 32 || size < count * 4 || size > count * 512 || (size && !data))
@@ -117,12 +123,30 @@ int carrot_ui_filtered_dialog(uint32_t id, uint32_t request, int save, const cha
     const DialogFilter *filters = count ? d->filters : NULL;
     // SDL uses the XDG desktop portal first on Linux, with Zenity fallback.
     // The callback can run synchronously on failure. Never touch d afterward.
-    if (save) sdl.ShowSaveFileDialog(file_selected, d, h->window, filters, (int)count, start);
-    else sdl.ShowOpenFileDialog(file_selected, d, h->window, filters, (int)count, start, false);
+    switch (kind) {
+    case DIALOG_FOLDER:
+        sdl.ShowOpenFolderDialog(file_selected, d, h->window, start, false);
+        break;
+    case DIALOG_SAVE:
+        sdl.ShowSaveFileDialog(file_selected, d, h->window, filters, (int)count, start);
+        break;
+    case DIALOG_OPEN:
+        sdl.ShowOpenFileDialog(file_selected, d, h->window, filters, (int)count, start, false);
+        break;
+    }
     return 1;
 invalid:
     free(d);
     return fail("Malformed file dialog filters");
+}
+
+int carrot_ui_folder_dialog(uint32_t id, uint32_t request, const char *location) {
+    return show_dialog(id, request, DIALOG_FOLDER, location, NULL, 0, 0);
+}
+
+int carrot_ui_filtered_dialog(uint32_t id, uint32_t request, int save, const char *location,
+                              const uint8_t *data, size_t size, size_t count) {
+    return show_dialog(id, request, save ? DIALOG_SAVE : DIALOG_OPEN, location, data, size, count);
 }
 
 int carrot_ui_file_dialog(uint32_t id, uint32_t request, int save, const char *location) {

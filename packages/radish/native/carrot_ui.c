@@ -60,6 +60,8 @@ static bool load_sdl(void) {
     UI_SDL_FUNCTIONS(UI_LOAD)
     UI_SDL_METAL(UI_LOAD)
 #undef UI_LOAD
+    void (*open_folder)(void) = (void (*)(void))UI_SYMBOL(lib, "SDL_ShowOpenFolderDialog");
+    if (open_folder) memcpy(&api.ShowOpenFolderDialog, &open_folder, sizeof(open_folder));
     int version = api.GetVersion();
     if (version < 3002000 || version >= 4000000) {
         UI_UNLOAD(lib);

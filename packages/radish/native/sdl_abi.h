@@ -135,6 +135,9 @@ typedef void (*TrayCallback)(void *, TrayEntry *);
 typedef struct {
     UI_SDL_FUNCTIONS(UI_DECLARE)
     UI_SDL_METAL(UI_DECLARE)
+    // Some SDL builds expose only the file dialogs. Do not require this
+    // symbol to initialize the rest of the desktop API.
+    UI_DECLARE(void, ShowOpenFolderDialog, (FileSelection, void *, Window *, const char *, bool))
 } Sdl;
 #undef UI_DECLARE
 #endif

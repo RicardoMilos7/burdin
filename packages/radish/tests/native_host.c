@@ -51,6 +51,8 @@ _Static_assert(_Generic(&SDL_ShowOpenFileDialog, void (*)(FileSelection, void *,
     const DialogFilter *, int, const char *, bool): 1, default: 0), "open file dialog");
 _Static_assert(_Generic(&SDL_ShowSaveFileDialog, void (*)(FileSelection, void *, Window *,
     const DialogFilter *, int, const char *): 1, default: 0), "save file dialog");
+_Static_assert(_Generic(&SDL_ShowOpenFolderDialog, void (*)(FileSelection, void *, Window *,
+    const char *, bool): 1, default: 0), "open folder dialog");
 static void test_events(uint32_t id) {
     Library lib = open_library(UI_SDL_LIBRARY);
     assert(lib);
@@ -149,7 +151,7 @@ static void test_services(uint32_t id) {
     assert(data[1] == 123);
 }
 
-// Keep the real queue, host and window; replace just the two SDL launch
+// Keep the real queue, host and window; replace just the SDL launch
 // functions. This exercises deferred callbacks without opening a chooser.
 typedef struct {
     FileSelection callback;
@@ -172,11 +174,21 @@ static void fake_open(FileSelection callback, void *owner, Window *window, const
     fake_save(callback, owner, window, filters, count, location);
 }
 
+static void fake_folder(FileSelection callback, void *owner, Window *window, const char *location, bool many) {
+    assert(!many);
+    fake_save(callback, owner, window, NULL, 0, location);
+}
+
 static const char *dialog_error(void) { return "Picker unavailable"; }
 static void reject_save(FileSelection callback, void *owner, Window *window, const DialogFilter *filters,
                         int count, const char *location) {
     assert(window && count == 1 && !strcmp(filters[0].pattern, "ct") && !location);
     callback(owner, NULL, -1); // SDL may fail before returning to our caller.
+}
+
+static void reject_folder(FileSelection callback, void *owner, Window *window, const char *location, bool many) {
+    assert(window && !location && !many);
+    callback(owner, NULL, -1);
 }
 
 static void answer(const char *const *paths, int filter) {
@@ -248,6 +260,70 @@ static void test_dialog_filters(uint32_t id) {
     assert(!strcmp(pending.filters[0].name, "Carrot"));
     const char *late[] = {"must not reach any active window", NULL};
     answer(late, 0);
+    assert(!queue_next(data, &text));
+    sdl = saved;
+}
+
+static void test_folder_dialog(uint32_t id) {
+    Sdl saved = sdl;
+    sdl.ShowOpenFolderDialog = fake_folder;
+    double data[8] = {0};
+    const char *text = NULL;
+    char location[] = "/tmp/campaña";
+    assert(carrot_ui_folder_dialog(id, 17, location) == 1);
+    memset(location, 'x', sizeof(location));
+    assert(!strcmp(pending.location, "/tmp/campaña") && !pending.filters && !pending.count);
+    char selected[] = "/tmp/campaña/Workspace";
+    const char *paths[] = {selected, "/tmp/ignore extra results", NULL};
+    answer(paths, -1);
+    memset(selected, 'x', sizeof(selected));
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT);
+    assert(data[0] == id && data[1] == 17 && data[2] == 1);
+    assert(!strcmp(text, "/tmp/campaña/Workspace") && !queue_next(data, &text));
+
+    assert(carrot_ui_folder_dialog(id, 18, "") == 1);
+    assert(!pending.location);
+    const char *cancel[] = {NULL};
+    answer(cancel, -1);
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT);
+    assert(data[0] == id && data[1] == 18 && data[2] == 0 && !text[0]);
+
+    sdl.GetError = dialog_error;
+    sdl.ShowOpenFolderDialog = reject_folder; // May fail on the launching thread.
+    assert(carrot_ui_folder_dialog(id, 19, "") == 1);
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT);
+    assert(data[0] == id && data[1] == 19 && data[2] == 2 && !strcmp(text, "Picker unavailable"));
+    sdl.GetError = saved.GetError;
+
+    sdl.ShowOpenFolderDialog = NULL;
+    sdl.ShowOpenFileDialog = fake_open;
+    assert(carrot_ui_folder_dialog(id, 20, "") == -1);
+    assert(!strcmp(carrot_ui_error(), "SDL does not provide a folder picker"));
+    assert(!pending.owner && !queue_next(data, &text));
+    assert(carrot_ui_title(id, "Still works without the folder picker"));
+    const uint8_t source[] = "Carrot\0ct";
+    assert(carrot_ui_filtered_dialog(id, 21, 0, "", source, sizeof(source), 1));
+    assert(pending.count == 1 && !strcmp(pending.filters[0].pattern, "ct"));
+    answer(cancel, -1);
+    assert(queue_next(data, &text) == UI_DIALOG_RESULT && data[1] == 21 && data[2] == 0);
+
+    sdl.ShowOpenFolderDialog = fake_folder;
+    assert(carrot_ui_folder_dialog(id, 22, NULL) == 0 && !pending.owner);
+    uint32_t gone = carrot_ui_open("Open folder", 40, 40, 0);
+    assert(gone && carrot_ui_folder_dialog(gone, 23, "/tmp/Workspace") == 1);
+    carrot_ui_close(gone);
+    assert(carrot_ui_folder_dialog(gone, 24, "") == 0);
+    assert(!strcmp(pending.location, "/tmp/Workspace"));
+    // An unrelated window can reuse the SDL ID, but not the callback token.
+    Host *live = lookup(id);
+    sdl.LockMutex(queue_lock);
+    live->id = gone;
+    sdl.UnlockMutex(queue_lock);
+    const char *late[] = {"/tmp/late folder", NULL};
+    answer(late, -1);
+    sdl.LockMutex(queue_lock);
+    live->id = id;
+    sdl.UnlockMutex(queue_lock);
     assert(!queue_next(data, &text));
     sdl = saved;
 }
@@ -448,6 +524,7 @@ int main(void) {
 #endif
     test_services(first);
     test_dialog_filters(first);
+    test_folder_dialog(first);
     test_callbacks(first);
     uint32_t stale = lookup(first)->token;
     carrot_ui_close(first);
