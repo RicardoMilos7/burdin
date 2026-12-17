@@ -66,11 +66,19 @@ fn main() {
 
 Keep one guard per live document. In a `WindowSet`, install
 `windows.on_close(|model, key| model.guard_for(key), Msg.Close)`.
-Return the guard value for that key, not a shared global guard. Apply
-messages to that same document in `WindowApp.update`. Return external
+Return the guard value for that key, not a shared global guard. Route the
+event to the corresponding document in `WindowApp.update_effect`. As in a
+single window, return an `Effect.perform` containing the owned snapshot and
+ticket when the guard requests a save. The [window's effect queue](radish-windows.md)
+routes the result back to the originating window, even if another document
+has focus. Destroying a window drops its pending replies, not the write itself.
+
+Existing synchronous models can use `WindowApp.update` and return external
 save replies on the UI thread with `windows.send(ticket.key, message)`.
+Keep the ticket in these messages: a bare key can refer to a new window.
 The next `frame` or `step` releases accepted windows. When reopening a
-reused key, install a fresh guard. The host's serial counter spans openings.
+reused key, install a fresh guard in `init_effect`. The host's serial counter
+spans openings.
 
 `windows.request_close(key)` respects the guard and a blocking modal.
 `windows.request_quit()` requests the independent windows together and
