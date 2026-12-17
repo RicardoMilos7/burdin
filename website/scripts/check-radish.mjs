@@ -17,15 +17,15 @@ assert.doesNotMatch(html, /Switch to Night/i);
 assert.doesNotMatch(html, /data-ui-theme/);
 assert.match(html, /<header class="radish-top">[\s\S]*data-radish-theme[\s\S]*<\/header>/);
 assert.match(html, /<header class="radish-top">[\s\S]*aria-label="Toggle dark mode"[\s\S]*<\/header>/);
-assert.match(html, /<a href="\/radish\/" aria-current="page">Overview<\/a>/);
+assert.match(html, /<a href="[^"]*\/radish\/" aria-current="page">Overview<\/a>/);
 for (const href of ['/radish/examples/', '/radish/architecture/', '/radish/docs/']) {
-    assert.ok(html.includes(`href="${href}"`), `missing Radish header link: ${href}`);
+    assert.ok(html.includes(`${href}"`), `missing Radish header link: ${href}`);
 }
 
-// The back-to-Carrot link is just the Carrot icon and the word Carrot.
+// The back-to-Carrot link is Carrot, the Carrot icon, and an external arrow.
 assert.match(
     html,
-    /<a href="\/" class="radish-carrot"[^>]*>\s*<img src="\/logo\.svg"[^>]*>\s*<span>Carrot<\/span>\s*<\/a>/,
+    /<a href="[^"]*\/" class="radish-carrot"[^>]*>\s*<span>Carrot<\/span>\s*<img src="[^"]*\/logo\.svg"[^>]*>\s*<span class="radish-carrot-arrow"[^>]*>↗<\/span>\s*<\/a>/,
 );
 assert.doesNotMatch(html, /Carrot language/);
 
@@ -43,10 +43,10 @@ assert.match(carrot, /Explore Radish, the desktop UI framework/);
 
 // Multi-route navigation and active states.
 assert.match(examples, /<h1[^>]*>Examples/);
-assert.match(examples, /<a href="\/radish\/examples\/" aria-current="page">Examples<\/a>/);
+assert.match(examples, /<a href="[^"]*\/radish\/examples\/" aria-current="page">Examples<\/a>/);
 assert.match(architecture, /<h1[^>]*>Architecture/);
-assert.match(architecture, /<a href="\/radish\/architecture\/" aria-current="page">Architecture<\/a>/);
-assert.match(start, /<a href="\/radish\/docs\/" aria-current="page">Docs<\/a>/);
+assert.match(architecture, /<a href="[^"]*\/radish\/architecture\/" aria-current="page">Architecture<\/a>/);
+assert.match(start, /<a href="[^"]*\/radish\/docs\/" aria-current="page">Docs<\/a>/);
 for (const path of ['docs', 'docs/migration', 'docs/testing', 'docs/full-stack', 'docs/forms', 'docs/data', 'docs/styling']) {
     const doc = read('radish/' + path + '/index.html');
     assert.match(doc, /aria-label="Radish documentation"/);
