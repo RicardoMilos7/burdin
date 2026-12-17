@@ -5,6 +5,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wchar.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -16,6 +17,8 @@
 
 #define CF_MAX_FILE (256u * 1024u * 1024u)
 #define CF_MAX_EDGE 4096u
+#define CF_MAX_FALLBACKS 15u
+#define CF_MAX_DISCOVERIES 32u
 
 #ifdef _WIN32
 typedef HMODULE cf_lib;
@@ -41,13 +44,17 @@ static int cf_symbol(cf_lib lib, const char *name, void *target) {
 }
 #endif
 
-typedef struct {
+typedef struct cf_font {
     cf_lib hb, ft;
     cf_api api;
     void *library, *face, *font, *buffer;
     unsigned char *bytes, *pixels;
     size_t length, capacity;
     int32_t scale;
+    struct cf_font *fallback[CF_MAX_FALLBACKS];
+    size_t family_bytes;
+    unsigned count, attempts, discover;
+    uint32_t missing[CF_MAX_DISCOVERIES];
 } cf_font;
 
 static int cf_bind(cf_font *f) {
@@ -87,6 +94,8 @@ static int cf_bind(cf_font *f) {
     CF_BIND(hb, hb_font_set_scale);
     CF_BIND(hb, hb_font_get_h_extents);
     CF_BIND(hb, hb_font_get_nominal_glyph);
+    CF_BIND(hb, hb_unicode_funcs_get_default);
+    CF_BIND(hb, hb_unicode_script);
     CF_BIND(hb, hb_buffer_create);
     CF_BIND(hb, hb_buffer_destroy);
     CF_BIND(hb, hb_buffer_clear_contents);
@@ -124,7 +133,7 @@ static int cf_read(cf_font *f, FILE *file) {
 #if defined(__linux__)
 /* Resolve the user's sans-serif alias through the local fontconfig database.
  * Some headless images have fonts but no fontconfig, so this is optional. */
-static int cf_fontconfig(cf_font *f, int *index) {
+static int cf_fontconfig(cf_font *f, int *index, uint32_t scalar) {
     cf_lib lib = cf_load("libfontconfig.so.1");
     if (!lib) return 0;
     int ok = 0;
@@ -147,7 +156,9 @@ static int cf_fontconfig(cf_font *f, int *index) {
         cf_symbol(lib, "FcPatternGetInteger", &get_number) &&
         cf_symbol(lib, "FcPatternDestroy", &destroy)) {
         void *config = config_create();
-        void *pattern = parse((const unsigned char *)"sans-serif");
+        char name[64] = "sans-serif";
+        if (scalar) snprintf(name, sizeof name, "sans-serif:charset=%x:scalable=true", (unsigned)scalar);
+        void *pattern = parse((const unsigned char *)name);
         if (config && pattern && substitute(config, pattern, 0)) {
             defaults(pattern);
             int result = 0;
@@ -169,22 +180,40 @@ static int cf_fontconfig(cf_font *f, int *index) {
 }
 #endif
 
-static int cf_system(cf_font *f, int *index) {
+static int cf_system(cf_font *f, int *index, uint32_t scalar) {
     *index = 0;
 #ifdef _WIN32
-    WCHAR path[MAX_PATH + 32];
+    WCHAR path[MAX_PATH + 64];
     UINT length = GetWindowsDirectoryW(path, MAX_PATH);
     if (!length || length >= MAX_PATH) return 0;
-    static const WCHAR suffix[] = L"\\Fonts\\segoeui.ttf";
-    memcpy(path + length, suffix, sizeof suffix);
+    const WCHAR *suffix = L"\\Fonts\\segoeui.ttf";
+    if (scalar >= 0x0900 && scalar < 0x0E00) suffix = L"\\Fonts\\Nirmala.ttf";
+    else if (scalar >= 0x0590 && scalar < 0x0900) suffix = L"\\Fonts\\tahoma.ttf";
+    else if (scalar >= 0xAC00 && scalar <= 0xD7AF) suffix = L"\\Fonts\\malgun.ttf";
+    else if (scalar >= 0x3000 && scalar <= 0x9FFF) suffix = L"\\Fonts\\YuGothM.ttc";
+    else if (scalar >= 0x1F000) suffix = L"\\Fonts\\seguiemj.ttf";
+    else if (scalar) suffix = L"\\Fonts\\seguisym.ttf";
+    memcpy(path + length, suffix, (wcslen(suffix) + 1) * sizeof(WCHAR));
     return cf_read(f, _wfopen(path, L"rb"));
 #elif defined(__APPLE__)
+    if (scalar >= 0x0900 && scalar < 0x0980)
+        return cf_read(f, fopen("/System/Library/Fonts/Supplemental/Devanagari Sangam MN.ttc", "rb")) ||
+               cf_read(f, fopen("/System/Library/Fonts/Kohinoor.ttc", "rb"));
+    if (scalar >= 0x0600 && scalar < 0x0900)
+        return cf_read(f, fopen("/System/Library/Fonts/GeezaPro.ttc", "rb"));
+    if (scalar >= 0x3000 && scalar <= 0x9FFF)
+        return cf_read(f, fopen("/System/Library/Fonts/PingFang.ttc", "rb"));
     return cf_read(f, fopen("/System/Library/Fonts/Supplemental/Arial.ttf", "rb")) ||
            cf_read(f, fopen("/System/Library/Fonts/Helvetica.ttc", "rb"));
 #else
 #ifdef __linux__
-    if (cf_fontconfig(f, index)) return 1;
+    if (cf_fontconfig(f, index, scalar)) return 1;
 #endif
+    if (scalar >= 0x0900 && scalar < 0x0980)
+        return cf_read(f, fopen("/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf", "rb"));
+    if (scalar >= 0x0600 && scalar < 0x0900)
+        return cf_read(f, fopen("/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", "rb")) ||
+               cf_read(f, fopen("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "rb"));
     return cf_read(f, fopen("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "rb")) ||
            cf_read(f, fopen("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "rb")) ||
            cf_read(f, fopen("/system/fonts/Roboto-Regular.ttf", "rb"));
@@ -193,6 +222,7 @@ static int cf_system(cf_font *f, int *index) {
 
 void carrot_fonts_close(cf_font *f) {
     if (!f) return;
+    for (unsigned i = 0; i < f->count; ++i) carrot_fonts_close(f->fallback[i]);
     if (f->buffer) f->api.hb_buffer_destroy(f->buffer);
     if (f->font) f->api.hb_font_destroy(f->font);
     if (f->face) f->api.FT_Done_Face(f->face);
@@ -204,7 +234,7 @@ void carrot_fonts_close(cf_font *f) {
     free(f);
 }
 
-cf_font *carrot_fonts_open(const unsigned char *bytes, size_t len, int32_t scale, int32_t *status) {
+static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, uint32_t scalar, int32_t *status) {
     *status = 1;
     if (scale < 64 || scale > 512 * 64 || len > CF_MAX_FILE) return NULL;
     cf_font *f = (cf_font *)calloc(1, sizeof *f);
@@ -219,7 +249,9 @@ cf_font *carrot_fonts_open(const unsigned char *bytes, size_t len, int32_t scale
         if (!f->bytes) goto fail;
         memcpy(f->bytes, bytes, len);
         f->length = len;
-    } else if (!cf_system(f, &index)) goto fail;
+    } else if (!cf_system(f, &index, scalar)) goto fail;
+    f->discover = bytes == NULL && !scalar;
+    f->family_bytes = f->length;
     if (f->api.FT_Init_FreeType(&f->library) ||
         f->api.FT_New_Memory_Face(f->library, f->bytes, (long)f->length, index, &f->face) ||
         f->api.FT_Set_Char_Size(f->face, 0, scale, 72, 72)) goto fail;
@@ -248,6 +280,79 @@ fail:
     return NULL;
 }
 
+cf_font *carrot_fonts_open(const unsigned char *bytes, size_t len, int32_t scale, int32_t *status) {
+    return cf_open(bytes, len, scale, 0, status);
+}
+
+cf_font *carrot_fonts_at(cf_font *f, uint32_t slot) {
+    if (slot > f->count) return NULL;
+    return slot ? f->fallback[slot - 1] : f;
+}
+
+static int cf_covers(cf_font *f, uint32_t scalar) {
+    uint32_t id = 0;
+    return f->api.hb_font_get_nominal_glyph(f->font, scalar, &id) && id != 0;
+}
+
+/* Slots are append-only for the face's lifetime. Encoded glyph ids therefore
+ * remain stable for an atlas even when a later string triggers discovery. */
+static unsigned cf_add(cf_font *f, cf_font *candidate) {
+    if (!candidate) return 0;
+    if (f->count == CF_MAX_FALLBACKS || candidate->length > CF_MAX_FILE - f->family_bytes) {
+        carrot_fonts_close(candidate);
+        return 0;
+    }
+    f->family_bytes += candidate->length;
+    f->fallback[f->count++] = candidate;
+    return f->count;
+}
+
+int32_t carrot_fonts_add(cf_font *f, const unsigned char *bytes, size_t len) {
+    if (!bytes || !len) return 2;
+    if (f->count == CF_MAX_FALLBACKS || len > CF_MAX_FILE - f->family_bytes) return 3;
+    int32_t status = 0;
+    cf_font *candidate = cf_open(bytes, len, f->scale, 0, &status);
+    if (!candidate) return status;
+    return cf_add(f, candidate) ? 0 : 3;
+}
+
+static unsigned cf_select(cf_font *f, uint32_t scalar) {
+    if (cf_covers(f, scalar)) return 0;
+    for (unsigned i = 0; i < f->count; ++i)
+        if (cf_covers(f->fallback[i], scalar)) return i + 1;
+    /* Bound both retained memory and OS searches for unsupported or untrusted input. */
+    if (!f->discover || f->count == CF_MAX_FALLBACKS || f->attempts == CF_MAX_DISCOVERIES ||
+        scalar < 32 || (scalar >= 0x200B && scalar <= 0x200F) ||
+        (scalar >= 0x202A && scalar <= 0x202E) || (scalar >= 0x2060 && scalar <= 0x206F) ||
+        (scalar >= 0xFE00 && scalar <= 0xFE0F) || (scalar >= 0xE0100 && scalar <= 0xE01EF))
+        return 0;
+    for (unsigned i = 0; i < f->attempts; ++i)
+        if (f->missing[i] == scalar) return 0;
+    f->missing[f->attempts++] = scalar;
+    int32_t status = 0;
+    cf_font *candidate = cf_open(NULL, 0, f->scale, scalar, &status);
+    if (!candidate) return 0;
+    if (!cf_covers(candidate, scalar)) {
+        carrot_fonts_close(candidate);
+        return 0;
+    }
+    return cf_add(f, candidate);
+}
+
+uint64_t carrot_fonts_item(cf_font *f, uint32_t scalar, uint32_t previous) {
+    uint32_t script = f->api.hb_unicode_script(f->api.hb_unicode_funcs_get_default(), scalar);
+    /* Common, Inherited and Unknown: attach to the neighbouring script. */
+    if (script == 0x5A797979u || script == 0x5A696E68u || script == 0x5A7A7A7Au) script = 0;
+    if (!script && previous && previous <= f->count && cf_covers(f->fallback[previous - 1], scalar))
+        return previous;
+    return ((uint64_t)script << 32) | cf_select(f, scalar);
+}
+
+int32_t carrot_fonts_basic_latin(cf_font *f) {
+    for (uint32_t c = 32; c <= 126; ++c) if (!cf_covers(f, c)) return 0;
+    return 1;
+}
+
 void carrot_fonts_metrics(cf_font *f, int32_t *ascent, int32_t *descent) {
     cf_extents ext = {0};
     if (f->api.hb_font_get_h_extents(f->font, &ext) && ext.ascent > 0 && ext.descent <= 0 &&
@@ -261,8 +366,7 @@ void carrot_fonts_metrics(cf_font *f, int32_t *ascent, int32_t *descent) {
 }
 
 int32_t carrot_fonts_has(cf_font *f, uint32_t scalar) {
-    uint32_t id = 0;
-    return f->api.hb_font_get_nominal_glyph(f->font, scalar, &id) && id != 0;
+    return cf_covers(f, scalar) || cf_select(f, scalar) != 0;
 }
 
 int32_t carrot_fonts_shape(cf_font *f, const unsigned char *data, size_t bytes, int32_t rtl, cf_shape *out) {
@@ -285,6 +389,9 @@ int32_t carrot_fonts_shape(cf_font *f, const unsigned char *data, size_t bytes, 
 }
 
 const unsigned char *carrot_fonts_bitmap(cf_font *f, uint32_t id, int32_t *box) {
+    f = carrot_fonts_at(f, id >> 24);
+    if (!f) return NULL;
+    id &= 0x00FFFFFFu;
     /* FT_LOAD_NO_HINTING | FT_LOAD_RENDER | FT_LOAD_NO_BITMAP */
     if (f->api.FT_Load_Glyph(f->face, id, 2 | 4 | 8)) return NULL;
     cf_face_prefix face;

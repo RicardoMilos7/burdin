@@ -21,3 +21,7 @@ For runtime library locations and the test command see the [package README](../.
 `GlyphCache.new(font, capacity)` owns a face and a bounded LRU coverage cache. Shape with `cache.font().shape(text)`,
 then retrieve a borrowed bitmap with `cache.get(id)`. Inspect `len()` and `coverage_bytes()` or release cached
 bitmaps with `clear()`.
+
+`font.shape_in(text, unicode.Direction.RightToLeft)` sets an explicit paragraph direction. `font.add_fallback(bytes)`
+registers a supplementary native face at the same size, returning `Result<(), FontError>`. A mixed run may have
+larger ascent or descent than the primary line metrics. Each id still rasterizes with the original root font.

@@ -97,3 +97,36 @@ test "fallback draws decomposed Latin accents without changing the source offset
     assert_eq(ignored.width, 0.0)?
     assert(font.rasterize(ignored.glyphs[0].id).coverage.is_empty())?
 }
+
+test "mixed-direction labels preserve logical byte offsets and resolved visual order" {
+    let font = Font.fallback(16.0)
+    let image = font.shape("A אב 12")
+    assert_eq(image.glyphs.len(), 7)?
+    assert_eq(image.glyphs[0].cluster, 0)?
+    assert_eq(image.glyphs[2].cluster, 7)?
+    assert_eq(image.glyphs[3].cluster, 8)?
+    assert_eq(image.glyphs[5].cluster, 4)?
+    assert_eq(image.glyphs[6].cluster, 2)?
+    assert_eq(image.width, font.measure("A אב 12"))?
+    let parentheses = font.shape("(אב)")
+    let normal = font.shape("()")
+    assert_eq(parentheses.glyphs[0].id, normal.glyphs[0].id)?
+    assert_eq(parentheses.glyphs[0].cluster, 5)?
+    assert_eq(parentheses.glyphs[3].id, normal.glyphs[1].id)?
+}
+
+test "available system script fallback keeps original glyph ids stable" {
+    let font = Font.system(18.0)
+    let latin = font.shape("A")
+    let first = latin.glyphs[0].id
+    let mask = font.rasterize(first)
+    if font.is_native() && font.has_glyph('س') && font.has_glyph('क') {
+        let text = "A سلام क्षि"
+        let line = font.shape(text)
+        assert_eq(line.width, font.measure(text))?
+        assert_eq(line.glyphs[0].id, first)?
+        assert_eq(font.rasterize(first).coverage, mask.coverage)?
+        assert(line.glyphs.len() > 5)?
+        assert(line.ascent >= latin.ascent)?
+    }
+}

@@ -1,7 +1,9 @@
+priv use unicode
+
 //! Owned native handle. All C pointers are confined to this module.
 
 priv use bitmap.empty_bitmap
-priv use fonts.{Bitmap, FontError, Glyph}
+priv use fonts.{Bitmap, FontError, Glyph, GlyphRun}
 
 priv struct Info : Copy repr(C) {
     id: u32,
@@ -34,6 +36,10 @@ extern "C" {
         status: CPtr<i32>,
     ): CPtr<CVoid>
     priv fn carrot_fonts_close(handle: CPtr<CVoid>)
+    priv fn carrot_fonts_at(handle: CPtr<CVoid>, slot: u32): CPtr<CVoid>
+    priv fn carrot_fonts_item(handle: CPtr<CVoid>, scalar: u32, previous: u32): u64
+    priv fn carrot_fonts_basic_latin(handle: CPtr<CVoid>): i32
+    priv fn carrot_fonts_add(handle: CPtr<CVoid>, data: CPtr<u8>, len: usize): i32
     priv fn carrot_fonts_metrics(handle: CPtr<CVoid>, ascent: CPtr<i32>, descent: CPtr<i32>)
     priv fn carrot_fonts_has(handle: CPtr<CVoid>, scalar: u32): i32
     priv fn carrot_fonts_shape(
@@ -46,8 +52,16 @@ extern "C" {
     priv fn carrot_fonts_bitmap(handle: CPtr<CVoid>, id: u32, bounds: CPtr<i32>): CPtr<u8>
 }
 
+priv struct Item : Copy {
+    start: usize,
+    end: usize,
+    slot: u32,
+    script: u32,
+}
+
 priv struct Face {
     priv handle: CPtr<CVoid>,
+    basic_latin: bool,
     ascent: f64,
     descent: f64,
 }
@@ -60,7 +74,7 @@ Face : Drop {
 
 Face {
     fn fallback(size: f64): Face {
-        unsafe { Face { handle: CPtr.null(), ascent: size * 23.0 / 24.0, descent: size / 4.0 } }
+        unsafe { Face { handle: CPtr.null(), basic_latin: true, ascent: size * 23.0 / 24.0, descent: size / 4.0 } }
     }
 
     fn system(size: f64): Face {
@@ -86,43 +100,110 @@ Face {
         unsafe { carrot_fonts_has(self.handle, ch as u32) != 0 }
     }
 
+    fn add_fallback(&mut self, data: [u8]): Result<(), FontError> {
+        if !self.available() {
+            return Result.Err(FontError.BackendUnavailable)
+        }
+        if data.len() < 12 {
+            return Result.Err(FontError.InvalidFont)
+        }
+        let status = unsafe { carrot_fonts_add(self.handle, (&data[0]) as CPtr<u8>, data.len()) }
+        match status {
+            0 => Result.Ok(()),
+            1 => Result.Err(FontError.BackendUnavailable),
+            3 => Result.Err(FontError.FallbackLimit),
+            _ => Result.Err(FontError.InvalidFont),
+        }
+    }
+
+    // One slot per extended grapheme; keep common and inherited characters with a neighbouring script.
+    // Shaping a mixed LTR span once using only its first script would skip Indic substitutions, for example.
+    fn append_run(&self, text: str, span: unicode.BidiRun, result: &mut GlyphRun, emit: bool) {
+        let stops = unicode.grapheme_boundaries(text[span.start..span.end])
+        let mut items = List<Item>.new()
+        let mut prior: u32 = 0
+        let mut i: usize = 0
+        while i + 1 < stops.len() {
+            let start = span.start + stops[i]
+            let end = span.start + stops[i + 1]
+            let mut chars = text[start..end].chars()
+            let scalar = chars.next().unwrap() as u32
+            let key = unsafe { carrot_fonts_item(self.handle, scalar, prior) }
+            let slot = (key & 0xFFFFFFFF) as u32
+            let script = (key >> 32) as u32
+            prior = slot
+            let mut extend = false
+            if !items.is_empty() {
+                let last = items.len() - 1
+                let item = items[last]
+                if item.slot == slot && (item.script == script || item.script == 0 || script == 0) {
+                    items[last].end = end
+                    if item.script == 0 {
+                        items[last].script = script
+                    }
+                    extend = true
+                }
+            }
+            if !extend {
+                items.push(Item { start: start, end: end, slot: slot, script: script })
+            }
+            i += 1
+        }
+        let rtl = span.is_rtl()
+        i = 0
+        while i < items.len() {
+            let item = items[if rtl { items.len() - 1 - i } else { i }]
+            self.append(text[item.start..item.end], rtl, item.start, item.slot, result, emit)
+            i += 1
+        }
+    }
+
     // The returned C arrays borrow the face's reusable shaping buffer. Copy them immediately into the caller's
     // output and never call another native function in the loop. HarfBuzz positions are in 26.6 pixel units.
-    fn append(
-        &self,
-        text: str,
-        rtl: bool,
-        origin: f64,
-        offset: usize,
-        glyphs: &mut List<Glyph>,
-        emit: bool,
-    ): f64 {
+    fn append(&self, text: str, rtl: bool, offset: usize, slot: u32, result: &mut GlyphRun, emit: bool) {
         if text.is_empty() {
-            return 0.0
+            return
         }
         let bytes = text.as_bytes()
         let direction: i32 = if rtl { 1 } else { 0 }
         unsafe {
+            let handle = if slot == 0 { self.handle } else { carrot_fonts_at(self.handle, slot) }
+            if handle.is_null() {
+                return
+            }
+            if slot != 0 && emit {
+                let mut up: i32 = 0
+                let mut down: i32 = 0
+                carrot_fonts_metrics(handle, &mut up as CPtr<i32>, &mut down as CPtr<i32>)
+                let ascent = up as f64 / 64.0
+                let descent = down as f64 / 64.0
+                if result.ascent < ascent {
+                    result.ascent = ascent
+                }
+                if result.descent < descent {
+                    result.descent = descent
+                }
+            }
             let mut out = Shape { info: CPtr.null(), positions: CPtr.null(), count: 0, width: 0 }
             let success = carrot_fonts_shape(
-                self.handle,
+                handle,
                 (&bytes[0]) as CPtr<u8>,
                 bytes.len(),
                 direction,
                 &mut out as CPtr<Shape>,
             )
             if success == 0 {
-                return 0.0
+                return
             }
             if emit {
-                let mut x = origin
+                let mut x = result.width
                 let mut i: usize = 0
                 while i < out.count {
                     let info = *(out.info + i)
                     let pos = *(out.positions + i)
                     let advance = pos.dx as f64 / 64.0
-                    glyphs.push(Glyph {
-                        id: info.id,
+                    result.glyphs.push(Glyph {
+                        id: (slot << 24) | info.id,
                         cluster: offset + info.cluster as usize,
                         x: x + pos.x as f64 / 64.0,
                         y: 0.0 - pos.y as f64 / 64.0,
@@ -132,7 +213,7 @@ Face {
                     i += 1
                 }
             }
-            out.width as f64 / 64.0
+            result.width += out.width as f64 / 64.0
         }
     }
 
@@ -162,5 +243,12 @@ priv unsafe fn open_face(bytes: CPtr<u8>, len: usize, size: f64): Result<Face, F
     let mut up: i32 = 0
     let mut down: i32 = 0
     carrot_fonts_metrics(handle, &mut up as CPtr<i32>, &mut down as CPtr<i32>)
-    Result.Ok(Face { handle: handle, ascent: up as f64 / 64.0, descent: down as f64 / 64.0 })
+    Result.Ok(
+        Face {
+            handle: handle,
+            basic_latin: carrot_fonts_basic_latin(handle) != 0,
+            ascent: up as f64 / 64.0,
+            descent: down as f64 / 64.0,
+        },
+    )
 }

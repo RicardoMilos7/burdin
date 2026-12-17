@@ -56,6 +56,37 @@ priv fn check_native(latin: &Font) {
     assert(mask.width > 0 && mask.height > 0 && mask.coverage.len() == mask.width * mask.height)
 }
 
+priv fn check_family() {
+    let mut font = Font.from_bytes(embed("data/latin.ttf"), 24.0).unwrap()
+    assert(!font.has_glyph('س'))
+    assert(font.add_fallback("not a font".as_bytes()).is_err())
+    font.add_fallback(embed("data/arabic.ttf")).unwrap()
+    assert(font.has_glyph('س'))
+    let before = font.shape("سلام")
+    let mask_before = font.rasterize(before.glyphs[0].id)
+    assert(mask_before.width > 0)
+    font.add_fallback(embed("data/devanagari.ttf")).unwrap()
+    assert(font.has_glyph('क'))
+    let text = "AV سلام क्षि"
+    let line = font.shape(text)
+    assert(line.glyphs.len() == 9)
+    assert(line.width == font.measure(text))
+    assert(line.glyphs[3].cluster == 9 && line.glyphs[4].cluster == 5 && line.glyphs[5].cluster == 3)
+    assert(line.glyphs[7].cluster == 12 && line.glyphs[8].cluster == 12)
+    assert(line.glyphs[3].id == before.glyphs[0].id)
+    assert(font.rasterize(line.glyphs[3].id).coverage == mask_before.coverage)
+    assert(font.rasterize(line.glyphs[7].id).width > 0)
+    assert(line.ascent >= before.ascent && line.descent >= before.descent)
+    let adjacent = font.shape("fiक्षि")
+    assert(adjacent.glyphs.len() == 3)
+    assert(adjacent.glyphs[0].cluster == 0 && adjacent.glyphs[1].cluster == 2)
+    for _ in 0..13 {
+        font.add_fallback(embed("data/latin.ttf")).unwrap()
+    }
+    assert(font.add_fallback(embed("data/latin.ttf")).is_err())
+    assert(font.shape(text).width == line.width)
+}
+
 fn main() {
     let mono = Font.fallback(24.0)
     assert(mono.measure("👩‍💻") == 30.0)
@@ -64,7 +95,10 @@ fn main() {
     assert(Font.from_bytes(embed("data/latin.ttf"), 0.0).is_err())
     assert(Font.from_bytes("this is not a valid sfnt".as_bytes(), 24.0).is_err())
     match Font.from_bytes(embed("data/latin.ttf"), 24.0) {
-        Result.Ok(latin) => check_native(&latin),
+        Result.Ok(latin) => {
+            check_native(&latin)
+            check_family()
+        }
         Result.Err(FontError.BackendUnavailable) => {
             if let Option.Some(value) = env.get("CARROT_FONTS_REQUIRE_NATIVE") {
                 assert(value.as_str() != "1", "HarfBuzz and FreeType are required for native fixture coverage")

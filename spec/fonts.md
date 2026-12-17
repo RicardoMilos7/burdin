@@ -55,3 +55,24 @@ TrueType and CFF coverage. It also checks a deterministic embedded face on every
 `collections.LruCache`. At least one entry is retained. A hit returns a reference, avoiding both rasterization and
 a coverage copy. Misses evict least-recently-used entries as required. Empty masks count as entries but contribute
 zero coverage bytes. `clear()` releases all masks, retaining the face and its reusable native buffers.
+
+## FONT6. Mixed-direction and mixed-script lines
+
+`shape` uses automatic paragraph direction; `shape_in` accepts an explicit `unicode.Direction`. Nontrivial input
+is resolved by `unicode.bidi_line`. Runs are visited in visual order. Within each native run, grapheme starts
+select a face by nominal coverage of the initial scalar and a script using HarfBuzz's Unicode script property.
+Common and inherited script characters join an adjacent script when possible. A change of face or strong script
+starts a shaping item. RTL items are visited in reverse order, but each item is always supplied to HarfBuzz as a
+logical UTF-8 slice. Cluster offsets are rebased to the original input. The deterministic face reverses clusters,
+not bytes or individual scalars, and applies the mirrored counterpart for RTL text. ASCII labels covered by the
+primary face with default or LTR direction skip paragraph analysis and script itemization.
+
+`Font.add_fallback` appends an explicit native face from bytes at the same pixel size. System faces additionally
+look up missing initial scalars through platform discovery. Slots never change during the family's lifetime.
+A glyph id encodes its slot privately, so cached masks stay valid. At most 15 additional faces, 256 MiB of
+font data across the family and 32 lazy OS searches are allowed per root face. The system search is best effort;
+an unavailable script uses .notdef. There is no claim of support for bitmap-only color emoji fonts, language
+tailoring or a complete fallback search for every combining mark. A supplied face should cover the full cluster.
+
+The run's ascent and descent are the maximum metrics of the primary and selected fallback faces. The font's
+`line_height` remains the primary face's line height, so discovering a fallback does not change unrelated lines.

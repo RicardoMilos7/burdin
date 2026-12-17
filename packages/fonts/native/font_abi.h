@@ -85,6 +85,8 @@ typedef struct {
     void (*hb_font_set_scale)(void *, int, int);
     int (*hb_font_get_h_extents)(void *, cf_extents *);
     int (*hb_font_get_nominal_glyph)(void *, uint32_t, uint32_t *);
+    void *(*hb_unicode_funcs_get_default)(void);
+    uint32_t (*hb_unicode_script)(void *, uint32_t);
     void *(*hb_buffer_create)(void);
     void (*hb_buffer_destroy)(void *);
     void (*hb_buffer_clear_contents)(void *);

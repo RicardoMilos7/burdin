@@ -35,3 +35,15 @@ The test fonts are not bundled in applications. Reproduce the TrueType subsets a
 
 For a warm-cache CPU microbenchmark run `carrot run --release packages/fonts/benchmarks/cache.ct`. It compares
 the same positioned line with and without a per-font `GlyphCache`; it does not measure text layout or GPU uploads.
+
+### Reproducible captures
+
+For cross-machine screenshot comparisons, fix the output size and scale, choose `Font.fallback(24.0)` and
+printable ASCII or Latin-1 labels. At this size the 15×29 masks need no resampling; the baseline is 23 pixels
+below the top. Settle the background and disable blinking carets before capturing. This path does not require
+external font libraries. Use the same embedded native font file and library versions to compare richer scripts,
+not the machine-dependent `Font.system`. The latter performs bounded, lazy per-script fallback discovery.
+
+For mixed-script labels use `font.add_fallback(bytes)` to provide a matching Arabic or Devanagari face. Glyph
+ids remain local to the root font and select the proper native slot during rasterization. The family is limited
+to 16 total faces and 256 MiB. The optional bounded `GlyphCache` uses the official `collections` package.

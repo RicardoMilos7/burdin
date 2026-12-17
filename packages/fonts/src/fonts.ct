@@ -20,6 +20,8 @@ error enum FontError : Clone, Eq, Debug {
     Read "unable to read font file",
     /// Data is malformed, exceeds the per-face limit, or uses an unsupported font format.
     InvalidFont "invalid or unsupported font data",
+    /// More than 15 additional faces or 256 MiB in one font family.
+    FallbackLimit "font fallback family is full",
     /// Both HarfBuzz and FreeType are required to open explicit files.
     BackendUnavailable "font backend unavailable: install HarfBuzz and FreeType",
 }
@@ -171,6 +173,18 @@ Font {
         Result.Ok(Font { size: size, face: face })
     }
 
+    /// Append another OpenType face to try when the primary face lacks a character. The bytes are copied.
+    /// Fallback glyphs keep stable ids in this font, so a cache can retain them alongside primary glyphs.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let mut font = Font.fallback(16.0)
+    /// assert(font.add_fallback("not a font".as_bytes()).is_err())
+    /// ```
+    fn add_fallback(&mut self, bytes: [u8]): Result<(), FontError> {
+        self.face.add_fallback(bytes)
+    }
+
     /// Whether this font is a native OpenType face rather than the embedded fallback.
     ///
     /// ```
@@ -181,7 +195,7 @@ Font {
         self.face.available()
     }
 
-    /// Whether the face includes a nominal glyph for this scalar. Contextual substitutions may differ.
+    /// Whether the family includes a nominal glyph for this scalar. System faces may discover a fallback.
     ///
     /// ```
     /// use fonts.Font
@@ -195,7 +209,7 @@ Font {
         (cp >= 32 && cp <= 126) || (cp >= 160 && cp <= 255) || cp == 0xFFFD
     }
 
-    /// The height of the line box, including ascent and descent.
+    /// The primary line height. A mixed run may have larger ascent or descent for fallback faces.
     ///
     /// ```
     /// use fonts.Font
@@ -212,11 +226,10 @@ Font {
     /// assert_eq(Font.fallback(16.0).measure("e\u{301}"), 10.0)
     /// ```
     fn measure(&self, text: str): f64 {
-        if self.is_native() {
-            let mut empty = List<Glyph>.new()
-            return self.face.append(text, unicode.is_rtl(text), 0.0, 0, &mut empty, false)
+        if !self.is_native() {
+            return unicode.display_width(text) as f64 * self.size * 0.625
         }
-        unicode.display_width(text) as f64 * self.size * 0.625
+        self.layout(text, unicode.Direction.Auto, false).width
     }
 
     /// Shape a single line of UTF-8, preserving original cluster offsets for selection and hit testing.
@@ -227,27 +240,77 @@ Font {
     /// assert_eq(run.glyphs[1].cluster, 3)
     /// ```
     fn shape(&self, text: str): GlyphRun {
-        if self.is_native() {
-            let mut out = List<Glyph>.new()
-            let width = self.face.append(text, unicode.is_rtl(text), 0.0, 0, &mut out, true)
-            return GlyphRun { glyphs: out, width: width, ascent: self.face.ascent, descent: self.face.descent }
+        self.layout(text, unicode.Direction.Auto, true)
+    }
+
+    /// Shape a line with an explicit paragraph direction, for example a neutral label in an RTL interface.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// use unicode.Direction
+    /// let line = Font.fallback(16.0).shape_in("!?", Direction.RightToLeft)
+    /// assert_eq(line.glyphs[0].cluster, 1)
+    /// ```
+    fn shape_in(&self, text: str, direction: unicode.Direction): GlyphRun {
+        self.layout(text, direction, true)
+    }
+
+    priv fn layout(&self, text: str, direction: unicode.Direction, emit: bool): GlyphRun {
+        let mut result = GlyphRun {
+            glyphs: List<Glyph>.new(),
+            width: 0.0,
+            ascent: self.face.ascent,
+            descent: self.face.descent,
         }
+        if text.is_empty() {
+            return result
+        }
+        let native = self.is_native()
+        // The overwhelmingly common UI label needs neither paragraph analysis nor itemization.
+        if direction != unicode.Direction.RightToLeft && self.face.basic_latin && text.is_ascii() {
+            if native {
+                self.face.append(text, false, 0, 0, &mut result, emit)
+            } else {
+                self.append_mono(text, false, 0, &mut result)
+            }
+            return result
+        }
+        let line = unicode.bidi_line(text, direction)
+        if !native && line.runs.is_empty() {
+            self.append_mono(text, false, 0, &mut result)
+        }
+        for span in line.runs {
+            if native {
+                self.face.append_run(text, span, &mut result, emit)
+            } else {
+                self.append_mono(text[span.start..span.end], span.is_rtl(), span.start, &mut result)
+            }
+        }
+        result
+    }
+
+    priv fn append_mono(&self, text: str, rtl: bool, origin: usize, result: &mut GlyphRun) {
         let stops = unicode.grapheme_boundaries(text)
-        let mut glyphs = List<Glyph>.with_capacity(stops.len() - 1)
-        let mut x = 0.0
-        let rtl = unicode.is_rtl(text)
         let mut i: usize = 0
         while i + 1 < stops.len() {
             let at = if rtl { stops.len() - 2 - i } else { i }
             let cluster = stops[at]
             let chars = text[cluster..stops[at + 1]]
-            let advance = self.measure(chars)
-            let id: u32 = if advance == 0.0 { 32 } else { mono_glyph(chars) }
-            glyphs.push(Glyph { id: id, cluster: cluster, x: x, y: 0.0, advance: advance })
-            x += advance
+            let advance = unicode.display_width(chars) as f64 * self.size * 0.625
+            let mut id: u32 = if advance == 0.0 { 32 } else { mono_glyph(chars) }
+            if rtl {
+                id = unicode.mirrored(id.to_char().unwrap()) as u32
+            }
+            result.glyphs.push(Glyph {
+                id: id,
+                cluster: origin + cluster,
+                x: result.width,
+                y: 0.0,
+                advance: advance,
+            })
+            result.width += advance
             i += 1
         }
-        GlyphRun { glyphs: glyphs, width: x, ascent: self.size * 23.0 / 24.0, descent: self.size / 4.0 }
     }
 
     /// Rasterize a glyph from this face without changing the shaped advance. Whitespace has an empty bitmap.

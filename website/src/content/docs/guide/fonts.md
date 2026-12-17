@@ -76,3 +76,27 @@ fn main() {
 
 Consume or upload each borrowed mask before the next mutable cache access. Call `cache.clear()` to release
 its masks, or replace the cache when the font or scale changes.
+
+## Mixed-script labels
+
+`font.shape` resolves direction from the text. If your application knows the surrounding paragraph direction,
+use `shape_in`; numbers and punctuation can otherwise appear on the wrong side of an RTL label.
+
+```carrot
+use fonts.Font
+use unicode.Direction
+
+fn main() {
+    let font = Font.system(18.0)
+    let line = font.shape_in("Total: سلام 42", Direction.LeftToRight)
+    for glyph in line.glyphs {
+        println("source byte {glyph.cluster}, x={glyph.x}")
+    }
+}
+```
+
+Source offsets may decrease across an RTL passage. Keep the original text for editing; never reverse the
+string yourself. A system face can discover missing scripts on demand. For repeatable results load your own
+primary font and call `font.add_fallback(bytes)` on the mutable font before handing it to a cache. Select a face
+covering the whole grapheme, not only its first character. If a fallback face is taller, use the shaped run's
+ascent and descent to size that line.
