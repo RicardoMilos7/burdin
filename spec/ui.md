@@ -104,6 +104,12 @@ never leaves the active modal, and painting, keyboard traversal and accessible
 actions are independent of this flag. The default is false. `NoticeQueue.view`
 opts in for its host, not for the cards. See `core_tests.ct` and `notices_tests.ct`.
 
+When a wheel event moves a built-in viewport, an existing hover follows
+the control now under the wheel coordinates. Leave precedes Enter, and the
+new tooltip delay starts at that transition. A wheel at the scroll limit,
+a model-consumed wheel, keyboard reveal and assistive scrolling do not
+synthesize pointer transitions. See `wheel_hover_tests.ct`.
+
 `on_event` can consume a signal with `Option.Some(message)`; `Option.None` allows
 normal bubbling and defaults.
 `stop_bubbling` limits the ancestor walk. Tab cycles through enabled focusable

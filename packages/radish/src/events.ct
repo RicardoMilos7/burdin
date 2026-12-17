@@ -488,7 +488,7 @@ Tree<M> {
 
     priv fn handle_wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64, event: &Input): Option<M> {
         let target = self.pointer_index(x, y) orelse return Option.None
-        let mut menu_moved = false
+        let mut scrolled = false
         if self.enabled_at(target) {
             let message = self.route(target, event)
             if message.is_some() {
@@ -507,7 +507,7 @@ Tree<M> {
             let mut current = target
             loop {
                 if self.scroll_by(current, dx, dy) {
-                    menu_moved = self.nodes[current].modal_menu()
+                    scrolled = true
                     break
                 }
                 // Try the modal itself, then stop at the same boundary as route().
@@ -522,7 +522,7 @@ Tree<M> {
             // pointer over an otherwise scrollable drop-down.
             let menu = self.modal_index
             if self.nodes[menu].modal_menu() && self.nodes[menu].clip.contains(x, y) {
-                menu_moved = self.scroll_by(menu, dx, dy)
+                scrolled = self.scroll_by(menu, dx, dy)
             } else if target > menu && !self.nodes[target].element.stop {
                 // A disabled option never receives the gesture. Start at its
                 // enabled, in-scope list, never at a covered list.
@@ -534,9 +534,10 @@ Tree<M> {
                 }
             }
         }
-        // Re-evaluate an existing hover at the wheel's pointer coordinates.
-        // A focus reveal or accessibility scroll is not a pointer event.
-        if menu_moved && self.hover_id != 0 {
+        // Query the newly arranged controls only for an actual wheel scroll.
+        // A consumed wheel, focus reveal or accessibility scroll does not
+        // move the pointer. Never invent hover when no pointer was tracked.
+        if scrolled && self.hover_id != 0 {
             let under_pointer = self.hit_test(x, y)
             self.hover(under_pointer)
         }

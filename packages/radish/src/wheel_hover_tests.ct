@@ -1,0 +1,142 @@
+priv use events.Input
+priv use notices.{Notice, NoticeEvent, NoticeQueue}
+priv use platform_access.{AccessAction, access_action}
+priv use render_style.Theme
+priv use retained.Tree
+priv use tree.{Element, button, column, row, scroll, stack}
+priv use widgets.dialog
+
+priv fn two_rows(): Element<i32> {
+    let first = button("First")
+        .on_press(1)
+        .height(32.0)
+        .key("first")
+        .tooltip("First hint")
+        .on_event(
+            |event| match event {
+                Input.Leave => Option.Some(3),
+                _ => Option.None,
+            },
+        )
+    let second = button("Second")
+        .on_press(2)
+        .height(32.0)
+        .key("second")
+        .tooltip("Second hint")
+        .on_event(
+            |event| match event {
+                Input.Enter => Option.Some(4),
+                _ => Option.None,
+            },
+        )
+    scroll(column([first, second]))
+}
+
+test "wheel hover follows an ordinary scroll, queues Leave before Enter and restarts the tooltip" {
+    let mut tree = Tree<i32>.new(126.0, 32.0)
+    tree.tooltip_delay = 10
+    tree.rebuild(two_rows())
+    let first = tree.find_key("first").unwrap()
+    let second = tree.find_key("second").unwrap()
+    let id = tree.nodes[first].id
+    assert(tree.focus(id))?
+    let _ = tree.dispatch(Input.Move(12.0, 12.0))
+    tree.now_ms = 11
+    assert_eq(tree.tooltip_target(), Option.Some(first))?
+    let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 32.0))
+    assert_eq(tree.hover_id, tree.nodes[second].id)?
+    assert(!tree.nodes[first].hovered)?
+    assert(tree.nodes[second].hovered)?
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.queued.len(), 2)?
+    assert_eq(tree.queued[0], 3)?
+    assert_eq(tree.queued[1], 4)?
+    assert(tree.tooltip_target().is_none())?
+    tree.now_ms = 22
+    // A no-op event over empty space must not manufacture a pointer transition.
+    let _ = tree.dispatch(Input.Scroll(115.0, 12.0, 0.0, 32.0))
+    assert_eq(tree.tooltip_target(), Option.Some(second))?
+    assert_eq(tree.queued.len(), 2)?
+}
+
+test "wheel hover uses the actual horizontal wheel point inside a modal and respects disabled occlusion" {
+    for disabled in [false, true] {
+        let left = button("First").on_press(1).key("left").width(80.0)
+        let right = button("Next").on_press(2).key("right").width(80.0).disabled(disabled)
+        let strip = scroll(row([left, right])).key("strip").width(80.0).height(32.0)
+        let covered = button("Behind").on_press(3).width(160.0).height(128.0)
+        let mut tree = Tree<i32>.new(160.0, 128.0)
+        tree.rebuild(stack([covered, dialog("Review", strip, 0)]))
+        let pane = tree.find_key("strip").unwrap()
+        let left_idx = tree.find_key("left").unwrap()
+        let right_idx = tree.find_key("right").unwrap()
+        let view = tree.nodes[pane].clip
+        let _ = tree.dispatch(Input.Move(view.x + 6.0, view.y + 8.0))
+        let _ = tree.dispatch(Input.Scroll(view.x + 55.0, view.y + 8.0, 40.0, 0.0))
+        assert_eq(tree.nodes[pane].scroll_x, 40.0)?
+        assert_eq(tree.hit_test(view.x + 6.0, view.y + 8.0), Option.Some(left_idx))?
+        let expected: usize = if disabled { 0 as usize } else { tree.nodes[right_idx].id }
+        let hit: Option<usize> = if disabled { Option.None } else { Option.Some(right_idx) }
+        assert_eq(tree.hit_test(view.x + 55.0, view.y + 8.0), hit)?
+        assert_eq(tree.hover_id, expected)?
+        assert_eq(tree.focus_id, tree.nodes[left_idx].id)?
+        assert(!tree.nodes[1].hovered)?
+    }
+}
+
+test "wheel hover is not invented by keyboard, assistive or untracked scrolling and leaves consumed gestures alone" {
+    let mut tree = Tree<i32>.new(126.0, 32.0)
+    tree.rebuild(two_rows())
+    let root = tree.nodes[0].id
+    assert(tree.next_focus(false))?
+    assert(tree.next_focus(false))?
+    assert_eq(tree.nodes[0].scroll_y, 32.0)?
+    let _ = access_action(&mut tree, root, AccessAction.ScrollUp)
+    assert(tree.nodes[0].scroll_y < 32.0)?
+    let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 32.0))
+    assert_eq(tree.nodes[0].scroll_y, 32.0)?
+    assert_eq(tree.hover_id, 0)?
+    assert(tree.queued.is_empty())?
+    tree.rebuild(two_rows().on_event(|event| match event {
+            Input.Scroll(_, _, _, _) => Option.Some(9),
+            _ => Option.None,
+        }))
+    let _ = tree.dispatch(Input.Move(12.0, 12.0))
+    let id = tree.hover_id
+    assert_eq(tree.dispatch(Input.Scroll(115.0, 12.0, 0.0, -32.0)), Option.Some(9))?
+    assert_eq(tree.nodes[0].scroll_y, 32.0)?
+    assert_eq(tree.hover_id, id)?
+}
+
+test "wheel hover never transfers a captured press or clicks the newly visible row" {
+    let mut tree = Tree<i32>.new(126.0, 32.0)
+    tree.rebuild(two_rows())
+    let _ = tree.dispatch(Input.Down(12.0, 12.0))
+    let pressed = tree.capture_id
+    assert(pressed != 0)?
+    let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 0.0, 32.0))
+    assert_eq(tree.capture_id, pressed)?
+    assert(tree.hover_id != pressed)?
+    assert(tree.dispatch(Input.Up(12.0, 12.0)).is_none())?
+    assert_eq(tree.capture_id, 0)?
+}
+
+test "wheel hover transfers notice timer protection under a stationary pointer" {
+    let mut queue = NoticeQueue<i32>.new()
+    let first = queue.enqueue(0, Notice<i32>.new("First item").with_action("Undo", 1).expire_after(120))
+    let last = queue.enqueue(0, Notice<i32>.new("Last item").with_action("Undo", 2).expire_after(90))
+    let mut tree = Tree<NoticeEvent>.new(126.0, 122.0)
+    let cards = queue.view<NoticeEvent>(Theme.light(), |event| event).key("notices")
+    tree.rebuild(scroll(cards).pointer_children_only())
+    tree.now_ms = 20
+    let _ = tree.dispatch(Input.Move(23.0, 20.0))
+    queue.protect_view(&tree, "notices")
+    assert_eq(queue.next_deadline(), Option.Some(90))?
+    tree.now_ms = 40
+    let _ = tree.dispatch(Input.Scroll(23.0, 20.0, 0.0, 500.0))
+    queue.protect_view(&tree, "notices")
+    assert_eq(queue.next_deadline(), Option.Some(140))?
+    assert_eq(queue.expire(140), 1)?
+    assert(queue.activate(first).is_none())?
+    assert_eq(queue.activate(last), Option.Some(2))?
+}

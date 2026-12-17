@@ -306,8 +306,9 @@ fn notice_panel(queue: &NoticeQueue<i32>, theme: Theme): Element<NoticeEvent> {
 
 Notices without a lifetime remain visible until dismissed, replaced or
 evicted on overflow. When using
-`.expire_after(ms)`, call `protect_view(&tree, "notices")` on pointer/focus
-changes to pause a notice the user is reading or using. Schedule the next
+`.expire_after(ms)`, call `protect_view(&tree, "notices")` after focus or
+pointer changes, including wheel scrolling. This pauses the notice under
+the pointer even if the user scrolls without moving the mouse. Schedule the next
 `expire(now_ms)` for `next_deadline()`; no polling is necessary when that
 returns `None`.
 
