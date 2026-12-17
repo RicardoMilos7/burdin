@@ -118,7 +118,9 @@ coordinates; the paint callback uses **local** coordinates.
 
 Keep one renderer per window and retain the same target. On a repeated
 frame, inspect `renderer.stats.drawn` and `renderer.stats.batches`; both
-should be zero when every command and image is unchanged. Check
+should be zero when every command and image is unchanged. GPU draws that
+switch textures still share one render submission (`renderer.stats.submissions`).
+Check
 `renderer.stats.uploaded_bytes` for unexpected image transfers and
 `renderer.stats.damaged_area(scale)` for the logical area repainted.
 A small moving object can still cause a large redraw if it travels far:

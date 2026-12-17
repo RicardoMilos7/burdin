@@ -1,6 +1,6 @@
 priv use std.mem
-//! Upload only changed image slots. Never reorder translucent commands: flush only at texture
-//! boundaries; solid fills are compatible with whichever texture is already bound.
+//! Upload only changed image slots. Preserve painter order across texture switches in one
+//! render pass and one submission; solid fills can join a neighboring textured run.
 
 priv use std.time.Instant
 
@@ -176,20 +176,6 @@ GpuPainter {
         Result.Ok(())
     }
 
-    priv fn submit(&mut self, device: &mut Device, target: &Texture, slot: usize, clear: bool, background: u32): Result<
-        (),
-        GpuError,
-    > {
-        if clear {
-            device.draw_batch(target, &self.batch, &self.textures[slot], background)?
-        } else {
-            device.append_batch(target, &self.batch, &self.textures[slot])?
-        }
-        self.stats.batches += 1
-        self.batch.clear()
-        Result.Ok(())
-    }
-
     /// Composite into an RGBA8 render target of the same dimensions. Retain the target across
     /// frames for clipped redraw; an unchanged frame issues no draw calls. A failed submission
     /// invalidates retained content so the next attempt cannot accidentally reuse a partial frame.
@@ -228,6 +214,7 @@ GpuPainter {
             drawn: 0,
             damage: dirty,
             batches: 0,
+            submissions: 0,
             uploaded_bytes: 0,
             elapsed: start.elapsed(),
         }
@@ -247,7 +234,7 @@ GpuPainter {
             dirty = full
         }
         self.stats.damage = dirty
-        let mut clear = dirty == full
+        let clear = dirty == full
         if !clear {
             self.batch.rect(
                 dirty.left as f32,
@@ -258,25 +245,23 @@ GpuPainter {
                 frame.background,
             )
         }
-        let mut bound: usize = 0
         let mut i: usize = 0
         while i < frame.len() {
             let q = frame.commands[i]
             let clip = dirty.intersect(q.extent())
             if !clip.empty() {
                 if let Option.Some(slot) = q.image {
-                    if bound != 0 && bound != slot + 1 {
-                        self.submit(device, target, bound, clear, frame.background)?
-                        clear = false
-                    }
-                    bound = slot + 1
+                    self.batch.bind(slot + 1)
                 }
                 emit(&mut self.batch, q, &frame, clip)
                 self.stats.drawn += 1
             }
             i += 1
         }
-        self.submit(device, target, bound, clear, frame.background)?
+        device.draw_batches(target, &self.batch, self.textures.as_slice(), frame.background, clear)?
+        self.stats.batches = self.batch.draw_count()
+        self.stats.submissions = 1
+        self.batch.clear()
         let previous = mem.replace(&mut self.previous, frame.into_retained())
         self.device_id = device.id()
         self.target_id = target.id()

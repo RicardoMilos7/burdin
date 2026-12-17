@@ -78,8 +78,10 @@ the exact pair of image handles; dropped intermediate frames and manual
 replacement fall back to a full upload. The stored display list releases these
 predecessor handles after paint.
 
-A submission batches adjacent compatible sprites and solid rectangles;
-an image change flushes the batch without changing compositing order. Device
+A single submission uploads ordered instances, changes texture bindings
+between compatible draw runs and encodes them into the same render pass.
+Solid fills may join an adjacent run. Inserting or removing earlier images
+retains identical trailing GPU handles even when their slot numbers change. Device
 identity changes discard texture handles. A different target forces a full
 repaint. An invalid target or backend error must not leave a partially drawn
 frame marked as reusable. A caller that writes externally to the target must
@@ -94,8 +96,8 @@ on subsequent requested frames after 1, 2, 4, … seconds up to 60 seconds;
 GPU-only mode reports errors. Software-only mode never opens an adapter.
 
 **RD8. Measurements.** `RendererStats` exposes elapsed time, recorded and drawn
-commands, damage in physical pixels, submission count and bytes of application
-texture uploads. `damaged_area(scale)` converts to square logical units.
+commands, damage in physical pixels, nonempty GPU draws (`batches`),
+render submissions (`submissions`) and bytes of application texture uploads. `damaged_area(scale)` converts to square logical units.
 Renderer timing is host time for recording and rendering or submission, not a
 GPU timestamp. The runner's inspector samples the wider frame including model
 work and presentation. Software counters do not imply a GPU driver is present.
@@ -123,13 +125,31 @@ From the repository root:
 carrot test packages/radish --lib render_
 carrot bench packages/radish render_text_48
 carrot bench packages/radish software_300_tiles
+LP_NUM_THREADS=2 carrot run packages/radish/benchmarks/atlas_switches.ct --release
 CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'
 CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 carrot test packages/radish --lib render_run
 ```
 
-The last two commands require a configured GPU provider and, for desktop tests,
+The last three commands require a configured GPU provider and, for desktop tests,
 SDL3. Offscreen tests compare controls, paths, glyphs, alpha and shadows against
 software with tolerance 2 over an opaque target. A software GPU adapter checks
 command and readback behavior, not hardware performance. Native swapchain,
 physical DPI changes, operating-system themes and input integration require
 separate platform runs.
+
+
+### Measuring texture switches
+
+`atlas_switches.ct` warms two alternating frames and checks a readback against
+the software renderer. It then measures nine four-frame samples of 64
+alternating texture runs per 320 × 192 frame. Each sample waits for the GPU
+queue to complete once. Timing includes display-list cloning and submission,
+but neither per-frame readback nor window presentation.
+
+On a shared Linux host with Vulkan via Mesa llvmpipe (LLVM 19.1.7), two
+software raster threads, five alternating before/after runs produced medians
+of 37.912 ms and 6.245 ms **per four-frame sample**. The first submitted each
+draw run separately; the second submitted them in one render pass per frame.
+This is a diagnostic of submission overhead on a software adapter, **not** a
+hardware GPU or whole-application speedup. Run it on the target device when
+choosing how to organize assets.

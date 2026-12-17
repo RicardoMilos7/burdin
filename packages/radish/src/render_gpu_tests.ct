@@ -99,10 +99,12 @@ priv fn verify_gpu(device: &mut Device) {
     software.paint(list.clone())
     context.paint(list.clone(), device, &target).unwrap()
     assert_eq(context.stats.batches, 3)
+    assert_eq(context.stats.submissions, 1)
     assert(context.stats.uploaded_bytes > 36)
     compare_frame(&*device, &target, software.image().unwrap())
     context.paint(list.clone(), device, &target).unwrap()
     assert_eq(context.stats.batches, 0)
+    assert_eq(context.stats.submissions, 0)
     assert_eq(context.stats.uploaded_bytes, 0)
     let mut moved = list.clone()
     moved.commands[2].x = 15.0

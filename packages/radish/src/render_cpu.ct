@@ -21,7 +21,10 @@ struct RendererStats : Copy, Clone {
     damage: Scissor,
     commands: usize,
     drawn: usize,
+    /// Nonempty ordered draw calls, each with a compatible texture binding.
     batches: usize,
+    /// Render submissions, excluding uploads, readback and native presentation.
+    submissions: usize,
     /// New or changed image bytes sent to the device (excluding the one-pixel placeholder).
     uploaded_bytes: usize,
 }
@@ -276,6 +279,7 @@ Software {
                 commands: 0,
                 drawn: 0,
                 batches: 0,
+                submissions: 0,
                 uploaded_bytes: 0,
             },
         }
@@ -337,6 +341,7 @@ Software {
             commands: frame.len(),
             drawn: drawn,
             batches: 0,
+            submissions: 0,
             uploaded_bytes: 0,
         }
         mem.replace(&mut self.last, frame.into_retained())
