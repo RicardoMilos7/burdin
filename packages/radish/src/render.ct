@@ -14,7 +14,7 @@ priv use render_list.DisplayList
 priv use render_style.Theme
 priv use render_text.TextAtlas
 priv use retained.{Node, Tree}
-priv use tree.Kind
+priv use tree.{Kind, Rect}
 
 priv struct Layer {
     source: DisplayList,
@@ -105,7 +105,19 @@ Renderer {
         let el = &node.element
         let r = node.bounds
         if el.kind == Kind.Image || el.kind == Kind.Canvas || el.kind == Kind.Custom {
-            if let Option.Some(drawing) = el.drawing.clone() {
+            if let Option.Some(draw) = el.paint_handler {
+                // A separate local list prevents user save/restore or reset calls from escaping
+                // the element's clip. Record paths at device scale; replay quads without readback.
+                let dpi = frame.device_scale()
+                let w = (r.width * dpi).ceil().clamp(0.0, 16384.0) as i32
+                let h = (r.height * dpi).ceil().clamp(0.0, 16384.0) as i32
+                let mut local = DisplayList.new(w, h, 0)
+                if local.valid_size() {
+                    local.scale(dpi)
+                    draw(&mut local, Rect.new(0.0, 0.0, r.width, r.height), node.hovered, node.pressed, node.focused)
+                    frame.replay(&local, r.x, r.y, 1.0 / dpi)
+                }
+            } else if let Option.Some(drawing) = el.drawing.clone() {
                 frame.replay(drawing.get(), r.x, r.y)
             } else {
                 let key = if !el.key_name.is_empty() && self.images.contains_key(&el.key_name) {

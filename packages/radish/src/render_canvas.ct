@@ -1,0 +1,113 @@
+//! User-defined drawing and widget extension points. The Elm model owns durable widget state;
+//! retained controls own input state, and a widget reports changes through typed messages.
+
+priv use events.Input
+priv use render_list.DisplayList
+priv use tree.{Element, Kind, Limits, Rect}
+
+/// Transient input state delivered to a custom paint method.
+struct WidgetState : Copy, Clone, Debug {
+    hovered: bool,
+    pressed: bool,
+    focused: bool,
+}
+
+/// The accessible name and behavior of a custom group. Set focusable for keyboard interaction
+/// and live for status updates. Never use a symbol or image filename as a readable name.
+///
+/// ```
+/// # use ui
+/// let info = ui.WidgetInfo.new("Revenue trend")
+/// assert(!info.focusable)
+/// ```
+struct WidgetInfo {
+    name: String,
+    description: String,
+    focusable: bool,
+    live: bool,
+}
+
+WidgetInfo {
+    /// A named, passive custom group.
+    fn new(name: str): WidgetInfo {
+        WidgetInfo { name: name.to_string(), description: String.new(), focusable: false, live: false }
+    }
+}
+
+/// A reusable element adapter with typed messages. Measure returns its preferred size in logical units.
+/// Layout receives the actual local allocation after parent layout. Paint is clipped to the returned
+/// box, even if a callback forgets to restore its transform. Events use the ordinary logical window
+/// coordinates and bubble on None. Handle Input.Activate for keyboard and pointer activation.
+interface Widget<M> {
+    fn measure(&self, limits: Limits): (f64, f64)
+    fn layout(&self, available: Rect): Rect
+    fn paint(&self, frame: &mut DisplayList, area: Rect, state: WidgetState)
+    fn event(&self, input: Input): Option<M>
+    fn accessibility(&self): WidgetInfo
+}
+
+/// Draw in local logical coordinates on every requested paint, including resizes.
+/// The closure may capture owned model values and use every DisplayList operation.
+///
+/// ```
+/// # use ui
+/// # use ui.{DisplayList, Rect}
+/// let chart = ui.canvas<i32>(100.0, 40.0, |frame: &mut DisplayList, area: Rect| {
+///     frame.rect(0.0, 0.0, area.width / 2.0, area.height, 2.0, 0x295bdfff)
+/// }).named("Half complete")
+/// assert_eq(chart.kind, ui.Kind.Canvas)
+/// ```
+fn canvas<M>(width: f64, height: f64, draw: Fn(&mut DisplayList, Rect)): Element<M> {
+    let mut el = Element<M>.new(Kind.Canvas).width(width.max(0.0)).height(height.max(0.0))
+    el.paint_handler = Option.Some(
+        |frame: &mut DisplayList, area: Rect, _hovered: bool, _pressed: bool, _focused: bool| { draw(frame, area) },
+    )
+    el
+}
+
+/// Replay immutable vector and sprite commands, retaining their texture storage across frames.
+/// The intrinsic size is the drawing's extent. Larger allocations do not stretch the commands.
+///
+/// ```
+/// # use ui
+/// let mut icon = ui.DisplayList.new(16, 16, 0)
+/// icon.rect(2.0, 2.0, 12.0, 12.0, 6.0, 0xff7700ff)
+/// let view = ui.picture<i32>(Shared.new(icon)).named("Orange indicator")
+/// assert_eq(view.preferred_width, 16.0)
+/// ```
+fn picture<M>(drawing: Shared<DisplayList>): Element<M> {
+    let width = drawing.get().width as f64
+    let height = drawing.get().height as f64
+    let mut el = Element<M>.new(Kind.Canvas).width(width).height(height)
+    el.drawing = Option.Some(drawing)
+    el
+}
+
+/// Adapt an owned widget. Measurement, paint and event closures share one instance without cloning
+/// its application data. Recreate it from the model in view, as for any other element.
+fn custom<W: Widget<M>, M>(widget: W, limits: Limits): Element<M> {
+    let (w, h) = widget.measure(limits)
+    let info = widget.accessibility()
+    let owner = Shared.new(widget)
+    let events = owner.clone()
+    let width = w.clamp(limits.min_width, limits.max_width)
+    let height = h.clamp(limits.min_height, limits.max_height)
+    let mut el = Element<M>
+        .new(Kind.Custom)
+        .width(width)
+        .height(height)
+        .constrain(limits)
+        .on_event(|input| events.get().event(input))
+    el.accessible_name = info.name
+    el.hint = info.description
+    el.focusable = info.focusable
+    el.live = info.live
+    el.paint_handler = Option.Some(
+        |frame: &mut DisplayList, available: Rect, hovered: bool, pressed: bool, focused: bool| {
+            let area = owner.get().layout(available).intersection(available)
+            frame.clip(area.x, area.y, area.width, area.height)
+            owner.get().paint(frame, area, WidgetState { hovered, pressed, focused })
+        },
+    )
+    el
+}

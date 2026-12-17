@@ -1,0 +1,87 @@
+priv use graphics.{Image, Rgba}
+
+priv use events.Input
+priv use platform_access.{Role, accessibility}
+priv use render.Renderer
+priv use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, picture}
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.{Limits, Rect, image, stack}
+
+priv struct Badge {
+    label: String,
+}
+
+Badge : Widget<i32> {
+    fn measure(&self, limits: Limits): (f64, f64) {
+        (limits.max_width, 10.0)
+    }
+    fn layout(&self, area: Rect): Rect {
+        Rect.new(area.x + 1.0, area.y + 1.0, area.width - 2.0, area.height - 2.0)
+    }
+    fn paint(&self, frame: &mut DisplayList, area: Rect, state: WidgetState) {
+        let color: u32 = if state.focused { 0x11aaffff } else { 0xff7700ff }
+        frame.rect(-100.0, -100.0, 500.0, 500.0, 0.0, color)
+        frame.save()
+        frame.translate(area.width, area.height)
+    }
+    fn event(&self, input: Input): Option<i32> {
+        if let Input.Activate = input {
+            return Option.Some(7)
+        }
+        Option.None
+    }
+    fn accessibility(&self): WidgetInfo {
+        let mut info = WidgetInfo.new(self.label.as_str())
+        info.focusable = true
+        info
+    }
+}
+
+test "custom measurement, local clipping, typed activation and accessibility share one widget" {
+    let mut scene = Tree<i32>.new(48.0, 24.0)
+    let badge = Badge { label: "Change color".to_string() }
+    let item = custom<Badge, i32>(badge, Limits.new(0.0, 0.0, 18.0, 20.0))
+    let dot = canvas<i32>(8.0, 8.0, |draw, area| { draw.rect(0.0, 0.0, area.width, area.height, 0.0, 0x4455aaff) })
+    scene.rebuild(stack([item.at(3.0, 4.0), dot.at(30.0, 4.0).named("Status")]))
+    assert_eq(scene.nodes[1].bounds.width, 18.0)?
+    assert_eq(scene.nodes[1].bounds.height, 10.0)?
+    let a11y = accessibility(&scene)
+    assert_eq(a11y.nodes[1].name.as_str(), "Change color")?
+    assert_eq(a11y.nodes[2].role, Role.Canvas)?
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0
+    renderer.paint(&scene, 96, 48, 2.0)
+    let result = renderer.image().unwrap()
+    assert_eq(result.get_pixel(6, 8).unwrap(), Rgba.transparent())?
+    assert_eq(result.get_pixel(8, 10).unwrap(), Rgba.rgb(255, 119, 0))?
+    assert_eq(result.get_pixel(61, 11).unwrap(), Rgba.rgb(68, 85, 170))?
+    let _ = scene.dispatch(Input.Down(8.0, 6.0))
+    assert_eq(scene.dispatch(Input.Up(8.0, 6.0)), Option.Some(7))?
+    renderer.paint(&scene, 96, 48, 2.0)
+    assert_eq(renderer.image().unwrap().get_pixel(8, 10).unwrap(), Rgba.rgb(17, 170, 255))?
+}
+
+test "picture replay preserves sprite identities and clipping" {
+    let mut scene = Tree<i32>.new(44.0, 20.0)
+    let icon = Shared.new(Image.filled(4, 2, Rgba.rgb(10, 20, 30)).unwrap())
+    let mut drawing = DisplayList.new(12, 12, 0)
+    drawing.image(icon.clone(), 1.0, 1.0, 4.0, 2.0)
+    drawing.image(icon, 7.0, 6.0, 4.0, 2.0)
+    let layer = picture<i32>(Shared.new(drawing)).named("Dots")
+    let logo = image<i32>("logo", 20.0, 20.0).named("Logo")
+    scene.rebuild(stack([layer.at(0.0, 0.0), logo.at(20.0, 0.0)]))
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0
+    renderer.register_image("logo", Image.filled(8, 4, Rgba.white()).unwrap())
+    let frame = renderer.record(&scene, 44, 20, 1.0)
+    assert_eq(frame.images.len(), 2)?
+    renderer.paint(&scene, 44, 20, 1.0)
+    let result = renderer.image().unwrap()
+    assert_eq(result.get_pixel(1, 1).unwrap(), Rgba.rgb(10, 20, 30))?
+    assert_eq(result.get_pixel(8, 7).unwrap(), Rgba.rgb(10, 20, 30))?
+    assert_eq(result.get_pixel(19, 4).unwrap(), Rgba.transparent())?
+    assert_eq(result.get_pixel(20, 5).unwrap(), Rgba.white())?
+    assert_eq(result.get_pixel(39, 14).unwrap(), Rgba.white())?
+    assert_eq(result.get_pixel(40, 15).unwrap(), Rgba.transparent())?
+}
