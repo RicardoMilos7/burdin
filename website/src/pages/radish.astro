@@ -7,12 +7,14 @@ const captures = [
     { file: 'tasks', title: 'Persisted tasks', alt: 'A Radish task list with one completed task, two unchecked tasks, and an Add task button.' },
     { file: 'form', title: 'Form validation', alt: 'A Radish profile form with the display name Alex, a Ready to save message, and a Save profile button.' },
     { file: 'browser', title: 'Async file browser', alt: 'A Radish file browser showing notes.txt and todo.txt, loaded on a background task.' },
+    { file: 'harvest-sync', title: 'Harvest Sync · HTTP and SQLite', alt: 'Harvest Sync rendered by Radish after recording three tasks through the local HTTP service and completing one.' },
     { file: 'chart', title: 'Chart canvas', alt: 'Four light red bars at different heights, rendered on a dark radish-colored canvas.' },
 ];
 const guides = [
     { href: 'radish/docs', tag: '01 / START', title: 'Build your first view', desc: 'A counter, a typed message, and the same model in a headless test.' },
     { href: 'radish/docs/migration', tag: '02 / MIGRATE', title: 'Bring what you know', desc: 'Map familiar patterns from Elm, iced, React, SwiftUI, and Qt.' },
-    { href: 'radish/docs/testing', tag: '03 / VERIFY', title: 'Test without a window', desc: 'Send input, inspect layout and accessibility, and compare pixels.' },
+    { href: 'radish/docs/full-stack', tag: '03 / CONNECT', title: 'Build the whole stack', desc: 'Send typed HTTP requests from a desktop view and keep your data in SQLite.' },
+    { href: 'radish/docs/testing', tag: '04 / VERIFY', title: 'Test without a window', desc: 'Send input, inspect layout and accessibility, and compare pixels.' },
 ];
 ---
 
@@ -63,7 +65,7 @@ const guides = [
 
         <section class="dui-screens" aria-labelledby="dui-screens-title">
             <p class="dui-eyebrow"><span aria-hidden="true"></span> EXAMPLE SCREENSHOTS</p>
-            <h2 id="dui-screens-title">From a form to a file browser.</h2>
+            <h2 id="dui-screens-title">From a form to a connected app.</h2>
             <div class="dui-screens-grid">
                 {captures.map((capture) => (
                     <figure>

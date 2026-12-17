@@ -47,16 +47,19 @@ priv fn connected(authority: str, capture: Option<str>): Result<()> {
     finish(&mut driver, authority)?
     require(driver.program.model.status.as_str() == "Up to date", "receive the initial reply")?
     require(driver.program.model.items.is_empty(), "start with an empty database")?
-    add(&mut driver, authority, "Pick carrots 🥕")?
+    add(&mut driver, authority, "Pick carrots for the marché")?
     require(driver.program.model.items.len() == 1, "receive the new row")?
-    require(driver.program.model.items[0].title.as_str() == "Pick carrots 🥕", "round-trip the Unicode task title")?
+    require(
+        driver.program.model.items[0].title.as_str() == "Pick carrots for the marché",
+        "round-trip the Unicode task title",
+    )?
     require(driver.program.model.draft.is_empty(), "clear the saved draft")?
     let id = driver.program.model.items[0].id
     let key = format("item-{id}")
     require(driver.click(key.as_str()), "toggle the saved task")?
     finish(&mut driver, authority)?
     require(driver.program.model.items[0].done, "receive the completed state")?
-    require(driver.find_role(Role.Checkbox, "Pick carrots 🥕").is_some(), "announce the saved task")?
+    require(driver.find_role(Role.Checkbox, "Pick carrots for the marché").is_some(), "announce the saved task")?
     add(&mut driver, authority, "Wash the radishes")?
     add(&mut driver, authority, "Pack three market crates")?
     require(driver.program.model.items.len() == 3, "receive all three rows")?

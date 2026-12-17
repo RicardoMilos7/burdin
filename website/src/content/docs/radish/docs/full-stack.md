@@ -50,7 +50,9 @@ The first command verifies the offline view behavior. The second drives the
 application's own input handlers, checks the HTTP response and the rendered
 view, rejects invalid requests, and verifies that the same rows survive a
 server restart. It needs loopback TCP, but not a display or an external server.
-Pass a final PNG path to save a real framebuffer from that test.
+Pass a final PNG path to save a real framebuffer from that test. The
+[Harvest Sync screenshot](../../#dui-screens-title) on the Radish site comes
+from this path, after the test has created and updated tasks over HTTP.
 
 This is a local integration example, not a ready-to-deploy service. For a remote
 app, keep the same message boundary but add authenticated HTTPS, server-side

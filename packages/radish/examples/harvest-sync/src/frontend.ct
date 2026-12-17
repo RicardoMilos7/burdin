@@ -58,6 +58,12 @@ Model : App<Msg> {
             )
         }
         let count = self.items.len()
+        let mut complete: usize = 0
+        for item in self.items {
+            if item.done {
+                complete += 1
+            }
+        }
         let field = text_input<Msg>(self.draft.as_str(), "New task")
             .on_input(Msg.Edit)
             .validate(|value| value.len() <= 120)
@@ -66,10 +72,10 @@ Model : App<Msg> {
             .disabled(self.busy)
             .grow()
         let mut heading = Style.new()
-        heading.font_size = 30.0
+        heading.font_size = 34.0
         column([
             text<Msg>("Harvest Sync").styled(heading).height(44.0),
-            text<Msg>("Radish desktop • HTTP/JSON • SQLite").height(24.0),
+            text<Msg>("LOCAL DESKTOP WORKSPACE  /  HTTP + SQLITE").height(24.0),
             row([
                 field,
                 button("Add task")
@@ -78,10 +84,10 @@ Model : App<Msg> {
                     .key("add"),
                 button("Refresh").on_press(Msg.Refresh).disabled(self.busy).key("refresh"),
             ]).align_children(Align.Center).spacing(8.0).height(44.0),
-            text<Msg>(format("{count} recent tasks").as_str()).height(22.0),
-            scroll(Element<Msg>.group(Kind.Column, rows).spacing(6.0)).grow(),
+            text<Msg>(format("{count} recent tasks  ·  {complete} complete").as_str()).height(32.0),
+            scroll(Element<Msg>.group(Kind.Column, rows).spacing(12.0)).grow(),
             text<Msg>(self.status.as_str()).live_region().key("status").height(24.0),
-        ]).padding(18.0).spacing(8.0)
+        ]).padding(30.0).spacing(12.0).align_children(Align.Stretch)
     }
 
     fn update(&mut self, message: Msg) {
