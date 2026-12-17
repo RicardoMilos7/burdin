@@ -61,6 +61,31 @@ static void test_events(uint32_t id) {
 }
 #endif
 
+static void test_callbacks(uint32_t id) {
+    Host *h = lookup(id);
+    double data[8] = {0};
+    const char *text = NULL;
+    post(h->token, UI_ACCESS_ACTION, 2, UINT64_C(0x4000000000007b), NULL);
+    assert(queue_next(data, &text) == UI_ACCESS_ACTION);
+    assert(data[0] == id && data[1] == 2 && data[2] == 123 && data[3] == 4194304);
+    if (!getenv("CARROT_TEST_ACCESSKIT")) return;
+    // The test loads the real pinned provider. Trigger its deferred activation
+    // hook without depending on an AT-SPI session bus or human screen reader.
+    assert(carrot_ui_access_status(id) != 0);
+    assert(!activate_access((void *)(uintptr_t)h->token));
+    assert(queue_next(data, &text) == UI_ACCESS_ACTIVE);
+    assert(carrot_ui_access_status(id) == 2);
+    assert(carrot_ui_access_begin(id, 2, 8));
+    assert(!carrot_ui_access_node(id, 7, 9, 0, 0, "", "", "", 0, 0, 0, 0, 0));
+    assert(carrot_ui_access_node(id, 7, 0, 0, 0, "Group", "", "", 0, 0, 0, 64, 40));
+    assert(!carrot_ui_access_commit(id)); // Reject an incomplete frame.
+    assert(carrot_ui_access_node(id, 8, 1, 3, 54, "Enabled", "Setting", "", 0, 0, 0, 20, 12));
+    assert(carrot_ui_access_commit(id));
+    assert(carrot_ui_access_begin(id, 1, 0));
+    assert(carrot_ui_access_node(id, 9, 0, 1, 8, "Saving", "", "Saving", 0, 5, 6, 32, 10));
+    assert(carrot_ui_access_commit(id));
+}
+
 int main(void) {
     assert(!carrot_ui_open("invalid", 0, 40, 0));
     assert(!carrot_ui_open("orphaned modal", 20, 40, 123));
@@ -82,7 +107,11 @@ int main(void) {
 #ifdef CARROT_CHECK_SDL_ABI
     test_events(first);
 #endif
+    test_callbacks(first);
+    uint32_t stale = lookup(first)->token;
     carrot_ui_close(first);
+    post(stale, UI_COMMAND, 1, 0, "must not reach a different window");
+    assert(!lookup(second)->first);
     assert(!carrot_ui_metrics(first, metrics));
     assert(carrot_ui_metrics(second, metrics) && metrics[0] == 42);
     carrot_ui_close(first);

@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 typedef struct SDL_Window Window;
+typedef struct SDL_Mutex Mutex;
 typedef struct SDL_Surface Surface;
 typedef struct SDL_Tray Tray;
 typedef struct SDL_TrayMenu TrayMenu;
@@ -82,6 +83,12 @@ typedef void (*TrayCallback)(void *, TrayEntry *);
     F(bool, StopTextInput, (Window *)) \
     F(bool, SetTextInputArea, (Window *, const SRect *, int)) \
     F(int, GetSystemTheme, (void)) \
+    F(const char *, GetWindowTitle, (Window *)) \
+    F(Mutex *, CreateMutex, (void)) \
+    F(void, LockMutex, (Mutex *)) \
+    F(void, UnlockMutex, (Mutex *)) \
+    F(uint32_t, RegisterEvents, (int)) \
+    F(bool, PushEvent, (HostEvent *)) \
     F(bool, WaitEventTimeout, (HostEvent *, int32_t)) \
     F(bool, PollEvent, (HostEvent *)) \
     F(Surface *, GetWindowSurface, (Window *)) \

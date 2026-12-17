@@ -12,6 +12,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#undef CreateWindow
 typedef HMODULE Library;
 static Library open_library(const char *name) {
     // Look in the app directory or the system/user-approved DLL directories,
@@ -68,10 +69,16 @@ static bool load_sdl(void) {
     return true;
 }
 
+typedef struct Mail Mail;
+typedef struct Access Access;
+
 typedef struct Host {
     struct Host *next;
     Window *window;
-    uint32_t id, parent;
+    uint32_t id, parent, token;
+    Mail *first, *last;
+    Access *access;
+    bool reading;
     void *metal;
     bool editing;
 } Host;
@@ -83,6 +90,9 @@ static Host *lookup(uint32_t id) {
     fail("Window closed or unknown");
     return NULL;
 }
+
+#include "host_queue.h"
+#include "host_access.h"
 
 uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
     if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
@@ -97,6 +107,7 @@ uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal
         free(h);
         return sdl_error();
     }
+    if (!hosts && !queue_init()) goto failed;
     h->window = sdl.CreateWindow(title, width, height, UI_HIDPI | UI_RESIZABLE | UI_HIDDEN);
     if (!h->window || !(h->id = sdl.GetWindowID(h->window))) goto failed;
     if (parent) {
@@ -104,9 +115,13 @@ uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal
             !sdl.SetWindowModal(h->window, true)) goto failed;
         h->parent = parent->id;
     }
-    if (!sdl.ShowWindow(h->window)) goto failed;
-    h->next = hosts;
-    hosts = h;
+    queue_add(h);
+    access_open(h);  // Windows subclassing requires an initially hidden HWND.
+    if (!sdl.ShowWindow(h->window)) {
+        access_close(h);
+        queue_remove(h);
+        goto failed;
+    }
     return h->id;
 failed:
     sdl_error();
@@ -140,9 +155,8 @@ void carrot_ui_close(uint32_t id) {
         carrot_ui_close(child->id);
     }
     carrot_ui_release_metal(id);
-    Host **link = &hosts;
-    while (*link != h) link = &(*link)->next;
-    *link = h->next;
+    access_close(h);
+    queue_remove(h);
     sdl.DestroyWindow(h->window);
     free(h);
     if (!hosts) sdl.QuitSubSystem(UI_VIDEO);
@@ -268,14 +282,22 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
     HostEvent ev = {0};
     event_string = NULL;
     if (!hosts) return 0;
+    uint32_t pending = queue_next(out, &event_string);
+    if (pending) return pending;
     bool received = wait_ms ? sdl.WaitEventTimeout(&ev, wait_ms) : sdl.PollEvent(&ev);
     if (!received) return 0;
     uint32_t type = ev.window.type;
     if (type == UI_QUIT || type == UI_THEME) return type;
+    if (type == wake_event) {
+        pending = queue_next(out, &event_string);
+        return pending ? pending : 1;
+    }
     if (type < UI_EXPOSED || type > UI_DROP_TEXT) return 1;
     Host *h = lookup(ev.window.id);
     if (!h) return 1;
     out[0] = ev.window.id;
+    if (type == UI_FOCUS || type == UI_BLUR || type == UI_MOVED ||
+        type == UI_RESIZED || type == UI_PIXELS || type == UI_SCALE) access_window(h);
     double density = 1;
     if ((type >= UI_MOVE && type <= UI_SCROLL) || type == UI_DROP_FILE || type == UI_DROP_TEXT) {
         density = sdl.GetWindowPixelDensity(h->window);

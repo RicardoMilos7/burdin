@@ -14,6 +14,7 @@ priv use window.{
 }
 
 priv use events.{Input, Key, Modifiers}
+priv use platform_access.AccessAction
 
 extern "C" {
     priv fn carrot_ui_next(wait_ms: i32, fields: CPtr<f64>): u32
@@ -24,6 +25,7 @@ extern "C" {
 /// A quit request is global; Close belongs to one window.
 enum DesktopAction : Clone, Debug {
     Input(Input),
+    Access(usize, AccessAction),
     Redraw,
     Resize,
     Moved,
@@ -240,6 +242,18 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
     let x = data[1] / factor
     let y = data[2] / factor
     let action = match tag {
+        0x20000 => DesktopAction.Redraw,
+        0x20002 => {
+            let code = match data[1] as i32 {
+                1 => AccessAction.Focus,
+                2 => AccessAction.Activate,
+                3 => AccessAction.Increment,
+                4 => AccessAction.Decrement,
+                _ => return Option.None,
+            }
+            let target = (data[2] as u64) | ((data[3] as u64) << 32)
+            DesktopAction.Access(target as usize, code)
+        }
         0x100 => DesktopAction.Quit,
         0x108 => DesktopAction.Theme,
         0x204 | 0x20b => DesktopAction.Redraw,
@@ -328,6 +342,17 @@ test "window input tracks pointer position and composition per window" {
     })
     if let Option.Some(DesktopAction.Input(Input.Preedit(value))) = a.translate(&ime) {
         assert_eq(value.as_str(), "mañana")?
+    } else {
+        assert(false)?
+    }
+}
+
+test "native accessibility events round trip stable identifiers beyond float precision" {
+    let event = decode(0x20002, [5.0, 2.0, 123.0, 4194304.0, 0.0, 0.0, 0.0, 0.0])
+    if let Option.Some(DesktopAction.Access(id, action)) = event {
+        let expected: u64 = 18014398509482107
+        assert_eq(id, expected as usize)?
+        assert_eq(action, AccessAction.Activate)?
     } else {
         assert(false)?
     }
