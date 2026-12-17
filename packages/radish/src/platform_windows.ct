@@ -5,6 +5,7 @@ priv use std.time.Instant
 
 priv use window.{WindowError, WindowId}
 
+priv use app.{Effect, EffectQueue}
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use events.{Input, Key}
 priv use platform.{Desktop, DesktopMetrics, WindowState}
@@ -21,7 +22,20 @@ priv use tree.Element
 /// nonzero key independent of the OS window ID.
 interface WindowApp<M> {
     fn view(&self, key: usize): Element<M>
-    fn update(&mut self, key: usize, message: M)
+    /// Existing synchronous models only implement update.
+    fn update(&mut self, key: usize, message: M) {}
+
+    /// Called once before each new pane's first view, including key reuse.
+    fn init_effect(&mut self, key: usize): Effect<M> {
+        Effect<M>.none()
+    }
+
+    /// Override this instead of update to schedule work for the source pane.
+    /// Replies return to the same live pane and use the same update path.
+    fn update_effect(&mut self, key: usize, message: M): Effect<M> {
+        self.update(key, message)
+        Effect<M>.none()
+    }
 }
 
 priv struct Pane<M> {
@@ -35,6 +49,9 @@ priv struct Pane<M> {
     output: List<Presenter>,
     presentation: Option<Presentation>,
     wait_for_child: bool,
+    // Owned by this *instance*, not a global map of reusable application
+    // keys. Removing the pane drops its sources and all nested scopes.
+    work: EffectQueue<M>,
 }
 
 Pane<M> where M: Clone {
@@ -132,6 +149,8 @@ struct WindowSet<A: WindowApp<M>, M: Clone> {
     priv guard: Option<Fn(&A, usize): CloseGuard>,
     priv close_message: Option<Fn(CloseEvent): M>,
     priv close_serial: u64,
+    priv timer_turn: usize,
+    priv source_turn: usize,
 }
 
 WindowSet<A, M>
@@ -151,6 +170,8 @@ where
             guard: Option.None,
             close_message: Option.None,
             close_serial: 0,
+            timer_turn: 0,
+            source_turn: 0,
         }
     }
 
@@ -253,6 +274,9 @@ where
             tree.use_system_fonts(true)
             tree.set_scale(m.scale)
         }
+        let initial = self.model.init_effect(key)
+        // init_effect can edit the shared model observed by existing views.
+        self.changed = self.changed || !self.panes.is_empty()
         tree.rebuild(self.model.view(key))
         let mut pane = Pane<M> {
             key,
@@ -263,7 +287,9 @@ where
             output: presenters,
             presentation: Option.None,
             wait_for_child: false,
+            work: EffectQueue<M>.new(),
         }
+        pane.work.submit(pane.tree.now_ms, initial)
         pane.set_system_theme()
         self.panes.push(pane)
     }
@@ -408,7 +434,9 @@ where
         if let Option.Some(i) = self.index(key) {
             let _ = self.panes.remove(i)
             if let Option.Some(wrap) = self.close_message {
-                self.model.update(key, wrap(CloseEvent.Destroyed(key)))
+                // Cleanup notification only: never launch new work for a
+                // removed generation, even if its reducer returns an effect.
+                let _ = self.model.update_effect(key, wrap(CloseEvent.Destroyed(key)))
                 self.changed = true
             }
         }
@@ -417,10 +445,22 @@ where
 
     /// Deliver an application message and invalidate all dependent views.
     fn send(&mut self, key: usize, message: M) {
-        if self.index(key).is_some() {
-            self.model.update(key, message)
+        if let Option.Some(i) = self.index(key) {
+            let effect = self.model.update_effect(key, message)
+            let now = self.panes[i].tree.now_ms
+            self.panes[i].work.submit(now, effect)
             self.changed = true
         }
+    }
+
+    /// Start a host-initiated effect for one live window. Returns false
+    /// without launching the work if the pane is missing. Equal effect keys
+    /// on other windows, including nested child scopes, are independent.
+    fn submit(&mut self, key: usize, effect: Effect<M>): bool {
+        let i = self.index(key) orelse return false
+        let now = self.panes[i].tree.now_ms
+        self.panes[i].work.submit(now, effect)
+        true
     }
 
     priv fn flush(&mut self, index: usize, direct: Option<M>) {
@@ -469,19 +509,69 @@ where
         self.changed = true
     }
 
-    /// Advance the logical clock for synthetic tests. Real desktop steps
-    /// derive their own elapsed time from a monotonic clock.
+    // Bound the whole group, not each individual pane. On exhaustion
+    // rotate to the next pane so even an always-ready source cannot starve it.
+    priv fn pump(&mut self, timers: bool): bool {
+        let n = self.panes.len()
+        if n == 0 {
+            return false
+        }
+        let start = if timers { self.timer_turn } else { self.source_turn }
+        let mut left: usize = 64
+        for offset in 0..n {
+            let i = (start + offset) % n
+            if !self.panes[i].work.pending(timers) {
+                continue
+            }
+            let key = self.panes[i].key
+            let now = self.panes[i].tree.now_ms
+            // Move the two list headers out while the reducer holds the
+            // shared model exclusively. No timers or source payloads copied.
+            let mut work = EffectQueue<M>.new()
+            mem.swap(&mut self.panes[i].work, &mut work)
+            let reduce = |owner: &mut A, msg: M| owner.update_effect(key, msg)
+            let count = if timers {
+                work.advance(now, &mut self.model, left, reduce)
+            } else {
+                work.poll(now, &mut self.model, left, reduce)
+            }
+            self.panes[i].work = work
+            left -= count
+            if left == 0 {
+                if timers {
+                    self.timer_turn = i + 1
+                } else {
+                    self.source_turn = i + 1
+                }
+                break
+            }
+        }
+        self.changed = self.changed || left < 64
+        left < 64
+    }
+
+    /// Advance every pane's logical clock and deliver up to 64 due messages.
+    /// Real desktop steps derive elapsed time from a monotonic clock.
     fn advance(&mut self, milliseconds: u64) {
+        if self.changed {
+            self.settle_closes()
+        }
         for i in 0..self.panes.len() {
             self.panes[i].advance(milliseconds)
         }
+        let _ = self.pump(true)
     }
 
-    /// Rebuild shared-model views once after a batch and present dirty native
-    /// trees or deferred retries. Headless views remain available for inspection.
+    /// Deliver up to 64 task replies, rebuild shared-model views once and
+    /// present dirty native trees. Headless views remain available for inspection.
     fn frame(&mut self): Result<()> {
         if self.changed {
             self.settle_closes()
+        }
+        if self.pump(false) {
+            self.settle_closes()
+        }
+        if self.changed {
             for i in 0..self.panes.len() {
                 let root = self.model.view(self.panes[i].key)
                 self.panes[i].tree.rebuild(root)
@@ -567,8 +657,7 @@ where
         Result.Ok(())
     }
 
-    /// Pump a bounded batch of events. Returns whether native windows remain.
-    fn step(&mut self, max_wait_ms: u64 = 250): Result<bool> {
+    priv fn schedule(&self, max_wait_ms: u64): (u64, usize) {
         let mut delay = if self.changed { 0 as u64 } else { max_wait_ms.min(1000) }
         let mut count: usize = 0
         for i in 0..self.panes.len() {
@@ -576,6 +665,7 @@ where
                 count += 1
                 delay = output.next_delay_ms(delay)
             }
+            delay = self.panes[i].work.next_delay_ms(self.panes[i].tree.now_ms, delay)
             if self.panes[i].tree.dirty {
                 delay = 0
             }
@@ -583,6 +673,18 @@ where
                 delay = delay.min(16)
             }
         }
+        (delay, count)
+    }
+
+    /// Maximum safe idle wait across all live panes, including timers and
+    /// pending task polls. Useful to integrate with another main-thread loop.
+    fn next_delay_ms(&self, max_wait_ms: u64 = 250): u64 {
+        self.schedule(max_wait_ms).0
+    }
+
+    /// Pump a bounded batch of events. Returns whether native windows remain.
+    fn step(&mut self, max_wait_ms: u64 = 250): Result<bool> {
+        let (delay, count) = self.schedule(max_wait_ms)
         if count == 0 {
             self.frame()?
             return Result.Ok(false)
@@ -590,16 +692,22 @@ where
         let mut wait = delay as i32
         for i in 0..128 {
             let event = next_signal(wait)
+            // An already-destroyed host must not receive a due timer.
+            if let Option.Some((id, DesktopSignal.Destroyed)) = event {
+                self.handle_signal(id, DesktopSignal.Destroyed)?
+            }
             if i == 0 {
                 let now = self.started.elapsed().as_millis()
                 let delta = now.saturating_sub(self.elapsed)
                 self.advance(delta)
                 self.elapsed = now
             }
-            if let Option.Some((id, signal)) = event {
-                self.handle_signal(id, signal)?
-            } else {
-                break
+            match event {
+                Option.Some((id, DesktopSignal.Action(action))) => {
+                    self.handle_signal(id, DesktopSignal.Action(action))?
+                }
+                Option.Some((_, DesktopSignal.Destroyed)) => {}
+                Option.None => break,
             }
             wait = 0
         }

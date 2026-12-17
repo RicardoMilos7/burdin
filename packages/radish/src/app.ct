@@ -462,6 +462,14 @@ EffectQueue<M> where M: Clone {
         }
     }
 
+    fn pending(&self, timers: bool): bool {
+        if timers {
+            !self.timers.is_empty()
+        } else {
+            !self.subscriptions.is_empty()
+        }
+    }
+
     fn next_delay_ms(&self, now: u64, idle: u64): u64 {
         let mut delay = if self.subscriptions.is_empty() { idle } else { idle.min(16) }
         for timer in self.timers {
