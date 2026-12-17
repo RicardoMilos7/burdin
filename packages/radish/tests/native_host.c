@@ -88,6 +88,19 @@ static void test_events(uint32_t id) {
     e.key.scancode = SDL_SCANCODE_P;
     assert(push(&e));
     assert(carrot_ui_next(100, fields) == UI_KEYDOWN);
+    // CommandPalette.install uses the same native menu, but registers no
+    // accelerator. A physical shortcut must reach the tree exactly once,
+    // where modal, editing and IME scopes can decide what consumes it.
+    assert(carrot_ui_menu_begin(id));
+    assert(carrot_ui_menu_section(id, "File"));
+    assert(carrot_ui_menu_item(id, "Save   Ctrl+S", 12, 0, 2, 1));
+    assert(carrot_ui_menu_commit(id));
+    e.key.key = SDLK_S;
+    e.key.scancode = SDL_SCANCODE_S;
+    assert(push(&e));
+    assert(carrot_ui_next(100, fields) == UI_KEYDOWN);
+    assert(fields[4] == SDLK_S && fields[2] == SDL_KMOD_CTRL);
+    assert(!carrot_ui_next(0, fields));
     carrot_ui_menu_clear(id);
     assert(!lookup(id)->menu);
 #endif
