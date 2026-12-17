@@ -100,3 +100,22 @@ unchanged or localized frames.
 carrot bench packages/radish data_scroll --release
 carrot bench packages/radish software_300_tiles --release
 ```
+
+To isolate the cost of editing a sorted table, build the standalone probe
+from the repository root:
+
+```shell
+carrot build --release packages/radish/tools/table_edit_probe.ct -o radish-table-probe
+./radish-table-probe
+```
+
+It prints microseconds for 300 edits of one cell in a table with 100,000
+already-populated rows. Each edit changes the sort value without moving the
+record to another part of the table. Rendering, window presentation, and
+initial population are not timed. Use a separate benchmark for bulk
+refreshes or edits that move records a long distance.
+
+Reference run on a Linux x86-64 development VM: the median of seven paired
+release runs went from **375.9 ms** with the previous full sort on every
+edit to **0.056 ms** with the incremental update. This measures a single
+unchanged-position edit sequence, not overall UI performance.
