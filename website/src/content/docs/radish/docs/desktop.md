@@ -82,6 +82,27 @@ See the [GPU API guide](../../../guide/gpu/) for buffer, pipeline and adapter de
 can select Vulkan, Metal, Direct3D 12, or an available GL provider. Which one
 can present depends on the OS, driver, native surface, and adapter.
 
+## Diagnose a desktop launch
+
+Run the desktop doctor from a Carrot checkout. Its default check renders
+a label in memory without loading SDL or a GPU provider. Add one of the
+following options to isolate the part that fails:
+
+```shell
+carrot run packages/radish/examples/doctor.ct
+carrot run packages/radish/examples/doctor.ct -- --gpu
+carrot run packages/radish/examples/doctor.ct -- --window auto
+carrot run packages/radish/examples/doctor.ct -- --window gpu
+```
+
+`--gpu` checks offscreen rendering and readback. Only `--window` opens a
+window and reports its presentation path. The doctor identifies the
+adapter when either check uses one. `auto` may fall back; `gpu` fails
+if it cannot use the GPU path. Choose
+`--window software` to check SDL without probing the GPU. None of these
+checks downloads a provider. An adapter report alone is not proof of
+hardware acceleration or that a frame reached a real display.
+
 ## Report platform behavior accurately
 
 - Record the OS, architecture, SDL version, adapter name, renderer mode, and
