@@ -217,6 +217,7 @@ Face {
                 return
             }
             if emit {
+                result.glyphs.reserve(out.count)
                 let mut x = result.width
                 let mut i: usize = 0
                 while i < out.count {

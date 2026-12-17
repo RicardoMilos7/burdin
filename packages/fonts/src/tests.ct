@@ -1,5 +1,6 @@
 use unicode
 
+use caret.collect_carets
 use fonts.{Bitmap, Font, GlyphCache, LayoutCache}
 
 priv fn total(mask: &Bitmap): usize {
@@ -296,5 +297,58 @@ test "long flag sequences retain paired regional indicators when wrapping from k
     for (i, line) in rows.iter().enumerate() {
         assert_eq(line.start, stops[i])?
         assert_eq(line.end, stops[i + 1])?
+    }
+}
+
+test "fixed-column caret maps keep pixel and source edges exact without per-byte storage" {
+    let font = Font.fallback(17.3)
+    let mut chars = String.new()
+    for n in 32..127 {
+        chars.push((n as u32).to_char().unwrap())
+    }
+    let line = chars.as_str()
+    let map = font.carets(line)
+    let run = font.shape(line)
+    assert_eq(map.width, run.width)?
+    assert_eq(map.width, font.measure(line))?
+    assert_eq(map.hit_test(-50.0), 0)?
+    assert_eq(map.hit_test(map.width + 10.0), line.len())?
+    assert_eq(map.x_at(line.len() + 1), map.width)?
+    assert_eq(map.x_before(line.len() + 1), map.width)?
+    assert_eq(map.selection(95, 1024).len(), 0)?
+    assert_eq(map.selection(100, 2)[0].width, map.width - map.x_at(2))?
+    for (i, glyph) in run.glyphs.iter().enumerate() {
+        assert_eq(glyph.cluster, i)?
+        assert_eq(glyph.id, (i + 32) as u32)?
+        assert_eq(glyph.x, map.x_at(i))?
+        assert_eq(glyph.x, map.x_before(i))?
+        assert_eq(map.hit_test(glyph.x), i)?
+    }
+    let long = "x".repeat(1048576)
+    let large = Font.fallback(16.0).carets(long.as_str())
+    assert_eq(large.hit_test(10000005.0), 1000001)?
+    assert_eq(large.x_at(1048576), 10485760.0)?
+    assert_eq(large.selection(1048575, 1048576)[0].width, 10.0)?
+}
+
+test "ASCII caret paths agree with complete Unicode geometry, including kerning and ligatures" {
+    let labels = ["", "AV fi office", "1 + 2 = 3", "    ", "[File] 28.5%"]
+    let faces = [Font.fallback(16.0), Font.system(16.0)]
+    for face in faces {
+        for text in labels {
+            let shaped = face.shape(text)
+            let expected = collect_carets(text, &shaped)
+            let map = face.carets(text)
+            assert_eq(map.width, expected.width)?
+            let mut i: usize = 0
+            while i <= text.len() {
+                let x = map.x_at(i)
+                assert_eq(x, expected.x_at(i))?
+                assert_eq(map.x_before(i), expected.x_before(i))?
+                assert_eq(map.hit_test(x), expected.hit_test(x))?
+                assert_eq(map.selection(0, i).len(), expected.selection(0, i).len())?
+                i += 1
+            }
+        }
     }
 }

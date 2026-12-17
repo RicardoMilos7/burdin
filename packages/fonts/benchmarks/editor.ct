@@ -1,0 +1,44 @@
+// Repeated line shaping and editor geometry. Includes no windowing, drawing or glyph raster work.
+use std.time.Instant
+
+use fonts.Font
+
+priv fn exercise(font: Font) {
+    let line = "let rows = Font.fallback(16.0).wrap(title, 640.0) // editor text"
+    let native = font.is_native()
+    let width = font.measure(line)
+    let target = width * 0.7
+    let mut total: usize = 0
+    for _ in 0..5 {
+        let start = Instant.now()
+        for _ in 0..1000 {
+            let map = font.carets(line[0..black_box(line.len())])
+            let x = map.x_at(black_box(21 as usize))
+            let hit = map.hit_test(x)
+            let spans = map.selection(3, hit)
+            assert(hit == 21 && spans.len() == 1)
+            total += hit
+        }
+        let carets_us = start.elapsed().as_micros()
+        let mid = Instant.now()
+        for _ in 0..1000 {
+            let row = font.fit_line(line[0..black_box(line.len())], black_box(target))
+            assert(row.width <= target && row.end > 0)
+            total += row.end
+        }
+        let wrap_us = mid.elapsed().as_micros()
+        let last = Instant.now()
+        for _ in 0..1000 {
+            let run = font.shape(line[0..black_box(line.len())])
+            assert(run.width == width && run.glyphs.len() > 0)
+            total += run.glyphs.len()
+        }
+        let shape_us = last.elapsed().as_micros()
+        println("native={native} batch=1000 carets_us={carets_us} wrap_us={wrap_us} shape_us={shape_us} check={total}")
+    }
+}
+
+fn main() {
+    exercise(Font.fallback(16.0))
+    exercise(Font.system(16.0))
+}

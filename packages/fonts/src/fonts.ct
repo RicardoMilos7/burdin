@@ -9,7 +9,7 @@ use cache.{GlyphCache, LayoutCache}
 use wrap.WrappedLine
 priv use wrap.{fit, lines}
 use caret.{CaretMap, SelectionSpan}
-priv use caret.collect_carets
+priv use caret.{collect_carets, collect_latin, fixed_columns}
 
 /// Errors opening explicit font data. System discovery instead falls back to the embedded face.
 ///
@@ -100,6 +100,19 @@ struct Bitmap {
 struct Font {
     priv size: f64,
     priv face: Face,
+}
+
+// These bytes are all single-cell, single-grapheme labels with no bidi controls.
+priv fn printable_ascii(text: str): bool {
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] < 32 || bytes[i] > 126 {
+            return false
+        }
+        i += 1
+    }
+    true
 }
 
 priv fn checked_size(size: f64): f64 {
@@ -231,7 +244,8 @@ Font {
     /// ```
     fn measure(&self, text: str): f64 {
         if !self.is_native() {
-            return unicode.display_width(text) as f64 * self.size * 0.625
+            let columns = if printable_ascii(text) { text.len() } else { unicode.display_width(text) }
+            return columns as f64 * (self.size * 0.625)
         }
         self.layout(text, unicode.Direction.Auto, false).width
     }
@@ -274,6 +288,22 @@ Font {
         if direction != unicode.Direction.RightToLeft && self.face.basic_latin && text.is_ascii() {
             if native {
                 self.face.append(text, false, 0, 0, &mut result, emit)
+            } else if printable_ascii(text) {
+                let step = self.size * 0.625
+                let bytes = text.as_bytes()
+                result.glyphs.reserve(bytes.len())
+                let mut i: usize = 0
+                while i < bytes.len() {
+                    result.glyphs.push(Glyph {
+                        id: bytes[i] as u32,
+                        cluster: i,
+                        x: i as f64 * step,
+                        y: 0.0,
+                        advance: step,
+                    })
+                    i += 1
+                }
+                result.width = bytes.len() as f64 * step
             } else {
                 self.append_mono(text, false, 0, &mut result)
             }
@@ -351,6 +381,13 @@ Font {
     /// assert_eq(map.hit_test(29.0), 12)
     /// ```
     fn carets(&self, text: str): CaretMap {
+        if printable_ascii(text) {
+            if !self.is_native() {
+                return fixed_columns(text.len(), self.size * 0.625, self.face.ascent, self.face.descent)
+            }
+            let shaped = self.shape(text)
+            return collect_latin(text.len(), &shaped)
+        }
         let shaped = self.shape(text)
         collect_carets(text, &shaped)
     }

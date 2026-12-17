@@ -30,6 +30,10 @@ priv struct Cell : Copy {
     seen: bool,
 }
 
+priv fn unplaced(start: usize, end: usize, level: u8): Cell {
+    Cell { start: start, end: end, leading: 0.0, trailing: 0.0, level: level, placed: false, seen: false }
+}
+
 /// Reusable single-line caret geometry. Offsets are source UTF-8 bytes; x positions are pixels from the left
 /// edge, even for an RTL paragraph. A single logical selection may produce several visual intervals.
 ///
@@ -46,6 +50,9 @@ struct CaretMap {
     ascent: f64,
     /// Positive distance below the baseline, including fallback faces.
     descent: f64,
+    // Only the embedded face with printable ASCII can skip all per-character storage.
+    priv step: f64,
+    priv columns: usize,
     priv cells: List<Cell>,
     priv visual: List<usize>,
 }
@@ -75,6 +82,9 @@ CaretMap {
     /// assert_eq(map.x_at(1), 10.0)
     /// ```
     fn x_at(&self, offset: usize): f64 {
+        if self.step > 0.0 {
+            return offset.min(self.columns) as f64 * self.step
+        }
         if self.cells.is_empty() {
             return 0.0
         }
@@ -95,6 +105,9 @@ CaretMap {
     /// assert_eq(map.x_at(2), 40.0)
     /// ```
     fn x_before(&self, offset: usize): f64 {
+        if self.step > 0.0 {
+            return offset.min(self.columns) as f64 * self.step
+        }
         if self.cells.is_empty() {
             return 0.0
         }
@@ -119,6 +132,18 @@ CaretMap {
     /// assert_eq(map.hit_test(19.0), 8)
     /// ```
     fn hit_test(&self, x: f64): usize {
+        if self.step > 0.0 {
+            if !(x > 0.0) {
+                return 0
+            }
+            if x >= self.width {
+                return self.columns
+            }
+            let i = (x / self.step) as usize
+            let left = i as f64 * self.step
+            let right = (i + 1) as f64 * self.step
+            return if x - left < right - x { i } else { (i + 1).min(self.columns) }
+        }
         if self.visual.is_empty() {
             return 0
         }
@@ -156,6 +181,14 @@ CaretMap {
         }
         let low = start.min(end)
         let high = start.max(end)
+        if self.step > 0.0 {
+            let left = self.x_at(low)
+            let right = self.x_at(high)
+            if right > left {
+                spans.push(SelectionSpan { x: left, width: right - left })
+            }
+            return spans
+        }
         for index in self.visual {
             let cell = self.cells[index]
             if cell.end <= low || cell.start >= high {
@@ -179,10 +212,10 @@ CaretMap {
 
 // A ligature may cover several graphemes; multiple glyphs or combining marks may belong to a single grapheme.
 // Accumulate the pen advances, not the glyph ink bounds. Divide ligatures evenly where no caret data is given.
-priv fn assign(cells: &mut List<Cell>, shaped: &GlyphRun) {
+priv fn assign(cells: &mut List<Cell>, shaped: &GlyphRun, one_byte: bool) {
     let mut pen = 0.0
     for glyph in shaped.glyphs {
-        let i = locate(cells.as_slice(), glyph.cluster)
+        let i = if one_byte { glyph.cluster.min(cells.len() - 1) } else { locate(cells.as_slice(), glyph.cluster) }
         if !cells[i].placed {
             cells[i].leading = pen
             cells[i].placed = true
@@ -220,6 +253,53 @@ priv fn assign(cells: &mut List<Cell>, shaped: &GlyphRun) {
     }
 }
 
+priv fn fixed_columns(count: usize, step: f64, ascent: f64, descent: f64): CaretMap {
+    CaretMap {
+        width: count as f64 * step,
+        ascent: ascent,
+        descent: descent,
+        step: step,
+        columns: count,
+        cells: List<Cell>.new(),
+        visual: List<usize>.new(),
+    }
+}
+
+priv fn mapped(shaped: &GlyphRun, cells: List<Cell>, visual: List<usize>): CaretMap {
+    CaretMap {
+        width: shaped.width,
+        ascent: shaped.ascent,
+        descent: shaped.descent,
+        step: 0.0,
+        columns: 0,
+        cells: cells,
+        visual: visual,
+    }
+}
+
+// Native labels still need kerning and ligature geometry. For printable ASCII we can index by
+// byte directly and avoid allocating bidi levels, a scalar-owner map and a boundary array.
+priv fn collect_latin(count: usize, shaped: &GlyphRun): CaretMap {
+    let mut cells = List<Cell>.with_capacity(count)
+    let mut i: usize = 0
+    while i < count {
+        cells.push(unplaced(i, i + 1, 0))
+        i += 1
+    }
+    if count > 0 {
+        assign(&mut cells, shaped, true)
+    }
+    let mut visual = List<usize>.with_capacity(count)
+    i = 0
+    while i < count {
+        if cells[i].leading != cells[i].trailing {
+            visual.push(i)
+        }
+        i += 1
+    }
+    mapped(shaped, cells, visual)
+}
+
 priv fn collect_carets(text: str, shaped: &GlyphRun): CaretMap {
     let line = unicode.bidi_line(text, unicode.Direction.Auto)
     let stops = unicode.grapheme_boundaries(text)
@@ -234,19 +314,11 @@ priv fn collect_carets(text: str, shaped: &GlyphRun): CaretMap {
             }
             owners.push(i)
         }
-        cells.push(Cell {
-            start: stops[i],
-            end: stops[i + 1],
-            leading: 0.0,
-            trailing: 0.0,
-            level: level,
-            placed: false,
-            seen: false,
-        })
+        cells.push(unplaced(stops[i], stops[i + 1], level))
         i += 1
     }
     if !cells.is_empty() {
-        assign(&mut cells, shaped)
+        assign(&mut cells, shaped, false)
     }
     let mut visual = List<usize>.with_capacity(cells.len())
     for scalar in line.visual {
@@ -256,11 +328,5 @@ priv fn collect_carets(text: str, shaped: &GlyphRun): CaretMap {
             visual.push(cell)
         }
     }
-    CaretMap {
-        width: shaped.width,
-        ascent: shaped.ascent,
-        descent: shaped.descent,
-        cells: cells,
-        visual: visual,
-    }
+    mapped(shaped, cells, visual)
 }
