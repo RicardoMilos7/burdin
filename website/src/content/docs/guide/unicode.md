@@ -108,3 +108,27 @@ character omitted from visual order.
 `Direction.Auto` looks for the first strong character outside an isolate. To set a base direction explicitly,
 pass `Direction.LeftToRight` or `Direction.RightToLeft`. The function resolves one unwrapped line per paragraph;
 it does not decide where lines should wrap.
+
+## Sorting labels
+
+Byte order puts many accented letters after `z`. A `Collator` uses the Unicode default alphabet instead.
+Its default strength distinguishes case. Pick primary strength to group common case and accent variants,
+or secondary strength to keep accents significant while grouping the common case variants.
+
+```carrot
+use unicode.{Collator, CollationStrength}
+
+fn main() {
+    let order = Collator.new()
+    assert(order.key("école") < order.key("fruit"))
+
+    let group = order.strength(CollationStrength.Primary)
+    assert(group.key("Café") == group.key("cafe"))
+    assert(order.shifted(true).compare("New York", "NewYork") == Ordering.Equal)
+}
+```
+
+For a long list, compute one key per label before sorting. Compare only keys from the same collator and
+keep the original labels for display. This is the locale-independent Unicode order, not a particular
+language's dictionary order. Use `CollationStrength.Identical` for the strongest distinction: even then,
+canonically equivalent strings such as `é` and a separate `e` plus combining acute compare equal.

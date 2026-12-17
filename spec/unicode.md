@@ -67,3 +67,20 @@ level; odd levels are RTL. The list is already in visual order. A layout engine 
 inside a run: combining placement (L3) and glyph mirroring (L4) belong to the shaper. For renderers that need
 a mirrored code point, `mirrored` applies BidiMirroring.txt, returning its input if no mapping is defined.
 This API does not choose a wrapping width or carry prior paragraph context across independently supplied lines.
+
+## UNI7. Default collation
+
+`Collator` implements untailored [UTS #10](https://www.unicode.org/reports/tr10/tr10-49.html) with the Unicode
+15.1 Default Unicode Collation Element Table (DUCET). `new()` uses tertiary strength and non-ignorable variables.
+`strength` and `shifted` return configured copies. There is no locale selection, dictionary tailoring or numeric
+ordering of digit strings. `compare` and the ordering of `key` agree. Keys are not a persistent storage format:
+regenerate them after changing the Unicode version, options or implementation.
+
+The algorithm uses canonical decomposition and ordered combining classes. It chooses the longest contiguous
+table entry, then extends it by unblocked non-starters. Unconsumed intervening characters retain their order.
+The generator checks the 15.1 bounds of three scalars per contraction and 31 elements per stored expansion.
+It generates separate implicit-weight ranges for assigned siniform and unified ideographs. Other unmapped
+scalars use the general implicit weights. Shifted variables move to the fourth level and suppress subsequent
+primary-ignorables until the next nonzero primary. Comparison is lexicographic across whole levels, not
+across individual characters. The identical level compares the NFD scalar sequences, so even at this strength
+canonically equivalent strings compare equal.

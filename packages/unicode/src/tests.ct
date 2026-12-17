@@ -2,6 +2,7 @@ use bidi.{Direction, bidi_line, mirrored}
 use casing.{case_fold, lowercase, titlecase, uppercase}
 //! Boundary cases for UI input and layout; full conformance vectors live in tests/s3_unicode.
 
+use collation.{CollationKey, CollationStrength, Collator}
 use grapheme.{display_width, grapheme_boundaries, is_rtl, next_grapheme, previous_grapheme}
 use line.{is_mandatory_break, line_breaks}
 use normalize.{nfc, nfd, nfkc, nfkd}
@@ -147,4 +148,63 @@ test "bidi handles paragraphs, isolated text and controls removed by X9" {
     assert_eq(paragraphs.levels[2], 1)?
     assert_eq(paragraphs.visual[2], 3)?
     assert_eq(paragraphs.visual[3], 2)?
+}
+
+test "DUCET keys compare by level, not UTF-8 bytes or per-letter case" {
+    let order = Collator.new()
+    let key: CollationKey = order.key("café")
+    assert(key == order.key("cafe\u{301}"))?
+    assert(key < order.key("cake"))?
+    assert(order.compare("A", "a") == Ordering.Greater)?
+    assert(order.compare("A", "á") == Ordering.Less)?
+    let primary = order.strength(CollationStrength.Primary)
+    assert(primary.key("résumé") == primary.key("Resume"))?
+    assert(primary.key("ﬃ") == primary.key("ffi"))?
+    let secondary = order.strength(CollationStrength.Secondary)
+    assert(secondary.key("résumé") != secondary.key("Resume"))?
+    assert(secondary.key("résumé") == secondary.key("RÉSUMÉ"))?
+}
+
+test "DUCET shifted punctuation and identical tie-breaks respect canonical equivalence" {
+    let order = Collator.new()
+    assert(order.key("a-b") != order.key("ab"))?
+    let shifted = order.shifted(true)
+    assert(shifted.key("a-b") == shifted.key("ab"))?
+    assert(shifted.key("a-\u{301}b") == shifted.key("ab"))?
+    let fourth = shifted.strength(CollationStrength.Quaternary)
+    assert(fourth.key("a-b") < fourth.key("ab"))?
+    assert(order.key("a\u{0}") == order.key("a"))?
+    let identical = order.strength(CollationStrength.Identical)
+    assert(identical.key("a") < identical.key("a\u{0}"))?
+    assert(identical.key("e\u{301}") == identical.key("é"))?
+}
+
+test "DUCET extends contractions past lower but not equal combining classes" {
+    let order = Collator.new().strength(CollationStrength.Primary)
+    // The breve is unblocked by a cedilla (202), but blocked by a diaeresis (230).
+    assert(order.key("и\u{327}\u{306}") == order.key("й"))?
+    assert(order.key("и\u{308}\u{306}") == order.key("и"))?
+    assert(order.key("и\u{34f}\u{306}") == order.key("и"))?
+    // Tibetan has three-scalar contractions without a matching two-scalar prefix.
+    assert(order.key("\u{fb2}\u{f71}\u{f80}") == order.key("\u{f77}"))?
+    // A literal NUL must not consume the pair's virtual padding scalar.
+    assert(order.key("\u{dd9}\u{dcf}\u{0}\u{dca}") != order.key("\u{dd9}\u{dcf}\u{dca}"))?
+    let mut marks = String.new()
+    for _ in 0..4096 {
+        marks.push('\u{f71}')
+    }
+    for _ in 0..4096 {
+        marks.push('\u{f72}')
+    }
+    assert(order.key(marks.as_str()) > order.key("\u{f72}"))?
+}
+
+test "DUCET implicit primaries put assigned siniform and Han before reserved scalars" {
+    let order = Collator.new()
+    assert(order.key("\u{18d00}") < order.key("\u{1b170}"))?
+    assert(order.key("\u{1b170}") < order.key("\u{18b00}"))?
+    assert(order.key("\u{18b00}") < order.key("一"))?
+    assert(order.key("一") < order.key("\u{3400}"))?
+    assert(order.key("\u{2ebf0}") < order.key("\u{378}"))?
+    assert(order.key("\u{18d7f}") > order.key("\u{3400}"))?
 }

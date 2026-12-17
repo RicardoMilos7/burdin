@@ -23,3 +23,8 @@ See the [guide](../../website/src/content/docs/guide/unicode.md) and [specificat
 | `bidi_line(text: str, direction: Direction): BidiLine` | Resolved levels, offsets, visual indices and logical shaping runs |
 | `BidiRun.is_rtl(): bool` | Direction for shaping the `start..end` UTF-8 span |
 | `mirrored(ch: char): char` | Mirrored counterpart if one exists |
+| `Collator.new(): Collator` | Default Unicode order, non-ignorable variables and tertiary strength |
+| `Collator.strength(level: CollationStrength): Collator` | Select Primary, Secondary, Tertiary, Quaternary or Identical |
+| `Collator.shifted(enabled: bool): Collator` | Optionally compare variable elements only from Quaternary onwards |
+| `Collator.compare(left: str, right: str): Ordering` | Compare strings without depending on the host locale |
+| `Collator.key(text: str): CollationKey` | Reusable sortable key; compare only keys from the same version and options |

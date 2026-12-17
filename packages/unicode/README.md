@@ -26,3 +26,15 @@ do not depend on a locale. These functions can change byte lengths, unlike a cur
 `carrot run tests/s3_unicode/bidi` checks all BidiCharacterTest.txt rows and all requested directions in BidiTest.txt
 against the resolved levels and L2 permutation. The generator stores test data column-wise by input length before
 zlib compression; only the test program depends on `compress`. See [the bidi rules](../../spec/unicode.md#uni6-bidirectional-layout).
+
+For default collation, also obtain `allkeys.txt` and `CollationTest.zip` from the
+[matching UCA release](https://www.unicode.org/Public/UCA/15.1.0/). Keep the ZIP compressed:
+
+```sh
+python3 packages/unicode/generate_collation.py /path/to/ucd /path/to/allkeys.txt /path/to/CollationTest.zip
+carrot run tests/s3_unicode/collation
+```
+
+The test checks the prescribed adjacent order at identical strength for all 180,129 non-ignorable and 196,468
+shifted UTF-8 inputs. The 30 isolated-surrogate rows in each file cannot be represented in a Carrot string;
+the [conformance instructions](https://www.unicode.org/Public/UCA/15.1.0/CollationTest.html) allow omitting them.

@@ -176,10 +176,8 @@ priv fn compose(values: &mut List<Scalar>, data: [u8]) {
     values.truncate(written)
 }
 
-priv fn normalize(text: str, compatibility: bool, composed: bool): String {
-    if text.is_ascii() {
-        return String.from(text)
-    }
+// The UCA also needs canonical order and combining classes, without a UTF-8 round trip.
+priv fn decomposition(text: str, compatibility: bool): List<Scalar> {
     let data = mappings()
     let section: usize = if compatibility { 1 } else { 0 }
     let mut values = List<Scalar>.with_capacity(text.len() / 2 + 1)
@@ -187,8 +185,16 @@ priv fn normalize(text: str, compatibility: bool, composed: bool): String {
         decompose(&mut values, data, section, ch as u32)
     }
     order(&mut values)
+    values
+}
+
+priv fn normalize(text: str, compatibility: bool, composed: bool): String {
+    if text.is_ascii() {
+        return String.from(text)
+    }
+    let mut values = decomposition(text, compatibility)
     if composed {
-        compose(&mut values, data)
+        compose(&mut values, mappings())
     }
     let mut result = String.with_capacity(text.len())
     for item in values {
