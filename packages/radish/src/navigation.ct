@@ -1,5 +1,6 @@
 //! One mounted screen, with its inactive models stored in a bounded deque.
-//! Identity is local to this stack, never a route value, index or widget ID.
+//! Identity combines the app's navigation region with a local entry serial.
+//! It is never a route value, index or widget ID.
 priv use std.deque.Deque
 priv use std.mem
 
@@ -10,6 +11,9 @@ priv use tree.{Align, Element, stack}
 /// Stable until this entry is replaced, popped, or evicted. Back restores
 /// the original identity even when two entries have the same route.
 struct ScreenId : Copy, Clone, Eq, Debug {
+    /// Stable application key for this navigation region. Zero is the default stack.
+    namespace: u64,
+    /// Entry serial within the region. Never reused, even by reset.
     value: u64,
 }
 
@@ -21,7 +25,13 @@ priv struct Visit : Copy, Clone, Eq, Debug {
 Visit {
     fn scope(self): String {
         let n = self.generation
-        "screen:{n}"
+        let region = self.id.namespace
+        // Preserve the single-stack path. The extra numeric component
+        // gives scoped stacks distinct widget keys and child effects.
+        if region == 0 {
+            return "screen:{n}"
+        }
+        "screen:{region}:{n}"
     }
 
     fn wrap<M>(self, message: M): ScreenMessage<M> {
@@ -65,16 +75,35 @@ struct ScreenStack<S> {
 }
 
 ScreenStack<S> {
+    /// For one stack per Program. For multiple stacks see scoped.
     /// The history limit excludes the active screen. Zero disables Back;
     /// usize.MAX keeps every previous entry. Capacity grows on demand.
     fn new(root: S, history_limit: usize = 64): ScreenStack<S> {
         ScreenStack<S> {
             state: root,
-            active: Visit { id: ScreenId { value: 1 }, generation: 1 },
+            active: Visit { id: ScreenId { namespace: 0, value: 1 }, generation: 1 },
             history: Deque<Previous<S>>.new(),
             limit: history_limit,
             return_focus: String.new(),
         }
+    }
+
+    /// Use distinct stable nonzero keys for independent navigation regions
+    /// sharing a Program. Their widget identities, messages and effect scopes
+    /// stay separate. Use reset to start over without recycling a visit.
+    ///
+    /// ```
+    /// # use radish.ScreenStack
+    /// let left = ScreenStack<i32>.scoped(10, 0)
+    /// let mut right = ScreenStack<i32>.scoped(20, 0)
+    /// assert(left.id() != right.id())
+    /// assert(right.accept(left.tag(7)).is_none())
+    /// ```
+    fn scoped(namespace: u64, root: S, history_limit: usize = 64): ScreenStack<S> {
+        assert(namespace != 0, "screen namespace 0 is reserved for the default stack")
+        let mut pages = ScreenStack<S>.new(root, history_limit)
+        pages.active.id.namespace = namespace
+        pages
     }
 
     fn id(&self): ScreenId {
@@ -98,7 +127,7 @@ ScreenStack<S> {
     priv fn next_visit(&mut self) {
         assert(self.active.generation != u64.MAX, "screen visit counter exhausted")
         self.active.generation += 1
-        self.active.id = ScreenId { value: self.active.generation }
+        self.active.id.value = self.active.generation
         self.return_focus.clear()
     }
 

@@ -76,7 +76,7 @@ priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.{AccessAction, Role, access_action}
 priv use retained.Tree
-priv use tree.{Element, Kind, button, column, stack, text}
+priv use tree.{Element, Kind, button, column, row, stack, text}
 priv use widgets.dialog
 
 priv enum Action : Clone, Eq, Debug {
@@ -245,4 +245,86 @@ test "navigation scopes scheduled replies and cancel targets just the outgoing v
     d.advance(10)
     assert_eq(d.program.model.overrides, 2)?
     assert(d.program.timers.is_empty())?
+}
+
+priv struct Twin {
+    left: ScreenStack<i32>,
+    right: ScreenStack<i32>,
+}
+
+Twin : App<ScreenMessage<Action>> {
+    fn view(&self): Element<ScreenMessage<Action>> {
+        let a = button("Open left").on_press(Action.Push).key("open")
+        let b = button("Open right").on_press(Action.Push).key("open")
+        row([self.left.view(a, Action.Back), self.right.view(b, Action.Back)])
+    }
+
+    fn init_effect(&mut self): Effect<ScreenMessage<Action>> {
+        Effect<ScreenMessage<Action>>.batch([
+            self.left.effect(Effect<Action>.every("poll", 5, Action.Override)),
+            self.right.effect(Effect<Action>.every("poll", 5, Action.Override)),
+        ])
+    }
+
+    fn update(&mut self, event: ScreenMessage<Action>) {
+        // Both panes deliberately inspect the same envelope.
+        if let Option.Some(action) = self.left.accept(event.clone()) {
+            if action == Action.Override {
+                self.left.state += 1
+            } else if action == Action.Push {
+                let _ = self.left.push(99)
+            }
+        }
+        if let Option.Some(action) = self.right.accept(event) {
+            if action == Action.Override {
+                self.right.state += 1
+            } else if action == Action.Push {
+                let _ = self.right.push(99)
+            }
+        }
+    }
+
+    fn update_effect(&mut self, event: ScreenMessage<Action>): Effect<ScreenMessage<Action>> {
+        self.update(event)
+        Effect<ScreenMessage<Action>>.none()
+    }
+}
+
+test "navigation scopes isolate equal routes, local keys and timer names across two live panes" {
+    let twin = Twin { left: ScreenStack<i32>.scoped(10, 0), right: ScreenStack<i32>.scoped(20, 0) }
+    let mut d = Driver<Twin, ScreenMessage<Action>>.new(twin, 400.0, 60.0)
+    let left = d.program.model.left.id()
+    let right = d.program.model.right.id()
+    assert_eq(left.value, right.value)?
+    assert(left != right)?
+    assert_eq(d.program.timers.len(), 2)?
+    d.advance(5)
+    assert_eq(d.program.model.left.state, 1)?
+    assert_eq(d.program.model.right.state, 1)?
+    let a = d.find_role(Role.Button, "Open left").unwrap()
+    let b = d.find_role(Role.Button, "Open right").unwrap()
+    assert(d.focus_id(b))?
+    let event = d.program.tree.activate(a).unwrap()
+    assert(d.program.model.right.accept(event.clone()).is_none())?
+    let cancel = d.program.model.left.cancel_effects<Action>()
+    d.program.send(event)
+    d.program.submit(cancel)
+    let _ = d.program.frame()
+    assert_eq(d.program.model.left.id().namespace, 10)?
+    assert_eq(d.program.model.left.state, 99)?
+    assert_eq(d.program.model.right.id(), right)?
+    assert_eq(d.program.tree.focus_id, b)?
+    assert_eq(d.find_role(Role.Button, "Open right"), Option.Some(b))?
+    assert(d.program.tree.index_of(a).is_none())?
+    assert_eq(d.program.timers.len(), 1)?
+    d.advance(5)
+    assert_eq(d.program.model.left.state, 99)?
+    assert_eq(d.program.model.right.state, 2)?
+    assert(d.program.model.left.back())?
+    assert_eq(d.program.model.left.id(), left)?
+    let replacement = d.program.model.left.replace(8)
+    assert_eq(replacement.namespace, 10)?
+    let root = d.program.model.left.reset(0)
+    assert_eq(root.namespace, 10)?
+    assert(root.value > replacement.value)?
 }

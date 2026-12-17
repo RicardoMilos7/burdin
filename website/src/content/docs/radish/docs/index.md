@@ -256,8 +256,14 @@ fn main() {
 - **Identity:** `pages.id()` stays with one entry, even on Back. Opening the same
   route twice gives two IDs. Pass every `ScreenMessage` through `accept`:
   input and delayed replies from a previous visit are stale, even if its
-  entry is visible again. Give independent stacks their own parent message
-  variants, keys and [effect scopes](#reuse-a-child-view).
+  entry is visible again. To start over use `reset`, not a newly constructed
+  stack that could reuse an old visit number.
+- **Two panes:** use `ScreenStack<Page>.scoped(10, Page.Edit)` and
+  `ScreenStack<Page>.scoped(20, Page.Edit)`. Choose distinct, stable nonzero
+  keys for navigation regions in the same program. The keys separate mounted
+  controls, messages and effect scopes even if both panes name a timer
+  `"save"`. Keep these IDs with the models when panes move. `new` reserves
+  namespace 0 for a single stack.
 - **Focus:** use a screen-wide unique control key such as `"show"`, not a
   retained node ID. Only the current screen participates in layout, paint,
   hit tests or accessibility. Back remounts it and requests focus if the
