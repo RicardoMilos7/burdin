@@ -100,7 +100,8 @@ DeviceWindow {
 }
 
 /// Own a desktop and all of its native GPU surfaces. Use one presenter per window.
-/// A failed GPU in Auto mode falls back for the lifetime of this presenter.
+/// Auto mode retries a failed device on future dirty frames with a bounded delay; it never
+/// polls a failing device while the application is idle.
 ///
 /// ```
 /// # use radish
@@ -112,6 +113,10 @@ struct Presenter {
     priv device: Option<DeviceWindow>,
     priv host: Desktop,
     priv mode: RenderMode,
+    priv started: Instant,
+    priv next_attempt_ms: u64,
+    priv delay_ms: u64,
+    gpu_attempts: usize,
     fallback_reason: Option<String>,
 }
 
@@ -125,7 +130,16 @@ Presenter : Drop {
 Presenter {
     /// Wrap an open desktop. Device selection is lazy, on the first nonempty frame.
     fn new(host: Desktop, mode: RenderMode = RenderMode.Auto): Presenter {
-        Presenter { device: Option.None, host, mode, fallback_reason: Option.None }
+        Presenter {
+            device: Option.None,
+            host,
+            mode,
+            started: Instant.now(),
+            next_attempt_ms: 0,
+            delay_ms: 1000,
+            gpu_attempts: 0,
+            fallback_reason: Option.None,
+        }
     }
 
     /// The native host stays alive until after the GPU surface has dropped.
@@ -133,44 +147,56 @@ Presenter {
         &self.host
     }
 
+    /// On the next requested frame, retry an unavailable GPU without waiting for the backoff.
+    /// An explicitly software-only presenter never touches the GPU.
+    fn retry_gpu(&mut self) {
+        self.next_attempt_ms = 0
+    }
+
     /// Paint and present one nonempty frame. The tree and host metrics must refer to the same viewport.
     fn present<M>(&mut self, m: DesktopMetrics, renderer: &mut Renderer, tree: &Tree<M>): Result<Presentation> {
         if m.width <= 0 || m.height <= 0 {
             return Result.Err(WindowError.BackendError("Cannot present an empty window".to_string()))
         }
-        match self.try_present(m, renderer, tree) {
-            Result.Ok(path) => Result.Ok(path),
-            Result.Err(reason) => {
-                if self.mode != RenderMode.Auto {
-                    return Result.Err(reason)
+        let now = self.started.elapsed().as_millis()
+        if self.mode != RenderMode.Software && now >= self.next_attempt_ms {
+            match self.try_gpu(m, renderer, tree) {
+                Result.Ok(path) => {
+                    self.fallback_reason = Option.None
+                    self.delay_ms = 1000
+                    self.next_attempt_ms = 0
+                    return Result.Ok(path)
                 }
-                self.fallback_reason = Option.Some(format("{}", reason))
-                renderer.release_gpu()
-                self.device = Option.None
-                // SAFETY: both a failed attempt and any cached surface have been dropped.
-                unsafe { self.host.release_surface() }
-                self.mode = RenderMode.Software
-                self.try_present(m, renderer, tree)
-            }
-        }
-    }
-
-    priv fn try_present<M>(&mut self, m: DesktopMetrics, renderer: &mut Renderer, tree: &Tree<M>): Result<
-        Presentation,
-    > {
-        if self.mode != RenderMode.Software {
-            if self.device.is_none() {
-                self.device = Option.Some(DeviceWindow.open(&self.host, m)?)
-            }
-            if let Option.Some(mut device) = mem.replace(&mut self.device, Option.None) {
-                let shown = device.draw(&self.host, m, renderer, tree)?
-                self.device = Option.Some(device)
-                return Result.Ok(shown)
+                Result.Err(reason) => {
+                    renderer.release_gpu()
+                    self.device = Option.None
+                    // SAFETY: both a failed attempt and any cached surface have been dropped.
+                    unsafe { self.host.release_surface() }
+                    if self.mode != RenderMode.Auto {
+                        return Result.Err(reason)
+                    }
+                    self.fallback_reason = Option.Some(format("{}", reason))
+                    self.next_attempt_ms = self.started.elapsed().as_millis().saturating_add(self.delay_ms)
+                    self.delay_ms = (self.delay_ms * 2).min(60000)
+                }
             }
         }
         renderer.paint(tree, m.width, m.height, m.scale)
         self.host.present(m.width, m.height, renderer.bytes())?
         Result.Ok(Presentation.Software)
+    }
+
+    priv fn try_gpu<M>(&mut self, m: DesktopMetrics, renderer: &mut Renderer, tree: &Tree<M>): Result<Presentation> {
+        let mut device = match mem.replace(&mut self.device, Option.None) {
+            Option.Some(active) => active,
+            Option.None => {
+                self.gpu_attempts += 1
+                DeviceWindow.open(&self.host, m)?
+            }
+        }
+        let shown = device.draw(&self.host, m, renderer, tree)?
+        self.device = Option.Some(device)
+        Result.Ok(shown)
     }
 }
 
@@ -238,6 +264,17 @@ where
     /// Borrow the native host for options such as updating the window title.
     fn desktop(&self): &Desktop {
         &self.output.host
+    }
+
+    /// Request a new presentation, retrying any failed automatic GPU selection immediately.
+    fn retry_gpu(&mut self) {
+        self.output.retry_gpu()
+        self.program.tree.dirty = true
+    }
+
+    /// Number of attempts to open a GPU device during this window's lifetime.
+    fn gpu_attempts(&self): usize {
+        self.output.gpu_attempts
     }
 
     /// Change the palette, stop following system theme changes and request a redraw.
@@ -314,7 +351,7 @@ where
 
     priv fn draw(&mut self): Result<Presentation> {
         let path = self.output.present(self.metrics, &mut self.renderer, &self.program.tree)?
-        if self.fallback_reason.is_none() {
+        if self.fallback_reason != self.output.fallback_reason {
             self.fallback_reason = self.output.fallback_reason.clone()
         }
         Result.Ok(path)

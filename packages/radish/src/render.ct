@@ -5,7 +5,7 @@ priv use std.mem
 priv use std.time.Instant
 
 priv use gpu.{Device, GpuError, Texture}
-priv use graphics.Image
+priv use graphics.{ColorType, Image}
 
 priv use render_controls.{check_mark, paint_control}
 priv use render_cpu.{RendererStats, Software, damage}
@@ -37,6 +37,10 @@ struct Renderer {
     theme: Theme,
     stats: RendererStats,
     cache_hits: usize,
+    /// Limit for RGBA pixels retained by memoized subtrees. Set zero to draw directly.
+    layer_budget_bytes: usize,
+    /// Bytes of cached layer pixels in the latest frame, excluding display lists and glyph atlases.
+    layer_cache_bytes: usize,
     priv atlas: TextAtlas,
     priv images: Map<String, Shared<Image>>,
     priv layers: Map<usize, Layer>,
@@ -60,6 +64,8 @@ Renderer {
             theme: Theme.light(),
             stats: software.stats,
             cache_hits: 0,
+            layer_budget_bytes: 33554432,
+            layer_cache_bytes: 0,
             atlas: TextAtlas.new(),
             images: Map<String, Shared<Image>>.new(),
             layers: Map<usize, Layer>.new(),
@@ -80,7 +86,9 @@ Renderer {
     /// let view = radish.image<i32>("logo", 24.0, 24.0).named("Logo")
     /// ```
     fn register_image(&mut self, name: str, image: Image) {
-        self.images.insert(name.to_string(), Shared.new(image))
+        // Convert once at registration. Repeated conversion would change identity and force uploads.
+        let rgba = if image.color_type() == ColorType.Rgba8 { image } else { image.to_rgba8() }
+        self.images.insert(name.to_string(), Shared.new(rgba))
     }
 
     /// Remove a named image. In-flight frames keep their own handles until repaint.
@@ -187,15 +195,17 @@ Renderer {
         let mut frame = mem.replace(&mut self.scratch, DisplayList.new(0, 0, 0))
         frame.reset(width, height, self.theme.background)
         self.cache_hits = 0
+        self.layer_cache_bytes = 0
         if !frame.valid_size() {
+            self.layers.clear()
             return frame
         }
         self.atlas.use_system_fonts(tree.system_fonts)
         frame.scale(scale)
         let dpi = frame.device_scale()
         let mut previous = mem.replace(&mut self.layers, Map<usize, Layer>.new())
-        // A 32 MiB retained RGBA budget per window. Larger or non-memoized subtrees draw directly.
-        let mut remaining = 8388608.0
+        // A 32 MiB default retained RGBA budget per window. Over-budget subtrees draw directly.
+        let mut remaining = (self.layer_budget_bytes / 4) as f64
         let mut i: usize = 0
         while i < tree.nodes.len() {
             let node = &tree.nodes[i]
@@ -214,6 +224,7 @@ Renderer {
                     let image = self.layer(tree, i, dpi, left, top, w as i32, h as i32, &mut previous)
                     frame.image(image, left / dpi, top / dpi, w / dpi, h / dpi)
                     remaining -= w * h
+                    self.layer_cache_bytes += (w as usize) * (h as usize) * 4
                     i = node.end
                     continue
                 }

@@ -104,6 +104,7 @@ GpuPainter {
             let src = frame.images[i].get()
             if slot >= self.textures.len() {
                 self.textures.push(device.rgba_texture(src.width(), src.height(), src.as_bytes())?)
+                self.stats.uploaded_bytes += src.as_bytes().len()
             } else if i >= self.previous.images.len()
                 || !Shared<Image>.ptr_eq(&self.previous.images[i], &frame.images[i]) {
                 if self.textures[slot].width() == src.width() && self.textures[slot].height() == src.height() {
@@ -111,6 +112,7 @@ GpuPainter {
                 } else {
                     self.textures[slot] = device.rgba_texture(src.width(), src.height(), src.as_bytes())?
                 }
+                self.stats.uploaded_bytes += src.as_bytes().len()
             }
             i += 1
         }
@@ -170,6 +172,7 @@ GpuPainter {
             drawn: 0,
             damage: dirty,
             batches: 0,
+            uploaded_bytes: 0,
             elapsed: start.elapsed(),
         }
         if dirty.empty() {

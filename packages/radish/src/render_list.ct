@@ -420,6 +420,9 @@ DisplayList {
     /// assert_eq(frame.len(), 1)
     /// ```
     fn image(&mut self, image: Shared<Image>, x: f64, y: f64, width: f64, height: f64) {
+        if !self.visible(x, y, width, height) {
+            return
+        }
         let sw = image.get().width() as f64
         let sh = image.get().height() as f64
         let id = self.texture(image)

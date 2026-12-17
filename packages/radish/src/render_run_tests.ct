@@ -29,6 +29,7 @@ priv fn check_window(mode: RenderMode, path: Presentation) {
     assert_eq(runner.presentation, Option.Some(path))
     assert_eq(runner.fallback_reason.is_some(), mode == RenderMode.Auto && path == Presentation.Software)
     assert_eq(runner.stats.frames, 1)
+    assert_eq(runner.gpu_attempts(), if mode == RenderMode.Software { 0 } else { 1 })
     assert(runner.program.tree.system_fonts)
     runner.handle(DesktopAction.Input(Input.Down(40.0, 35.0))).unwrap()
     runner.handle(DesktopAction.Input(Input.Up(40.0, 35.0))).unwrap()
@@ -50,6 +51,13 @@ priv fn check_window(mode: RenderMode, path: Presentation) {
     })
     runner.handle(DesktopAction.Command(4)).unwrap()
     assert_eq(runner.program.model.count, 15)
+    if mode == RenderMode.Auto {
+        let before = runner.gpu_attempts()
+        runner.retry_gpu()
+        assert(runner.step(0).unwrap())
+        assert_eq(runner.gpu_attempts(), before + 1)
+        assert_eq(runner.presentation, Option.Some(Presentation.Software))
+    }
     runner.handle(DesktopAction.Close).unwrap()
     assert(!runner.step(0).unwrap())
     runner.run().unwrap()

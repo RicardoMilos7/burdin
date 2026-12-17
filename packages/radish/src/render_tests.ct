@@ -439,3 +439,18 @@ test "visual driver checks layout, accessibility, tolerance and the model throug
     assert(driver.screenshot().is_none())?
     assert(!driver.matches(&reference, 255))?
 }
+
+test "the layer budget bounds retained bytes and a disabled cache still produces the same frame" {
+    let mut scene = Tree<i32>.new(80.0, 40.0)
+    scene.rebuild(button("Go").on_press(1).memo(5))
+    let mut renderer = Renderer.new()
+    renderer.layer_budget_bytes = 12800
+    renderer.paint(&scene, 80, 40, 1.0)
+    let cached = renderer.image().unwrap()
+    assert_eq(renderer.layer_cache_bytes, 12800)?
+    renderer.layer_budget_bytes = 0
+    renderer.paint(&scene, 80, 40, 1.0)
+    assert_eq(renderer.layer_cache_bytes, 0)?
+    assert_eq(renderer.cache_hits, 0)?
+    assert(compare_images(&renderer.image().unwrap(), &cached, 1).matches())?
+}

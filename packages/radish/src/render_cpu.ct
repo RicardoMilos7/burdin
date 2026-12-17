@@ -22,6 +22,8 @@ struct RendererStats : Copy, Clone {
     commands: usize,
     drawn: usize,
     batches: usize,
+    /// New or changed image bytes sent to the device (excluding the one-pixel placeholder).
+    uploaded_bytes: usize,
 }
 
 RendererStats {
@@ -240,6 +242,7 @@ Software {
                 commands: 0,
                 drawn: 0,
                 batches: 0,
+                uploaded_bytes: 0,
             },
         }
     }
@@ -300,6 +303,7 @@ Software {
             commands: frame.len(),
             drawn: drawn,
             batches: 0,
+            uploaded_bytes: 0,
         }
         mem.replace(&mut self.last, frame)
     }
