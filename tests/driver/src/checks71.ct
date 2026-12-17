@@ -102,15 +102,15 @@ fn check_proxy(_args: &List<String>): i32 {
     )
     let program = read_text(format("{}/tests/driver/src/programs/proxy.txt", root).as_str())
     write_text(format("{}/src/main.ct", app).as_str(), program.as_str())
-    let binary = format("{}/proxy_fixture", work_path)
     let built = run_command(
         carrot.as_str(),
-        &List<String>.from(["build".to_string(), app.clone(), "-o".to_string(), binary.clone()]),
-        root.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        app.as_str(),
         &envs,
         "",
         1800,
     )
+    let binary = executable_in(app.as_str(), "proxy_fixture")
     checker.check(
         built.code == Option.Some(0) && is_file(binary.as_str()),
         format(

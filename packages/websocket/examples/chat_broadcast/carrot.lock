@@ -30,7 +30,7 @@ dependencies = []
 name = "proxy"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:73495a60563fad87f2231371f02b0cca2e9fcc2b1acd0593d3772a954808b65f"
+checksum = "sha256:5231a124284d21725a4a255f5ca82f6c5ab15a1984936b3f56415f69b9aa5f0a"
 dependencies = []
 
 [[package]]

@@ -2,6 +2,7 @@
 
 use std.env
 use std.net.{TcpListener, TcpStream}
+use std.target.{Os, os}
 use std.thread.Thread
 use std.thread.spawn as spawn_thread
 
@@ -217,7 +218,6 @@ test "environment variables and precedence" {
         let _ = env.remove(name)
     }
     env.set("HTTP_PROXY", "http://upper.test:1111").unwrap()
-    env.set("http_proxy", "http://lower.test:2222").unwrap()
     env.set("ALL_PROXY", "socks5://all.test:1080").unwrap()
     env.set("NO_PROXY", "skip.test").unwrap()
     let settings = ProxySettings.from_env()
@@ -227,10 +227,18 @@ test "environment variables and precedence" {
     assert_eq(q.host.as_str(), "all.test")?
     assert(settings.proxy_for("http", "skip.test", 80).unwrap().is_none())?
 
-    env.set("HTTP_PROXY", "").unwrap()
-    let settings2 = ProxySettings.from_env()
-    let p2 = settings2.proxy_for("http", "example.test", 80).unwrap().unwrap()
-    assert_eq(p2.host.as_str(), "lower.test")?
+    // On Windows environment names are case-insensitive, so the two spellings are one variable.
+    if os != Os.Windows {
+        env.set("http_proxy", "http://lower.test:2222").unwrap()
+        let both = ProxySettings.from_env()
+        let p_upper = both.proxy_for("http", "example.test", 80).unwrap().unwrap()
+        assert_eq(p_upper.host.as_str(), "upper.test")?
+
+        env.set("HTTP_PROXY", "").unwrap()
+        let settings2 = ProxySettings.from_env()
+        let p2 = settings2.proxy_for("http", "example.test", 80).unwrap().unwrap()
+        assert_eq(p2.host.as_str(), "lower.test")?
+    }
 
     // Restore every variable this test changed.
     let mut i: usize = 0
@@ -465,8 +473,14 @@ test "SOCKS5 no-auth, auth failures, and reply errors" {
         let _ = read_exact(&mut conn, greet[1] as usize)
         let choice: [u8; 2] = [5, 0]
         conn.write_all(choice[0..2]).unwrap()
-        let _ = read_exact(&mut conn, 4)
-        let _ = read_exact(&mut conn, 6)
+        let req = read_exact(&mut conn, 4)
+        if req[3] == 3 {
+            let length = read_exact(&mut conn, 1)
+            let _ = read_exact(&mut conn, length[0] as usize)
+        } else {
+            let _ = read_exact(&mut conn, 4)
+        }
+        let _ = read_exact(&mut conn, 2)
         let refused: [u8; 10] = [5, 5, 0, 1, 0, 0, 0, 0, 0, 0]
         conn.write_all(refused[0..10]).unwrap()
         let _ = conn.close()
