@@ -103,11 +103,29 @@ enum AssertionScope {
     Helper(Option<Span>),
 }
 
+/// One binding of an or-pattern alternative, shared by every alternative that names it.
+#[derive(Clone)]
+struct OrBinding {
+    id: LocalId,
+    ty: Ty,
+    mode: tir::BindMode,
+    mutable: bool,
+    span: Span,
+}
+
+/// The bindings of the alternatives of an enclosing or-pattern (`spec/grammar.md`, rule 7.3).
+#[derive(Default)]
+struct OrFrame {
+    first: Option<HashMap<String, OrBinding>>,
+    current: HashMap<String, OrBinding>,
+}
+
 struct FnCx<'a> {
     globals: &'a Globals,
     diags: &'a mut Diagnostics,
     locals: Vec<tir::Local>,
     scopes: Vec<HashMap<String, LocalId>>,
+    or_frames: Vec<OrFrame>,
     ret: Ty,
     /// Span of the function's return type annotation, when written.
     pub(super) ret_span: Option<Span>,
@@ -205,6 +223,7 @@ impl<'a> FnCx<'a> {
             diags,
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
+            or_frames: Vec::new(),
             ret,
             ret_span: None,
             loops: Vec::new(),

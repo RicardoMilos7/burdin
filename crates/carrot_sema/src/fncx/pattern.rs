@@ -27,8 +27,61 @@ impl FnCx<'_> {
         owned: bool,
     ) -> (LocalId, BindMode) {
         let mode = self.bind_mode(ty, owned);
+        let existing = self
+            .or_frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.first.as_ref().and_then(|first| first.get(&name.name)).cloned());
+        if let Some(existing) = existing {
+            if existing.ty != *ty && existing.ty != Ty::Error && *ty != Ty::Error {
+                let message = format!(
+                    "binding `{}` has type `{ty}` here, but `{}` in another alternative",
+                    name.name, existing.ty
+                );
+                let d = self.diags.error(Code::TYPE_MISMATCH, name.span, message);
+                d.label(name.span, format!("`{}` is `{ty}` here", name.name));
+                d.label(existing.span, format!("`{}` is `{}` here", name.name, existing.ty));
+                d.help("every alternative of an `|` pattern must bind each name with the same type");
+            } else if existing.mode != mode {
+                let d = self.diags.error(
+                    Code::TYPE_MISMATCH,
+                    name.span,
+                    format!("binding `{}` has a different ownership mode in another alternative", name.name),
+                );
+                d.label(name.span, "this alternative takes the value differently");
+                d.label(existing.span, "the other alternative binds it here");
+                d.help("every alternative of an `|` pattern must bind each name with the same ownership mode");
+            } else if existing.mutable != mutable {
+                let d = self.diags.error(
+                    Code::TYPE_MISMATCH,
+                    name.span,
+                    format!("binding `{}` has a different mutability in another alternative", name.name),
+                );
+                d.label(name.span, "mutability differs from the other alternative");
+                d.label(existing.span, "the other alternative declares it here");
+            }
+            self.record_or_binding(
+                &name.name,
+                super::OrBinding {
+                    id: existing.id,
+                    ty: existing.ty.clone(),
+                    mode: existing.mode,
+                    mutable: existing.mutable,
+                    span: name.span,
+                },
+            );
+            return (existing.id, existing.mode);
+        }
         let kind = if mode == BindMode::View { LocalKind::View } else { LocalKind::Owned };
-        (self.declare(&name.name, ty.clone(), mutable, kind, name.span), mode)
+        let id = self.declare(&name.name, ty.clone(), mutable, kind, name.span);
+        self.record_or_binding(&name.name, super::OrBinding { id, ty: ty.clone(), mode, mutable, span: name.span });
+        (id, mode)
+    }
+
+    fn record_or_binding(&mut self, name: &str, binding: super::OrBinding) {
+        for frame in &mut self.or_frames {
+            frame.current.insert(name.to_string(), binding.clone());
+        }
     }
 
     /// [`Self::pattern`] for a pattern that matches the value of `written`. From edition 2027 a parameter that borrows is
@@ -194,12 +247,44 @@ impl FnCx<'_> {
                 }
             }
             P::Or(alts) => {
-                let before = self.locals.len();
-                let alts: Vec<Pat> = alts.iter().map(|a| self.pattern(a, ty, owned)).collect();
-                if self.locals.len() != before {
-                    self.unsupported(p.span, "bindings inside `|` patterns"); // e9000: pattern-or-binding
+                let index = self.or_frames.len();
+                self.or_frames.push(super::OrFrame::default());
+                let mut lowered = Vec::with_capacity(alts.len());
+                for (alt_index, alt) in alts.iter().enumerate() {
+                    self.or_frames[index].current.clear();
+                    let alt_pat = self.pattern(alt, ty, owned);
+                    let current = std::mem::take(&mut self.or_frames[index].current);
+                    if alt_index == 0 {
+                        self.or_frames[index].first = Some(current);
+                    } else if let Some(first) = self.or_frames[index].first.clone() {
+                        for (name, existing) in &first {
+                            if !current.contains_key(name) {
+                                let d = self.diags.error(
+                                    Code::TYPE_MISMATCH,
+                                    alt.span,
+                                    format!("this pattern alternative does not bind `{name}`"),
+                                );
+                                d.label(alt.span, format!("missing binding `{name}`"));
+                                d.label(existing.span, format!("`{name}` is bound here in the first alternative"));
+                                d.help("every alternative of an `|` pattern must bind the same names");
+                            }
+                        }
+                        for (name, binding) in &current {
+                            if !first.contains_key(name) {
+                                let d = self.diags.error(
+                                    Code::TYPE_MISMATCH,
+                                    binding.span,
+                                    format!("binding `{name}` is not present in the other pattern alternatives"),
+                                );
+                                d.label(binding.span, format!("extra binding `{name}`"));
+                                d.help("every alternative of an `|` pattern must bind the same names");
+                            }
+                        }
+                    }
+                    lowered.push(alt_pat);
                 }
-                Pat::Or(alts)
+                self.or_frames.pop();
+                Pat::Or(lowered)
             }
             P::Rest(_) => Pat::Wild, // only a list holds a rest; the list handles it
             P::Slice(elems) => self.slice_pattern(p.span, elems, ty, owned),

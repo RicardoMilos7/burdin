@@ -281,7 +281,12 @@ pub fn pat_locals(p: &Pat, out: &mut Vec<crate::LocalId>) {
             out.push(*id);
             pat_locals(inner, out);
         }
-        Pat::Or(ps) | Pat::Product(ps) | Pat::Variant(_, ps) => ps.iter().for_each(|q| pat_locals(q, out)),
+        Pat::Or(ps) => {
+            if let Some(first) = ps.first() {
+                pat_locals(first, out);
+            }
+        }
+        Pat::Product(ps) | Pat::Variant(_, ps) => ps.iter().for_each(|q| pat_locals(q, out)),
         Pat::Slice { prefix, rest, suffix } => {
             prefix.iter().for_each(|q| pat_locals(q, out));
             if let Some(rest) = rest {

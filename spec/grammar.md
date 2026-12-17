@@ -526,6 +526,13 @@ on `[T]` matches its length; a pattern on any other type is E0003. `spec/array-p
 Unlike a tuple, a `[...]` pattern is not desugared to wildcards: the slice form keeps its rest through the checks and
 code generation (`Pat::Slice`).
 
+**Or-pattern bindings (`|`, rule 7.3).** An `|` pattern may bind names in its alternatives. Every alternative must bind
+the same names, with the same type and ownership mode (E0003 for a missing name, an extra name, or an incompatible
+type or mode). The alternatives share one binding each: the alternative that matches binds its own payload exactly
+once, and a guard that fails leaves the scrutinee intact for the next arm. Exhaustiveness and unreachable-arm checks
+treat each alternative as a separate pattern. `tests/m04_data/unit/src/or_pattern_bindings`,
+`tests/m05_ownership/unit/src/or_pattern_moves`, and `tests/m04_data/or_pattern_*` witness the rules.
+
 A bare identifier pattern is a binding unless a unit variant or constant with that name is in scope. `Some`, `None`,
 `Ok`, and `Err` are not such names (they are E0305; write `Option.None` or `.None`). A pattern `.Name` names a variant of
 the scrutinee's enum (`target-typing.md`, TT13). The linter requires bindings to be lowercase. A string literal pattern compares a `str` scrutinee byte

@@ -1,0 +1,59 @@
+// An or-pattern binding moves the chosen alternative's payload once. A failed guard restores the scrutinee so the
+// next arm can bind it, and only the chosen payload is moved and dropped.
+
+use droplog
+
+struct Noisy {
+    id: i32,
+}
+
+Noisy : Drop {
+    fn drop(&mut self) {
+        droplog.record(self.id)
+    }
+}
+
+enum Holder {
+    Left(Noisy),
+    Right(Noisy),
+    Empty,
+}
+
+test "a failed or-pattern guard leaves the payload for the next arm and drops it once" {
+    let first = Holder.Left(Noisy { id: 1 })
+    match first {
+        Holder.Left(n) | Holder.Right(n) if n.id > 5 => droplog.record(100 + n.id),
+        Holder.Left(n) | Holder.Right(n) => droplog.record(100 + n.id),
+        Holder.Empty => droplog.record(199),
+    }
+    let second = Holder.Right(Noisy { id: 2 })
+    match second {
+        Holder.Left(n) | Holder.Right(n) if n.id == 2 => droplog.record(100 + n.id),
+        Holder.Left(n) | Holder.Right(n) => droplog.record(120 + n.id),
+        Holder.Empty => droplog.record(199),
+    }
+    droplog.record(200)
+    assert_eq(droplog.text().as_str(), "101 1 102 2 200")?
+}
+
+enum Note {
+    Left(String),
+    Right(String),
+    Empty,
+}
+
+fn read(note: Note): String {
+    match note {
+        Note.Left(s) | Note.Right(s) if s.len() > 3 => s,
+        Note.Left(s) | Note.Right(s) => format("short {s}"),
+        Note.Empty => String.from("empty"),
+    }
+}
+
+test "owned strings move once through an or-pattern binding and failed guard" {
+    assert_eq(read(Note.Left(String.from("long"))).as_str(), "long")?
+    assert_eq(read(Note.Right(String.from("wide"))).as_str(), "wide")?
+    assert_eq(read(Note.Left(String.from("x"))).as_str(), "short x")?
+    assert_eq(read(Note.Right(String.from("y"))).as_str(), "short y")?
+    assert_eq(read(Note.Empty).as_str(), "empty")?
+}

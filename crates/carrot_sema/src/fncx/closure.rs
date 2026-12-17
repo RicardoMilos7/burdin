@@ -1088,7 +1088,11 @@ fn pattern_names(pat: &ast::Pattern, out: &mut Vec<String>) {
                 }
             }
         }
-        ast::PatternKind::Or(alts) => alts.iter().for_each(|p| pattern_names(p, out)),
+        ast::PatternKind::Or(alts) => {
+            if let Some(first) = alts.first() {
+                pattern_names(first, out);
+            }
+        }
         ast::PatternKind::At(name, inner) => {
             out.push(name.name.clone());
             pattern_names(inner, out);

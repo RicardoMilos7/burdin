@@ -422,6 +422,7 @@ written down.
 | Rest patterns (`..` in tuple, tuple-variant, and struct patterns) | landed | `rest-patterns.md`, RP1-RP7 | #993 |
 | Struct update syntax (`Name { field: v, ..base }`) | landed | `struct-update.md`, SU1-SU10 | #994 |
 | Array and slice patterns (`[a, ..rest]` on `[T; n]` and `[T]`, with `..` and `..name`) | landed | `array-patterns.md`, AP1-AP12 | #486 |
+| Bindings shared by or-pattern alternatives | landed | `grammar.md`, rule 7.3 | #1591 |
 | `Set<T>` and `Deque<T>` | landed | `stdlib.md`, "`Set<T>`" and "`Deque<T>`" | #190, #191 |
 | Declaration generation in comptime | landed, then removed with `comptime` (a macro system is planned) | not applicable | #280 |
 | Doc tests | landed | `test-runner.md`, "Doc tests" | #250, #650-#652 |

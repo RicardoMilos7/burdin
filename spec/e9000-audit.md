@@ -24,7 +24,6 @@ page.
 | `function-value` | `crates/carrot_sema/src/fncx/literals.rs` | Using a generic or `extern` function as a value | Stage 1 | #493 |
 | `unsupported-helper` | `crates/carrot_sema/src/fncx/mod.rs` | The shared `unsupported()` helper that reports the `E9000` sites in expression checking; not a construct | helper | - |
 | `pattern-constant` | `crates/carrot_sema/src/fncx/pattern.rs` | A constant used as a pattern | Stage 1 | #493 |
-| `pattern-or-binding` | `crates/carrot_sema/src/fncx/pattern.rs` | A binding inside an alternative of an or-pattern | Stage 1 | #493 |
 | `bound-non-path` | `crates/carrot_sema/src/generics.rs` | A bound that is not a type path (a tuple, reference, array, or other type form) | Stage 1 | #399 |
 | `bound-empty` | `crates/carrot_sema/src/generics.rs` | An empty bound path (a defensive branch; the parser cannot produce one today) | Stage 1 | #399 |
 | `bound-drop-from` | `crates/carrot_sema/src/generics.rs` | `Drop` used as a bound | Stage 1 | #399 |
@@ -49,7 +48,7 @@ page.
   impl blocks for specific instances (#395), and built-in interfaces on generic types (#401). Those sites are gone
   (`spec/type-aliases.md`, `spec/impls.md`).
 - `Stage 1` is the milestone for the cross-cutting work with no single feature milestone: the remaining pattern
-  forms (a constant pattern and a binding shared by or-alternatives), the unsupported bound forms, the `where`
+  forms (a constant pattern), the unsupported bound forms, the `where`
   predicates on types that are not parameters or their projections (#394), and the runtime-index move forms. Their issue links are specific where one exists, and #493 is
   the umbrella.
 - A qualified interface path (#400) is grouped with the generic-interface sites it usually appears with (#390): a

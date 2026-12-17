@@ -93,6 +93,8 @@ value, with no `&` written: reading it, passing it to a read-only parameter, and
 to it is E0005 and moving out of it is E0101. A binding is dropped at the end of its arm.
 A temporary scrutinee is moved into a compiler-made local of the same statement, so its untouched parts still drop
 once and a failed guard restores the parts an earlier arm bound.
+An or-pattern whose alternatives bind the same name (`spec/grammar.md`, rule 7.3) binds it once: only the alternative
+that matched moves its payload, and if a guard fails the moved parts are restored before the next arm is tried.
 A `..` in a pattern (`spec/rest-patterns.md`, RP2) binds nothing, so the parts it stands for stay in the scrutinee
 exactly as a `_` would leave them. A struct update's taken fields are moved out of its base the same way
 (`spec/struct-update.md`, SU4 and SU5), and a base that is a temporary is held in a compiler-made local of the literal.

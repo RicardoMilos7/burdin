@@ -12,8 +12,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             Pat::Binding(_, tir::BindMode::Move) | Pat::At(_, tir::BindMode::Move, _) => out.push(path.clone()),
             Pat::At(_, _, inner) => self.pattern_moved_paths(inner, ty, path, out),
             Pat::Or(alts) => {
-                if let Some(first) = alts.first() {
-                    self.pattern_moved_paths(first, ty, path, out);
+                for alt in alts {
+                    self.pattern_moved_paths(alt, ty, path, out);
                 }
             }
             Pat::Product(subs) => {
@@ -327,7 +327,36 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 }
                 Ok(())
             }
-            // Or-patterns have no bindings (checked).
+            Pat::Or(alts) => {
+                let mut bindings = Vec::new();
+                if let Some(first) = alts.first() {
+                    collect_bindings(first, &mut bindings);
+                }
+                if bindings.is_empty() {
+                    return Ok(());
+                }
+                let Some((last, rest)) = alts.split_last() else { return Ok(()) };
+                if rest.is_empty() {
+                    return self.pat_bind(last, place, ty, base, path);
+                }
+                let done = self.new_block("pat.or.bind.end");
+                for alt in rest {
+                    let ok = self.pat_test(alt, place, ty)?;
+                    let bind_bb = self.new_block("pat.or.bind");
+                    let next = self.new_block("pat.or.next");
+                    self.builder.build_conditional_branch(ok, bind_bb, next).map_err(llvm_err)?;
+                    self.builder.position_at_end(bind_bb);
+                    let mut alt_path = path.clone();
+                    self.pat_bind(alt, place, ty, base, &mut alt_path)?;
+                    self.builder.build_unconditional_branch(done).map_err(llvm_err)?;
+                    self.builder.position_at_end(next);
+                }
+                let mut last_path = path.clone();
+                self.pat_bind(last, place, ty, base, &mut last_path)?;
+                self.builder.build_unconditional_branch(done).map_err(llvm_err)?;
+                self.builder.position_at_end(done);
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -484,7 +513,11 @@ pub(super) fn collect_bindings(pat: &Pat, out: &mut Vec<tir::LocalId>) {
             out.push(*id);
             collect_bindings(inner, out);
         }
-        Pat::Or(alts) => alts.iter().for_each(|a| collect_bindings(a, out)),
+        Pat::Or(alts) => {
+            if let Some(first) = alts.first() {
+                collect_bindings(first, out);
+            }
+        }
         Pat::Product(subs) | Pat::Variant(_, subs) => subs.iter().for_each(|s| collect_bindings(s, out)),
         Pat::Slice { prefix, rest, suffix } => {
             for s in prefix.iter().chain(rest.as_deref()).chain(suffix) {

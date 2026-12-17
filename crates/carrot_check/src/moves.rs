@@ -554,8 +554,8 @@ impl<'a> Checker<'a> {
             }
             Pat::At(_, _, inner) => self.check_pattern_drop_moves(inner, root_ty, ty, path, span),
             Pat::Or(alts) => {
-                if let Some(first) = alts.first() {
-                    self.check_pattern_drop_moves(first, root_ty, ty, path, span);
+                for alt in alts {
+                    self.check_pattern_drop_moves(alt, root_ty, ty, path, span);
                 }
             }
             Pat::Slice { prefix, rest, suffix } => {
@@ -1461,8 +1461,8 @@ impl<'a> Checker<'a> {
                 self.bind_pattern(inner, ty, path, root, span);
             }
             Pat::Or(alts) => {
-                if let Some(first) = alts.first() {
-                    self.bind_pattern(first, ty, path, root, span);
+                for alt in alts {
+                    self.bind_pattern(alt, ty, path, root, span);
                 }
             }
             Pat::Slice { prefix, rest, suffix } => {
@@ -1698,7 +1698,11 @@ fn collect_bindings(pat: &Pat, out: &mut Vec<LocalId>) {
             out.push(*id);
             collect_bindings(inner, out);
         }
-        Pat::Or(alts) => alts.iter().for_each(|a| collect_bindings(a, out)),
+        Pat::Or(alts) => {
+            if let Some(first) = alts.first() {
+                collect_bindings(first, out);
+            }
+        }
         Pat::Product(subs) | Pat::Variant(_, subs) => subs.iter().for_each(|s| collect_bindings(s, out)),
         Pat::Slice { prefix, rest, suffix } => {
             for s in prefix.iter().chain(rest.as_deref()).chain(suffix) {
