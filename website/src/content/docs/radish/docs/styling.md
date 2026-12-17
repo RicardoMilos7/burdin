@@ -102,3 +102,32 @@ damage area to find expensive changes. Frames that don't redraw won't
 contribute to this sample, and the timing isn't measured at the monitor.
 Use the [rendering probes](../rendering/#repeat-the-performance-probes) for
 an isolated CPU or GPU comparison.
+
+## Show a notice with Undo
+
+Use `NoticeQueue<A>` for status inside the app rather than a system
+notification. Keep it in the model. The action value `A` is separate from
+the app's message type; map `NoticeEvent` to a message, then call
+`activate(id)` or `dismiss(id)` in your update. `activate` only returns
+the action once, so a second press or a delayed message can't repeat Undo.
+
+```carrot
+use radish.{Notice, NoticeLevel, NoticeQueue}
+
+fn main() {
+    let mut notices = NoticeQueue<i32>.new(4)
+    let id = notices.enqueue(0, Notice<i32>.new("Item removed", NoticeLevel.Info)
+        .with_action("Undo", 42))
+    assert_eq(notices.activate(id), Option.Some(42))
+    assert(notices.activate(id).is_none())
+}
+```
+
+Mount `notices.view(theme, map).key("notices")` above your application content
+and below any modal. It won't take focus on arrival. Use the same theme as
+the window for consistent contrast. Notices without a lifetime remain
+visible until dismissed, replaced, or evicted on overflow. When using
+`.expire_after(ms)`, call `protect_view(&tree, "notices")` on pointer/focus
+changes to pause a notice the user is reading or using. Schedule the next
+`expire(now_ms)` for `next_deadline()`; no polling is necessary when that
+returns `None`.

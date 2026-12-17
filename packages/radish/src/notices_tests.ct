@@ -1,0 +1,126 @@
+priv use app.App
+priv use driver.Driver
+priv use notices.{Notice, NoticeEvent, NoticeLevel, NoticeQueue}
+priv use platform_access.Role
+priv use render_style.Theme
+priv use tree.{Element, button, column}
+
+test "notice expiry pauses for hover or focus, and replacement invalidates the old ID" {
+    let mut queue = NoticeQueue<i32>.new(2)
+    let id = queue.enqueue(100, Notice<i32>.new("Removed").expire_after(80).with_action("Undo", 3))
+    assert_eq(queue.next_deadline(), Option.Some(180))?
+    queue.protect(120, Option.Some(id), Option.None)
+    assert_eq(queue.next_deadline(), Option.None)?
+    assert_eq(queue.expire(1000), 0)?
+    queue.protect(1000, Option.None, Option.Some(id))
+    assert_eq(queue.next_deadline(), Option.None)?
+    queue.protect(2000, Option.None, Option.None)
+    assert_eq(queue.next_deadline(), Option.Some(2060))?
+    assert_eq(queue.expire(2059), 0)?
+    let new_id = queue.replace(id, 2059, Notice<i32>.new("Updated").with_action("Undo", 7)).unwrap()
+    assert(id != new_id)?
+    assert_eq(queue.expire(2060), 0)?
+    assert_eq(queue.activate(id), Option.None)?
+    assert_eq(queue.activate(new_id), Option.Some(7))?
+    assert_eq(queue.activate(new_id), Option.None)?
+    assert(queue.is_empty())?
+}
+
+test "notice queue bounds rapid additions and never expires a sticky error" {
+    let mut queue = NoticeQueue<i32>.new(2)
+    let old = queue.enqueue(0, Notice<i32>.new("Old").with_action("Undo", 1))
+    let fault = queue.enqueue(0, Notice<i32>.new("Disk unavailable", NoticeLevel.Error))
+    let current = queue.enqueue(10, Notice<i32>.new("Saved").expire_after(10))
+    assert_eq(queue.len(), 2)?
+    assert_eq(queue.activate(old), Option.None)?
+    assert_eq(queue.expire(19), 0)?
+    assert_eq(queue.expire(20), 1)?
+    assert(!queue.dismiss(current))?
+    assert_eq(queue.expire(4000), 0)?
+    assert(queue.dismiss(fault))?
+    assert(queue.is_empty())?
+}
+
+priv enum Message : Clone {
+    Show,
+    Work,
+    Notice(NoticeEvent),
+}
+
+priv struct Model {
+    notices: NoticeQueue<usize>,
+    removed: usize,
+}
+
+Model : App<Message> {
+    fn view(&self): Element<Message> {
+        column([
+            button("Other work").on_press(Message.Work).key("work"),
+            self.notices.view(Theme.light(), |event| Message.Notice(event)).key("board-notices"),
+        ]).spacing(12.0)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Show => {
+                self.removed += 1
+                let _ = self.notices.enqueue(
+                    0,
+                    Notice<usize>.new("Item removed").with_action("Undo", 1).expire_after(120),
+                )
+            }
+            Message.Work => (),
+            Message.Notice(NoticeEvent.Activate(id)) => {
+                if let Option.Some(n) = self.notices.activate(id) {
+                    self.removed -= n
+                }
+            }
+            Message.Notice(NoticeEvent.Dismiss(id)) => {
+                let _ = self.notices.dismiss(id)
+            }
+        }
+    }
+}
+
+test "the rendered notice is live, leaves focus alone, and Undo only acts once" {
+    let model = Model { notices: NoticeQueue<usize>.new(), removed: 0 }
+    let mut driver = Driver<Model, Message>.new(model, 450.0, 170.0)
+    assert(driver.focus("work"))?
+    let focus = driver.program.tree.focus_id
+    let previous = driver.semantics()
+    driver.program.send(Message.Show)
+    let _ = driver.program.frame()
+    assert_eq(driver.program.tree.focus_id, focus)?
+    let newer = driver.semantics()
+    assert_eq(newer.announcements(&previous), ["Item removed".to_string()].to_list())?
+    driver.program.send(Message.Work)
+    let _ = driver.program.frame()
+    assert(driver.semantics().announcements(&newer).is_empty())?
+    let label = driver.find_role(Role.Label, "Item removed").unwrap()
+    assert(driver.semantics().get(label).unwrap().live)?
+    assert(driver.screenshot().is_some())?
+    assert(driver.click("action"))?
+    assert_eq(driver.program.model.removed, 0)?
+    driver.program.send(Message.Notice(NoticeEvent.Activate(1)))
+    let _ = driver.program.frame()
+    assert_eq(driver.program.model.removed, 0)?
+    assert(driver.program.model.notices.is_empty())?
+}
+
+test "focus in an actual notice view pauses its deadline until focus moves away" {
+    let model = Model { notices: NoticeQueue<usize>.new(), removed: 0 }
+    let mut driver = Driver<Model, Message>.new(model, 450.0, 170.0)
+    driver.program.send(Message.Show)
+    let _ = driver.program.frame()
+    driver.advance(40)
+    assert(driver.focus("action"))?
+    driver.program.model.notices.protect_view(&driver.program.tree, "board-notices")
+    assert_eq(driver.program.model.notices.next_deadline(), Option.None)?
+    driver.advance(1000)
+    assert_eq(driver.program.model.notices.expire(1040), 0)?
+    assert(driver.focus("work"))?
+    driver.program.model.notices.protect_view(&driver.program.tree, "board-notices")
+    assert_eq(driver.program.model.notices.next_deadline(), Option.Some(1120))?
+    assert_eq(driver.program.model.notices.expire(1119), 0)?
+    assert_eq(driver.program.model.notices.expire(1120), 1)?
+}

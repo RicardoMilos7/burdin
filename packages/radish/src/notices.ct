@@ -1,0 +1,283 @@
+//! An application-owned, bounded queue for non-modal in-window feedback.
+
+priv use render_style.{Style, Theme}
+priv use retained.Tree
+priv use tree.{Align, Element, Kind, button, text}
+
+enum NoticeLevel : Copy, Clone, Eq, Debug {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+enum NoticeEvent : Copy, Clone, Eq, Debug {
+    Activate(u64),
+    Dismiss(u64),
+}
+
+struct NoticeAction<A> {
+    label: String,
+    value: A,
+}
+
+NoticeAction<A> {
+    fn new(label: str, value: A): NoticeAction<A> {
+        NoticeAction<A> { label: label.to_string(), value }
+    }
+}
+
+struct Notice<A> {
+    title: String,
+    level: NoticeLevel,
+    /// Optional lifetime in logical milliseconds. None means explicit dismissal.
+    lifetime: Option<u64>,
+    action: Option<NoticeAction<A>>,
+}
+
+Notice<A> {
+    fn new(title: str, level: NoticeLevel = NoticeLevel.Info): Notice<A> {
+        Notice<A> { title: title.to_string(), level, lifetime: Option.None, action: Option.None }
+    }
+
+    fn expire_after(self, milliseconds: u64): Notice<A> {
+        let mut out = self
+        out.lifetime = Option.Some(milliseconds)
+        out
+    }
+
+    fn with_action(self, label: str, value: A): Notice<A> {
+        let mut out = self
+        out.action = Option.Some(NoticeAction<A>.new(label, value))
+        out
+    }
+}
+
+priv enum Lifetime : Copy, Clone {
+    Sticky,
+    Until(u64),
+    Paused(u64),
+}
+
+priv struct Entry<A> {
+    id: u64,
+    notice: Notice<A>,
+    clock: Lifetime,
+}
+
+priv fn lifetime<A>(notice: &Notice<A>, now: u64): Lifetime {
+    match notice.lifetime {
+        Option.Some(delay) => Lifetime.Until(now.saturating_add(delay)),
+        Option.None => Lifetime.Sticky,
+    }
+}
+
+/// Keeps notices oldest-first with a hard capacity of 1–16. New notices evict the oldest
+/// on overflow, including sticky notices. IDs belong to one queue instance.
+struct NoticeQueue<A> {
+    priv entries: List<Entry<A>>,
+    priv capacity: usize,
+    priv next_id: u64,
+}
+
+NoticeQueue<A> {
+    fn new(capacity: usize = 4): NoticeQueue<A> {
+        let limit = capacity.max(1).min(16)
+        NoticeQueue<A> { entries: List<Entry<A>>.with_capacity(limit), capacity: limit, next_id: 1 }
+    }
+
+    fn len(&self): usize {
+        self.entries.len()
+    }
+
+    fn is_empty(&self): bool {
+        self.entries.is_empty()
+    }
+
+    priv fn index(&self, id: u64): Option<usize> {
+        for i in 0..self.entries.len() {
+            if self.entries[i].id == id {
+                return Option.Some(i)
+            }
+        }
+        Option.None
+    }
+
+    priv fn next(&mut self): u64 {
+        // Do not recycle an ID while stale actions can exist. Exhaustion at
+        // u64.MAX is preferable to making a delayed action target a new item.
+        if self.next_id == u64.MAX {
+            panic("notice id space exhausted")
+        }
+        let id = self.next_id
+        self.next_id += 1
+        id
+    }
+
+    fn enqueue(&mut self, now: u64, notice: Notice<A>): u64 {
+        let id = self.next()
+        let clock = lifetime(&notice, now)
+        if self.entries.len() == self.capacity {
+            let _ = self.entries.remove(0)
+        }
+        self.entries.push(Entry<A> { id, notice, clock })
+        id
+    }
+
+    /// Replace an existing entry in place, giving it a new ID so any old action
+    /// or expiry cannot affect the replacement. Missing IDs are no-ops.
+    fn replace(&mut self, id: u64, now: u64, notice: Notice<A>): Option<u64> {
+        if let Option.Some(i) = self.index(id) {
+            let next = self.next()
+            let clock = lifetime(&notice, now)
+            self.entries[i] = Entry<A> { id: next, notice, clock }
+            return Option.Some(next)
+        }
+        Option.None
+    }
+
+    fn dismiss(&mut self, id: u64): bool {
+        if let Option.Some(i) = self.index(id) {
+            let _ = self.entries.remove(i)
+            return true
+        }
+        false
+    }
+
+    /// Consume an action and remove its notice exactly once. Removed or replaced
+    /// identities never return an action.
+    fn activate(&mut self, id: u64): Option<A> {
+        if let Option.Some(i) = self.index(id) {
+            if self.entries[i].notice.action.is_some() {
+                let item = self.entries.remove(i)
+                if let Option.Some(action) = item.notice.action {
+                    return Option.Some(action.value)
+                }
+            }
+        }
+        Option.None
+    }
+
+    /// Feed the containing view's currently hovered and focused notice IDs.
+    /// Either holds the notice for reading or keyboard interaction. A pause
+    /// preserves the remaining duration rather than restarting it.
+    fn protect(&mut self, now: u64, hovered: Option<u64>, focused: Option<u64>) {
+        for i in 0..self.entries.len() {
+            let entry = &mut self.entries[i]
+            let active = hovered == Option.Some(entry.id) || focused == Option.Some(entry.id)
+            match entry.clock {
+                Lifetime.Until(when) => {
+                    if active {
+                        entry.clock = Lifetime.Paused(when.saturating_sub(now))
+                    }
+                }
+                Lifetime.Paused(left) => {
+                    if !active {
+                        entry.clock = Lifetime.Until(now.saturating_add(left))
+                    }
+                }
+                Lifetime.Sticky => (),
+            }
+        }
+    }
+
+    /// Synchronize pause state from a mounted notice view using that view's
+    /// application-chosen root key. Scope the lookup to the view so independent
+    /// queues may use their own notice IDs in the same window.
+    fn protect_view<M>(&mut self, tree: &Tree<M>, root_key: str) {
+        let mut hovered: Option<u64> = Option.None
+        let mut focused: Option<u64> = Option.None
+        if let Option.Some(root) = tree.find_key(root_key) {
+            let hover_node = tree.index_of(tree.hover_id)
+            let focus_node = tree.index_of(tree.focus_id)
+            let mut at = root + 1
+            while at < tree.nodes[root].end {
+                let item = &tree.nodes[at]
+                let hi = hover_node.unwrap_or(0)
+                let fi = focus_node.unwrap_or(0)
+                if (hi >= at && hi < item.end) || (fi >= at && fi < item.end) {
+                    for entry in self.entries {
+                        let key = format("notice-{}", entry.id)
+                        if item.element.key_name.as_str() == key.as_str() {
+                            if hi >= at && hi < item.end {
+                                hovered = Option.Some(entry.id)
+                            }
+                            if fi >= at && fi < item.end {
+                                focused = Option.Some(entry.id)
+                            }
+                            break
+                        }
+                    }
+                }
+                at = item.end
+            }
+        }
+        self.protect(tree.now_ms, hovered, focused)
+    }
+
+    /// The next wake on the caller's logical clock; paused/sticky notices
+    /// never set an idle timer. Reschedule after interaction or replacement.
+    fn next_deadline(&self): Option<u64> {
+        let mut earliest: Option<u64> = Option.None
+        for entry in self.entries {
+            if let Lifetime.Until(when) = entry.clock {
+                earliest = Option.Some(earliest.unwrap_or(when).min(when))
+            }
+        }
+        earliest
+    }
+
+    fn expire(&mut self, now: u64): usize {
+        let mut removed: usize = 0
+        let mut i = self.entries.len()
+        while i > 0 {
+            i -= 1
+            if let Lifetime.Until(when) = self.entries[i].clock {
+                if when <= now {
+                    let _ = self.entries.remove(i)
+                    removed += 1
+                }
+            }
+        }
+        removed
+    }
+}
+
+priv fn level_label(level: NoticeLevel): str {
+    match level {
+        NoticeLevel.Info => "",
+        NoticeLevel.Success => "Success: ",
+        NoticeLevel.Warning => "Warning: ",
+        NoticeLevel.Error => "Error: ",
+    }
+}
+
+NoticeQueue<A> {
+    /// Build a non-modal notice stack. Mount it last in an overlay of your
+    /// choice. Its controls follow ordinary focus and modal routing rules.
+    fn view<M>(&self, theme: Theme, map: Fn(NoticeEvent): M): Element<M> {
+        let mut cards = List<Element<M>>.with_capacity(self.len())
+        for entry in self.entries {
+            let id = entry.id
+            let key = format("notice-{id}")
+            let body = format("{}{}", level_label(entry.notice.level), entry.notice.title)
+            let mut rows = List<Element<M>>.new()
+            rows.push(text<M>(body.as_str()).styled(Style.new().foreground(theme.text)).live_region().grow())
+            if let Option.Some(action) = entry.notice.action {
+                rows.push(button(action.label.as_str()).on_press(map(NoticeEvent.Activate(id))).key("action"))
+            }
+            rows.push(button("Dismiss").on_press(map(NoticeEvent.Dismiss(id))).key("dismiss"))
+            cards.push(
+                Element<M>
+                    .group(Kind.Row, rows)
+                    .key(key.as_str())
+                    .spacing(8.0)
+                    .padding(10.0)
+                    .align_children(Align.Center)
+                    .border(1.0, theme.border)
+                    .styled(Style.new().background(theme.surface).rounded(theme.radius)),
+            )
+        }
+        Element<M>.group(Kind.Column, cards).spacing(6.0)
+    }
+}
