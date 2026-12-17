@@ -67,6 +67,9 @@ priv fn role_number(role: Role): i32 {
         Role.TreeView => 19,
         Role.ComboBox => 20,
         Role.Canvas => 21,
+        Role.PasswordInput => 22,
+        Role.MenuItem => 23,
+        Role.Tab => 24,
     }
 }
 
@@ -88,6 +91,12 @@ priv fn properties(node: &AccessNode): u32 {
         flags = flags | 16
         if checked {
             flags = flags | 32
+        }
+    }
+    if let Option.Some(selected) = node.selected {
+        flags = flags | 512
+        if selected {
+            flags = flags | 1024
         }
     }
     if node.can_adjust {

@@ -1,6 +1,8 @@
+priv use editor_widget.text_input
 priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
 priv use retained.Tree
 priv use tree.{Element, Kind, button, checkbox, column, icon_button, slider, text}
+priv use widgets.{context_menu, tab, tabs}
 
 test "screen reader snapshot reports names values states bounds actions and stable ids" {
     let mut tree = Tree<i32>.new(320.0, 240.0)
@@ -74,4 +76,28 @@ test "only the front modal is exposed to assistive technology" {
     assert_eq(snapshot.nodes[0].role, Role.Dialog)?
     assert_eq(snapshot.nodes[1].name.as_str(), "Confirm")?
     assert(access_action(&mut tree, snapshot.nodes[1].id, AccessAction.Activate).is_some())?
+}
+
+test "popup menus own the semantic focus scope and selected tabs are identified" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    let menu = context_menu(20.0, 30.0, [button("Copy").on_press(1)], 2)
+    tree.rebuild(column([button("Behind").on_press(0), menu]))
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes.len(), 2)?
+    assert_eq(snapshot.nodes[0].role, Role.Menu)?
+    assert_eq(snapshot.nodes[1].role, Role.MenuItem)?
+    tree.rebuild(tabs(1, [tab("Left", 3, text<i32>("A")), tab("Right", 4, text<i32>("B"))]))
+    let panes = accessibility(&tree)
+    assert_eq(panes.nodes[2].role, Role.Tab)?
+    assert_eq(panes.nodes[2].selected, Option.Some(false))?
+    assert_eq(panes.nodes[3].selected, Option.Some(true))?
+}
+
+test "password fields never disclose or announce user content" {
+    let mut tree = Tree<i32>.new(320.0, 120.0)
+    tree.rebuild(text_input<i32>("not a label").named("Password").password().live_region())
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes[0].role, Role.PasswordInput)?
+    assert_eq(snapshot.nodes[0].name.as_str(), "Password")?
+    assert(snapshot.nodes[0].value.is_empty() && !snapshot.nodes[0].live)?
 }

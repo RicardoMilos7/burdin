@@ -10,6 +10,7 @@
     F(void, node_set_description, (accesskit_node *, const char *)) \
     F(void, node_set_value, (accesskit_node *, const char *)) \
     F(void, node_set_disabled, (accesskit_node *)) \
+    F(void, node_set_selected, (accesskit_node *, bool)) \
     F(void, node_set_modal, (accesskit_node *)) \
     F(void, node_set_toggled, (accesskit_node *, accesskit_toggled)) \
     F(void, node_set_numeric_value, (accesskit_node *, double)) \
@@ -238,7 +239,8 @@ static const accesskit_role roles[] = {
     ACCESSKIT_ROLE_IMAGE, ACCESSKIT_ROLE_SCROLL_VIEW, ACCESSKIT_ROLE_SPLITTER, ACCESSKIT_ROLE_TAB_LIST,
     ACCESSKIT_ROLE_MENU, ACCESSKIT_ROLE_TOOLTIP, ACCESSKIT_ROLE_DIALOG, ACCESSKIT_ROLE_TEXT_INPUT,
     ACCESSKIT_ROLE_MULTILINE_TEXT_INPUT, ACCESSKIT_ROLE_LIST, ACCESSKIT_ROLE_TABLE, ACCESSKIT_ROLE_TREE,
-    ACCESSKIT_ROLE_COMBO_BOX, ACCESSKIT_ROLE_CANVAS
+    ACCESSKIT_ROLE_COMBO_BOX, ACCESSKIT_ROLE_CANVAS, ACCESSKIT_ROLE_PASSWORD_INPUT,
+    ACCESSKIT_ROLE_MENU_ITEM, ACCESSKIT_ROLE_TAB
 };
 
 int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, uint32_t flags,
@@ -263,6 +265,7 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
     if (flags & 4) ak.node_add_action(n, ACCESSKIT_ACTION_CLICK);
     if (flags & 8) ak.node_set_live(n, ACCESSKIT_LIVE_POLITE);
     if (flags & 16) ak.node_set_toggled(n, (flags & 32) ? ACCESSKIT_TOGGLED_TRUE : ACCESSKIT_TOGGLED_FALSE);
+    if (flags & 512) ak.node_set_selected(n, !!(flags & 1024));
     if (flags & 64) {
         ak.node_add_action(n, ACCESSKIT_ACTION_INCREMENT);
         ak.node_add_action(n, ACCESSKIT_ACTION_DECREMENT);

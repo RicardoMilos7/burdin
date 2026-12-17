@@ -166,6 +166,9 @@ WindowInput {
             }
             WindowEvent.CursorLeft => Option.Some(DesktopAction.Input(Input.Move(-1.0, -1.0))),
             WindowEvent.MouseInput { button, state, .. } => {
+                if button == MouseButton.Right && state == KeyState.Pressed {
+                    return Option.Some(DesktopAction.Input(Input.ContextMenu(self.x, self.y)))
+                }
                 if button != MouseButton.Left {
                     return Option.None
                 }
@@ -295,6 +298,9 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
         0x303 => DesktopAction.Input(Input.Text(event_text())),
         0x400 => DesktopAction.Input(Input.Move(x, y)),
         0x401 | 0x402 => {
+            if data[3] == 3.0 && tag == 0x401 {
+                return Option.Some(DesktopAction.Input(Input.ContextMenu(x, y)))
+            }
             if data[3] != 1.0 {
                 return Option.None
             }
@@ -340,7 +346,14 @@ test "native input keeps fractional coordinates and scroll sign at high DPI" {
     } else {
         assert(false)?
     }
-    assert(decode(0x401, [3.0, 30.0, 100.0, 3.0, 0.0, 1.0, 0.0, 0.0]).is_none())?
+    let menu = decode(0x401, [3.0, 30.0, 100.0, 3.0, 0.0, 2.0, 0.0, 0.0])
+    if let Option.Some(DesktopAction.Input(Input.ContextMenu(mx, my))) = menu {
+        assert_eq(mx, 15.0)?
+        assert_eq(my, 50.0)?
+    } else {
+        assert(false)?
+    }
+    assert(decode(0x402, [3.0, 30.0, 100.0, 3.0, 0.0, 1.0, 0.0, 0.0]).is_none())?
     assert_eq(sdl_key(20, 97), Key.Letter('a'))?
     assert_eq(sdl_key(88, 0), Key.Enter)?
 }

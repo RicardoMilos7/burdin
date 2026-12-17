@@ -28,6 +28,9 @@ enum Role : Copy, Clone, Eq, Debug {
     TreeView,
     ComboBox,
     Canvas,
+    PasswordInput,
+    MenuItem,
+    Tab,
 }
 
 priv fn role_for(kind: Kind): Role {
@@ -68,6 +71,7 @@ struct AccessNode : Clone, Debug {
     value: String,
     number: Option<f64>,
     checked: Option<bool>,
+    selected: Option<bool>,
     enabled: bool,
     focused: bool,
     live: bool,
@@ -160,15 +164,8 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
     if tree.nodes.is_empty() {
         return result
     }
-    let mut start: usize = 0
-    let mut i = tree.nodes.len()
-    while i > 0 {
-        i -= 1
-        if tree.nodes[i].element.kind == Kind.Dialog && tree.nodes[i].element.enabled {
-            start = i
-            break
-        }
-    }
+    // Use the exact modal scope used by hit testing and focus traversal.
+    let start = tree.modal_index
     let end = tree.nodes[start].end
     result.nodes = List<AccessNode>.with_capacity(end - start)
     let mut ancestor = start
@@ -177,7 +174,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         ancestor = tree.nodes[ancestor].parent
         enabled = enabled && tree.nodes[ancestor].element.enabled
     }
-    i = start
+    let mut i = start
     while i < end {
         let node = &tree.nodes[i]
         let el = &node.element
@@ -193,8 +190,25 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             Kind.Progress | Kind.Slider | Kind.Split => Option.Some(el.value),
             _ => Option.None,
         }
+        let owner = tree.nodes[node.parent].element.kind
+        let role = if el.secret {
+            Role.PasswordInput
+        } else if el.kind == Kind.Button && owner == Kind.Tabs {
+            Role.Tab
+        } else if (el.kind == Kind.Button || el.kind == Kind.IconButton) && owner == Kind.Menu {
+            Role.MenuItem
+        } else {
+            role_for(el.kind)
+        }
+        let selected = if role == Role.Tab { Option.Some(el.checked) } else { Option.None }
         let value = match el.kind {
-            Kind.Text | Kind.RichText | Kind.Input | Kind.TextArea => el.label.clone(),
+            Kind.Text | Kind.RichText | Kind.Input | Kind.TextArea => {
+                if el.secret {
+                    String.new()
+                } else {
+                    el.label.clone()
+                }
+            }
             Kind.Progress | Kind.Slider | Kind.Split => el.value.to_string(),
             _ => String.new(),
         }
@@ -206,15 +220,16 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         result.nodes.push(AccessNode {
             id: node.id,
             parent,
-            role: role_for(el.kind),
+            role,
             name: name_of(el),
             description: el.hint.clone(),
             value,
             number,
             checked,
+            selected,
             enabled: active,
             focused,
-            live: el.live,
+            live: el.live && !el.secret,
             can_focus: focusable,
             can_activate: active && (el.message.is_some() || (el.focusable && el.event_handler.is_some())),
             can_adjust: focusable && el.value_handler.is_some() && (el.kind == Kind.Slider || el.kind == Kind.Split),
