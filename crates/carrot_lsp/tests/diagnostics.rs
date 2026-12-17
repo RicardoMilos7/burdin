@@ -44,7 +44,17 @@ fn only_test_assertions_need_propagation_in_mixed_files() {
     assert_eq!(codes(&errors), ["E0306"]);
     assert_eq!(line_char(errors[0].at(&["range", "start"])).0, 6);
 
-    let fixed = format!("{main}\ntest \"actual\" {{\n    assert(true)?\n}}\n");
+    // Ask for every quick fix, not only the test range: no edit may touch main.
+    let context =
+        Json::obj().with("diagnostics", Json::Arr(errors)).with("only", Json::Arr(vec![Json::from("quickfix")]));
+    let range = carrot_lsp::text::range_json(0, 0, mixed.lines().count() as u32 + 1, 0);
+    let actions = client.call("textDocument/codeAction", doc(&uri).with("range", range).with("context", context));
+    assert_eq!(actions.as_array().len(), 1, "{}", actions.to_text());
+    let action = &actions.as_array()[0];
+    assert_eq!(action.get("isPreferred").as_bool(), Some(true));
+    let edits = action.at(&["edit", "changes", &uri]).as_array();
+    let fixed = apply(&mixed, edits, client.encoding);
+    assert_eq!(fixed, format!("{main}\ntest \"actual\" {{\n    assert(true)?\n}}\n"));
     client.change(&uri, 3, &fixed);
     let errors = client.diagnostics(&uri, |p| p.get("version").as_i64() == Some(3));
     assert!(errors.is_empty(), "{errors:?}");
