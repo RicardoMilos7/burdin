@@ -101,3 +101,125 @@ test "inspector consumes paired releases and repeated toggles without reactivati
     assert(tools.show_damage)?
     assert(!tools.handle(&scene, &Input.Blur))?
 }
+
+priv use graphics.{Image, Rgba}
+
+priv use app.{App, Program}
+priv use driver.Driver
+priv use platform_events.DesktopAction
+priv use render_run.{RenderMode, Runner}
+priv use render_style.Style
+
+priv struct Counter {
+    clicks: i32,
+}
+
+Counter : App<i32> {
+    fn view(&self): Element<i32> {
+        button("").on_press(1).key("ok").named("Confirm").styled(Style.new().background(0x145841ff).rounded(0.0))
+    }
+    fn update(&mut self, amount: i32) {
+        self.clicks += amount
+    }
+}
+
+priv fn reference(): Image {
+    let rows = [
+        "XXXXXXXXXXXX",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "X..........X",
+        "XXXXXXXXXXXX",
+    ]
+    let mut image = Image.filled(12, 10, Rgba.rgb(20, 88, 65)).unwrap()
+    for y in 0..rows.len() {
+        let row = rows[y].as_bytes()
+        for x in 0..row.len() {
+            if row[x] == 88 {
+                image.set_pixel(x as u32, y as u32, Rgba.rgb(255, 82, 122))
+            }
+        }
+    }
+    image
+}
+
+test "inspector driver preserves layout semantics and model input and matches a full RGBA fixture" {
+    let mut driver = Driver<Counter, i32>.new(Counter { clicks: 0 }, 12.0, 10.0)
+    let before = driver.screenshot().unwrap()
+    let layout = driver.layout_snapshot()
+    let semantics = driver.semantics_snapshot()
+    assert_snapshot(layout.trim(), @r#"1:1 Button "ok" [0,0,12,10] clip [0,0,12,10]"#, display: true)
+    assert_snapshot(
+        semantics.trim(),
+        @r#"1:1 Button "Confirm" value="" enabled=true focused=false checked=None"#,
+        display: true,
+    )
+    assert(driver.renderer.inspector.is_none())?
+    driver.renderer.inspector = Option.Some(Inspector.new())
+    assert(driver.input(Input.Move(1.0, 1.0)))?
+    assert(!driver.input(Input.Move(2.0, 2.0)))?
+    assert(driver.click("ok"))?
+    assert_eq(driver.program.model.clicks, 0)?
+    assert_eq(driver.layout_snapshot(), layout)?
+    assert_eq(driver.semantics_snapshot(), semantics)?
+    assert(driver.matches(&reference(), 1))?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    assert(driver.matches(&before, 1))?
+    assert(driver.click("ok"))?
+    assert_eq(driver.program.model.clicks, 1)?
+}
+
+test "inspector displays the same dialog card and outline at fractional DPI without taking focus" {
+    let mut driver = Driver<Counter, i32>.new(Counter { clicks: 0 }, 800.0, 480.0)
+    driver.resize(800.0, 480.0, 1.25)
+    driver.renderer.inspector = Option.Some(Inspector.new())
+    assert(driver.input(Input.Move(6.0, 6.0)))?
+    let first = driver.screenshot().unwrap()
+    assert_eq(first.width(), 1000)?
+    assert_eq(first.height(), 600)?
+    assert_eq(first.get_pixel(0, 0).unwrap(), Rgba.rgb(255, 82, 122))?
+    assert_eq(first.get_pixel(990, 560).unwrap(), Rgba.rgb(20, 88, 65))?
+    assert_eq(first.get_pixel(970, 240).unwrap(), Rgba.rgb(40, 29, 39))?
+    assert_eq(driver.program.tree.focus_id, 0)?
+    assert(driver.press(Key.Letter('d'), Modifiers.none()))?
+    assert(driver.renderer.inspector.unwrap().show_damage)?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    let clean = driver.screenshot().unwrap()
+    assert_eq(clean.get_pixel(970, 240).unwrap(), Rgba.rgb(20, 88, 65))?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "inspector runner consumes a pinned click and returns keyboard and pointer to the app on exit" {
+    let program = Program<Counter, i32>.new(Counter { clicks: 0 }, 600.0, 400.0)
+    let mut runner = Runner<Counter, i32>.open(program, "Inspector", RenderMode.Software)?
+    assert(runner.step(0)?)?
+    let toggle = DesktopAction.Input(Input.KeyDown(Key.Letter('i'), shortcut()))
+    runner.handle(toggle)?
+    assert(runner.renderer.inspector.is_none())?
+    runner.enable_inspector()
+    runner.handle(DesktopAction.Input(Input.Down(20.0, 40.0)))?
+    runner.handle(DesktopAction.Input(Input.Up(20.0, 40.0)))?
+    assert(runner.step(0)?)?
+    assert(runner.renderer.inspector.unwrap().pinned)?
+    assert_eq(runner.program.model.clicks, 0)?
+    assert_eq(runner.program.tree.focus_id, 0)?
+    runner.handle(DesktopAction.Input(keydown(Key.Escape)))?
+    runner.handle(DesktopAction.Input(Input.KeyUp(Key.Escape, Modifiers.none())))?
+    runner.handle(DesktopAction.Input(Input.Down(20.0, 40.0)))?
+    runner.handle(DesktopAction.Input(Input.Up(20.0, 40.0)))?
+    assert_eq(runner.program.model.clicks, 1)?
+    runner.enable_inspector(false)
+    assert(runner.renderer.inspector.is_none())?
+    runner.handle(DesktopAction.Close)?
+}

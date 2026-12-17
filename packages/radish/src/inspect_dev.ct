@@ -201,3 +201,60 @@ Inspector {
         true
     }
 }
+
+priv use app.App
+priv use inspect_stats.FrameStats
+priv use render.Renderer
+priv use render_run.Runner
+
+Inspector {
+    priv fn observe(&mut self, stats: &FrameStats) {
+        self.frames = stats.frames
+        self.rebuilds = stats.rebuilds
+        if let Option.Some(last) = stats.last {
+            self.elapsed_us = last.elapsed.as_nanos() / 1000
+        }
+    }
+}
+
+Renderer {
+    /// Route a developer gesture before normal dispatch. Returns false when the inspector
+    /// is not installed or the event should pass through. Only a visible change dirties the tree.
+    fn inspect_input<M>(&mut self, tree: &mut Tree<M>, input: &Input): bool {
+        if let Option.Some(mut inspector) = self.inspector {
+            let before = inspector
+            let consumed = inspector.handle(&*tree, input)
+            if inspector.visible != before.visible
+                || inspector.pinned != before.pinned
+                || inspector.target != before.target
+                || inspector.show_damage != before.show_damage {
+                tree.dirty = true
+            }
+            self.inspector = Option.Some(inspector)
+            return consumed
+        }
+        false
+    }
+
+    priv fn inspect_frame(&mut self, stats: &FrameStats) {
+        if let Option.Some(mut inspector) = self.inspector {
+            if inspector.visible {
+                inspector.observe(stats)
+                self.inspector = Option.Some(inspector)
+            }
+        }
+    }
+}
+
+Runner<A, M>
+where
+    A: App<M>,
+    M: Clone,
+{
+    /// Install and show the local developer overlay. No shortcut is registered until
+    /// opt-in. Pass false to remove the overlay and restore all normal input handling.
+    fn enable_inspector(&mut self, enabled: bool = true) {
+        self.renderer.inspector = if enabled { Option.Some(Inspector.new()) } else { Option.None }
+        self.program.tree.dirty = true
+    }
+}

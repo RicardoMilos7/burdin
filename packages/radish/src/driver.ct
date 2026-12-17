@@ -88,7 +88,9 @@ where
 
     /// Route any synthetic input, then commit a frame. Returns whether a frame changed.
     fn input(&mut self, input: Input): bool {
-        let _ = self.program.dispatch(input)
+        if !self.renderer.inspect_input(&mut self.program.tree, &input) {
+            let _ = self.program.dispatch(input)
+        }
         self.program.frame()
     }
 

@@ -472,10 +472,14 @@ where
                     self.program.tree.dirty = true
                 }
                 if !focused {
+                    let _ = self.renderer.inspect_input(&mut self.program.tree, &Input.Blur)
                     let _ = self.program.dispatch(Input.Blur)
                 }
             }
             DesktopAction.Input(input) => {
+                if self.renderer.inspect_input(&mut self.program.tree, &input) {
+                    return Result.Ok(())
+                }
                 // Read the OS clipboard only for an intentional paste in an editable control.
                 if let Input.KeyDown(Key.Letter(ch), mods) = input {
                     if (mods.ctrl || mods.meta)
@@ -511,6 +515,7 @@ where
     }
 
     priv fn draw(&mut self): Result<Presentation> {
+        self.renderer.inspect_frame(&self.stats)
         let path = self.output.present(self.metrics, &mut self.renderer, &self.program.tree)?
         if self.fallback_reason != self.output.fallback_reason {
             self.fallback_reason = self.output.fallback_reason.clone()

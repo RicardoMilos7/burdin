@@ -7,6 +7,7 @@ priv use std.time.Instant
 priv use gpu.{Device, GpuError, Texture}
 priv use graphics.{ColorType, Image}
 
+priv use inspect_dev.Inspector
 priv use render_controls.{check_mark, paint_control}
 priv use render_cpu.{RendererStats, Software, damage}
 priv use render_effects.ShadowCache
@@ -68,6 +69,9 @@ priv struct Layer {
 struct Renderer {
     theme: Theme,
     stats: RendererStats,
+    /// None by default. Set to Some(Inspector.new()) to inspect a headless view or
+    /// call Runner.enable_inspector() to include desktop keyboard and pointer control.
+    inspector: Option<Inspector>,
     cache_hits: usize,
     /// Limit for RGBA pixels retained by memoized subtrees. Set zero to draw directly.
     layer_budget_bytes: usize,
@@ -96,6 +100,7 @@ Renderer {
         Renderer {
             theme: Theme.light(),
             stats: software.stats,
+            inspector: Option.None,
             cache_hits: 0,
             layer_budget_bytes: 33554432,
             layer_cache_bytes: 0,
@@ -344,6 +349,11 @@ Renderer {
             }
         }
         paint_overlay(&mut frame, &mut self.atlas, &self.theme, tree)
+        if let Option.Some(tools) = self.inspector {
+            if tools.visible {
+                tools.paint(&mut frame, &mut self.atlas, &self.theme, tree, self.stats)
+            }
+        }
         self.atlas.finish(&mut frame)
         frame
     }
