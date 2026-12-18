@@ -200,6 +200,7 @@ use tree.{
     icon,
     icon_button,
     image,
+    indeterminate_progress,
     progress,
     radio,
     row,

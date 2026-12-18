@@ -68,6 +68,32 @@ host. Keep provider libraries outside the software-only executable.
 See [first-frame budgets and measurement instructions](../../spec/ui-platform.md#budgets-and-checks)
 and the [release checklist](radish-release-checklist.md) for what to verify on each target.
 
+### Indeterminate progress timing
+
+The segmented indeterminate track is deliberately static. Its pixels do
+not depend on the clock, and the native progress role omits a numeric
+value, limits, and increment. A determinate replacement can keep the same
+key and layout.
+
+For an animated follow-up, use the existing logical clock shared by
+`Program` and `WindowSet`; do not schedule recurring application messages.
+Track only opt-in indicators, including reused spans. Admit a wake only
+for a nonempty clip in the active modal scope and an effectively enabled,
+visible window. Use a capped interval and sample current elapsed time
+once after a delayed wake. Reduced motion, disabling or unmounting the
+control, closing the panel, minimizing/hiding the host, or blocking its
+window with a native modal child must leave no progress-specific wake.
+Check both SDL and native window metrics rather than assuming an
+onscreen-size tree is visible.
+
+Pure paint ticks must not resubmit accessibility or IME geometry:
+today the runners use the same dirty frame for both. Separate paint-only
+invalidation from layout and semantic changes before enabling a toolkit
+clock for this pattern. Test idle wake deadlines and unchanged model /
+semantic snapshots alongside CPU and GPU pixel parity. No changes to
+retained transition clocks or presenter pacing are needed for the static
+version.
+
 ## Verification
 
 - Use the headless driver to assert message order, keyed identity, geometry,

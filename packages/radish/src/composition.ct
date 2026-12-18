@@ -126,6 +126,7 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         motion: item.motion,
         fit_mode: item.fit_mode,
         asset_icon: item.asset_icon,
+        progress_indeterminate: item.progress_indeterminate,
         spans: item.spans,
         border_width: item.border_width,
         border_color: item.border_color,

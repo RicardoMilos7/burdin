@@ -221,6 +221,39 @@ priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: R
     }
 }
 
+// Three symmetric marks, rather than a filled fraction, distinguish unknown
+// progress even without motion. Both renderers consume these same quads.
+priv fn indeterminate_track(frame: &mut DisplayList, theme: &Theme, style: &Style, area: Rect, enabled: bool) {
+    let height = area.height.min(8.0)
+    if area.width <= 0.0 || height <= 0.0 {
+        return
+    }
+    let outer = Rect.new(area.x, area.y + (area.height - height) * 0.5, area.width, height)
+    box(frame, outer, height * 0.5, theme.border)
+    let inside = if theme.high_contrast {
+        let stroke = outer.width.min(height).min(5.0) * 0.2
+        let surface = inset(outer, stroke)
+        box(frame, surface, surface.height * 0.5, theme.surface)
+        surface
+    } else {
+        outer
+    }
+    let segment = (inside.width * 0.13).min(inside.height * 2.0)
+    let gap = (inside.width * 0.08).min(inside.height * 0.45)
+    let marker_height = inside.height * 0.64
+    let start = inside.x + (inside.width - segment * 3.0 - gap * 2.0) * 0.5
+    let y = inside.y + (inside.height - marker_height) * 0.5
+    let fill = if enabled {
+        style.fill orelse theme.accent
+    } else {
+        style.disabled orelse mix_rgba(theme.border, theme.muted, 0.65)
+    }
+    let radius = marker_height.min(segment) * 0.5
+    for mark in 0..3 {
+        frame.rect(start + mark as f64 * (segment + gap), y, segment, marker_height, radius, fill)
+    }
+}
+
 // Filled strips keep label feedback on the shared quad path: no per-frame vector texture.
 priv fn label_outline(frame: &mut DisplayList, rect: Rect, width: f64, color: u32) {
     // Leave an interior rather than painting over an entire tiny drawing primitive.
@@ -314,14 +347,14 @@ fn paint_control<M>(
     theme: &Theme,
     node: &Node<M>,
     mark: &Shared<Image>,
-    choice_enabled: bool = true,
+    control_enabled: bool = true,
 ) {
     let el = &node.element
     let rect = node.bounds
     let style = el.style
     let radius = style.radius orelse theme.radius
     let mut area = inset(rect, el.inset)
-    let mut ink = if el.enabled && choice_enabled { style.ink orelse theme.text } else { theme.muted }
+    let mut ink = if el.enabled && control_enabled { style.ink orelse theme.text } else { theme.muted }
     let mut align = direction(el.rtl)
     let mut label = true
     match el.kind {
@@ -358,7 +391,11 @@ fn paint_control<M>(
             align = 0.5
         }
         Kind.Checkbox | Kind.Toggle | Kind.Radio => {
-            area = choice(frame, theme, node, mark, area, el.enabled && choice_enabled)
+            area = choice(frame, theme, node, mark, area, el.enabled && control_enabled)
+        }
+        Kind.Progress if el.is_indeterminate_progress() => {
+            indeterminate_track(frame, theme, &style, area, el.enabled && control_enabled)
+            label = false
         }
         Kind.Slider | Kind.Progress => {
             track(frame, theme, node, area)

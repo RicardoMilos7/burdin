@@ -16,6 +16,7 @@ local and report a typed change only when it is accepted.
 | Choose a civil date | `DatePicker` or `calendar` | Values are `datetime.Date`, not an instant. |
 | Choose a time of day | `TimePicker` | Values are minute-precision `datetime.Time`, with typed and button-based draft edits. |
 | Choose a color | `ColorPicker` | Type hex or preview a named swatch; save only on Apply. |
+| Show work with no known total | `indeterminate_progress("Loading")` | Use `progress(value, label)` once a fraction is available. |
 | Reveal optional settings | `disclosure` | A closed section is not built or focusable. |
 | Switch between documents | `keyed_tabs` | IDs stay stable when titles or order change. |
 
@@ -334,6 +335,54 @@ activation. Escape or Cancel restores the saved color; focus changes never
 save it. `set_presets()` can replace the built-in palette with up to 16 named,
 unique `ColorPreset` values, or hide swatches with an empty list. This is a
 local widget, not a system dialog or an eyedropper.
+
+## Show progress without a known total
+
+Use `indeterminate_progress("Loading shipments")` when work is in flight
+but there is no useful fraction. The segmented track does not imply a
+percentage. The label names the control to assistive technology; use a
+separate visible status if people need to read it. The control's default
+accessibility snapshot has a progress role but no number, range, or
+actions.
+
+Give both versions the same key. When a usable total arrives, draw
+`progress(fraction, label)` in the same slot. When the task completes or is
+cancelled, remove the track. If you want an announcement, put the status in
+a separate live region and change its text only when the task state changes.
+
+```carrot
+use radish.{App, Driver, Element, Role, column, indeterminate_progress, progress, text}
+
+struct Loading {
+    fraction: Option<f64>,
+}
+
+Loading : App<f64> {
+    fn view(&self): Element<f64> {
+        let bar = match self.fraction {
+            Option.Some(amount) => progress<f64>(amount, "Loading shipments"),
+            Option.None => indeterminate_progress<f64>("Loading shipments"),
+        }
+        column([text<f64>("Loading shipments"), bar.key("shipments")]).spacing(6.0)
+    }
+
+    fn update(&mut self, amount: f64) { self.fraction = Option.Some(amount) }
+}
+
+fn main() {
+    let mut d = Driver<Loading, f64>.new(Loading { fraction: Option.None }, 200.0, 80.0)
+    let bar = d.find_role(Role.Progress, "Loading shipments").unwrap()
+    assert(d.semantics().get(bar).unwrap().number.is_none())
+    d.program.send(0.5)
+    let _ = d.program.frame()
+    assert_eq(d.find_key("shipments"), Option.Some(bar))
+    assert_eq(d.semantics().get(bar).unwrap().number, Option.Some(0.5))
+}
+```
+
+The indeterminate track is static in all palettes, including with reduced
+motion. It adds no periodic timer, redraw, or changing announcement.
+An automatically animated progress bar is not part of this control yet.
 
 ## Reveal advanced settings
 

@@ -282,6 +282,7 @@ struct Element<M> {
     motion: Motion,
     fit_mode: Fit,
     asset_icon: bool,
+    priv progress_indeterminate: bool,
     spans: List<Span>,
     border_width: f64,
     border_color: u32,
@@ -367,6 +368,7 @@ Element<M> {
             motion: Motion.None,
             fit_mode: Fit.Fill,
             asset_icon: false,
+            progress_indeterminate: false,
             spans: List<Span>.new(),
             border_width: 0.0,
             border_color: 0,
@@ -972,6 +974,30 @@ fn progress<M>(value: f64, label: str = ""): Element<M> {
     let mut item = Element<M>.new(Kind.Progress, label)
     item.value = value.max(0.0).min(1.0)
     item
+}
+
+/// Progress without an estimated fraction, such as a request that has no
+/// total. Its segmented track is static, including under reduced motion.
+/// Supply an accessible label and optionally a separate visible status.
+/// This control does not start a timer or participate in focus navigation.
+///
+/// ```
+/// use radish.{Tree, accessibility, indeterminate_progress}
+/// let mut tree = Tree<i32>.new(160.0, 32.0)
+/// tree.rebuild(indeterminate_progress<i32>("Loading records"))
+/// assert(accessibility(&tree).nodes[0].number.is_none())
+/// ```
+fn indeterminate_progress<M>(label: str): Element<M> {
+    let mut item = Element<M>.new(Kind.Progress, label)
+    item.progress_indeterminate = true
+    item.skip_self_hit = true
+    item
+}
+
+Element<M> {
+    priv fn is_indeterminate_progress(&self): bool {
+        self.kind == Kind.Progress && self.progress_indeterminate
+    }
 }
 
 /// A flexible empty box.

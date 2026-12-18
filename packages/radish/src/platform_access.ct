@@ -246,7 +246,8 @@ Element<M> {
             }
             return projected
         }
-        let mut number = match el.kind {
+        let mut number: Option<f64> = match el.kind {
+            Kind.Progress if el.is_indeterminate_progress() => Option.None,
             Kind.Progress | Kind.Slider | Kind.Split => Option.Some(el.value),
             _ => Option.None,
         }
@@ -409,6 +410,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
                     el.label.clone()
                 }
             }
+            Kind.Progress if el.is_indeterminate_progress() => String.new(),
             Kind.Progress | Kind.Slider | Kind.Split => el.value.to_string(),
             _ => String.new(),
         }

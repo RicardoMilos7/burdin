@@ -1,0 +1,139 @@
+//! Headless layout, accessibility and shared-paint regressions for unknown progress.
+priv use graphics.{Rgba, compare_images}
+
+priv use app.App
+priv use driver.{Driver, DriverOptions}
+priv use events.{Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action}
+priv use platform_bridge.properties
+priv use popover.Popover
+priv use render_style.Theme
+priv use tree.{Element, button, indeterminate_progress, progress, stack}
+
+priv struct ProgressDemo {
+    mode: i32,
+}
+
+ProgressDemo : App<i32> {
+    fn view(&self): Element<i32> {
+        let next = button("Next").on_press(9).key("next").width(80.0).height(20.0).at(10.0, 38.0)
+        let control = if self.mode == 1 {
+            progress<i32>(0.4, "Loading crates")
+        } else {
+            indeterminate_progress<bool>("Loading crates").map<i32>(|bit| if bit { 1 } else { 0 })
+        }
+        let bar = control.key("progress").width(104.0).height(24.0).at(10.0, 6.0)
+        if self.mode == 2 {
+            return stack([stack([bar]).disabled(), next])
+        }
+        if self.mode == 3 {
+            return stack([next, Popover.new("unmounted-anchor").show(bar, 0)])
+        }
+        stack([bar, next])
+    }
+
+    fn update(&mut self, mode: i32) {
+        self.mode = mode
+    }
+}
+
+priv fn rgba(color: u32): Rgba {
+    Rgba.new((color >> 24) as u8, (color >> 16) as u8, (color >> 8) as u8, color as u8)
+}
+
+test "indeterminate progress retains identity and supplies no numeric semantics or actions" {
+    let mut d = Driver<ProgressDemo, i32>.new(ProgressDemo { mode: 0 }, 140.0, 70.0)
+    let id = d.find_role(Role.Progress, "Loading crates").unwrap()
+    let bounds = d.bounds(id).unwrap()
+    let semantic = d.semantics()
+    let unknown = semantic.get(id).unwrap()
+    assert(unknown.number.is_none() && unknown.minimum.is_none() && unknown.maximum.is_none())?
+    assert(unknown.step.is_none() && unknown.value.is_empty())?
+    assert(!unknown.can_focus && !unknown.can_activate && !unknown.can_adjust && !unknown.can_set_number)?
+    assert(!unknown.live && (properties(unknown) & 128) == 0)?
+    assert(!d.click_id(id) && !d.focus_id(id))?
+    assert(access_action(&mut d.program.tree, id, AccessAction.Activate).is_none())?
+    let _ = d.press(Key.Tab, Modifiers.none())
+    assert_eq(d.focused_key(), Option.Some("next"))?
+
+    d.program.send(1)
+    let _ = d.program.frame()
+    assert_eq(d.find_role(Role.Progress, "Loading crates"), Option.Some(id))?
+    let known_tree = d.semantics()
+    let known = known_tree.get(id).unwrap()
+    assert_eq(known.number, Option.Some(0.4))?
+    assert_eq(known.minimum, Option.Some(0.0))?
+    assert_eq(known.maximum, Option.Some(1.0))?
+    assert(!known.value.is_empty() && (properties(known) & 128) == 128)?
+    assert_eq(known.bounds.x, bounds.x)?
+    assert_eq(known.bounds.width, bounds.width)?
+    assert_eq(known.bounds.height, bounds.height)?
+    assert_eq(d.focused_key(), Option.Some("next"))?
+}
+
+test "static unknown progress has no clock frames or announcements in any visibility or motion state" {
+    for reduced in [false, true] {
+        let theme = Theme.preferences(false, false, reduced)
+        let mut d = Driver<ProgressDemo, i32>.with_options(
+            ProgressDemo { mode: 0 },
+            140.0,
+            70.0,
+            DriverOptions.desktop(1.0, theme),
+        )
+        for mode in [0, 2, 3] {
+            d.program.send(mode)
+            let _ = d.program.frame()
+            let before = d.semantics()
+            if mode == 3 {
+                assert(d.find_role(Role.Progress, "Loading crates").is_none())?
+            } else {
+                let id = d.find_role(Role.Progress, "Loading crates").unwrap()
+                assert_eq(before.get(id).unwrap().enabled, mode != 2)?
+            }
+            let frame = d.screenshot().unwrap()
+            let frames = d.program.frames
+            assert_eq(d.program.next_delay_ms(250), 250)?
+            d.advance(16)
+            d.advance(500)
+            d.advance(60000)
+            assert_eq(d.program.next_delay_ms(250), 250)?
+            assert_eq(d.program.frames, frames)?
+            assert(d.matches(&frame, 0))?
+            assert(d.semantics().announcements(&before).is_empty())?
+            assert(!d.program.tree.animations.running())?
+        }
+    }
+}
+
+test "unknown progress paints separated accent and track pixels in stock palettes at 2x" {
+    for dark in [false, true] {
+        for high in [false, true] {
+            let theme = Theme.preferences(dark, high, true)
+            let mut d = Driver<ProgressDemo, i32>.with_options(
+                ProgressDemo { mode: 0 },
+                140.0,
+                70.0,
+                DriverOptions.desktop(2.0, theme),
+            )
+            let id = d.find_key("progress").unwrap()
+            let r = d.bounds(id).unwrap()
+            let y = ((r.y + r.height * 0.5) * 2.0) as u32
+            let center = ((r.x + r.width * 0.5) * 2.0) as u32
+            let edge = ((r.x + 7.0) * 2.0) as u32
+            let outside = (r.x * 2.0) as u32 - 1
+            let static_image = d.screenshot().unwrap()
+            assert_eq(static_image.get_pixel(center, y).unwrap(), rgba(theme.accent))?
+            let track_color = if high { theme.surface } else { theme.border }
+            assert_eq(static_image.get_pixel(edge, y).unwrap(), rgba(track_color))?
+            assert_eq(static_image.get_pixel(outside, y).unwrap(), rgba(theme.background))?
+
+            d.program.send(1)
+            let _ = d.program.frame()
+            let determinate = d.screenshot().unwrap()
+            // 40% still fills from the leading side and not the center.
+            assert_eq(determinate.get_pixel(edge, y).unwrap(), rgba(theme.accent))?
+            assert_eq(determinate.get_pixel(center, y).unwrap(), rgba(theme.border))?
+            assert(!compare_images(&static_image, &determinate, 0).matches())?
+        }
+    }
+}
