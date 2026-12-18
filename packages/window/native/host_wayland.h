@@ -78,7 +78,7 @@ typedef struct CwwXkb {
     int (*compose_utf8)(void *, char *, size_t);
     void (*compose_reset)(void *);
 } CwwXkb;
-#define CWW_INPUT_CAP 128u
+#define CWW_INPUT_CAP 256u
 #define CWW_OUTPUT_CAP 32u
 #define CWW_OFFER_CAP 32u
 #define CWW_CLIP_SEND_CAP 4u
@@ -150,9 +150,9 @@ struct CwwLoop {
     const CwwInterface *ime_surface[1], *ime_constructor[2];
     uint64_t ime_token;
     int ime_enabled, ime_composing, ime_edit_overflow;
-    CwEvent ime_preedit;
-    char ime_commit[65536];
-    size_t ime_commit_length;
+    char ime_preedit_text[65536], ime_commit[65536];
+    size_t ime_preedit_length, ime_commit_length;
+    int ime_cursor_begin, ime_cursor_end;
     struct CwwProxy *data_manager, *data_device;
     CwwOffer offers[CWW_OFFER_CAP], *drag_offer, *transfer_offer, *selection_offer;
     uint64_t drag_token, drop_token;

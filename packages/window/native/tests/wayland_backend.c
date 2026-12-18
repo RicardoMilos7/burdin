@@ -106,6 +106,18 @@ int main(void) {
     assert(loop.input[2].kind == CW_IME_COMMIT && loop.input[2].length == 2);
 
     loop.input_count = loop.input_head = 0;
+    char long_commit[1040];
+    memset(long_commit, 'a', sizeof(long_commit) - 1);
+    memcpy(long_commit + 1021, "\xf0\x9f\xa5\x95", 4);
+    long_commit[sizeof(long_commit) - 1] = '\0';
+    cww_ime_commit(&loop, NULL, long_commit);
+    cww_ime_done(&loop, NULL, 2);
+    assert(loop.input_count == 2 && loop.input[0].length == 1021);
+    assert(loop.input[0].code == 1 && loop.input[1].code == 0);
+    assert(loop.input[0].length + loop.input[1].length == sizeof(long_commit) - 1);
+    assert(!memcmp(loop.input[1].text, "\xf0\x9f\xa5\x95", 4));
+
+    loop.input_count = loop.input_head = 0;
     window.scale_120 = 150;
     cww_touch_down(&loop, NULL, 21, 0, surface, -1, 512, 1024);
     cww_touch_down(&loop, NULL, 22, 0, surface, 1, 1024, 512);

@@ -37,9 +37,8 @@ static int cww_utf8_index(const char *text, size_t length, int32_t offset) {
 }
 
 static void cww_ime_forget_edits(CwwLoop *loop) {
-    loop->ime_preedit.length = 0;
-    loop->ime_preedit.text[0] = '\0';
-    loop->ime_preedit.a = loop->ime_preedit.b = 0;
+    loop->ime_preedit_length = 0;
+    loop->ime_cursor_begin = loop->ime_cursor_end = 0;
     loop->ime_commit_length = 0;
     loop->ime_edit_overflow = 0;
 }
@@ -102,20 +101,19 @@ static void cww_ime_preedit(void *data, struct CwwProxy *ime, const char *text,
                             int32_t begin, int32_t end) {
     (void)ime;
     CwwLoop *loop = data;
-    const size_t limit = sizeof(loop->ime_preedit.text);
+    const size_t limit = sizeof(loop->ime_preedit_text);
     size_t length = cww_text_length(text, limit);
-    if (length == limit) { loop->ime_edit_overflow = 1; return; }
-    if (length) memcpy(loop->ime_preedit.text, text, length);
-    loop->ime_preedit.text[length] = '\0';
-    loop->ime_preedit.length = length;
-    loop->ime_preedit.a = cww_utf8_index(loop->ime_preedit.text, length, begin) ? begin : -1;
-    loop->ime_preedit.b = cww_utf8_index(loop->ime_preedit.text, length, end) ? end : -1;
+    if (length == limit || !cw_file_utf8(text, length)) { loop->ime_edit_overflow = 1; return; }
+    if (length) memcpy(loop->ime_preedit_text, text, length);
+    loop->ime_preedit_length = length;
+    loop->ime_cursor_begin = cww_utf8_index(loop->ime_preedit_text, length, begin) ? begin : -1;
+    loop->ime_cursor_end = cww_utf8_index(loop->ime_preedit_text, length, end) ? end : -1;
 }
 static void cww_ime_commit(void *data, struct CwwProxy *ime, const char *text) {
     (void)ime;
     CwwLoop *loop = data;
     size_t length = cww_text_length(text, sizeof(loop->ime_commit));
-    if (length == sizeof(loop->ime_commit)) { loop->ime_edit_overflow = 1; return; }
+    if (length == sizeof(loop->ime_commit) || !cw_file_utf8(text, length)) { loop->ime_edit_overflow = 1; return; }
     if (length) memcpy(loop->ime_commit, text, length);
     loop->ime_commit_length = length;
 }
@@ -124,6 +122,23 @@ static void cww_ime_delete(void *data, struct CwwProxy *ime, uint32_t before, ui
     // for password editors. A compositor must have surrounding state to delete.
     (void)data; (void)ime; (void)before; (void)after;
 }
+static void cww_ime_send(CwwLoop *loop, int kind, const char *text, size_t total, int a, int b) {
+    for (size_t offset = 0; offset < total;) {
+        CwEvent event = {.window = loop->ime_token, .kind = kind, .a = a, .b = b};
+        size_t length = total - offset;
+        if (length >= sizeof(event.text)) {
+            length = sizeof(event.text) - 1;
+            while (length && ((unsigned char)text[offset + length] & 0xc0u) == 0x80u) length--;
+            if (!length) { loop->input_overflow = 1; return; }
+        }
+        event.code = offset + length < total ? 1u : 0u;
+        event.length = length;
+        memcpy(event.text, text + offset, length);
+        cww_input_enqueue(loop, event);
+        offset += length;
+    }
+}
+
 static void cww_ime_done(void *data, struct CwwProxy *ime, uint32_t serial) {
     (void)ime; (void)serial;
     CwwLoop *loop = data;
@@ -136,32 +151,13 @@ static void cww_ime_done(void *data, struct CwwProxy *ime, uint32_t serial) {
         loop->input_overflow = 1;
         return;
     }
-    if (loop->ime_composing && (loop->ime_commit_length || !loop->ime_preedit.length))
+    if (loop->ime_composing && (loop->ime_commit_length || !loop->ime_preedit_length))
         cww_input_enqueue(loop, (CwEvent){.window = loop->ime_token, .kind = CW_PREEDIT});
-    size_t offset = 0;
-    while (offset < loop->ime_commit_length) {
-        CwEvent committed = {.window = loop->ime_token, .kind = CW_IME_COMMIT};
-        size_t length = loop->ime_commit_length - offset;
-        if (length >= sizeof(committed.text)) {
-            length = sizeof(committed.text) - 1;
-            while (length && ((unsigned char)loop->ime_commit[offset + length] & 0xc0u) == 0x80u)
-                length--;
-            if (!length) {
-                cww_ime_cancel(loop);
-                loop->input_overflow = 1;
-                return;
-            }
-        }
-        committed.length = length;
-        memcpy(committed.text, loop->ime_commit + offset, length);
-        cww_input_enqueue(loop, committed);
-        offset += length;
-    }
-    loop->ime_composing = loop->ime_preedit.length > 0;
+    cww_ime_send(loop, CW_IME_COMMIT, loop->ime_commit, loop->ime_commit_length, 0, 0);
+    loop->ime_composing = loop->ime_preedit_length > 0;
     if (loop->ime_composing) {
-        loop->ime_preedit.window = loop->ime_token;
-        loop->ime_preedit.kind = CW_PREEDIT;
-        cww_input_enqueue(loop, loop->ime_preedit);
+        cww_ime_send(loop, CW_PREEDIT, loop->ime_preedit_text, loop->ime_preedit_length,
+                     loop->ime_cursor_begin, loop->ime_cursor_end);
     }
     cww_ime_forget_edits(loop);
 }
