@@ -1,5 +1,5 @@
 use commands.{Buffer, BufferUsage, CommandEncoder}
-use drawing.{Texture, TextureFormat}
+use drawing.{Texture, TextureFormat, texture_format_id}
 use ffi
 use gpu.{Device, GpuError, Handle, checked, handle, invalid}
 use pipelines.{BindGroup, BindGroupLayout, PipelineLayout, ShaderModule}
@@ -200,15 +200,6 @@ priv struct RenderOptions : Copy repr(C) {
     stride: u64,
 }
 
-priv fn format_id(format: TextureFormat): u32 {
-    match format {
-        TextureFormat.Rgba8Unorm => 0,
-        TextureFormat.Bgra8Unorm => 2,
-        TextureFormat.Depth24Plus => 3,
-        TextureFormat.Depth24PlusStencil8 => 4,
-    }
-}
-
 RenderConfig {
     /// Defaults to vs and fs entry points, no vertex buffer, RGBA8,
     /// triangle list, no blending, no face culling and no depth buffer.
@@ -243,7 +234,7 @@ RenderConfig {
         }
         let depth: u32 = match self.depth {
             Option.None => 0,
-            Option.Some(format) => format_id(format),
+            Option.Some(format) => texture_format_id(format),
         }
         if self.depth.is_some() && depth < 3 {
             return Result.Err(invalid("Device.render_pipeline", "expected a depth/stencil format"))
@@ -264,7 +255,7 @@ RenderConfig {
             Option.Some(IndexFormat.Uint32) => 2,
         }
         Result.Ok(RenderOptions {
-            color: format_id(self.color),
+            color: texture_format_id(self.color),
             depth: depth,
             write: if self.depth_write { 1 } else { 0 },
             compare: compare,
@@ -399,7 +390,9 @@ CommandEncoder {
         Result.Ok(RenderPass { handle: handle(ptr, "CommandEncoder.begin_render")?, encoder: self })
     }
 
-    /// Clear a color attachment to 0xRRGGBBAA and begin rendering.
+    /// Clear a color attachment to straight 0xRRGGBBAA and begin rendering.
+    /// The clear is stored in the texture's declared alpha convention;
+    /// custom shader outputs are not converted.
     ///
     /// ```
     /// use gpu.{CommandEncoder, Texture}

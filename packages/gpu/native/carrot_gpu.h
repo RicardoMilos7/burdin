@@ -29,7 +29,8 @@ uint64_t cgp_limit(void *object, uint32_t field);
 void *cgp_queue(void *device);
 int32_t cgp_health(void *device);
 
-void *cgp_texture(void *device, uint32_t width, uint32_t height, uint32_t kind);
+void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t format,
+                         uint32_t usage, uint32_t alpha);
 void *cgp_view(void *texture);
 void *cgp_sampler(void *device, int32_t linear);
 int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count);

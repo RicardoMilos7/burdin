@@ -54,8 +54,9 @@ static void check_skipped_frames(Object *device, Object *image, Object *out) {
 
 static void check_blit(Object *device, WGPUTextureFormat format, int srgb) {
     Context *ctx = device->ctx;
-    Object *image = cgp_texture(device, 3, 2, 0);
-    Object *atlas = cgp_texture(device, 1, 1, 1);
+    uint32_t target_usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+    Object *image = cgp_texture_config(device, 3, 2, 0, target_usage, ALPHA_PREMULTIPLIED);
+    Object *atlas = cgp_texture_config(device, 1, 1, 0, WGPUTextureUsage_TextureBinding, ALPHA_STRAIGHT);
     assert(image && atlas);
     assert(cgp_draw(device, image, atlas, NULL, 0, 0x2781e0ff, 1));
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -65,7 +66,9 @@ static void check_blit(Object *device, WGPUTextureFormat format, int srgb) {
     desc.size = extent(image);
     Object *out = wrap(ctx, TEXTURE, p.DeviceCreateTexture(ctx->device, &desc));
     assert(out);
-    out->flags = 2; // BGRA storage
+    out->format = desc.format;
+    out->usage = desc.usage;
+    out->flags = ALPHA_PREMULTIPLIED;
     out->view = p.TextureCreateView(out->raw, NULL);
     out->width = image->width;
     out->height = image->height;
@@ -104,7 +107,7 @@ int main(int argc, char **argv) {
     on_lost(&ctx->device, WGPUDeviceLostReason_Destroyed, str_view("test device lost", 16), ctx, NULL);
     assert(!cgp_health(device));
     assert(!strcmp(cgp_lost(device), "test device lost"));
-    assert(!cgp_texture(device, 2, 2, 0));
+    assert(!cgp_texture_config(device, 2, 2, 0, WGPUTextureUsage_RenderAttachment, ALPHA_PREMULTIPLIED));
     assert(!cgp_encoder(device));
     assert(!strcmp(cgp_error(), "test device lost"));
     cgp_release(device);

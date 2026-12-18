@@ -124,6 +124,9 @@ typedef struct Scope {
     struct Scope *previous;
 } Scope;
 
+// Texture alpha is independent of its pixel format and device usages.
+enum { ALPHA_PREMULTIPLIED, ALPHA_STRAIGHT, ALPHA_COUNT };
+
 typedef struct {
     Counter refs;
     WGPUInstance instance;
@@ -134,7 +137,7 @@ typedef struct {
     char validation[ERROR_SIZE];
     char lost[ERROR_SIZE];
     Scope *scope;
-    WGPURenderPipeline quads;
+    WGPURenderPipeline quads[ALPHA_COUNT];
     WGPURenderPipeline replace;
     WGPUBindGroup replacement;
     WGPUSampler nearest;
@@ -193,7 +196,8 @@ static void release_context(Context *ctx) {
     if (ctx->viewport) p.BufferRelease(ctx->viewport);
     if (ctx->instances) p.BufferRelease(ctx->instances);
     if (ctx->nearest) p.SamplerRelease(ctx->nearest);
-    if (ctx->quads) p.RenderPipelineRelease(ctx->quads);
+    for (unsigned a = 0; a < ALPHA_COUNT; ++a)
+        if (ctx->quads[a]) p.RenderPipelineRelease(ctx->quads[a]);
     if (ctx->queue) p.QueueRelease(ctx->queue);
     if (ctx->device) p.DeviceRelease(ctx->device);
     if (ctx->adapter) p.AdapterRelease(ctx->adapter);
@@ -732,42 +736,60 @@ void *cgp_submitted(void *queue) {
     return job;
 }
 
+// Match the scalar format indices used in the Carrot render descriptors.
 static const WGPUTextureFormat formats[] = {
-    WGPUTextureFormat_RGBA8Unorm, WGPUTextureFormat_RGBA8Unorm, WGPUTextureFormat_BGRA8Unorm,
+    WGPUTextureFormat_RGBA8Unorm, WGPUTextureFormat_Undefined, WGPUTextureFormat_BGRA8Unorm,
     WGPUTextureFormat_Depth24Plus, WGPUTextureFormat_Depth24PlusStencil8
 };
+static int bgra_format(WGPUTextureFormat format) {
+    return format == WGPUTextureFormat_BGRA8Unorm || format == WGPUTextureFormat_BGRA8UnormSrgb;
+}
+static int color_format(WGPUTextureFormat format) {
+    return format == WGPUTextureFormat_RGBA8Unorm || format == WGPUTextureFormat_RGBA8UnormSrgb ||
+           bgra_format(format);
+}
 static WGPUExtent3D extent(Object *tex) {
     WGPUExtent3D size = { tex->width, tex->height, 1 };
     return size;
 }
-void *cgp_texture(void *device, uint32_t width, uint32_t height, uint32_t kind) {
+void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t format,
+                         uint32_t usage, uint32_t alpha) {
     Context *ctx = ((Object *)device)->ctx;
     if (!alive(ctx)) return NULL;
     uint32_t max = ctx->limits.maxTextureDimension2D;
-    if (!width || !height || width > max || height > max || kind >= COUNT(formats))
+    if (!width || !height || width > max || height > max || format >= COUNT(formats) ||
+        formats[format] == WGPUTextureFormat_Undefined)
         return fail("invalid format, empty texture, or texture dimensions exceed device limits");
+    const WGPUTextureUsage supported = WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
+                                       WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
+    if (!usage || (usage & ~supported) || alpha >= ALPHA_COUNT)
+        return fail("expected supported texture usages and alpha encoding");
+    if (!color_format(formats[format]) &&
+        (usage != WGPUTextureUsage_RenderAttachment || alpha != ALPHA_PREMULTIPLIED))
+        return fail("depth textures only support render attachment usage and no alpha encoding");
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
-    desc.format = formats[kind];
+    desc.format = formats[format];
     desc.dimension = WGPUTextureDimension_2D;
     desc.size.width = width;
     desc.size.height = height;
     desc.size.depthOrArrayLayers = 1;
-    desc.usage = kind == 1 ? 0 : WGPUTextureUsage_RenderAttachment;
-    if (kind < 3) desc.usage |= WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+    desc.usage = usage;
     Object *obj = wrap(ctx, TEXTURE, p.DeviceCreateTexture(ctx->device, &desc));
     if (!obj) return NULL;
     obj->width = width;
     obj->height = height;
     obj->format = desc.format;
-    obj->flags = kind;
+    obj->flags = alpha;
     obj->usage = desc.usage;
-    obj->view = p.TextureCreateView(obj->raw, NULL);
-    if (!healthy(ctx) || !obj->view) { cgp_release(obj); return NULL; }
+    int needs_view = (usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment)) != 0;
+    if (needs_view) obj->view = p.TextureCreateView(obj->raw, NULL);
+    if (!healthy(ctx) || (needs_view && !obj->view)) { cgp_release(obj); return NULL; }
     return obj;
 }
 void *cgp_view(void *texture) {
     Object *tex = texture;
     if (!alive(tex->ctx)) return NULL;
+    if (!tex->view) return fail("copy-only texture has no render or sample view");
     p.TextureViewAddRef(tex->view);
     Object *view = wrap(tex->ctx, VIEW, tex->view);
     if (view) { view->format = tex->format; view->usage = tex->usage; }
@@ -788,9 +810,10 @@ int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, u
     Context *ctx = ((Object *)device)->ctx;
     Object *tex = texture;
     if (!same_device(ctx, tex)) return 0;
-    if (tex->flags != 1 || !width || !height || x > tex->width || y > tex->height ||
+    if (tex->format != WGPUTextureFormat_RGBA8Unorm || !(tex->usage & WGPUTextureUsage_CopyDst) ||
+        !width || !height || x > tex->width || y > tex->height ||
         width > tex->width - x || height > tex->height - y || width > UINT32_MAX / 4) {
-        fail("expected a nonempty region within a straight RGBA8 texture");
+        fail("expected a nonempty region within an RGBA8 copy-destination texture");
         return 0;
     }
     uint32_t row = width * 4;
@@ -837,13 +860,15 @@ void *cgp_download(void *device, void *texture) {
     Context *ctx = ((Object *)device)->ctx;
     Object *tex = texture;
     if (!same_device(ctx, tex)) return NULL;
-    if (tex->flags >= 3) return fail("readback requires a color texture");
+    if (!color_format(tex->format) || !(tex->usage & WGPUTextureUsage_CopySrc))
+        return fail("readback requires a color texture with copy-source usage");
     uint32_t row = pitch(tex->width);
     Object *out = buffer_object(ctx, (uint64_t)row * tex->height, WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead);
     if (!out) return NULL;
     out->width = tex->width;
     out->height = tex->height;
     out->flags = tex->flags;
+    out->format = tex->format;
     WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = tex->raw;
     WGPUTexelCopyBufferInfo dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -867,17 +892,25 @@ int32_t cgp_unpack(void *staging, uint8_t *bytes, size_t count) {
     if (count != (size_t)obj->width * obj->height * 4) { fail("incorrect readback size"); return 0; }
     const uint8_t *data = cgp_mapped(staging);
     if (!data) { fail("readback mapping unavailable"); return 0; }
+    int straight = obj->flags == ALPHA_STRAIGHT;
+    uint32_t r = bgra_format(obj->format) ? 2 : 0;
+    uint32_t row = pitch(obj->width);
     for (uint32_t y = 0; y < obj->height; ++y) {
-        const uint8_t *src = data + (size_t)y * pitch(obj->width);
+        const uint8_t *src = data + (size_t)y * row;
         uint8_t *dst = bytes + (size_t)y * obj->width * 4;
-        if (obj->flags == 1) { memcpy(dst, src, (size_t)obj->width * 4); continue; }
-        uint32_t r = obj->flags == 2 ? 2 : 0;
-        for (uint32_t x = 0; x < obj->width; ++x, src += 4, dst += 4) {
-            uint8_t a = src[3];
-            dst[0] = unpremultiply(src[r], a);
-            dst[1] = unpremultiply(src[1], a);
-            dst[2] = unpremultiply(src[2 - r], a);
-            dst[3] = a;
+        if (straight && !r) { memcpy(dst, src, (size_t)obj->width * 4); continue; }
+        if (straight) {
+            for (uint32_t x = 0; x < obj->width; ++x, src += 4, dst += 4) {
+                dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0]; dst[3] = src[3];
+            }
+        } else {
+            for (uint32_t x = 0; x < obj->width; ++x, src += 4, dst += 4) {
+                uint8_t a = src[3];
+                dst[0] = unpremultiply(src[r], a);
+                dst[1] = unpremultiply(src[1], a);
+                dst[2] = unpremultiply(src[2 - r], a);
+                dst[3] = a;
+            }
         }
     }
     return cgp_unmap(staging);
@@ -949,9 +982,10 @@ static int prepare_replacement(Context *ctx) {
 }
 
 #define QUAD_BYTES 64u
-static int prepare_quads(Context *ctx, uint64_t bytes) {
+static int prepare_quads(Context *ctx, uint64_t bytes, unsigned alpha_mask) {
     if (bytes > ctx->limits.maxBufferSize) { fail("quad batch exceeds device buffer limit"); return 0; }
-    if (!ctx->quads) {
+    for (unsigned a = 0; a < ALPHA_COUNT; ++a) {
+        if (!(alpha_mask & (1u << a)) || ctx->quads[a]) continue;
         WGPUVertexAttribute attrs[6];
         for (uint32_t i = 0; i < COUNT(attrs); ++i) {
             attrs[i] = WGPU_VERTEX_ATTRIBUTE_INIT;
@@ -964,8 +998,9 @@ static int prepare_quads(Context *ctx, uint64_t bytes) {
         layout.arrayStride = QUAD_BYTES;
         layout.attributeCount = COUNT(attrs);
         layout.attributes = attrs;
-        ctx->quads = ui_pipeline(ctx, formats[0], quad_shader, "fs", &layout);
-        if (!ctx->quads) return 0;
+        ctx->quads[a] = ui_pipeline(ctx, formats[0], quad_shader,
+                                    a == ALPHA_STRAIGHT ? "fs" : "fs_premul", &layout);
+        if (!ctx->quads[a]) return 0;
     }
     if (!ctx->nearest) {
         WGPUSampler sampler = sampler_new(ctx, 0);
@@ -999,7 +1034,7 @@ static int prepare_paint(Context *ctx, Object *atlas) {
     entries[1].textureView = atlas->view;
     entries[2].sampler = ctx->nearest;
     WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    desc.layout = p.RenderPipelineGetBindGroupLayout(ctx->quads, 0);
+    desc.layout = p.RenderPipelineGetBindGroupLayout(ctx->quads[atlas->flags], 0);
     desc.entryCount = COUNT(entries);
     desc.entries = entries;
     WGPUBindGroup fresh = p.DeviceCreateBindGroup(ctx->device, &desc);
@@ -1008,20 +1043,22 @@ static int prepare_paint(Context *ctx, Object *atlas) {
     atlas->paint = fresh;
     return 1;
 }
-static WGPUColor premultiplied(uint32_t rgba) {
+static WGPUColor clear_color(uint32_t rgba, uint32_t alpha) {
     double a = (rgba & 255) / 255.0;
-    WGPUColor color = { (rgba >> 24) * a / 255, ((rgba >> 16) & 255) * a / 255,
-                        ((rgba >> 8) & 255) * a / 255, a };
+    double factor = alpha == ALPHA_STRAIGHT ? 1.0 : a;
+    WGPUColor color = { (rgba >> 24) * factor / 255, ((rgba >> 16) & 255) * factor / 255,
+                        ((rgba >> 8) & 255) * factor / 255, a };
     return color;
 }
 
 static WGPURenderPassEncoder begin_color(WGPUCommandEncoder encoder, WGPUTextureView view,
-                                         uint32_t rgba, int clear, const WGPURenderPassDepthStencilAttachment *depth) {
+                                         uint32_t rgba, uint32_t alpha, int clear,
+                                         const WGPURenderPassDepthStencilAttachment *depth) {
     WGPURenderPassColorAttachment attachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     attachment.view = view;
     attachment.loadOp = clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
     attachment.storeOp = WGPUStoreOp_Store;
-    attachment.clearValue = premultiplied(rgba);
+    attachment.clearValue = clear_color(rgba, alpha);
     WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount = 1;
     desc.colorAttachments = &attachment;
@@ -1072,13 +1109,15 @@ int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size
     }
     AtlasRun single = {0, 0};
     if (!run_count) { runs = &single; run_count = 1; }
-    if (dst->flags != 0 || count > UINT32_MAX || count > SIZE_MAX / QUAD_BYTES ||
-        run_count > SIZE_MAX / sizeof(AtlasRun)) {
-        fail("expected RGBA8 render target and valid quad batch");
+    if (dst->format != WGPUTextureFormat_RGBA8Unorm || dst->flags != ALPHA_PREMULTIPLIED ||
+        !(dst->usage & WGPUTextureUsage_RenderAttachment) || count > UINT32_MAX ||
+        count > SIZE_MAX / QUAD_BYTES || run_count > SIZE_MAX / sizeof(AtlasRun)) {
+        fail("expected premultiplied RGBA8 render attachment and valid quad batch");
         return 0;
     }
     // Validate *all* runs before any queue writes, including the last one.
     size_t previous = 0;
+    unsigned alpha_mask = 0;
     for (size_t i = 0; i < run_count; ++i) {
         AtlasRun run = run_at(runs, i);
         if (run.slot >= atlas_count || (i == 0 ? run.start != 0 : run.start <= previous || run.start >= count)) {
@@ -1087,14 +1126,18 @@ int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size
         }
         Object *src = atlases[run.slot];
         if (!same_device(ctx, src)) return 0;
-        if (src->flags != 1) { fail("expected straight RGBA8 atlas"); return 0; }
+        if (src == dst || !color_format(src->format) || !(src->usage & WGPUTextureUsage_TextureBinding)) {
+            fail("expected a sampleable color atlas distinct from the current render attachment");
+            return 0;
+        }
+        alpha_mask |= 1u << src->flags;
         previous = run.start;
     }
     size_t bytes = count * QUAD_BYTES;
     if ((count || region_count) && !prepare_viewport(ctx)) return 0;
     if (region_count && !prepare_replacement(ctx)) return 0;
     if (count) {
-        if (!prepare_quads(ctx, bytes)) return 0;
+        if (!prepare_quads(ctx, bytes, alpha_mask)) return 0;
         for (size_t i = 0; i < run_count; ++i)
             if (!prepare_paint(ctx, atlases[run_at(runs, i).slot])) return 0;
         p.QueueWriteBuffer(ctx->queue, ctx->instances, 0, instances, bytes);
@@ -1104,7 +1147,7 @@ int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size
         p.QueueWriteBuffer(ctx->queue, ctx->viewport, 0, &data, sizeof data);
     } else if (!clear) return 1;
     WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
-    WGPURenderPassEncoder pass = begin_color(encoder, dst->view, background, clear, NULL);
+    WGPURenderPassEncoder pass = begin_color(encoder, dst->view, background, dst->flags, clear, NULL);
     if (region_count) {
         p.RenderPassEncoderSetPipeline(pass, ctx->replace);
         p.RenderPassEncoderSetBindGroup(pass, 0, ctx->replacement, 0, NULL);
@@ -1119,11 +1162,15 @@ int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size
             p.RenderPassEncoderSetScissorRect(pass, 0, 0, dst->width, dst->height);
     }
     if (count) {
-        p.RenderPassEncoderSetPipeline(pass, ctx->quads);
+        uint32_t alpha = ALPHA_COUNT;
         p.RenderPassEncoderSetVertexBuffer(pass, 0, ctx->instances, 0, bytes);
         for (size_t i = 0; i < run_count; ++i) {
             AtlasRun run = run_at(runs, i);
             Object *atlas = atlases[run.slot];
+            if (alpha != atlas->flags) {
+                alpha = atlas->flags;
+                p.RenderPassEncoderSetPipeline(pass, ctx->quads[alpha]);
+            }
             size_t end = i + 1 == run_count ? count : run_at(runs, i + 1).start;
             p.RenderPassEncoderSetBindGroup(pass, 0, atlas->paint, 0, NULL);
             p.RenderPassEncoderDraw(pass, 6, (uint32_t)(end - run.start), 0, (uint32_t)run.start);
@@ -1270,7 +1317,7 @@ static int bind_source(Object *surface, Object *texture) {
 static int blit_to_view(Object *dst, WGPUTextureView view) {
     Context *ctx = dst->ctx;
     WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
-    WGPURenderPassEncoder pass = begin_color(encoder, view, 0, 1, NULL);
+    WGPURenderPassEncoder pass = begin_color(encoder, view, 0, ALPHA_PREMULTIPLIED, 1, NULL);
     p.RenderPassEncoderSetPipeline(pass, dst->blit);
     p.RenderPassEncoderSetBindGroup(pass, 0, dst->source, 0, NULL);
     p.RenderPassEncoderDraw(pass, 3, 1, 0, 0);
@@ -1287,8 +1334,10 @@ int32_t cgp_present(void *surface, void *device, void *target) {
     Context *ctx = ((Object *)device)->ctx;
     if (!same_device(ctx, dst) || !same_device(ctx, src) || !healthy(ctx)) return 0;
     if (!dst->width || !dst->height) return CGP_FRAME_SUSPENDED;
-    if (dst->width != src->width || dst->height != src->height || src->flags > 2 || src->flags == 1) {
-        fail("present requires a color render target of the same physical size as the surface");
+    const WGPUTextureUsage present_usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+    if (dst->width != src->width || dst->height != src->height || !color_format(src->format) ||
+        src->flags != ALPHA_PREMULTIPLIED || (src->usage & present_usage) != present_usage) {
+        fail("present requires a sampleable premultiplied render target of the same physical size as the surface");
         return 0;
     }
     if (!bind_source(dst, src)) return 0;
@@ -1413,7 +1462,9 @@ int32_t cgp_copy_pixels(void *encoder, void *texture, void *buffer, uint64_t off
     if (!same_device(cmd->ctx, tex) || !same_device(cmd->ctx, buf)) return 0;
     uint32_t row = pitch(tex->width);
     uint64_t bytes = (uint64_t)(tex->height - 1) * row + (uint64_t)tex->width * 4;
-    if (tex->flags >= 3 || !(buf->usage & (upload ? WGPUBufferUsage_CopySrc : WGPUBufferUsage_CopyDst)) ||
+    if (!color_format(tex->format) ||
+        !(tex->usage & (upload ? WGPUTextureUsage_CopyDst : WGPUTextureUsage_CopySrc)) ||
+        !(buf->usage & (upload ? WGPUBufferUsage_CopySrc : WGPUBufferUsage_CopyDst)) ||
         offset % 4 || !range_ok(buf, offset, bytes)) {
         fail("texture copy requires a color texture, compatible usage, and enough room for aligned rows");
         return 0;
@@ -1434,8 +1485,9 @@ int32_t cgp_copy_pixels(void *encoder, void *texture, void *buffer, uint64_t off
 int32_t cgp_copy_texture(void *encoder, void *src, void *dst) {
     Object *cmd = encoder, *a = src, *b = dst;
     if (!same_device(cmd->ctx, a) || !same_device(cmd->ctx, b)) return 0;
-    if (a == b || a->format != b->format || a->width != b->width || a->height != b->height || a->flags >= 3) {
-        fail("texture copy needs distinct matching-size color textures of the same format");
+    if (a == b || a->format != b->format || a->width != b->width || a->height != b->height ||
+        !color_format(a->format) || !(a->usage & WGPUTextureUsage_CopySrc) || !(b->usage & WGPUTextureUsage_CopyDst)) {
+        fail("texture copy needs distinct matching-size color textures with the same format and compatible copy usage");
         return 0;
     }
     WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -1719,7 +1771,7 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
     static const uint32_t widths[] = {4, 8, 12, 16, 4, 4, 4};
     if (count > ctx->limits.maxVertexAttributes || opt.stride > ctx->limits.maxVertexBufferArrayStride ||
         opt.stride % 4 || (count && !opt.stride)) return fail("invalid vertex stride or attribute count");
-    if (opt.color > 2 || (opt.depth && opt.depth != 3 && opt.depth != 4) || (opt.stencil && opt.depth != 4))
+    if ((opt.color != 0 && opt.color != 2) || (opt.depth && opt.depth != 3 && opt.depth != 4) || (opt.stencil && opt.depth != 4))
         return fail("expected color format, and Depth24PlusStencil8 when stencil is enabled");
     VertexInput input = {0};
     input.strip = opt.topology == WGPUPrimitiveTopology_LineStrip || opt.topology == WGPUPrimitiveTopology_TriangleStrip;
@@ -1803,24 +1855,26 @@ void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
                       float depth_clear, uint32_t stencil_clear, int32_t load) {
     Object *cmd = encoder, *dst = color, *z = depth;
     if (!same_device(cmd->ctx, dst) || (z && !same_device(cmd->ctx, z))) return NULL;
-    if (!(dst->usage & WGPUTextureUsage_RenderAttachment) || dst->flags >= 3)
+    if (!(dst->usage & WGPUTextureUsage_RenderAttachment) || !color_format(dst->format))
         return fail("expected a renderable color attachment");
     WGPURenderPassDepthStencilAttachment ds = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     if (z) {
-        if (z->flags < 3 || z->width != dst->width || z->height != dst->height ||
+        if (!(z->usage & WGPUTextureUsage_RenderAttachment) || color_format(z->format) ||
+            z->width != dst->width || z->height != dst->height ||
             !(depth_clear >= 0.0f && depth_clear <= 1.0f) || stencil_clear > 255)
             return fail("invalid depth attachment dimensions, format or clear value");
         ds.view = z->view;
         ds.depthLoadOp = load ? WGPULoadOp_Load : WGPULoadOp_Clear;
         ds.depthStoreOp = WGPUStoreOp_Store;
         ds.depthClearValue = depth_clear;
-        if (z->flags == 4) {
+        if (z->format == WGPUTextureFormat_Depth24PlusStencil8) {
             ds.stencilLoadOp = ds.depthLoadOp;
             ds.stencilStoreOp = WGPUStoreOp_Store;
             ds.stencilClearValue = stencil_clear;
         }
     }
-    Object *pass = wrap(cmd->ctx, RENDER_PASS, begin_color(cmd->raw, dst->view, clear, !load, z ? &ds : NULL));
+    WGPURenderPassEncoder raw = begin_color(cmd->raw, dst->view, clear, dst->flags, !load, z ? &ds : NULL);
+    Object *pass = wrap(cmd->ctx, RENDER_PASS, raw);
     if (pass) {
         pass->parent = retain(cmd);
         pass->width = dst->width;

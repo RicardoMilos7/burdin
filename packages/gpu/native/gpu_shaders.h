@@ -35,20 +35,28 @@ static const char quad_shader[] =
     "  let color = unpack4x8unorm(rgba).wzyx;\n"
     "  return V(vec4f(ndc,0,1), mix(tex.xy, tex.zw, sample_unit), bounds, clip, color, radius, image);\n"
     "}\n"
-    "@fragment fn fs(v: V) -> @location(0) vec4f {\n"
+    "fn paint(v: V, premultiplied: bool) -> vec4f {\n"
     "  let p = v.pos.xy;\n"
     "  if any(p < v.clip.xy) || any(p >= v.clip.zw) { discard; }\n"
     "  var color = v.color;\n"
+    "  var tint_opacity = color.a;\n"
     "  if v.image != 0u { color *= textureSampleLevel(atlas, point, v.uv, 0.0); }\n"
     "  if v.radius > 0.0 {\n"
     "    let half_size = v.bounds.zw * 0.5;\n"
     "    let r = min(v.radius, min(half_size.x, half_size.y));\n"
     "    let d = abs(p - v.bounds.xy - half_size) - half_size + vec2f(r);\n"
     "    let sd = length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - r;\n"
-    "    color.a *= clamp(0.5 - sd, 0.0, 1.0);\n"
+    "    let coverage = clamp(0.5 - sd, 0.0, 1.0);\n"
+    "    color.a *= coverage;\n"
+    "    tint_opacity *= coverage;\n"
     "  }\n"
-    "  return vec4f(color.rgb * color.a, color.a);\n"
-    "}\n";
+    // A render target already carries its own alpha in RGB. Only tint
+    // opacity and coverage multiply a premultiplied sample.
+    "  let weight = select(color.a, tint_opacity, premultiplied && v.image != 0u);\n"
+    "  return vec4f(color.rgb * weight, color.a);\n"
+    "}\n"
+    "@fragment fn fs(v: V) -> @location(0) vec4f { return paint(v, false); }\n"
+    "@fragment fn fs_premul(v: V) -> @location(0) vec4f { return paint(v, true); }\n";
 
 // Presentation is a 1:1 texture load. If a surface exposes only sRGB
 // attachments, invert the output transfer function before hardware encoding.

@@ -15,7 +15,106 @@ enum TextureFormat : Copy, Clone, Eq, Debug {
     Depth24PlusStencil8,
 }
 
-/// A 2D color or depth attachment, or a straight-alpha image/atlas.
+priv fn texture_format_id(format: TextureFormat): u32 {
+    match format {
+        TextureFormat.Rgba8Unorm => 0,
+        TextureFormat.Bgra8Unorm => 2,
+        TextureFormat.Depth24Plus => 3,
+        TextureFormat.Depth24PlusStencil8 => 4,
+    }
+}
+
+/// How color RGB channels are stored. This does not change the texture
+/// format or convert custom shader output. Depth textures have no alpha.
+///
+/// ```
+/// use gpu.TextureAlpha
+/// assert(TextureAlpha.Straight != TextureAlpha.Premultiplied)
+/// ```
+enum TextureAlpha : Copy, Clone, Eq, Debug {
+    Premultiplied,
+    Straight,
+}
+
+/// Explicit capabilities for a portable 2D texture. Only the requested
+/// capabilities are enabled, so a copy-only texture has no render/sample view.
+///
+/// ```
+/// use gpu.TextureUsage
+/// let usage = TextureUsage.render_attachment().combine(TextureUsage.texture_binding())
+/// assert(usage.contains(TextureUsage.texture_binding()))
+/// ```
+struct TextureUsage : Copy, Clone, Eq, Debug {
+    priv flags: u32,
+}
+
+TextureUsage {
+    /// Source of a device copy or packed color readback.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.copy_src()
+    /// ```
+    fn copy_src(): TextureUsage {
+        TextureUsage { flags: 1 }
+    }
+
+    /// Destination of a device copy or CPU upload.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.copy_dst()
+    /// ```
+    fn copy_dst(): TextureUsage {
+        TextureUsage { flags: 2 }
+    }
+
+    /// Sample a color texture with a sprite batch or a shader binding.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.texture_binding()
+    /// ```
+    fn texture_binding(): TextureUsage {
+        TextureUsage { flags: 4 }
+    }
+
+    /// Attach the texture to a render pass.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.render_attachment()
+    /// ```
+    fn render_attachment(): TextureUsage {
+        TextureUsage { flags: 16 }
+    }
+
+    /// Enable all capabilities in both operands.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.copy_src().combine(TextureUsage.copy_dst())
+    /// ```
+    fn combine(&self, other: TextureUsage): TextureUsage {
+        TextureUsage { flags: self.flags | other.flags }
+    }
+
+    /// Whether all requested capabilities are enabled.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// assert(!TextureUsage.copy_src().contains(TextureUsage.copy_dst()))
+    /// ```
+    fn contains(&self, requested: TextureUsage): bool {
+        self.flags & requested.flags == requested.flags
+    }
+}
+
+priv fn image_usage(): TextureUsage {
+    TextureUsage.texture_binding().combine(TextureUsage.copy_src()).combine(TextureUsage.copy_dst())
+}
+
+/// One 2D texture with a pixel format and explicit render/sample/copy capabilities.
 ///
 /// ```
 /// use gpu.Device
@@ -28,9 +127,12 @@ struct Texture {
     priv w: u32,
     priv h: u32,
     priv kind: TextureFormat,
+    priv usages: TextureUsage,
+    priv encoding: TextureAlpha,
 }
 
-/// An independently owned reference suitable for a texture binding.
+/// An independently owned whole-texture view. Sampling requires the
+/// texture-binding capability on its original texture.
 ///
 /// ```
 /// use gpu.Device
@@ -79,7 +181,7 @@ Texture {
         self.h
     }
 
-    /// The attachment's texel format.
+    /// The texture's texel format.
     ///
     /// ```
     /// use gpu.Device
@@ -89,6 +191,30 @@ Texture {
     /// ```
     fn format(&self): TextureFormat {
         self.kind
+    }
+
+    /// The enabled texture capabilities.
+    ///
+    /// ```
+    /// use gpu.{Texture, TextureUsage}
+    /// fn sampleable(texture: &Texture): bool {
+    ///     texture.usage().contains(TextureUsage.texture_binding())
+    /// }
+    /// ```
+    fn usage(&self): TextureUsage {
+        self.usages
+    }
+
+    /// The declared color encoding. Ignore this for depth attachments.
+    ///
+    /// ```
+    /// use gpu.{Texture, TextureAlpha}
+    /// fn is_straight(texture: &Texture): bool {
+    ///     texture.alpha() == TextureAlpha.Straight
+    /// }
+    /// ```
+    fn alpha(&self): TextureAlpha {
+        self.encoding
     }
 
     /// A process-unique identity for renderer caches. Not a native address.
@@ -103,7 +229,8 @@ Texture {
         unsafe { ffi.cgp_id(self.handle.ptr) }
     }
 
-    /// Reference the entire texture for a bind group.
+    /// Reference the entire texture. A copy-only texture has no view;
+    /// binding to a shader also requires TextureUsage.texture_binding().
     ///
     /// ```
     /// use gpu.Device
@@ -131,15 +258,46 @@ Device {
     }
 
     #[track_caller]
-    priv fn allocate_texture(&self, width: u32, height: u32, format: TextureFormat, kind: u32): Result<
-        Texture,
-        GpuError,
-    > {
-        let ptr = unsafe { handle(ffi.cgp_texture(self.handle.ptr, width, height, kind), "Device.texture") }?
-        Result.Ok(Texture { handle: ptr, w: width, h: height, kind: format })
+    priv fn allocate_texture(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+        alpha: TextureAlpha,
+        operation: str,
+    ): Result<Texture, GpuError> {
+        let encoding: u32 = match alpha {
+            TextureAlpha.Premultiplied => 0,
+            TextureAlpha.Straight => 1,
+        }
+        let native = unsafe {
+            handle(
+                ffi.cgp_texture_config(
+                    self.handle.ptr,
+                    width,
+                    height,
+                    texture_format_id(format),
+                    usage.flags,
+                    encoding,
+                ),
+                operation,
+            )
+        }?
+        Result.Ok(
+            Texture {
+                handle: native,
+                w: width,
+                h: height,
+                kind: format,
+                usages: usage,
+                encoding: alpha,
+            },
+        )
     }
 
-    /// Create a sampleable render target or a depth/stencil attachment.
+    /// Create a sampleable, premultiplied color render target with both
+    /// copy capabilities, or a render-only depth/stencil attachment.
     ///
     /// ```
     /// use gpu.{Device, TextureFormat}
@@ -149,13 +307,35 @@ Device {
     /// ```
     #[track_caller]
     fn texture(&self, width: u32, height: u32, format: TextureFormat): Result<Texture, GpuError> {
-        let kind: u32 = match format {
-            TextureFormat.Rgba8Unorm => 0,
-            TextureFormat.Bgra8Unorm => 2,
-            TextureFormat.Depth24Plus => 3,
-            TextureFormat.Depth24PlusStencil8 => 4,
+        let render = TextureUsage.render_attachment()
+        let usage = match format {
+            TextureFormat.Rgba8Unorm | TextureFormat.Bgra8Unorm => render.combine(image_usage()),
+            TextureFormat.Depth24Plus | TextureFormat.Depth24PlusStencil8 => render,
         }
-        self.allocate_texture(width, height, format, kind)
+        self.allocate_texture(width, height, format, usage, TextureAlpha.Premultiplied, "Device.texture")
+    }
+
+    /// Create a texture with exactly the supplied usages and color encoding.
+    /// Depth textures support render attachment usage only. Choose Straight
+    /// if uploads and custom passes will store unassociated RGB.
+    ///
+    /// ```
+    /// use gpu.{Device, TextureFormat, TextureUsage}
+    /// if let Result.Ok(device) = Device.open() {
+    ///     let reuse = TextureUsage.render_attachment().combine(TextureUsage.texture_binding())
+    ///     let _ = device.texture_with_usage(16, 16, TextureFormat.Rgba8Unorm, reuse)
+    /// }
+    /// ```
+    #[track_caller]
+    fn texture_with_usage(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+        alpha: TextureAlpha = TextureAlpha.Premultiplied,
+    ): Result<Texture, GpuError> {
+        self.allocate_texture(width, height, format, usage, alpha, "Device.texture_with_usage")
     }
 
     /// Allocate an RGBA8 target for drawing with premultiplied source-over blending.
@@ -172,6 +352,7 @@ Device {
     }
 
     /// Upload a tightly packed, straight-alpha RGBA8 image, top row first.
+    /// This shorthand creates a sampleable, copyable image without render usage.
     ///
     /// ```
     /// use gpu.Device
@@ -188,12 +369,21 @@ Device {
             || (bytes.len() / 4) as u64 != width as u64 * height as u64 {
             return Result.Err(invalid("Device.rgba_texture", "expected four RGBA bytes per pixel"))
         }
-        let tex = self.allocate_texture(width, height, TextureFormat.Rgba8Unorm, 1)?
+        let tex = self.allocate_texture(
+            width,
+            height,
+            TextureFormat.Rgba8Unorm,
+            image_usage(),
+            TextureAlpha.Straight,
+            "Device.rgba_texture",
+        )?
         self.update_rgba(&tex, bytes)?
         Result.Ok(tex)
     }
 
-    /// Update an existing straight-alpha image without rebuilding its bind group.
+    /// Replace the bytes of an RGBA8 copy destination, top row first.
+    /// Supply bytes in the texture's declared alpha convention. This does
+    /// not invalidate a cached bind group or convert pixels.
     ///
     /// ```
     /// use gpu.Device
@@ -213,9 +403,10 @@ Device {
         checked(status, "Device.update_rgba")
     }
 
-    /// Update a nonempty part of a straight-alpha image, without copying
-    /// unaffected pixels. Start bytes at the first source pixel. Stride is
-    /// the byte distance between consecutive source rows (0 = tightly packed).
+    /// Update part of an RGBA8 copy destination in its declared alpha
+    /// convention, without copying unaffected pixels. Start bytes at the
+    /// first source pixel. Stride is the byte distance between consecutive
+    /// source rows (0 = tightly packed).
     ///
     /// ```
     /// use gpu.{Device, Texture}
@@ -253,10 +444,10 @@ Device {
         checked(status, "Device.update_rgba_region")
     }
 
-    /// Read a color texture to straight-alpha RGBA8. Render targets are assumed
-    /// premultiplied; unpremultiplication makes alpha-zero pixels black. Uploaded
-    /// straight-alpha images are unchanged. Use read_rgba_raw if a custom
-    /// shader wrote straight-alpha colors or if exact channel values matter.
+    /// Read a color copy source to straight-alpha RGBA8. Premultiplied
+    /// textures are unpremultiplied, with black RGB at alpha zero. Straight
+    /// textures retain their original channel values. Use read_rgba_raw
+    /// to ignore the declared alpha convention and get exact channels.
     /// Readback waits for the GPU; use surface presentation on the frame path.
     ///
     /// ```
@@ -279,7 +470,7 @@ Device {
     /// Read tightly packed, top-row-first RGBA8 without alpha conversion.
     /// Preserve channel values, including RGB under zero alpha. BGRA textures
     /// are reordered to RGBA; use copy_texture_to_buffer for native byte order
-    /// and row padding. Depth textures cannot be read as color. This waits for
+    /// and row padding. Requires copy-source usage on a color texture. This waits for
     /// the GPU, like read_rgba.
     ///
     /// ```
@@ -605,9 +796,11 @@ Device {
         checked(status, operation)
     }
 
-    /// Draw an ordered multi-atlas batch in one pass and one queue submission.
-    /// Each bind index names an entry in textures. Supply slot zero even for
-    /// an all-solid frame. Pass clear=false to preserve the previous target.
+    /// Draw an ordered multi-atlas batch into a premultiplied RGBA8 target
+    /// in one pass and one queue submission. Sources can be sampleable RGBA8
+    /// or BGRA8 textures with either alpha convention, but not the current
+    /// target. Supply slot zero even for an all-solid frame. Pass clear=false
+    /// to preserve the previous target.
     ///
     /// ```
     /// use gpu.{Device, QuadBatch, Texture}

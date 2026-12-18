@@ -55,27 +55,36 @@ writing or dropping the buffer with an outstanding view is E0111 (RF2).
 recorded in a copy. A staging buffer referenced by an unsubmitted copy cannot
 be mapped until the commands are submitted or discarded. Drop also unmaps.
 
-**GPU5.** `Device.texture` supports RGBA8 and BGRA8 render targets and
-Depth24Plus or Depth24PlusStencil8 attachments. Width and height must be
-positive and at most the device's maximum 2D dimension. `rgba_texture` and
-`update_rgba` take tightly packed, top-row-first straight RGBA8, four bytes per
-pixel. `update_rgba_region` writes a nonempty rectangle from a source slice
-starting at its first pixel. A source stride of zero means tightly packed;
-otherwise it must be a multiple of four at least as large as the row. The
-last row needs no trailing padding. `Texture.view()` creates an independent whole-texture view. Samplers
-clamp to the edge and use nearest or linear filtering. Buffer/texture copies
-use rows of `Texture.row_pitch()` bytes (width × 4 rounded up to 256). Raw
-texture copies do not change alpha convention. `read_rgba` explicitly waits
-for a staging copy, strips row padding and assumes premultiplied targets when
-converting to straight RGBA8. Transparent target pixels read back black;
-uploaded straight-alpha images are already in that convention. Choose
-`read_rgba_raw` for custom straight-alpha shader output or exact channel values:
-it uses the same validated staging read, strips padding and normalizes BGRA to
-RGBA order without changing alpha or RGB (even at alpha zero). Both reject
-depth textures and wait for completion. `copy_texture_to_buffer` retains native
-format order and row pitch. Readback is not part of normal presentation.
-`readback_tests.ct` covers exact byte values with synthetic padding and an
-offscreen custom shader using both RGBA8 and BGRA8 attachments.
+**GPU5.** Color textures support RGBA8 and BGRA8; depth attachments support
+Depth24Plus or Depth24PlusStencil8. Dimensions must be positive and within
+device limits. A color texture may combine render attachment, texture binding,
+copy source and copy destination usage through `TextureUsage` and
+`Device.texture_with_usage`. A depth texture only supports render attachment.
+`Device.texture` and `render_target` grant all four color usages and declare
+premultiplied alpha. `rgba_texture` uploads a tightly packed, top-row-first
+straight RGBA8 image with texture binding and copy usages, but no render
+attachment usage. Storage-texture binding is not part of this portable API.
+
+`update_rgba` and `update_rgba_region` write RGBA8 copy destinations without
+alpha conversion; callers supply bytes in the texture's declared
+`TextureAlpha` convention. Regions are nonempty with source bytes starting at
+the first pixel. A source stride of zero means tightly packed; otherwise it is
+a multiple of four at least as large as the row. The final row needs no
+trailing padding. A sample or render texture can create an independent
+whole-texture view, but a shader binding needs texture binding usage.
+Samplers use nearest or linear filtering and clamp to the edge.
+
+Copies require the respective copy usages and do not change alpha convention.
+Buffer/texture copies use `Texture.row_pitch()` (width × 4 rounded up to 256).
+Both packed readers require a color copy source and wait for a staging copy,
+strip row padding and reorder BGRA to semantic RGBA. `read_rgba` converts
+premultiplied textures to straight alpha, with RGB zeroed at alpha zero, and
+preserves straight textures. `read_rgba_raw` ignores the declared encoding
+and retains exact channels even at alpha zero. `copy_texture_to_buffer`
+retains storage order and row pitch. Readback is not part of normal
+presentation or render-to-texture composition. GPU library tests verify
+shader sampling of reused targets, raw and converted readback, mixed-alpha
+sprite composition and validation of incompatible usages.
 
 ## Pipelines and commands
 
@@ -101,8 +110,10 @@ remainder. Staging destinations follow the same pending rules as copies.
 **GPU8.** A compute pass selects its pipeline and groups before dispatch.
 Dispatch dimensions count workgroups, not shader invocations, and must not
 exceed the selected device limits. A render pass clears or loads a color
-attachment and optionally a matching-sized depth/stencil attachment. Depth
-clears are in [0,1] and stencil clears in [0,255]. The pipeline color and
+attachment and optionally a matching-sized depth/stencil attachment. A
+packed clear color is straight RGBA and is stored in the destination's
+declared alpha convention. Custom shaders write their own channel values.
+Depth clears are in [0,1] and stencil clears in [0,255]. The pipeline color and
 depth formats must match the pass. The supported vertex input model is one
 interleaved per-vertex or per-instance stream, or procedural vertices. Vertex
 attributes have unique locations and must fit their stride. Direct vertex
@@ -136,16 +147,19 @@ UVs or change rounded corners. Colors are straight 0xRRGGBBAA in the
 image's numeric color space. Positive radii are
 clamped to half the smaller dimension. Rounded edges use coverage
 `clamp(0.5 - signed_distance, 0, 1)`. Image UV coordinates are normalized
-edges. Nearest atlas samples are multiplied by the tint. The shader emits
-premultiplied color with source-over blending. The render target is RGBA8.
+edges. Nearest samples are tinted in either alpha convention without
+multiplying premultiplied RGB by the sampled alpha again. The shader emits
+premultiplied source-over color into a premultiplied RGBA8 attachment.
 
 **GPU10.** `draw_batch` clears, then draws a nonempty batch with one instanced
 draw of six procedural vertices. `append_batch` loads existing attachment
-contents. Both require a straight-alpha image, even for an all-solid batch
-(a one-pixel white image suffices). The device reuses its pipeline, sampler,
-viewport uniform and growing instance buffer. Each sampled atlas lazily owns
-one cached binding. Updating its pixels does not invalidate the binding;
-dropping the texture releases it.
+contents. Sources are sampleable RGBA8 or BGRA8, distinct from the current
+attachment. A one-pixel white image suffices for an all-solid batch. The device
+lazily reuses the pipeline for each used alpha encoding, one sampler, viewport
+uniform and growing instance buffer. Each atlas lazily owns one cached binding.
+Updating its pixels does not invalidate the binding; dropping the texture
+releases it. Mixed encodings switch pipelines only between adjacent runs
+when needed, without reordering draws or adding submissions.
 
 **GPU10a.** For multiple atlases, `QuadBatch.bind(index)` selects a slot for
 subsequent images; `clear()` restores slot zero. Repeated selections and

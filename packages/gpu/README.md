@@ -44,8 +44,8 @@ fn main(): Result<()> {
 ```
 
 Reuse the device, target, atlas and batch between frames. Call `batch.clear()`
-to reset the commands without discarding capacity. Supply a straight-alpha
-RGBA8 atlas and use `batch.image` for tinted images or glyphs. A batch uses
+to reset the commands without discarding capacity. Use a sampleable image or
+previous render target with `batch.image` for tinted images or glyphs. A batch uses
 one instanced draw. `append_batch` preserves previous pixels. For a live
 window, present the target through a `Surface` instead of reading it back.
 
@@ -66,13 +66,42 @@ textures.as_slice(), background, regions)?` with up to eight disjoint
 clip fits a single region. The GPU clears only those areas and paints
 the clipped items once without redrawing the gap.
 
-When saving a Radish or `QuadBatch` target, `read_rgba` converts its
-premultiplied pixels to straight-alpha RGBA8. If your own WGSL pass wrote
-straight-alpha colors, use `read_rgba_raw(&target)` instead. It retains every
-channel value, including RGB under zero alpha, removes row padding, and
-reorders BGRA textures to RGBA. For storage-order bytes and row padding, use
-`copy_texture_to_buffer`. Both packed readers wait for completion, so keep
-readback off your onscreen frame path.
+When saving a Radish or `QuadBatch` target, `read_rgba` converts premultiplied
+pixels to straight-alpha RGBA8. `read_rgba_raw` ignores the declared alpha
+encoding and preserves exact channels, including RGB under zero alpha. Both
+remove row padding and reorder BGRA to RGBA. For storage-order bytes and row
+padding, use `copy_texture_to_buffer`. Keep packed readback off the frame path.
+
+## Reuse a render target as an image
+
+Enable just rendering and sampling for an intermediate texture. There is no
+readback or CPU re-upload between passes.
+
+```carrot
+use gpu.{Device, GpuError, QuadBatch, TextureFormat, TextureUsage}
+
+fn composite(device: &mut Device): Result<(), GpuError> {
+    let uses = TextureUsage.render_attachment().combine(TextureUsage.texture_binding())
+    let layer = device.texture_with_usage(16, 16, TextureFormat.Rgba8Unorm, uses)?
+    let frame = device.render_target(64, 40)?
+    let white: [u8; 4] = [255, 255, 255, 255]
+    let atlas = device.rgba_texture(1, 1, white[0..4])?
+    let mut batch = QuadBatch.new()
+    batch.rect(0.0, 0.0, 16.0, 16.0, 0.0, 0x36c98f80)
+    device.draw_batch(&layer, &batch, &atlas, 0)?
+    batch.clear()
+    batch.image(4.0, 4.0, 16.0, 16.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    device.draw_batch(&frame, &batch, &layer, 0)
+}
+```
+
+`QuadBatch` handles straight and premultiplied RGBA8 or BGRA8 sources,
+without multiplying a premultiplied source by its alpha twice. The output
+must be a separate premultiplied RGBA8 render attachment. A custom shader
+can instead sample a texture view directly. Match writes to its destination's
+`TextureAlpha`, and add copy-destination usage to allow RGBA8 uploads.
+`rgba_texture` is a sampleable straight-alpha image, not a render attachment;
+use `texture_with_usage` to combine those roles.
 
 ## Go lower level
 

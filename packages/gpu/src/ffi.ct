@@ -22,7 +22,9 @@ extern "C" {
     priv fn cgp_limit(object: CPtr<CVoid>, field: u32): u64
     priv fn cgp_queue(device: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_health(device: CPtr<CVoid>): i32
-    priv fn cgp_texture(device: CPtr<CVoid>, width: u32, height: u32, kind: u32): CPtr<CVoid>
+    priv fn cgp_texture_config(device: CPtr<CVoid>, width: u32, height: u32, format: u32, usage: u32, alpha: u32): CPtr<
+        CVoid,
+    >
     priv fn cgp_view(texture: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_sampler(device: CPtr<CVoid>, linear: i32): CPtr<CVoid>
     priv fn cgp_upload(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
