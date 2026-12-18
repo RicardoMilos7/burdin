@@ -597,6 +597,26 @@ restoring, accessibility can find the increment button, and the counter
 responds normally. Repeat with `auto` or `gpu` only if separately testing
 native GPU presentation. These remain manual checks, not cloud results.
 
+### #1639: Native Radish runtime window modes
+
+`carrot run packages/radish/examples/native_counter.ct -- --check-controls`
+runs the same counter's mode buttons headlessly. It checks the four typed
+requests and ensures the regular counter doesn't show the mode controls.
+
+For the real window, run the counter with your backend and explicit opt-in.
+For example, use `carrot run packages/radish/examples/native_counter.ct -- x11 software --window-controls`
+and substitute `wayland`, `win32` or `cocoa` as appropriate.
+
+- [ ] Click **Maximize window**, then **Leave maximized mode**. Check the
+  window's actual restored size and that its counter still works.
+- [ ] From windowed mode, click **Enter borderless fullscreen**, then
+  **Leave fullscreen**. Wait for the compositor or AppKit Spaces transition
+  before the second click. Verify presentation, layout and input after restore.
+- [ ] Try the test on each real backend; on X11 record whether the WM
+  advertises the relevant EWMH operations. A dispatch acknowledgment does
+  not establish that the native state changed. Exclusive mode is not tested
+  or implemented and the default SDL runner is unchanged.
+
 ### #1754: Opaque borderless startup and custom frame
 
 `carrot run packages/radish/examples/frameless_window.ct` requests an

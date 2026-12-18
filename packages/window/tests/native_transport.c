@@ -41,9 +41,18 @@ static const CwBackend fake_api = {
     .visible = fake_visible, .present = fake_present, .poll = fake_poll,
 };
 static unsigned minimize_calls;
+static unsigned mode_calls;
+static int last_mode_action, last_mode_enabled;
 static int fake_manage(void *state, void *window, int action, int a, int b) {
     (void)state;
     if (action == 6) return 1;
+    if (action == 2 || action == 3) { // fullscreen / maximize
+        assert((a == 0 || a == 1) && !b && *(int *)window == 6);
+        last_mode_action = action;
+        last_mode_enabled = a;
+        ++mode_calls;
+        return 1;
+    }
     assert(action == CW_MANAGE_MINIMIZE && !a && !b && *(int *)window == 6);
     ++minimize_calls;
     return 1;
@@ -114,6 +123,14 @@ static void registry_tests(void) {
     assert(!carrot_window_manage(loop, second, CW_MANAGE_MINIMIZE, 0, 0) && !minimize_calls);
     assert(carrot_window_manage(loop, second, 6, 0, 0));
     assert(carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0) && minimize_calls == 1);
+    assert(!carrot_window_manage(other, first, 2, 1, 0)); // never dispatch to the foreign id
+    assert(!carrot_window_manage(loop, first, 2, 2, 0));  // no exclusive mode in this ABI
+    assert(!carrot_window_manage(loop, first, 3, -1, 0) && !mode_calls);
+    for (int action = 2; action <= 3; ++action) {
+        assert(carrot_window_manage(loop, first, action, 1, 0) && last_mode_action == action && last_mode_enabled);
+        assert(carrot_window_manage(loop, first, action, 0, 0) && last_mode_action == action && !last_mode_enabled);
+    }
+    assert(mode_calls == 4);
     cw_loop(loop)->api = &fake_api;
     uint64_t handles[4]; assert(carrot_window_handles(loop, first, handles));
     assert(handles[0] == 123 && handles[1] == 456 && handles[2] == 0 && handles[3] == 0);
@@ -170,6 +187,7 @@ static void registry_tests(void) {
     assert(carrot_window_appkit_screen_work_area(loop, first, screen_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_ERROR);
     assert(memcmp(screen_area, empty_screen_area, sizeof(screen_area)) == 0);
     assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0) && minimize_calls == 1);
+    assert(!carrot_window_manage(loop, first, 2, 1, 0) && mode_calls == 4);
     fake_event.window = first; fake_event.kind = CW_CLOSE; fake_event.length = 0; fake_pending = 1;
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 0);
     uint64_t replacement = carrot_window_create(loop, "new", config, 9);
@@ -870,6 +888,11 @@ static void native_x11(void) {
 }
 #endif
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--registry-only")) {
+        registry_tests();
+        puts("Native window registry and management requests passed (no desktop opened)");
+        return 0;
+    }
 #if defined(__linux__)
     if (argc == 2 && !strcmp(argv[1], "--native-x11")) { native_x11(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--locale-helper")) {

@@ -4,6 +4,7 @@ priv use std.time.{Duration, Instant, sleep}
 priv use gpu.{AdapterInfo, Backend, Device, FrameStatus, Surface, Texture}
 priv use window.{
     BackendKind,
+    FullscreenMode,
     NativeDesktopPosition,
     NativeDialogKind,
     NativeDialogResult,
@@ -358,6 +359,26 @@ where
             return Result.Err(WindowError.Closed)
         }
         Result.Ok(self.host.request_minimize(self.window)?)
+    }
+
+    /// Request maximization or leave maximized mode for this runner's window.
+    /// No cached metrics are changed until the native host reports a change.
+    /// This is not a portable way to unminimize or raise a window.
+    fn request_maximized(&self, maximized: bool): Result<()> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        Result.Ok(self.host.set_maximized(self.window, maximized)?)
+    }
+
+    /// Request borderless fullscreen or return to windowed mode. The native
+    /// window manager chooses when or whether to honor it; this is not an
+    /// exclusive display-mode switch and never synthesizes a resize event.
+    fn request_fullscreen(&self, mode: FullscreenMode): Result<()> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        Result.Ok(self.host.set_fullscreen(self.window, mode)?)
     }
 
     /// Repaint the committed native-runner scene in software without

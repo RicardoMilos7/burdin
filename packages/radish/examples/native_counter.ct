@@ -1,24 +1,48 @@
 use std.env
 use std.time.{Duration, sleep}
 
-use window.{BackendKind, WindowConfig}
+use window.{BackendKind, FullscreenMode, WindowConfig}
 
-use radish.{App, Element, NativeRunner, Presentation, Program, RenderMode, button, column, text}
+use radish.{App, Driver, Element, NativeRunner, Presentation, Program, RenderMode, button, column_of, row, text}
+
+enum CounterWindowMode : Copy, Clone, Eq, Debug {
+    Maximize(bool),
+    Fullscreen(FullscreenMode),
+}
 
 struct Counter {
     count: i32,
     retry: bool,
     minimize: bool,
+    window_controls: bool,
+    window_mode: Option<CounterWindowMode>,
+}
+
+Counter {
+    fn new(window_controls: bool): Counter {
+        Counter { count: 0, retry: false, minimize: false, window_controls, window_mode: Option.None }
+    }
 }
 
 Counter : App<i32> {
     fn view(&self): Element<i32> {
-        column([
+        let mut items = List<Element<i32>>.from([
             text<i32>(format("Count: {}", self.count).as_str()),
             button("Increment").on_press(1),
             button("Retry GPU").on_press(-1),
             button("Minimize window").on_press(-2),
-        ]).padding(24.0)
+        ])
+        if self.window_controls {
+            items.push(row([
+                    button("Maximize window").on_press(-3).key("maximize"),
+                    button("Leave maximized mode").on_press(-4).key("unmaximize"),
+                ]))
+            items.push(row([
+                    button("Enter borderless fullscreen").on_press(-5).key("enter-fullscreen"),
+                    button("Leave fullscreen").on_press(-6).key("leave-fullscreen"),
+                ]))
+        }
+        column_of(items).padding(24.0)
     }
 
     fn update(&mut self, amount: i32) {
@@ -26,10 +50,37 @@ Counter : App<i32> {
             self.retry = true
         } else if amount == -2 {
             self.minimize = true
+        } else if self.window_controls && amount <= -3 {
+            self.window_mode = match amount {
+                -3 => Option.Some(CounterWindowMode.Maximize(true)),
+                -4 => Option.Some(CounterWindowMode.Maximize(false)),
+                -5 => Option.Some(CounterWindowMode.Fullscreen(FullscreenMode.Borderless)),
+                -6 => Option.Some(CounterWindowMode.Fullscreen(FullscreenMode.None)),
+                _ => Option.None,
+            }
         } else {
             self.count += amount
         }
     }
+}
+
+fn check_window_controls(): Result<()> {
+    let mut driver = Driver<Counter, i32>.new(Counter.new(true), 620.0, 330.0)
+    for (key, expected) in [
+        ("maximize", CounterWindowMode.Maximize(true)),
+        ("unmaximize", CounterWindowMode.Maximize(false)),
+        ("enter-fullscreen", CounterWindowMode.Fullscreen(FullscreenMode.Borderless)),
+        ("leave-fullscreen", CounterWindowMode.Fullscreen(FullscreenMode.None)),
+    ] {
+        assert(driver.click(key))
+        assert_eq(driver.program.model.window_mode.take(), Option.Some(expected))
+    }
+    assert_eq(driver.program.model.count, 0)
+    let standard = Driver<Counter, i32>.new(Counter.new(false), 400.0, 250.0)
+    assert(standard.find_key("maximize").is_none())
+    assert(standard.find_key("enter-fullscreen").is_none())
+    println("Window controls map to typed native requests (headless; no desktop opened).")
+    Result.Ok(())
 }
 
 fn drive(runner: &mut NativeRunner<Counter, i32>): Result<()> {
@@ -61,6 +112,16 @@ fn drive(runner: &mut NativeRunner<Counter, i32>): Result<()> {
                 Result.Err(err) => eprintln("Minimize unavailable: {}", err),
             }
         }
+        if let Option.Some(request) = runner.program.model.window_mode.take() {
+            let result = match request {
+                CounterWindowMode.Maximize(maximized) => runner.request_maximized(maximized),
+                CounterWindowMode.Fullscreen(mode) => runner.request_fullscreen(mode),
+            }
+            match result {
+                Result.Ok(_) => println("Native window mode requested; the window manager decides when it changes."),
+                Result.Err(err) => eprintln("Native window mode unavailable: {}", err),
+            }
+        }
         sleep(Duration.from_millis(runner.program.next_delay_ms(16).max(1)))
     }
     Result.Ok(())
@@ -69,8 +130,12 @@ fn drive(runner: &mut NativeRunner<Counter, i32>): Result<()> {
 fn main(): Result<()> {
     let args = env.args()
     if args.len() < 2 || args[1].as_str() == "--help" {
-        println("Usage: native_counter x11|wayland|win32|cocoa [auto|software|gpu] [--configured]")
+        println("Usage: native_counter x11|wayland|win32|cocoa [auto|software|gpu] [--configured|--window-controls]")
+        println("       native_counter --check-controls  (headless)")
         return Result.Ok(())
+    }
+    if args.len() == 2 && args[1].as_str() == "--check-controls" {
+        return check_window_controls()
     }
     let backend = match args[1].as_str() {
         "x11" => BackendKind.X11,
@@ -94,7 +159,9 @@ fn main(): Result<()> {
             }
         }
     }
-    let program = Program<Counter, i32>.new(Counter { count: 0, retry: false, minimize: false }, 400.0, 250.0)
+    let show_controls = args.len() == 4 && args[3].as_str() == "--window-controls"
+    let (width, height) = if show_controls { (620.0, 330.0) } else { (400.0, 250.0) }
+    let program = Program<Counter, i32>.new(Counter.new(show_controls), width, height)
     if args.len() == 4 && args[3].as_str() == "--configured" {
         let config = WindowConfig
             .new("Radish configured native counter", 460.0, 270.0)

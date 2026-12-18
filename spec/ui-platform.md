@@ -551,6 +551,12 @@ implemented and separately verified before removing SDL3. In particular, a
 successful native software submission is not evidence of physical GPU or
 compositor presentation. See [the window contract](window.md#staged-native-transport-1639).
 
+The opt-in `NativeRunner.request_maximized` and `request_fullscreen` route
+requests only to that runner's owned native window. Returning successfully
+does not change the runner's cached geometry or certify the new mode;
+ordinary native resize/scale events still drive layout. Fullscreen supports
+borderless and windowed modes here, not exclusive display-mode switching.
+
 ## Accessibility provider diagnostics (#1734)
 
 `accesskit_provider_status()` inspects the last loader result without loading
