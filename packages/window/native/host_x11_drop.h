@@ -38,6 +38,11 @@ static void cwx_drop_cancel(CwxLoop *loop, CwxHost *host) {
     if (host->drop && host->drop->pending) cwx_drop_reply(loop, host, 1, 0);
     cwx_drop_reset(loop, host);
 }
+static void cwx_drop_inactive(CwxLoop *loop, CwxHost *host) {
+    // A fully staged batch has already been accepted. Keep its outgoing frame
+    // intact, but retire an unfinished selection immediately on native unmap.
+    if (host->drop && host->drop->pending) cwx_drop_cancel(loop, host);
+}
 static void cwx_drop_retire(CwxLoop *loop, CwxHost *host) {
     cwx_drop_reset(loop, host); free(host->drop); host->drop = NULL;
 }

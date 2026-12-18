@@ -81,6 +81,7 @@ static int cwx_clipboard_event(CwxLoop *loop, CwxEvent *event);
 static int cwx_drop_setup(CwxLoop *loop, CwxHost *host);
 static void cwx_drop_retire(CwxLoop *loop, CwxHost *host);
 static void cwx_drop_cancel(CwxLoop *loop, CwxHost *host);
+static void cwx_drop_inactive(CwxLoop *loop, CwxHost *host);
 static int cwx_drop_event(CwxLoop *loop, CwxEvent *event);
 static int cwx_drop_next(CwxLoop *loop, CwEvent *out);
 static void cwx_cursor_release(CwxLoop *loop, CwxHost *host);
@@ -320,6 +321,13 @@ static int cwx_size(void *state, void *window, int width, int height) {
     if (host->max_width && width > host->max_width) width = host->max_width;
     if (host->max_height && height > host->max_height) height = host->max_height;
     cwx_begin(loop);
+    // Non-resizable constrains user/WM resizing, not explicit app resizing.
+    // Update its fixed hints before requesting a different physical extent.
+    if (!host->resizable) {
+        CwxSizeHints hints = {0}; hints.flags = 16L | 32L;
+        hints.min_width = hints.max_width = width; hints.min_height = hints.max_height = height;
+        loop->api.SetWMNormalHints(loop->display, host->window, &hints);
+    }
     loop->api.ResizeWindow(loop->display, host->window, (unsigned)width, (unsigned)height);
     return cwx_end(loop);
 }
@@ -432,9 +440,11 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     CwxWindow window = native->any.window;
     if (native->type == 22) window = native->configure.window;
     if (native->type == 17) window = native->destroy.window;
+    if (native->type == 18) window = native->unmap.window;
+    if (native->type == 19) window = native->map.window;
     CwxHost *host = cwx_find(loop, window);
     if (!host) return;
-    if ((native->type >= 2 && native->type <= 8) && !cwx_accepts_input(loop, host)) return;
+    if ((native->type >= 2 && native->type <= 8) && (!host->visible || !cwx_accepts_input(loop, host))) return;
     CwEvent event = {0}; event.window = host->token;
     switch (native->type) {
     case 2: case 3:
@@ -493,7 +503,13 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
         cwx_cursor_release(loop, host);
         host->window = 0; host->visible = 0;
         break;
-    case 18: host->visible = 0; return;
+    case 18:
+        host->visible = 0;
+        if (loop->focused == host->token) loop->focused = 0;
+        host->repeated_key = 0; host->repeated_time = 0;
+        cwx_ime_focus(loop, host, 0); cwx_touch_cancel(loop, host);
+        cwx_cursor_release(loop, host); cwx_drop_inactive(loop, host);
+        return;
     case 19: host->visible = 1; return;
     case 22: {
         CwxConfigureEvent *c = &native->configure;
@@ -504,8 +520,15 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
             CwEvent resized = {0}; resized.window = host->token; resized.kind = CW_RESIZED;
             resized.a = c->width; resized.b = c->height; (void)cwx_queue(loop, resized);
         }
-        if (c->x == host->x && c->y == host->y) return;
-        host->x = c->x; host->y = c->y; event.kind = CW_MOVED; event.a = c->x; event.b = c->y;
+        // ICCCM: real ConfigureNotify uses parent coordinates, which are not
+        // global under a reparenting WM. Synthetic events already use root
+        // coordinates (our client border is zero). Never relabel frame-relative
+        // coordinates as the public global position.
+        int x = c->x, y = c->y;
+        CwxWindow child = 0;
+        if (!c->send_event && !loop->api.TranslateCoordinates(loop->display, host->window, loop->root, 0, 0, &x, &y, &child)) return;
+        if (x == host->x && y == host->y) return;
+        host->x = x; host->y = y; event.kind = CW_MOVED; event.a = x; event.b = y;
         break;
     }
     case 33:
@@ -521,7 +544,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
 static void cwx_dispatch(CwxLoop *loop, CwxEvent *event) {
     if (event->type == 2 || event->type == 3) {
         CwxHost *host = cwx_find(loop, event->key.window);
-        if (host && !cwx_accepts_input(loop, host)) return;
+        if (host && (!host->visible || !cwx_accepts_input(loop, host))) return;
     }
     if (loop->im && loop->api.FilterEvent(event, 0)) return;
     cwx_decode(loop, event);

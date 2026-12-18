@@ -198,7 +198,7 @@ static void cwx_ime_create(CwxLoop *loop, CwxHost *host) {
 }
 static void cwx_ime_focus(CwxLoop *loop, CwxHost *host, int focused) {
     if (!host->ic || !host->ime) return;
-    if (focused && host->ime->active && cwx_accepts_input(loop, host)) { host->ime->focused = 1; loop->api.SetICFocus(host->ic); }
+    if (focused && host->visible && host->ime->active && cwx_accepts_input(loop, host)) { host->ime->focused = 1; loop->api.SetICFocus(host->ic); }
     else {
         host->ime->focused = 0;
         loop->api.UnsetICFocus(host->ic);

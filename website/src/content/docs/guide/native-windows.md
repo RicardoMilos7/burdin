@@ -196,3 +196,10 @@ Receivers enforce a fixed 1.5-second total deadline, byte/event limits and a
 4-MiB aggregate allocation budget. This is bounded protocol behavior, not a
 measured desktop latency claim. Tests use synthetic chunks and 1000 gesture start/cancel
 cycles; real file-manager drags still require your desktop verification.
+
+X11 movement events use global client-origin coordinates even under reparenting
+window managers: real configure positions are translated to root space, while
+[ICCCM synthetic configure events](https://www.x.org/releases/X11R7.6/doc/xorg-docs/specs/ICCCM/icccm.html#configuring_the_window)
+already carry root coordinates. Window-manager unmapping cancels active input
+ownership and unfinished drops before later focus events. Hidden-window key
+messages do not become fallback text. Native desktop validation is still separate.

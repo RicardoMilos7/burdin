@@ -193,3 +193,13 @@ request and discard the whole incomplete gesture. Accepted completed batches
 remain framed and UTF-8 scalar-aligned. Portable tests inject protocol records,
 including 1000 start/cancel cycles; real desktop source interoperability remains
 unverified.
+
+X11 real `ConfigureNotify` positions are translated from the window manager's
+parent space to root/client-origin coordinates; synthetic ICCCM configure
+positions already use root coordinates. Failed translation never emits fabricated
+movement. Native map/unmap routing uses the target window, not the notifying
+parent. A WM-driven unmap retires active preedit, touch, confinement and unfinished
+file transfers immediately, even before a later FocusOut. Hidden-window keys are
+not reinterpreted as fallback text. Programmatic resize of a non-resizable window
+updates its fixed WM hints first; min/max constraints still apply. These are
+source-level protocol tests, not evidence from a running window manager.

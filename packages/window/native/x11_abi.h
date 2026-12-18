@@ -43,6 +43,8 @@ typedef struct { CWX_POINTER_HEADER; unsigned int button; int same_screen; } Cwx
 typedef struct { CWX_POINTER_HEADER; char is_hint; int same_screen; } CwxMotionEvent;
 typedef struct { CWX_EVENT_HEADER; CwxWindow event, window; int x, y, width, height, border_width; CwxWindow above; int override_redirect; } CwxConfigureEvent;
 typedef struct { CWX_EVENT_HEADER; CwxWindow event, window; } CwxDestroyEvent;
+typedef struct { CWX_EVENT_HEADER; CwxWindow event, window; int from_configure; } CwxUnmapEvent;
+typedef struct { CWX_EVENT_HEADER; CwxWindow event, window; int override_redirect; } CwxMapEvent;
 typedef struct { CWX_EVENT_HEADER; CwxWindow window; CwxAtom message_type; int format; union { char b[20]; short s[10]; long l[5]; } data; } CwxClientEvent;
 typedef struct { int type; CwxDisplay *display; unsigned long resourceid, serial; unsigned char error_code, request_code, minor_code; } CwxErrorEvent;
 typedef struct { CWX_EVENT_HEADER; CwxWindow window; CwxAtom atom; unsigned long time; int state; } CwxPropertyEvent;
@@ -58,6 +60,8 @@ typedef union {
     CwxMotionEvent motion;
     CwxConfigureEvent configure;
     CwxDestroyEvent destroy;
+    CwxUnmapEvent unmap;
+    CwxMapEvent map;
     CwxClientEvent client;
     CwxPropertyEvent property;
     CwxSelectionClear selection_clear;

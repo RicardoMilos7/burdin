@@ -123,7 +123,7 @@ static int latin1(CwxKeyEvent *key, char *out, int length, CwxKeySym *symbol, vo
 }
 static void event_tests(void) {
     CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
-    CwxHost first = {0}, second = {0}; first.window = 42; first.token = 7;
+    CwxHost first = {.visible = 1}, second = {.visible = 1}; first.window = 42; first.token = 7;
     first.width = 10; first.height = 20; first.next = &second;
     second.window = 43; second.token = 8; loop->hosts = &first;
     loop->protocols = 100; loop->delete_window = 200;
@@ -135,7 +135,7 @@ static void event_tests(void) {
     assert(loop->count == 1 && loop->queue[0].window == 7 && loop->queue[0].kind == CW_CLOSE);
     loop->count = 0;
     event = (CwxEvent){0}; event.configure.type = 22; event.configure.event = 999;
-    event.configure.window = 43; event.configure.width = 30; event.configure.height = 40;
+    event.configure.window = 43; event.configure.send_event = 1; event.configure.width = 30; event.configure.height = 40;
     event.configure.x = -12; event.configure.y = 4; cwx_decode(loop, &event);
     assert(loop->count == 2 && loop->queue[0].window == 8 && loop->queue[0].kind == CW_RESIZED);
     assert(loop->queue[1].kind == CW_MOVED && loop->queue[1].a == -12);
@@ -647,6 +647,61 @@ static void scale_tests(void) {
     cwx_scale_subscribe(loop); assert(subscription_calls == 4 && loop->settings_owner == 100);
     free(loop);
 }
+static int translated_count, translation_success = 1;
+static int translate_root(CwxDisplay *display, CwxWindow source, CwxWindow destination, int x, int y, int *out_x, int *out_y, CwxWindow *child) {
+    (void)display; assert(source == 42 && destination == 99 && !x && !y);
+    ++translated_count; *out_x = -700; *out_y = 50; *child = 0; return translation_success;
+}
+static unsigned unmap_unset;
+static void unmap_ime_unset(CwxIC ic) { assert(ic == (CwxIC)(uintptr_t)1); ++unmap_unset; }
+static int fixed_width, fixed_height;
+static void fixed_hints(CwxDisplay *display, CwxWindow window, CwxSizeHints *hints) {
+    (void)display; assert(window == 42 && hints->flags == (16L | 32L));
+    assert(hints->min_width == hints->max_width && hints->min_height == hints->max_height);
+    fixed_width = hints->min_width; fixed_height = hints->min_height;
+}
+static void x11_lifecycle_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost host = {.window = 42, .token = 7, .visible = 1, .width = 640, .height = 480};
+    loop->hosts = &host; loop->root = 99; loop->api.TranslateCoordinates = translate_root;
+    CwxEvent event = {0}; event.configure.type = 22; event.configure.event = 900; event.configure.window = 42;
+    event.configure.x = 2; event.configure.y = 3; event.configure.width = 640; event.configure.height = 480;
+    cwx_decode(loop, &event); assert(translated_count == 1 && loop->count == 1);
+    assert(loop->queue[0].kind == CW_MOVED && loop->queue[0].a == -700 && loop->queue[0].b == 50);
+    loop->count = loop->read = 0;
+    event.configure.send_event = 1; event.configure.x = -20; event.configure.y = 80;
+    cwx_decode(loop, &event); assert(translated_count == 1 && loop->count == 1 && host.x == -20 && host.y == 80);
+    loop->count = loop->read = 0;
+    translation_success = 0; event.configure.send_event = 0;
+    cwx_decode(loop, &event); assert(!loop->count && host.x == -20 && host.y == 80); translation_success = 1;
+
+    loop->api.SetErrorHandler = error_handler; loop->api.Sync = synced;
+    loop->api.SetWMNormalHints = fixed_hints; loop->api.ResizeWindow = scale_resize;
+    assert(cwx_size(loop, &host, 720, 540) && fixed_width == 720 && fixed_height == 540);
+    assert(scale_width == 720 && scale_height == 540);
+    loop->focused = 7; loop->grabbed = &host; host.cursor_grab = 1;
+    host.repeated_key = 38; host.repeated_time = 123;
+    loop->api.UngrabPointer = ungrab_pointer; loop->api.Flush = flush;
+    loop->xi = calloc(1, sizeof(*loop->xi)); assert(loop->xi);
+    loop->xi->contacts[0] = (CwxContact){.active = 1, .source = 2, .detail = 3, .id = 4, .window = 7, .x = 10, .y = 20};
+    host.ime = calloc(1, sizeof(*host.ime)); assert(host.ime); host.ic = (CwxIC)(uintptr_t)1;
+    host.ime->host = &host; host.ime->loop = loop; host.ime->active = host.ime->focused = host.ime->composing = 1;
+    host.ime->characters = malloc(sizeof(uint32_t)); assert(host.ime->characters); host.ime->characters[0] = 'A';
+    host.ime->capacity = host.ime->length = host.ime->caret = 1; loop->ime_bytes = sizeof(uint32_t);
+    loop->api.UnsetICFocus = unmap_ime_unset;
+    event = (CwxEvent){0}; event.unmap.type = 18; event.unmap.event = 900; event.unmap.window = 42;
+    cwx_decode(loop, &event);
+    assert(!host.visible && !loop->focused && !loop->grabbed && !host.cursor_grab && !host.repeated_key);
+    assert(!loop->xi->contacts[0].active && !host.ime->focused && !host.ime->composing && !loop->ime_bytes && unmap_unset == 1);
+    CwEvent out; assert(cwx_text_next(loop, &out) && out.kind == CW_PREEDIT && !out.length);
+    assert(cwx_text_next(loop, &out) && out.kind == CW_TOUCH && out.a == 3 && out.code == 4);
+    event = (CwxEvent){0}; event.key.type = 2; event.key.window = 42;
+    cwx_dispatch(loop, &event); assert(!loop->count); // stale hidden-window keys cannot fall back to text
+    cwx_ime_focus(loop, &host, 1); assert(!host.ime->focused && !loop->count);
+    event = (CwxEvent){0}; event.map.type = 19; event.map.event = 900; event.map.window = 42;
+    cwx_decode(loop, &event); assert(host.visible && !loop->focused);
+    host.ic = NULL; cwx_ime_retire(loop, &host); cwx_touch_close(loop); free(loop);
+}
 static void native_x11(void) {
     uint64_t loop = carrot_window_open(4);
     if (!loop) { fprintf(stderr, "%s\n", carrot_window_error()); exit(1); }
@@ -676,7 +731,7 @@ int main(int argc, char **argv) {
     }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); async_drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests(); scale_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); async_drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests(); scale_tests(); x11_lifecycle_tests();
 #else
     (void)argc; (void)argv;
 #endif
