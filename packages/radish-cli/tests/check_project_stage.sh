@@ -137,5 +137,23 @@ if [ "$deb_test" = "--deb" ]; then
         test "$?" -eq 2
     fi
     test -z "$(ls -A "$work/rejected")"
+    icon_project="$work/icon-project"
+    cp -R "$src" "$icon_project"
+    sed '/^\[tool\.radish\]$/a icon = "app.png"
+/^\[tool\.radish\.assets\]$/a "app.png" = "assets/app.png"' \
+        "$src/carrot.toml" >"$icon_project/carrot.toml"
+    # A one-pixel RGBA PNG with a text chunk. The fixture is never displayed.
+    printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAFnRFWHRUaXRsZQBGaXh0dXJlIG1ldGFkYXRhjLEoTgAAAA1JREFUeJxj0DF3SgEAAkIBCsnTrQ4AAAAASUVORK5CYII=' \
+        | base64 -d >"$icon_project/assets/app.png"
+    mkdir "$work/deb-icon"
+    "$radish" dist "$icon_project/carrot.toml" "$work/deb-icon" --target linux-x86_64 \
+        --executable "$icon_project/built-x86_64" --format deb \
+        --maintainer 'Example Packaging <maintainer@example.invalid>' >/dev/null
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        icon_deb="$work/deb-icon/org.example.field_1.2.3_amd64.deb"
+        dpkg-deb --contents "$icon_deb" >"$work/icon-deb-list"
+        grep -F 'usr/share/pixmaps/org.example.field.png' "$work/icon-deb-list" >/dev/null
+        grep -F 'opt/org.example.field/resources/assets/app.png' "$work/icon-deb-list" >/dev/null
+    fi
     printf 'Radish installed Debian package smoke passed for both Linux architectures.\n'
 fi

@@ -93,10 +93,12 @@ Give `deb` an existing verified Linux stage. It creates an unsigned
 `.deb` for amd64 or arm64, checks the launcher and ELF headers, and never
 replaces an existing package. `--depends` accepts a literal dependency or
 one version relation; repeat it for more dependencies. `--sha256 DIGEST`
-can pin the staged manifest. The native writer rejects declared icons and
-payload paths that do not fit portable ASCII ustar names; use the existing
-Python Debian writer for those stages. This command does not install or
-launch the app.
+can pin the staged manifest. An optional desktop icon must be a static
+8-bit RGB or RGBA PNG, up to 512×512 and 2 MiB. The writer checks it,
+strips ancillary metadata from the desktop icon, and preserves the
+original asset in the app. Payload paths must fit portable ASCII ustar
+names; use the existing Python Debian writer for other supported paths.
+This command does not install or launch the app.
 
 On Linux, use `dist --format deb` to take a prebuilt project straight to a
 `.deb` without leaving a staging directory:

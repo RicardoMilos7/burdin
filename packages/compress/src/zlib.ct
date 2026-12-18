@@ -114,6 +114,44 @@ fn decompress(data: [u8]): Result<List<u8>, CompressError> {
     Result.Ok(dec.inf.win.into_list())
 }
 
+/// Decode one complete zlib stream with exactly `expected` decoded bytes.
+/// The caller supplies an already bounded output size. This also requires
+/// that the Adler-32 trailer is the end of the input. Neither the existing
+/// permissive decompressor nor streaming reader changes behavior.
+///
+/// ```
+/// # use compress
+/// # use compress.zlib
+/// let bytes = zlib.compress("sized payload".as_bytes())
+/// assert_eq(zlib.decompress_exact(bytes.as_slice(), 13).unwrap(), "sized payload".as_bytes().to_list())
+/// ```
+fn decompress_exact(data: [u8], expected: usize): Result<List<u8>, CompressError> {
+    // A final LZ match can finish at most 258 bytes past the expected size
+    // before the inflater notices that it reached the output target.
+    if expected > usize.MAX - 258 {
+        return Result.Err(corrupt(FORMAT, "requested exact decoded size is too large"))
+    }
+    let mut dec = ZlibDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(expected + 1)?
+    if !dec.finished || dec.inf.win.pending() != expected {
+        return Result.Err(corrupt(FORMAT, "decoded byte count does not match the requested exact size"))
+    }
+    if dec.inf.bits.inp.available() != 0 {
+        return Result.Err(corrupt(FORMAT, "bytes follow the zlib trailer"))
+    }
+    Result.Ok(dec.inf.win.into_list())
+}
+
+test "exact zlib decoding accepts complete stored and compressed streams" {
+    let original = "a small unambiguous payload".repeat(68)
+    for level in [0 as u32, 6] {
+        let bytes = compress(original.as_bytes(), level)
+        assert_eq(decompress_exact(bytes.as_slice(), original.len()).unwrap(), original.as_bytes().to_list())?
+    }
+    let empty = compress("".as_bytes())
+    assert(decompress_exact(empty.as_slice(), 0).unwrap().is_empty())?
+}
+
 /// A reader that decompresses a zlib stream read from `inner`.
 ///
 /// ```

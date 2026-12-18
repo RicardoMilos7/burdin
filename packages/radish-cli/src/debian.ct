@@ -17,6 +17,7 @@ priv use json
 priv use regex.Regex
 priv use tempfile.{TempDir, TempFile}
 
+priv use deb_icon.{fixture_ihdr, fixture_png, package_icon}
 priv use verified.{VerifiedFile, VerifiedStage}
 
 priv const MAX_FILES: usize = 4096
@@ -152,11 +153,6 @@ priv fn deb_identity(stage: &VerifiedStage): Result<(DebManifest, DebIdentity), 
     }
     let text = str.from_utf8(raw).map_err(|_| "bundle.json is not UTF-8".to_string())?
     let app = json.from_str<DebManifest>(text).map_err(|e| format("invalid Debian stage manifest metadata: {e}"))?
-    if app.icon.is_some() {
-        return Result.Err(
-            "native Debian packaging does not yet support a declared icon; use the legacy Debian writer".to_string(),
-        )
-    }
     let name = app.name.as_str()
     if !lowercase_id(app.identifier.as_str())
         || !numeric_version(app.version.as_str())
@@ -546,6 +542,8 @@ priv fn data_tar(
     prefix: str,
     desktop_path: str,
     desktop: str,
+    icon_path: str,
+    icon_bytes: [u8],
     plan: &List<DebEntry>,
     temp: TempFile,
 ): Result<TempFile, String> {
@@ -584,6 +582,10 @@ priv fn data_tar(
         tar.append_dir(dir).map_err(|e| format("write Debian applications directory: {e}"))?
     }
     tar.append_file(desktop_path, desktop.as_bytes()).map_err(|e| format("write Debian desktop entry: {e}"))?
+    if !icon_bytes.is_empty() {
+        tar.append_dir("usr/share/pixmaps").map_err(|e| format("write Debian icon directory: {e}"))?
+        tar.append_file(icon_path, icon_bytes).map_err(|e| format("write Debian desktop icon: {e}"))?
+    }
     let gzip = tar.finish().map_err(|e| format("finish Debian data tar: {e}"))?
     gzip.finish().map_err(|e| format("finish Debian data gzip: {e}"))
 }
@@ -641,17 +643,32 @@ fn write_deb(
     let control = control_data(&id, app.version.as_str(), title.as_str(), maintainer, depends)?
     let prefix = format("opt/{}", id.package)
     let desktop_path = format("usr/share/applications/{}.desktop", id.package)
+    let icon_path = format("usr/share/pixmaps/{}.png", id.package)
     if !fits_deb_ustar(desktop_path.as_str(), false) {
         return Result.Err("Debian desktop entry path exceeds the native ustar limit".to_string())
     }
     let plan = data_plan(stage, &app, prefix.as_str())?
     check_launchables(stage, &app, id.machine)?
+    let icon = match app.icon {
+        Option.Some(relative) => {
+            if !relative.as_str().starts_with("resources/assets/") || !fits_deb_ustar(icon_path.as_str(), false) {
+                return Result.Err("Debian icon must be a verified staged asset with a portable destination".to_string())
+            }
+            let index = file_index(stage, relative.as_str())?
+            package_icon(&stage.files[index])?
+        }
+        Option.None => List<u8>.new(),
+    }
+
     // Only the validated package identifier and literal launcher path
     // enter Exec. No display strings, dependency fields or supplied paths.
     let desktop_title = title.as_str().replace("\\", "\\\\")
-    let desktop = format(
+    let mut desktop = format(
         "[Desktop Entry]\nType=Application\nName={desktop_title}\nExec=/{prefix}/run\nTerminal=false\n",
     )
+    if !icon.is_empty() {
+        desktop.push_str(format("Icon=/{icon_path}\n").as_str())
+    }
     let mut final_temp = out
     if final_temp.seek(SeekFrom.End(0)).map_err(|e| format("seek Debian output: {e}"))? != 0 {
         return Result.Err("Debian packaging needs an empty temporary output".to_string())
@@ -660,7 +677,16 @@ fn write_deb(
         Path.new(final_temp.path()).parent()
         orelse return Result.Err("Debian temp file needs a parent directory".to_string())
     let scratch = TempFile.new_in(dir.as_str()).map_err(|e| format("cannot create temporary Debian data member: {e}"))?
-    let mut data = data_tar(stage, prefix.as_str(), desktop_path.as_str(), desktop.as_str(), &plan, scratch)?
+    let mut data = data_tar(
+        stage,
+        prefix.as_str(),
+        desktop_path.as_str(),
+        desktop.as_str(),
+        icon_path.as_str(),
+        icon.as_slice(),
+        &plan,
+        scratch,
+    )?
     let size = data.seek(SeekFrom.End(0)).map_err(|e| format("size Debian data member: {e}"))?
     let _ = data.seek(SeekFrom.Start(0)).map_err(|e| format("rewind Debian data member: {e}"))?
 
@@ -756,7 +782,10 @@ exec "$root/bin/Field" "$@"
     let icon_field = if icon { r#","icon":"resources/assets/present.png""# } else { "" }
     if icon {
         fs.create_dir_all(dir.join("resources/assets").as_str()).unwrap()
-        let asset = fixture_file(dir, "resources/assets/present.png", "fixture asset".as_bytes(), 0o644)
+        let header = fixture_ihdr(2)
+        let pixels: [u8; 7] = [0, 0x11, 0x22, 0x33, 0xAA, 0xBB, 0xCC]
+        let bytes = fixture_png(header[0..13], pixels[0..7])
+        let asset = fixture_file(dir, "resources/assets/present.png", bytes.as_slice(), 0o644)
         file_map.insert(asset.relative.clone(), asset.sha256.clone())
         files.push(asset)
     }
@@ -886,11 +915,8 @@ test "native Debian writer is deterministic and preserves exact stage files and 
     }
 }
 
-test "native Debian bounds metadata and paths and refuses declared icons or changed input" {
+test "native Debian bounds metadata and paths and refuses changed input" {
     let out = TempDir.new().unwrap()
-    let dir = TempDir.new().unwrap()
-    let with_icon = fixture_stage(&dir, false, true)
-    assert(deb_name(&with_icon).is_err())?
     assert(!fits_deb_ustar("opt/org.example.field/雪.txt", false))?
     let over = format("opt/{}", "z".repeat(130))
     assert(!fits_deb_ustar(over.as_str(), true))?
@@ -921,4 +947,42 @@ test "native Debian bounds metadata and paths and refuses declared icons or chan
     let path = temp.path().to_string()
     assert(write_deb(&stage, temp, FIXTURE_CONTACT, List<String>.new().as_slice()).is_err())?
     assert(!fs.exists(path.as_str()))?
+}
+
+test "native Debian adds a cleaned desktop icon without altering the staged asset" {
+    let stage_dir = TempDir.new().unwrap()
+    let stage = fixture_stage(&stage_dir, false, true)
+    let output_dir = TempDir.new().unwrap()
+    let index = file_index(&stage, "resources/assets/present.png").unwrap()
+    let original = fs.read(stage.files[index].path.as_str()).unwrap()
+    let clean = package_icon(&stage.files[index]).unwrap()
+    let packed = write_deb(
+        &stage,
+        TempFile.new_in(output_dir.path()).unwrap(),
+        FIXTURE_CONTACT,
+        List<String>.new().as_slice(),
+    ).unwrap_or_else(|why| panic(why.as_str()))
+    let mut ar = Cursor.new(fs.read(packed.path()).unwrap())
+    let mut magic = List<u8>.new()
+    ar.read_exact(&mut magic, 8).unwrap()
+    let _ = verify_ar_member(&mut ar, "debian-binary")
+    let _ = verify_ar_member(&mut ar, "control.tar.gz")
+    let data = verify_ar_member(&mut ar, "data.tar.gz")
+    let mut entries = TarReader.new(GzipReader.new(Cursor.new(data)))
+    let mut count: usize = 0
+    while let Option.Some(entry) = entries.next().unwrap() {
+        let path = entry.path.as_str()
+        if path == "opt/org.example.field/resources/assets/present.png"
+            || path == "usr/share/pixmaps/org.example.field.png" {
+            let mut actual = List<u8>.new()
+            entries.read_to_end(&mut actual).unwrap()
+            assert_eq(actual, if path.starts_with("opt/") { original.clone() } else { clean.clone() })?
+            count += 1
+        } else if path == "usr/share/applications/org.example.field.desktop" {
+            assert(entries.read_to_string().unwrap().contains("Icon=/usr/share/pixmaps/org.example.field.png\n"))?
+            count += 1
+        }
+    }
+    assert_eq(count, 3)?
+    assert_eq(fs.read(stage.files[index].path.as_str()).unwrap(), original)?
 }

@@ -865,9 +865,11 @@ radish deb dist/field_notes packages-out \
 ```
 
 The native Debian writer supports amd64 and arm64 and refuses existing
-output. It rejects declared icons or payload paths that do not fit
-portable ASCII ustar names; those bundles can use the [Python Debian
-writer](#prepare-a-debian-package). The Python tools below still cover
+output. A declared desktop icon must be a static 8-bit RGB or RGBA PNG
+up to 512×512 and 2 MiB. The packaged desktop icon is re-encoded without
+ancillary metadata; the original resource stays in the app. For paths
+outside portable ASCII ustar, see the [Python Debian writer](#prepare-a-debian-package).
+The Python tools below still cover
 compiler builds, staging on Windows and macOS hosts, MSI and macOS installers.
 
 If you already have the Linux executable but have not staged it yet, use
