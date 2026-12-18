@@ -825,10 +825,20 @@ command. The CLI does not launch the app or load its bundled providers:
 radish verify dist/field_notes
 ```
 
-Pass `--sha256 DIGEST` only with an independently obtained digest if you
-want to pin `bundle.json`. Matching the stage's own digests checks consistency;
-it does not establish who built the app or whether to trust it. The Python
-stager below still covers building a stage and platform installer formats.
+Package the same stage without Python once you have an existing output
+directory outside it:
+
+```shell
+mkdir -p packages-out
+radish archive dist/field_notes packages-out
+```
+
+The CLI writes ZIP for Windows targets and tar.gz for Linux and macOS. It
+won't overwrite a previous archive. Both commands accept `--sha256 DIGEST`
+to pin `bundle.json` against an independently obtained digest. Matching the
+stage's own digests checks consistency, not who built it or whether to
+trust it. The Python stager below still covers building a stage and
+platform installer formats.
 
 ## Build and stage from the package manifest
 

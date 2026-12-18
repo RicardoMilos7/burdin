@@ -1,0 +1,390 @@
+//! Encode a verified, caller-owned immutable stage into an unpublished temporary file.
+//! This module does not publish output, open a provider, extract an archive,
+//! or execute any of the archived binaries or scripts.
+
+priv use std.fs
+priv use std.fs.File
+priv use std.io.IoError
+priv use std.rw.{Read, Seek, SeekFrom}
+priv use unicode.{case_fold, nfd}
+
+priv use archive.{TarEntry, TarWriter, ZipMethod, ZipOptions, ZipWriter}
+priv use compress.GzipWriter
+priv use crypto.{Sha256, sha256}
+priv use tempfile.TempFile
+
+priv use verified.{VerifiedFile, VerifiedStage}
+
+priv const ENTRY_LIMIT: usize = 4096
+priv const TOTAL_LIMIT: u64 = 512 * 1024 * 1024
+priv const ZIP_FILE_LIMIT: u64 = 64 * 1024 * 1024
+priv const MANIFEST_LIMIT: usize = 4 * 1024 * 1024
+priv const MEMBER_NAME_LIMIT: usize = 1024
+priv const MEMBER_DEPTH_LIMIT: usize = 16
+priv const COPY_CHUNK: usize = 65536
+
+priv enum MemberKind : Copy, Clone, Eq {
+    Directory,
+    Manifest,
+    File(usize),
+}
+
+priv struct Member {
+    relative: String,
+    kind: MemberKind,
+}
+
+priv fn ascii_letter(byte: u8): bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+priv fn digit(byte: u8): bool {
+    byte >= 48 && byte <= 57
+}
+
+priv fn app_slug(name: str): bool {
+    let data = name.as_bytes()
+    if data.is_empty() || data.len() > 63 || !ascii_letter(data[0]) {
+        return false
+    }
+    for byte in data {
+        if !ascii_letter(byte) && !digit(byte) && byte != 45 && byte != 95 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn version_ok(version: str): bool {
+    let mut parts: usize = 0
+    for part in version.split(".") {
+        parts += 1
+        if parts > 3 || part.is_empty() {
+            return false
+        }
+        for byte in part.as_bytes() {
+            if !digit(byte) {
+                return false
+            }
+        }
+    }
+    parts > 0
+}
+
+priv fn archive_parts(stage: &VerifiedStage): Result<(String, bool), String> {
+    let zip = match stage.target.as_str() {
+        "windows-x86_64" | "windows-aarch64" => true,
+        "linux-x86_64" | "linux-aarch64" | "macos-x86_64" | "macos-aarch64" => false,
+        _ => return Result.Err("unsupported portable archive target".to_string()),
+    }
+    if stage.version.len() > 255 || !app_slug(stage.name.as_str()) || !version_ok(stage.version.as_str()) {
+        return Result.Err("archive name needs a portable app slug and numeric version".to_string())
+    }
+    let stem = format("{}-{}-{}", stage.name, stage.version, stage.target)
+    let suffix_len: usize = if zip { 4 } else { 7 }
+    if stem.len() + suffix_len > 255 {
+        return Result.Err("portable archive filename exceeds 255 bytes".to_string())
+    }
+    Result.Ok((stem, zip))
+}
+
+/// Compute the portable artifact name. Never uses the staging host's OS
+/// to choose the format: Windows targets use ZIP; Linux/macOS use tar.gz.
+fn archive_name(stage: &VerifiedStage): Result<String, String> {
+    let (stem, zip) = archive_parts(stage)?
+    let suffix = if zip { ".zip" } else { ".tar.gz" }
+    Result.Ok(format("{stem}{suffix}"))
+}
+
+priv fn reserved(part: str): bool {
+    let end = part.find('.') orelse part.len()
+    let base = case_fold(part[0..end].trim_end())
+    if base.as_str() == "con"
+        || base.as_str() == "conin$"
+        || base.as_str() == "conout$"
+        || base.as_str() == "prn"
+        || base.as_str() == "aux"
+        || base.as_str() == "nul" {
+        return true
+    }
+    if base.as_str().starts_with("com") || base.as_str().starts_with("lpt") {
+        let suffix = base.as_str()[3..base.len()]
+        let bytes = suffix.as_bytes()
+        return suffix == "¹" || suffix == "²" || suffix == "³" || (bytes.len() == 1 && bytes[0] >= 49 && bytes[0] <= 57)
+    }
+    false
+}
+
+priv fn member_path_ok(stem: str, relative: str): bool {
+    if relative.is_empty() || relative.len() > MEMBER_NAME_LIMIT - stem.len() - 1 {
+        return false
+    }
+    let mut depth: usize = 0
+    for part in relative.split("/") {
+        depth += 1
+        if depth > MEMBER_DEPTH_LIMIT
+            || part.is_empty()
+            || part.len() > 255
+            || part.ends_with(".")
+            || part.ends_with(" ")
+            || reserved(part) {
+            return false
+        }
+        for byte in part.as_bytes() {
+            if byte < 32
+                || byte == 127
+                || byte == 34
+                || byte == 42
+                || byte == 58
+                || byte == 60
+                || byte == 62
+                || byte == 63
+                || byte == 92
+                || byte == 124 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn register(
+    members: &mut List<Member>,
+    names: &mut Map<String, usize>,
+    relative: str,
+    kind: MemberKind,
+): Result<(), String> {
+    // Match stage's decomposed case-folded collision policy. A shared
+    // parent is allowed only with precisely the same name and kind.
+    let key = nfd(case_fold(relative).as_str())
+    if let Option.Some(index) = names.get(&key) {
+        let prior = &members[*index]
+        if kind == MemberKind.Directory && prior.kind == kind && prior.relative.as_str() == relative {
+            return Result.Ok(())
+        }
+        return Result.Err(format("conflicting portable archive member: {relative}"))
+    }
+    if members.len() >= ENTRY_LIMIT - 1 {
+        return Result.Err("portable archive has more than 4096 entries".to_string())
+    }
+    names.insert(key, members.len())
+    members.push(Member { relative: relative.to_string(), kind })
+    Result.Ok(())
+}
+
+priv fn hash_text_ok(text: str): bool {
+    if text.len() != 64 {
+        return false
+    }
+    for byte in text.as_bytes() {
+        if !digit(byte) && !(byte >= 65 && byte <= 70) && !(byte >= 97 && byte <= 102) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_hash(actual: str, expected: str): bool {
+    if actual.len() != 64 || expected.len() != 64 {
+        return false
+    }
+    let digest = actual.as_bytes()
+    let reference = expected.as_bytes()
+    for i in 0..64 as usize {
+        let byte = reference[i]
+        let lower = if byte >= 65 && byte <= 70 { byte + 32 } else { byte }
+        if digest[i] != lower {
+            return false
+        }
+    }
+    true
+}
+
+priv fn member_plan(stage: &VerifiedStage, stem: str, zip: bool): Result<List<Member>, String> {
+    if stage.files.is_empty() || stage.files.len() > ENTRY_LIMIT - 2 {
+        return Result.Err("invalid verified archive file count".to_string())
+    }
+    let raw = stage.manifest_bytes.as_slice()
+    if raw.is_empty()
+        || raw.len() > MANIFEST_LIMIT
+        || !same_hash(sha256(raw).to_hex().as_str(), stage.manifest_sha256.as_str()) {
+        return Result.Err("verified bundle.json snapshot is too large or does not match its SHA-256".to_string())
+    }
+    let mut members = List<Member>.new()
+    let mut names = Map<String, usize>.new()
+    register(&mut members, &mut names, "bundle.json", MemberKind.Manifest)?
+    let mut remaining = TOTAL_LIMIT - raw.len() as u64
+    let mut binary = false
+    let mut launcher = false
+    for index in 0..stage.files.len() {
+        let file = &stage.files[index]
+        let relative = file.relative.as_str()
+        if !member_path_ok(stem, relative)
+            || !hash_text_ok(file.sha256.as_str())
+            || file.path.is_empty()
+            || file.path.as_str().contains("\0") {
+            return Result.Err("invalid verified archive member path or digest".to_string())
+        }
+        if file.size > remaining {
+            return Result.Err("portable archive input exceeds 512 MiB".to_string())
+        }
+        if zip && file.size > ZIP_FILE_LIMIT {
+            return Result.Err(format("ZIP member {relative} exceeds the 64 MiB one-member buffer limit"))
+        }
+        remaining -= file.size
+        binary = binary || relative == stage.binary.as_str()
+        launcher = launcher || relative == stage.entrypoint.as_str()
+        let bytes = relative.as_bytes()
+        for i in 0..bytes.len() {
+            if bytes[i] == 47 {
+                register(&mut members, &mut names, relative[0..i], MemberKind.Directory)?
+            }
+        }
+        register(&mut members, &mut names, relative, MemberKind.File(index))?
+    }
+    if !binary || !launcher || stage.binary == stage.entrypoint {
+        return Result.Err("verified archive must contain its binary and launcher".to_string())
+    }
+    members.sort_by(|a, b| a.relative.cmp(&b.relative))
+    Result.Ok(members)
+}
+
+priv fn file_mode(stage: &VerifiedStage, relative: str): u32 {
+    if relative == stage.binary.as_str() || relative == stage.entrypoint.as_str() {
+        0o755
+    } else {
+        0o644
+    }
+}
+
+// This path is intentionally for the caller's own immutable staging tree.
+// Metadata checks detect ordinary drift; std File.open does not pin parent
+// dirs, reject link races or expose the descriptor's link count.
+priv struct CheckedSource {
+    source: File,
+    digest: Sha256,
+    remaining: u64,
+}
+
+CheckedSource {
+    priv fn open(meta: &VerifiedFile): Result<CheckedSource, String> {
+        let path = meta.path.as_str()
+        let before = fs.metadata(path).map_err(|e| format("cannot read archive member: {e}"))?
+        if !before.is_file() || before.size != meta.size {
+            return Result.Err(format("file changed before archiving: {}", meta.relative))
+        }
+        let source = File.open(path).map_err(|e| format("cannot read archive member: {e}"))?
+        let after = fs.metadata(path).map_err(|e| format("cannot read archive member: {e}"))?
+        if !after.is_file() || after.size != meta.size {
+            return Result.Err(format("file changed while opening archive source: {}", meta.relative))
+        }
+        Result.Ok(CheckedSource { source, digest: Sha256.new(), remaining: meta.size })
+    }
+
+    priv fn verify(self, meta: &VerifiedFile): Result<(), String> {
+        let mut me = self
+        let mut extra = List<u8>.with_capacity(1)
+        if me.remaining != 0
+            || me.source.read(&mut extra, 1).map_err(|e| format("cannot read archive member: {e}"))? != 0
+            || !same_hash(me.digest.finish().to_hex().as_str(), meta.sha256.as_str()) {
+            return Result.Err(format("file changed while archiving: {}", meta.relative))
+        }
+        me.source.close().map_err(|e| format("close archive source {}: {e}", meta.relative))
+    }
+}
+
+CheckedSource : Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        let wanted = self.remaining.min(max.min(COPY_CHUNK) as u64) as usize
+        let start = buf.len()
+        // Fixed feed boundaries even when the OS returns short reads.
+        self.source.read_exact(buf, wanted)?
+        self.digest.update(buf[start..start + wanted])
+        self.remaining -= wanted as u64
+        Result.Ok(wanted)
+    }
+}
+
+priv fn zip_bytes(meta: &VerifiedFile): Result<List<u8>, String> {
+    // member_plan checks this cap before any writer is started. Only one
+    // member's data is stored at once; ZipMethod.Stored adds no second buffer.
+    let mut contents = List<u8>
+        .try_with_capacity(meta.size as usize)
+        .map_err(|_| format("cannot allocate ZIP member {}", meta.relative))?
+    let mut input = CheckedSource.open(meta)?
+    while input.remaining > 0 {
+        let _ = input.read(&mut contents, COPY_CHUNK).map_err(|e| format("cannot read archive member: {e}"))?
+    }
+    input.verify(meta)?
+    Result.Ok(contents)
+}
+
+priv fn write_zip(stage: &VerifiedStage, stem: str, members: &List<Member>, out: TempFile): Result<TempFile, String> {
+    let mut writer = ZipWriter.new(out)
+    writer.add_dir(stem).map_err(|e| format("ZIP root: {e}"))?
+    for entry in members.iter() {
+        let relative = entry.relative.as_str()
+        let name = format("{stem}/{relative}")
+        let mut options = ZipOptions.new(ZipMethod.Stored)
+        options.mode = file_mode(stage, relative)
+        match entry.kind {
+            MemberKind.Directory => writer.add_dir(name.as_str()).map_err(|e| format("ZIP {relative}: {e}"))?,
+            MemberKind.Manifest => writer
+                .add_file_with(name.as_str(), stage.manifest_bytes.as_slice(), options)
+                .map_err(|e| format("ZIP {relative}: {e}"))?,
+            MemberKind.File(index) => {
+                let contents = zip_bytes(&stage.files[index])?
+                writer
+                    .add_file_with(name.as_str(), contents.as_slice(), options)
+                    .map_err(|e| format("ZIP {relative}: {e}"))?
+            }
+        }
+    }
+    writer.finish().map_err(|e| format("finish ZIP: {e}"))
+}
+
+priv fn write_tar(stage: &VerifiedStage, stem: str, members: &List<Member>, out: TempFile): Result<TempFile, String> {
+    let mut writer = TarWriter.new(GzipWriter.with_level(out, 6))
+    writer.append_dir(stem).map_err(|e| format("tar root: {e}"))?
+    for entry in members.iter() {
+        let relative = entry.relative.as_str()
+        let name = format("{stem}/{relative}")
+        match entry.kind {
+            MemberKind.Directory => writer.append_dir(name.as_str()).map_err(|e| format("tar {relative}: {e}"))?,
+            MemberKind.Manifest => writer
+                .append_file(name.as_str(), stage.manifest_bytes.as_slice())
+                .map_err(|e| format("tar {relative}: {e}"))?,
+            MemberKind.File(index) => {
+                let meta = &stage.files[index]
+                let mut header = TarEntry.file(name.as_str(), meta.size)
+                header.mode = file_mode(stage, relative)
+                let mut input = CheckedSource.open(meta)?
+                writer.append_from(&header, &mut input).map_err(|e| format("tar {relative}: {e}"))?
+                // Data is still only in the unpublished temp file. A bad
+                // digest or unexpected extra byte drops the whole artifact.
+                input.verify(meta)?
+            }
+        }
+    }
+    let gzip = writer.finish().map_err(|e| format("finish tar: {e}"))?
+    gzip.finish().map_err(|e| format("finish gzip: {e}"))
+}
+
+/// Write an archive into a new empty TempFile, returning the same file for
+/// the caller to hash, sync and publish without replacing an old artifact.
+/// The stage must remain immutable and owned by the caller throughout.
+/// Tar streams 64 KiB reads; ZIP keeps at most one 64 MiB stored member.
+/// Both enforce a 512 MiB input budget and reuse the verified manifest snapshot.
+fn write_archive(stage: &VerifiedStage, out: TempFile): Result<TempFile, String> {
+    let (stem, zip) = archive_parts(stage)?
+    let members = member_plan(stage, stem.as_str(), zip)?
+    let mut temporary = out
+    if temporary.seek(SeekFrom.End(0)).map_err(|e| format("seek portable archive: {e}"))? != 0 {
+        return Result.Err("portable archive needs an empty temporary file".to_string())
+    }
+    if zip {
+        write_zip(stage, stem.as_str(), &members, temporary)
+    } else {
+        write_tar(stage, stem.as_str(), &members, temporary)
+    }
+}

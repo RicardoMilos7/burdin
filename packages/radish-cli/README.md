@@ -40,8 +40,28 @@ This is not a full replacement for the staging tool's binary-header,
 permissions, hard-link and runtime-version checks, nor does it establish
 authenticity, ABI compatibility or code-signing status.
 
+## Archive a verified stage
+
+```sh
+mkdir -p packages-out
+"$root/bin/radish" archive dist/field_notes packages-out
+```
+
+Give the command the same `--sha256 DIGEST` option to pin the manifest.
+It rechecks the bytes it copies and writes a deterministic ZIP for Windows
+or gzip-compressed tar for Linux and macOS. The output directory must exist
+outside the stage. An existing artifact is never overwritten, and a failed
+package does not leave a partial artifact at its final path. The command
+prints both SHA-256 digests.
+
+Archiving accepts up to 4,096 entries and 512 MiB of staged input. ZIP keeps
+one member in memory at a time, capped at 64 MiB per file. The result is a
+portable archive, not an installer; this command does not create a stage,
+sign the app, or run it. Keep the local stage unchanged while it is read.
+
 To exercise the installed executable without running an app or provider:
 
 ```sh
 sh packages/radish-cli/tests/check_verify.sh "$root/bin/radish"
+sh packages/radish-cli/tests/check_verify.sh "$root/bin/radish" --archive
 ```

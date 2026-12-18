@@ -1,0 +1,104 @@
+//! Offline encoder fixtures. No fixture payload is opened as an executable.
+priv use std.fs
+priv use std.rw.SeekFrom
+
+priv use archive.{TarReader, ZipArchive}
+priv use compress.GzipReader
+priv use crypto.sha256.sha256
+priv use tempfile.{TempDir, TempFile}
+
+priv use portable_archive.{archive_name, write_archive}
+priv use verified.{VerifiedFile, VerifiedStage}
+
+priv fn member(dir: &TempDir, relative: str, bytes: str): VerifiedFile {
+    let path = dir.join(relative)
+    fs.write(path.as_str(), bytes.as_bytes()).unwrap()
+    VerifiedFile {
+        relative: relative.to_string(),
+        path,
+        size: bytes.len() as u64,
+        sha256: sha256(bytes.as_bytes()).to_hex(),
+    }
+}
+
+priv fn stage_data(dir: &TempDir, windows: bool): VerifiedStage {
+    let (binary, entry, target) = if windows {
+        ("Field.exe", "run.cmd", "windows-aarch64")
+    } else {
+        fs.create_dir(dir.join("bin").as_str()).unwrap()
+        ("bin/Field", "run", "linux-x86_64")
+    }
+    let manifest = "{{\"fixture\":true}}".as_bytes()
+    VerifiedStage {
+        name: "Field".to_string(),
+        version: "1.2".to_string(),
+        target: target.to_string(),
+        entrypoint: entry.to_string(),
+        binary: binary.to_string(),
+        resources: "resources".to_string(),
+        manifest_bytes: manifest.to_list(),
+        manifest_sha256: sha256(manifest).to_hex(),
+        files: List<VerifiedFile>.from([member(dir, binary, "binary fixture"), member(dir, entry, "launcher fixture")]),
+    }
+}
+
+priv fn repeat_bytes(stage: &VerifiedStage, directory: str): TempFile {
+    let first = write_archive(stage, TempFile.new_in(directory).unwrap()).unwrap()
+    let second = write_archive(stage, TempFile.new_in(directory).unwrap()).unwrap()
+    assert_eq(fs.read(first.path()).unwrap(), fs.read(second.path()).unwrap())
+    first
+}
+
+test "Carrot portable archive writes deterministic gzip tar and preserves exact staged bytes" {
+    let dir = TempDir.new().unwrap()
+    let stage = stage_data(&dir, false)
+    assert_eq(archive_name(&stage).unwrap().as_str(), "Field-1.2-linux-x86_64.tar.gz")?
+    let mut file = repeat_bytes(&stage, dir.path())
+    file.seek(SeekFrom.Start(0)).unwrap()
+    let mut reader = TarReader.new(GzipReader.new(file))
+    let expected = [
+        "Field-1.2-linux-x86_64",
+        "Field-1.2-linux-x86_64/bin",
+        "Field-1.2-linux-x86_64/bin/Field",
+        "Field-1.2-linux-x86_64/bundle.json",
+        "Field-1.2-linux-x86_64/run",
+    ]
+    for i in 0..expected.len() {
+        let entry = reader.next().unwrap().unwrap()
+        assert_eq(entry.path.as_str(), expected[i])?
+        assert_eq(entry.mtime, 0)?
+        if i >= 2 {
+            let mut data = List<u8>.new()
+            reader.read_to_end(&mut data).unwrap()
+            if i == 2 {
+                assert_eq(data, "binary fixture".as_bytes().to_list())?
+                assert_eq(entry.mode, 0o755)?
+            } else if i == 3 {
+                assert_eq(data, stage.manifest_bytes.clone())?
+                assert_eq(entry.mode, 0o644)?
+            } else {
+                assert_eq(data, "launcher fixture".as_bytes().to_list())?
+                assert_eq(entry.mode, 0o755)?
+            }
+        }
+    }
+    assert(reader.next().unwrap().is_none())?
+}
+
+test "Carrot portable archive writes deterministic Windows ZIP and rejects changed input" {
+    let dir = TempDir.new().unwrap()
+    let stage = stage_data(&dir, true)
+    assert_eq(archive_name(&stage).unwrap().as_str(), "Field-1.2-windows-aarch64.zip")?
+    let mut zip = ZipArchive.new(repeat_bytes(&stage, dir.path())).unwrap()
+    assert_eq(zip.entries().len(), 4)?
+    let bin = zip.find("Field-1.2-windows-aarch64/Field.exe").unwrap()
+    assert_eq(zip.entries()[bin].unix_mode, Option.Some(0o100755))?
+    assert_eq(zip.read(bin).unwrap(), "binary fixture".as_bytes().to_list())?
+    let manifest = zip.find("Field-1.2-windows-aarch64/bundle.json").unwrap()
+    assert_eq(zip.read(manifest).unwrap(), stage.manifest_bytes.clone())?
+    fs.write(stage.files[0].path.as_str(), "alter! fixture".as_bytes()).unwrap()
+    let draft = TempFile.new_in(dir.path()).unwrap()
+    let original = draft.path().to_string()
+    assert(write_archive(&stage, draft).is_err())?
+    assert(!fs.exists(original.as_str()))?
+}
