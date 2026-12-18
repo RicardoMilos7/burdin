@@ -92,5 +92,7 @@ carrot run packages/math/examples/gpu_camera.ct
 returns `None` for a zero axis or nonfinite inputs. Positive rotation about
 +Z turns +X toward +Y. Use `turn.to_mat4()` as an active model transform, so
 `projection.times(&view).times(&model)` applies model, then view, then
-projection. This slice does not include quaternion composition,
-interpolation, normal matrices, inverse, or left-handed constructors.
+projection. `turn.times(&other)` checks and renormalizes the product,
+applying `other` first. `turn.inverse()` undoes the rotation. Quaternion
+interpolation, normal matrices, matrix inverse, and left-handed constructors
+are outside these helpers.

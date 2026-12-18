@@ -264,7 +264,7 @@ Camera constructors are right-handed, with local -Z forward and WebGPU's
 radians, positive aspect, and positive distinct near/far distances.
 Orthographic also accepts a zero near distance. Constructors use wider
 intermediates, then reject non-finite inputs, unrepresentable coefficients,
-invalid frusta and degenerate camera bases. Ordinary composition and
+invalid frusta and degenerate camera bases. Ordinary `Mat4f` composition and
 transformation use standard `f32` arithmetic. The named graphics-math tests
 check output column order, camera orientation, composition, and clip depth.
 
@@ -273,15 +273,20 @@ check output column order, camera orientation, composition, and clip depth.
 axis in wider arithmetic; a zero axis or nonfinite input returns `None`.
 `to_mat4` makes a rotation-only matrix in the same column-major convention.
 A positive quarter turn about +Z maps +X to +Y; it is an active transform,
-not the inverse of a camera's orientation. Numeric tests also check a
-non-axis-aligned rotation and normalization at extreme axis magnitudes.
+not the inverse of a camera's orientation. `times(&rhs)` applies rhs first,
+as `Mat4f.times` does. It computes and normalizes the Hamilton product in
+`f64` and returns `None` for a zero or nonfinite intermediate norm rather
+than producing an invalid rotation. `inverse` returns the conjugate, which
+undoes the rotation while retaining its norm. Numeric tests compare
+noncommuting composition to matrix order, inverse round-trips, and
+normalization at extreme axis magnitudes and after repeated products.
 
 ## MA12. Deferred
 
 Not in this version, and each is a later package or a later decision:
 
 - a generic float interface and broad `f32` variants of the numerical APIs (MA1);
-- complex numbers and broader quaternion operations such as composition, inversion, and interpolation;
+- complex numbers and quaternion interpolation;
 - sparse matrices, eigenvalues, and singular value decomposition: the LU of MA8 is the only factorization;
 - an integer matrix or a rational type;
 - a random-number source for statistics (`std` has `Random`);

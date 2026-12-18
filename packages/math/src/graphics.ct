@@ -280,6 +280,35 @@ Quatf {
         })
     }
 
+    /// Compose two rotations, applying rhs first, then self, as with
+    /// `Mat4f.times`. The product is renormalized before storing it in f32.
+    /// Returns None if an intermediate norm is nonfinite or zero.
+    fn times(&self, rhs: &Quatf): Option<Quatf> {
+        let (ax, ay, az, aw) = (self.x as f64, self.y as f64, self.z as f64, self.w as f64)
+        let (bx, by, bz, bw) = (rhs.x as f64, rhs.y as f64, rhs.z as f64, rhs.w as f64)
+        let x = aw * bx + ax * bw + ay * bz - az * by
+        let y = aw * by - ax * bz + ay * bw + az * bx
+        let z = aw * bz + ax * by - ay * bx + az * bw
+        let w = aw * bw - ax * bx - ay * by - az * bz
+        let norm_squared = x * x + y * y + z * z + w * w
+        if !norm_squared.is_finite() || norm_squared <= 0.0 {
+            return Option.None
+        }
+        let scale = 1.0 / norm_squared.sqrt()
+        Option.Some(Quatf {
+            x: (x * scale) as f32,
+            y: (y * scale) as f32,
+            z: (z * scale) as f32,
+            w: (w * scale) as f32,
+        })
+    }
+
+    /// Undo this rotation. Conjugation reverses its direction without
+    /// changing its norm; `to_mat4` compensates for f32 storage rounding.
+    fn inverse(&self): Quatf {
+        Quatf { x: -self.x, y: -self.y, z: -self.z, w: self.w }
+    }
+
     /// A rotation-only, column-major matrix suitable for composition or
     /// `Mat4f.transform`. No translation or perspective is introduced.
     fn to_mat4(&self): Mat4f {
@@ -400,6 +429,41 @@ test "graphics quaternion normalizes extreme finite axes and rejects invalid inp
     assert(Quatf.from_axis_angle(Vec3f.new(0.0, f32.NAN, 1.0), angle).is_none())?
     assert(Quatf.from_axis_angle(Vec3f.new(f32.INFINITY, 0.0, 1.0), angle).is_none())?
     assert(Quatf.from_axis_angle(Vec3f.new(1.0, 0.0, 0.0), f32.INFINITY).is_none())?
+}
+
+test "graphics quaternion composition matches column-major matrix order" {
+    let angle = (f64.PI * 0.5) as f32
+    let z_turn = Quatf.from_axis_angle(Vec3f.new(0.0, 0.0, 1.0), angle).unwrap()
+    let x_turn = Quatf.from_axis_angle(Vec3f.new(1.0, 0.0, 0.0), angle).unwrap()
+    let composed = x_turn.times(&z_turn).unwrap()
+    let matrix = composed.to_mat4()
+    let expected = x_turn.to_mat4().times(&z_turn.to_mat4())
+    let x: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    let y: [f32; 4] = [0.0, 1.0, 0.0, 0.0]
+    let z: [f32; 4] = [0.0, 0.0, 1.0, 0.0]
+    let origin: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+    assert(near4(matrix.transform(x), z))?
+    assert(near4(z_turn.times(&x_turn).unwrap().to_mat4().transform(x), y))?
+    for column in [x, y, z, origin] {
+        assert(near4(matrix.transform(column), expected.transform(column)))?
+    }
+    let inverse = composed.inverse().to_mat4()
+    assert(near4(inverse.transform(z), x))?
+    assert(near4(inverse.transform(y), matrix.transpose().transform(y)))?
+}
+
+test "graphics quaternion repeated composition stays unit length and inverse cancels both ways" {
+    let increment = Quatf.from_axis_angle(Vec3f.new(1.0, 2.0, 3.0), 0.03125).unwrap()
+    let mut turn = Quatf.identity()
+    for _ in 0..512 {
+        turn = turn.times(&increment).unwrap()
+    }
+    let (x, y, z, w) = (turn.x as f64, turn.y as f64, turn.z as f64, turn.w as f64)
+    assert((x * x + y * y + z * z + w * w - 1.0).abs() < 0.0000002)?
+    let inverse = turn.inverse()
+    let probe: [f32; 4] = [0.25, -0.5, 1.5, 1.0]
+    assert(near4(turn.times(&inverse).unwrap().to_mat4().transform(probe), probe))?
+    assert(near4(inverse.times(&turn).unwrap().to_mat4().transform(probe), probe))?
 }
 
 test "graphics math rejects degenerate camera and projection parameters" {
