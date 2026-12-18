@@ -417,8 +417,8 @@ test "Radish storage separates durable data from cache using each platform's own
     )?
 }
 
-priv fn remove_empty_owned_parents(path: &Path, boundary: str) {
-    let mut at = (*path).clone()
+priv fn remove_empty_owned_parents(path: Path, boundary: str) {
+    let mut at = path
     loop {
         let current = at.as_str().to_string()
         if current.as_str() == boundary || !current.as_str().starts_with(boundary) {
@@ -471,8 +471,8 @@ test "Radish storage resolution is read-only and explicit directory creation pre
         create_storage_dir("../bad", StorageKind.Cache).err(),
         Option.Some(StorageError.Resolve { reason: PreferencesError.InvalidIdentifier }),
     )?
-    remove_empty_owned_parents(&data, scratch.path())
-    remove_empty_owned_parents(&cache, scratch.path())
+    remove_empty_owned_parents(data, scratch.path())
+    remove_empty_owned_parents(cache, scratch.path())
 }
 
 test "Radish atomic settings keep the old bytes until a Unicode replacement commits" {
