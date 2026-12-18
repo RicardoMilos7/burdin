@@ -810,3 +810,28 @@ Capture this gallery from the repository root:
 ```shell
 carrot run packages/radish/examples/icon_gallery.ct -- --capture icons.png
 ```
+
+## Preview Markdown without a web view
+
+Use `MarkdownDocument.new(source)` to parse a help page or release note
+once. Keep the document in your model and call `document.layout(width,
+theme)` when the width, text sizes, or source changes. The layout builds
+a scrollable view with headings, wrapped prose, lists and task markers,
+quotations, code, and plain-text table rows. If your runner uses system
+fonts, pass `system_fonts: true` so measurements use the same font mode.
+
+`layout.view(on_link)` renders link actions as keyboard-accessible
+buttons beneath the associated text. Your handler gets a typed
+`MarkdownLink` with its label and canonical HTTP(S) URL. Radish doesn't
+open the link, interpret raw HTML, load external images, or read files.
+Image descriptions appear as text. Fenced code can be selected; inline
+styling, responsive table columns and custom image renderers are not yet
+part of this preview. Input is limited to 64 KiB with additional
+complexity bounds.
+
+![Radish screenshot showing a heading, task list, quote, and link action in a Markdown preview](/radish/markdown-preview.png)
+
+```shell
+carrot run packages/radish/examples/markdown_preview.ct
+carrot run packages/radish/examples/markdown_preview.ct -- --capture markdown.png
+```

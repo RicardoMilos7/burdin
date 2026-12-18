@@ -1,0 +1,86 @@
+//! Native Markdown preview. Activating a link updates a label, never the browser.
+use std.env
+
+use images
+
+use radish.{
+    App,
+    Driver,
+    DriverOptions,
+    Element,
+    Key,
+    MarkdownDocument,
+    MarkdownLayout,
+    MarkdownLink,
+    Modifiers,
+    RunOptions,
+    Theme,
+    column,
+    text,
+}
+
+struct Notes {
+    layout: MarkdownLayout,
+    destination: String,
+}
+
+Notes : App<MarkdownLink> {
+    fn view(&self): Element<MarkdownLink> {
+        column([
+            self.layout.view(|link| link).height(212.0),
+            text<MarkdownLink>(self.destination.as_str()).height(22.0),
+        ]).padding(10.0).spacing(6.0)
+    }
+
+    fn update(&mut self, message: MarkdownLink) {
+        self.destination = message.url
+    }
+}
+
+fn palette(): Theme {
+    let mut theme = Theme.light()
+    theme.background = 0xfff8fbff
+    theme.surface = 0xf6e3ebff
+    theme.text = 0x5a1832ff
+    theme.accent = 0x8e2550ff
+    theme
+}
+
+fn notes(): Notes {
+    let source = "# Harvest notes\n\n- [x] Sow the first row\n- [ ] Water the seedlings\n\n> Keep the soil damp, not wet.\n\nRead the [growing guide](https://example.com/growing) for more tips."
+    let doc = MarkdownDocument.new(source).unwrap()
+    Notes { layout: doc.layout(428.0, palette()), destination: "Selected links appear here.".to_string() }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 3 && args[1].as_str() == "--capture" {
+        let mut options = DriverOptions.new()
+        options.scale = 2.0
+        options.theme = palette()
+        let mut driver = Driver<Notes, MarkdownLink>.with_options(notes(), 450.0, 266.0, options)
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    RunOptions<Notes, MarkdownLink>
+        .new("Radish Markdown preview")
+        .logical_size(450, 266)
+        .theme(palette())
+        .system_fonts(false)
+        .open(notes())?
+        .run()
+}
+
+test "Markdown preview keyboard link emits an app message" {
+    let mut driver = Driver<Notes, MarkdownLink>.new(notes(), 450.0, 266.0)
+    assert(driver.find_text("Selected links appear here.").is_some())?
+    for _i in 0..4 {
+        let _ = driver.press(Key.Tab, Modifiers.none())
+        if driver.focused_key().is_some() {
+            break
+        }
+    }
+    assert(driver.focused_key().is_some())?
+    let _ = driver.press(Key.Enter, Modifiers.none())
+    assert(driver.find_text("https://example.com/growing").is_some())?
+}
