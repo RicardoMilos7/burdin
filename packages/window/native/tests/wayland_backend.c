@@ -16,6 +16,9 @@ int main(void) {
     assert(cww_load(&loop.api));
     cww_protocol(&loop);
     cww_ime_protocol(&loop);
+    cww_cursor_protocol(&loop);
+    assert(cww_shape(0) == 1 && cww_shape(21) == 34 && !cww_shape(22));
+    assert(strcmp(loop.cursor_manager_type.methods[1].signature, "no") == 0);
     assert(strcmp(loop.ime_events[0].types[0]->name, "wl_surface") == 0);
     assert(strcmp(loop.ime_type.methods[6].signature, "iiii") == 0);
     assert(strcmp(loop.shell_type.name, "xdg_wm_base") == 0);
@@ -35,7 +38,7 @@ int main(void) {
     assert((backend->capabilities & (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE)) ==
            (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE));
     CwwWindow window = {
-        .width = 16, .height = 8, .min_width = 4, .max_width = 24, .scale_120 = 120
+        .loop = &loop, .width = 16, .height = 8, .min_width = 4, .max_width = 24, .scale_120 = 120
     };
     CwMetrics metrics;
     assert(backend->size(&loop, &window, 32, 10));
@@ -125,6 +128,10 @@ int main(void) {
     assert(loop.clipboard_serial == 8 && loop.clipboard_serial_token == 0);
     assert(!backend->clipboard_set(&loop, &window, "text", 4));
 
+    assert(!backend->cursor(&loop, &window, 0, 1, 2));
+    assert(backend->cursor(&loop, &window, 21, 0, 0));
+    assert(window.cursor_icon == 21 && !window.cursor_visible);
+    assert(!backend->manage(&loop, &window, 1, 100, 100));
     assert(!backend->open());
     assert(strstr(last_error, "could not connect"));
     puts("Wayland client ABI, size limits, input routing and missing-display checks passed");

@@ -82,6 +82,8 @@ typedef struct CwwXkb {
 #define CWW_OFFER_CAP 32u
 #define CWW_CLIP_SEND_CAP 4u
 
+typedef struct CwwCursor CwwCursor;
+typedef struct CwwCursorImage CwwCursorImage;
 typedef struct CwwLoop CwwLoop;
 typedef struct CwwWindow CwwWindow;
 typedef struct CwwOutput {
@@ -152,6 +154,16 @@ struct CwwLoop {
     char *clipboard_bytes;
     size_t clipboard_size;
     CwwClipSend clipboard_sends[CWW_CLIP_SEND_CAP];
+    struct CwwProxy *cursor_manager, *cursor_device, *cursor_surface;
+    CwwInterface cursor_manager_type;
+    CwwMessage cursor_manager_methods[3];
+    const CwwInterface *cursor_constructor[2];
+    uint32_t pointer_enter_serial;
+    void *cursor_lib, *cursor_theme;
+    void *(*load_cursor_theme)(const char *, int, struct CwwProxy *);
+    void (*destroy_cursor_theme)(void *);
+    CwwCursor *(*get_cursor)(void *, const char *);
+    struct CwwProxy *(*cursor_image_get_buffer)(CwwCursorImage *);
 };
 
 struct CwwWindow {
@@ -167,7 +179,7 @@ struct CwwWindow {
     int pending_width, pending_height;
     int visible, configured, maximized, focused, pending_maximized, pending_focus;
     int close_requested, resize, focus, redraw, scale_changed;
-    int edit_active;
+    int edit_active, cursor_icon, cursor_visible;
     double edit_x, edit_y, edit_width, edit_height;
 };
 
@@ -262,11 +274,14 @@ static void cww_clear_ime(CwwLoop *);
 static void cww_clear_data_device(CwwLoop *);
 static void cww_clip_close(CwwLoop *);
 static int cww_pump(CwwLoop *);
+static int cww_show_cursor(CwwWindow *);
+static void cww_clear_pointer_cursor(CwwLoop *);
 #include "host_wayland_scale.h"
 #include "host_wayland_input.h"
 #include "host_wayland_ime.h"
 #include "host_wayland_drop.h"
 #include "host_wayland_clipboard.h"
+#include "host_wayland_control.h"
 
 static void cww_ping(void *data, struct CwwProxy *shell, uint32_t serial) {
     CwwLoop *loop = data;
@@ -308,6 +323,10 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
     if (!slot && strcmp(interface, "zwp_text_input_manager_v3") == 0) {
         type = &loop->ime_manager_type;
         slot = &loop->ime_manager;
+    }
+    if (!slot && strcmp(interface, "wp_cursor_shape_manager_v1") == 0) {
+        type = &loop->cursor_manager_type;
+        slot = &loop->cursor_manager;
     }
     if (!slot && strcmp(interface, "wl_data_device_manager") == 0) {
         type = loop->api.data_manager;
@@ -387,6 +406,7 @@ static void cww_close(void *ctx) {
     }
     if (loop->display) {
         cww_clear_seat(loop);
+        cww_clear_cursor(loop);
         if (loop->data_manager) loop->api.destroy(loop->data_manager);
         cww_dispose(loop, loop->ime_manager, 0);
         for (size_t i = 0; i < CWW_OUTPUT_CAP; i++) cww_remove_output(loop, i);
@@ -414,6 +434,7 @@ static void *cww_open(void) {
     cww_protocol(loop);
     cww_scale_protocol(loop);
     cww_ime_protocol(loop);
+    cww_cursor_protocol(loop);
     loop->display = loop->api.connect(NULL);
     if (!loop->display) {
         cw_fail("could not connect to Wayland compositor");
@@ -490,6 +511,7 @@ static void *cww_create(void *ctx, const CwConfig *config) {
     w->loop = loop;
     w->token = config->token;
     w->scale_120 = 120;
+    w->cursor_visible = 1;
     w->width = config->width;
     w->height = config->height;
     w->visible = (config->flags & 1u) != 0;
@@ -774,13 +796,15 @@ static int cww_poll(void *ctx, CwEvent *out) {
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP | CW_CAP_CLIPBOARD,
+                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP | CW_CAP_CLIPBOARD |
+                        CW_CAP_CURSOR | CW_CAP_MANAGE,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
         .size = cww_size, .visible = cww_visible, .present = cww_present,
         .poll = cww_poll, .edit = cww_edit,
-        .clipboard_get = cww_clipboard_get, .clipboard_set = cww_clipboard_set
+        .clipboard_get = cww_clipboard_get, .clipboard_set = cww_clipboard_set,
+        .cursor = cww_cursor, .manage = cww_manage
     };
     return &backend;
 }

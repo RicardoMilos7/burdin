@@ -45,9 +45,12 @@ static uint32_t cww_modifiers(CwwLoop *loop) {
 }
 static void cww_pointer_enter(void *data, struct CwwProxy *p, uint32_t serial,
                               struct CwwProxy *surface, int32_t x, int32_t y) {
-    (void)p; (void)serial;
+    (void)p;
     CwwLoop *loop = data;
     CwwWindow *w = cww_find_surface(loop, surface);
+    loop->pointer_enter_serial = serial;
+    if (w) loop->pointer_token = w->token;
+    if (w) (void)cww_show_cursor(w);
     loop->pointer_token = w ? w->token : 0;
     double pixels = w ? (double)w->scale_120 / (120.0 * 256.0) : 1.0 / 256.0;
     loop->pointer_x = (double)x * pixels;
@@ -63,6 +66,7 @@ static void cww_pointer_leave(void *data, struct CwwProxy *p, uint32_t serial,
     if (!w || w->token != loop->pointer_token) return;
     cww_input_enqueue(loop, (CwEvent){.window = w->token, .kind = CW_LEAVE});
     loop->pointer_token = 0;
+    loop->pointer_enter_serial = 0;
 }
 static void cww_pointer_motion(void *data, struct CwwProxy *p, uint32_t time, int32_t x, int32_t y) {
     (void)p; (void)time;
@@ -349,6 +353,7 @@ static void cww_seat_capabilities(void *data, struct CwwProxy *seat, uint32_t fl
     } else if (!(flags & 1u)) {
         if (loop->pointer_token)
             cww_input_enqueue(loop, (CwEvent){.window = loop->pointer_token, .kind = CW_LEAVE});
+        cww_clear_pointer_cursor(loop);
         cww_drop_input_device(loop, &loop->pointer, 1, &loop->pointer_token);
     }
     if ((flags & 2u) && !loop->keyboard) {
@@ -372,6 +377,7 @@ static const struct {
 static void cww_clear_seat(CwwLoop *loop) {
     cww_clear_data_device(loop);
     cww_clear_ime(loop);
+    cww_clear_pointer_cursor(loop);
     cww_drop_input_device(loop, &loop->pointer, 1, &loop->pointer_token);
     cww_drop_input_device(loop, &loop->keyboard, 0, &loop->keyboard_token);
     if (loop->seat) {
