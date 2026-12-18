@@ -17,6 +17,7 @@ use calendar.{CalendarDay, DateChange, DateEvent, DatePicker, DatePickerError}
 use calendar_labels.CalendarLabels
 use close_guard.{CloseEvent, CloseGuard, ClosePhase, CloseTicket}
 use close_prompt.ClosePrompt
+use color_picker.{ColorEvent, ColorPicker, ColorPickerError, ColorPreset}
 use data_combo.{ComboBox, ComboEvent}
 use data_combo.Choice as ComboChoice
 use data_list.{RowWindow, VirtualList}

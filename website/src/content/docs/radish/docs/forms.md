@@ -15,6 +15,7 @@ local and report a typed change only when it is accepted.
 | Accept a fractional measurement | `DecimalField` | Enter or Apply commits a valid finite `f64`; blur keeps the draft; Escape or Cancel restores the committed value. |
 | Choose a civil date | `DatePicker` or `calendar` | Values are `datetime.Date`, not an instant. |
 | Choose a time of day | `TimePicker` | Values are minute-precision `datetime.Time`, with typed and button-based draft edits. |
+| Choose a color | `ColorPicker` | Type hex or preview a named swatch; save only on Apply. |
 | Reveal optional settings | `disclosure` | A closed section is not built or focusable. |
 | Switch between documents | `keyed_tabs` | IDs stay stable when titles or order change. |
 
@@ -276,6 +277,41 @@ restores the saved time. Blur does neither. Invalid text remains editable and
 its error is described on the field. The named step buttons also have explicit
 pointer and assistive actions; the keyboard can use the field's Arrow/Page
 keys without tabbing through each of them.
+
+## Choose a color with alpha
+
+`ColorPicker` edits a straight, 8-bit sRGB `graphics.Rgba`. `#RRGGBB` means
+opaque and `#RRGGBBAA` puts alpha last, not first. The checkerboard shows how
+a translucent draft blends without changing its stored color channels.
+
+```carrot
+use graphics.Rgba
+use radish.{ColorEvent, ColorPicker}
+
+fn main() {
+    let radish = Rgba.rgb(202, 44, 75)
+    let badge = Rgba.new(32, 112, 192, 128)
+    let mut accent = ColorPicker.new("Accent color", radish).unwrap()
+    assert(accent.update(ColorEvent.Edit("#2070C080".to_string())).is_none())
+    assert_eq(accent.draft_value().unwrap(), badge)
+    assert_eq(accent.value(), radish)
+
+    assert_eq(accent.update(ColorEvent.Commit), Option.Some(badge))
+    assert(accent.update(ColorEvent.Pick(Rgba.transparent())).is_none())
+    assert(accent.update(ColorEvent.Cancel).is_none())
+    assert_eq(accent.draft(), "#2070C080")
+    let _ = accent.view(360.0, |event| event)
+}
+```
+
+A swatch or a valid typed draft only changes the preview. The editor keeps
+invalid text and describes its error on the field. Arrow keys move among the
+named swatches and Enter or Space previews one. In the text field, Enter
+commits the current draft. Apply is also reachable by Tab or assistive
+activation. Escape or Cancel restores the saved color; focus changes never
+save it. `set_presets()` can replace the built-in palette with up to 16 named,
+unique `ColorPreset` values, or hide swatches with an empty list. This is a
+local widget, not a system dialog or an eyedropper.
 
 ## Reveal advanced settings
 
