@@ -247,6 +247,62 @@ test "visual keyboard movement follows soft wraps and wheel scroll leaves select
     assert_eq(tree.nodes[0].editor().unwrap().first, 0)?
 }
 
+priv fn paging_tree(value: str, width: f64, height: f64): Tree<usize> {
+    let mut scene = Tree<usize>.new(width, height)
+    scene.rebuild(text_area<usize>(value))
+    let id = scene.nodes[0].id
+    let _ = scene.focus(id)
+    let mut command = Modifiers.none()
+    command.ctrl = true
+    let _ = scene.dispatch(Input.KeyDown(Key.Home, command))
+    for _ in 0..3 {
+        let _ = scene.dispatch(Input.KeyDown(Key.Right, Modifiers.none()))
+    }
+    scene
+}
+
+test "wrapped text area paging follows a visual viewport at different widths and heights" {
+    let paragraph = "0123456789".repeat(16)
+    // The fallback face has ten-pixel glyphs and twenty-pixel visual rows;
+    // field chrome leaves widths 50/100 and heights 40/80 respectively.
+    for (width, height, expected) in [(66.0, 46.0, 13 as usize), (116.0, 86.0, 43 as usize)] {
+        let mut scene = paging_tree(paragraph.as_str(), width, height)
+        assert_eq(scene.nodes[0].editor().unwrap().cursor, 3)?
+        let _ = scene.dispatch(Input.KeyDown(Key.PageDown, Modifiers.none()))
+        assert_eq(scene.nodes[0].editor().unwrap().selection(), (expected, expected))?
+        let caret = scene.ime_rect().unwrap()
+        let area = scene.nodes[0].editor_area()
+        assert(caret.y >= area.y && caret.y + caret.height <= area.y + area.height)?
+        let _ = scene.dispatch(Input.KeyDown(Key.PageUp, Modifiers.none()))
+        assert_eq(scene.nodes[0].editor().unwrap().selection(), (3 as usize, 3 as usize))?
+        assert(scene.ime_rect().is_some())?
+    }
+}
+
+test "wrapped paragraph paging extends selection and leaves modified page shortcuts unchanged" {
+    let paragraphs = "0123456789abcdefghij\n".repeat(12)
+    let mut scene = paging_tree(paragraphs.as_str(), 116.0, 86.0)
+    let mut extend = Modifiers.none()
+    extend.shift = true
+    let _ = scene.dispatch(Input.KeyDown(Key.PageDown, extend))
+    assert_eq(scene.nodes[0].editor().unwrap().anchor, 3)?
+    assert_eq(scene.nodes[0].editor().unwrap().cursor, 45)?
+    assert(scene.ime_rect().is_some())?
+    let _ = scene.dispatch(Input.KeyDown(Key.PageUp, extend))
+    assert_eq(scene.nodes[0].editor().unwrap().selection(), (3 as usize, 3 as usize))?
+    // Four hard lines are the pre-existing Ctrl/Alt/Command page behavior;
+    // ordinary paging above moved four visual rows (only two hard lines).
+    for modifier in 0..3 {
+        let mut other = paging_tree(paragraphs.as_str(), 116.0, 86.0)
+        let mut mods = Modifiers.none()
+        mods.ctrl = modifier == 0
+        mods.alt = modifier == 1
+        mods.meta = modifier == 2
+        let _ = other.dispatch(Input.KeyDown(Key.PageDown, mods))
+        assert_eq(other.nodes[0].editor().unwrap().cursor, 87)?
+    }
+}
+
 test "a long single paragraph reveals only visible rows at the end" {
     let text = "a".repeat(1048576)
     let mut editor = Editor.new(text.as_str(), true)

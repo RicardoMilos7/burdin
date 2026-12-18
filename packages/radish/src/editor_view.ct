@@ -380,6 +380,26 @@ Editor {
         if !self.multiline || mods.ctrl || mods.meta {
             return false
         }
+        if key == Key.PageUp || key == Key.PageDown {
+            // Modified paging keeps the existing hard-line shortcut path.
+            if mods.alt {
+                return false
+            }
+            let count = ((area.height / self.face.line_height().ceil().max(1.0)).floor() as usize).max(1)
+            let direction = if key == Key.PageUp { Key.Up } else { Key.Down }
+            for _ in 0..count {
+                let before = (self.cursor, self.first, self.upstream)
+                // Reuse the bounded visual-row path, including pixel-column
+                // memory, soft-wrap affinity, selection and edge scrolling.
+                if !self.visual_move(area, direction, mods) {
+                    return false
+                }
+                if before == (self.cursor, self.first, self.upstream) {
+                    break
+                }
+            }
+            return true
+        }
         if key != Key.Up && key != Key.Down && key != Key.Home && key != Key.End {
             return false
         }
