@@ -1,5 +1,22 @@
 priv use retained.Tree
-priv use tree.{Element, Track, column, grid, scroll, stack, text, wrap}
+priv use tree.{
+    Align,
+    Element,
+    Rect,
+    Track,
+    column,
+    column_of,
+    grid,
+    grid_of,
+    row,
+    row_of,
+    scroll,
+    stack,
+    stack_of,
+    text,
+    wrap,
+    wrap_of,
+}
 
 priv fn chips(): Element<i32> {
     wrap([
@@ -76,4 +93,77 @@ test "density and scrolling change placement without remeasuring text" {
     assert(scene.scroll_by(0, 0.0, 8.0))?
     assert_eq(scene.measured, 0)?
     assert_eq(scene.nodes[2].bounds.y, -8.0)?
+}
+
+priv use platform_access.accessibility
+
+priv fn array_container(kind: i32, empty: bool): Element<i32> {
+    if empty {
+        return match kind {
+            0 => column<i32, 0>([]),
+            1 => row<i32, 0>([]),
+            2 => stack<i32, 0>([]),
+            3 => wrap<i32, 0>([]),
+            _ => grid<i32, 2, 0>([Track.Fixed(40.0), Track.Fraction(1.0)], []),
+        }
+    }
+    let children = [text<i32>("A").key("a").width(35.0), text<i32>("B").key("b").height(24.0)]
+    match kind {
+        0 => column(children),
+        1 => row(children),
+        2 => stack(children),
+        3 => wrap(children),
+        _ => grid([Track.Fixed(40.0), Track.Fraction(1.0)], children),
+    }
+}
+
+priv fn list_container(kind: i32, empty: bool): Element<i32> {
+    let mut children = List<Element<i32>>.new()
+    if !empty {
+        children.push(text<i32>("A").key("a").width(35.0))
+        children.push(text<i32>("B").key("b").height(24.0))
+    }
+    match kind {
+        0 => column_of(children),
+        1 => row_of(children),
+        2 => stack_of(children),
+        3 => wrap_of(children),
+        _ => grid_of(List.from([Track.Fixed(40.0), Track.Fraction(1.0)]), children),
+    }
+}
+
+test "dynamic container constructors preserve array defaults layout semantics and keyed identity" {
+    for kind in 0..5 {
+        for empty in [false, true] {
+            let fixed = array_container(kind, empty).spacing(5.0).padding(7.0).align_children(Align.End)
+            let dynamic = list_container(kind, empty).spacing(5.0).padding(7.0).align_children(Align.End)
+            assert_eq(dynamic.kind, fixed.kind)?
+            assert_eq(dynamic.semantic_hint, fixed.semantic_hint)?
+            assert_eq(dynamic.align_items, fixed.align_items)?
+            assert_eq(dynamic.justify_items, fixed.justify_items)?
+            assert_eq(dynamic.children.len(), fixed.children.len())?
+            assert_eq(dynamic.tracks.len(), fixed.tracks.len())?
+            let mut scene = Tree<i32>.new(126.0, 100.0)
+            scene.rebuild(fixed)
+            let before = accessibility(&scene)
+            let mut geometry = List<(usize, Rect)>.new()
+            for node in scene.nodes {
+                geometry.push((node.id, node.bounds))
+            }
+            scene.rebuild(dynamic)
+            assert_eq(scene.nodes.len(), geometry.len())?
+            let after = accessibility(&scene)
+            for i in 0..scene.nodes.len() {
+                let (id, box) = geometry[i]
+                let node = &scene.nodes[i]
+                assert_eq(node.id, id)?
+                assert_eq(node.bounds.x, box.x)?
+                assert_eq(node.bounds.y, box.y)?
+                assert_eq(node.bounds.width, box.width)?
+                assert_eq(node.bounds.height, box.height)?
+                assert_eq(after.get(id).unwrap().role, before.get(id).unwrap().role)?
+                assert_eq(after.get(id).unwrap().name.as_str(), before.get(id).unwrap().name.as_str())?
+            }
+        }
+    }
 }

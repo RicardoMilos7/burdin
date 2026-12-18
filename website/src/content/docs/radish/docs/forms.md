@@ -169,7 +169,7 @@ fn view(&self): Element<DateEvent> {
     if let Option.Some(popup) = self.picker.popup("Choose a delivery date", |event| event) {
         layers.push(popup)
     }
-    Element<DateEvent>.group(Kind.Stack, layers).align_children(Align.Center)
+    stack_of(layers).align_children(Align.Center)
 }
 ```
 
@@ -301,6 +301,30 @@ A different page gets its own mounted editor and undo history even if
 both views use the local key `"editor"`. Keep drafts you need to restore
 in the model, and explicitly cancel any work that should stop when a
 page closes. For fixed, inexpensive bodies, `tab` and `tabs` still work.
+
+## Build a dynamic form
+
+Use `column_of`, `row_of`, `stack_of` and `wrap_of` when children arrive in a
+`List<Element<Msg>>`. They use the same layout, spacing and alignment defaults
+as the fixed-array helpers. `grid_of` accepts a list of tracks and a list of
+children. Existing array constructors still work unchanged.
+
+```carrot
+use radish.{Element, column_of, text}
+
+fn main() {
+    let mut fields = List<Element<i32>>.new()
+    for name in ["Name", "Address", "Delivery notes"] {
+        fields.push(text<i32>(name).key(name))
+    }
+    let form = column_of(fields).spacing(8.0).padding(12.0)
+    assert_eq(form.children.len(), 3)
+}
+```
+
+Import `stack_of` for the date-picker overlay above; add or remove layers in
+the list without naming a low-level container kind. Keep keys stable when
+inserting, removing or reordering dynamic controls so editor state survives.
 
 ## Test the behavior that matters
 

@@ -715,6 +715,63 @@ fn grid<M, const C: usize, const N: usize>(tracks: [Track; C], items: [Element<M
     group
 }
 
+/// Stack a dynamic list vertically, with the same defaults as column.
+///
+/// ```
+/// # use radish.{column_of, text}
+/// let view = column_of(List.from([text<i32>("A"), text<i32>("B")]))
+/// assert_eq(view.children.len(), 2)
+/// ```
+fn column_of<M>(items: List<Element<M>>): Element<M> {
+    Element<M>.group(Kind.Column, items)
+}
+
+/// Arrange a dynamic list horizontally, with the same defaults as row.
+///
+/// ```
+/// # use radish.{row_of, text}
+/// let view = row_of(List.from([text<i32>("A"), text<i32>("B")]))
+/// assert_eq(view.children.len(), 2)
+/// ```
+fn row_of<M>(items: List<Element<M>>): Element<M> {
+    Element<M>.group(Kind.Row, items)
+}
+
+/// Layer a dynamic list back to front, with the same defaults as stack.
+///
+/// ```
+/// # use radish.{Element, stack_of}
+/// let view = stack_of(List<Element<i32>>.new())
+/// assert(view.children.is_empty())
+/// ```
+fn stack_of<M>(items: List<Element<M>>): Element<M> {
+    Element<M>.group(Kind.Stack, items)
+}
+
+/// Flow a dynamic list into lines, with the same defaults as wrap.
+///
+/// ```
+/// # use radish.{text, wrap_of}
+/// let view = wrap_of(List.from([text<i32>("A"), text<i32>("B")]))
+/// assert_eq(view.children.len(), 2)
+/// ```
+fn wrap_of<M>(items: List<Element<M>>): Element<M> {
+    Element<M>.group(Kind.Wrap, items)
+}
+
+/// Arrange dynamic tracks and children in a grid, with the same defaults as grid.
+///
+/// ```
+/// # use radish.{Track, grid_of, text}
+/// let view = grid_of(List.from([Track.Auto, Track.Fraction(1.0)]), List.from([text<i32>("A")]))
+/// assert_eq(view.tracks.len(), 2)
+/// ```
+fn grid_of<M>(tracks: List<Track>, items: List<Element<M>>): Element<M> {
+    let mut group = Element<M>.group(Kind.Grid, items)
+    group.tracks = tracks
+    group
+}
+
 /// Clip large content to a scrollable viewport.
 ///
 /// ```
