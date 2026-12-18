@@ -74,3 +74,30 @@ Other SDL/GPU/font providers remain separate deliberate entries.
 They do not certify UI Automation, VoiceOver or AT-SPI announcements. Real native
 adapter activation, naming/actions, focus, bounds and screen-reader behavior
 remain per-platform verification steps.
+
+## Explicit discovery diagnostics
+
+`accesskit_provider_status()` inspects the last discovery result without
+loading a provider. `probe_accesskit_provider()` explicitly attempts the
+audited local library and checks the bridge's pinned symbol set, without
+loading SDL or creating an accessibility adapter. Its owned result separates
+`NotProbed`, `InvalidPath`, `LoadFailed`, `MissingSymbol` and `Available`.
+Failures can be retried after correcting the input. A loaded provider stays
+resident for live-adapter safety; restart the process to change it.
+
+```sh
+carrot run packages/radish/examples/doctor.ct -- --accesskit
+```
+
+This command loads native code, so review the provider before running it.
+Exit 0 means the required symbols loaded; it does not certify the binary's
+version/origin, an attached adapter, assistive-client activation or spoken
+output. With a live `Desktop`, `accessibility_diagnostics(host)` combines
+provider discovery with that window's adapter state. `NativeRunner` exposes
+the corresponding `accessibility_diagnostics()` method.
+
+`python tests/check_accesskit_provider.py` runs offline integrity fixtures
+and, on supported Linux hosts, a controlled mock's loader/retirement smoke.
+It also verifies that the standard staged launcher selects the bundle's
+mock provider over an inherited path. These tests never use SDL, a real
+AccessKit build, an OS accessibility service or a screen reader.

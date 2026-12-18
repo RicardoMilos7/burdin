@@ -78,7 +78,16 @@ use platform_access.{
     accessibility,
     check_accessibility,
 }
-use platform_bridge.{AccessStatus, accessibility_status, update_accessibility}
+use platform_bridge.{
+    AccessProviderInfo,
+    AccessProviderState,
+    AccessStatus,
+    accessibility_diagnostics,
+    accessibility_status,
+    accesskit_provider_status,
+    probe_accesskit_provider,
+    update_accessibility,
+}
 use platform_commands.{AppCommand, CommandError, CommandEvent, CommandPalette}
 use platform_control.{
     WindowControl,

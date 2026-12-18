@@ -6,6 +6,7 @@ use std.time.Instant
 use gpu.{AdapterInfo, Backend, Device, GpuError}
 
 use radish.{
+    AccessProviderState,
     AccessStatus,
     App,
     Element,
@@ -15,17 +16,20 @@ use radish.{
     Renderer,
     Runner,
     Tree,
+    accessibility_diagnostics,
     accessibility_status,
+    probe_accesskit_provider,
     text,
 }
 
-priv const USAGE: str = "Usage: doctor [--gpu | --window [auto|software|gpu] | --help]"
+priv const USAGE: str = "Usage: doctor [--gpu | --accesskit | --window [auto|software|gpu] | --help]"
 priv const GPU_HELP: str = "Check the GPU driver, the pinned wgpu-native provider and CARROT_WGPU_LIBRARY. Use --window software to isolate SDL."
 priv const WINDOW_HELP: str = "Check SDL 3.2+ (major 3), the loader search path and an active display session. Omit --window for an offscreen check."
 
 priv enum Probe : Copy, Clone, Eq, Debug {
     Software,
     Gpu,
+    AccessKit,
     Window(RenderMode),
     Help,
 }
@@ -37,6 +41,7 @@ priv fn parse(args: &List<String>): Option<Probe> {
     if args.len() == 2 {
         return match args[1].as_str() {
             "--gpu" => Option.Some(Probe.Gpu),
+            "--accesskit" => Option.Some(Probe.AccessKit),
             "--window" => Option.Some(Probe.Window(RenderMode.Auto)),
             "--help" | "-h" => Option.Some(Probe.Help),
             _ => Option.None,
@@ -133,6 +138,16 @@ priv fn headless(gpu: bool): Result<String, String> {
     )
 }
 
+priv fn provider_check(): Result<String, String> {
+    let info = probe_accesskit_provider()
+    let report = format("AccessKit: {:?}\n{}\nSDL3/window/adapter/screen reader: not probed", info.state, info.detail)
+    if info.state == AccessProviderState.Available {
+        Result.Ok(report)
+    } else {
+        Result.Err(report)
+    }
+}
+
 priv fn path_name(path: Presentation): str {
     match path {
         Presentation.Software => "Software (SDL blit)",
@@ -183,6 +198,8 @@ priv fn window(mode: RenderMode): Result<String, String> {
         access(accessibility_status(runner.desktop())),
         runner.gpu_attempts(),
     )
+    report.push_str(accessibility_diagnostics(runner.desktop()).as_str())
+    report.push_str("\n")
     match runner.adapter_info() {
         Option.Some(info) => report.push_str(describe(&info).as_str()),
         Option.None => {
@@ -209,11 +226,12 @@ fn main() {
     let report = match probe {
         Probe.Software => headless(false),
         Probe.Gpu => headless(true),
+        Probe.AccessKit => provider_check(),
         Probe.Window(mode) => window(mode),
         Probe.Help => {
             println("{}", USAGE)
             println(
-                "Default: offscreen software. --gpu: strict offscreen GPU. --window: open one native window and report its first presented frame.",
+                "Default: offscreen software. --gpu: strict offscreen GPU. --accesskit: explicitly load audited local provider symbols only. --window: open one native window and report its first presented frame.",
             )
             return
         }
@@ -233,6 +251,8 @@ test "doctor default is software only, native windows and GPU probes are explici
     assert_eq(parse(&start), Option.Some(Probe.Software))?
     let headless = List<String>.from([app.clone(), "--gpu".to_string()])
     assert_eq(parse(&headless), Option.Some(Probe.Gpu))?
+    let accesskit = List<String>.from([app.clone(), "--accesskit".to_string()])
+    assert_eq(parse(&accesskit), Option.Some(Probe.AccessKit))?
     let native = List<String>.from([app.clone(), "--window".to_string()])
     assert_eq(parse(&native), Option.Some(Probe.Window(RenderMode.Auto)))?
     let strict = List<String>.from([app.clone(), "--window".to_string(), "gpu".to_string()])

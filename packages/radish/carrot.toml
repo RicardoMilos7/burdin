@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2027"
 
 [target.'cfg(target_os = "linux")'.link]
-libs = ["dl"]
+libs = ["dl", "pthread"]
 
 [target.'cfg(windows)'.link]
 libs = ["user32", "shell32"]

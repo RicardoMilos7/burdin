@@ -447,6 +447,34 @@ implemented and separately verified before removing SDL3. In particular, a
 successful native software submission is not evidence of physical GPU or
 compositor presentation. See [the window contract](window.md#staged-native-transport-1639).
 
+## Accessibility provider diagnostics (#1734)
+
+`accesskit_provider_status()` inspects the last loader result without loading
+native code. `probe_accesskit_provider()` explicitly loads an audited local
+provider and verifies the bridge's pinned AccessKit C 0.24.0 symbol set.
+It does not initialize SDL, open a window or attach a platform accessibility
+adapter. `AccessProviderInfo` owns the diagnostic string and distinguishes
+not-probed, invalid-override, OS-load-failure, missing-symbol and available
+states. Failed discovery is retryable; a successfully loaded provider is kept
+resident so existing adapters and callbacks are never invalidated by a later
+probe or environment change. Provider status/probe calls serialize discovery.
+
+`doctor --accesskit` uses that explicit path and exits nonzero when discovery
+fails. `accessibility_diagnostics(host)` combines provider information with a
+live SDL adapter's state; `NativeRunner.accessibility_diagnostics()` does the
+same for the opt-in native transport. Provider availability, adapter attachment
+and an active assistive client are different states. A matching symbol set is
+not introspection of a runtime's exact version or origin and is not evidence
+of screen-reader behavior.
+
+`tests/check_accesskit_provider.py` runs the offline provider integrity
+fixtures and, on supported Linux architectures, a staged controlled-mock
+loader/adapter name/action/retirement smoke. Existing native package checks
+invoke it without requiring a real provider or an accessibility service.
+The provider schema remains the existing `file/version/license` staging
+entry; `packages/radish/tools/README.accesskit.md` documents deliberate local
+provisioning with caller-trusted digests and the pinned license/source.
+
 ## Native font diagnostics (#1725)
 
 Native `Runner` and `WindowSet` creation probe the optional system face once per window.

@@ -79,31 +79,103 @@ static AccessKit ak;
 #undef AK_DECLARE
 #undef AK_CHECK
 
-static bool load_accesskit(void) {
-    static bool attempted;
-    if (attempted) return ak.node_new != NULL;
-    attempted = true;
+// Provider discovery is separate from attaching an OS adapter. This explicit
+// diagnostic probe never initializes SDL, opens a window or contacts a client.
+// A successful symbol lookup is not version/origin or screen-reader attestation.
+enum { AK_PROVIDER_NOT_PROBED, AK_PROVIDER_AVAILABLE, AK_PROVIDER_INVALID_PATH,
+       AK_PROVIDER_LOAD_FAILED, AK_PROVIDER_MISSING_SYMBOL };
+#define AK_PROVIDER_DETAIL 8192u
+static int access_provider_state;
+static char access_provider_detail[AK_PROVIDER_DETAIL] =
+    "AccessKit provider not probed. Expected AccessKit C 0.24.0 (" AK_LIBRARY "). "
+    "Set CARROT_ACCESSKIT_LIBRARY to its absolute local path; use the explicit doctor --accesskit probe.";
+#if defined(_WIN32)
+static SRWLOCK access_provider_lock = SRWLOCK_INIT;
+static void access_provider_enter(void) { AcquireSRWLockExclusive(&access_provider_lock); }
+static void access_provider_leave(void) { ReleaseSRWLockExclusive(&access_provider_lock); }
+#else
+#include <pthread.h>
+static pthread_mutex_t access_provider_lock = PTHREAD_MUTEX_INITIALIZER;
+static void access_provider_enter(void) { pthread_mutex_lock(&access_provider_lock); }
+static void access_provider_leave(void) { pthread_mutex_unlock(&access_provider_lock); }
+#endif
+static bool load_accesskit_locked(void) {
+    if (ak.node_new) return true; // retain the loaded provider for live adapters
     const char *name = getenv("CARROT_ACCESSKIT_LIBRARY");
     if (name && *name) {
+        bool absolute;
 #ifdef _WIN32
-        if (!name[0] || name[1] != ':' || (name[2] != '\\' && name[2] != '/')) return false;
+        absolute = ((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')) &&
+            name[1] == ':' && (name[2] == '\\' || name[2] == '/');
 #else
-        if (*name != '/') return false;
+        absolute = *name == '/' && name[1] != '/';
 #endif
+        if (!absolute || strlen(name) > 4095) {
+            access_provider_state = AK_PROVIDER_INVALID_PATH;
+            snprintf(access_provider_detail, sizeof(access_provider_detail),
+                "Invalid CARROT_ACCESSKIT_LIBRARY: expected an absolute local path (at most 4095 bytes) "
+                "to pinned AccessKit C 0.24.0 (%s). No provider was loaded.", AK_LIBRARY);
+            return false;
+        }
     } else name = AK_LIBRARY;
     Library lib = open_library(name);
-    if (!lib) return false;
+    if (!lib) {
+        access_provider_state = AK_PROVIDER_LOAD_FAILED;
+#ifdef _WIN32
+        snprintf(access_provider_detail, sizeof(access_provider_detail),
+            "Cannot load AccessKit C 0.24.0 request '%s': Windows loader error %lu. "
+            "Expected %s with matching process architecture/dependencies; set CARROT_ACCESSKIT_LIBRARY "
+            "to the audited absolute library path. Offline provisioning: packages/radish/tools/accesskit_provider.py.",
+            name, (unsigned long)GetLastError(), AK_LIBRARY);
+#else
+        const char *reason = dlerror();
+        snprintf(access_provider_detail, sizeof(access_provider_detail),
+            "Cannot load AccessKit C 0.24.0 request '%s': %s. "
+            "Expected %s with matching process architecture/dependencies; set CARROT_ACCESSKIT_LIBRARY "
+            "to the audited absolute library path. Offline provisioning: packages/radish/tools/accesskit_provider.py.",
+            name, reason ? reason : "unknown OS loader error", AK_LIBRARY);
+#endif
+        return false;
+    }
     AccessKit api = {0};
 #define AK_LOAD(result, symbol, params) do { \
     void (*fn)(void) = (void (*)(void))UI_SYMBOL(lib, "accesskit_" #symbol); \
-    if (!fn) { UI_UNLOAD(lib); return false; } \
+    if (!fn) { \
+        access_provider_state = AK_PROVIDER_MISSING_SYMBOL; \
+        snprintf(access_provider_detail, sizeof(access_provider_detail), \
+            "Incompatible AccessKit provider request '%s': missing accesskit_%s. " \
+            "Use the pinned AccessKit C 0.24.0 build (%s), not another C/Rust release.", name, #symbol, AK_LIBRARY); \
+        UI_UNLOAD(lib); return false; \
+    } \
     memcpy(&api.symbol, &fn, sizeof(fn)); \
 } while (0);
     AK_COMMON(AK_LOAD)
     AK_PLATFORM(AK_LOAD)
 #undef AK_LOAD
     ak = api;
+    access_provider_state = AK_PROVIDER_AVAILABLE;
+    snprintf(access_provider_detail, sizeof(access_provider_detail),
+        "AccessKit provider available for request '%s' (pinned C 0.24.0 symbol set loaded). "
+        "Runtime origin/version is not introspected. Native adapter/client and screen-reader behavior are separate checks. "
+        "A loaded provider is retained until process exit; changing it requires restart.", name);
     return true;
+}
+static bool load_accesskit(void) {
+    access_provider_enter();
+    bool result = load_accesskit_locked(); // a failed attempt can be retried explicitly
+    access_provider_leave();
+    return result;
+}
+// Caller-owned output avoids a race with another explicit retry. The ordinary
+// status query does not load a provider or poison a later startup attempt.
+int carrot_ui_access_provider_info(int probe, char *out, size_t capacity) {
+    if (!out || capacity < AK_PROVIDER_DETAIL) return -1;
+    access_provider_enter();
+    if (probe) (void)load_accesskit_locked();
+    int state = access_provider_state;
+    snprintf(out, capacity, "%s", access_provider_detail);
+    access_provider_leave();
+    return state;
 }
 
 typedef struct {

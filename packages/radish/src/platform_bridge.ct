@@ -7,6 +7,7 @@ priv use retained.Tree
 
 extern "C" {
     priv fn carrot_ui_access_status(id: u32): i32
+    priv fn carrot_ui_access_provider_info(probe: i32, out: CPtr<u8>, capacity: usize): i32
     priv fn carrot_ui_access_begin(id: u32, count: usize, focus: u64): i32
     priv fn carrot_ui_access_node(
         id: u32,
@@ -64,6 +65,124 @@ fn accessibility_status(host: &Desktop): AccessStatus {
         2 => AccessStatus.Active,
         _ => AccessStatus.Unavailable,
     }
+}
+
+/// Native library discovery, separate from an attached/active accessibility client.
+enum AccessProviderState : Copy, Clone, Eq, Debug {
+    NotProbed,
+    Available,
+    InvalidPath,
+    LoadFailed,
+    MissingSymbol,
+}
+
+/// Owned provider diagnostic. Available means the pinned symbol set loaded,
+/// not that source provenance, runtime version or a screen reader was verified.
+struct AccessProviderInfo : Clone, Debug {
+    state: AccessProviderState,
+    detail: String,
+}
+
+AccessProviderInfo {
+    /// Explain library discovery together with one native adapter's state.
+    fn describe(&self, adapter: AccessStatus): String {
+        let attachment = match adapter {
+            AccessStatus.Active => "native adapter active",
+            AccessStatus.Idle => "native adapter attached; no active assistive client",
+            AccessStatus.Unavailable => if self.state == AccessProviderState.Available {
+                "provider loaded, but no native adapter attached; check live window ownership/backend and platform adapter initialization"
+            } else {
+                "native adapter unavailable; rendering remains available"
+            }
+        }
+        format("{}\n{}", attachment, self.detail)
+    }
+}
+
+priv fn provider_state(raw: i32): AccessProviderState {
+    match raw {
+        0 => AccessProviderState.NotProbed,
+        1 => AccessProviderState.Available,
+        2 => AccessProviderState.InvalidPath,
+        4 => AccessProviderState.MissingSymbol,
+        _ => AccessProviderState.LoadFailed,
+    }
+}
+
+priv fn provider_detail(bytes: [u8]): String {
+    let mut end: usize = 0
+    while end < bytes.len() && bytes[end] != 0 {
+        end += 1
+    }
+    // OS loader messages are not guaranteed UTF-8. Bounded decoding also
+    // handles a truncated multibyte path without borrowing the native buffer.
+    String.from_utf8_lossy(bytes[0..end])
+}
+
+priv fn provider_info(probe: bool): AccessProviderInfo {
+    let mut bytes: [u8; 8192] = [0; 8192]
+    let raw = unsafe {
+        carrot_ui_access_provider_info(if probe { 1 } else { 0 }, &mut bytes[0] as CPtr<u8>, bytes.len())
+    }
+    AccessProviderInfo {
+        state: provider_state(raw),
+        detail: if raw < 0 {
+            "AccessKit diagnostic bridge rejected its output buffer".to_string()
+        } else {
+            provider_detail(bytes[0..bytes.len()])
+        },
+    }
+}
+
+/// Inspect the last discovery result without loading SDL or AccessKit.
+///
+/// ```
+/// use radish.{AccessProviderInfo, accesskit_provider_status}
+/// let info: AccessProviderInfo = accesskit_provider_status()
+/// assert(!info.detail.is_empty())
+/// ```
+fn accesskit_provider_status(): AccessProviderInfo {
+    provider_info(false)
+}
+
+/// Explicitly load the local optional AccessKit provider and check its required
+/// symbols, without SDL, a window or adapter creation. Native code may execute
+/// while loading a library: use only an audited provider. Failures are retryable;
+/// an already loaded provider is kept for live adapter safety.
+///
+/// ```
+/// use radish.{AccessProviderInfo, probe_accesskit_provider}
+/// fn explicit_provider_check(): AccessProviderInfo {
+///     probe_accesskit_provider()
+/// }
+/// ```
+fn probe_accesskit_provider(): AccessProviderInfo {
+    provider_info(true)
+}
+
+/// Explain a Desktop adapter and its provider without another load attempt.
+///
+/// ```
+/// use radish.{Desktop, accessibility_diagnostics}
+/// fn report(host: &Desktop): String {
+///     accessibility_diagnostics(host)
+/// }
+/// ```
+fn accessibility_diagnostics(host: &Desktop): String {
+    accesskit_provider_status().describe(accessibility_status(host))
+}
+
+test "accessibility provider state codes remain distinct from adapter activation" {
+    assert_eq(provider_state(0), AccessProviderState.NotProbed)?
+    assert_eq(provider_state(1), AccessProviderState.Available)?
+    assert_eq(provider_state(2), AccessProviderState.InvalidPath)?
+    assert_eq(provider_state(3), AccessProviderState.LoadFailed)?
+    assert_eq(provider_state(4), AccessProviderState.MissingSymbol)?
+    let info = AccessProviderInfo { state: AccessProviderState.Available, detail: "test fixture".to_string() }
+    assert(info.describe(AccessStatus.Unavailable).as_str().contains("no native adapter attached"))?
+    assert(info.describe(AccessStatus.Idle).as_str().contains("no active assistive client"))?
+    let invalid = [65 as u8, 0xff, 0, 66]
+    assert_eq(provider_detail(invalid[0..invalid.len()]).as_str(), "A�")?
 }
 
 // These are bridge-local tags, not AccessKit's ABI discriminants.

@@ -278,6 +278,44 @@ A headless test does not need SDL. A desktop app with software rendering still
 uses SDL for the window. Bundle the runtime for the architecture you ship and
 verify the app without developer tools on its library path.
 
+## Optional accessibility provider
+
+Radish uses the pinned **AccessKit C 0.24.0** ABI. The C release number is
+different from the separately versioned Rust platform crates. Rendering and
+keyboard input remain usable when the optional accessibility runtime is
+missing; that is not an accessibility pass.
+
+The offline helper at `packages/radish/tools/accesskit_provider.py` accepts
+audited local library/license inputs with independently trusted SHA-256
+digests. It verifies the target header and copies them into a new directory,
+then emits the existing `file/version/license` staging entry. It never
+downloads, builds or loads a provider. Follow
+[`README.accesskit.md`](https://github.com/RicardoMilos7/carrot/blob/main/packages/radish/tools/README.accesskit.md)
+for the exact source pin, manifest and verification commands.
+
+An ordinary status query doesn't load native code:
+
+```carrot
+use radish.{AccessProviderInfo, accesskit_provider_status}
+
+fn main() {
+    let report: AccessProviderInfo = accesskit_provider_status()
+    println("{:?}: {}", report.state, report.detail)
+}
+```
+
+To **explicitly load an audited local provider**, use
+`carrot run packages/radish/examples/doctor.ct -- --accesskit`. It distinguishes
+an invalid override, an OS loader failure and a missing required symbol.
+It doesn't load SDL, open a window or create an adapter. Failed attempts can
+be retried; an already loaded provider is retained until process exit.
+
+`Available` means the pinned symbol set loaded, not that origin/version,
+adapter attachment or screen-reader behavior was verified. For a live window,
+`accessibility_diagnostics(host)` adds its adapter's state;
+`NativeRunner.accessibility_diagnostics()` reports the native-runner equivalent.
+Verify naming, actions, focus and announcements on each target desktop.
+
 ## Native text providers
 
 Desktop windows request native system typography through HarfBuzz and FreeType.

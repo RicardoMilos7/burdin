@@ -20,7 +20,7 @@ priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use events.Input
 priv use native_access.NativeAccess
 priv use platform_access.access_action
-priv use platform_bridge.AccessStatus
+priv use platform_bridge.{AccessStatus, accesskit_provider_status}
 priv use platform_events.{DesktopAction, DialogResult, WindowInput}
 priv use render.Renderer
 priv use render_fonts.system_font_warning
@@ -202,6 +202,18 @@ where
     /// ```
     fn accessibility_status(&self): AccessStatus {
         self.access.status()
+    }
+
+    /// Explain provider discovery and this native adapter without probing again.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn access_report<A: App<M>, M: Clone>(runner: &NativeRunner<A, M>): String {
+    ///     runner.accessibility_diagnostics()
+    /// }
+    /// ```
+    fn accessibility_diagnostics(&self): String {
+        accesskit_provider_status().describe(self.access.status())
     }
 
     /// Install a callback for native file drops and file chooser answers.
