@@ -19,6 +19,8 @@ int main(void) {
     cww_cursor_protocol(&loop);
     assert(cww_shape(0) == 1 && cww_shape(21) == 34 && !cww_shape(22));
     assert(strcmp(loop.cursor_manager_type.methods[1].signature, "no") == 0);
+    assert(strcmp(loop.constraints_type.methods[2].signature, "noo?ou") == 0);
+    assert(strcmp(loop.dialog_manager_type.methods[1].types[1]->name, "xdg_toplevel") == 0);
     assert(strcmp(loop.ime_events[0].types[0]->name, "wl_surface") == 0);
     assert(strcmp(loop.ime_type.methods[6].signature, "iiii") == 0);
     assert(strcmp(loop.shell_type.name, "xdg_wm_base") == 0);
@@ -129,9 +131,11 @@ int main(void) {
     assert(!backend->clipboard_set(&loop, &window, "text", 4));
 
     assert(!backend->cursor(&loop, &window, 0, 1, 2));
+    assert(!backend->cursor(&loop, &window, 0, 1, 1));
     assert(backend->cursor(&loop, &window, 21, 0, 0));
     assert(window.cursor_icon == 21 && !window.cursor_visible);
     assert(!backend->manage(&loop, &window, 1, 100, 100));
+    assert(!backend->manage(&loop, &window, 6, 42, 0));
     assert(!backend->open());
     assert(strstr(last_error, "could not connect"));
     puts("Wayland client ABI, size limits, input routing and missing-display checks passed");

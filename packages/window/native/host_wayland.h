@@ -51,7 +51,7 @@ typedef struct CwwApi {
     struct CwwProxy *(*marshal)(struct CwwProxy *, uint32_t,
                                 const CwwInterface *, uint32_t, uint32_t, ...);
     const CwwInterface *registry, *compositor, *surface, *shm, *pool, *buffer;
-    const CwwInterface *seat, *pointer, *keyboard, *output, *data_manager, *data_device, *data_source;
+    const CwwInterface *seat, *pointer, *keyboard, *output, *region, *data_manager, *data_device, *data_source;
 } CwwApi;
 
 typedef struct CwwXkb {
@@ -115,6 +115,7 @@ struct CwwLoop {
     CwwInterface shell_type, xdg_surface_type, toplevel_type;
     CwwMessage shell_methods[4], surface_methods[5], toplevel_methods[14];
     const CwwInterface *surface_constructor[2], *toplevel_constructor[1];
+    const CwwInterface *toplevel_parent[1], *fullscreen_output[1];
     CwwWindow *windows;
     struct CwwProxy *viewporter, *fraction_manager;
     CwwInterface viewporter_type, fraction_manager_type;
@@ -159,6 +160,10 @@ struct CwwLoop {
     CwwMessage cursor_manager_methods[3];
     const CwwInterface *cursor_constructor[2];
     uint32_t pointer_enter_serial;
+    struct CwwProxy *dialog_manager, *constraints;
+    CwwInterface dialog_manager_type, constraints_type;
+    CwwMessage dialog_manager_methods[2], constraints_methods[3];
+    const CwwInterface *dialog_constructor[2], *confined_constructor[5];
     void *cursor_lib, *cursor_theme;
     void *(*load_cursor_theme)(const char *, int, struct CwwProxy *);
     void (*destroy_cursor_theme)(void *);
@@ -179,7 +184,8 @@ struct CwwWindow {
     int pending_width, pending_height;
     int visible, configured, maximized, focused, pending_maximized, pending_focus;
     int close_requested, resize, focus, redraw, scale_changed;
-    int edit_active, cursor_icon, cursor_visible;
+    int edit_active, cursor_icon, cursor_visible, cursor_grab;
+    struct CwwProxy *dialog, *confinement;
     double edit_x, edit_y, edit_width, edit_height;
 };
 
@@ -223,6 +229,7 @@ static int cww_load(CwwApi *api) {
     CWW_IF(pointer, "wl_pointer_interface");
     CWW_IF(keyboard, "wl_keyboard_interface");
     CWW_IF(output, "wl_output_interface");
+    CWW_IF(region, "wl_region_interface");
     CWW_IF(data_manager, "wl_data_device_manager_interface");
     CWW_IF(data_device, "wl_data_device_interface");
     CWW_IF(data_source, "wl_data_source_interface");
@@ -255,6 +262,10 @@ static void cww_protocol(CwwLoop *loop) {
         {"unset_fullscreen", "", NULL}, {"set_minimized", "", NULL}
     };
     memcpy(loop->toplevel_methods, toplevel, sizeof(toplevel));
+    loop->toplevel_parent[0] = &loop->toplevel_type;
+    loop->fullscreen_output[0] = loop->api.output;
+    loop->toplevel_methods[1].types = loop->toplevel_parent;
+    loop->toplevel_methods[11].types = loop->fullscreen_output;
     loop->shell_type = (CwwInterface){"xdg_wm_base", 1, 4, loop->shell_methods, 1, cww_shell_events};
     loop->xdg_surface_type = (CwwInterface){"xdg_surface", 1, 5, loop->surface_methods, 1, cww_surface_events};
     loop->toplevel_type = (CwwInterface){"xdg_toplevel", 1, 14, loop->toplevel_methods, 2, cww_toplevel_events};
@@ -276,6 +287,7 @@ static void cww_clip_close(CwwLoop *);
 static int cww_pump(CwwLoop *);
 static int cww_show_cursor(CwwWindow *);
 static void cww_clear_pointer_cursor(CwwLoop *);
+static void cww_release_confinement(CwwWindow *);
 #include "host_wayland_scale.h"
 #include "host_wayland_input.h"
 #include "host_wayland_ime.h"
@@ -327,6 +339,13 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
     if (!slot && strcmp(interface, "wp_cursor_shape_manager_v1") == 0) {
         type = &loop->cursor_manager_type;
         slot = &loop->cursor_manager;
+    }
+    if (!slot && strcmp(interface, "xdg_wm_dialog_v1") == 0) {
+        type = &loop->dialog_manager_type;
+        slot = &loop->dialog_manager;
+    } else if (!slot && strcmp(interface, "zwp_pointer_constraints_v1") == 0) {
+        type = &loop->constraints_type;
+        slot = &loop->constraints;
     }
     if (!slot && strcmp(interface, "wl_data_device_manager") == 0) {
         type = loop->api.data_manager;
@@ -390,6 +409,8 @@ static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
         loop->ime_token = 0;
     }
     for (size_t i = 0; i < 3; i++) cww_clear_buffer(loop, &w->buffers[i]);
+    cww_release_confinement(w);
+    cww_dispose(loop, w->dialog, 0);
     cww_dispose(loop, w->fraction, 0);
     cww_dispose(loop, w->viewport, 0);
     cww_dispose(loop, w->toplevel, 0);
@@ -407,6 +428,8 @@ static void cww_close(void *ctx) {
     if (loop->display) {
         cww_clear_seat(loop);
         cww_clear_cursor(loop);
+        cww_dispose(loop, loop->dialog_manager, 0);
+        cww_dispose(loop, loop->constraints, 0);
         if (loop->data_manager) loop->api.destroy(loop->data_manager);
         cww_dispose(loop, loop->ime_manager, 0);
         for (size_t i = 0; i < CWW_OUTPUT_CAP; i++) cww_remove_output(loop, i);
@@ -607,10 +630,12 @@ static int cww_visible(void *ctx, void *window, int visible) {
     w->visible = visible;
     w->configured = 0;
     w->redraw = 0;
-    if (!visible)
+    if (!visible) {
+        cww_release_confinement(w);
         CWW_REQUEST(loop, w->surface, 1, NULL, 0, 0);
-    else
+    } else {
         cww_limits(w);
+    }
     CWW_REQUEST0(loop, w->surface, 6);
     return 1;
 }

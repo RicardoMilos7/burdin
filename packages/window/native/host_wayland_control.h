@@ -17,6 +17,16 @@ static const CwwInterface cww_cursor_device_type = {
     "wp_cursor_shape_device_v1", 1, 2, cww_cursor_device_methods, 0, NULL
 };
 
+static const CwwMessage cww_dialog_methods[] = {
+    {"destroy", "", NULL}, {"set_modal", "", NULL}, {"unset_modal", "", NULL}
+};
+static const CwwInterface cww_dialog_type = {"xdg_dialog_v1", 1, 3, cww_dialog_methods, 0, NULL};
+static const CwwMessage cww_confined_methods[] = {{"destroy", "", NULL}, {"set_region", "?o", NULL}};
+static const CwwMessage cww_confined_events[] = {{"confined", "", NULL}, {"unconfined", "", NULL}};
+static const CwwInterface cww_confined_type = {
+    "zwp_confined_pointer_v1", 1, 2, cww_confined_methods, 2, cww_confined_events
+};
+
 static void cww_cursor_protocol(CwwLoop *loop) {
     loop->cursor_constructor[0] = &cww_cursor_device_type;
     loop->cursor_constructor[1] = loop->api.pointer;
@@ -26,6 +36,22 @@ static void cww_cursor_protocol(CwwLoop *loop) {
     loop->cursor_manager_type = (CwwInterface){
         "wp_cursor_shape_manager_v1", 1, 3, loop->cursor_manager_methods, 0, NULL
     };
+    loop->dialog_constructor[0] = &cww_dialog_type;
+    loop->dialog_constructor[1] = &loop->toplevel_type;
+    loop->dialog_manager_methods[0] = (CwwMessage){"destroy", "", NULL};
+    loop->dialog_manager_methods[1] = (CwwMessage){"get_xdg_dialog", "no", loop->dialog_constructor};
+    loop->dialog_manager_type =
+        (CwwInterface){"xdg_wm_dialog_v1", 1, 2, loop->dialog_manager_methods, 0, NULL};
+    loop->confined_constructor[0] = &cww_confined_type;
+    loop->confined_constructor[1] = loop->api.surface;
+    loop->confined_constructor[2] = loop->api.pointer;
+    loop->confined_constructor[3] = loop->api.region;
+    loop->confined_constructor[4] = NULL;
+    loop->constraints_methods[0] = (CwwMessage){"destroy", "", NULL};
+    loop->constraints_methods[1] = (CwwMessage){"lock_pointer", "noo?ou", NULL};
+    loop->constraints_methods[2] = (CwwMessage){"confine_pointer", "noo?ou", loop->confined_constructor};
+    loop->constraints_type =
+        (CwwInterface){"zwp_pointer_constraints_v1", 1, 3, loop->constraints_methods, 0, NULL};
 }
 
 static int cww_cursor_theme(CwwLoop *loop) {
@@ -49,7 +75,34 @@ static int cww_cursor_theme(CwwLoop *loop) {
     return loop->cursor_theme != NULL;
 }
 
+static void cww_release_confinement(CwwWindow *w) {
+    if (!w->confinement) return;
+    cww_dispose(w->loop, w->confinement, 0);
+    w->confinement = NULL;
+}
+static void cww_confined(void *data, struct CwwProxy *p) { (void)data; (void)p; }
+static void cww_unconfined(void *data, struct CwwProxy *p) { (void)data; (void)p; }
+static const struct {
+    void (*confined)(void *, struct CwwProxy *);
+    void (*unconfined)(void *, struct CwwProxy *);
+} cww_confined_listener = {cww_confined, cww_unconfined};
+
+static int cww_confine(CwwWindow *w) {
+    CwwLoop *loop = w->loop;
+    if (!w->cursor_grab) { cww_release_confinement(w); return 1; }
+    if (w->confinement || !w->visible || !loop->pointer || loop->pointer_token != w->token) return 1;
+    if (!loop->constraints) return cw_fail("Wayland compositor lacks the pointer constraints protocol");
+    w->confinement = loop->api.marshal(loop->constraints, 2, &cww_confined_type, 1, 0,
+                                         NULL, w->surface, loop->pointer, NULL, 2u);
+    if (!w->confinement ||
+        loop->api.listen(w->confinement, (void (**)(void))&cww_confined_listener, w) < 0) {
+        cww_release_confinement(w);
+        return cw_fail("Could not request Wayland pointer confinement");
+    }
+    return 1;
+}
 static void cww_clear_pointer_cursor(CwwLoop *loop) {
+    for (CwwWindow *w = loop->windows; w; w = w->next) cww_release_confinement(w);
     cww_dispose(loop, loop->cursor_device, 0);
     loop->cursor_device = NULL;
     loop->pointer_enter_serial = 0;
@@ -75,6 +128,7 @@ static unsigned cww_shape(int icon) {
 static int cww_show_cursor(CwwWindow *w) {
     CwwLoop *loop = w->loop;
     if (!loop->pointer || loop->pointer_token != w->token) return 1;
+    if (!cww_confine(w)) return 0;
     if (!w->cursor_visible) {
         CWW_REQUEST(loop, loop->pointer, 0, loop->pointer_enter_serial, NULL, 0, 0);
         return 1;
@@ -115,22 +169,46 @@ static int cww_show_cursor(CwwWindow *w) {
 
 static int cww_cursor(void *ctx, void *owner, int icon, int visible, int grab) {
     (void)ctx;
-    if (grab) return cw_fail("Wayland pointer lock and confinement are not implemented");
+    if (grab < 0 || grab > 1) return cw_fail("Wayland raw pointer lock is not implemented");
     if (!cww_shape(icon)) return cw_fail("Invalid Wayland cursor icon");
     CwwWindow *w = owner;
-    int old_icon = w->cursor_icon, old_visible = w->cursor_visible;
+    if (grab && !w->loop->constraints) return cw_fail("Wayland compositor lacks the pointer constraints protocol");
+    int old_icon = w->cursor_icon, old_visible = w->cursor_visible, old_grab = w->cursor_grab;
     w->cursor_icon = icon;
     w->cursor_visible = visible != 0;
+    w->cursor_grab = grab;
+    if (!grab) cww_release_confinement(w);
     if (cww_show_cursor(w)) return 1;
     w->cursor_icon = old_icon;
     w->cursor_visible = old_visible;
+    w->cursor_grab = old_grab;
+    if (!old_grab) cww_release_confinement(w);
+    else (void)cww_confine(w);
     return 0;
 }
 
 static int cww_manage(void *ctx, void *owner, int action, int a, int b) {
     CwwLoop *loop = ctx;
     CwwWindow *w = owner;
-    (void)b;
+    if (action == 6) {
+        uint64_t parent_token = (uint32_t)a | ((uint64_t)(uint32_t)b << 32);
+        if (!parent_token) {
+            CWW_REQUEST(loop, w->toplevel, 1, NULL);
+            if (w->dialog) CWW_REQUEST0(loop, w->dialog, 2);
+            return 1;
+        }
+        CwwWindow *parent = loop->windows;
+        while (parent && parent->token != parent_token) parent = parent->next;
+        if (!parent || parent == w || !loop->dialog_manager)
+            return cw_fail("Wayland modality needs an owner and the compositor dialog protocol");
+        if (!w->dialog)
+            w->dialog = loop->api.marshal(loop->dialog_manager, 1, &cww_dialog_type, 1, 0,
+                                            NULL, w->toplevel);
+        if (!w->dialog) return cw_fail("Could not create Wayland modal dialog role");
+        CWW_REQUEST(loop, w->toplevel, 1, parent->toplevel);
+        CWW_REQUEST0(loop, w->dialog, 1);
+        return 1;
+    }
     if (action == 2) {
         if (a == 0) CWW_REQUEST0(loop, w->toplevel, 12);
         else if (a == 1) CWW_REQUEST(loop, w->toplevel, 11, NULL);
