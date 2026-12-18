@@ -1,5 +1,6 @@
 //! A sortable grid of editable text cells. Messages identify rows by immutable source IDs.
 //! Sorting permutes an index vector and deleting compacts storage without recycling those IDs.
+priv use std.cmp.Ordering
 priv use std.mem
 priv use std.sort.sort_by
 priv use std.sync.Shared
@@ -28,6 +29,72 @@ TableColumn {
             min_width: 32.0,
             sortable: true,
             editable: true,
+        }
+    }
+}
+
+/// A cached sort key supplied by a column extractor, independent of the
+/// displayed cell text. Non-finite numbers and missing values stay at the end
+/// in either direction. A column should use one kind of key for its valid rows.
+///
+/// ```
+/// use radish.TableSortKey
+/// let amount = TableSortKey.Integer(1200)
+/// ```
+enum TableSortKey : Clone, Debug {
+    Integer(i64),
+    Number(f64),
+    Text(String),
+    Missing,
+}
+
+TableSortKey {
+    priv fn rank(&self): i32 {
+        match *self {
+            TableSortKey.Integer(_) => 0,
+            TableSortKey.Number(value) => if value.is_finite() { 1 } else { 3 }
+            TableSortKey.Text(_) => 2,
+            TableSortKey.Missing => 3,
+        }
+    }
+
+    priv fn compare(&self, other: &TableSortKey, descending: bool): Ordering {
+        let left_kind = self.rank()
+        let right_kind = other.rank()
+        if left_kind == 3 || right_kind == 3 {
+            return left_kind.cmp(&right_kind)
+        }
+        let order = if left_kind != right_kind {
+            left_kind.cmp(&right_kind)
+        } else {
+            match *self {
+                TableSortKey.Integer(a) => match *other {
+                    TableSortKey.Integer(b) => a.cmp(&b),
+                    _ => Ordering.Equal,
+                }
+                TableSortKey.Number(a) => match *other {
+                    TableSortKey.Number(b) => {
+                        if a < b {
+                            Ordering.Less
+                        } else if a > b {
+                            Ordering.Greater
+                        } else {
+                            Ordering.Equal
+                        }
+                    }
+                    _ => Ordering.Equal,
+                }
+                TableSortKey.Text(a) => match *other {
+                    TableSortKey.Text(b) => a.as_str().cmp(&b.as_str()),
+                    _ => Ordering.Equal,
+                }
+                TableSortKey.Missing => Ordering.Equal,
+            }
+        }
+        if descending {
+            order.reverse()
+        } else {
+            order
         }
     }
 }
@@ -176,6 +243,8 @@ struct DataTable {
     priv viewport: VirtualList,
     priv header: f64,
     priv sort_column: Option<usize>,
+    priv extractors: Map<usize, Shared<Fn(str): TableSortKey>>,
+    priv active_keys: List<TableSortKey>,
     priv descending: bool,
     priv selected: Option<usize>,
     priv cursor: Option<usize>,
@@ -199,6 +268,8 @@ DataTable {
             viewport: VirtualList.fixed(0, row_height, viewport_height),
             header: 30.0,
             sort_column: Option.None,
+            extractors: Map<usize, Shared<Fn(str): TableSortKey>>.new(),
+            active_keys: List<TableSortKey>.new(),
             descending: false,
             selected: Option.None,
             cursor: Option.None,
@@ -224,6 +295,10 @@ DataTable {
         self.positions.push(source)
         self.viewport.set_count(source + 1)
         if let Option.Some(column) = self.sort_column {
+            let extra = self.typed_key(source, column)
+            if let Option.Some(key) = extra {
+                self.active_keys.push(key)
+            }
             // Insert a new record after any existing equal values instead of re-sorting the whole table.
             let low = self.insertion(source, column)
             if low < source {
@@ -288,6 +363,9 @@ DataTable {
         let _ = self.order.remove(position)
         let retired = self.ids.remove(source)
         let _ = self.rows.swap_remove(source)
+        if !self.active_keys.is_empty() {
+            let _ = self.active_keys.swap_remove(source)
+        }
         let _ = self.positions.swap_remove(source)
         if source < self.rows.len() {
             // A dense tail record moved to replace the removed slot. Its
@@ -346,9 +424,8 @@ DataTable {
         let mut high = source
         while low < high {
             let mid = low + (high - low) / 2
-            let a = self.rows[self.order[mid]].cells[column].as_str()
-            let b = self.rows[source].cells[column].as_str()
-            if (self.descending && a < b) || (!self.descending && a > b) {
+            let other = self.order[mid]
+            if self.compare_rows(other, source, column) == Ordering.Greater {
                 high = mid
             } else {
                 low = mid + 1
@@ -427,22 +504,109 @@ DataTable {
         self.viewport.resize(height)
     }
 
-    /// Sort stably by the text in a column. The selected key stays selected.
+    /// Extract sort keys for this column, without changing its displayed or
+    /// editable text. The extractor runs once per row when sorting and once
+    /// after a relevant insertion/edit, never inside the comparator.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow, TableSortKey}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Units", 90.0)]), 120.0)
+    /// assert(table.set_sort_key(0, |value: str| {
+    ///     if let Result.Ok(n) = i64.parse(value) { TableSortKey.Integer(n) } else { TableSortKey.Missing }
+    /// }))
+    /// assert(table.push(TableRow.new("bulk", ["1200"])))
+    /// assert(table.push(TableRow.new("small", ["18"])))
+    /// assert(table.sort(0, false))
+    /// assert_eq(table.row(0).unwrap().key.as_str(), "small")
+    /// ```
+    fn set_sort_key(&mut self, column: usize, extract: Fn(str): TableSortKey): bool {
+        if column >= self.columns.len() || !self.columns[column].sortable {
+            return false
+        }
+        self.extractors.insert(column, Shared.new(extract))
+        if self.sort_column == Option.Some(column) {
+            let descending = self.descending
+            let _ = self.sort(column, descending)
+        }
+        true
+    }
+
+    /// Restore the default string ordering for a column.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Name", 90.0)]), 120.0)
+    /// assert(!table.clear_sort_key(0))
+    /// ```
+    fn clear_sort_key(&mut self, column: usize): bool {
+        if self.extractors.remove(&column).is_none() {
+            return false
+        }
+        if self.sort_column == Option.Some(column) {
+            let descending = self.descending
+            let _ = self.sort(column, descending)
+        }
+        true
+    }
+
+    priv fn typed_key(&self, source: usize, column: usize): Option<TableSortKey> {
+        if let Option.Some(extract) = self.extractors.get(&column) {
+            let key = extract.get()
+            Option.Some(key(self.rows[source].cells[column].as_str()))
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn build_keys(&self, column: usize): List<TableSortKey> {
+        if let Option.Some(extract) = self.extractors.get(&column) {
+            let key = extract.get()
+            let mut keys = List<TableSortKey>.with_capacity(self.rows.len())
+            for row in self.rows.iter() {
+                keys.push(key(row.cells[column].as_str()))
+            }
+            return keys
+        }
+        List<TableSortKey>.new()
+    }
+
+    priv fn compare_rows(&self, left: usize, right: usize, column: usize): Ordering {
+        if !self.active_keys.is_empty() {
+            return self.active_keys[left].compare(&self.active_keys[right], self.descending)
+        }
+        let a = self.rows[left].cells[column].as_str()
+        let b = self.rows[right].cells[column].as_str()
+        if self.descending {
+            b.cmp(&a)
+        } else {
+            a.cmp(&b)
+        }
+    }
+
+    /// Sort stably by the column's configured key, or by its original text.
+    /// The selected key stays selected and any live draft keeps its identity.
     fn sort(&mut self, column: usize, descending: bool): bool {
         if column >= self.columns.len() || !self.columns[column].sortable {
             return false
         }
+        let active = self.build_keys(column)
+        self.active_keys = active
         let mut order = mem.take(&mut self.order)
-        let rows = &self.rows
-        order.sort_by(|a, b| {
-            let left = rows[*a].cells[column].as_str()
-            let right = rows[*b].cells[column].as_str()
-            if descending {
-                right.cmp(&left)
-            } else {
-                left.cmp(&right)
-            }
-        })
+        if self.active_keys.is_empty() {
+            let rows = &self.rows
+            order.sort_by(|a, b| {
+                let left = rows[*a].cells[column].as_str()
+                let right = rows[*b].cells[column].as_str()
+                if descending {
+                    right.cmp(&left)
+                } else {
+                    left.cmp(&right)
+                }
+            })
+        } else {
+            let keys = &self.active_keys
+            order.sort_by(|a, b| keys[*a].compare(&keys[*b], descending))
+        }
         self.order = order
         self.reindex(0)
         self.sort_column = Option.Some(column)
@@ -464,20 +628,17 @@ DataTable {
     // indices as we go. A nearby move does not touch the rest of the table.
     priv fn reposition(&mut self, source: usize, column: usize) {
         let old = self.positions[source]
-        let value = self.rows[source].cells[column].as_str()
+        let updated = self.typed_key(source, column)
+        if let Option.Some(key) = updated {
+            self.active_keys[source] = key
+        }
         let mut low: usize = 0
         let mut high = self.order.len() - 1
         while low < high {
             let mid = low + (high - low) / 2
             let other_position = if mid < old { mid } else { mid + 1 }
-            let other = self.rows[self.order[other_position]].cells[column].as_str()
-            let before = if other == value {
-                other_position < old
-            } else if self.descending {
-                other > value
-            } else {
-                other < value
-            }
+            let comparison = self.compare_rows(self.order[other_position], source, column)
+            let before = comparison == Ordering.Less || (comparison == Ordering.Equal && other_position < old)
             if before {
                 low = mid + 1
             } else {

@@ -66,6 +66,36 @@ fn main() {
 }
 ```
 
+### Sort on typed values
+
+The default order remains stable text comparison. Set a column's sort-key
+extractor when the stored text represents a number, a civil date or a Unicode
+label. The extractor runs once per row when a column is sorted and once for a
+changed record or committed cell, rather than inside the comparison loop.
+Missing and non-finite numeric keys stay last in both directions. Equal keys
+keep their previous visual order, including across updates. Formatting or
+sorting never changes the row's insertion ID, selection or edit session.
+
+```carrot
+use radish.{DataTable, TableColumn, TableRow, TableSortKey}
+
+fn main() {
+    let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Units", 90.0)]), 120.0)
+    assert(table.set_sort_key(0, |value: str| {
+        if let Result.Ok(n) = i64.parse(value) { TableSortKey.Integer(n) } else { TableSortKey.Missing }
+    }))
+    assert(table.push(TableRow.new("case", ["1200"])))
+    assert(table.push(TableRow.new("sample", ["18"])))
+    assert(table.sort(0, false))
+    assert_eq(table.row(0).unwrap().key.as_str(), "sample")
+}
+```
+
+For dates, parse the input first and extract a chronological integer, or use a
+validated canonical ISO string as `TableSortKey.Text`. For case-insensitive
+ordering, return `TableSortKey.Text(unicode.case_fold(value))`. Use one key kind
+per valid column. Call `clear_sort_key` to restore raw-text comparison.
+
 ## Virtualize the view, not the data
 
 Virtualization means the tree contains the rows near the viewport, rather
