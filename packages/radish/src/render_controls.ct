@@ -1,10 +1,11 @@
 //! Built-in widget paint functions. Layout has already resolved clipping, position and direction.
 
+priv use graphics.{Canvas, Image, Paint, Path, Stroke}
+
 priv use animation.mix_rgba
 priv use design_tokens.{control_scale, danger_solid, radius_scale}
 priv use editor.Editor
 priv use editor_view.EditorView
-priv use graphics.{Canvas, Image, Paint, Path, Stroke}
 priv use menu_mark.MenuMark
 priv use paragraph.ParagraphAlign
 priv use render_list.DisplayList

@@ -117,7 +117,7 @@ static void registry_tests(void) {
     assert(!carrot_window_manage(other, first, CW_MANAGE_MINIMIZE, 0, 0));
     assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 1, 0));
     assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, -1));
-    assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE + 1, 0, 0));
+    assert(!carrot_window_manage(loop, first, CW_MANAGE_DECORATIONS + 1, 0, 0));
     assert(carrot_window_manage(loop, second, 6, (int)(uint32_t)first, (int)(first >> 32)));
     assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0));
     assert(!carrot_window_manage(loop, second, CW_MANAGE_MINIMIZE, 0, 0) && !minimize_calls);

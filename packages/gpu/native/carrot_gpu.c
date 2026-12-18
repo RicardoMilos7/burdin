@@ -1017,7 +1017,7 @@ void *cgp_texture_mips(void *device, uint32_t width, uint32_t height, uint32_t l
 // R8/RG8 sample-only textures are intentionally outside color_format, so
 // the four-byte upload, readback and draw paths cannot reinterpret them.
 enum { PACKED_SAMPLE_MAX_AXIS = 16384, PACKED_SAMPLE_MAX_BYTES = 16 * 1024 * 1024 };
-static const WGPUTextureUsage packed_sample_usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+#define PACKED_SAMPLE_USAGE (WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding)
 
 typedef struct {
     WGPUTextureFormat format;
@@ -1077,7 +1077,7 @@ static void *packed_sample_texture(void *device, uint32_t width, uint32_t height
     desc.size = (WGPUExtent3D){width, height, 1};
     desc.mipLevelCount = 1;
     desc.sampleCount = 1;
-    desc.usage = packed_sample_usage;
+    desc.usage = PACKED_SAMPLE_USAGE;
     Object *tex = make_texture(ctx, &desc, ALPHA_STRAIGHT);
     if (!tex) return NULL;
     if (!write_packed_sample(ctx, tex, bytes, count, format)) { cgp_release(tex); return NULL; }
@@ -1093,7 +1093,7 @@ static int32_t upload_packed_sample(void *device, void *texture, const uint8_t *
     }
     Context *ctx = owner->ctx;
     if (!same_device(ctx, tex)) return 0;
-    if (tex->format != format->format || tex->usage != packed_sample_usage ||
+    if (tex->format != format->format || tex->usage != PACKED_SAMPLE_USAGE ||
         tex->mip_count != 1 || tex->sample_count != 1 || !packed_sample_data_ok(tex->width, tex->height, bytes, count, format)) {
         fail(format->update_error);
         return 0;
@@ -1174,7 +1174,8 @@ static int sampler_descriptor(const uint32_t *options, size_t count, float lod_m
     static const WGPUAddressMode addresses[] = {
         WGPUAddressMode_ClampToEdge, WGPUAddressMode_Repeat, WGPUAddressMode_MirrorRepeat,
     };
-    *desc = (WGPUSamplerDescriptor)WGPU_SAMPLER_DESCRIPTOR_INIT;
+    WGPUSamplerDescriptor init = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    *desc = init;
     desc->addressModeU = addresses[options[0]];
     desc->addressModeV = addresses[options[1]];
     desc->addressModeW = addresses[options[2]];
@@ -2205,7 +2206,8 @@ static int timestamp_pair(Object *encoder, Object *queries, uint32_t first, uint
         fail("pass timestamp indices must be distinct and inside the query set");
         return 0;
     }
-    *writes = (WGPUPassTimestampWrites)WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    WGPUPassTimestampWrites init = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    *writes = init;
     writes->querySet = queries->raw;
     writes->beginningOfPassWriteIndex = first;
     writes->endOfPassWriteIndex = last;

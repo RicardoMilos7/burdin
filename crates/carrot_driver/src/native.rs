@@ -27,13 +27,18 @@ pub(crate) fn append_objects(
     dir: &Path,
     doc_test_entry: Option<&Path>,
 ) -> Result<(), String> {
-    for native in PACKAGES {
-        let used = loaded.packages.iter().enumerate().any(|(i, p)| {
-            p.name == native.name
+    let is_used = |name: &str| {
+        loaded.packages.iter().enumerate().any(|(i, p)| {
+            p.name == name
                 && (i == loaded.entry_package
-                    || is_official(native.name, p.dir.as_deref())
+                    || is_official(name, p.dir.as_deref())
                     || doc_test_entry.is_some_and(|entry| p.dir.as_deref() == Some(entry)))
-        });
+        })
+    };
+    let radish_used = is_used("radish");
+    for native in PACKAGES {
+        // `radish`'s native shim (`carrot_ui.c`) delegates windowing to `window`'s shim (`carrot_window.c`).
+        let used = is_used(native.name) || (native.name == "window" && radish_used);
         if !used {
             continue;
         }

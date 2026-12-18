@@ -260,9 +260,14 @@ fn run_shard(shard: usize) {
                             let library = if use_warm {
                                 let src = std::fs::read_to_string(&case.target)
                                     .unwrap_or_else(|e| panic!("cannot read {}: {e}", case.target.display()));
-                                // Single-file targets with inline script manifests or `embed` paths need `Db::open`.
+                                // Single-file targets with inline script manifests, `embed` paths, or official
+                                // package imports (`use <pkg>`) need `Db::open` so package roots resolve.
                                 let needs_fresh = src.contains("embed(")
                                     || src.starts_with("#!")
+                                    || src.lines().any(|l| {
+                                        let t = l.trim_start();
+                                        t.starts_with("use ") && !t.starts_with("use std.")
+                                    })
                                     || carrot_query::package::script_manifest(&src).ok().flatten().is_some();
                                 if needs_fresh {
                                     let mut db =

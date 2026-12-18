@@ -47,7 +47,8 @@ fn save_button(): Element<i32> {
 fn main() {
     // Existing field assignment and the fluent style can be mixed.
     let mut before = Style.new()
-    before.hover = Option.Some(0x801938ff as u32)
+    let hover: u32 = 0x801938ff
+    before.hover = Option.Some(hover)
     before.font_size = 18.0
     let after = Style.new().hovered(0x801938ff).font_size(18.0)
     assert_eq(after.hover, before.hover)

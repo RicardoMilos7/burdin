@@ -663,7 +663,9 @@ browsing. Keep at most one active target per viewport when practical.
 ```carrot
 use radish.text_area
 
-let _ = text_area<i32>("First line\nSecond line").line_numbers()
+fn main() {
+    let _ = text_area<i32>("First line\nSecond line").line_numbers()
+}
 ```
 
 The gutter labels actual newline-separated lines. Soft-wrapped continuations
@@ -700,13 +702,15 @@ from a combined letter.
 ```carrot
 use radish.Editor
 
-let mut document = Editor.new("Red green Red", true)
-document.select(0, 0)
-assert(document.find_literal("Red"))
-assert(document.replace_literal_selection("Red", "Orange"))
-assert_eq(document.text.as_str(), "Orange green Red")
-assert(document.undo())
-assert_eq(document.text.as_str(), "Red green Red")
+fn main() {
+    let mut document = Editor.new("Red green Red", true)
+    document.select(0, 0)
+    assert(document.find_literal("Red"))
+    assert(document.replace_literal_selection("Red", "Orange"))
+    assert_eq(document.text.as_str(), "Orange green Red")
+    assert(document.undo())
+    assert_eq(document.text.as_str(), "Red green Red")
+}
 ```
 
 Replacing checks that the current selection still equals the query. It

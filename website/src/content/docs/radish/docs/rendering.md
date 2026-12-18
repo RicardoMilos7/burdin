@@ -25,10 +25,12 @@ returns the window's current palette, including `is_dark`,
 ```carrot
 use radish.canvas
 
-let swatch = canvas<i32>(100.0, 40.0, |frame, area| {
-    let theme = frame.paint_theme()
-    frame.rect(0.0, 0.0, area.width, area.height, theme.radius, theme.accent)
-})
+fn main() {
+    let swatch = canvas<i32>(100.0, 40.0, |frame, area| {
+        let theme = frame.paint_theme()
+        frame.rect(0.0, 0.0, area.width, area.height, theme.radius, theme.accent)
+    })
+}
 ```
 
 Memoized canvas and custom drawing refresh when a palette or motion
@@ -530,12 +532,14 @@ limit even when the source fits. Save smaller frames or a shorter sequence.
 use images.{Image, Rgb, Rgba}
 use radish.FrameRecorder
 
-let mut recorder = FrameRecorder.start(2, 1, interval_ms: 20).unwrap()
-assert(recorder.push_frame(0, Image.filled(2, 1, Rgba.white()).unwrap()).unwrap())
-assert(recorder.push_frame(50, Image.filled(2, 1, Rgba.black()).unwrap()).unwrap())
-let recording = recorder.stop(100).unwrap()
-let gif = recording.encode_small_gif(Rgb.new(255, 255, 255)).unwrap()
-assert_eq(gif[0], 71)
+fn main() {
+    let mut recorder = FrameRecorder.start(2, 1, interval_ms: 20).unwrap()
+    assert(recorder.push_frame(0, Image.filled(2, 1, Rgba.white()).unwrap()).unwrap())
+    assert(recorder.push_frame(50, Image.filled(2, 1, Rgba.black()).unwrap()).unwrap())
+    let recording = recorder.stop(100).unwrap()
+    let gif = recording.encode_small_gif(Rgb.new(255, 255, 255)).unwrap()
+    assert_eq(gif[0], 71)
+}
 ```
 
 ## Export captured pages as a raster PDF
@@ -588,11 +592,13 @@ the same header and footer bands on every page, but the app draws those bands.
 use images.{RasterPdfOptions, Rgb}
 use radish.{RasterPrintBlock, RasterPrintPlan}
 
-let paper = RasterPdfOptions.new(120, 100, Rgb.new(255, 255, 255), 4)
-let rows = [RasterPrintBlock.new(30); 4]
-let plan = RasterPrintPlan.new(paper, rows[0..4], 144, header_points: 16, footer_points: 16).unwrap()
-assert_eq(plan.pages().len(), 2)
-assert_eq(plan.pages()[1].first_block, 2)
+fn main() {
+    let paper = RasterPdfOptions.new(120, 100, Rgb.new(255, 255, 255), 4)
+    let rows = [RasterPrintBlock.new(30); 4]
+    let plan = RasterPrintPlan.new(paper, rows[0..4], 144, header_points: 16, footer_points: 16).unwrap()
+    assert_eq(plan.pages().len(), 2)
+    assert_eq(plan.pages()[1].first_block, 2)
+}
 ```
 
 Build a fresh page view for each range in `plan.pages()`. Lay out the content
