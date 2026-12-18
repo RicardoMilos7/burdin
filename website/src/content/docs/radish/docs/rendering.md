@@ -454,8 +454,45 @@ carrot run packages/radish/examples/scene_capture.ct -- --headless scene.png
 carrot run packages/radish/examples/scene_capture.ct -- --desktop crop.png
 ```
 
-This operation is synchronous. Recording, GPU framebuffer capture, and
-native printing are not provided by this API.
+This operation is synchronous. It does not record frames automatically or
+read back a GPU framebuffer.
+
+## Keep a timed sequence of app frames
+
+Call `FrameRecorder.start(width, height)` when the user explicitly starts a
+recording. Supply elapsed milliseconds from your own clock or headless
+driver. Check `wants_frame(elapsed_ms)` before repainting; it skips a frame
+that arrives too soon and stops admitting images when the buffer is full.
+`push_frame(elapsed_ms, capture.image)` moves the already captured RGBA8
+image into the recorder. Use the same physical size for all frames and
+start a new recording if a resize changes it.
+
+Call `stop(elapsed_ms)` to take the sequence, or `cancel()` to discard it.
+Stop must be later than the final accepted frame. Each result frame carries
+its time from the first accepted frame and its exact hold duration in
+milliseconds. Skipped frames are not replayed or interpolated. The recorder
+does not read a clock, keep pre-roll, or save absolute timestamps.
+
+The headless example records three synthetic app states. It encodes one PNG
+at a time in memory, prints the timings, and writes nothing:
+
+```sh
+carrot run packages/radish/examples/record_frames.ct
+```
+
+By default the minimum frame spacing is 33 ms. The hard limits are 120
+frames, 32 MiB of retained pixel buffers, 2 Mi pixels per frame, at most
+4,096 pixels on an image axis, and 60 seconds of caller time. Pass smaller
+limits if your app needs them. Retained capacity counts backing storage,
+including any unused room in a moved pixel buffer; PNG output and temporary
+encoder storage are separate. A full buffer keeps the existing frames
+rather than replacing old ones. Inspect the finished sequence and
+`frame.encode_png()` only for the frames you choose to export.
+
+Only frames the app submits are kept; this is not desktop capture, GIF or
+video encoding, background recording, or automatic file or network output.
+Review the scene pixels before exporting them. The app chooses whether, when,
+and where to write any PNG bytes.
 
 ## Export captured pages as a raster PDF
 

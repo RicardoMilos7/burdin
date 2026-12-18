@@ -79,6 +79,7 @@ use editor.{Editor, Revision}
 use editor_view.{EditorLine, EditorView}
 use editor_widget.{text_area, text_input}
 use events.{Input, Key, Modifiers, Pointer}
+use frame_recording.{FrameRecordError, FrameRecorder, RecordedFrame, RecordedFrames}
 use history.History
 use inspect_dev.Inspector
 use inspect_overlay
