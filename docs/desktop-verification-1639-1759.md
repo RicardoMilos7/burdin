@@ -869,7 +869,8 @@ bundled providers work, and the system package manager removes the files
 it installed. Record missing system dependencies instead of assuming
 portable success. The cloud tests covered archive structure, hashes and
 read-only inspection on fixtures, not a Linux desktop install or launch.
-Windows and macOS have portable archives, not installers, in this checkpoint.
+For the separate unsigned Windows MSI and macOS component package, follow
+the platform-specific checks above.
 
 ## #1721: textured GPU draw through a live window
 
