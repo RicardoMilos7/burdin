@@ -40,6 +40,8 @@ use data_table.{
     TableCopyError,
     TableDraftEvent,
     TableEvent,
+    TableRange,
+    TableRangeError,
     TableRow,
     TableSortKey,
 }

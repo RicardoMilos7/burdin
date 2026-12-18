@@ -447,6 +447,41 @@ a display filter, not an authorization boundary for model values.
 carrot run packages/radish/examples/filtered_table.ct -- --capture filtered-table.png
 ```
 
+### Track an app-owned cell rectangle
+
+Keep a `TableRange` in your model when an app command needs an anchor and a
+second corner. Each `TableCell` addresses a stable source row and a configured
+data column, not a position in the viewport or a leading check column. The
+anchor's direction is preserved, but shape and membership use the current
+filtered and sorted order in either direction. Matching rows outside the
+viewport are included.
+
+```carrot
+use radish.{DataTable, TableCell, TableColumn, TableRange, TableRow}
+
+fn main() {
+    let columns = List<TableColumn>.from([TableColumn.new("Crop", 120.0), TableColumn.new("Type", 100.0)])
+    let mut table = DataTable.new(columns, 28.0)
+    assert(table.push(TableRow.new("red", ["Radish", "Root"])))
+    assert(table.push(TableRow.new("gold", ["Squash", "Fruit"])))
+    let red = TableCell.new(table.source_id("red").unwrap(), 1)
+    let gold = TableCell.new(table.source_id("gold").unwrap(), 0)
+    let range = TableRange.new(red, gold)
+    assert_eq(range.shape(&table).unwrap(), (2 as usize, 2 as usize))
+    assert(range.contains(&table, TableCell.new(red.source, 0)).unwrap())
+    table.set_row_filter(|row: &TableRow| row.cells[1].as_str() == "Root")
+    assert(range.shape(&table).is_err())
+}
+```
+
+Both queries resolve just the corners and, for membership, the candidate.
+They walk no rows, allocate no selection list, and leave single-cell selection,
+focus, editing and the clipboard unchanged. A hidden or retired corner
+invalidates the rectangle. Your app can clear it then; if you retain the
+corners, showing a hidden row again restores the rectangle. Replacing the
+table instance requires fresh corner IDs. Ctrl/Shift shortcuts and native
+selection announcements are not part of this API.
+
 ### Copy a cell rectangle as text
 
 For an app-owned Copy command, pass two `TableCell` corners to

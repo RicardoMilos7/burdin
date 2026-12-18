@@ -177,7 +177,8 @@ TableRow {
 }
 
 /// One corner of an app-owned cell range. Use the table's stable source ID,
-/// not the visible or sorted row position.
+/// not the visible or sorted row position. The column is its index in the
+/// table's configured data columns, excluding any leading row-check column.
 struct TableCell : Copy, Clone, Eq, Debug {
     source: usize,
     column: usize,
@@ -186,6 +187,80 @@ struct TableCell : Copy, Clone, Eq, Debug {
 TableCell {
     fn new(source: usize, column: usize): TableCell {
         TableCell { source, column }
+    }
+}
+
+/// A rectangle the application may keep in its model. Corners retain their
+/// identity across scrolling, sorting and filtering; membership follows the
+/// table's *current* filtered and sorted order, including offscreen matches.
+/// Treat the corners as invalid if a row is retired or hidden. Use the range
+/// only with the table instance that gave you the source IDs.
+///
+/// This value does not change the stock table's focus, input or selection.
+struct TableRange : Copy, Clone, Eq, Debug {
+    anchor: TableCell,
+    head: TableCell,
+}
+
+/// Either range corner cannot be resolved in the current table.
+enum TableRangeError : Copy, Clone, Eq, Debug {
+    UnknownRow,
+    UnknownColumn,
+}
+
+TableRangeError : Display {
+    fn fmt(&self, out: &mut Formatter) {
+        out.write_str(
+            match *self {
+                TableRangeError.UnknownRow => "a range endpoint is not a live displayed row",
+                TableRangeError.UnknownColumn => "a range endpoint is outside the table columns",
+            },
+        )
+    }
+}
+
+TableRangeError : Error {}
+
+TableRange {
+    /// Keep the original anchor and active corner; either may precede the other.
+    fn new(anchor: TableCell, head: TableCell): TableRange {
+        TableRange { anchor, head }
+    }
+
+    /// Resolve the rectangle's inclusive row and column counts without
+    /// walking its cells or constructing a selection list.
+    fn shape(self, table: &DataTable): Result<(usize, usize), TableRangeError> {
+        let bounds = table.range_bounds(self)?
+        Result.Ok((bounds.rows(), bounds.columns()))
+    }
+
+    /// Test a cell in table coordinates. An invalid corner is an error;
+    /// an unknown, hidden or out-of-range candidate is not a member.
+    /// This does not read cell values or inspect drafts.
+    fn contains(self, table: &DataTable, cell: TableCell): Result<bool, TableRangeError> {
+        let bounds = table.range_bounds(self)?
+        if cell.column < bounds.left || cell.column >= bounds.column_end {
+            return Result.Ok(false)
+        }
+        let row = table.range_row_position(cell.source) orelse return Result.Ok(false)
+        Result.Ok(row >= bounds.top && row < bounds.row_end)
+    }
+}
+
+priv struct TableRangeBounds {
+    top: usize,
+    row_end: usize,
+    left: usize,
+    column_end: usize,
+}
+
+TableRangeBounds {
+    priv fn rows(&self): usize {
+        self.row_end - self.top
+    }
+
+    priv fn columns(&self): usize {
+        self.column_end - self.left
     }
 }
 
@@ -587,6 +662,27 @@ DataTable {
         Option.Some(&self.rows[source])
     }
 
+    priv fn range_row_position(&self, id: usize): Option<usize> {
+        let source = self.ids.slot(id) orelse return Option.None
+        self.display_position(source)
+    }
+
+    // Resolve only the stable corners. Unfiltered positions are indexed;
+    // filtered positions use an ordered lookup, not a row or cell scan.
+    priv fn range_bounds(&self, range: TableRange): Result<TableRangeBounds, TableRangeError> {
+        if range.anchor.column >= self.columns.len() || range.head.column >= self.columns.len() {
+            return Result.Err(TableRangeError.UnknownColumn)
+        }
+        let first = self.range_row_position(range.anchor.source) orelse return Result.Err(TableRangeError.UnknownRow)
+        let last = self.range_row_position(range.head.source) orelse return Result.Err(TableRangeError.UnknownRow)
+        Result.Ok(TableRangeBounds {
+            top: first.min(last),
+            row_end: first.max(last) + 1,
+            left: range.anchor.column.min(range.head.column),
+            column_end: range.anchor.column.max(range.head.column) + 1,
+        })
+    }
+
     /// Return a rectangular selection as tab-separated text without
     /// writing the clipboard. The inclusive corners use live source IDs;
     /// their rectangle follows the current filtered, sorted order, including
@@ -603,29 +699,22 @@ DataTable {
     /// assert_eq(table.export_range_tsv(cell, cell).unwrap().as_str(), "Radish")
     /// ```
     fn export_range_tsv(&self, first: TableCell, last: TableCell): Result<String, TableCopyError> {
-        if first.column >= self.columns.len() || last.column >= self.columns.len() {
-            return Result.Err(TableCopyError.UnknownColumn)
+        let bounds = match self.range_bounds(TableRange.new(first, last)) {
+            Result.Ok(bounds) => bounds,
+            Result.Err(TableRangeError.UnknownRow) => return Result.Err(TableCopyError.UnknownRow),
+            Result.Err(TableRangeError.UnknownColumn) => return Result.Err(TableCopyError.UnknownColumn),
         }
-        let a = self.ids.slot(first.source) orelse return Result.Err(TableCopyError.UnknownRow)
-        let b = self.ids.slot(last.source) orelse return Result.Err(TableCopyError.UnknownRow)
-        let start = self.display_position(a) orelse return Result.Err(TableCopyError.UnknownRow)
-        let end = self.display_position(b) orelse return Result.Err(TableCopyError.UnknownRow)
-        let top = start.min(end)
-        let bottom = start.max(end)
-        let left = first.column.min(last.column)
-        let right = first.column.max(last.column)
-        let width = right - left + 1
-        if bottom - top + 1 > TABLE_TSV_CELLS / width {
+        if bounds.rows() > TABLE_TSV_CELLS / bounds.columns() {
             return Result.Err(TableCopyError.TooLarge)
         }
         let mut output = String.new()
-        for index in top..(bottom + 1) {
-            if index != top {
+        for index in bounds.top..bounds.row_end {
+            if index != bounds.top {
                 append_tsv_separator(&mut output, '\n')?
             }
             let row = &self.rows[self.display_source(index)]
-            for column in left..(right + 1) {
-                if column != left {
+            for column in bounds.left..bounds.column_end {
+                if column != bounds.left {
                     append_tsv_separator(&mut output, '\t')?
                 }
                 append_tsv_cell(&mut output, row.cells[column].as_str())?
