@@ -143,3 +143,15 @@ route. Non-gamepad keyboard/button events are discarded; stick Y is positive
 up, and triggers are normalized 0..1. Focus handoff retires the previous route;
 closing the native loop closes every device descriptor. Portable tests inject
 records and do not open physical input devices.
+
+X11 optionally uses XInput2 2.2 direct touch and 2.1 smooth-scroll metadata from
+system libXi. Contact IDs are stable through one gesture and never reused on a
+loop; source/detail IDs are scoped so different devices/windows cannot steal a
+contact. Blur, hide, modal coverage, device changes and teardown cancel owned
+contacts. Native generic-event cookies are copied then released before the next
+pump. Touch-generated pointer events and scroll emulation are deduplicated.
+No global/passive input grabs or raw device streams are used for touch. If the
+extension/provider/window selection is unavailable, existing core pointer masks
+remain active; no fake touch is generated. Pressure remains unspecified. The
+pure tests cover cookie ownership, high-bit raw IDs, multitouch, cancellation,
+smooth-scroll records and fallback masks, not physical hardware behavior.

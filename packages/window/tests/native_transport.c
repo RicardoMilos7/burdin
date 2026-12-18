@@ -395,6 +395,57 @@ static void gamepad_tests(void) {
     assert(loop->gamepads.event_count == 2 && loop->gamepads.queue[1].scan == 0 && loop->gamepads.queue[1].b == 1);
     cw_pad_close(&loop->gamepads); free(loop);
 }
+static int xi_selected, xi_selection_failed, xi_cookie_freed;
+static int xi_select(CwxDisplay *display, CwxWindow window, CwxXiMask *masks, int count) {
+    (void)display; assert(window == 42 && count == 1 && masks[0].device == 1 && masks[0].length == 3);
+    assert(masks[0].mask[4 / 8] & (1u << (4 % 8)));
+    assert(masks[0].mask[18 / 8] & (1u << (18 % 8)));
+    assert(masks[0].mask[20 / 8] & (1u << (20 % 8))); ++xi_selected; return xi_selection_failed;
+}
+static int xi_data(CwxDisplay *display, CwxCookie *cookie) { (void)display; (void)cookie; return 1; }
+static void xi_free(CwxDisplay *display, CwxCookie *cookie) { (void)display; (void)cookie; ++xi_cookie_freed; }
+static void xi_touch_tests(void) {
+    _Static_assert(sizeof(CwxXiDeviceEvent) == 200 && offsetof(CwxXiDeviceEvent, mods) == 168, "XInput2 LP64 device event ABI");
+    _Static_assert(sizeof(CwxXiScroll) == 32 && sizeof(CwxXiValuator) == 56 && sizeof(CwxXiDevice) == 40, "XInput2 LP64 class/query ABI");
+    _Static_assert(sizeof(CwxCookie) == 56 && offsetof(CwxCookie, data) == 48, "Xlib generic event cookie ABI");
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost first = {0}, second = {0}; first.window = 42; first.token = 7; first.visible = 1;
+    first.event_mask = 1 | 2 | 4 | 8 | 16 | 32 | 64; second.window = 43; second.token = 8; second.visible = 1; second.xi_pointer = 1;
+    first.next = &second; loop->hosts = &first;
+    CwxXi *xi = calloc(1, sizeof(*xi)); assert(xi); loop->xi = xi; xi->enabled = xi->touch = 1; xi->opcode = 131; xi->select = xi_select;
+    loop->api.SetErrorHandler = error_handler; loop->api.Sync = synced; loop->api.SelectInput = select_input;
+    loop->api.GetEventData = xi_data; loop->api.FreeEventData = xi_free;
+    cwx_touch_setup(loop, &first); assert(xi_selected == 1 && first.xi_pointer && !(first.event_mask & (4 | 8 | 64)));
+    first.event_mask = 1 | 2 | 4 | 8 | 64; first.xi_pointer = 0; xi_selection_failed = 1;
+    cwx_touch_setup(loop, &first); assert(!first.xi_pointer && first.event_mask == (1 | 2 | 4 | 8 | 64));
+    xi_selection_failed = 0; first.xi_pointer = 1;
+    CwxXiDeviceEvent native = {.extension = 131, .evtype = 18, .source = 31, .detail = (int)UINT32_C(0xF0000000), .event = 42, .x = 10.5, .y = 20.25, .flags = 1 << 17};
+    CwxEvent cookie = {0}; cookie.cookie.type = 35; cookie.cookie.extension = 131; cookie.cookie.evtype = 18; cookie.cookie.data = &native;
+    assert(cwx_touch_event(loop, &cookie) && xi_cookie_freed == 1 && loop->count == 1);
+    assert(loop->queue[0].kind == CW_TOUCH && loop->queue[0].a == 0 && loop->queue[0].code == 1 && loop->queue[0].window == 7);
+    assert(loop->queue[0].x == 10.5 && loop->queue[0].y == 20.25); loop->count = 0;
+    native.detail = 2; cwx_xi_decode(loop, &native); assert(loop->queue[0].code == 2); loop->count = 0;
+    native.detail = (int)UINT32_C(0xF0000000); native.evtype = 19; native.x = 11.5; cwx_xi_decode(loop, &native);
+    assert(loop->queue[0].a == 1 && loop->queue[0].code == 1 && loop->queue[0].x == 11.5); loop->count = 0;
+    native.event = 43; cwx_xi_decode(loop, &native); assert(!loop->count); native.event = 42;
+    native.evtype = 4; native.detail = 1; native.flags = 1 << 16; cwx_xi_decode(loop, &native); assert(!loop->count);
+    native.evtype = 20; native.detail = (int)UINT32_C(0xF0000000); native.flags = 0; cwx_xi_decode(loop, &native);
+    assert(loop->queue[0].a == 2 && loop->queue[0].code == 1); loop->count = 0;
+    native.evtype = 5; native.detail = 1; native.flags = 1 << 16; cwx_xi_decode(loop, &native); assert(!loop->count);
+    native.source = 32; native.evtype = 4; native.flags = 0; cwx_xi_decode(loop, &native); assert(loop->queue[0].kind == CW_BUTTON); loop->count = 0;
+    cwx_touch_cancel(loop, &first); assert(loop->count == 1 && loop->queue[0].kind == CW_TOUCH && loop->queue[0].a == 3 && loop->queue[0].code == 2); loop->count = 0;
+    CwxXiScrollState *scroll = cwx_xi_source(loop, 32); scroll->valid[1] = scroll->seeded[1] = 1; scroll->number[1] = 2; scroll->increment[1] = 15.0;
+    unsigned char mask = 1u << 2; double value = 15.0;
+    native.evtype = 6; native.valuators = (CwxXiValuators){1, &mask, &value}; native.mods.effective = 1;
+    cwx_xi_decode(loop, &native); assert(loop->count == 2 && loop->queue[0].kind == CW_MOTION && loop->queue[1].kind == CW_WHEEL);
+    assert(loop->queue[1].y == -1.0 && loop->queue[1].modifiers == 1); loop->count = 0;
+    native.evtype = 4; native.detail = 5; native.flags = 1 << 16; cwx_xi_decode(loop, &native); assert(!loop->count);
+    native.flags = 0; native.detail = 4; cwx_xi_decode(loop, &native); assert(loop->queue[0].kind == CW_WHEEL && loop->queue[0].y == 1.0); loop->count = 0;
+    cookie.cookie.evtype = 11; cookie.cookie.data = NULL; assert(cwx_touch_event(loop, &cookie) && xi_cookie_freed == 2);
+    for (size_t i = 0; i < CWX_CONTACTS; ++i) assert(!xi->contacts[i].active);
+    cookie.cookie.extension = 999; assert(!cwx_touch_event(loop, &cookie) && xi_cookie_freed == 2);
+    cwx_touch_close(loop); assert(!loop->xi); free(loop);
+}
 static void native_x11(void) {
     uint64_t loop = carrot_window_open(4);
     if (!loop) { fprintf(stderr, "%s\n", carrot_window_error()); exit(1); }
@@ -424,7 +475,7 @@ int main(int argc, char **argv) {
     }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests();
 #else
     (void)argc; (void)argv;
 #endif

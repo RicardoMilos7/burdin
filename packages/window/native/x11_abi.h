@@ -49,6 +49,7 @@ typedef struct { CWX_EVENT_HEADER; CwxWindow window; CwxAtom atom; unsigned long
 typedef struct { CWX_EVENT_HEADER; CwxWindow window; CwxAtom selection; unsigned long time; } CwxSelectionClear;
 typedef struct { CWX_EVENT_HEADER; CwxWindow owner, requestor; CwxAtom selection, target, property; unsigned long time; } CwxSelectionRequest;
 typedef struct { CWX_EVENT_HEADER; CwxWindow requestor; CwxAtom selection, target, property; unsigned long time; } CwxSelectionEvent;
+typedef struct { int type; unsigned long serial; int send_event; CwxDisplay *display; int extension, evtype; unsigned int cookie; void *data; } CwxCookie;
 typedef union {
     int type;
     CwxAnyEvent any;
@@ -62,6 +63,7 @@ typedef union {
     CwxSelectionClear selection_clear;
     CwxSelectionRequest selection_request;
     CwxSelectionEvent selection;
+    CwxCookie cookie;
     long pad[24];
 } CwxEvent;
 #undef CWX_POINTER_HEADER
@@ -107,6 +109,9 @@ typedef int (*CwxErrorHandler)(CwxDisplay *, CwxErrorEvent *);
     X(CwxWindow, CreateSimpleWindow, (CwxDisplay *, CwxWindow, int, int, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long)) \
     X(int, DestroyWindow, (CwxDisplay *, CwxWindow)) \
     X(int, SelectInput, (CwxDisplay *, CwxWindow, long)) \
+    X(int, QueryExtension, (CwxDisplay *, const char *, int *, int *, int *)) \
+    X(int, GetEventData, (CwxDisplay *, CwxCookie *)) \
+    X(void, FreeEventData, (CwxDisplay *, CwxCookie *)) \
     X(unsigned long, CreateFontCursor, (CwxDisplay *, unsigned int)) \
     X(unsigned long, CreateBitmapFromData, (CwxDisplay *, CwxWindow, const char *, unsigned int, unsigned int)) \
     X(unsigned long, CreatePixmapCursor, (CwxDisplay *, unsigned long, unsigned long, CwxColor *, CwxColor *, unsigned int, unsigned int)) \

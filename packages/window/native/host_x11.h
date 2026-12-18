@@ -5,6 +5,7 @@
 #include "x11_abi.h"
 #include "host_portal.h"
 #include "host_linux_gamepad.h"
+#include "xinput2_abi.h"
 #include <dlfcn.h>
 #include <limits.h>
 
@@ -18,6 +19,7 @@ typedef struct CwxHost {
     CwxIC ic;
     struct CwxIme *ime;
     long event_mask;
+    int xi_pointer;
     CwxImage *image;
     struct CwxDrop *drop;
     int width, height, x, y, visible;
@@ -44,6 +46,7 @@ typedef struct CwxLoop {
     CwPortal portal;
     CwGamepads gamepads;
     uint64_t focused;
+    struct CwxXi *xi;
     struct CwxClipboard *clipboard;
     struct CwxDropAtoms *drop_atoms;
     size_t drop_bytes;
@@ -82,6 +85,11 @@ static void cwx_ime_retire(CwxLoop *loop, CwxHost *host);
 static void cwx_ime_focus(CwxLoop *loop, CwxHost *host, int focused);
 static void cwx_text_retire(CwxLoop *loop, uint64_t window);
 static int cwx_text_next(CwxLoop *loop, CwEvent *out);
+static void cwx_touch_open(CwxLoop *loop);
+static void cwx_touch_close(CwxLoop *loop);
+static void cwx_touch_setup(CwxLoop *loop, CwxHost *host);
+static void cwx_touch_cancel(CwxLoop *loop, CwxHost *host);
+static int cwx_touch_event(CwxLoop *loop, CwxEvent *event);
 static int cwx_error(CwxDisplay *display, CwxErrorEvent *event) {
     CwxLoop *loop = cwx_trap;
     if (loop && loop->display == display) { loop->trapped_error = event->error_code; return 0; }
@@ -152,6 +160,7 @@ static void *cwx_open(void) {
         if (loop->im) loop->api.CloseIM(loop->im);
         loop->api.CloseDisplay(loop->display); dlclose(loop->library); free(loop); return NULL;
     }
+    cwx_touch_open(loop);
     loop->next_connection = cwx_connections; cwx_connections = loop;
     return loop;
 }
@@ -166,6 +175,7 @@ static void cwx_destroy(void *state, void *window) {
     while (*link && *link != host) link = &(*link)->next;
     if (*link) *link = host->next;
     cw_portal_retire(&loop->portal, host->token);
+    cwx_touch_cancel(loop, host);
     cwx_drop_retire(loop, host);
     cwx_clipboard_retire(loop, host);
     cwx_release_image(loop, host);
@@ -193,6 +203,7 @@ static void cwx_close(void *state) {
         cwx_begin(loop); loop->api.FreeCursor(loop->display, loop->hidden_cursor); (void)cwx_end(loop);
     }
     loop->api.CloseDisplay(loop->display);
+    cwx_touch_close(loop);
     if (loop->cursor_library) dlclose(loop->cursor_library);
     dlclose(loop->library);
     free(loop);
@@ -256,6 +267,7 @@ static void *cwx_create(void *state, const CwConfig *config) {
         cwx_destroy(loop, host); cw_fail("Cannot create a native X11 window"); return NULL;
     }
     host->next = loop->hosts; loop->hosts = host;
+    cwx_touch_setup(loop, host);
     if (!cwx_drop_setup(loop, host)) { cwx_destroy(loop, host); return NULL; }
     if (!cwx_title(loop, host, config->title)) { cwx_destroy(loop, host); return NULL; }
     return host;
@@ -303,10 +315,14 @@ static int cwx_visible(void *state, void *window, int visible) {
     CwxHost *host = window;
     if (!host->window) return cw_fail("X11 window was destroyed");
     cwx_begin(loop);
-    if (visible) loop->api.MapWindow(loop->display, host->window);
-    else {
+    if (visible) {
+        loop->api.MapWindow(loop->display, host->window);
+        if (host->modal_parent) for (CwxHost *parent = loop->hosts; parent; parent = parent->next)
+            if (parent->token == host->modal_parent) { cwx_ime_focus(loop, parent, 0); cwx_touch_cancel(loop, parent); cwx_cursor_release(loop, parent); }
+    } else {
         loop->api.UnmapWindow(loop->display, host->window);
         cwx_ime_focus(loop, host, 0);
+        cwx_touch_cancel(loop, host);
         cwx_cursor_release(loop, host);
     }
     if (!cwx_end(loop)) return 0;
@@ -393,8 +409,10 @@ static int cwx_queue(CwxLoop *loop, CwEvent event) {
 }
 #include "host_x11_text.h"
 #include "host_x11_ime.h"
+#include "host_x11_touch.h"
 
 static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
+    if (cwx_touch_event(loop, native)) return;
     if (cwx_clipboard_event(loop, native) || cwx_drop_event(loop, native)) return;
     CwxWindow window = native->any.window;
     if (native->type == 22) window = native->configure.window;
@@ -441,7 +459,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
         event.kind = CW_FOCUS; event.a = native->type == 9;
         if (event.a) loop->focused = host->token;
         else if (loop->focused == host->token) loop->focused = 0;
-        if (!event.a) cwx_cursor_release(loop, host);
+        if (!event.a) { cwx_cursor_release(loop, host); cwx_touch_cancel(loop, host); }
         cwx_ime_focus(loop, host, event.a);
         break;
     case 12:
@@ -454,6 +472,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
         if (loop->focused == host->token) loop->focused = 0;
         cw_portal_retire(&loop->portal, host->token);
         cwx_drop_cancel(loop, host);
+        cwx_touch_cancel(loop, host);
         cwx_ime_retire(loop, host);
         cwx_clipboard_retire(loop, host);
         cwx_cursor_release(loop, host);
@@ -531,7 +550,7 @@ static int cwx_poll(void *state, CwEvent *out) {
 }
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD | CW_CAP_TOUCH,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
         cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage

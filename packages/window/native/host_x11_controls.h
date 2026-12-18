@@ -148,7 +148,9 @@ static int cwx_manage(void *state, void *owner, int action, int a, int b) {
                 if (ok) {
                     host->modal_parent = parent;
                     if (parent) for (CwxHost *native = loop->hosts; native; native = native->next)
-                        if (native->token == parent) cwx_ime_focus(loop, native, 0);
+                        if (native->token == parent && host->visible) {
+                            cwx_ime_focus(loop, native, 0); cwx_touch_cancel(loop, native); cwx_cursor_release(loop, native);
+                        }
                 }
             }
         } else cw_fail("Cyclic, closed or foreign X11 modal parent");

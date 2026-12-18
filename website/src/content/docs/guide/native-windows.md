@@ -148,3 +148,11 @@ only to a live, visible, unblocked keyboard-focused window. Stick Y uses the sam
 positive-up convention as Windows/AppKit; triggers use 0..1. Deterministic tests
 inject gamepad records and discard ordinary keyboard events; no physical
 controller was tested in the cloud. The transport does not grab input devices.
+
+X11 direct touch is implemented through optional system XInput2. Native contacts
+retain per-gesture IDs and cancel on blur, hide, modal coverage or device changes.
+Touch pointer emulation is not delivered as a second click. XInput2 smooth-scroll
+axes use their advertised increments and suppress duplicate wheel emulation.
+Older/missing providers keep the existing core pointer path without pretending
+to produce touch. No physical touchscreen, touchpad or multi-seat desktop was
+available for verification; the tests inject protocol records and cookie data.
