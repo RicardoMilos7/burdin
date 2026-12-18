@@ -561,6 +561,40 @@ embed fonts, certify PDF/A, or submit a native print job. Add one
 application-prepared raster for each desired page. The usual image
 format detection, `images.open`, and `images.save` still do not handle PDF.
 
+### Paginate an app-authored print view
+
+Use `RasterPrintPlan` when the app can measure its content as whole blocks,
+such as rows in a report or figures with captions. Give each block its height
+in points, including its spacing. A block can start a new page explicitly.
+The planner keeps the blocks in order and never cuts a block. It reserves
+the same header and footer bands on every page, but the app draws those bands.
+
+```carrot
+use images.{RasterPdfOptions, Rgb}
+use radish.{RasterPrintBlock, RasterPrintPlan}
+
+let paper = RasterPdfOptions.new(120, 100, Rgb.new(255, 255, 255), 4)
+let rows = [RasterPrintBlock.new(30); 4]
+let plan = RasterPrintPlan.new(paper, rows[0..4], 144, header_points: 16, footer_points: 16).unwrap()
+assert_eq(plan.pages().len(), 2)
+assert_eq(plan.pages()[1].first_block, 2)
+```
+
+Build a fresh page view for each range in `plan.pages()`. Lay out the content
+in points using `plan.band_points()`, then use `plan.page_pixels()` for exact
+physical dimensions and `plan.scale()` for painting. Use those dimensions
+with `Renderer.capture_scene` to avoid extra viewport rounding. Collect one
+ready RGBA8 raster per page and call `plan.encode_pdf(rasters.as_slice())`.
+The encoder keeps one paper size and scale across all pages.
+
+Supported resolutions are 72–300 DPI. Pixel dimensions round up, then the
+raster is fitted proportionally within the paper margins. The 8 Mi pixel
+budget applies to all pages together; use a lower DPI for a longer report.
+Encoding ready rasters can happen in an app-owned `Effect.perform` worker
+that returns a typed result message. Building and capturing the views is
+still the app's responsibility. The planner does not automatically print
+or paginate a live widget tree.
+
 ## Draw a textured mesh outside Radish
 
 Carrot's GPU package can also drive a native window directly. The cube

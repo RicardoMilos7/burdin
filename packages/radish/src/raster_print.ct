@@ -1,0 +1,189 @@
+//! Deterministic page breaks for app-authored print views. No window, file or printer.
+priv use images.{Image, ImageError, RasterPdfOptions, encode_raster_pdf}
+
+priv const PRINT_MAX_PAGES: usize = 32
+priv const PRINT_MAX_BLOCKS: usize = 4096
+priv const PRINT_MAX_AXIS: u64 = 16384
+priv const PRINT_MAX_PIXELS: u64 = 8 * 1024 * 1024
+
+/// The measured height of one unsplittable app block, such as a table row,
+/// paragraph or figure. A point is 1/72 inch, independent of screen DPI.
+struct RasterPrintBlock : Copy, Clone, Eq, Debug {
+    height_points: u32,
+    break_before: bool,
+}
+
+RasterPrintBlock {
+    /// Set a positive height and optionally request a break before this block.
+    /// A break before the first block never produces an empty page.
+    fn new(height_points: u32, break_before: bool = false): RasterPrintBlock {
+        RasterPrintBlock { height_points, break_before }
+    }
+}
+
+/// A nonempty half-open range of the original blocks and its used body height.
+struct RasterPrintPage : Copy, Clone, Eq, Debug {
+    first_block: usize,
+    end_block: usize,
+    used_points: u32,
+}
+
+/// A print plan could not be produced within the requested paper and limits.
+error enum RasterPrintError : Copy, Clone, Eq, Debug {
+    /// The dimensions, margin, header or footer leave no printable body.
+    Paper "invalid print paper, margin or reserved bands",
+    /// The requested resolution is outside 72–300 DPI.
+    Dpi "print resolution must be 72 to 300 DPI",
+    /// Supply at least one block and no more than 4096.
+    BlockCount "print plan requires 1 to 4096 blocks",
+    /// A block is zero-height or cannot fit on an otherwise empty page.
+    BlockHeight "print block cannot fit in a page body",
+    /// The axis, 32-page or aggregate 8 Mi pixel limit would be exceeded.
+    RasterBudget "print plan exceeds its page raster budget",
+}
+
+/// Explicit print layout for a bounded set of app-measured blocks. The
+/// header and footer reserve the same space on every page; the app supplies
+/// their contents. This does not inspect a live tree or split a block.
+///
+/// ```
+/// use images.{RasterPdfOptions, Rgb}
+/// use radish.{RasterPrintBlock, RasterPrintPlan}
+/// let paper = RasterPdfOptions.new(120, 120, Rgb.new(255, 255, 255), 6)
+/// let rows = [RasterPrintBlock.new(80), RasterPrintBlock.new(80)]
+/// let plan = RasterPrintPlan.new(paper, rows[0..2], 144, header_points: 20).unwrap()
+/// assert_eq(plan.pages().len(), 2)
+/// assert_eq(plan.page_pixels(), (216, 216))
+/// ```
+struct RasterPrintPlan {
+    priv paper: RasterPdfOptions,
+    priv dpi: u32,
+    priv width_pixels: u32,
+    priv height_pixels: u32,
+    priv header_height: u32,
+    priv body_height: u32,
+    priv footer_height: u32,
+    priv pages: [RasterPrintPage; PRINT_MAX_PAGES],
+    priv count: usize,
+}
+
+RasterPrintPlan {
+    /// Greedily group whole blocks in order, honoring explicit breaks. All
+    /// heights are in print points and must include any desired gaps. Limits
+    /// are 1–4096 blocks, 32 pages, 16,384 pixels per axis and 8 Mi pixels
+    /// across all pages. The plan uses fixed storage and allocates no rasters.
+    fn new(
+        paper: RasterPdfOptions,
+        blocks: [RasterPrintBlock],
+        dpi: u32 = 144,
+        header_points: u32 = 0,
+        footer_points: u32 = 0,
+    ): Result<RasterPrintPlan, RasterPrintError> {
+        if dpi < 72 || dpi > 300 {
+            return Result.Err(RasterPrintError.Dpi)
+        }
+        if blocks.is_empty() || blocks.len() > PRINT_MAX_BLOCKS {
+            return Result.Err(RasterPrintError.BlockCount)
+        }
+        let margins = 2 * paper.margin_points as u64
+        if paper.width_points > 14400
+            || paper.height_points > 14400
+            || margins >= paper.width_points as u64
+            || margins >= paper.height_points as u64 {
+            return Result.Err(RasterPrintError.Paper)
+        }
+        let inner_width = paper.width_points - margins as u32
+        let inner_height = paper.height_points - margins as u32
+        if header_points >= inner_height || footer_points >= inner_height - header_points {
+            return Result.Err(RasterPrintError.Paper)
+        }
+        let body = inner_height - header_points - footer_points
+        // Round up each physical axis so a layout in points cannot end up one
+        // device pixel short. The PDF uses the same proportional fit on all pages.
+        let width = ((inner_width as u64) * (dpi as u64) + 71) / 72
+        let height = ((inner_height as u64) * (dpi as u64) + 71) / 72
+        if width > PRINT_MAX_AXIS || height > PRINT_MAX_AXIS {
+            return Result.Err(RasterPrintError.RasterBudget)
+        }
+        let max_pages = (PRINT_MAX_PIXELS / (width * height)).min(PRINT_MAX_PAGES as u64) as usize
+        if max_pages == 0 {
+            return Result.Err(RasterPrintError.RasterBudget)
+        }
+
+        let mut pages = [RasterPrintPage { first_block: 0, end_block: 0, used_points: 0 }; PRINT_MAX_PAGES]
+        let mut count: usize = 0
+        let mut first: usize = 0
+        let mut used: u32 = 0
+        for i in 0..blocks.len() {
+            let item = blocks[i]
+            if item.height_points == 0 || item.height_points > body {
+                return Result.Err(RasterPrintError.BlockHeight)
+            }
+            if used > 0 && (item.break_before || item.height_points > body - used) {
+                // Starting another page must leave room for that page too.
+                if count + 1 >= max_pages {
+                    return Result.Err(RasterPrintError.RasterBudget)
+                }
+                pages[count] = RasterPrintPage { first_block: first, end_block: i, used_points: used }
+                count += 1
+                first = i
+                used = 0
+            }
+            used += item.height_points
+        }
+        pages[count] = RasterPrintPage { first_block: first, end_block: blocks.len(), used_points: used }
+        Result.Ok(RasterPrintPlan {
+            paper,
+            dpi,
+            width_pixels: width as u32,
+            height_pixels: height as u32,
+            header_height: header_points,
+            body_height: body,
+            footer_height: footer_points,
+            pages,
+            count: count + 1,
+        })
+    }
+
+    /// The ranges in page order, borrowing the plan's fixed storage.
+    fn pages(&self): [RasterPrintPage] {
+        self.pages[0..self.count]
+    }
+
+    /// Exact inner raster dimensions, including the reserved header and footer.
+    /// The encoder places this raster inside the paper's outer margin.
+    fn page_pixels(&self): (u32, u32) {
+        (self.width_pixels, self.height_pixels)
+    }
+
+    /// Multiply logical print points by this scale when rendering a page.
+    fn scale(&self): f64 {
+        (self.dpi as f64) / 72.0
+    }
+
+    /// Header, body and footer heights, in logical print points.
+    fn band_points(&self): (u32, u32, u32) {
+        (self.header_height, self.body_height, self.footer_height)
+    }
+
+    /// Borrow one matching app-rendered RGBA8 raster per page and return PDF
+    /// bytes. Identical raster dimensions preserve paper scaling between pages.
+    /// This does no layout, capture, saving, or platform printing.
+    fn encode_pdf(&self, rasters: [Image]): Result<List<u8>, ImageError> {
+        if rasters.len() != self.count {
+            return Result.Err(ImageError.InvalidParameter("raster count does not match the print plan".to_string()))
+        }
+        let mut remaining = (4 * PRINT_MAX_PIXELS) as usize
+        for image in rasters {
+            if image.width() != self.width_pixels || image.height() != self.height_pixels {
+                return Result.Err(ImageError.InvalidParameter("raster size does not match the print plan".to_string()))
+            }
+            let bytes = image.data.capacity()
+            if bytes > remaining {
+                return Result.Err(ImageError.LimitExceeded("print rasters exceed 32 MiB retained storage".to_string()))
+            }
+            remaining -= bytes
+        }
+        encode_raster_pdf(rasters, self.paper)
+    }
+}
