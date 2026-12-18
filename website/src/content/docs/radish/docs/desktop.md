@@ -784,6 +784,18 @@ carrot run packages/radish/examples/dev_diagnostic_overlay.ct
 carrot run --release packages/radish/examples/dev_diagnostic_overlay.ct
 ```
 
+A second headless fixture tests the combination. It writes a synthetic
+count to a new temporary checkpoint and asks the app to restore it.
+When the app declines the stored schema, Dismiss leaves the bytes
+untouched. After the fixture explicitly enables its known migration,
+Retry restores only the count and keeps the unrelated local note.
+There is no watcher, automatic retry or process restart in this test.
+The new scratch directory is removed when the test exits.
+
+```shell
+carrot test --offline packages/radish "checkpoint diagnostic recovery"
+```
+
 ## Build and stage from the package manifest
 
 TOML staging needs Python 3.11 or newer. The starter already declares
