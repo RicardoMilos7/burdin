@@ -7,7 +7,15 @@ enum LayoutDirection : Copy, Clone, Eq, Debug {
     Rtl,
 }
 
-/// Built-in labels localized by the notice stack and command palette.
+/// Built-in text for notices, command palettes and spin boxes. Spin-box
+/// labels are templates that the widget fills with the caller's name or
+/// range; plain labels are used as provided.
+///
+/// ```
+/// use radish.{UiLocale, UiText}
+/// let locale = UiLocale.english()
+/// assert_eq(locale.text(UiText.SpinIncrease), r"Increase {title}")
+/// ```
 enum UiText : Copy, Clone, Eq, Debug {
     DismissNotice,
     NoticeSuccess,
@@ -17,9 +25,36 @@ enum UiText : Copy, Clone, Eq, Debug {
     SearchCommands,
     NoCommands,
     RecentCommands,
+    /// Step-down action name. Include `{title}` once.
+    SpinDecrease,
+    /// Step-up action name. Include `{title}` once.
+    SpinIncrease,
+    /// Invalid live-status name. Include `{title}` once.
+    SpinInvalid,
+    /// Invalid-draft hint. Include `{min}` and `{max}` once each.
+    SpinRangeHint,
 }
 
 UiText {
+    priv fn valid_template(&self, label: str): bool {
+        let slots: usize = match *self {
+            UiText.SpinDecrease | UiText.SpinIncrease | UiText.SpinInvalid => {
+                if label.find_all(r"{title}").count() != 1 {
+                    return false
+                }
+                1
+            }
+            UiText.SpinRangeHint => {
+                if label.find_all(r"{min}").count() != 1 || label.find_all(r"{max}").count() != 1 {
+                    return false
+                }
+                2
+            }
+            _ => return true,
+        }
+        label.find_all(r"{").count() == slots && label.find_all(r"}").count() == slots
+    }
+
     priv fn slot(&self): usize {
         match *self {
             UiText.DismissNotice => 0,
@@ -30,6 +65,10 @@ UiText {
             UiText.SearchCommands => 5,
             UiText.NoCommands => 6,
             UiText.RecentCommands => 7,
+            UiText.SpinDecrease => 8,
+            UiText.SpinIncrease => 9,
+            UiText.SpinInvalid => 10,
+            UiText.SpinRangeHint => 11,
         }
     }
 
@@ -43,6 +82,10 @@ UiText {
             UiText.SearchCommands => "Search commands",
             UiText.NoCommands => "No matching commands",
             UiText.RecentCommands => "Recent",
+            UiText.SpinDecrease => r"Decrease {title}",
+            UiText.SpinIncrease => r"Increase {title}",
+            UiText.SpinInvalid => r"Invalid {title}",
+            UiText.SpinRangeHint => r"Enter a whole number from {min} to {max}, or Escape to cancel",
         }
     }
 }
@@ -64,13 +107,24 @@ UiLocale {
     }
 
     /// Reject blank, multiline, NUL-containing or oversized labels without
-    /// changing the previous entry. Use clear to return to the default.
+    /// changing the previous entry. Spin-box templates must include the
+    /// documented placeholders exactly once, in any order, with no other
+    /// braces. Use `clear` to return to the default.
+    ///
+    /// ```
+    /// use radish.{UiLocale, UiText}
+    /// let mut locale = UiLocale.english()
+    /// assert(locale.set(UiText.SpinDecrease, r"Reducir {title}"))
+    /// assert(!locale.set(UiText.SpinDecrease, "Reducir"))
+    /// assert_eq(locale.text(UiText.SpinDecrease), r"Reducir {title}")
+    /// ```
     fn set(&mut self, key: UiText, label: str): bool {
         if label.len() > 256
             || label.trim().is_empty()
             || label.contains("\0")
             || label.contains("\n")
-            || label.contains("\r") {
+            || label.contains("\r")
+            || !key.valid_template(label) {
             return false
         }
         let _ = self.overrides.insert(key.slot(), label.to_string())

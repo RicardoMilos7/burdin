@@ -436,17 +436,17 @@ pane's localized label without moving keyboard focus.
 
 Store a `UiLocale` in the model (or put it in a `ViewContext`). Supply
 translated `UiText` entries with `locale.set`, then use
-`NoticeQueue.view_localized` and `CommandPalette.view_localized`. Missing
-entries fall back individually to English; `clear` removes one override.
-A change to the locale does not replace the underlying notice, command
-palette, or keyed text field. App-owned content, command names, and action
-labels are still provided by the app.
+`NoticeQueue.view_localized`, `CommandPalette.view_localized`, or
+`SpinBox.view_localized`. Missing entries fall back individually to English;
+`clear` removes one override. A locale change does not replace the
+underlying notice, command palette, or keyed text field. App-owned field
+names, content, and action labels remain the app's responsibility.
 
-Set `locale.direction` when you want these containers mirrored and call
-`.mirrored(locale.rtl())` on your own layouts where appropriate. This
-changes layout order independently of Unicode bidi text rendering.
-This first catalog does not handle dates, numbers, plural rules, or strings
-in other Radish widgets.
+Notices and command palettes honor `locale.direction`. Call
+`.mirrored(locale.rtl())` on your own layouts where appropriate. Layout order
+is independent of Unicode bidi text rendering; translating spin-box strings
+does not itself reorder its buttons. The catalog does not format dates,
+numbers, or plurals.
 
 ```shell
 carrot run packages/radish/examples/localized_ui.ct

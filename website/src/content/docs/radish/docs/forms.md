@@ -84,6 +84,18 @@ remove the marks. Marks are visual only; they do not change stops, layout
 or accessibility values. Existing `slider(label, fraction)` and split
 behavior are unchanged.
 
+## Translate a whole-number control
+
+Pass `UiLocale` to `SpinBox.view_localized` to translate the assistive names
+of the minus and plus buttons, the invalid live status, and the invalid
+range tooltip and its accessible description. Use `SpinDecrease`,
+`SpinIncrease`, and `SpinInvalid` with one `{title}`; use `SpinRangeHint`
+with one `{min}` and one `{max}`, in either order. For example,
+`locale.set(UiText.SpinIncrease, r"{title}, aumentar")` puts the field name
+first. An invalid override leaves the previous translation intact. The app
+supplies the field name. Locale switches preserve the same draft and
+focus; decimal integer entry, button order, and commit rules are unchanged.
+
 ## Explain a validation error on the field
 
 Use `.validate` to reject drafts the editor must never accept, or keep an
