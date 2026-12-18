@@ -531,3 +531,24 @@ it installed. Record missing system dependencies instead of assuming
 portable success. The cloud tests covered archive structure, hashes and
 read-only inspection on fixtures, not a Linux desktop install or launch.
 Windows and macOS have portable archives, not installers, in this checkpoint.
+
+## #1721: textured GPU draw through a live window
+
+With the configured GPU provider and a matching desktop, run one:
+
+```sh
+carrot run packages/gpu/examples/windowed_cube.ct -- x11
+carrot run packages/gpu/examples/windowed_cube.ct -- wayland
+carrot run packages/gpu/examples/windowed_cube.ct -- win32
+carrot run packages/gpu/examples/windowed_cube.ct -- cocoa
+```
+
+- [ ] The rotating cube shows all visible faces in the correct depth order
+  and keeps its proportions after a wide or tall resize.
+- [ ] Hide or minimize, then restore and move to another output. The cube
+  should resume without stretching a prior frame.
+- [ ] Press Escape and verify the host and surface close. Note the backend
+  and any reported loss/error. This sample does not inject GPU device loss.
+
+The offscreen `--capture cube.png` mode uses the same draw path without a
+window or swapchain and is not evidence that the desktop checks passed.

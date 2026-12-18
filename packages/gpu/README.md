@@ -380,3 +380,23 @@ The source is still a premultiplied render target. An unpremultiplied
 surface receives converted straight-alpha pixels before any sRGB
 transfer. The compositor and window host still determine whether the
 window can be translucent.
+
+## Draw a textured mesh in a native window
+
+`examples/windowed_cube.ct` keeps camera transforms in a uniform buffer,
+samples a 2×2 texture, and draws a depth-tested cube into an ordinary
+color target. `Surface.try_present` shows that target in a live window.
+Color/depth attachments resize in physical pixels; a hidden or zero-sized
+window suspends presentation. The app closes on Escape or after 30 seconds.
+
+```sh
+carrot run packages/gpu/examples/windowed_cube.ct -- --capture cube.png
+carrot run packages/gpu/examples/windowed_cube.ct -- x11
+```
+
+The first command requires an OpenGL adapter, including software OpenGL,
+but does not open a window. The second requires a real desktop and an
+appropriate GPU provider. Use `wayland`, `win32` or `cocoa` instead
+on the matching system. This example reports provider failures rather
+than hiding them; device loss requires rebuilding the device's resources.
+An offscreen capture does not validate swapchain presentation or recovery.

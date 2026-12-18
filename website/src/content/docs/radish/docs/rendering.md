@@ -456,3 +456,20 @@ carrot run packages/radish/examples/scene_capture.ct -- --desktop crop.png
 
 This operation is synchronous. Recording, GPU framebuffer capture, and
 PDF/print export are not provided by this API.
+
+## Draw a textured mesh outside Radish
+
+Carrot's GPU package can also drive a native window directly. The cube
+example uses a camera matrix, a sampled texture, offscreen color and depth
+attachments, and a native surface. It does not go through the Radish
+widget compositor.
+
+<img src="../../gpu-cube.png" width="900" height="532" loading="lazy" alt="A rose, cream, and purple textured cube drawn by the Carrot GPU package over a dark background" />
+
+```sh
+carrot run packages/gpu/examples/windowed_cube.ct -- --capture cube.png
+```
+
+This PNG was rendered offscreen with software OpenGL. For a live desktop
+run, replace the capture arguments with `x11`, `wayland`, `win32`, or
+`cocoa` and configure the corresponding GPU provider.
