@@ -11,7 +11,7 @@ static int cw_fail(const char *message) {
 }
 
 int main(void) {
-    CwwLoop loop = {0};
+    CwwLoop loop = {.drop_fd = -1};
     assert(cww_load(&loop.api));
     cww_protocol(&loop);
     cww_ime_protocol(&loop);
@@ -85,6 +85,22 @@ int main(void) {
     assert(loop.input[1].kind == CW_PREEDIT && loop.input[1].length == 0);
     assert(loop.input[2].kind == CW_IME_COMMIT && loop.input[2].length == 2);
     loop.windows = NULL;
+
+    int drop_pipe[2];
+    assert(cww_pipe(drop_pipe));
+    const char uris[] = "file:///tmp/first%20file\r\nfile:///tmp/%C3%A9";
+    assert(write(drop_pipe[1], uris, sizeof(uris) - 1) == (ssize_t)(sizeof(uris) - 1));
+    close(drop_pipe[1]);
+    loop.drop_fd = drop_pipe[0];
+    loop.drop_token = 41;
+    loop.drop_bytes = malloc(CW_URI_MAX_BYTES + 1u);
+    assert(loop.drop_bytes);
+    CwEvent drop;
+    assert(cww_emit_drop(&loop, &drop) && drop.kind == CW_DROP_BEGIN && drop.window == 41);
+    assert(cww_emit_drop(&loop, &drop) && drop.kind == CW_DROP_FILE && !strcmp(drop.text, "/tmp/first file"));
+    assert(cww_emit_drop(&loop, &drop) && drop.kind == CW_DROP_FILE && !strcmp(drop.text, "/tmp/é"));
+    assert(cww_emit_drop(&loop, &drop) && drop.kind == CW_DROP_END && drop.window == 41);
+    assert(!cww_emit_drop(&loop, &drop) && !loop.drop_bytes);
 
     assert(!backend->open());
     assert(strstr(last_error, "could not connect"));

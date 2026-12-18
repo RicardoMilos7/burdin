@@ -325,6 +325,7 @@ static const struct {
 } cww_seat_listener = {cww_seat_capabilities, cww_seat_name};
 
 static void cww_clear_seat(CwwLoop *loop) {
+    cww_clear_data_device(loop);
     cww_clear_ime(loop);
     cww_drop_input_device(loop, &loop->pointer, 1, &loop->pointer_token);
     cww_drop_input_device(loop, &loop->keyboard, 0, &loop->keyboard_token);

@@ -4,6 +4,7 @@
 #define CARROT_WINDOW_HOST_WAYLAND_H
 
 #include "window_host.h"
+#include "native_file_uri.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -47,7 +48,7 @@ typedef struct CwwApi {
     struct CwwProxy *(*marshal)(struct CwwProxy *, uint32_t,
                                 const CwwInterface *, uint32_t, uint32_t, ...);
     const CwwInterface *registry, *compositor, *surface, *shm, *pool, *buffer;
-    const CwwInterface *seat, *pointer, *keyboard, *output;
+    const CwwInterface *seat, *pointer, *keyboard, *output, *data_manager, *data_device;
 } CwwApi;
 
 typedef struct CwwXkb {
@@ -73,6 +74,7 @@ typedef struct CwwXkb {
 } CwwXkb;
 #define CWW_INPUT_CAP 128u
 #define CWW_OUTPUT_CAP 32u
+#define CWW_OFFER_CAP 32u
 
 typedef struct CwwLoop CwwLoop;
 typedef struct CwwWindow CwwWindow;
@@ -82,6 +84,11 @@ typedef struct CwwOutput {
     uint32_t name;
     unsigned scale, next_scale;
 } CwwOutput;
+typedef struct CwwOffer {
+    struct CwwProxy *proxy;
+    unsigned actions, action;
+    int file, utf8, utf8_string, plain;
+} CwwOffer;
 typedef struct CwwBuffer {
     struct CwwProxy *proxy;
     void *pixels;
@@ -119,6 +126,13 @@ struct CwwLoop {
     CwEvent ime_preedit;
     char ime_commit[65536];
     size_t ime_commit_length;
+    struct CwwProxy *data_manager, *data_device;
+    CwwOffer offers[CWW_OFFER_CAP], *drag_offer, *transfer_offer, *selection_offer;
+    uint64_t drag_token, drop_token;
+    int drop_fd, drop_started;
+    char *drop_bytes;
+    size_t drop_size, drop_path, drop_offset;
+    CwUriBatch drop_batch;
 };
 
 struct CwwWindow {
@@ -178,6 +192,8 @@ static int cww_load(CwwApi *api) {
     CWW_IF(pointer, "wl_pointer_interface");
     CWW_IF(keyboard, "wl_keyboard_interface");
     CWW_IF(output, "wl_output_interface");
+    CWW_IF(data_manager, "wl_data_device_manager_interface");
+    CWW_IF(data_device, "wl_data_device_interface");
 #undef CWW_IF
     return 1;
 }
@@ -223,9 +239,11 @@ static void cww_dispose(CwwLoop *loop, struct CwwProxy *proxy, uint32_t opcode) 
 
 static void cww_ime_sync(CwwWindow *, int);
 static void cww_clear_ime(CwwLoop *);
+static void cww_clear_data_device(CwwLoop *);
 #include "host_wayland_scale.h"
 #include "host_wayland_input.h"
 #include "host_wayland_ime.h"
+#include "host_wayland_drop.h"
 
 static void cww_ping(void *data, struct CwwProxy *shell, uint32_t serial) {
     CwwLoop *loop = data;
@@ -268,6 +286,10 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
         type = &loop->ime_manager_type;
         slot = &loop->ime_manager;
     }
+    if (!slot && strcmp(interface, "wl_data_device_manager") == 0) {
+        type = loop->api.data_manager;
+        slot = &loop->data_manager;
+    }
     if (!slot && strcmp(interface, "wl_seat") == 0 && !loop->seat && version >= 1) {
         uint32_t bind_version = version > 5 ? 5 : version;
         const CwwInterface *seat = loop->api.seat;
@@ -277,16 +299,18 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
             loop->seat_name = name;
             if (loop->api.listen(loop->seat, (void (**)(void))&cww_seat_listener, loop) < 0)
                 cww_clear_seat(loop);
-            else cww_bind_ime(loop);
+            else { cww_bind_ime(loop); cww_bind_data_device(loop); }
         }
         return;
     }
     if (!slot || *slot || version < 1) return;
-    uint32_t bound_version = slot == &loop->compositor ? (version > 4 ? 4 : version) : 1;
+    uint32_t bound_version = slot == &loop->compositor ? (version > 4 ? 4 : version) :
+                             slot == &loop->data_manager ? (version > 3 ? 3 : version) : 1;
     *slot = loop->api.marshal(registry, 0, type, bound_version, 0,
                               name, type->name, bound_version, NULL);
     if (!*slot) return;
     if (slot == &loop->ime_manager) cww_bind_ime(loop);
+    if (slot == &loop->data_manager) cww_bind_data_device(loop);
     if (slot == &loop->shell &&
         loop->api.listen(*slot, (void (**)(void))&cww_shell_listener, loop) < 0) {
         cww_dispose(loop, *slot, 0);
@@ -315,6 +339,8 @@ static void cww_clear_buffer(CwwLoop *loop, CwwBuffer *buffer) {
     memset(buffer, 0, sizeof(*buffer));
 }
 static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
+    if (loop->drop_token == w->token) cww_reset_drop(loop);
+    if (loop->drag_token == w->token) cww_drag_leave(loop, NULL);
     if (loop->ime_token == w->token) {
         w->edit_active = 0;
         cww_ime_sync(w, 0);
@@ -337,6 +363,7 @@ static void cww_close(void *ctx) {
     }
     if (loop->display) {
         cww_clear_seat(loop);
+        if (loop->data_manager) loop->api.destroy(loop->data_manager);
         cww_dispose(loop, loop->ime_manager, 0);
         for (size_t i = 0; i < CWW_OUTPUT_CAP; i++) cww_remove_output(loop, i);
         cww_dispose(loop, loop->fraction_manager, 0);
@@ -354,6 +381,7 @@ static void cww_close(void *ctx) {
 static void *cww_open(void) {
     CwwLoop *loop = calloc(1, sizeof(*loop));
     if (!loop) { cw_fail("could not allocate Wayland loop"); return NULL; }
+    loop->drop_fd = -1;
     if (!cww_load(&loop->api)) {
         cw_fail("system Wayland client library is missing required symbols");
         cww_close(loop);
@@ -669,6 +697,7 @@ static int cww_poll(void *ctx, CwEvent *out) {
         cw_fail("Wayland compositor disconnected or event dispatch failed");
         return -1;
     }
+    if (cww_emit_drop(loop, out)) return 1;
     for (CwwWindow *w = loop->windows; w; w = w->next) {
         CwEvent event = {.window = w->token};
         if (w->close_requested) {
@@ -719,7 +748,7 @@ static int cww_poll(void *ctx, CwEvent *out) {
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT,
+                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
@@ -732,4 +761,5 @@ static const CwBackend *cw_wayland_backend(void) {
 #undef CWW_REQUEST0
 #undef CWW_INPUT_CAP
 #undef CWW_OUTPUT_CAP
+#undef CWW_OFFER_CAP
 #endif
