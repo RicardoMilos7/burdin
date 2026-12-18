@@ -58,7 +58,7 @@ Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads syste
 `capabilities()` reports implemented transport services, not desktop test evidence.
 The X11 slice provides real Xlib handles, lifetime/event routing, ordinary keys,
 XIM committed text when available (Latin-1 fallback otherwise), pointer events,
-and software submission. X11 full preedit/caret and live monitor scaling remain pending.
+and software submission. X11 live monitor scaling remains pending. XIM callback preedit/caret and committed text are implemented when a compatible input method is present.
 The X11 clipboard implements explicit UTF-8 CLIPBOARD ownership and bounded
 ICCCM normal/INCR transfers; it does not spawn a clipboard manager. XDND v3-v5
 accepts local file URI batches as Copy only, never deletes or opens a source
@@ -112,3 +112,20 @@ loads optional system GIO/GLib/GThread dynamically, requires a session portal,
 and never launches GTK, a shell helper or an installer. A missing provider or
 service is an error. Portable tests validate codecs and use a separate private
 fake D-Bus service for protocol checks; no real desktop chooser is implied.
+
+The X11 XIM path negotiates preedit callbacks, keeps replacement ranges in
+Unicode character indexes and exposes UTF-8 byte caret offsets. Locale-multibyte
+and wide-character strings are handled separately; malformed ranges/scalars
+cancel the composition rather than reading or indexing outside buffers. IM loss
+invalidates old contexts; an explicit subsequent editor activation can reopen
+one. Blur, hide, modal coverage and destruction clear uncommitted composition.
+Caret position is a native hint: a provider rejecting it returns an error while
+reporting that text input remains active. Normal window open preserves LC_CTYPE.
+
+Native text/preedit/IME commit packets are at most 1 MiB per string and 4 MiB
+outstanding per X11 loop; UTF-8 fragments use code=1 continuation / code=0 final.
+Large packets hold one ordered queue slot, so a later key does not overtake an
+unfinished commit. Teardown frees pending ownership, and shared Carrot assembly
+produces complete typed strings. The source checks exercise callbacks without
+an X server; actual IM server behavior, candidate UI and locale configuration
+still require native desktop verification.

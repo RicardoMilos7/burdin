@@ -15,6 +15,8 @@ typedef struct CwxHost {
     uint64_t token;
     CwxGC gc;
     CwxIC ic;
+    struct CwxIme *ime;
+    long event_mask;
     CwxImage *image;
     struct CwxDrop *drop;
     int width, height, x, y, visible;
@@ -35,6 +37,9 @@ typedef struct CwxLoop {
     CwxVisual *visual;
     CwxAtom protocols, delete_window, utf8, title;
     CwxIM im;
+    CwxImCallback im_destroy;
+    size_t text_bytes, ime_bytes;
+    int text_failed;
     CwPortal portal;
     struct CwxClipboard *clipboard;
     struct CwxDropAtoms *drop_atoms;
@@ -68,6 +73,12 @@ static int cwx_drop_next(CwxLoop *loop, CwEvent *out);
 static void cwx_cursor_release(CwxLoop *loop, CwxHost *host);
 static int cwx_accepts_input(CwxLoop *loop, CwxHost *host);
 static void cwx_control_metrics(CwxLoop *loop, CwxHost *host, CwMetrics *out);
+static CwxIM cwx_ime_open(CwxLoop *loop);
+static void cwx_ime_create(CwxLoop *loop, CwxHost *host);
+static void cwx_ime_retire(CwxLoop *loop, CwxHost *host);
+static void cwx_ime_focus(CwxLoop *loop, CwxHost *host, int focused);
+static void cwx_text_retire(CwxLoop *loop, uint64_t window);
+static int cwx_text_next(CwxLoop *loop, CwEvent *out);
 static int cwx_error(CwxDisplay *display, CwxErrorEvent *event) {
     CwxLoop *loop = cwx_trap;
     if (loop && loop->display == display) { loop->trapped_error = event->error_code; return 0; }
@@ -100,6 +111,9 @@ static int cwx_load(CwxLoop *loop) {
     CWX_OPTIONAL(OpenIM); CWX_OPTIONAL(CloseIM); CWX_OPTIONAL(CreateIC);
     CWX_OPTIONAL(DestroyIC); CWX_OPTIONAL(SetICFocus); CWX_OPTIONAL(UnsetICFocus);
     CWX_OPTIONAL(FilterEvent); CWX_OPTIONAL(utf8LookupString);
+    CWX_OPTIONAL(SetIMValues); CWX_OPTIONAL(GetIMValues); CWX_OPTIONAL(SetICValues);
+    CWX_OPTIONAL(GetICValues); CWX_OPTIONAL(VaCreateNestedList); CWX_OPTIONAL(utf8ResetIC);
+    CWX_OPTIONAL(SetLocaleModifiers);
 #undef CWX_OPTIONAL
     return 1;
 }
@@ -130,7 +144,7 @@ static void *cwx_open(void) {
     loop->delete_window = loop->api.InternAtom(loop->display, "WM_DELETE_WINDOW", 0);
     loop->utf8 = loop->api.InternAtom(loop->display, "UTF8_STRING", 0);
     loop->title = loop->api.InternAtom(loop->display, "_NET_WM_NAME", 0);
-    if (cwx_has_im(loop)) loop->im = loop->api.OpenIM(loop->display, NULL, NULL, NULL);
+    if (cwx_has_im(loop)) loop->im = cwx_ime_open(loop);
     if (!cwx_end(loop)) {
         if (loop->im) loop->api.CloseIM(loop->im);
         loop->api.CloseDisplay(loop->display); dlclose(loop->library); free(loop); return NULL;
@@ -155,7 +169,7 @@ static void cwx_destroy(void *state, void *window) {
     cwx_begin(loop);
     cwx_cursor_release(loop, host);
     if (host->cursor) loop->api.FreeCursor(loop->display, host->cursor);
-    if (host->ic) loop->api.DestroyIC(host->ic);
+    cwx_ime_retire(loop, host);
     if (host->gc) loop->api.FreeGC(loop->display, host->gc);
     if (host->window) loop->api.DestroyWindow(loop->display, host->window);
     (void)cwx_end(loop);
@@ -208,7 +222,8 @@ static void *cwx_create(void *state, const CwConfig *config) {
                                                (unsigned)host->width, (unsigned)host->height, 0, 0, 0);
     if (host->window) {
         // Key/button/motion/enter/leave/expose/structure/focus events only.
-        loop->api.SelectInput(loop->display, host->window, 1L | 2L | 4L | 8L | 16L | 32L | 64L | 32768L | 131072L | 2097152L);
+        host->event_mask = 1L | 2L | 4L | 8L | 16L | 32L | 64L | 32768L | 131072L | 2097152L;
+        loop->api.SelectInput(loop->display, host->window, host->event_mask);
         loop->api.SetWMProtocols(loop->display, host->window, &loop->delete_window, 1);
         host->gc = loop->api.CreateGC(loop->display, host->window, 0, NULL);
         CwxSizeHints hints = {0};
@@ -229,9 +244,7 @@ static void *cwx_create(void *state, const CwConfig *config) {
             loop->api.ChangeProperty(loop->display, host->window, motif, motif, 32, 0,
                                      (const unsigned char *)decorations, 5);
         }
-        if (loop->im) host->ic = loop->api.CreateIC(loop->im, "inputStyle", 8UL | 1024UL,
-                                                   "clientWindow", host->window,
-                                                   "focusWindow", host->window, NULL);
+        if (loop->im) cwx_ime_create(loop, host);
         if (host->visible) loop->api.MapWindow(loop->display, host->window);
     }
     int ok = cwx_end(loop);
@@ -287,10 +300,13 @@ static int cwx_visible(void *state, void *window, int visible) {
     if (!host->window) return cw_fail("X11 window was destroyed");
     cwx_begin(loop);
     if (visible) loop->api.MapWindow(loop->display, host->window);
-    else loop->api.UnmapWindow(loop->display, host->window);
+    else {
+        loop->api.UnmapWindow(loop->display, host->window);
+        cwx_ime_focus(loop, host, 0);
+        cwx_cursor_release(loop, host);
+    }
     if (!cwx_end(loop)) return 0;
     host->visible = visible;
-    if (!visible) cwx_cursor_release(loop, host);
     return 1;
 }
 static unsigned long cwx_channel(unsigned char value, unsigned long mask) {
@@ -370,26 +386,9 @@ static int cwx_queue(CwxLoop *loop, CwEvent event) {
     ++loop->count;
     return 1;
 }
-static void cwx_text(CwxLoop *loop, CwxHost *host, CwxKeyEvent *key) {
-    CwEvent text = {0}; text.window = host->token; text.kind = CW_TEXT;
-    CwxKeySym symbol = 0;
-    if (host->ic) {
-        int status = 0;
-        int n = loop->api.utf8LookupString(host->ic, key, text.text, (int)sizeof(text.text) - 1, &symbol, &status);
-        if ((status == 2 || status == 4) && n > 0 && n < (int)sizeof(text.text)) text.length = (size_t)n;
-    } else {
-        // XLookupString is ISO-8859-1, not UTF-8. Convert each byte explicitly.
-        char bytes[256];
-        int n = loop->api.LookupString(key, bytes, (int)sizeof(bytes), &symbol, NULL);
-        if (n > 0 && n < (int)sizeof(bytes)) for (int i = 0; i < n; ++i) {
-            unsigned c = (unsigned char)bytes[i];
-            if (c < 32 || c == 127) continue;
-            if (c >= 128) text.text[text.length++] = (char)(0xC0 | (c >> 6));
-            text.text[text.length++] = (char)(c >= 128 ? 0x80 | (c & 63) : c);
-        }
-    }
-    if (text.length) (void)cwx_queue(loop, text);
-}
+#include "host_x11_text.h"
+#include "host_x11_ime.h"
+
 static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     if (cwx_clipboard_event(loop, native) || cwx_drop_event(loop, native)) return;
     CwxWindow window = native->any.window;
@@ -436,10 +435,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     case 9: case 10:
         event.kind = CW_FOCUS; event.a = native->type == 9;
         if (!event.a) cwx_cursor_release(loop, host);
-        if (host->ic) {
-            if (event.a) loop->api.SetICFocus(host->ic);
-            else loop->api.UnsetICFocus(host->ic);
-        }
+        cwx_ime_focus(loop, host, event.a);
         break;
     case 12:
         event.kind = CW_REDRAW;
@@ -450,6 +446,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
         event.kind = CW_DESTROYED;
         cw_portal_retire(&loop->portal, host->token);
         cwx_drop_cancel(loop, host);
+        cwx_ime_retire(loop, host);
         cwx_clipboard_retire(loop, host);
         cwx_cursor_release(loop, host);
         host->window = 0; host->visible = 0;
@@ -502,7 +499,6 @@ static int cwx_dialog(void *state, void *owner, uint32_t request, int kind,
 static int cwx_poll(void *state, CwEvent *out) {
     CwxLoop *loop = state;
     cwx_expire_sends(loop);
-    if (cwx_drop_next(loop, out)) return 1;
     if (!loop->count) {
         cwx_begin(loop);
         unsigned budget = 0;
@@ -513,19 +509,18 @@ static int cwx_poll(void *state, CwEvent *out) {
         if (!cwx_end(loop)) return -1;
     }
     if (!loop->count) {
+        if (loop->text_failed) { loop->text_failed = 0; return -1; }
         if (cwx_drop_next(loop, out)) return 1;
         return cw_portal_poll(&loop->portal, out);
     }
-    *out = loop->queue[loop->read];
-    loop->read = (loop->read + 1) % CWX_QUEUE; --loop->count;
-    return 1;
+    return cwx_text_next(loop, out);
 }
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
-        cwx_clipboard_get, cwx_clipboard_set, NULL, cwx_dialog, NULL, cwx_cursor, cwx_manage
+        cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage
     };
     return &api;
 }

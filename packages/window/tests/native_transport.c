@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../native/carrot_window.c"
 #include <assert.h>
+#include <locale.h>
 
 static unsigned destroyed;
 static CwConfig captured;
@@ -295,6 +296,79 @@ static void control_tests(void) {
     supports_protocols = 0; assert(!cwx_manage(loop, &parent, 2, 1, 0)); supports_protocols = 1;
     assert(!test_error_handler); free(loop);
 }
+static void ime_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost host = {0}; host.window = 42; host.token = 7; host.visible = 1; loop->hosts = &host;
+    CwxIme *ime = calloc(1, sizeof(*ime)); assert(ime); ime->loop = loop; ime->host = &host;
+    ime->active = ime->focused = 1; host.ime = ime;
+    assert(cwx_ime_start(NULL, (char *)ime, NULL) == (int)CWX_IME_CHARS);
+    CwEvent event; assert(cwx_text_next(loop, &event) && event.kind == CW_PREEDIT && !event.length);
+    wchar_t text[3] = {L'A', (wchar_t)0x1F955, L'B'};
+    CwxImText inserted = {.length = 3, .wide = 1, .text.characters = text};
+    CwxImDraw draw = {.caret = 2, .first = 0, .removed = 0, .text = &inserted};
+    cwx_ime_draw(NULL, (char *)ime, &draw);
+    assert(ime->length == 3 && ime->caret == 2 && loop->ime_bytes == 128);
+    assert(cwx_text_next(loop, &event) && event.a == 5 && event.b == 5 && event.length == 6);
+    assert(!memcmp(event.text, "A\xf0\x9f\xa5\x95" "B", 6));
+    wchar_t replacement = (wchar_t)0xE9; inserted.length = 1; inserted.text.characters = &replacement;
+    draw = (CwxImDraw){.caret = 2, .first = 1, .removed = 1, .text = &inserted};
+    cwx_ime_draw(NULL, (char *)ime, &draw);
+    assert(cwx_text_next(loop, &event) && event.length == 4 && event.a == 3 && !memcmp(event.text, "A\xc3\xa9" "B", 4));
+    draw = (CwxImDraw){.caret = 1, .first = 0, .removed = 1, .text = NULL};
+    cwx_ime_draw(NULL, (char *)ime, &draw);
+    assert(cwx_text_next(loop, &event) && event.length == 3 && event.a == 2);
+    CwxImText feedback = {.length = 2, .wide = 1, .text.characters = NULL};
+    draw = (CwxImDraw){.caret = 1, .first = 0, .removed = 1, .text = &feedback};
+    cwx_ime_draw(NULL, (char *)ime, &draw); assert(ime->length == 2);
+    assert(cwx_text_next(loop, &event) && event.length == 3);
+    CwxImCaret caret = {.position = 0, .direction = 1, .style = 1};
+    cwx_ime_caret(NULL, (char *)ime, &caret); assert(!caret.position);
+    assert(cwx_text_next(loop, &event) && event.a == 0);
+    caret = (CwxImCaret){.position = 2, .direction = 10, .style = 1};
+    cwx_ime_caret(NULL, (char *)ime, &caret); assert(caret.position == 2);
+    assert(cwx_text_next(loop, &event) && event.a == 3);
+    draw.first = 999; cwx_ime_draw(NULL, (char *)ime, &draw);
+    assert(!ime->length && !loop->ime_bytes && loop->text_failed);
+    assert(cwx_text_next(loop, &event) && !event.length); loop->text_failed = 0;
+    ime->focused = 0; draw.first = 0; draw.removed = 0;
+    cwx_ime_draw(NULL, (char *)ime, &draw); assert(!loop->count);
+    uint32_t *decoded = NULL; size_t length = 0;
+    CwxImText ascii = {.length = 3, .text.bytes = "abc"};
+    assert(cwx_ime_decode(&ascii, &decoded, &length) && length == 3 && decoded[2] == 'c'); free(decoded);
+    wchar_t bad = (wchar_t)0xD800; inserted.text.characters = &bad;
+    assert(!cwx_ime_decode(&inserted, &decoded, &length));
+    const char *current = setlocale(LC_CTYPE, NULL); char *saved = malloc(strlen(current) + 1); assert(saved); strcpy(saved, current);
+    if (setlocale(LC_CTYPE, "C.UTF-8")) {
+        CwxImText unicode = {.length = 2, .text.bytes = "\xc3\xb1\xf0\x9f\xa5\x95"};
+        assert(cwx_ime_decode(&unicode, &decoded, &length) && length == 2 && decoded[0] == 0xF1 && decoded[1] == 0x1F955); free(decoded);
+    }
+    assert(setlocale(LC_CTYPE, saved)); free(saved);
+    cwx_im_destroyed(NULL, (char *)loop, NULL); assert(!loop->im && !host.ic && !ime->active);
+    assert(cwx_text_next(loop, &event) && !event.length);
+    cwx_ime_retire(loop, &host); assert(!host.ime && !loop->ime_bytes); free(loop);
+}
+static void long_text_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost host = {0}; host.window = 42; host.token = 7;
+    char text[4096]; memset(text, 'a', 1022); memcpy(text + 1022, "\xf0\x9f\xa5\x95", 4); memset(text + 1026, 'b', sizeof(text) - 1026);
+    assert(cwx_text_packet(loop, &host, CW_IME_COMMIT, text, sizeof(text), 0, 0));
+    CwEvent key = {.window = 7, .kind = CW_KEY, .code = 0xFF0D}; assert(cwx_queue(loop, key));
+    CwEvent event; size_t count = 0;
+    while (count < sizeof(text)) {
+        assert(cwx_text_next(loop, &event) && event.kind == CW_IME_COMMIT && event.length <= 1023);
+        assert(cw_file_utf8(event.text, event.length));
+        if (!count) assert(event.length == 1022 && event.code == 1);
+        assert(!memcmp(event.text, text + count, event.length)); count += event.length;
+        assert(event.code == (count < sizeof(text)));
+    }
+    assert(!loop->text_bytes && cwx_text_next(loop, &event) && event.kind == CW_KEY);
+    assert(!cwx_text_next(loop, &event));
+    assert(cwx_text_packet(loop, &host, CW_PREEDIT, text, sizeof(text), 2048, 2048));
+    assert(cwx_text_next(loop, &event) && event.a == 2048 && event.b == 2048 && event.code == 1);
+    cwx_text_retire(loop, host.token); assert(!loop->text_bytes && !loop->count);
+    assert(!cwx_text_packet(loop, &host, CW_TEXT, text, CWX_TEXT_MAX + 1, 0, 0) && loop->text_failed);
+    free(loop);
+}
 static void native_x11(void) {
     uint64_t loop = carrot_window_open(4);
     if (!loop) { fprintf(stderr, "%s\n", carrot_window_error()); exit(1); }
@@ -321,7 +395,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--native-x11")) { native_x11(); return 0; }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests();
 #else
     (void)argc; (void)argv;
 #endif

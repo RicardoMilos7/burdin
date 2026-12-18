@@ -145,7 +145,11 @@ static int cwx_manage(void *state, void *owner, int action, int a, int b) {
                     CwxHost *native = loop->hosts; while (native && native->token != parent) native = native->next;
                     ok = native && loop->api.SetTransientForHint(loop->display, host->window, native->window);
                 } else loop->api.DeleteProperty(loop->display, host->window, loop->api.InternAtom(loop->display, "WM_TRANSIENT_FOR", 0));
-                if (ok) host->modal_parent = parent;
+                if (ok) {
+                    host->modal_parent = parent;
+                    if (parent) for (CwxHost *native = loop->hosts; native; native = native->next)
+                        if (native->token == parent) cwx_ime_focus(loop, native, 0);
+                }
             }
         } else cw_fail("Cyclic, closed or foreign X11 modal parent");
     }

@@ -18,6 +18,7 @@
 #ifndef CARROT_WINDOW_X11_ABI_H
 #define CARROT_WINDOW_X11_ABI_H
 #include <stddef.h>
+#include <wchar.h>
 typedef struct _XDisplay CwxDisplay;
 typedef unsigned long CwxWindow;
 typedef unsigned long CwxAtom;
@@ -88,6 +89,12 @@ typedef struct {
     struct { int x, y; } min_aspect, max_aspect;
     int base_width, base_height, win_gravity;
 } CwxSizeHints;
+typedef struct { char *client_data; void (*callback)(void *, char *, void *); } CwxImCallback;
+typedef struct { unsigned short count; unsigned long *styles; } CwxImStyles;
+typedef struct { unsigned short length; unsigned long *feedback; int wide; union { char *bytes; wchar_t *characters; } text; } CwxImText;
+typedef struct { int caret, first, removed; CwxImText *text; } CwxImDraw;
+typedef struct { int position, direction, style; } CwxImCaret;
+typedef struct { short x, y; } CwxPoint;
 typedef int (*CwxErrorHandler)(CwxDisplay *, CwxErrorEvent *);
 
 #define CWX_FUNCTIONS(X) \
@@ -148,6 +155,13 @@ typedef struct CwxApi {
     CWX_FUNCTIONS(CWX_FIELD)
 #undef CWX_FIELD
     // XIM is optional: core keyboard and Latin-1 text remain available without it.
+    char *(*SetIMValues)(CwxIM, ...);
+    char *(*GetIMValues)(CwxIM, ...);
+    char *(*SetICValues)(CwxIC, ...);
+    char *(*GetICValues)(CwxIC, ...);
+    void *(*VaCreateNestedList)(int, ...);
+    char *(*utf8ResetIC)(CwxIC);
+    char *(*SetLocaleModifiers)(const char *);
     CwxIM (*OpenIM)(CwxDisplay *, void *, char *, char *);
     int (*CloseIM)(CwxIM);
     CwxIC (*CreateIC)(CwxIM, ...);

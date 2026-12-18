@@ -49,7 +49,7 @@ optional XIM committed text, pointer events and opaque software presentation.
 X11 scale is currently 1.0; it does not pretend to implement live monitor DPI.
 Native UTF-8 CLIPBOARD snapshots/ownership and bounded ICCCM incremental
 transfers are implemented, together with XDND v3-v5 local-file drop reception.
-Full preedit/caret, live monitor scaling, touch and gamepads are still
+Live monitor scaling, touch and gamepads are still
 pending for that slice. Other OS transports are being added in separate increments.
 Use `capabilities()` to distinguish implemented services from missing ones.
 
@@ -115,3 +115,12 @@ client with a real X11 parent identifier. The optional system GIO libraries and
 a session portal must be available; neither GTK nor a shell chooser is launched.
 Pending results are retired on window destruction. Private fake-bus tests cover
 request/result ownership and filters without opening any real chooser.
+
+X11 XIM now supports preedit replacement/caret callbacks, locale-aware narrow or
+wide strings, UTF-8 committed text, focus cancellation and input-method restart
+invalidation. Composition buffers and long committed strings are bounded;
+fragments do not overtake the next keyboard event. A real compatible XIM service
+and correctly initialized application locale are required. Opening a native
+window does not silently mutate global LC_CTYPE. Candidate positioning is an
+input-method hint, not a desktop-verified promise. Pure callback tests are not
+Japanese/Chinese/Korean IM server interoperability tests.
