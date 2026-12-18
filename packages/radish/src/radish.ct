@@ -185,6 +185,7 @@ use tree.{
     wrap_of,
 }
 use tree_find.{TreeFind, TreeFindEvent}
+use ui_locale.{LayoutDirection, UiLocale, UiText}
 use view_context.{ContextError, ViewContext}
 use widgets.{
     Choice,

@@ -15,6 +15,7 @@ priv use platform.Desktop
 priv use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal, valid_label}
 priv use render_style.Style
 priv use tree.{Align, Element, Kind, Semantic, column, text}
+priv use ui_locale.{UiLocale, UiText}
 priv use widgets.dialog
 
 /// A typed application message with the same stable ID and accelerator as
@@ -601,14 +602,14 @@ CommandPalette<M> where M: Clone {
 }
 
 CommandPalette<M> where M: Clone {
-    priv fn row<T>(&self, i: usize, route: &Shared<Fn(CommandEvent): T>): Element<T> {
+    priv fn row<T>(&self, i: usize, route: &Shared<Fn(CommandEvent): T>, prefix: str): Element<T> {
         let c = &self.commands[self.matches[i]]
         let send = route.get()
         let id = c.item.id
         let caption = c.item.caption()
         let recent = i < self.recent_count
-        let name = if recent { "Recent: {c.group_name}: {caption}" } else { "{c.group_name}: {caption}" }
-        let label = if recent { "Recent · {caption}" } else { caption }
+        let name = if recent { "{prefix}: {c.group_name}: {caption}" } else { "{c.group_name}: {caption}" }
+        let label = if recent { "{prefix} · {caption}" } else { caption }
         let selected = self.cursor == Option.Some(i)
         let choose = send(CommandEvent.Choose(id))
         let mut row = text<T>(label.as_str())
@@ -627,7 +628,7 @@ CommandPalette<M> where M: Clone {
         row
     }
 
-    priv fn panel<T>(&self, width: f64, route: &Shared<Fn(CommandEvent): T>): Element<T> {
+    priv fn panel<T>(&self, width: f64, route: &Shared<Fn(CommandEvent): T>, locale: &UiLocale): Element<T> {
         let w = width.min(520.0).max(1.0)
         let fit =
             self.fit
@@ -640,8 +641,11 @@ CommandPalette<M> where M: Clone {
             }
         let inner = (w - 2.0 * fit.inset).max(1.0)
         let input_route = (*route).clone()
-        let editor = text_input<T>(self.query.as_str(), "Search commands")
-            .named("Search commands")
+        let search = locale.text(UiText.SearchCommands)
+        let title = locale.text(UiText.CommandsTitle)
+        let prefix = locale.text(UiText.RecentCommands)
+        let editor = text_input<T>(self.query.as_str(), search)
+            .named(search)
             .autofocus()
             .key("search")
             .height(fit.field)
@@ -652,14 +656,14 @@ CommandPalette<M> where M: Clone {
             })
         let wheel = (*route).clone()
         let results = if self.matches.is_empty() {
-            text<T>("No matching commands").live_region().width(inner).height(fit.results.min(28.0))
+            text<T>(locale.text(UiText.NoCommands)).live_region().width(inner).height(fit.results.min(28.0))
         } else {
             self.viewport
-                .view(inner, |i: usize| self.row(i, route), |delta| {
+                .view(inner, |i: usize| self.row(i, route, prefix), |delta| {
                     let send = wheel.get()
                     send(CommandEvent.Scroll(delta))
                 })
-                .named("Commands")
+                .named(title)
         }
         let body = column([editor, results]).width(inner).spacing(fit.gap).align_children(Align.Stretch)
         let keyboard = (*route).clone()
@@ -671,18 +675,18 @@ CommandPalette<M> where M: Clone {
             // Keep the editor at the same tree path through compact/normal
             // transitions. Its focus, selection and IME session belong to it.
             let heading = if fit.heading {
-                text<T>("Commands").height(20.0)
+                text<T>(title).height(20.0)
             } else {
                 Element<T>.new(Kind.Spacer).height(0.0)
             }
             let content = column([heading, body])
                 .spacing(if fit.heading { 12.0 } else { 0.0 })
                 .align_children(Align.Stretch)
-            Element<T>.new(Kind.Dialog).named("Commands").child(content).padding(fit.inset).on_dismiss(dismiss)
+            Element<T>.new(Kind.Dialog).named(title).child(content).padding(fit.inset).on_dismiss(dismiss)
         } else {
-            dialog<T>("Commands", body, dismiss)
+            dialog<T>(title, body, dismiss)
         }
-        let surface = panel.width(w).key("command-palette").at(left, 8.0).scope()
+        let surface = panel.width(w).key("command-palette").at(left, 8.0).scope().mirrored(locale.rtl())
         surface.on_event(|input: Input|: Option<T> {
             if let Input.KeyDown(key, mods) = input {
                 if mods != Modifiers.none() {
@@ -709,11 +713,19 @@ CommandPalette<M> where M: Clone {
     /// so the invoking control keeps its identity. The overlay uses only the
     /// rows that intersect the configured result viewport.
     fn view<T>(&self, content: Element<T>, width: f64, wrap: Fn(CommandEvent): T): Element<T> {
+        self.view_localized(content, width, &UiLocale.english(), wrap)
+    }
+
+    /// Localize the palette's built-in chrome without resetting its editor,
+    /// recent items, selection, or the app's registered command labels.
+    fn view_localized<T>(&self, content: Element<T>, width: f64, locale: &UiLocale, wrap: Fn(CommandEvent): T): Element<
+        T,
+    > {
         let mut layers = List<Element<T>>.with_capacity(2)
         layers.push(content)
         let route = Shared.new(wrap)
         if self.opened {
-            layers.push(self.panel(width, &route))
+            layers.push(self.panel(width, &route, locale))
         }
         let root = Element<T>.group(Kind.Stack, layers).align_children(Align.Stretch)
         if self.opened {

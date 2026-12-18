@@ -431,3 +431,23 @@ carrot run packages/radish/examples/context_panes.ct
 The example shows independent command bundles and per-pane appearance,
 stable keyed panes after reorder, and a model revision that refreshes one
 pane's localized label without moving keyboard focus.
+
+## Localize notices and command palettes
+
+Store a `UiLocale` in the model (or put it in a `ViewContext`). Supply
+translated `UiText` entries with `locale.set`, then use
+`NoticeQueue.view_localized` and `CommandPalette.view_localized`. Missing
+entries fall back individually to English; `clear` removes one override.
+A change to the locale does not replace the underlying notice, command
+palette, or keyed text field. App-owned content, command names, and action
+labels are still provided by the app.
+
+Set `locale.direction` when you want these containers mirrored and call
+`.mirrored(locale.rtl())` on your own layouts where appropriate. This
+changes layout order independently of Unicode bidi text rendering.
+This first catalog does not handle dates, numbers, plural rules, or strings
+in other Radish widgets.
+
+```shell
+carrot run packages/radish/examples/localized_ui.ct
+```
