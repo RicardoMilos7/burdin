@@ -4,27 +4,40 @@
 #define CARROT_WINDOW_X11_DROP_H
 #include "native_file_uri.h"
 typedef struct CwxDropAtoms {
-    CwxAtom aware, enter, position, status, leave, drop, finished, selection, types, uri, copy;
+    CwxAtom aware, enter, position, status, leave, drop, finished, selection, types, uri, copy, property, incr;
 } CwxDropAtoms;
 typedef struct CwxDrop {
-    CwxWindow source;
+    CwxWindow source, requestor;
     uint64_t generation;
     unsigned version;
     int accepted, pending, stage;
     unsigned long time;
     char *bytes;
-    size_t allocation, path, offset;
+    size_t allocation, length, path, offset;
+    uint64_t deadline;
+    unsigned boundaries;
+    int incremental;
     CwUriBatch batch;
 } CwxDrop;
+static void cwx_drop_reply(CwxLoop *loop, CwxHost *host, int finished, int accepted);
+static void cwx_drop_transfer_close(CwxLoop *loop, CwxDrop *drop) {
+    CwxWindow requestor = drop->requestor; drop->requestor = 0;
+    if (requestor) loop->api.DestroyWindow(loop->display, requestor);
+    drop->pending = 0; drop->deadline = 0;
+}
 static void cwx_drop_reset(CwxLoop *loop, CwxHost *host) {
     CwxDrop *drop = host->drop;
     if (!drop) return;
     uint64_t generation = drop->generation;
+    cwx_drop_transfer_close(loop, drop);
     if (drop->bytes) { free(drop->bytes); loop->drop_bytes -= drop->allocation; }
     memset(drop, 0, sizeof(*drop));
     drop->generation = generation == UINT64_MAX ? UINT64_MAX : generation + 1;
 }
-static void cwx_drop_cancel(CwxLoop *loop, CwxHost *host) { cwx_drop_reset(loop, host); }
+static void cwx_drop_cancel(CwxLoop *loop, CwxHost *host) {
+    if (host->drop && host->drop->pending) cwx_drop_reply(loop, host, 1, 0);
+    cwx_drop_reset(loop, host);
+}
 static void cwx_drop_retire(CwxLoop *loop, CwxHost *host) {
     cwx_drop_reset(loop, host); free(host->drop); host->drop = NULL;
 }
@@ -38,6 +51,7 @@ static int cwx_drop_setup(CwxLoop *loop, CwxHost *host) {
         CWX_ATOM(status, "XdndStatus"); CWX_ATOM(leave, "XdndLeave"); CWX_ATOM(drop, "XdndDrop");
         CWX_ATOM(finished, "XdndFinished"); CWX_ATOM(selection, "XdndSelection"); CWX_ATOM(types, "XdndTypeList");
         CWX_ATOM(uri, "text/uri-list"); CWX_ATOM(copy, "XdndActionCopy");
+        CWX_ATOM(property, "_CARROT_XDND_BYTES"); CWX_ATOM(incr, "INCR");
 #undef CWX_ATOM
         if (!cwx_end(loop)) { free(atoms); return 0; }
         loop->drop_atoms = atoms;
@@ -79,8 +93,108 @@ static void cwx_drop_reply(CwxLoop *loop, CwxHost *host, int finished, int accep
     loop->api.SendEvent(loop->display, drop->source, 0, 0, &reply);
     loop->api.Flush(loop->display);
 }
+// A drop is received over ordinary event-pump turns. Unlike an explicit
+// clipboard snapshot, it must never wait/poll for a selection response while
+// the UI is trying to render. Each gesture owns a fresh hidden requestor.
+static int cwx_drop_append(CwxLoop *loop, CwxDrop *drop, const unsigned char *bytes, size_t length) {
+    if (length > CW_URI_MAX_BYTES - drop->length || (length && !bytes)) return 0;
+    size_t need = drop->length + length + 1;
+    if (need > drop->allocation) {
+        size_t capacity = drop->allocation ? drop->allocation : 4096;
+        while (capacity < need) {
+            if (capacity >= (CW_URI_MAX_BYTES + 1) / 2) { capacity = CW_URI_MAX_BYTES + 1; break; }
+            capacity *= 2;
+        }
+        if (loop->drop_bytes > 4 * (size_t)CW_URI_MAX_BYTES ||
+            capacity - drop->allocation > 4 * (size_t)CW_URI_MAX_BYTES - loop->drop_bytes) return 0;
+        char *owned = realloc(drop->bytes, capacity);
+        if (!owned) return 0;
+        loop->drop_bytes += capacity - drop->allocation;
+        drop->bytes = owned; drop->allocation = capacity;
+    }
+    if (length) memcpy(drop->bytes + drop->length, bytes, length);
+    drop->length += length; drop->bytes[drop->length] = 0;
+    return 1;
+}
+static void cwx_drop_finish(CwxLoop *loop, CwxHost *host, int valid) {
+    CwxDrop *drop = host->drop;
+    int accepted = valid && host->window && host->visible && cwx_accepts_input(loop, host) &&
+        loop->api.GetSelectionOwner(loop->display, loop->drop_atoms->selection) == drop->source &&
+        cw_decode_uri_list(drop->bytes, drop->length, &drop->batch);
+    cwx_drop_transfer_close(loop, drop);
+    cwx_drop_reply(loop, host, 1, accepted);
+    if (!accepted) cwx_drop_reset(loop, host);
+    else { drop->stage = 1; drop->path = drop->offset = 0; }
+}
+static void cwx_drop_begin(CwxLoop *loop, CwxHost *host) {
+    CwxDrop *drop = host->drop; CwxDropAtoms *atoms = loop->drop_atoms;
+    uint64_t now = cwx_milliseconds();
+    if (!now || loop->api.GetSelectionOwner(loop->display, atoms->selection) != drop->source) {
+        cwx_drop_reply(loop, host, 1, 0); cwx_drop_reset(loop, host); return;
+    }
+    drop->requestor = loop->api.CreateSimpleWindow(loop->display, loop->root, 0, 0, 1, 1, 0, 0, 0);
+    if (!drop->requestor) { cwx_drop_reply(loop, host, 1, 0); cwx_drop_reset(loop, host); return; }
+    drop->pending = 1; drop->deadline = now + 1500;
+    loop->api.SelectInput(loop->display, drop->requestor, 131072L | 4194304L);
+    loop->api.ConvertSelection(loop->display, atoms->selection, atoms->uri, atoms->property, drop->requestor, drop->time);
+    loop->api.Flush(loop->display);
+}
+static void cwx_drop_property(CwxLoop *loop, CwxHost *host, int initial) {
+    CwxDrop *drop = host->drop; CwxDropAtoms *atoms = loop->drop_atoms;
+    CwxAtom actual = 0; int format = 0; unsigned long count = 0, after = 0; unsigned char *bytes = NULL;
+    int ok = loop->api.GetWindowProperty(loop->display, drop->requestor, atoms->property, 0,
+        (long)(CW_URI_MAX_BYTES / 4 + 1), 1, 0, &actual, &format, &count, &after, &bytes) == 0;
+    if (ok && !after && initial && actual == atoms->incr) {
+        ok = format == 32 && count == 1 && bytes && ((unsigned long *)bytes)[0] <= CW_URI_MAX_BYTES;
+        if (bytes) loop->api.Free(bytes);
+        if (ok) { drop->incremental = 1; loop->api.Flush(loop->display); }
+        else cwx_drop_finish(loop, host, 0);
+        return;
+    }
+    ok = ok && !after && actual == atoms->uri && format == 8 && cwx_drop_append(loop, drop, bytes, (size_t)count);
+    if (bytes) loop->api.Free(bytes);
+    if (!ok) { cwx_drop_finish(loop, host, 0); return; }
+    if (!drop->incremental || !count) cwx_drop_finish(loop, host, 1);
+    else loop->api.Flush(loop->display);
+}
+static int cwx_drop_transfer_event(CwxLoop *loop, CwxEvent *native) {
+    if (native->type != 31 && native->type != 28 && native->type != 17) return 0;
+    CwxWindow requestor = native->type == 31 ? native->selection.requestor :
+        native->type == 28 ? native->property.window : native->destroy.window;
+    for (CwxHost *host = loop->hosts; host; host = host->next) {
+        CwxDrop *drop = host->drop;
+        if (!drop || !drop->pending || drop->requestor != requestor) continue;
+        if (native->type == 17) {
+            drop->requestor = 0; cwx_drop_finish(loop, host, 0); return 1;
+        }
+        uint64_t now = cwx_milliseconds();
+        if (!now || now >= drop->deadline || !host->window || !host->visible || !cwx_accepts_input(loop, host)) {
+            cwx_drop_finish(loop, host, 0); return 1;
+        }
+        if (++drop->boundaries > 8192) { cwx_drop_finish(loop, host, 0); return 1; }
+        if (native->type == 31) {
+            if (drop->incremental) return 1; // duplicate late initial boundary
+            if (native->selection.selection != loop->drop_atoms->selection ||
+                native->selection.target != loop->drop_atoms->uri ||
+                native->selection.property != loop->drop_atoms->property) cwx_drop_finish(loop, host, 0);
+            else cwx_drop_property(loop, host, 1);
+        } else if (drop->incremental && native->property.atom == loop->drop_atoms->property && native->property.state == 0)
+            cwx_drop_property(loop, host, 0);
+        return 1;
+    }
+    return 0;
+}
+static void cwx_drop_expire(CwxLoop *loop, uint64_t now) {
+    for (CwxHost *host = loop->hosts; host; host = host->next) {
+        CwxDrop *drop = host->drop;
+        if (drop && drop->pending && (!now || now >= drop->deadline || !host->window || !host->visible || !cwx_accepts_input(loop, host)))
+            cwx_drop_finish(loop, host, 0);
+    }
+}
 static int cwx_drop_event(CwxLoop *loop, CwxEvent *native) {
-    if (native->type != 33 || native->client.format != 32 || !loop->drop_atoms) return 0;
+    if (!loop->drop_atoms) return 0;
+    if (cwx_drop_transfer_event(loop, native)) return 1;
+    if (native->type != 33 || native->client.format != 32) return 0;
     CwxClientEvent *event = &native->client;
     CwxDropAtoms *atoms = loop->drop_atoms;
     if (event->message_type != atoms->enter && event->message_type != atoms->position &&
@@ -89,7 +203,7 @@ static int cwx_drop_event(CwxLoop *loop, CwxEvent *native) {
     if (!host || !host->drop) return 1;
     CwxDrop *drop = host->drop;
     if (event->message_type == atoms->enter) {
-        cwx_drop_reset(loop, host);
+        cwx_drop_cancel(loop, host);
         if (drop->generation == UINT64_MAX) return 1;
         drop->source = (CwxWindow)event->data.l[0];
         drop->version = ((unsigned long)event->data.l[1] >> 24) & 255u;
@@ -97,46 +211,20 @@ static int cwx_drop_event(CwxLoop *loop, CwxEvent *native) {
         return 1;
     }
     if ((CwxWindow)event->data.l[0] != drop->source || !drop->source) return 1;
-    if (event->message_type == atoms->position) { cwx_drop_reply(loop, host, 0, drop->accepted && host->visible); return 1; }
-    if (event->message_type == atoms->leave) { cwx_drop_reset(loop, host); return 1; }
-    if (!drop->accepted || !host->visible || drop->pending || drop->stage) {
+    if (event->message_type == atoms->position) {
+        cwx_drop_reply(loop, host, 0, drop->accepted && host->visible && cwx_accepts_input(loop, host)); return 1;
+    }
+    if (event->message_type == atoms->leave) { cwx_drop_cancel(loop, host); return 1; }
+    if (!drop->accepted || !host->visible || !cwx_accepts_input(loop, host) || drop->pending || drop->stage) {
         cwx_drop_reply(loop, host, 1, 0); cwx_drop_reset(loop, host); return 1;
     }
-    drop->pending = 1; drop->time = (unsigned long)event->data.l[2];
-    return 1;
-}
-static int cwx_drop_stage(CwxLoop *loop, CwxHost *host) {
-    CwxDrop *drop = host->drop;
-    CwxDropAtoms *atoms = loop->drop_atoms;
-    if (!drop || !drop->pending) return 0;
-    if (loop->clipboard && loop->clipboard->receiving) return 0;
-    drop->pending = 0;
-    uint64_t generation = drop->generation;
-    cwx_begin(loop);
-    int accepted = loop->api.GetSelectionOwner(loop->display, atoms->selection) == drop->source;
-    char *bytes = NULL; size_t length = 0;
-    if (accepted) accepted = cwx_read_selection(loop, atoms->selection, atoms->uri, drop->time, &bytes, &length) == 1;
-    if (drop->generation != generation) {
-        // A leave/new-enter arrived while selections were serviced. Never
-        // publish the old payload under a new gesture or send its completion.
-        free(bytes); (void)cwx_end(loop); return 0;
-    }
-    accepted = accepted && host->window && host->visible && length <= 4 * CW_URI_MAX_BYTES - loop->drop_bytes &&
-               cw_decode_uri_list(bytes, length, &drop->batch);
-    if (accepted) {
-        drop->bytes = bytes; drop->allocation = length; loop->drop_bytes += length;
-        drop->stage = 1; drop->path = drop->offset = 0;
-    } else free(bytes);
-    cwx_drop_reply(loop, host, 1, accepted);
-    int clean = cwx_end(loop);
-    if (!accepted || !clean) { cwx_drop_reset(loop, host); return 0; }
+    drop->time = (unsigned long)event->data.l[2]; cwx_drop_begin(loop, host);
     return 1;
 }
 static int cwx_drop_next(CwxLoop *loop, CwEvent *out) {
     for (CwxHost *host = loop->hosts; host; host = host->next) {
         CwxDrop *drop = host->drop;
         if (!drop) continue;
-        if (drop->pending) (void)cwx_drop_stage(loop, host);
         if (!drop->stage) continue;
         memset(out, 0, sizeof(*out)); out->window = host->token;
         if (drop->stage == 1) { out->kind = CW_DROP_BEGIN; drop->stage = 2; return 1; }

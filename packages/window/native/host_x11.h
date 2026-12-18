@@ -187,11 +187,11 @@ static void cwx_destroy(void *state, void *window) {
     while (*link && *link != host) link = &(*link)->next;
     if (*link) *link = host->next;
     cw_portal_retire(&loop->portal, host->token);
+    cwx_begin(loop);
     cwx_touch_cancel(loop, host);
     cwx_drop_retire(loop, host);
     cwx_clipboard_retire(loop, host);
     cwx_release_image(loop, host);
-    cwx_begin(loop);
     cwx_cursor_release(loop, host);
     if (host->cursor) loop->api.FreeCursor(loop->display, host->cursor);
     cwx_ime_retire(loop, host);
@@ -549,6 +549,7 @@ static int cwx_poll(void *state, CwEvent *out) {
     cwx_expire_sends(loop);
     if (!loop->count) {
         cwx_begin(loop);
+        cwx_drop_expire(loop, cwx_milliseconds());
         unsigned budget = 0;
         while (budget++ < 512 && loop->count < CWX_QUEUE - 2 && loop->api.Pending(loop->display)) {
             CwxEvent event = {0}; loop->api.NextEvent(loop->display, &event);

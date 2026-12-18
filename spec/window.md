@@ -176,3 +176,20 @@ reverted. A rounded unchanged extent can update scale directly when no resize
 is in flight. All pointer/touch positions and software frames remain physical.
 This screen-wide policy is not independent per-output scale negotiation or a
 claim of native display/session verification.
+
+X11 XDND selection reception is asynchronous across ordinary pump turns. A
+fresh hidden requestor belongs to exactly one gesture; late replies to retired
+requestors cannot publish under a new drop. Normal and INCR properties are copied
+into owned bounded buffers before URI decoding or the first `DropBegin`. No
+selection wait/poll loop runs on a drop, so unrelated key/text/window events
+continue while the source supplies chunks. Explicit clipboard snapshot reads
+retain their separate bounded synchronous contract.
+
+Each drop has a fixed 1.5-second monotonic total deadline, an 8192-boundary event
+budget and at most 1 MiB raw URI bytes. All drop allocations together are bounded
+to 4 MiB per X11 loop. Source ownership changes, malformed/oversized chunks,
+leave/new-enter, hidden/modal coverage, timeout and window destruction retire the
+request and discard the whole incomplete gesture. Accepted completed batches
+remain framed and UTF-8 scalar-aligned. Portable tests inject protocol records,
+including 1000 start/cancel cycles; real desktop source interoperability remains
+unverified.

@@ -183,3 +183,16 @@ orders, malformed/truncated settings, owner-change revalidation and stale resize
 acknowledgments; they do not prove compositor or per-monitor interoperability.
 See the [XSETTINGS protocol](https://specifications.freedesktop.org/xsettings/latest/)
 for the underlying screen-wide configuration format.
+
+### Responsive X11 file drops
+
+XDND file data now arrives over ordinary event-pump turns, including ICCCM INCR
+chunks. The drop path never enters the clipboard snapshot wait loop. Keyboard,
+text and window events continue while the source replies, and no partial file
+batch reaches the app. Each gesture owns a fresh hidden requestor; late replies,
+cancellation, timeout or target destruction cannot complete a different drop.
+
+Receivers enforce a fixed 1.5-second total deadline, byte/event limits and a
+4-MiB aggregate allocation budget. This is bounded protocol behavior, not a
+measured desktop latency claim. Tests use synthetic chunks and 1000 gesture start/cancel
+cycles; real file-manager drags still require your desktop verification.

@@ -205,6 +205,134 @@ static void clipboard_tests(void) {
     assert(notify_count == 3);
     cwx_clipboard_dispose(loop); assert(!loop->clipboard); free(loop);
 }
+static CwxWindow drop_requestor = 700;
+static unsigned drop_destroyed, drop_converted, drop_property_reads;
+static CwxAtom drop_property_type;
+static int drop_property_format;
+static const unsigned char *drop_property_bytes;
+static size_t drop_property_length;
+static unsigned long drop_property_after;
+static CwxWindow drop_create(CwxDisplay *display, CwxWindow parent, int x, int y, unsigned width, unsigned height,
+        unsigned border, unsigned long foreground, unsigned long background) {
+    (void)display; (void)parent; (void)x; (void)y; (void)border; (void)foreground; (void)background;
+    assert(width == 1 && height == 1); return ++drop_requestor;
+}
+static int drop_destroy(CwxDisplay *display, CwxWindow window) { (void)display; assert(window >= 701); ++drop_destroyed; return 1; }
+static int drop_convert(CwxDisplay *display, CwxAtom selection, CwxAtom target, CwxAtom property, CwxWindow requestor, unsigned long time) {
+    (void)display; assert(selection == 108 && target == 106 && property == 110 && requestor >= 701 && time == 123); ++drop_converted; return 1;
+}
+static int drop_read(CwxDisplay *display, CwxWindow window, CwxAtom property, long offset, long maximum, int remove,
+        CwxAtom requested, CwxAtom *type, int *format, unsigned long *count, unsigned long *after, unsigned char **bytes) {
+    (void)display; assert(window >= 701 && property == 110 && !offset && maximum > 0 && remove && !requested);
+    *type = drop_property_type; *format = drop_property_format;
+    *count = drop_property_format == 32 ? drop_property_length / sizeof(unsigned long) : drop_property_length;
+    *after = drop_property_after; *bytes = NULL;
+    if (drop_property_length) { *bytes = malloc(drop_property_length); assert(*bytes); memcpy(*bytes, drop_property_bytes, drop_property_length); }
+    ++drop_property_reads; return 0;
+}
+static int drop_free(void *bytes) { free(bytes); return 0; }
+static void drop_payload(CwxAtom type, int format, const void *bytes, size_t length) {
+    drop_property_type = type; drop_property_format = format; drop_property_bytes = bytes;
+    drop_property_length = length; drop_property_after = 0;
+}
+static void drop_start(CwxLoop *loop, CwxHost *host) {
+    CwxEvent event = {0}; event.client.type = 33; event.client.format = 32; event.client.window = host->window;
+    event.client.message_type = 100; event.client.data.l[0] = 90; event.client.data.l[1] = 5L << 24; event.client.data.l[2] = 106;
+    assert(cwx_drop_event(loop, &event)); assert(host->drop->accepted);
+    event.client.message_type = 104; event.client.data.l[2] = 123;
+    assert(cwx_drop_event(loop, &event)); assert(host->drop->pending && host->drop->requestor >= 701 && !host->drop->stage);
+}
+static CwxEvent drop_selection(CwxWindow requestor) {
+    CwxEvent event = {0}; event.selection.type = 31; event.selection.requestor = requestor;
+    event.selection.selection = 108; event.selection.target = 106; event.selection.property = 110; return event;
+}
+static CwxEvent drop_chunk(CwxWindow requestor) {
+    CwxEvent event = {0}; event.property.type = 28; event.property.window = requestor; event.property.atom = 110; return event;
+}
+static void async_drop_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost first = {.window = 42, .token = 7, .visible = 1}, second = {.window = 43, .token = 8, .visible = 1};
+    first.next = &second; loop->hosts = &first;
+    first.drop = calloc(1, sizeof(*first.drop)); second.drop = calloc(1, sizeof(*second.drop)); assert(first.drop && second.drop);
+    CwxDropAtoms atoms = {.enter = 100, .position = 101, .status = 102, .leave = 103, .drop = 104, .finished = 105,
+        .uri = 106, .copy = 107, .selection = 108, .types = 109, .property = 110, .incr = 111}; loop->drop_atoms = &atoms;
+    loop->api.CreateSimpleWindow = drop_create; loop->api.DestroyWindow = drop_destroy;
+    loop->api.SelectInput = select_input; loop->api.ConvertSelection = drop_convert;
+    loop->api.GetWindowProperty = drop_read; loop->api.GetSelectionOwner = current_owner; loop->api.Free = drop_free;
+    loop->api.SendEvent = record_notify; loop->api.Flush = flush;
+    selection_owner = 90; drop_start(loop, &first); CwxWindow old = first.drop->requestor;
+    CwEvent out; assert(!cwx_drop_next(loop, &out)); // no wait, recursive pump, or partial BEGIN
+    loop->api.Pending = no_pending; loop->api.LookupKeysym = key_a; loop->api.LookupString = latin1;
+    CwxEvent key = {0}; key.key.type = 2; key.key.window = 42; key.key.keycode = 38;
+    cwx_decode(loop, &key); assert(loop->count == 2 && loop->queue[0].kind == CW_KEY && first.drop->pending); loop->count = 0;
+    const char normal[] = "file:///first%20path\nfile:///second%0Aline\n";
+    drop_payload(106, 8, normal, sizeof(normal) - 1); CwxEvent event = drop_selection(old);
+    assert(cwx_drop_event(loop, &event)); assert(first.drop->stage == 1 && !first.drop->requestor && !first.drop->pending);
+    assert(selection_notify.client.message_type == 105 && selection_notify.client.data.l[1] == 1);
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_BEGIN);
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_FILE && out.length == 11 && !memcmp(out.text, "/first path", 11));
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_FILE && out.length == 12 && !memcmp(out.text, "/second\nline", 12));
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_END && !loop->drop_bytes);
+    assert(!cwx_drop_event(loop, &event)); // retired requestor cannot satisfy another gesture
+
+    drop_start(loop, &first); CwxWindow incremental = first.drop->requestor;
+    unsigned long hint = 64; drop_payload(111, 32, &hint, sizeof(hint)); event = drop_selection(incremental);
+    assert(cwx_drop_event(loop, &event) && first.drop->incremental && first.drop->pending && !first.drop->stage);
+    unsigned prior_reads = drop_property_reads;
+    event = drop_chunk(incremental); event.property.state = 1; assert(cwx_drop_event(loop, &event) && drop_property_reads == prior_reads);
+    const char chunk1[] = "file:///%F0%9F", chunk2[] = "%A5%95\n";
+    drop_payload(106, 8, chunk1, sizeof(chunk1) - 1); event.property.state = 0; assert(cwx_drop_event(loop, &event));
+    assert(first.drop->pending && !cwx_drop_next(loop, &out));
+    drop_start(loop, &second); CwxWindow other = second.drop->requestor;
+    drop_payload(106, 8, normal, sizeof(normal) - 1); event = drop_selection(other); assert(cwx_drop_event(loop, &event) && second.drop->stage == 1);
+    drop_payload(106, 8, chunk2, sizeof(chunk2) - 1); event = drop_chunk(incremental); assert(cwx_drop_event(loop, &event) && first.drop->pending);
+    drop_payload(106, 8, NULL, 0); assert(cwx_drop_event(loop, &event));
+    assert(first.drop->stage == 1 && first.drop->batch.count == 1 && first.drop->batch.length[0] == 5);
+    assert(!memcmp(first.drop->bytes, "/\xF0\x9F\xA5\x95", 5));
+    cwx_drop_reset(loop, &first); cwx_drop_reset(loop, &second); assert(!loop->drop_bytes);
+
+    drop_start(loop, &first); old = first.drop->requestor;
+    cwx_drop_cancel(loop, &first); assert(!first.drop->pending && !first.drop->requestor);
+    drop_start(loop, &first); event = drop_selection(old); assert(!cwx_drop_event(loop, &event) && first.drop->pending);
+    cwx_drop_expire(loop, first.drop->deadline); assert(!first.drop->pending && !first.drop->stage && !loop->drop_bytes);
+    assert(selection_notify.client.message_type == 105 && !selection_notify.client.data.l[1]);
+
+    drop_start(loop, &first); event = drop_selection(first.drop->requestor); hint = CW_URI_MAX_BYTES + 1;
+    drop_payload(111, 32, &hint, sizeof(hint)); assert(cwx_drop_event(loop, &event) && !first.drop->pending);
+    drop_start(loop, &first); event = drop_selection(first.drop->requestor);
+    drop_payload(106, 8, normal, sizeof(normal) - 1); drop_property_after = 4;
+    assert(cwx_drop_event(loop, &event) && !first.drop->stage && !loop->drop_bytes);
+    drop_start(loop, &first); event = drop_selection(first.drop->requestor); selection_owner = 91;
+    drop_payload(106, 8, normal, sizeof(normal) - 1); assert(cwx_drop_event(loop, &event) && !first.drop->stage && !loop->drop_bytes); selection_owner = 90;
+    drop_start(loop, &first); event = drop_selection(first.drop->requestor); event.selection.property = 0;
+    assert(cwx_drop_event(loop, &event) && !first.drop->pending);
+    loop->drop_bytes = 4 * (size_t)CW_URI_MAX_BYTES;
+    assert(!cwx_drop_append(loop, first.drop, (const unsigned char *)"x", 1) && !first.drop->allocation); loop->drop_bytes = 0;
+    drop_start(loop, &first); first.visible = 0; cwx_drop_expire(loop, cwx_milliseconds());
+    assert(!first.drop->pending && !first.drop->stage); first.visible = 1;
+    drop_start(loop, &first); second.modal_parent = 7; cwx_drop_expire(loop, cwx_milliseconds());
+    assert(!first.drop->pending && !first.drop->stage); second.modal_parent = 0;
+    drop_start(loop, &first); first.drop->boundaries = 8192; event = drop_selection(first.drop->requestor);
+    assert(cwx_drop_event(loop, &event) && !first.drop->pending && !first.drop->stage);
+    drop_start(loop, &first); first.drop->deadline = 1; event = drop_selection(first.drop->requestor);
+    assert(cwx_drop_event(loop, &event) && !first.drop->pending && !first.drop->stage);
+    drop_start(loop, &first); first.drop->deadline = 1;
+    event = (CwxEvent){0}; event.destroy.type = 17; event.destroy.window = first.drop->requestor;
+    unsigned prior_destroyed = drop_destroyed;
+    assert(cwx_drop_event(loop, &event) && !first.drop->pending && drop_destroyed == prior_destroyed);
+    unsigned char *large = malloc(CW_URI_MAX_BYTES); assert(large); memset(large, 'x', CW_URI_MAX_BYTES);
+    assert(cwx_drop_append(loop, first.drop, large, CW_URI_MAX_BYTES));
+    assert(!cwx_drop_append(loop, first.drop, (const unsigned char *)"x", 1)); free(large);
+    cwx_drop_reset(loop, &first); assert(!loop->drop_bytes);
+    // Churn uses pure Xlib stubs, not real windows or source applications.
+    for (unsigned repeat = 0; repeat < 1000; ++repeat) { drop_start(loop, &first); cwx_drop_cancel(loop, &first); }
+    drop_start(loop, &first); old = first.drop->requestor;
+    event = (CwxEvent){0}; event.destroy.type = 17; event.destroy.window = first.window;
+    cwx_decode(loop, &event); assert(!first.window && !first.drop->pending && !loop->drop_bytes);
+    event = drop_selection(old); assert(!cwx_drop_event(loop, &event));
+    assert(drop_destroyed + 1 == drop_converted && drop_converted >= 1015);
+    cwx_drop_retire(loop, &first); cwx_drop_retire(loop, &second); assert(!loop->drop_bytes); free(loop);
+}
 static void drop_tests(void) {
     CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
     CwxHost host = {0}; host.window = 42; host.token = 7; host.visible = 1; loop->hosts = &host;
@@ -548,7 +676,7 @@ int main(int argc, char **argv) {
     }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests(); scale_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); async_drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests(); scale_tests();
 #else
     (void)argc; (void)argv;
 #endif
