@@ -928,67 +928,104 @@ void *cgp_texture_mips(void *device, uint32_t width, uint32_t height, uint32_t l
     return texture_levels(device, width, height, 0,
         WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst, alpha, levels, 1);
 }
-// R8 masks have their own bounded, upload-and-sample-only path. In
-// particular they are not recognized by the four-byte color_format helper.
-enum { R8_MASK_MAX_AXIS = 16384, R8_MASK_MAX_BYTES = 16 * 1024 * 1024 };
-static const WGPUTextureUsage r8_mask_usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+// R8/RG8 sample-only textures are intentionally outside color_format, so
+// the four-byte upload, readback and draw paths cannot reinterpret them.
+enum { PACKED_SAMPLE_MAX_AXIS = 16384, PACKED_SAMPLE_MAX_BYTES = 16 * 1024 * 1024 };
+static const WGPUTextureUsage packed_sample_usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
 
-static int r8_mask_data_ok(uint32_t width, uint32_t height, const uint8_t *bytes, size_t count) {
-    const uint64_t required = (uint64_t)width * height;
-    return bytes && width && height && width <= R8_MASK_MAX_AXIS && height <= R8_MASK_MAX_AXIS &&
-           required <= R8_MASK_MAX_BYTES && required == (uint64_t)count;
+typedef struct {
+    WGPUTextureFormat format;
+    uint32_t texel_bytes;
+    const char *extent_error, *kind_error, *update_error;
+} PackedSampleFormat;
+
+static const PackedSampleFormat r8_mask_format = {
+    WGPUTextureFormat_R8Unorm, 1,
+    "expected an R8 mask within device and package limits with exactly one byte per texel",
+    "expected a GPU device and an R8 mask",
+    "R8 update requires exactly one byte per texel of an existing mask",
+};
+static const PackedSampleFormat rg8_sample_format = {
+    WGPUTextureFormat_RG8Unorm, 2,
+    "expected an RG8 texture within device and package limits with exactly two bytes per texel",
+    "expected a GPU device and an RG8 sample texture",
+    "RG8 update requires exactly two bytes per texel of an existing RG8 sample texture",
+};
+
+static int packed_sample_data_ok(uint32_t width, uint32_t height, const uint8_t *bytes, size_t count,
+                                 const PackedSampleFormat *format) {
+    if (!bytes || !width || !height || width > PACKED_SAMPLE_MAX_AXIS || height > PACKED_SAMPLE_MAX_AXIS)
+        return 0;
+    const uint64_t required = (uint64_t)width * height * format->texel_bytes;
+    return required <= PACKED_SAMPLE_MAX_BYTES && required == (uint64_t)count;
 }
 
-static int32_t write_r8_mask(Context *ctx, Object *tex, const uint8_t *bytes, size_t count) {
+static int32_t write_packed_sample(Context *ctx, Object *tex, const uint8_t *bytes, size_t count,
+                                   const PackedSampleFormat *format) {
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture = tex->raw;
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    // QueueWriteTexture needs only block alignment (one byte for R8), not
-    // the 256-byte alignment of command-encoder buffer/texture copies.
-    layout.bytesPerRow = tex->width;
+    // QueueWriteTexture needs only block alignment, not the 256-byte
+    // alignment of command-encoder buffer/texture copies.
+    layout.bytesPerRow = tex->width * format->texel_bytes;
     layout.rowsPerImage = tex->height;
     WGPUExtent3D size = extent(tex);
     p.QueueWriteTexture(ctx->queue, &dst, bytes, count, &layout, &size);
     return healthy(ctx);
 }
 
-void *cgp_r8_mask(void *device, uint32_t width, uint32_t height, const uint8_t *bytes, size_t count) {
+static void *packed_sample_texture(void *device, uint32_t width, uint32_t height, const uint8_t *bytes, size_t count,
+                                  const PackedSampleFormat *format) {
     Object *owner = device;
     if (!owner || owner->kind != DEVICE || !owner->ctx) return fail("expected a GPU device");
     Context *ctx = owner->ctx;
     if (!alive(ctx)) return NULL;
     const uint32_t max = ctx->limits.maxTextureDimension2D;
     if (!max || max == WGPU_LIMIT_U32_UNDEFINED || width > max || height > max ||
-        !r8_mask_data_ok(width, height, bytes, count))
-        return fail("expected an R8 mask within device and package limits with exactly one byte per texel");
+        !packed_sample_data_ok(width, height, bytes, count, format))
+        return fail(format->extent_error);
 
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
-    desc.format = WGPUTextureFormat_R8Unorm;
+    desc.format = format->format;
     desc.dimension = WGPUTextureDimension_2D;
     desc.size = (WGPUExtent3D){width, height, 1};
     desc.mipLevelCount = 1;
     desc.sampleCount = 1;
-    desc.usage = r8_mask_usage;
-    Object *mask = make_texture(ctx, &desc, ALPHA_STRAIGHT);
-    if (!mask) return NULL;
-    if (!write_r8_mask(ctx, mask, bytes, count)) { cgp_release(mask); return NULL; }
-    return mask;
+    desc.usage = packed_sample_usage;
+    Object *tex = make_texture(ctx, &desc, ALPHA_STRAIGHT);
+    if (!tex) return NULL;
+    if (!write_packed_sample(ctx, tex, bytes, count, format)) { cgp_release(tex); return NULL; }
+    return tex;
 }
 
-int32_t cgp_upload_r8_mask(void *device, void *texture, const uint8_t *bytes, size_t count) {
+static int32_t upload_packed_sample(void *device, void *texture, const uint8_t *bytes, size_t count,
+                                    const PackedSampleFormat *format) {
     Object *owner = device, *tex = texture;
     if (!owner || owner->kind != DEVICE || !owner->ctx || !tex || tex->kind != TEXTURE) {
-        fail("expected a GPU device and an R8 mask");
+        fail(format->kind_error);
         return 0;
     }
     Context *ctx = owner->ctx;
     if (!same_device(ctx, tex)) return 0;
-    if (tex->format != WGPUTextureFormat_R8Unorm || tex->usage != r8_mask_usage ||
-        tex->mip_count != 1 || tex->sample_count != 1 || !r8_mask_data_ok(tex->width, tex->height, bytes, count)) {
-        fail("R8 update requires exactly one byte per texel of an existing mask");
+    if (tex->format != format->format || tex->usage != packed_sample_usage ||
+        tex->mip_count != 1 || tex->sample_count != 1 || !packed_sample_data_ok(tex->width, tex->height, bytes, count, format)) {
+        fail(format->update_error);
         return 0;
     }
-    return write_r8_mask(ctx, tex, bytes, count);
+    return write_packed_sample(ctx, tex, bytes, count, format);
+}
+
+void *cgp_r8_mask(void *device, uint32_t width, uint32_t height, const uint8_t *bytes, size_t count) {
+    return packed_sample_texture(device, width, height, bytes, count, &r8_mask_format);
+}
+int32_t cgp_upload_r8_mask(void *device, void *texture, const uint8_t *bytes, size_t count) {
+    return upload_packed_sample(device, texture, bytes, count, &r8_mask_format);
+}
+void *cgp_rg8_texture(void *device, uint32_t width, uint32_t height, const uint8_t *bytes, size_t count) {
+    return packed_sample_texture(device, width, height, bytes, count, &rg8_sample_format);
+}
+int32_t cgp_upload_rg8_texture(void *device, void *texture, const uint8_t *bytes, size_t count) {
+    return upload_packed_sample(device, texture, bytes, count, &rg8_sample_format);
 }
 
 void *cgp_bc1_mips(void *device, uint32_t width, uint32_t height, uint32_t levels) {

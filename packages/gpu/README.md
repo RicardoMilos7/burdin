@@ -280,6 +280,22 @@ channel is 1, not the mask. No sRGB or alpha conversion is performed.
 rebuilding existing views or bind groups. The separate `R8Mask` type is
 not an RGBA image, quad atlas, attachment, or readback/copy source.
 
+### Sample two-byte channels
+
+Use `device.rg8_texture(width, height, bytes)` when a shader needs two
+independent linear channels, for example a two-component lookup or two
+coverage masks. Each texel is R then G, in tightly packed top-first rows
+of `width * 2` bytes (including odd widths). This is one RG8Unorm level,
+limited to 16,384 texels per axis, the device's dimension limit, and 16 MiB
+of data. It does not require an optional feature or change color encoding.
+
+Bind `texture.view()?` as `BindingType.Texture` / `texture_2d<f32>`.
+The shader gets normalized red and green, blue zero, and alpha one. Normal
+nearest or linear sampling works with the corresponding sampler.
+`device.update_rg8_texture(&texture, bytes)` replaces the entire contents
+without recreating a view or bind group. This typed source is not an RGBA
+image/atlas, copy or readback source, storage binding, or render target.
+
 ### Upload mip chains
 
 Allocate an RGBA8 chain with `device.rgba_mip_chain(width, height, levels)`

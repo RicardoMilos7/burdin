@@ -19,7 +19,7 @@ use drawing.{
     TextureUsage,
     TextureView,
 }
-use mask.R8Mask
+use mask.{R8Mask, Rg8Texture}
 use pipelines.{
     BindGroup,
     BindGroupBuilder,

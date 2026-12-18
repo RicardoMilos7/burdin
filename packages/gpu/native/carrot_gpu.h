@@ -36,6 +36,8 @@ void *cgp_multisampled_color(void *device, uint32_t width, uint32_t height, uint
 void *cgp_texture_mips(void *device, uint32_t width, uint32_t height, uint32_t levels, uint32_t alpha);
 void *cgp_r8_mask(void *device, uint32_t width, uint32_t height, const uint8_t *bytes, size_t count);
 int32_t cgp_upload_r8_mask(void *device, void *texture, const uint8_t *bytes, size_t count);
+void *cgp_rg8_texture(void *device, uint32_t width, uint32_t height, const uint8_t *bytes, size_t count);
+int32_t cgp_upload_rg8_texture(void *device, void *texture, const uint8_t *bytes, size_t count);
 void *cgp_bc1_mips(void *device, uint32_t width, uint32_t height, uint32_t levels);
 void *cgp_view(void *texture);
 void *cgp_sampler(void *device, int32_t linear);

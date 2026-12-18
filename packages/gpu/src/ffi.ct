@@ -30,6 +30,8 @@ extern "C" {
     priv fn cgp_texture_mips(device: CPtr<CVoid>, width: u32, height: u32, levels: u32, alpha: u32): CPtr<CVoid>
     priv fn cgp_r8_mask(device: CPtr<CVoid>, width: u32, height: u32, bytes: CPtr<u8>, count: usize): CPtr<CVoid>
     priv fn cgp_upload_r8_mask(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_rg8_texture(device: CPtr<CVoid>, width: u32, height: u32, bytes: CPtr<u8>, count: usize): CPtr<CVoid>
+    priv fn cgp_upload_rg8_texture(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
     priv fn cgp_bc1_mips(device: CPtr<CVoid>, width: u32, height: u32, levels: u32): CPtr<CVoid>
     priv fn cgp_view(texture: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_sampler(device: CPtr<CVoid>, linear: i32): CPtr<CVoid>

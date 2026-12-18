@@ -109,6 +109,14 @@ or per-level render attachments are provided. Whole-texture sampling
 views cover all levels; existing upload, readback, and encoder copy
 operations still address level zero.
 
+The separate `R8Mask` and `Rg8Texture` owners are one-level 2D sample
+sources. They take tightly packed one-byte R or two-byte R/G texels in
+top-first rows, limited to 16 MiB, 16,384 per axis and the enabled device
+dimension limit. Their ordinary float sample view exposes linear normalized
+channels with missing colors zero and alpha one. Whole updates keep views
+and bind groups valid. These owners never use the RGBA color, readback,
+copy, render-target or storage-texture paths.
+
 Copies require the respective copy usages and do not change alpha convention.
 Buffer/texture copies use `Texture.row_pitch()` (width × 4 rounded up to 256).
 Both packed readers require a color copy source and wait for a staging copy,
