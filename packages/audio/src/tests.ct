@@ -1,4 +1,4 @@
-priv use audio.{AudioError, PcmSpec, Playback, pcm16}
+priv use audio.{AudioError, PcmSpec, pcm16}
 
 test "PCM16 converts a known sine cycle and safely clips overrange and nonfinite samples" {
     let tau = 6.283185307179586
@@ -31,16 +31,11 @@ test "PCM16 mix clips each stereo channel independently without gain surprises" 
     assert_eq(spec.mix_pcm16(over.as_slice(), over.as_slice()).err(), Option.Some(AudioError.BlockTooLarge))?
 }
 
-test "PCM and queue limits fail before opening or loading an audio backend" {
+test "PCM formats outside 8 to 192 kHz mono or stereo are rejected" {
     assert(PcmSpec.new(7999, 1).is_err())?
     assert(PcmSpec.new(192001, 1).is_err())?
     assert(PcmSpec.new(48000, 0).is_err())?
     assert(PcmSpec.new(48000, 3).is_err())?
     assert(PcmSpec.new(8000, 1).is_ok())?
     assert(PcmSpec.new(192000, 2).is_ok())?
-    let spec = PcmSpec.new(48000, 2)?
-    let zero = Playback.open_default(spec, queue_frames: 0)
-    assert_eq(zero.err(), Option.Some(AudioError.InvalidQueue))?
-    let huge = Playback.open_default(spec, queue_frames: usize.MAX)
-    assert_eq(huge.err(), Option.Some(AudioError.InvalidQueue))?
 }

@@ -40,7 +40,6 @@ error enum WaveError : Clone, Eq, Debug {
 }
 
 /// An owned sample block decoded from a supported WAVE file.
-/// The PCM is directly usable with `Playback.push_pcm16` in bounded chunks.
 ///
 /// ```
 /// use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}
@@ -56,7 +55,7 @@ struct WavePcm16 {
 }
 
 WavePcm16 {
-    /// Source format, the same type used to open a playback stream.
+    /// Source format, the same type the mixer and `PcmCursor` use.
     ///
     /// ```
     /// use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}

@@ -78,9 +78,8 @@ The full matrix, with the test behind each row, is in
   tested platform. The Windows and macOS artifacts are not yet tested in CI, and a Carrot program cannot link a built
   artifact (it compiles the library's source). `--lto` and the sanitizers do not apply to a library, and there is no
   `root` key or per-profile `[lib]`. See [packages and modules](/guide/packages-and-modules/#libraries).
-- **Audio covers PCM16 playback and explicit default-input recording.** The [audio package](/guide/audio/) uses SDL3
-  through scoped desktop streams. Input selection, compressed codecs, hardware format queries, a playback clock,
-  and real hardware, permission and latency verification are not complete.
+- **Audio has no playback or recording.** The [audio package](/guide/audio/) mixes PCM16 samples, reads and writes
+  WAVE bytes, and seeks or loops a clip in memory. Devices and compressed codecs are planned in issue #627.
 - **Terminal rendering varies by host.** The [tui package](/guide/tui/) uses an integer layout algorithm and native console backends. Its widget options differ from Ratatui's, and it does not include Rust backend adapters or Ratatui artwork. Complex emoji widths depend on the terminal. Windows hosts can deliver pasted text as individual keys.
 - **LLVM 23 is required to build from source.** Prebuilt releases bundle or statically link LLVM 23, while building the
   compiler from source requires the LLVM 23 development libraries (development builds also load the LLVM 23 shared

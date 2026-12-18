@@ -72,7 +72,7 @@ When these disagree, the repository's files win over any copy hosted elsewhere, 
 | The build tool's commands, exit statuses, and differences from Cargo | [`spec/build-tool.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/build-tool.md) |
 | Named build profiles | [`spec/profiles.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/profiles.md) |
 | Workspaces and the workspace lockfile | [`spec/workspaces.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/workspaces.md) |
-| PCM audio output and sample conversion | [`spec/audio.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/audio.md) |
+| PCM audio samples and WAVE bytes | [`spec/audio.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/audio.md) |
 | Packages, `carrot.lock`, and `carrot add` | [`spec/packages.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md) |
 | Single-file scripts | [`spec/scripts.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/scripts.md) |
 | The test runner | [`spec/test-runner.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/test-runner.md) |

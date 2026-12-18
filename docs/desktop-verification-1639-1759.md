@@ -24,7 +24,6 @@ a package to inspect it.
 | Window opens, resizes, minimizes, restores, and closes | [Native window and Radish smoke apps](#1639-native-radish-windows) |
 | The window can actually present on the selected GPU | [Native surface policy](#1719-native-gpu-surface-policy) and [textured cube](#1721-textured-gpu-draw-through-a-live-window) |
 | File chooser, keyboard input, or assistive technology | [Desktop-only checks](#other-desktop-only-checks) and [multiple file selection](#1750-multiple-file-selection-with-both-runners) |
-| Speakers or a deliberately opened microphone | [Playback](#1751-audio-playback-on-a-real-desktop) or [separate opt-in recording](#1751-opt-in-default-microphone-recording) |
 | An installable package's layout and metadata | [macOS package inspection](#1742-verify-a-macos-package-on-a-clean-test-mac) or [Debian package inspection](#1742-verify-a-linux-installer-on-a-clean-test-desktop) |
 
 ## #1639: native Radish windows
@@ -776,116 +775,6 @@ testing. `--help` does not open a window or use a controller.
 These checks concern the opt-in `NativeRunner` message mapper. Synthetic
 tests do not use controller hardware. The default runner, `WindowSet`, gesture
 routing and Radish haptics are still separate work.
-
-## #1751: audio playback on a real desktop
-
-Build the branch's driver to embed the `carrot_audio` shim. For playback,
-provide an already-installed, trusted SDL 3.2 or newer library (major 3)
-of the executable's architecture. This example installs nothing and does not
-open a microphone. A help run needs no device or SDL runtime.
-
-```sh
-cargo build --locked --profile ci -p carrot_driver --bin carrot
-target/ci/carrot run packages/audio/examples/tone.ct -- --help
-target/ci/carrot run packages/audio/examples/tone.ct -- --list-outputs
-# Deliberate sound test only:
-target/ci/carrot run packages/audio/examples/tone.ct -- --play
-target/ci/carrot run packages/audio/examples/tone.ct -- --choose-output
-```
-
-```powershell
-cargo build --locked --profile ci -p carrot_driver --bin carrot
-.\target\ci\carrot.exe build packages/audio/examples/tone.ct -o target/audio-tone.exe
-.\target\audio-tone.exe --help
-# When you have a trusted SDL3.dll beside the exe or in an approved DLL directory:
-.\target\audio-tone.exe --list-outputs
-.\target\audio-tone.exe --play
-.\target\audio-tone.exe --choose-output
-```
-
-- [ ] With your desktop output at a comfortable level, hear a short quiet
-  440 Hz tone and confirm it stops. Run twice to check close/reopen.
-- [ ] Open the app without the provider in its library search path and
-  request playback. Expect a local actionable error, not success or a crash.
-- [ ] Repeat on Windows, macOS and Linux. Record which device/driver was
-  actually used, any silence, crackle, device shutdown delay or errors.
-- [ ] In an app using both bridges on the main thread, close a playback
-  stream without closing the Radish window. The window should stay responsive.
-
-- [ ] `--list-outputs` pairs a separate System default line with the
-  discoverable physical playback devices. It must not start a tone or open
-  recording. Repeat after plugging in or removing a device.
-- [ ] In an interactive terminal, run `--choose-output` and select **Cancel**
-  first. No sound should start. Then select a non-default output and check
-  that the audio comes from that device, not from System default. Disconnect
-  the selected device after the menu appears but before submitting the choice:
-  opening should fail, not play on another output.
-
-Offline PCM and fake-queue checks are not sound, driver, timing, or
-device-loss tests. No persistent system setting changes are needed.
-
-## #1751: opt-in default microphone recording
-
-Only try this on a desktop where you intentionally want to test the default
-microphone. Use an already trusted matching SDL3 runtime. The example
-captures locally for about two seconds and prints aggregate frame count and
-peak only; it never saves, transmits, or plays back recordings.
-
-```sh
-target/ci/carrot run packages/audio/examples/mic_meter.ct -- --help
-# Real microphone use, only if you choose to test it:
-target/ci/carrot run packages/audio/examples/mic_meter.ct -- --record-default
-target/ci/carrot run packages/audio/examples/mic_meter.ct -- --record-default --drop
-```
-
-```powershell
-.\target\ci\carrot.exe build packages/audio/examples/mic_meter.ct -o target/mic-meter.exe
-.\target\mic-meter.exe --help
-# With a trusted SDL3.dll next to the executable or in an approved directory:
-.\target\mic-meter.exe --record-default
-.\target\mic-meter.exe --record-default --drop
-```
-
-- [ ] Confirm help does not request permission or turn on a microphone
-  indicator. On explicit Start, use your own OS permission choice; if
-  denied or unavailable, expect an error and no repeated permission attempts.
-- [ ] With permission already granted, make a brief sound and verify a
-  positive frame count and changing peak. Compare silence. Both explicit
-  Stop and `--drop` should release this recorder's microphone when it has
-  no other users. Try reopening after each.
-- [ ] Keep a playback stream open in the same app and check that stopping
-  recording leaves it usable. A change of the OS default input may reroute
-  a recording; record the result and stop if that is not wanted.
-- [ ] Repeat on Windows, macOS, and Linux with a real desktop. Note OS
-  permission behavior, actual device, any silence, discontinuity, or delay.
-
-The fake-provider tests check lifecycle, callback ordering and PCM bounds.
-They have not established microphone indicators, permissions, timing, or
-live capture on any desktop.
-
-### #1751: selected recording input in an already-live audio app
-
-In an app that already has a live `OutputCatalog`, show a physical input
-picker using `InputCatalog.scan(&outputs)`. Do not start recording just
-to list choices. A cold `OutputCatalog` open is a separate operation which
-can trigger SDL backend device discovery.
-
-- [ ] Open, refresh, or cancel the input picker. It should not start recording
-  or produce samples. A missing provider capability is an error, not an
-  implicit request to use the default mic.
-- [ ] Choose one physical input, then press Record deliberately using
-  `inputs.start_device(&outputs, id, spec)`. Verify with that input only.
-  Permission is requested according to the OS. Without pressing Record,
-  neither enumeration nor change of the selected row starts capture.
-- [ ] Remove the chosen input before pressing Record. Expect an error
-  rather than automatic recording on the system default. Open a fresh
-  output catalog and verify a selection from the old scope is rejected.
-- [ ] During an explicitly started recording, close the input and output
-  pickers. Verify the recorder still works, and then use Stop to confirm
-  it closes its own input.
-
-The fake provider covers metadata copying, scoped IDs and independent
-release. It does not establish real permission prompts or hardware behavior.
 
 ## #1742: verify a Windows MSI on each clean test architecture
 

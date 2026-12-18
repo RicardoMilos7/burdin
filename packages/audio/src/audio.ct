@@ -1,13 +1,9 @@
-//! Bounded PCM16 playback, explicit recording and offline sample helpers (spec/audio.md).
+//! PCM16 samples, WAVE bytes, and source navigation, with no audio device (spec/audio.md).
 use cursor.{PcmCursor, PcmCursorError}
-use inputs.{InputCatalog, InputDevice, InputId}
-use outputs.{OutputCatalog, OutputDevice, OutputId}
 use pcm.{PcmSpec, pcm16}
-use playback.Playback
-use recording.{CaptureError, CaptureRead, Recording}
 use wave.{WaveError, WavePcm16, decode_wave_pcm16, encode_wave_pcm16}
 
-/// Input validation or a local playback-provider failure.
+/// Invalid PCM input.
 ///
 /// ```
 /// use audio.AudioError
@@ -17,22 +13,12 @@ use wave.{WaveError, WavePcm16, decode_wave_pcm16, encode_wave_pcm16}
 error enum AudioError : Clone, Eq, Debug {
     /// The rate or channel count is outside the PCM16 subset.
     InvalidFormat "PCM16 expects 8000 to 192000 Hz and one or two channels",
-    /// Queue capacity is zero or more than two seconds at the selected rate.
-    InvalidQueue "audio queue capacity must be between one frame and two seconds",
     /// Interleaved input does not end on a whole frame.
     PartialFrame "PCM data must contain whole frames",
-    /// A submission will never fit the configured capacity or the per-block limit.
-    BlockTooLarge "PCM block exceeds the queue capacity or the 16384-frame block limit",
+    /// A block has more than 16384 frames.
+    BlockTooLarge "PCM block exceeds the 16384-frame limit",
     /// Offline mixing requires two identically shaped PCM blocks.
     UnequalBlocks "PCM blocks must have the same number of samples",
-    /// Stream gain is not a finite number from zero to one.
-    InvalidVolume "audio volume must be finite and between 0 and 1",
-    /// No suitable SDL audio provider for this executable or session.
-    Unavailable(String) "audio unavailable: {0}",
-    /// Playback initialization is not on the process/SDL main thread.
-    WrongThread "open playback on the process main thread",
-    /// The backend failed an operation; details are for local display.
-    Backend(String) "audio backend: {0}",
 }
 
 priv const MAX_BLOCK_FRAMES: usize = 16384

@@ -298,7 +298,7 @@ Use [subprocess](/guide/subprocess/) for native pipelines, task-friendly child I
 
 Use [graphics](/guide/graphics/) to draw anti-aliased paths, strokes, gradients, and SVG documents into images.
 
-Use [audio](/guide/audio/) to mix signed PCM16 offline or queue it to the desktop default output using an existing SDL3 provider.
+Use [audio](/guide/audio/) to mix signed PCM16, read and write WAVE bytes, and seek or loop a clip in memory.
 
 For exact fractions and arbitrary-precision integer and decimal calculations, see the [bignum guide](/guide/bignum/).
 
