@@ -5,6 +5,16 @@
 
 #include "window_host.h"
 
+// Expose the Windows 8 pointer declarations even with older SDK default
+// target macros. GetPointerTouchInfo is still resolved at runtime.
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0602
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
+#if defined(WINVER) && WINVER < 0x0602
+#undef WINVER
+#define WINVER 0x0602
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -22,6 +32,7 @@
 #define CW_WIN32_DROP_PATHS 256u
 #define CW_WIN32_DROP_BYTES ((size_t)1024 * 1024)
 #define CW_WIN32_DROP_QUEUE_BYTES ((size_t)4 * 1024 * 1024)
+#define CW_WIN32_TOUCH_LIMIT 64u
 static const wchar_t cw_win32_class[] = L"Carrot.NativeWindow.1";
 
 typedef struct CwWin32Loop CwWin32Loop;
@@ -38,6 +49,7 @@ typedef struct CwWin32Queued {
     CwWin32Drop *drop; // owned whole batch, only on CW_DROP_BEGIN
 } CwWin32Queued;
 
+typedef struct CwWin32Touch { UINT32 native; uint32_t id; int x, y; } CwWin32Touch;
 typedef struct CwWin32Window {
     struct CwWin32Window *next;
     CwWin32Loop *loop;
@@ -46,6 +58,9 @@ typedef struct CwWin32Window {
     UINT dpi;
     int min_width, min_height, max_width, max_height;
     int pointer_x, pointer_y;
+    CwWin32Touch touches[CW_WIN32_TOUCH_LIMIT];
+    size_t touch_count;
+    ULONGLONG touch_recent;
     unsigned buttons;
     uint16_t high_surrogate;
     int tracking, ready, destroying, accepts_drops;
@@ -73,6 +88,7 @@ typedef DPI_AWARENESS_CONTEXT (WINAPI *CwWin32SetDpiContext)(DPI_AWARENESS_CONTE
 typedef UINT (WINAPI *CwWin32WindowDpi)(HWND);
 typedef UINT (WINAPI *CwWin32SystemDpi)(void);
 typedef BOOL (WINAPI *CwWin32AdjustDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+typedef BOOL (WINAPI *CwWin32TouchInfo)(UINT32, POINTER_TOUCH_INFO *);
 
 struct CwWin32Loop {
     HINSTANCE instance;
@@ -83,6 +99,8 @@ struct CwWin32Loop {
     CwWin32SystemDpi system_dpi;
     CwWin32AdjustDpi adjust_dpi;
     DPI_AWARENESS_CONTEXT context;
+    CwWin32TouchInfo touch_info;
+    uint32_t next_touch;
     CwWin32Queued events[CW_WIN32_QUEUE_CAPACITY];
     size_t event_head, event_count;
     CwWin32Drop *active_drop;
@@ -194,9 +212,12 @@ static int cw_win32_enqueue(CwWin32Window *window, CwEvent event, CwWin32Drop *d
     event.window = window->token;
     if (drop && sizeof(*drop) + drop->capacity > CW_WIN32_DROP_QUEUE_BYTES - loop->drop_memory) return 0;
     if (!drop && loop->event_count && (event.kind == CW_REDRAW || event.kind == CW_MOTION ||
-                                       event.kind == CW_RESIZED || event.kind == CW_MOVED)) {
+                                       event.kind == CW_RESIZED || event.kind == CW_MOVED ||
+                                       (event.kind == CW_TOUCH && event.a == 1))) {
         size_t tail = (loop->event_head + loop->event_count - 1) % CW_WIN32_QUEUE_CAPACITY;
-        if (loop->events[tail].event.window == event.window && loop->events[tail].event.kind == event.kind) {
+        CwEvent *previous = &loop->events[tail].event;
+        if (previous->window == event.window && previous->kind == event.kind &&
+            (event.kind != CW_TOUCH || (previous->a == event.a && previous->code == event.code))) {
             loop->events[tail].event = event;
             return 1;
         }
@@ -459,6 +480,7 @@ static void cw_win32_track_limits(CwWin32Window *window, MINMAXINFO *limits) {
 #include "win32_ime.h"
 #include "win32_cursor.h"
 #include "win32_manage.h"
+#include "win32_touch.h"
 #include "win32_dialog.h"
 
 static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -487,9 +509,11 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_receive_drop(window, (HDROP)wparam);
             return 0;
         case WM_DESTROY:
+            cw_win32_touch_cancel(window);
             cw_win32_retire_modality(window);
             break;
         case WM_NCDESTROY:
+            cw_win32_touch_cancel(window);
             cw_win32_retire_modality(window);
             cw_win32_unclip(window);
             cw_win32_stop_drops(window);
@@ -504,8 +528,10 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             if (lparam) cw_win32_track_limits(window, (MINMAXINFO *)lparam);
             return 0;
         case WM_SIZE: {
-            if (wparam == SIZE_MINIMIZED) cw_win32_unclip(window);
-            else cw_win32_update_clip(window);
+            if (wparam == SIZE_MINIMIZED) {
+                cw_win32_touch_cancel(window);
+                cw_win32_unclip(window);
+            } else cw_win32_update_clip(window);
             cw_win32_modal_state(window, wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd));
             int width = 0, height = 0;
             if (wparam == SIZE_MINIMIZED || cw_win32_client(window, &width, &height))
@@ -551,6 +577,7 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             else cw_win32_update_clip(window);
             break;
         case WM_SHOWWINDOW:
+            if (!wparam) cw_win32_touch_cancel(window);
             cw_win32_modal_state(window, wparam != 0);
             if (!wparam) cw_win32_unclip(window);
             else cw_win32_update_clip(window);
@@ -577,6 +604,7 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_update_clip(window);
             break;
         case WM_CANCELMODE:
+            cw_win32_touch_cancel(window);
             cw_win32_unclip(window);
             break;
         case WM_SETFOCUS:
@@ -585,6 +613,7 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_queue(window, (CwEvent){.kind = CW_FOCUS, .a = 1});
             return 0;
         case WM_KILLFOCUS:
+            cw_win32_touch_cancel(window);
             cw_win32_unclip(window);
             window->high_surrogate = 0;
             cw_win32_clear_preedit(window);
@@ -642,7 +671,12 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             window->high_surrogate = 0;
             cw_win32_scalar(window, (uint32_t)wparam);
             return 0;
+        case WM_POINTERDOWN: case WM_POINTERUPDATE: case WM_POINTERUP:
+        case WM_NCPOINTERUPDATE: case WM_NCPOINTERUP: case WM_POINTERCAPTURECHANGED:
+            if (cw_win32_touch_message(window, message, wparam)) return 0;
+            break;
         case WM_MOUSEMOVE:
+            if (cw_win32_touch_mouse(window)) return 0;
             if (!window->tracking) {
                 TRACKMOUSEEVENT track = {.cbSize = sizeof(track), .dwFlags = TME_LEAVE, .hwndTrack = hwnd};
                 if (TrackMouseEvent(&track)) {
@@ -659,12 +693,16 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_queue(window, (CwEvent){.kind = CW_LEAVE});
             return 0;
         case WM_LBUTTONDOWN: case WM_LBUTTONUP:
+            if (cw_win32_touch_mouse(window)) return 0;
             cw_win32_button(window, 1, message == WM_LBUTTONDOWN, lparam); return 0;
         case WM_MBUTTONDOWN: case WM_MBUTTONUP:
+            if (cw_win32_touch_mouse(window)) return 0;
             cw_win32_button(window, 2, message == WM_MBUTTONDOWN, lparam); return 0;
         case WM_RBUTTONDOWN: case WM_RBUTTONUP:
+            if (cw_win32_touch_mouse(window)) return 0;
             cw_win32_button(window, 3, message == WM_RBUTTONDOWN, lparam); return 0;
         case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+            if (cw_win32_touch_mouse(window)) return TRUE;
             cw_win32_button(window, GET_XBUTTON_WPARAM(wparam) == XBUTTON1 ? 4 : 5, message == WM_XBUTTONDOWN, lparam);
             return TRUE;
         case WM_CAPTURECHANGED: cw_win32_cancel_buttons(window); break;
@@ -711,6 +749,7 @@ static void *cw_win32_open(void) {
         CW_WIN32_SYMBOL(window_dpi, "GetDpiForWindow");
         CW_WIN32_SYMBOL(system_dpi, "GetDpiForSystem");
         CW_WIN32_SYMBOL(adjust_dpi, "AdjustWindowRectExForDpi");
+        CW_WIN32_SYMBOL(touch_info, "GetPointerTouchInfo");
 #undef CW_WIN32_SYMBOL
     }
     if (loop->set_context && loop->window_dpi && loop->adjust_dpi) {
@@ -974,7 +1013,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE,
+            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH,
         .open = cw_win32_open,
         .close = cw_win32_close,
         .create = cw_win32_create,

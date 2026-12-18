@@ -343,6 +343,31 @@ static void check_window_management(const CwBackend *backend, void *loop, void *
     assert(!GetWindow(b, GW_OWNER));
 }
 
+static void check_touch(const CwBackend *backend, void *loop, void *a, void *b) {
+    cw_win32_touch_sample(a, 7, CW_WIN32_TOUCH_START, -50, 25);
+    CwEvent first = take(backend, loop, 10, CW_TOUCH);
+    assert(first.a == 0 && first.code && first.x == -50 && first.y == 25);
+    cw_win32_touch_sample(b, 7, CW_WIN32_TOUCH_START, 5, 6);
+    CwEvent second = take(backend, loop, 20, CW_TOUCH);
+    assert(second.a == 0 && second.code > first.code);
+    cw_win32_touch_sample(a, 7, CW_WIN32_TOUCH_MOVE, 25, 30);
+    cw_win32_touch_sample(a, 7, CW_WIN32_TOUCH_MOVE, 26, 31);
+    CwEvent latest = take(backend, loop, 10, CW_TOUCH);
+    assert(latest.a == 1 && latest.code == first.code && latest.x == 26 && latest.y == 31);
+    cw_win32_touch_sample(a, 7, CW_WIN32_TOUCH_END, 26, 31);
+    latest = take(backend, loop, 10, CW_TOUCH);
+    assert(latest.a == 2 && latest.code == first.code);
+    cw_win32_touch_cancel(b);
+    latest = take(backend, loop, 20, CW_TOUCH);
+    assert(latest.a == 3 && latest.code == second.code);
+    cw_win32_touch_sample(a, 7, CW_WIN32_TOUCH_START, 3, 4);
+    latest = take(backend, loop, 10, CW_TOUCH);
+    assert(latest.a == 0 && latest.code > second.code);
+    cw_win32_touch_cancel(a);
+    latest = take(backend, loop, 10, CW_TOUCH);
+    assert(latest.a == 3);
+}
+
 int main(int argc, char **argv) {
     check_clipboard_encoding();
     check_ime_encoding();
@@ -355,6 +380,7 @@ int main(int argc, char **argv) {
     assert(backend->capabilities & CW_CAP_DIALOGS);
     assert(backend->capabilities & CW_CAP_CURSOR);
     assert(backend->capabilities & CW_CAP_MANAGE);
+    assert(backend->capabilities & CW_CAP_TOUCH);
     // A second independent loop tests class reuse and message isolation.
     void *loop = backend->open(), *other = backend->open();
     assert(loop && other);
@@ -463,6 +489,7 @@ int main(int argc, char **argv) {
     assert(backend->poll(loop, &queued) == -1 && strstr(error, "overflowed"));
     drain(backend, loop);
     check_drops(backend, loop, a, b);
+    check_touch(backend, loop, first, second);
     check_dialog_transport(backend, loop, first);
     // Destroying a window while its batch is being streamed retires the
     // active and still-queued batches and sends the lifecycle event.
