@@ -10,6 +10,18 @@ priv use tree.Element
 
 /// The model owns all durable application data. A view is an owned, passive
 /// description; only update interprets application messages.
+///
+/// ```
+/// # use radish.{App, Element, Program, text}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Counter") }
+///     fn update(&mut self, amount: i32) { self.count += amount }
+/// }
+/// let mut program = Program<Counter, i32>.new(Counter { count: 0 }, 120.0, 60.0)
+/// program.send(3)
+/// assert_eq(program.model.count, 3)
+/// ```
 interface App<M> {
     /// Optional app-owned image catalog. Desktop and headless runners install
     /// it before their first frame; ordinary apps need no catalog or hook.
@@ -181,6 +193,20 @@ priv fn map_action<M, N>(action: Operation<M>, route: &Shared<Fn(M): N>): Operat
 /// A typed description of work for the program, not a second update loop.
 /// Constructing an effect never starts a worker. Batches install in order;
 /// messages return later through the same bounded frame and clock as input.
+///
+/// ```
+/// # use radish.{App, Effect, Element, Program, text}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Counter") }
+///     fn update(&mut self, amount: i32) { self.count += amount }
+/// }
+/// let mut program = Program<Counter, i32>.new(Counter { count: 0 }, 120.0, 60.0)
+/// program.submit(Effect<i32>.after(50, 2))
+/// assert_eq(program.model.count, 0)
+/// program.advance(50)
+/// assert_eq(program.model.count, 2)
+/// ```
 struct Effect<M> {
     priv operations: List<Scoped<M>>,
 }
@@ -381,6 +407,19 @@ Tree<M> {
 }
 
 /// Model, view, scheduled work and frame invalidation for one window.
+///
+/// ```
+/// # use radish.{App, Element, Program, text}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("{self.count}") }
+///     fn update(&mut self, amount: i32) { self.count += amount }
+/// }
+/// let mut program = Program<Counter, i32>.new(Counter { count: 1 }, 120.0, 60.0)
+/// program.send(4)
+/// let _ = program.frame()
+/// assert_eq(program.model.count, 5)
+/// ```
 struct Program<A: App<M>, M: Clone> {
     model: A,
     tree: Tree<M>,

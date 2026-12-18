@@ -8,12 +8,34 @@ priv use events.{Input, Key}
 priv use tree.{Align, Element, Kind, Semantic, button, row, spacer, text}
 priv use widgets.dialog
 
+/// A rejected date, typed draft or availability range. The picker retains
+/// the previous committed value when validation fails.
+///
+/// ```
+/// # use datetime.Date
+/// # use radish.{DatePicker, DatePickerError}
+/// let early = Date.new(2026, 12, 1).unwrap()
+/// let late = Date.new(2026, 12, 31).unwrap()
+/// let result = DatePicker.new(early, Option.None, Option.Some(late), Option.Some(early))
+/// assert(match result { Result.Err(DatePickerError.InvertedRange) => true, _ => false })
+/// ```
 error enum DatePickerError : Copy, Clone, Eq, Debug {
     InvertedRange "The first available date is after the last",
     Unavailable "Choose a date in the available range",
     InvalidText "Enter a date as YYYY-MM-DD",
 }
 
+/// A calendar or text-field action to pass to DatePicker.update.
+/// Movement affects the keyboard cursor; Choose commits a civil date.
+///
+/// ```
+/// # use datetime.Date
+/// # use radish.{DateChange, DateEvent, DatePicker}
+/// let today = Date.new(2026, 12, 1).unwrap()
+/// let mut picker = DatePicker.new(today).unwrap()
+/// assert_eq(picker.update(DateEvent.Open), DateChange.Unchanged)
+/// assert_eq(picker.update(DateEvent.Choose(today)), DateChange.Committed(Option.Some(today)))
+/// ```
 enum DateEvent : Clone {
     Open,
     Edit(String),
@@ -26,11 +48,33 @@ enum DateEvent : Clone {
     Cancel,
 }
 
+/// The commit result of a DateEvent. Committed(None) clears an existing
+/// selection; Unchanged does not replace the app's saved date.
+///
+/// ```
+/// # use datetime.Date
+/// # use radish.{DateChange, DateEvent, DatePicker}
+/// let today = Date.new(2026, 12, 1).unwrap()
+/// let mut picker = DatePicker.new(today, Option.Some(today)).unwrap()
+/// assert_eq(picker.update(DateEvent.Clear), DateChange.Committed(Option.None))
+/// ```
 enum DateChange : Copy, Clone, Eq, Debug {
     Unchanged,
     Committed(Option<Date>),
 }
 
+/// One cell of the visible six-week calendar. A cell can have a date
+/// without being enabled, and keyboard focus is independent of selection.
+///
+/// ```
+/// # use datetime.Date
+/// # use radish.DatePicker
+/// let today = Date.new(2026, 12, 1).unwrap()
+/// let picker = DatePicker.new(today, Option.Some(today)).unwrap()
+/// let days = picker.days()
+/// assert_eq(days.len(), 42)
+/// assert(days.iter().any(|cell| cell.selected && cell.today))
+/// ```
 struct CalendarDay : Copy, Clone, Eq, Debug {
     date: Option<Date>,
     enabled: bool,

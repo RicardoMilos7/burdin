@@ -63,6 +63,18 @@ DriverOptions {
 
 /// A headless window. Queries return stable widget IDs, never transient indices.
 /// Inspect the model and committed tree through `program`.
+///
+/// ```
+/// # use radish.{App, Driver, Element, button}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { button("Increment").on_press(1).key("increment") }
+///     fn update(&mut self, amount: i32) { self.count += amount }
+/// }
+/// let mut driver = Driver<Counter, i32>.new(Counter { count: 0 }, 120.0, 60.0)
+/// assert(driver.click("increment"))
+/// assert_eq(driver.program.model.count, 1)
+/// ```
 struct Driver<A: App<M>, M: Clone> {
     program: Program<A, M>,
     renderer: Renderer,

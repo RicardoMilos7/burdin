@@ -5,6 +5,15 @@ priv use retained.Tree
 priv use tree.{Align, Element, Kind, button, text}
 priv use ui_locale.{UiLocale, UiText}
 
+/// The visual and semantic severity of an in-window notice. Choose a level
+/// that matches the action's result; it does not change expiration.
+///
+/// ```
+/// # use radish.{Notice, NoticeLevel}
+/// let notice = Notice<i32>.new("Notes saved", NoticeLevel.Success)
+/// assert_eq(notice.level, NoticeLevel.Success)
+/// assert(notice.lifetime.is_none())
+/// ```
 enum NoticeLevel : Copy, Clone, Eq, Debug {
     Info,
     Success,
@@ -12,11 +21,33 @@ enum NoticeLevel : Copy, Clone, Eq, Debug {
     Error,
 }
 
+/// A user's action on a notice ID. Dismiss removes that notice without
+/// using its action; Activate returns the application action at most once.
+///
+/// ```
+/// # use radish.{Notice, NoticeEvent, NoticeQueue}
+/// let mut queue = NoticeQueue<i32>.new()
+/// let id = queue.enqueue(0, Notice<i32>.new("Moved").with_action("Undo", 7))
+/// let event = NoticeEvent.Activate(id)
+/// if let NoticeEvent.Activate(target) = event {
+///     assert_eq(queue.activate(target), Option.Some(7))
+///     assert_eq(queue.activate(target), Option.None)
+/// }
+/// ```
 enum NoticeEvent : Copy, Clone, Eq, Debug {
     Activate(u64),
     Dismiss(u64),
 }
 
+/// An optional button label and typed app value. The notice queue
+/// returns the value to the reducer; it does not perform the action.
+///
+/// ```
+/// # use radish.NoticeAction
+/// let action = NoticeAction<i32>.new("Undo", 7)
+/// assert_eq(action.label.as_str(), "Undo")
+/// assert_eq(action.value, 7)
+/// ```
 struct NoticeAction<A> {
     label: String,
     value: A,
