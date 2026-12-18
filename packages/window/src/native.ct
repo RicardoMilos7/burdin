@@ -981,6 +981,12 @@ priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2],
                 })
             }
             22 => WindowEvent.Gamepad(native_gamepad(values, coords, text) orelse return Option.None),
+            23 => {
+                if !coords[0].is_finite() || !coords[1].is_finite() {
+                    return Option.None
+                }
+                WindowEvent.CursorDelta { dx: coords[0], dy: coords[1] }
+            }
             _ => return Option.None,
         },
     )
@@ -1016,6 +1022,24 @@ test "native input keeps IME commits touch identity and normalized gamepads" {
                 axis: GamepadAxis.LeftTrigger,
                 value: 0.0,
             })),
+    )?
+}
+
+test "native locked pointer deltas preserve sign and fraction without becoming positions" {
+    let mut values: [i64; 8] = [0; 8]
+    let coords: [f64; 2] = [-0.625, 3.125]
+    values[1] = 23
+    assert_eq(
+        native_event(BackendKind.Wayland, &values, &coords, String.new()),
+        Option.Some(WindowEvent.CursorDelta { dx: -0.625, dy: 3.125 }),
+    )?
+    let invalid: [f64; 2] = [f64.INFINITY, 3.125]
+    assert(native_event(BackendKind.Wayland, &values, &invalid, String.new()).is_none())?
+    let absolute: [f64; 2] = [-12.0, 40.0]
+    values[1] = 8
+    assert_eq(
+        native_event(BackendKind.Wayland, &values, &absolute, String.new()),
+        Option.Some(WindowEvent.CursorMoved { position: PhysicalPosition.new(-12, 40) }),
     )?
 }
 
@@ -1679,8 +1703,13 @@ test "native chooser rejects mixed status and empty selected paths and filters a
 
 NativeEventLoop {
     /// Set per-window cursor shape/visibility and requested grab together.
-    /// Unavailable shapes and confined/locked modes fail explicitly. This does
-    /// not change another application's cursor or silently approximate a lock.
+    /// Unavailable shapes and grabs fail explicitly. This does not change
+    /// another application's cursor or approximate a lock. On Wayland, Locked
+    /// requests a one-shot compositor lock for a visible, active, unblocked
+    /// pointer-focused window. Success means requested, not yet active; only
+    /// compositor-confirmed motion appears as WindowEvent.CursorDelta.
+    /// Leaving the window or losing capture does not automatically relock it.
+    /// Set None before switching between Confined and Locked on Wayland.
     ///
     /// ```
     /// use window.{CursorIcon, NativeEventLoop, WindowId}

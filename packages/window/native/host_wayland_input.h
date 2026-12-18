@@ -10,21 +10,45 @@ static CwwWindow *cww_find_surface(CwwLoop *loop, struct CwwProxy *surface) {
     return NULL;
 }
 
+static CwwWindow *cww_find_token(CwwLoop *loop, uint64_t token) {
+    if (!token) return NULL;
+    for (CwwWindow *w = loop->windows; w; w = w->next)
+        if (w->token == token) return w;
+    return NULL;
+}
+
+static int cww_motion_kind(int kind) { return kind == CW_MOTION || kind == CW_RELATIVE_MOTION; }
+
+static void cww_discard_relative(CwwLoop *loop, uint64_t token) {
+    size_t kept = 0;
+    for (size_t i = 0; i < loop->input_count; i++) {
+        size_t from = (loop->input_head + i) % CWW_INPUT_CAP;
+        CwEvent *event = &loop->input[from];
+        if (event->kind == CW_RELATIVE_MOTION && event->window == token) continue;
+        if (i != kept) loop->input[(loop->input_head + kept) % CWW_INPUT_CAP] = *event;
+        kept++;
+    }
+    loop->input_count = kept;
+}
+
 static void cww_input_enqueue(CwwLoop *loop, CwEvent event) {
     if (!event.window) return;
-    if (loop->input_count && event.kind == CW_MOTION) {
+    if (loop->input_count && cww_motion_kind(event.kind)) {
         size_t tail = (loop->input_head + loop->input_count - 1) % CWW_INPUT_CAP;
-        if (loop->input[tail].kind == CW_MOTION && loop->input[tail].window == event.window) {
-            loop->input[tail] = event;
+        if (loop->input[tail].kind == event.kind && loop->input[tail].window == event.window) {
+            if (event.kind == CW_RELATIVE_MOTION) {
+                loop->input[tail].x += event.x;
+                loop->input[tail].y += event.y;
+            } else loop->input[tail] = event;
             return;
         }
     }
     if (loop->input_count == CWW_INPUT_CAP) {
         // Preserve key/button transitions if a burst arrives with pointer motion.
-        if (event.kind == CW_MOTION) return;
+        if (cww_motion_kind(event.kind)) return;
         size_t index = 0;
         while (index < loop->input_count &&
-               loop->input[(loop->input_head + index) % CWW_INPUT_CAP].kind != CW_MOTION) index++;
+               !cww_motion_kind(loop->input[(loop->input_head + index) % CWW_INPUT_CAP].kind)) index++;
         if (index == loop->input_count) { loop->input_overflow = 1; return; }
         while (++index < loop->input_count)
             loop->input[(loop->input_head + index - 1) % CWW_INPUT_CAP] =
@@ -48,6 +72,8 @@ static void cww_pointer_enter(void *data, struct CwwProxy *p, uint32_t serial,
     (void)p;
     CwwLoop *loop = data;
     CwwWindow *w = cww_find_surface(loop, surface);
+    CwwWindow *previous = cww_find_token(loop, loop->pointer_token);
+    if (previous && previous != w) cww_release_lock(previous);
     loop->pointer_enter_serial = serial;
     loop->pointer_token = w ? w->token : 0;
     if (w) (void)cww_show_cursor(w);
@@ -63,6 +89,7 @@ static void cww_pointer_leave(void *data, struct CwwProxy *p, uint32_t serial,
     CwwLoop *loop = data;
     CwwWindow *w = cww_find_surface(loop, surface);
     if (!w || w->token != loop->pointer_token) return;
+    cww_release_lock(w);
     cww_release_confinement(w);
     cww_input_enqueue(loop, (CwEvent){.window = w->token, .kind = CW_LEAVE});
     loop->pointer_token = 0;
@@ -71,9 +98,9 @@ static void cww_pointer_leave(void *data, struct CwwProxy *p, uint32_t serial,
 static void cww_pointer_motion(void *data, struct CwwProxy *p, uint32_t time, int32_t x, int32_t y) {
     (void)p; (void)time;
     CwwLoop *loop = data;
-    double pixels = 1.0 / 256.0;
-    for (const CwwWindow *w = loop->windows; w; w = w->next)
-        if (w->token == loop->pointer_token) { pixels *= (double)w->scale_120 / 120.0; break; }
+    const CwwWindow *w = cww_find_token(loop, loop->pointer_token);
+    if (w && w->pointer_locked) return; // Don't turn locked motion into a new position.
+    double pixels = w ? (double)w->scale_120 / (120.0 * 256.0) : 1.0 / 256.0;
     loop->pointer_x = (double)x * pixels;
     loop->pointer_y = (double)y * pixels;
     cww_input_enqueue(loop, (CwEvent){.window = loop->pointer_token, .kind = CW_MOTION,
@@ -232,6 +259,7 @@ static void cww_keyboard_leave(void *data, struct CwwProxy *keyboard, uint32_t s
     CwwLoop *loop = data;
     CwwWindow *w = cww_find_surface(loop, surface);
     if (w && w->token == loop->keyboard_token) {
+        cww_release_lock(w);
         loop->keyboard_token = loop->repeat_token = 0;
         if (loop->clipboard_serial_token == w->token) loop->clipboard_serial_token = 0;
         if (loop->compose_state) loop->xkb.compose_reset(loop->compose_state);

@@ -17,7 +17,8 @@ drag-and-drop events, and raw window/display handles for GPU surfaces.
   `CursorIcon`, cursor visibility, and `CursorGrabMode` (`None`, `Confined`, `Locked`).
 - **WIN4 (Input events):** `WindowEvent` delivers keyboard (`KeyCode`, `KeyEvent`, `Modifiers`), text input,
   IME (`ImeEvent`: `Enabled`, `Preedit`, `Commit`, `Disabled`), mouse (`CursorMoved`, `CursorEntered`, `CursorLeft`,
-  `MouseInput`, `MouseWheel`), touch (`TouchEvent`), gamepad (`GamepadEvent`), and file drag-and-drop (`DragDropEvent`).
+  `MouseInput`, `MouseWheel`, native locked `CursorDelta`), touch (`TouchEvent`), gamepad (`GamepadEvent`),
+  and file drag-and-drop (`DragDropEvent`).
 - **WIN5 (Platform backends and headless mode):** `detect_backend()` selects `Win32` on Windows, `Cocoa` on macOS,
   `Wayland` or `X11` on Linux based on `WAYLAND_DISPLAY` / `DISPLAY`, and `Headless` when no display server is present.
   Each backend provides platform keycode translation (`win32_vk_to_keycode`, `cocoa_keycode_to_keycode`,
@@ -109,6 +110,24 @@ window manager's advertised protocol. Actual metrics/events, not request dispatc
 confirm their outcome. Native modality sets transient/modal WM properties and
 blocks parent input while its modal child is visible; a parent relationship is
 not merely a cosmetic label.
+
+**Wayland pointer locking (opt-in).** `NativeEventLoop.set_cursor` with `Locked`
+requires both `zwp_pointer_constraints_v1` and `zwp_relative_pointer_manager_v1`
+and an active, visible, configured, pointer-focused window with no visible
+modal child. Success means a one-shot request was submitted. The compositor can
+delay or deny activation. Until it confirms the lock, ordinary pointer motion
+still applies; once active, motion is `WindowEvent.CursorDelta` with signed,
+fractional physical-pixel deltas, not a synthetic cursor position or raw device
+input. Buttons and wheel still work. Adjacent deltas may be summed, and a full
+input queue prioritizes key/button transitions over motion.
+
+Set `None` before switching between `Confined` and `Locked`. Explicit release,
+compositor unlock, lost pointer/window focus, hide, a minimize request, a visible native
+modal child, or losing the seat/protocol cancels the one-shot capture; queued
+deltas for that window are discarded and it does not relock on re-entry. Cursor
+visibility is separate. There is no cursor warping, SDL default change, or
+locked-mode support claim for other backends. See the
+[desktop checklist](../docs/desktop-verification-1639-1759.md#1639-wayland-pointer-lock).
 
 `NativeEventLoop.request_minimize` explicitly requests the platform's normal
 minimized state for a shown, non-modal toplevel. Modal relationships must be

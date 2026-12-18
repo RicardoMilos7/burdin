@@ -278,7 +278,7 @@ int carrot_window_poll(uint64_t token, int64_t *values, double *coords, char *te
         CwWindow *window = loop->windows;
         while (window && window->token != event.window) window = window->next;
         if (!window) continue; // queued event for an already retired host
-        if (event.kind < CW_CLOSE || event.kind > CW_GAMEPAD || event.length >= sizeof(event.text)) {
+        if (event.kind < CW_CLOSE || event.kind > CW_RELATIVE_MOTION || event.length >= sizeof(event.text)) {
             cw_fail("Native backend produced an invalid event"); return -1;
         }
         values[0] = (int64_t)event.window; values[1] = event.kind;

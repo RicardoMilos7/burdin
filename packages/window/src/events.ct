@@ -413,4 +413,10 @@ enum WindowEvent : Clone, Eq, Debug {
     Touch(TouchEvent),
     Gamepad(GamepadEvent),
     DragDrop(DragDropEvent),
+    /// Signed, fractional physical-pixel movement while a native pointer lock
+    /// is active. This is not a cursor position or raw device input.
+    CursorDelta {
+        dx: f64,
+        dy: f64,
+    },
 }

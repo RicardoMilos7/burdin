@@ -26,12 +26,14 @@ enum {
     CW_CLOSE = 1, CW_DESTROYED, CW_RESIZED, CW_MOVED, CW_FOCUS,
     CW_REDRAW, CW_KEY, CW_MOTION, CW_ENTER, CW_LEAVE, CW_BUTTON,
     CW_WHEEL, CW_TEXT, CW_PREEDIT, CW_SCALE,
-    CW_DROP_BEGIN, CW_DROP_FILE, CW_DROP_END, CW_DIALOG, CW_IME_COMMIT, CW_TOUCH, CW_GAMEPAD
+    CW_DROP_BEGIN, CW_DROP_FILE, CW_DROP_END, CW_DIALOG, CW_IME_COMMIT, CW_TOUCH, CW_GAMEPAD,
+    CW_RELATIVE_MOTION = 23
 };
 // Modifiers: shift=1, ctrl=2, alt=4, super=8, caps=16, num=32.
 // KEY a=pressed, b=repeat, code=native virtual key/keysym, scan=scan code.
 // BUTTON a: 1 left, 2 middle, 3 right, 4 back, 5 forward; b=pressed.
 // WHEEL a=0 lines/1 pixels, x/y are signed deltas.
+// RELATIVE_MOTION x/y are signed, fractional physical-pixel deltas, not a position.
 // TEXT/PREEDIT length bytes are valid UTF-8, excluding the final terminator.
 // TEXT/PREEDIT/IME_COMMIT code=1 continuation, 0 final. Fragments are UTF-8
 // scalar-aligned. PREEDIT final a/b are full byte cursor offsets (-1 unknown).

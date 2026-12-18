@@ -3,7 +3,17 @@
 use std.env
 use std.time.{Duration, Instant, sleep}
 
-use window.{BackendKind, KeyCode, KeyState, NativeEventLoop, PhysicalSize, WindowConfig, WindowEvent}
+use window.{
+    BackendKind,
+    CursorGrabMode,
+    CursorIcon,
+    KeyCode,
+    KeyState,
+    NativeEventLoop,
+    PhysicalSize,
+    WindowConfig,
+    WindowEvent,
+}
 
 priv fn pixels(size: PhysicalSize): List<u8> {
     let mut out = List<u8>.with_capacity((size.width as usize) * (size.height as usize) * 4)
@@ -21,7 +31,8 @@ priv fn pixels(size: PhysicalSize): List<u8> {
 fn main(): Result<()> {
     let args = env.args()
     if (args.len() != 2 && args.len() != 3) || args[1].as_str() == "--help" {
-        println("Usage: native x11|wayland|win32|cocoa [--text-locale]")
+        println("Usage: native x11|wayland|win32|cocoa [--text-locale|--pointer-lock]")
+        println("On Wayland, --pointer-lock enables L to request lock and U to unlock.")
         println(
             "Opens a real OS window without SDL. Escape or Close exits; a 30-second limit prevents unattended hangs.",
         )
@@ -37,13 +48,17 @@ fn main(): Result<()> {
             return Result.Ok(())
         }
     }
+    let mut pointer_lock = false
     if args.len() == 3 {
-        if args[2].as_str() != "--text-locale" || backend != BackendKind.X11 {
-            println("--text-locale is an explicit startup-only X11 option.")
+        if args[2].as_str() == "--text-locale" && backend == BackendKind.X11 {
+            // This demo has started no threads or locale-sensitive libraries.
+            unsafe { NativeEventLoop.configure_x11_text_locale()? }
+        } else if args[2].as_str() == "--pointer-lock" && backend == BackendKind.Wayland {
+            pointer_lock = true
+        } else {
+            println("--text-locale is X11-only; --pointer-lock is Wayland-only.")
             return Result.Ok(())
         }
-        // This demo has started no threads or locale-sensitive libraries.
-        unsafe { NativeEventLoop.configure_x11_text_locale()? }
     }
     let mut host = NativeEventLoop.open(backend)?
     let id = host.create_window(
@@ -51,6 +66,10 @@ fn main(): Result<()> {
     )?
     println("Backend: {:?}; capabilities: {}", backend, host.capabilities())
     println("Real surface handle: {:?}", host.raw_window_handle(id)?)
+    if pointer_lock {
+        println("Focus the window and hover inside it, then press L. U unlocks; Escape exits.")
+    }
+    let mut saw_delta = false
     let started = Instant.now()
     let mut dirty = true
     while started.elapsed().as_millis() < 30000 {
@@ -63,6 +82,33 @@ fn main(): Result<()> {
                 WindowEvent.Keyboard(key) => {
                     if key.code == KeyCode.Escape && key.state == KeyState.Pressed {
                         return Result.Ok(())
+                    }
+                    if pointer_lock && key.state == KeyState.Pressed && !key.repeat {
+                        if key.code == KeyCode.KeyL {
+                            match host.set_cursor(id, CursorIcon.Default, true, CursorGrabMode.Locked) {
+                                Result.Ok(_) => println(
+                                    "Lock requested. Move the pointer to check for relative deltas.",
+                                ),
+                                Result.Err(failure) => eprintln("Lock could not be requested: {}", failure),
+                            }
+                        } else if key.code == KeyCode.KeyU {
+                            match host.set_cursor(id, CursorIcon.Default) {
+                                Result.Ok(_) => println("Lock cleared. Move the pointer to check ordinary motion."),
+                                Result.Err(failure) => eprintln("Could not update the cursor: {}", failure),
+                            }
+                        }
+                    }
+                }
+                WindowEvent.CursorDelta { dx, dy } => {
+                    if pointer_lock {
+                        saw_delta = true
+                        println("Relative delta: {}, {}", dx, dy)
+                    }
+                }
+                WindowEvent.CursorMoved { position } => {
+                    if pointer_lock && saw_delta {
+                        println("Ordinary motion resumed: {}, {}", position.x, position.y)
+                        saw_delta = false
                     }
                 }
                 WindowEvent.Resized(_)

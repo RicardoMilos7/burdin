@@ -134,6 +134,12 @@ static void registry_tests(void) {
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 1);
     assert((uint64_t)values[0] == first && values[1] == CW_TEXT && values[7] == 5 && !strcmp(text, "hello"));
     assert(carrot_window_poll(loop, values, coords, text, 2) == -1);
+    fake_event = (CwEvent){.window = second, .kind = CW_RELATIVE_MOTION, .x = -0.625, .y = 3.125};
+    fake_pending = 1;
+    assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 1);
+    assert((uint64_t)values[0] == second && values[1] == CW_RELATIVE_MOTION && !values[7] && !text[0]);
+    assert(coords[0] == -0.625 && coords[1] == 3.125);
+    fake_event.kind = CW_TEXT;
     fake_event.length = 1024; fake_pending = 1;
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == -1);
     assert(carrot_window_destroy(loop, first)); assert(!carrot_window_destroy(loop, first));

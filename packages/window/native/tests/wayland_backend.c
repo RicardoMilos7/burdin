@@ -98,8 +98,195 @@ static void startup_tests(void) {
     assert(strstr(last_error, "always-on-top"));
 }
 
+static int capture_registry, capture_seat, capture_pointer, capture_surface, capture_toplevel;
+static int capture_constraints, capture_relative_manager, capture_relative, capture_locked, capture_confined;
+static struct {
+    unsigned order, relative_requests, lock_requests, confined_requests;
+    unsigned locked_at, relative_at, unlock_at, release_relative_at, release_pointer_at, release_surface_at;
+    struct CwwProxy *fail_listen;
+} capture_trace;
+
+static uint32_t capture_version(struct CwwProxy *proxy) {
+    assert(proxy);
+    return proxy == (void *)&capture_pointer || proxy == (void *)&capture_seat ? 5u : 1u;
+}
+static int capture_listen(struct CwwProxy *proxy, void (**listener)(void), void *data) {
+    assert(proxy && listener && data);
+    return proxy == capture_trace.fail_listen ? -1 : 0;
+}
+static struct CwwProxy *capture_marshal(struct CwwProxy *proxy, uint32_t opcode,
+        const CwwInterface *type, uint32_t version, uint32_t flags, ...) {
+    unsigned at = ++capture_trace.order;
+    if (flags) {
+        assert(flags == 1 && !type && opcode == (proxy == (void *)&capture_pointer ? 1u : 0u));
+        if (proxy == (void *)&capture_locked) capture_trace.unlock_at = at;
+        if (proxy == (void *)&capture_relative) capture_trace.release_relative_at = at;
+        if (proxy == (void *)&capture_pointer) capture_trace.release_pointer_at = at;
+        if (proxy == (void *)&capture_surface) capture_trace.release_surface_at = at;
+        return NULL;
+    }
+    if (!type) return NULL; // cursor visibility and ordinary surface requests
+    assert(version == 1);
+    va_list args;
+    va_start(args, flags);
+    struct CwwProxy *result = NULL;
+    if (proxy == (void *)&capture_registry) {
+        assert(!opcode);
+        uint32_t name = va_arg(args, uint32_t);
+        assert(strcmp(va_arg(args, const char *), type->name) == 0);
+        assert(va_arg(args, uint32_t) == 1 && !va_arg(args, void *));
+        if (strcmp(type->name, "zwp_pointer_constraints_v1") == 0) {
+            assert(name == 51);
+            result = (void *)&capture_constraints;
+        } else {
+            assert(strcmp(type->name, "zwp_relative_pointer_manager_v1") == 0 && name >= 52);
+            result = (void *)&capture_relative_manager;
+        }
+    } else if (proxy == (void *)&capture_relative_manager) {
+        assert(opcode == 1 && type == &cww_relative_type);
+        assert(!va_arg(args, void *) && va_arg(args, struct CwwProxy *) == (void *)&capture_pointer);
+        capture_trace.relative_requests++;
+        capture_trace.relative_at = at;
+        result = (void *)&capture_relative;
+    } else if (proxy == (void *)&capture_constraints) {
+        assert(!va_arg(args, void *) && va_arg(args, struct CwwProxy *) == (void *)&capture_surface);
+        assert(va_arg(args, struct CwwProxy *) == (void *)&capture_pointer && !va_arg(args, void *));
+        if (opcode == 1) {
+            assert(type == &cww_locked_type && va_arg(args, unsigned) == 1u);
+            capture_trace.lock_requests++;
+            capture_trace.locked_at = at;
+            result = (void *)&capture_locked;
+        } else {
+            assert(opcode == 2 && type == &cww_confined_type && va_arg(args, unsigned) == 2u);
+            capture_trace.confined_requests++;
+            result = (void *)&capture_confined;
+        }
+    } else assert(0);
+    va_end(args);
+    return result;
+}
+
+static void pointer_lock_tests(void) {
+    CwwLoop loop = {.drop_fd = -1};
+    loop.api.marshal = capture_marshal;
+    loop.api.version = capture_version;
+    loop.api.listen = capture_listen;
+    loop.pointer = (void *)&capture_pointer;
+    cww_cursor_protocol(&loop);
+    CwwWindow *w = calloc(1, sizeof(*w));
+    assert(w);
+    w->loop = &loop;
+    w->surface = (void *)&capture_surface;
+    w->toplevel = (void *)&capture_toplevel;
+    w->scale_120 = 150;
+    w->visible = w->focused = w->configured = 1;
+    w->token = 41;
+    loop.windows = w;
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED) && !capture_trace.order);
+    cww_global(&loop, (void *)&capture_registry, 51, "zwp_pointer_constraints_v1", 5);
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED) && !capture_trace.relative_requests);
+    cww_global(&loop, (void *)&capture_registry, 52, "zwp_relative_pointer_manager_v1", 5);
+    assert(loop.constraints_name == 51 && loop.relative_manager_name == 52);
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED) && !capture_trace.relative_requests);
+    loop.pointer_token = w->token;
+    loop.pointer_x = 9.0;
+    loop.pointer_y = 11.0;
+
+    // Listener failure must never freeze a pointer with no relative callback.
+    capture_trace.fail_listen = (void *)&capture_relative;
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    assert(!w->relative_pointer && !w->locked_pointer && !w->pointer_locked && !w->cursor_grab);
+    assert(!capture_trace.lock_requests && capture_trace.release_relative_at > capture_trace.relative_at);
+    capture_trace.fail_listen = (void *)&capture_locked;
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    assert(!w->relative_pointer && !w->locked_pointer && !w->pointer_locked && !w->cursor_grab);
+    assert(capture_trace.unlock_at > capture_trace.locked_at);
+    assert(capture_trace.release_relative_at > capture_trace.unlock_at);
+    capture_trace.fail_listen = NULL;
+
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_CONFINED));
+    assert(w->confinement && capture_trace.confined_requests == 1);
+    unsigned before = capture_trace.lock_requests;
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    assert(w->confinement && capture_trace.lock_requests == before);
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_NONE) && !w->confinement);
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    assert(capture_trace.lock_requests == before + 1 && capture_trace.relative_at < capture_trace.locked_at);
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED)); // same pending object
+    assert(!w->pointer_locked && capture_trace.lock_requests == before + 1);
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_CONFINED));
+    assert(!w->confinement && capture_trace.confined_requests == 1 && w->locked_pointer);
+    cww_relative_motion(w, w->relative_pointer, 0, 0, 256, 512, 0, 0);
+    assert(!loop.input_count);
+    cww_locked(w, (void *)&capture_pointer);
+    assert(!w->pointer_locked);
+    cww_locked(w, w->locked_pointer);
+    assert(w->pointer_locked);
+
+    const size_t last_input = sizeof(loop.input) / sizeof(loop.input[0]) - 1;
+    loop.input_head = last_input;
+    cww_relative_motion(w, w->relative_pointer, 0, 1, 384, -256, 0, 0);
+    cww_relative_motion(w, w->relative_pointer, 0, 2, 128, 64, 0, 0);
+    cww_relative_motion(w, (void *)&capture_pointer, 0, 3, 512, 512, 0, 0);
+    cww_pointer_motion(&loop, loop.pointer, 4, 0, 0);
+    assert(loop.input_count == 1 && loop.pointer_x == 9.0 && loop.pointer_y == 11.0);
+    CwEvent combined = loop.input[last_input];
+    assert(combined.window == w->token && combined.kind == CW_RELATIVE_MOTION);
+    assert(combined.x == 2.5 && combined.y == -0.9375);
+    cww_pointer_button(&loop, loop.pointer, 5, 6, 0x110, 1);
+    cww_pointer_axis(&loop, loop.pointer, 7, 0, 256);
+    cww_relative_motion(w, w->relative_pointer, 0, 8, -64, 256, 0, 0);
+    cww_input_enqueue(&loop, (CwEvent){.window = 42, .kind = CW_KEY, .scan = 30});
+    assert(loop.input_count == 5 && loop.input[2].kind == CW_RELATIVE_MOTION);
+    cww_unlocked(w, w->locked_pointer);
+    assert(!w->pointer_locked && !w->locked_pointer && !w->relative_pointer && !w->cursor_grab);
+    assert(loop.input_count == 3 && loop.input[last_input].kind == CW_BUTTON);
+    assert(loop.input[0].kind == CW_WHEEL && loop.input[1].kind == CW_KEY && loop.input[1].window == 42);
+    cww_relative_motion(w, (void *)&capture_relative, 0, 9, 256, 256, 0, 0);
+    cww_pointer_motion(&loop, loop.pointer, 10, 512, 768);
+    assert(loop.input_count == 4 && loop.input[2].kind == CW_MOTION);
+
+    unsigned after = capture_trace.lock_requests;
+    cww_pointer_leave(&loop, loop.pointer, 11, w->surface);
+    cww_pointer_enter(&loop, loop.pointer, 12, w->surface, 0, 0);
+    assert(!w->locked_pointer && capture_trace.lock_requests == after); // no automatic recapture
+    CwwWindow child = {.loop = &loop, .token = 42, .visible = 1, .modal_parent = w->token};
+    w->next = &child;
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED) && !w->locked_pointer);
+    w->next = NULL;
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    cww_keyboard_enter(&loop, NULL, 13, w->surface, NULL);
+    cww_keyboard_leave(&loop, NULL, 14, w->surface);
+    assert(!w->locked_pointer && !w->cursor_grab);
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    assert(cww_visible(&loop, w, 0) && !w->locked_pointer && !w->cursor_grab);
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    assert(cww_visible(&loop, w, 1) && !w->locked_pointer);
+
+    w->configured = 1;
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    assert(cww_manage(&loop, w, CW_MANAGE_MINIMIZE, 0, 0));
+    assert(!w->locked_pointer && !w->cursor_grab);
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    cww_global_remove(&loop, (void *)&capture_registry, 52);
+    assert(!loop.relative_manager && !w->locked_pointer && !w->cursor_grab);
+    assert(!cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    cww_global(&loop, (void *)&capture_registry, 53, "zwp_relative_pointer_manager_v1", 1);
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    cww_seat_capabilities(&loop, (void *)&capture_seat, 0);
+    assert(!loop.pointer && !loop.pointer_token && !w->locked_pointer && !w->cursor_grab);
+    assert(capture_trace.release_pointer_at > capture_trace.release_relative_at);
+    loop.pointer = (void *)&capture_pointer;
+    loop.pointer_token = w->token;
+    assert(cww_cursor(&loop, w, 0, 0, CWW_GRAB_LOCKED));
+    cww_destroy(&loop, w);
+    assert(!loop.windows && !loop.pointer_token);
+    assert(capture_trace.release_surface_at > capture_trace.release_relative_at);
+}
+
 int main(void) {
     startup_tests();
+    pointer_lock_tests();
     CwwLoop loop = {.drop_fd = -1};
     assert(cww_load(&loop.api));
     cww_protocol(&loop);
@@ -110,6 +297,16 @@ int main(void) {
     assert(cww_shape(0) == 1 && cww_shape(21) == 34 && !cww_shape(22));
     assert(strcmp(loop.cursor_manager_type.methods[1].signature, "no") == 0);
     assert(strcmp(loop.constraints_type.methods[2].signature, "noo?ou") == 0);
+    assert(strcmp(loop.constraints_type.methods[1].signature, "noo?ou") == 0);
+    assert(loop.constraints_type.methods[1].types[0] == &cww_locked_type);
+    assert(loop.constraints_type.methods[1].types[1] == loop.api.surface);
+    assert(loop.constraints_type.methods[1].types[2] == loop.api.pointer);
+    assert(loop.constraints_type.methods[1].types[3] == loop.api.region);
+    assert(strcmp(cww_locked_type.events[0].name, "locked") == 0);
+    assert(strcmp(cww_locked_type.events[1].name, "unlocked") == 0);
+    assert(strcmp(loop.relative_manager_type.methods[1].signature, "no") == 0);
+    assert(loop.relative_manager_type.methods[1].types[1] == loop.api.pointer);
+    assert(strcmp(cww_relative_type.events[0].signature, "uuffff") == 0);
     assert(strcmp(loop.dialog_manager_type.methods[1].types[1]->name, "xdg_toplevel") == 0);
     assert(strcmp(loop.ime_events[0].types[0]->name, "wl_surface") == 0);
     assert(strcmp(loop.ime_type.methods[6].signature, "iiii") == 0);

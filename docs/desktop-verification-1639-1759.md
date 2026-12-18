@@ -202,8 +202,10 @@ desktop composition.
 
 The current native runner is opt-in and single-window; the default `Runner`
 and `WindowSet` still use SDL3. Cursor confinement and window control operations
-depend on the backend, compositor, or window manager. Relative pointer lock
-and exclusive display-mode switching are not implemented. Wayland does not
+depend on the backend, compositor, or window manager. The opt-in Wayland
+transport can request a one-shot relative pointer lock; other native
+backends' relative lock and exclusive display-mode switching remain open.
+Wayland does not
 expose global placement through xdg-shell; do not treat an unavailable position
 as a failed resize. AccessKit and GPU providers are optional; their absence
 must not be reported as a successful native integration.
@@ -233,6 +235,28 @@ On each environment, once the corresponding feature is available:
 - [ ] Copy and paste Unicode between Radish and another app. Drop multiple files with spaces and non-ASCII names. Verify order and cancel a second drag.
 - [ ] Open, save, and choose a folder; exercise filters, cancel the picker, and close its owner with a picker open. On Linux, confirm that portal results and cancellation are handled.
 - [ ] Use the platform screen reader to navigate and activate controls. Verify focus announcements and that inaccessible/hidden controls do not receive focus.
+
+### #1639: Wayland pointer lock
+
+On a real Wayland compositor using the branch's compiler:
+
+```sh
+target/ci/carrot run packages/window/examples/native.ct -- wayland --pointer-lock
+```
+
+- [ ] Focus the window and hover inside it, then press L. A request is not
+  confirmation. If the compositor supports and grants the lock, move both ways
+  on both axes and verify signed relative deltas, including near screen edges.
+- [ ] Press U and verify ordinary movement resumes without requiring re-entry.
+  Repeat with Alt+Tab, a compositor unlock, minimization, or closing during a
+  pending or active lock. Re-entry must not capture again unless L is pressed.
+- [ ] Try on a compositor lacking either optional protocol. L should report an
+  error and normal motion should continue. Check a fractional-scale output
+  and confirm no stale deltas after a second window takes focus.
+
+Escape exits and the demo also expires after 30 seconds. The cursor remains
+visible in this demo. The portable mock checks request order and focus/queue
+cleanup without a compositor; they do not prove desktop capture behavior.
 
 ### Test native Radish services
 

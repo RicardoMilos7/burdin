@@ -27,6 +27,21 @@ static const CwwInterface cww_confined_type = {
     "zwp_confined_pointer_v1", 1, 2, cww_confined_methods, 2, cww_confined_events
 };
 
+// wayland-protocols: pointer-constraints-unstable-v1 and relative-pointer-unstable-v1.
+// Only destroy is used on the lock; leave the other request opcodes unshifted.
+static const CwwMessage cww_locked_methods[] = {
+    {"destroy", "", NULL}, {"set_cursor_position_hint", "ff", NULL}, {"set_region", "?o", NULL}
+};
+static const CwwMessage cww_locked_events[] = {{"locked", "", NULL}, {"unlocked", "", NULL}};
+static const CwwInterface cww_locked_type = {
+    "zwp_locked_pointer_v1", 1, 3, cww_locked_methods, 2, cww_locked_events
+};
+static const CwwMessage cww_relative_methods[] = {{"destroy", "", NULL}};
+static const CwwMessage cww_relative_events[] = {{"relative_motion", "uuffff", NULL}};
+static const CwwInterface cww_relative_type = {
+    "zwp_relative_pointer_v1", 1, 1, cww_relative_methods, 1, cww_relative_events
+};
+
 static void cww_cursor_protocol(CwwLoop *loop) {
     loop->cursor_constructor[0] = &cww_cursor_device_type;
     loop->cursor_constructor[1] = loop->api.pointer;
@@ -47,11 +62,19 @@ static void cww_cursor_protocol(CwwLoop *loop) {
     loop->confined_constructor[2] = loop->api.pointer;
     loop->confined_constructor[3] = loop->api.region;
     loop->confined_constructor[4] = NULL;
+    memcpy(loop->locked_constructor, loop->confined_constructor, sizeof(loop->locked_constructor));
+    loop->locked_constructor[0] = &cww_locked_type;
     loop->constraints_methods[0] = (CwwMessage){"destroy", "", NULL};
-    loop->constraints_methods[1] = (CwwMessage){"lock_pointer", "noo?ou", NULL};
+    loop->constraints_methods[1] = (CwwMessage){"lock_pointer", "noo?ou", loop->locked_constructor};
     loop->constraints_methods[2] = (CwwMessage){"confine_pointer", "noo?ou", loop->confined_constructor};
     loop->constraints_type =
         (CwwInterface){"zwp_pointer_constraints_v1", 1, 3, loop->constraints_methods, 0, NULL};
+    loop->relative_constructor[0] = &cww_relative_type;
+    loop->relative_constructor[1] = loop->api.pointer;
+    loop->relative_manager_methods[0] = (CwwMessage){"destroy", "", NULL};
+    loop->relative_manager_methods[1] = (CwwMessage){"get_relative_pointer", "no", loop->relative_constructor};
+    loop->relative_manager_type =
+        (CwwInterface){"zwp_relative_pointer_manager_v1", 1, 2, loop->relative_manager_methods, 0, NULL};
 }
 
 static int cww_cursor_theme(CwwLoop *loop) {
@@ -89,7 +112,7 @@ static const struct {
 
 static int cww_confine(CwwWindow *w) {
     CwwLoop *loop = w->loop;
-    if (!w->cursor_grab) { cww_release_confinement(w); return 1; }
+    if (w->cursor_grab != CWW_GRAB_CONFINED) { cww_release_confinement(w); return 1; }
     if (w->confinement || !w->visible || !loop->pointer || loop->pointer_token != w->token) return 1;
     if (!loop->constraints) return cw_fail("Wayland compositor lacks the pointer constraints protocol");
     w->confinement = loop->api.marshal(loop->constraints, 2, &cww_confined_type, 1, 0,
@@ -101,8 +124,91 @@ static int cww_confine(CwwWindow *w) {
     }
     return 1;
 }
+static int cww_lock_eligible(const CwwWindow *w) {
+    const CwwLoop *loop = w->loop;
+    if (!w->visible || !w->configured || !w->focused || !w->surface ||
+        !loop->pointer || !w->token || loop->pointer_token != w->token) return 0;
+    for (const CwwWindow *child = loop->windows; child; child = child->next)
+        if (child->visible && child->modal_parent == w->token) return 0;
+    return 1;
+}
+
+static void cww_release_lock(CwwWindow *w) {
+    struct CwwProxy *locked = w->locked_pointer;
+    struct CwwProxy *relative = w->relative_pointer;
+    if (!locked && !relative && w->cursor_grab != CWW_GRAB_LOCKED) return;
+    w->locked_pointer = w->relative_pointer = NULL;
+    w->pointer_locked = 0;
+    if (w->cursor_grab == CWW_GRAB_LOCKED) w->cursor_grab = CWW_GRAB_NONE;
+    // The pump can publish lifecycle changes before the input ring. Do not
+    // hand out queued deltas from a cancelled capture or a prior lock.
+    cww_discard_relative(w->loop, w->token);
+    cww_dispose(w->loop, locked, 0);
+    cww_dispose(w->loop, relative, 0);
+}
+
+static void cww_locked(void *data, struct CwwProxy *proxy) {
+    CwwWindow *w = data;
+    if (!proxy || proxy != w->locked_pointer || w->cursor_grab != CWW_GRAB_LOCKED) return;
+    if (!cww_lock_eligible(w)) { cww_release_lock(w); return; }
+    w->pointer_locked = 1;
+}
+static void cww_unlocked(void *data, struct CwwProxy *proxy) {
+    CwwWindow *w = data;
+    if (proxy && proxy == w->locked_pointer) cww_release_lock(w);
+}
+static const struct {
+    void (*locked)(void *, struct CwwProxy *);
+    void (*unlocked)(void *, struct CwwProxy *);
+} cww_locked_listener = {cww_locked, cww_unlocked};
+
+static void cww_relative_motion(void *data, struct CwwProxy *proxy, uint32_t high, uint32_t low,
+                                int32_t dx, int32_t dy, int32_t unaccelerated_x, int32_t unaccelerated_y) {
+    (void)high; (void)low; (void)unaccelerated_x; (void)unaccelerated_y;
+    CwwWindow *w = data;
+    CwwLoop *loop = w->loop;
+    if (!w->pointer_locked || !proxy || proxy != w->relative_pointer ||
+        !w->visible || !w->focused || loop->pointer_token != w->token || (!dx && !dy)) return;
+    double pixels = (double)w->scale_120 / (120.0 * 256.0);
+    cww_input_enqueue(loop, (CwEvent){.window = w->token, .kind = CW_RELATIVE_MOTION,
+                                      .x = (double)dx * pixels, .y = (double)dy * pixels});
+}
+static const struct {
+    void (*motion)(void *, struct CwwProxy *, uint32_t, uint32_t, int32_t, int32_t, int32_t, int32_t);
+} cww_relative_listener = {cww_relative_motion};
+
+static int cww_request_lock(CwwWindow *w) {
+    CwwLoop *loop = w->loop;
+    if (!loop->constraints || !loop->relative_manager)
+        return cw_fail("Wayland pointer lock requires pointer constraints and relative pointer protocols");
+    if (!cww_lock_eligible(w))
+        return cw_fail("Wayland pointer lock requires a visible, active, unblocked window with pointer focus");
+    if (w->confinement)
+        return cw_fail("Release Wayland pointer confinement before requesting a lock");
+    if (w->locked_pointer && w->relative_pointer) return 1;
+
+    // Install the relative listener first; never ask to freeze an absolute
+    // cursor unless its relative event stream is ready. No dispatch or wait.
+    w->relative_pointer = loop->api.marshal(loop->relative_manager, 1, &cww_relative_type,
+                                           1, 0, NULL, loop->pointer);
+    if (!w->relative_pointer ||
+        loop->api.listen(w->relative_pointer, (void (**)(void))&cww_relative_listener, w) < 0) goto failed;
+    w->locked_pointer = loop->api.marshal(loop->constraints, 1, &cww_locked_type, 1, 0,
+                                         NULL, w->surface, loop->pointer, NULL, 1u); // one shot
+    if (!w->locked_pointer ||
+        loop->api.listen(w->locked_pointer, (void (**)(void))&cww_locked_listener, w) < 0) goto failed;
+    return 1;
+
+failed:
+    cww_release_lock(w);
+    return cw_fail("Could not request Wayland pointer lock");
+}
+
 static void cww_clear_pointer_cursor(CwwLoop *loop) {
-    for (CwwWindow *w = loop->windows; w; w = w->next) cww_release_confinement(w);
+    for (CwwWindow *w = loop->windows; w; w = w->next) {
+        cww_release_lock(w);
+        cww_release_confinement(w);
+    }
     cww_dispose(loop, loop->cursor_device, 0);
     loop->cursor_device = NULL;
     loop->pointer_enter_serial = 0;
@@ -169,20 +275,29 @@ static int cww_show_cursor(CwwWindow *w) {
 
 static int cww_cursor(void *ctx, void *owner, int icon, int visible, int grab) {
     (void)ctx;
-    if (grab < 0 || grab > 1) return cw_fail("Wayland raw pointer lock is not implemented");
+    if (grab < CWW_GRAB_NONE || grab > CWW_GRAB_LOCKED) return cw_fail("Invalid Wayland cursor grab mode");
     if (!cww_shape(icon)) return cw_fail("Invalid Wayland cursor icon");
     CwwWindow *w = owner;
-    if (grab && !w->loop->constraints) return cw_fail("Wayland compositor lacks the pointer constraints protocol");
     int old_icon = w->cursor_icon, old_visible = w->cursor_visible, old_grab = w->cursor_grab;
+    if (old_grab != CWW_GRAB_NONE && grab != CWW_GRAB_NONE && old_grab != grab)
+        return cw_fail("Release the Wayland cursor grab before changing between Confined and Locked");
+    if (grab == CWW_GRAB_CONFINED && !w->loop->constraints)
+        return cw_fail("Wayland compositor lacks the pointer constraints protocol");
+    if (grab == CWW_GRAB_LOCKED && !cww_request_lock(w)) return 0;
+    if (grab == CWW_GRAB_NONE) {
+        cww_release_lock(w);
+        cww_release_confinement(w);
+    }
     w->cursor_icon = icon;
     w->cursor_visible = visible != 0;
     w->cursor_grab = grab;
-    if (!grab) cww_release_confinement(w);
     if (cww_show_cursor(w)) return 1;
     w->cursor_icon = old_icon;
     w->cursor_visible = old_visible;
-    w->cursor_grab = old_grab;
-    if (!old_grab) cww_release_confinement(w);
+    if (grab == CWW_GRAB_LOCKED && old_grab != CWW_GRAB_LOCKED) cww_release_lock(w);
+    // A released lock must not be silently requested again on a shape error.
+    w->cursor_grab = (old_grab == CWW_GRAB_LOCKED && grab == CWW_GRAB_NONE) ? CWW_GRAB_NONE : old_grab;
+    if (w->cursor_grab == CWW_GRAB_NONE) cww_release_confinement(w);
     else (void)cww_confine(w);
     return 0;
 }
@@ -197,6 +312,7 @@ static int cww_manage(void *ctx, void *owner, int action, int a, int b) {
     if (action == CW_MANAGE_MINIMIZE) {
         if (a || b || !w->visible || !w->configured || !w->toplevel)
             return cw_fail("Minimize requires a visible, configured Wayland toplevel");
+        cww_release_lock(w);
         CWW_REQUEST0(loop, w->toplevel, 13); // xdg_toplevel.set_minimized
         // There is no minimized state event or inverse request in xdg-shell.
         return 1;
@@ -206,16 +322,18 @@ static int cww_manage(void *ctx, void *owner, int action, int a, int b) {
         if (!parent_token) {
             CWW_REQUEST(loop, w->toplevel, 1, NULL);
             if (w->dialog) CWW_REQUEST0(loop, w->dialog, 2);
+            w->modal_parent = 0;
             return 1;
         }
-        CwwWindow *parent = loop->windows;
-        while (parent && parent->token != parent_token) parent = parent->next;
+        CwwWindow *parent = cww_find_token(loop, parent_token);
         if (!parent || parent == w || !loop->dialog_manager)
             return cw_fail("Wayland modality needs an owner and the compositor dialog protocol");
         if (!w->dialog)
             w->dialog = loop->api.marshal(loop->dialog_manager, 1, &cww_dialog_type, 1, 0,
                                             NULL, w->toplevel);
         if (!w->dialog) return cw_fail("Could not create Wayland modal dialog role");
+        w->modal_parent = parent_token;
+        if (w->visible) cww_release_lock(parent);
         CWW_REQUEST(loop, w->toplevel, 1, parent->toplevel);
         CWW_REQUEST0(loop, w->dialog, 1);
         return 1;

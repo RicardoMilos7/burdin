@@ -85,6 +85,8 @@ typedef struct CwwXkb {
 #define CWW_CLIP_SEND_CAP 4u
 #define CWW_TOUCH_CAP 32u
 
+enum { CWW_GRAB_NONE = 0, CWW_GRAB_CONFINED = 1, CWW_GRAB_LOCKED = 2 };
+
 typedef struct CwwCursor CwwCursor;
 typedef struct CwwCursorImage CwwCursorImage;
 typedef struct CwwLoop CwwLoop;
@@ -178,10 +180,12 @@ struct CwwLoop {
     CwwMessage cursor_manager_methods[3];
     const CwwInterface *cursor_constructor[2];
     uint32_t pointer_enter_serial;
-    struct CwwProxy *dialog_manager, *constraints;
-    CwwInterface dialog_manager_type, constraints_type;
-    CwwMessage dialog_manager_methods[2], constraints_methods[3];
-    const CwwInterface *dialog_constructor[2], *confined_constructor[5];
+    struct CwwProxy *dialog_manager, *constraints, *relative_manager;
+    uint32_t constraints_name, relative_manager_name;
+    CwwInterface dialog_manager_type, constraints_type, relative_manager_type;
+    CwwMessage dialog_manager_methods[2], constraints_methods[3], relative_manager_methods[2];
+    const CwwInterface *dialog_constructor[2], *confined_constructor[5], *locked_constructor[5];
+    const CwwInterface *relative_constructor[2];
     void *cursor_lib, *cursor_theme;
     void *(*load_cursor_theme)(const char *, int, struct CwwProxy *);
     void (*destroy_cursor_theme)(void *);
@@ -204,7 +208,9 @@ struct CwwWindow {
     int visible, configured, maximized, focused, pending_maximized, pending_focus;
     int close_requested, resize, focus, redraw, scale_changed;
     int edit_active, cursor_icon, cursor_visible, cursor_grab;
-    struct CwwProxy *dialog, *confinement, *exported;
+    int pointer_locked; // compositor-confirmed; a locally queued request is not active
+    struct CwwProxy *dialog, *confinement, *locked_pointer, *relative_pointer, *exported;
+    uint64_t modal_parent;
     char portal_parent[256];
     double edit_x, edit_y, edit_width, edit_height;
 };
@@ -309,6 +315,7 @@ static int cww_pump(CwwLoop *);
 static int cww_show_cursor(CwwWindow *);
 static void cww_clear_pointer_cursor(CwwLoop *);
 static void cww_release_confinement(CwwWindow *);
+static void cww_release_lock(CwwWindow *);
 #include "host_wayland_scale.h"
 #include "host_wayland_input.h"
 #include "host_wayland_ime.h"
@@ -368,6 +375,9 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
     } else if (!slot && strcmp(interface, "zwp_pointer_constraints_v1") == 0) {
         type = &loop->constraints_type;
         slot = &loop->constraints;
+    } else if (!slot && strcmp(interface, "zwp_relative_pointer_manager_v1") == 0) {
+        type = &loop->relative_manager_type;
+        slot = &loop->relative_manager;
     }
     if (!slot && strcmp(interface, "zxdg_exporter_v2") == 0) {
         type = &loop->export_type;
@@ -396,6 +406,8 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
     *slot = loop->api.marshal(registry, 0, type, bound_version, 0,
                               name, type->name, bound_version, NULL);
     if (!*slot) return;
+    if (slot == &loop->constraints) loop->constraints_name = name;
+    if (slot == &loop->relative_manager) loop->relative_manager_name = name;
     if (slot == &loop->ime_manager) cww_bind_ime(loop);
     if (slot == &loop->data_manager) cww_bind_data_device(loop);
     if (slot == &loop->shell &&
@@ -412,6 +424,22 @@ static void cww_global_remove(void *data, struct CwwProxy *registry, uint32_t na
     (void)registry;
     CwwLoop *loop = data;
     if (loop->seat && loop->seat_name == name) cww_clear_seat(loop);
+    if (loop->constraints && loop->constraints_name == name) {
+        for (CwwWindow *w = loop->windows; w; w = w->next) {
+            cww_release_lock(w);
+            cww_release_confinement(w);
+            if (w->cursor_grab == CWW_GRAB_CONFINED) w->cursor_grab = CWW_GRAB_NONE;
+        }
+        cww_dispose(loop, loop->constraints, 0);
+        loop->constraints = NULL;
+        loop->constraints_name = 0;
+    }
+    if (loop->relative_manager && loop->relative_manager_name == name) {
+        for (CwwWindow *w = loop->windows; w; w = w->next) cww_release_lock(w);
+        cww_dispose(loop, loop->relative_manager, 0);
+        loop->relative_manager = NULL;
+        loop->relative_manager_name = 0;
+    }
     for (size_t i = 0; i < CWW_OUTPUT_CAP; i++)
         if (loop->outputs[i].proxy && loop->outputs[i].name == name) cww_remove_output(loop, i);
 }
@@ -437,6 +465,7 @@ static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
         loop->ime_token = 0;
     }
     for (size_t i = 0; i < 3; i++) cww_clear_buffer(loop, &w->buffers[i]);
+    cww_release_lock(w);
     cww_release_confinement(w);
     cww_dispose(loop, w->exported, 0);
     cww_dispose(loop, w->dialog, 0);
@@ -461,6 +490,7 @@ static void cww_close(void *ctx) {
         cww_clear_cursor(loop);
         cww_dispose(loop, loop->exporter, 0);
         cww_dispose(loop, loop->dialog_manager, 0);
+        cww_dispose(loop, loop->relative_manager, 0);
         cww_dispose(loop, loop->constraints, 0);
         if (loop->data_manager) loop->api.destroy(loop->data_manager);
         cww_dispose(loop, loop->ime_manager, 0);
@@ -547,6 +577,7 @@ static void cww_configure(void *data, struct CwwProxy *xdg_surface, uint32_t ser
     }
     if (w->focused != w->pending_focus) {
         w->focused = w->pending_focus;
+        if (!w->focused) cww_release_lock(w);
         w->focus = 1;
     }
     w->maximized = w->pending_maximized;
@@ -616,7 +647,10 @@ static void cww_destroy(void *ctx, void *window) {
     if (!*link) return;
     CwwWindow *w = *link;
     *link = w->next;
-    if (loop->pointer_token == w->token) loop->pointer_token = 0;
+    if (loop->pointer_token == w->token) {
+        loop->pointer_token = 0;
+        loop->pointer_enter_serial = 0;
+    }
     if (loop->keyboard_token == w->token) loop->keyboard_token = 0;
     cww_clear_window(loop, w);
 }
@@ -674,9 +708,12 @@ static int cww_visible(void *ctx, void *window, int visible) {
     w->redraw = 0;
     if (!visible) {
         cww_cancel_touches(loop, w->token, 1);
+        cww_release_lock(w);
         cww_release_confinement(w);
         CWW_REQUEST(loop, w->surface, 1, NULL, 0, 0);
     } else {
+        CwwWindow *parent = cww_find_token(loop, w->modal_parent);
+        if (parent) cww_release_lock(parent);
         cww_limits(w);
         cww_apply_fullscreen(loop, w);
     }
