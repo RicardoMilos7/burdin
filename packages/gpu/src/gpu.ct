@@ -4,6 +4,7 @@ priv use std.build
 priv use ffi
 use commands.{Buffer, BufferUsage, CommandBuffer, CommandEncoder, MapMode}
 use drawing.{
+    MultisampledColor,
     QuadBatch,
     Region,
     Sampler,

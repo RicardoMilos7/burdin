@@ -26,6 +26,7 @@ extern "C" {
     priv fn cgp_texture_config(device: CPtr<CVoid>, width: u32, height: u32, format: u32, usage: u32, alpha: u32): CPtr<
         CVoid,
     >
+    priv fn cgp_multisampled_color(device: CPtr<CVoid>, width: u32, height: u32, format: u32, alpha: u32): CPtr<CVoid>
     priv fn cgp_texture_mips(device: CPtr<CVoid>, width: u32, height: u32, levels: u32, alpha: u32): CPtr<CVoid>
     priv fn cgp_view(texture: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_sampler(device: CPtr<CVoid>, linear: i32): CPtr<CVoid>
@@ -195,6 +196,18 @@ extern "C" {
         attributes: CPtr<CVoid>,
         count: usize,
     ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_multisampled(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+    ): CPtr<CVoid>
     priv fn cgp_render_pipeline_streams(
         device: CPtr<CVoid>,
         shader: CPtr<CVoid>,
@@ -252,6 +265,9 @@ extern "C" {
         stencil_clear: u32,
         load: i32,
     ): CPtr<CVoid>
+    priv fn cgp_render_pass_resolve(encoder: CPtr<CVoid>, color: CPtr<CVoid>, resolve: CPtr<CVoid>, clear: u32): CPtr<
+        CVoid,
+    >
     priv fn cgp_vertex(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, offset: u64, size: u64): i32
     priv fn cgp_vertex_slot(pass: CPtr<CVoid>, slot: u32, buffer: CPtr<CVoid>, offset: u64, size: u64): i32
     priv fn cgp_index(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, wide: i32, offset: u64, size: u64): i32

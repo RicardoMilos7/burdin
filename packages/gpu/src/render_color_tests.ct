@@ -1,5 +1,6 @@
 priv use std.env
 
+priv use drawing.{TextureAlpha, TextureFormat, TextureUsage}
 priv use gpu.{Backend, Device}
 priv use render.{BlendComponent, BlendFactor, BlendOperation, BlendState, ColorTargetConfig, ColorWrites, RenderConfig}
 
@@ -117,4 +118,89 @@ test "custom color equations blend channels independently and preserve masked wr
     let raw = device.read_rgba_raw(&target)?
     pixel(raw[0..4], [32, 32, 0, 128])?
     pixel(raw[4..8], [32, 32, 0, 128])
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "four-sample color resolve averages covered samples and rejects mismatched attachments" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let p = array(
+                vec2f(-1, -1), vec2f(0.5, -1), vec2f(-1, 1),
+                vec2f(-1, 1), vec2f(0.5, -1), vec2f(0.5, 1)
+            );
+            return vec4f(p[n], 0, 1);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(1, 0, 0, 1); }}",
+    )?
+    let mut config = RenderConfig.new()
+    let one_sample = device.render_pipeline(&shader, &config)?
+    let four_samples = device.render_pipeline_multisampled(&shader, &config)?
+
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    assert(device.render_pipeline_multisampled(&shader, &config).is_err())?
+    config.depth = Option.None
+    assert(device.multisampled_color(0, 1).is_err())?
+    assert(device.multisampled_color(2, 1, TextureFormat.Depth24Plus).is_err())?
+
+    let source = device.multisampled_color(2, 1)?
+    assert_eq(source.sample_count(), 4)?
+    let target = device.render_target(2, 1)?
+    let wrong_size = device.render_target(1, 1)?
+    let bgra_target = device.texture(2, 1, TextureFormat.Bgra8Unorm)?
+    let wrong_alpha = device.texture_with_usage(
+        2,
+        1,
+        TextureFormat.Rgba8Unorm,
+        TextureUsage.render_attachment(),
+        TextureAlpha.Straight,
+    )?
+    let unsuited_usage = device.texture_with_usage(2, 1, TextureFormat.Rgba8Unorm, TextureUsage.copy_src())?
+    assert(device.command_encoder()?.begin_render_resolve(&source, &wrong_size).is_err())?
+    assert(device.command_encoder()?.begin_render_resolve(&source, &bgra_target).is_err())?
+    assert(device.command_encoder()?.begin_render_resolve(&source, &wrong_alpha).is_err())?
+    assert(device.command_encoder()?.begin_render_resolve(&source, &unsuited_usage).is_err())?
+
+    // Both mismatched bind attempts must fail before changing the provider pass.
+    let queue = device.queue()?
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x0000ffff)?
+    assert(pass.set_pipeline(&four_samples).is_err())?
+    pass.set_pipeline(&one_sample)?
+    queue.submit(pass.end()?.finish()?)?
+
+    let mut pass = device.command_encoder()?.begin_render_resolve(&source, &target, 0x004000ff)?
+    assert(pass.set_pipeline(&one_sample).is_err())?
+    pass.set_pipeline(&four_samples)?
+    pass.draw(6)?
+    let commands = pass.end()?.finish()?
+    // Dropping the owner after recording is fine; the commands hold the native resources.
+    drop(source)
+    queue.submit(commands)?
+    let bytes = device.read_rgba_raw(&target)?
+    // The geometry ends halfway through the second pixel: its covered and
+    // cleared samples resolve together, rather than picking one point.
+    pixel(bytes[0..4], [255, 0, 0, 255])?
+    pixel(bytes[4..8], [128, 32, 0, 255])?
+
+    // Verify the BGRA resolve keeps the logical RGBA channel order.
+    config.color = TextureFormat.Bgra8Unorm
+    let pipeline = device.render_pipeline_multisampled(&shader, &config)?
+    let source = device.multisampled_color(2, 1, TextureFormat.Bgra8Unorm)?
+    let mut pass = device.command_encoder()?.begin_render_resolve(&source, &bgra_target, 0x000040ff)?
+    pass.set_pipeline(&pipeline)?
+    pass.draw(6)?
+    queue.submit(pass.end()?.finish()?)?
+    let bytes = device.read_rgba_raw(&bgra_target)?
+    pixel(bytes[0..4], [255, 0, 0, 255])?
+    pixel(bytes[4..8], [128, 0, 32, 255])
 }

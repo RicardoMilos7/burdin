@@ -32,6 +32,7 @@ int32_t cgp_health(void *device);
 
 void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t format,
                          uint32_t usage, uint32_t alpha);
+void *cgp_multisampled_color(void *device, uint32_t width, uint32_t height, uint32_t format, uint32_t alpha);
 void *cgp_texture_mips(void *device, uint32_t width, uint32_t height, uint32_t levels, uint32_t alpha);
 void *cgp_view(void *texture);
 void *cgp_sampler(void *device, int32_t linear);
@@ -109,6 +110,9 @@ int32_t cgp_end(void *pass);
 void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,
                           size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                           const void *options, const void *attributes, size_t count);
+void *cgp_render_pipeline_multisampled(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                      size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                      const void *options, const void *attributes, size_t count);
 void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
                                   size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                                   const void *options, const void *attributes, size_t count,
@@ -123,6 +127,7 @@ void *cgp_render_pipeline_depth(void *device, void *shader, void *layout, const 
 void *cgp_render_pass_depth_only(void *encoder, void *depth, float clear, uint32_t load, uint32_t discard);
 void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
                       float depth_clear, uint32_t stencil_clear, int32_t load);
+void *cgp_render_pass_resolve(void *encoder, void *color, void *resolve, uint32_t clear);
 int32_t cgp_vertex(void *pass, void *buffer, uint64_t offset, uint64_t size);
 int32_t cgp_vertex_slot(void *pass, uint32_t slot, void *buffer, uint64_t offset, uint64_t size);
 int32_t cgp_index(void *pass, void *buffer, int32_t wide, uint64_t offset, uint64_t size);

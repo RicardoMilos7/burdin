@@ -184,7 +184,7 @@ typedef struct Object {
     Context *ctx;
     struct Object *parent;
     uint64_t size, usage, id;
-    uint32_t width, height, flags, mip_count;
+    uint32_t width, height, flags, mip_count, sample_count;
     WGPUTextureFormat format, depth_format;
     VertexInput input;
     uint64_t vertex_bytes;
@@ -381,6 +381,7 @@ static Object *wrap(Context *ctx, Kind kind, void *raw) {
     obj->refs = 1;
     obj->id = next_id();
     obj->kind = kind;
+    obj->sample_count = 1;
     obj->raw = raw;
     obj->ctx = ctx;
     if (ctx) (void)INC(ctx->refs);
@@ -832,8 +833,10 @@ static WGPUExtent3D extent(Object *tex) {
     WGPUExtent3D size = { tex->width, tex->height, 1 };
     return size;
 }
+// Only the opt-in, attachment-only path uses the portable four-sample count.
+enum { COLOR_MSAA_SAMPLES = 4 };
 static void *texture_levels(void *device, uint32_t width, uint32_t height, uint32_t format,
-                            uint32_t usage, uint32_t alpha, uint32_t levels) {
+                            uint32_t usage, uint32_t alpha, uint32_t levels, uint32_t samples) {
     Context *ctx = ((Object *)device)->ctx;
     if (!alive(ctx)) return NULL;
     uint32_t max = ctx->limits.maxTextureDimension2D;
@@ -863,6 +866,7 @@ static void *texture_levels(void *device, uint32_t width, uint32_t height, uint3
     desc.size.height = height;
     desc.size.depthOrArrayLayers = 1;
     desc.mipLevelCount = levels;
+    desc.sampleCount = samples;
     desc.usage = usage;
     Object *obj = wrap(ctx, TEXTURE, p.DeviceCreateTexture(ctx->device, &desc));
     if (!obj) return NULL;
@@ -870,6 +874,7 @@ static void *texture_levels(void *device, uint32_t width, uint32_t height, uint3
     obj->height = height;
     obj->format = desc.format;
     obj->mip_count = levels;
+    obj->sample_count = samples;
     obj->flags = alpha;
     obj->usage = desc.usage;
     int needs_view = (usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment)) != 0;
@@ -879,16 +884,22 @@ static void *texture_levels(void *device, uint32_t width, uint32_t height, uint3
 }
 void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t format,
                          uint32_t usage, uint32_t alpha) {
-    return texture_levels(device, width, height, format, usage, alpha, 1);
+    return texture_levels(device, width, height, format, usage, alpha, 1, 1);
+}
+void *cgp_multisampled_color(void *device, uint32_t width, uint32_t height, uint32_t format, uint32_t alpha) {
+    if (format != 0 && format != 2) return fail("multisampled color requires RGBA8 or BGRA8");
+    return texture_levels(device, width, height, format, WGPUTextureUsage_RenderAttachment,
+                          alpha, 1, COLOR_MSAA_SAMPLES);
 }
 void *cgp_texture_mips(void *device, uint32_t width, uint32_t height, uint32_t levels, uint32_t alpha) {
     return texture_levels(device, width, height, 0,
-        WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst, alpha, levels);
+        WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst, alpha, levels, 1);
 }
 void *cgp_view(void *texture) {
     Object *tex = texture;
     if (!alive(tex->ctx)) return NULL;
-    if (!tex->view) return fail("copy-only texture has no render or sample view");
+    if (!tex->view || tex->sample_count != 1)
+        return fail("copy-only or multisampled color texture has no public view");
     p.TextureViewAddRef(tex->view);
     Object *view = wrap(tex->ctx, VIEW, tex->view);
     if (view) { view->format = tex->format; view->usage = tex->usage; }
@@ -1207,13 +1218,15 @@ static WGPUColor clear_color(uint32_t rgba, uint32_t alpha) {
 }
 
 static WGPURenderPassEncoder begin_color(WGPUCommandEncoder encoder, WGPUTextureView view,
-                                         uint32_t rgba, uint32_t alpha, int clear,
+                                         WGPUTextureView resolve, uint32_t rgba, uint32_t alpha, int clear,
                                          const WGPURenderPassDepthStencilAttachment *depth,
                                          const WGPUPassTimestampWrites *timestamps) {
     WGPURenderPassColorAttachment attachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     attachment.view = view;
+    attachment.resolveTarget = resolve;
     attachment.loadOp = clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
-    attachment.storeOp = WGPUStoreOp_Store;
+    // The resolved destination is preserved; only the multisample source is discarded.
+    attachment.storeOp = resolve ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
     attachment.clearValue = clear_color(rgba, alpha);
     WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount = 1;
@@ -1268,7 +1281,7 @@ int32_t cgp_paint_regions_filtered(void *device, void *target, void *const *atla
     }
     AtlasRun single = {0, 0};
     if (!run_count) { runs = &single; run_count = 1; }
-    if (dst->format != WGPUTextureFormat_RGBA8Unorm || dst->flags != ALPHA_PREMULTIPLIED ||
+    if (dst->sample_count != 1 || dst->format != WGPUTextureFormat_RGBA8Unorm || dst->flags != ALPHA_PREMULTIPLIED ||
         !(dst->usage & WGPUTextureUsage_RenderAttachment) || count > UINT32_MAX ||
         count > SIZE_MAX / QUAD_BYTES || run_count > SIZE_MAX / sizeof(AtlasRun)) {
         fail("expected premultiplied RGBA8 render attachment and valid quad batch");
@@ -1306,7 +1319,7 @@ int32_t cgp_paint_regions_filtered(void *device, void *target, void *const *atla
         p.QueueWriteBuffer(ctx->queue, ctx->viewport, 0, &data, sizeof data);
     } else if (!clear) return 1;
     WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
-    WGPURenderPassEncoder pass = begin_color(encoder, dst->view, background, dst->flags, clear, NULL, NULL);
+    WGPURenderPassEncoder pass = begin_color(encoder, dst->view, NULL, background, dst->flags, clear, NULL, NULL);
     if (region_count) {
         p.RenderPassEncoderSetPipeline(pass, ctx->replace);
         p.RenderPassEncoderSetBindGroup(pass, 0, ctx->replacement, 0, NULL);
@@ -1613,7 +1626,7 @@ static int bind_source(Object *surface, Object *texture) {
 static int blit_to_view(Object *dst, WGPUTextureView view) {
     Context *ctx = dst->ctx;
     WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
-    WGPURenderPassEncoder pass = begin_color(encoder, view, 0, ALPHA_PREMULTIPLIED, 1, NULL, NULL);
+    WGPURenderPassEncoder pass = begin_color(encoder, view, NULL, 0, ALPHA_PREMULTIPLIED, 1, NULL, NULL);
     p.RenderPassEncoderSetPipeline(pass, dst->blit);
     p.RenderPassEncoderSetBindGroup(pass, 0, dst->source, 0, NULL);
     p.RenderPassEncoderDraw(pass, 3, 1, 0, 0);
@@ -2151,6 +2164,10 @@ int32_t cgp_pipeline(void *pass, void *pipeline) {
             fail("pipeline color or depth format does not match the render pass");
             return 0;
         }
+        if (record->sample_count != pipe->sample_count) {
+            fail("pipeline sample count does not match the render pass");
+            return 0;
+        }
         p.RenderPassEncoderSetPipeline(record->raw, pipe->raw);
         record->flags = (record->flags & ~NEEDS_BLEND_CONSTANT) | (pipe->flags & NEEDS_BLEND_CONSTANT);
         record->input = pipe->input;
@@ -2244,10 +2261,13 @@ static int color_equation(ColorEquation in, WGPUBlendComponent *out, int *consta
 static void *render_pipeline(void *device, void *shader_handle, void *layout, const uint8_t *vertex,
                              size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                              RenderOptions opt, const void *attributes, size_t count,
-                             const void *streams, size_t slots, const void *color_options, int depth_only) {
+                             const void *streams, size_t slots, const void *color_options, int depth_only,
+                             const WGPUMultisampleState *multisample) {
     Context *ctx = ((Object *)device)->ctx;
     Object *module = shader_handle;
     if (!same_device(ctx, module) || (layout && !same_device(ctx, layout))) return NULL;
+    if (multisample && (depth_only || opt.depth || opt.stencil))
+        return fail("multisampled color pipelines do not support depth/stencil");
     static const struct { WGPUVertexFormat format; uint32_t width; } vertex_formats[] = {
         {WGPUVertexFormat_Float32, 4},
         {WGPUVertexFormat_Float32x2, 8},
@@ -2397,6 +2417,7 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
     desc.vertex.bufferCount = slots;
     desc.vertex.buffers = slots ? layouts : NULL;
     desc.fragment = depth_only ? NULL : &fs;
+    if (multisample) desc.multisample = *multisample;
     desc.primitive.topology = (WGPUPrimitiveTopology)opt.topology;
     desc.primitive.cullMode = (WGPUCullMode)opt.cull;
     desc.primitive.stripIndexFormat = (WGPUIndexFormat)opt.strip;
@@ -2424,6 +2445,7 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
         if (layout) obj->parent = retain(layout);
         obj->format = color.format;
         obj->depth_format = opt.depth ? depth.format : WGPUTextureFormat_Undefined;
+        obj->sample_count = desc.multisample.count;
         obj->input = input;
         obj->additional_inputs = extra;
         obj->input_count = slots;
@@ -2441,27 +2463,37 @@ invalid_layout:
 static void *render_pipeline_configured(
     void *device, void *shader, void *layout, const uint8_t *vertex, size_t vertex_len,
     const uint8_t *fragment, size_t fragment_len, const void *options, const void *attributes,
-    size_t count, const void *streams, size_t slots, const void *color, int depth_only) {
+    size_t count, const void *streams, size_t slots, const void *color, int depth_only,
+    const WGPUMultisampleState *multisample) {
     RenderOptions opt;
     memcpy(&opt, options, sizeof opt);
     if (slots) {
         if (opt.stride || opt.step) return fail("explicit vertex streams cannot be mixed with legacy fields");
         return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                               opt, attributes, count, streams, slots, color, depth_only);
+                               opt, attributes, count, streams, slots, color, depth_only, multisample);
     }
     Object *owner = device;
     if (opt.stride > owner->ctx->limits.maxVertexBufferArrayStride || opt.stride % 4 || count > UINT32_MAX)
         return fail("invalid vertex stride or attribute count");
     VertexStream stream = {opt.stride, 0, (uint32_t)count, opt.step, 0};
     return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                           opt, attributes, count, &stream, count ? 1 : 0, color, depth_only);
+                           opt, attributes, count, &stream, count ? 1 : 0, color, depth_only, multisample);
 }
 
 void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,
                           size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                           const void *options, const void *attributes, size_t count) {
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                                      options, attributes, count, NULL, 0, NULL, 0);
+                                      options, attributes, count, NULL, 0, NULL, 0, NULL);
+}
+
+void *cgp_render_pipeline_multisampled(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                      size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                      const void *options, const void *attributes, size_t count) {
+    WGPUMultisampleState samples = WGPU_MULTISAMPLE_STATE_INIT;
+    samples.count = COLOR_MSAA_SAMPLES;
+    return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                                      options, attributes, count, NULL, 0, NULL, 0, &samples);
 }
 
 void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
@@ -2470,7 +2502,7 @@ void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, cons
                                   const void *streams, size_t slots) {
     if (!slots) return fail("expected one or more explicit vertex streams");
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                                      options, attributes, count, streams, slots, NULL, 0);
+                                      options, attributes, count, streams, slots, NULL, 0, NULL);
 }
 
 void *cgp_render_pipeline_color(void *device, void *shader, void *layout, const uint8_t *vertex,
@@ -2479,27 +2511,39 @@ void *cgp_render_pipeline_color(void *device, void *shader, void *layout, const 
                                 const void *streams, size_t slots, const void *color) {
     if (!color) return fail("expected custom color target options");
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                                      options, attributes, count, streams, slots, color, 0);
+                                      options, attributes, count, streams, slots, color, 0, NULL);
 }
 
 void *cgp_render_pipeline_depth(void *device, void *shader, void *layout, const uint8_t *vertex,
                                 size_t vertex_len, const void *options, const void *attributes,
                                 size_t count, const void *streams, size_t slots) {
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, NULL, 0,
-                                      options, attributes, count, streams, slots, NULL, 1);
+                                      options, attributes, count, streams, slots, NULL, 1, NULL);
 }
 
 static void *render_pass(void *encoder, void *color, void *depth, uint32_t clear,
                          float depth_clear, uint32_t stencil_clear, int32_t load,
-                         const WGPUPassTimestampWrites *timestamps) {
+                         const WGPUPassTimestampWrites *timestamps, Object *resolve) {
     Object *cmd = encoder, *dst = color, *z = depth;
-    if (!same_device(cmd->ctx, dst) || (z && !same_device(cmd->ctx, z))) return NULL;
-    if (!(dst->usage & WGPUTextureUsage_RenderAttachment) || !color_format(dst->format))
+    if (!same_device(cmd->ctx, dst) || (z && !same_device(cmd->ctx, z)) ||
+        (resolve && !same_device(cmd->ctx, resolve))) return NULL;
+    if (!(dst->usage & WGPUTextureUsage_RenderAttachment) || !dst->view || !color_format(dst->format))
         return fail("expected a renderable color attachment");
+    if (resolve) {
+        if (dst->sample_count != COLOR_MSAA_SAMPLES || dst->mip_count != 1 || z || load || timestamps)
+            return fail("expected a four-sample color-only clear pass");
+        if (resolve == dst || resolve->kind != TEXTURE || resolve->sample_count != 1 ||
+            resolve->mip_count != 1 || !(resolve->usage & WGPUTextureUsage_RenderAttachment) || !resolve->view ||
+            resolve->format != dst->format || resolve->flags != dst->flags ||
+            resolve->width != dst->width || resolve->height != dst->height)
+            return fail("resolve requires a single-sample color attachment with matching size, format and alpha");
+    } else if (dst->sample_count != 1) {
+        return fail("a multisampled color attachment requires a resolve target");
+    }
     WGPURenderPassDepthStencilAttachment ds = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     if (z) {
         if (!(z->usage & WGPUTextureUsage_RenderAttachment) || color_format(z->format) ||
-            z->width != dst->width || z->height != dst->height ||
+            z->sample_count != dst->sample_count || z->width != dst->width || z->height != dst->height ||
             !(depth_clear >= 0.0f && depth_clear <= 1.0f) || stencil_clear > 255)
             return fail("invalid depth attachment dimensions, format or clear value");
         ds.view = z->view;
@@ -2512,31 +2556,38 @@ static void *render_pass(void *encoder, void *color, void *depth, uint32_t clear
             ds.stencilClearValue = stencil_clear;
         }
     }
-    WGPURenderPassEncoder raw = begin_color(cmd->raw, dst->view, clear, dst->flags, !load, z ? &ds : NULL, timestamps);
+    WGPURenderPassEncoder raw = begin_color(cmd->raw, dst->view, resolve ? resolve->view : NULL,
+                                           clear, dst->flags, !load, z ? &ds : NULL, timestamps);
     Object *pass = wrap(cmd->ctx, RENDER_PASS, raw);
     if (pass) {
         pass->parent = retain(cmd);
         pass->width = dst->width;
         pass->height = dst->height;
         pass->format = dst->format;
+        pass->sample_count = dst->sample_count;
         pass->depth_format = z ? z->format : WGPUTextureFormat_Undefined;
     }
     return pass;
 }
 void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
                       float depth_clear, uint32_t stencil_clear, int32_t load) {
-    return render_pass(encoder, color, depth, clear, depth_clear, stencil_clear, load, NULL);
+    return render_pass(encoder, color, depth, clear, depth_clear, stencil_clear, load, NULL, NULL);
+}
+void *cgp_render_pass_resolve(void *encoder, void *color, void *resolve, uint32_t clear) {
+    if (!resolve) return fail("expected a resolve target");
+    return render_pass(encoder, color, NULL, clear, 1.0f, 0, 0, NULL, resolve);
 }
 void *cgp_render_pass_timed(void *encoder, void *color, uint32_t clear,
                             void *queries, uint32_t first, uint32_t last) {
     WGPUPassTimestampWrites writes;
     if (!timestamp_pair(encoder, queries, first, last, &writes)) return NULL;
-    return render_pass(encoder, color, NULL, clear, 1.0f, 0, 0, &writes);
+    return render_pass(encoder, color, NULL, clear, 1.0f, 0, 0, &writes, NULL);
 }
 void *cgp_render_pass_depth_only(void *encoder, void *depth, float clear, uint32_t load, uint32_t discard) {
     Object *cmd = encoder, *z = depth;
     if (!same_device(cmd->ctx, z)) return NULL;
     if (!(z->usage & WGPUTextureUsage_RenderAttachment) || z->format != WGPUTextureFormat_Depth24Plus ||
+        z->sample_count != 1 ||
         !z->view || load > 1 || discard > 1 || (!load && !(clear >= 0.0f && clear <= 1.0f)))
         return fail("depth-only passes require renderable Depth24Plus and a valid depth load/store");
     WGPURenderPassDepthStencilAttachment ds = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;

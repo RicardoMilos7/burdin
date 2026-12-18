@@ -1,12 +1,12 @@
 use commands.{Buffer, BufferUsage, CommandEncoder}
-use drawing.{Texture, TextureFormat, texture_format_id}
+use drawing.{MultisampledColor, Texture, TextureFormat, texture_format_id}
 use ffi
 use gpu.{Device, GpuError, Handle, checked, handle, invalid}
 use pipelines.{BindGroup, BindGroupLayout, PipelineLayout, ShaderModule}
 
 priv use timing.TimestampQueries
 
-/// A cached graphics pipeline for one color format and optional depth/stencil.
+/// A cached graphics pipeline for one color format or a depth-only pass.
 ///
 /// ```
 /// use gpu.RenderPipeline
@@ -567,7 +567,9 @@ Device {
         layout: CPtr<CVoid>,
         color: CPtr<CVoid>,
         depth_only: bool = false,
+        multisample: bool = false,
     ): Result<RenderPipeline, GpuError> {
+        let operation = if multisample { "Device.render_pipeline_multisampled" } else { "Device.render_pipeline" }
         let options = config.options(depth_only)?
         let vertex = config.vertex_entry.as_bytes()
         let fragment = config.fragment_entry.as_bytes()
@@ -588,6 +590,19 @@ Device {
                 config.attributes.len(),
                 CPtr.null(),
                 0,
+            )
+        } else if multisample {
+            ffi.cgp_render_pipeline_multisampled(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
             )
         } else if color == CPtr.null() {
             ffi.cgp_render_pipeline(
@@ -619,7 +634,7 @@ Device {
                 color,
             )
         }
-        Result.Ok(RenderPipeline { handle: handle(ptr, "Device.render_pipeline")? })
+        Result.Ok(RenderPipeline { handle: handle(ptr, operation)? })
     }
 
     #[track_caller]
@@ -845,6 +860,30 @@ Device {
         unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null()) }
     }
 
+    /// Build a four-sample pipeline for a color-only resolve pass. The
+    /// depth format must be None and stencil Off. Legacy single-stream vertex
+    /// input and BlendMode work as on a regular color pipeline.
+    #[track_caller]
+    fn render_pipeline_multisampled(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null(), false, true) }
+    }
+
+    /// Build a four-sample color pipeline with explicit resource group layouts.
+    /// The resources themselves remain single-sampled.
+    #[track_caller]
+    fn render_pipeline_multisampled_with_layout(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null(), false, true) }
+    }
+
     /// Use explicit shared group layouts instead of shader inference.
     ///
     /// ```
@@ -918,6 +957,27 @@ CommandEncoder {
     #[track_caller]
     fn begin_render(self, target: &Texture, clear: u32 = 0): Result<RenderPass, GpuError> {
         unsafe { self.render(target, CPtr.null(), clear, 1.0, 0, false) }
+    }
+
+    /// Clear a four-sample color attachment and resolve it into `target`
+    /// at pass end. The target needs render attachment usage and the same
+    /// device, size, format and alpha encoding. Only its resolved contents
+    /// are preserved; the multisample source is discarded. Clear uses
+    /// straight 0xRRGGBBAA, like begin_render.
+    #[track_caller]
+    fn begin_render_resolve(
+        self,
+        source: &MultisampledColor,
+        target: &Texture,
+        clear: u32 = 0,
+    ): Result<RenderPass, GpuError> {
+        let owner = unsafe {
+            handle(
+                ffi.cgp_render_pass_resolve(self.handle.ptr, source.handle.ptr, target.handle.ptr, clear),
+                "CommandEncoder.begin_render_resolve",
+            )
+        }?
+        Result.Ok(RenderPass { handle: owner, encoder: self })
     }
 
     /// Begin a clear color pass and record timestamps at its two boundaries.

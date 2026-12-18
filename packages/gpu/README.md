@@ -300,8 +300,36 @@ configuration. Min and Max require One for both factors. For Constant or
 OneMinusConstant, call `pass.set_blend_constant(r, g, b, a)` with normalized
 components before drawing; it stays set when switching pipelines within
 the pass. Dedicated methods combine the same color settings with
-explicit resource layouts and independent vertex streams. This API
-still uses one color attachment and no multisampling.
+explicit resource layouts and independent vertex streams. This custom-blend
+API still uses one single-sample color attachment.
+
+## Resolve a four-sample color pass
+
+Use `Device.multisampled_color` for a dedicated non-sampleable, non-copyable
+RGBA8 or BGRA8 attachment. Build a matching pipeline with
+`Device.render_pipeline_multisampled`. The ordinary resolved target must
+have render attachment usage and match the source's device, dimensions,
+format and alpha convention.
+
+```carrot
+let source = device.multisampled_color(640, 480)?
+let target = device.render_target(640, 480)?
+let config = RenderConfig.new()
+let pipeline = device.render_pipeline_multisampled(&shader, &config)?
+let mut pass = device.command_encoder()?.begin_render_resolve(&source, &target, 0x102030ff)?
+pass.set_pipeline(&pipeline)?
+pass.draw(3)?
+device.queue()?.submit(pass.end()?.finish()?)?
+```
+
+The pass clears and discards the multisample source, preserving only the
+resolved destination. Use the ordinary `Texture` destination for subsequent
+sampling, presentation or readback, according to its usages. Existing passes
+and `RenderConfig` literals remain single-sampled. This path does not add
+multisampled depth, multiple color attachments, custom blend equations, or
+persistent multisample contents. It uses all four samples without custom
+coverage masks or alpha-to-coverage. No desktop or Radish renderer change is
+implied.
 
 ## Draw without a color attachment
 

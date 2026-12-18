@@ -133,6 +133,41 @@ struct Texture {
     priv encoding: TextureAlpha,
 }
 
+/// An owned four-sample color attachment. Use it as the source of a resolve
+/// pass, not as a regular Texture for bindings, copying or presentation.
+struct MultisampledColor {
+    priv handle: Handle,
+    priv w: u32,
+    priv h: u32,
+    priv kind: TextureFormat,
+    priv encoding: TextureAlpha,
+}
+
+MultisampledColor {
+    /// Dimensions in physical pixels.
+    fn width(&self): u32 {
+        self.w
+    }
+
+    fn height(&self): u32 {
+        self.h
+    }
+
+    /// The resolve target must have the same format and alpha encoding.
+    fn format(&self): TextureFormat {
+        self.kind
+    }
+
+    fn alpha(&self): TextureAlpha {
+        self.encoding
+    }
+
+    /// Four samples per pixel on the portable color resolve path.
+    fn sample_count(&self): u32 {
+        4
+    }
+}
+
 /// An independently owned whole-texture view spanning all mip levels. Sampling requires the
 /// texture-binding capability on its original texture.
 ///
@@ -433,6 +468,27 @@ Device {
         alpha: TextureAlpha = TextureAlpha.Premultiplied,
     ): Result<Texture, GpuError> {
         self.allocate_texture(width, height, format, usage, alpha, "Device.texture_with_usage")
+    }
+
+    /// Allocate a four-sample RGBA8/BGRA8 attachment with no sampling or
+    /// copy capability. Resolve it into a matching ordinary color texture.
+    /// Unsupported provider configurations return a GpuError.
+    #[track_caller]
+    fn multisampled_color(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat = TextureFormat.Rgba8Unorm,
+        alpha: TextureAlpha = TextureAlpha.Premultiplied,
+    ): Result<MultisampledColor, GpuError> {
+        let encoding: u32 = if alpha == TextureAlpha.Straight { 1 } else { 0 }
+        let native = unsafe {
+            handle(
+                ffi.cgp_multisampled_color(self.handle.ptr, width, height, texture_format_id(format), encoding),
+                "Device.multisampled_color",
+            )
+        }?
+        Result.Ok(MultisampledColor { handle: native, w: width, h: height, kind: format, encoding: alpha })
     }
 
     /// Allocate a sampleable, copyable RGBA8 mip chain. Upload each level
