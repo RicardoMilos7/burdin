@@ -479,8 +479,48 @@ They walk no rows, allocate no selection list, and leave single-cell selection,
 focus, editing and the clipboard unchanged. A hidden or retired corner
 invalidates the rectangle. Your app can clear it then; if you retain the
 corners, showing a hidden row again restores the rectangle. Replacing the
-table instance requires fresh corner IDs. Ctrl/Shift shortcuts and native
-selection announcements are not part of this API.
+table instance requires fresh corner IDs.
+
+### Show the rectangle in a table
+
+Call `view_with_range(range, wrap)` to mark the mounted data cells inside
+your app-owned rectangle as selected, both visually and in the accessibility
+snapshot. Invalid corners fall back to the ordinary single head. A valid
+range does not move that head or focus: if the head is outside the rectangle,
+it can still be focused without being presented as selected. A cell currently
+being edited still renders its existing editor with its normal role.
+
+```carrot
+use radish.{DataTable, Role, TableCell, TableColumn, TableEvent, TableRange, TableRow, Tree, accessibility}
+
+fn main() {
+    let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 120.0)]), 56.0)
+    assert(table.push(TableRow.new("red", ["Radish"])))
+    assert(table.push(TableRow.new("gold", ["Squash"])))
+    let red = TableCell.new(table.source_id("red").unwrap(), 0)
+    let gold = TableCell.new(table.source_id("gold").unwrap(), 0)
+    let mut tree = Tree<TableEvent>.new(120.0, 86.0)
+    tree.rebuild(table.view_with_range(TableRange.new(red, gold), |event: TableEvent| event))
+    let mut selected = 0
+    let snapshot = accessibility(&tree)
+    for node in snapshot.nodes {
+        if node.role == Role.Cell && node.selected == Option.Some(true) {
+            selected += 1
+        }
+    }
+    assert_eq(selected, 2)
+    assert(table.selected().is_none())
+}
+```
+
+Use `view_with_range_and_cells` for custom cell contents, or pass a horizontal
+viewport width if needed.
+`view_with_range_and_row_checks` keeps the leading checks independent;
+the range never selects the check column. The range views resolve the corners
+once, mount the same viewport as the stock table, and leave clipped or
+passive controls at their existing interactivity. These are presentation
+APIs. They do not extend ranges on keyboard input, modify drafts, emit
+selection commands, or operate the clipboard.
 
 ### Copy a cell rectangle as text
 

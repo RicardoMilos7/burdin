@@ -196,7 +196,8 @@ TableCell {
 /// Treat the corners as invalid if a row is retired or hidden. Use the range
 /// only with the table instance that gave you the source IDs.
 ///
-/// This value does not change the stock table's focus, input or selection.
+/// The opt-in range views use this value for presentation without changing
+/// the stock table's model selection, focus or input.
 struct TableRange : Copy, Clone, Eq, Debug {
     anchor: TableCell,
     head: TableCell,
@@ -247,7 +248,7 @@ TableRange {
     }
 }
 
-priv struct TableRangeBounds {
+priv struct TableRangeBounds : Copy, Clone {
     top: usize,
     row_end: usize,
     left: usize,
@@ -1564,6 +1565,7 @@ DataTable {
         column: usize,
         route: &Shared<Fn(TableEvent): M>,
         render: &Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+        range_selected: Option<bool>,
     ): Element<M> {
         let title = self.columns[column].title.as_str()
         let value = self.rows[source].cells[column].as_str()
@@ -1593,7 +1595,8 @@ DataTable {
             }
         }
         let previous = self.selection()
-        let selected = previous == Option.Some((id, column))
+        let head = previous == Option.Some((id, column))
+        let selected = range_selected.unwrap_or(head)
         let display = match self.formatters.get(&column) {
             Option.Some(formatter) => {
                 let show = formatter.get()
@@ -1627,12 +1630,18 @@ DataTable {
         if self.editing_suspended() {
             // Keep the matching values readable while a hidden draft is
             // suspended, without presenting an action we cannot honor.
+            if range_selected == Option.Some(true) {
+                item = item.styled(self.selection_style)
+            }
             presentation_only(&mut item)
             return item
         }
         item = item.on_press(send(route, TableEvent.Select(id, column)))
         if selected {
-            item = item.styled(self.selection_style).autofocus()
+            item = item.styled(self.selection_style)
+        }
+        if head {
+            item = item.autofocus()
         }
         item.on_event(|input: Input|: Option<M> {
             match input {
@@ -1656,6 +1665,7 @@ DataTable {
         check_column: bool,
         leading: Option<Element<M>>,
         render: &Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+        range: Option<TableRangeBounds>,
     ): Element<M> {
         let source = self.display_source(index)
         let h = self.viewport.row_height(index)
@@ -1676,8 +1686,22 @@ DataTable {
             cells.push(item)
             x = CHECK_COLUMN_WIDTH
         }
+        // The endpoints were resolved once, before this viewport was
+        // built. Membership adds no row lookups or selection allocation.
+        // An empty interval is a nonmember row, unlike None (stock mode).
+        let row_columns = match range {
+            Option.Some(bounds) if index >= bounds.top && index < bounds.row_end => Option.Some(
+                (bounds.left, bounds.column_end),
+            ),
+            Option.Some(_) => Option.Some((0, 0)),
+            Option.None => Option.None,
+        }
         for column in 0..self.columns.len() {
-            let cell = self.cell(source, column, route, render)
+            let selected = match row_columns {
+                Option.Some((left, end)) => Option.Some(column >= left && column < end),
+                Option.None => Option.None,
+            }
+            let cell = self.cell(source, column, route, render, selected)
             let width = self.columns[column].width
             cells.push(cell.width(width).height(h).at(x, 0.0))
             x += width
@@ -1695,14 +1719,49 @@ DataTable {
     /// assert_eq(view.children.len(), 2)
     /// ```
     fn view<M>(&self, wrap: Fn(TableEvent): M): Element<M> {
-        self.table_view(wrap, Option.None)
+        self.table_view(wrap, Option.None, Option.None)
+    }
+
+    /// Present an app-owned rectangle on the mounted data cells. A valid
+    /// range controls selected styling and metadata; the stock head still
+    /// owns normal focus and editing. Invalid endpoints fall back to the
+    /// stock single-cell view. The optional viewport width pans as in view_in.
+    ///
+    /// This does not extend a range on input, act on the clipboard, or
+    /// replace the current draft editor. Keep the rectangle in your model.
+    fn view_with_range<M>(
+        &self,
+        range: TableRange,
+        wrap: Fn(TableEvent): M,
+        viewport_width: Option<f64> = Option.None,
+    ): Element<M> {
+        let projected = self.range_bounds(range).ok()
+        self.constrained_table(self.table_view(wrap, Option.None, projected), viewport_width)
+    }
+
+    /// Present an app-owned range with caller-rendered cell contents.
+    /// The renderer receives the presented selection flag. Its visual
+    /// contents remain passive; the table still owns focus and editing.
+    fn view_with_range_and_cells<M>(
+        &self,
+        range: TableRange,
+        wrap: Fn(TableEvent): M,
+        render: Fn(&TableRow, usize, usize, bool): Element<M>,
+        viewport_width: Option<f64> = Option.None,
+    ): Element<M> {
+        let projected = self.range_bounds(range).ok()
+        self.constrained_table(self.table_view(wrap, Option.Some(render), projected), viewport_width)
     }
 
     /// Constrain a wide table to a horizontal viewport. The header and
     /// body pan together; the body still virtualizes and scrolls vertically.
     /// Use a stable key on the returned viewport to preserve its scroll offset.
     fn view_in<M>(&self, width: f64, wrap: Fn(TableEvent): M): Element<M> {
-        let table = self.view(wrap)
+        self.constrained_table(self.view(wrap), Option.Some(width))
+    }
+
+    priv fn constrained_table<M>(&self, table: Element<M>, viewport_width: Option<f64>): Element<M> {
+        let width = viewport_width orelse return table
         let preferred = table.preferred_width
         let visible = if width.is_finite() { width.max(1.0) } else { preferred.max(1.0) }
         let gutter = if preferred > visible { VIEWPORT_BAR_GUTTER } else { 0.0 }
@@ -1728,13 +1787,14 @@ DataTable {
         wrap: Fn(TableEvent): M,
         render: Fn(&TableRow, usize, usize, bool): Element<M>,
     ): Element<M> {
-        self.table_view(wrap, Option.Some(render))
+        self.table_view(wrap, Option.Some(render), Option.None)
     }
 
     priv fn table_view<M>(
         &self,
         wrap: Fn(TableEvent): M,
         render: Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+        range: Option<TableRangeBounds>,
     ): Element<M> {
         let route = Shared.new(wrap)
         let header = self.headings(&route)
@@ -1742,7 +1802,7 @@ DataTable {
         let wheel = route.clone()
         let body = self.viewport.view(
             width,
-            |index: usize| self.build_row(index, &route, false, Option.None, &render),
+            |index: usize| self.build_row(index, &route, false, Option.None, &render, range),
             |dy| { send(&wheel, TableEvent.Scroll(dy)) },
         )
         self.table_surface(header, body, width)
@@ -1765,6 +1825,36 @@ DataTable {
         wrap: Fn(TableEvent): M,
         toggle: Fn(TableCheckEvent): M,
         heading: str = "Mark",
+    ): Element<M> {
+        self.row_checks_view(checked, name, wrap, toggle, heading, Option.None)
+    }
+
+    /// Present an app-owned data-cell rectangle next to independent row
+    /// checks. The leading check column is not part of the range, and
+    /// check activation and passive overscan follow view_with_row_checks.
+    fn view_with_range_and_row_checks<M>(
+        &self,
+        range: TableRange,
+        checked: &Set<usize>,
+        name: Fn(&TableRow): String,
+        wrap: Fn(TableEvent): M,
+        toggle: Fn(TableCheckEvent): M,
+        heading: str = "Mark",
+        viewport_width: Option<f64> = Option.None,
+    ): Element<M> {
+        let projected = self.range_bounds(range).ok()
+        let table = self.row_checks_view(checked, name, wrap, toggle, heading, projected)
+        self.constrained_table(table, viewport_width)
+    }
+
+    priv fn row_checks_view<M>(
+        &self,
+        checked: &Set<usize>,
+        name: Fn(&TableRow): String,
+        wrap: Fn(TableEvent): M,
+        toggle: Fn(TableCheckEvent): M,
+        heading: str,
+        range: Option<TableRangeBounds>,
     ): Element<M> {
         let route = Shared.new(wrap)
         let header = self.headings(&route, Option.Some(heading))
@@ -1790,7 +1880,7 @@ DataTable {
                     // must not expose an invisible checkbox to Tab or AT.
                     Option.None
                 }
-                self.build_row(index, &route, true, action, &Option.None)
+                self.build_row(index, &route, true, action, &Option.None, range)
             },
             |dy| { send(&wheel, TableEvent.Scroll(dy)) },
         )
