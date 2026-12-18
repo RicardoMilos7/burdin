@@ -313,8 +313,11 @@ The longer, interleaved samples limit scheduling and CPU-frequency bias on share
 
 The DNS TCP-fallback fixture (`s3_dns/fixtures/src/main.ct`) reserves TCP and UDP sockets on the same port
 together, retrying up to 32 candidate ports on address-in-use or permission-denied errors (including reserved
-Windows ports). Every run starts with an occupied UDP candidate to exercise the retry, then checks that the
-reserved TCP and UDP ports match before testing the DNS response. Other bind errors fail immediately.
+Windows ports). Every run starts with an occupied TCP candidate to exercise the retry, then checks that the
+reserved TCP and UDP ports match before testing the DNS response. Windows additionally exercises an occupied
+UDP candidate; Unix UDP sockets permit address reuse. Retry candidates are scattered through the ephemeral
+port range so sequential TCP allocation cannot keep selecting a block reserved for UDP. Other bind errors fail
+immediately.
 
 The runner finds the compiler driver in `CARROT`, then `target/{ci,debug,release}/carrot`, then `PATH`. See the
 [README command overview](../README.md#everyday-commands) for `carrot build`, `carrot run`, and `carrot test`.

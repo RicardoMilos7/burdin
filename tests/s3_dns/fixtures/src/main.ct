@@ -10,6 +10,8 @@ use std.fs
 use std.io.{IoError, IoErrorKind}
 use std.net.{TcpListener, UdpSocket}
 use std.process
+use std.random.Random
+use std.target.{Os, os}
 use std.task
 use std.time.{Duration, Instant}
 
@@ -401,6 +403,7 @@ priv fn cache_fixtures(tally: &mut Tally, dir: str) {
 // (especially while the conformance suite runs in parallel), so keep both sockets only once both binds succeed.
 priv fn bind_mixed_listener(first_port: u16): Result<(TcpListener, UdpSocket), IoError> {
     let mut candidate = first_port
+    let mut random = Random.from_entropy()
     let mut failure: Option<IoError> = Option.None
     for _ in 0..32 {
         match TcpListener.bind(format("127.0.0.1:{}", candidate).as_str()) {
@@ -423,7 +426,9 @@ priv fn bind_mixed_listener(first_port: u16): Result<(TcpListener, UdpSocket), I
                 failure = Option.Some(e)
             }
         }
-        candidate = 0
+        // Port-zero allocation can walk consecutive TCP ports inside a UDP exclusion range on Windows.
+        // Scatter retries through the ephemeral range instead of repeatedly selecting that reserved block.
+        candidate = (49152 + random.below(16384)) as u16
     }
     Result.Err(failure.unwrap())
 }
@@ -465,13 +470,32 @@ priv fn network_fixtures(tally: &mut Tally) {
     })
 
     // UDP response with TC set, then TCP fallback on the same port.
-    // Force the first candidate to collide with an occupied UDP port, so every run exercises the retry.
-    let occupied = UdpSocket.bind("127.0.0.1:0").unwrap()
+    // A live TCP listener excludes another listener on every platform. Unix UDP sockets enable address reuse,
+    // so an occupied UDP port is a deterministic collision only on Windows.
+    let occupied = TcpListener.bind("127.0.0.1:0").unwrap()
     let occupied_port = occupied.local_addr().unwrap().port()
-    let (listener, mut mixed) = bind_mixed_listener(occupied_port).unwrap()
+    let (listener, mut mixed) = match bind_mixed_listener(occupied_port) {
+        Result.Ok(pair) => pair,
+        Result.Err(e) => panic(
+            format("cannot reserve TCP/UDP fixture sockets: {} (OS code {:?})", e, e.os_code()).as_str(),
+        ),
+    }
     let tcp_port = listener.local_addr().unwrap().port()
     assert(tcp_port != occupied_port)
     assert_eq(mixed.local_addr().unwrap().port(), tcp_port)
+    if os == Os.Windows {
+        let occupied_udp = UdpSocket.bind("127.0.0.1:0").unwrap()
+        let udp_port = occupied_udp.local_addr().unwrap().port()
+        let (tcp_retry, udp_retry) = match bind_mixed_listener(udp_port) {
+            Result.Ok(pair) => pair,
+            Result.Err(e) => panic(
+                format("cannot reserve TCP/UDP fixture sockets: {} (OS code {:?})", e, e.os_code()).as_str(),
+            ),
+        }
+        let retried_port = tcp_retry.local_addr().unwrap().port()
+        assert(retried_port != udp_port)
+        assert_eq(udp_retry.local_addr().unwrap().port(), retried_port)
+    }
     let mut config2 = ResolverConfig.new()
     config2.nameservers.push(ServerAddr.new("127.0.0.1", tcp_port))
     config2.timeout = Duration.from_millis(1000)
