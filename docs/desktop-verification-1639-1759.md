@@ -169,6 +169,35 @@ Actual Windows notification display and tray behavior still need a desktop.
 - [ ] Record the app's submission messages and Windows quiet-hours state.
   The shell accepting a request does not guarantee that it displays a balloon.
 
+### #1734: real AccessKit provider and assistive client
+
+Offline hashes/header checks and the staged controlled-mock smoke passed;
+they do not verify a real provider, native adapter or screen reader.
+Use the pinned AccessKit C 0.24.0 provider built/audited for your target,
+with its dependencies available. Set `CARROT_ACCESSKIT_LIBRARY` to its
+absolute local path before these commands (PowerShell: `$env:CARROT_ACCESSKIT_LIBRARY`).
+Only the command matching your platform's executable spelling is needed:
+
+```sh
+target/ci/carrot run packages/radish/examples/doctor.ct -- --accesskit
+target/ci/carrot run packages/radish/examples/doctor.ct -- --window software
+```
+
+```powershell
+.\target\ci\carrot.exe run packages/radish/examples/doctor.ct -- --accesskit
+.\target\ci\carrot.exe run packages/radish/examples/doctor.ct -- --window software
+```
+
+- [ ] Record the explicit provider probe's state and diagnostic. A loaded
+  symbol set is not runtime-origin/version certification or adapter activation.
+- [ ] In the window probe, distinguish `Idle` (attached without an active
+  assistive client) from `Unavailable` (no adapter). Record loader/adapter
+  diagnostics for a failure; restart to replace an already loaded provider.
+- [ ] With the platform's screen reader enabled, run the native Services or
+  Counter example listed above for that backend. Verify names, focus order,
+  actions and announcements. Record OS/session, provider artifact identity
+  and client/version. An offscreen/mock pass never checks these boxes.
+
 ### #1676, #1677, #1684: website keyboard and screen reader
 
 Static checks cover the landmarks, skip-link structure, and copy controls.
