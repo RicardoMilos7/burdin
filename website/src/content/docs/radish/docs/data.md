@@ -156,6 +156,15 @@ validated canonical ISO string as `TableSortKey.Text`. For case-insensitive
 ordering, return `TableSortKey.Text(unicode.case_fold(value))`. Use one key kind
 per valid column. Call `clear_sort_key` to restore raw-text comparison.
 
+For a multi-column order, pass one to eight `TableSortColumn` criteria to
+`sort_columns` in priority order. For example, sort by category ascending
+first and use numeric quantity descending to break ties. Duplicate,
+unavailable, or unsortable columns leave the previous order intact. Every
+active header reports its direction and priority, while selection and live
+drafts still follow immutable source IDs. Normal header activation uses
+single-column sorting; handle `TableEvent.Sort` in your app if a header
+should change a multi-column order instead.
+
 ### Format and align cells
 
 Use `set_cell_formatter` to display an amount such as `12 kg` while keeping the

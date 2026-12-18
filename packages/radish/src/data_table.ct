@@ -116,6 +116,68 @@ TableSortKey {
     }
 }
 
+/// A column and its direction in an ordered table sort. The first criterion
+/// is primary; each later criterion breaks ties on the preceding ones.
+///
+/// ```
+/// use radish.TableSortColumn
+/// let descending_units = TableSortColumn { column: 1, descending: true }
+/// assert(descending_units.descending)
+/// ```
+struct TableSortColumn : Copy, Clone, Eq, Debug {
+    column: usize,
+    descending: bool,
+}
+
+priv struct TableSortLayer {
+    criterion: TableSortColumn,
+    keys: List<TableSortKey>,
+}
+
+priv fn compare_table_column(
+    rows: &List<TableRow>,
+    keys: &List<TableSortKey>,
+    left: usize,
+    right: usize,
+    criterion: TableSortColumn,
+): Ordering {
+    if !keys.is_empty() {
+        return keys[left].compare(&keys[right], criterion.descending)
+    }
+    let a = rows[left].cells[criterion.column].as_str()
+    let b = rows[right].cells[criterion.column].as_str()
+    if criterion.descending {
+        b.cmp(&a)
+    } else {
+        a.cmp(&b)
+    }
+}
+
+priv fn compare_table_rows(
+    rows: &List<TableRow>,
+    keys: &List<TableSortKey>,
+    secondary: &List<TableSortLayer>,
+    left: usize,
+    right: usize,
+    primary: TableSortColumn,
+): Ordering {
+    let first = compare_table_column(rows, keys, left, right, primary)
+    if first != Ordering.Equal {
+        return first
+    }
+    for layer in secondary.iter() {
+        let order = compare_table_column(rows, &layer.keys, left, right, layer.criterion)
+        if order != Ordering.Equal {
+            return order
+        }
+    }
+    Ordering.Equal
+}
+
+priv fn table_sort_bit(rank: usize): u32 {
+    (1 as u32) << rank
+}
+
 /// Horizontal alignment of a cell's contents, in logical reading order.
 ///
 /// ```
@@ -467,6 +529,7 @@ struct DataTable {
     priv sort_column: Option<usize>,
     priv extractors: Map<usize, Shared<Fn(str): TableSortKey>>,
     priv active_keys: List<TableSortKey>,
+    priv secondary_sort: List<TableSortLayer>,
     priv formatters: Map<usize, Shared<Fn(str): String>>,
     priv alignment: Map<usize, TableCellAlignment>,
     priv descending: bool,
@@ -495,6 +558,7 @@ DataTable {
             sort_column: Option.None,
             extractors: Map<usize, Shared<Fn(str): TableSortKey>>.new(),
             active_keys: List<TableSortKey>.new(),
+            secondary_sort: List<TableSortLayer>.new(),
             formatters: Map<usize, Shared<Fn(str): String>>.new(),
             alignment: Map<usize, TableCellAlignment>.new(),
             descending: false,
@@ -527,6 +591,12 @@ DataTable {
             let extra = self.typed_key(source, column)
             if let Option.Some(key) = extra {
                 self.active_keys.push(key)
+            }
+            for i in 0..self.secondary_sort.len() {
+                let extra = self.typed_key(source, self.secondary_sort[i].criterion.column)
+                if let Option.Some(key) = extra {
+                    self.secondary_sort[i].keys.push(key)
+                }
             }
             // Insert a new record after any existing equal values instead of re-sorting the whole table.
             let low = self.insertion(source, column)
@@ -561,19 +631,24 @@ DataTable {
             Option.Some(index) => *index,
             Option.None => return false,
         }
-        let changed_sort_key = match self.sort_column {
-            Option.Some(column) if self.rows[source].cells[column].as_str() != row.cells[column].as_str() => {
-                Option.Some(column)
+        let mut changed: u32 = 0
+        if let Option.Some(column) = self.sort_column {
+            let current = &self.rows[source].cells
+            if current[column].as_str() != row.cells[column].as_str() {
+                changed = 1
             }
-            _ => Option.None,
+            for i in 0..self.secondary_sort.len() {
+                let column = self.secondary_sort[i].criterion.column
+                if current[column].as_str() != row.cells[column].as_str() {
+                    changed = changed | table_sort_bit(i + 1)
+                }
+            }
         }
         let previous = self.filter_position(source)
         self.rows[source].cells = row.cells
-        if let Option.Some(column) = changed_sort_key {
-            self.reposition(source, column)
-        }
+        self.refresh_sort_row(source, changed)
         self.refresh_filter_row(source, previous)
-        if changed_sort_key.is_some() && self.filter.is_none() {
+        if changed != 0 && self.filter.is_none() {
             self.sync_cursor()
         }
         true
@@ -609,6 +684,11 @@ DataTable {
         let _ = self.rows.swap_remove(source)
         if !self.active_keys.is_empty() {
             let _ = self.active_keys.swap_remove(source)
+        }
+        for layer in self.secondary_sort.iter_mut() {
+            if !layer.keys.is_empty() {
+                let _ = layer.keys.swap_remove(source)
+            }
         }
         let _ = self.positions.swap_remove(source)
         if source < self.rows.len() {
@@ -1030,10 +1110,7 @@ DataTable {
             return false
         }
         self.extractors.insert(column, Shared.new(extract))
-        if self.sort_column == Option.Some(column) {
-            let descending = self.descending
-            let _ = self.sort(column, descending)
-        }
+        self.refresh_sort_column(column)
         true
     }
 
@@ -1048,10 +1125,7 @@ DataTable {
         if self.extractors.remove(&column).is_none() {
             return false
         }
-        if self.sort_column == Option.Some(column) {
-            let descending = self.descending
-            let _ = self.sort(column, descending)
-        }
+        self.refresh_sort_column(column)
         true
     }
 
@@ -1077,46 +1151,150 @@ DataTable {
     }
 
     priv fn compare_rows(&self, left: usize, right: usize, column: usize): Ordering {
-        if !self.active_keys.is_empty() {
-            return self.active_keys[left].compare(&self.active_keys[right], self.descending)
+        compare_table_rows(
+            &self.rows,
+            &self.active_keys,
+            &self.secondary_sort,
+            left,
+            right,
+            TableSortColumn { column, descending: self.descending },
+        )
+    }
+
+    priv fn sort_rank(&self, column: usize): Option<usize> {
+        if self.sort_column == Option.Some(column) {
+            return Option.Some(0)
         }
-        let a = self.rows[left].cells[column].as_str()
-        let b = self.rows[right].cells[column].as_str()
-        if self.descending {
-            b.cmp(&a)
+        for i in 0..self.secondary_sort.len() {
+            if self.secondary_sort[i].criterion.column == column {
+                return Option.Some(i + 1)
+            }
+        }
+        Option.None
+    }
+
+    priv fn refresh_sort_column(&mut self, column: usize) {
+        let rank = self.sort_rank(column) orelse return
+        let keys = self.build_keys(column)
+        if rank == 0 {
+            self.active_keys = keys
         } else {
-            a.cmp(&b)
+            self.secondary_sort[rank - 1].keys = keys
         }
+        self.apply_sort()
+    }
+
+    priv fn refresh_sort_row(&mut self, source: usize, changed: u32) {
+        if changed == 0 {
+            return
+        }
+        let column = self.sort_column orelse return
+        if (changed & 1) != 0 {
+            if let Option.Some(key) = self.typed_key(source, column) {
+                self.active_keys[source] = key
+            }
+        }
+        for i in 0..self.secondary_sort.len() {
+            if (changed & table_sort_bit(i + 1)) != 0 {
+                let secondary = self.secondary_sort[i].criterion.column
+                if let Option.Some(key) = self.typed_key(source, secondary) {
+                    self.secondary_sort[i].keys[source] = key
+                }
+            }
+        }
+        self.reposition(source, column)
     }
 
     /// Sort stably by the column's configured key, or by its original text.
-    /// The selected key stays selected and any live draft keeps its identity.
+    /// This replaces any multi-column sort. The selected key stays selected
+    /// and any live draft keeps its identity.
     fn sort(&mut self, column: usize, descending: bool): bool {
         if column >= self.columns.len() || !self.columns[column].sortable {
             return false
         }
-        let active = self.build_keys(column)
-        self.active_keys = active
+        self.active_keys = self.build_keys(column)
+        self.secondary_sort = List<TableSortLayer>.new()
+        self.sort_column = Option.Some(column)
+        self.descending = descending
+        self.apply_sort()
+        true
+    }
+
+    /// Set one to eight unique sortable columns in priority order. Typed keys
+    /// are cached as for `sort`. Full ties keep the previous order; filtering
+    /// reuses its current membership. Bad criteria leave the table unchanged.
+    /// A default header sort returns to one column; intercept `TableEvent.Sort`
+    /// in the app to choose a different multi-column order.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow, TableSortColumn}
+    /// let columns = List<TableColumn>.from([TableColumn.new("Group", 100.0), TableColumn.new("Name", 100.0)])
+    /// let mut table = DataTable.new(columns, 120.0)
+    /// assert(table.push(TableRow.new("m", ["Root", "Mooli"])))
+    /// assert(table.push(TableRow.new("r", ["Root", "Radish"])))
+    /// let order = [
+    ///     TableSortColumn { column: 0, descending: false },
+    ///     TableSortColumn { column: 1, descending: true },
+    /// ]
+    /// assert(table.sort_columns(order[0..2]))
+    /// assert_eq(table.row(0).unwrap().key.as_str(), "r")
+    /// ```
+    fn sort_columns(&mut self, criteria: [TableSortColumn]): bool {
+        if criteria.is_empty() || criteria.len() > 8 {
+            return false
+        }
+        for i in 0..criteria.len() {
+            let column = criteria[i].column
+            if column >= self.columns.len() || !self.columns[column].sortable {
+                return false
+            }
+            for earlier in 0..i {
+                if criteria[earlier].column == column {
+                    return false
+                }
+            }
+        }
+        let primary = criteria[0]
+        if criteria.len() == 1 {
+            return self.sort(primary.column, primary.descending)
+        }
+        let mut secondary = List<TableSortLayer>.with_capacity(criteria.len() - 1)
+        for i in 1..criteria.len() {
+            let criterion = criteria[i]
+            secondary.push(TableSortLayer { criterion, keys: self.build_keys(criterion.column) })
+        }
+        self.active_keys = self.build_keys(primary.column)
+        self.secondary_sort = secondary
+        self.sort_column = Option.Some(primary.column)
+        self.descending = primary.descending
+        self.apply_sort()
+        true
+    }
+
+    priv fn apply_sort(&mut self) {
+        let column = self.sort_column orelse return
+        let primary = TableSortColumn { column, descending: self.descending }
         let mut order = mem.take(&mut self.order)
-        if self.active_keys.is_empty() {
-            let rows = &self.rows
+        let rows = &self.rows
+        let keys = &self.active_keys
+        let secondary = &self.secondary_sort
+        if !secondary.is_empty() {
+            order.sort_by(|a, b| compare_table_rows(rows, keys, secondary, *a, *b, primary))
+        } else if keys.is_empty() {
             order.sort_by(|a, b| {
                 let left = rows[*a].cells[column].as_str()
                 let right = rows[*b].cells[column].as_str()
-                if descending {
+                if primary.descending {
                     right.cmp(&left)
                 } else {
                     left.cmp(&right)
                 }
             })
         } else {
-            let keys = &self.active_keys
-            order.sort_by(|a, b| keys[*a].compare(&keys[*b], descending))
+            order.sort_by(|a, b| keys[*a].compare(&keys[*b], primary.descending))
         }
         self.order = order
         self.reindex(0)
-        self.sort_column = Option.Some(column)
-        self.descending = descending
         if let Option.Some(mut filter) = self.filter.take() {
             let ids = &self.ids
             let positions = &self.positions
@@ -1124,7 +1302,6 @@ DataTable {
             self.filter = Option.Some(filter)
         }
         self.restore_cursor()
-        true
     }
 
     priv fn reindex(&mut self, start: usize) {
@@ -1140,10 +1317,6 @@ DataTable {
     // indices as we go. A nearby move does not touch the rest of the table.
     priv fn reposition(&mut self, source: usize, column: usize) {
         let old = self.positions[source]
-        let updated = self.typed_key(source, column)
-        if let Option.Some(key) = updated {
-            self.active_keys[source] = key
-        }
         let mut low: usize = 0
         let mut high = self.order.len() - 1
         while low < high {
@@ -1321,15 +1494,16 @@ DataTable {
             if commit {
                 if let Option.Some(source) = self.ids.slot(draft.row) {
                     let previous = self.filter_position(source)
-                    let changed_sort_key =
-                        self.sort_column == Option.Some(draft.column)
-                        && self.rows[source].cells[draft.column].as_str() != draft.text.as_str()
-                    self.rows[source].cells[draft.column] = draft.text
-                    if changed_sort_key {
-                        self.reposition(source, draft.column)
+                    let mut changed: u32 = 0
+                    if self.rows[source].cells[draft.column].as_str() != draft.text.as_str() {
+                        if let Option.Some(rank) = self.sort_rank(draft.column) {
+                            changed = table_sort_bit(rank)
+                        }
                     }
+                    self.rows[source].cells[draft.column] = draft.text
+                    self.refresh_sort_row(source, changed)
                     self.refresh_filter_row(source, previous)
-                    if changed_sort_key {
+                    if changed != 0 {
                         self.restore_cursor()
                     }
                 }
@@ -1494,26 +1668,24 @@ DataTable {
         for i in 0..self.columns.len() {
             let column = &self.columns[i]
             let title = column.title.as_str()
-            let symbol = if self.sort_column == Option.Some(i) {
-                if self.descending {
-                    " -"
+            let mut heading = if let Option.Some(rank) = self.sort_rank(i) {
+                let descending = if rank == 0 {
+                    self.descending
                 } else {
-                    " +"
+                    self.secondary_sort[rank - 1].criterion.descending
+                }
+                let symbol = if descending { " -" } else { " +" }
+                let direction = if descending { "descending" } else { "ascending" }
+                if self.secondary_sort.is_empty() {
+                    text<M>("{title}{symbol}").named("{title}, sorted {direction}")
+                } else {
+                    let ordinal = rank + 1
+                    text<M>("{title}{symbol}{ordinal}").named("{title}, sorted {direction}, sort priority {ordinal}")
                 }
             } else {
-                ""
+                text<M>(title).named(title)
             }
-            let order = if self.sort_column == Option.Some(i) {
-                if self.descending {
-                    ", sorted descending"
-                } else {
-                    ", sorted ascending"
-                }
-            } else {
-                ""
-            }
-            let heading_label = text<M>("{title}{symbol}").padding(4.0)
-            let mut heading = heading_label.named("{title}{order}").semantic(Semantic.ColumnHeader)
+            heading = heading.padding(4.0).semantic(Semantic.ColumnHeader)
             if column.sortable {
                 heading = heading.on_press(send(route, TableEvent.Sort(i)))
             }

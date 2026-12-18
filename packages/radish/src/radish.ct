@@ -43,6 +43,7 @@ use data_table.{
     TableRange,
     TableRangeError,
     TableRow,
+    TableSortColumn,
     TableSortKey,
 }
 use data_table_tsv.{TablePasteEdit, TablePasteError, TablePastePlan}
