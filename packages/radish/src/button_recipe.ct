@@ -1,0 +1,185 @@
+//! Opt-in button presets built from normal Radish styles and actions.
+priv use animation.mix_rgba
+priv use render_style.{Style, Theme}
+priv use tree.{Element, Limits, button}
+
+enum ButtonVariant : Copy, Clone, Eq, Debug {
+    Primary,
+    Secondary,
+    Outline,
+    Ghost,
+    Destructive,
+    Link,
+}
+
+enum ButtonSize : Copy, Clone, Eq, Debug {
+    Small,
+    Medium,
+    Large,
+}
+
+/// A reusable button recipe. The border and focus ring are independent.
+/// This is opt-in: button() keeps its original sizing and style defaults.
+struct ButtonRecipe : Copy, Clone, Debug {
+    style: Style,
+    min_height: f64,
+    border_width: f64,
+    border_color: u32,
+}
+
+ButtonRecipe {
+    /// Derive a recipe from the current theme. Recreate it when switching
+    /// theme or contrast preferences. Link looks like a link but remains
+    /// a button: it only emits the app's typed message.
+    fn new(theme: Theme, variant: ButtonVariant, size: ButtonSize = ButtonSize.Medium): ButtonRecipe {
+        let (height, font) = match size {
+            ButtonSize.Small => (32.0, theme.caption),
+            ButtonSize.Medium => (40.0, theme.body),
+            ButtonSize.Large => (48.0, theme.body + 2.0),
+        }
+        let soft = mix_rgba(theme.surface, theme.text, 0.07)
+        let stronger = mix_rgba(theme.surface, theme.text, 0.13)
+        let (fill, ink, hover, active) = match variant {
+            ButtonVariant.Primary => (theme.accent, theme.on_accent, theme.hover, theme.active),
+            ButtonVariant.Secondary => (soft, theme.text, stronger, mix_rgba(theme.surface, theme.text, 0.19)),
+            ButtonVariant.Outline => (theme.surface, theme.text, soft, stronger),
+            ButtonVariant.Ghost => (if theme.high_contrast { theme.surface } else { 0 }, theme.text, soft, stronger),
+            ButtonVariant.Link => {
+                let ink = if theme.high_contrast {
+                    theme.accent
+                } else if theme.is_dark {
+                    0xa9c7ffff
+                } else {
+                    0x173789ff
+                }
+                (if theme.high_contrast { theme.surface } else { 0 }, ink, soft, stronger)
+            }
+            ButtonVariant.Destructive => if theme.is_dark {
+                (0xfda4afff, 0x380716ff, 0xfecdd3ff, 0xfb7185ff)
+            } else {
+                (0x9f1239ff, 0xffffffff, 0x881337ff, 0x68102aff)
+            }
+        }
+        // Compact semantic ink comes from the theme and keeps the native
+        // button role, focus handling and disabled behavior unchanged.
+        let style = Style
+            .new()
+            .background(fill)
+            .foreground(ink)
+            .hovered(hover)
+            .pressed(active)
+            .focus_ring(theme.focus)
+            .disabled_fill(theme.disabled)
+            .rounded(theme.radius)
+            .font_size(font)
+        let edge = if theme.high_contrast { 2.0 } else if variant == ButtonVariant.Outline { 1.0 } else { 0.0 }
+        ButtonRecipe { style: style, min_height: height, border_width: edge, border_color: theme.border }
+    }
+
+    /// Override only the supplied fields. Unset values retain the recipe
+    /// instead of forgetting its hover, focus, disabled, or shape choices.
+    fn with_overrides(self, patch: Style): ButtonRecipe {
+        let mut out = self
+        if patch.fill.is_some() {
+            out.style.fill = patch.fill
+        }
+        if patch.ink.is_some() {
+            out.style.ink = patch.ink
+        }
+        if patch.hover.is_some() {
+            out.style.hover = patch.hover
+        }
+        if patch.active.is_some() {
+            out.style.active = patch.active
+        }
+        if patch.focus.is_some() {
+            out.style.focus = patch.focus
+        }
+        if patch.disabled.is_some() {
+            out.style.disabled = patch.disabled
+        }
+        if patch.radius.is_some() {
+            out.style.radius = patch.radius
+        }
+        if patch.font_size.is_finite() && patch.font_size > 0.0 {
+            out.style.font_size = patch.font_size
+        }
+        out
+    }
+
+    fn with_border(self, width: f64, color: u32): ButtonRecipe {
+        let mut out = self
+        out.border_width = if width.is_finite() { width.clamp(0.0, 8.0) } else { 0.0 }
+        out.border_color = color
+        out
+    }
+
+    /// Apply the recipe while preserving the standard button role and
+    /// keyboard behavior. Regular element modifiers can still follow.
+    fn view<M>(self, label: str, message: M): Element<M> {
+        let min = if self.min_height.is_finite() { self.min_height.clamp(0.0, 256.0) } else { 40.0 }
+        button(label)
+            .on_press(message)
+            .styled(self.style)
+            .border(self.border_width, self.border_color)
+            .constrain(Limits.new(0.0, min, f64.INFINITY, f64.INFINITY))
+    }
+}
+
+priv fn linear(value: u32, shift: u32): f64 {
+    let v = (((value >> shift) & 255) as f64) / 255.0
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+priv fn luminance(value: u32): f64 {
+    linear(value, 24) * 0.2126 + linear(value, 16) * 0.7152 + linear(value, 8) * 0.0722
+}
+
+test "button recipes keep accessible contrast across built-in themes and enabled states" {
+    let variants = [
+        ButtonVariant.Primary,
+        ButtonVariant.Secondary,
+        ButtonVariant.Outline,
+        ButtonVariant.Ghost,
+        ButtonVariant.Destructive,
+        ButtonVariant.Link,
+    ]
+    for dark in [false, true] {
+        for contrast in [false, true] {
+            let theme = Theme.preferences(dark, contrast, false)
+            for variant in variants {
+                let recipe = ButtonRecipe.new(theme, variant)
+                let ink = luminance(recipe.style.ink.unwrap())
+                for color in [recipe.style.fill.unwrap(), recipe.style.hover.unwrap(), recipe.style.active.unwrap()] {
+                    let background = luminance(if color == 0 { theme.background } else { color })
+                    assert((ink.max(background) + 0.05) / (ink.min(background) + 0.05) >= 4.5)?
+                }
+            }
+        }
+    }
+}
+
+priv use platform_access.{Role, accessibility}
+priv use retained.Tree
+
+test "button recipes override only supplied parts and keep normal semantics and size" {
+    let small = ButtonRecipe.new(Theme.light(), ButtonVariant.Outline, ButtonSize.Small)
+    let big = ButtonRecipe.new(Theme.light(), ButtonVariant.Outline, ButtonSize.Large)
+    let updated = big.with_overrides(Style.new().foreground(0x182438ff)).with_border(2.0, 0x405874ff)
+    assert_eq(updated.style.hover, big.style.hover)?
+    assert_eq(updated.style.ink, Option.Some(0x182438ff as u32))?
+    assert_eq(updated.border_width, 2.0)?
+    assert_eq(small.view("Compact", 1).limits.min_height, 32.0)?
+    assert_eq(updated.view("Large", 1).limits.min_height, 48.0)?
+    let mut scene = Tree<i32>.new(180.0, 60.0)
+    scene.rebuild(updated.view("Save", 1))
+    let id = scene.nodes[0].id
+    let semantics = accessibility(&scene)
+    let control = semantics.get(id).unwrap()
+    assert_eq(control.role, Role.Button)?
+    assert_eq(control.name.as_str(), "Save")?
+}

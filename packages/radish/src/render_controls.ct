@@ -181,6 +181,14 @@ fn paint_control<M>(
                 background = inset(rect, 1.0)
                 curve -= 1.0
             }
+            if el.kind == Kind.Button && style.radius.is_some() && el.border_width > 0.0 && (fill & 255) == 255 {
+                // Match the explicit corner radius rather than laying a
+                // square stroke over a rounded button's corners.
+                let edge = el.border_width.min(background.width.min(background.height) * 0.5)
+                box(frame, background, curve, el.border_color)
+                background = inset(background, edge)
+                curve = (curve - edge).max(0.0)
+            }
             box(frame, background, curve, fill)
             if el.enabled {
                 ink = style.ink orelse theme.on_accent

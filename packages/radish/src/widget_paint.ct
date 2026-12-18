@@ -89,7 +89,10 @@ fn paint_details<M>(frame: &mut DisplayList, atlas: &mut TextAtlas, theme: &Them
         frame.rect(r.x + 4.0, r.y + r.height - 4.0, r.width - 8.0, 2.0, 1.0, theme.on_accent)
     }
     if el.border_width > 0.0 {
-        outline(frame, node.bounds, el.border_width, el.border_color)
+        let fill = el.style.control_fill(theme, node.hovered, node.pressed, el.enabled)
+        if !(el.kind == Kind.Button && el.style.radius.is_some() && (fill & 255) == 255) {
+            outline(frame, node.bounds, el.border_width, el.border_color)
+        }
     }
 }
 

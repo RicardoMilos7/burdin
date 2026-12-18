@@ -835,3 +835,24 @@ complexity bounds.
 carrot run packages/radish/examples/markdown_preview.ct
 carrot run packages/radish/examples/markdown_preview.ct -- --capture markdown.png
 ```
+
+## Reuse a button recipe
+
+Use `ButtonRecipe.new(theme, variant, size)` for a consistent button
+look while keeping Radish's ordinary typed action and keyboard behavior.
+Start with Primary, Secondary, Outline, Ghost, Destructive, or Link.
+Link is a visual variant, not automatic navigation. Small, Medium, and
+Large have different minimum heights and text sizes.
+
+Call `.with_overrides(Style.new().focus_ring(...))` to replace only the
+focus ring, or `.with_border(width, color)` for a separate border. Finish
+with `recipe.view("Save", Message.Save)`, then add normal modifiers like
+`.key("save")` or `.disabled()`. Recreate recipes when the theme changes.
+Existing `button(...)` and `.styled(...)` calls keep working. These recipes
+currently apply to buttons; other component parts and icon slots are
+not part of this API yet.
+
+```shell
+carrot run packages/radish/examples/button_recipes.ct -- --capture buttons.png
+carrot run packages/radish/examples/button_recipes.ct -- --capture buttons-dark.png --dark
+```
