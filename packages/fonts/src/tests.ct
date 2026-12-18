@@ -44,6 +44,19 @@ test "reference masks and the replacement glyph are independent of system fonts"
     assert_eq(total(&font.rasterize(0xFFFFFFFF)), 43218)?
 }
 
+test "embedded Latin strike selection does not change advances or baseline metrics" {
+    for size in [12.5, 13.0, 16.25, 17.3, 24.0, 32.0, 48.0, 64.0, 65.5] {
+        let font = Font.fallback(size)
+        let run = font.shape("Aß")
+        assert_eq(run.width, size * 1.25)?
+        assert_eq(run.glyphs[1].cluster, 1)?
+        assert_eq(run.glyphs[1].x, size * 0.625)?
+        assert_eq(run.ascent, size * 23.0 / 24.0)?
+        assert_eq(run.descent, size / 4.0)?
+        assert_eq(font.rasterize(run.glyphs[0].id).top, (size * 23.0 / 24.0).round() as i32)?
+    }
+}
+
 test "scaled masks retain coverage, invalid sizes choose a bounded default" {
     let font = Font.fallback(18.5)
     let run = font.shape("a")

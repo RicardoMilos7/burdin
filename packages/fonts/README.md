@@ -12,6 +12,38 @@ python3 packages/fonts/generate_fallback.py /path/to/DejaVuSansMono.ttf
 carrot test packages/fonts
 ```
 
+### Embedded Latin strikes
+
+The printable ASCII, Latin-1 and replacement glyphs use native-size
+grayscale strikes for common physical sizes (including fractional HiDPI
+sizes, 32px and 48px). Between strikes the fallback averages the pixel
+area of the nearest larger available mask, keeping its baseline fixed.
+Above the largest 64px strike it enlarges that mask rather than the 24px
+master. The tiny 1–10px and exact 24px paths and all sparse extended
+glyphs are deliberately unchanged. The fixed advance, line height and
+mask bearings are the same as before. No runtime font files or native
+font libraries are required.
+
+To reproduce just `src/mono_strikes.bin`, use DejaVu Sans Mono 2.37
+with SHA-256 `54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8`
+and Pillow 13.0.0 with FreeType 2.14.3. The command checks those pins before
+generating the additional table. It does not touch `mono.bin` or `symbols.bin`.
+
+```sh
+python3 packages/fonts/generate_fallback.py --strikes-only /path/to/DejaVuSansMono.ttf
+python3 packages/fonts/generate_fallback.py --check-strikes /path/to/DejaVuSansMono.ttf
+carrot test packages/fonts
+```
+
+The `Latin fallback strikes` test compares raw coverage with the previous
+24px resampler for `HAMBURGEFONTS hamburgefonts` at logical sizes
+10, 13, 16, 18, 24 and 32 and scales 1×, 1.25×, 1.5× and 2×. It checks
+stroke contrast and total ink rather than treating a change in the number
+of painted pixels as a quality gain. No GPU timing or color-rendering
+assertion comes from this test. Captures at exactly 24 physical pixels
+retain the existing glyph bytes. Captures using the changed sizes should
+be reviewed before refreshing any reference image.
+
 See [LICENSE-DEJAVU.txt](https://github.com/RicardoMilos7/carrot/blob/main/packages/fonts/LICENSE-DEJAVU.txt) for the font license and required notice.
 
 ## Native fonts

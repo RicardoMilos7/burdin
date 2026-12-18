@@ -23,8 +23,13 @@ DejaVu Sans Mono and DejaVu Sans 2.37, under the included license. Additional ma
 and decoded by zero runs only on demand. One extended grapheme gets one glyph, using the initial scalar after
 canonical composition where available or a replacement for unsupported characters. It is not a
 complex-script shaper. A single terminal column advances by 5/8 of the pixel size. The line height is 29/24 of the
-size, with ascent 23/24. Masks are resampled bilinearly. Invalid sizes outside [1,512], including NaN and infinity,
-select a 16-pixel default. Fixed masks and metrics let headless rendering tests run independently of installed fonts.
+size, with ascent 23/24. The base Latin masks use embedded outline-derived strikes at common physical sizes above
+10 and through 64 pixels, with the existing 24px master kept byte-for-byte. Between available strikes the decoder
+uses the nearest larger mask and averages overlapping coverage, treating the areas above and below the baseline
+separately. Larger requests resample the 64px strike. The tiny sizes (1–10px) and sparse extended masks retain
+the legacy 24px path. Advances, bearings, glyph ids, and invalid-size handling are unchanged: sizes outside
+[1,512], including NaN and infinity, select a 16-pixel default. Fixed masks and metrics let headless rendering
+tests run independently of installed fonts.
 
 ## FONT3. Native faces and ownership
 
