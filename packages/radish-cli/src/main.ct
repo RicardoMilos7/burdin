@@ -34,7 +34,7 @@ priv struct StageArgs : Args, Deserialize {
     #[Positional(help: "New directory for staging")] output: String,
     #[Arg(
         value_name: "TARGET",
-        choices: "linux-x86_64,linux-aarch64,windows-x86_64,windows-aarch64",
+        choices: "linux-x86_64,linux-aarch64,macos-x86_64,macos-aarch64,windows-x86_64,windows-aarch64",
         help: "Prebuilt app target",
     )]
     target: String,
@@ -51,7 +51,7 @@ priv struct DistArgs : Args, Deserialize {
     #[Positional(help: "Existing directory to receive the package")] output_dir: String,
     #[Arg(
         value_name: "TARGET",
-        choices: "linux-x86_64,linux-aarch64,windows-x86_64,windows-aarch64",
+        choices: "linux-x86_64,linux-aarch64,macos-x86_64,macos-aarch64,windows-x86_64,windows-aarch64",
         help: "Prebuilt app target",
     )]
     target: String,
@@ -67,8 +67,8 @@ priv enum RadishCommand : Args, Deserialize {
     #[Command(about: "Check a staged directory without launching the app or its providers")] Verify(VerifyArgs),
     #[Command(about: "Make a portable archive from a verified local stage")] Archive(ArchiveArgs),
     #[Command(about: "Make an unsigned Debian package from a verified Linux stage")] Deb(DebArgs),
-    #[Command(about: "Stage a prebuilt Linux or Windows app from carrot.toml (Linux host)")] Stage(StageArgs),
-    #[Command(about: "Package a prebuilt Linux or Windows app from carrot.toml (Linux host)")] Dist(DistArgs),
+    #[Command(about: "Stage a prebuilt desktop app from carrot.toml (Linux host)")] Stage(StageArgs),
+    #[Command(about: "Package a prebuilt desktop app from carrot.toml (Linux host)")] Dist(DistArgs),
 }
 
 #[Command(name: "radish", version: "0.1.0", about: "Offline Radish distribution tools")]

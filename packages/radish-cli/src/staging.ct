@@ -39,6 +39,14 @@ priv const WINDOWS_PROVIDERS: [(str, str, str); 5] = [
     ("freetype", "freetype.dll", "CARROT_FREETYPE_LIBRARY"),
 ]
 
+priv const MACOS_PROVIDERS: [(str, str, str); 5] = [
+    ("sdl3", "libSDL3.dylib", ""),
+    ("wgpu", "libwgpu_native.dylib", "CARROT_WGPU_LIBRARY"),
+    ("accesskit", "libaccesskit-0.24.0.dylib", "CARROT_ACCESSKIT_LIBRARY"),
+    ("harfbuzz", "libharfbuzz.0.dylib", "CARROT_HARFBUZZ_LIBRARY"),
+    ("freetype", "libfreetype.6.dylib", "CARROT_FREETYPE_LIBRARY"),
+]
+
 priv const KNOWN_TARGETS: [str; 6] = [
     "linux-x86_64",
     "linux-aarch64",
@@ -80,7 +88,17 @@ priv struct Runtime {
     loader_name: Option<String>,
 }
 
+priv struct StageLayout {
+    binary: String,
+    entrypoint: String,
+    library_prefix: String,
+    resources: String,
+    // Empty on targets that do not emit an Info.plist.
+    plist: String,
+}
+
 priv struct StagePlan {
+    layout: StageLayout,
     name: String,
     version: String,
     identifier: String,
@@ -365,15 +383,40 @@ priv fn windows_target(target: str): bool {
     target == "windows-x86_64" || target == "windows-aarch64"
 }
 
-priv fn supported_target(target: str): bool {
-    target == "linux-x86_64" || target == "linux-aarch64" || windows_target(target)
+priv fn macos_target(target: str): bool {
+    target == "macos-x86_64" || target == "macos-aarch64"
 }
 
-priv fn entrypoint(target: str): str {
+priv fn supported_target(target: str): bool {
+    target == "linux-x86_64" || target == "linux-aarch64" || windows_target(target) || macos_target(target)
+}
+
+priv fn stage_layout(name: str, target: str): StageLayout {
+    if macos_target(target) {
+        let contents = format("{name}.app/Contents")
+        return StageLayout {
+            binary: format("{contents}/MacOS/{name}"),
+            entrypoint: format("{contents}/MacOS/run"),
+            library_prefix: format("{contents}/Frameworks/"),
+            resources: format("{contents}/Resources"),
+            plist: format("{contents}/Info.plist"),
+        }
+    }
     if windows_target(target) {
-        "run.cmd"
-    } else {
-        "run"
+        return StageLayout {
+            binary: format("{name}.exe"),
+            entrypoint: "run.cmd".to_string(),
+            library_prefix: String.new(),
+            resources: "resources".to_string(),
+            plist: String.new(),
+        }
+    }
+    StageLayout {
+        binary: format("bin/{name}"),
+        entrypoint: "run".to_string(),
+        library_prefix: "lib/".to_string(),
+        resources: "resources".to_string(),
+        plist: String.new(),
     }
 }
 
@@ -402,6 +445,23 @@ priv fn extra_windows_library(name: str): bool {
     true
 }
 
+priv fn extra_macos_library(name: str): bool {
+    if name.len() <= 6
+        || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' || ch == '+') {
+        return false
+    }
+    let lower = name.to_ascii_lowercase()
+    if !lower.ends_with(".dylib") {
+        return false
+    }
+    for (_, loader, _) in MACOS_PROVIDERS {
+        if lower == loader.to_ascii_lowercase() {
+            return false
+        }
+    }
+    true
+}
+
 priv fn add_source(plan: &mut StagePlan, destination: String, source: String, kind: InputKind): Result<(), String> {
     reserve(&mut plan.destinations, destination.as_str())?
     plan.inputs.push(InputFile { destination, source, kind, size: 0 })
@@ -412,8 +472,9 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
     let key = entry.key.as_str()
     let mut filename = key
     let windows = windows_target(plan.target.as_str())
+    let macos = macos_target(plan.target.as_str())
     if provider {
-        let loader_table = if windows { WINDOWS_PROVIDERS } else { PROVIDERS }
+        let loader_table = if windows { WINDOWS_PROVIDERS } else if macos { MACOS_PROVIDERS } else { PROVIDERS }
         let mut known = false
         for (name, loader, _) in loader_table {
             if key == name {
@@ -424,10 +485,14 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
         }
         require_stage(known, format("Unknown provider: {key}").as_str())?
     } else {
-        require_stage(
-            key.len() <= 128 && (if windows { extra_windows_library(key) } else { extra_library(key) }),
-            format("Invalid or reserved extra library: {key}").as_str(),
-        )?
+        let valid = if windows {
+            extra_windows_library(key)
+        } else if macos {
+            extra_macos_library(key)
+        } else {
+            extra_library(key)
+        }
+        require_stage(key.len() <= 128 && valid, format("Invalid or reserved extra library: {key}").as_str())?
     }
 
     let runtime = as_table(&*entry.item.value, key)?
@@ -438,7 +503,8 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
         if let Option.Some(value) = optional_text(runtime, "loader_name")? {
             if value.as_str() != filename {
                 if !windows {
-                    return Result.Err(format("Invalid Linux {key}.loader_name"))
+                    let system = if macos { "macOS" } else { "Linux" }
+                    return Result.Err(format("Invalid {system} {key}.loader_name"))
                 }
                 filename =
                     windows_font_alias(key, value.as_str())
@@ -456,8 +522,8 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
             && (!provider || checked_version(key, declared.as_str())),
         format("Unsupported declared version for {key}: {declared}").as_str(),
     )?
-    let file = if windows { filename.to_string() } else { format("lib/{filename}") }
-    let license = format("resources/licenses/{key}.txt")
+    let file = format("{}{filename}", plan.layout.library_prefix)
+    let license = format("{}/licenses/{key}.txt", plan.layout.resources)
     add_source(plan, file.clone(), required_text(runtime, "file", key)?, InputKind.Library)?
     add_source(plan, license.clone(), required_text(runtime, "license", key)?, InputKind.Notice)?
     let report = Runtime { file, version: declared, license, loader_name }
@@ -472,7 +538,7 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
 priv fn plan_project(source: str, target: str, executable: str): Result<StagePlan, String> {
     require_stage(
         supported_target(target),
-        "Native staging supports Linux and Windows targets: x86_64 or aarch64",
+        "Native staging supports Linux, macOS and Windows targets: x86_64 or aarch64",
     )?
     require_stage(source.len() <= MANIFEST_LIMIT, "carrot.toml is larger than 1 MiB")?
     let document = toml.parse(source).map_err(|e| format("Invalid carrot.toml: {e}"))?
@@ -507,8 +573,20 @@ priv fn plan_project(source: str, target: str, executable: str): Result<StagePla
             value.as_str().chars().count() > 128 || value.as_str().chars().any(|c| c.is_control())),
         "The display title must be at most 128 characters and contain no controls",
     )?
-    let binary = if windows_target(target) { format("{name}.exe") } else { format("bin/{name}") }
+    if macos_target(target) {
+        require_stage(
+            name.as_str().to_ascii_lowercase().as_str() != "run",
+            "The macOS launcher reserves the app name run",
+        )?
+        require_stage(
+            !title.is_some_and(|value| value.as_str().chars().any(|ch| ch as u32 == 0xfffe || ch as u32 == 0xffff)),
+            "The macOS title contains a character that is not valid XML",
+        )?
+    }
+    let layout = stage_layout(name.as_str(), target)
+    let binary = layout.binary.clone()
     let mut plan = StagePlan {
+        layout,
         name,
         version,
         identifier,
@@ -520,8 +598,11 @@ priv fn plan_project(source: str, target: str, executable: str): Result<StagePla
         providers: Map<String, Runtime>.new(),
         libraries: Map<String, Runtime>.new(),
     }
-    reserve(&mut plan.destinations, entrypoint(target))?
+    reserve(&mut plan.destinations, plan.layout.entrypoint.as_str())?
     reserve(&mut plan.destinations, "bundle.json")?
+    if !plan.layout.plist.is_empty() {
+        reserve(&mut plan.destinations, plan.layout.plist.as_str())?
+    }
     add_source(&mut plan, binary, executable.to_string(), InputKind.Program)?
     for entry in providers.iter() {
         add_runtime(&mut plan, &entry, true)?
@@ -538,14 +619,14 @@ priv fn plan_project(source: str, target: str, executable: str): Result<StagePla
         if let Option.Some(value) = find_field(radish, group) {
             let inputs = as_table(value, group)?
             for entry in inputs.iter() {
-                let destination = format("resources/{folder}/{entry.key}")
+                let destination = format("{}/{folder}/{entry.key}", plan.layout.resources)
                 let source_path = as_text(&*entry.item.value, group)?
                 add_source(&mut plan, destination, source_path, kind)?
             }
         }
     }
     if let Option.Some(value) = optional_text(radish, "icon")? {
-        let icon = format("resources/assets/{value}")
+        let icon = format("{}/assets/{value}", plan.layout.resources)
         let mut found = false
         for input in plan.inputs.iter() {
             if input.kind == InputKind.Asset && input.destination == icon {
@@ -586,6 +667,24 @@ fn linux_binary_header(header: [u8], target: str, library: bool): bool {
     } else {
         (kind == 2 || kind == 3) && entry
     }
+}
+
+// Match the staging schema's thin, little-endian 64-bit Mach-O identity.
+// CPU family and file role are not a loader, ABI, or code signature check.
+priv fn macho_binary_header(header: [u8], target: str, library: bool): bool {
+    let machine: u32 = match target {
+        "macos-x86_64" => 0x01000007,
+        "macos-aarch64" => 0x0100000c,
+        _ => return false,
+    }
+    if header.len() < 32 || !header.starts_with([207 as u8, 250, 237, 254][0..4]) {
+        return false
+    }
+    let actual =
+        (header[4] as u32) | ((header[5] as u32) << 8) | ((header[6] as u32) << 16) | ((header[7] as u32) << 24)
+    let kind =
+        (header[12] as u32) | ((header[13] as u32) << 8) | ((header[14] as u32) << 16) | ((header[15] as u32) << 24)
+    actual == machine && kind == (if library { 6 } else { 2 })
 }
 
 // A PE image may place its signature after a DOS stub. Accept only offsets
@@ -700,6 +799,19 @@ priv fn read_pe_header(
     )
 }
 
+priv fn read_macho_header(
+    source: &mut File,
+    block: &mut List<u8>,
+    input: &InputFile,
+    target: str,
+): Result<(), String> {
+    source.read_exact(block, 32).map_err(|e| format("Cannot read Mach-O header for {}: {e}", input.destination))?
+    require_stage(
+        macho_binary_header(block.as_slice(), target, input.kind == InputKind.Library),
+        format("Wrong {target} thin Mach-O executable or dylib type for {}", input.destination).as_str(),
+    )
+}
+
 priv fn prepare_inputs(plan: &mut StagePlan, base: str): Result<u64, String> {
     let mut total: u64 = 0
     let target = plan.target.clone()
@@ -720,6 +832,12 @@ priv fn prepare_inputs(plan: &mut StagePlan, base: str): Result<u64, String> {
                 let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open PE input: {e}"))?
                 read_pe_header(&mut file, &mut block, &*input, target.as_str())?
                 file.close().map_err(|e| format("Cannot close PE input: {e}"))?
+            } else if macos_target(target.as_str()) {
+                require_stage(input.size >= 32, "Mach-O input is shorter than 32 bytes")?
+                let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open Mach-O input: {e}"))?
+                block.clear()
+                read_macho_header(&mut file, &mut block, &*input, target.as_str())?
+                file.close().map_err(|e| format("Cannot close Mach-O input: {e}"))?
             } else {
                 require_stage(input.size >= 64, "ELF input is shorter than 64 bytes")?
                 let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open ELF input: {e}"))?
@@ -768,6 +886,11 @@ priv fn copy_input(
             read_pe_header(&mut in_file, buffer, input, target)?
             let position = in_file.seek(SeekFrom.Start(0)).map_err(|e| format("Cannot rewind PE input: {e}"))?
             require_stage(position == 0, "PE input could not be rewound")?
+        } else if macos_target(target) {
+            read_macho_header(&mut in_file, buffer, input, target)?
+            out_file.write_all(buffer.as_slice()).map_err(|e| format("Cannot write Mach-O header: {e}"))?
+            hasher.update(buffer.as_slice())
+            size = 32
         } else {
             // Validate the exact first bytes copied from this already-open handle.
             read_header(&mut in_file, buffer, input, target)?
@@ -861,6 +984,69 @@ priv fn windows_launcher(plan: &StagePlan): String {
     line
 }
 
+priv fn macos_launcher(plan: &StagePlan): String {
+    // Match the staging tool's launcher because the separate pkg workflow
+    // checks its exact digest. Staging only writes these bytes.
+    let mut line = r#"#!/bin/sh
+set -eu
+case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+root=$(CDPATH= cd -P -- "$here/../" && pwd -P)
+case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
+lib="$root/Frameworks"
+[ -f "$lib/libSDL3.dylib" ] || { echo 'Missing libSDL3.dylib' >&2; exit 1; }
+export DYLD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/Resources"
+export RADISH_BUNDLE_MANIFEST="$root/../../bundle.json"
+"#.to_string()
+    for (key, filename, variable) in MACOS_PROVIDERS {
+        if !variable.is_empty() {
+            if plan.providers.contains_key(&key.to_string()) {
+                line.push_str(format("export {variable}=\"$lib/{filename}\"\n").as_str())
+            } else {
+                line.push_str(format("unset {variable}\n").as_str())
+            }
+        }
+    }
+    line.push_str(format("exec \"$root/MacOS/{}\" \"$@\"\n", plan.name).as_str())
+    line
+}
+
+priv fn plist_text(out: &mut String, key: str, value: str) {
+    // Every key here is a fixed literal; values occur only as XML text.
+    out.push_str("\t<key>")
+    out.push_str(key)
+    out.push_str("</key>\n\t<string>")
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out.push_str("</string>\n")
+}
+
+priv fn macos_info_plist(plan: &StagePlan): String {
+    // Exact UTF-8 plistlib form: fixed declaration and DOCTYPE, sorted keys,
+    // tab-indented entries but not the enclosing dict. Never read a DTD.
+    let mut out = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+"#.to_string()
+    if let Option.Some(title) = plan.title {
+        plist_text(&mut out, "CFBundleDisplayName", title.as_str())
+    }
+    plist_text(&mut out, "CFBundleExecutable", "run")
+    plist_text(&mut out, "CFBundleIdentifier", plan.identifier.as_str())
+    plist_text(&mut out, "CFBundleName", plan.name.as_str())
+    plist_text(&mut out, "CFBundlePackageType", "APPL")
+    plist_text(&mut out, "CFBundleShortVersionString", plan.version.as_str())
+    plist_text(&mut out, "CFBundleVersion", plan.version.as_str())
+    out.push_str("</dict>\n</plist>\n")
+    out
+}
+
 priv fn text_member(writer: &mut json.Writer, key: str, value: str): Result<(), DeError> {
     writer.map_key(key)?
     writer.serialize_str(value)
@@ -899,7 +1085,7 @@ priv fn render_manifest(plan: &StagePlan, digests: &List<(String, String)>): Res
         members += 1
     }
     writer.begin_map(members)?
-    text_member(&mut writer, "entrypoint", entrypoint(plan.target.as_str()))?
+    text_member(&mut writer, "entrypoint", plan.layout.entrypoint.as_str())?
     writer.map_key("files")?
     writer.begin_map(digests.len())?
     for (name, digest) in digests.iter() {
@@ -915,7 +1101,7 @@ priv fn render_manifest(plan: &StagePlan, digests: &List<(String, String)>): Res
     text_member(&mut writer, "name", plan.name.as_str())?
     writer.map_key("providers")?
     write_runtimes(&mut writer, &plan.providers)?
-    text_member(&mut writer, "resources", "resources")?
+    text_member(&mut writer, "resources", plan.layout.resources.as_str())?
     text_member(&mut writer, "target", plan.target.as_str())?
     if let Option.Some(title) = plan.title {
         text_member(&mut writer, "title", title.as_str())?
@@ -944,7 +1130,7 @@ priv fn make_directories(root: &Path, plan: &StagePlan): Result<(), String> {
     Result.Ok(())
 }
 
-/// On a Linux host, stage a prebuilt 64-bit Linux or Windows app from local inputs.
+/// On a Linux host, stage a prebuilt 64-bit Linux, macOS or Windows app from local inputs.
 /// Paths from the manifest are relative to its containing directory; the
 /// executable argument is relative to the caller. The output parent must
 /// already exist. Use trusted, immutable inputs and a trusted output parent.
@@ -954,7 +1140,7 @@ fn stage_project(manifest: str, output: str, target: str, executable: str): Resu
     require_stage(os == Os.Linux, "Prebuilt native staging currently requires a Linux host")?
     require_stage(
         supported_target(target),
-        "Native staging supports Linux and Windows targets: x86_64 or aarch64",
+        "Native staging supports Linux, macOS and Windows targets: x86_64 or aarch64",
     )?
     require_stage(local_path(manifest) && local_path(executable), "Expected local carrot.toml and executable paths")?
     let requested = Path.unix(manifest)
@@ -980,14 +1166,27 @@ fn stage_project(manifest: str, output: str, target: str, executable: str): Resu
         let digest = copy_input(&root, &input, target, &mut block)?
         digests.push((input.destination.clone(), digest))
     }
-    let entry = entrypoint(target)
-    let run = if windows_target(target) { windows_launcher(&plan) } else { launcher(&plan) }
+    let entry = plan.layout.entrypoint.as_str()
+    let run = if windows_target(target) {
+        windows_launcher(&plan)
+    } else if macos_target(target) {
+        macos_launcher(&plan)
+    } else {
+        launcher(&plan)
+    }
     write_new(root.join(entry).as_str(), run.as_bytes(), 0o755)?
     digests.push((entry.to_string(), sha256(run.as_bytes()).to_hex()))
+    let mut generated_bytes = run.len() as u64
+    if !plan.layout.plist.is_empty() {
+        let plist = macos_info_plist(&plan)
+        write_new(root.join(plan.layout.plist.as_str()).as_str(), plist.as_bytes(), 0o644)?
+        generated_bytes += plist.len() as u64
+        digests.push((plan.layout.plist.clone(), sha256(plist.as_bytes()).to_hex()))
+    }
     digests.sort_by(|a, b| a.0.cmp(&b.0))
     let report = render_manifest(&plan, &digests).map_err(|e| format("Cannot encode bundle.json: {e}"))?
     require_stage(report.len() <= REPORT_LIMIT, "bundle.json is larger than 512 KiB")?
-    require_stage(report.len() as u64 + run.len() as u64 <= STAGE_LIMIT - input_bytes, "Staged payload exceeds 4 GiB")?
+    require_stage(report.len() as u64 + generated_bytes <= STAGE_LIMIT - input_bytes, "Staged payload exceeds 4 GiB")?
     write_new(root.join("bundle.json").as_str(), report.as_bytes(), 0o644)?
     let manifest_sha256 = sha256(report.as_bytes()).to_hex()
     let _ = verify_stage(root.as_str(), manifest_sha256.as_str())?
@@ -1268,6 +1467,178 @@ test "Windows native staging copies the entire PE payload on Linux without launc
             "windows-aarch64",
             dir.join("x64-app.bin").as_str(),
         ).is_err(),
+    )?
+    assert(!fs.exists(invalid.as_str()))?
+}
+
+priv const MACOS_SAMPLE: str = r#"[package]
+name = "Field"
+version = "1.2.3"
+edition = "2027"
+
+[tool.radish]
+identifier = "org.example.field"
+title = "Poppy & <Co> \"Docs\" 'Lab' 🥕"
+icon = "badge.svg"
+
+[tool.radish.assets]
+"badge.svg" = "icon.svg"
+
+[tool.radish.targets.macos-x86_64.providers.sdl3]
+file = "x64-sdl.bin"
+version = "3.2.28"
+license = "NOTICE"
+
+[tool.radish.targets.macos-x86_64.providers.wgpu]
+file = "x64-extra.bin"
+version = "29.0.1.1"
+license = "NOTICE"
+
+[tool.radish.targets.macos-x86_64.libraries."Extra.DYLIB"]
+file = "x64-extra.bin"
+version = "1"
+license = "NOTICE"
+
+[tool.radish.targets.macos-aarch64.providers.sdl3]
+file = "arm-sdl.bin"
+version = "3.2.28"
+license = "NOTICE"
+
+[tool.radish.targets.macos-aarch64.providers.harfbuzz]
+file = "arm-extra.bin"
+version = "10.2.0"
+license = "NOTICE"
+loader_name = "libharfbuzz.0.dylib"
+"#
+
+// Deliberately incomplete images: no segments, entry, or code to execute.
+priv fn fixture_macho(cpu: u8, kind: u8): [u8; 48] {
+    let mut bytes: [u8; 48] = [0; 48]
+    bytes[0] = 207
+    bytes[1] = 250
+    bytes[2] = 237
+    bytes[3] = 254
+    bytes[4] = cpu
+    bytes[7] = 1
+    bytes[12] = kind
+    bytes[40] = 71
+    bytes
+}
+
+test "macOS native staging matches thin Mach-O role and CPU" {
+    let a = fixture_macho(7, 2)
+    let b = fixture_macho(12, 6)
+    assert(macho_binary_header(a[0..32], "macos-x86_64", false))?
+    assert(macho_binary_header(b[0..32], "macos-aarch64", true))?
+    assert(!macho_binary_header(a[0..32], "macos-aarch64", false))?
+    assert(!macho_binary_header(b[0..32], "macos-aarch64", false))?
+    assert(!macho_binary_header(a[0..31], "macos-x86_64", false))?
+}
+
+test "macOS native staging matches fixed launcher and plistlib bytes" {
+    let plan = plan_project(MACOS_SAMPLE, "macos-x86_64", "unused").unwrap_or_else(|why| panic(why.as_str()))
+    assert_eq(plan.layout.entrypoint.as_str(), "Field.app/Contents/MacOS/run")?
+    assert_eq(plan.icon, Option.Some("Field.app/Contents/Resources/assets/badge.svg".to_string()))?
+    assert_eq(
+        plan.providers.get(&"sdl3".to_string()).unwrap().file.as_str(),
+        "Field.app/Contents/Frameworks/libSDL3.dylib",
+    )?
+    assert(extra_macos_library("Extra.DYLIB"))?
+    assert(!extra_macos_library("LIBSDL3.DYLIB"))?
+    assert(!extra_macos_library("libharfbuzz.0.DYLIB"))?
+    let conflicting_name = MACOS_SAMPLE.replace("name = \"Field\"", "name = \"RuN\"")
+    assert(plan_project(conflicting_name.as_str(), "macos-x86_64", "unused").is_err())?
+
+    let mut launcher_bytes = String.new()
+    for line in [
+        "#!/bin/sh",
+        "set -eu",
+        "case \"$0\" in */*) here=${{0%/*}} ;; *) here=. ;; esac",
+        "root=$(CDPATH= cd -P -- \"$here/../\" && pwd -P)",
+        "case \"$root\" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac",
+        "lib=\"$root/Frameworks\"",
+        "[ -f \"$lib/libSDL3.dylib\" ] || {{ echo 'Missing libSDL3.dylib' >&2; exit 1; }}",
+        "export DYLD_LIBRARY_PATH=\"$lib\" RADISH_RESOURCES=\"$root/Resources\"",
+        "export RADISH_BUNDLE_MANIFEST=\"$root/../../bundle.json\"",
+        "export CARROT_WGPU_LIBRARY=\"$lib/libwgpu_native.dylib\"",
+        "unset CARROT_ACCESSKIT_LIBRARY",
+        "unset CARROT_HARFBUZZ_LIBRARY",
+        "unset CARROT_FREETYPE_LIBRARY",
+        "exec \"$root/MacOS/Field\" \"$@\"",
+    ] {
+        launcher_bytes.push_str(line)
+        launcher_bytes.push('\n')
+    }
+    assert_eq(macos_launcher(&plan), launcher_bytes)?
+    let mut plist_bytes = String.new()
+    for line in [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+        "<plist version=\"1.0\">",
+        "<dict>",
+        "\t<key>CFBundleDisplayName</key>",
+        "\t<string>Poppy &amp; &lt;Co&gt; \"Docs\" 'Lab' 🥕</string>",
+        "\t<key>CFBundleExecutable</key>",
+        "\t<string>run</string>",
+        "\t<key>CFBundleIdentifier</key>",
+        "\t<string>org.example.field</string>",
+        "\t<key>CFBundleName</key>",
+        "\t<string>Field</string>",
+        "\t<key>CFBundlePackageType</key>",
+        "\t<string>APPL</string>",
+        "\t<key>CFBundleShortVersionString</key>",
+        "\t<string>1.2.3</string>",
+        "\t<key>CFBundleVersion</key>",
+        "\t<string>1.2.3</string>",
+        "</dict>",
+        "</plist>",
+    ] {
+        plist_bytes.push_str(line)
+        plist_bytes.push('\n')
+    }
+    assert_eq(macos_info_plist(&plan), plist_bytes)?
+    let mut untitled = plan_project(MACOS_SAMPLE, "macos-aarch64", "unused").unwrap_or_else(|why| panic(why.as_str()))
+    untitled.title = Option.None
+    assert(!macos_info_plist(&untitled).as_str().contains("CFBundleDisplayName"))?
+    assert(macos_launcher(&untitled).as_str().contains("export CARROT_HARFBUZZ_LIBRARY=\"$lib/libharfbuzz.0.dylib\""))?
+}
+
+#[only_if(os: "linux")]
+test "macOS native staging preserves the outer manifest and both Mach-O architectures on Linux" {
+    let dir = TempDir.new().unwrap()
+    let manifest = dir.join("carrot.toml")
+    fs.write(manifest.as_str(), MACOS_SAMPLE.as_bytes()).unwrap()
+    fs.write(dir.join("NOTICE").as_str(), "license fixture".as_bytes()).unwrap()
+    fs.write(dir.join("icon.svg").as_str(), "<svg/>".as_bytes()).unwrap()
+    for (target, cpu, exe, sdl, extra) in [
+        ("macos-x86_64", 7 as u8, "x64-app.bin", "x64-sdl.bin", "x64-extra.bin"),
+        ("macos-aarch64", 12 as u8, "arm-app.bin", "arm-sdl.bin", "arm-extra.bin"),
+    ] {
+        let app = fixture_macho(cpu, 2)
+        let dylib = fixture_macho(cpu, 6)
+        fs.write(dir.join(exe).as_str(), app[0..48]).unwrap()
+        fs.write(dir.join(sdl).as_str(), dylib[0..48]).unwrap()
+        fs.write(dir.join(extra).as_str(), dylib[0..48]).unwrap()
+        let output = dir.join(target)
+        let staged = stage_project(manifest.as_str(), output.as_str(), target, dir.join(exe).as_str()).unwrap_or_else(
+            |why| panic(why.as_str()),
+        )
+        assert_eq(staged.entrypoint.as_str(), "Field.app/Contents/MacOS/run")?
+        let verified = verify_stage(output.as_str(), staged.manifest_sha256.as_str()).unwrap()
+        assert_eq(verified.resources.as_str(), "Field.app/Contents/Resources")?
+        assert_eq(verified.binary.as_str(), "Field.app/Contents/MacOS/Field")?
+        let root = Path.unix(output.as_str())
+        assert_eq(fs.read(root.join(verified.binary.as_str()).as_str()).unwrap(), app[0..48].to_list())?
+        let launcher = fs.metadata(root.join(verified.entrypoint.as_str()).as_str()).unwrap()
+        let plist = fs.metadata(root.join("Field.app/Contents/Info.plist").as_str()).unwrap()
+        assert_eq(launcher.mode & 0o777, 0o755)?
+        assert_eq(plist.mode & 0o777, 0o644)?
+        assert(fs.exists(root.join("bundle.json").as_str()))?
+        assert(!fs.exists(root.join("Field.app/Contents/bundle.json").as_str()))?
+    }
+    let invalid = dir.join("wrong-mach-o")
+    assert(
+        stage_project(manifest.as_str(), invalid.as_str(), "macos-aarch64", dir.join("x64-app.bin").as_str()).is_err(),
     )?
     assert(!fs.exists(invalid.as_str()))?
 }

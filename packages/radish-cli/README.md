@@ -73,13 +73,14 @@ mkdir -p dist packages-out
 ```
 
 `stage` creates a new directory. `dist` stages privately and publishes a
-portable archive in an existing output directory. Both support prebuilt
-`linux-x86_64`, `linux-aarch64`, `windows-x86_64`, and `windows-aarch64` apps;
-Windows targets produce a ZIP. `dist` also accepts an
+portable archive in an existing output directory. Both support x86-64
+and ARM64 prebuilts for Linux, Windows, and macOS. Windows targets
+produce a ZIP; macOS targets build the staged `.app` layout and produce
+a tar.gz, as do Linux targets. `dist` also accepts an
 independently obtained `--sha256 DIGEST` pin for the generated manifest.
 Use your own stable local source files and a trusted output directory.
 Neither command builds, loads, or runs the executable or providers.
-Project staging from a Windows or macOS host, and staging macOS targets, still use the existing tooling.
+Project staging from a Windows or macOS host still uses the existing tooling.
 
 ## Pack an unsigned Debian package
 
@@ -116,4 +117,5 @@ sh packages/radish-cli/tests/check_verify.sh "$root/bin/radish" --archive
 sh packages/radish-cli/tests/check_project_stage.sh "$root/bin/radish"
 sh packages/radish-cli/tests/check_project_stage.sh "$root/bin/radish" --deb
 sh packages/radish-cli/tests/check_windows_target.sh "$root/bin/radish"
+sh packages/radish-cli/tests/check_macos_target.sh "$root/bin/radish"
 ```

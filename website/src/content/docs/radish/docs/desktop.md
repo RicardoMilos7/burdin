@@ -851,12 +851,13 @@ radish dist field_notes/carrot.toml packages-out \
   --target linux-x86_64 --executable /path/to/field_notes
 ```
 
-On a Linux host, the native `stage` and `dist` commands also accept
-`linux-aarch64`, `windows-x86_64`, and `windows-aarch64` prebuilts. Neither
-builds or downloads anything, launches the app, or loads a provider.
-`stage` publishes a new directory; `dist` publishes a ZIP for Windows or a
-tar.gz for Linux without leaving a staging directory. To package a verified
-Linux stage as an unsigned Debian installer, run:
+On a Linux host, the native `stage` and `dist` commands accept x86-64 and
+ARM64 prebuilts for Linux, Windows, and macOS. Neither builds or downloads
+anything, launches the app, or loads a provider. `stage` publishes a new
+directory, including the `.app` layout for macOS. `dist` publishes a ZIP for
+Windows or a tar.gz for Linux and macOS without leaving a staging
+directory. To package a verified Linux stage as an unsigned Debian installer,
+run:
 
 ```shell
 radish deb dist/field_notes packages-out \
@@ -867,7 +868,7 @@ The native Debian writer supports amd64 and arm64 and refuses existing
 output. It rejects declared icons or payload paths that do not fit
 portable ASCII ustar names; those bundles can use the [Python Debian
 writer](#prepare-a-debian-package). The Python tools below still cover
-compiler builds, staging on Windows and macOS hosts or for macOS targets, MSI and macOS installers.
+compiler builds, staging on Windows and macOS hosts, MSI and macOS installers.
 
 If you already have the Linux executable but have not staged it yet, use
 `radish dist --format deb` with the same project arguments as above and
