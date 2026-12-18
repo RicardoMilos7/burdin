@@ -75,3 +75,112 @@ bench "virtual_grid_scroll_100000_cells_60_frames" {
     }
     assert(tree.nodes.len() <= 37)
 }
+
+test "virtual grid anchor round-trips clipping independent of overscan and mirroring" {
+    let mut gallery = VirtualGrid.fixed(100000, 4, 20.0, 120.0, 60.0)
+    gallery.set_overscan(4)
+    gallery.set_rtl(true)
+    assert(gallery.scroll_to(350006.5))?
+    let (source, fraction) = gallery.top_anchor().unwrap()
+    assert_eq((source, fraction), (70000, 0.325))?
+    assert_eq(gallery.window().first, 17496)?
+    assert_eq(gallery.cell_at(0.0, 0.0), Option.Some(70003))?
+
+    assert(gallery.reveal(source))?
+    assert_eq(gallery.offset(), 350000.0)?
+    assert(gallery.restore_anchor(source + 2, fraction))?
+    assert_eq(gallery.offset(), 350006.5)?
+    assert_eq(gallery.top_anchor(), Option.Some((source, fraction)))?
+    assert(!gallery.restore_anchor(source, fraction))?
+}
+
+test "virtual grid anchor follows an app key after filtering and column reflow" {
+    let original = [
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119,
+        120,
+        121,
+        122,
+        123,
+    ]
+    let reordered = [120, 112, 113, 107, 101, 116, 108, 109, 114, 104, 102, 115, 118, 121, 119, 122, 123, 105]
+    let mut gallery = VirtualGrid.auto_fit(original.len(), 30.0, 16.0, 120.0, 48.0)
+    assert(gallery.scroll_to(20.0))?
+    let (index, fraction) = gallery.top_anchor().unwrap()
+    assert_eq((index, fraction), (4, 0.25))?
+    let key = original[index]
+    let mut next: Option<usize> = Option.None
+    for i in 0..reordered.len() {
+        if reordered[i] == key {
+            next = Option.Some(i)
+            break
+        }
+    }
+    gallery.set_count(reordered.len())
+    gallery.resize(60.0, 48.0)
+    assert_eq(gallery.columns(), 2)?
+    assert(gallery.restore_anchor(next.unwrap(), fraction))?
+    assert_eq(gallery.offset(), 68.0)?
+    // The same key is now in the second column of the top row.
+    assert_eq(gallery.top_anchor(), Option.Some((8, 0.25)))?
+    assert_eq(reordered[gallery.cell_at(31.0, 0.0).unwrap()], key)?
+}
+
+test "virtual grid anchor handles clamping, absent cells and extreme input" {
+    let mut gallery = VirtualGrid.fixed(11, 4, 20.0, 120.0, 40.0)
+    assert(gallery.restore_anchor(10, 0.5))?
+    assert_eq(gallery.offset(), 20.0)?
+    assert_eq(gallery.top_anchor(), Option.Some((4, 0.0)))?
+    assert(!gallery.restore_anchor(0, f64.NAN))?
+    assert(!gallery.restore_anchor(0, f64.INFINITY))?
+    assert(!gallery.restore_anchor(0, f64.MAX))?
+    assert(!gallery.restore_anchor(0, -0.25))?
+    assert(!gallery.restore_anchor(0, 1.0))?
+    assert(!gallery.restore_anchor(usize.MAX, 0.5))?
+    assert_eq(gallery.offset(), 20.0)?
+
+    gallery.set_count(5)
+    assert(!gallery.restore_anchor(10, 0.5))?
+    assert_eq(gallery.top_anchor(), Option.Some((0, 0.0)))?
+    gallery.resize(0.0, 40.0)
+    assert(gallery.top_anchor().is_none())?
+    gallery.resize(120.0, 0.0)
+    assert(gallery.top_anchor().is_none())?
+    gallery.set_count(0)
+    gallery.resize(120.0, 40.0)
+    assert(gallery.top_anchor().is_none() && !gallery.restore_anchor(0, 0.0))?
+
+    // No realization or per-item allocation for extreme fixed source counts.
+    let mut huge = VirtualGrid.fixed(usize.MAX, 4096, 16384.0, 120.0, 80.0)
+    assert(huge.restore_anchor(usize.MAX / 2, 0.25))?
+    assert(huge.offset().is_finite() && huge.offset() > 0.0)?
+    assert(!huge.restore_anchor(usize.MAX, 0.25))?
+}
+
+test "virtual grid anchors stay in the source row at fractional coordinate boundaries" {
+    let mut gallery = VirtualGrid.fixed(64, 2, 1.3, 100.0, 10.0)
+    assert(gallery.restore_anchor(14, 0.0))?
+    assert_eq(gallery.top_anchor(), Option.Some((14, 0.0)))?
+    assert(gallery.restore_anchor(14, 1.0 - f64.EPSILON / 2.0))?
+    let (source, fraction) = gallery.top_anchor().unwrap()
+    assert_eq(source, 14)?
+    assert(fraction > 0.9 && fraction < 1.0)?
+}

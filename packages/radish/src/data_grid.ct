@@ -108,6 +108,56 @@ VirtualGrid {
         self.rows.scroll_by(delta)
     }
 
+    /// Capture the first source index in the top visible row and the fraction
+    /// of that row clipped above the viewport, in [0, 1). This uses source
+    /// order, not mirrored columns or the overscan window. No anchor exists
+    /// for an empty or zero-size viewport.
+    ///
+    /// Save the item's stable key in the app before changing data, then find
+    /// its current index and pass that index and fraction to restore_anchor.
+    fn top_anchor(&self): Option<(usize, f64)> {
+        if self.width <= 0.0 {
+            return Option.None
+        }
+        let offset = self.rows.offset()
+        let mut row = self.rows.row_at(0.0) orelse return Option.None
+        // At a fractional-height row boundary, floating-point division can
+        // land on the adjacent row. Check against the same tops used by view.
+        if self.rows.top(row) > offset {
+            row = row.saturating_sub(1)
+        } else if row + 1 < self.rows.len() && self.rows.top(row + 1) <= offset {
+            row += 1
+        }
+        let top = self.rows.top(row)
+        let bottom = self.rows.top(row + 1)
+        let first = row.saturating_mul(self.cols)
+        if first >= self.count || bottom <= top || offset < top || offset >= bottom {
+            return Option.None
+        }
+        let fraction = ((offset - top) / (bottom - top)).min(1.0 - f64.EPSILON / 2.0)
+        Option.Some((first, fraction))
+    }
+
+    /// Put the cell's current row at the top, preserving its clipped fraction.
+    /// Unlike reveal, this can move an already visible cell's row. Content
+    /// edges clamp the result. A missing index or fraction outside [0, 1)
+    /// does nothing. Return whether the vertical offset changed.
+    fn restore_anchor(&mut self, index: usize, clipped_fraction: f64): bool {
+        if index >= self.count || !clipped_fraction.is_finite() || clipped_fraction < 0.0 || clipped_fraction >= 1.0 {
+            return false
+        }
+        let row = index / self.cols
+        let top = self.rows.top(row)
+        let bottom = self.rows.top(row + 1)
+        if bottom <= top {
+            return false
+        }
+        // Adding a valid fraction can round up to the next row's exact top.
+        // The preceding representable positive coordinate stays in this row.
+        let last = f64.from_bits(bottom.to_bits() - 1)
+        self.rows.scroll_to((top + (bottom - top) * clipped_fraction).min(last))
+    }
+
     /// Resolve a stable app key to its current index, then reveal that cell.
     fn reveal(&mut self, index: usize): bool {
         index < self.count && self.rows.reveal(index / self.cols)

@@ -770,6 +770,16 @@ feed the scroll callback back to `scroll_by`. Give each cell an app-owned
 key so a move between rows preserves identity while the cell stays mounted.
 Resolve an ID to its new index before calling `reveal` after filtering.
 
+To keep the same part of the gallery in view after a data change, call
+`top_anchor()` before applying the change. It gives you the first source index
+in the top visible row and the fraction of that row clipped above the viewport.
+Save that item's stable key in your model. After applying the new order,
+`set_count` and any `resize`, resolve the key to its new index and call
+`restore_anchor(index, clipped_fraction)`. This puts its current row back at
+the top, subject to the scroll bounds. If the item was removed, skip the
+restore or pick a fallback key in your app. Unlike `reveal`, anchoring keeps
+the partial row position; it does not select or focus an item.
+
 For a keyboard picker, attach arrow, Page, Home and End key handlers to
 its focusable cards. Use `navigate` and `reveal` in the update function
 and request focus on the newly selected card. `set_rtl` mirrors columns
