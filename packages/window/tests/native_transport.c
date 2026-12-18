@@ -36,7 +36,7 @@ static int fake_poll(void *state, CwEvent *out) {
 static const CwBackend fake_api = {
     CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE, NULL, fake_close, fake_create, fake_destroy,
     fake_metrics, fake_native, fake_title, fake_size, fake_visible, fake_present, fake_poll,
-    NULL, NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 static uint64_t fake_loop(void) {
     CwLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
@@ -150,6 +150,90 @@ static void event_tests(void) {
     cwx_decode(loop, &event); assert(loop->count == 1 && first.window == 0);
     loop->count = CWX_QUEUE; assert(!cwx_queue(loop, (CwEvent){0})); free(loop);
 }
+static CwxAtom selected_type;
+static int selected_format, selected_length, notify_count;
+static unsigned char selected_bytes[8192];
+static CwxEvent selection_notify;
+static CwxWindow selection_owner;
+static int record_property(CwxDisplay *display, CwxWindow window, CwxAtom property,
+        CwxAtom type, int format, int mode, const unsigned char *data, int count) {
+    (void)display; (void)window; (void)property; (void)mode;
+    selected_type = type; selected_format = format; selected_length = count;
+    if (format == 8 && count) { assert(count <= 8192); memcpy(selected_bytes, data, (size_t)count); }
+    return 1;
+}
+static int record_notify(CwxDisplay *display, CwxWindow window, int propagate, long mask, CwxEvent *event) {
+    (void)display; (void)window; (void)propagate; (void)mask;
+    selection_notify = *event; ++notify_count; return 1;
+}
+static int select_input(CwxDisplay *display, CwxWindow window, long mask) { (void)display; (void)window; (void)mask; return 1; }
+static int flush(CwxDisplay *display) { (void)display; return 1; }
+static CwxWindow current_owner(CwxDisplay *display, CwxAtom selection) { (void)display; (void)selection; return selection_owner; }
+static void clipboard_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost host = {0}; host.window = 42; loop->hosts = &host;
+    loop->utf8 = 99; loop->api.ChangeProperty = record_property; loop->api.SendEvent = record_notify;
+    loop->api.SelectInput = select_input; loop->api.Flush = flush; loop->api.GetSelectionOwner = current_owner;
+    CwxClipboard *clipboard = calloc(1, sizeof(*clipboard)); assert(clipboard); loop->clipboard = clipboard;
+    clipboard->selection = 10; clipboard->targets = 11; clipboard->incr = 12; clipboard->text = 13;
+    clipboard->owner = &host; clipboard->bytes = malloc(10001); assert(clipboard->bytes);
+    memset(clipboard->bytes, 'x', 10000); clipboard->bytes[10000] = 0; clipboard->length = 10000;
+    CwxSelectionRequest request = {0}; request.owner = 42; request.requestor = 90;
+    request.selection = 10; request.target = 11; request.property = 50;
+    cwx_selection_request(loop, &request);
+    assert(selected_format == 32 && selected_type == 4 && selected_length == 3);
+    assert(selection_notify.type == 31 && selection_notify.selection.requestor == 90 && selection_notify.selection.property == 50);
+    request.target = 999; cwx_selection_request(loop, &request); assert(selection_notify.selection.property == 0);
+    request.target = 99; cwx_selection_request(loop, &request);
+    assert(selected_type == 12 && selected_format == 32 && selected_length == 1 && clipboard->transfers == 1);
+    assert(clipboard->sending && clipboard->sending->length == 10000);
+    clipboard->bytes[0] = 'y'; // INCR keeps an independent immutable snapshot.
+    CwxEvent event = {0}; event.property.type = 28; event.property.window = 90; event.property.atom = 50; event.property.state = 1;
+    assert(cwx_clipboard_event(loop, &event));
+    assert(selected_type == 99 && selected_format == 8 && selected_length == 8192 && selected_bytes[0] == 'x');
+    assert(cwx_clipboard_event(loop, &event)); assert(selected_length == 1808);
+    assert(cwx_clipboard_event(loop, &event)); assert(selected_length == 0 && !clipboard->sending && !clipboard->transfers);
+    event = (CwxEvent){0}; event.selection_clear.type = 29; event.selection_clear.window = 42; event.selection_clear.selection = 10;
+    selection_owner = 42; assert(cwx_clipboard_event(loop, &event)); assert(clipboard->owner == &host);
+    selection_owner = 0; assert(cwx_clipboard_event(loop, &event)); assert(!clipboard->owner && !clipboard->bytes);
+    assert(notify_count == 3);
+    cwx_clipboard_dispose(loop); assert(!loop->clipboard); free(loop);
+}
+static void drop_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost host = {0}; host.window = 42; host.token = 7; host.visible = 1; loop->hosts = &host;
+    CwxDropAtoms atoms = {0}; atoms.enter = 100; atoms.position = 101; atoms.status = 102;
+    atoms.leave = 103; atoms.drop = 104; atoms.finished = 105; atoms.uri = 106; atoms.copy = 107;
+    loop->drop_atoms = &atoms; host.drop = calloc(1, sizeof(*host.drop)); assert(host.drop);
+    loop->api.SendEvent = record_notify; loop->api.Flush = flush;
+    CwxEvent event = {0}; event.client.type = 33; event.client.format = 32; event.client.window = 42;
+    event.client.message_type = atoms.enter; event.client.data.l[0] = 90;
+    event.client.data.l[1] = 5L << 24; event.client.data.l[2] = 106;
+    assert(cwx_drop_event(loop, &event)); assert(host.drop->accepted && host.drop->source == 90);
+    uint64_t generation = host.drop->generation;
+    event.client.message_type = atoms.position; event.client.data.l[0] = 91;
+    int previous = notify_count; assert(cwx_drop_event(loop, &event)); assert(notify_count == previous);
+    event.client.data.l[0] = 90; assert(cwx_drop_event(loop, &event));
+    assert(selection_notify.client.message_type == atoms.status && selection_notify.client.data.l[1] == 3);
+    event.client.message_type = atoms.leave; assert(cwx_drop_event(loop, &event));
+    assert(!host.drop->accepted && !host.drop->source && host.drop->generation > generation);
+    char *payload = malloc(4096); assert(payload); strcpy(payload, "file:///");
+    memset(payload + 8, 'a', 1021); size_t length = 8 + 1021;
+    const char *suffix = "%F0%9F%A5%95\nfile:///second%20path%0Aline\n";
+    strcpy(payload + length, suffix); length += strlen(suffix);
+    assert(cw_decode_uri_list(payload, length, &host.drop->batch));
+    host.drop->bytes = payload; host.drop->allocation = length; loop->drop_bytes = length; host.drop->stage = 1;
+    CwEvent out;
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_BEGIN && out.window == 7);
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_FILE && out.a == 1 && out.length == 1022);
+    assert(cw_file_utf8(out.text, out.length));
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_FILE && !out.a && out.length == 4);
+    assert(cw_file_utf8(out.text, out.length));
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_FILE && !out.a);
+    assert(out.length == strlen("/second path\nline") && !memcmp(out.text, "/second path\nline", out.length));
+    assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_END && !loop->drop_bytes && !host.drop->bytes);
+    cwx_drop_retire(loop, &host); assert(!host.drop); free(loop);
+}
 static void native_x11(void) {
     uint64_t loop = carrot_window_open(4);
     if (!loop) { fprintf(stderr, "%s\n", carrot_window_error()); exit(1); }
@@ -176,7 +260,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--native-x11")) { native_x11(); return 0; }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); drop_tests();
 #else
     (void)argc; (void)argv;
 #endif

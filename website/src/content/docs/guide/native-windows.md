@@ -47,7 +47,9 @@ The foundational X11 slice implements real connection/window handles, multiple
 window lifetimes, close/resize/focus/expose events, ordinary keyboard input,
 optional XIM committed text, pointer events and opaque software presentation.
 X11 scale is currently 1.0; it does not pretend to implement live monitor DPI.
-Full preedit/caret, native clipboard, dialogs, XDND, touch and gamepads are still
+Native UTF-8 CLIPBOARD snapshots/ownership and bounded ICCCM incremental
+transfers are implemented, together with XDND v3-v5 local-file drop reception.
+Full preedit/caret, live monitor scaling, dialogs, touch and gamepads are still
 pending for that slice. Other OS transports are being added in separate increments.
 Use `capabilities()` to distinguish implemented services from missing ones.
 
@@ -86,3 +88,15 @@ On AppKit, acquiring a Metal layer is explicit and unsafe. Ordinary raw-handle
 queries never switch away from software. Drop every GPU surface before releasing
 the layer, closing the window or dropping its owner. These API contracts do not
 claim every backend implements every service; check its current capability bits.
+
+Native cursor and window controls are explicit: `set_cursor`, `set_position`,
+`set_fullscreen`, `set_maximized`, `set_always_on_top`, `focus_window`, and
+`set_modal_parent`. Unsupported modes (including exclusive video switching) fail
+rather than changing only synthetic state. Modal parent and child must share an
+owner; cycles and closing a parent first are rejected. OS activation/placement
+policies can still constrain requests. AppKit sheet detach can hide the child;
+show it explicitly if it should become independent.
+
+X11 selections and XDND transfers have bounded time/event/size budgets. No real
+clipboard, drag source, display server, or file chooser was used by the portable
+protocol tests. Actual interoperability must still be checked on your desktop.

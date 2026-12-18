@@ -43,6 +43,10 @@ typedef struct { CWX_EVENT_HEADER; CwxWindow event, window; int x, y, width, hei
 typedef struct { CWX_EVENT_HEADER; CwxWindow event, window; } CwxDestroyEvent;
 typedef struct { CWX_EVENT_HEADER; CwxWindow window; CwxAtom message_type; int format; union { char b[20]; short s[10]; long l[5]; } data; } CwxClientEvent;
 typedef struct { int type; CwxDisplay *display; unsigned long resourceid, serial; unsigned char error_code, request_code, minor_code; } CwxErrorEvent;
+typedef struct { CWX_EVENT_HEADER; CwxWindow window; CwxAtom atom; unsigned long time; int state; } CwxPropertyEvent;
+typedef struct { CWX_EVENT_HEADER; CwxWindow window; CwxAtom selection; unsigned long time; } CwxSelectionClear;
+typedef struct { CWX_EVENT_HEADER; CwxWindow owner, requestor; CwxAtom selection, target, property; unsigned long time; } CwxSelectionRequest;
+typedef struct { CWX_EVENT_HEADER; CwxWindow requestor; CwxAtom selection, target, property; unsigned long time; } CwxSelectionEvent;
 typedef union {
     int type;
     CwxAnyEvent any;
@@ -52,6 +56,10 @@ typedef union {
     CwxConfigureEvent configure;
     CwxDestroyEvent destroy;
     CwxClientEvent client;
+    CwxPropertyEvent property;
+    CwxSelectionClear selection_clear;
+    CwxSelectionRequest selection_request;
+    CwxSelectionEvent selection;
     long pad[24];
 } CwxEvent;
 #undef CWX_POINTER_HEADER
@@ -91,6 +99,14 @@ typedef int (*CwxErrorHandler)(CwxDisplay *, CwxErrorEvent *);
     X(CwxWindow, CreateSimpleWindow, (CwxDisplay *, CwxWindow, int, int, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long)) \
     X(int, DestroyWindow, (CwxDisplay *, CwxWindow)) \
     X(int, SelectInput, (CwxDisplay *, CwxWindow, long)) \
+    X(int, Free, (void *)) \
+    X(int, ConnectionNumber, (CwxDisplay *)) \
+    X(CwxWindow, GetSelectionOwner, (CwxDisplay *, CwxAtom)) \
+    X(int, SetSelectionOwner, (CwxDisplay *, CwxAtom, CwxWindow, unsigned long)) \
+    X(int, ConvertSelection, (CwxDisplay *, CwxAtom, CwxAtom, CwxAtom, CwxWindow, unsigned long)) \
+    X(int, GetWindowProperty, (CwxDisplay *, CwxWindow, CwxAtom, long, long, int, CwxAtom, CwxAtom *, int *, unsigned long *, unsigned long *, unsigned char **)) \
+    X(int, DeleteProperty, (CwxDisplay *, CwxWindow, CwxAtom)) \
+    X(int, SendEvent, (CwxDisplay *, CwxWindow, int, long, CwxEvent *)) \
     X(int, StoreName, (CwxDisplay *, CwxWindow, const char *)) \
     X(int, ChangeProperty, (CwxDisplay *, CwxWindow, CwxAtom, CwxAtom, int, int, const unsigned char *, int)) \
     X(CwxAtom, InternAtom, (CwxDisplay *, const char *, int)) \

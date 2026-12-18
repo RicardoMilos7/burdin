@@ -58,8 +58,11 @@ Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads syste
 `capabilities()` reports implemented transport services, not desktop test evidence.
 The X11 slice provides real Xlib handles, lifetime/event routing, ordinary keys,
 XIM committed text when available (Latin-1 fallback otherwise), pointer events,
-and software submission. X11 full preedit/caret, live monitor scaling, clipboard,
-dialogs, XDND and the remaining system integrations are not implemented yet.
+and software submission. X11 full preedit/caret, live monitor scaling and dialogs remain pending.
+The X11 clipboard implements explicit UTF-8 CLIPBOARD ownership and bounded
+ICCCM normal/INCR transfers; it does not spawn a clipboard manager. XDND v3-v5
+accepts local file URI batches as Copy only, never deletes or opens a source
+file, stages complete gestures, and rejects stale source/gesture responses.
 
 **WIN9 (Native software frames).** `present_rgba` accepts exact-size straight
 RGBA8 and composites alpha onto black for opaque hosts. Extents must be positive,

@@ -15,12 +15,14 @@ typedef struct CwxHost {
     CwxGC gc;
     CwxIC ic;
     CwxImage *image;
+    struct CwxDrop *drop;
     int width, height, x, y, visible;
     int min_width, min_height, max_width, max_height;
     unsigned int repeated_key;
     unsigned long repeated_time;
 } CwxHost;
 typedef struct CwxLoop {
+    struct CwxLoop *next_connection;
     void *library;
     CwxApi api;
     CwxDisplay *display;
@@ -29,6 +31,9 @@ typedef struct CwxLoop {
     CwxVisual *visual;
     CwxAtom protocols, delete_window, utf8, title;
     CwxIM im;
+    struct CwxClipboard *clipboard;
+    struct CwxDropAtoms *drop_atoms;
+    size_t drop_bytes;
     CwxHost *hosts;
     CwEvent queue[CWX_QUEUE];
     size_t read, count;
@@ -41,6 +46,14 @@ typedef struct CwxLoop {
 // Calls must remain serialized on the main thread, including with other Xlib
 // integrations. Connection loss still has Xlib's process-fatal I/O semantics.
 static CwxLoop *cwx_trap;
+static CwxLoop *cwx_connections;
+static void cwx_clipboard_dispose(CwxLoop *loop);
+static void cwx_clipboard_retire(CwxLoop *loop, CwxHost *host);
+static int cwx_clipboard_event(CwxLoop *loop, CwxEvent *event);
+static int cwx_drop_setup(CwxLoop *loop, CwxHost *host);
+static void cwx_drop_retire(CwxLoop *loop, CwxHost *host);
+static int cwx_drop_event(CwxLoop *loop, CwxEvent *event);
+static int cwx_drop_next(CwxLoop *loop, CwEvent *out);
 static int cwx_error(CwxDisplay *display, CwxErrorEvent *event) {
     CwxLoop *loop = cwx_trap;
     if (loop && loop->display == display) { loop->trapped_error = event->error_code; return 0; }
@@ -108,6 +121,7 @@ static void *cwx_open(void) {
         if (loop->im) loop->api.CloseIM(loop->im);
         loop->api.CloseDisplay(loop->display); dlclose(loop->library); free(loop); return NULL;
     }
+    loop->next_connection = cwx_connections; cwx_connections = loop;
     return loop;
 }
 static void cwx_release_image(CwxLoop *loop, CwxHost *host) {
@@ -120,6 +134,8 @@ static void cwx_destroy(void *state, void *window) {
     CwxHost **link = &loop->hosts;
     while (*link && *link != host) link = &(*link)->next;
     if (*link) *link = host->next;
+    cwx_drop_retire(loop, host);
+    cwx_clipboard_retire(loop, host);
     cwx_release_image(loop, host);
     cwx_begin(loop);
     if (host->ic) loop->api.DestroyIC(host->ic);
@@ -130,7 +146,12 @@ static void cwx_destroy(void *state, void *window) {
 }
 static void cwx_close(void *state) {
     CwxLoop *loop = state;
+    CwxLoop **link = &cwx_connections;
+    while (*link && *link != loop) link = &(*link)->next_connection;
+    if (*link) *link = loop->next_connection;
     while (loop->hosts) cwx_destroy(loop, loop->hosts);
+    cwx_clipboard_dispose(loop);
+    free(loop->drop_atoms);
     if (loop->im) loop->api.CloseIM(loop->im);
     loop->api.CloseDisplay(loop->display);
     dlclose(loop->library);
@@ -195,6 +216,7 @@ static void *cwx_create(void *state, const CwConfig *config) {
         cwx_destroy(loop, host); cw_fail("Cannot create a native X11 window"); return NULL;
     }
     host->next = loop->hosts; loop->hosts = host;
+    if (!cwx_drop_setup(loop, host)) { cwx_destroy(loop, host); return NULL; }
     if (!cwx_title(loop, host, config->title)) { cwx_destroy(loop, host); return NULL; }
     return host;
 }
@@ -344,6 +366,7 @@ static void cwx_text(CwxLoop *loop, CwxHost *host, CwxKeyEvent *key) {
     if (text.length) (void)cwx_queue(loop, text);
 }
 static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
+    if (cwx_clipboard_event(loop, native) || cwx_drop_event(loop, native)) return;
     CwxWindow window = native->any.window;
     if (native->type == 22) window = native->configure.window;
     if (native->type == 17) window = native->destroy.window;
@@ -419,8 +442,13 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     }
     (void)cwx_queue(loop, event);
 }
+#include "host_x11_clipboard.h"
+#include "host_x11_drop.h"
+
 static int cwx_poll(void *state, CwEvent *out) {
     CwxLoop *loop = state;
+    cwx_expire_sends(loop);
+    if (cwx_drop_next(loop, out)) return 1;
     if (!loop->count) {
         cwx_begin(loop);
         unsigned budget = 0;
@@ -431,17 +459,17 @@ static int cwx_poll(void *state, CwEvent *out) {
         }
         if (!cwx_end(loop)) return -1;
     }
-    if (!loop->count) return 0;
+    if (!loop->count) return cwx_drop_next(loop, out);
     *out = loop->queue[loop->read];
     loop->read = (loop->read + 1) % CWX_QUEUE; --loop->count;
     return 1;
 }
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_CLIPBOARD | CW_CAP_DROP,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
-        NULL, NULL, NULL, NULL, NULL
+        cwx_clipboard_get, cwx_clipboard_set, NULL, NULL, NULL, NULL, NULL
     };
     return &api;
 }
