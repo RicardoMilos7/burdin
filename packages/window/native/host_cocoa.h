@@ -469,6 +469,92 @@ static void cw_cocoa_draw(CwCocoaId self, CwCocoaSel command, CwCocoaRect dirty)
     cw_cocoa_void(image, "release");
 }
 
+// A drop is atomic at the transport boundary: validate every path and reserve
+// the complete frame before publishing Begin. Payloads are owned bytes, never
+// borrowed pasteboard pointers or delimiter-separated filenames.
+static int cw_cocoa_drop_batch(CwCocoaWindow *host, const char *const *paths, const size_t *lengths, size_t count) {
+    if (!host || !host->live || !paths || !lengths || !count || count > 256u) return cw_fail("Invalid AppKit file-drop batch");
+    size_t total = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!paths[i] || !lengths[i] || lengths[i] >= sizeof(((CwEvent *)0)->text)
+            || paths[i][0] != '/' || memchr(paths[i], 0, lengths[i])) return cw_fail("AppKit file-drop path is invalid or too long");
+        if (lengths[i] + 1u > CW_COCOA_TEXT_LIMIT - total) return cw_fail("AppKit file-drop batch exceeds 1 MiB");
+        total += lengths[i] + 1u;
+    }
+    if (!cw_cocoa_reserve(host->loop, count + 2u)) return 0;
+    CwEvent event = {0}; event.kind = CW_DROP_BEGIN;
+    cw_cocoa_queue(host, event);
+    for (size_t i = 0; i < count; ++i) {
+        event = (CwEvent){0}; event.kind = CW_DROP_FILE; event.length = lengths[i];
+        memcpy(event.text, paths[i], lengths[i]);
+        cw_cocoa_queue(host, event);
+    }
+    event = (CwEvent){0}; event.kind = CW_DROP_END;
+    cw_cocoa_queue(host, event);
+    return 1;
+}
+static CwCocoaId cw_cocoa_drop_types(void) {
+    CwCocoaId names[2] = {
+        cw_cocoa_string("public.file-url", sizeof("public.file-url") - 1u),
+        cw_cocoa_string("NSFilenamesPboardType", sizeof("NSFilenamesPboardType") - 1u)};
+    CwCocoaId list = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, CwCocoaId *, unsigned long))(
+        cw_cocoa_runtime.get_class("NSArray"), cw_cocoa_sel("arrayWithObjects:count:"), names, 2ul);
+    cw_cocoa_void(names[0], "release"); cw_cocoa_void(names[1], "release");
+    return list;
+}
+static unsigned long cw_cocoa_drag_enter(CwCocoaId self, CwCocoaSel command, CwCocoaId info) {
+    (void)command;
+    if (!cw_cocoa_host(self)) return 0;
+    CwCocoaId pasteboard = cw_cocoa_id(info, "draggingPasteboard");
+    return cw_cocoa_id1(pasteboard, "availableTypeFromArray:", cw_cocoa_drop_types()) ? 1ul : 0ul;
+}
+static unsigned char cw_cocoa_drag_prepare(CwCocoaId self, CwCocoaSel command, CwCocoaId info) {
+    return cw_cocoa_drag_enter(self, command, info) != 0;
+}
+static unsigned char cw_cocoa_drag_perform(CwCocoaId self, CwCocoaSel command, CwCocoaId info) {
+    (void)command;
+    CwCocoaWindow *host = cw_cocoa_host(self);
+    if (!host) return 0;
+    CwCocoaId pasteboard = cw_cocoa_id(info, "draggingPasteboard");
+    CwCocoaId types = cw_cocoa_id1(cw_cocoa_runtime.get_class("NSArray"), "arrayWithObject:", cw_cocoa_runtime.get_class("NSURL"));
+    CwCocoaId *file_only = dlsym(cw_cocoa_runtime.appkit, "NSPasteboardURLReadingFileURLsOnlyKey");
+    CwCocoaId objects = NULL;
+    if (file_only) {
+        CwCocoaId yes = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, unsigned char))(
+            cw_cocoa_runtime.get_class("NSNumber"), cw_cocoa_sel("numberWithBool:"), 1);
+        CwCocoaId options = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, CwCocoaId, CwCocoaId))(
+            cw_cocoa_runtime.get_class("NSDictionary"), cw_cocoa_sel("dictionaryWithObject:forKey:"), yes, *file_only);
+        objects = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, CwCocoaId, CwCocoaId))(
+            pasteboard, cw_cocoa_sel("readObjectsForClasses:options:"), types, options);
+    }
+    int urls = objects && cw_cocoa_number(objects, "count");
+    if (!urls) {
+        CwCocoaId legacy = cw_cocoa_string("NSFilenamesPboardType", sizeof("NSFilenamesPboardType") - 1u);
+        objects = cw_cocoa_id1(pasteboard, "propertyListForType:", legacy);
+        cw_cocoa_void(legacy, "release");
+    }
+    if (!objects || !CW_COCOA_SEND(unsigned char (*)(CwCocoaId, CwCocoaSel, CwCocoaId))(
+        objects, cw_cocoa_sel("isKindOfClass:"), cw_cocoa_runtime.get_class("NSArray"))) return 0;
+    unsigned long count = cw_cocoa_number(objects, "count");
+    if (!count || count > 256ul) return 0;
+    const char *paths[256]; size_t lengths[256];
+    for (unsigned long i = 0; i < count; ++i) {
+        CwCocoaId path = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, unsigned long))(
+            objects, cw_cocoa_sel("objectAtIndex:"), i);
+        if (urls) {
+            if (!CW_COCOA_SEND(unsigned char (*)(CwCocoaId, CwCocoaSel, CwCocoaId))(
+                path, cw_cocoa_sel("isKindOfClass:"), cw_cocoa_runtime.get_class("NSURL")) || !cw_cocoa_boolean(path, "isFileURL")) return 0;
+            path = cw_cocoa_id(path, "path");
+        }
+        if (!path || !CW_COCOA_SEND(unsigned char (*)(CwCocoaId, CwCocoaSel, CwCocoaId))(
+            path, cw_cocoa_sel("isKindOfClass:"), cw_cocoa_runtime.get_class("NSString"))) return 0;
+        paths[i] = CW_COCOA_SEND(const char *(*)(CwCocoaId, CwCocoaSel))(path, cw_cocoa_sel("UTF8String"));
+        lengths[i] = (size_t)CW_COCOA_SEND(unsigned long (*)(CwCocoaId, CwCocoaSel, unsigned long))(
+            path, cw_cocoa_sel("lengthOfBytesUsingEncoding:"), 4ul);
+    }
+    return (unsigned char)cw_cocoa_drop_batch(host, paths, lengths, (size_t)count);
+}
+
 static int cw_cocoa_method(CwCocoaId type, const char *name, void (*method)(void), const char *encoding) {
     return cw_cocoa_runtime.add_method(type, cw_cocoa_sel(name), method, encoding) != 0;
 }
@@ -490,6 +576,10 @@ static int cw_cocoa_classes(void) {
     CW_COCOA_METHOD(view, "drawRect:", cw_cocoa_draw, "v@:{CGRect={CGPoint=dd}{CGSize=dd}}");
     const char *mouse[] = {"mouseDown:", "mouseUp:", "rightMouseDown:", "rightMouseUp:", "otherMouseDown:", "otherMouseUp:", "mouseMoved:", "mouseDragged:", "rightMouseDragged:", "otherMouseDragged:", "mouseEntered:", "mouseExited:", "scrollWheel:"};
     for (size_t i = 0; i < sizeof(mouse) / sizeof(*mouse); ++i) if (!cw_cocoa_method(view, mouse[i], (void (*)(void))cw_cocoa_mouse, "v@:@")) { cw_fail("Could not register AppKit pointer methods"); goto failed; }
+    CW_COCOA_METHOD(view, "draggingEntered:", cw_cocoa_drag_enter, "Q@:@");
+    CW_COCOA_METHOD(view, "draggingUpdated:", cw_cocoa_drag_enter, "Q@:@");
+    CW_COCOA_METHOD(view, "prepareForDragOperation:", cw_cocoa_drag_prepare, "c@:@");
+    CW_COCOA_METHOD(view, "performDragOperation:", cw_cocoa_drag_perform, "c@:@");
     CW_COCOA_METHOD(view, "keyDown:", cw_cocoa_key, "v@:@");
     CW_COCOA_METHOD(view, "keyUp:", cw_cocoa_key, "v@:@");
     CW_COCOA_METHOD(view, "flagsChanged:", cw_cocoa_key, "v@:@");
@@ -589,6 +679,7 @@ static void cw_cocoa_destroy(void *opaque, void *value) {
     cw_cocoa_queue(host, event);
     host->live = 0; // Native callbacks must never dereference freed application state.
     CwCocoaId pool = cw_cocoa_pool();
+    cw_cocoa_void(host->view, "unregisterDraggedTypes");
     cw_cocoa_runtime.set_ivar(host->view, "_carrotHost", NULL);
     cw_cocoa_runtime.set_ivar(host->delegate, "_carrotHost", NULL);
     cw_cocoa_object(host->window, "setDelegate:", NULL);
@@ -663,6 +754,7 @@ static void *cw_cocoa_create(void *opaque, const CwConfig *config) {
     host->tracking = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, CwCocoaRect, unsigned long, CwCocoaId, CwCocoaId))(
         cw_cocoa_id(cw_cocoa_runtime.get_class("NSTrackingArea"), "alloc"), cw_cocoa_sel("initWithRect:options:owner:userInfo:"), (CwCocoaRect){0}, 0x283ul, host->view, NULL);
     if (host->tracking) cw_cocoa_object(host->view, "addTrackingArea:", host->tracking);
+    cw_cocoa_object(host->view, "registerForDraggedTypes:", cw_cocoa_drop_types());
     host->scale = cw_cocoa_double(host->window, "backingScaleFactor");
     host->next = loop->windows; loop->windows = host;
     if (config->flags & 1u) { cw_cocoa_object(host->window, "makeKeyAndOrderFront:", NULL); cw_cocoa_bool(loop->app, "activateIgnoringOtherApps:", 1); }
@@ -761,7 +853,7 @@ static int cw_cocoa_poll(void *opaque, CwEvent *out) {
 static const CwBackend *cw_cocoa_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE
-            | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI,
+            | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_DROP,
         .open = cw_cocoa_open, .close = cw_cocoa_close, .create = cw_cocoa_create,
         .destroy = cw_cocoa_destroy, .metrics = cw_cocoa_metrics, .native = cw_cocoa_native,
         .title = cw_cocoa_title, .size = cw_cocoa_size, .visible = cw_cocoa_visible,

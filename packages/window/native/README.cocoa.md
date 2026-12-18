@@ -22,13 +22,17 @@ loaded. The common frontend owns dispatch and the public Carrot API.
 - Native physical keys and modifiers, layout-aware committed text, pointer
   buttons/motion/entry/exit, and wheel events with line/pixel units. Keypad input
   is not incorrectly reported as Num Lock.
+- Framed, ordered file drops from native file URLs or legacy Finder pasteboard
+  lists. Each whole batch is validated before publication, capped to 256 paths
+  and 1 MiB, and detached on window destruction. Spaces, Unicode and literal
+  newlines are owned bytes, never filename delimiters.
 - Bounded owned event transport, immutable per-window tokens, scalar-safe UTF-8
   commit chunks and UTF-16-to-UTF-8 preedit selection conversion.
 
 ## Deliberate remaining work
 
 This is **not** a production-readiness or SDL-replacement claim. The capability
-mask excludes clipboard, dialogs, file drops and complete IME support. The text
+mask excludes clipboard, dialogs and complete IME support. The text
 client accepts composition callbacks, but the shared transport still needs the
 editor's caret rectangle and replacement/surrounding-text contract before
 `CW_CAP_PREEDIT` can be advertised. Preedit is limited to 1023 UTF-8 bytes and
@@ -36,7 +40,7 @@ committed text to 1 MiB per callback; overflow is reported, not silently truncat
 
 Metal acquisition/release must be explicit, with the GPU surface destroyed before
 switching to software. Fullscreen, cursor/grab modes, parent/modal relationships,
-touch/gamepads, clipboard, dialogs and framed file drops still need their shared
+touch/gamepads, clipboard and dialogs still need their shared
 transport methods and implementation. AccessKit integration is owned by the
 frontend; these NSViews have not been tested with VoiceOver.
 

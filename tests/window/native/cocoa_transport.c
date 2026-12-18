@@ -79,6 +79,21 @@ int main(void) {
     assert(frame.pixels == owned && frame.pixels[0] == 1);
     assert(!cw_cocoa_copy_frame(&frame, 2, 3, NULL, sizeof(pixels)));
     free(frame.pixels);
+    loop=(CwCocoaLoop){0}; first.loop=&loop; first.live=1;
+    char path1[]="/tmp/space é\nline.txt"; char path2[]="/tmp/🌱.txt";
+    const char *paths[]={path1,path2}; size_t lengths[]={strlen(path1),strlen(path2)};
+    assert(cw_cocoa_drop_batch(&first,paths,lengths,2));
+    assert(loop.count==4 && loop.events[0].kind==CW_DROP_BEGIN && loop.events[3].kind==CW_DROP_END);
+    assert(loop.events[1].length==lengths[0] && memcmp(loop.events[1].text,path1,lengths[0])==0);
+    assert(loop.events[2].length==lengths[1] && memcmp(loop.events[2].text,path2,lengths[1])==0);
+    path1[1]='x';assert(loop.events[1].text[1]=='t'); // event owns each filename, including newlines.
+    size_t before=loop.count;
+    lengths[1]=0;assert(!cw_cocoa_drop_batch(&first,paths,lengths,2));assert(loop.count==before);
+    lengths[1]=1024;assert(!cw_cocoa_drop_batch(&first,paths,lengths,2));assert(loop.count==before);
+    lengths[1]=strlen(path2);paths[1]="relative.txt";
+    assert(!cw_cocoa_drop_batch(&first,paths,lengths,2));assert(loop.count==before);
+    assert(!cw_cocoa_drop_batch(&first,paths,lengths,257));assert(loop.count==before);
+    free(loop.events);
     assert(!(cw_cocoa_backend()->capabilities & (CW_CAP_CLIPBOARD|CW_CAP_DIALOGS|CW_CAP_PREEDIT)));
     puts("Cocoa pure transport tests passed (no AppKit runtime)");
 }
