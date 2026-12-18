@@ -568,6 +568,7 @@ EventLoop {
 }
 
 use native.{
+    AppKitFrameRect,
     AppKitScreenWorkArea,
     NativeDesktopPosition,
     NativeDialogAnswer,
@@ -579,6 +580,7 @@ use native.{
     NativeFileSelectionResult,
     NativeMetrics,
     NativePresent,
+    Win32FrameRect,
     Win32MonitorWorkArea,
 }
 

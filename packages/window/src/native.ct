@@ -179,6 +179,39 @@ struct Win32MonitorWorkArea : Copy, Clone, Eq, Debug {
     bottom: i32,
 }
 
+/// A caller-owned outer frame in the same Win32 screen units and DPI
+/// context as its target work area. Right and bottom are exclusive.
+struct Win32FrameRect : Copy, Clone, Eq, Debug {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+Win32MonitorWorkArea {
+    /// Propose a frame inside this area. Move it as little as possible on
+    /// each axis; only shrink an axis when it is too large to fit. Invalid
+    /// rectangles return None. This is pure geometry, not a window command.
+    ///
+    /// ```
+    /// use window.{Win32FrameRect, Win32MonitorWorkArea}
+    /// let area = Win32MonitorWorkArea { left: -800, top: 0, right: 0, bottom: 600 }
+    /// let saved = Win32FrameRect { left: -850, top: 200, right: -650, bottom: 400 }
+    /// let fitted = area.fit_frame(saved).unwrap()
+    /// assert_eq((fitted.left, fitted.top, fitted.right, fitted.bottom), (-800, 200, -600, 400))
+    /// ```
+    fn fit_frame(&self, frame: Win32FrameRect): Option<Win32FrameRect> {
+        // i32 edges and the difference of any two such edges are exact in f64.
+        let x =
+            fit_native_frame_axis(self.left as f64, self.right as f64, frame.left as f64, frame.right as f64)
+            orelse return Option.None
+        let y =
+            fit_native_frame_axis(self.top as f64, self.bottom as f64, frame.top as f64, frame.bottom as f64)
+            orelse return Option.None
+        Option.Some(Win32FrameRect { left: x.0 as i32, top: y.0 as i32, right: x.1 as i32, bottom: y.1 as i32 })
+    }
+}
+
 priv fn native_monitor_work_area(status: i32, edges: &[i32; 4]): Result<Option<Win32MonitorWorkArea>, WindowError> {
     match status {
         1 => {
@@ -206,6 +239,46 @@ struct AppKitScreenWorkArea : Copy, Clone, Eq, Debug {
     top: f64,
     right: f64,
     bottom: f64,
+}
+
+/// A caller-owned outer frame in AppKit points, with Y increasing down
+/// from the first screen's top edge. Right and bottom are exclusive.
+struct AppKitFrameRect : Copy, Clone, Eq, Debug {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+AppKitScreenWorkArea {
+    /// Propose a fitted frame without integer rounding or backing-scale
+    /// conversion. Invalid or unrepresentable geometry returns None.
+    /// No window, display or system settings are changed.
+    fn fit_frame(&self, frame: AppKitFrameRect): Option<AppKitFrameRect> {
+        let x = fit_native_frame_axis(self.left, self.right, frame.left, frame.right) orelse return Option.None
+        let y = fit_native_frame_axis(self.top, self.bottom, frame.top, frame.bottom) orelse return Option.None
+        Option.Some(AppKitFrameRect { left: x.0, top: y.0, right: x.1, bottom: y.1 })
+    }
+}
+
+priv fn fit_native_frame_axis(low: f64, high: f64, start: f64, end: f64): Option<(f64, f64)> {
+    let room = high - low
+    let span = end - start
+    if !room.is_finite() || !span.is_finite() || room <= 0.0 || span <= 0.0 {
+        return Option.None
+    }
+    if start >= low && end <= high {
+        return Option.Some((start, end))
+    }
+    if span >= room {
+        return Option.Some((low, high))
+    }
+    let (a, b) = if start < low { (low, low + span) } else { (high - span, high) }
+    if !a.is_finite() || !b.is_finite() || a >= b {
+        return Option.None
+    }
+    // Keep even fractionally rounded edges within the chosen work area.
+    Option.Some((a.max(low), b.min(high)))
 }
 
 priv fn native_appkit_screen_work_area(
@@ -1810,6 +1883,40 @@ test "native monitor work area keeps signed edges and distinguishes absence and 
     )?
     let empty: [i32; 4] = [0, 0, 0, 400]
     assert(native_monitor_work_area(1, &empty).is_err())?
+}
+
+test "Win32 fitting preserves signed edges and clips only the oversized axis" {
+    let area = Win32MonitorWorkArea { left: -1920, top: -200, right: -40, bottom: 824 }
+    let saved = Win32FrameRect { left: 60, top: -275, right: 860, bottom: 325 }
+    let fitted = Win32FrameRect { left: -840, top: -200, right: -40, bottom: 400 }
+    assert_eq(area.fit_frame(saved), Option.Some(fitted))?
+    assert_eq(area.fit_frame(fitted), Option.Some(fitted))?
+
+    let extremes = Win32MonitorWorkArea { left: i32.MIN, top: 0, right: 0, bottom: 20 }
+    let oversized = Win32FrameRect { left: i32.MIN, top: -30, right: i32.MAX, bottom: -20 }
+    let clipped = Win32FrameRect { left: i32.MIN, top: 0, right: 0, bottom: 10 }
+    assert_eq(extremes.fit_frame(oversized), Option.Some(clipped))?
+    assert(extremes.fit_frame(Win32FrameRect { left: 0, top: 0, right: 0, bottom: 10 }).is_none())?
+}
+
+test "AppKit fitting preserves fractional top-down edges and rejects unrepresentable geometry" {
+    let area = AppKitScreenWorkArea { left: -23.5, top: -2.25, right: 10.75, bottom: 18.5 }
+    let saved = AppKitFrameRect { left: -100.0, top: 17.25, right: 100.0, bottom: 22.0 }
+    let fitted = AppKitFrameRect { left: -23.5, top: 13.75, right: 10.75, bottom: 18.5 }
+    assert_eq(area.fit_frame(saved), Option.Some(fitted))?
+    assert_eq(area.fit_frame(fitted), Option.Some(fitted))?
+
+    let mut invalid = saved
+    invalid.right = f64.NAN
+    assert(area.fit_frame(invalid).is_none())?
+    invalid.left = -f64.MAX
+    invalid.right = f64.MAX
+    assert(area.fit_frame(invalid).is_none())?
+    let bad_area = AppKitScreenWorkArea { left: 0.0, top: 20.0, right: 25.0, bottom: 18.5 }
+    assert(bad_area.fit_frame(saved).is_none())?
+    let tiny = AppKitFrameRect { left: 0.0, top: 0.0, right: 1.0e-300, bottom: 1.0 }
+    let distant = AppKitScreenWorkArea { left: 64.0, top: 0.0, right: 128.0, bottom: 64.0 }
+    assert(distant.fit_frame(tiny).is_none())?
 }
 
 test "native monitor work area checks invalid ownership before unsupported status" {
