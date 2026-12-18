@@ -1,9 +1,10 @@
-//! Offline staging of an explicitly selected, prebuilt Linux Radish application.
+//! Offline staging of an explicitly selected, prebuilt Radish application on Linux.
 priv use std.env
 priv use std.fs
 priv use std.fs.{File, OpenOptions}
 priv use std.io.IoErrorKind
 priv use std.path.Path
+priv use std.rw.SeekFrom
 priv use std.serialize.{DeError, Serializer}
 priv use std.target.{Os, os}
 priv use unicode.{case_fold, nfd}
@@ -28,6 +29,14 @@ priv const PROVIDERS: [(str, str, str); 5] = [
     ("accesskit", "libaccesskit-0.24.0.so", "CARROT_ACCESSKIT_LIBRARY"),
     ("harfbuzz", "libharfbuzz.so.0", "CARROT_HARFBUZZ_LIBRARY"),
     ("freetype", "libfreetype.so.6", "CARROT_FREETYPE_LIBRARY"),
+]
+
+priv const WINDOWS_PROVIDERS: [(str, str, str); 5] = [
+    ("sdl3", "SDL3.dll", ""),
+    ("wgpu", "wgpu_native.dll", "CARROT_WGPU_LIBRARY"),
+    ("accesskit", "accesskit-0.24.0.dll", "CARROT_ACCESSKIT_LIBRARY"),
+    ("harfbuzz", "harfbuzz.dll", "CARROT_HARFBUZZ_LIBRARY"),
+    ("freetype", "freetype.dll", "CARROT_FREETYPE_LIBRARY"),
 ]
 
 priv const KNOWN_TARGETS: [str; 6] = [
@@ -352,6 +361,47 @@ priv fn extra_library(name: str): bool {
     true
 }
 
+priv fn windows_target(target: str): bool {
+    target == "windows-x86_64" || target == "windows-aarch64"
+}
+
+priv fn supported_target(target: str): bool {
+    target == "linux-x86_64" || target == "linux-aarch64" || windows_target(target)
+}
+
+priv fn entrypoint(target: str): str {
+    if windows_target(target) {
+        "run.cmd"
+    } else {
+        "run"
+    }
+}
+
+priv fn windows_font_alias(key: str, loader: str): Option<str> {
+    match (key, loader) {
+        ("harfbuzz", "libharfbuzz-0.dll") => Option.Some("libharfbuzz-0.dll"),
+        ("freetype", "libfreetype-6.dll") => Option.Some("libfreetype-6.dll"),
+        _ => Option.None,
+    }
+}
+
+priv fn extra_windows_library(name: str): bool {
+    if name.len() <= 4
+        || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' || ch == '+') {
+        return false
+    }
+    let lower = name.to_ascii_lowercase()
+    if !lower.ends_with(".dll") || lower.as_str() == "libharfbuzz-0.dll" || lower.as_str() == "libfreetype-6.dll" {
+        return false
+    }
+    for (_, loader, _) in WINDOWS_PROVIDERS {
+        if lower == loader.to_ascii_lowercase() {
+            return false
+        }
+    }
+    true
+}
+
 priv fn add_source(plan: &mut StagePlan, destination: String, source: String, kind: InputKind): Result<(), String> {
     reserve(&mut plan.destinations, destination.as_str())?
     plan.inputs.push(InputFile { destination, source, kind, size: 0 })
@@ -361,9 +411,11 @@ priv fn add_source(plan: &mut StagePlan, destination: String, source: String, ki
 priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): Result<(), String> {
     let key = entry.key.as_str()
     let mut filename = key
+    let windows = windows_target(plan.target.as_str())
     if provider {
+        let loader_table = if windows { WINDOWS_PROVIDERS } else { PROVIDERS }
         let mut known = false
-        for (name, loader, _) in PROVIDERS {
+        for (name, loader, _) in loader_table {
             if key == name {
                 filename = loader
                 known = true
@@ -373,7 +425,7 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
         require_stage(known, format("Unknown provider: {key}").as_str())?
     } else {
         require_stage(
-            key.len() <= 128 && extra_library(key),
+            key.len() <= 128 && (if windows { extra_windows_library(key) } else { extra_library(key) }),
             format("Invalid or reserved extra library: {key}").as_str(),
         )?
     }
@@ -384,7 +436,14 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
     if fixed_font {
         strict_fields(runtime, ["file", "version", "license", "loader_name"][0..4], key)?
         if let Option.Some(value) = optional_text(runtime, "loader_name")? {
-            require_stage(value.as_str() == filename, format("Invalid Linux {key}.loader_name").as_str())?
+            if value.as_str() != filename {
+                if !windows {
+                    return Result.Err(format("Invalid Linux {key}.loader_name"))
+                }
+                filename =
+                    windows_font_alias(key, value.as_str())
+                    orelse return Result.Err(format("Invalid Windows {key}.loader_name"))
+            }
         }
         loader_name = Option.Some(filename.to_string())
     } else {
@@ -397,7 +456,7 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
             && (!provider || checked_version(key, declared.as_str())),
         format("Unsupported declared version for {key}: {declared}").as_str(),
     )?
-    let file = format("lib/{filename}")
+    let file = if windows { filename.to_string() } else { format("lib/{filename}") }
     let license = format("resources/licenses/{key}.txt")
     add_source(plan, file.clone(), required_text(runtime, "file", key)?, InputKind.Library)?
     add_source(plan, license.clone(), required_text(runtime, "license", key)?, InputKind.Notice)?
@@ -412,8 +471,8 @@ priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): R
 
 priv fn plan_project(source: str, target: str, executable: str): Result<StagePlan, String> {
     require_stage(
-        target == "linux-x86_64" || target == "linux-aarch64",
-        "Native staging supports Linux x86_64 and aarch64 only",
+        supported_target(target),
+        "Native staging supports Linux and Windows targets: x86_64 or aarch64",
     )?
     require_stage(source.len() <= MANIFEST_LIMIT, "carrot.toml is larger than 1 MiB")?
     let document = toml.parse(source).map_err(|e| format("Invalid carrot.toml: {e}"))?
@@ -448,7 +507,7 @@ priv fn plan_project(source: str, target: str, executable: str): Result<StagePla
             value.as_str().chars().count() > 128 || value.as_str().chars().any(|c| c.is_control())),
         "The display title must be at most 128 characters and contain no controls",
     )?
-    let binary = format("bin/{name}")
+    let binary = if windows_target(target) { format("{name}.exe") } else { format("bin/{name}") }
     let mut plan = StagePlan {
         name,
         version,
@@ -461,7 +520,7 @@ priv fn plan_project(source: str, target: str, executable: str): Result<StagePla
         providers: Map<String, Runtime>.new(),
         libraries: Map<String, Runtime>.new(),
     }
-    reserve(&mut plan.destinations, "run")?
+    reserve(&mut plan.destinations, entrypoint(target))?
     reserve(&mut plan.destinations, "bundle.json")?
     add_source(&mut plan, binary, executable.to_string(), InputKind.Program)?
     for entry in providers.iter() {
@@ -529,6 +588,33 @@ fn linux_binary_header(header: [u8], target: str, library: bool): bool {
     }
 }
 
+// A PE image may place its signature after a DOS stub. Accept only offsets
+// at or beyond that fixed header with room for our full bounded second read.
+priv fn pe_offset(dos: [u8], size: u64): Option<u64> {
+    if dos.len() < 64 || dos[0] != 77 || dos[1] != 90 || size < 64 + 26 {
+        return Option.None
+    }
+    let at = (dos[60] as u64) | ((dos[61] as u64) << 8) | ((dos[62] as u64) << 16) | ((dos[63] as u64) << 24)
+    if at < 64 || at > size - 26 {
+        return Option.None
+    }
+    Option.Some(at)
+}
+
+priv fn windows_binary_header(pe: [u8], target: str, library: bool): bool {
+    let machine: u16 = match target {
+        "windows-x86_64" => 0x8664,
+        "windows-aarch64" => 0xaa64,
+        _ => return false,
+    }
+    if pe.len() < 26 || !pe.starts_with([80 as u8, 69, 0, 0][0..4]) {
+        return false
+    }
+    let actual = (pe[4] as u16) | ((pe[5] as u16) << 8)
+    let dll = (pe[23] & 32) != 0
+    actual == machine && (pe[22] & 2) != 0 && dll == library && pe[24] == 11 && pe[25] == 2
+}
+
 priv fn local_path(path: str): bool {
     text(path)
         && path.len() <= 4096
@@ -594,6 +680,26 @@ priv fn read_header(
     )
 }
 
+priv fn read_pe_header(
+    source: &mut File,
+    block: &mut List<u8>,
+    input: &InputFile,
+    target: str,
+): Result<(), String> {
+    block.clear()
+    source.read_exact(block, 64).map_err(|e| format("Cannot read DOS header for {}: {e}", input.destination))?
+    let offset =
+        pe_offset(block.as_slice(), input.size)
+        orelse return Result.Err(format("Invalid PE header offset for {}", input.destination))
+    let _ = source.seek(SeekFrom.Start(offset)).map_err(|e| format("Cannot seek to PE header: {e}"))?
+    block.clear()
+    source.read_exact(block, 26).map_err(|e| format("Cannot read PE header for {}: {e}", input.destination))?
+    require_stage(
+        windows_binary_header(block.as_slice(), target, input.kind == InputKind.Library),
+        format("Wrong {target} PE32+ executable or DLL type for {}", input.destination).as_str(),
+    )
+}
+
 priv fn prepare_inputs(plan: &mut StagePlan, base: str): Result<u64, String> {
     let mut total: u64 = 0
     let target = plan.target.clone()
@@ -610,11 +716,17 @@ priv fn prepare_inputs(plan: &mut StagePlan, base: str): Result<u64, String> {
         input.size = meta.size
         input.source = source
         if binary_kind(input.kind) {
-            require_stage(input.size >= 64, "ELF input is shorter than 64 bytes")?
-            let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open ELF input: {e}"))?
-            block.clear()
-            read_header(&mut file, &mut block, &*input, target.as_str())?
-            file.close().map_err(|e| format("Cannot close ELF input: {e}"))?
+            if windows_target(target.as_str()) {
+                let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open PE input: {e}"))?
+                read_pe_header(&mut file, &mut block, &*input, target.as_str())?
+                file.close().map_err(|e| format("Cannot close PE input: {e}"))?
+            } else {
+                require_stage(input.size >= 64, "ELF input is shorter than 64 bytes")?
+                let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open ELF input: {e}"))?
+                block.clear()
+                read_header(&mut file, &mut block, &*input, target.as_str())?
+                file.close().map_err(|e| format("Cannot close ELF input: {e}"))?
+            }
         }
         total += meta.size
     }
@@ -650,11 +762,19 @@ priv fn copy_input(
     let mut size: u64 = 0
     buffer.clear()
     if binary_kind(input.kind) {
-        // Validate the exact first bytes copied from this already-open handle.
-        read_header(&mut in_file, buffer, input, target)?
-        out_file.write_all(buffer.as_slice()).map_err(|e| format("Cannot write ELF header: {e}"))?
-        hasher.update(buffer.as_slice())
-        size = 64
+        if windows_target(target) {
+            // Check both header regions on the same handle we copy. Start the
+            // copy at offset zero to preserve the DOS stub and every gap byte.
+            read_pe_header(&mut in_file, buffer, input, target)?
+            let position = in_file.seek(SeekFrom.Start(0)).map_err(|e| format("Cannot rewind PE input: {e}"))?
+            require_stage(position == 0, "PE input could not be rewound")?
+        } else {
+            // Validate the exact first bytes copied from this already-open handle.
+            read_header(&mut in_file, buffer, input, target)?
+            out_file.write_all(buffer.as_slice()).map_err(|e| format("Cannot write ELF header: {e}"))?
+            hasher.update(buffer.as_slice())
+            size = 64
+        }
     }
     loop {
         buffer.clear()
@@ -721,6 +841,26 @@ export RADISH_BUNDLE_MANIFEST="$root/bundle.json"
     line
 }
 
+priv fn windows_launcher(plan: &StagePlan): String {
+    // The staged command is data. Use the same quoting and CRLF layout as
+    // Python; no user-supplied commands, labels, or host paths enter it.
+    let mut line = "@echo off\r\nsetlocal DisableDelayedExpansion\r\n".to_string()
+    line.push_str("set \"RADISH_RESOURCES=%~dp0resources\"\r\n")
+    line.push_str("set \"RADISH_BUNDLE_MANIFEST=%~dp0bundle.json\"\r\n")
+    line.push_str("if not exist \"%~dp0SDL3.dll\" (echo Missing SDL3.dll 1>&2 & exit /b 1)\r\n")
+    for (key, _, variable) in WINDOWS_PROVIDERS {
+        if !variable.is_empty() {
+            let value = match plan.providers.get(&key.to_string()) {
+                Option.Some(runtime) => format("%~dp0{}", runtime.file),
+                Option.None => String.new(),
+            }
+            line.push_str(format("set \"{variable}={value}\"\r\n").as_str())
+        }
+    }
+    line.push_str(format("\"%~dp0{}.exe\" %*\r\nexit /b %errorlevel%\r\n", plan.name).as_str())
+    line
+}
+
 priv fn text_member(writer: &mut json.Writer, key: str, value: str): Result<(), DeError> {
     writer.map_key(key)?
     writer.serialize_str(value)
@@ -759,7 +899,7 @@ priv fn render_manifest(plan: &StagePlan, digests: &List<(String, String)>): Res
         members += 1
     }
     writer.begin_map(members)?
-    text_member(&mut writer, "entrypoint", "run")?
+    text_member(&mut writer, "entrypoint", entrypoint(plan.target.as_str()))?
     writer.map_key("files")?
     writer.begin_map(digests.len())?
     for (name, digest) in digests.iter() {
@@ -804,7 +944,7 @@ priv fn make_directories(root: &Path, plan: &StagePlan): Result<(), String> {
     Result.Ok(())
 }
 
-/// Stage a prebuilt 64-bit Linux app from its caller-approved local inputs.
+/// On a Linux host, stage a prebuilt 64-bit Linux or Windows app from local inputs.
 /// Paths from the manifest are relative to its containing directory; the
 /// executable argument is relative to the caller. The output parent must
 /// already exist. Use trusted, immutable inputs and a trusted output parent.
@@ -813,8 +953,8 @@ priv fn make_directories(root: &Path, plan: &StagePlan): Result<(), String> {
 fn stage_project(manifest: str, output: str, target: str, executable: str): Result<StageSummary, String> {
     require_stage(os == Os.Linux, "Prebuilt native staging currently requires a Linux host")?
     require_stage(
-        target == "linux-x86_64" || target == "linux-aarch64",
-        "Native staging supports Linux x86_64 and aarch64 only",
+        supported_target(target),
+        "Native staging supports Linux and Windows targets: x86_64 or aarch64",
     )?
     require_stage(local_path(manifest) && local_path(executable), "Expected local carrot.toml and executable paths")?
     let requested = Path.unix(manifest)
@@ -840,9 +980,10 @@ fn stage_project(manifest: str, output: str, target: str, executable: str): Resu
         let digest = copy_input(&root, &input, target, &mut block)?
         digests.push((input.destination.clone(), digest))
     }
-    let run = launcher(&plan)
-    write_new(root.join("run").as_str(), run.as_bytes(), 0o755)?
-    digests.push(("run".to_string(), sha256(run.as_bytes()).to_hex()))
+    let entry = entrypoint(target)
+    let run = if windows_target(target) { windows_launcher(&plan) } else { launcher(&plan) }
+    write_new(root.join(entry).as_str(), run.as_bytes(), 0o755)?
+    digests.push((entry.to_string(), sha256(run.as_bytes()).to_hex()))
     digests.sort_by(|a, b| a.0.cmp(&b.0))
     let report = render_manifest(&plan, &digests).map_err(|e| format("Cannot encode bundle.json: {e}"))?
     require_stage(report.len() <= REPORT_LIMIT, "bundle.json is larger than 512 KiB")?
@@ -854,7 +995,7 @@ fn stage_project(manifest: str, output: str, target: str, executable: str): Resu
     temporary
         .persist_noclobber(destination.as_str())
         .map_err(|e| format("Could not publish stage without replacing it: {e}"))?
-    Result.Ok(StageSummary { entrypoint: "run".to_string(), manifest_sha256 })
+    Result.Ok(StageSummary { entrypoint: entry.to_string(), manifest_sha256 })
 }
 
 priv const SAMPLE: str = r#"[package]
@@ -925,7 +1066,7 @@ test "native staging plans the selected project target and keeps provider loader
     assert(script.as_str().contains("export CARROT_HARFBUZZ_LIBRARY=\"$lib/libharfbuzz.so.0\""))?
     assert(script.as_str().contains("unset CARROT_WGPU_LIBRARY"))?
     assert(!script.as_str().contains("Notes"))?
-    assert(plan_project(SAMPLE, "windows-x86_64", "app.bin").is_err())?
+    assert(plan_project(SAMPLE, "macos-x86_64", "app.bin").is_err())?
     assert(plan_project(SAMPLE, "linux-aarch64", "app.bin").is_err())?
     assert(extra_library("libsomelib.so.4.2"))?
     assert(!extra_library("libSDL3.SO.0"))?
@@ -985,4 +1126,148 @@ test "native staging builds and verifies a deterministic bundle without launchin
     fs.write(program.as_str(), library[0..64]).unwrap()
     assert(stage_project(manifest.as_str(), bad.as_str(), "linux-x86_64", program.as_str()).is_err())?
     assert(!fs.exists(bad.as_str()))?
+}
+
+priv const WINDOWS_SAMPLE: str = r#"[package]
+name = "Poppy"
+version = "2.0.1"
+edition = "2027"
+
+[tool.radish]
+identifier = "org.example.poppy"
+title = "Notes & files"
+
+[tool.radish.targets.windows-x86_64.providers.sdl3]
+file = "x64-sdl.bin"
+version = "3.2.28"
+license = "NOTICE"
+
+[tool.radish.targets.windows-x86_64.providers.harfbuzz]
+file = "x64-text.bin"
+version = "10.2.0"
+license = "NOTICE"
+loader_name = "libharfbuzz-0.dll"
+
+[tool.radish.targets.windows-x86_64.libraries."extra.DLL"]
+file = "x64-extra.bin"
+version = "1"
+license = "NOTICE"
+
+[tool.radish.targets.windows-aarch64.providers.sdl3]
+file = "arm-sdl.bin"
+version = "3.2.28"
+license = "NOTICE"
+
+[tool.radish.targets.windows-aarch64.providers.freetype]
+file = "arm-text.bin"
+version = "2.14.1"
+license = "NOTICE"
+loader_name = "libfreetype-6.dll"
+"#
+
+// These are inert headers without runnable sections, not programs or DLLs.
+priv fn fixture_pe(machine: u16, dll: bool): [u8; 256] {
+    let mut bytes: [u8; 256] = [0; 256]
+    bytes[0] = 77
+    bytes[1] = 90
+    bytes[60] = 160
+    bytes[115] = 67
+    bytes[160] = 80
+    bytes[161] = 69
+    bytes[164] = (machine & 255) as u8
+    bytes[165] = (machine >> 8) as u8
+    bytes[182] = 2
+    if dll {
+        bytes[183] = 32
+    }
+    bytes[184] = 11
+    bytes[185] = 2
+    bytes[251] = 33
+    bytes
+}
+
+test "Windows native staging validates a bounded PE header at the DOS offset" {
+    let a = fixture_pe(0x8664, false)
+    let b = fixture_pe(0xaa64, true)
+    assert_eq(pe_offset(a[0..64], 256), Option.Some(160 as u64))?
+    assert(pe_offset(a[0..64], 185).is_none())?
+    assert(windows_binary_header(a[160..186], "windows-x86_64", false))?
+    assert(windows_binary_header(b[160..186], "windows-aarch64", true))?
+    assert(!windows_binary_header(a[160..185], "windows-x86_64", false))?
+    assert(!windows_binary_header(b[160..186], "windows-aarch64", false))?
+    assert(!windows_binary_header(a[160..186], "windows-aarch64", false))?
+}
+
+test "Windows native staging reserves font aliases and encodes the fixed CRLF launcher" {
+    let plan = plan_project(WINDOWS_SAMPLE, "windows-x86_64", "app.bin").unwrap_or_else(|why| panic(why.as_str()))
+    assert_eq(plan.providers.get(&"sdl3".to_string()).unwrap().file.as_str(), "SDL3.dll")?
+    assert_eq(plan.providers.get(&"harfbuzz".to_string()).unwrap().file.as_str(), "libharfbuzz-0.dll")?
+    assert_eq(plan.libraries.get(&"extra.DLL".to_string()).unwrap().file.as_str(), "extra.DLL")?
+    assert(extra_windows_library("private.DLL"))?
+    assert(!extra_windows_library("LIBHARFBUZZ-0.dll"))?
+    assert(!extra_windows_library("libfreetype-6.DLL"))?
+    assert(!extra_windows_library("SDL3.dll"))?
+    let mut expected = String.new()
+    for line in [
+        "@echo off",
+        "setlocal DisableDelayedExpansion",
+        "set \"RADISH_RESOURCES=%~dp0resources\"",
+        "set \"RADISH_BUNDLE_MANIFEST=%~dp0bundle.json\"",
+        "if not exist \"%~dp0SDL3.dll\" (echo Missing SDL3.dll 1>&2 & exit /b 1)",
+        "set \"CARROT_WGPU_LIBRARY=\"",
+        "set \"CARROT_ACCESSKIT_LIBRARY=\"",
+        "set \"CARROT_HARFBUZZ_LIBRARY=%~dp0libharfbuzz-0.dll\"",
+        "set \"CARROT_FREETYPE_LIBRARY=\"",
+        "\"%~dp0Poppy.exe\" %*",
+        "exit /b %errorlevel%",
+    ] {
+        expected.push_str(line)
+        expected.push_str("\r\n")
+    }
+    assert_eq(windows_launcher(&plan), expected)?
+    let arm = plan_project(WINDOWS_SAMPLE, "windows-aarch64", "app.bin").unwrap_or_else(|why| panic(why.as_str()))
+    assert(windows_launcher(&arm).as_str().contains("CARROT_FREETYPE_LIBRARY=%~dp0libfreetype-6.dll"))?
+}
+
+#[only_if(os: "linux")]
+test "Windows native staging copies the entire PE payload on Linux without launching it" {
+    let dir = TempDir.new().unwrap()
+    let manifest = dir.join("carrot.toml")
+    fs.write(manifest.as_str(), WINDOWS_SAMPLE.as_bytes()).unwrap()
+    fs.write(dir.join("NOTICE").as_str(), "license fixture".as_bytes()).unwrap()
+    for (target, source, machine, dlls) in [
+        ("windows-x86_64", "x64-app.bin", 0x8664 as u16, ["x64-sdl.bin", "x64-text.bin"]),
+        ("windows-aarch64", "arm-app.bin", 0xaa64 as u16, ["arm-sdl.bin", "arm-text.bin"]),
+    ] {
+        let image = fixture_pe(machine, false)
+        let dll = fixture_pe(machine, true)
+        fs.write(dir.join(source).as_str(), image[0..256]).unwrap()
+        for filename in dlls {
+            fs.write(dir.join(filename).as_str(), dll[0..256]).unwrap()
+        }
+        if target == "windows-x86_64" {
+            fs.write(dir.join("x64-extra.bin").as_str(), dll[0..256]).unwrap()
+        }
+        let local = dir.join(target)
+        let result = stage_project(manifest.as_str(), local.as_str(), target, dir.join(source).as_str()).unwrap_or_else(
+            |why| panic(why.as_str()),
+        )
+        assert_eq(result.entrypoint.as_str(), "run.cmd")?
+        let verified = verify_stage(local.as_str(), result.manifest_sha256.as_str()).unwrap()
+        assert_eq(verified.binary.as_str(), "Poppy.exe")?
+        assert_eq(verified.target.as_str(), target)?
+        let root = Path.unix(local.as_str())
+        assert_eq(fs.read(root.join("Poppy.exe").as_str()).unwrap(), image[0..256].to_list())?
+        assert_eq(fs.read(root.join("SDL3.dll").as_str()).unwrap(), dll[0..256].to_list())?
+    }
+    let invalid = dir.join("wrong-machine")
+    assert(
+        stage_project(
+            manifest.as_str(),
+            invalid.as_str(),
+            "windows-aarch64",
+            dir.join("x64-app.bin").as_str(),
+        ).is_err(),
+    )?
+    assert(!fs.exists(invalid.as_str()))?
 }
