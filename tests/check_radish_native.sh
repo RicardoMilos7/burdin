@@ -49,7 +49,7 @@ test "$staged" = $'Asset: Fresh Radish\nFirst frame: Software'
 
 # The low-level probe above tests ABI, while the actual package suite checks
 # Runner events, fallback, and pixel parity with an adapter required.
-SDL_VIDEODRIVER=dummy \
+CARROT_WINDOW_BACKEND=headless \
   CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 \
   CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=Vulkan \
   "$compiler" test packages/radish

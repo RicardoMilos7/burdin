@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the public gpu package on every available native backend (#1350)."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "packages/gpu"
 FIXTURES = ROOT / "tests/gpu"
 EXE = ".exe" if os.name == "nt" else ""
+BC1_TEST = "sample compressed BC1 mips including partial edge blocks"
 BACKENDS = ("Auto", "Vulkan", "Metal", "Dx12", "GL")
 CARROT = os.getenv("CARROT") or next(
     (str(path) for profile in ("ci", "debug", "release")
@@ -139,13 +141,24 @@ def package_tests(args, env, tmp):
     # The ordinary test runner deliberately strips the provider environment.
     # Run the same library tests a second time with the real library loaded.
     print(run([args.carrot, "test", PACKAGE, *mode], env).strip())
-    tests = run([args.carrot, "test", PACKAGE, "--lib", "--list", *mode], env)
-    count = int(re.search(r"^(\d+) tests?$", tests, re.MULTILINE)[1])
+    listed = run([args.carrot, "test", PACKAGE, "--lib", "--list", "--format", "json", *mode], env)
+    names = [json.loads(line)["name"] for line in listed.splitlines() if line.startswith("{")]
+    if BC1_TEST not in names:
+        raise AssertionError(f"missing opt-in test: {BC1_TEST}")
+    # A direct run bypasses the runner's `only_if`, so apply the opt-in here. A required backend opts in.
+    env = dict(env)
+    if args.require_backend:
+        env.setdefault("CARROT_GPU_BC1_ORACLE", args.require_backend[0].lower())
     exe = tmp / ("library_tests" + EXE)
     run([args.carrot, "build", "--tests", PACKAGE, "-o", exe, *mode], env)
-    for i in range(count):
+    ran = 0
+    for i, name in enumerate(names):
+        if name == BC1_TEST and "CARROT_GPU_BC1_ORACLE" not in env:
+            print(f"SKIP {name}: set CARROT_GPU_BC1_ORACLE or pass --require-backend")
+            continue
         run([exe, i], env, timeout=90)
-    print(f"PASS {count} library tests with provider environment")
+        ran += 1
+    print(f"PASS {ran} library tests with provider environment")
 
 
 def check():
