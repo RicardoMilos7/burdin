@@ -33,9 +33,11 @@ use data_grid.VirtualGrid
 use data_list.{RowWindow, VirtualList}
 use data_table.{
     DataTable,
+    TableCell,
     TableCellAlignment,
     TableCheckEvent,
     TableColumn,
+    TableCopyError,
     TableDraftEvent,
     TableEvent,
     TableRow,

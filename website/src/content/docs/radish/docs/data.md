@@ -403,6 +403,22 @@ reveals the new value. Committing updates the one edited cell and keeps
 the other refreshed cells. The app still decides how to resolve conflicts
 between local edits and a server version.
 
+### Copy a cell rectangle as text
+
+For an app-owned Copy command, pass two `TableCell` corners to
+`table.export_range_tsv(first, last)`. A corner uses a stable source ID
+from `table.source_id(key)` and a zero-based column. The rectangle follows
+the table's current sort order, even when some rows are offscreen. Corners
+can be passed in either order. The export uses committed source values,
+not formatters or uncommitted drafts.
+
+The result is tab-separated text with quotes around embedded tabs,
+line breaks, and quotes. The method does not change selection or write
+the system clipboard. Only send the result to your clipboard API after
+your app's Copy action. Treat values as literal data when pasting into
+another application. A stale row, invalid column, embedded NUL, or a range
+over 4096 cells or one MiB returns an error without a partial result.
+
 ## Remove records without rebuilding the table
 
 Call `remove_row(key)` when a sync reply removes a record. A draft stays open if

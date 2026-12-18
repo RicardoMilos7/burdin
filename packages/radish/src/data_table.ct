@@ -165,6 +165,80 @@ TableRow {
     }
 }
 
+/// One corner of an app-owned cell range. Use the table's stable source ID,
+/// not the visible or sorted row position.
+struct TableCell : Copy, Clone, Eq, Debug {
+    source: usize,
+    column: usize,
+}
+
+TableCell {
+    fn new(source: usize, column: usize): TableCell {
+        TableCell { source, column }
+    }
+}
+
+enum TableCopyError : Copy, Clone, Eq, Debug {
+    UnknownRow,
+    UnknownColumn,
+    ContainsNul,
+    TooLarge,
+}
+
+TableCopyError : Display {
+    fn fmt(&self, out: &mut Formatter) {
+        out.write_str(
+            match *self {
+                TableCopyError.UnknownRow => "a range endpoint is no longer a live row",
+                TableCopyError.UnknownColumn => "a range endpoint is outside the table columns",
+                TableCopyError.ContainsNul => "a range cell contains an embedded NUL",
+                TableCopyError.TooLarge => "cell range exceeds 4096 cells or one MiB",
+            },
+        )
+    }
+}
+
+TableCopyError : Error {}
+
+priv const TABLE_COPY_BYTES: usize = 1048576
+priv const TABLE_COPY_CELLS: usize = 4096
+
+priv fn append_tsv_cell(out: &mut String, value: str): Result<(), TableCopyError> {
+    let room = TABLE_COPY_BYTES - out.len()
+    if value.len() > room {
+        return Result.Err(TableCopyError.TooLarge)
+    }
+    if value.contains("\0") {
+        return Result.Err(TableCopyError.ContainsNul)
+    }
+    if !value.contains("\t") && !value.contains("\n") && !value.contains("\r") && !value.contains("\"") {
+        out.push_str(value)
+        return Result.Ok(())
+    }
+    let quotes = value.find_all("\"").count()
+    if value.len() + quotes + 2 > room {
+        return Result.Err(TableCopyError.TooLarge)
+    }
+    out.push('"')
+    for ch in value.chars() {
+        if ch == '"' {
+            out.push('"')
+        }
+        out.push(ch)
+    }
+    out.push('"')
+    Result.Ok(())
+}
+
+/// Append one known ASCII delimiter, reserving space before writing it.
+priv fn append_tsv_separator(out: &mut String, ch: char): Result<(), TableCopyError> {
+    if out.len() == TABLE_COPY_BYTES {
+        return Result.Err(TableCopyError.TooLarge)
+    }
+    out.push(ch)
+    Result.Ok(())
+}
+
 /// Messages from a table. Wrap them in the application's message type and pass them to `DataTable.update`.
 enum TableEvent : Clone, Debug {
     Scroll(f64),
@@ -472,6 +546,50 @@ DataTable {
     fn row_by_source_id(&self, id: usize): Option<&TableRow> {
         let source = self.ids.slot(id) orelse return Option.None
         Option.Some(&self.rows[source])
+    }
+
+    /// Return a rectangular selection as tab-separated text without
+    /// writing the clipboard. The inclusive corners use live source IDs;
+    /// their rectangle is resolved in the table's current sorted order.
+    /// Cells export the saved source text, not their formatters or edit draft.
+    /// Quoted fields preserve tabs, line breaks and quotes. Limit: 4096
+    /// cells and one MiB, with no partial result on failure.
+    ///
+    /// ```
+    /// # use radish.{DataTable, TableCell, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 90.0)]), 120.0)
+    /// assert(table.push(TableRow.new("r", ["Radish"])))
+    /// let cell = TableCell.new(table.source_id("r").unwrap(), 0)
+    /// assert_eq(table.export_range_tsv(cell, cell).unwrap().as_str(), "Radish")
+    /// ```
+    fn export_range_tsv(&self, first: TableCell, last: TableCell): Result<String, TableCopyError> {
+        if first.column >= self.columns.len() || last.column >= self.columns.len() {
+            return Result.Err(TableCopyError.UnknownColumn)
+        }
+        let a = self.ids.slot(first.source) orelse return Result.Err(TableCopyError.UnknownRow)
+        let b = self.ids.slot(last.source) orelse return Result.Err(TableCopyError.UnknownRow)
+        let top = self.positions[a].min(self.positions[b])
+        let bottom = self.positions[a].max(self.positions[b])
+        let left = first.column.min(last.column)
+        let right = first.column.max(last.column)
+        let width = right - left + 1
+        if bottom - top + 1 > TABLE_COPY_CELLS / width {
+            return Result.Err(TableCopyError.TooLarge)
+        }
+        let mut output = String.new()
+        for index in top..(bottom + 1) {
+            if index != top {
+                append_tsv_separator(&mut output, '\n')?
+            }
+            let row = &self.rows[self.order[index]]
+            for column in left..(right + 1) {
+                if column != left {
+                    append_tsv_separator(&mut output, '\t')?
+                }
+                append_tsv_cell(&mut output, row.cells[column].as_str())?
+            }
+        }
+        Result.Ok(output)
     }
 
     priv fn insertion(&self, source: usize, column: usize): usize {
