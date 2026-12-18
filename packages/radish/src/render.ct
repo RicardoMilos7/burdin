@@ -14,7 +14,7 @@ priv use render_effects.ShadowCache
 priv use render_gpu.GpuPainter
 priv use render_list.DisplayList
 priv use render_style.Theme
-priv use render_text.TextAtlas
+priv use render_text.{TextAtlas, TextPositioning}
 priv use retained.{Node, Tree}
 priv use tree.{Kind, Rect}
 priv use widget_paint.{paint_details, paint_overlay}
@@ -115,6 +115,33 @@ Renderer {
             gpu: GpuPainter.new(),
             scratch: DisplayList.new(0, 0, 0),
         }
+    }
+
+    /// Choose horizontal glyph placement. Snap (the default) keeps raster
+    /// coverage crisp; QuarterCoverage restores the softer legacy interpolation.
+    /// Request a new frame after changing a running window's renderer.
+    ///
+    /// ```
+    /// # use radish.{Renderer, TextPositioning}
+    /// let mut renderer = Renderer.new()
+    /// renderer.set_text_positioning(TextPositioning.QuarterCoverage)
+    /// assert_eq(renderer.text_positioning(), TextPositioning.QuarterCoverage)
+    /// ```
+    fn set_text_positioning(&mut self, positioning: TextPositioning) {
+        if self.atlas.set_text_positioning(positioning) {
+            self.layers.clear()
+            self.layer_cache_bytes = 0
+        }
+    }
+
+    /// Current horizontal placement policy; shaped widths remain unchanged.
+    ///
+    /// ```
+    /// # use radish.{Renderer, TextPositioning}
+    /// assert_eq(Renderer.new().text_positioning(), TextPositioning.Snap)
+    /// ```
+    fn text_positioning(&self): TextPositioning {
+        self.atlas.text_positioning()
     }
 
     /// Allow native color glyphs up to this resident tile budget. A zero

@@ -87,6 +87,51 @@ carrot run packages/radish/examples/chart.ct
 carrot run packages/radish/examples/chart.ct -- harvest.png
 ```
 
+## Keep grayscale UI text crisp
+
+Text keeps fractional shaped advances, but painted glyph origins now snap to
+physical pixels by default. `TextPositioning.Snap` uses `floor(x + 0.5)` **after**
+translation and scale, including negative positions. It does not spread a
+pre-rasterized mask over adjacent columns. Layout widths, caret positions and
+hit testing remain unchanged; an individual painted origin moves by at most
+half a physical pixel.
+
+For an intentional migration to the old, softer quarter-coverage interpolation:
+
+```carrot
+use radish.{Renderer, TextAtlas, TextPositioning}
+
+fn main() {
+    let mut renderer = Renderer.new()
+    assert_eq(renderer.text_positioning(), TextPositioning.Snap)
+    renderer.set_text_positioning(TextPositioning.QuarterCoverage)
+    let mut custom_labels = TextAtlas.new()
+    let _ = custom_labels.set_text_positioning(TextPositioning.QuarterCoverage)
+}
+```
+
+A running renderer needs a new frame after changing policy. Old display lists
+retain their own immutable images. The default may intentionally change pixels
+in screenshots whose glyphs previously landed between physical pixels; prefer
+fresh reviewed captures over blindly accepting new references. `QuarterCoverage`
+is a compatibility filter, not true fractional-origin rasterization. Native
+hinting and grayscale gamma/contrast are separate [font options](../../../guide/fonts/#choose-native-grayscale-hinting).
+Vertical baseline/caret alignment (#1728) and RGB LCD rendering remain separate work.
+
+The repository probe checks exact original-mask placement for embedded/native
+faces at 1×, 1.25×, 1.5× and 2×, reports contrast counts, and optionally writes
+actual rendered comparison PNGs (rows: physical x offsets 0, 0.25, 0.5, 0.75):
+
+```shell
+mkdir -p captures
+carrot run --release packages/radish/benchmarks/text_positioning.ct -- captures
+# Require the configured local GPU provider for offscreen readback parity:
+CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=gl carrot run --release packages/radish/benchmarks/text_positioning.ct
+```
+
+Run from the repository root with local HarfBuzz/FreeType. A software GPU pass
+checks pixel correctness, not physical-GPU or native-window performance.
+
 ## Keep the colors in a native glyph
 
 Call `renderer.set_color_budget(1048576)` to let a window retain up to
@@ -116,7 +161,7 @@ Here 25.6 logical pixels at 1.25× select the 32-pixel face. Use
 The [native font path](../../../guide/fonts/#draw-a-native-color-glyph)
 targets FreeType's COLR v0/CPAL renderer, not bitmap-only emoji strikes,
 SVG or COLR v1 paint graphs. The cache counts up to 512 color tiles,
-including padding for fractional placement. It excludes coverage pages,
+including padding when legacy quarter-coverage placement is selected. It excludes coverage pages,
 provider scratch and images still held by older frames.
 
 ## Handle input without changing the model during paint

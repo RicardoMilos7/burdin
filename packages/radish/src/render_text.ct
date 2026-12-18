@@ -1,4 +1,4 @@
-//! Shaped glyphs are placements, not characters. Preserve horizontal phases in the coverage atlas.
+//! Shaped glyphs are placements, not characters. Snap native UI glyphs without filtering their masks.
 //! Each mutable shelf has an immutable front image, shared by every frame until a glyph is added.
 
 priv use fonts.{Bitmap, Font, LayoutCache, WrappedLine}
@@ -120,6 +120,24 @@ Page {
     }
 }
 
+/// Horizontal placement of already rasterized grayscale and color glyphs.
+/// Shaped advances, hit testing and layout stay fractional in either mode.
+///
+/// ```
+/// # use radish.{TextAtlas, TextPositioning}
+/// let mut atlas = TextAtlas.new()
+/// assert_eq(atlas.text_positioning(), TextPositioning.Snap)
+/// let _ = atlas.set_text_positioning(TextPositioning.QuarterCoverage)
+/// ```
+enum TextPositioning : Copy, Clone, Eq, Debug {
+    /// Snap each physical glyph origin to floor(x + 0.5), including negative x.
+    /// This is the default: no horizontal mask filtering or extra atlas column.
+    Snap,
+    /// Legacy quarter-pixel interpolation of raster coverage. This can soften
+    /// thin strokes; it is not true fractional-origin outline rasterization.
+    QuarterCoverage,
+}
+
 /// A reusable cache of shaped lines and glyph masks, keyed by face, physical size and glyph id.
 ///
 /// ```
@@ -130,6 +148,7 @@ Page {
 /// assert_eq(width, 60.0)
 /// ```
 struct TextAtlas {
+    priv positioning: TextPositioning,
     priv system: bool,
     priv pinned: bool,
     priv colors: ColorCache,
@@ -147,6 +166,7 @@ TextAtlas {
     /// ```
     fn new(): TextAtlas {
         TextAtlas {
+            positioning: TextPositioning.Snap,
             system: false,
             pinned: false,
             colors: ColorCache.new(0),
@@ -171,6 +191,37 @@ TextAtlas {
         atlas.faces.push(Face { pixels, runs: LayoutCache.new(font, 256, 262144) })
         atlas.pinned = true
         atlas
+    }
+
+    /// Change horizontal glyph placement without changing shaped metrics.
+    /// Existing display lists keep immutable copies of the old atlas images.
+    /// Return true only if caches changed and a redraw is needed.
+    ///
+    /// ```
+    /// # use radish.{TextAtlas, TextPositioning}
+    /// let mut atlas = TextAtlas.new()
+    /// assert(!atlas.set_text_positioning(TextPositioning.Snap))
+    /// assert(atlas.set_text_positioning(TextPositioning.QuarterCoverage))
+    /// ```
+    fn set_text_positioning(&mut self, positioning: TextPositioning): bool {
+        if self.positioning == positioning {
+            return false
+        }
+        self.positioning = positioning
+        self.slots.clear()
+        self.pages.clear()
+        self.colors.tiles.clear()
+        true
+    }
+
+    /// Current horizontal placement policy. Vertical placement is independent.
+    ///
+    /// ```
+    /// # use radish.{TextAtlas, TextPositioning}
+    /// assert_eq(TextAtlas.new().text_positioning(), TextPositioning.Snap)
+    /// ```
+    fn text_positioning(&self): TextPositioning {
+        self.positioning
     }
 
     /// Opt in to native color glyphs. Cap resident RGBA bytes across all
@@ -340,7 +391,8 @@ TextAtlas {
         }
     }
 
-    /// Draw one shaped line at the given baseline. Fractional origins and advances are retained.
+    /// Draw one shaped line at the given baseline. Shaping advances remain fractional;
+    /// horizontal painted origins use the selected TextPositioning policy.
     /// The returned width and all input dimensions are in local drawing units.
     ///
     /// ```
@@ -395,14 +447,20 @@ TextAtlas {
                 // Align only the tied mask, keeping other baselines fractional.
                 let row = physical_y - physical_y.floor()
                 let paint_y = if (row - 0.5).abs() < 0.000000001 { gy - row / scale } else { gy }
-                let fraction = physical_x - physical_x.floor()
-                let phase = ((fraction * 4.0 + 0.5) as u32) & 3
-                // Keep both paths on the same side of the nearest-sampling
-                // half-pixel tie, even across CPU f64 and GPU f32 conversion.
-                let shift = if phase == 2 { -fraction } else if phase == 3 { -1.0 } else { 0.0 }
+                let (paint_x, phase) = if self.positioning == TextPositioning.Snap {
+                    // Decide in physical coordinates after the complete transform.
+                    // Integer origins avoid resampling the coverage on either backend.
+                    (gx + ((physical_x + 0.5).floor() - physical_x) / scale, 0 as u32)
+                } else {
+                    let fraction = physical_x - physical_x.floor()
+                    let phase = ((fraction * 4.0 + 0.5) as u32) & 3
+                    // Preserve the legacy quarter-coverage tie rule on CPU/GPU.
+                    let shift = if phase == 2 { -fraction } else if phase == 3 { -1.0 } else { 0.0 }
+                    (gx + shift / scale, phase)
+                }
                 if self.colors.limit > 0 {
                     if let Option.Some(tile) = self.color_tile(face, glyph.id, phase) {
-                        tile.paint(frame, gx + shift / scale, paint_y, scale, color)
+                        tile.paint(frame, paint_x, paint_y, scale, color)
                         i += 1
                         continue
                     }
@@ -418,7 +476,7 @@ TextAtlas {
                         slot.y as f64,
                         w,
                         h,
-                        gx + (slot.left as f64 + shift) / scale,
+                        paint_x + slot.left as f64 / scale,
                         paint_y - (slot.top as f64) / scale,
                         w / scale,
                         h / scale,

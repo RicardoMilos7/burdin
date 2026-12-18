@@ -1,0 +1,176 @@
+// Run from the repository root with locally installed HarfBuzz/FreeType.
+// This compares actual raster coverage, not FPS or human-perceived sharpness.
+// Set CARROT_UI_REQUIRE_GPU=1 and CARROT_UI_TEST_BACKEND=gl|vulkan to require readback parity.
+// Optional first argument: an existing output directory for four rendered PNG comparisons.
+use std.env
+
+use fonts.Font
+use gpu.{Backend, Device}
+use graphics.{ColorType, Image, compare_images}
+use images
+
+use radish.{DisplayList, GpuPainter, Software, TextAtlas, TextPositioning}
+
+priv fn font(native: bool): Font {
+    if native {
+        Font.open("tests/s3_fonts/vectors/src/data/latin.ttf", 24.0).unwrap()
+    } else {
+        Font.fallback(24.0)
+    }
+}
+
+priv fn scene(native: bool, scale: f64, offset: f64, policy: TextPositioning, text: str): DisplayList {
+    let source = font(native)
+    let advance = source.shape(text).width / scale
+    let mut atlas = TextAtlas.with_font(source)
+    atlas.set_text_positioning(policy)
+    let mut frame = DisplayList.new(256, 64, 0)
+    frame.translate(offset, 0.0)
+    frame.scale(scale)
+    assert_eq(atlas.text(&mut frame, text, 20.0 / scale, 48.0 / scale, 24.0 / scale, 0xffffffff), advance)
+    frame
+}
+
+// Reference the original FreeType/embedded mask directly, without the atlas's
+// lookup, phase selection, mask filtering, or logical-to-physical transform.
+priv fn literal(native: bool, shift: i32): DisplayList {
+    let source = font(native)
+    let id = source.shape("A").glyphs[0].id
+    let mask = source.rasterize(id)
+    assert(mask.width > 0 && mask.height > 0)
+    let mut image = Image.new(mask.width as u32, mask.height as u32, ColorType.Rgba8).unwrap()
+    for i in 0..mask.coverage.len() {
+        image.data[i * 4] = 255
+        image.data[i * 4 + 1] = 255
+        image.data[i * 4 + 2] = 255
+        image.data[i * 4 + 3] = mask.coverage[i]
+    }
+    let mut frame = DisplayList.new(256, 64, 0)
+    let id = frame.texture(Shared.new(image))
+    frame.sprite(
+        id,
+        0.0,
+        0.0,
+        mask.width as f64,
+        mask.height as f64,
+        (20 + shift + mask.left) as f64,
+        (48 - mask.top) as f64,
+        mask.width as f64,
+        mask.height as f64,
+        0xffffffff,
+    )
+    frame
+}
+
+priv fn pixels(frame: DisplayList): Image {
+    let mut cpu = Software.new()
+    cpu.paint(frame)
+    cpu.image().unwrap()
+}
+
+priv fn coverage(image: &Image): (usize, usize, u64) {
+    let mut ink: usize = 0
+    let mut core: usize = 0
+    let mut sum: u64 = 0
+    let mut i: usize = 3
+    while i < image.data.len() {
+        let alpha = image.data[i]
+        if alpha > 0 {
+            ink += 1
+        }
+        if alpha >= 250 {
+            core += 1
+        }
+        sum += alpha as u64
+        i += 4
+    }
+    (ink, core, sum)
+}
+
+priv fn check_cpu() {
+    let shifts: [i32; 7] = [-1, 0, 0, 0, 0, 1, 1]
+    println("face,policy,offset,ink,core250,mean_coverage")
+    for native in [false, true] {
+        let name = if native { "native" } else { "fallback" }
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for i in 0..7 {
+                let offset = (i as f64 - 3.0) / 4.0
+                let actual = pixels(scene(native, scale, offset, TextPositioning.Snap, "A"))
+                let expected = pixels(literal(native, shifts[i as usize]))
+                assert(compare_images(&actual, &expected, 0).matches())
+            }
+        }
+        // The committed native subset contains these seven letters, not the full alphabet.
+        let sample = if native { "A V f i T e é" } else { "HAMBURGEFONTS" }
+        let reference = coverage(&pixels(scene(native, 1.0, 0.0, TextPositioning.Snap, sample)))
+        for policy in [TextPositioning.Snap, TextPositioning.QuarterCoverage] {
+            for quarter in 0..4 {
+                let offset = quarter as f64 / 4.0
+                let count = coverage(&pixels(scene(native, 1.0, offset, policy, sample)))
+                if policy == TextPositioning.Snap {
+                    assert_eq(count, reference)
+                }
+                println("{name},{policy:?},{offset:.2},{},{},{:.3}", count.0, count.1, count.2 as f64 / count.0 as f64)
+            }
+        }
+    }
+    println("CPU: 56 exact original-mask placements; both shaped advances and snapped line coverage unchanged")
+}
+
+priv fn check_gpu(device: &mut Device): Result<()> {
+    println("adapter {:?}", device.info())
+    let target = device.render_target(256, 64)?
+    let mut painter = GpuPainter.new()
+    for native in [false, true] {
+        for policy in [TextPositioning.Snap, TextPositioning.QuarterCoverage] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                for quarter in -3..4 {
+                    let offset = quarter as f64 / 4.0
+                    let text = if native { "AVfiTeé" } else { "HAMBURGEFONTS" }
+                    let frame = scene(native, scale, offset, policy, text)
+                    let cpu = pixels(frame.clone())
+                    painter.paint(frame, device, &target)?
+                    let gpu = Image.from_raw(256, 64, ColorType.Rgba8, device.read_rgba(&target)?)?
+                    let diff = compare_images(&gpu, &cpu, 2)
+                    assert(diff.matches(), "horizontal text CPU/GPU mismatch: {:?}", diff)
+                }
+            }
+        }
+    }
+    println("GPU: 112 CPU/readback frames within two channels; no physical-window or hardware claim")
+    Result.Ok(())
+}
+
+priv fn sheet(native: bool, policy: TextPositioning): Image {
+    let mut atlas = TextAtlas.with_font(font(native))
+    atlas.set_text_positioning(policy)
+    let mut frame = DisplayList.new(256, 128, 0xffffffff)
+    let text = if native { "A V f i T e é" } else { "HAMBURGEFONTS" }
+    for quarter in 0..4 {
+        let offset = quarter as f64 / 4.0
+        let _ = atlas.text(&mut frame, text, 20.0 + offset, 26.0 + quarter as f64 * 30.0, 24.0, 0x142338ff)
+    }
+    pixels(frame)
+}
+
+fn main(): Result<()> {
+    check_cpu()
+    if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+        let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+            Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+            Option.None => Backend.Auto,
+        }
+        let mut device = Device.open(backend)?
+        check_gpu(&mut device)?
+    }
+    let args = env.args()
+    if args.len() > 1 {
+        for native in [false, true] {
+            let name = if native { "native" } else { "fallback" }
+            for policy in [TextPositioning.Snap, TextPositioning.QuarterCoverage] {
+                images.save(&sheet(native, policy), format("{}/{name}-{policy:?}.png", args[1]).as_str())?
+            }
+        }
+    }
+    Result.Ok(())
+}
