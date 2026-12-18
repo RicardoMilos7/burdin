@@ -38,8 +38,35 @@ enum DialogResult : Clone, Eq, Debug {
     Failed(String),
 }
 
-/// A multi-select open dialog's answer. A selection is ordered, owns its
-/// paths, and is never empty or truncated. No file contents are read.
+/// A multi-select open dialog's answer. A successful answer from a host
+/// owns its paths in platform order and is never empty or truncated.
+/// Match the request ID before changing model state. This example handles
+/// synthetic answers without opening a chooser or any of the paths.
+///
+/// ```
+/// use radish.{DesktopAction, FileSelectionResult}
+/// fn selection(request: u32, event: DesktopAction, paths: &mut List<String>): str {
+///     match event {
+///         DesktopAction.FileSelection(id, result) if id == request => match result {
+///             FileSelectionResult.Selected(chosen) => {
+///                 *paths = chosen
+///                 "selected"
+///             },
+///             FileSelectionResult.Cancelled => "cancelled",
+///             FileSelectionResult.Failed(_) => "failed",
+///         },
+///         _ => "ignored",
+///     }
+/// }
+/// let mut paths = List<String>.new()
+/// let chosen = FileSelectionResult.Selected(List<String>.from(["notes b.txt".to_string(), "notes a.txt".to_string()]))
+/// assert_eq(selection(8, DesktopAction.FileSelection(7, chosen.clone()), &mut paths), "ignored")
+/// assert(paths.is_empty())
+/// assert_eq(selection(8, DesktopAction.FileSelection(8, chosen), &mut paths), "selected")
+/// assert_eq(selection(9, DesktopAction.FileSelection(9, FileSelectionResult.Cancelled), &mut paths), "cancelled")
+/// assert_eq(paths[0].as_str(), "notes b.txt")
+/// assert_eq(paths[1].as_str(), "notes a.txt")
+/// ```
 enum FileSelectionResult : Clone, Eq, Debug {
     Selected(List<String>),
     Cancelled,
@@ -398,6 +425,32 @@ priv fn native_batch_destroyed(events: [TargetedEvent], id: WindowId): bool {
 /// One input adapter per live WindowId from a single event pump.
 /// This registry does not own windows, invoke a platform API or replace
 /// their individual models, renderers, accessibility or close policies.
+/// Retire destroyed windows before translating a batch: their handles
+/// are already gone, even for records before the destruction.
+///
+/// ```
+/// use radish.{DesktopAction, DesktopSignal, Input, WindowInputRoutes}
+/// use window.{PhysicalPosition, TargetedEvent, WindowEvent, WindowId}
+/// // Synthetic IDs and event data for a headless test, not OS handles.
+/// let closed = WindowId.new(10)
+/// let live = WindowId.new(11)
+/// let mut routes = WindowInputRoutes.new()
+/// assert(routes.register(closed, 1.0))
+/// assert(routes.register(live, 2.0))
+/// let batch = [
+///     TargetedEvent { window_id: closed, event: WindowEvent.RedrawRequested },
+///     TargetedEvent { window_id: live, event: WindowEvent.CursorMoved { position: PhysicalPosition.new(25, 16) } },
+///     TargetedEvent { window_id: closed, event: WindowEvent.Destroyed },
+/// ]
+/// assert_eq(routes.retire_destroyed(batch[0..3]), List<WindowId>.from([closed]))
+/// assert(routes.translate(&batch[0]).is_none())
+/// if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Move(x, y))))) = routes.translate(&batch[1]) {
+///     assert_eq((id, x, y), (live, 12.5, 8.0))
+/// } else {
+///     assert(false)
+/// }
+/// assert(routes.translate(&batch[2]).is_none()) // no duplicate teardown
+/// ```
 struct WindowInputRoutes {
     priv inputs: Map<WindowId, WindowInput>,
 }

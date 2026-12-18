@@ -46,7 +46,31 @@ interface App<M> {
     }
 }
 
-/// A cancellable logical-clock message, independent of OS timer precision.
+/// A queued logical-clock message. `due` is an absolute program time in
+/// milliseconds; a zero `period` means a one-shot timer. Use `Program.after`,
+/// `Program.every` or `Effect` to schedule one, not the queue fields directly.
+///
+/// ```
+/// use radish.{App, Element, Program, Timer, text}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Pulses: {self.count}") }
+///     fn update(&mut self, value: i32) { self.count += value }
+/// }
+/// let mut program = Program<Counter, i32>.new(Counter { count: 0 }, 120.0, 60.0)
+/// let token = program.every(20, 1)
+/// let timer: &Timer<i32> = &program.timers[0]
+/// assert_eq(timer.id, token)
+/// assert_eq(timer.period, 20)
+/// program.advance(55)
+/// assert_eq(program.model.count, 1) // missed ticks coalesce
+/// assert_eq(program.timers[0].due, 60) // phase is unchanged
+/// program.advance(5)
+/// assert_eq(program.model.count, 2)
+/// assert(program.cancel(token))
+/// program.advance(100)
+/// assert_eq(program.model.count, 2)
+/// ```
 struct Timer<M> {
     id: usize,
     key: Option<String>,
@@ -135,7 +159,44 @@ interface Source<M> {
     fn poll(&mut self): Poll<M>
 }
 
-/// State of a subscribed task or stream.
+/// One live nonblocking source owned by a program. `once` is true for
+/// requests that retire after the first result and false for streams.
+/// A key replaces earlier work in the same scope; a token identifies a
+/// specific live subscription. Do not poll a queued source yourself.
+///
+/// ```
+/// use radish.{App, Effect, Element, Poll, Program, Source, Subscription, text}
+/// struct ResultModel { value: i32 }
+/// ResultModel : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Preview: {self.value}") }
+///     fn update(&mut self, value: i32) { self.value = value }
+/// }
+/// struct Preview { pending: bool, value: i32 }
+/// Preview : Source<i32> {
+///     fn poll(&mut self): Poll<i32> {
+///         if self.pending {
+///             self.pending = false
+///             return Poll.Pending
+///         }
+///         Poll.Ready(self.value)
+///     }
+/// }
+/// let mut program = Program<ResultModel, i32>.new(ResultModel { value: 0 }, 120.0, 60.0)
+/// let old: any Source<i32> = Preview { pending: true, value: 4 }
+/// program.submit(Effect<i32>.request("preview", old))
+/// let original = program.subscriptions[0].id
+/// program.poll_sources(1)
+/// assert_eq(program.model.value, 0)
+///
+/// let latest: any Source<i32> = Preview { pending: false, value: 9 }
+/// program.submit(Effect<i32>.request("preview", latest))
+/// let request: &Subscription<i32> = &program.subscriptions[0]
+/// assert(request.once && request.id != original)
+/// assert(!program.cancel(original))
+/// program.poll_sources(1)
+/// assert_eq(program.model.value, 9)
+/// assert(program.subscriptions.is_empty())
+/// ```
 struct Subscription<M> {
     id: usize,
     key: Option<String>,

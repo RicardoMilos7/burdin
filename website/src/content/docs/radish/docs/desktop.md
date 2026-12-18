@@ -1534,6 +1534,17 @@ When testing, click **Increment**, then focus it with Tab and activate it with
 the keyboard. Resize and close the window. Repeat the check with `gpu` and use
 a real supported adapter before reporting hardware GPU presentation.
 
+### Route a drained window event batch
+
+If you own the native event pump, keep one `WindowInputRoutes` per loop.
+Register each live window with its scale. Before translating a drained batch,
+call `retire_destroyed(batch)` and tear down the returned windows' app resources
+once. Earlier redraw or resize events in the same batch no longer target a live
+handle; a normal close request still goes through your close policy.
+Use the returned window ID to route each remaining action, not the focused
+window or a shared pointer position. The `WindowInputRoutes` example in the
+[API reference](/api/) covers this with synthetic events and no desktop.
+
 ### Map native controller input to app messages
 
 Call `runner.on_gamepad(mapper)` to opt in. A mapper receives one
@@ -1618,6 +1629,9 @@ carrot run packages/radish/examples/multi_file_picker.ct -- wayland
 ```
 
 Use `x11`, `win32`, or `cocoa` instead for the corresponding desktop.
+The `FileSelectionResult` example in the [API reference](/api/) tests
+request matching, ordered selection, and cancellation without a chooser
+or any file access.
 
 ### Observe terminal run errors
 

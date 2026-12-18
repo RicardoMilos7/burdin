@@ -10,7 +10,8 @@ carrot doc packages/radish --out radish-api
 ```
 
 The check protects descriptions and example blocks on the core application,
-effect, driver, input, calendar, close guard and notice pages. It does not
-measure completeness of every public item. Compile and run the examples with
-`carrot test packages/radish --doc`, or add a filter such as `app.Source`
-to run an individual API example.
+effect, driver, input, calendar, close guard, notice and desktop routing
+pages. It does not measure completeness of every public item. Compile and run
+the examples with `carrot test packages/radish --doc`, or add an item filter
+such as `app.Timer`, `app.Subscription`, `platform_events.WindowInputRoutes`
+or `platform_events.FileSelectionResult` for one headless example.

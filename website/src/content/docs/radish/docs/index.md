@@ -204,6 +204,12 @@ query. Clearing the field cancels both the timer and the reply.
 > independent. Cancelling a task doesn't roll back its side effects or
 > forcibly stop a worker already running.
 
+For headless scheduling tests, advance a `Program` by a logical time delta
+instead of sleeping. A periodic `Timer` coalesces missed ticks while preserving
+its phase. A `Subscription` belongs to the program and is polled without waiting;
+use a keyed request to replace an older one-shot reply. The
+[API reference](/api/) has runnable examples under `Timer` and `Subscription`.
+
 ### Give each child its own work
 
 Map a child's initial and update effects with a stable instance name and a
