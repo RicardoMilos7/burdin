@@ -177,9 +177,6 @@ impl Sema<'_> {
                 })
                 .collect();
             check_unique_fields(entry.decl.fields.iter().map(|f| &f.name), diags);
-            let clean = diags.len() == diags_before
-                && self.globals.requests.borrow().len() == reqs_before
-                && fields.iter().all(|f| !ty_has_error(&f.ty));
             if entry.decl.is_union {
                 for field in &fields {
                     if field.ty != Ty::Error && !self.globals.is_copy(&field.ty) {
@@ -189,6 +186,9 @@ impl Sema<'_> {
                     }
                 }
             }
+            let clean = diags.len() == diags_before
+                && self.globals.requests.borrow().len() == reqs_before
+                && fields.iter().all(|f| !ty_has_error(&f.ty));
             let mut derives = parse_derives(&entry.decl.derives);
             if entry.decl.is_union && fields.iter().all(|f| self.globals.is_copy(&f.ty)) {
                 derives.copy = true;
