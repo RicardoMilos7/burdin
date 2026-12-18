@@ -712,8 +712,8 @@ name or its version is inherited or pre-release. `title` becomes display
 metadata, and optional `icon` names a destination in `[tool.radish.assets]`.
 The icon file is staged as a resource, not embedded into the executable
 or converted to a platform icon. Use a new output directory; the tool
-won't replace an existing bundle. Signing, notarization, installers,
-store submission, and updates are not part of this workflow.
+won't replace an existing bundle. Staging does not install, sign, notarize,
+submit, or update the app. Package the verified stage separately below.
 
 ## Stage an app with its assets
 
@@ -776,7 +776,7 @@ a rewritten manifest can agree. Verify before signing, not after.
 | --- | --- |
 | **Other targets** | Choose `linux`, `windows` or `macos` followed by `-x86_64` or `-aarch64`. Supply matching native files. Use `run.cmd` on Windows or `Greeting.app/Contents/MacOS/run` on macOS. This tool stages thin binaries, not universal macOS builds. |
 | **Extra runtimes** | Add `wgpu` (version `29.0.1.1`) or `accesskit` (version `0.24.0`) under `providers`, each with its own `file`, `version` and `license`. For other shared dependencies use a top-level `libraries` object keyed by loader filename with the same three fields. Omitted providers may still be available through system lookup. |
-| **Before shipping** | Inspect `bundle.json` for files, SHA-256 digests and declared versions. Include any extra licenses through `notices`, a destination-to-source map like `assets`. Test each target with a clean environment. Staging checks binary headers, not provider authenticity, ABI compatibility or transitive dependencies. The result is unsigned; installers, signing and store submission are separate steps. |
+| **Before shipping** | Inspect `bundle.json` for files, SHA-256 digests and declared versions. Include any extra licenses through `notices`, a destination-to-source map like `assets`. Test each target with a clean environment. Staging checks binary headers, not provider authenticity, ABI compatibility or transitive dependencies. The result is unsigned. [Package it for Debian](#prepare-a-debian-package) or use a portable archive; signing and store submission are separate steps. |
 
 ## Package a portable archive
 
@@ -816,6 +816,55 @@ window and bundled providers work on that machine. Archives are **not**
 installers: they don't register apps, sign code or notarize macOS
 downloads. Unsigned downloads may be blocked by the target's normal
 security policy.
+
+## Prepare a Debian package
+
+Package a verified Linux stage offline with Python 3.9 or later. Set a
+stable lowercase reverse-DNS ID, such as `org.example.field-notes`, in
+your app manifest first. The identifier, not your app's display name,
+becomes the Debian package name. Set a maintainer contact for the package.
+
+```shell
+python3 packages/radish/tools/stage.py --deb dist/field_notes dist \
+  --maintainer 'Field Notes Team <packaging@example.org>'
+```
+
+The target chooses `amd64` or `arm64`, and the filename is
+`IDENTIFIER_VERSION_ARCH.deb`. The package would install the verified stage
+at `/opt/IDENTIFIER`, including bundled runtimes, assets and licenses. The
+entry in `/usr/share/applications/IDENTIFIER.desktop` launches the existing
+Radish launcher. If you declare an icon, use a static, noninterlaced 8-bit
+RGB or RGBA PNG (at most 512×512 and 2 MiB), or remove the icon declaration
+before staging. In particular, replace the starter's SVG icon with a PNG
+for this workflow. The menu icon is repacked without ancillary metadata;
+the original asset remains in `/opt/IDENTIFIER`.
+
+Use `--depends` once per audited system dependency if needed, for instance
+`--depends libc6`. The tool does not determine required library versions
+or fetch them. Packaging runs no app, installer, package manager or
+maintainer script. It refuses an existing output name and prints both
+SHA-256 digests; `--sha256` can pin a separately saved `bundle.json` digest.
+The artifact is unsigned. There is no signing, rollback, or automatic update
+support, and this does not produce Windows or macOS installers.
+
+To inspect trusted output without installing it, use `dpkg-deb` if available.
+The example below assumes ID `org.example.field-notes`, version `0.1.0`, and
+Linux x86_64. Compare the printed SHA-256 with the saved artifact digest.
+
+```shell
+package=dist/org.example.field-notes_0.1.0_amd64.deb
+sha256sum "$package"
+dpkg-deb --info "$package"
+dpkg-deb --contents "$package"
+inspect=$(mktemp -d)
+dpkg-deb --extract "$package" "$inspect"
+python3 packages/radish/tools/stage.py --verify "$inspect/opt/org.example.field-notes"
+```
+
+Confirm the expected architecture, desktop entry, notices and libraries.
+Passing this check does not prove the application will run against a clean
+distribution's installed libraries. Verify your real desktop and intended
+Linux distribution separately before shipping.
 
 ## Keep unsaved work on close
 

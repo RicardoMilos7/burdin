@@ -516,3 +516,18 @@ With a compatible controller, run from a Windows desktop:
 The fake watchdog/provider tests do not use Windows or controller hardware.
 Rumble on other native backends, SDL/Radish integration, and touch gestures
 are outside this checkpoint.
+
+## #1742: verify a Linux installer on a clean test desktop
+
+Follow [Prepare a Debian package](../website/src/content/docs/radish/docs/desktop.md#prepare-a-debian-package)
+to produce and inspect the unsigned artifact without installing it first.
+The package should contain `/opt/IDENTIFIER` and an application-menu entry,
+not maintainer scripts. Repeat the check for each architecture you ship.
+
+On a clean test system that matches the target, install only an artifact
+you trust. Confirm the application-menu entry starts the app, its icon and
+bundled providers work, and the system package manager removes the files
+it installed. Record missing system dependencies instead of assuming
+portable success. The cloud tests covered archive structure, hashes and
+read-only inspection on fixtures, not a Linux desktop install or launch.
+Windows and macOS have portable archives, not installers, in this checkpoint.

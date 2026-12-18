@@ -61,6 +61,7 @@ as production-ready.
 | Large lists and tables | The [data guide](../data/) covers virtual rows, selection and keyboard reorder. | Measure sustained scroll performance and memory on your real data and the slowest target you support. |
 | App and backend | [Harvest Sync](../full-stack/) uses a typed Radish effect, a real HTTP request and SQLite. Its local check verifies persistence across a restart. | Deploy and test your own authentication, access controls and service configuration. The example is local-only. |
 | Portable distribution | [Package a verified stage as a ZIP or tar archive](../desktop/#package-a-portable-archive). | Extract and launch on each clean target. The archive is unsigned and does not install or set up automatic updates. |
+| Debian distribution | [Prepare a Debian package](../desktop/#prepare-a-debian-package) from a verified Linux stage. Fixture checks inspect format, checksums, metadata, permissions and notices without installing. | Inspect on your distribution and test actual dependencies and desktop launches before shipping. Packages are unsigned, with no maintainer scripts or rollback support. |
 
 ## If you try Radish
 

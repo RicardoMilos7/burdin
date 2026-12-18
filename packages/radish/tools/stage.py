@@ -6,6 +6,7 @@ Usage: python packages/radish/tools/stage.py app.json NEW_DIRECTORY
        python packages/radish/tools/stage.py carrot.toml NEW_DIRECTORY --target TARGET --executable LOCAL_FILE
        python packages/radish/tools/stage.py --verify DIRECTORY [--sha256 DIGEST]
        python packages/radish/tools/stage.py --archive DIRECTORY OUTPUT_DIRECTORY [--sha256 DIGEST]
+       python packages/radish/tools/stage.py --deb DIRECTORY OUTPUT_DIRECTORY --maintainer 'Name <email>'
 Project TOML mode needs Python 3.11+. Building is explicit, offline, and for trusted projects only.
 See spec/ui-platform.md for the manifest, supported targets and limitations.
 """
@@ -27,6 +28,7 @@ import tarfile
 import tempfile
 import unicodedata
 import zipfile
+import zlib
 
 
 # Names are the lookup contract of carrot_ui.c, carrot_gpu.c and the
@@ -463,11 +465,24 @@ def valid_digest(value, label):
     return value.lower()
 
 
-def _verified_tree(root, expected_sha256=None):
+def _verified_tree(root, expected_sha256=None, *, limits=None):
     """Return the verified manifest snapshot and physical tree for packaging."""
     files, directories = inventory(root)
     require("bundle.json" in files, "missing bundle.json")
-    raw = files.pop("bundle.json").read_bytes()
+    remaining = None
+    if limits is not None:
+        max_entries, remaining, max_manifest = limits
+        require(len(files) + len(directories) <= max_entries, "too many staged entries for the artifact")
+        require(sum(path.stat().st_size for path in files.values()) <= remaining,
+                "staged files exceed the artifact size limit")
+        with open(files.pop("bundle.json"), "rb", opener=_archive_open) as source:
+            info = os.fstat(source.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "bundle.json is not an owned regular file")
+            raw = source.read(max_manifest + 1)
+        require(len(raw) <= max_manifest and len(raw) <= remaining, "bundle.json exceeds the artifact size limit")
+        remaining -= len(raw)
+    else:
+        raw = files.pop("bundle.json").read_bytes()
     if expected_sha256 is not None:
         require(hashlib.sha256(raw).hexdigest() == valid_digest(expected_sha256, "bundle.json"),
                 "bundle.json SHA-256 mismatch")
@@ -506,6 +521,9 @@ def _verified_tree(root, expected_sha256=None):
         digest = hashlib.sha256()
         with path.open("rb") as src:
             for block in iter(lambda: src.read(1024 * 1024), b""):
+                if remaining is not None:
+                    require(len(block) <= remaining, "staged files exceed the artifact size limit")
+                    remaining -= len(block)
                 digest.update(block)
         require(digest.hexdigest() == digests[dest], f"SHA-256 mismatch: {dest}")
         if dest == binary or dest in libraries:
@@ -560,7 +578,7 @@ def _zip_entry(name, mode, directory, size=0):
     return info
 
 
-def _write_archive_entries(writer, is_zip, prefix, files, directories, raw, digests, executables):
+def _write_archive_entries(writer, is_zip, prefix, files, directories, raw, digests, executables, *, limit=None):
     order = ["", *sorted(directories | files.keys() | {"bundle.json"})]
     for relative in order:
         name = f"{prefix}/{relative}" if relative else prefix
@@ -584,6 +602,9 @@ def _write_archive_entries(writer, is_zip, prefix, files, directories, raw, dige
                 info = os.fstat(source.fileno())
                 require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"not an owned file: {relative}")
                 size = info.st_size
+            if limit is not None:
+                require(size <= limit, "staged files exceed the artifact size limit")
+                limit -= size
             checked = _ArchiveReader(source, size)
             if is_zip:
                 info = _zip_entry(name, mode, False, size)
@@ -597,6 +618,39 @@ def _write_archive_entries(writer, is_zip, prefix, files, directories, raw, dige
             checked.verify(digests[relative], relative)
 
 
+def _artifact_path(root, output_directory, filename):
+    output_info = output_directory.lstat()
+    require(stat.S_ISDIR(output_info.st_mode)
+            and not (getattr(output_info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+            "expected an existing archive output directory, not a link")
+    output_directory = output_directory.resolve(strict=True)
+    require(not output_directory.is_relative_to(root.resolve(strict=True)),
+            "archive output directory must be outside the staged bundle")
+    output = output_directory / filename
+    require(not os.path.lexists(output), f"refusing to overwrite {output}")
+    return output
+
+
+def _publish_artifact(temporary, output):
+    digest = hashlib.sha256()
+    with temporary.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    try:
+        if os.name == "nt":
+            # Windows rename fails when the destination already exists.
+            temporary.rename(output)
+        else:
+            # POSIX rename can overwrite an existing destination; a hard
+            # link is atomic and fails even if the name appeared meanwhile.
+            os.link(temporary, output)
+    except FileExistsError as error:
+        raise ValueError(f"refusing to overwrite {output}") from error
+    except OSError as error:
+        raise ValueError(f"cannot publish archive in {output.parent} without overwriting: {error}") from error
+    return digest.hexdigest()
+
+
 def archive(root, output_directory, expected_sha256=None):
     """Revalidate a staged app and publish a new, unsigned portable archive."""
     report, raw, files, directories = _verified_tree(root, expected_sha256)
@@ -607,15 +661,8 @@ def archive(root, output_directory, expected_sha256=None):
     require(len(filename) <= 255, "archive filename is too long; shorten the app version")
     portable(filename)
 
-    output_info = output_directory.lstat()
-    require(stat.S_ISDIR(output_info.st_mode)
-            and not (getattr(output_info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
-            "expected an existing archive output directory, not a link")
-    output_directory = output_directory.resolve(strict=True)
-    require(not output_directory.is_relative_to(root.resolve(strict=True)),
-            "archive output directory must be outside the staged bundle")
-    output = output_directory / filename
-    require(not os.path.lexists(output), f"refusing to overwrite {output}")
+    output = _artifact_path(root, output_directory, filename)
+    output_directory = output.parent
 
     manifest_sha256 = hashlib.sha256(raw).hexdigest()
     digests = {name: digest.lower() for name, digest in report["files"].items()}
@@ -630,23 +677,195 @@ def archive(root, output_directory, expected_sha256=None):
                 with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.PAX_FORMAT) as writer:
                     _write_archive_entries(writer, False, prefix, files, directories, raw, digests, (binary, entry))
 
-        digest = hashlib.sha256()
-        with temporary.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-        try:
-            if os.name == "nt":
-                # Windows rename fails when the destination already exists.
-                temporary.rename(output)
-            else:
-                # POSIX rename can overwrite an existing destination; a hard
-                # link is atomic and fails even if the name appeared meanwhile.
-                os.link(temporary, output)
-        except FileExistsError as error:
-            raise ValueError(f"refusing to overwrite {output}") from error
-        except OSError as error:
-            raise ValueError(f"cannot publish archive in {output_directory} without overwriting: {error}") from error
-    return output, digest.hexdigest(), manifest_sha256
+        digest = _publish_artifact(temporary, output)
+    return output, digest, manifest_sha256
+
+
+# Debian binary package v2 (deb(5)). Bounds apply only to installer artifacts.
+_DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
+_DEB_LIMITS = (32768, 4 * 1024**3, 8 * 1024**2)
+_DEB_ID = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+"
+_DEB_DEPENDENCY = r"[a-z0-9][a-z0-9+.-]+(?: \((?:<<|<=|=|>=|>>) (?:[0-9]+:)?[0-9][A-Za-z0-9.+~-]*\))?"
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_DEB_ICON_LIMIT = 2 * 1024**2
+
+
+def _metadata_line(value, field, max_bytes):
+    value = text(value, field)
+    require(len(value.encode("utf-8")) <= max_bytes
+            and not any(unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} for char in value),
+            f"invalid {field}: expected bounded single-line text without controls")
+    return value.strip()
+
+
+def _debian_control(package, arch, version, title, maintainer, depends):
+    maintainer = _metadata_line(maintainer, "maintainer", 240)
+    require(re.fullmatch(r"[^<>]+ <[A-Za-z0-9][A-Za-z0-9.!_+%-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+>", maintainer),
+            "maintainer must be Name <email>")
+    require(len(depends) <= 64, "too many Debian dependencies")
+    for relation in depends:
+        require(isinstance(relation, str) and len(relation) <= 128 and re.fullmatch(_DEB_DEPENDENCY, relation),
+                "invalid Debian dependency; use a package name or name (relation version)")
+    lines = [f"Package: {package}", f"Version: {version}", f"Architecture: {arch}",
+             f"Maintainer: {maintainer}", "Section: x11", "Priority: optional"]
+    if depends:
+        lines.append("Depends: " + ", ".join(sorted(set(depends))))
+    lines.extend((f"Description: {title}", " Desktop application packaged from a Radish stage."))
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _png_chunk(kind, payload):
+    body = kind + payload
+    return len(payload).to_bytes(4, "big") + body + zlib.crc32(body).to_bytes(4, "big")
+
+
+def _static_icon_png(data):
+    """Validate and repack a small static truecolor PNG, discarding ancillary metadata."""
+    require(len(data) <= _DEB_ICON_LIMIT and data.startswith(_PNG_MAGIC),
+            "Debian icon must be a PNG no larger than 2 MiB")
+    cursor = len(_PNG_MAGIC)
+    header = None
+    compressed = bytearray()
+    seen_idat = False
+    after_idat = False
+    for _ in range(1024):
+        require(cursor + 12 <= len(data), "truncated Debian icon PNG")
+        length = int.from_bytes(data[cursor:cursor + 4], "big")
+        stop = cursor + 8 + length
+        require(stop + 4 <= len(data), "truncated Debian icon PNG chunk")
+        kind = data[cursor + 4:cursor + 8]
+        chunk = data[cursor + 8:stop]
+        require(re.fullmatch(rb"[A-Za-z]{4}", kind) and not (kind[2] & 32)
+                and zlib.crc32(kind + chunk) == int.from_bytes(data[stop:stop + 4], "big"),
+                "invalid Debian icon PNG chunk or checksum")
+        if header is None:
+            require(kind == b"IHDR" and length == 13, "Debian icon PNG requires an IHDR header")
+            width = int.from_bytes(chunk[:4], "big")
+            height = int.from_bytes(chunk[4:8], "big")
+            depth, color, compression, filtering, interlace = chunk[8:]
+            require(1 <= width <= 512 and 1 <= height <= 512 and depth == 8 and color in (2, 6)
+                    and compression == filtering == interlace == 0,
+                    "Debian icon must be non-interlaced 8-bit RGB or RGBA PNG, at most 512x512")
+            row_bytes = 1 + width * (3 if color == 2 else 4)
+            header = chunk
+        elif kind == b"IDAT":
+            require(not after_idat, "nonconsecutive Debian icon PNG data chunks")
+            seen_idat = True
+            compressed.extend(chunk)
+        elif kind == b"IEND":
+            require(length == 0 and stop + 4 == len(data) and compressed, "invalid Debian icon PNG ending")
+            break
+        else:
+            # Omit metadata, but don't silently change animation or transparency.
+            require(kind[0] & 32 and kind not in {b"acTL", b"fcTL", b"fdAT", b"tRNS"},
+                    "Debian icon PNG needs static truecolor pixels with any alpha stored in RGBA")
+            if seen_idat:
+                after_idat = True
+        cursor = stop + 4
+    else:
+        raise ValueError("too many Debian icon PNG chunks")
+    expected = row_bytes * height
+    inflater = zlib.decompressobj()
+    try:
+        scanlines = inflater.decompress(compressed, expected + 1)
+    except zlib.error as error:
+        raise ValueError("invalid compressed Debian icon PNG") from error
+    require(len(scanlines) == expected and inflater.eof and not inflater.unused_data and not inflater.unconsumed_tail
+            and all(value <= 4 for value in scanlines[::row_bytes]), "invalid Debian icon PNG scanlines")
+    return (_PNG_MAGIC + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", zlib.compress(scanlines, 9))
+            + _png_chunk(b"IEND", b""))
+
+
+def _debian_icon(files, report):
+    relative = report["icon"]
+    require(Path(relative).suffix.lower() == ".png", "use a staged .png asset for a Debian icon")
+    with open(files[relative], "rb", opener=_archive_open) as source:
+        info = os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Debian icon is not an owned regular file")
+        data = source.read(_DEB_ICON_LIMIT + 1)
+    require(len(data) <= _DEB_ICON_LIMIT, "Debian icon PNG exceeds 2 MiB")
+    require(hashlib.sha256(data).hexdigest() == report["files"][relative].lower(), "staged icon changed while packaging")
+    return _static_icon_png(data)
+
+
+def _deb_tar_entry(writer, name, payload=None):
+    entry = tarfile.TarInfo(name)
+    if payload is None:
+        entry.type = tarfile.DIRTYPE
+        entry.mode = 0o755
+        writer.addfile(entry)
+    else:
+        entry.mode = 0o644
+        entry.size = len(payload)
+        writer.addfile(entry, io.BytesIO(payload))
+
+
+def _deb_ar_member(stream, name, source, size):
+    require(len(name) <= 15 and 0 <= size <= 9999999999, "Debian ar member is too large")
+    stream.write(f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{size:<10}`\n".encode("ascii"))
+    shutil.copyfileobj(source, stream, length=1024 * 1024)
+    if size % 2:
+        stream.write(b"\n")
+
+
+def deb(root, output_directory, expected_sha256=None, *, maintainer, depends=()):
+    """Package a trusted immutable Linux stage. No installs, hooks or executables are run."""
+    report, raw, files, directories = _verified_tree(root, expected_sha256, limits=_DEB_LIMITS)
+    system, arch, binary, _, _, entry = layout(report)
+    require(system == "linux", "Debian packages require a Linux stage")
+    arch = _DEB_ARCH[arch]
+    package = report["identifier"]
+    require(len(package) <= 128 and re.fullmatch(_DEB_ID, package),
+            "Debian packages need a lowercase reverse-DNS bundle identifier")
+    version = report["version"]
+    require(len(version) <= 64, "Debian package version is too long")
+    title = _metadata_line(report.get("title", report["name"]), "desktop title", 512)
+    control = _debian_control(package, arch, version, title, maintainer, depends)
+    prefix = f"opt/{package}"
+    filename = f"{package}_{version}_{arch}.deb"
+    portable(filename)
+    output = _artifact_path(root, output_directory, filename)
+    # Desktop execution can only target the existing, exactly generated launcher.
+    # None of the display title, icon path, dependency values or input paths enter Exec.
+    expected_launcher = hashlib.sha256(launcher(system, report["name"], report["providers"])).hexdigest()
+    manifest_sha256 = hashlib.sha256(raw).hexdigest()
+    digests = {name: digest.lower() for name, digest in report["files"].items()}
+    digests["bundle.json"] = manifest_sha256
+    require(digests[entry] == expected_launcher, "Debian packaging requires Radish's generated launcher; stage the app again")
+    escaped_title = title.replace("\\", "\\\\")
+    desktop = ["[Desktop Entry]", "Type=Application", f"Name={escaped_title}", f"Exec=/{prefix}/{entry}", "Terminal=false"]
+    icon = _debian_icon(files, report) if "icon" in report else None
+    icon_path = f"usr/share/pixmaps/{package}.png"
+    if icon is not None:
+        desktop.append(f"Icon=/{icon_path}")
+    with tempfile.TemporaryDirectory(prefix=".radish-deb-", dir=output.parent) as work:
+        control_gz = io.BytesIO()
+        with gzip.GzipFile(filename="", mode="wb", fileobj=control_gz, mtime=0) as zipped:
+            with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.GNU_FORMAT, encoding="utf-8") as writer:
+                _deb_tar_entry(writer, "./control", control)
+        data_gz = Path(work) / "data.tar.gz"
+        with data_gz.open("xb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as zipped:
+            with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.GNU_FORMAT, encoding="utf-8") as writer:
+                _deb_tar_entry(writer, "opt")
+                _write_archive_entries(writer, False, prefix, files, directories, raw, digests, (binary, entry),
+                                       limit=_DEB_LIMITS[1])
+                for folder in ("usr", "usr/share", "usr/share/applications"):
+                    _deb_tar_entry(writer, folder)
+                _deb_tar_entry(writer, f"usr/share/applications/{package}.desktop",
+                               ("\n".join(desktop) + "\n").encode("utf-8"))
+                if icon is not None:
+                    _deb_tar_entry(writer, "usr/share/pixmaps")
+                    _deb_tar_entry(writer, icon_path, icon)
+        temporary = Path(work) / filename
+        with temporary.open("xb") as stream, data_gz.open("rb") as data:
+            stream.write(b"!<arch>\n")
+            _deb_ar_member(stream, "debian-binary", io.BytesIO(b"2.0\n"), 4)
+            control_size = control_gz.tell()
+            control_gz.seek(0)
+            _deb_ar_member(stream, "control.tar.gz", control_gz, control_size)
+            _deb_ar_member(stream, "data.tar.gz", data, os.fstat(data.fileno()).st_size)
+        digest = _publish_artifact(temporary, output)
+    return output, digest, manifest_sha256
 
 
 if __name__ == "__main__":
@@ -654,7 +873,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--verify", action="store_true", help="check a staged directory without running it")
     mode.add_argument("--archive", action="store_true", help="package a verified stage into a new portable archive")
-    parser.add_argument("--sha256", help="trusted digest of bundle.json for --verify or --archive")
+    mode.add_argument("--deb", action="store_true", help="package a verified Linux stage into an unsigned .deb")
+    parser.add_argument("--sha256", help="trusted digest of bundle.json for verification or packaging")
+    parser.add_argument("--maintainer", help="Debian control contact, Name <email> (required for --deb)")
+    parser.add_argument("--depends", action="append", default=[], help="a literal Debian dependency for --deb (repeatable)")
     parser.add_argument("--target", choices=TARGET_TRIPLES, help="target used for carrot.toml staging")
     parser.add_argument("--build", action="store_true", help="build a trusted carrot.toml project offline in release mode")
     parser.add_argument("--executable", type=Path, help="prebuilt target executable for carrot.toml staging")
@@ -665,9 +887,21 @@ if __name__ == "__main__":
     if unknown:
         parser.error("--verify takes one directory" if args.verify else
                      "--archive expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.archive else
+                     "--deb expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.deb else
                      "expected MANIFEST NEW_DIRECTORY")
     try:
-        if args.archive:
+        require(args.deb or (args.maintainer is None and not args.depends), "--maintainer and --depends are for --deb")
+        if args.deb:
+            require(args.output is not None, "--deb expects STAGED_DIRECTORY OUTPUT_DIRECTORY")
+            require(not (args.target or args.build or args.executable or args.carrot), "--deb does not take build options")
+            require(args.maintainer is not None, "--deb requires --maintainer 'Name <email>'")
+            artifact, checksum, manifest_checksum = deb(args.source, args.output, args.sha256,
+                                                      maintainer=args.maintainer, depends=args.depends)
+            print(f"Packaged: {artifact}")
+            print(f"Debian package SHA-256: {checksum}")
+            print(f"bundle.json SHA-256: {manifest_checksum}")
+            sys.exit(0)
+        elif args.archive:
             require(args.output is not None, "--archive expects STAGED_DIRECTORY OUTPUT_DIRECTORY")
             require(not (args.target or args.build or args.executable or args.carrot), "--archive does not take build options")
             artifact, checksum, manifest_checksum = archive(args.source, args.output, args.sha256)

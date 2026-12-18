@@ -439,11 +439,44 @@ is published. No new file is added to the stage. The destination must be
 outside the stage and must not contain an archive of the same name.
 The printed archive SHA-256 checks the transport artifact; the optional
 independent manifest digest checks that the inputs are the intended stage.
-Neither is a signature. Archives are not installers or notarized artifacts.
+Neither is a signature. Portable archives are not installers or notarized artifacts.
+
+### Offline Debian artifact (#1742)
+
+`python packages/radish/tools/stage.py --deb DIRECTORY OUTPUT_DIRECTORY
+--maintainer 'Name <email>' [--sha256 DIGEST] [--depends RELATION]` wraps the
+trusted Linux stage in an unsigned `.deb`. x86_64 maps to Debian `amd64`
+and aarch64 to `arm64`. The lowercase reverse-DNS identifier is the package
+name, independent of display title, and the output is
+`IDENTIFIER_VERSION_ARCH.deb`. Reject ambiguous identifiers instead of
+rewriting them. Repeat `--depends` for each explicit package relation; this
+is metadata only, not dependency discovery or resolution.
+
+The data member preserves the verified stage in `/opt/IDENTIFIER`, with
+runtime files and notices in their original relative locations. The desktop
+entry is `/usr/share/applications/IDENTIFIER.desktop`; it passes no metadata
+or arguments to a shell, and points at the exact, checked Radish launcher.
+There are no package maintainer scripts, triggers, or auto-start entries.
+If a staged icon is declared, require a static noninterlaced 8-bit RGB/RGBA
+PNG of at most 512×512 and 2 MiB; revalidate and repack its pixels without
+ancillary metadata at `/usr/share/pixmaps/IDENTIFIER.png`. Bundled notices and
+the original icon remain untouched in the verified tree.
+
+Packaging uses deterministic ar members `debian-binary`, `control.tar.gz`
+and `data.tar.gz`, normalized root ownership, times and modes, and bounded
+streaming input (32,768 staged entries, 4 GiB of files, 8 MiB `bundle.json`).
+It rehashes copied bytes, publishes atomically without overwriting outside
+the stage, and reports artifact and manifest SHA-256. There is no compiler,
+package manager, native app or provider execution, install, network,
+signing, rollback mechanism or ABI verification. Inspect or extract the
+artifact to a new disposable directory before testing on a clean target.
+Windows and macOS installers are separate from this Linux slice.
 
 `python packages/radish/tools/test_stage.py` exercises the six target
 layouts with fake headers and checks rejected inputs, deterministic
-output, portable archive members and verification of damaged or altered bundles.
+output, archive/installer members and verification of damaged or altered
+bundles. The optional `dpkg-deb` fixture only reads installer metadata and
+contents; it does not install or run the fixture.
 `tests/check_radish_native.sh` additionally launches a real staged
 Linux app with SDL's dummy driver. These do not certify a native window,
 physical GPU or screen-reader session on any desktop.

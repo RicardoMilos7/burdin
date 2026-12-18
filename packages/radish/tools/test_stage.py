@@ -1,10 +1,12 @@
 """Offline cross-target fixture checks. No target code, compiler or providers required."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import stat
 import struct
 import subprocess
@@ -14,6 +16,7 @@ import tempfile
 import unittest
 from unittest import mock
 import zipfile
+import zlib
 
 import stage
 
@@ -33,6 +36,19 @@ def header(system, arm=False, library=False):
         struct.pack_into("<I4sH", data, 60, 64, b"PE\0\0", 0xAA64 if arm else 0x8664)
         struct.pack_into("<HH", data, 86, 0x2002 if library else 2, 0x020B)
     return data
+
+
+_DEB_CONTACT = "Example Packaging <packager@example.invalid>"
+
+
+def fixture_png(metadata=True):
+    def chunk(kind, payload):
+        return (struct.pack(">I", len(payload)) + kind + payload
+                + struct.pack(">I", zlib.crc32(kind + payload)))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            + (chunk(b"tEXt", b"Title\0Fixture") if metadata else b"")
+            + chunk(b"IDAT", zlib.compress(b"\x00\x33\x44\xff\xff")) + chunk(b"IEND", b""))
 
 
 class Staging(unittest.TestCase):
@@ -229,6 +245,163 @@ class Staging(unittest.TestCase):
         manifest_sha256 = hashlib.sha256((self.out / "bundle.json").read_bytes()).hexdigest()
         self.assertIn(f"Archive SHA-256: {archive_sha256}", valid.stdout)
         self.assertIn(f"bundle.json SHA-256: {manifest_sha256}", valid.stdout)
+
+    def deb_members(self, artifact):
+        members = {}
+        with artifact.open("rb") as source:
+            self.assertEqual(source.read(8), b"!<arch>\n")
+            while header := source.read(60):
+                self.assertEqual(len(header), 60)
+                self.assertEqual(header[-2:], b"`\n")
+                name = header[:16].decode("ascii").rstrip().removesuffix("/")
+                self.assertNotIn(name, members)
+                self.assertEqual(tuple(int(header[a:b]) for a, b in ((16, 28), (28, 34), (34, 40))), (0, 0, 0))
+                self.assertEqual(int(header[40:48], 8), 0o100644)
+                size = int(header[48:58])
+                data = source.read(size)
+                self.assertEqual(len(data), size)
+                if size % 2:
+                    self.assertEqual(source.read(1), b"\n")
+                members[name] = data
+        self.assertEqual(list(members), ["debian-binary", "control.tar.gz", "data.tar.gz"])
+        self.assertEqual(members["debian-binary"], b"2.0\n")
+        return members
+
+    def test_debian_offline_layout_and_reproducibility(self):
+        releases, again = self.root / "release one", self.root / "release two"
+        releases.mkdir()
+        again.mkdir()
+        for arm, arch in ((False, "amd64"), (True, "arm64")):
+            with self.subTest(arch=arch):
+                self.fixture("linux", arm)
+                self.data["title"] = "Field \\ Notes Æ"
+                self.data["icon"] = "icons/large icon.png"
+                self.data["assets"][self.data["icon"]] = "icon.png"
+                self.data["assets"][f"notes/{'a' * 96}/雪.txt"] = "greeting"
+                (self.app / "icon.png").write_bytes(fixture_png())
+                staged = self.root / f"stage-{arch}"
+                report = self.build(staged)
+                raw_manifest = (staged / "bundle.json").read_bytes()
+                sha256 = hashlib.sha256(raw_manifest).hexdigest()
+                dependencies = ("libc6", "libstdc++6 (>= 13)")
+                bundle, digest, manifest = stage.deb(staged, releases, sha256.upper(), maintainer=_DEB_CONTACT,
+                                                    depends=dependencies)
+                for path in staged.rglob("*"):
+                    os.utime(path, (1400000000, 1400000000))
+                second, second_digest, second_manifest = stage.deb(staged, again, maintainer=_DEB_CONTACT,
+                                                                   depends=tuple(reversed(dependencies)))
+                self.assertEqual(bundle.name, f"org.example.field_1.2.3_{arch}.deb")
+                self.assertEqual((digest, manifest), (second_digest, second_manifest))
+                self.assertEqual(manifest, sha256)
+                self.assertEqual(bundle.read_bytes(), second.read_bytes())
+                self.assertEqual(digest, hashlib.sha256(bundle.read_bytes()).hexdigest())
+                members = self.deb_members(bundle)
+                with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"]), mode="r:gz") as control:
+                    self.assertEqual(control.getnames(), ["./control"])
+                    metadata = control.extractfile("./control").read().decode()
+                    self.assertIn("Package: org.example.field\n", metadata)
+                    self.assertIn(f"Architecture: {arch}\n", metadata)
+                    self.assertIn(f"Maintainer: {_DEB_CONTACT}\n", metadata)
+                    self.assertIn("Depends: libc6, libstdc++6 (>= 13)\n", metadata)
+                with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"]), mode="r:gz") as data:
+                    contents = {}
+                    for member in data.getmembers():
+                        self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
+                        self.assertFalse(member.name.startswith("/"))
+                        self.assertNotIn("..", member.name.split("/"))
+                        if member.isdir():
+                            self.assertEqual(member.mode, 0o755)
+                        else:
+                            self.assertTrue(member.isfile())
+                            self.assertEqual(member.mode, 0o755 if member.name in {
+                                "opt/org.example.field/run", "opt/org.example.field/bin/Field",
+                            } else 0o644)
+                            contents[member.name] = data.extractfile(member).read()
+                prefix = "opt/org.example.field/"
+                self.assertEqual(contents.pop(prefix + "bundle.json"), raw_manifest)
+                for relative, expected in report["files"].items():
+                    payload = contents.pop(prefix + relative)
+                    self.assertEqual(payload, (staged / relative).read_bytes())
+                    self.assertEqual(hashlib.sha256(payload).hexdigest(), expected)
+                desktop = contents.pop("usr/share/applications/org.example.field.desktop").decode()
+                self.assertEqual(desktop.splitlines(), ["[Desktop Entry]", "Type=Application",
+                    "Name=Field \\\\ Notes Æ", "Exec=/opt/org.example.field/run", "Terminal=false",
+                    "Icon=/usr/share/pixmaps/org.example.field.png"])
+                icon = contents.pop("usr/share/pixmaps/org.example.field.png")
+                self.assertEqual(stage._static_icon_png(icon), icon)
+                self.assertNotIn(b"tEXt", icon)
+                self.assertEqual(contents, {})
+                with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+                    stage.deb(staged, releases, maintainer=_DEB_CONTACT)
+                self.assertEqual(digest, hashlib.sha256(bundle.read_bytes()).hexdigest())
+
+    def test_debian_rejects_ambiguous_metadata_modified_launcher_and_icon(self):
+        releases = self.root / "releases"
+        releases.mkdir()
+        report = self.build()
+
+        def reject(pattern, *, source=self.out, digest=None, **options):
+            options.setdefault("maintainer", _DEB_CONTACT)
+            with self.assertRaisesRegex(ValueError, pattern):
+                stage.deb(source, releases, digest, **options)
+            self.assertEqual(list(releases.iterdir()), [])
+
+        reject("maintainer", maintainer="Example Team\nRelease <packager@example.invalid>")
+        reject("Debian dependency", depends=("missing relation",))
+        reject("bundle.json SHA-256 mismatch", digest="0" * 64)
+        with mock.patch.object(stage, "_DEB_LIMITS", (32768, 16, 8)):
+            reject("artifact size limit")
+        launcher = self.out / report["entrypoint"]
+        changed = launcher.read_bytes() + b"# locally edited\n"
+        launcher.write_bytes(changed)
+        report["files"][report["entrypoint"]] = hashlib.sha256(changed).hexdigest()
+        (self.out / "bundle.json").write_text(json.dumps(report), encoding="utf-8")
+        stage.verify(self.out)
+        reject("generated launcher")
+
+        self.data["identifier"] = "Org.Example.Field"
+        reject("lowercase reverse-DNS", source=self.build_then_path("bad-id"))
+        self.fixture("windows")
+        reject("Linux stage", source=self.build_then_path("windows"))
+        self.fixture("linux")
+        self.data["icon"] = "icons/bad.png"
+        self.data["assets"][self.data["icon"]] = "bad.png"
+        (self.app / "bad.png").write_bytes(fixture_png()[:-4])
+        reject("icon PNG", source=self.build_then_path("bad-icon"))
+
+    def build_then_path(self, name):
+        path = self.root / name
+        self.build(path)
+        return path
+
+    def test_debian_cli_reports_hashes_and_rejects_build_options(self):
+        self.build()
+        releases = self.root / "Debian releases"
+        releases.mkdir()
+        args = [sys.executable, stage.__file__, "--deb", self.out, releases]
+        for flags, message in (([], "requires --maintainer"),
+                               (["--maintainer", _DEB_CONTACT, "--build"], "does not take build options")):
+            result = subprocess.run([*args, *flags], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+            self.assertEqual(list(releases.iterdir()), [])
+        result = subprocess.run([*args, "--maintainer", _DEB_CONTACT, "--depends", "libc6"],
+                                check=True, capture_output=True, text=True)
+        package = releases / "org.example.field_1.2.3_amd64.deb"
+        self.assertIn(hashlib.sha256(package.read_bytes()).hexdigest(), result.stdout)
+        self.assertIn(hashlib.sha256((self.out / "bundle.json").read_bytes()).hexdigest(), result.stdout)
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "optional Debian package reader is not installed")
+    def test_debian_optional_dpkg_inspects_without_installing(self):
+        self.build()
+        package, _, _ = stage.deb(self.out, self.root, maintainer=_DEB_CONTACT)
+        info = subprocess.run(["dpkg-deb", "--info", package], check=True, capture_output=True, text=True, timeout=10)
+        listing = subprocess.run(["dpkg-deb", "--contents", package], check=True, capture_output=True, text=True, timeout=10)
+        self.assertIn("Package: org.example.field", info.stdout)
+        self.assertIn("Architecture: amd64", info.stdout)
+        self.assertIn("opt/org.example.field/resources/licenses/sdl3.txt", listing.stdout)
+        self.assertIn("usr/share/applications/org.example.field.desktop", listing.stdout)
+        self.assertNotIn("usr/share/pixmaps", listing.stdout)
 
     def test_font_providers_in_all_six_layouts_and_launchers(self):
         for system in ("linux", "macos", "windows"):
