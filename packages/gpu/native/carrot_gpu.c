@@ -169,7 +169,7 @@ typedef struct Object {
     Context *ctx;
     struct Object *parent;
     uint64_t size, usage, id;
-    uint32_t width, height, flags;
+    uint32_t width, height, flags, mip_count;
     WGPUTextureFormat format, depth_format;
     VertexInput input;
     uint64_t vertex_bytes;
@@ -753,8 +753,8 @@ static WGPUExtent3D extent(Object *tex) {
     WGPUExtent3D size = { tex->width, tex->height, 1 };
     return size;
 }
-void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t format,
-                         uint32_t usage, uint32_t alpha) {
+static void *texture_levels(void *device, uint32_t width, uint32_t height, uint32_t format,
+                            uint32_t usage, uint32_t alpha, uint32_t levels) {
     Context *ctx = ((Object *)device)->ctx;
     if (!alive(ctx)) return NULL;
     uint32_t max = ctx->limits.maxTextureDimension2D;
@@ -771,24 +771,40 @@ void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t
         if ((usage & ~mask) || alpha != ALPHA_PREMULTIPLIED)
             return fail("unsupported depth texture usage or alpha encoding");
     }
+    uint32_t longest = width > height ? width : height;
+    uint32_t max_levels = 1;
+    while ((longest >>= 1) != 0) ++max_levels;
+    if (!levels || levels > max_levels || (levels > 1 &&
+        (format != 0 || (usage & WGPUTextureUsage_RenderAttachment))))
+        return fail("expected a valid RGBA8 sample mip chain without render attachment usage");
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
     desc.format = formats[format];
     desc.dimension = WGPUTextureDimension_2D;
     desc.size.width = width;
     desc.size.height = height;
     desc.size.depthOrArrayLayers = 1;
+    desc.mipLevelCount = levels;
     desc.usage = usage;
     Object *obj = wrap(ctx, TEXTURE, p.DeviceCreateTexture(ctx->device, &desc));
     if (!obj) return NULL;
     obj->width = width;
     obj->height = height;
     obj->format = desc.format;
+    obj->mip_count = levels;
     obj->flags = alpha;
     obj->usage = desc.usage;
     int needs_view = (usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment)) != 0;
     if (needs_view) obj->view = p.TextureCreateView(obj->raw, NULL);
     if (!healthy(ctx) || (needs_view && !obj->view)) { cgp_release(obj); return NULL; }
     return obj;
+}
+void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t format,
+                         uint32_t usage, uint32_t alpha) {
+    return texture_levels(device, width, height, format, usage, alpha, 1);
+}
+void *cgp_texture_mips(void *device, uint32_t width, uint32_t height, uint32_t levels, uint32_t alpha) {
+    return texture_levels(device, width, height, 0,
+        WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst, alpha, levels);
 }
 void *cgp_view(void *texture) {
     Object *tex = texture;
@@ -842,14 +858,24 @@ void *cgp_sampler_config(void *device, const uint32_t *options, size_t count, fl
     return wrap(ctx, SAMPLER, p.DeviceCreateSampler(ctx->device, &desc));
 }
 
-int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, uint32_t width,
-                          uint32_t height, const uint8_t *bytes, size_t count, uint32_t stride) {
+static uint32_t mip_axis(uint32_t base, uint32_t level) {
+    uint32_t size = base >> level;
+    return size ? size : 1;
+}
+static int32_t upload_level_region(void *device, void *texture, uint32_t level, uint32_t x, uint32_t y,
+                                   uint32_t width, uint32_t height, const uint8_t *bytes,
+                                   size_t count, uint32_t stride) {
     Context *ctx = ((Object *)device)->ctx;
     Object *tex = texture;
     if (!same_device(ctx, tex)) return 0;
+    if (level >= tex->mip_count) {
+        fail("mip level is outside this texture");
+        return 0;
+    }
+    uint32_t level_width = mip_axis(tex->width, level), level_height = mip_axis(tex->height, level);
     if (tex->format != WGPUTextureFormat_RGBA8Unorm || !(tex->usage & WGPUTextureUsage_CopyDst) ||
-        !width || !height || x > tex->width || y > tex->height ||
-        width > tex->width - x || height > tex->height - y || width > UINT32_MAX / 4) {
+        !width || !height || x > level_width || y > level_height ||
+        width > level_width - x || height > level_height - y || width > UINT32_MAX / 4) {
         fail("expected a nonempty region within an RGBA8 copy-destination texture");
         return 0;
     }
@@ -864,6 +890,7 @@ int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, u
     }
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture = tex->raw;
+    dst.mipLevel = level;
     dst.origin.x = x;
     dst.origin.y = y;
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -873,13 +900,25 @@ int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, u
     p.QueueWriteTexture(ctx->queue, &dst, bytes, (size_t)required, &layout, &size);
     return healthy(ctx);
 }
-int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count) {
+int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, uint32_t width,
+                          uint32_t height, const uint8_t *bytes, size_t count, uint32_t stride) {
+    return upload_level_region(device, texture, 0, x, y, width, height, bytes, count, stride);
+}
+int32_t cgp_upload_mip(void *device, void *texture, uint32_t level, const uint8_t *bytes, size_t count) {
     Object *tex = texture;
-    if (count != (size_t)tex->width * tex->height * 4) {
-        fail("upload requires exactly four bytes per pixel");
+    if (level >= tex->mip_count) {
+        fail("mip level is outside this texture");
         return 0;
     }
-    return cgp_upload_region(device, texture, 0, 0, tex->width, tex->height, bytes, count, 0);
+    uint32_t width = mip_axis(tex->width, level), height = mip_axis(tex->height, level);
+    if (count % 4 || (uint64_t)(count / 4) != (uint64_t)width * height) {
+        fail("upload requires exactly four bytes per mip-level pixel");
+        return 0;
+    }
+    return upload_level_region(device, texture, level, 0, 0, width, height, bytes, count, 0);
+}
+int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count) {
+    return cgp_upload_mip(device, texture, 0, bytes, count);
 }
 
 static int finish_submit(Context *ctx, WGPUCommandEncoder encoder) {

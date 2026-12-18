@@ -181,3 +181,72 @@ test "sampler comparison reads a depth attachment with an explicit depth bind la
     assert(filtered.finish().is_err())?
     assert_eq(greater, again)?
 }
+
+priv fn solid_mip(count: usize, color: [u8; 4]): List<u8> {
+    let mut bytes = List<u8>.with_capacity(count * 4)
+    for _i in 0..count {
+        for value in color {
+            bytes.push(value)
+        }
+    }
+    bytes
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "sampler mip interpolation and LOD clamps read public uploaded mip levels" {
+    let device = sampler_device()
+    assert(device.rgba_mip_chain(5, 3, 0).is_err())?
+    assert(device.rgba_mip_chain(5, 3, 4).is_err())?
+    let src = device.rgba_mip_chain(5, 3, 3)?
+    assert_eq(src.mip_count(), 3)?
+    assert_eq(src.mip_extent(0), Option.Some((5 as u32, 3 as u32)))?
+    assert_eq(src.mip_extent(1), Option.Some((2 as u32, 1 as u32)))?
+    assert_eq(src.mip_extent(2), Option.Some((1 as u32, 1 as u32)))?
+    assert_eq(src.mip_extent(3), Option.None)?
+    let red = solid_mip(15, [255, 0, 0, 255])
+    let blue = solid_mip(2, [0, 0, 255, 255])
+    let green = solid_mip(1, [0, 255, 0, 255])
+    assert(device.update_rgba_mip(&src, 3, green.as_slice()).is_err())?
+    assert(device.update_rgba_mip(&src, 1, green.as_slice()).is_err())?
+    device.update_rgba(&src, red.as_slice())?
+    device.update_rgba_mip(&src, 1, blue.as_slice())?
+    device.update_rgba_mip(&src, 2, green.as_slice())?
+    assert_eq(device.read_rgba(&src)?, red)?
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @group(0) @binding(1) var sampling: sampler;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            let lod = array<f32,3>(0.0, 0.25, 2.0);
+            return textureSampleLevel(source, sampling, vec2f(0.5, 0.5), lod[u32(at.x)]);
+        }}",
+    )?
+    let pipeline = device.render_pipeline(&shader, &RenderConfig.new())?
+    let mut config = SamplerConfig.new()
+    let nearest = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert_eq(nearest, List<u8>.from([255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255]))?
+    config.mip_filter = SamplerFilter.Linear
+    let filtered = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert(filtered[4] >= 190 && filtered[4] <= 192 && filtered[6] >= 63 && filtered[6] <= 65)?
+    assert_eq(filtered[0], 255)?
+    assert_eq(filtered[9], 255)?
+    config.lod_min = 1.0
+    config.lod_max = 1.0
+    assert_eq(
+        sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?,
+        List<u8>.from([0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255]),
+    )?
+}

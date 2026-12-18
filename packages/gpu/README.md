@@ -195,3 +195,17 @@ An explicit group layout uses `BindingType.DepthTexture` with
 `BindingType.ComparisonSampler`. Ordinary nearest-only layouts can instead
 use `BindingType.NonFilteringSampler`. Depth24PlusStencil8 sampling, border
 color and LOD bias are not included.
+
+
+### Upload mip chains
+
+Allocate an RGBA8 chain with `device.rgba_mip_chain(width, height, levels)`
+and use `texture.mip_extent(level)` for the expected dimensions. Upload
+each level with `device.update_rgba_mip(&texture, level, bytes)` before
+sampling. Level zero is the full image; later levels halve each axis
+(rounding down, but never below one). Select `SamplerFilter.Linear` for
+`mip_filter` to interpolate between levels.
+
+Mip chains support texture bindings and copies, not rendering into a mip
+level. The ordinary upload, readback, and copy APIs still refer to the
+base image. The library does not generate downsampled pixels for you.

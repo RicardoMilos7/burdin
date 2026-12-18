@@ -82,8 +82,15 @@ Anisotropy is a request from 1 through 16; above 1 requires all filters to be
 linear and may be reduced by the adapter. Set `SamplerConfig.compare` to
 create a comparison sampler. Explicit group layouts distinguish filtering,
 nonfiltering and comparison samplers, and depth textures from color textures.
-LOD bias and border colors are not provided. Single-level textures cannot
-exercise interpolation between mip levels.
+LOD bias and border colors are not provided.
+
+Use `Device.rgba_mip_chain` to allocate a sampleable, copyable RGBA8
+texture with an explicit positive level count, no greater than the full
+chain down to 1x1. Upload each level with `Device.update_rgba_mip`. Each
+axis halves using integer floor, clamped to 1. No automatic mip generation
+or per-level render attachments are provided. Whole-texture sampling
+views cover all levels; existing upload, readback, and encoder copy
+operations still address level zero.
 
 Copies require the respective copy usages and do not change alpha convention.
 Buffer/texture copies use `Texture.row_pitch()` (width × 4 rounded up to 256).

@@ -127,12 +127,13 @@ struct Texture {
     priv handle: Handle,
     priv w: u32,
     priv h: u32,
+    priv levels: u32,
     priv kind: TextureFormat,
     priv usages: TextureUsage,
     priv encoding: TextureAlpha,
 }
 
-/// An independently owned whole-texture view. Sampling requires the
+/// An independently owned whole-texture view spanning all mip levels. Sampling requires the
 /// texture-binding capability on its original texture.
 ///
 /// ```
@@ -287,6 +288,19 @@ Texture {
         self.usages
     }
 
+    /// Number of allocated mip levels, including the original image.
+    fn mip_count(&self): u32 {
+        self.levels
+    }
+
+    /// The width and height at this mip level, or None outside the chain.
+    fn mip_extent(&self, level: u32): Option<(u32, u32)> {
+        if level >= self.levels {
+            return Option.None
+        }
+        Option.Some(((self.w >> level).max(1), (self.h >> level).max(1)))
+    }
+
     /// The declared color encoding. Ignore this for depth attachments.
     ///
     /// ```
@@ -371,6 +385,7 @@ Device {
                 handle: native,
                 w: width,
                 h: height,
+                levels: 1,
                 kind: format,
                 usages: usage,
                 encoding: alpha,
@@ -398,8 +413,8 @@ Device {
     }
 
     /// Create a texture with exactly the supplied usages and color encoding.
-    /// Depth textures support render attachment usage only. Choose Straight
-    /// if uploads and custom passes will store unassociated RGB.
+    /// Choose Straight if uploads and custom passes will store unassociated
+    /// RGB. Depth24Plus can also be sampled; Depth24PlusStencil8 is render-only.
     ///
     /// ```
     /// use gpu.{Device, TextureFormat, TextureUsage}
@@ -418,6 +433,32 @@ Device {
         alpha: TextureAlpha = TextureAlpha.Premultiplied,
     ): Result<Texture, GpuError> {
         self.allocate_texture(width, height, format, usage, alpha, "Device.texture_with_usage")
+    }
+
+    /// Allocate a sampleable, copyable RGBA8 mip chain. Upload each level
+    /// explicitly before sampling; this does not generate downsampled images
+    /// or allow rendering into those views.
+    #[track_caller]
+    fn rgba_mip_chain(
+        &self,
+        width: u32,
+        height: u32,
+        levels: u32,
+        alpha: TextureAlpha = TextureAlpha.Straight,
+    ): Result<Texture, GpuError> {
+        let encoding: u32 = if alpha == TextureAlpha.Straight { 1 } else { 0 }
+        let native = unsafe {
+            handle(ffi.cgp_texture_mips(self.handle.ptr, width, height, levels, encoding), "Device.rgba_mip_chain")
+        }?
+        Result.Ok(Texture {
+            handle: native,
+            w: width,
+            h: height,
+            levels,
+            kind: TextureFormat.Rgba8Unorm,
+            usages: image_usage(),
+            encoding: alpha,
+        })
     }
 
     /// Allocate an RGBA8 target for drawing with premultiplied source-over blending.
@@ -463,7 +504,7 @@ Device {
         Result.Ok(tex)
     }
 
-    /// Replace the bytes of an RGBA8 copy destination, top row first.
+    /// Replace base-level bytes of an RGBA8 copy destination, top row first.
     /// Supply bytes in the texture's declared alpha convention. This does
     /// not invalidate a cached bind group or convert pixels.
     ///
@@ -485,7 +526,20 @@ Device {
         checked(status, "Device.update_rgba")
     }
 
-    /// Update part of an RGBA8 copy destination in its declared alpha
+    /// Replace a complete RGBA8 mip level with tightly packed top-first
+    /// rows in the texture's declared alpha convention.
+    #[track_caller]
+    fn update_rgba_mip(&self, texture: &Texture, level: u32, bytes: [u8]): Result<(), GpuError> {
+        if bytes.is_empty() {
+            return Result.Err(invalid("Device.update_rgba_mip", "empty mip upload"))
+        }
+        let status = unsafe {
+            ffi.cgp_upload_mip(self.handle.ptr, texture.handle.ptr, level, (&bytes[0]) as CPtr<u8>, bytes.len())
+        }
+        checked(status, "Device.update_rgba_mip")
+    }
+
+    /// Update part of the base level of an RGBA8 copy destination in its declared alpha
     /// convention, without copying unaffected pixels. Start bytes at the
     /// first source pixel. Stride is the byte distance between consecutive
     /// source rows (0 = tightly packed).
