@@ -1,0 +1,282 @@
+//! Explicit, developer-only model checkpoints for restarting an AOT app.
+
+priv use std.build
+priv use std.fs
+priv use std.io.{IoError, IoErrorKind}
+priv use std.path.Path
+priv use std.target.{Os, os}
+
+priv use app_preferences.{StorageError, load_settings_text, save_atomic, valid_identifier, windows_root}
+
+priv const ENABLED: bool = build.profile == Profile.Dev || build.profile == Profile.Test
+priv const HEADER: str = "radish-dev-state-v1\n"
+priv const LIMIT: usize = 1048576
+
+/// The caller decides whether to start from its default model after an
+/// unsuccessful restore. Reading never overwrites a checkpoint.
+enum DevRestore<A> : Eq, Debug {
+    Missing,
+    /// The decoded model and its stored schema version.
+    Model(A, u32),
+    /// A newer schema or an older payload the application declined.
+    Incompatible(u32),
+}
+
+error enum DevCheckpointError : Clone, Eq, Debug {
+    Disabled "Radish development checkpoints require the dev or test build profile",
+    InvalidPath "Choose an absolute checkpoint filename in a directory you own",
+    InvalidApp "Choose the app's lower-case reverse-DNS identifier",
+    InvalidVersion "The development checkpoint schema must be positive",
+    NotAFile "The development checkpoint is not a regular file",
+    WrongApp "The development checkpoint was written for another application",
+    InvalidEnvelope "The development checkpoint header is invalid",
+    TooLarge { limit: usize } "The development checkpoint exceeds {limit} bytes",
+    EncodeDeclined "The application declined to serialize its development model",
+    Read { reason: StorageError } "{reason}",
+    File { reason: IoError } "{reason}",
+}
+
+/// An explicitly chosen local file and version, not a watcher or code loader.
+/// Use a private directory controlled by the application or developer, outside
+/// watched inputs. Store only app-authored model data, not credentials, open
+/// resources, or an automatic dump of runtime state.
+struct DevCheckpoint {
+    priv path: String,
+    priv app_id: String,
+    priv schema: u32,
+}
+
+DevCheckpoint {
+    /// Describe a checkpoint without opening a file or creating a directory.
+    /// The parent directory must already exist when save is called.
+    fn new(path: str, app_id: str, schema: u32): Result<DevCheckpoint, DevCheckpointError> {
+        if ENABLED {
+            if schema == 0 {
+                return Result.Err(DevCheckpointError.InvalidVersion)
+            }
+            if !valid_identifier(app_id) {
+                return Result.Err(DevCheckpointError.InvalidApp)
+            }
+            if path.contains("\0") {
+                return Result.Err(DevCheckpointError.InvalidPath)
+            }
+            let requested = Path.new(path)
+            let filename = requested.file_name() orelse return Result.Err(DevCheckpointError.InvalidPath)
+            if !requested.is_absolute() || !path.ends_with(filename.as_str()) {
+                return Result.Err(DevCheckpointError.InvalidPath)
+            }
+            if os == Os.Windows {
+                let parent = requested.parent() orelse return Result.Err(DevCheckpointError.InvalidPath)
+                if windows_root(parent.as_str()).is_none()
+                    || filename.as_str().contains(":")
+                    || filename.as_str().ends_with(".")
+                    || filename.as_str().ends_with(" ") {
+                    return Result.Err(DevCheckpointError.InvalidPath)
+                }
+            }
+            Result.Ok(DevCheckpoint { path: path.to_string(), app_id: app_id.to_string(), schema })
+        } else {
+            Result.Err(DevCheckpointError.Disabled)
+        }
+    }
+
+    priv fn metadata(&self): Result<Option<fs.Metadata>, DevCheckpointError> {
+        match fs.metadata(self.path.as_str()) {
+            Result.Ok(info) if info.is_file() => Result.Ok(Option.Some(info)),
+            Result.Ok(_) => Result.Err(DevCheckpointError.NotAFile),
+            Result.Err(reason) if reason.kind() == IoErrorKind.NotFound => Result.Ok(Option.None),
+            Result.Err(reason) => Result.Err(DevCheckpointError.File { reason }),
+        }
+    }
+
+    /// Serialize only what the supplied callback chooses and atomically
+    /// replace this checkpoint. None declines to write. The entire UTF-8 file
+    /// is limited to 1 MiB, including the header. Nothing saves automatically.
+    fn save<A>(&self, model: &A, encode: Fn(&A): Option<String>): Result<(), DevCheckpointError> {
+        if ENABLED {
+            let _ = self.metadata()?
+            let payload = encode(model) orelse return Result.Err(DevCheckpointError.EncodeDeclined)
+            let mut text = format("{}{}\n{}\n", HEADER, self.app_id, self.schema)
+            if payload.len() > LIMIT.saturating_sub(text.len()) {
+                return Result.Err(DevCheckpointError.TooLarge { limit: LIMIT })
+            }
+            text.push_str(payload.as_str())
+            save_atomic(self.path.as_str(), text.as_bytes()).map_err(|reason| DevCheckpointError.File { reason })
+        } else {
+            Result.Err(DevCheckpointError.Disabled)
+        }
+    }
+
+    /// Decode or migrate a local checkpoint before constructing Program.
+    /// Only the callback interprets the payload. An unknown newer schema,
+    /// or None from the callback, leaves the original file untouched.
+    fn restore<A>(&self, decode: Fn(u32, str): Option<A>): Result<DevRestore<A>, DevCheckpointError> {
+        if ENABLED {
+            let candidate = self.metadata()?
+            let info = candidate orelse return Result.Ok(DevRestore.Missing)
+            if info.size > LIMIT as u64 {
+                return Result.Err(DevCheckpointError.TooLarge { limit: LIMIT })
+            }
+            let text = match load_settings_text(self.path.as_str(), LIMIT) {
+                Result.Ok(Option.Some(text)) => text,
+                Result.Ok(Option.None) => return Result.Ok(DevRestore.Missing),
+                Result.Err(StorageError.TooLarge { limit }) => return Result.Err(DevCheckpointError.TooLarge { limit }),
+                Result.Err(reason) => return Result.Err(DevCheckpointError.Read { reason }),
+            }
+            let source = text.as_str()
+            if !source.starts_with(HEADER) {
+                return Result.Err(DevCheckpointError.InvalidEnvelope)
+            }
+            let fields = source[HEADER.len()..source.len()]
+            let app_end = fields.find('\n') orelse return Result.Err(DevCheckpointError.InvalidEnvelope)
+            if fields[0..app_end] != self.app_id.as_str() {
+                return Result.Err(DevCheckpointError.WrongApp)
+            }
+            let rest = fields[(app_end + 1)..fields.len()]
+            let end = rest.find('\n') orelse return Result.Err(DevCheckpointError.InvalidEnvelope)
+            let stored = parse_schema(rest[0..end]) orelse return Result.Err(DevCheckpointError.InvalidEnvelope)
+            if stored > self.schema {
+                return Result.Ok(DevRestore.Incompatible(stored))
+            }
+            match decode(stored, rest[(end + 1)..rest.len()]) {
+                Option.Some(model) => Result.Ok(DevRestore.Model(model, stored)),
+                Option.None => Result.Ok(DevRestore.Incompatible(stored)),
+            }
+        } else {
+            Result.Err(DevCheckpointError.Disabled)
+        }
+    }
+}
+
+priv fn parse_schema(value: str): Option<u32> {
+    if value.is_empty() || value.len() > 10 {
+        return Option.None
+    }
+    for byte in value.as_bytes() {
+        if byte < 48 || byte > 57 {
+            return Option.None
+        }
+    }
+    match u32.parse(value) {
+        Result.Ok(version) if version != 0 => Option.Some(version),
+        _ => Option.None,
+    }
+}
+
+priv use tempfile.TempDir
+
+priv use app.{App, Effect, Program}
+priv use tree.{Element, text}
+
+priv struct OldCounter {
+    count: i32,
+}
+
+OldCounter : App<i32> {
+    fn view(&self): Element<i32> {
+        text<i32>(format("Old {}", self.count).as_str())
+    }
+
+    fn update(&mut self, amount: i32) {
+        self.count += amount
+    }
+}
+
+priv struct NewCounter {
+    count: i32,
+    startup: i32,
+}
+
+NewCounter : App<i32> {
+    fn init_effect(&mut self): Effect<i32> {
+        self.startup = self.count
+        Effect<i32>.none()
+    }
+
+    fn view(&self): Element<i32> {
+        text<i32>(format("New {}", self.count).as_str())
+    }
+
+    fn update(&mut self, amount: i32) {
+        self.count += amount * 2
+    }
+}
+
+priv fn migrate_counter(version: u32, payload: str): Option<NewCounter> {
+    if version != 1 {
+        return Option.None
+    }
+    match i32.parse(payload) {
+        Result.Ok(count) => Option.Some(NewCounter { count, startup: 0 }),
+        Result.Err(_) => Option.None,
+    }
+}
+
+test "a new Program migrates an old explicit checkpoint before its first view and startup" {
+    if ENABLED {
+        let dir = TempDir.new().unwrap()
+        let file = dir.join("counter.checkpoint")
+        let first = DevCheckpoint.new(file.as_str(), "org.example.counter", 1).unwrap()
+        let mut old = Program<OldCounter, i32>.new(OldCounter { count: 4 }, 140.0, 50.0)
+        old.send(6)
+        first.save(&old.model, |model| Option.Some(model.count.to_string())).unwrap()
+        drop(old)
+
+        let next = DevCheckpoint.new(file.as_str(), "org.example.counter", 2).unwrap()
+        let model = match next.restore(migrate_counter).unwrap() {
+            DevRestore.Model(value, version) if version == 1 => value,
+            _ => panic("Expected the version-one checkpoint to migrate"),
+        }
+        let mut program = Program<NewCounter, i32>.new(model, 140.0, 50.0)
+        assert_eq(program.model.startup, 10)?
+        assert_eq(program.tree.nodes[0].element.label.as_str(), "New 10")?
+        program.send(3)
+        let _ = program.frame()
+        assert_eq(program.tree.nodes[0].element.label.as_str(), "New 16")?
+    }
+}
+
+test "missing, mismatched and incompatible checkpoints never overwrite local state" {
+    if ENABLED {
+        let dir = TempDir.new().unwrap()
+        let file = dir.join("notes.checkpoint")
+        let latest = DevCheckpoint.new(file.as_str(), "org.example.notes", 3).unwrap()
+        let missing = latest.restore<String>(|_, raw| Option.Some(raw.to_string())).unwrap()
+        assert_eq(missing, DevRestore.Missing)?
+
+        let payload = "Heading\nBlank line:\n\nCafé".to_string()
+        latest.save(&payload, |value| Option.Some((*value).clone())).unwrap()
+        let before = load_settings_text(file.as_str(), LIMIT).unwrap().unwrap()
+        let old = DevCheckpoint.new(file.as_str(), "org.example.notes", 1).unwrap()
+        let too_new = old.restore<String>(|_, raw| Option.Some(raw.to_string())).unwrap()
+        assert_eq(too_new, DevRestore.Incompatible(3))?
+        let declined = latest.restore<String>(|_, _| Option.None).unwrap()
+        assert_eq(declined, DevRestore.Incompatible(3))?
+
+        let foreign = DevCheckpoint.new(file.as_str(), "org.example.other", 3).unwrap()
+        let rejected = foreign.restore<String>(|_, raw| Option.Some(raw.to_string()))
+        assert_eq(rejected.err(), Option.Some(DevCheckpointError.WrongApp))?
+        let after = load_settings_text(file.as_str(), LIMIT).unwrap().unwrap()
+        assert_eq(after, before)?
+        let restored = latest.restore<String>(|_, raw| Option.Some(raw.to_string())).unwrap()
+        assert_eq(restored, DevRestore.Model(payload, 3))?
+    }
+}
+
+test "development checkpoints cap new payloads without replacing an existing file" {
+    if ENABLED {
+        let dir = TempDir.new().unwrap()
+        let file = dir.join("bounded.checkpoint")
+        let state = DevCheckpoint.new(file.as_str(), "org.example.bounded", 1).unwrap()
+        state.save(&7, |number| Option.Some(number.to_string())).unwrap()
+        let too_large = state.save(&0, |_| Option.Some("a".repeat(LIMIT)))
+        assert_eq(too_large.err(), Option.Some(DevCheckpointError.TooLarge { limit: LIMIT }))?
+        assert_eq(state.save(&0, |_| Option.None).err(), Option.Some(DevCheckpointError.EncodeDeclined))?
+        let retained = state.restore<i32>(|_, data| i32.parse(data).ok()).unwrap()
+        assert_eq(retained, DevRestore.Model(7, 1))?
+    } else {
+        // Also usable as a guard fixture under a non-development test profile.
+        let rejected = DevCheckpoint.new("unused", "org.example.bounded", 1)
+        assert_eq(rejected.err(), Option.Some(DevCheckpointError.Disabled))?
+    }
+}

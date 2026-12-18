@@ -1,0 +1,55 @@
+// A file is written only on an explicit "save" command in a development build.
+use radish.{App, DevCheckpoint, DevCheckpointError, DevRestore, Element, Program, text}
+
+struct Counter {
+    count: i32,
+}
+
+Counter : App<i32> {
+    fn view(&self): Element<i32> {
+        text<i32>(format("Counter: {}", self.count).as_str())
+    }
+
+    fn update(&mut self, amount: i32) {
+        self.count += amount
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() < 3 || (args[1].as_str() != "save" && args[1].as_str() != "restore") {
+        println("dev_checkpoint save ABSOLUTE_PATH | restore ABSOLUTE_PATH")
+        return Result.Ok(())
+    }
+    let schema: u32 = if args[1].as_str() == "save" { 1 } else { 2 }
+    let checkpoint = match DevCheckpoint.new(args[2].as_str(), "org.example.dev-counter", schema) {
+        Result.Ok(value) => value,
+        Result.Err(DevCheckpointError.Disabled) => {
+            println("Development checkpoints are disabled in this build.")
+            return Result.Ok(())
+        }
+        Result.Err(problem) => return Result.Err(problem),
+    }
+    if schema == 1 {
+        let mut old = Program<Counter, i32>.new(Counter { count: 40 }, 180.0, 60.0)
+        old.send(2)
+        checkpoint.save(&old.model, |model| Option.Some(model.count.to_string()))?
+        println("Saved schema 1 with count 42.")
+    } else {
+        let restored = checkpoint.restore(|stored, payload| {
+            if stored != 1 {
+                return Option.None
+            }
+            i32.parse(payload).ok().map(|count| Counter { count })
+        })?
+        match restored {
+            DevRestore.Model(model, version) => {
+                let fresh = Program<Counter, i32>.new(model, 180.0, 60.0)
+                println("Restored schema {} with count {}.", version, fresh.model.count)
+            }
+            DevRestore.Missing => println("No development checkpoint was saved."),
+            DevRestore.Incompatible(version) => println("Cannot migrate schema {}.", version),
+        }
+    }
+    Result.Ok(())
+}

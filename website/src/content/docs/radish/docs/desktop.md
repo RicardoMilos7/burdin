@@ -673,6 +673,63 @@ Carrot; you do not need a registry dependency. Unlike plain `carrot new`,
 the Radish template uses a portable app name that can be staged on all
 three desktop platforms.
 
+## Preserve development state across a restart
+
+A Carrot edit still starts a new AOT process. For models that are tedious to
+recreate, opt in to `DevCheckpoint`: pass an absolute local filename in a
+trusted directory, your app ID, and a positive model schema version. Save
+selected model fields explicitly, then load or migrate them before
+`Program.new`, so the first view and startup effects see the restored model.
+
+```carrot fragment
+// In the new process, before Program.new:
+let model = if build.profile == Profile.Dev {
+    let checkpoint = DevCheckpoint.new(path, "org.example.field-notes", 2)?
+    match checkpoint.restore(|version, payload| migrate_dev_model(version, payload)) {
+        Result.Ok(DevRestore.Model(restored, _)) => restored,
+        Result.Ok(DevRestore.Missing) => fresh_model(),
+        Result.Ok(DevRestore.Incompatible(version)) => {
+            eprintln("Ignoring dev checkpoint schema {version}; starting fresh")
+            fresh_model()
+        }
+        Result.Err(problem) => {
+            eprintln("Cannot restore dev state: {problem}")
+            fresh_model()
+        }
+    }
+} else {
+    fresh_model()
+}
+```
+
+In a developer-only save action, call `checkpoint.save(&model, encode_dev_model)`.
+The encoder and migration are app code. Return `Option.None` to decline
+serialization or reject a saved model. A restore never rewrites the checkpoint.
+Do not serialize secrets, active effects, native handles, or process memory.
+Navigation and window placement are retained only if your app explicitly saves
+and restores those fields.
+
+With `carrot watch run`, keep the checkpoint outside watched inputs (the top
+level `target/` is ignored unless you also declare it as a build input).
+Save before editing: watch stops the old process before building, so it cannot
+reliably save on shutdown. The helper is enabled only in Dev and Test profiles
+and is off unless your app calls it. Release calls return `Disabled` without
+running codecs or doing file I/O. Build errors still appear in the terminal.
+There is no in-process patching, state transfer over the network, or error
+overlay in this workflow.
+
+You can exercise the restart without a window. Use a new, absolute filename
+in a directory you own, then run these as separate processes:
+
+```sh
+carrot run packages/radish/examples/dev_checkpoint.ct -- save /absolute/path/dev-counter.state
+carrot run packages/radish/examples/dev_checkpoint.ct -- restore /absolute/path/dev-counter.state
+```
+
+The first invocation saves count 42 under schema 1; the second restores it
+into the newer schema before constructing the program. With `--release`,
+the same commands report that checkpoints are disabled and leave the file alone.
+
 ## Build and stage from the package manifest
 
 TOML staging needs Python 3.11 or newer. The starter already declares
