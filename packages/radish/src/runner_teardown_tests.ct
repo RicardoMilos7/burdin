@@ -105,6 +105,7 @@ priv fn retired_runner(): Runner<Document, Message> {
         renderer: Renderer.new(),
         stats: FrameStats.new(),
         presentation: Option.None,
+        gpu_capture: Option.None,
         fallback_reason: Option.None,
         follow_system_theme: true,
         services: Option.None,

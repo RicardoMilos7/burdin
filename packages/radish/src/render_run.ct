@@ -27,7 +27,7 @@ priv use platform_events.{
     next_routed_signal,
 }
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
-priv use render.{CaptureError, Renderer, SceneCapture}
+priv use render.{CaptureError, GpuCaptureError, GpuCaptureStamp, Renderer, SceneCapture}
 priv use render_fonts.system_font_warning
 priv use render_list.Scissor
 priv use render_style.Theme
@@ -356,6 +356,7 @@ struct Runner<A: App<M>, M: Clone> {
     priv preview_handler: Option<Fn(DropPreview): Option<M>>,
     priv preview: DropCue,
     priv output: Presenter,
+    priv gpu_capture: Option<GpuCaptureStamp>,
     priv metrics: DesktopMetrics,
     priv started: Instant,
     priv elapsed_ms: u64,
@@ -421,6 +422,7 @@ where
             preview_handler: Option.None,
             preview: DropCue.new(),
             output: Presenter.new(host, mode),
+            gpu_capture: Option.None,
             metrics,
             started: Instant.now(),
             elapsed_ms: 0,
@@ -456,6 +458,23 @@ where
     /// swapchain. A nonempty occluded window can still render the scene.
     /// Call step before capture and after a resize to commit current geometry.
     fn capture_scene(&mut self, crop: Option<Scissor>): Result<SceneCapture, CaptureError> {
+        let live = self.capture_metrics()?
+        self.renderer.capture_scene(&self.program.tree, live.width, live.height, live.scale, crop)
+    }
+
+    /// Read the current committed GPU scene from this runner's own offscreen
+    /// target. Unlike capture_scene, this never repaints, falls back, or reads
+    /// compositor pixels. Call step to commit/pixel-paint any pending changes.
+    /// The one readback is synchronous and bounded to 16 Mi pixels.
+    fn capture_gpu_scene(&self, crop: Option<Scissor>): Result<SceneCapture, GpuCaptureError> {
+        let live = self.capture_metrics().map_err(|e| GpuCaptureError.Scene(e))?
+        let active = self.output.devices.first().ok_or(GpuCaptureError.NoTarget)?
+        let stamp = GpuCaptureStamp.new(self.program.frames, live.width, live.height, live.scale)
+        stamp.require(self.gpu_capture, self.program.view_dirty || self.program.tree.dirty)?
+        self.renderer.capture_gpu_target(&active.device, &active.target, crop, Option.Some(stamp))
+    }
+
+    priv fn capture_metrics(&self): Result<DesktopMetrics, CaptureError> {
         if self.closed {
             return Result.Err(CaptureError.WindowUnavailable)
         }
@@ -469,7 +488,7 @@ where
             || self.metrics.scale != live.scale {
             return Result.Err(CaptureError.NotReady)
         }
-        self.renderer.capture_scene(&self.program.tree, live.width, live.height, live.scale, crop)
+        Result.Ok(live)
     }
 
     /// Borrow the native host for options such as updating the window title.
@@ -697,7 +716,12 @@ where
 
     priv fn draw(&mut self): Result<Presentation> {
         self.renderer.inspect_frame(&self.stats)
-        let path = self.output.present(self.metrics, &mut self.renderer, &self.program.tree)?
+        self.gpu_capture = Option.None
+        let m = self.metrics
+        let path = self.output.present(m, &mut self.renderer, &self.program.tree)?
+        if path != Presentation.Software {
+            self.gpu_capture = Option.Some(GpuCaptureStamp.new(self.program.frames, m.width, m.height, m.scale))
+        }
         if self.fallback_reason != self.output.fallback_reason {
             self.fallback_reason = self.output.fallback_reason.clone()
         }

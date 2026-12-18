@@ -1,10 +1,15 @@
-priv use graphics.compare_images
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{Rgba, compare_images}
 
 priv use app.App
 priv use driver.Driver
-priv use render.{CaptureError, Renderer}
-priv use render_list.Scissor
-priv use tree.{Element, column, text}
+priv use render.{CaptureError, GpuCaptureError, GpuCaptureStamp, Renderer}
+priv use render_canvas.canvas
+priv use render_list.{DisplayList, Scissor}
+priv use retained.Tree
+priv use tree.{Element, Rect, column, text}
 
 priv struct CaptureLabel {}
 
@@ -54,4 +59,106 @@ test "scene capture rejects empty or oversized frames and nonsensical crops befo
         CaptureError.EmptyRegion,
     )?
     assert(renderer.image().is_none())?
+}
+
+test "GPU capture stamps reject pending and deferred app frames without a window" {
+    let current = GpuCaptureStamp.new(2, 6, 4, 2.0)
+    current.require(Option.Some(current), false)?
+    let stale = GpuCaptureError.Scene(CaptureError.NotReady)
+    assert_eq(current.require(Option.None, false).unwrap_err(), stale)?
+    assert_eq(current.require(Option.Some(current), true).unwrap_err(), stale)?
+    assert_eq(current.require(Option.Some(GpuCaptureStamp.new(1, 6, 4, 2.0)), false).unwrap_err(), stale)?
+    assert_eq(current.require(Option.Some(GpuCaptureStamp.new(2, 7, 4, 2.0)), false).unwrap_err(), stale)?
+    assert_eq(current.require(Option.Some(GpuCaptureStamp.new(2, 6, 4, 1.5)), false).unwrap_err(), stale)?
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("LP_NUM_THREADS"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "GPU scene capture reads the committed offscreen target without repainting" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) if name.as_str() == "gl" => Backend.GL,
+        Option.Some(name) if name.as_str() == "vulkan" => Backend.Vulkan,
+        Option.Some(_) => panic("CARROT_UI_TEST_BACKEND must be gl or vulkan"),
+        Option.None => Backend.Auto,
+    }
+    let mut device = match Device.open(backend) {
+        Result.Ok(value) => value,
+        Result.Err(err) => {
+            if backend != Backend.Auto || env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU capture adapter required: {}", err).as_str())
+            }
+            skip("GPU capture adapter unavailable")
+        }
+    }
+    if backend != Backend.Auto {
+        assert_eq(device.info().backend, backend)?
+    }
+    if backend == Backend.GL && env.get("LIBGL_ALWAYS_SOFTWARE").is_some() {
+        assert(device.info().software)?
+    }
+
+    let target = device.render_target(6, 4)?
+    let other = device.render_target(6, 4)?
+    let mut renderer = Renderer.new()
+    renderer.theme.background = 0x20408080
+    let mut scene = Tree<i32>.new(3.0, 2.0)
+    scene.rebuild(
+        canvas<i32>(3.0, 2.0, |frame: &mut DisplayList, _area: Rect| {
+            frame.rect(0.0, 0.0, 1.0, 1.0, 0.0, 0xff0000ff)
+            frame.rect(1.0, 1.0, 1.0, 1.0, 0.0, 0x00ff00ff)
+        }),
+    )
+    assert_eq(renderer.capture_gpu_target(&device, &target, Option.None).unwrap_err(), GpuCaptureError.NoTarget)?
+    renderer.draw_gpu(&scene, 6, 4, 2.0, &mut device, &target)?
+    assert_eq(renderer.capture_gpu_target(&device, &other, Option.None).unwrap_err(), GpuCaptureError.NoTarget)?
+    let stale = Option.Some(GpuCaptureStamp.new(1, 6, 4, 1.0))
+    assert_eq(
+        renderer.capture_gpu_target(&device, &target, Option.None, stale).unwrap_err(),
+        GpuCaptureError.Scene(CaptureError.NotReady),
+    )?
+    let empty = Option.Some(Scissor.new(6, 0, 7, 4))
+    assert_eq(
+        renderer.capture_gpu_target(&device, &target, empty).unwrap_err(),
+        GpuCaptureError.Scene(CaptureError.EmptyRegion),
+    )?
+
+    let commands = renderer.stats.commands
+    let submissions = renderer.stats.submissions
+    // A changed but unpainted theme must not enter the GPU image.
+    renderer.theme.background = 0x000000ff
+    let captured = renderer.capture_gpu_target(&device, &target, Option.None)?
+    assert_eq((captured.frame_width, captured.frame_height, captured.scale), (6, 4, 2.0))?
+    assert_eq(captured.image.get_pixel(0, 0), Option.Some(Rgba.new(255, 0, 0, 255)))?
+    assert_eq(captured.image.get_pixel(2, 2), Option.Some(Rgba.new(0, 255, 0, 255)))?
+    assert_eq(captured.image.get_pixel(5, 0), Option.Some(Rgba.new(32, 64, 128, 128)))?
+
+    let crop = renderer.capture_gpu_target(&device, &target, Option.Some(Scissor.new(1, 1, 9, 3)))?
+    assert_eq(crop.region, Scissor.new(1, 1, 6, 3))?
+    assert_eq((crop.image.width(), crop.image.height()), (5, 2))?
+    for y in 0..crop.image.height() {
+        for x in 0..crop.image.width() {
+            assert_eq(crop.image.get_pixel(x, y), captured.image.get_pixel(x + 1, y + 1))?
+        }
+    }
+    assert_eq((renderer.stats.commands, renderer.stats.submissions), (commands, submissions))?
+    assert(renderer.image().is_none())?
+
+    // A DPI-only change on a uniform target updates capture metadata even
+    // if ordinary presentation needs no new draw.
+    let blank = Tree<i32>.new(3.0, 2.0)
+    renderer.draw_gpu(&blank, 6, 4, 2.0, &mut device, &target)?
+    renderer.draw_gpu(&blank, 6, 4, 1.5, &mut device, &target)?
+    assert_eq(renderer.stats.submissions, 0)?
+    assert_eq(renderer.capture_gpu_target(&device, &target, Option.None)?.scale, 1.5)?
+    renderer.release_gpu()
+    assert_eq(renderer.capture_gpu_target(&device, &target, Option.None).unwrap_err(), GpuCaptureError.NoTarget)?
 }

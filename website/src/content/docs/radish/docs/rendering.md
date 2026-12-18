@@ -457,6 +457,21 @@ carrot run packages/radish/examples/scene_capture.ct -- --desktop crop.png
 This operation is synchronous. It does not record frames automatically or
 read back a GPU framebuffer.
 
+To get the GPU-rendered pixels instead, call
+`runner.capture_gpu_scene(Option.None)` on either runner after a successful
+GPU paint of the current layout. It reads the app's existing offscreen
+target, not the swapchain, window chrome, other apps, or the desktop. The
+result uses the same straight-alpha RGBA8 and physical crop coordinates
+as `capture_scene`. Surface color transforms, compositor alpha and other
+presentation effects are not included.
+
+The GPU call waits for a one-time readback of up to 16 Mi pixels, even for
+a crop; it does not redraw or save anything. A stale layout, changed
+geometry, retired target or software-only runner returns an error instead
+of silently replaying the frame. Use `capture_scene` when you specifically
+want software capture or when a deferred layout has not yet been painted
+to the GPU target.
+
 ## Keep a timed sequence of app frames
 
 Call `FrameRecorder.start(width, height)` when the user explicitly starts a

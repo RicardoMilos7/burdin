@@ -4,7 +4,7 @@
 priv use std.mem
 priv use std.time.Instant
 
-priv use gpu.{Device, GpuError, Texture}
+priv use gpu.{Device, GpuError, Texture, TextureAlpha, TextureFormat, TextureUsage}
 priv use graphics.{ColorType, Image}
 
 priv use builtin_icons.IconMasks
@@ -32,6 +32,16 @@ error enum CaptureError : Copy, Clone, Eq, Debug {
     WindowUnavailable "the capture window is unavailable",
 }
 
+/// Failure to read an existing app GPU target. No capture is replayed
+/// in software if this operation fails.
+error enum GpuCaptureError : Clone, Eq, Debug {
+    Scene(CaptureError) "{0}",
+    NoTarget "no compatible, committed app GPU target is available",
+    Readback(GpuError) "cannot read the app GPU target: {0}",
+    Allocation "cannot allocate the cropped GPU image",
+    Pixels "the GPU target did not return packed RGBA8 pixels",
+}
+
 /// Owned straight-alpha RGBA8 scene pixels. Region edges are in the full
 /// frame's physical pixel coordinates. Divide by scale for layout units.
 struct SceneCapture : Debug {
@@ -40,6 +50,45 @@ struct SceneCapture : Debug {
     frame_height: i32,
     scale: f64,
     region: Scissor,
+}
+
+// A retained Elm layout can advance while native painting is deferred.
+priv struct GpuCaptureStamp : Copy, Clone, Eq {
+    frame: u64,
+    width: i32,
+    height: i32,
+    scale: f64,
+}
+
+GpuCaptureStamp {
+    priv fn new(frame: u64, width: i32, height: i32, scale: f64): GpuCaptureStamp {
+        GpuCaptureStamp { frame, width, height, scale }
+    }
+
+    priv fn require(self, painted: Option<GpuCaptureStamp>, pending: bool): Result<(), GpuCaptureError> {
+        if self.frame == 0 || pending || painted != Option.Some(self) {
+            return Result.Err(GpuCaptureError.Scene(CaptureError.NotReady))
+        }
+        Result.Ok(())
+    }
+}
+
+priv fn capture_crop(width: i32, height: i32, scale: f64, crop: Option<Scissor>): Result<Scissor, CaptureError> {
+    if width <= 0 || height <= 0 {
+        return Result.Err(CaptureError.Empty)
+    }
+    if width > 16384 || height > 16384 || (width as u64) * (height as u64) > 16777216 {
+        return Result.Err(CaptureError.TooLarge)
+    }
+    if !scale.is_finite() || scale < 0.0001 || scale > 16384.0 {
+        return Result.Err(CaptureError.InvalidScale)
+    }
+    let bounds = Scissor.new(0, 0, width, height)
+    let region = (crop orelse bounds).intersect(bounds)
+    if region.empty() {
+        return Result.Err(CaptureError.EmptyRegion)
+    }
+    Result.Ok(region)
 }
 
 // A memoized callback owns its drawing inputs until its retained token changes. Bounds,
@@ -713,24 +762,67 @@ Renderer {
         scale: f64,
         crop: Option<Scissor>,
     ): Result<SceneCapture, CaptureError> {
-        if width <= 0 || height <= 0 {
-            return Result.Err(CaptureError.Empty)
-        }
-        if width > 16384 || height > 16384 || (width as u64) * (height as u64) > 16777216 {
-            return Result.Err(CaptureError.TooLarge)
-        }
-        if !scale.is_finite() || scale < 0.0001 || scale > 16384.0 {
-            return Result.Err(CaptureError.InvalidScale)
-        }
-        let bounds = Scissor.new(0, 0, width, height)
-        let region = (crop orelse bounds).intersect(bounds)
-        if region.empty() {
-            return Result.Err(CaptureError.EmptyRegion)
-        }
+        let region = capture_crop(width, height, scale, crop)?
         let recorded = self.record(tree, width, height, scale)
         let mut raster = Software.new()
         self.scratch = raster.exchange(recorded)
         let image = raster.capture_region(region)
+        Result.Ok(SceneCapture { image, frame_width: width, frame_height: height, scale, region })
+    }
+
+    // Do not open a device, redraw, borrow the surface, or touch the
+    // renderer's retained lists and status. Both runners own their targets.
+    priv fn capture_gpu_target(
+        &self,
+        device: &Device,
+        target: &Texture,
+        crop: Option<Scissor>,
+        expected: Option<GpuCaptureStamp> = Option.None,
+    ): Result<SceneCapture, GpuCaptureError> {
+        if !self.gpu.valid
+            || self.gpu.device_id != device.id()
+            || self.gpu.target_id != target.id()
+            || target.format() != TextureFormat.Rgba8Unorm
+            || target.alpha() != TextureAlpha.Premultiplied
+            || !target.usage().contains(TextureUsage.copy_src()) {
+            return Result.Err(GpuCaptureError.NoTarget)
+        }
+        let width = self.gpu.previous.width
+        let height = self.gpu.previous.height
+        let scale = self.gpu.capture_scale
+        let region = capture_crop(width, height, scale, crop).map_err(|e| GpuCaptureError.Scene(e))?
+        if target.width() != width as u32 || target.height() != height as u32 {
+            return Result.Err(GpuCaptureError.NoTarget)
+        }
+        if let Option.Some(stamp) = expected {
+            if stamp.width != width || stamp.height != height || stamp.scale != scale {
+                return Result.Err(GpuCaptureError.Scene(CaptureError.NotReady))
+            }
+        }
+        // Existing GPU readback consumes just this app texture and converts
+        // premultiplied channels to the straight-alpha SceneCapture contract.
+        let bytes = device.read_rgba(target).map_err(|e| GpuCaptureError.Readback(e))?
+        let stride = width as usize * 4
+        if bytes.len() != stride * height as usize {
+            return Result.Err(GpuCaptureError.Pixels)
+        }
+        let w = (region.right - region.left) as u32
+        let h = (region.bottom - region.top) as u32
+        let packed = if w == width as u32 && h == height as u32 {
+            bytes
+        } else {
+            // Reserve exactly the crop so recording it does not retain
+            // the full-resolution image's backing buffer.
+            let row = w as usize * 4
+            let mut trimmed = List<u8>.try_with_capacity(row * h as usize).map_err(|_| GpuCaptureError.Allocation)?
+            let mut start = region.top as usize * stride + region.left as usize * 4
+            for _y in 0..h {
+                trimmed.extend_from_slice(bytes[start..start + row])
+                start += stride
+            }
+            trimmed
+        }
+        let image = Image.from_raw(w, h, ColorType.Rgba8, packed).map_err(|_| GpuCaptureError.Pixels)?
         Result.Ok(SceneCapture { image, frame_width: width, frame_height: height, scale, region })
     }
 

@@ -175,7 +175,7 @@ use platform_system.{
 use platform_windows.{WindowApp, WindowSet}
 use popover.{Popover, PopoverDismiss, Side, popover}
 use raster_print.{RasterPrintBlock, RasterPrintError, RasterPrintPage, RasterPrintPlan}
-use render.{CaptureError, Renderer, SceneCapture}
+use render.{CaptureError, GpuCaptureError, Renderer, SceneCapture}
 use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, custom_local, picture}
 use render_cpu.{RendererStats, Software}
 use render_effects.{ShadowCache, blurred}

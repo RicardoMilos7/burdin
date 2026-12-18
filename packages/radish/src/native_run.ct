@@ -30,7 +30,7 @@ priv use native_gamepad.{NativeGamepadEvent, NativeGamepadHook, native_gamepad_s
 priv use platform_access.access_action
 priv use platform_bridge.{AccessStatus, accesskit_provider_status}
 priv use platform_events.{DesktopAction, DialogResult, FileSelectionResult, WindowInput, native_batch_destroyed}
-priv use render.{CaptureError, Renderer, SceneCapture}
+priv use render.{CaptureError, GpuCaptureError, GpuCaptureStamp, Renderer, SceneCapture}
 priv use render_fonts.system_font_warning
 priv use render_list.Scissor
 priv use render_run.{Presentation, RenderMode}
@@ -143,6 +143,7 @@ struct NativeRunner<A: App<M>, M: Clone> {
     fallback_reason: Option<String>,
     desktop_error: Option<String>,
     priv pipeline: List<NativePipeline>,
+    priv gpu_capture: Option<GpuCaptureStamp>,
     priv access: NativeAccess,
     priv focused: bool,
     priv host: NativeEventLoop,
@@ -244,6 +245,7 @@ where
             fallback_reason: Option.None,
             desktop_error: Option.None,
             pipeline: List<NativePipeline>.new(),
+            gpu_capture: Option.None,
             access,
             focused: false,
             host,
@@ -361,6 +363,33 @@ where
     /// Repaint the committed native-runner scene in software without
     /// reading back a swapchain or requiring a visible compositor surface.
     fn capture_scene(&mut self, crop: Option<Scissor>): Result<SceneCapture, CaptureError> {
+        let live = self.capture_metrics()?
+        self.renderer.capture_scene(
+            &self.program.tree,
+            live.size.width as i32,
+            live.size.height as i32,
+            live.scale,
+            crop,
+        )
+    }
+
+    /// Read this runner's existing offscreen GPU target, not its native
+    /// surface. Fails if the committed scene was not painted to that target.
+    /// No repaint, fallback, files, or compositor access is performed.
+    fn capture_gpu_scene(&self, crop: Option<Scissor>): Result<SceneCapture, GpuCaptureError> {
+        let live = self.capture_metrics().map_err(|e| GpuCaptureError.Scene(e))?
+        let active = self.pipeline.first().ok_or(GpuCaptureError.NoTarget)?
+        let stamp = GpuCaptureStamp.new(
+            self.program.frames,
+            live.size.width as i32,
+            live.size.height as i32,
+            live.scale,
+        )
+        stamp.require(self.gpu_capture, self.program.view_dirty || self.program.tree.dirty)?
+        self.renderer.capture_gpu_target(&active.device, &active.target, crop, Option.Some(stamp))
+    }
+
+    priv fn capture_metrics(&self): Result<NativeMetrics, CaptureError> {
         if self.closed {
             return Result.Err(CaptureError.WindowUnavailable)
         }
@@ -374,13 +403,7 @@ where
         if live.size.width > 16384 || live.size.height > 16384 {
             return Result.Err(CaptureError.TooLarge)
         }
-        self.renderer.capture_scene(
-            &self.program.tree,
-            live.size.width as i32,
-            live.size.height as i32,
-            live.scale,
-            crop,
-        )
+        Result.Ok(live)
     }
 
     /// Discover whether the native accessibility provider is unavailable, idle, or active.
@@ -606,6 +629,7 @@ where
     }
 
     priv fn release_pipeline(&mut self, destroyed: bool) {
+        self.gpu_capture = Option.None
         let metal = !self.pipeline.is_empty() && self.pipeline[0].metal
         self.renderer.release_gpu()
         self.pipeline.clear()
@@ -743,6 +767,7 @@ where
     }
 
     priv fn gpu_frame(&mut self): Result<FrameStatus> {
+        self.gpu_capture = Option.None
         if self.pipeline.is_empty() {
             self.pipeline.push(NativePipeline.open(&self.host, self.window, self.metrics)?)
         }
@@ -750,7 +775,16 @@ where
         let pipelines = &mut self.pipeline
         let renderer = &mut self.renderer
         let tree = &self.program.tree
-        pipelines[0].draw(renderer, tree, metrics)
+        let status = pipelines[0].draw(renderer, tree, metrics)?
+        self.gpu_capture = Option.Some(
+            GpuCaptureStamp.new(
+                self.program.frames,
+                metrics.size.width as i32,
+                metrics.size.height as i32,
+                metrics.scale,
+            ),
+        )
+        Result.Ok(status)
     }
 
     priv fn defer_presentation(&mut self, now: u64) {
