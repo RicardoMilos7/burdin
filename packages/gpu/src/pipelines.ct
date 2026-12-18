@@ -346,6 +346,9 @@ BindGroupLayout {
 
 BindGroupBuilder {
     /// Bind an aligned uniform or storage range. Size zero selects the remainder.
+    /// A static Uniform slot in an explicit layout checks uniform usage, device
+    /// alignment and maximum range size here. Inferred layouts use provider
+    /// validation. A dynamic uniform's base range is checked by finish().
     ///
     /// ```
     /// use gpu.{BindGroupBuilder, Buffer}

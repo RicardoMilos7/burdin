@@ -130,6 +130,12 @@ Graphics defaults to `vs` and `fs`. The basic constructors infer group layouts;
 groups by index. A group builder retains buffers, texture views and samplers
 until `finish()`, rejects duplicate slots, checks offsets/sizes, and passes
 the complete group to provider validation. Layouts and pipelines are reusable.
+For static `BindingType.Uniform` slots in explicit layouts, adding a range
+checks Uniform usage, the enabled device's uniform offset alignment and its
+maximum uniform binding size. An explicit size must fit the buffer; size
+zero selects the remaining bytes, subject to the same bounds. Errors name
+the slot. This does not infer uniform slots from dual-use buffers or change
+inferred layouts or ordinary storage buffer validation.
 
 Use `BindingType.WriteOnlyRgba8StorageTexture` with `ShaderStage.Compute`
 in an explicit layout and declare `texture_storage_2d<rgba8unorm, write>`

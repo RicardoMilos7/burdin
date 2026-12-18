@@ -271,7 +271,14 @@ level. The ordinary upload, readback, and copy APIs still refer to the
 base image. The library does not generate downsampled pixels for you.
 
 
-## Reuse a dynamic uniform binding
+## Reuse static or dynamic uniform records
+
+With an explicit `BindingType.Uniform` slot, make one bind group for each
+fixed record offset. `builder.buffer` checks the buffer's Uniform usage,
+the device's uniform alignment, and the resolved size. Size zero selects
+the rest of the buffer, which must also fit the uniform binding limit.
+The error names the slot and is returned before the provider validates the
+group. This check also applies to explicit layouts retrieved from a pipeline.
 
 Use an explicit layout with `BindingType.DynamicUniform` for per-object
 uniform records. Pad each record's stride to

@@ -211,6 +211,8 @@ typedef struct Object {
     size_t layout_count;
     DynamicUniform *dynamic_uniforms;
     size_t dynamic_count;
+    uint32_t *static_uniforms;
+    size_t static_uniform_count;
     uint32_t storage_texture_binding; // This explicit layout's single writable image slot.
 } Object;
 
@@ -290,6 +292,7 @@ void cgp_release(void *handle) {
     for (size_t i = 0; i < obj->layout_count; ++i) cgp_release(obj->layouts[i]);
     free(obj->layouts);
     free(obj->dynamic_uniforms);
+    free(obj->static_uniforms);
     free(obj->additional_inputs);
     free(obj->additional_vertex_bytes);
     cgp_release(obj->vertex_pipeline);
@@ -2023,13 +2026,17 @@ static int ordered_binding(const void *a, const void *b) {
     uint32_t x = ((const DynamicUniform *)a)->binding, y = ((const DynamicUniform *)b)->binding;
     return (x > y) - (x < y);
 }
+static int ordered_static_binding(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
 void *cgp_layout(void *device, const void *bindings, size_t count) {
     Context *ctx = ((Object *)device)->ctx;
     if (!alive(ctx)) return NULL;
     if (count > ctx->limits.maxBindingsPerBindGroup) return fail("too many bind group entries");
     WGPUBindGroupLayoutEntry *entries = calloc(count ? count : 1, sizeof *entries);
     if (!entries) return fail("out of memory allocating layout");
-    size_t dynamic_count = 0;
+    size_t dynamic_count = 0, static_count = 0;
     int has_storage_texture = 0;
     uint32_t storage_texture_binding = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -2040,7 +2047,10 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
         e.binding = args[0];
         e.visibility = args[2];
         switch (args[1]) {
-        case 0: e.buffer.type = WGPUBufferBindingType_Uniform; break;
+        case 0:
+            e.buffer.type = WGPUBufferBindingType_Uniform;
+            ++static_count;
+            break;
         case 1: e.buffer.type = WGPUBufferBindingType_Storage; break;
         case 2: e.buffer.type = WGPUBufferBindingType_ReadOnlyStorage; break;
         case 3:
@@ -2086,12 +2096,24 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
             if (entries[i].buffer.hasDynamicOffset) dynamic[used++].binding = entries[i].binding;
         qsort(dynamic, dynamic_count, sizeof *dynamic, ordered_binding);
     }
+    uint32_t *statics = NULL;
+    if (static_count) {
+        statics = calloc(static_count, sizeof *statics);
+        if (!statics) { free(dynamic); free(entries); return fail("out of memory retaining static uniform slots"); }
+        size_t used = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (entries[i].buffer.type == WGPUBufferBindingType_Uniform && !entries[i].buffer.hasDynamicOffset)
+                statics[used++] = entries[i].binding;
+        qsort(statics, static_count, sizeof *statics, ordered_static_binding);
+    }
     WGPUBindGroupLayout raw = p.DeviceCreateBindGroupLayout(ctx->device, &desc);
     free(entries);
     Object *out = wrap(ctx, BIND_LAYOUT, raw);
-    if (!out) { free(dynamic); return NULL; }
+    if (!out) { free(statics); free(dynamic); return NULL; }
     out->dynamic_uniforms = dynamic;
     out->dynamic_count = dynamic_count;
+    out->static_uniforms = statics;
+    out->static_uniform_count = static_count;
     if (has_storage_texture) {
         out->flags |= HAS_STORAGE_TEXTURE_SLOT;
         out->storage_texture_binding = storage_texture_binding;
@@ -2138,7 +2160,7 @@ typedef struct Slot {
     Object *resource;
     struct Slot *next;
 } Slot;
-typedef struct { Slot *head; size_t count; } Bindings;
+typedef struct { Slot *head; size_t count, static_uniform_count; } Bindings;
 static void release_bindings(void *raw) {
     Bindings *list = raw;
     while (list->head) {
@@ -2155,6 +2177,44 @@ void *cgp_bindings(void *layout) {
     if (out) out->parent = retain(group);
     return out;
 }
+// Explicit uniform bindings are immutable facts about a layout. Inferred
+// layouts expose no slot types here; don't guess from buffer usage flags.
+static int static_uniform_slot(const Object *layout, uint32_t binding) {
+    size_t first = 0, end = layout->static_uniform_count;
+    while (first < end) {
+        size_t middle = first + (end - first) / 2;
+        uint32_t slot = layout->static_uniforms[middle];
+        if (slot == binding) return 1;
+        if (slot < binding) first = middle + 1;
+        else end = middle;
+    }
+    return 0;
+}
+static Slot *bound_slot(const Bindings *list, uint32_t binding) {
+    for (Slot *slot = list->head; slot; slot = slot->next)
+        if (slot->entry.binding == binding) return slot;
+    return NULL;
+}
+// Check the resolved nonempty range without adding offset and span. The
+// caller has already enforced four-byte units on an explicitly given size.
+static const char *uniform_range_problem(const Context *ctx, const Object *buffer, uint64_t offset, uint64_t span) {
+    if (buffer->kind != BUFFER || !(buffer->usage & WGPUBufferUsage_Uniform))
+        return "expected a buffer with Uniform usage";
+    const uint32_t alignment = ctx->limits.minUniformBufferOffsetAlignment;
+    const uint64_t maximum = ctx->limits.maxUniformBufferBindingSize;
+    if (!alignment || alignment == WGPU_LIMIT_U32_UNDEFINED || !maximum || maximum == WGPU_LIMIT_U64_UNDEFINED)
+        return "device did not report usable uniform binding limits";
+    if (offset % alignment) return "offset is not aligned to the device uniform alignment";
+    if (offset >= buffer->size || !span || span > buffer->size - offset)
+        return "range is empty or outside its buffer";
+    if (span > maximum) return "range exceeds maxUniformBufferBindingSize";
+    return NULL;
+}
+static void *uniform_binding_fail(const char *kind, uint32_t binding, const char *problem) {
+    char message[160];
+    snprintf(message, sizeof message, "%s uniform binding %u: %s", kind, (unsigned)binding, problem);
+    return fail(message);
+}
 static int32_t bind_resource(void *builder, uint32_t binding, void *resource,
                              uint64_t offset, uint64_t size, int storage) {
     Object *desc = builder, *obj = resource;
@@ -2170,9 +2230,8 @@ static int32_t bind_resource(void *builder, uint32_t binding, void *resource,
     if (list->count >= desc->ctx->limits.maxBindingsPerBindGroup) {
         fail("too many bind group entries"); return 0;
     }
-    for (Slot *prev = list->head; prev; prev = prev->next) {
-        if (prev->entry.binding == binding) { fail("duplicate binding index"); return 0; }
-    }
+    if (bound_slot(list, binding)) { fail("duplicate binding index"); return 0; }
+    int uniform_slot = static_uniform_slot(layout, binding);
     WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
     entry.binding = binding;
     if (storage) {
@@ -2182,6 +2241,15 @@ static int32_t bind_resource(void *builder, uint32_t binding, void *resource,
             return 0;
         }
         entry.textureView = obj->raw;
+    } else if (uniform_slot) {
+        uint64_t span = size;
+        if (!span && obj->kind == BUFFER && offset < obj->size) span = obj->size - offset;
+        const char *problem = ((offset | size) & 3) ? "offset and explicit size must use four-byte units" :
+                              uniform_range_problem(desc->ctx, obj, offset, span);
+        if (problem) { uniform_binding_fail("static", binding, problem); return 0; }
+        entry.buffer = obj->raw;
+        entry.offset = offset;
+        entry.size = span;
     } else if (obj->kind == BUFFER) {
         if (!(obj->usage & (WGPUBufferUsage_Storage | WGPUBufferUsage_Uniform)) ||
             offset >= obj->size || !range_ok(obj, offset, size) || ((offset | size) & 3)) {
@@ -2202,6 +2270,7 @@ static int32_t bind_resource(void *builder, uint32_t binding, void *resource,
     slot->next = list->head;
     list->head = slot;
     ++list->count;
+    if (uniform_slot) ++list->static_uniform_count;
     if (storage) desc->flags |= HAS_STORAGE_TEXTURE_SLOT;
     return 1;
 }
@@ -2218,6 +2287,13 @@ void *cgp_bind_group(void *builder) {
     if ((layout->flags & HAS_STORAGE_TEXTURE_SLOT) && !(obj->flags & HAS_STORAGE_TEXTURE_SLOT))
         return fail("missing write-only RGBA8 storage texture binding");
     Bindings *list = obj->raw;
+    if (list->static_uniform_count != layout->static_uniform_count) {
+        for (size_t j = 0; j < layout->static_uniform_count; ++j) {
+            uint32_t binding = layout->static_uniforms[j];
+            if (!bound_slot(list, binding)) return uniform_binding_fail("static", binding, "missing uniform buffer");
+        }
+        return fail("static uniform binding count does not match the layout");
+    }
     WGPUBindGroupEntry *entries = calloc(list->count ? list->count : 1, sizeof *entries);
     if (!entries) return fail("out of memory creating bind group");
     size_t i = 0;
@@ -2226,24 +2302,15 @@ void *cgp_bind_group(void *builder) {
     if (layout->dynamic_count) {
         dynamic = calloc(layout->dynamic_count, sizeof *dynamic);
         if (!dynamic) { free(entries); return fail("out of memory retaining dynamic buffer ranges"); }
-        uint32_t alignment = obj->ctx->limits.minUniformBufferOffsetAlignment;
         for (size_t j = 0; j < layout->dynamic_count; ++j) {
             uint32_t binding = layout->dynamic_uniforms[j].binding;
-            Slot *slot = list->head;
-            while (slot && slot->entry.binding != binding) slot = slot->next;
-            if (!slot || slot->resource->kind != BUFFER ||
-                !(slot->resource->usage & WGPUBufferUsage_Uniform) || !alignment ||
-                slot->entry.offset % alignment || !slot->entry.size ||
-                slot->entry.offset >= slot->resource->size ||
-                slot->entry.size > slot->resource->size - slot->entry.offset ||
-                slot->entry.size > obj->ctx->limits.maxUniformBufferBindingSize) {
-                char problem[128];
-                snprintf(problem, sizeof problem,
-                         "dynamic uniform binding %u needs an aligned buffer range within device limits",
-                         (unsigned)binding);
+            Slot *slot = bound_slot(list, binding);
+            const char *problem = slot ? uniform_range_problem(obj->ctx, slot->resource, slot->entry.offset,
+                                                               slot->entry.size) : "missing uniform buffer";
+            if (problem) {
                 free(dynamic);
                 free(entries);
-                return fail(problem);
+                return uniform_binding_fail("dynamic", binding, problem);
             }
             dynamic[j].binding = binding;
             dynamic[j].max_offset = slot->resource->size - slot->entry.offset - slot->entry.size;
@@ -2282,7 +2349,8 @@ void *cgp_pipeline_group(void *pipeline, uint32_t index) {
     if (obj->parent) {
         if (index >= obj->parent->layout_count) return fail("bind group index is outside the explicit pipeline layout");
         Object *known = obj->parent->layouts[index];
-        if (known->dynamic_count || (known->flags & HAS_STORAGE_TEXTURE_SLOT)) return retain(known);
+        if (known->static_uniform_count || known->dynamic_count || (known->flags & HAS_STORAGE_TEXTURE_SLOT))
+            return retain(known);
     }
     WGPUBindGroupLayout raw = obj->kind == COMPUTE_PIPE ?
         p.ComputePipelineGetBindGroupLayout(obj->raw, index) : p.RenderPipelineGetBindGroupLayout(obj->raw, index);

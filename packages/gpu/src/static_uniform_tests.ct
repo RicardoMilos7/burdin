@@ -1,0 +1,183 @@
+//! Explicit static uniform range checks and valid offscreen records.
+priv use std.env
+
+priv use commands.{BufferUsage, MapMode}
+priv use gpu.{Backend, Device, GpuError}
+priv use pipelines.{Binding, BindingType, ShaderStage}
+priv use render.RenderConfig
+
+priv fn static_uniform_device(): Result<Device> {
+    let required = env.get("CARROT_GPU_REQUIRE_STATIC_UNIFORMS").is_some()
+    let device = match Device.open(if required { Backend.GL } else { Backend.Auto }) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("static uniform oracle requires software GL: {reason}").as_str())
+            }
+            skip("static uniform adapter unavailable")
+        }
+    }
+    let info = device.info()
+    if required {
+        assert_eq(info.backend, Backend.GL)?
+        assert(info.software)?
+    }
+    println("Static uniform oracle: {} ({:?}, software={})", info.name, info.backend, info.software)
+    Result.Ok(device)
+}
+
+priv fn static_uniform_error(result: Result<(), GpuError>, detail: str): Result<()> {
+    let failure = result.unwrap_err()
+    assert_eq(failure.operation.as_str(), "BindGroupBuilder.buffer")?
+    assert(failure.message.as_str().contains("static uniform binding 7:"))?
+    assert(failure.message.as_str().contains(detail))?
+    Result.Ok(())
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_STATIC_UNIFORMS"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "static uniform slots preflight aligned ranges and drive separate compute records" {
+    let mut device = static_uniform_device()?
+    let limits = device.resource_limits()?
+    let alignment = limits.min_uniform_buffer_offset_alignment as u64
+    assert(alignment > 0 && alignment <= 65536)?
+    let stride = ((16 + alignment - 1) / alignment) * alignment
+    // A buffer may have both usages. The explicit slot, not the buffer's
+    // entire usage set, determines the applicable range rules.
+    let records = device.buffer(stride + 16, BufferUsage.uniform().combine(BufferUsage.storage()))?
+    let out = device.buffer(8, BufferUsage.storage())?
+    let mut staging = device.buffer(8, BufferUsage.readback())?
+    let queue = device.queue()?
+    let first: [u32; 4] = [0, 12, 100, 0]
+    let second: [u32; 4] = [1, 40, 300, 0]
+    queue.write_u32(&records, 0, first[0..4])?
+    queue.write_u32(&records, stride, second[0..4])?
+    let shader = device.shader(
+        "
+        @group(0) @binding(7) var<uniform> data: vec4u;
+        @group(0) @binding(0) var<uniform> extra: vec4u;
+        @group(0) @binding(2) var<storage, read_write> dst: array<u32>;
+        @compute @workgroup_size(1) fn main() {{
+            dst[data.x] = data.y * 10u + extra.z;
+        }}",
+    )?
+    let pipeline = {
+        let slots = [
+            Binding.new(7, BindingType.Uniform, ShaderStage.Compute),
+            Binding.new(2, BindingType.Storage, ShaderStage.Compute),
+            Binding.new(0, BindingType.Uniform, ShaderStage.Compute),
+        ]
+        let layouts = [device.bind_group_layout(slots[0..3])?]
+        let layout = device.pipeline_layout(layouts[0..1])?
+        device.compute_pipeline_with_layout(&shader, &layout)?
+    }
+    // Retrieved explicit layouts keep their static slot types after the
+    // caller's original group and pipeline layout owners have been dropped.
+    let slots = pipeline.bind_group_layout(0)?
+    device.push_error_scope()?
+    let mut left = slots.bindings()?
+    if alignment > 4 {
+        static_uniform_error(left.buffer(7, &records, 4, 16), "uniform alignment")?
+    }
+    static_uniform_error(left.buffer(7, &records, stride, 20), "outside its buffer")?
+    static_uniform_error(left.buffer(7, &records, 0, 15), "four-byte")?
+    static_uniform_error(left.buffer(7, &out, 0, 8), "Uniform usage")?
+    let limit = limits.max_uniform_buffer_binding_size
+    if limit > 0 && limit <= 1048576 {
+        let larger_size = ((limit + 3) / 4) * 4 + 16
+        if larger_size <= device.limits().max_buffer_size {
+            let larger = device.buffer(larger_size, BufferUsage.uniform())?
+            static_uniform_error(left.buffer(7, &larger), "maxUniformBufferBindingSize")?
+            static_uniform_error(left.buffer(7, &larger, 0, larger_size), "maxUniformBufferBindingSize")?
+        }
+    }
+    assert(device.pop_error_scope()?.is_none())?
+
+    left.buffer(7, &records, 0, 16)?
+    left.buffer(0, &records, stride, 16)?
+    left.buffer(2, &out, 0, 8)?
+    let left_group = left.finish()?
+    let mut right = slots.bindings()?
+    right.buffer(0, &records, 0, 16)?
+    right.buffer(7, &records, stride)? // Exactly the final 16 bytes.
+    right.buffer(2, &out, 0, 8)?
+    let right_group = right.finish()?
+    let mut pass = device.command_encoder()?.begin_compute()?
+    pass.set_pipeline(&pipeline)?
+    pass.set_bind_group(0, &left_group)?
+    pass.dispatch(1)?
+    pass.set_bind_group(0, &right_group)?
+    pass.dispatch(1)?
+    let mut encoder = pass.end()?
+    encoder.copy_buffer(&out, 0, &staging, 0, 8)?
+    queue.submit(encoder.finish()?)?
+    staging.map_async(MapMode.Read)?
+    assert_eq(staging.mapped_u32()[0], 420)?
+    assert_eq(staging.mapped_u32()[1], 500)?
+    staging.unmap()?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_STATIC_UNIFORMS"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "static uniform groups render two fixed records without dynamic offsets" {
+    let device = static_uniform_device()?
+    let alignment = device.uniform_offset_alignment() as u64
+    assert(alignment > 0 && alignment <= 65536)?
+    let stride = ((32 + alignment - 1) / alignment) * alignment
+    let records = device.buffer(stride + 32, BufferUsage.uniform())?
+    let queue = device.queue()?
+    let left: [f32; 8] = [-0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+    let right: [f32; 8] = [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
+    queue.write_f32(&records, 0, left[0..8])?
+    queue.write_f32(&records, stride, right[0..8])?
+    let shader = device.shader(
+        "
+        struct Params {{ shift: vec4f, color: vec4f }}
+        @group(0) @binding(7) var<uniform> params: Params;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-0.4,-0.75), vec2f(0.4,-0.75), vec2f(0,0.75));
+            return vec4f(vertices[n] + params.shift.xy, 0, 1);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return params.color; }}",
+    )?
+    let pipeline = {
+        let slots = [Binding.new(7, BindingType.Uniform, ShaderStage.Graphics)]
+        let layouts = [device.bind_group_layout(slots[0..1])?]
+        let layout = device.pipeline_layout(layouts[0..1])?
+        device.render_pipeline_with_layout(&shader, &RenderConfig.new(), &layout)?
+    }
+    let slots = pipeline.bind_group_layout(0)?
+    let mut first = slots.bindings()?
+    first.buffer(7, &records, 0, 32)?
+    let left_group = first.finish()?
+    let mut second = slots.bindings()?
+    second.buffer(7, &records, stride, 32)?
+    let right_group = second.finish()?
+    let image = device.render_target(16, 8)?
+    let mut pass = device.command_encoder()?.begin_render(&image)?
+    pass.set_pipeline(&pipeline)?
+    pass.set_bind_group(0, &left_group)?
+    pass.draw(3)?
+    pass.set_bind_group(0, &right_group)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let pixels = device.read_rgba_raw(&image)?
+    let a: usize = (4 * 16 + 3) * 4
+    let b: usize = (4 * 16 + 12) * 4
+    assert_eq(pixels[a..a + 4].to_list(), List<u8>.from([255, 0, 0, 255]))?
+    assert_eq(pixels[b..b + 4].to_list(), List<u8>.from([0, 0, 255, 255]))?
+}
