@@ -4,6 +4,7 @@ use std.fs
 use std.io.{IoError, IoErrorKind, read_to_string}
 use std.path.Path
 use std.rw.SeekFrom
+use std.target.{Os, os}
 
 use tempfile.{TempDir, TempFile, TempOptions, temp_dir}
 
@@ -232,4 +233,69 @@ test "Windows settings transaction preserves Unicode names, failed replacements 
     fs.remove_dir(dir).unwrap()
     fs.remove_dir(parent.as_str()).unwrap()
     fs.remove_dir(root.as_str()).unwrap()
+}
+
+test "persist_closed replaces an existing Unicode path and consumes the temporary file" {
+    let root = TempDir.new().unwrap()
+    let folder = root.join("設定🌱")
+    fs.create_dir(folder.as_str()).unwrap()
+    let target = Path.new(folder.as_str()).join("植木🥕.toml")
+    fs.write(target.as_str(), "old whole file".as_bytes()).unwrap()
+    let mut draft = TempFile.new_in(folder.as_str()).unwrap()
+    let from = draft.path().to_string()
+    draft.write_all("new whole file".as_bytes()).unwrap()
+    assert_eq(read_to_string(target.as_str()).unwrap().as_str(), "old whole file")?
+    draft.persist_closed(target.as_str()).unwrap()
+    assert_eq(read_to_string(target.as_str()).unwrap().as_str(), "new whole file")?
+    assert_eq(name_of(fs.canonicalize(target.as_str()).unwrap().as_str()).as_str(), "植木🥕.toml")?
+    assert(!fs.exists(from.as_str()))?
+}
+
+test "persist_closed leaves existing destinations untouched on validation and rename failure" {
+    let dir = TempDir.new().unwrap()
+    let target = dir.join("prefs.txt")
+    fs.write(target.as_str(), "old".as_bytes()).unwrap()
+    let mut invalid = TempFile.new_in(dir.path()).unwrap()
+    let invalid_path = invalid.path().to_string()
+    invalid.write_all("new".as_bytes()).unwrap()
+    assert_eq(invalid.persist_closed(format("{}\0excess", target).as_str()), Result.Err(IoError.InvalidInput))?
+    assert_eq(read_to_string(target.as_str()).unwrap().as_str(), "old")?
+    assert(!fs.exists(invalid_path.as_str()))?
+
+    let blocked = dir.join("blocked")
+    fs.create_dir(blocked.as_str()).unwrap()
+    let sentinel = Path.new(blocked.as_str()).join("keep.txt")
+    fs.write(sentinel.as_str(), "unchanged".as_bytes()).unwrap()
+    let mut draft = TempFile.new_in(dir.path()).unwrap()
+    let draft_path = draft.path().to_string()
+    draft.write_all("cannot replace a directory".as_bytes()).unwrap()
+    assert(draft.persist_closed(blocked.as_str()).is_err())?
+    assert(!fs.exists(draft_path.as_str()))?
+    assert_eq(read_to_string(sentinel.as_str()).unwrap().as_str(), "unchanged")?
+    assert_eq(read_to_string(target.as_str()).unwrap().as_str(), "old")?
+}
+
+test "persist_closed commit failure leaves the exact prior file bytes" {
+    let root = TempDir.new().unwrap()
+    let target = root.join("ancien🌶.bin")
+    let previous: [u8; 5] = [92, 0, 255, 13, 10]
+    fs.write(target.as_str(), previous[0..5]).unwrap()
+    let mut draft = TempFile.new_in(root.path()).unwrap()
+    let from = draft.path().to_string()
+    draft.write_all("other bytes".as_bytes()).unwrap()
+    let result = if os == Os.Windows {
+        // A regular CRT handle does not share delete on Windows. The source
+        // can close successfully but the existing destination cannot be moved.
+        let held = fs.File.open(target.as_str()).unwrap()
+        let moved = draft.persist_closed(target.as_str())
+        drop(held)
+        moved
+    } else {
+        // A held POSIX descriptor remains syncable but its pathname is gone.
+        fs.remove_file(from.as_str()).unwrap()
+        draft.persist_closed(target.as_str())
+    }
+    assert(result.is_err())?
+    assert_eq(fs.read(target.as_str()).unwrap(), previous[0..5].to_list())?
+    assert(!fs.exists(from.as_str()))?
 }
