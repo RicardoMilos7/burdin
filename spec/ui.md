@@ -113,6 +113,13 @@ producers. It never interrupts arbitrary running user code. The channel bridge
 requires `M: Send`; the model, view and callbacks remain on the UI thread.
 `Derived<K,V>` compares an Eq key before recalculating a derived value.
 
+A normal close request still runs the reducer and its effects. After
+destruction, `Runner` and `WindowSet` deliver `CloseEvent.Destroyed`
+for final model cleanup without submitting its returned effect. The stopped
+window releases its pending timers and subscriptions. Already-started work
+may finish, but its replies no longer update that window. See
+`runner_teardown_tests.ct`.
+
 Input coordinates use logical pixels. A positive wheel delta scrolls the viewport
 right/down. Pointer capture belongs to the initial target until release, blur or
 unmount. A click requires release over the same target without exceeding the

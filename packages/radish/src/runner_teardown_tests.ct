@@ -1,0 +1,170 @@
+//! Exercise the real Runner close path with a retired host and no SDL window.
+priv use std.atomic.AtomicI32
+priv use std.sync.Shared
+priv use std.time.Instant
+
+priv use window.WindowId
+
+priv use app.{App, Effect, Operation, Poll, Program, Source}
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use inspect_stats.FrameStats
+priv use platform.{Desktop, DesktopMetrics, WindowState}
+priv use platform_events.{DesktopSignal, DropCue}
+priv use render.Renderer
+priv use render_run.{Presenter, RenderMode, Runner}
+priv use tree.{Element, text}
+
+priv enum Message : Clone {
+    Close(CloseEvent),
+    BeforeClose,
+    Late,
+}
+
+priv struct Probe {
+    drops: Shared<AtomicI32>,
+}
+
+Probe : Source<Message> {
+    fn poll(&mut self): Poll<Message> {
+        Poll.Pending
+    }
+}
+
+Probe : Drop {
+    fn drop(&mut self) {
+        let _ = self.drops.get().fetch_add(1)
+    }
+}
+
+priv struct Document {
+    guard: CloseGuard,
+    requested: usize,
+    delivered: usize,
+    destroyed: usize,
+    late: usize,
+    launches: Shared<AtomicI32>,
+    drops: Shared<AtomicI32>,
+}
+
+Document : App<Message> {
+    fn view(&self): Element<Message> {
+        text("Document")
+    }
+
+    fn update_effect(&mut self, message: Message): Effect<Message> {
+        match message {
+            Message.Close(event) => {
+                let _ = self.guard.update(event)
+                match event {
+                    CloseEvent.Requested(_) => {
+                        self.requested += 1
+                        return Effect<Message>.after(1, Message.BeforeClose)
+                    }
+                    CloseEvent.Destroyed(_) => {
+                        self.destroyed += 1
+                        let launches = self.launches.clone()
+                        let drops = self.drops.clone()
+                        // The same synchronous launch boundary as perform(),
+                        // with a deterministic probe instead of a worker.
+                        let launch: FnOnce(): any Source<Message> = || {
+                            let _ = launches.get().fetch_add(1)
+                            Probe { drops }
+                        }
+                        return Effect<Message>.batch([
+                            Effect<Message>.after(0, Message.Late),
+                            Effect<Message>.every_elapsed("retired", 1, |_| Message.Late),
+                            Effect<Message>.one(Operation.Request(Option.None, launch)),
+                        ])
+                    }
+                    _ => {}
+                }
+            }
+            Message.BeforeClose => { self.delivered += 1 }
+            Message.Late => { self.late += 1 }
+        }
+        Effect<Message>.none()
+    }
+}
+
+priv fn retired_runner(): Runner<Document, Message> {
+    let model = Document {
+        guard: CloseGuard.new(true),
+        requested: 0,
+        delivered: 0,
+        destroyed: 0,
+        late: 0,
+        launches: Shared.new(AtomicI32.new(0)),
+        drops: Shared.new(AtomicI32.new(0)),
+    }
+    let retired = Desktop { native_id: WindowId.new(0) }
+    let state = WindowState { x: 0, y: 0, width: 120, height: 80, maximized: false }
+    let mut runner = Runner<Document, Message> {
+        program: Program<Document, Message>.new(model, 120.0, 80.0),
+        renderer: Renderer.new(),
+        stats: FrameStats.new(),
+        presentation: Option.None,
+        fallback_reason: Option.None,
+        follow_system_theme: true,
+        services: Option.None,
+        preview_handler: Option.None,
+        preview: DropCue.new(),
+        output: Presenter.new(retired, RenderMode.Software),
+        metrics: DesktopMetrics { width: 120, height: 80, scale: 1.0, state },
+        started: Instant.now(),
+        elapsed_ms: 0,
+        closed: false,
+        guard: Option.None,
+        close_message: Option.None,
+        close_serial: 0,
+    }
+    runner.on_close(|model| model.guard, Message.Close)
+    runner
+}
+
+priv fn seed_pending(runner: &mut Runner<Document, Message>) {
+    let _ = runner.program.after(10000, Message.Late)
+    runner.program.submit(Effect<Message>.every_elapsed("live", 10000, |_| Message.Late))
+    let drops = runner.program.model.drops.clone()
+    let _ = runner.program.listen(Probe { drops })
+}
+
+test "Runner teardown discards effects from Destroyed but delivers ordinary close-request work" {
+    let mut runner = retired_runner()
+    runner.request_close()
+    assert_eq(runner.program.model.requested, 1)?
+    assert_eq(runner.program.model.guard.phase(), ClosePhase.Prompt)?
+    assert_eq(runner.program.timers.len(), 1)?
+    runner.program.advance(1)
+    assert_eq(runner.program.model.delivered, 1)?
+    seed_pending(&mut runner)
+    let ticket = runner.program.model.guard.ticket().unwrap()
+    runner.program.send(Message.Close(CloseEvent.Discard(ticket)))
+    assert_eq(runner.program.model.guard.phase(), ClosePhase.Accepted)?
+    assert(!runner.step(0)?)?
+    assert_eq(runner.program.model.destroyed, 1)?
+    assert_eq(runner.program.model.guard.phase(), ClosePhase.Destroyed)?
+    assert_eq(runner.program.model.launches.get().load(), 0)?
+    assert_eq(runner.program.model.drops.get().load(), 1)?
+    assert(runner.program.timers.is_empty())?
+    assert(runner.program.clocks.is_empty())?
+    assert(runner.program.subscriptions.is_empty())?
+    assert_eq(runner.stats.frames, 0)?
+    runner.program.advance(20000)
+    assert_eq(runner.program.model.late, 0)?
+}
+
+test "Runner teardown from a native Destroyed signal is idempotent and leaves no pending work" {
+    let mut runner = retired_runner()
+    seed_pending(&mut runner)
+    runner.handle_signal(DesktopSignal.Destroyed)?
+    runner.handle_signal(DesktopSignal.Destroyed)?
+    runner.request_close()
+    assert(!runner.step(0)?)?
+    assert_eq(runner.program.model.requested, 0)?
+    assert_eq(runner.program.model.destroyed, 1)?
+    assert_eq(runner.program.model.launches.get().load(), 0)?
+    assert_eq(runner.program.model.drops.get().load(), 1)?
+    assert(runner.program.timers.is_empty())?
+    assert(runner.program.clocks.is_empty())?
+    assert(runner.program.subscriptions.is_empty())?
+}

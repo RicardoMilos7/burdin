@@ -382,6 +382,14 @@ where
         self.submit(effect)
     }
 
+    // A stopped runner keeps its model inspectable, not its effect queue.
+    // Dropping unsubscribes sources and abandons already-started replies.
+    priv fn abandon_work(&mut self) {
+        drop(self.take_work())
+        self.timer_cursor = 0
+        self.source_cursor = 0
+    }
+
     /// Route input, then interpret synthesized and direct messages in delivery order.
     fn dispatch(&mut self, input: Input): bool {
         let result = self.tree.dispatch(input)

@@ -458,6 +458,7 @@ where
     /// Opt into a model-owned close guard. The first callback reads its
     /// current state; the second wraps close events as application messages.
     /// Return the ticket from CloseGuard.update through your save effect.
+    /// Destroyed is a final model notification; its returned effect is ignored.
     fn on_close(&mut self, guard: Fn(&A): CloseGuard, message: Fn(CloseEvent): M) {
         self.guard = Option.Some(guard)
         self.close_message = Option.Some(message)
@@ -477,8 +478,11 @@ where
             let _ = self.program.model.update_effect(message)
         }
         if let Option.Some(wrap) = self.close_message {
-            self.program.send(wrap(CloseEvent.Destroyed(1)))
+            // Like WindowSet, accept final model cleanup without submitting
+            // any effect after the host has been released.
+            let _ = self.program.model.update_effect(wrap(CloseEvent.Destroyed(1)))
         }
+        self.program.abandon_work()
     }
 
     priv fn settle_close(&mut self) {
