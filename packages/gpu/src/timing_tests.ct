@@ -1,0 +1,110 @@
+priv use std.env
+
+priv use commands.{BufferUsage, MapMode}
+priv use gpu.{Backend, Features, Instance}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_TIMESTAMPS"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "timestamp query resolves compute and render boundaries through the readback staging path" {
+    let required = env.get("CARROT_GPU_REQUIRE_TIMESTAMPS").is_some()
+    let instance = match Instance.new(if required { Backend.GL } else { Backend.Auto }) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("timestamp provider required: {reason}").as_str())
+            }
+            skip("timestamp provider unavailable")
+        }
+    }
+    let adapter = match instance.request_adapter() {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("timestamp adapter required: {reason}").as_str())
+            }
+            skip("timestamp adapter unavailable")
+        }
+    }
+    let info = adapter.info()
+    if required {
+        assert_eq(info.backend, Backend.GL)?
+        assert(info.software)?
+    }
+    if !adapter.features().timestamp_query {
+        if required {
+            panic("software GL adapter did not advertise timestamp_query")
+        }
+        skip("adapter does not advertise timestamp_query")
+    }
+    println("Timestamp oracle: {} ({:?}, software={})", info.name, info.backend, info.software)
+    let disabled = adapter.request_device()?
+    assert(disabled.timestamp_queries(2).is_err())?
+    assert(disabled.queue()?.timestamp_period_ns().is_err())?
+
+    let mut features = Features.none()
+    features.timestamp_query = true
+    let mut device = adapter.request_device(features)?
+    assert(device.timestamp_queries(0).is_err())?
+    assert(device.timestamp_queries(4097).is_err())?
+    let queries = device.timestamp_queries(4)?
+    assert_eq(queries.count(), 4)?
+    assert(device.command_encoder()?.begin_compute_timed(&queries, 0, 0).is_err())?
+    assert(device.command_encoder()?.begin_compute_timed(&queries, 0, 4).is_err())?
+    let other = adapter.request_device(features)?
+    let other_queries = other.timestamp_queries(2)?
+    assert(device.command_encoder()?.begin_compute_timed(&other_queries, 0, 1).is_err())?
+
+    let destination = device.buffer(288, BufferUsage.query_resolve())?
+    let wrong = device.buffer(288, BufferUsage.storage())?
+    let mut raw = device.buffer(32, BufferUsage.readback())?
+    let screen = device.render_target(1, 1)?
+    let mut enc = device.command_encoder()?
+    device.push_error_scope()?
+    assert(enc.resolve_timestamps(&queries, 0, 4, &destination, 4).is_err())?
+    assert(enc.resolve_timestamps(&queries, 0, 4, &destination, 512).is_err())?
+    assert(enc.resolve_timestamps(&queries, 3, 2, &destination).is_err())?
+    assert(enc.resolve_timestamps(&queries, 0, 4, &wrong).is_err())?
+    assert(device.pop_error_scope()?.is_none())?
+
+    let shader = device.shader("@compute @workgroup_size(1) fn main() {{}}")?
+    let pipeline = device.compute_pipeline(&shader)?
+    let mut compute = enc.begin_compute_timed(&queries, 0, 1)?
+    compute.set_pipeline(&pipeline)?
+    compute.dispatch(1)?
+    enc = compute.end()?
+    enc = enc.begin_render_timed(&screen, &queries, 2, 3, 0x204080ff)?.end()?
+    enc.resolve_timestamps(&queries, 0, 4, &destination, 256)?
+    assert(raw.timestamp_ticks(0).is_err())?
+    raw.map_async(MapMode.Read)?
+    assert(enc.copy_buffer(&destination, 256, &raw, 0, 32).is_err())?
+    raw.unmap()?
+    enc.copy_buffer(&destination, 256, &raw, 0, 32)?
+    assert(raw.map_async(MapMode.Read).is_err())?
+    let commands = enc.finish()?
+    assert(raw.map_async(MapMode.Read).is_err())?
+    drop(queries)
+    let queue = device.queue()?
+    queue.submit(commands)?
+    raw.map_async(MapMode.Read)?
+    let compute_start = raw.timestamp_ticks(0)?
+    let compute_end = raw.timestamp_ticks(8)?
+    let render_start = raw.timestamp_ticks(16)?
+    let render_end = raw.timestamp_ticks(24)?
+    assert(raw.timestamp_ticks(4).is_err())?
+    assert(raw.timestamp_ticks(32).is_err())?
+    assert(compute_end >= compute_start && render_end >= render_start)?
+    assert(compute_end > 0 && render_end > 0)?
+    assert(queue.timestamp_period_ns()? > 0.0)?
+    assert(queue.timestamp_delta_ns(compute_start, compute_end)? >= 0.0)?
+    assert(queue.timestamp_delta_ns(render_start, render_end)? >= 0.0)?
+    assert(queue.timestamp_delta_ns(2, 1).is_err())?
+    assert_eq(device.read_rgba(&screen)?, List<u8>.from([32, 64, 128, 255]))?
+    raw.unmap()?
+}

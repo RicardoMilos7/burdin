@@ -43,6 +43,7 @@ use render.{
     VertexAttribute,
     VertexFormat,
 }
+use timing.TimestampQueries
 
 /// A provider, validation or device error with the failing operation.
 ///

@@ -222,3 +222,22 @@ bound range by the supplied byte offset. Pass offsets in ascending binding
 number, regardless of descriptor order. This does not resize the range or
 rewrite the buffer. A zero binding size selects the remainder, so it leaves
 no room for a nonzero offset.
+
+## Time a GPU pass
+
+Check that the adapter supports `timestamp_query` and request the feature
+when creating the device. Allocate `device.timestamp_queries(2)` and pass
+two distinct indices to `begin_compute_timed` or `begin_render_timed`.
+These record the pass boundaries, not arbitrary points inside a pass.
+
+Resolve those indices into a `BufferUsage.query_resolve()` buffer at a
+256-byte-aligned offset, copy the results into a regular readback buffer,
+then submit and map. `Buffer.timestamp_ticks` reads each eight-byte result
+from mapped memory. `Queue.timestamp_delta_ns` subtracts the integer ticks
+before applying the device's period. Coarse timestamps can yield a zero
+duration. Neither readback nor window presentation is part of the measured
+pass, and a software adapter's timing is not hardware performance.
+
+```sh
+carrot run packages/gpu/examples/gpu_timestamps.ct -- GL
+```

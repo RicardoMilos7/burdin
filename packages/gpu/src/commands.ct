@@ -64,6 +64,11 @@ BufferUsage {
         BufferUsage { flags: 256 | 12 }
     }
 
+    /// GPU timestamp resolve destination which can be copied into readback.
+    fn query_resolve(): BufferUsage {
+        BufferUsage { flags: 512 | 4 }
+    }
+
     /// CPU-writable staging buffer for uploads.
     ///
     /// ```

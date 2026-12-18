@@ -4,6 +4,8 @@ use ffi
 use gpu.{Device, GpuError, Handle, checked, handle, invalid}
 use pipelines.{BindGroup, BindGroupLayout, PipelineLayout, ShaderModule}
 
+priv use timing.TimestampQueries
+
 /// A cached graphics pipeline for one color format and optional depth/stencil.
 ///
 /// ```
@@ -407,6 +409,25 @@ CommandEncoder {
     #[track_caller]
     fn begin_render(self, target: &Texture, clear: u32 = 0): Result<RenderPass, GpuError> {
         unsafe { self.render(target, CPtr.null(), clear, 1.0, 0, false) }
+    }
+
+    /// Begin a clear color pass and record timestamps at its two boundaries.
+    #[track_caller]
+    fn begin_render_timed(
+        self,
+        target: &Texture,
+        queries: &TimestampQueries,
+        first: u32,
+        last: u32,
+        clear: u32 = 0,
+    ): Result<RenderPass, GpuError> {
+        let owner = unsafe {
+            handle(
+                ffi.cgp_render_pass_timed(self.handle.ptr, target.handle.ptr, clear, queries.handle.ptr, first, last),
+                "CommandEncoder.begin_render_timed",
+            )
+        }?
+        Result.Ok(RenderPass { handle: owner, encoder: self })
     }
 
     /// Begin rendering over an existing color attachment without clearing.

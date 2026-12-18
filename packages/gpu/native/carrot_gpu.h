@@ -72,6 +72,13 @@ int32_t cgp_push_scope(void *device);
 int32_t cgp_pop_scope(void *device);
 const char *cgp_lost(void *device);
 float cgp_timestamp_period(void *raw_queue);
+float cgp_queue_timestamp_period(void *queue);
+void *cgp_timestamp_queries(void *device, uint32_t count);
+int32_t cgp_resolve_timestamps(void *encoder, void *query_set, uint32_t first, uint32_t count,
+                               void *destination, uint64_t offset);
+void *cgp_compute_pass_timed(void *encoder, void *queries, uint32_t first, uint32_t last);
+void *cgp_render_pass_timed(void *encoder, void *color, uint32_t clear,
+                            void *queries, uint32_t first, uint32_t last);
 void *cgp_shader(void *device, const uint8_t *source, size_t count);
 void *cgp_layout(void *device, const void *bindings, size_t count);
 void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count);

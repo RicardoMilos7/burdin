@@ -3,6 +3,8 @@ use drawing.{Sampler, TextureView}
 use ffi
 use gpu.{Device, GpuError, Handle, checked, failed, handle, invalid}
 
+priv use timing.TimestampQueries
+
 /// A WGSL module with provider-validated entry points.
 ///
 /// ```
@@ -427,6 +429,17 @@ CommandEncoder {
     #[track_caller]
     fn begin_compute(self): Result<ComputePass, GpuError> {
         let owner = unsafe { handle(ffi.cgp_compute_pass(self.handle.ptr), "CommandEncoder.begin_compute") }?
+        Result.Ok(ComputePass { handle: owner, encoder: self })
+    }
+    /// Record timestamps at the start and end of this compute pass.
+    #[track_caller]
+    fn begin_compute_timed(self, queries: &TimestampQueries, first: u32, last: u32): Result<ComputePass, GpuError> {
+        let owner = unsafe {
+            handle(
+                ffi.cgp_compute_pass_timed(self.handle.ptr, queries.handle.ptr, first, last),
+                "CommandEncoder.begin_compute_timed",
+            )
+        }?
         Result.Ok(ComputePass { handle: owner, encoder: self })
     }
 }

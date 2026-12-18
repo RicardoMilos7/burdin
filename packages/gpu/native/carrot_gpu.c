@@ -150,7 +150,7 @@ typedef struct {
 typedef enum {
     INSTANCE, ADAPTER, DEVICE, QUEUE, TEXTURE, VIEW, SAMPLER, BUFFER, SHADER,
     BIND_LAYOUT, BIND_GROUP, PIPE_LAYOUT, COMPUTE_PIPE, RENDER_PIPE,
-    ENCODER, COMPUTE_PASS, RENDER_PASS, COMMANDS, SURFACE, BINDINGS, ADAPTER_LIST
+    ENCODER, COMPUTE_PASS, RENDER_PASS, COMMANDS, SURFACE, BINDINGS, ADAPTER_LIST, QUERY_SET
 } Kind;
 
 // Render pass state survives pipeline changes. Keep the stream bounds and
@@ -235,6 +235,7 @@ static void release_raw(Kind kind, void *raw) {
     case SAMPLER: p.SamplerRelease(raw); break;
     case BUFFER: p.BufferRelease(raw); break;
     case SHADER: p.ShaderModuleRelease(raw); break;
+    case QUERY_SET: p.QuerySetRelease(raw); break;
     case BIND_LAYOUT: p.BindGroupLayoutRelease(raw); break;
     case BIND_GROUP: p.BindGroupRelease(raw); break;
     case PIPE_LAYOUT: p.PipelineLayoutRelease(raw); break;
@@ -1143,7 +1144,8 @@ static WGPUColor clear_color(uint32_t rgba, uint32_t alpha) {
 
 static WGPURenderPassEncoder begin_color(WGPUCommandEncoder encoder, WGPUTextureView view,
                                          uint32_t rgba, uint32_t alpha, int clear,
-                                         const WGPURenderPassDepthStencilAttachment *depth) {
+                                         const WGPURenderPassDepthStencilAttachment *depth,
+                                         const WGPUPassTimestampWrites *timestamps) {
     WGPURenderPassColorAttachment attachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     attachment.view = view;
     attachment.loadOp = clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
@@ -1153,6 +1155,7 @@ static WGPURenderPassEncoder begin_color(WGPUCommandEncoder encoder, WGPUTexture
     desc.colorAttachmentCount = 1;
     desc.colorAttachments = &attachment;
     desc.depthStencilAttachment = depth;
+    desc.timestampWrites = timestamps;
     return p.CommandEncoderBeginRenderPass(encoder, &desc);
 }
 
@@ -1237,7 +1240,7 @@ int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size
         p.QueueWriteBuffer(ctx->queue, ctx->viewport, 0, &data, sizeof data);
     } else if (!clear) return 1;
     WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
-    WGPURenderPassEncoder pass = begin_color(encoder, dst->view, background, dst->flags, clear, NULL);
+    WGPURenderPassEncoder pass = begin_color(encoder, dst->view, background, dst->flags, clear, NULL, NULL);
     if (region_count) {
         p.RenderPassEncoderSetPipeline(pass, ctx->replace);
         p.RenderPassEncoderSetBindGroup(pass, 0, ctx->replacement, 0, NULL);
@@ -1407,7 +1410,7 @@ static int bind_source(Object *surface, Object *texture) {
 static int blit_to_view(Object *dst, WGPUTextureView view) {
     Context *ctx = dst->ctx;
     WGPUCommandEncoder encoder = p.DeviceCreateCommandEncoder(ctx->device, NULL);
-    WGPURenderPassEncoder pass = begin_color(encoder, view, 0, ALPHA_PREMULTIPLIED, 1, NULL);
+    WGPURenderPassEncoder pass = begin_color(encoder, view, 0, ALPHA_PREMULTIPLIED, 1, NULL, NULL);
     p.RenderPassEncoderSetPipeline(pass, dst->blit);
     p.RenderPassEncoderSetBindGroup(pass, 0, dst->source, 0, NULL);
     p.RenderPassEncoderDraw(pass, 3, 1, 0, 0);
@@ -1466,7 +1469,7 @@ int32_t cgp_present(void *surface, void *device, void *target) {
 // Buffer and command primitives. wgpu-native treats queue submission of
 // an invalid or mapped command buffer as fatal; validate before the call.
 void *cgp_buffer(void *device, uint64_t size, uint32_t usage) {
-    if (!usage || (usage & ~511u) || size % 4) return fail("invalid usage or unaligned buffer size");
+    if (!usage || (usage & ~(511u | (uint32_t)WGPUBufferUsage_QueryResolve)) || size % 4) return fail("invalid usage or unaligned buffer size");
     if ((usage & WGPUBufferUsage_MapRead) && (usage & ~(WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst)))
         return fail("readback buffers only support map-read and copy-destination");
     if ((usage & WGPUBufferUsage_MapWrite) && (usage & ~(WGPUBufferUsage_MapWrite | WGPUBufferUsage_CopySrc)))
@@ -1637,6 +1640,63 @@ const char *cgp_lost(void *device) {
     return ctx->lost[0] ? ctx->lost : NULL;
 }
 float cgp_timestamp_period(void *raw_queue) { return p.QueueGetTimestampPeriod(raw_queue); }
+
+float cgp_queue_timestamp_period(void *queue) {
+    Object *obj = queue;
+    if (!alive(obj->ctx)) return 0;
+    if (!p.DeviceHasFeature(obj->ctx->device, WGPUFeatureName_TimestampQuery)) {
+        fail("timestamp_query is not enabled on this device");
+        return 0;
+    }
+    float period = p.QueueGetTimestampPeriod(obj->raw);
+    if (!isfinite(period) || period <= 0) {
+        fail("provider returned no usable timestamp period");
+        return 0;
+    }
+    return healthy(obj->ctx) ? period : 0;
+}
+
+void *cgp_timestamp_queries(void *device, uint32_t count) {
+    Context *ctx = ((Object *)device)->ctx;
+    if (!alive(ctx)) return NULL;
+    if (!p.DeviceHasFeature(ctx->device, WGPUFeatureName_TimestampQuery))
+        return fail("timestamp_query is not enabled on this device");
+    if (!count || count > 4096) return fail("timestamp query count must be between 1 and 4096");
+    WGPUQuerySetDescriptor desc = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+    desc.type = WGPUQueryType_Timestamp;
+    desc.count = count;
+    Object *out = wrap(ctx, QUERY_SET, p.DeviceCreateQuerySet(ctx->device, &desc));
+    if (out) out->size = count;
+    return out;
+}
+
+static int timestamp_pair(Object *encoder, Object *queries, uint32_t first, uint32_t last,
+                          WGPUPassTimestampWrites *writes) {
+    if (!same_device(encoder->ctx, queries)) return 0;
+    if (first == last || first >= queries->size || last >= queries->size) {
+        fail("pass timestamp indices must be distinct and inside the query set");
+        return 0;
+    }
+    *writes = (WGPUPassTimestampWrites)WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    writes->querySet = queries->raw;
+    writes->beginningOfPassWriteIndex = first;
+    writes->endOfPassWriteIndex = last;
+    return 1;
+}
+
+int32_t cgp_resolve_timestamps(void *encoder, void *query_set, uint32_t first, uint32_t count,
+                               void *destination, uint64_t offset) {
+    Object *cmd = encoder, *qs = query_set, *dst = destination;
+    if (!same_device(cmd->ctx, qs) || !same_device(cmd->ctx, dst)) return 0;
+    if (!count || first >= qs->size || count > qs->size - first || (offset & 255) ||
+        dst->mapping || !(dst->usage & WGPUBufferUsage_QueryResolve) ||
+        !range_ok(dst, offset, (uint64_t)count * 8)) {
+        fail("timestamp resolve requires valid queries and an aligned in-range QueryResolve buffer");
+        return 0;
+    }
+    p.CommandEncoderResolveQuerySet(cmd->raw, qs->raw, first, count, dst->raw, offset);
+    return healthy(cmd->ctx);
+}
 
 void *cgp_shader(void *device, const uint8_t *source, size_t count) {
     Context *ctx = ((Object *)device)->ctx;
@@ -1869,6 +1929,16 @@ void *cgp_compute_pass(void *encoder) {
     if (pass) pass->parent = retain(cmd);
     return pass;
 }
+void *cgp_compute_pass_timed(void *encoder, void *queries, uint32_t first, uint32_t last) {
+    Object *cmd = encoder;
+    WGPUPassTimestampWrites writes;
+    if (!timestamp_pair(cmd, queries, first, last, &writes)) return NULL;
+    WGPUComputePassDescriptor desc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    desc.timestampWrites = &writes;
+    Object *pass = wrap(cmd->ctx, COMPUTE_PASS, p.CommandEncoderBeginComputePass(cmd->raw, &desc));
+    if (pass) pass->parent = retain(cmd);
+    return pass;
+}
 int32_t cgp_pipeline(void *pass, void *pipeline) {
     Object *record = pass, *pipe = pipeline;
     if (!same_device(record->ctx, pipe)) return 0;
@@ -2035,8 +2105,9 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
     return obj;
 }
 
-void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
-                      float depth_clear, uint32_t stencil_clear, int32_t load) {
+static void *render_pass(void *encoder, void *color, void *depth, uint32_t clear,
+                         float depth_clear, uint32_t stencil_clear, int32_t load,
+                         const WGPUPassTimestampWrites *timestamps) {
     Object *cmd = encoder, *dst = color, *z = depth;
     if (!same_device(cmd->ctx, dst) || (z && !same_device(cmd->ctx, z))) return NULL;
     if (!(dst->usage & WGPUTextureUsage_RenderAttachment) || !color_format(dst->format))
@@ -2057,7 +2128,7 @@ void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
             ds.stencilClearValue = stencil_clear;
         }
     }
-    WGPURenderPassEncoder raw = begin_color(cmd->raw, dst->view, clear, dst->flags, !load, z ? &ds : NULL);
+    WGPURenderPassEncoder raw = begin_color(cmd->raw, dst->view, clear, dst->flags, !load, z ? &ds : NULL, timestamps);
     Object *pass = wrap(cmd->ctx, RENDER_PASS, raw);
     if (pass) {
         pass->parent = retain(cmd);
@@ -2067,6 +2138,16 @@ void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
         pass->depth_format = z ? z->format : WGPUTextureFormat_Undefined;
     }
     return pass;
+}
+void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
+                      float depth_clear, uint32_t stencil_clear, int32_t load) {
+    return render_pass(encoder, color, depth, clear, depth_clear, stencil_clear, load, NULL);
+}
+void *cgp_render_pass_timed(void *encoder, void *color, uint32_t clear,
+                            void *queries, uint32_t first, uint32_t last) {
+    WGPUPassTimestampWrites writes;
+    if (!timestamp_pair(encoder, queries, first, last, &writes)) return NULL;
+    return render_pass(encoder, color, NULL, clear, 1.0f, 0, 0, &writes);
 }
 int32_t cgp_vertex(void *pass, void *buffer, uint64_t offset, uint64_t size) {
     Object *record = pass, *obj = buffer;

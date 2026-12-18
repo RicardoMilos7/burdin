@@ -123,6 +123,16 @@ Misaligned or overflowing ranges and incorrect offset counts are rejected
 before they reach the native pass. Inferred layouts and dynamic storage
 offsets are outside this explicit uniform API.
 
+Portable timestamp writes require the device's `timestamp_query` feature.
+A timestamp set has 1–4096 slots. Timed compute and color-render passes
+take two distinct in-range indices and write on entry and exit. Resolve
+only written indices to a QueryResolve buffer (eight bytes per query, at
+a 256-byte-aligned destination offset). A regular staging copy, submission
+and mapping then produce little-endian u64 ticks. A queue converts tick
+deltas using its reported period; precision and actual backend support
+vary. Arbitrary timestamp writes inside passes or directly on an encoder
+are not exposed by this portable feature.
+
 **GPU7.** A command encoder is a one-shot owner. Beginning a pass consumes the
 encoder; ending the pass returns it. This prevents recording a second pass or
 a copy while a pass is open. Finishing the encoder consumes it and returns a

@@ -105,6 +105,25 @@ extern "C" {
     priv fn cgp_pop_scope(device: CPtr<CVoid>): i32
     priv fn cgp_lost(device: CPtr<CVoid>): CPtr<CChar>
     priv fn cgp_timestamp_period(raw_queue: CPtr<CVoid>): f32
+    priv fn cgp_queue_timestamp_period(queue: CPtr<CVoid>): f32
+    priv fn cgp_timestamp_queries(device: CPtr<CVoid>, count: u32): CPtr<CVoid>
+    priv fn cgp_resolve_timestamps(
+        encoder: CPtr<CVoid>,
+        query_set: CPtr<CVoid>,
+        first: u32,
+        count: u32,
+        destination: CPtr<CVoid>,
+        offset: u64,
+    ): i32
+    priv fn cgp_compute_pass_timed(encoder: CPtr<CVoid>, queries: CPtr<CVoid>, first: u32, last: u32): CPtr<CVoid>
+    priv fn cgp_render_pass_timed(
+        encoder: CPtr<CVoid>,
+        color: CPtr<CVoid>,
+        clear: u32,
+        queries: CPtr<CVoid>,
+        first: u32,
+        last: u32,
+    ): CPtr<CVoid>
     priv fn cgp_shader(device: CPtr<CVoid>, source: CPtr<u8>, count: usize): CPtr<CVoid>
     priv fn cgp_layout(device: CPtr<CVoid>, bindings: CPtr<CVoid>, count: usize): CPtr<CVoid>
     priv fn cgp_pipeline_layout(device: CPtr<CVoid>, layouts: CPtr<CPtr<CVoid>>, count: usize): CPtr<CVoid>
