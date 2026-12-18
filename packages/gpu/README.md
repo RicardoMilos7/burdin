@@ -303,6 +303,15 @@ the pass. Dedicated methods combine the same color settings with
 explicit resource layouts and independent vertex streams. This custom-blend
 API still uses one single-sample color attachment.
 
+### Look up a pipeline bind group layout
+
+For a pipeline built with an explicit `PipelineLayout`,
+`bind_group_layout(index)` rejects indices outside the declared list,
+including index zero on an explicitly empty pipeline layout. An empty
+group deliberately included in that list is still valid. For inferred
+layouts, group metadata is currently provided by the backend: an empty
+returned layout alone does not prove that the shader uses that group.
+
 ## Resolve a four-sample color pass
 
 Use `Device.multisampled_color` for a dedicated non-sampleable, non-copyable

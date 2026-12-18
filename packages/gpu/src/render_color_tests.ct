@@ -204,3 +204,52 @@ test "four-sample color resolve averages covered samples and rejects mismatched 
     pixel(bytes[0..4], [255, 0, 0, 255])?
     pixel(bytes[4..8], [128, 0, 32, 255])
 }
+
+priv use pipelines.{BindGroupLayout, Binding}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "explicit pipeline layouts reject undeclared groups but retain deliberately empty groups" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        @compute @workgroup_size(1) fn main() {{}}
+        @vertex fn vs() -> @builtin(position) vec4f {{ return vec4f(0, 0, 0, 1); }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(1, 0, 0, 1); }}",
+    )?
+    let bindings = List<Binding>.new()
+    let config = RenderConfig.new()
+    let limit = device.limits().max_bind_groups
+    for count in [0 as u32, 1, 2, limit] {
+        if count > limit {
+            continue
+        }
+        let (render, compute) = {
+            let mut groups = List<BindGroupLayout>.new()
+            for _ in 0..count {
+                groups.push(device.bind_group_layout(bindings.as_slice())?)
+            }
+            let layout = device.pipeline_layout(groups.as_slice())?
+            (
+                device.render_pipeline_with_layout(&shader, &config, &layout)?,
+                device.compute_pipeline_with_layout(&shader, &layout)?,
+            )
+        }
+        for index in 0..count {
+            let _ = render.bind_group_layout(index)?.bindings()?.finish()?
+            let _ = compute.bind_group_layout(index)?.bindings()?.finish()?
+        }
+        assert(render.bind_group_layout(count).is_err())?
+        assert(compute.bind_group_layout(count).is_err())?
+        assert(render.bind_group_layout(limit).is_err())?
+        assert(compute.bind_group_layout(limit).is_err())?
+    }
+}

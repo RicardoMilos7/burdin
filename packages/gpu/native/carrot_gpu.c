@@ -2130,7 +2130,8 @@ void *cgp_pipeline_group(void *pipeline, uint32_t index) {
     Object *obj = pipeline;
     if (!alive(obj->ctx)) return NULL;
     if (index >= obj->ctx->limits.maxBindGroups) return fail("bind group index exceeds device limit");
-    if (obj->parent && index < obj->parent->layout_count) {
+    if (obj->parent) {
+        if (index >= obj->parent->layout_count) return fail("bind group index is outside the explicit pipeline layout");
         Object *known = obj->parent->layouts[index];
         if (known->dynamic_count) return retain(known);
     }
