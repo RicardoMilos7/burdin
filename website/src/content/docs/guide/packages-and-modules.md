@@ -239,6 +239,28 @@ Because `features` is generated for those packages, a source file named `src/fea
 features on the command line with `--features <list>`, `--no-default-features`, and `--all-features`. The
 [packages specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md) has the exact rules.
 
+## Target-specific dependencies and libraries
+
+A target table applies only on one host platform. The platform is a plain name — `windows`, `linux`, `macos`, or
+`unix` (Linux and macOS) — followed by the table kind: `dependencies`, `dev-dependencies`, or `link`. For example a
+package can link `advapi32` on Windows and `dl` on Unix:
+
+```toml
+[target.windows.link]
+libs = ["advapi32"]
+
+[target.unix.link]
+libs = ["dl"]
+
+[target.unix.dependencies]
+helper = { path = "../helper" }
+```
+
+A dependency whose platform does not match the host is not loaded. Target tables are additive: `[link]` libraries
+and the matching `[target.<platform>.link]` libraries are all passed to the linker, in file order without duplicates.
+Quoted `[target.'cfg(...)'.link]`-style tables are rejected with the plain header to write instead. The
+[packages specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md) has the exact rules.
+
 ## Version requirements
 
 A `path` or `git` dependency may declare a SemVer 2.0.0 `version` requirement using caret (`^1.2.0` or bare `1.2.0`),

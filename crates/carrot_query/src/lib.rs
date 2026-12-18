@@ -12,7 +12,6 @@
 //! LLVM.
 
 pub mod api;
-pub mod cfg;
 pub mod config;
 mod db;
 pub mod features;
@@ -22,6 +21,7 @@ pub mod lockfile;
 mod memory;
 pub mod navigate;
 pub mod package;
+pub mod platform;
 mod reparse;
 pub mod semver;
 mod stats;

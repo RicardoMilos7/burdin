@@ -8,10 +8,10 @@ edition = "2027"
 # (spec/tls.md, TLS7); its dependency is declared for platforms other than Windows (PKG27). The `openssl` feature is on
 # by default; a build that turns it off links no OpenSSL, and every TLS call reports `TlsError.Unsupported`. The feature
 # has no effect on Windows.
-[target.'cfg(not(windows))'.dependencies]
+[target.unix.dependencies]
 openssl_link = { path = "openssl_link", optional = true }
 
-[target.'cfg(windows)'.link]
+[target.windows.link]
 libs = ["secur32", "crypt32", "ncrypt", "bcrypt"]
 
 [features]
