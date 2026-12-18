@@ -621,8 +621,14 @@ target/ci/carrot run packages/radish/examples/native_counter.ct -- wayland auto
 is reported instead of falling back. `auto` tries a direct GPU surface, then
 presents software pixels and exposes the reason in `fallback_reason`. A device
 opening successfully does not by itself prove a frame was presented: inspect
-`presentation`. Direct AppKit/Metal integration is not available in this
-initial runner.
+`presentation`. On AppKit the runner acquires a Metal layer only for its GPU
+surface, releasing it before software fallback or window close.
+
+The native runner uses text clipboard and IME services on backends that
+provide them. Request an asynchronous file or folder chooser with
+`choose_file` and route its answer with `on_service`. Native service failures
+are distinct from cancellation; `desktop_error` reports a clipboard, caret or
+Metal-release failure without stopping the Elm loop.
 
 When testing, click **Increment**, then focus it with Tab and activate it with
 the keyboard. Resize and close the window. Repeat the check with `gpu` and use
