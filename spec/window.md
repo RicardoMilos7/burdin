@@ -24,6 +24,9 @@ drag-and-drop events, and raw window/display handles for GPU surfaces.
   `x11_keysym_to_keycode`, `wayland_scancode_to_keycode`), cursor mappings, and raw GPU handle constructors.
 - **WIN6 (Raw GPU handles):** `Window.raw_window_handle()` and `Window.raw_display_handle()` return `RawWindowHandle`
   (`Win32`, `AppKit`, `Wayland`, `Xlib`, `Xcb`, `Headless`) and `RawDisplayHandle`.
+  These legacy descriptors may be synthetic. `Window.native_window_handle()`
+  returns a checked live Win32 handle, an unsupported-platform error for synthetic windows,
+  or a closed-window error after closure. Use WIN8 for live native handles on other systems.
 - **WIN7 (Clipboard):** `Clipboard` provides `get_text()`, `set_text()`, `get_files()`, `set_files()`, and `clear()`,
   dispatching to Win32 (`OpenClipboard`/`CF_UNICODETEXT`) on Windows and an in-memory `MemoryClipboard` in headless mode.
 

@@ -409,10 +409,40 @@ Window {
         }
     }
 
+    /// Legacy descriptor, which may contain a synthetic ID. Do not pass
+    /// this to a GPU or OS API. For real handles use NativeEventLoop or the
+    /// checked native_window_handle method on a legacy Windows window.
     fn raw_window_handle(&self): RawWindowHandle {
         self.raw_handle
     }
 
+    /// Borrow the legacy window's real Win32 handle. The legacy event loop
+    /// on other backends is an in-memory model, not an OS connection.
+    /// Use NativeEventLoop.raw_window_handle there, or acquire its
+    /// CAMetalLayer explicitly on macOS. A closed window has no live handle.
+    ///
+    /// ```
+    /// use window.{EventLoop, WindowConfig}
+    /// let mut host = EventLoop.headless()
+    /// let id = host.create_window(WindowConfig.new("No display", 80.0, 60.0)).unwrap()
+    /// assert(host.window(id).unwrap().native_window_handle().is_err())
+    /// ```
+    fn native_window_handle(&self): Result<RawWindowHandle, WindowError> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        if self.backend != BackendKind.Win32 || os != Os.Windows {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("legacy window has no live OS handle; use NativeEventLoop".to_string()),
+            )
+        }
+        match self.raw_handle {
+            RawWindowHandle.Win32 { hwnd, hinstance } if hwnd != 0 && hinstance != 0 => Result.Ok(self.raw_handle),
+            _ => Result.Err(WindowError.InvalidHandle),
+        }
+    }
+
+    /// Legacy display descriptor; use NativeEventLoop for real connections.
     fn raw_display_handle(&self): RawDisplayHandle {
         self.raw_display
     }
@@ -546,4 +576,20 @@ use native.{
     NativeFileSelectionResult,
     NativeMetrics,
     NativePresent,
+}
+
+test "legacy synthetic windows report no native presentation handle" {
+    for kind in [BackendKind.Headless, BackendKind.Cocoa, BackendKind.X11, BackendKind.Wayland] {
+        let mut host = EventLoop.with_backend(kind)
+        let id = host.create_window(WindowConfig.new("Synthetic", 80.0, 60.0))?
+        let window = host.window_mut(id).unwrap()
+        assert(
+            match window.native_window_handle() {
+                Result.Err(WindowError.UnsupportedPlatform(_)) => true,
+                _ => false,
+            },
+        )?
+        window.close()
+        assert_eq(window.native_window_handle(), Result.Err(WindowError.Closed))?
+    }
 }

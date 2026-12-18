@@ -269,7 +269,8 @@ WindowConfig {
     }
 }
 
-/// Platform-native window handle for creating GPU surfaces (Vulkan, Metal, DX12, OpenGL, WebGPU).
+/// Platform window descriptor. It can name a synthetic legacy window;
+/// obtain a checked live handle before passing it to a GPU or OS API.
 enum RawWindowHandle : Copy, Clone, Eq, Debug {
     Win32 {
         hwnd: u64,

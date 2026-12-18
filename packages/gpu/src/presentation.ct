@@ -187,7 +187,11 @@ Device {
     /// Create a surface for an actual Win32, Xlib, XCB or Wayland window.
     /// The caller must supply valid handles from the same host, keep both
     /// the window and display alive, and honor the host's UI thread rules.
-    /// Do not pass synthetic window IDs. On macOS use metal_surface instead.
+    /// Use window.NativeEventLoop.raw_window_handle with its matching host;
+    /// Window.native_window_handle is a checked legacy Win32 alternative.
+    /// Do not pass synthetic window IDs. On macOS explicitly acquire a
+    /// CAMetalLayer and use metal_surface instead, keeping the layer alive
+    /// until after the GPU surface is dropped.
     ///
     /// ```
     /// use gpu.Device

@@ -385,6 +385,15 @@ NativeEventLoop {
         )
     }
 
+    // Each supported native backend has two indispensable handles in the
+    // bridge record. Optional values such as an X11 visual ID stay optional.
+    priv fn live_handle_values(&self, id: WindowId): Result<[u64; 4], WindowError> {
+        let mut values: [u64; 4] = [0; 4]
+        native_checked(unsafe { carrot_window_handles(self.token, id.as_u64(), (&mut values[0]) as CPtr<u64>) })?
+        validate_live_handles(self.kind, &values)?
+        Result.Ok(values)
+    }
+
     /// Borrow real OS surface handles. They become invalid when the window or
     /// event loop closes. Raw handles are for unsafe platform/GPU interop only.
     ///
@@ -395,8 +404,7 @@ NativeEventLoop {
     /// }
     /// ```
     fn raw_window_handle(&self, id: WindowId): Result<RawWindowHandle, WindowError> {
-        let mut values: [u64; 4] = [0; 4]
-        native_checked(unsafe { carrot_window_handles(self.token, id.as_u64(), (&mut values[0]) as CPtr<u64>) })?
+        let values = self.live_handle_values(id)?
         Result.Ok(
             match self.kind {
                 BackendKind.Win32 => RawWindowHandle.Win32 { hwnd: values[0], hinstance: values[1] },
@@ -417,8 +425,7 @@ NativeEventLoop {
     /// }
     /// ```
     fn raw_display_handle(&self, id: WindowId): Result<RawDisplayHandle, WindowError> {
-        let mut values: [u64; 4] = [0; 4]
-        native_checked(unsafe { carrot_window_handles(self.token, id.as_u64(), (&mut values[0]) as CPtr<u64>) })?
+        let values = self.live_handle_values(id)?
         Result.Ok(
             match self.kind {
                 BackendKind.Win32 => RawDisplayHandle.Windows,
@@ -1868,4 +1875,20 @@ test "native multi-file dialog never returns a malformed selection prefix" {
         host.take_file_selections()[0].result,
         NativeFileSelectionResult.Failed("invalid or oversized native chooser response".to_string()),
     )?
+}
+
+priv fn validate_live_handles(kind: BackendKind, values: &[u64; 4]): Result<(), WindowError> {
+    if kind == BackendKind.Headless || values[0] == 0 || values[1] == 0 {
+        return Result.Err(WindowError.InvalidHandle)
+    }
+    Result.Ok(())
+}
+
+test "native presentation handle records reject missing host values before exposure" {
+    for kind in [BackendKind.Cocoa, BackendKind.Win32, BackendKind.X11, BackendKind.Wayland] {
+        assert_eq(validate_live_handles(kind, &[0, 12, 0, 0]), Result.Err(WindowError.InvalidHandle))?
+        assert_eq(validate_live_handles(kind, &[11, 0, 0, 0]), Result.Err(WindowError.InvalidHandle))?
+        assert(validate_live_handles(kind, &[11, 12, 0, 0]).is_ok())?
+    }
+    assert_eq(validate_live_handles(BackendKind.Headless, &[11, 12, 0, 0]), Result.Err(WindowError.InvalidHandle))?
 }

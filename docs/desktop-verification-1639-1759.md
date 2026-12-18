@@ -407,6 +407,27 @@ a rejected map and restores standard decorations when possible. This
 checkpoint does not implement transparent, blurred, rounded OS windows,
 or guarantee compositor snap or double-click behavior.
 
+### #1709: Present directly from a native window, without Radish
+
+Configure the pinned GPU provider for your desktop. On each matching
+desktop, run one command:
+
+```sh
+target/ci/carrot run packages/gpu/examples/surface_policy.ct -- x11
+target/ci/carrot run packages/gpu/examples/surface_policy.ct -- wayland
+target/ci/carrot run packages/gpu/examples/surface_policy.ct -- win32
+target/ci/carrot run packages/gpu/examples/surface_policy.ct -- cocoa
+```
+
+- [ ] The color appears in a real window. Note the adapter and selected
+  surface configuration printed in the terminal.
+- [ ] Minimize or hide the window, restore it, then resize and move it
+  between outputs. Confirm that painting resumes at the new physical size.
+- [ ] Press Escape or close the window. On macOS the surface should release
+  before the Metal layer and window, without a hang or crash.
+- [ ] If the platform rejects a requested mode, record the backend and the
+  actual error. A cloud compile or offscreen test does not certify this path.
+
 ### #1639: Retry a native GPU surface
 
 Run `carrot run packages/radish/examples/native_counter.ct -- x11 auto`

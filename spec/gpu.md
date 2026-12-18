@@ -231,8 +231,13 @@ repeat the quad with the appropriate clip per rectangle. An out-of-bounds
 or overlapping rectangle, or a clip outside the supplied regions, fails
 before any submission. Adjacent half-open edges are disjoint.
 
-**GPU11.** Native presentation takes handles from the [window](window.md)
-package. Construction is unsafe because external host lifetimes cannot be
+**GPU11.** Native presentation can use a live [window](window.md)
+`NativeEventLoop` handle on Win32, X11 or Wayland. On macOS acquire the
+window's CAMetalLayer explicitly; drop the resulting GPU surface before
+releasing the layer or closing its window. The legacy `EventLoop` does
+not supply real non-Win32 handles; its checked `Window.native_window_handle`
+returns an unsupported-platform error for synthetic windows.
+Construction is unsafe because external host lifetimes cannot be
 derived from numeric handles. See GB6. Rendering remains offscreen until
 `Surface.present` draws a matching-size target onto the acquired frame. This
 does not transfer pixels to the CPU. Resize uses physical pixels, not logical
