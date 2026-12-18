@@ -285,3 +285,20 @@ using `first_vertex` or `first_instance`. An indexed draw validates the
 index buffer and instance streams; it cannot inspect GPU index values.
 Indirect commands check that required buffers are bound and leave the
 GPU-provided counts to the provider.
+
+## Blend or mask a color attachment
+
+Use `Device.render_pipeline_color` with `ColorTargetConfig` to replace
+the default color write mask or supply separate RGB and alpha equations.
+For example, build the RGB equation with `BlendComponent.new(BlendFactor.One,
+BlendFactor.One)` for additive color, then pair it with
+`BlendComponent.replace()` to write the source alpha. Set `color.writes`
+to `ColorWrites.rgb()` if the draw must preserve destination alpha.
+
+Leave `RenderConfig.blend` at `BlendMode.Replace` to use the custom
+configuration. Min and Max require One for both factors. For Constant or
+OneMinusConstant, call `pass.set_blend_constant(r, g, b, a)` with normalized
+components before drawing; it stays set when switching pipelines within
+the pass. Dedicated methods combine the same color settings with
+explicit resource layouts and independent vertex streams. This API
+still uses one color attachment and no multisampling.

@@ -197,6 +197,21 @@ extern "C" {
         streams: CPtr<CVoid>,
         slots: usize,
     ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_color(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        streams: CPtr<CVoid>,
+        slots: usize,
+        color: CPtr<CVoid>,
+    ): CPtr<CVoid>
     priv fn cgp_render_pass(
         encoder: CPtr<CVoid>,
         color: CPtr<CVoid>,
@@ -219,6 +234,7 @@ extern "C" {
         near_value: f32,
         far_value: f32,
     ): i32
+    priv fn cgp_blend_constant(pass: CPtr<CVoid>, red: f64, green: f64, blue: f64, alpha: f64): i32
     priv fn cgp_stencil(pass: CPtr<CVoid>, value: u32): i32
     priv fn cgp_vertices(
         pass: CPtr<CVoid>,

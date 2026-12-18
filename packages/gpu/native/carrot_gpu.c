@@ -161,7 +161,7 @@ typedef struct {
     WGPUIndexFormat strip_index;
     int per_instance, strip;
 } VertexInput;
-enum { HAS_PIPELINE = 1u };
+enum { HAS_PIPELINE = 1u, NEEDS_BLEND_CONSTANT = 2u, HAS_BLEND_CONSTANT = 4u };
 
 typedef struct {
     uint32_t binding;
@@ -2017,6 +2017,7 @@ int32_t cgp_pipeline(void *pass, void *pipeline) {
             return 0;
         }
         p.RenderPassEncoderSetPipeline(record->raw, pipe->raw);
+        record->flags = (record->flags & ~NEEDS_BLEND_CONSTANT) | (pipe->flags & NEEDS_BLEND_CONSTANT);
         record->input = pipe->input;
         record->input_count = pipe->input_count;
         Object *next = pipe->input_count > 1 ? retain(pipe) : NULL;
@@ -2083,10 +2084,32 @@ _Static_assert(sizeof(VertexStream) == 24, "VertexStream layout");
 _Static_assert(sizeof(RenderOptions) == 48, "RenderOptions layout");
 _Static_assert(sizeof(VertexAttribute) == 16, "VertexAttribute layout");
 
+typedef struct { uint32_t src, dst, op; } ColorEquation;
+typedef struct { uint32_t mask, enabled; ColorEquation rgb, alpha; } ColorTargetOptions;
+_Static_assert(sizeof(ColorTargetOptions) == 32, "ColorTargetOptions layout");
+
+static int color_equation(ColorEquation in, WGPUBlendComponent *out, int *constant) {
+    if (in.src < WGPUBlendFactor_Zero || in.src > WGPUBlendFactor_OneMinusConstant ||
+        in.dst < WGPUBlendFactor_Zero || in.dst > WGPUBlendFactor_OneMinusConstant ||
+        in.op < WGPUBlendOperation_Add || in.op > WGPUBlendOperation_Max) {
+        fail("unknown portable blend factor or operation");
+        return 0;
+    }
+    if (in.op >= WGPUBlendOperation_Min && (in.src != WGPUBlendFactor_One || in.dst != WGPUBlendFactor_One)) {
+        fail("min and max blend components require One for both factors");
+        return 0;
+    }
+    out->srcFactor = (WGPUBlendFactor)in.src;
+    out->dstFactor = (WGPUBlendFactor)in.dst;
+    out->operation = (WGPUBlendOperation)in.op;
+    *constant |= in.src >= WGPUBlendFactor_Constant || in.dst >= WGPUBlendFactor_Constant;
+    return 1;
+}
+
 static void *render_pipeline(void *device, void *shader_handle, void *layout, const uint8_t *vertex,
                              size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                              RenderOptions opt, const void *attributes, size_t count,
-                             const void *streams, size_t slots) {
+                             const void *streams, size_t slots, const void *color_options) {
     Context *ctx = ((Object *)device)->ctx;
     Object *module = shader_handle;
     if (!same_device(ctx, module) || (layout && !same_device(ctx, layout))) return NULL;
@@ -2138,6 +2161,26 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
         return fail("vertex stream or attribute count exceeds device limits");
     if ((opt.color != 0 && opt.color != 2) || (opt.depth && opt.depth != 3 && opt.depth != 4) || (opt.stencil && opt.depth != 4))
         return fail("expected color format, and Depth24PlusStencil8 when stencil is enabled");
+    WGPUBlendState blend = source_over();
+    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+    color.format = formats[opt.color];
+    int needs_constant = 0;
+    if (color_options) {
+        ColorTargetOptions custom;
+        memcpy(&custom, color_options, sizeof custom);
+        if (opt.blend || custom.mask & ~15u || custom.enabled > 1)
+            return fail("custom color target requires a valid write mask and legacy Replace blend");
+        color.writeMask = custom.mask;
+        if (custom.enabled) {
+            if (!color_equation(custom.rgb, &blend.color, &needs_constant) ||
+                !color_equation(custom.alpha, &blend.alpha, &needs_constant)) return NULL;
+            color.blend = &blend;
+        }
+    } else {
+        if (opt.blend == 2) blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+        if (opt.blend) color.blend = &blend;
+    }
+
     VertexInput input = {0};
     input.strip = opt.topology == WGPUPrimitiveTopology_LineStrip || opt.topology == WGPUPrimitiveTopology_TriangleStrip;
     if (opt.strip && !input.strip) return fail("strip index format requires a strip topology");
@@ -2203,11 +2246,6 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
         problem = "unused vertex attributes";
         goto invalid_layout;
     }
-    WGPUBlendState blend = source_over();
-    if (opt.blend == 2) blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
-    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
-    color.format = formats[opt.color];
-    if (opt.blend) color.blend = &blend;
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
     fs.module = module->raw;
     fs.entryPoint = str_view((const char *)fragment, fragment_len);
@@ -2249,6 +2287,7 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
         obj->input = input;
         obj->additional_inputs = extra;
         obj->input_count = slots;
+        if (needs_constant) obj->flags |= NEEDS_BLEND_CONSTANT;
     } else free(extra);
     return obj;
 
@@ -2269,7 +2308,7 @@ void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_
         return fail("invalid vertex stride or attribute count");
     VertexStream stream = {opt.stride, 0, (uint32_t)count, opt.step, 0};
     return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                           opt, attributes, count, &stream, count ? 1 : 0);
+                           opt, attributes, count, &stream, count ? 1 : 0, NULL);
 }
 
 void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
@@ -2280,7 +2319,27 @@ void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, cons
     memcpy(&opt, options, sizeof opt);
     if (opt.stride || opt.step) return fail("explicit vertex streams cannot be mixed with legacy fields");
     return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                           opt, attributes, count, streams, slots);
+                           opt, attributes, count, streams, slots, NULL);
+}
+
+void *cgp_render_pipeline_color(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                const void *options, const void *attributes, size_t count,
+                                const void *streams, size_t slots, const void *color) {
+    RenderOptions opt;
+    memcpy(&opt, options, sizeof opt);
+    if (!color) return fail("expected custom color target options");
+    if (slots) {
+        if (opt.stride || opt.step) return fail("explicit vertex streams cannot be mixed with legacy fields");
+        return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                               opt, attributes, count, streams, slots, color);
+    }
+    Object *owner = device;
+    if (opt.stride > owner->ctx->limits.maxVertexBufferArrayStride || opt.stride % 4 || count > UINT32_MAX)
+        return fail("invalid vertex stride or attribute count");
+    VertexStream stream = {opt.stride, 0, (uint32_t)count, opt.step, 0};
+    return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                           opt, attributes, count, &stream, count ? 1 : 0, color);
 }
 
 static void *render_pass(void *encoder, void *color, void *depth, uint32_t clear,
@@ -2389,12 +2448,32 @@ int32_t cgp_stencil(void *pass, uint32_t value) {
     p.RenderPassEncoderSetStencilReference(record->raw, value);
     return healthy(record->ctx);
 }
+int32_t cgp_blend_constant(void *pass, double red, double green, double blue, double alpha) {
+    Object *record = pass;
+    if (!alive(record->ctx)) return 0;
+    if (record->kind != RENDER_PASS ||
+        !(red >= 0.0 && red <= 1.0 && green >= 0.0 && green <= 1.0 &&
+          blue >= 0.0 && blue <= 1.0 && alpha >= 0.0 && alpha <= 1.0)) {
+        fail("expected normalized RGBA blend constants in a render pass");
+        return 0;
+    }
+    const WGPUColor value = {red, green, blue, alpha};
+    p.RenderPassEncoderSetBlendConstant(record->raw, &value);
+    if (!healthy(record->ctx)) return 0;
+    record->flags |= HAS_BLEND_CONSTANT;
+    return 1;
+}
+
 static uint64_t vertex_bytes(const Object *record, size_t slot) {
     if (!slot) return record->vertex_bytes;
     return record->additional_vertex_bytes ? record->additional_vertex_bytes[slot - 1] : 0;
 }
 static int drawing_ready(Object *record, int indexed) {
     if (!(record->flags & HAS_PIPELINE)) { fail("set a render pipeline before drawing"); return 0; }
+    if ((record->flags & (NEEDS_BLEND_CONSTANT | HAS_BLEND_CONSTANT)) == NEEDS_BLEND_CONSTANT) {
+        fail("pipeline requires a blend constant before drawing");
+        return 0;
+    }
     for (size_t slot = 0; slot < record->input_count; ++slot) {
         if (!vertex_bytes(record, slot)) { fail("missing required vertex buffer slot"); return 0; }
     }

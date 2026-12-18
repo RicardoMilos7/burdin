@@ -133,6 +133,165 @@ enum BlendMode : Copy, Clone, Eq, Debug {
     Straight,
 }
 
+/// Portable WebGPU factors. Dual-source blending is not included.
+enum BlendFactor : Copy, Clone, Eq, Debug {
+    Zero,
+    One,
+    Src,
+    OneMinusSrc,
+    SrcAlpha,
+    OneMinusSrcAlpha,
+    Dst,
+    OneMinusDst,
+    DstAlpha,
+    OneMinusDstAlpha,
+    SrcAlphaSaturated,
+    Constant,
+    OneMinusConstant,
+}
+
+/// Operation applied to the weighted source and destination components.
+enum BlendOperation : Copy, Clone, Eq, Debug {
+    Add,
+    Subtract,
+    ReverseSubtract,
+    Min,
+    Max,
+}
+
+priv fn factor_id(value: BlendFactor): u32 {
+    match value {
+        BlendFactor.Zero => 1,
+        BlendFactor.One => 2,
+        BlendFactor.Src => 3,
+        BlendFactor.OneMinusSrc => 4,
+        BlendFactor.SrcAlpha => 5,
+        BlendFactor.OneMinusSrcAlpha => 6,
+        BlendFactor.Dst => 7,
+        BlendFactor.OneMinusDst => 8,
+        BlendFactor.DstAlpha => 9,
+        BlendFactor.OneMinusDstAlpha => 10,
+        BlendFactor.SrcAlphaSaturated => 11,
+        BlendFactor.Constant => 12,
+        BlendFactor.OneMinusConstant => 13,
+    }
+}
+
+priv fn operation_id(value: BlendOperation): u32 {
+    match value {
+        BlendOperation.Add => 1,
+        BlendOperation.Subtract => 2,
+        BlendOperation.ReverseSubtract => 3,
+        BlendOperation.Min => 4,
+        BlendOperation.Max => 5,
+    }
+}
+
+/// One blend equation. Min and Max require One for both factors.
+struct BlendComponent : Copy, Clone, Eq, Debug {
+    src: BlendFactor,
+    dst: BlendFactor,
+    operation: BlendOperation,
+}
+
+BlendComponent {
+    fn new(src: BlendFactor, dst: BlendFactor, operation: BlendOperation = BlendOperation.Add): BlendComponent {
+        BlendComponent { src: src, dst: dst, operation: operation }
+    }
+
+    fn replace(): BlendComponent {
+        BlendComponent.new(BlendFactor.One, BlendFactor.Zero)
+    }
+
+    priv fn raw(self): BlendWire {
+        BlendWire { src: factor_id(self.src), dst: factor_id(self.dst), op: operation_id(self.operation) }
+    }
+}
+
+/// Separate equations for RGB and alpha.
+struct BlendState : Copy, Clone, Eq, Debug {
+    color: BlendComponent,
+    alpha: BlendComponent,
+}
+
+BlendState {
+    fn new(color: BlendComponent, alpha: BlendComponent): BlendState {
+        BlendState { color: color, alpha: alpha }
+    }
+}
+
+/// Select the target channels the pipeline is allowed to change.
+struct ColorWrites : Copy, Clone, Eq, Debug {
+    priv bits: u32,
+}
+
+ColorWrites {
+    fn all(): ColorWrites {
+        ColorWrites { bits: 15 }
+    }
+    fn none(): ColorWrites {
+        ColorWrites { bits: 0 }
+    }
+    fn rgb(): ColorWrites {
+        ColorWrites { bits: 7 }
+    }
+    fn red(): ColorWrites {
+        ColorWrites { bits: 1 }
+    }
+    fn green(): ColorWrites {
+        ColorWrites { bits: 2 }
+    }
+    fn blue(): ColorWrites {
+        ColorWrites { bits: 4 }
+    }
+    fn alpha(): ColorWrites {
+        ColorWrites { bits: 8 }
+    }
+
+    fn combine(self, other: ColorWrites): ColorWrites {
+        ColorWrites { bits: self.bits | other.bits }
+    }
+}
+
+/// A single attachment's blend and write mask. With no blend, enabled
+/// channels are simply replaced by the corresponding fragment output.
+struct ColorTargetConfig : Copy, Clone, Eq, Debug {
+    writes: ColorWrites,
+    blend: Option<BlendState>,
+}
+
+priv struct BlendWire : Copy repr(C) {
+    src: u32,
+    dst: u32,
+    op: u32,
+}
+
+priv struct ColorOptionsRaw : Copy repr(C) {
+    mask: u32,
+    enabled: u32,
+    rgb: BlendWire,
+    alpha: BlendWire,
+}
+
+ColorTargetConfig {
+    fn new(): ColorTargetConfig {
+        ColorTargetConfig { writes: ColorWrites.all(), blend: Option.None }
+    }
+
+    priv fn raw(self): ColorOptionsRaw {
+        let replace = BlendComponent.replace().raw()
+        match self.blend {
+            Option.None => ColorOptionsRaw { mask: self.writes.bits, enabled: 0, rgb: replace, alpha: replace },
+            Option.Some(blend) => ColorOptionsRaw {
+                mask: self.writes.bits,
+                enabled: 1,
+                rgb: blend.color.raw(),
+                alpha: blend.alpha.raw(),
+            },
+        }
+    }
+}
+
 /// Depth test comparison.
 ///
 /// ```
@@ -389,10 +548,13 @@ RenderConfig {
 
 Device {
     #[track_caller]
-    priv unsafe fn graphics(&self, shader: &ShaderModule, config: &RenderConfig, layout: CPtr<CVoid>): Result<
-        RenderPipeline,
-        GpuError,
-    > {
+    priv unsafe fn graphics(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: CPtr<CVoid>,
+        color: CPtr<CVoid>,
+    ): Result<RenderPipeline, GpuError> {
         let options = config.options()?
         let vertex = config.vertex_entry.as_bytes()
         let fragment = config.fragment_entry.as_bytes()
@@ -401,18 +563,36 @@ Device {
         } else {
             &config.attributes[0] as CPtr<CVoid>
         }
-        let ptr = ffi.cgp_render_pipeline(
-            self.handle.ptr,
-            shader.handle.ptr,
-            layout,
-            &vertex[0] as CPtr<u8>,
-            vertex.len(),
-            &fragment[0] as CPtr<u8>,
-            fragment.len(),
-            &options as CPtr<CVoid>,
-            attributes,
-            config.attributes.len(),
-        )
+        let ptr = if color == CPtr.null() {
+            ffi.cgp_render_pipeline(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+            )
+        } else {
+            ffi.cgp_render_pipeline_color(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+                CPtr.null(),
+                0,
+                color,
+            )
+        }
         Result.Ok(RenderPipeline { handle: handle(ptr, "Device.render_pipeline")? })
     }
 
@@ -423,6 +603,7 @@ Device {
         config: &RenderConfig,
         layout: CPtr<CVoid>,
         streams: [VertexBufferLayout],
+        color: CPtr<CVoid>,
     ): Result<RenderPipeline, GpuError> {
         let operation = "Device.render_pipeline_streams"
         if config.stride != 0 || config.per_instance || !config.attributes.is_empty() {
@@ -455,20 +636,38 @@ Device {
                 attrs.push(stream.attributes[j])
             }
         }
-        let ptr = ffi.cgp_render_pipeline_streams(
-            self.handle.ptr,
-            shader.handle.ptr,
-            layout,
-            &vertex[0] as CPtr<u8>,
-            vertex.len(),
-            &fragment[0] as CPtr<u8>,
-            fragment.len(),
-            &options as CPtr<CVoid>,
-            &attrs[0] as CPtr<CVoid>,
-            attrs.len(),
-            &raw[0] as CPtr<CVoid>,
-            raw.len(),
-        )
+        let ptr = if color == CPtr.null() {
+            ffi.cgp_render_pipeline_streams(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                &attrs[0] as CPtr<CVoid>,
+                attrs.len(),
+                &raw[0] as CPtr<CVoid>,
+                raw.len(),
+            )
+        } else {
+            ffi.cgp_render_pipeline_color(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                &attrs[0] as CPtr<CVoid>,
+                attrs.len(),
+                &raw[0] as CPtr<CVoid>,
+                raw.len(),
+                color,
+            )
+        }
         Result.Ok(RenderPipeline { handle: handle(ptr, operation)? })
     }
 
@@ -483,7 +682,7 @@ Device {
         config: &RenderConfig,
         streams: [VertexBufferLayout],
     ): Result<RenderPipeline, GpuError> {
-        unsafe { self.graphics_streams(shader, config, CPtr.null(), streams) }
+        unsafe { self.graphics_streams(shader, config, CPtr.null(), streams, CPtr.null()) }
     }
 
     /// Use explicit shared group layouts with independent vertex inputs.
@@ -495,7 +694,60 @@ Device {
         layout: &PipelineLayout,
         streams: [VertexBufferLayout],
     ): Result<RenderPipeline, GpuError> {
-        unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams) }
+        unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams, CPtr.null()) }
+    }
+
+    /// Configure one color attachment's blend and write mask. Use Replace
+    /// in the legacy blend field; current attachment formats are unchanged.
+    #[track_caller]
+    fn render_pipeline_color(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        color: ColorTargetConfig,
+    ): Result<RenderPipeline, GpuError> {
+        let wire = color.raw()
+        unsafe { self.graphics(shader, config, CPtr.null(), &wire as CPtr<CVoid>) }
+    }
+
+    /// Configure one color attachment with explicit resource group layouts.
+    #[track_caller]
+    fn render_pipeline_with_layout_color(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        color: ColorTargetConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        let wire = color.raw()
+        unsafe { self.graphics(shader, config, layout.handle.ptr, &wire as CPtr<CVoid>) }
+    }
+
+    /// Configure one color attachment while using separate vertex streams.
+    #[track_caller]
+    fn render_pipeline_color_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        color: ColorTargetConfig,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        let wire = color.raw()
+        unsafe { self.graphics_streams(shader, config, CPtr.null(), streams, &wire as CPtr<CVoid>) }
+    }
+
+    /// Configure one color attachment, explicit groups and vertex streams.
+    #[track_caller]
+    fn render_pipeline_with_layout_color_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        color: ColorTargetConfig,
+        layout: &PipelineLayout,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        let wire = color.raw()
+        unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams, &wire as CPtr<CVoid>) }
     }
 
     /// Build a graphics pipeline, inferring resource groups from the shader.
@@ -508,7 +760,7 @@ Device {
     /// ```
     #[track_caller]
     fn render_pipeline(&self, shader: &ShaderModule, config: &RenderConfig): Result<RenderPipeline, GpuError> {
-        unsafe { self.graphics(shader, config, CPtr.null()) }
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null()) }
     }
 
     /// Use explicit shared group layouts instead of shader inference.
@@ -526,7 +778,7 @@ Device {
         config: &RenderConfig,
         layout: &PipelineLayout,
     ): Result<RenderPipeline, GpuError> {
-        unsafe { self.graphics(shader, config, layout.handle.ptr) }
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null()) }
     }
 }
 
@@ -692,6 +944,16 @@ RenderPass {
             ffi.cgp_group_offsets(self.handle.ptr, index, group.handle.ptr, (&offsets[0]) as CPtr<u32>, offsets.len())
         }
         checked(status, "RenderPass.set_bind_group_offsets")
+    }
+
+    /// Supply normalized RGBA factors for pipelines using Constant or
+    /// OneMinusConstant. The value survives pipeline switches in this pass.
+    #[track_caller]
+    fn set_blend_constant(&mut self, red: f64, green: f64, blue: f64, alpha: f64): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_blend_constant(self.handle.ptr, red, green, blue, alpha) },
+            "RenderPass.set_blend_constant",
+        )
     }
 
     /// Bind a vertex stream at a specific slot. Zero size means the
@@ -929,6 +1191,7 @@ RenderPipeline {
 test "indexed vertices, scissor, depth and stencil" {
     assert_eq(VertexAttribute.size(), 16)?
     assert_eq(VertexStream.size(), 24)?
+    assert_eq(ColorOptionsRaw.size(), 32)?
     assert_eq(RenderOptions.size(), 48)?
     if let Result.Ok(device) = Device.open() {
         let queue = device.queue()?

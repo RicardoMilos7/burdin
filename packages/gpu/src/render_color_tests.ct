@@ -1,0 +1,120 @@
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use render.{BlendComponent, BlendFactor, BlendOperation, BlendState, ColorTargetConfig, ColorWrites, RenderConfig}
+
+priv fn color_device(): Result<Device> {
+    let backend = match env.get("CARROT_GPU_COLOR_TEST_BACKEND") {
+        Option.Some(name) if name.as_str() == "gl" => Backend.GL,
+        Option.Some(name) if name.as_str() == "vulkan" => Backend.Vulkan,
+        Option.Some(_) => panic("CARROT_GPU_COLOR_TEST_BACKEND must be gl or vulkan"),
+        Option.None => Backend.Auto,
+    }
+    let device = match Device.open(backend) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if backend != Backend.Auto {
+                panic(format("GPU color backend required: {reason}").as_str())
+            }
+            skip("GPU color adapter unavailable")
+        }
+    }
+    if backend != Backend.Auto {
+        assert_eq(device.info().backend, backend)?
+    }
+    if env.get("LIBGL_ALWAYS_SOFTWARE").is_some() && backend == Backend.GL {
+        assert(device.info().software)?
+    }
+    Result.Ok(device)
+}
+
+priv fn pixel(actual: [u8], expected: [u8; 4]): Result<()> {
+    for i in 0..4 {
+        let i = i as usize
+        assert((actual[i] as i32 - expected[i] as i32).abs() <= 1)?
+    }
+    Result.Ok(())
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "custom color equations blend channels independently and preserve masked writes" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let p = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return vec4f(p[n], 0, 1);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(0.25, 0.125, 0.5, 0.5); }}",
+    )?
+    let config = RenderConfig.new()
+    let mut color = ColorTargetConfig.new()
+    let plus = BlendComponent.new(BlendFactor.One, BlendFactor.One)
+    let broken = BlendComponent.new(BlendFactor.SrcAlpha, BlendFactor.One, BlendOperation.Min)
+    color.blend = Option.Some(BlendState.new(broken, BlendComponent.replace()))
+    assert(device.render_pipeline_color(&shader, &config, color).is_err())?
+    color.blend = Option.Some(BlendState.new(plus, BlendComponent.replace()))
+    color.writes = ColorWrites.red().combine(ColorWrites.blue())
+    let masked = device.render_pipeline_color(&shader, &config, color)?
+    color.writes = ColorWrites.all()
+    let additive = device.render_pipeline_color(&shader, &config, color)?
+    let min = BlendComponent.new(BlendFactor.One, BlendFactor.One, BlendOperation.Min)
+    color.blend = Option.Some(BlendState.new(min, BlendComponent.replace()))
+    let minimum = device.render_pipeline_color(&shader, &config, color)?
+    color.writes = ColorWrites.none()
+    color.blend = Option.None
+    let zero_mask = device.render_pipeline_color(&shader, &config, color)?
+    let tint = BlendComponent.new(BlendFactor.Constant, BlendFactor.Zero)
+    color.writes = ColorWrites.all()
+    color.blend = Option.Some(BlendState.new(tint, BlendComponent.replace()))
+    let constant = device.render_pipeline_color(&shader, &config, color)?
+
+    let target = device.render_target(2, 1)?
+    let queue = device.queue()?
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x204060ff)?
+    pass.set_pipeline(&masked)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let raw = device.read_rgba_raw(&target)?
+    pixel(raw[0..4], [96, 64, 224, 255])?
+
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x204060ff)?
+    pass.set_pipeline(&additive)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let raw = device.read_rgba_raw(&target)?
+    pixel(raw[0..4], [96, 96, 224, 128])?
+
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x204060ff)?
+    pass.set_pipeline(&minimum)?
+    pass.draw(3)?
+    pass.set_pipeline(&zero_mask)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let raw = device.read_rgba_raw(&target)?
+    pixel(raw[0..4], [32, 32, 96, 128])?
+
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x204060ff)?
+    pass.set_pipeline(&constant)?
+    assert(pass.draw(3).is_err())?
+    assert(pass.set_blend_constant(f64.NAN, 1.0, 0.0, 1.0).is_err())?
+    assert(pass.draw(3).is_err())?
+    pass.set_blend_constant(0.5, 1.0, 0.0, 1.0)?
+    pass.set_pipeline(&zero_mask)?
+    pass.draw(3)?
+    pass.set_pipeline(&constant)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let raw = device.read_rgba_raw(&target)?
+    pixel(raw[0..4], [32, 32, 0, 128])?
+    pixel(raw[4..8], [32, 32, 0, 128])
+}
