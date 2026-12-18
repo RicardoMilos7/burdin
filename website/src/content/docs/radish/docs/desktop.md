@@ -854,9 +854,19 @@ radish dist field_notes/carrot.toml packages-out \
 The native `stage` and `dist` commands also accept Linux aarch64 prebuilts
 on a Linux host. Neither builds, downloads, launches, or loads anything
 from the app. `stage` publishes a new directory; `dist` publishes a
-portable tar.gz without leaving a staging directory. The Python
-stager below still covers compiler builds, Windows/macOS project staging,
-and platform installer formats.
+portable tar.gz without leaving a staging directory. To package a verified
+Linux stage as an unsigned Debian installer, run:
+
+```shell
+radish deb dist/field_notes packages-out \
+  --maintainer 'Field Notes Team <packaging@example.org>' --depends libc6
+```
+
+The native Debian writer supports amd64 and arm64 and refuses existing
+output. It rejects declared icons or payload paths that do not fit
+portable ASCII ustar names; those bundles can use the [Python Debian
+writer](#prepare-a-debian-package). The Python tools below still cover
+compiler builds, Windows/macOS project staging, MSI and macOS installers.
 
 ## Build and stage from the package manifest
 

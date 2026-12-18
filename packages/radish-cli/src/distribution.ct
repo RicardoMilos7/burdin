@@ -7,8 +7,9 @@ priv use std.target.{Os, os}
 priv use crypto.Sha256
 priv use tempfile.TempFile
 
+priv use debian.{deb_name, write_deb}
 priv use portable_archive.{archive_name, write_archive}
-priv use verified.verify_stage
+priv use verified.{VerifiedStage, verify_stage}
 
 struct ArchiveBuilt {
     path: String,
@@ -57,28 +58,52 @@ priv fn archive_digest(file: &mut TempFile): Result<String, String> {
     Result.Ok(sha.finish().to_hex())
 }
 
-/// Check and package an already staged app. An independent SHA-256 can pin
-/// bundle.json. Output lives outside the stage and never replaces an existing
-/// file. The CLI does not start the app, a provider, or a compiler.
-fn package_stage(root: str, output_dir: str, expected_sha256: str = ""): Result<ArchiveBuilt, String> {
+priv fn prepare(root: str, output_dir: str, pin: str): Result<(VerifiedStage, String), String> {
     let root = directory(root)?
     let output_dir = directory(output_dir)?
     if inside_stage(root.as_str(), output_dir.as_str()) {
         return Result.Err("archive output directory must be outside the stage".to_string())
     }
-    let stage = verify_stage(root.as_str(), expected_sha256)?
-    let name = archive_name(&stage)?
-    let path = Path.new(output_dir.as_str()).join(name.as_str()).as_str().to_string()
+    Result.Ok((verify_stage(root.as_str(), pin)?, output_dir))
+}
+
+priv fn publish<F: FnOnce(TempFile): Result<TempFile, String>>(
+    output_dir: str,
+    name: str,
+    bundle_sha256: String,
+    encode: F,
+): Result<ArchiveBuilt, String> {
+    let path = Path.new(output_dir).join(name).as_str().to_string()
     if fs.metadata(path.as_str()).is_ok() {
         return Result.Err(format("refusing to overwrite {path}"))
     }
-    let temp = TempFile.new_in(output_dir.as_str()).map_err(|why| format("cannot create temporary archive: {why}"))?
-    let mut temp = write_archive(&stage, temp)?
+    let temp = TempFile.new_in(output_dir).map_err(|why| format("cannot create temporary package: {why}"))?
+    let mut temp = encode(temp)?
     let archive_sha256 = archive_digest(&mut temp)?
     if let Result.Err(why) = temp.persist_noclobber_closed(path.as_str()) {
         return Result.Err(format("cannot publish {path}: {why}"))
     }
-    Result.Ok(ArchiveBuilt { path, archive_sha256, bundle_sha256: stage.manifest_sha256 })
+    Result.Ok(ArchiveBuilt { path, archive_sha256, bundle_sha256 })
+}
+
+/// Check and package an already staged app. An independent SHA-256 can pin
+/// bundle.json. Output lives outside the stage and never replaces an existing
+/// file. The CLI does not start the app, a provider, or a compiler.
+fn package_stage(root: str, output_dir: str, expected_sha256: str = ""): Result<ArchiveBuilt, String> {
+    let (stage, directory) = prepare(root, output_dir, expected_sha256)?
+    let name = archive_name(&stage)?
+    let manifest = stage.manifest_sha256.clone()
+    publish(directory.as_str(), name.as_str(), manifest, |temp: TempFile| write_archive(&stage, temp))
+}
+
+fn package_deb(root: str, output_dir: str, maintainer: str, depends: [String], expected_sha256: str = ""): Result<
+    ArchiveBuilt,
+    String,
+> {
+    let (stage, directory) = prepare(root, output_dir, expected_sha256)?
+    let name = deb_name(&stage)?
+    let manifest = stage.manifest_sha256.clone()
+    publish(directory.as_str(), name.as_str(), manifest, |temp: TempFile| write_deb(&stage, temp, maintainer, depends))
 }
 
 test "archive publication rejects the stage and its descendants without prefix confusion" {

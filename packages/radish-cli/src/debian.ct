@@ -1,0 +1,924 @@
+//! Encode an unsigned Debian package from a caller-owned, immutable Radish
+//! stage. This module writes only temporary files. It does not publish a
+//! name, run scripts, load providers, execute an app, or invoke an installer.
+
+priv use std.fs
+priv use std.io.IoError
+priv use std.path.Path
+priv use std.rw.{Cursor, Read, SeekFrom}
+priv use std.serialize.default
+priv use std.sort.sort_by
+priv use std.target.{Os, os}
+
+priv use archive.{TarEntry, TarReader, TarWriter}
+priv use compress.{GzipReader, GzipWriter}
+priv use crypto.{Sha256, sha256}
+priv use json
+priv use regex.Regex
+priv use tempfile.{TempDir, TempFile}
+
+priv use verified.{VerifiedFile, VerifiedStage}
+
+priv const MAX_FILES: usize = 4096
+priv const MAX_MANIFEST: usize = 512 * 1024
+priv const MAX_BYTES: u64 = 512 * 1024 * 1024
+priv const CHUNK: usize = 64 * 1024
+
+priv struct DebRuntime : Deserialize {
+    file: String,
+    version: String,
+    license: String,
+    #[default] loader_name: Option<String>,
+}
+
+priv struct DebManifest : Deserialize {
+    name: String,
+    identifier: String,
+    version: String,
+    target: String,
+    entrypoint: String,
+    resources: String,
+    providers: Map<String, DebRuntime>,
+    libraries: Map<String, DebRuntime>,
+    files: Map<String, String>,
+    #[default] title: Option<String>,
+    #[default] icon: Option<String>,
+}
+
+priv struct DebIdentity {
+    package: String,
+    architecture: String,
+    machine: u16,
+    filename: String,
+}
+
+priv enum DebEntryKind : Copy, Clone, Eq {
+    Directory,
+    Manifest,
+    File(usize),
+}
+
+priv struct DebEntry {
+    relative: String,
+    kind: DebEntryKind,
+}
+
+priv fn pattern(text: str): Result<Regex, String> {
+    Regex.new(text).map_err(|_| "could not prepare Debian metadata validation".to_string())
+}
+
+priv fn lowercase_id(name: str): bool {
+    if name.len() > 128 || !name.contains(".") {
+        return false
+    }
+    for part in name.split(".") {
+        let mut first = true
+        for segment in part.split("-") {
+            if segment.is_empty()
+                || (first && !segment.chars().next().unwrap_or('0').is_ascii_lowercase())
+                || !segment.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+                return false
+            }
+            first = false
+        }
+    }
+    true
+}
+
+priv fn numeric_version(version: str): bool {
+    if version.is_empty() || version.len() > 64 {
+        return false
+    }
+    let mut count = 0
+    for part in version.split(".") {
+        count += 1
+        if count > 3 || part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return false
+        }
+    }
+    true
+}
+
+// Do not emit control or directional formatting characters into package
+// control fields or a desktop entry. Keep ordinary Unicode titles and names.
+priv fn metadata_char(c: char): bool {
+    if c.is_control() {
+        return false
+    }
+    let n = c as u32
+    match n {
+        0x00ad
+            | 0x061c
+            | 0x06dd
+            | 0x070f
+            | 0x08e2
+            | 0x180e
+            | 0x2028
+            | 0x2029
+            | 0xfeff
+            | 0x110bd
+            | 0x110cd
+            | 0xe0001 => false,
+        _ =>
+            !(n >= 0x0600 && n <= 0x0605)
+            && !(n >= 0x0890 && n <= 0x0891)
+            && !(n >= 0x200b && n <= 0x200f)
+            && !(n >= 0x202a && n <= 0x202e)
+            && !(n >= 0x2060 && n <= 0x206f)
+            && !(n >= 0xfff9 && n <= 0xfffb)
+            && !(n >= 0x13430 && n <= 0x1343f)
+            && !(n >= 0x1bca0 && n <= 0x1bca3)
+            && !(n >= 0x1d173 && n <= 0x1d17a)
+            && !(n >= 0xe0020 && n <= 0xe007f),
+    }
+}
+
+priv fn line_value(value: str, label: str, limit: usize): Result<String, String> {
+    if value.len() > limit || value.trim().is_empty() || !value.chars().all(metadata_char) {
+        return Result.Err(format("invalid {label}: expected bounded single-line text without controls"))
+    }
+    Result.Ok(value.trim().to_string())
+}
+
+priv fn deb_identity(stage: &VerifiedStage): Result<(DebManifest, DebIdentity), String> {
+    let (arch, machine): (str, u16) = match stage.target.as_str() {
+        "linux-x86_64" => ("amd64", 62),
+        "linux-aarch64" => ("arm64", 183),
+        _ => return Result.Err("Debian packages require a Linux x86_64 or aarch64 stage".to_string()),
+    }
+    let raw = stage.manifest_bytes.as_slice()
+    if raw.is_empty() || raw.len() > MAX_MANIFEST || sha256(raw).to_hex() != stage.manifest_sha256 {
+        return Result.Err("verified bundle.json snapshot does not match its SHA-256".to_string())
+    }
+    let text = str.from_utf8(raw).map_err(|_| "bundle.json is not UTF-8".to_string())?
+    let app = json.from_str<DebManifest>(text).map_err(|e| format("invalid Debian stage manifest metadata: {e}"))?
+    if app.icon.is_some() {
+        return Result.Err(
+            "native Debian packaging does not yet support a declared icon; use the legacy Debian writer".to_string(),
+        )
+    }
+    let name = app.name.as_str()
+    if !lowercase_id(app.identifier.as_str())
+        || !numeric_version(app.version.as_str())
+        || name.is_empty()
+        || name.len() > 63
+        || !name.chars().next().unwrap_or('_').is_ascii_alphabetic()
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Result.Err(
+            "Debian packages need a lowercase reverse-DNS identifier, app slug and numeric version".to_string(),
+        )
+    }
+    if app.target != stage.target
+        || app.version != stage.version
+        || app.name != stage.name
+        || app.entrypoint.as_str() != "run"
+        || stage.entrypoint != app.entrypoint
+        || app.resources.as_str() != "resources"
+        || stage.resources != app.resources
+        || stage.binary != format("bin/{name}")
+        || stage.files.len() != app.files.len() {
+        return Result.Err("Debian stage layout does not match its verified manifest".to_string())
+    }
+    let filename = format("{}_{}_{arch}.deb", app.identifier, app.version)
+    let package = app.identifier.clone()
+    Result.Ok((app, DebIdentity { package, architecture: arch.to_string(), machine, filename }))
+}
+
+/// The deterministic Debian filename. No source or destination path is changed.
+fn deb_name(stage: &VerifiedStage): Result<String, String> {
+    let (_, id) = deb_identity(stage)?
+    Result.Ok(id.filename)
+}
+
+priv fn control_data(
+    id: &DebIdentity,
+    version: str,
+    title: str,
+    maintainer: str,
+    depends: [String],
+): Result<String, String> {
+    let contact = line_value(maintainer, "maintainer", 240)?
+    let contact_pattern = pattern(r#"\A[^<>]+ <[A-Za-z0-9][A-Za-z0-9.!_+%-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+>\z"#)?
+    if !contact_pattern.is_match(contact.as_str()) {
+        return Result.Err("maintainer must be Name <email>".to_string())
+    }
+    if depends.len() > 64 {
+        return Result.Err("too many Debian dependencies".to_string())
+    }
+    let relation = pattern(r#"\A[a-z0-9][a-z0-9+.-]+(?: \((?:<<|<=|=|>=|>>) (?:[0-9]+:)?[0-9][A-Za-z0-9.+~-]*\))?\z"#)?
+    let mut relations = List<String>.new()
+    for item in depends {
+        if item.len() > 128 || !relation.is_match(item.as_str()) {
+            return Result.Err("invalid Debian dependency; use a package name or name (relation version)".to_string())
+        }
+        relations.push(item.clone())
+    }
+    relations.sort_by(|a, b| a.cmp(b))
+    let mut out = format(
+        "Package: {}\nVersion: {version}\nArchitecture: {}\nMaintainer: {contact}\nSection: x11\nPriority: optional\n",
+        id.package,
+        id.architecture,
+    )
+    if !relations.is_empty() {
+        out.push_str("Depends: ")
+        let mut previous = String.new()
+        for item in relations.iter() {
+            if item == previous {
+                continue
+            }
+            if !previous.is_empty() {
+                out.push_str(", ")
+            }
+            out.push_str(item.as_str())
+            previous = item.clone()
+        }
+        out.push('\n')
+    }
+    out.push_str(format("Description: {title}\n Desktop application packaged from a Radish stage.\n").as_str())
+    Result.Ok(out)
+}
+
+priv fn library_name(provider: str): str {
+    match provider {
+        "sdl3" => "libSDL3.so.0",
+        "wgpu" => "libwgpu_native.so",
+        "accesskit" => "libaccesskit-0.24.0.so",
+        "harfbuzz" => "libharfbuzz.so.0",
+        "freetype" => "libfreetype.so.6",
+        _ => "",
+    }
+}
+
+priv fn version_policy(key: str, version: str): bool {
+    if key == "wgpu" {
+        return version == "29.0.1.1"
+    }
+    if !numeric_version(version) {
+        return false
+    }
+    match key {
+        "accesskit" => version == "0.24.0",
+        "freetype" => version.starts_with("2."),
+        "harfbuzz" => version.contains("."),
+        "sdl3" => {
+            let mut parts = version.split(".")
+            let (major, minor, patch) = (parts.next(), parts.next(), parts.next())
+            if let (Option.Some("3"), Option.Some(m), Option.Some(_)) = (major, minor, patch) {
+                // Compare to 2 without integer conversion or overflow.
+                let mut at: usize = 0
+                let bytes = m.as_bytes()
+                while at < bytes.len() && bytes[at] == 48 {
+                    at += 1
+                }
+                bytes.len() - at > 1 || (at < bytes.len() && bytes[at] >= 50)
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+// Exactly the Linux launcher currently generated by the existing stager.
+// The program/loader substitutions below are allowed ASCII constants or
+// the validated app slug. We hash these bytes but never run the script.
+priv fn linux_launcher(name: str, providers: &Map<String, DebRuntime>): String {
+    let mut text = r#"#!/bin/sh
+set -eu
+case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+root=$(CDPATH= cd -P -- "$here/./" && pwd -P)
+case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
+lib="$root/lib"
+[ -f "$lib/libSDL3.so.0" ] || { echo 'Missing libSDL3.so.0' >&2; exit 1; }
+export LD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/resources"
+export RADISH_BUNDLE_MANIFEST="$root/bundle.json"
+"#.to_string()
+    for (key, var) in [
+        ("wgpu", "CARROT_WGPU_LIBRARY"),
+        ("accesskit", "CARROT_ACCESSKIT_LIBRARY"),
+        ("harfbuzz", "CARROT_HARFBUZZ_LIBRARY"),
+        ("freetype", "CARROT_FREETYPE_LIBRARY"),
+    ] {
+        if providers.contains_key(&key.to_string()) {
+            text.push_str(format("export {var}=\"$lib/{}\"\n", library_name(key)).as_str())
+        } else {
+            text.push_str(format("unset {var}\n").as_str())
+        }
+    }
+    text.push_str(format("exec \"$root/bin/{name}\" \"$@\"\n").as_str())
+    text
+}
+
+priv fn file_index(stage: &VerifiedStage, relative: str): Result<usize, String> {
+    for index in 0..stage.files.len() {
+        if stage.files[index].relative.as_str() == relative {
+            return Result.Ok(index)
+        }
+    }
+    Result.Err(format("missing Debian stage file: {relative}"))
+}
+
+priv fn inspect_file(meta: &VerifiedFile, executable: bool): Result<fs.Metadata, String> {
+    let path = meta.path.as_str()
+    let observed = fs.metadata(path).map_err(|e| format("cannot inspect staged file: {e}"))?
+    if !observed.is_file() || observed.size != meta.size {
+        return Result.Err(format("staged file changed before Debian packaging: {}", meta.relative))
+    }
+    if executable && os != Os.Windows && observed.mode & 0o100 == 0 {
+        return Result.Err(format("staged app or launcher is not executable: {}", meta.relative))
+    }
+    Result.Ok(observed)
+}
+
+priv fn check_elf(meta: &VerifiedFile, machine: u16, library: bool): Result<(), String> {
+    let _ = inspect_file(meta, !library)?
+    let mut source = fs.File.open(meta.path.as_str()).map_err(|e| format("cannot read staged ELF header: {e}"))?
+    let mut data = List<u8>.with_capacity(64)
+    source.read_exact(&mut data, 64).map_err(|_| "expected a full staged ELF header".to_string())?
+    source.close().map_err(|e| format("cannot close staged ELF header: {e}"))?
+    let bytes = data.as_slice()
+    let kind = (bytes[16] as u16) | ((bytes[17] as u16) << 8)
+    let actual_machine = (bytes[18] as u16) | ((bytes[19] as u16) << 8)
+    let entrypoint = bytes[24..32].iter().any(|byte| byte != 0)
+    let magic: [u8; 7] = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]
+    if !bytes.starts_with(magic[0..7])
+        || actual_machine != machine
+        || (library && (kind != 3 || entrypoint))
+        || (!library && ((kind != 2 && kind != 3) || !entrypoint)) {
+        return Result.Err(format("staged ELF type or architecture does not match the Debian target: {}", meta.relative))
+    }
+    Result.Ok(())
+}
+
+priv fn check_launchables(stage: &VerifiedStage, app: &DebManifest, machine: u16): Result<(), String> {
+    let binary = file_index(stage, stage.binary.as_str())?
+    check_elf(&stage.files[binary], machine, false)?
+    let entry = file_index(stage, stage.entrypoint.as_str())?
+    let launcher = &stage.files[entry]
+    let _ = inspect_file(launcher, true)?
+    if !app.providers.contains_key(&"sdl3".to_string())
+        || sha256(linux_launcher(app.name.as_str(), &app.providers).as_bytes()).to_hex() != launcher.sha256 {
+        return Result.Err("Debian requires Radish's exact generated Linux launcher; stage the app again".to_string())
+    }
+    for (key, info) in app.providers.iter() {
+        let name = library_name(key.as_str())
+        if name.is_empty()
+            || !version_policy(key.as_str(), info.version.as_str())
+            || info.file != format("lib/{name}")
+            || info.license != format("resources/licenses/{key}.txt") {
+            return Result.Err("unsupported Debian stage provider name, version or layout".to_string())
+        }
+        if let Option.Some(loader) = info.loader_name {
+            if (key.as_str() != "harfbuzz" && key.as_str() != "freetype") || loader.as_str() != name {
+                return Result.Err("unsupported Debian stage provider loader name".to_string())
+            }
+        }
+        let license = file_index(stage, info.license.as_str())?
+        if stage.files[license].size == 0 {
+            return Result.Err("empty staged provider license".to_string())
+        }
+        let file = file_index(stage, info.file.as_str())?
+        check_elf(&stage.files[file], machine, true)?
+    }
+    let extra_name = pattern(r#"\A[A-Za-z0-9_.+-]+\.[sS][oO](?:\.[0-9]+)*\z"#)?
+    for (key, info) in app.libraries.iter() {
+        if key.len() > 128
+            || !extra_name.is_match(key.as_str())
+            || info.file != format("lib/{key}")
+            || info.license != format("resources/licenses/{key}.txt")
+            || info.loader_name.is_some()
+            || info.version.trim().is_empty()
+            || info.version.len() > 128
+            || !info.version.chars().all(metadata_char) {
+            return Result.Err("unsupported Debian stage extra library metadata".to_string())
+        }
+        for provider in ["sdl3", "wgpu", "accesskit", "harfbuzz", "freetype"] {
+            if key.as_str().to_ascii_lowercase().as_str() == library_name(provider).to_ascii_lowercase().as_str() {
+                return Result.Err("Debian extra library uses a reserved provider name".to_string())
+            }
+        }
+        let license = file_index(stage, info.license.as_str())?
+        if stage.files[license].size == 0 {
+            return Result.Err("empty staged extra library license".to_string())
+        }
+        let file = file_index(stage, info.file.as_str())?
+        check_elf(&stage.files[file], machine, true)?
+    }
+    Result.Ok(())
+}
+
+// The archive writer otherwise emits PAX for long or non-ASCII names.
+// Reject those names instead of assuming Debian accepts extended headers.
+priv fn fits_deb_ustar(path: str, directory: bool): bool {
+    if path.is_empty() || !path.is_ascii() {
+        return false
+    }
+    let len = path.len() + (if directory && !path.ends_with("/") { 1 } else { 0 })
+    if len <= 100 {
+        return true
+    }
+    if len > 256 {
+        return false
+    }
+    let bytes = path.as_bytes()
+    for i in 0..bytes.len() {
+        if bytes[i] == 47 && i <= 155 && len - i - 1 > 0 && len - i - 1 <= 100 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn check_relative(relative: str): bool {
+    if relative.is_empty() || relative.len() > 512 || !relative.is_ascii() {
+        return false
+    }
+    for part in relative.split("/") {
+        if part.is_empty()
+            || part.len() > 255
+            || part.ends_with(".")
+            || part.ends_with(" ")
+            || part
+                .chars()
+                .any(|c|
+                    c.is_control()
+                    || c == '<'
+                    || c == '>'
+                    || c == ':'
+                    || c == '"'
+                    || c == '\\'
+                    || c == '|'
+                    || c == '?'
+                    || c == '*') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn add_entry(
+    entries: &mut List<DebEntry>,
+    names: &mut Map<String, usize>,
+    prefix: str,
+    relative: str,
+    kind: DebEntryKind,
+): Result<(), String> {
+    let path = format("{prefix}/{relative}")
+    if !fits_deb_ustar(path.as_str(), kind == DebEntryKind.Directory) {
+        return Result.Err(
+            "native Debian packaging needs ASCII paths representable in ustar; use the legacy writer".to_string(),
+        )
+    }
+    let alias = relative.to_ascii_lowercase()
+    if let Option.Some(i) = names.get(&alias) {
+        let prior = &entries[*i]
+        if kind == DebEntryKind.Directory && prior.kind == kind && prior.relative.as_str() == relative {
+            return Result.Ok(())
+        }
+        return Result.Err(format("conflicting Debian package path: {relative}"))
+    }
+    if entries.len() >= MAX_FILES {
+        return Result.Err("too many Debian package entries".to_string())
+    }
+    names.insert(alias, entries.len())
+    entries.push(DebEntry { relative: relative.to_string(), kind })
+    Result.Ok(())
+}
+
+priv fn data_plan(stage: &VerifiedStage, app: &DebManifest, prefix: str): Result<List<DebEntry>, String> {
+    let mut plan = List<DebEntry>.new()
+    let mut names = Map<String, usize>.new()
+    if !fits_deb_ustar(prefix, true) {
+        return Result.Err("Debian installation path exceeds the native ustar limit".to_string())
+    }
+    add_entry(&mut plan, &mut names, prefix, "bundle.json", DebEntryKind.Manifest)?
+    let mut remaining = MAX_BYTES - stage.manifest_bytes.len() as u64
+    for index in 0..stage.files.len() {
+        let file = &stage.files[index]
+        let relative = file.relative.as_str()
+        if !check_relative(relative) || file.path.is_empty() || file.path.contains("\0") {
+            return Result.Err(
+                "native Debian packaging needs portable ASCII stage paths; use the legacy writer".to_string(),
+            )
+        }
+        let digest =
+            app.files.get(&file.relative) orelse return Result.Err(format("unlisted Debian stage file: {relative}"))
+        if digest.as_str().to_ascii_lowercase() != file.sha256
+            || file.sha256.len() != 64
+            || !file.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Result.Err(format("stale file digest in Debian stage: {relative}"))
+        }
+        if file.size > remaining {
+            return Result.Err("native Debian packaging input exceeds 512 MiB".to_string())
+        }
+        remaining -= file.size
+        let bytes = relative.as_bytes()
+        for at in 0..bytes.len() {
+            if bytes[at] == 47 {
+                add_entry(&mut plan, &mut names, prefix, relative[0..at], DebEntryKind.Directory)?
+            }
+        }
+        add_entry(&mut plan, &mut names, prefix, relative, DebEntryKind.File(index))?
+    }
+    plan.sort_by(|a, b| a.relative.cmp(&b.relative))
+    Result.Ok(plan)
+}
+
+priv struct DebSource {
+    file: fs.File,
+    hash: Sha256,
+    left: u64,
+}
+
+DebSource : Read {
+    fn read(&mut self, block: &mut List<u8>, max: usize): Result<usize, IoError> {
+        let count = self.left.min(max.min(CHUNK) as u64) as usize
+        let start = block.len()
+        self.file.read_exact(block, count)?
+        self.hash.update(block[start..start + count])
+        self.left -= count as u64
+        Result.Ok(count)
+    }
+}
+
+priv fn data_tar(
+    stage: &VerifiedStage,
+    prefix: str,
+    desktop_path: str,
+    desktop: str,
+    plan: &List<DebEntry>,
+    temp: TempFile,
+): Result<TempFile, String> {
+    let mut tar = TarWriter.new(GzipWriter.new(temp))
+    tar.append_dir("opt").map_err(|e| format("write Debian install parent: {e}"))?
+    tar.append_dir(prefix).map_err(|e| format("write Debian install root: {e}"))?
+    for item in plan.iter() {
+        let path = format("{prefix}/{}", item.relative)
+        match item.kind {
+            DebEntryKind.Directory => tar
+                .append_dir(path.as_str())
+                .map_err(|e| format("write Debian stage directory: {e}"))?,
+            DebEntryKind.Manifest => tar
+                .append_file(path.as_str(), stage.manifest_bytes.as_slice())
+                .map_err(|e| format("write Debian stage manifest: {e}"))?,
+            DebEntryKind.File(i) => {
+                let meta = &stage.files[i]
+                let executable = meta.relative == stage.entrypoint || meta.relative == stage.binary
+                let _ = inspect_file(meta, executable)?
+                let mut header = TarEntry.file(path.as_str(), meta.size)
+                header.mode = if executable { 0o755 } else { 0o644 }
+                let file = fs.File.open(meta.path.as_str()).map_err(|e| format("open Debian payload: {e}"))?
+                let mut source = DebSource { file, hash: Sha256.new(), left: meta.size }
+                tar.append_from(&header, &mut source).map_err(|e| format("write Debian payload: {e}"))?
+                let mut trailing = List<u8>.with_capacity(1)
+                if source.left != 0
+                    || source.file.read(&mut trailing, 1).map_err(|e| format("read Debian payload: {e}"))? != 0
+                    || source.hash.finish().to_hex() != meta.sha256 {
+                    return Result.Err(format("staged file changed during Debian packaging: {}", meta.relative))
+                }
+                source.file.close().map_err(|e| format("close Debian payload: {e}"))?
+            }
+        }
+    }
+    for dir in ["usr", "usr/share", "usr/share/applications"] {
+        tar.append_dir(dir).map_err(|e| format("write Debian applications directory: {e}"))?
+    }
+    tar.append_file(desktop_path, desktop.as_bytes()).map_err(|e| format("write Debian desktop entry: {e}"))?
+    let gzip = tar.finish().map_err(|e| format("finish Debian data tar: {e}"))?
+    gzip.finish().map_err(|e| format("finish Debian data gzip: {e}"))
+}
+
+priv fn ar_field(into: &mut String, field: str, width: usize): Result<(), String> {
+    if field.len() > width || !field.is_ascii() {
+        return Result.Err("invalid Debian ar header field".to_string())
+    }
+    into.push_str(field)
+    for _ in field.len()..width {
+        into.push(' ')
+    }
+    Result.Ok(())
+}
+
+priv fn ar_header(out: &mut TempFile, name: str, size: u64): Result<(), String> {
+    let mut header = String.with_capacity(60)
+    ar_field(&mut header, format("{name}/").as_str(), 16)?
+    ar_field(&mut header, "0", 12)?
+    ar_field(&mut header, "0", 6)?
+    ar_field(&mut header, "0", 6)?
+    ar_field(&mut header, "100644", 8)?
+    ar_field(&mut header, format("{size}").as_str(), 10)?
+    header.push('`')
+    header.push('\n')
+    out.write_all(header.as_bytes()).map_err(|e| format("write Debian ar header: {e}"))
+}
+
+priv fn ar_pad(out: &mut TempFile, size: u64): Result<(), String> {
+    if size % 2 != 0 {
+        out.write_all("\n".as_bytes()).map_err(|e| format("write Debian ar padding: {e}"))?
+    }
+    Result.Ok(())
+}
+
+priv fn ar_bytes(out: &mut TempFile, name: str, bytes: [u8]): Result<(), String> {
+    let size = bytes.len() as u64
+    ar_header(out, name, size)?
+    out.write_all(bytes).map_err(|e| format("write Debian ar member: {e}"))?
+    ar_pad(out, size)
+}
+
+/// Encode a complete Debian version 2 package into an empty temporary file.
+/// The caller supplies a previously verified, unchanged stage, and owns
+/// destination containment, final hashing, and no-replace publication.
+fn write_deb(
+    stage: &VerifiedStage,
+    out: TempFile,
+    maintainer: str,
+    depends: [String],
+): Result<TempFile, String> {
+    let (app, id) = deb_identity(stage)?
+    let display = app.title.clone().unwrap_or(app.name.clone())
+    let title = line_value(display.as_str(), "desktop title", 512)?
+    let control = control_data(&id, app.version.as_str(), title.as_str(), maintainer, depends)?
+    let prefix = format("opt/{}", id.package)
+    let desktop_path = format("usr/share/applications/{}.desktop", id.package)
+    if !fits_deb_ustar(desktop_path.as_str(), false) {
+        return Result.Err("Debian desktop entry path exceeds the native ustar limit".to_string())
+    }
+    let plan = data_plan(stage, &app, prefix.as_str())?
+    check_launchables(stage, &app, id.machine)?
+    // Only the validated package identifier and literal launcher path
+    // enter Exec. No display strings, dependency fields or supplied paths.
+    let desktop_title = title.as_str().replace("\\", "\\\\")
+    let desktop = format(
+        "[Desktop Entry]\nType=Application\nName={desktop_title}\nExec=/{prefix}/run\nTerminal=false\n",
+    )
+    let mut final_temp = out
+    if final_temp.seek(SeekFrom.End(0)).map_err(|e| format("seek Debian output: {e}"))? != 0 {
+        return Result.Err("Debian packaging needs an empty temporary output".to_string())
+    }
+    let dir =
+        Path.new(final_temp.path()).parent()
+        orelse return Result.Err("Debian temp file needs a parent directory".to_string())
+    let scratch = TempFile.new_in(dir.as_str()).map_err(|e| format("cannot create temporary Debian data member: {e}"))?
+    let mut data = data_tar(stage, prefix.as_str(), desktop_path.as_str(), desktop.as_str(), &plan, scratch)?
+    let size = data.seek(SeekFrom.End(0)).map_err(|e| format("size Debian data member: {e}"))?
+    let _ = data.seek(SeekFrom.Start(0)).map_err(|e| format("rewind Debian data member: {e}"))?
+
+    let mut control_tar = TarWriter.new(GzipWriter.new(Cursor.empty()))
+    control_tar.append_file("./control", control.as_bytes()).map_err(|e| format("write Debian control member: {e}"))?
+    let gzip = control_tar.finish().map_err(|e| format("finish Debian control tar: {e}"))?
+    let control_bytes = gzip.finish().map_err(|e| format("finish Debian control gzip: {e}"))?.into_inner()
+
+    final_temp.write_all("!<arch>\n".as_bytes()).map_err(|e| format("write Debian ar magic: {e}"))?
+    ar_bytes(&mut final_temp, "debian-binary", "2.0\n".as_bytes())?
+    ar_bytes(&mut final_temp, "control.tar.gz", control_bytes.as_slice())?
+    ar_header(&mut final_temp, "data.tar.gz", size)?
+    let mut bytes = List<u8>.with_capacity(CHUNK)
+    let mut left = size
+    while left != 0 {
+        bytes.clear()
+        let count = left.min(CHUNK as u64) as usize
+        data.read_exact(&mut bytes, count).map_err(|e| format("read Debian data member: {e}"))?
+        final_temp.write_all(bytes.as_slice()).map_err(|e| format("write Debian data member: {e}"))?
+        left -= count as u64
+    }
+    ar_pad(&mut final_temp, size)?
+    Result.Ok(final_temp)
+}
+
+priv const FIXTURE_CONTACT: str = "Équipe Jardin <maintainer@example.invalid>"
+
+priv fn fixture_elf(machine: u16, is_library: bool): List<u8> {
+    // Identifying bytes only: there are no instructions or program headers.
+    let mut bytes = List<u8>.with_capacity(64)
+    for _ in 0..64 {
+        bytes.push(0)
+    }
+    bytes[0] = 0x7f
+    bytes[1] = 0x45
+    bytes[2] = 0x4c
+    bytes[3] = 0x46
+    bytes[4] = 2
+    bytes[5] = 1
+    bytes[6] = 1
+    bytes[16] = 3
+    bytes[18] = machine as u8
+    bytes[19] = (machine >> 8) as u8
+    if !is_library {
+        bytes[24] = 1
+    }
+    bytes
+}
+
+priv fn fixture_file(dir: &TempDir, relative: str, bytes: [u8], mode: u32): VerifiedFile {
+    let path = dir.join(relative)
+    fs.write(path.as_str(), bytes).unwrap()
+    if os != Os.Windows {
+        fs.set_permissions(path.as_str(), mode).unwrap()
+    }
+    VerifiedFile { relative: relative.to_string(), path, size: bytes.len() as u64, sha256: sha256(bytes).to_hex() }
+}
+
+priv fn fixture_stage(dir: &TempDir, arm: bool, icon: bool): VerifiedStage {
+    let target = if arm { "linux-aarch64" } else { "linux-x86_64" }
+    let machine: u16 = if arm { 183 } else { 62 }
+    for folder in ["bin", "lib", "resources/licenses"] {
+        fs.create_dir_all(dir.join(folder).as_str()).unwrap()
+    }
+    let elf = fixture_elf(machine, false)
+    let provider = fixture_elf(machine, true)
+    // A pinned sample of stage.py's no-extra-provider Linux launcher.
+    let script = r#"#!/bin/sh
+set -eu
+case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+root=$(CDPATH= cd -P -- "$here/./" && pwd -P)
+case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
+lib="$root/lib"
+[ -f "$lib/libSDL3.so.0" ] || { echo 'Missing libSDL3.so.0' >&2; exit 1; }
+export LD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/resources"
+export RADISH_BUNDLE_MANIFEST="$root/bundle.json"
+unset CARROT_WGPU_LIBRARY
+unset CARROT_ACCESSKIT_LIBRARY
+unset CARROT_HARFBUZZ_LIBRARY
+unset CARROT_FREETYPE_LIBRARY
+exec "$root/bin/Field" "$@"
+"#
+    let mut files = List<VerifiedFile>.from([
+        fixture_file(dir, "bin/Field", elf.as_slice(), 0o755),
+        fixture_file(dir, "lib/libSDL3.so.0", provider.as_slice(), 0o644),
+        fixture_file(dir, "resources/licenses/sdl3.txt", "SDL fixture terms\n".as_bytes(), 0o644),
+        fixture_file(dir, "run", script.as_bytes(), 0o755),
+    ])
+    let mut file_map = Map<String, String>.new()
+    for file in files.iter() {
+        file_map.insert(file.relative.clone(), file.sha256.clone())
+    }
+    let icon_field = if icon { r#","icon":"resources/assets/present.png""# } else { "" }
+    if icon {
+        fs.create_dir_all(dir.join("resources/assets").as_str()).unwrap()
+        let asset = fixture_file(dir, "resources/assets/present.png", "fixture asset".as_bytes(), 0o644)
+        file_map.insert(asset.relative.clone(), asset.sha256.clone())
+        files.push(asset)
+    }
+    let listed = json.to_string(&file_map).unwrap()
+    let raw = format(
+        "{{\"name\":\"Field\",\"identifier\":\"org.example.field\",\"version\":\"1.2.3\",\"target\":\"{target}\",\"entrypoint\":\"run\",\"resources\":\"resources\",\"title\":\"Field Notes\",\"providers\":{{\"sdl3\":{{\"file\":\"lib/libSDL3.so.0\",\"version\":\"3.2.28\",\"license\":\"resources/licenses/sdl3.txt\"}}}},\"libraries\":{{}},\"files\":{listed}{icon_field}}}",
+    )
+    fs.write(dir.join("bundle.json").as_str(), raw.as_bytes()).unwrap()
+    VerifiedStage {
+        name: "Field".to_string(),
+        version: "1.2.3".to_string(),
+        target: target.to_string(),
+        entrypoint: "run".to_string(),
+        binary: "bin/Field".to_string(),
+        resources: "resources".to_string(),
+        manifest_bytes: raw.as_bytes().to_list(),
+        manifest_sha256: sha256(raw.as_bytes()).to_hex(),
+        files,
+    }
+}
+
+priv fn verify_ar_member(source: &mut Cursor, expected: str): List<u8> {
+    let mut header = List<u8>.with_capacity(60)
+    source.read_exact(&mut header, 60).unwrap()
+    assert_eq(str.from_utf8(header[0..16]).unwrap().trim(), format("{expected}/").as_str())
+    assert_eq(str.from_utf8(header[16..28]).unwrap().trim(), "0")
+    assert_eq(str.from_utf8(header[28..34]).unwrap().trim(), "0")
+    assert_eq(str.from_utf8(header[34..40]).unwrap().trim(), "0")
+    assert_eq(str.from_utf8(header[40..48]).unwrap().trim(), "100644")
+    assert_eq(header[58], 96)
+    assert_eq(header[59], 10)
+    let number = str.from_utf8(header[48..58]).unwrap().trim()
+    let mut size: usize = 0
+    for byte in number.as_bytes() {
+        assert(byte >= 48 && byte <= 57)
+        size = size * 10 + (byte - 48) as usize
+    }
+    assert(size <= 64 * 1024)
+    let mut bytes = List<u8>.with_capacity(size)
+    source.read_exact(&mut bytes, size).unwrap()
+    if size % 2 != 0 {
+        let mut pad = List<u8>.new()
+        source.read_exact(&mut pad, 1).unwrap()
+        assert_eq(pad[0], 10)
+    }
+    bytes
+}
+
+test "native Debian writer is deterministic and preserves exact stage files and Debian records" {
+    let out = TempDir.new().unwrap()
+    for arm in [false, true] {
+        let root = TempDir.new().unwrap()
+        let stage = fixture_stage(&root, arm, false)
+        let arch = if arm { "arm64" } else { "amd64" }
+        assert_eq(
+            deb_name(&stage).unwrap_or_else(|why| panic(why.as_str())),
+            format("org.example.field_1.2.3_{arch}.deb"),
+        )?
+        let deps = ["libz1".to_string(), "libc6 (>= 2.34)".to_string(), "libz1".to_string()]
+        let one = write_deb(&stage, TempFile.new_in(out.path()).unwrap(), FIXTURE_CONTACT, deps[0..3]).unwrap_or_else(
+            |why| panic(why.as_str()),
+        )
+        let two = write_deb(&stage, TempFile.new_in(out.path()).unwrap(), FIXTURE_CONTACT, deps[0..3]).unwrap_or_else(
+            |why| panic(why.as_str()),
+        )
+        let bytes = fs.read(one.path()).unwrap()
+        assert_eq(bytes, fs.read(two.path()).unwrap())?
+        let mut input = Cursor.new(bytes)
+        let mut magic = List<u8>.new()
+        input.read_exact(&mut magic, 8).unwrap()
+        assert_eq(magic, "!<arch>\n".as_bytes().to_list())?
+        let version = verify_ar_member(&mut input, "debian-binary")
+        let control = verify_ar_member(&mut input, "control.tar.gz")
+        let data = verify_ar_member(&mut input, "data.tar.gz")
+        assert_eq(version, "2.0\n".as_bytes().to_list())?
+        let mut trailing = List<u8>.new()
+        assert_eq(input.read(&mut trailing, 1).unwrap(), 0)?
+        let mut control_tar = TarReader.new(GzipReader.new(Cursor.new(control)))
+        let entry = control_tar.next().unwrap().unwrap()
+        assert_eq(entry.path.as_str(), "./control")?
+        assert_eq(entry.mode, 0o644)?
+        let fields = control_tar.read_to_string().unwrap()
+        assert(fields.contains(format("Architecture: {arch}\n").as_str()))?
+        assert(fields.contains("Maintainer: Équipe Jardin <maintainer@example.invalid>\n"))?
+        assert(fields.contains("Depends: libc6 (>= 2.34), libz1\n"))?
+        assert(control_tar.next().unwrap().is_none())?
+
+        let mut reader = TarReader.new(GzipReader.new(Cursor.new(data)))
+        let mut count = 0
+        let mut found_files: usize = 0
+        let mut found_desktop = false
+        let mut found_manifest = false
+        while let Option.Some(entry) = reader.next().unwrap() {
+            let path = entry.path.as_str()
+            count += 1
+            assert(count < 24)?
+            assert_eq(entry.uid, 0)?
+            assert_eq(entry.gid, 0)?
+            assert_eq(entry.mtime, 0)?
+            if path == "opt/org.example.field/bundle.json" {
+                let mut data = List<u8>.new()
+                reader.read_to_end(&mut data).unwrap()
+                assert_eq(data, stage.manifest_bytes.clone())?
+                assert_eq(entry.mode, 0o644)?
+                found_manifest = true
+            } else if path == "usr/share/applications/org.example.field.desktop" {
+                assert_eq(
+                    reader.read_to_string().unwrap().as_str(),
+                    "[Desktop Entry]\nType=Application\nName=Field Notes\nExec=/opt/org.example.field/run\nTerminal=false\n",
+                )?
+                found_desktop = true
+            } else {
+                for file in stage.files.iter() {
+                    if path == format("opt/org.example.field/{}", file.relative).as_str() {
+                        let mut archived = List<u8>.new()
+                        reader.read_to_end(&mut archived).unwrap()
+                        assert_eq(archived, fs.read(file.path.as_str()).unwrap())?
+                        let executable = file.relative == stage.entrypoint || file.relative == stage.binary
+                        assert_eq(entry.mode, if executable { 0o755 } else { 0o644 })?
+                        found_files += 1
+                    }
+                }
+            }
+        }
+        assert_eq(found_files, stage.files.len())?
+        assert(found_manifest && found_desktop)?
+    }
+}
+
+test "native Debian bounds metadata and paths and refuses declared icons or changed input" {
+    let out = TempDir.new().unwrap()
+    let dir = TempDir.new().unwrap()
+    let with_icon = fixture_stage(&dir, false, true)
+    assert(deb_name(&with_icon).is_err())?
+    assert(!fits_deb_ustar("opt/org.example.field/雪.txt", false))?
+    let over = format("opt/{}", "z".repeat(130))
+    assert(!fits_deb_ustar(over.as_str(), true))?
+    let mut allowed = "opt/".to_string()
+    allowed.push_str("p".repeat(96).as_str())
+    allowed.push_str("/")
+    allowed.push_str("a".repeat(96).as_str())
+    assert(fits_deb_ustar(allowed.as_str(), false))?
+
+    let clean = TempDir.new().unwrap()
+    let stage = fixture_stage(&clean, false, false)
+    assert(write_deb(&stage, TempFile.new_in(out.path()).unwrap(), "", List<String>.new().as_slice()).is_err())?
+    let invalid = ["libx | liby".to_string()]
+    assert(write_deb(&stage, TempFile.new_in(out.path()).unwrap(), FIXTURE_CONTACT, invalid[0..1]).is_err())?
+    let app_path = stage.files[0].path.as_str()
+    fs.write(app_path, fixture_elf(183, false).as_slice()).unwrap()
+    assert(
+        write_deb(
+            &stage,
+            TempFile.new_in(out.path()).unwrap(),
+            FIXTURE_CONTACT,
+            List<String>.new().as_slice(),
+        ).is_err(),
+    )?
+    fs.write(app_path, fixture_elf(62, false).as_slice()).unwrap()
+    fs.write(stage.files[2].path.as_str(), "nonmatching notes\n".as_bytes()).unwrap()
+    let temp = TempFile.new_in(out.path()).unwrap()
+    let path = temp.path().to_string()
+    assert(write_deb(&stage, temp, FIXTURE_CONTACT, List<String>.new().as_slice()).is_err())?
+    assert(!fs.exists(path.as_str()))?
+}

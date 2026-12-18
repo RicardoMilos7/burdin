@@ -78,8 +78,23 @@ portable tar.gz in an existing output directory. Both support
 independently obtained `--sha256 DIGEST` pin for the generated manifest.
 Use your own stable local source files and a trusted output directory.
 Neither command builds, loads, or runs the executable or providers.
-Windows/macOS project staging and platform installer formats still use
-the existing tooling.
+Windows/macOS project staging still uses the existing tooling.
+
+## Pack an unsigned Debian package
+
+```sh
+"$root/bin/radish" deb dist/field_notes packages-out \
+  --maintainer 'Field Notes Team <packaging@example.org>' --depends 'libc6'
+```
+
+Give `deb` an existing verified Linux stage. It creates an unsigned
+`.deb` for amd64 or arm64, checks the launcher and ELF headers, and never
+replaces an existing package. `--depends` accepts a literal dependency or
+one version relation; repeat it for more dependencies. `--sha256 DIGEST`
+can pin the staged manifest. The native writer rejects declared icons and
+payload paths that do not fit portable ASCII ustar names; use the existing
+Python Debian writer for those stages. This command does not install or
+launch the app.
 
 To exercise the installed executable without running an app or provider:
 
@@ -87,4 +102,5 @@ To exercise the installed executable without running an app or provider:
 sh packages/radish-cli/tests/check_verify.sh "$root/bin/radish"
 sh packages/radish-cli/tests/check_verify.sh "$root/bin/radish" --archive
 sh packages/radish-cli/tests/check_project_stage.sh "$root/bin/radish"
+sh packages/radish-cli/tests/check_project_stage.sh "$root/bin/radish" --deb
 ```
