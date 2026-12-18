@@ -4,6 +4,7 @@ priv use std.time.{Duration, Instant, sleep}
 priv use gpu.{AdapterInfo, Backend, Device, FrameStatus, Surface, Texture}
 priv use window.{
     BackendKind,
+    NativeDesktopPosition,
     NativeDialogKind,
     NativeDialogResult,
     NativeEventLoop,
@@ -299,9 +300,28 @@ where
         changed
     }
 
-    /// Last metrics observed by the runner, in native coordinates.
+    /// Last metrics observed by the runner. For a live, typed position that
+    /// distinguishes a reported origin from an unavailable one, use
+    /// window_desktop_position.
     fn window_metrics(&self): NativeMetrics {
         self.metrics
+    }
+
+    /// Query the live window's reported desktop position, not cached metrics.
+    /// Wayland returns None. Closed or failed queries return an error.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// use window.NativeDesktopPosition
+    /// fn position<A: App<M>, M: Clone>(runner: &NativeRunner<A, M>): Result<Option<NativeDesktopPosition>> {
+    ///     runner.window_desktop_position()
+    /// }
+    /// ```
+    fn window_desktop_position(&self): Result<Option<NativeDesktopPosition>> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        Result.Ok(self.host.desktop_position(self.window)?)
     }
 
     /// Hide or show the existing native window without rebuilding the app.

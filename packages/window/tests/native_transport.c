@@ -119,7 +119,8 @@ static void registry_tests(void) {
     assert(handles[0] == 123 && handles[1] == 456 && handles[2] == 0 && handles[3] == 0);
     assert(!carrot_window_handles(other, first, handles));
     double metrics[7]; assert(carrot_window_metrics(loop, first, metrics));
-    assert(metrics[0] == 6 && metrics[2] == -20 && metrics[4] == 1.5);
+    assert(metrics[0] == 6 && metrics[2] == -20 && metrics[3] == 7 && metrics[4] == 1.5);
+    assert(!carrot_window_metrics(other, first, metrics)); // foreign owner
     assert(carrot_window_title(loop, first, "x")); assert(!carrot_window_title(loop, first, NULL));
     assert(!carrot_window_size(loop, first, 0, 3)); assert(carrot_window_size(loop, first, 10, 3));
     assert(carrot_window_visible(loop, first, 0));
@@ -143,6 +144,7 @@ static void registry_tests(void) {
     fake_event.length = 1024; fake_pending = 1;
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == -1);
     assert(carrot_window_destroy(loop, first)); assert(!carrot_window_destroy(loop, first));
+    assert(!carrot_window_metrics(loop, first, metrics)); // retired ID
     assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0) && minimize_calls == 1);
     fake_event.window = first; fake_event.kind = CW_CLOSE; fake_event.length = 0; fake_pending = 1;
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 0);

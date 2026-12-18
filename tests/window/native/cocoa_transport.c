@@ -42,6 +42,9 @@ int main(void) {
     assert(cw_cocoa_position(INFINITY)==0);
     assert(cw_cocoa_extent((double)INT_MAX+10)==INT_MAX);
     assert(cw_cocoa_position((double)INT_MIN-10)==INT_MIN);
+    assert(cw_cocoa_position(0.0) == 0);
+    assert(cw_cocoa_position(12.5) == 13 && cw_cocoa_position(-12.5) == -12);
+    assert(cw_cocoa_position(-12.75) == -13);
     CwCocoaLoop loop={0}; CwCocoaWindow first={0},second={0};
     first.loop=&loop;first.token=11;first.live=1;
     second.loop=&loop;second.token=22;second.live=1;

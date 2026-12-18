@@ -32,7 +32,7 @@ fn main(): Result<()> {
     let args = env.args()
     if (args.len() != 2 && args.len() != 3) || args[1].as_str() == "--help" {
         println("Usage: native x11|wayland|win32|cocoa [--text-locale|--pointer-lock]")
-        println("On Wayland, --pointer-lock enables L to request lock and U to unlock.")
+        println("Press P for the reported desktop position. On Wayland, --pointer-lock enables L/U.")
         println(
             "Opens a real OS window without SDL. Escape or Close exits; a 30-second limit prevents unattended hangs.",
         )
@@ -82,6 +82,15 @@ fn main(): Result<()> {
                 WindowEvent.Keyboard(key) => {
                     if key.code == KeyCode.Escape && key.state == KeyState.Pressed {
                         return Result.Ok(())
+                    }
+                    if key.code == KeyCode.KeyP && key.state == KeyState.Pressed && !key.repeat {
+                        match host.desktop_position(id) {
+                            Result.Ok(Option.Some(position)) => println("Reported desktop position: {:?}", position),
+                            Result.Ok(Option.None) => println(
+                                "This backend does not report a global desktop position.",
+                            ),
+                            Result.Err(failure) => eprintln("Could not query the desktop position: {}", failure),
+                        }
                     }
                     if pointer_lock && key.state == KeyState.Pressed && !key.repeat {
                         if key.code == KeyCode.KeyL {

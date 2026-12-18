@@ -205,9 +205,9 @@ and `WindowSet` still use SDL3. Cursor confinement and window control operations
 depend on the backend, compositor, or window manager. The opt-in Wayland
 transport can request a one-shot relative pointer lock; other native
 backends' relative lock and exclusive display-mode switching remain open.
-Wayland does not
-expose global placement through xdg-shell; do not treat an unavailable position
-as a failed resize. AccessKit and GPU providers are optional; their absence
+Wayland does not expose global placement through xdg-shell; the live
+`desktop_position` query returns `None` without affecting resize or framebuffer
+metrics. AccessKit and GPU providers are optional; their absence
 must not be reported as a successful native integration.
 
 ### Cloud evidence
@@ -235,6 +235,28 @@ On each environment, once the corresponding feature is available:
 - [ ] Copy and paste Unicode between Radish and another app. Drop multiple files with spaces and non-ASCII names. Verify order and cancel a second drag.
 - [ ] Open, save, and choose a folder; exercise filters, cancel the picker, and close its owner with a picker open. On Linux, confirm that portal results and cancellation are handled.
 - [ ] Use the platform screen reader to navigate and activate controls. Verify focus announcements and that inaccessible/hidden controls do not receive focus.
+
+### #1639: reported desktop position
+
+Use the branch compiler and run the same window smoke for your actual backend:
+`target/ci/carrot run packages/window/examples/native.ct -- <backend>`
+(use `.\target\ci\carrot.exe` on Windows). Press P once the window is mapped
+and again after moving it. This queries the report without changing placement.
+
+- [ ] Win32: compare the frame's top-left in screen coordinates, not the
+  visible outline. Try a monitor left of the primary display and record the
+  native DPI mode before comparing values.
+- [ ] AppKit: compare whole-point positions on or above/left of the first
+  screen. Moving between Retina and non-Retina displays must not turn points
+  into framebuffer pixels.
+- [ ] X11: compare the client's top-left in root coordinates under a
+  reparenting window manager, not the decorator frame.
+- [ ] Wayland: press P before and after an ordinary compositor move. Expect
+  an unavailable position, with normal size/resize still working.
+
+These checks require a real desktop. The portable fixtures check tagged
+values, integer rounding and stale/foreign owner rejection, not monitor or
+window-manager behavior.
 
 ### #1639: Wayland pointer lock
 

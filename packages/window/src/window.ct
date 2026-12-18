@@ -568,6 +568,7 @@ EventLoop {
 }
 
 use native.{
+    NativeDesktopPosition,
     NativeDialogAnswer,
     NativeDialogKind,
     NativeDialogResult,

@@ -48,13 +48,29 @@ dropped on the process main thread. Its monotonically allocated window IDs are
 never reused; stale, cross-loop, and wrong-thread requests fail. It owns every
 native window until `close_window` or drop. GPU surfaces must drop first.
 
-Initial size/limits use logical layout units; metrics, resize requests, pointer
-coordinates, framebuffer extents, resize and scale events use physical pixels.
-Global window positions retain the platform desktop coordinate space (Win32
-virtual-desktop pixels, AppKit global points); no single physical transform is
-invented for a mixed-DPI desktop. Scale comes from the native host, not the
-synthetic `WindowConfig.scale_factor`. Unsupported config is rejected rather
-than becoming a successful model-only state change.
+Initial size/limits use logical layout units; client sizes, resize requests,
+pointer coordinates, framebuffer extents, resize and scale events use physical
+pixels. Scale comes from the native host, not the synthetic
+`WindowConfig.scale_factor`. Unsupported config is rejected rather than
+becoming a successful model-only state change.
+
+`NativeEventLoop.desktop_position(id)` checks the live window and returns its
+reported position in a tagged coordinate space:
+
+| Tag | Coordinates |
+| --- | --- |
+| `Win32Frame` | The upper-left of GetWindowRect, which can include invisible resize borders and be DPI-virtualized. |
+| `AppKitFramePoints` | The NSWindow frame's upper-left in signed, rounded AppKit points, with y down from the first screen's top edge. |
+| `X11ClientRootPixels` | The client origin translated into the X connection's root window, not the window-manager frame. |
+
+A live Wayland window returns `None`, because xdg-shell does not supply a
+global position. Stale and foreign handles still fail the ordinary metrics
+query; a reported (0, 0) on a supporting backend is `Some`. The legacy
+`NativeMetrics.position` field keeps the same values, including its Wayland
+placeholder. `NativeRunner.window_desktop_position()` offers the same
+live query; existing SDL window fields and persisted placement are unchanged.
+These values are neither a common mixed-DPI geometry nor a guarantee that
+the window manager applied a requested placement.
 
 The native bridge is compiler-owned and allowlisted alongside GPU/fonts/Radish.
 Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads system

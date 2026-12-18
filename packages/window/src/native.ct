@@ -112,9 +112,11 @@ priv fn native_title(title: str): Result<CString, WindowError> {
     Result.Ok(CString.from(title))
 }
 
-/// Live native framebuffer metrics. Sizes are physical pixels; positions use
-/// the platform global desktop coordinate space (AppKit points, Win32 pixels).
-/// scale is pixels per logical layout unit, not a caller-supplied estimate.
+/// Live native framebuffer metrics. Sizes are physical pixels. Scale is pixels
+/// per logical layout unit, not a caller-supplied estimate.
+/// The legacy position field is kept as reported, including the placeholder
+/// (0, 0) on Wayland. Use NativeEventLoop.desktop_position to distinguish an
+/// unavailable position from a genuine origin and to know its coordinate space.
 ///
 /// ```
 /// use window.{NativeEventLoop, NativeMetrics, WindowId}
@@ -128,6 +130,41 @@ struct NativeMetrics : Copy, Clone, Debug {
     scale: f64,
     visible: bool,
     maximized: bool,
+}
+
+/// An integer desktop position as reported by the native backend. These
+/// coordinate spaces are not interchangeable with each other or with physical
+/// client coordinates. Both axes are signed; x increases right and y down.
+enum NativeDesktopPosition : Copy, Clone, Eq, Debug {
+    /// The upper-left of Win32's GetWindowRect in its virtual-screen units.
+    /// It can include invisible resize borders and be DPI-virtualized when the
+    /// per-monitor thread context is unavailable.
+    Win32Frame {
+        x: i32,
+        y: i32,
+    },
+    /// The NSWindow frame's upper-left in whole AppKit points, measured down
+    /// from the first screen's top edge. Existing integer reporting rounds to
+    /// nearest with ties toward positive infinity; these are not Retina pixels.
+    AppKitFramePoints {
+        x: i32,
+        y: i32,
+    },
+    /// The client area's origin translated to this X connection's root window.
+    /// These are X11 root pixels, not window-manager decoration coordinates.
+    X11ClientRootPixels {
+        x: i32,
+        y: i32,
+    },
+}
+
+priv fn native_desktop_position(kind: BackendKind, position: PhysicalPosition): Option<NativeDesktopPosition> {
+    match kind {
+        BackendKind.Win32 => Option.Some(NativeDesktopPosition.Win32Frame { x: position.x, y: position.y }),
+        BackendKind.Cocoa => Option.Some(NativeDesktopPosition.AppKitFramePoints { x: position.x, y: position.y }),
+        BackendKind.X11 => Option.Some(NativeDesktopPosition.X11ClientRootPixels { x: position.x, y: position.y }),
+        BackendKind.Wayland | BackendKind.Headless => Option.None,
+    }
 }
 
 /// Result of a software frame attempt with a native transport. Submission
@@ -442,6 +479,24 @@ NativeEventLoop {
                 maximized: values[6] != 0.0,
             },
         )
+    }
+
+    /// Query the live window's reported global position. A valid Wayland
+    /// window returns None; query failures, stale or foreign IDs still fail.
+    /// A real reported (0, 0) is Some, not a placeholder. This does not move
+    /// the window or guarantee that requested placement was honored.
+    ///
+    /// ```
+    /// use window.{NativeDesktopPosition, NativeEventLoop, WindowId}
+    /// fn where_is_it(host: &NativeEventLoop, id: WindowId): Result<Option<NativeDesktopPosition>> {
+    ///     Result.Ok(host.desktop_position(id)?)
+    /// }
+    /// ```
+    fn desktop_position(&self, id: WindowId): Result<Option<NativeDesktopPosition>, WindowError> {
+        // Validate ownership and liveness even when the backend has no global
+        // position. Do not return None from a backend-only early exit.
+        let live = self.metrics(id)?
+        Result.Ok(native_desktop_position(self.kind, live.position))
     }
 
     // Each supported native backend has two indispensable handles in the
@@ -1590,6 +1645,49 @@ priv fn native_test_owner(): NativeEventLoop {
     }
 }
 
+test "native desktop position distinguishes every reported origin from unavailable coordinates" {
+    let zero = PhysicalPosition.new(0, 0)
+    assert_eq(
+        native_desktop_position(BackendKind.Win32, zero),
+        Option.Some(NativeDesktopPosition.Win32Frame { x: 0, y: 0 }),
+    )?
+    assert_eq(
+        native_desktop_position(BackendKind.Cocoa, zero),
+        Option.Some(NativeDesktopPosition.AppKitFramePoints { x: 0, y: 0 }),
+    )?
+    assert_eq(
+        native_desktop_position(BackendKind.X11, zero),
+        Option.Some(NativeDesktopPosition.X11ClientRootPixels { x: 0, y: 0 }),
+    )?
+    assert(native_desktop_position(BackendKind.Wayland, zero).is_none())?
+}
+
+test "native desktop position retains signed coordinates in their backend's units" {
+    let placed = PhysicalPosition.new(-1720, -164)
+    assert_eq(
+        native_desktop_position(BackendKind.Win32, placed),
+        Option.Some(NativeDesktopPosition.Win32Frame { x: -1720, y: -164 }),
+    )?
+    assert_eq(
+        native_desktop_position(BackendKind.Cocoa, placed),
+        Option.Some(NativeDesktopPosition.AppKitFramePoints { x: -1720, y: -164 }),
+    )?
+    assert_eq(
+        native_desktop_position(BackendKind.X11, placed),
+        Option.Some(NativeDesktopPosition.X11ClientRootPixels { x: -1720, y: -164 }),
+    )?
+    assert(native_desktop_position(BackendKind.Wayland, placed).is_none())?
+    assert(native_desktop_position(BackendKind.Headless, placed).is_none())?
+}
+
+test "native desktop position does not hide invalid ownership on Wayland" {
+    let mut owner = native_test_owner()
+    for kind in [BackendKind.X11, BackendKind.Wayland] {
+        owner.kind = kind
+        assert(owner.desktop_position(WindowId.new(9)).is_err())?
+    }
+}
+
 test "native drop fragments preserve long UTF-8 paths and whole gesture bounds" {
     let mut host = native_test_owner()
     let _ = host.drop_event(7, 16, false, String.new())
@@ -1759,7 +1857,8 @@ NativeEventLoop {
     }
 
     /// Request a global placement in native desktop coordinates (AppKit points,
-    /// Win32 virtual-desktop pixels). The window manager may constrain it.
+    /// Win32 screen coordinates in the selected DPI context). The window
+    /// manager may constrain it; the request need not match a later report.
     ///
     /// ```
     /// use window.{NativeEventLoop, PhysicalPosition, WindowId}

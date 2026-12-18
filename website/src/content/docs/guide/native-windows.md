@@ -38,8 +38,14 @@ fn main() {
 `NativeEventLoop.create_window` uses `WindowConfig` logical sizes and exposes
 real `RawWindowHandle` / `RawDisplayHandle` values. Handles borrow the live owner;
 drop GPU surfaces before closing the window. The owner is main-thread-only and
-cannot be sent to a task or another thread. Native metrics and RGBA extents are
-physical framebuffer pixels; global placement uses each OS's desktop coordinates.
+cannot be sent to a task or another thread. Client sizes and RGBA extents are
+physical framebuffer pixels. For position, use `desktop_position(id)` or
+`NativeRunner.window_desktop_position()`. The result identifies the Win32 frame,
+the AppKit frame in whole points, or the X11 client origin in root pixels.
+Win32 frame coordinates can be DPI-virtualized and can include invisible
+borders. A live Wayland window returns `None`, not a position of (0, 0).
+The legacy metrics position remains available for compatibility. Press P in
+the native window example to see the backend's report.
 
 ## Current limitations and evidence
 
