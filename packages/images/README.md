@@ -31,21 +31,37 @@ fn main() {
 | PNM | Yes | Yes | P1–P6 (PBM, PGM, PPM) and P7 PAM |
 | TIFF | Yes | Yes | Baseline TIFF (`II` and `MM`), uncompressed, PackBits, and Deflate; Gray, RGB, RGBA, Palette |
 
-## Import a DDS DXT1 texture as RGBA
+## Inspect and import a DDS DXT1 texture
 
-Call `images.decode_dds_bc1(bytes, Limits.default())` to explicitly decode
-one 2D legacy DDS/DXT1 color surface into a straight-alpha RGBA8 `Image`.
-BC1 blocks use RGB565 endpoints and can contain a transparent-black
-selector. Partial edge blocks are cropped to the declared image size.
-A supplied linear size must match the computed tightly packed block
-count; extra data and unsupported multiple surfaces are rejected rather
-than silently flattened. The normal dimension and decoded-byte limits
-apply, and no raster is allocated before validating its layout.
+- `images.inspect_dds_bc1_mips(bytes, Limits.default())` returns dimensions,
+  byte offset, length and block-row stride for every level. The ranges
+  address the original DDS slice, so reading raw BC1 blocks needs no copy.
+- `images.decode_dds_bc1_mips(bytes, Limits.default())` returns one
+  straight-alpha RGBA8 `Image` per level, base level first. It does not
+  generate missing levels or convert color space.
+- `images.decode_dds_bc1(bytes, Limits.default())` still accepts only a single
+  2D surface. It rejects a chain instead of dropping its smaller images.
 
-This opt-in import does not add `Format.Dds` or change `detect_format`,
-`decode`, `open`, or `save`. It does not decode DX10 headers/arrays, mip
-chains, cube faces, volume textures or other codecs, or upload compressed
-bytes to the GPU. The subset follows the [DDS file layout](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dx-graphics-dds-pguide)
+This subset covers tightly packed 2D legacy DXT1, with one layer and one
+face. Non-power-of-two extents halve separately, rounded down to at least
+one texel. Partial chains are allowed; a compressed level always contains
+at least one 8-byte block. A supplied DDS linear size describes level 0,
+not the entire chain. BC1 can contain a transparent-black selector, and
+partial edge blocks are cropped when decoding to RGBA8. The full layout
+and the combined potential RGBA8 size are checked against `Limits`
+before returning metadata or allocating rasters.
+
+For GPU upload of the decoded RGBA8 images, allocate
+`gpu.Device.rgba_mip_chain` with the base image dimensions and the number of
+stored levels, then call `gpu.Device.update_rgba_mip` for each image index
+with that image's `as_bytes()`. The raw BC1 ranges describe logical
+extents and tightly packed bytes; they are not a GPU row-alignment
+guarantee. Direct compressed upload is not supported by this API.
+
+These explicit functions do not add `Format.Dds` or change
+`detect_format`, `decode`, `open`, or `save`. DX10 headers, arrays, cube
+maps, volume textures, other codecs, and KTX2 remain unsupported.
+See Microsoft's [DDS texture layout](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-file-layout-for-textures)
 and [DXT1 block layout](https://learn.microsoft.com/en-us/windows/win32/direct3d9/opaque-and-1-bit-alpha-textures).
 
 ## Processing operations
