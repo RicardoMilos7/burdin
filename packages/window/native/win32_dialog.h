@@ -64,6 +64,37 @@ static wchar_t *cw_win32_dialog_wide(const char *text, size_t length) {
     return wide;
 }
 
+static wchar_t *cw_win32_dialog_pattern(const char *hint, size_t bytes) {
+    if (!bytes || bytes > 255) return NULL;
+    if (bytes == 1 && hint[0] == '*') return cw_win32_dialog_wide("*.*", 3);
+    // COMDLG_FILTERSPEC takes semicolon-delimited globs. The shared input
+    // carries bare extensions and compound suffixes, e.g. txt;tar.gz.
+    char globs[3 * 255];
+    size_t offset = 0, used = 0;
+    while (offset < bytes) {
+        const char *current = hint + offset;
+        const char *sep = memchr(current, ';', bytes - offset);
+        size_t size = sep ? (size_t)(sep - current) : bytes - offset;
+        int component = 0;
+        for (size_t i = 0; i < size; ++i) {
+            unsigned char c = (unsigned char)current[i];
+            if (c == '.' && component) component = 0;
+            else if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '-')
+                component = 1;
+            else return NULL;
+        }
+        if (!component) return NULL;
+        if (used) globs[used++] = ';';
+        globs[used++] = '*';
+        globs[used++] = '.';
+        memcpy(globs + used, current, size);
+        used += size;
+        offset += size;
+        if (sep && ++offset == bytes) return NULL;
+    }
+    return cw_win32_dialog_wide(globs, used);
+}
+
 static int cw_win32_dialog_filters(CwWin32Dialog *job, const char *filters, size_t length) {
     while (length) {
         if (job->filter_count == CW_WIN32_DIALOG_FILTERS) return 0;
@@ -73,8 +104,8 @@ static int cw_win32_dialog_filters(CwWin32Dialog *job, const char *filters, size
         const char *pattern = label_end + 1;
         const char *pattern_end = memchr(pattern, 0, length - label_bytes - 1);
         if (!pattern_end || pattern_end == pattern) return 0;
-        wchar_t *wide_label = cw_win32_dialog_wide(filters, label_bytes);
-        wchar_t *wide_pattern = cw_win32_dialog_wide(pattern, (size_t)(pattern_end - pattern));
+        wchar_t *wide_label = label_bytes <= 255 ? cw_win32_dialog_wide(filters, label_bytes) : NULL;
+        wchar_t *wide_pattern = cw_win32_dialog_pattern(pattern, (size_t)(pattern_end - pattern));
         if (!wide_label || !wide_pattern) {
             free(wide_label);
             free(wide_pattern);

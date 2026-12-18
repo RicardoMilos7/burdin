@@ -247,12 +247,16 @@ static CwWin32Dialog *test_dialog(CwWin32Loop *loop, uint64_t window, uint32_t r
 
 static void check_dialog_transport(const CwBackend *backend, void *state, void *first) {
     CwWin32Loop *loop = state;
-    const char filters[] = "Text\0*.txt\0Trees \xf0\x9f\x8c\xb1\0*.json;*.csv\0";
+    const char filters[] = "Text\0txt\0Trees \xf0\x9f\x8c\xb1\0tar.gz;csv\0";
     CwWin32Dialog *job = test_dialog(loop, 10, 4, 1);
     assert(cw_win32_dialog_filters(job, filters, sizeof(filters) - 1));
     assert(job->filter_count == 2);
     assert(!wcscmp(job->filters[0].pszName, L"Text") && !wcscmp(job->filters[0].pszSpec, L"*.txt"));
-    assert(!wcscmp(job->filters[1].pszName, L"Trees \U0001f331") && !wcscmp(job->filters[1].pszSpec, L"*.json;*.csv"));
+    assert(!wcscmp(job->filters[1].pszName, L"Trees \U0001f331") && !wcscmp(job->filters[1].pszSpec, L"*.tar.gz;*.csv"));
+    assert(!cw_win32_dialog_pattern("*.txt", 5) && !cw_win32_dialog_pattern("tar..gz", 7));
+    wchar_t *all = cw_win32_dialog_pattern("*", 1);
+    assert(all && !wcscmp(all, L"*.*"));
+    free(all);
     // One long UTF-8 path; the nominal 1023-byte boundary crosses a scalar.
     const size_t path_bytes = 4 + 3 * 430;
     char path[4 + 3 * 430];
