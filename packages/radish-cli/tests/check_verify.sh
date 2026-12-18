@@ -1,0 +1,69 @@
+#!/bin/sh
+# Exercise a trusted, already installed Radish CLI on disposable text fixtures.
+set -eu
+radish=${1:?usage: check_verify.sh PATH_TO_INSTALLED_RADISH}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+stage="$work/fixture with spaces"
+
+sha() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1"
+    else
+        shasum -a 256 "$1"
+    fi | cut -d ' ' -f 1
+}
+
+fails() {
+    code=$1
+    expected=$2
+    shift 2
+    if "$radish" "$@" >"$work/stdout" 2>"$work/stderr"; then
+        echo "expected Radish failure: $expected" >&2
+        exit 1
+    else
+        actual=$?
+    fi
+    test "$actual" -eq "$code"
+    grep -F "$expected" "$work/stderr" >/dev/null
+}
+
+mkdir -p "$stage/bin" "$stage/lib" "$stage/resources/licenses" "$stage/resources/assets"
+printf 'app fixture\n' >"$stage/bin/Field"
+printf 'launcher fixture\n' >"$stage/run"
+printf 'provider fixture\n' >"$stage/lib/libSDL3.so.0"
+printf 'license fixture\n' >"$stage/resources/licenses/sdl3.txt"
+printf 'asset fixture\n' >"$stage/resources/assets/hello.txt"
+cat >"$stage/bundle.json" <<JSON
+{
+  "name": "Field", "identifier": "org.example.field", "version": "1.2.3",
+  "target": "linux-x86_64", "entrypoint": "run", "resources": "resources",
+  "providers": {"sdl3": {"file": "lib/libSDL3.so.0", "version": "3.2.28", "license": "resources/licenses/sdl3.txt"}},
+  "libraries": {}, "files": {
+    "bin/Field": "$(sha "$stage/bin/Field")",
+    "run": "$(sha "$stage/run")",
+    "lib/libSDL3.so.0": "$(sha "$stage/lib/libSDL3.so.0")",
+    "resources/licenses/sdl3.txt": "$(sha "$stage/resources/licenses/sdl3.txt")",
+    "resources/assets/hello.txt": "$(sha "$stage/resources/assets/hello.txt")"
+  }
+}
+JSON
+digest=$(sha "$stage/bundle.json")
+"$radish" --help | grep -F 'Offline Radish distribution tools' >/dev/null
+"$radish" verify --help | grep -F -- '--sha256' >/dev/null
+"$radish" verify "$stage" --sha256 "$digest" | grep -F "bundle.json SHA-256: $digest" >/dev/null
+"$radish" verify "$stage" | grep -F 'Verified linux-x86_64: 5 files' >/dev/null
+fails 2 'missing required argument' verify
+fails 1 'bundle.json SHA-256 mismatch' verify "$stage" --sha256 "$(printf '%064d' 0)"
+printf 'extra fixture\n' >"$stage/extra.txt"
+fails 1 'unlisted staged file: extra.txt' verify "$stage"
+rm "$stage/extra.txt"
+ln -s 'run' "$stage/linked"
+fails 1 'linked staged entry: linked' verify "$stage"
+rm "$stage/linked"
+mv "$stage/resources/assets/hello.txt" "$work/copy"
+fails 1 'bundle is missing listed files' verify "$stage"
+mv "$work/copy" "$stage/resources/assets/hello.txt"
+printf 'changed fixture\n' >"$stage/resources/assets/hello.txt"
+fails 1 'SHA-256 mismatch: resources/assets/hello.txt' verify "$stage"
+printf 'Radish installed verifier smoke passed.\n'

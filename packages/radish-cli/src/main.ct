@@ -1,0 +1,51 @@
+priv use std.process
+
+priv use args.{Arg, Args, Command, Positional, Subcommand}
+
+priv use verified.verify_stage
+
+priv struct VerifyArgs : Args, Deserialize {
+    #[Positional(help: "Verified locally; this directory is not modified")] stage: String,
+    #[Arg(long: "sha256", value_name: "DIGEST", help: "Independently saved bundle.json SHA-256")]
+    sha256: Option<String>,
+}
+
+priv enum RadishCommand : Args, Deserialize {
+    #[Command(about: "Check a staged directory without launching the app or its providers")] Verify(VerifyArgs),
+}
+
+#[Command(name: "radish", version: "0.1.0", about: "Offline Radish distribution tools")]
+priv struct RadishCli : Args, Deserialize {
+    #[Subcommand] command: Option<RadishCommand>,
+}
+
+fn main() {
+    let cli = RadishCli.parse_env()
+    match cli.command {
+        Option.None => print("{}", RadishCli.command().help()),
+        Option.Some(RadishCommand.Verify(options)) => verify(options),
+    }
+}
+
+priv fn verify(options: VerifyArgs) {
+    let pin = match options.sha256 {
+        Option.None => String.new(),
+        Option.Some(value) => {
+            if value.is_empty() {
+                eprintln("radish: --sha256 needs a digest")
+                process.exit(2)
+            }
+            value
+        }
+    }
+    match verify_stage(options.stage.as_str(), pin.as_str()) {
+        Result.Ok(stage) => {
+            println("Verified {}: {} files", stage.target, stage.files.len())
+            println("bundle.json SHA-256: {}", stage.manifest_sha256)
+        }
+        Result.Err(reason) => {
+            eprintln("radish: {}", reason)
+            process.exit(1)
+        }
+    }
+}

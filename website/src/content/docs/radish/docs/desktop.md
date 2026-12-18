@@ -801,6 +801,35 @@ The new scratch directory is removed when the test exits.
 carrot test --offline packages/radish "checkpoint diagnostic recovery"
 ```
 
+## Install the Radish CLI
+
+From the Carrot checkout, install the `radish` command without fetching
+anything from a registry:
+
+```shell
+CARROT_PACKAGES="$PWD/packages" carrot install --offline --path packages/radish-cli --bin radish
+radish --help
+```
+
+The CLI is written in Carrot and uses its `args` package for commands, flags
+and help. Use a matching Carrot compiler. To install into a separate directory
+without updating `PATH`, add `--root /path/to/cli --no-modify-path` and call
+its `bin/radish` directly (`bin/radish.exe` on Windows). On PowerShell, set
+`$env:CARROT_PACKAGES = Join-Path (Get-Location) packages` before running
+`carrot install` without the shell-style environment prefix.
+
+Pass an existing, trusted local stage. Keep the stage unchanged during the
+command. The CLI does not launch the app or load its bundled providers:
+
+```shell
+radish verify dist/field_notes
+```
+
+Pass `--sha256 DIGEST` only with an independently obtained digest if you
+want to pin `bundle.json`. Matching the stage's own digests checks consistency;
+it does not establish who built the app or whether to trust it. The Python
+stager below still covers building a stage and platform installer formats.
+
 ## Build and stage from the package manifest
 
 TOML staging needs Python 3.11 or newer. The starter already declares
