@@ -13,6 +13,7 @@ use data_combo.Choice as ComboChoice
 use data_list.{RowWindow, VirtualList}
 use data_table.{DataTable, TableCheckEvent, TableColumn, TableDraftEvent, TableEvent, TableRow}
 use data_tree.{TreeEntry, TreeEvent, TreeView}
+use decimal_field.{DecimalError, DecimalEvent, DecimalField}
 use drag.{
     Drag,
     DragDrop,

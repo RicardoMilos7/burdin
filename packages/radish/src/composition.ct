@@ -99,6 +99,7 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         field_error: item.field_error,
         placeholder: item.placeholder,
         secret: item.secret,
+        reject_line_breaks: item.reject_line_breaks,
         validator: item.validator,
         enabled: item.enabled,
         focusable: item.focusable,

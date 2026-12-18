@@ -157,11 +157,11 @@ Node<M> {
 }
 
 Editor {
-    // A single-line editor normally strips newlines. In a numeric field
-    // concatenating separate clipboard rows ("1\n2" -> "12") changes their
+    // Single-line text normally strips newlines. For structured fields,
+    // joining separate clipboard rows ("1\n2" -> "12") changes their
     // meaning. Reject the entire insertion before changing text or history.
-    priv fn insert_fragment(&mut self, value: str, numeric: bool): bool {
-        if numeric && (value.contains("\r") || value.contains("\n")) {
+    priv fn insert_fragment(&mut self, value: str, reject_line_breaks: bool): bool {
+        if reject_line_breaks && (value.contains("\r") || value.contains("\n")) {
             return false
         }
         self.insert(value)
@@ -174,7 +174,7 @@ Editor {
         clipboard: &mut String,
         exported: &mut bool,
         area: Rect,
-        numeric: bool,
+        reject_line_breaks: bool,
     ): bool {
         if mods.ctrl || mods.meta {
             if let Key.Letter(ch) = key {
@@ -193,7 +193,7 @@ Editor {
                             return true
                         }
                     }
-                    'v' => return self.insert_fragment(clipboard.as_str(), numeric),
+                    'v' => return self.insert_fragment(clipboard.as_str(), reject_line_breaks),
                     'z' => return if mods.shift { self.redo() } else { self.undo() },
                     'y' => return self.redo(),
                     _ => {}
@@ -224,20 +224,22 @@ Editor {
         area: Rect,
         clipboard: &mut String,
         exported: &mut bool,
-        numeric: bool,
+        reject_line_breaks: bool,
     ): bool {
         let mut changed = false
         match (*event).clone() {
             Input.Text(value) => {
                 self.preedit.clear()
-                changed = self.insert_fragment(value.as_str(), numeric)
+                changed = self.insert_fragment(value.as_str(), reject_line_breaks)
             }
             Input.Preedit(value) => {
                 if !self.readonly {
                     self.preedit = value
                 }
             }
-            Input.KeyDown(key, mods) => { changed = self.key_edit(key, mods, clipboard, exported, area, numeric) }
+            Input.KeyDown(key, mods) => {
+                changed = self.key_edit(key, mods, clipboard, exported, area, reject_line_breaks)
+            }
             Input.Down(x, y) => {
                 let pos = self.offset_at(area, x, y)
                 self.select(pos, pos)
@@ -284,11 +286,17 @@ Tree<M> {
         let area = self.nodes[index].editor_area()
         let mut clipboard = mem.take(&mut self.clipboard)
         let mut exported = false
-        let numeric = match self.nodes[index].element.semantic_hint {
-            Semantic.SpinButton(_, _, _, _) => true,
-            _ => false,
-        }
-        let changed = self.nodes[index].editing[0].respond(event, area, &mut clipboard, &mut exported, numeric)
+        let el = &self.nodes[index].element
+        let reject_line_breaks =
+            el.reject_line_breaks
+            || match el.semantic_hint {
+                Semantic.SpinButton(_, _, _, _) => true,
+                _ => false,
+            }
+        let changed = self
+            .nodes[index]
+            .editing[0]
+            .respond(event, area, &mut clipboard, &mut exported, reject_line_breaks)
         self.clipboard = clipboard
         if exported {
             self.clipboard_changed = true

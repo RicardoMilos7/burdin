@@ -12,6 +12,7 @@ local and report a typed change only when it is accepted.
 | --- | --- | --- |
 | Explain a validation error | `.validation_error(detail)` and a live status | Keep the draft; never change focus or caret. |
 | Accept a whole number | `SpinBox` | Enter or an explicit adjustment commits; blur keeps the uncommitted draft; Escape cancels. |
+| Accept a fractional measurement | `DecimalField` | Enter or Apply commits a valid finite `f64`; blur keeps the draft; Escape or Cancel restores the committed value. |
 | Choose a civil date | `DatePicker` or `calendar` | Values are `datetime.Date`, not an instant. |
 | Reveal optional settings | `disclosure` | A closed section is not built or focusable. |
 | Switch between documents | `keyed_tabs` | IDs stay stable when titles or order change. |
@@ -131,8 +132,48 @@ message, feed it back to `update`, and persist only the returned value.
   accepted values be multiples of that step.
 - Keyboard and accessibility adjustments use the same range validation as a
   typed edit.
-- These controls accept typed integers; use integer cents for fractional
-  currency rather than parsing locale-dependent decimals.
+- `SpinBox` accepts typed integers. Continue to use minor units or an exact
+  decimal type for money rather than converting it to binary floating point.
+
+## Accept a fractional measurement
+
+`DecimalField` accepts a signed decimal such as `-.25`, or scientific notation
+such as `7.5e-2`, with a `.` decimal point and no grouping separators. Supply
+finite inclusive bounds and a non-empty label. It doesn't parse localized
+numbers or provide exact decimal arithmetic: accepted text is rounded to a
+finite `f64`. Multi-line paste is rejected rather than joining separate numbers.
+Use this for measurements, coordinates, or percentages rather
+than an exact currency ledger.
+
+```carrot
+use radish.{DecimalError, DecimalEvent, DecimalField}
+
+fn main() {
+    let mut length = DecimalField.new("Length (mm)", 12.5, 0.0, 150.0).unwrap()
+    assert(length.update(DecimalEvent.Edit("175.5".to_string())).is_none())
+    assert_eq(length.draft_value().err(), Option.Some(DecimalError.OutOfRange))
+    assert(length.update(DecimalEvent.Commit).is_none())
+    assert_eq(length.value(), 12.5)
+
+    assert(length.update(DecimalEvent.Cancel).is_none())
+    assert_eq(length.draft(), "12.5")
+    assert(length.update(DecimalEvent.Edit("75.25".to_string())).is_none())
+    assert_eq(length.update(DecimalEvent.Commit).unwrap(), 75.25)
+    let _ = length.view(300.0, |event| event)
+}
+```
+
+Store the field in your application model. In `view`, map its `DecimalEvent`
+into your app's message; in `update`, persist only a value returned by the
+field's `update`. Enter or Apply commits, Escape or Cancel restores the last
+value, and shifting focus never commits. `draft_value()` lets a larger form
+validate its pending input before submitting. `set_value()` explicitly replaces
+the last value and clears the edit, but an invalid replacement changes neither.
+
+The ready-made view includes a named text editor, keyboard-reachable Apply and
+Cancel buttons, and the same error text both visually and in the editor's
+accessible description. It doesn't report an invalid draft as a numeric range
+value. Only a changed accepted number produces a new app value.
 
 ## Choose a delivery date
 
