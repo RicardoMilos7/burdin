@@ -194,6 +194,13 @@ static void cww_apply_fullscreen(CwwLoop *loop, CwwWindow *w) {
 static int cww_manage(void *ctx, void *owner, int action, int a, int b) {
     CwwLoop *loop = ctx;
     CwwWindow *w = owner;
+    if (action == CW_MANAGE_MINIMIZE) {
+        if (a || b || !w->visible || !w->configured || !w->toplevel)
+            return cw_fail("Minimize requires a visible, configured Wayland toplevel");
+        CWW_REQUEST0(loop, w->toplevel, 13); // xdg_toplevel.set_minimized
+        // There is no minimized state event or inverse request in xdg-shell.
+        return 1;
+    }
     if (action == 6) {
         uint64_t parent_token = (uint32_t)a | ((uint64_t)(uint32_t)b << 32);
         if (!parent_token) {

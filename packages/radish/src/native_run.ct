@@ -316,6 +316,23 @@ where
         self.update_metrics()
     }
 
+    /// Request native minimization without closing, hiding or rebuilding the app.
+    /// The runner will still observe ordinary native focus and geometry events.
+    /// Window managers and Wayland compositors can ignore this request.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn minimize<A: App<M>, M: Clone>(runner: &NativeRunner<A, M>): Result<()> {
+    ///     runner.request_minimize()
+    /// }
+    /// ```
+    fn request_minimize(&self): Result<()> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        Result.Ok(self.host.request_minimize(self.window)?)
+    }
+
     /// Repaint the committed native-runner scene in software without
     /// reading back a swapchain or requiring a visible compositor surface.
     fn capture_scene(&mut self, crop: Option<Scissor>): Result<SceneCapture, CaptureError> {

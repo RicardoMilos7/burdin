@@ -167,6 +167,16 @@ static int cw_win32_manage(void *state, void *owner, int action, int a, int b) {
                 cw_fail("Windows did not grant this window foreground focus");
             break;
         case 6: ok = cw_win32_modal(window, ((uint64_t)(uint32_t)b << 32) | (uint32_t)a); break;
+        case CW_MANAGE_MINIMIZE:
+            if (a || b || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)) {
+                cw_fail("Minimize requires a visible, enabled Win32 window");
+            } else {
+                // ShowWindow reports prior visibility, not request success.
+                if (!IsIconic(hwnd)) ShowWindow(hwnd, SW_MINIMIZE);
+                ok = IsIconic(hwnd) != 0;
+                if (!ok) cw_fail("Windows did not minimize this window");
+            }
+            break;
         default: cw_fail("Unknown Win32 window management operation"); break;
     }
     cw_win32_leave_dpi(loop, previous);

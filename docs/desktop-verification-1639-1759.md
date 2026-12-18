@@ -202,6 +202,11 @@ target/ci/carrot run packages/radish/examples/native_services.ct -- wayland
   keyboard. In GPU mode, a successful open alone is not proof of
   presentation: verify the rendered counter actually increments. Run
   `software` separately to verify fallback rendering.
+- In Counter, increment once, click **Minimize window**, and restore it from
+  the taskbar, Dock or compositor overview. Check the count and frame are
+  retained, then increment again. This is a request to the window manager;
+  if a Wayland compositor ignores it, record which compositor you tested.
+  It must not quietly close or hide the counter in lieu of minimizing it.
 - In Services, type and compose text, including a non-Latin input method.
   Copy a selected passage and paste it across two apps. Drop multiple files
   with spaces and non-ASCII names. Try each chooser, including cancel and

@@ -149,7 +149,10 @@ static int cwx_state_request(CwxLoop *loop, CwxHost *host, const char *name, con
 }
 static int cwx_manage(void *state, void *owner, int action, int a, int b) {
     CwxLoop *loop = state; CwxHost *host = owner;
-    if (!host->window || action < 1 || action > 6) return cw_fail("Invalid X11 window management request");
+    if (!host->window || action < 1 || action > CW_MANAGE_MINIMIZE) return cw_fail("Invalid X11 window management request");
+    if (action == CW_MANAGE_MINIMIZE &&
+        (a || b || !host->visible || !host->ever_mapped || host->modal_parent || !cwx_accepts_input(loop, host)))
+        return cw_fail("Minimize requires a visible, unblocked X11 toplevel");
     cwx_begin(loop); int ok = 0;
     if (action == 1 || action == 5) {
         CwxAtom atom = loop->api.InternAtom(loop->display, action == 1 ? "_NET_MOVERESIZE_WINDOW" : "_NET_ACTIVE_WINDOW", 0);
@@ -170,8 +173,15 @@ static int cwx_manage(void *state, void *owner, int action, int a, int b) {
     } else if (action == 4) {
         if (!host->ever_mapped) ok = cwx_set_initial(loop, host, 32u, a != 0);
         else ok = cwx_state_request(loop, host, "_NET_WM_STATE_ABOVE", NULL, a != 0);
-    }
-    else {
+    } else if (action == CW_MANAGE_MINIMIZE) {
+        // ICCCM NormalState -> IconicState. Only the WM may decide whether
+        // to iconify the existing window; do not unmap it ourselves.
+        CwxEvent event = {0}; event.client.type = 33; event.client.window = host->window;
+        event.client.message_type = loop->api.InternAtom(loop->display, "WM_CHANGE_STATE", 0);
+        event.client.format = 32; event.client.data.l[0] = 3; // IconicState
+        if (!(ok = event.client.message_type && loop->api.SendEvent(loop->display, loop->root, 0,
+                   (1L << 20) | (1L << 19), &event))) cw_fail("Cannot dispatch X11 minimize request");
+    } else {
         uint64_t parent = (uint32_t)a | ((uint64_t)(uint32_t)b << 32);
         CwxHost *ancestor = NULL;
         for (CwxHost *window = loop->hosts; window; window = window->next) if (window->token == parent && window->window) ancestor = window;

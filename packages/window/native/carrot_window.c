@@ -352,8 +352,14 @@ int carrot_window_manage(uint64_t token, uint64_t id, int action, int a, int b) 
     CwLoop *loop = cw_loop(token); CwWindow *window = cw_window(loop, id);
     if (!window) return 0;
     if (!loop->api->manage) return cw_fail("Native window management is not implemented for this backend");
-    if (action < 1 || action > 6 || (action == 2 && (a < 0 || a > 1)) ||
-        ((action == 3 || action == 4) && (a < 0 || a > 1))) return cw_fail("Invalid native window management request");
+    if (action < 1 || action > CW_MANAGE_MINIMIZE || (action == 2 && (a < 0 || a > 1)) ||
+        ((action == 3 || action == 4) && (a < 0 || a > 1)) ||
+        (action == CW_MANAGE_MINIMIZE && (a || b))) return cw_fail("Invalid native window management request");
+    if (action == CW_MANAGE_MINIMIZE) {
+        if (window->parent) return cw_fail("Detach the native modal child before minimizing it");
+        for (CwWindow *child = loop->windows; child; child = child->next)
+            if (child->parent == id) return cw_fail("Detach or close native modal children before minimizing their parent");
+    }
     uint64_t parent = 0;
     if (action == 6) {
         parent = (uint32_t)a | ((uint64_t)(uint32_t)b << 32);

@@ -107,7 +107,8 @@ static uint64_t cw_cocoa_parent_token(int low, int high) {
 static int cw_cocoa_manage(void *opaque, void *owner, int action, int a, int b) {
     CwCocoaWindow *host = owner;
     if (!host || !host->live || host->loop != opaque || !cw_cocoa_main()) return cw_fail("Invalid AppKit window-management request");
-    if (action < 1 || action > 6) return cw_fail("Unknown AppKit window-management action");
+    if (action < 1 || action > CW_MANAGE_MINIMIZE) return cw_fail("Unknown AppKit window-management action");
+    if (action == CW_MANAGE_MINIMIZE && (a || b)) return cw_fail("Invalid AppKit minimize request");
     if (action == 2 && a != 0 && a != 1) return cw_fail("AppKit exclusive display-mode fullscreen is not implemented");
     if ((action == 3 || action == 4) && a != 0 && a != 1) return cw_fail("Invalid AppKit window-management Boolean");
     CwCocoaId pool = cw_cocoa_pool();
@@ -134,6 +135,16 @@ static int cw_cocoa_manage(void *opaque, void *owner, int action, int a, int b) 
         cw_cocoa_object(host->window, "makeKeyAndOrderFront:", NULL);
         cw_cocoa_bool(host->loop->app, "activateIgnoringOtherApps:", 1);
         cw_cocoa_start_initial_fullscreen(host);
+    } else if (action == CW_MANAGE_MINIMIZE) {
+        if (!cw_cocoa_boolean(host->window, "isMiniaturized")) {
+            if (host->initial_fullscreen || host->fullscreen_transition ||
+                (cw_cocoa_number(host->window, "styleMask") & (1ul << 14)) ||
+                !cw_cocoa_boolean(host->window, "isVisible") ||
+                !cw_cocoa_boolean(host->window, "isMiniaturizable") ||
+                cw_cocoa_id(host->window, "sheetParent") || cw_cocoa_id(host->window, "attachedSheet")) {
+                result = cw_fail("Minimize requires a shown miniaturizable AppKit window without a sheet or fullscreen");
+            } else cw_cocoa_object(host->window, "miniaturize:", NULL);
+        }
     } else if (action == 6) {
         uint64_t token = cw_cocoa_parent_token(a, b);
         CwCocoaWindow *parent = host->loop->windows;

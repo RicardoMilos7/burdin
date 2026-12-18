@@ -1774,6 +1774,21 @@ NativeEventLoop {
         native_checked(unsafe { carrot_window_manage(self.token, id.as_u64(), 3, if maximized { 1 } else { 0 }, 0) })
     }
 
+    /// Ask the desktop to minimize a visible native toplevel. A native modal
+    /// parent/child relationship must first be detached. This does not use a
+    /// hide request or destroy the window, and does not prove the window manager
+    /// accepted it. On Wayland, restore using the compositor's window controls.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn minimize(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.request_minimize(id)?)
+    /// }
+    /// ```
+    fn request_minimize(&self, id: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, id.as_u64(), 7, 0, 0) })
+    }
+
     /// Request topmost status only for this native window. A backend without a
     /// supported protocol returns an error rather than a model-only success.
     ///

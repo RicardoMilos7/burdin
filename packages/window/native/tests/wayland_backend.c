@@ -13,7 +13,7 @@ static int cw_fail(const char *message) {
 }
 
 static int fake_compositor, fake_shell, fake_surface, fake_xdg, fake_toplevel;
-static unsigned startup_order, maximized_at, fullscreen_at, exit_at, commit_at, construction_calls;
+static unsigned startup_order, maximized_at, fullscreen_at, exit_at, commit_at, minimized_at, construction_calls;
 static uint32_t startup_version(struct CwwProxy *p) { (void)p; return 1; }
 static int startup_listen(struct CwwProxy *p, void (**listener)(void), void *data) {
     assert(p && listener && data); return 0;
@@ -39,6 +39,7 @@ static struct CwwProxy *startup_marshal(struct CwwProxy *p, uint32_t opcode,
         fullscreen_at = startup_order;
     }
     if (p == (void *)&fake_toplevel && opcode == 12) exit_at = startup_order;
+    if (p == (void *)&fake_toplevel && opcode == 13) minimized_at = startup_order;
     if (p == (void *)&fake_surface && opcode == 6) commit_at = startup_order;
     return NULL;
 }
@@ -53,11 +54,21 @@ static void startup_tests(void) {
     CwwWindow *window = cww_create(&loop, &config);
     assert(window && construction_calls == 3 && maximized_at && commit_at > maximized_at);
     assert(!window->maximized); // Compositor configure, not request, is authoritative.
+    unsigned before_minimize = startup_order, previous_commit = commit_at;
+    assert(!cww_manage(&loop, window, CW_MANAGE_MINIMIZE, 0, 0)); // awaiting configure
+    window->configured = 1;
+    assert(!cww_manage(&loop, window, CW_MANAGE_MINIMIZE, 0, 1));
+    assert(!minimized_at && startup_order == before_minimize);
+    assert(cww_manage(&loop, window, CW_MANAGE_MINIMIZE, 0, 0));
+    assert(minimized_at == before_minimize + 1 && startup_order == minimized_at);
+    assert(commit_at == previous_commit && window->visible && window->configured && !window->maximized);
     cww_destroy(&loop, window); assert(!loop.windows);
     config.flags = 6u | 16u;
     maximized_at = commit_at = 0;
     window = cww_create(&loop, &config);
     assert(window && maximized_at && !commit_at && !window->visible);
+    before_minimize = startup_order;
+    assert(!cww_manage(&loop, window, CW_MANAGE_MINIMIZE, 0, 0) && startup_order == before_minimize);
     assert(cww_visible(&loop, window, 1) && commit_at > maximized_at);
     cww_destroy(&loop, window);
     config.flags = 7u | CW_INITIAL_FULLSCREEN;
@@ -107,6 +118,7 @@ int main(void) {
     assert(loop.shell_type.methods[2].types[1] == loop.api.surface);
     assert(strcmp(loop.xdg_surface_type.methods[4].name, "ack_configure") == 0);
     assert(strcmp(loop.toplevel_type.events[0].signature, "iia") == 0);
+    assert(strcmp(loop.toplevel_type.methods[13].name, "set_minimized") == 0);
     dlclose(loop.api.lib);
 
     uint8_t out[4];

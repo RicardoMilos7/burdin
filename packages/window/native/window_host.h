@@ -62,6 +62,8 @@ enum {
 // A submitted frame was accepted by the transport, not measured on a display.
 enum { CW_SUBMITTED = 1, CW_DEFERRED = 2 };
 enum { CW_RUMBLE_MAX_MS = 2000 };
+// Additive management opcode; no change to the callback or event ABI.
+enum { CW_MANAGE_MINIMIZE = 7 };
 
 typedef struct CwBackend {
     unsigned capabilities;
@@ -100,6 +102,7 @@ typedef struct CwBackend {
     // action1=move(a,b native desktop coords),2=fullscreen(a0none/1borderless),
     // 3=maximize(a bool),4=topmost(a bool),5=request foreground,
     // 6=modal parent token split a=low32,b=high32; zero detaches parent.
+    // 7=request minimize of a shown toplevel; a=b=0, no synthetic state.
     // Common registry validates parent membership/cycles and child lifetimes.
     int (*manage)(void *loop, void *owner, int action, int a, int b);
     // Optional gamepad haptics, using the same device ID as CW_GAMEPAD.

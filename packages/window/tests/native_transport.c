@@ -40,6 +40,14 @@ static const CwBackend fake_api = {
     .metrics = fake_metrics, .native = fake_native, .title = fake_title, .size = fake_size,
     .visible = fake_visible, .present = fake_present, .poll = fake_poll,
 };
+static unsigned minimize_calls;
+static int fake_manage(void *state, void *window, int action, int a, int b) {
+    (void)state;
+    if (action == 6) return 1;
+    assert(action == CW_MANAGE_MINIMIZE && !a && !b && *(int *)window == 6);
+    ++minimize_calls;
+    return 1;
+}
 static unsigned rumble_calls;
 static int fake_rumble_supported(void *state, void *window, uint32_t id) {
     (void)state;
@@ -84,7 +92,9 @@ static void registry_tests(void) {
     assert(!carrot_window_gamepad_rumble(loop, first, 41, 1, 1, 100));
     assert(carrot_window_gamepad_rumble_supported(other, first, 41) < 0);
     assert(carrot_window_gamepad_rumble(other, first, 41, 1, 1, 100) < 0);
+    assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0)); // no native management hook
     CwBackend haptics = fake_api;
+    haptics.manage = fake_manage;
     haptics.gamepad_rumble_supported = fake_rumble_supported;
     haptics.gamepad_rumble = fake_rumble;
     cw_loop(loop)->api = &haptics;
@@ -95,6 +105,15 @@ static void registry_tests(void) {
     assert(carrot_window_gamepad_rumble(loop, first, 41, 0, 0, 1) < 0 && !rumble_calls);
     assert(carrot_window_gamepad_rumble(loop, first, 41, 65535, 11000, 2000) == 1);
     assert(carrot_window_gamepad_rumble(loop, first, 41, 0, 0, 0) == 1 && rumble_calls == 2);
+    assert(!carrot_window_manage(other, first, CW_MANAGE_MINIMIZE, 0, 0));
+    assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 1, 0));
+    assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, -1));
+    assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE + 1, 0, 0));
+    assert(carrot_window_manage(loop, second, 6, (int)(uint32_t)first, (int)(first >> 32)));
+    assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0));
+    assert(!carrot_window_manage(loop, second, CW_MANAGE_MINIMIZE, 0, 0) && !minimize_calls);
+    assert(carrot_window_manage(loop, second, 6, 0, 0));
+    assert(carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0) && minimize_calls == 1);
     cw_loop(loop)->api = &fake_api;
     uint64_t handles[4]; assert(carrot_window_handles(loop, first, handles));
     assert(handles[0] == 123 && handles[1] == 456 && handles[2] == 0 && handles[3] == 0);
@@ -118,6 +137,7 @@ static void registry_tests(void) {
     fake_event.length = 1024; fake_pending = 1;
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == -1);
     assert(carrot_window_destroy(loop, first)); assert(!carrot_window_destroy(loop, first));
+    assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0) && minimize_calls == 1);
     fake_event.window = first; fake_event.kind = CW_CLOSE; fake_event.length = 0; fake_pending = 1;
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 0);
     uint64_t replacement = carrot_window_create(loop, "new", config, 9);
@@ -203,8 +223,12 @@ static int record_property(CwxDisplay *display, CwxWindow window, CwxAtom proper
     if (format == 8 && count) { assert(count <= 8192); memcpy(selected_bytes, data, (size_t)count); }
     return 1;
 }
+static CwxWindow notify_target;
+static int notify_propagate;
+static long notify_mask;
 static int record_notify(CwxDisplay *display, CwxWindow window, int propagate, long mask, CwxEvent *event) {
-    (void)display; (void)window; (void)propagate; (void)mask;
+    (void)display;
+    notify_target = window; notify_propagate = propagate; notify_mask = mask;
     selection_notify = *event; ++notify_count; return 1;
 }
 static int select_input(CwxDisplay *display, CwxWindow window, long mask) { (void)display; (void)window; (void)mask; return 1; }
@@ -502,7 +526,21 @@ static void control_tests(void) {
     assert(cwx_manage(loop, &parent, 1, -22, 40));
     assert(selection_notify.client.data.l[1] == -22 && selection_notify.client.data.l[2] == 40);
     CwMetrics metrics = {0}; cwx_control_metrics(loop, &parent, &metrics); assert(metrics.maximized);
-    supports_protocols = 0; assert(!cwx_manage(loop, &parent, 2, 1, 0)); supports_protocols = 1;
+    supports_protocols = 0; assert(!cwx_manage(loop, &parent, 2, 1, 0));
+    int before_minimize = notify_count;
+    child.visible = 1;
+    assert(!cwx_manage(loop, &parent, CW_MANAGE_MINIMIZE, 0, 0)); // blocked by child
+    assert(!cwx_manage(loop, &child, CW_MANAGE_MINIMIZE, 0, 0));
+    child.visible = 0; parent.visible = 0;
+    assert(!cwx_manage(loop, &parent, CW_MANAGE_MINIMIZE, 0, 0) && notify_count == before_minimize);
+    parent.visible = 1;
+    assert(cwx_manage(loop, &parent, CW_MANAGE_MINIMIZE, 0, 0)); // independent of EWMH
+    assert(notify_count == before_minimize + 1 && parent.visible && !loop->count);
+    assert(notify_target == loop->root && !notify_propagate && notify_mask == ((1L << 20) | (1L << 19)));
+    assert(selection_notify.client.type == 33 && selection_notify.client.format == 32 && selection_notify.client.window == parent.window);
+    assert(selection_notify.client.message_type == atom_name(NULL, "WM_CHANGE_STATE", 0) && selection_notify.client.data.l[0] == 3);
+    for (size_t i = 1; i < 5; ++i) assert(selection_notify.client.data.l[i] == 0);
+    supports_protocols = 1;
     assert(!test_error_handler); free(loop);
 }
 static void ime_tests(void) {

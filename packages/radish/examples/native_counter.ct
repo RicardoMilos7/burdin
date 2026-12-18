@@ -8,6 +8,7 @@ use radish.{App, Element, NativeRunner, Presentation, Program, RenderMode, butto
 struct Counter {
     count: i32,
     retry: bool,
+    minimize: bool,
 }
 
 Counter : App<i32> {
@@ -16,12 +17,15 @@ Counter : App<i32> {
             text<i32>(format("Count: {}", self.count).as_str()),
             button("Increment").on_press(1),
             button("Retry GPU").on_press(-1),
+            button("Minimize window").on_press(-2),
         ]).padding(24.0)
     }
 
     fn update(&mut self, amount: i32) {
         if amount == -1 {
             self.retry = true
+        } else if amount == -2 {
+            self.minimize = true
         } else {
             self.count += amount
         }
@@ -49,6 +53,13 @@ fn drive(runner: &mut NativeRunner<Counter, i32>): Result<()> {
             runner.program.model.retry = false
             runner.retry_gpu()
             println("GPU retry requested (software-only mode ignores it).")
+        }
+        if runner.program.model.minimize {
+            runner.program.model.minimize = false
+            match runner.request_minimize() {
+                Result.Ok(_) => println("Minimize requested. Use the desktop controls to restore the counter."),
+                Result.Err(err) => eprintln("Minimize unavailable: {}", err),
+            }
         }
         sleep(Duration.from_millis(runner.program.next_delay_ms(16).max(1)))
     }
@@ -83,7 +94,7 @@ fn main(): Result<()> {
             }
         }
     }
-    let program = Program<Counter, i32>.new(Counter { count: 0, retry: false }, 400.0, 250.0)
+    let program = Program<Counter, i32>.new(Counter { count: 0, retry: false, minimize: false }, 400.0, 250.0)
     if args.len() == 4 && args[3].as_str() == "--configured" {
         let config = WindowConfig
             .new("Radish configured native counter", 460.0, 270.0)

@@ -110,6 +110,16 @@ confirm their outcome. Native modality sets transient/modal WM properties and
 blocks parent input while its modal child is visible; a parent relationship is
 not merely a cosmetic label.
 
+`NativeEventLoop.request_minimize` explicitly requests the platform's normal
+minimized state for a shown, non-modal toplevel. Modal relationships must be
+removed first. It uses Win32 minimization, AppKit miniaturization, an ICCCM
+`WM_CHANGE_STATE` X11 request, or `xdg_toplevel.set_minimized`. The request
+neither hides nor destroys the window itself, changes its configured extent,
+nor fabricates a minimized event. Wayland applications cannot ask xdg-shell
+whether the compositor accepted this request or undo it; the user restores
+through desktop controls. `NativeRunner.request_minimize` uses the same
+transport without changing the SDL3 default.
+
 The X11 dialog callback now uses the shared asynchronous XDG FileChooser client
 with `x11:<window ID>` parent identity. Open/save/folder results retain request
 and generation ownership, and retire on close or external DestroyNotify. It
