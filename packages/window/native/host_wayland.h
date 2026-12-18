@@ -62,6 +62,14 @@ typedef struct CwwXkb {
     uint32_t (*sym)(void *, uint32_t);
     int (*utf8)(void *, uint32_t, char *, size_t);
     int (*active)(void *, const char *, unsigned);
+    void *(*compose_table)(void *, const char *, unsigned);
+    void (*compose_table_unref)(void *);
+    void *(*compose_state)(void *, unsigned);
+    void (*compose_unref)(void *);
+    int (*compose_feed)(void *, uint32_t);
+    int (*compose_status)(void *);
+    int (*compose_utf8)(void *, char *, size_t);
+    void (*compose_reset)(void *);
 } CwwXkb;
 #define CWW_INPUT_CAP 128u
 #define CWW_OUTPUT_CAP 32u
@@ -98,7 +106,7 @@ struct CwwLoop {
     uint64_t pointer_token, keyboard_token;
     double pointer_x, pointer_y;
     CwwXkb xkb;
-    void *xkb_state;
+    void *xkb_state, *compose_state;
     CwEvent input[CWW_INPUT_CAP];
     size_t input_head, input_count;
     int input_overflow;

@@ -148,15 +148,41 @@ static int cww_xkb_load(CwwXkb *xkb) {
     CWW_XKB(sym, "xkb_state_key_get_one_sym");
     CWW_XKB(utf8, "xkb_state_key_get_utf8");
     CWW_XKB(active, "xkb_state_mod_name_is_active");
+    CWW_XKB(compose_table, "xkb_compose_table_new_from_locale");
+    CWW_XKB(compose_table_unref, "xkb_compose_table_unref");
+    CWW_XKB(compose_state, "xkb_compose_state_new");
+    CWW_XKB(compose_unref, "xkb_compose_state_unref");
+    CWW_XKB(compose_feed, "xkb_compose_state_feed");
+    CWW_XKB(compose_status, "xkb_compose_state_get_status");
+    CWW_XKB(compose_utf8, "xkb_compose_state_get_utf8");
+    CWW_XKB(compose_reset, "xkb_compose_state_reset");
 #undef CWW_XKB
     return 1;
+}
+
+static void cww_clear_keymap(CwwLoop *loop) {
+    if (loop->xkb_state) loop->xkb.state_unref(loop->xkb_state);
+    if (loop->compose_state) loop->xkb.compose_unref(loop->compose_state);
+    loop->xkb_state = NULL;
+    loop->compose_state = NULL;
+}
+
+static void cww_load_compose(CwwLoop *loop, void *context) {
+    const char *locale = getenv("LC_ALL");
+    if (!locale || !*locale) locale = getenv("LC_CTYPE");
+    if (!locale || !*locale) locale = getenv("LANG");
+    if (!locale || !*locale) locale = "C";
+    void *table = loop->xkb.compose_table(context, locale, 0);
+    if (table) {
+        loop->compose_state = loop->xkb.compose_state(table, 0);
+        loop->xkb.compose_table_unref(table);
+    }
 }
 
 static void cww_keymap(void *data, struct CwwProxy *keyboard, uint32_t format, int fd, uint32_t size) {
     (void)keyboard;
     CwwLoop *loop = data;
-    if (loop->xkb_state) loop->xkb.state_unref(loop->xkb_state);
-    loop->xkb_state = NULL;
+    cww_clear_keymap(loop);
     struct stat status;
     if (format != 1 || size < 2 || size > 16u * 1024u * 1024u ||
         fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size < (off_t)size ||
@@ -174,6 +200,7 @@ static void cww_keymap(void *data, struct CwwProxy *keyboard, uint32_t format, i
             if (keymap) {
                 loop->xkb_state = loop->xkb.state(keymap);
                 loop->xkb.keymap_unref(keymap);
+                if (loop->xkb_state) cww_load_compose(loop, context);
             }
         }
         loop->xkb.context_unref(context);
@@ -193,8 +220,29 @@ static void cww_keyboard_leave(void *data, struct CwwProxy *keyboard, uint32_t s
     (void)keyboard; (void)serial;
     CwwLoop *loop = data;
     CwwWindow *w = cww_find_surface(loop, surface);
-    if (w && w->token == loop->keyboard_token) loop->keyboard_token = 0;
+    if (w && w->token == loop->keyboard_token) {
+        loop->keyboard_token = 0;
+        if (loop->compose_state) loop->xkb.compose_reset(loop->compose_state);
+    }
 }
+static int cww_key_text(CwwLoop *loop, uint32_t code, uint32_t key, char *out, size_t capacity) {
+    if (loop->compose_state && code) {
+        loop->xkb.compose_feed(loop->compose_state, code);
+        int status = loop->xkb.compose_status(loop->compose_state);
+        if (status == 1) return 0; // Composing: wait for the next keysym.
+        if (status == 2) {
+            int length = loop->xkb.compose_utf8(loop->compose_state, out, capacity);
+            loop->xkb.compose_reset(loop->compose_state);
+            return length;
+        }
+        if (status == 3) {
+            loop->xkb.compose_reset(loop->compose_state);
+            return 0;
+        }
+    }
+    return loop->xkb.utf8(loop->xkb_state, key + 8u, out, capacity);
+}
+
 static void cww_keyboard_key(void *data, struct CwwProxy *keyboard, uint32_t serial,
                              uint32_t time, uint32_t key, uint32_t state) {
     (void)keyboard; (void)serial; (void)time;
@@ -207,7 +255,7 @@ static void cww_keyboard_key(void *data, struct CwwProxy *keyboard, uint32_t ser
                                       .modifiers = modifiers});
     if (state && loop->xkb_state && !(modifiers & (2u | 4u | 8u))) {
         CwEvent event = {.window = loop->keyboard_token, .kind = CW_TEXT, .modifiers = modifiers};
-        int length = loop->xkb.utf8(loop->xkb_state, key + 8u, event.text, sizeof(event.text));
+        int length = cww_key_text(loop, code, key, event.text, sizeof(event.text));
         if (length > 0 && (size_t)length < sizeof(event.text) &&
             (unsigned char)event.text[0] >= 0x20 && (unsigned char)event.text[0] != 0x7f) {
             event.length = (size_t)length;
@@ -264,8 +312,7 @@ static void cww_seat_capabilities(void *data, struct CwwProxy *seat, uint32_t fl
             cww_drop_input_device(loop, &loop->keyboard, 0, &loop->keyboard_token);
     } else if (!(flags & 2u)) {
         cww_drop_input_device(loop, &loop->keyboard, 0, &loop->keyboard_token);
-        if (loop->xkb_state) loop->xkb.state_unref(loop->xkb_state);
-        loop->xkb_state = NULL;
+        cww_clear_keymap(loop);
     }
 }
 static void cww_seat_name(void *data, struct CwwProxy *seat, const char *name) {
@@ -285,7 +332,6 @@ static void cww_clear_seat(CwwLoop *loop) {
     }
     loop->seat = NULL;
     loop->seat_name = 0;
-    if (loop->xkb_state) loop->xkb.state_unref(loop->xkb_state);
-    loop->xkb_state = NULL;
+    cww_clear_keymap(loop);
 }
 #endif
