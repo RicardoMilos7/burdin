@@ -174,5 +174,30 @@ int main(void) {
     cw_cocoa_cancel_dialogs(&loop,99);assert(loop.dialogs==dialog);
     cw_cocoa_cancel_dialogs(&loop,12);assert(!loop.dialogs&&!dialog->loop&&atomic_load(&dialog->references)==1);
     cw_cocoa_dialog_complete(&copy,0);cw_cocoa_block_dispose(&copy);
+    assert(cw_cocoa_pad_normal(1.5,0)==1&&cw_cocoa_pad_normal(-1.5,0)==-1);
+    assert(cw_cocoa_pad_normal(-0.2,1)==0&&cw_cocoa_pad_normal(NAN,0)==0);
+    loop=(CwCocoaLoop){0};first=(CwCocoaWindow){.loop=&loop,.token=11,.live=1};
+    second=(CwCocoaWindow){.loop=&loop,.token=22,.live=1};
+    loop.windows=&first;first.next=&second;
+    CwCocoaPad pad={.id=73,.name="Controller 🥕"};
+    CwCocoaPadSample sample={0};sample.pressed=(1u<<0)|(1u<<6);sample.buttons[0]=1;sample.buttons[6]=0.5;
+    sample.axes[1]=-0.25;sample.axes[4]=0.5;
+    assert(cw_cocoa_pad_sample(&loop,&first,&pad,&sample));
+    assert(loop.count==5&&loop.events[0].kind==CW_GAMEPAD&&loop.events[0].a==0&&loop.events[0].code==73);
+    assert(loop.events[0].window==11&&strcmp(loop.events[0].text,"Controller 🥕")==0);
+    assert(loop.events[1].a==2&&loop.events[1].scan==0&&loop.events[1].b==1);
+    assert(loop.events[2].scan==6&&loop.events[2].x==0.5);
+    assert(loop.events[3].a==3&&loop.events[3].scan==1&&loop.events[3].x==-0.25);
+    assert(loop.events[4].scan==4&&loop.events[4].x==0.5);
+    assert(cw_cocoa_pad_sample(&loop,&first,&pad,&sample)&&loop.count==5); // no duplicate samples
+    assert(cw_cocoa_pad_sample(&loop,&second,&pad,&sample)&&loop.count==11);
+    assert(loop.events[5].a==1&&loop.events[5].window==11&&loop.events[5].code==73);
+    assert(loop.events[6].a==0&&loop.events[6].window==22&&loop.events[6].code==73);
+    assert(cw_cocoa_pad_disconnect(&loop,&pad)&&loop.count==12);
+    assert(loop.events[11].a==1&&loop.events[11].window==22&&!pad.owner);
+    assert(cw_cocoa_pad_disconnect(&loop,&pad)&&loop.count==12);
+    assert(cw_cocoa_reserve(&loop,CW_COCOA_QUEUE_LIMIT-loop.count));loop.count=CW_COCOA_QUEUE_LIMIT;
+    assert(!cw_cocoa_pad_sample(&loop,&first,&pad,&sample)&&!pad.owner&&loop.failed);
+    free(loop.events);
     puts("Cocoa pure transport tests passed (no AppKit runtime)");
 }

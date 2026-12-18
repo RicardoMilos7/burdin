@@ -52,8 +52,8 @@ Clipboard reads return an owned bounded UTF-8 snapshot, including a distinct
 empty-string success; missing text format differs from read failure. Invalid
 UTF-8/NUL/oversized writes are rejected before clearing the pasteboard. No native
 clipboard is accessed by the pure C tests. Exclusive display-mode fullscreen,
-confined/locked pointer grabs, unavailable public cursor icons and touch/gamepad
-integration remain unsupported. AccessKit integration is owned by the frontend; these NSViews have not been tested with VoiceOver.
+confined/locked pointer grabs, unavailable public cursor icons and indirect
+trackpad-to-window touch mapping remain unsupported. AccessKit integration is owned by the frontend; these NSViews have not been tested with VoiceOver.
 
 ## Cursor and window controls
 
@@ -93,6 +93,24 @@ counted C state. Closing a window/loop detaches and cancels its panels before
 freeing the host. A late completion retains only a tombstone with no loop/window
 pointer and cannot deliver a result to a new window. Native callback scheduling
 and panel UI remain unverified until the Mac-only tests run.
+
+## Game controllers
+
+The optional system GameController framework is loaded only by this opt-in
+native backend. `CW_CAP_GAMEPAD` is reported when its runtime exposes connected
+controllers and the extended profile. Older system builds or unsupported
+profiles do not gain synthetic input. Optional Home/Options/Menu and thumbstick
+buttons are checked by selector availability. Already system-paired controllers
+are sampled on the owner thread; the bridge does not start discovery or register
+cross-thread handlers.
+
+Up to 16 live extended profiles map A/B/X/Y to South/East/West/North, preserve
+analog triggers and stick axes, and emit changed values only. Events are scoped
+to the active Carrot key window: focus transfer disconnects from the old routing
+target and re-announces the same physical controller ID to the new target. Actual
+reconnection gets a fresh ID. Polling can miss a press/release entirely between
+samples. No real controller, Bluetooth pairing, HID latency or macOS hardware was
+tested here. See [Apple's GCController documentation](https://developer.apple.com/documentation/gamecontroller/gccontroller).
 
 ## Checks
 

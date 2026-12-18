@@ -51,10 +51,12 @@ typedef struct CwCocoaRuntime {
 static CwCocoaRuntime cw_cocoa_runtime;
 
 typedef struct CwCocoaWindow CwCocoaWindow;
+typedef struct CwCocoaGamepads CwCocoaGamepads;
 typedef struct CwCocoaDialog CwCocoaDialog;
 typedef struct CwCocoaLoop {
     CwCocoaId app;
     CwCocoaWindow *windows;
+    CwCocoaGamepads *gamepads;
     CwCocoaDialog *dialogs;
     CwEvent *events;
     size_t read, count, capacity;
@@ -77,6 +79,7 @@ struct CwCocoaWindow {
     unsigned char keys[128];
 };
 static CwCocoaLoop *cw_cocoa_active;
+static CwBackend cw_cocoa_api;
 static void cw_cocoa_cancel_dialogs(CwCocoaLoop *loop, uint64_t owner);
 static void cw_cocoa_cursor_sync(CwCocoaWindow *host, int inside);
 static void cw_cocoa_cursor_rects(CwCocoaId self, CwCocoaSel command);
@@ -740,6 +743,7 @@ static int cw_cocoa_main(void) {
     if (!cw_cocoa_boolean(cw_cocoa_runtime.get_class("NSThread"), "isMainThread")) return cw_fail("AppKit operations must run on the process main thread");
     return 1;
 }
+#include "host_cocoa_gamepad.h"
 static void *cw_cocoa_open(void) {
 #if defined(__APPLE__)
     extern int pthread_main_np(void);
@@ -757,6 +761,8 @@ static void *cw_cocoa_open(void) {
         cw_cocoa_void(loop->app, "finishLaunching");
         cw_cocoa_runtime.application_launched = 1;
     }
+    if (cw_cocoa_gamepads_open(loop)) cw_cocoa_api.capabilities |= CW_CAP_GAMEPAD;
+    else cw_cocoa_api.capabilities &= ~CW_CAP_GAMEPAD;
     cw_cocoa_void(pool, "drain");
     cw_cocoa_active = loop;
     return loop;
@@ -798,6 +804,7 @@ static void cw_cocoa_close(void *opaque) {
     while (loop->windows) cw_cocoa_destroy(loop, loop->windows);
     CwCocoaId pool = cw_cocoa_pool();
     cw_cocoa_cancel_dialogs(loop, 0);
+    cw_cocoa_gamepads_close(loop);
     cw_cocoa_void(pool, "drain");
     free(loop->events);
     if (cw_cocoa_active == loop) cw_cocoa_active = NULL;
@@ -949,6 +956,7 @@ static int cw_cocoa_poll(void *opaque, CwEvent *out) {
             else cw_cocoa_object(loop->app, "sendEvent:", event);
         }
         cw_cocoa_void(loop->app, "updateWindows");
+        cw_cocoa_gamepads_poll(loop);
         cw_cocoa_void(pool, "drain");
     }
     if (loop->count) {
@@ -962,8 +970,7 @@ static int cw_cocoa_poll(void *opaque, CwEvent *out) {
 #include "host_cocoa_services.h"
 #include "host_cocoa_dialogs.h"
 #include "host_cocoa_control.h"
-static const CwBackend *cw_cocoa_backend(void) {
-    static const CwBackend backend = {
+static CwBackend cw_cocoa_api = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE
             | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE,
         .open = cw_cocoa_open, .close = cw_cocoa_close, .create = cw_cocoa_create,
@@ -972,10 +979,11 @@ static const CwBackend *cw_cocoa_backend(void) {
         .present = cw_cocoa_present, .poll = cw_cocoa_poll,
         .clipboard_get = cw_cocoa_clipboard_get, .clipboard_set = cw_cocoa_clipboard_set,
         .edit = cw_cocoa_edit, .metal = cw_cocoa_metal, .dialog = cw_cocoa_dialog, .cursor = cw_cocoa_cursor, .manage = cw_cocoa_manage,
-    };
+};
+static const CwBackend *cw_cocoa_backend(void) {
     // PREEDIT covers native composition/caret placement. Surrounding-document
     // reconversion is not supplied by this transport; see the readiness notes.
-    return &backend;
+    return &cw_cocoa_api;
 }
 #undef CW_COCOA_SEND
 #endif
