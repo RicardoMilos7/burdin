@@ -32,6 +32,7 @@ const char *carrot_window_error(void) { return cw_error; }
 
 #if defined(_WIN32)
 #include "host_win32.h"
+#include "win32_work_area.h"
 #elif defined(__APPLE__)
 #include "host_cocoa.h"
 extern int pthread_main_np(void);
@@ -231,6 +232,28 @@ int carrot_window_metrics(uint64_t token, uint64_t id, double *out) {
     out[5] = metrics.visible; out[6] = metrics.maximized;
     return 1;
 }
+int carrot_window_monitor_work_area(uint64_t token, uint64_t id, int32_t *out, size_t count) {
+    if (!out || count != CW_WORK_AREA_COORDS) {
+        cw_fail("Invalid native monitor work-area output");
+        return CW_WORK_AREA_ERROR;
+    }
+    memset(out, 0, CW_WORK_AREA_COORDS * sizeof(*out));
+    CwLoop *loop = cw_loop(token);
+    if (!loop) return CW_WORK_AREA_ERROR;
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return CW_WORK_AREA_ERROR;
+#if defined(_WIN32)
+    if (loop->api == cw_win32_backend()) {
+        int32_t staged[CW_WORK_AREA_COORDS] = {0};
+        int result = cw_win32_monitor_work_area(loop->state, window->state, staged);
+        if (result == CW_WORK_AREA_FOUND) memcpy(out, staged, sizeof(staged));
+        return result;
+    }
+#endif
+    cw_fail("Native monitor work area is only available on Win32");
+    return CW_WORK_AREA_UNSUPPORTED;
+}
+
 int carrot_window_handles(uint64_t token, uint64_t id, uint64_t *out) {
     CwLoop *loop = cw_loop(token);
     CwWindow *window = cw_window(loop, id);

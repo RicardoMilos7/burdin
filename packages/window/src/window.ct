@@ -578,6 +578,7 @@ use native.{
     NativeFileSelectionResult,
     NativeMetrics,
     NativePresent,
+    Win32MonitorWorkArea,
 }
 
 test "legacy synthetic windows report no native presentation handle" {

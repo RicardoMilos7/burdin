@@ -72,6 +72,17 @@ live query; existing SDL window fields and persisted placement are unchanged.
 These values are neither a common mixed-DPI geometry nor a guarantee that
 the window manager applied a requested placement.
 
+`NativeEventLoop.monitor_work_area(id)` is an opt-in, Win32-only read. For
+a shown, nonminimized window it reports the usable rectangle (`rcWork`) of
+the monitor with the largest intersection with the window bounds. Signed
+virtual-screen edges preserve negative coordinates; right and bottom are
+exclusive. This uses the platform report in the selected thread DPI context
+without guessing monitor DPI or converting to framebuffer units. A hidden,
+minimized, or nonintersecting window returns `None`, not a nearest/primary
+fallback or its pre-minimize area. Show state is not an occlusion check.
+Other backends report unsupported explicitly, and ownership or native query
+failures are errors. There are no exposed monitor handles or placement changes.
+
 The native bridge is compiler-owned and allowlisted alongside GPU/fonts/Radish.
 Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads system
 `libX11` or `libwayland-client`; no runtime is fetched or shell command run.

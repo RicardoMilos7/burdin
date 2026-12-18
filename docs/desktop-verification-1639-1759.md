@@ -258,6 +258,38 @@ These checks require a real desktop. The portable fixtures check tagged
 values, integer rounding and stale/foreign owner rejection, not monitor or
 window-manager behavior.
 
+### #1639: Win32 monitor work area
+
+Use the branch's Win32 compiler on a real Windows desktop:
+
+```powershell
+.\target\ci\carrot.exe run packages/window/examples/native.ct -- win32
+```
+
+- [ ] Press W with the shown window on each of two monitors. Compare the
+  reported work rectangle with the usable area, not the full bounds. Try
+  a monitor to the left or above the primary and check the signed edges.
+- [ ] Drag the window across a monitor seam and press W again. It should
+  follow the monitor that contains the larger part of the frame, not the
+  closest monitor to the cursor. Do not infer physical DPI from this rect.
+- [ ] On another backend, W should report that the query is unsupported.
+  In an app managing its own Win32 window, query after hide/minimize or
+  when the frame intersects no monitor; expect no area, not a fallback.
+
+Portable verification does not open a window or change monitor settings.
+`python3 tests/check_native_window.py` includes this standalone C fixture:
+
+```sh
+tmp="$(mktemp -d)"
+cc -std=c11 -Wall -Wextra -Werror -pedantic \
+  packages/window/native/tests/win32_work_area.c -o "$tmp/work-area"
+"$tmp/work-area"
+```
+
+The fixture injects Win32 calls, including query failure, and checks exact
+edges, show/minimize and off-monitor behavior, and DPI-context restoration.
+A real monitor, taskbar and mixed-DPI session still need the checks above.
+
 ### #1639: Wayland pointer lock
 
 On a real Wayland compositor using the branch's compiler:

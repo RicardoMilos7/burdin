@@ -66,6 +66,12 @@ enum { CW_SUBMITTED = 1, CW_DEFERRED = 2 };
 enum { CW_RUMBLE_MAX_MS = 2000 };
 // Additive management opcode; no change to the callback or event ABI.
 enum { CW_MANAGE_MINIMIZE = 7 };
+// Separate work-area query status, not event or capability IDs. Only success
+// publishes four signed half-open Win32 virtual-screen edges.
+enum {
+    CW_WORK_AREA_UNSUPPORTED = -2, CW_WORK_AREA_ERROR = -1,
+    CW_WORK_AREA_NONE = 0, CW_WORK_AREA_FOUND = 1, CW_WORK_AREA_COORDS = 4
+};
 
 typedef struct CwBackend {
     unsigned capabilities;

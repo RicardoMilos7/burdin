@@ -49,6 +49,7 @@ extern "C" {
     priv fn carrot_window_create(token: u64, title: CPtr<CChar>, values: CPtr<i32>, count: usize): u64
     priv fn carrot_window_destroy(token: u64, window: u64): i32
     priv fn carrot_window_metrics(token: u64, window: u64, values: CPtr<f64>): i32
+    priv fn carrot_window_monitor_work_area(token: u64, window: u64, edges: CPtr<i32>, count: usize): i32
     priv fn carrot_window_handles(token: u64, window: u64, values: CPtr<u64>): i32
     priv fn carrot_window_title(token: u64, window: u64, title: CPtr<CChar>): i32
     priv fn carrot_window_size(token: u64, window: u64, width: i32, height: i32): i32
@@ -164,6 +165,35 @@ priv fn native_desktop_position(kind: BackendKind, position: PhysicalPosition): 
         BackendKind.Cocoa => Option.Some(NativeDesktopPosition.AppKitFramePoints { x: position.x, y: position.y }),
         BackendKind.X11 => Option.Some(NativeDesktopPosition.X11ClientRootPixels { x: position.x, y: position.y }),
         BackendKind.Wayland | BackendKind.Headless => Option.None,
+    }
+}
+
+/// The reported usable rectangle of a Win32 monitor, in signed Win32
+/// virtual-screen coordinates. Right and bottom are exclusive. These are not
+/// normalized logical units or a guarantee of physical pixels across DPI modes.
+struct Win32MonitorWorkArea : Copy, Clone, Eq, Debug {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+priv fn native_monitor_work_area(status: i32, edges: &[i32; 4]): Result<Option<Win32MonitorWorkArea>, WindowError> {
+    match status {
+        1 => {
+            if edges[0] >= edges[2] || edges[1] >= edges[3] {
+                return Result.Err(WindowError.BackendError("Invalid native monitor work-area edges".to_string()))
+            }
+            Result.Ok(
+                Option.Some(Win32MonitorWorkArea { left: edges[0], top: edges[1], right: edges[2], bottom: edges[3] }),
+            )
+        }
+        0 => Result.Ok(Option.None),
+        -1 => Result.Err(native_error()),
+        -2 => Result.Err(
+            WindowError.UnsupportedPlatform("Native monitor work area is only available on Win32".to_string()),
+        ),
+        _ => Result.Err(WindowError.BackendError("Unknown native monitor work-area result".to_string())),
     }
 }
 
@@ -497,6 +527,26 @@ NativeEventLoop {
         // position. Do not return None from a backend-only early exit.
         let live = self.metrics(id)?
         Result.Ok(native_desktop_position(self.kind, live.position))
+    }
+
+    /// Report the usable rectangle of the Win32 monitor with the largest
+    /// intersection with this shown, nonminimized window. No intersection,
+    /// hidden, or minimized returns None. Other backends return
+    /// WindowError.UnsupportedPlatform, and stale handles or failed native
+    /// queries return errors. This does not move the window or expose a handle.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, Win32MonitorWorkArea, WindowId}
+    /// fn work_area(host: &NativeEventLoop, id: WindowId): Result<Option<Win32MonitorWorkArea>> {
+    ///     Result.Ok(host.monitor_work_area(id)?)
+    /// }
+    /// ```
+    fn monitor_work_area(&self, id: WindowId): Result<Option<Win32MonitorWorkArea>, WindowError> {
+        let mut edges: [i32; 4] = [0; 4]
+        let status = unsafe {
+            carrot_window_monitor_work_area(self.token, id.as_u64(), (&mut edges[0]) as CPtr<i32>, edges.len())
+        }
+        native_monitor_work_area(status, &edges)
     }
 
     // Each supported native backend has two indispensable handles in the
@@ -1685,6 +1735,36 @@ test "native desktop position does not hide invalid ownership on Wayland" {
     for kind in [BackendKind.X11, BackendKind.Wayland] {
         owner.kind = kind
         assert(owner.desktop_position(WindowId.new(9)).is_err())?
+    }
+}
+
+test "native monitor work area keeps signed edges and distinguishes absence and unsupported" {
+    let edges: [i32; 4] = [-1920, -200, -40, 824]
+    assert_eq(
+        native_monitor_work_area(1, &edges),
+        Result.Ok(Option.Some(Win32MonitorWorkArea { left: -1920, top: -200, right: -40, bottom: 824 })),
+    )?
+    assert_eq(native_monitor_work_area(0, &edges), Result.Ok(Option.None))?
+    assert(
+        match native_monitor_work_area(-2, &edges) {
+            Result.Err(WindowError.UnsupportedPlatform(_)) => true,
+            _ => false,
+        },
+    )?
+    let empty: [i32; 4] = [0, 0, 0, 400]
+    assert(native_monitor_work_area(1, &empty).is_err())?
+}
+
+test "native monitor work area checks invalid ownership before unsupported status" {
+    let mut owner = native_test_owner()
+    for kind in [BackendKind.Win32, BackendKind.Wayland] {
+        owner.kind = kind
+        assert(
+            match owner.monitor_work_area(WindowId.new(9)) {
+                Result.Err(WindowError.BackendError(_)) => true,
+                _ => false,
+            },
+        )?
     }
 }
 

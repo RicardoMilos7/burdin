@@ -121,6 +121,15 @@ static void registry_tests(void) {
     double metrics[7]; assert(carrot_window_metrics(loop, first, metrics));
     assert(metrics[0] == 6 && metrics[2] == -20 && metrics[3] == 7 && metrics[4] == 1.5);
     assert(!carrot_window_metrics(other, first, metrics)); // foreign owner
+    int32_t work_area[CW_WORK_AREA_COORDS] = {1, 2, 3, 4};
+    const int32_t empty_area[CW_WORK_AREA_COORDS] = {0};
+    assert(carrot_window_monitor_work_area(loop, first, work_area, 3) == CW_WORK_AREA_ERROR);
+    assert(work_area[0] == 1 && work_area[3] == 4); // invalid capacity, no writes
+    assert(carrot_window_monitor_work_area(loop, first, work_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_UNSUPPORTED);
+    assert(memcmp(work_area, empty_area, sizeof(work_area)) == 0);
+    work_area[2] = 3;
+    assert(carrot_window_monitor_work_area(other, first, work_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_ERROR);
+    assert(memcmp(work_area, empty_area, sizeof(work_area)) == 0);
     assert(carrot_window_title(loop, first, "x")); assert(!carrot_window_title(loop, first, NULL));
     assert(!carrot_window_size(loop, first, 0, 3)); assert(carrot_window_size(loop, first, 10, 3));
     assert(carrot_window_visible(loop, first, 0));
@@ -145,6 +154,9 @@ static void registry_tests(void) {
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == -1);
     assert(carrot_window_destroy(loop, first)); assert(!carrot_window_destroy(loop, first));
     assert(!carrot_window_metrics(loop, first, metrics)); // retired ID
+    work_area[0] = -20;
+    assert(carrot_window_monitor_work_area(loop, first, work_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_ERROR);
+    assert(memcmp(work_area, empty_area, sizeof(work_area)) == 0);
     assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0) && minimize_calls == 1);
     fake_event.window = first; fake_event.kind = CW_CLOSE; fake_event.length = 0; fake_pending = 1;
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 0);

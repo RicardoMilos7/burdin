@@ -32,7 +32,8 @@ fn main(): Result<()> {
     let args = env.args()
     if (args.len() != 2 && args.len() != 3) || args[1].as_str() == "--help" {
         println("Usage: native x11|wayland|win32|cocoa [--text-locale|--pointer-lock]")
-        println("Press P for the reported desktop position. On Wayland, --pointer-lock enables L/U.")
+        println("Press P for desktop position or W for the Win32 monitor work area.")
+        println("On Wayland, --pointer-lock enables L/U.")
         println(
             "Opens a real OS window without SDL. Escape or Close exits; a 30-second limit prevents unattended hangs.",
         )
@@ -90,6 +91,13 @@ fn main(): Result<()> {
                                 "This backend does not report a global desktop position.",
                             ),
                             Result.Err(failure) => eprintln("Could not query the desktop position: {}", failure),
+                        }
+                    }
+                    if key.code == KeyCode.KeyW && key.state == KeyState.Pressed && !key.repeat {
+                        match host.monitor_work_area(id) {
+                            Result.Ok(Option.Some(area)) => println("Win32 virtual-screen work area: {:?}", area),
+                            Result.Ok(Option.None) => println("This window has no reported intersecting monitor."),
+                            Result.Err(failure) => eprintln("Could not query the monitor work area: {}", failure),
                         }
                     }
                     if pointer_lock && key.state == KeyState.Pressed && !key.repeat {

@@ -29,6 +29,9 @@ with tempfile.TemporaryDirectory(prefix="carrot-native-window-") as temporary:
     rumble_test = Path(temporary) / "win32-rumble-mock"
     subprocess.run(cc + flags + [str(ROOT / "packages/window/native/tests/win32_rumble.c"), "-o", str(rumble_test)], check=True)
     subprocess.run([str(rumble_test)], check=True)
+    work_area_test = Path(temporary) / "win32-work-area-mock"
+    subprocess.run(cc + flags + [str(ROOT / "packages/window/native/tests/win32_work_area.c"), "-o", str(work_area_test)], check=True)
+    subprocess.run([str(work_area_test)], check=True)
     if sys.platform.startswith("linux") and ctypes.util.find_library("wayland-client"):
         binary = Path(temporary) / "wayland"
         subprocess.run(cc + flags + [str(ROOT / "packages/window/native/tests/wayland_backend.c"), "-ldl", "-o", str(binary)], check=True)
