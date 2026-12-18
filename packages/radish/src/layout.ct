@@ -4,6 +4,7 @@
 priv use fonts.Font
 
 priv use retained.{Node, Tree}
+priv use startup_font.StartupFace
 priv use text_overflow.first_line_end
 priv use tree.{Align, Element, Justify, Kind, Limits, Rect, Track}
 
@@ -62,8 +63,18 @@ priv fn size_with_face<M>(element: &Element<M>, face: &Font): (f64, f64) {
     intrinsic(element.kind, width, height)
 }
 
-priv fn leaf_size<M>(element: &Element<M>, system: bool, cache: &mut List<(f64, Font)>): (f64, f64) {
+priv fn leaf_size<M>(
+    element: &Element<M>,
+    system: bool,
+    startup: &Option<Shared<StartupFace>>,
+    cache: &mut List<(f64, Font)>,
+): (f64, f64) {
     let font = if element.style.font_size > 0.0 { element.style.font_size } else { 16.0 }
+    if let Option.Some(face) = (*startup).clone() {
+        if face.get().matches(font) {
+            return size_with_face(element, face.get().logical_font())
+        }
+    }
     if !system {
         return size_with_face(element, &Font.fallback(font))
     }
@@ -92,11 +103,17 @@ priv fn intrinsic(kind: Kind, width: f64, height: f64): (f64, f64) {
     }
 }
 
-priv fn natural<M>(nodes: &List<Node<M>>, index: usize, system: bool, cache: &mut List<(f64, Font)>): (f64, f64, bool) {
+priv fn natural<M>(
+    nodes: &List<Node<M>>,
+    index: usize,
+    system: bool,
+    startup: &Option<Shared<StartupFace>>,
+    cache: &mut List<(f64, Font)>,
+): (f64, f64, bool) {
     let item = &nodes[index].element
     let kind = item.kind
     let pad = 2.0 * item.inset
-    let (initial_w, initial_h) = leaf_size(item, system, cache)
+    let (initial_w, initial_h) = leaf_size(item, system, startup, cache)
     let mut width = initial_w
     let mut height = initial_h
     let mut responsive = kind == Kind.Wrap
@@ -640,7 +657,8 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
     tree.nodes[index].clip = clip
     tree.nodes[index].layout_dirty = false
     let system = tree.system_fonts
-    tree.nodes[index].configure_editor(system)
+    let startup = tree.startup_font.clone()
+    tree.nodes[index].configure_editor(system, &startup)
     let end = tree.nodes[index].end
     let kind = tree.nodes[index].element.kind
     if kind == Kind.Menu && (end == index + 1 || !tree.nodes[index].modal_menu()) {
@@ -731,6 +749,15 @@ Tree<M> {
             return
         }
         self.system_fonts = enabled
+        self.refresh_font_layout()
+    }
+
+    fn use_startup_font(&mut self, font: Shared<StartupFace>) {
+        self.startup_font = Option.Some(font)
+        self.refresh_font_layout()
+    }
+
+    priv fn refresh_font_layout(&mut self) {
         self.font_cache.clear()
         for i in 0..self.nodes.len() {
             self.nodes[i].layout_dirty = true
@@ -856,7 +883,13 @@ Tree<M> {
         while i > 0 {
             i -= 1
             if self.nodes[i].layout_dirty {
-                let (w, h, responsive) = natural(&self.nodes, i, self.system_fonts, &mut self.font_cache)
+                let (w, h, responsive) = natural(
+                    &self.nodes,
+                    i,
+                    self.system_fonts,
+                    &self.startup_font,
+                    &mut self.font_cache,
+                )
                 self.nodes[i].width_sensitive = responsive
                 self.nodes[i].natural_width = w
                 self.nodes[i].natural_height = h

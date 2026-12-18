@@ -6,6 +6,7 @@ priv use graphics.{ColorType, Image}
 
 priv use render_color.{ColorCache, ColorTile}
 priv use render_list.{DisplayList, Scissor}
+priv use startup_font.{StartupFace, same_startup_face}
 
 priv fn glyph_key(face: usize, glyph: u32, phase: u32): u64 {
     ((face as u64) << 34) | ((glyph as u64) << 2) | (phase as u64)
@@ -151,6 +152,8 @@ struct TextAtlas {
     priv positioning: TextPositioning,
     priv system: bool,
     priv pinned: bool,
+    priv startup: Option<Shared<StartupFace>>,
+    priv startup_pixels: f64,
     priv colors: ColorCache,
     priv faces: List<Face>,
     priv slots: Map<u64, Slot>,
@@ -169,6 +172,8 @@ TextAtlas {
             positioning: TextPositioning.Snap,
             system: false,
             pinned: false,
+            startup: Option.None,
+            startup_pixels: 0.0,
             colors: ColorCache.new(0),
             faces: List<Face>.new(),
             slots: Map<u64, Slot>.new(),
@@ -267,8 +272,19 @@ TextAtlas {
     /// atlas.use_system_fonts(true)
     /// ```
     fn use_system_fonts(&mut self, enabled: bool) {
-        if enabled != self.system {
+        self.use_font_source(enabled, &Option.None, 1.0)
+    }
+
+    fn use_font_source(&mut self, enabled: bool, startup: &Option<Shared<StartupFace>>, scale: f64) {
+        let pixels = if let Option.Some(source) = (*startup).clone() {
+            source.get().size * (if scale > 0.0 && scale.is_finite() { scale } else { 1.0 })
+        } else {
+            0.0
+        }
+        if enabled != self.system || pixels != self.startup_pixels || !same_startup_face(startup, &self.startup) {
             self.system = enabled
+            self.startup = (*startup).clone()
+            self.startup_pixels = pixels
             self.pinned = false
             self.colors.tiles.clear()
             self.faces.clear()
@@ -296,6 +312,8 @@ TextAtlas {
         if self.pinned && (self.faces[0].pixels - pixels).abs() < 0.000000001 {
             return 0
         }
+        let use_startup = self.startup_pixels > 0.0 && (self.startup_pixels - pixels).abs() < 0.000000001
+        let pixels = if use_startup { self.startup_pixels } else { pixels }
         let mut i: usize = 0
         while i < self.faces.len() {
             if self.faces[i].pixels == pixels {
@@ -303,7 +321,19 @@ TextAtlas {
             }
             i += 1
         }
-        let font = if self.system { Font.system(pixels) } else { Font.fallback(pixels) }
+        let custom = if use_startup {
+            if let Option.Some(source) = self.startup.clone() {
+                source.get().raster_font(pixels).ok()
+            } else {
+                Option.None
+            }
+        } else {
+            Option.None
+        }
+        let font = match custom {
+            Option.Some(face) => face,
+            Option.None => if self.system { Font.system(pixels) } else { Font.fallback(pixels) }
+        }
         // Keep the most frequently reused labels hot while bounding UTF-8 and glyph storage.
         self.faces.push(Face { pixels, runs: LayoutCache.new(font, 256, 262144) })
         i
@@ -501,4 +531,29 @@ test "pinned text faces tolerate floating-point scale roundoff but not a differe
     atlas.finish(&mut frame)
     assert_eq(atlas.faces.len(), 1)?
     assert_eq(atlas.face(25.0 * 1.1), 0)?
+}
+
+#[
+    only_if(env: "CARROT_STARTUP_FONT_FIXTURE"),
+    pass_env("CARROT_STARTUP_FONT_FIXTURE"),
+    pass_env("CARROT_HARFBUZZ_LIBRARY"),
+    pass_env("CARROT_FREETYPE_LIBRARY"),
+]
+test "startup options rasterize the chosen logical face at the current DPI" {
+    let path = env.get("CARROT_STARTUP_FONT_FIXTURE").unwrap()
+    let bytes = Shared.new(fs.read(path.as_str()).unwrap())
+    let physical = Font.from_bytes(bytes.get().as_slice(), 32.0).unwrap()
+    let source = Option.Some(Shared.new(StartupFace.open(bytes, 16.0).unwrap()))
+    let mut atlas = TextAtlas.new()
+    atlas.use_font_source(false, &source, 2.0)
+    let custom_index = atlas.face(32.0)
+    assert(atlas.faces[custom_index].runs.font().is_native())?
+    assert((atlas.metrics("WiiiMMMM", 32.0).0 - physical.measure("WiiiMMMM")).abs() < 0.000001)?
+    let other = atlas.face(30.0)
+    assert(!atlas.faces[other].runs.font().is_native())?
+    atlas.use_font_source(false, &source, 1.0)
+    let native_index = atlas.face(16.0)
+    assert(atlas.faces[native_index].runs.font().is_native())?
+    let previously_used_index = atlas.face(32.0)
+    assert(!atlas.faces[previously_used_index].runs.font().is_native())?
 }

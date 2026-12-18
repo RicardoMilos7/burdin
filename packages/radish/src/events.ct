@@ -503,7 +503,8 @@ Tree<M> {
             self.focus_id = id
             self.nodes[index].focused = true
             let system = self.system_fonts
-            self.nodes[index].configure_editor(system)
+            let startup = self.startup_font.clone()
+            self.nodes[index].configure_editor(system, &startup)
             self.dirty = true
             let mut parent = self.nodes[index].parent
             loop {

@@ -1,6 +1,7 @@
 //! Startup configuration for the single-window convenience entry point.
 priv use std.sync.Shared
 
+priv use fonts.FontError
 priv use images.{ColorType, Image}
 
 priv use app.{App, Effect, Program}
@@ -13,6 +14,7 @@ priv use platform_events.{DesktopAction, DropPreview}
 priv use render.Renderer
 priv use render_run.{RenderMode, Runner}
 priv use render_style.Theme
+priv use startup_font.StartupFace
 
 priv const STARTUP_SIDE_LIMIT: i32 = 16384
 
@@ -30,6 +32,7 @@ error enum StartupError : Copy, Clone, Eq, Debug {
     ConflictingPlacement "choose either a startup size or saved placement, not both",
     InvalidIcon "window icon must be square and between 1 and 512 pixels per side",
     InvalidScale "headless scale must be finite and positive",
+    InvalidFont "custom font needs 12 bytes to 32 MiB and a logical size between 1 and 512",
     UnavailableGeometry "the window did not report initial size and pixel density",
 }
 
@@ -49,6 +52,7 @@ struct RunOptions<A, M> {
     priv mode: RenderMode,
     priv palette: Option<Theme>,
     priv native_fonts: Option<bool>,
+    priv font_data: Option<(Shared<List<u8>>, f64)>,
     priv catalog: Option<Assets>,
     priv customize: Option<FnOnce(&mut Renderer): Result<()>>,
     priv close: Option<CloseSetup<A, M>>,
@@ -93,6 +97,7 @@ where
             mode: RenderMode.Auto,
             palette: Option.None,
             native_fonts: Option.None,
+            font_data: Option.None,
             catalog: Option.None,
             customize: Option.None,
             close: Option.None,
@@ -159,6 +164,15 @@ where
         out
     }
 
+    /// Load a TrueType/OpenType face for one matching logical size. Other
+    /// widget sizes keep the selected platform or embedded face. The font
+    /// bytes are validated before opening a native window.
+    fn custom_font(self, bytes: List<u8>, size: f64): RunOptions<A, M> {
+        let mut out = self
+        out.font_data = Option.Some((Shared.new(bytes), size))
+        out
+    }
+
     /// Upsert explicit images after the model's `initial_assets` catalog.
     fn assets(self, assets: Assets): RunOptions<A, M> {
         let mut out = self
@@ -221,7 +235,19 @@ where
                 return Result.Err(StartupError.InvalidIcon)
             }
         }
+        if let Option.Some((bytes, size)) = self.font_data.clone() {
+            if bytes.get().len() < 12 || bytes.get().len() > 32 * 1024 * 1024 || !(size >= 1.0 && size <= 512.0) {
+                return Result.Err(StartupError.InvalidFont)
+            }
+        }
         Result.Ok(())
+    }
+
+    priv fn prepare_font(&self): Result<Option<Shared<StartupFace>>, FontError> {
+        if let Option.Some((bytes, size)) = self.font_data.clone() {
+            return Result.Ok(Option.Some(Shared.new(StartupFace.open(bytes, size)?)))
+        }
+        Result.Ok(Option.None)
     }
 
     priv fn dimensions(&self): (i32, i32) {
@@ -237,6 +263,7 @@ where
     /// Open a preconfigured Runner for advanced hosts without starting the loop.
     fn open(self, model: A): Result<Runner<A, M>> {
         self.validate()?
+        let font = self.prepare_font()?
         let (width, height) = self.dimensions()
         let host = Desktop.open_for_startup(self.title.as_str(), width, height, self.resizable_window, self.placement)?
         if self.size.is_some() {
@@ -271,6 +298,9 @@ where
             self.palette,
             self.native_fonts.unwrap_or(true),
         )?
+        if let Option.Some(face) = font {
+            runner.program.tree.use_startup_font(face)
+        }
         if let Option.Some(catalog) = self.catalog {
             let _ = runner.install_assets(&catalog)
         }
@@ -312,6 +342,7 @@ where
             ) {
             return Result.Err(StartupError.InvalidSize)
         }
+        let font = self.prepare_font()?
         let options = DriverOptions {
             scale,
             system_fonts: self.native_fonts.unwrap_or(false),
@@ -327,6 +358,9 @@ where
                 Option.Some(&catalog),
             ),
             Option.None => prepare_driver<A, M>(model, width as f64, height as f64, options, Option.None),
+        }
+        if let Option.Some(face) = font {
+            driver.program.tree.use_startup_font(face)
         }
         if let Option.Some(init) = self.customize {
             init(&mut driver.renderer)?
@@ -460,4 +494,59 @@ test "startup options close callbacks keep an unsaved draft pending without an O
     draft.update(config.wrap(CloseEvent.Cancel(current)))
     assert(draft.guard.dirty())?
     assert_eq(draft.guard.phase(), ClosePhase.Idle)?
+}
+
+priv struct FontSetup {}
+
+FontSetup : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            tree.text<i32>("WiiiMMMM").key("headline"),
+            editor_widget.text_input<i32>("WiiiMMMM").key("font-input").named("Font input"),
+        ])
+    }
+}
+
+test "startup options reject empty custom fonts during validation" {
+    let bad = RunOptions<FontSetup, i32>.new("Font").custom_font(List<u8>.new(), 16.0)
+    assert_eq(bad.validate(), Result.Err(StartupError.InvalidFont))?
+}
+
+#[
+    only_if(env: "CARROT_STARTUP_FONT_FIXTURE"),
+    pass_env("CARROT_STARTUP_FONT_FIXTURE"),
+    pass_env("CARROT_HARFBUZZ_LIBRARY"),
+    pass_env("CARROT_FREETYPE_LIBRARY"),
+]
+test "startup options use a supplied face in first layout editor and paint" {
+    let path = env.get("CARROT_STARTUP_FONT_FIXTURE").unwrap()
+    let bytes = fs.read(path.as_str()).unwrap()
+    let logical = fonts.Font.from_bytes(bytes.as_slice(), 16.0).unwrap()
+    let mut driver = RunOptions<FontSetup, i32>
+        .new("Custom face")
+        .logical_size(220, 88)
+        .system_fonts(false)
+        .custom_font(bytes, 16.0)
+        .headless(FontSetup {}, 2.0)
+        .unwrap()
+    let label = driver.find_key("headline").unwrap()
+    let row = driver.program.tree.index_of(label).unwrap()
+    assert((driver.program.tree.nodes[row].natural_width - logical.measure("WiiiMMMM")).abs() < 0.000001)?
+    let field = driver.find_key("font-input").unwrap()
+    let index = driver.program.tree.index_of(field).unwrap()
+    assert(driver.focus("font-input"))?
+    let editor = &driver.program.tree.nodes[index].editing[0]
+    assert(editor.active_face().is_native())?
+    assert((editor.active_face().measure("WiiiMMMM") - logical.measure("WiiiMMMM")).abs() < 0.000001)?
+    let first = driver.screenshot().unwrap()
+    assert_eq(first.width(), 440)?
+    assert_eq(first.height(), 176)?
+    let mut plain = RunOptions<FontSetup, i32>
+        .new("Embedded face")
+        .logical_size(220, 88)
+        .system_fonts(false)
+        .headless(FontSetup {}, 2.0)
+        .unwrap()
+    assert(plain.focus("font-input"))?
+    assert(!plain.matches(&first))?
 }

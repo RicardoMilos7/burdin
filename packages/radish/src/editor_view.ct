@@ -6,6 +6,7 @@ priv use unicode
 priv use fonts.Font
 
 priv use editor.Editor
+priv use startup_font.StartupFace
 priv use tree.Rect
 
 /// One visual row in logical coordinates, including inline composition text.
@@ -92,19 +93,50 @@ priv fn fit(text: str, start: usize, end: usize, width: f64, face: &Font, secret
 Editor {
     /// Switch native shaping on or off for this editor and its hit tests.
     fn configure_font(&mut self, system: bool, size: f64) {
-        if self.native_face == system && self.font_size == size {
+        self.configure_font_source(system, size, &Option.None)
+    }
+
+    fn configure_font_source(&mut self, system: bool, size: f64, source: &Option<Shared<StartupFace>>) {
+        let selected = match (*source).clone() {
+            Option.Some(face) => if face.get().matches(size) { Option.Some(face) } else { Option.None }
+            Option.None => Option.None,
+        }
+        let same = if let Option.Some(candidate) = selected.clone() {
+            if let Option.Some(existing) = self.startup_faces.first() {
+                Shared<StartupFace>.ptr_eq(existing, &candidate)
+            } else {
+                false
+            }
+        } else {
+            self.startup_faces.is_empty()
+        }
+        if same && self.native_face == system && self.font_size == size {
             return
         }
         self.native_face = system
         self.font_size = size
-        self.face = if system { Font.system(size) } else { Font.fallback(size) }
+        self.startup_faces.clear()
+        if let Option.Some(face) = selected {
+            self.startup_faces.push(face)
+            self.face = Font.fallback(size)
+        } else {
+            self.face = if system { Font.system(size) } else { Font.fallback(size) }
+        }
+    }
+
+    /// The logical face used for layout, cursor geometry and hit testing.
+    fn active_face(&self): &Font {
+        if let Option.Some(source) = self.startup_faces.first() {
+            return source.get().logical_font()
+        }
+        &self.face
     }
 
     /// Build only the rows intersecting a logical rectangle. Read-only text
     /// shares exactly the same line-breaking and selection geometry.
     fn viewport(&self, area: Rect, size: f64): EditorView {
         if self.font_size == size {
-            return self.build_view(area, &self.face)
+            return self.build_view(area, self.active_face())
         }
         let face = if self.native_face { Font.system(size) } else { Font.fallback(size) }
         self.build_view(area, &face)
@@ -224,7 +256,7 @@ Editor {
         }
         let line = &view.lines[row]
         let raw = self.text.as_str()[line.start..line.end]
-        let map = self.face.carets(line.text.as_str())
+        let map = self.active_face().carets(line.text.as_str())
         let mut displayed = map.hit_test(x - line.x)
         if !self.preedit.is_empty() && self.cursor >= line.start && self.cursor <= line.end {
             let at = display_offset(raw, self.cursor - line.start, self.secret)
@@ -254,12 +286,12 @@ Editor {
                 return
             }
         }
-        let rows = ((area.height / self.face.line_height().ceil().max(1.0)).floor() as usize).max(1)
+        let rows = ((area.height / self.active_face().line_height().ceil().max(1.0)).floor() as usize).max(1)
         let line = self.line_at(self.cursor)
         let mut start = self.line_starts[line.saturating_sub(rows - 1)]
         if self.cursor - start > 4096 {
             let mut probe = self.cursor
-            let cols = ((area.width / self.face.measure("M").max(1.0)) as usize).max(1)
+            let cols = ((area.width / self.active_face().measure("M").max(1.0)) as usize).max(1)
             let budget = rows.saturating_mul(cols).min(8192)
             for _ in 0..budget {
                 if probe <= start {
@@ -289,7 +321,7 @@ Editor {
                 let mut hi = stops.len() - 1
                 while lo + 1 < hi {
                     let mid = lo + (hi - lo) / 2
-                    let w = width_of(&self.face, visible_text[stops[mid]..visible_text.len()], self.secret)
+                    let w = width_of(self.active_face(), visible_text[stops[mid]..visible_text.len()], self.secret)
                     if w > area.width {
                         lo = mid
                     } else {
@@ -317,7 +349,7 @@ Editor {
         let mut at = start
         let limit = end.min(self.first)
         if limit - start > 4096 {
-            let count = ((area.width / self.face.measure("M").max(1.0)) as usize).max(1)
+            let count = ((area.width / self.active_face().measure("M").max(1.0)) as usize).max(1)
             at = limit
             for _ in 0..count {
                 if at <= start {
@@ -329,7 +361,7 @@ Editor {
         let mut last = at
         while at < limit {
             last = at
-            let (_, next) = fit(self.text.as_str(), at, end, area.width, &self.face, self.secret, true)
+            let (_, next) = fit(self.text.as_str(), at, end, area.width, self.active_face(), self.secret, true)
             if next <= at {
                 break
             }
@@ -385,7 +417,7 @@ Editor {
             if mods.alt {
                 return false
             }
-            let count = ((area.height / self.face.line_height().ceil().max(1.0)).floor() as usize).max(1)
+            let count = ((area.height / self.active_face().line_height().ceil().max(1.0)).floor() as usize).max(1)
             let direction = if key == Key.PageUp { Key.Up } else { Key.Down }
             for _ in 0..count {
                 let before = (self.cursor, self.first, self.upstream)

@@ -477,7 +477,7 @@ Renderer {
             self.layers.clear()
             return frame
         }
-        self.atlas.use_system_fonts(tree.system_fonts)
+        self.atlas.use_font_source(tree.system_fonts, &tree.startup_font, scale)
         frame.scale(scale)
         let mut previous = mem.replace(&mut self.layers, Map<usize, Layer>.new())
         self.paint_span(&mut frame, tree, 0, tree.nodes.len(), &mut previous)

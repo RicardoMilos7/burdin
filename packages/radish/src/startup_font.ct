@@ -1,0 +1,39 @@
+//! One explicitly loaded startup face, shared for logical layout and editors.
+//! The atlas keeps its own physical raster face at the current display scale.
+priv use std.sync.Shared
+
+priv use fonts.{Font, FontError}
+
+struct StartupFace {
+    priv bytes: Shared<List<u8>>,
+    size: f64,
+    priv logical: Font,
+}
+
+StartupFace {
+    /// Validate the requested font before a native window is opened.
+    fn open(bytes: Shared<List<u8>>, size: f64): Result<StartupFace, FontError> {
+        let logical = Font.from_bytes(bytes.get().as_slice(), size)?
+        Result.Ok(StartupFace { bytes, size, logical })
+    }
+
+    fn matches(&self, logical_size: f64): bool {
+        (self.size - logical_size).abs() < 0.000000001
+    }
+
+    fn logical_font(&self): &Font {
+        &self.logical
+    }
+
+    fn raster_font(&self, pixels: f64): Result<Font, FontError> {
+        Font.from_bytes(self.bytes.get().as_slice(), pixels)
+    }
+}
+
+fn same_startup_face(left: &Option<Shared<StartupFace>>, right: &Option<Shared<StartupFace>>): bool {
+    match ((*left).clone(), (*right).clone()) {
+        (Option.Some(a), Option.Some(b)) => Shared<StartupFace>.ptr_eq(&a, &b),
+        (Option.None, Option.None) => true,
+        _ => false,
+    }
+}

@@ -6,6 +6,7 @@ priv use unicode
 priv use editor.Editor
 priv use events.{Input, Key, Modifiers}
 priv use retained.{Node, Tree}
+priv use startup_font.StartupFace
 priv use tree.{Element, Kind, Rect, Semantic}
 
 priv const FIELD_ERROR_BYTES: usize = 512
@@ -143,12 +144,12 @@ Node<M> {
         Option.None
     }
 
-    priv fn configure_editor(&mut self, system: bool) {
+    priv fn configure_editor(&mut self, system: bool, startup: &Option<Shared<StartupFace>>) {
         if self.editing.is_empty() {
             return
         }
         let size = if self.element.style.font_size > 0.0 { self.element.style.font_size } else { 16.0 }
-        self.editing[0].configure_font(system, size)
+        self.editing[0].configure_font_source(system, size, startup)
         if self.focused {
             let area = self.editor_area()
             self.editing[0].reveal(area)
@@ -213,7 +214,7 @@ Editor {
         if self.visual_move(area, key, mods) {
             return false
         }
-        let count = ((area.height / self.face.line_height().ceil().max(1.0)) as usize).max(1)
+        let count = ((area.height / self.active_face().line_height().ceil().max(1.0)) as usize).max(1)
         let _ = self.navigate(key, mods, count)
         false
     }

@@ -8,6 +8,7 @@ priv use animation.AnimationSet
 priv use editor.Editor
 priv use events.Pointer
 priv use reveal.RevealSetting
+priv use startup_font.StartupFace
 priv use tree.{Element, Kind, Rect, Track}
 
 /// The identity transition of a mounted widget between two successful commits.
@@ -166,6 +167,7 @@ struct Tree<M> {
     height: f64,
     scale: f64,
     system_fonts: bool,
+    startup_font: Option<Shared<StartupFace>>,
     font_cache: List<(f64, Font)>,
     dirty: bool,
     animations: AnimationSet,
@@ -281,6 +283,7 @@ Tree<M> {
             height: height.max(0.0),
             scale: 1.0,
             system_fonts: false,
+            startup_font: Option.None,
             font_cache: List<(f64, Font)>.new(),
             dirty: true,
             animations: AnimationSet.new(),

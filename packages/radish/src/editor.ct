@@ -6,6 +6,7 @@ priv use unicode
 priv use fonts.Font
 
 priv use events.{Key, Modifiers}
+priv use startup_font.StartupFace
 
 /// A replacement delta, not a snapshot of the document. The before selection
 /// is kept in its original direction, including a backwards mouse selection.
@@ -38,6 +39,9 @@ struct Editor {
     preferred_x: Option<f64>,
     upstream: bool,
     face: Font,
+    // Empty or one shared logical face. There is no per-editor native font
+    // allocation for the app's selected custom size.
+    startup_faces: List<Shared<StartupFace>>,
     native_face: bool,
     font_size: f64,
 }
@@ -114,6 +118,7 @@ Editor {
             preferred_x: Option.None,
             upstream: false,
             face: Font.fallback(16.0),
+            startup_faces: List<Shared<StartupFace>>.new(),
             native_face: false,
             font_size: 16.0,
         }
