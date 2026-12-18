@@ -7,6 +7,16 @@ priv use std.sort.sort_by
 priv use std.sync.Shared
 
 priv use data_list.VirtualList
+priv use data_table_tsv.{
+    TABLE_TSV_BYTES,
+    TABLE_TSV_CELLS,
+    TablePasteEdit,
+    TablePasteError,
+    TablePastePlan,
+    decode_tsv_cell,
+    scan_tsv_cell,
+    tsv_shape,
+}
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.Role
@@ -201,11 +211,8 @@ TableCopyError : Display {
 
 TableCopyError : Error {}
 
-priv const TABLE_COPY_BYTES: usize = 1048576
-priv const TABLE_COPY_CELLS: usize = 4096
-
 priv fn append_tsv_cell(out: &mut String, value: str): Result<(), TableCopyError> {
-    let room = TABLE_COPY_BYTES - out.len()
+    let room = TABLE_TSV_BYTES - out.len()
     if value.len() > room {
         return Result.Err(TableCopyError.TooLarge)
     }
@@ -233,7 +240,7 @@ priv fn append_tsv_cell(out: &mut String, value: str): Result<(), TableCopyError
 
 /// Append one known ASCII delimiter, reserving space before writing it.
 priv fn append_tsv_separator(out: &mut String, ch: char): Result<(), TableCopyError> {
-    if out.len() == TABLE_COPY_BYTES {
+    if out.len() == TABLE_TSV_BYTES {
         return Result.Err(TableCopyError.TooLarge)
     }
     out.push(ch)
@@ -608,7 +615,7 @@ DataTable {
         let left = first.column.min(last.column)
         let right = first.column.max(last.column)
         let width = right - left + 1
-        if bottom - top + 1 > TABLE_COPY_CELLS / width {
+        if bottom - top + 1 > TABLE_TSV_CELLS / width {
             return Result.Err(TableCopyError.TooLarge)
         }
         let mut output = String.new()
@@ -625,6 +632,72 @@ DataTable {
             }
         }
         Result.Ok(output)
+    }
+
+    /// Plan a rectangular TSV paste from a live displayed anchor, without
+    /// touching the clipboard, committed values, selection or editor draft.
+    /// Rows use the current filtered/sorted order, including matching
+    /// offscreen records. Values stay literal text; the app chooses whether
+    /// to validate and apply the plan. A retired or hidden anchor, suspended
+    /// draft, read-only column, ragged input or rectangle overflow is rejected.
+    ///
+    /// Tabs separate fields. LF and CRLF separate rows, never silently
+    /// discarding a final empty cell or row. Quoted fields preserve internal
+    /// line endings and tabs; doubled quotes decode to one quote. Empty input
+    /// represents one blank cell, as in export_range_tsv. Limits are 4096 cells
+    /// and one MiB of input.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableCell, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 90.0)]), 120.0)
+    /// assert(table.push(TableRow.new("r", ["Radish"])))
+    /// let cell = TableCell.new(table.source_id("r").unwrap(), 0)
+    /// let plan = table.plan_paste_tsv(cell, "Córdoba 🥕").unwrap()
+    /// assert_eq(plan.edits[0].target, cell)
+    /// assert_eq(plan.edits[0].value.as_str(), "Córdoba 🥕")
+    /// assert_eq(table.row_by_source_id(cell.source).unwrap().cells[0].as_str(), "Radish")
+    /// ```
+    fn plan_paste_tsv(&self, anchor: TableCell, input: str): Result<TablePastePlan, TablePasteError> {
+        if anchor.column >= self.columns.len() {
+            return Result.Err(TablePasteError.UnknownColumn)
+        }
+        let source = self.ids.slot(anchor.source) orelse return Result.Err(TablePasteError.UnknownRow)
+        let top = self.display_position(source) orelse return Result.Err(TablePasteError.UnknownRow)
+        if self.editing_suspended() {
+            return Result.Err(TablePasteError.SuspendedDraft)
+        }
+        let shape = tsv_shape(input)?
+        if shape.rows > self.visible_len().saturating_sub(top) {
+            return Result.Err(TablePasteError.RowOverflow)
+        }
+        if shape.columns > self.columns.len() - anchor.column {
+            return Result.Err(TablePasteError.ColumnOverflow)
+        }
+        let right = anchor.column + shape.columns
+        for column in anchor.column..right {
+            if !self.columns[column].editable {
+                return Result.Err(TablePasteError.ReadOnlyColumn(column))
+            }
+        }
+
+        // The source and table are immutable during planning. Check the full
+        // shape and every destination before allocating any proposed values.
+        let mut edits = match List<TablePasteEdit>.try_with_capacity(shape.cells) {
+            Result.Ok(list) => list,
+            Result.Err(_) => return Result.Err(TablePasteError.Allocation),
+        }
+        let bytes = input.as_bytes()
+        let mut at: usize = 0
+        for index in top..(top + shape.rows) {
+            let id = self.ids.slots[self.display_source(index)]
+            for column in anchor.column..right {
+                let field = scan_tsv_cell(bytes, at)?
+                let value = decode_tsv_cell(input, &field)?
+                at = field.next
+                edits.push(TablePasteEdit { target: TableCell.new(id, column), value })
+            }
+        }
+        Result.Ok(TablePastePlan { rows: shape.rows, columns: shape.columns, edits })
     }
 
     priv fn insertion(&self, source: usize, column: usize): usize {

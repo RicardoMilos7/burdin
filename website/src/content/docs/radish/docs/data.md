@@ -464,6 +464,33 @@ your app's Copy action. Treat values as literal data when pasting into
 another application. A stale row, invalid column, embedded NUL, or a range
 over 4096 cells or one MiB returns an error without a partial result.
 
+### Validate a paste before applying it
+
+Once your app has obtained text for an explicit Paste action, call
+`table.plan_paste_tsv(anchor, text)` with the live top-left `TableCell`.
+It returns a `TablePastePlan` containing the shape and ordered edits, each
+with a stable destination source ID, column and proposed text. The method
+does not read the clipboard or change selection, committed values, or drafts.
+
+A live filtered-in anchor and editable destination columns are required;
+matching rows outside the viewport can be planned. A hidden draft keeps the
+table passive, so planning is rejected until the app resumes or resolves it.
+The parser checks the whole rectangle against the displayed rows, editable
+columns, 4096 cells and one MiB before allocating edits. Ragged rows,
+malformed quotes, embedded NULs and overflows produce no partial plan.
+
+LF and CRLF separate rows; tabs separate fields. Quoted cells preserve
+embedded tabs and line endings, and double quotes escape quotes. No trailing
+empty field or row is silently dropped, so the same bytes exported by Radish
+round-trip. Empty input is one blank cell. If your clipboard layer reports
+no text, or a source is documented to add an end-of-record terminator, handle
+that before planning. All cells are literal strings, not spreadsheet formulas.
+
+The app owns validation and application. For a delayed preview, check that
+the same table and the planned destinations still match your app's edit
+policy before applying. Use stable source IDs, not new display positions,
+particularly when an edit changes a sort key.
+
 ## Remove records without rebuilding the table
 
 Call `remove_row(key)` when a sync reply removes a record. A draft stays open if

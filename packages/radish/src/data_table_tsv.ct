@@ -1,0 +1,231 @@
+//! Table clipboard text is parsed as data only: never run spreadsheet formulas or window operations.
+
+priv use data_table.TableCell
+
+const TABLE_TSV_BYTES: usize = 1048576
+const TABLE_TSV_CELLS: usize = 4096
+
+/// A proposed replacement addressed by a live source ID and data column.
+struct TablePasteEdit : Clone, Eq, Debug {
+    target: TableCell,
+    value: String,
+}
+
+/// An app-owned, row-major snapshot of proposed replacements. No edits were
+/// applied. If reviewing asynchronously, recheck the source IDs, visibility
+/// and app policy before applying to the same table instance.
+struct TablePastePlan : Clone, Eq, Debug {
+    rows: usize,
+    columns: usize,
+    edits: List<TablePasteEdit>,
+}
+
+/// Failure to plan any replacement. Column numbers and UTF-8 byte offsets
+/// are zero-based; the reported ragged row number is one-based.
+enum TablePasteError : Copy, Clone, Eq, Debug {
+    UnknownRow,
+    UnknownColumn,
+    SuspendedDraft,
+    ReadOnlyColumn(usize),
+    RowOverflow,
+    ColumnOverflow,
+    RaggedRow(usize),
+    InvalidSyntax(usize),
+    ContainsNul(usize),
+    TooLarge,
+    Allocation,
+}
+
+TablePasteError : Display {
+    fn fmt(&self, out: &mut Formatter) {
+        match *self {
+            TablePasteError.UnknownRow => out.write_str("the paste anchor is not a live displayed row"),
+            TablePasteError.UnknownColumn => out.write_str("the paste anchor is outside the table columns"),
+            TablePasteError.SuspendedDraft => out.write_str("table editing is suspended while a draft is hidden"),
+            TablePasteError.ReadOnlyColumn(column) => {
+                out.write_str(format("paste column {column} is read-only").as_str())
+            }
+            TablePasteError.RowOverflow => out.write_str("paste extends past the last displayed row"),
+            TablePasteError.ColumnOverflow => out.write_str("paste extends past the last data column"),
+            TablePasteError.RaggedRow(row) => {
+                out.write_str(format("TSV row {row} has a different field count").as_str())
+            }
+            TablePasteError.InvalidSyntax(at) => out.write_str(format("invalid TSV syntax at byte {at}").as_str()),
+            TablePasteError.ContainsNul(at) => {
+                out.write_str(format("TSV contains an embedded NUL at byte {at}").as_str())
+            }
+            TablePasteError.TooLarge => out.write_str("TSV paste exceeds 4096 cells or one MiB"),
+            TablePasteError.Allocation => out.write_str("could not allocate the TSV paste plan"),
+        }
+    }
+}
+
+TablePasteError : Error {}
+
+priv enum TsvEnd : Copy, Clone, Eq {
+    Field,
+    Row,
+    Input,
+}
+
+priv struct TsvCell {
+    start: usize,
+    end: usize,
+    escaped: usize,
+    next: usize,
+    boundary: TsvEnd,
+}
+
+priv struct TsvShape : Copy, Clone, Eq, Debug {
+    rows: usize,
+    columns: usize,
+    cells: usize,
+}
+
+// Consume one field without allocating. Only ASCII punctuation marks UTF-8
+// slice boundaries. The caller visits every field, including empty ones.
+priv fn scan_tsv_cell(bytes: [u8], at: usize): Result<TsvCell, TablePasteError> {
+    let mut pos = at
+    let mut start = at
+    let mut end = at
+    let mut escaped: usize = 0
+    if pos < bytes.len() && bytes[pos] == 34 {
+        pos += 1
+        start = pos
+        loop {
+            if pos == bytes.len() {
+                return Result.Err(TablePasteError.InvalidSyntax(at))
+            }
+            match bytes[pos] {
+                0 => return Result.Err(TablePasteError.ContainsNul(pos)),
+                34 => {
+                    if pos + 1 < bytes.len() && bytes[pos + 1] == 34 {
+                        escaped += 1
+                        pos += 2
+                    } else {
+                        end = pos
+                        pos += 1
+                        break
+                    }
+                }
+                _ => { pos += 1 }
+            }
+        }
+    } else {
+        while pos < bytes.len() {
+            let byte = bytes[pos]
+            if byte == 9 || byte == 10 || byte == 13 {
+                break
+            }
+            if byte == 0 {
+                return Result.Err(TablePasteError.ContainsNul(pos))
+            }
+            if byte == 34 {
+                return Result.Err(TablePasteError.InvalidSyntax(pos))
+            }
+            pos += 1
+        }
+        end = pos
+    }
+    let (boundary, next) = if pos == bytes.len() {
+        (TsvEnd.Input, pos)
+    } else {
+        match bytes[pos] {
+            9 => (TsvEnd.Field, pos + 1),
+            10 => (TsvEnd.Row, pos + 1),
+            13 if pos + 1 < bytes.len() && bytes[pos + 1] == 10 => (TsvEnd.Row, pos + 2),
+            0 => return Result.Err(TablePasteError.ContainsNul(pos)),
+            _ => return Result.Err(TablePasteError.InvalidSyntax(pos)),
+        }
+    }
+    Result.Ok(TsvCell { start, end, escaped, next, boundary })
+}
+
+priv fn tsv_shape(input: str): Result<TsvShape, TablePasteError> {
+    if input.len() > TABLE_TSV_BYTES {
+        return Result.Err(TablePasteError.TooLarge)
+    }
+    let bytes = input.as_bytes()
+    let mut at: usize = 0
+    let mut rows: usize = 0
+    let mut columns: usize = 0
+    let mut fields: usize = 0
+    let mut cells: usize = 0
+    loop {
+        if cells == TABLE_TSV_CELLS {
+            return Result.Err(TablePasteError.TooLarge)
+        }
+        let cell = scan_tsv_cell(bytes, at)?
+        at = cell.next
+        fields += 1
+        cells += 1
+        if columns != 0 && fields > columns {
+            return Result.Err(TablePasteError.RaggedRow(rows + 1))
+        }
+        if cell.boundary != TsvEnd.Field {
+            if rows == 0 {
+                columns = fields
+            } else if fields != columns {
+                return Result.Err(TablePasteError.RaggedRow(rows + 1))
+            }
+            rows += 1
+            fields = 0
+            if cell.boundary == TsvEnd.Input {
+                break
+            }
+        }
+    }
+    Result.Ok(TsvShape { rows, columns, cells })
+}
+
+priv fn decode_tsv_cell(input: str, cell: &TsvCell): Result<String, TablePasteError> {
+    let size = cell.end - cell.start - cell.escaped
+    let mut value = match String.try_with_capacity(size) {
+        Result.Ok(text) => text,
+        Result.Err(_) => return Result.Err(TablePasteError.Allocation),
+    }
+    if cell.escaped == 0 {
+        value.push_str(input[cell.start..cell.end])
+    } else {
+        let bytes = input.as_bytes()
+        let mut chunk = cell.start
+        let mut pos = chunk
+        while pos < cell.end {
+            if bytes[pos] == 34 {
+                // Copy one of the pair. The other was already verified by
+                // the scanner and can be skipped without losing UTF-8.
+                value.push_str(input[chunk..pos + 1])
+                pos += 2
+                chunk = pos
+            } else {
+                pos += 1
+            }
+        }
+        value.push_str(input[chunk..cell.end])
+    }
+    Result.Ok(value)
+}
+
+test "table TSV paste grammar preserves empty fields and rejects ragged or malformed tails" {
+    assert_eq(tsv_shape(""), Result.Ok(TsvShape { rows: 1, columns: 1, cells: 1 }))?
+    assert_eq(tsv_shape("\r\n"), Result.Ok(TsvShape { rows: 2, columns: 1, cells: 2 }))?
+    assert_eq(tsv_shape("a\t\n\tb"), Result.Ok(TsvShape { rows: 2, columns: 2, cells: 4 }))?
+    assert_eq(tsv_shape("a\tb\n"), Result.Err(TablePasteError.RaggedRow(2)))?
+    assert_eq(tsv_shape("a\nb\tc"), Result.Err(TablePasteError.RaggedRow(2)))?
+    assert_eq(tsv_shape("\"no closer"), Result.Err(TablePasteError.InvalidSyntax(0)))?
+    assert_eq(tsv_shape("a\"b"), Result.Err(TablePasteError.InvalidSyntax(1)))?
+    assert_eq(tsv_shape("\"a\" b"), Result.Err(TablePasteError.InvalidSyntax(3)))?
+    assert_eq(tsv_shape("a\rb"), Result.Err(TablePasteError.InvalidSyntax(1)))?
+    assert_eq(tsv_shape("\"é\0\""), Result.Err(TablePasteError.ContainsNul(3)))?
+}
+
+test "table TSV paste preflight enforces cell and encoded-byte limits exactly" {
+    let full = "\n".repeat(TABLE_TSV_CELLS - 1)
+    assert_eq(tsv_shape(full.as_str())?.cells, TABLE_TSV_CELLS)?
+    let too_many = "\n".repeat(TABLE_TSV_CELLS)
+    assert_eq(tsv_shape(too_many.as_str()), Result.Err(TablePasteError.TooLarge))?
+    let full = "x".repeat(TABLE_TSV_BYTES)
+    assert_eq(tsv_shape(full.as_str())?.cells, 1)?
+    let oversized = "x".repeat(TABLE_TSV_BYTES + 1)
+    assert_eq(tsv_shape(oversized.as_str()), Result.Err(TablePasteError.TooLarge))?
+}

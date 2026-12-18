@@ -43,6 +43,7 @@ use data_table.{
     TableRow,
     TableSortKey,
 }
+use data_table_tsv.{TablePasteEdit, TablePasteError, TablePastePlan}
 use data_tree.{TreeEntry, TreeEvent, TreeView}
 use decimal_field.{DecimalError, DecimalEvent, DecimalField}
 use design_tokens.{
