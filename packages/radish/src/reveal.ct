@@ -1,13 +1,14 @@
-//! Declarative non-focus reveal requests. The model owns a request token;
-//! the retained tree owns scroll offsets and resolves the actual layout.
+//! Versioned post-layout requests. Public reveal never moves focus; the
+//! private tree-selection request is scoped to its retained viewport.
 priv use retained.Tree
-priv use tree.Element
+priv use tree.{Element, Kind, Semantic}
 
 // The deferred result carries owned metadata without adding fields to every
 // Element or retained Node. The tree keeps only explicitly requested targets.
 struct RevealSetting : Copy, Clone {
     version: u64,
     on_resize: bool,
+    selection_focus: bool,
 }
 
 struct DeferredView<M> {
@@ -62,9 +63,25 @@ Tree<M> {
         }
     }
 
+    priv fn focus_tree_selection(&mut self, index: usize) {
+        let scope = self.modal()
+        if index < scope || index >= self.nodes[scope].end || self.nodes[index].element.kind != Kind.TreeView {
+            return
+        }
+        for i in (index + 1)..self.nodes[index].end {
+            if let Semantic.TreeItem(true, _, _) = self.nodes[i].element.semantic_hint {
+                if self.focus_target_visible(i, scope) {
+                    let id = self.nodes[i].id
+                    let _ = self.focus(id)
+                }
+                return
+            }
+        }
+    }
+
     priv fn repeat_reveal(&self, id: usize): bool {
         match self.reveals.get(&id) {
-            Option.Some(setting) => setting.on_resize,
+            Option.Some(setting) => setting.on_resize && !setting.selection_focus,
             Option.None => false,
         }
     }

@@ -218,8 +218,10 @@ expansion. Deliver success or failure as a typed message with the branch ID.
 Wrap a `TreeView` in `TreeFind` to add a named search field. It checks
 visible names in preorder, including rows outside the viewport. It does
 not filter the tree, open branches, or load children. A match scrolls into
-view and is announced while focus stays in the field. Enter selects it;
-Escape clears the query without changing the selection.
+view and is announced while focus stays in the field. Enter selects the
+match and moves focus to the row once, so arrow keys can navigate from
+there. Scrolling that row out of view and back never steals focus from the
+Find field. Escape clears the query without changing the selection.
 
 In the [Market directory screenshot](../../#capture-find-commands), Radish
 matches `STRASSE` with `Straße` without hiding the other records. The frame

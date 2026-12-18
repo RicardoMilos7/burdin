@@ -6,6 +6,7 @@ priv use app.Effect
 priv use data_tree.{TreeEntry, TreeEvent, TreeView}
 priv use editor_widget.text_input
 priv use events.{Input, Key}
+priv use reveal.RevealSetting
 priv use tree.{Align, Element, column, text}
 
 priv const QUERY_BYTES: usize = 64
@@ -102,7 +103,7 @@ struct TreeFind {
     priv pending: Option<usize>,
     priv found: Option<Found>,
     priv interrupted: bool,
-    priv field_focus: bool,
+    priv focus_version: u64,
     priv visited: usize,
 }
 
@@ -123,7 +124,7 @@ TreeFind {
             pending: Option.None,
             found: Option.None,
             interrupted: false,
-            field_focus: false,
+            focus_version: 0,
             visited: 0,
         }
     }
@@ -197,9 +198,10 @@ TreeFind {
     /// ```
     fn update_tree(&mut self, event: TreeEvent): Option<String> {
         let before = self.tree.visible_count()
-        let moving_focus = match event {
-            TreeEvent.Scroll(_) => false,
-            _ => true,
+        let previous = self.tree.selected
+        let navigating = match event {
+            TreeEvent.Navigate(_) | TreeEvent.NavigateFrom(_, _, _) => true,
+            _ => false,
         }
         let request = self.tree.update(event)
         // A single existing TreeEvent toggles at most one branch; an
@@ -208,10 +210,14 @@ TreeFind {
         if before != self.tree.visible_count() {
             self.interrupt()
         }
-        if moving_focus {
-            self.field_focus = false
+        if self.tree.selected.is_some() && (navigating || previous != self.tree.selected) {
+            self.request_focus()
         }
         request
+    }
+
+    priv fn request_focus(&mut self) {
+        self.focus_version = self.focus_version.wrapping_add(1).max(1)
     }
 
     priv fn scan(&self, start: usize, end: usize): Option<Found> {
@@ -271,7 +277,6 @@ TreeFind {
                 self.interrupted = false
                 self.query = value
                 self.needle = folded(self.query.as_str().trim())
-                self.field_focus = true
                 self.visited = 0
                 if !self.needle.is_empty() && self.generation < u64.MAX {
                     self.generation += 1
@@ -294,7 +299,7 @@ TreeFind {
                 if let Option.Some(found) = self.found {
                     if self.tree.search_identity(found.position) == Option.Some(found.source) {
                         self.tree.select_search_result(found.source)
-                        self.field_focus = false
+                        self.request_focus()
                     }
                 }
                 Effect<TreeFindEvent>.none()
@@ -304,7 +309,6 @@ TreeFind {
                 self.query.clear()
                 self.needle.clear()
                 self.interrupted = false
-                self.field_focus = true
                 self.visited = 0
                 Effect<TreeFindEvent>.cancel_timer(CONTINUE_KEY)
             }
@@ -364,7 +368,13 @@ TreeFind {
             .height(28.0)
         let status = self.status()
         let notice = text<M>(status.as_str()).key("tree-find-status").live_region().height(24.0)
-        let rows = self.tree.view_with_selection_focus(width, tree_event, !self.field_focus)
+        // A virtual row can remount during a wheel gesture. Attach focus
+        // intent to the stable viewport, never the row's mount lifecycle.
+        let rows = self.tree
+            .view_with_selection_focus(width, tree_event, false)
+            .layout_request(
+                RevealSetting { version: self.focus_version, on_resize: false, selection_focus: true },
+            )
         column([search, notice, rows]).spacing(6.0).width(width).align_children(Align.Stretch)
     }
 }

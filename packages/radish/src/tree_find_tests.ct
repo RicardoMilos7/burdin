@@ -6,7 +6,7 @@ priv use driver.Driver
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.Role
 priv use retained.Tree
-priv use tree.Element
+priv use tree.{Element, row}
 priv use tree_find.{TreeFind, TreeFindEvent}
 
 priv enum Msg : Clone {
@@ -218,4 +218,104 @@ test "tree find bounds every late or missing search slice and keeps a 100000-row
         assert(scene.find_key("object-0").is_none())?
         assert(scene.nodes.len() < 24)?
     }
+}
+
+priv fn remount_fixture(): TreeView {
+    let mut rows = TreeView.new(80.0, 20.0)
+    for i in 0..32 {
+        let name = if i == 0 { "Citrus".to_string() } else { "Shelf {i}" }
+        let _ = rows.push(TreeEntry.new("row-{i}", name.as_str()))
+    }
+    let _ = rows.update(TreeEvent.Select("row-0".to_string()))
+    rows
+}
+
+test "tree find keeps click and tab focus on an unedited field across selected row remounts" {
+    let mut d = Driver<Library, Msg>.new(Library.new(remount_fixture()), 320.0, 164.0)
+    let field = d.find_key("tree-find-query").unwrap()
+    for by_click in [true, false] {
+        if by_click {
+            assert(d.click_id(field))?
+        } else {
+            assert(d.focus_id(0))?
+            let _ = d.press(Key.Tab, Modifiers.none())
+        }
+        assert_eq(d.program.tree.focus_id, field)?
+        assert(d.program.model.find.query().is_empty())?
+        let old = d.find_key("row-0").unwrap()
+        let _ = d.input(Input.Scroll(50.0, 100.0, 0.0, 240.0))
+        assert(d.find_key("row-0").is_none())?
+        let _ = d.input(Input.Scroll(50.0, 100.0, 0.0, -1000.0))
+        assert(d.find_key("row-0").unwrap() != old)?
+        assert_eq(d.program.tree.focus_id, field)?
+    }
+}
+
+test "tree find commits and moves keyboard focus once without reasserting it during remount" {
+    let mut d = Driver<Library, Msg>.new(Library.new(remount_fixture()), 320.0, 164.0)
+    let field = d.find_key("tree-find-query").unwrap()
+    assert(d.click_id(field))?
+    assert(d.type_text("Citrus"))?
+    let selected = d.find_role(Role.TreeItem, "Citrus").unwrap()
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.tree.focus_id, selected)?
+    let _ = d.press(Key.Down, Modifiers.none())
+    assert_eq(d.program.model.find.tree().selected().unwrap().key.as_str(), "row-1")?
+    assert_eq(d.program.tree.focus_id, d.find_role(Role.TreeItem, "Shelf 1").unwrap())?
+    assert(d.click_id(field))?
+    let _ = d.input(Input.Scroll(50.0, 100.0, 0.0, 240.0))
+    assert(d.find_key("row-1").is_none())?
+    let _ = d.input(Input.Scroll(50.0, 100.0, 0.0, -1000.0))
+    assert(d.find_key("row-1").is_some())?
+    assert_eq(d.program.tree.focus_id, field)?
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert(d.program.model.find.query().is_empty())?
+    assert_eq(d.program.tree.focus_id, field)?
+}
+
+priv enum FindPane : Clone {
+    Left(Msg),
+    Right(Msg),
+}
+
+priv struct PairedFinders {
+    left: Library,
+    right: Library,
+}
+
+PairedFinders : App<FindPane> {
+    fn view(&self): Element<FindPane> {
+        row([
+            self.left.view().map<FindPane>(FindPane.Left).key("left"),
+            self.right.view().map<FindPane>(FindPane.Right).key("right"),
+        ])
+    }
+
+    fn update_effect(&mut self, event: FindPane): Effect<FindPane> {
+        match event {
+            FindPane.Left(msg) => self.left.update_effect(msg).map<FindPane>("left", FindPane.Left),
+            FindPane.Right(msg) => self.right.update_effect(msg).map<FindPane>("right", FindPane.Right),
+        }
+    }
+}
+
+test "tree find selection focus stays in the finder that owns duplicate local row keys" {
+    let mut d = Driver<PairedFinders, FindPane>.new(
+        PairedFinders { left: Library.new(remount_fixture()), right: Library.new(remount_fixture()) },
+        620.0,
+        164.0,
+    )
+    let right = d.find_key("right").unwrap()
+    let field = d.find_key_in(right, "tree-find-query").unwrap()
+    assert(d.focus_id(field))?
+    assert(d.type_text("Citrus"))?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    let row_id = d.find_key_in(right, "row-0").unwrap()
+    let mounted = d.program.tree.index_of(row_id).unwrap()
+    let focused = d.program.tree.index_of(d.program.tree.focus_id).unwrap()
+    assert(focused > mounted && focused < d.program.tree.nodes[mounted].end)?
+    assert(d.focus_id(field))?
+    let _ = d.input(Input.Scroll(50.0, 100.0, 0.0, 240.0))
+    let _ = d.input(Input.Scroll(50.0, 100.0, 0.0, -1000.0))
+    assert_eq(d.program.tree.focus_id, field)?
 }

@@ -207,7 +207,7 @@ priv struct Plan {
     cursor: usize,
     requests: Map<usize, RevealSetting>,
     next_reveals: Map<usize, RevealSetting>,
-    pending_reveals: List<usize>,
+    pending_reveals: List<(usize, bool)>,
 }
 
 priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<M>, plan: &mut Plan): bool {
@@ -375,7 +375,7 @@ Tree<M> {
             cursor: 0,
             requests: Map<usize, RevealSetting>.new(),
             next_reveals: Map<usize, RevealSetting>.new(),
-            pending_reveals: List<usize>.new(),
+            pending_reveals: List<(usize, bool)>.new(),
         }
         if !prepare(&self.nodes, 0, &mut view, &mut plan) {
             return false
@@ -468,8 +468,12 @@ Tree<M> {
             let _ = self.focus_in(modal, false)
         }
         self.reveals = plan.next_reveals
-        for index in plan.pending_reveals.into_iter() {
-            self.reveal_target(index)
+        for (index, selection_focus) in plan.pending_reveals.into_iter() {
+            if selection_focus {
+                self.focus_tree_selection(index)
+            } else {
+                self.reveal_target(index)
+            }
         }
         if let Option.Some(notify) = self.lifecycle {
             for i in 0..self.changes.len() {
@@ -512,12 +516,15 @@ Tree<M> {
         }
         if let Option.Some(setting) = request {
             let changed = match self.reveals.get(&id) {
-                Option.Some(before) => before.version != setting.version,
-                Option.None => true,
+                Option.Some(before) =>
+                    before.version != setting.version || before.selection_focus != setting.selection_focus,
+                // A previously acted-on focus token must not fire if the
+                // whole finder was unmounted and later shown again.
+                Option.None => !setting.selection_focus || retain,
             }
             plan.next_reveals.insert(id, setting)
             if changed {
-                plan.pending_reveals.push(index)
+                plan.pending_reveals.push((index, setting.selection_focus))
             }
         }
         let mut node = Node<M>.fresh(id, parent, ordinal, view)

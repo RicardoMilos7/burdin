@@ -633,12 +633,15 @@ Element<M> {
     /// assert_eq(tree.nodes[target].clip.height, 20.0)
     /// ```
     fn reveal(self, version: u64 = 1, on_resize: bool = false): Element<M> {
+        self.layout_request(RevealSetting { version, on_resize, selection_focus: false })
+    }
+
+    priv fn layout_request(self, setting: RevealSetting): Element<M> {
         let mut out = self
-        if version == 0 && out.deferred.is_none() {
+        if setting.version == 0 && out.deferred.is_none() {
             return out
         }
         let earlier = out.deferred.take()
-        let setting = RevealSetting { version, on_resize }
         let deferred: FnOnce(): DeferredView<M> = || with_reveal(earlier, setting)
         out.deferred = Option.Some(deferred)
         out
