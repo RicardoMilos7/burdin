@@ -39,43 +39,43 @@ const inDocs = (path: string) => Astro.url.pathname.includes(path);
     </head>
     <body class:list={['radish-site', `radish-page-${page}`]}>
         <a class="skip" href="#main">Skip to content</a>
-        <main class="feature" id="main">
-            <div class="desktop-ui" data-desktop-ui data-style="day">
-                <header class="radish-top">
-                    <div class="radish-top-inner">
-                        <a class="radish-brand" href={fromRadish()} aria-label="Radish home">
-                            <img src={fromRadish('mark.svg')} width="34" height="34" alt="" />
-                            <span>Radish</span>
-                        </a>
-                        <nav aria-label="Radish">
-                            {nav.map((item) => (
-                                <a href={item.href} aria-current={page === item.id ? 'page' : undefined}>
-                                    {item.label}
-                                </a>
-                            ))}
-                        </nav>
-                        <div class="radish-top-tools">
-                            <button
-                                id="theme"
-                                class="radish-theme"
-                                type="button"
-                                data-radish-theme
-                                aria-label="Toggle dark mode"
-                                aria-pressed="false"
-                            >
-                                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                    <circle cx="12" cy="12" r="9" />
-                                    <path fill="currentColor" d="M12 3a9 9 0 0 0 0 18Z" />
-                                </svg>
-                            </button>
-                            <a href={base} class="radish-carrot">
-                                <span>Carrot</span>
-                                <img src={base + 'logo.svg'} width="22" height="22" alt="" aria-hidden="true" />
-                                <span class="radish-carrot-arrow" aria-hidden="true">↗</span>
+        <div class="desktop-ui" data-desktop-ui data-style="day">
+            <header class="radish-top">
+                <div class="radish-top-inner">
+                    <a class="radish-brand" href={fromRadish()} aria-label="Radish home">
+                        <img src={fromRadish('mark.svg')} width="34" height="34" alt="" />
+                        <span>Radish</span>
+                    </a>
+                    <nav aria-label="Radish">
+                        {nav.map((item) => (
+                            <a href={item.href} aria-current={page === item.id ? 'page' : undefined}>
+                                {item.label}
                             </a>
-                        </div>
+                        ))}
+                    </nav>
+                    <div class="radish-top-tools">
+                        <button
+                            id="theme"
+                            class="radish-theme"
+                            type="button"
+                            data-radish-theme
+                            aria-label="Toggle dark mode"
+                            aria-pressed="false"
+                        >
+                            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <circle cx="12" cy="12" r="9" />
+                                <path fill="currentColor" d="M12 3a9 9 0 0 0 0 18Z" />
+                            </svg>
+                        </button>
+                        <a href={base} class="radish-carrot">
+                            <span>Carrot</span>
+                            <img src={base + 'logo.svg'} width="22" height="22" alt="" aria-hidden="true" />
+                            <span class="radish-carrot-arrow" aria-hidden="true">↗</span>
+                        </a>
                     </div>
-                </header>
+                </div>
+            </header>
+            <main class="feature" id="main" tabindex="-1">
                 {docs ? (
                     <div class="radish-docs">
                         <aside class="radish-docs-side">
@@ -107,31 +107,31 @@ const inDocs = (path: string) => Astro.url.pathname.includes(path);
                         </article>
                     </div>
                 ) : <slot />}
-                <footer class="radish-footer">
-                    <div class="radish-footer-inner">
-                        <div class="radish-footer-brand">
-                            <img src={fromRadish('mark.svg')} width="30" height="30" alt="" />
-                            <div>
-                                <strong>Radish</strong>
-                                <p>Desktop UI for Carrot.</p>
-                            </div>
+            </main>
+            <footer class="radish-footer">
+                <div class="radish-footer-inner">
+                    <div class="radish-footer-brand">
+                        <img src={fromRadish('mark.svg')} width="30" height="30" alt="" />
+                        <div>
+                            <strong>Radish</strong>
+                            <p>Desktop UI for Carrot.</p>
                         </div>
-                        <nav class="radish-footer-nav" aria-label="Radish footer">
-                            <a href={fromRadish()}>Overview</a>
-                            <a href={fromRadish('examples/')}>Examples</a>
-                            <a href={fromRadish('architecture/')}>Architecture</a>
-                            <a href={fromRadish('docs/')}>Docs</a>
-                            <a href={base} class="radish-footer-carrot">
-                                <img src={base + 'logo.svg'} width="26" height="26" alt="" />
-                                <span>Carrot</span>
-                            </a>
-                            <a href="https://github.com/RicardoMilos7/carrot">GitHub ↗</a>
-                        </nav>
                     </div>
-                    <p class="radish-footer-note">Built with Carrot. Captures rendered by Radish’s software renderer.</p>
-                </footer>
-            </div>
-        </main>
+                    <nav class="radish-footer-nav" aria-label="Radish footer">
+                        <a href={fromRadish()}>Overview</a>
+                        <a href={fromRadish('examples/')}>Examples</a>
+                        <a href={fromRadish('architecture/')}>Architecture</a>
+                        <a href={fromRadish('docs/')}>Docs</a>
+                        <a href={base} class="radish-footer-carrot">
+                            <img src={base + 'logo.svg'} width="26" height="26" alt="" />
+                            <span>Carrot</span>
+                        </a>
+                        <a href="https://github.com/RicardoMilos7/carrot">GitHub ↗</a>
+                    </nav>
+                </div>
+                <p class="radish-footer-note">Built with Carrot. Captures rendered by Radish’s software renderer.</p>
+            </footer>
+        </div>
         <script src="../scripts/desktop-ui.ts"></script>
     </body>
 </html>

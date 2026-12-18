@@ -1,3 +1,4 @@
+import './check-radish-accessibility.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import './check-example-copy.mjs';
