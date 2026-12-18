@@ -15,7 +15,7 @@ priv use render_effects.ShadowCache
 priv use render_gpu.GpuPainter
 priv use render_list.{DisplayList, Scissor}
 priv use render_style.Theme
-priv use render_text.{TextAtlas, TextPositioning}
+priv use render_text.{BaselinePositioning, TextAtlas, TextPositioning}
 priv use retained.{Node, Tree}
 priv use scrollbar.Axis
 priv use tree.{Kind, Rect}
@@ -168,6 +168,27 @@ Renderer {
     /// ```
     fn text_positioning(&self): TextPositioning {
         self.atlas.text_positioning()
+    }
+
+    /// Opt in to vertical quarter-pixel coverage without moving text layout,
+    /// selection, or carets. Request a new frame after changing a live renderer.
+    ///
+    /// ```
+    /// # use radish.{BaselinePositioning, Renderer}
+    /// let mut renderer = Renderer.new()
+    /// renderer.set_baseline_positioning(BaselinePositioning.QuarterCoverage)
+    /// assert_eq(renderer.baseline_positioning(), BaselinePositioning.QuarterCoverage)
+    /// ```
+    fn set_baseline_positioning(&mut self, policy: BaselinePositioning) {
+        if self.atlas.set_baseline_positioning(policy) {
+            self.layers.clear()
+            self.layer_cache_bytes = 0
+        }
+    }
+
+    /// Current vertical glyph paint policy; Nearest is the default.
+    fn baseline_positioning(&self): BaselinePositioning {
+        self.atlas.baseline_positioning()
     }
 
     /// Allow native color glyphs up to this resident tile budget. A zero

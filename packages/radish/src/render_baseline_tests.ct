@@ -1,12 +1,18 @@
 priv use std.env
 
+priv use fonts.Font
 priv use gpu.{Backend, Device}
 priv use graphics.{ColorType, Image, compare_images}
 
+priv use editor_widget.text_area
+priv use events.{Input, Key, Modifiers}
+priv use render.Renderer
 priv use render_cpu.Software
 priv use render_gpu.GpuPainter
-priv use render_list.DisplayList
-priv use render_text.TextAtlas
+priv use render_list.{DisplayList, Quad}
+priv use render_text.{BaselinePositioning, TextAtlas}
+priv use retained.Tree
+priv use tree.{button, column}
 
 // Physical baseline, with a fractional transform before the 1.5x scale.
 // At 24 device pixels the embedded mask starts 23 pixels above the baseline.
@@ -47,6 +53,9 @@ test "fractional glyph baselines resolve a half-pixel tie consistently without m
     pass_env("VK_DRIVER_FILES"),
     pass_env("XDG_RUNTIME_DIR"),
     pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("LP_NUM_THREADS"),
     pass_env("LD_LIBRARY_PATH"),
 ]
 test "fractional glyph baselines match a literal CPU reference on GPU without preview logic" {
@@ -73,4 +82,165 @@ test "fractional glyph baselines match a literal CPU reference on GPU without pr
             }
         }
     }
+}
+
+priv fn quarter_scene(atlas: &mut TextAtlas, physical_y: f64, scale: f64, translation: f64): DisplayList {
+    let mut list = DisplayList.new(48, 64, 0)
+    list.translate(0.0, translation)
+    list.scale(scale)
+    let _ = atlas.text(&mut list, "K", 12.0 / scale, (physical_y - translation) / scale, 24.0 / scale, 0xffffffff)
+    list
+}
+
+priv fn quarter_pixels(list: DisplayList): Image {
+    let mut cpu = Software.new()
+    cpu.paint(list)
+    cpu.image().unwrap()
+}
+
+// Derive expected alpha from the original whole-row software frame, not the
+// new cache or transform. The test table gives each eighth's quarter index.
+priv fn expect_quarter_rows(actual: &Image, original: &Image, quarter: usize): Result<()> {
+    let width = original.width() as usize
+    let height = original.height() as usize
+    let offset = quarter / 4
+    let phase = (quarter % 4) as u32
+    for y in 0..height {
+        for x in 0..width {
+            let now = if y >= offset { original.data[((y - offset) * width + x) * 4 + 3] as u32 } else { 0 }
+            let above = if y > offset { original.data[((y - offset - 1) * width + x) * 4 + 3] as u32 } else { 0 }
+            let expected = (((4 - phase) * now + phase * above + 2) / 4) as u8
+            assert_eq(actual.data[(y * width + x) * 4 + 3], expected)?
+        }
+    }
+    Result.Ok(())
+}
+
+test "opt-in vertical coverage follows physical quarter rows without expanding the default atlas" {
+    let mut atlas = TextAtlas.with_font(Font.fallback(24.0))
+    let metrics = atlas.metrics("K", 24.0)
+    assert_eq(atlas.baseline_positioning(), BaselinePositioning.Nearest)?
+    let cached = quarter_scene(&mut atlas, 40.0, 1.0, 0.0)
+    let original = quarter_pixels(cached.clone())
+    let height = cached.commands[0].sh
+    for i in 0..8 {
+        let _ = quarter_scene(&mut atlas, 40.0 + i as f64 * 0.125, 1.25, -2.375)
+    }
+    assert_eq(atlas.glyphs(), 1)?
+    assert(atlas.set_baseline_positioning(BaselinePositioning.QuarterCoverage))?
+    assert_eq(atlas.glyphs(), 0)?
+    let quarters: [usize; 8] = [0, 1, 1, 2, 2, 3, 3, 4]
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        // Both translated transforms and negative local y (translation 60) get
+        // the same physical row. Signed physical ties have a separate unit test.
+        for translation in [-2.375, 0.25, 60.0] {
+            for i in 0..8 {
+                let phase = quarters[i as usize]
+                let list = quarter_scene(&mut atlas, 40.0 + i as f64 * 0.125, scale, translation)
+                let padding = if phase % 4 == 0 { 0.0 } else { 1.0 }
+                assert_eq(list.commands[0].sh, height + padding)?
+                expect_quarter_rows(&quarter_pixels(list), &original, phase)?
+            }
+        }
+    }
+    assert_eq(atlas.glyphs(), 4)?
+    assert_eq(atlas.metrics("K", 24.0), metrics)?
+    assert(compare_images(&quarter_pixels(cached), &original, 0).matches())?
+    assert(!atlas.set_baseline_positioning(BaselinePositioning.QuarterCoverage))?
+    assert(atlas.set_baseline_positioning(BaselinePositioning.Nearest))?
+    assert_eq(atlas.glyphs(), 0)?
+    let again = quarter_pixels(quarter_scene(&mut atlas, 40.0, 1.25, -2.375))
+    assert(compare_images(&again, &original, 0).matches())?
+    assert_eq(atlas.glyphs(), 1)?
+}
+
+priv fn non_glyph_quads(frame: &DisplayList): List<Quad> {
+    let mut out = List<Quad>.new()
+    for quad in frame.commands.iter() {
+        if quad.image.is_none() {
+            out.push(quad)
+        }
+    }
+    out
+}
+
+test "vertical paint option leaves centered control tooltip and editor geometry intact" {
+    let mut scene = Tree<i32>.new(160.0, 176.0)
+    scene.set_scale(1.25)
+    scene.tooltip_delay = 0
+    scene.rebuild(column([
+            button("Centered").on_press(1).key("button").width(112.0).height(27.5).tooltip("Quick\nhelp"),
+            text_area<i32>("one\ntwo").key("editor").width(128.0).height(58.0),
+        ]).padding(5.0).spacing(3.25))
+    let editor = scene.find_key("editor").unwrap()
+    let editor_id = scene.nodes[editor].id
+    assert(scene.focus(editor_id))?
+    let mut modifiers = Modifiers.none()
+    modifiers.ctrl = true
+    let _ = scene.dispatch(Input.KeyDown(Key.Letter('a'), modifiers))
+    let area = scene.nodes[editor].editor_area()
+    let view = scene.nodes[editor].editor().unwrap().viewport(area, 16.0)
+    assert_eq(view.lines.len(), 2)?
+    assert(!view.selection.is_empty())?
+    let control = scene.nodes[scene.find_key("button").unwrap()].bounds
+    let _ = scene.dispatch(Input.Move(control.x + 3.0, control.y + 3.0))
+    assert(scene.tooltip_target().is_some())?
+    let ime = scene.ime_rect().unwrap()
+    let mut renderer = Renderer.new()
+    let sharp = renderer.record(&scene, 200, 220, 1.25)
+    renderer.set_baseline_positioning(BaselinePositioning.QuarterCoverage)
+    let quarters = renderer.record(&scene, 200, 220, 1.25)
+    let after = scene.ime_rect().unwrap()
+    assert_eq((ime.x, ime.y, ime.width, ime.height), (after.x, after.y, after.width, after.height))?
+    assert(non_glyph_quads(&sharp) == non_glyph_quads(&quarters))?
+    assert(!compare_images(&quarter_pixels(sharp), &quarter_pixels(quarters), 0).matches())?
+}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("LP_NUM_THREADS"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "vertical quarter-phase coverage matches offscreen CPU and GPU replay" {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => if name.as_str() == "gl" { Backend.GL } else { Backend.Vulkan }
+        Option.None => Backend.Auto,
+    }
+    let mut device = match Device.open(backend) {
+        Result.Ok(value) => value,
+        Result.Err(err) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("GPU required but unavailable: {}", err).as_str())
+            }
+            skip("No GPU adapter for vertical quarter coverage")
+        }
+    }
+    if backend != Backend.Auto {
+        assert_eq(device.info().backend, backend)?
+    }
+    if backend == Backend.GL && env.get("LIBGL_ALWAYS_SOFTWARE").is_some() {
+        assert(device.info().software)?
+    }
+    let mut atlas = TextAtlas.with_font(Font.fallback(24.0))
+    atlas.set_baseline_positioning(BaselinePositioning.QuarterCoverage)
+    let mut gpu = GpuPainter.new()
+    let mut cpu = Software.new()
+    let target = device.render_target(48, 64)?
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for i in 0..8 {
+            let list = quarter_scene(&mut atlas, 40.0 + i as f64 * 0.125, scale, -2.375)
+            cpu.paint(list.clone())
+            gpu.paint(list, &mut device, &target)?
+            let image = Image.from_raw(48, 64, ColorType.Rgba8, device.read_rgba(&target)?)?
+            assert(compare_images(&image, &cpu.image().unwrap(), 2).matches())?
+        }
+    }
+    assert_eq(atlas.glyphs(), 4)?
 }

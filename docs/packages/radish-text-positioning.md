@@ -9,8 +9,11 @@ fractional; a painted origin can move by at most half a physical pixel.
 `TextAtlas.set_text_positioning` and `Renderer.set_text_positioning` accept
 `QuarterCoverage` to restore the previous softer interpolation deliberately.
 Changing policy clears working glyph/color caches and renderer memoized layers;
-old display lists keep immutable images. True fractional-origin rasterization,
-RGB LCD antialiasing and vertical baseline/caret alignment (#1728) are separate work.
+old display lists keep immutable images. Vertical placement is independent:
+`BaselinePositioning.Nearest` preserves the earlier-row half-pixel tie;
+`BaselinePositioning.QuarterCoverage` opts into filtering coverage between rows
+for a closer paint position without moving layout or carets. This is not
+true fractional-origin outline rasterization or RGB LCD antialiasing.
 
 ## Reproducible coverage comparison
 

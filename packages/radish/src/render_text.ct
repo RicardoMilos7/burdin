@@ -8,8 +8,17 @@ priv use render_color.{ColorCache, ColorTile}
 priv use render_list.{DisplayList, Scissor}
 priv use startup_font.{StartupFace, same_startup_face}
 
-priv fn glyph_key(face: usize, glyph: u32, phase: u32): u64 {
-    ((face as u64) << 34) | ((glyph as u64) << 2) | (phase as u64)
+priv fn glyph_key(face: usize, glyph: u32, phase_x: u32, phase_y: u32): u64 {
+    ((face as u64) << 36) | ((glyph as u64) << 4) | ((phase_y as u64) << 2) | (phase_x as u64)
+}
+
+// Quantize after translation and scale, including signed baselines. At an
+// eighth-pixel tie, choose the later quarter. Tolerate roundoff introduced
+// by inverting the transform, without selecting an extra atlas phase.
+priv fn quarter_baseline(physical: f64): (f64, u32) {
+    let row = physical.floor()
+    let quarter = ((physical - row) * 4.0 + 0.500000001) as u32
+    (if quarter == 4 { row + 1.0 } else { row }, quarter & 3)
 }
 
 priv struct Face {
@@ -45,10 +54,11 @@ Page {
     }
 
     // Pack tightly: shaders use nearest filtering, so neighbouring glyphs do not bleed into each other.
-    priv fn store(&mut self, page: usize, mask: &Bitmap, phase: u32): Option<Slot> {
+    priv fn store(&mut self, page: usize, mask: &Bitmap, phase_x: u32, phase_y: u32): Option<Slot> {
         let side = self.pixels.width() as usize
-        let width = mask.width + if phase != 0 { 1 } else { 0 }
-        if width > side || mask.height > side {
+        let width = mask.width + if phase_x != 0 { 1 } else { 0 }
+        let height = mask.height + if phase_y != 0 { 1 } else { 0 }
+        if width > side || height > side {
             return Option.None
         }
         if self.x + width > side {
@@ -56,7 +66,7 @@ Page {
             self.y += self.row
             self.row = 0
         }
-        if self.y + mask.height > side {
+        if self.y + height > side {
             return Option.None
         }
         let slot = Slot {
@@ -64,31 +74,35 @@ Page {
             x: self.x,
             y: self.y,
             width,
-            height: mask.height,
+            height,
             left: mask.left,
             top: mask.top,
         }
-        let mut y: usize = 0
-        while y < mask.height {
-            let mut dst = ((y + self.y) * side + self.x) * 4
-            let mut x: usize = 0
-            // Cache a translated coverage mask, not a second tinted glyph. A final transparent
-            // source sample carries the last column's fractional weight into the extra texel.
-            let mut previous: u32 = 0
-            while x < width {
-                let current = if x < mask.width { mask.coverage[y * mask.width + x] as u32 } else { 0 }
-                self.pixels.data[dst] = 255
-                self.pixels.data[dst + 1] = 255
-                self.pixels.data[dst + 2] = 255
-                self.pixels.data[dst + 3] = (((4 - phase) * current + phase * previous + 2) / 4) as u8
-                previous = current
-                dst += 4
-                x += 1
+        if phase_y == 0 {
+            // Keep the original sampling loop for the default and horizontal-only paths.
+            let mut y: usize = 0
+            while y < mask.height {
+                let mut dst = ((y + self.y) * side + self.x) * 4
+                let mut x: usize = 0
+                // The trailing texel, when present, carries the last column's weight.
+                let mut previous: u32 = 0
+                while x < width {
+                    let current = if x < mask.width { mask.coverage[y * mask.width + x] as u32 } else { 0 }
+                    self.pixels.data[dst] = 255
+                    self.pixels.data[dst + 1] = 255
+                    self.pixels.data[dst + 2] = 255
+                    self.pixels.data[dst + 3] = (((4 - phase_x) * current + phase_x * previous + 2) / 4) as u8
+                    previous = current
+                    dst += 4
+                    x += 1
+                }
+                y += 1
             }
-            y += 1
+        } else {
+            self.vertical(&slot, mask, side, phase_x, phase_y)
         }
         self.x += width
-        self.row = self.row.max(mask.height)
+        self.row = self.row.max(height)
         self.changed = self.changed.union(
             Scissor.new(
                 slot.x as i32,
@@ -98,6 +112,34 @@ Page {
             ),
         )
         Option.Some(slot)
+    }
+
+    priv fn vertical(&mut self, slot: &Slot, mask: &Bitmap, side: usize, phase_x: u32, phase_y: u32) {
+        // Blend adjacent rows (and columns only if requested), with one rounding
+        // step. Outside the original raster the coverage is zero. The final row
+        // preserves the translated weight without reading a neighboring glyph.
+        for y in 0..slot.height {
+            let mut dst = ((y + slot.y) * side + slot.x) * 4
+            let mut left: u32 = 0
+            let mut upper_left: u32 = 0
+            for x in 0..slot.width {
+                let current = if y < mask.height && x < mask.width {
+                    mask.coverage[y * mask.width + x] as u32
+                } else {
+                    0
+                }
+                let upper = if y > 0 && x < mask.width { mask.coverage[(y - 1) * mask.width + x] as u32 } else { 0 }
+                let row = (4 - phase_x) * current + phase_x * left
+                let previous = (4 - phase_x) * upper + phase_x * upper_left
+                self.pixels.data[dst] = 255
+                self.pixels.data[dst + 1] = 255
+                self.pixels.data[dst + 2] = 255
+                self.pixels.data[dst + 3] = (((4 - phase_y) * row + phase_y * previous + 8) / 16) as u8
+                left = current
+                upper_left = upper
+                dst += 4
+            }
+        }
     }
 
     priv fn bind(&mut self, frame: &mut DisplayList): usize {
@@ -139,7 +181,19 @@ enum TextPositioning : Copy, Clone, Eq, Debug {
     QuarterCoverage,
 }
 
-/// A reusable cache of shaped lines and glyph masks, keyed by face, physical size and glyph id.
+/// Vertical paint placement, independent of horizontal glyph positioning.
+/// Layout, hit testing, selection and caret geometry remain fractional.
+enum BaselinePositioning : Copy, Clone, Eq, Debug {
+    /// Existing nearest-sampled coverage, with exact half-pixel ties placed
+    /// on the earlier row. No extra atlas row or vertical phase variant.
+    Nearest,
+    /// Translate raster coverage to the nearest physical quarter pixel
+    /// (ties toward increasing y). This can soften edges. It is not LCD
+    /// antialiasing or fractional-origin outline rasterization.
+    QuarterCoverage,
+}
+
+/// A reusable cache of shaped lines and glyph masks, keyed by face, physical size, glyph id and paint phases.
 ///
 /// ```
 /// # use radish
@@ -150,6 +204,7 @@ enum TextPositioning : Copy, Clone, Eq, Debug {
 /// ```
 struct TextAtlas {
     priv positioning: TextPositioning,
+    priv baseline_policy: BaselinePositioning,
     priv system: bool,
     priv pinned: bool,
     priv startup: Option<Shared<StartupFace>>,
@@ -170,6 +225,7 @@ TextAtlas {
     fn new(): TextAtlas {
         TextAtlas {
             positioning: TextPositioning.Snap,
+            baseline_policy: BaselinePositioning.Nearest,
             system: false,
             pinned: false,
             startup: Option.None,
@@ -227,6 +283,31 @@ TextAtlas {
     /// ```
     fn text_positioning(&self): TextPositioning {
         self.positioning
+    }
+
+    /// Change vertical paint placement without changing shaped metrics.
+    /// Existing display lists retain their images. True means a redraw is needed.
+    ///
+    /// ```
+    /// # use radish.{BaselinePositioning, TextAtlas}
+    /// let mut atlas = TextAtlas.new()
+    /// assert_eq(atlas.baseline_positioning(), BaselinePositioning.Nearest)
+    /// assert(atlas.set_baseline_positioning(BaselinePositioning.QuarterCoverage))
+    /// ```
+    fn set_baseline_positioning(&mut self, policy: BaselinePositioning): bool {
+        if self.baseline_policy == policy {
+            return false
+        }
+        self.baseline_policy = policy
+        self.slots.clear()
+        self.pages.clear()
+        self.colors.tiles.clear()
+        true
+    }
+
+    /// Vertical glyph paint policy; using it never moves a laid-out caret.
+    fn baseline_positioning(&self): BaselinePositioning {
+        self.baseline_policy
     }
 
     /// Opt in to native color glyphs. Cap resident RGBA bytes across all
@@ -293,7 +374,7 @@ TextAtlas {
         }
     }
 
-    /// Number of cached glyph slots, including horizontal phases and whitespace with no bitmap.
+    /// Number of cached glyph slots, including paint phase variants and whitespace with no bitmap.
     ///
     /// ```
     /// # use radish
@@ -367,8 +448,8 @@ TextAtlas {
         self.faces[face].runs.font().fit_line(text, width)
     }
 
-    priv fn color_tile(&mut self, face: usize, glyph: u32, phase: u32): Option<ColorTile> {
-        let key = glyph_key(face, glyph, phase)
+    priv fn color_tile(&mut self, face: usize, glyph: u32, phase_x: u32, phase_y: u32): Option<ColorTile> {
+        let key = glyph_key(face, glyph, phase_x, phase_y)
         if self.slots.contains_key(&key) {
             return Option.None
         }
@@ -376,11 +457,11 @@ TextAtlas {
             return Option.Some((*hit).clone())
         }
         let bitmap = self.faces[face].runs.font().rasterize_color(glyph, self.colors.limit) orelse return Option.None
-        self.colors.store(key, bitmap, phase)
+        self.colors.store(key, bitmap, phase_x, phase_y)
     }
 
-    priv fn lookup(&mut self, face: usize, glyph: u32, phase: u32): Slot {
-        let key = glyph_key(face, glyph, phase)
+    priv fn lookup(&mut self, face: usize, glyph: u32, phase_x: u32, phase_y: u32): Slot {
+        let key = glyph_key(face, glyph, phase_x, phase_y)
         if let Option.Some(cached) = self.slots.get(&key) {
             return *cached
         }
@@ -391,13 +472,14 @@ TextAtlas {
             let mut placed: Option<Slot> = Option.None
             if count > 0 {
                 let page_id = count - 1
-                placed = self.pages[count - 1].store(page_id, &mask, phase)
+                placed = self.pages[count - 1].store(page_id, &mask, phase_x, phase_y)
             }
             if let Option.Some(packed) = placed {
                 slot = packed
             } else {
-                let mut page = Page.new((mask.width + 1).max(mask.height).max(256))
-                slot = page.store(count, &mask, phase).unwrap()
+                let height = mask.height + if phase_y != 0 { 1 } else { 0 }
+                let mut page = Page.new((mask.width + 1).max(height).max(256))
+                slot = page.store(count, &mask, phase_x, phase_y).unwrap()
                 self.pages.push(page)
             }
         }
@@ -422,7 +504,7 @@ TextAtlas {
     }
 
     /// Draw one shaped line at the given baseline. Shaping advances remain fractional;
-    /// horizontal painted origins use the selected TextPositioning policy.
+    /// horizontal and vertical glyph paint policies do not change layout or input geometry.
     /// The returned width and all input dimensions are in local drawing units.
     ///
     /// ```
@@ -462,6 +544,7 @@ TextAtlas {
         let advance = run.width / scale
         let left = x + (width - advance) * align
         let baseline = if height > 0.0 { y + (height + (run.ascent - run.descent) / scale) * 0.5 } else { y }
+        let quarters = self.baseline_policy == BaselinePositioning.QuarterCoverage
         let mut i: usize = 0
         while i < run.glyphs.len() {
             let glyph = run.glyphs[i]
@@ -471,13 +554,16 @@ TextAtlas {
             let margin = 2.0 * pixels / scale
             if frame.visible(gx - margin, gy - margin, margin * 2.0 + glyph.advance / scale, margin * 2.0) {
                 let (physical_x, physical_y) = frame.device_point(gx, gy)
-                // A physical half-pixel baseline selects the earlier row under
-                // nearest sampling. Subtracting an integer glyph bearing in
-                // logical units can round that tie up on CPU but not on GPU.
-                // Align only the tied mask, keeping other baselines fractional.
-                let row = physical_y - physical_y.floor()
-                let paint_y = if (row - 0.5).abs() < 0.000000001 { gy - row / scale } else { gy }
-                let (paint_x, phase) = if self.positioning == TextPositioning.Snap {
+                let (paint_y, phase_y) = if quarters {
+                    let (row, phase) = quarter_baseline(physical_y)
+                    (gy + (row - physical_y) / scale, phase)
+                } else {
+                    // Preserve the earlier-row tie on both backends. Away from
+                    // the tie, keep the original nearest-sampled geometry.
+                    let row = physical_y - physical_y.floor()
+                    (if (row - 0.5).abs() < 0.000000001 { gy - row / scale } else { gy }, 0 as u32)
+                }
+                let (paint_x, phase_x) = if self.positioning == TextPositioning.Snap {
                     // Decide in physical coordinates after the complete transform.
                     // Integer origins avoid resampling the coverage on either backend.
                     (gx + ((physical_x + 0.5).floor() - physical_x) / scale, 0 as u32)
@@ -489,13 +575,13 @@ TextAtlas {
                     (gx + shift / scale, phase)
                 }
                 if self.colors.limit > 0 {
-                    if let Option.Some(tile) = self.color_tile(face, glyph.id, phase) {
+                    if let Option.Some(tile) = self.color_tile(face, glyph.id, phase_x, phase_y) {
                         tile.paint(frame, paint_x, paint_y, scale, color)
                         i += 1
                         continue
                     }
                 }
-                let slot = self.lookup(face, glyph.id, phase)
+                let slot = self.lookup(face, glyph.id, phase_x, phase_y)
                 if slot.width > 0 {
                     let id = self.pages[slot.page].bind(frame)
                     let w = slot.width as f64
@@ -556,4 +642,26 @@ test "startup options rasterize the chosen logical face at the current DPI" {
     assert(atlas.faces[native_index].runs.font().is_native())?
     let previously_used_index = atlas.face(32.0)
     assert(!atlas.faces[previously_used_index].runs.font().is_native())?
+}
+
+test "vertical quarter phases round ties consistently through negative physical rows" {
+    assert_eq(quarter_baseline(-1.0), (-1.0, 0))?
+    assert_eq(quarter_baseline(-0.875), (-1.0, 1))?
+    assert_eq(quarter_baseline(-0.5), (-1.0, 2))?
+    assert_eq(quarter_baseline(-0.25), (-1.0, 3))?
+    assert_eq(quarter_baseline(-0.125), (0.0, 0))?
+    assert_eq(quarter_baseline(0.875), (1.0, 0))?
+}
+
+test "coverage shelves keep the final weighted row and column in their damage patch" {
+    let bitmap = Bitmap { width: 1, height: 1, left: -1, top: 2, coverage: List<u8>.from([255]) }
+    let mut page = Page.new(4)
+    let slot = page.store(0, &bitmap, 2, 1).unwrap()
+    assert_eq((slot.width, slot.height, slot.left, slot.top), (2, 2, -1, 2))?
+    assert_eq(page.changed, Scissor.new(0, 0, 2, 2))?
+    assert_eq(page.row, 2)?
+    assert_eq(page.pixels.data[3], 96)?
+    assert_eq(page.pixels.data[7], 96)?
+    assert_eq(page.pixels.data[19], 32)?
+    assert_eq(page.pixels.data[23], 32)?
 }

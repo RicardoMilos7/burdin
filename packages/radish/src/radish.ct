@@ -166,7 +166,7 @@ use render_gpu.GpuPainter
 use render_list.{DisplayList, Quad, Scissor}
 use render_run.{Presentation, Presenter, RenderMode, Runner, run}
 use render_style.{Style, Theme}
-use render_text.{TextAtlas, TextPositioning}
+use render_text.{BaselinePositioning, TextAtlas, TextPositioning}
 use retained.{Change, Node, Phase, Tree}
 use spin_box.{SpinBox, SpinError, SpinEvent}
 use startup_options.{RunOptions, StartupError, StartupSize, run_with, run_with_diagnostics}

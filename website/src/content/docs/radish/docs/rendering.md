@@ -111,8 +111,8 @@ carrot run packages/radish/examples/chart.ct -- harvest.png
 
 ## Keep grayscale UI text crisp
 
-Text keeps fractional shaped advances, but painted glyph origins now snap to
-physical pixels by default. `TextPositioning.Snap` uses `floor(x + 0.5)` **after**
+Text keeps fractional shaped advances, but painted horizontal glyph origins
+snap to physical pixels by default. `TextPositioning.Snap` uses `floor(x + 0.5)` **after**
 translation and scale, including negative positions. It does not spread a
 pre-rasterized mask over adjacent columns. Layout widths, caret positions and
 hit testing remain unchanged; an individual painted origin moves by at most
@@ -138,7 +138,31 @@ in screenshots whose glyphs previously landed between physical pixels; prefer
 fresh reviewed captures over blindly accepting new references. `QuarterCoverage`
 is a compatibility filter, not true fractional-origin rasterization. Native
 hinting and grayscale gamma/contrast are separate [font options](../../../guide/fonts/#choose-native-grayscale-hinting).
-Vertical baseline/caret alignment (#1728) and RGB LCD rendering remain separate work.
+
+### Choose vertical baseline coverage
+
+`BaselinePositioning.Nearest` is unchanged: sprites use nearest sampling,
+with exact half-pixel baseline ties choosing the earlier row. To reduce
+whole-row jumps at fractional DPI, opt into quarter-pixel coverage instead:
+
+```carrot
+use radish.{BaselinePositioning, Renderer}
+
+fn main() {
+    let mut renderer = Renderer.new()
+    renderer.set_baseline_positioning(BaselinePositioning.QuarterCoverage)
+}
+```
+
+Custom `TextAtlas` instances offer the same setter. Quarter coverage uses the
+complete physical transform and rounds ties toward larger y, keeping the
+coverage position within one eighth of a physical pixel of the requested
+origin. It can soften thin edges. Layout, selection and caret positions do not
+move. The default atlas keeps one vertical variant; opt-in filtering caches
+at most four per horizontal phase and adds a trailing row only off the pixel
+grid. Native color tiles keep their RGB and follow the same byte budget. This
+is a coverage filter, not outline rasterization or RGB LCD rendering. Request
+a new frame after changing a live renderer's policy.
 
 The repository probe checks exact original-mask placement for embedded/native
 faces at 1×, 1.25×, 1.5× and 2×, reports contrast counts, and optionally writes
