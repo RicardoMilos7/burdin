@@ -190,6 +190,17 @@ fn main() {
 ```
 
 
+### Hide columns in a read-only view
+
+Use `view_read_only_columns` with the configured indices you want to show,
+in increasing order. For example, passing columns 0 and 2 leaves column 2
+at its original configured index but paints it immediately after column 0.
+The omitted column creates no header, cell, focus stop or hit area. The view
+keeps sorting and filtering already applied to the model and displays only
+committed values. It only emits scroll events. Keep the normal `view` for
+editable tables; their ranges and TSV exports still use all configured
+columns. Hiding a column does not remove or protect its data.
+
 ## Virtualize the view, not the data
 
 Virtualization means the tree contains the rows near the viewport, rather

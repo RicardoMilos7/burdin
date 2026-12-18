@@ -1649,6 +1649,28 @@ priv fn table_key(key: Key): bool {
 }
 
 DataTable {
+    priv fn heading_label<M>(&self, index: usize): Element<M> {
+        let title = self.columns[index].title.as_str()
+        let heading = if let Option.Some(rank) = self.sort_rank(index) {
+            let descending = if rank == 0 {
+                self.descending
+            } else {
+                self.secondary_sort[rank - 1].criterion.descending
+            }
+            let symbol = if descending { " -" } else { " +" }
+            let direction = if descending { "descending" } else { "ascending" }
+            if self.secondary_sort.is_empty() {
+                text<M>("{title}{symbol}").named("{title}, sorted {direction}")
+            } else {
+                let ordinal = rank + 1
+                text<M>("{title}{symbol}{ordinal}").named("{title}, sorted {direction}, sort priority {ordinal}")
+            }
+        } else {
+            text<M>(title).named(title)
+        }
+        heading.padding(4.0).semantic(Semantic.ColumnHeader)
+    }
+
     priv fn headings<M>(&self, route: &Shared<Fn(TableEvent): M>, checks: Option<str> = Option.None): Element<M> {
         let extra: usize = if checks.is_some() { 1 } else { 0 }
         let mut items = List<Element<M>>.with_capacity(self.columns.len() * 2 + extra)
@@ -1668,24 +1690,7 @@ DataTable {
         for i in 0..self.columns.len() {
             let column = &self.columns[i]
             let title = column.title.as_str()
-            let mut heading = if let Option.Some(rank) = self.sort_rank(i) {
-                let descending = if rank == 0 {
-                    self.descending
-                } else {
-                    self.secondary_sort[rank - 1].criterion.descending
-                }
-                let symbol = if descending { " -" } else { " +" }
-                let direction = if descending { "descending" } else { "ascending" }
-                if self.secondary_sort.is_empty() {
-                    text<M>("{title}{symbol}").named("{title}, sorted {direction}")
-                } else {
-                    let ordinal = rank + 1
-                    text<M>("{title}{symbol}{ordinal}").named("{title}, sorted {direction}, sort priority {ordinal}")
-                }
-            } else {
-                text<M>(title).named(title)
-            }
-            heading = heading.padding(4.0).semantic(Semantic.ColumnHeader)
+            let mut heading = self.heading_label<M>(i)
             if column.sortable {
                 heading = heading.on_press(send(route, TableEvent.Sort(i)))
             }
@@ -1731,6 +1736,44 @@ DataTable {
         row
     }
 
+    priv fn cell_label<M>(
+        &self,
+        source: usize,
+        column: usize,
+        render: &Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+        selected: bool,
+    ): Element<M> {
+        let title = self.columns[column].title.as_str()
+        let value = self.rows[source].cells[column].as_str()
+        let display = match self.formatters.get(&column) {
+            Option.Some(formatter) => {
+                let show = formatter.get()
+                Option.Some(show(value))
+            }
+            Option.None => Option.None,
+        }
+        let has_format = display.is_some()
+        let formatted = display orelse String.new()
+        let visible = if has_format { formatted.as_str() } else { value }
+
+        let align = match self.alignment.get(&column) {
+            Option.Some(alignment) => *alignment,
+            Option.None => TableCellAlignment.Start,
+        }
+        let label = if let Option.Some(draw) = *render {
+            let mut custom = draw(&self.rows[source], self.ids.slots[source], column, selected)
+            presentation_only(&mut custom)
+            row([custom]).justify(align.justify()).padding(4.0)
+        } else if align != TableCellAlignment.Start {
+            let mut item = text<M>(visible)
+            presentation_only(&mut item)
+            row([item]).justify(align.justify()).padding(4.0)
+        } else {
+            text<M>(visible).padding(4.0)
+        }
+        label.named("{title}: {visible}").semantic(Semantic.Cell(selected))
+    }
+
     priv fn cell<M>(
         &self,
         source: usize,
@@ -1740,7 +1783,6 @@ DataTable {
         range_selected: Option<bool>,
     ): Element<M> {
         let title = self.columns[column].title.as_str()
-        let value = self.rows[source].cells[column].as_str()
         let id = self.ids.slots[source]
         let events = (*route).clone()
         if let Option.Some(draft) = self.draft {
@@ -1769,33 +1811,7 @@ DataTable {
         let previous = self.selection()
         let head = previous == Option.Some((id, column))
         let selected = range_selected.unwrap_or(head)
-        let display = match self.formatters.get(&column) {
-            Option.Some(formatter) => {
-                let show = formatter.get()
-                Option.Some(show(value))
-            }
-            Option.None => Option.None,
-        }
-        let has_format = display.is_some()
-        let formatted = display orelse String.new()
-        let visible = if has_format { formatted.as_str() } else { value }
-
-        let align = match self.alignment.get(&column) {
-            Option.Some(alignment) => *alignment,
-            Option.None => TableCellAlignment.Start,
-        }
-        let label = if let Option.Some(draw) = *render {
-            let mut custom = draw(&self.rows[source], id, column, selected)
-            presentation_only(&mut custom)
-            row([custom]).justify(align.justify()).padding(4.0)
-        } else if align != TableCellAlignment.Start {
-            let mut item = text<M>(visible)
-            presentation_only(&mut item)
-            row([item]).justify(align.justify()).padding(4.0)
-        } else {
-            text<M>(visible).padding(4.0)
-        }
-        let mut item = label.named("{title}: {visible}").semantic(Semantic.Cell(selected))
+        let mut item = self.cell_label(source, column, render, selected)
         // Keep the passive row's public key, but never reuse an actionable
         // node's native ID after deleting and reinserting that key.
         item.key_name = format("cell:{id}:{column}")
@@ -1892,6 +1908,90 @@ DataTable {
     /// ```
     fn view<M>(&self, wrap: Fn(TableEvent): M): Element<M> {
         self.table_view(wrap, Option.None, Option.None)
+    }
+
+    /// Present only the requested configured column indices in a passive
+    /// table. The indices must be nonempty, in bounds, and strictly increasing.
+    /// Unlisted columns take no width and have no cells or header in the view.
+    /// The remaining cells keep their configured widths, formatting and indices.
+    ///
+    /// This shows committed values even during an edit. It emits only
+    /// `TableEvent.Scroll`; headers and cells do not sort, resize, select,
+    /// edit, take focus or expose actions. Model selection, drafts, and the
+    /// configured coordinates of ranges and exports are unchanged. This is a
+    /// presentation choice, not a way to redact data from the table model.
+    /// Pass a viewport width to allow the header and body to pan together.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableEvent, TableRow}
+    /// let columns = List<TableColumn>.from([TableColumn.new("Name", 120.0), TableColumn.new("Bin", 80.0)])
+    /// let mut table = DataTable.new(columns, 112.0)
+    /// assert(table.push(TableRow.new("radish", ["Radish", "A3"])))
+    /// let shown = [0 as usize]
+    /// let view = table.view_read_only_columns(shown[0..1], |event: TableEvent| event).unwrap()
+    /// assert_eq(view.preferred_width, 120.0)
+    /// ```
+    fn view_read_only_columns<M>(
+        &self,
+        columns: [usize],
+        wrap: Fn(TableEvent): M,
+        viewport_width: Option<f64> = Option.None,
+    ): Option<Element<M>> {
+        if columns.is_empty() {
+            return Option.None
+        }
+        let mut next: usize = 0
+        for column in columns {
+            if column < next || column >= self.columns.len() {
+                return Option.None
+            }
+            next = column + 1
+        }
+        let mut labels = List<Element<M>>.with_capacity(columns.len())
+        let mut width = 0.0
+        for column in columns {
+            let span = self.columns[column].width
+            let mut label = self.heading_label<M>(column)
+                .key("read-only-heading:{column}")
+                .width(span)
+                .height(self.header)
+                .at(width, 0.0)
+            presentation_only(&mut label)
+            labels.push(label)
+            width += span
+        }
+        let header = Element<M>.group(Kind.Row, labels)
+            .semantic(Semantic.Row)
+            .width(width)
+            .height(self.header)
+            .shrink(0.0)
+            .key("read-only-table-header")
+        let body = self.viewport.view(
+            width,
+            |index: usize| self.read_only_row<M>(index, columns),
+            |dy| wrap(TableEvent.Scroll(dy)),
+        ).key("read-only-table-body")
+        Option.Some(self.constrained_table(self.table_surface(header, body, width), viewport_width))
+    }
+
+    priv fn read_only_row<M>(&self, index: usize, columns: [usize]): Element<M> {
+        let source = self.display_source(index)
+        let id = self.ids.slots[source]
+        let height = self.viewport.row_height(index)
+        let mut cells = List<Element<M>>.with_capacity(columns.len())
+        let mut x = 0.0
+        for column in columns {
+            let width = self.columns[column].width
+            let mut cell = self.cell_label<M>(source, column, &Option.None, false)
+                .key("read-only-cell:{id}:{column}")
+                .width(width)
+                .height(height)
+                .at(x, 0.0)
+            presentation_only(&mut cell)
+            cells.push(cell)
+            x += width
+        }
+        Element<M>.group(Kind.Row, cells).semantic(Semantic.Row).key(self.rows[source].key.as_str())
     }
 
     /// Present an app-owned rectangle on the mounted data cells. A valid

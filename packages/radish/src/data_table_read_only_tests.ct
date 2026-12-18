@@ -1,0 +1,109 @@
+priv use data_table.{DataTable, TableCell, TableColumn, TableEvent, TableRow}
+priv use events.Input
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use retained.Tree
+priv use tree.Kind
+
+priv fn crops(): DataTable {
+    let columns = List<TableColumn>.from([
+        TableColumn.new("Crop", 96.0),
+        TableColumn.new("Bin", 80.0),
+        TableColumn.new("Units", 104.0),
+    ])
+    let mut table = DataTable.new(columns, 56.0)
+    assert(table.push(TableRow.new("r", ["Radish", "B4", "12"])))
+    assert(table.set_cell_formatter(2, |value: str| format("{} kg", value)))
+    table
+}
+
+test "read-only table columns omit nodes and keep original column identities when compacted" {
+    let mut table = crops()
+    assert(table.sort(2, false))?
+    let id = table.source_id("r").unwrap()
+    let columns = [0 as usize, 2 as usize]
+    let view = table.view_read_only_columns(columns[0..2], |event: TableEvent| event).unwrap()
+    assert_eq(view.preferred_width, 200.0)?
+    let mut tree = Tree<TableEvent>.new(200.0, 86.0)
+    tree.rebuild(view)
+    let first = tree.find_key("read-only-cell:{id}:0").unwrap()
+    let second = tree.find_key("read-only-cell:{id}:2").unwrap()
+    let stable = tree.nodes[second].id
+    assert_eq(tree.nodes[first].bounds.x, 0.0)?
+    assert_eq(tree.nodes[second].bounds.x, 96.0)?
+    assert_eq(tree.nodes[second].bounds.width, 104.0)?
+    assert(tree.find_key("read-only-cell:{id}:1").is_none())?
+    assert(tree.find_key("read-only-heading:1").is_none())?
+    assert(tree.find_key("resize:2").is_none())?
+    let snapshot = accessibility(&tree)
+    let cell = snapshot.get(stable).unwrap()
+    assert_eq(cell.role, Role.Cell)?
+    assert_eq(cell.name.as_str(), "Units: 12 kg")?
+    assert(!cell.can_focus && !cell.can_activate)?
+    let head = tree.find_key("read-only-heading:2").unwrap()
+    let header = snapshot.get(tree.nodes[head].id).unwrap()
+    assert_eq(header.name.as_str(), "Units, sorted ascending")?
+    assert(!header.can_activate && !header.can_focus)?
+    assert(!tree.focus(stable))?
+    assert(access_action(&mut tree, stable, AccessAction.Activate).is_none())?
+
+    tree.rebuild(table.view_read_only_columns(columns[1..2], |event: TableEvent| event).unwrap())
+    let moved = tree.find_key("read-only-cell:{id}:2").unwrap()
+    assert_eq(tree.nodes[moved].id, stable)?
+    assert_eq(tree.nodes[moved].bounds.x, 0.0)?
+    tree.rebuild(table.view(|event: TableEvent| event))
+    assert(tree.index_of(stable).is_none())?
+    assert(tree.find_key("cell:{id}:1").is_some())?
+    assert(tree.find_key("resize:2").is_some())?
+}
+
+test "read-only table columns validate first and do not mutate the editable model or full range export" {
+    let mut table = crops()
+    let id = table.source_id("r").unwrap()
+    assert(table.update(TableEvent.Edit(id, 1)))?
+    assert(table.update(TableEvent.Input("Local draft".to_string())))?
+    let bad = [2 as usize, 1 as usize]
+    let duplicate = [2 as usize, 2 as usize]
+    let outside = [3 as usize]
+    assert(table.view_read_only_columns(bad[0..2], |event: TableEvent| event).is_none())?
+    assert(table.view_read_only_columns(duplicate[0..2], |event: TableEvent| event).is_none())?
+    assert(table.view_read_only_columns(outside[0..1], |event: TableEvent| event).is_none())?
+    assert(table.view_read_only_columns(outside[0..0], |event: TableEvent| event).is_none())?
+    let shown = [1 as usize]
+    let mut tree = Tree<TableEvent>.new(72.0, 96.0)
+    tree.rebuild(table.view_read_only_columns(shown[0..1], |event: TableEvent| event, Option.Some(72.0)).unwrap())
+    assert_eq(tree.nodes[0].element.kind, Kind.Scroll)?
+    let index = tree.find_key("read-only-cell:{id}:1").unwrap()
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.get(tree.nodes[index].id).unwrap().name.as_str(), "Bin: B4")?
+    assert_eq(snapshot.focus, 0)?
+    assert(table.editing())?
+    assert_eq(table.selected_column(), Option.Some(1 as usize))?
+    let text = table.export_range_tsv(TableCell.new(id, 0), TableCell.new(id, 2))?
+    assert_eq(text.as_str(), "Radish\tB4\t12")?
+    assert(table.update(TableEvent.Commit))?
+    assert_eq(table.row_by_source_id(id).unwrap().cells[1].as_str(), "Local draft")?
+}
+
+test "read-only table columns preserve bounded row virtualization and the normal wheel path" {
+    let mut table = crops()
+    for i in 0..12 {
+        assert(table.push(TableRow.new("crop:{i}", ["Turnip", "B5", "14"])))?
+    }
+    let last = table.source_id("crop:11").unwrap()
+    let shown = [2 as usize]
+    let mut tree = Tree<TableEvent>.new(104.0, 86.0)
+    tree.rebuild(table.view_read_only_columns(shown[0..1], |event: TableEvent| event).unwrap())
+    assert(tree.find_key("read-only-cell:{last}:2").is_none())?
+    assert(tree.nodes.len() < 12)?
+    let wheel = tree.dispatch(Input.Scroll(30.0, 42.0, 0.0, 140.0)).unwrap()
+    if let TableEvent.Scroll(delta) = wheel {
+        assert_eq(delta, 140.0)?
+        assert(table.update(TableEvent.Scroll(delta)))?
+    } else {
+        assert(false)?
+    }
+    tree.rebuild(table.view_read_only_columns(shown[0..1], |event: TableEvent| event).unwrap())
+    assert(tree.find_key("read-only-cell:0:2").is_none())?
+    assert(tree.find_key("read-only-cell:5:2").is_some())?
+    assert(tree.nodes.len() < 18)?
+}
