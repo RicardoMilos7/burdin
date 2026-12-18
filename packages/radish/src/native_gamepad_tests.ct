@@ -1,0 +1,226 @@
+priv use window.{
+    GamepadAxis,
+    GamepadButton,
+    GamepadEvent,
+    GamepadId,
+    PhysicalPosition,
+    TargetedEvent,
+    TouchEvent,
+    TouchPhase,
+    WindowEvent,
+    WindowId,
+}
+
+priv use app.{App, Program}
+priv use events.Input
+priv use native_gamepad.{NativeGamepadEvent, NativeGamepadHook, native_gamepad_scope}
+priv use platform_events.{DesktopAction, WindowInput}
+priv use tree.{Element, text}
+priv use widgets.dialog
+
+priv enum PadMessage : Clone {
+    Controller(NativeGamepadEvent),
+    ShowModal(bool),
+}
+
+priv struct PadModel {
+    packets: List<NativeGamepadEvent>,
+    held: Option<GamepadId>,
+    modal: bool,
+}
+
+PadModel : App<PadMessage> {
+    fn view(&self): Element<PadMessage> {
+        if self.modal {
+            return dialog("Controller blocked", text<PadMessage>("In dialog"), PadMessage.ShowModal(false))
+        }
+        text<PadMessage>("Controller enabled")
+    }
+
+    fn update(&mut self, message: PadMessage) {
+        match message {
+            PadMessage.ShowModal(show) => self.modal = show,
+            PadMessage.Controller(packet) => {
+                self.packets.push(packet.clone())
+                match packet {
+                    NativeGamepadEvent.Event(GamepadEvent.ButtonChanged { id, button, pressed, .. }) => {
+                        if button == GamepadButton.South {
+                            if pressed {
+                                self.held = Option.Some(id)
+                            } else if self.held == Option.Some(id) {
+                                self.held = Option.None
+                            }
+                        }
+                    }
+                    NativeGamepadEvent.Event(GamepadEvent.Disconnected(id)) => {
+                        if self.held == Option.Some(id) {
+                            self.held = Option.None
+                        }
+                    }
+                    NativeGamepadEvent.Suspended => self.held = Option.None,
+                    _ => (),
+                }
+            }
+        }
+    }
+}
+
+priv fn pad_model(): Program<PadModel, PadMessage> {
+    Program<PadModel, PadMessage>.new(
+        PadModel { packets: List<NativeGamepadEvent>.new(), held: Option.None, modal: false },
+        240.0,
+        90.0,
+    )
+}
+
+priv fn pad_message(event: NativeGamepadEvent): Option<PadMessage> {
+    Option.Some(PadMessage.Controller(event))
+}
+
+priv fn pad_press(id: GamepadId, pressed: bool): GamepadEvent {
+    GamepadEvent.ButtonChanged {
+        id,
+        button: GamepadButton.South,
+        pressed,
+        value: if pressed { 1.0 } else { 0.0 },
+    }
+}
+
+priv fn offer_pad(
+    model: &mut Program<PadModel, PadMessage>,
+    hook: &mut NativeGamepadHook<PadMessage>,
+    owner: WindowId,
+    packet: &TargetedEvent,
+    allowed: bool,
+) {
+    if let Option.Some(message) = hook.offer(owner, packet, allowed) {
+        model.send(message)
+    }
+}
+
+test "native controller opt-in routes ordered app messages only for the owning window" {
+    let owner = WindowId.new(21)
+    let other = WindowId.new(22)
+    let one = GamepadId.new(7)
+    let two = GamepadId.new(8)
+    let mut program = pad_model()
+    let mut hook = NativeGamepadHook<PadMessage>.new()
+    let owned = TargetedEvent { window_id: owner, event: WindowEvent.Gamepad(pad_press(one, true)) }
+    assert(!hook.enabled() && !hook.active())?
+    offer_pad(&mut program, &mut hook, owner, &owned, true)
+    assert(program.model.packets.is_empty())?
+    assert(hook.set(Option.Some(pad_message)).is_none())?
+
+    let foreign = TargetedEvent { window_id: other, event: WindowEvent.Gamepad(pad_press(two, true)) }
+    offer_pad(&mut program, &mut hook, owner, &foreign, true)
+    assert(program.model.packets.is_empty() && !hook.active())?
+    let packets = [
+        GamepadEvent.Connected { id: one, name: "First pad".to_string() },
+        GamepadEvent.Connected { id: two, name: "Second pad".to_string() },
+        pad_press(one, true),
+        GamepadEvent.AxisChanged { id: two, axis: GamepadAxis.RightStickY, value: -0.375 },
+        pad_press(one, false),
+        GamepadEvent.Disconnected(two),
+    ]
+    let mut i = 0
+    for packet in packets.iter() {
+        let targeted = TargetedEvent { window_id: owner, event: WindowEvent.Gamepad(packet.clone()) }
+        offer_pad(&mut program, &mut hook, owner, &targeted, true)
+        assert_eq(program.model.packets[i as usize], NativeGamepadEvent.Event(packet.clone()))?
+        i += 1
+    }
+    assert_eq(program.model.packets.len(), 6)?
+    assert(program.model.held.is_none() && hook.active())?
+    assert(hook.offer(owner, &foreign, false).is_none() && hook.active())?
+}
+
+test "native controller route resets once on committed modal blur hide guard and handler removal" {
+    let owner = WindowId.new(21)
+    let id = GamepadId.new(9)
+    let press = TargetedEvent { window_id: owner, event: WindowEvent.Gamepad(pad_press(id, true)) }
+    let mut app = pad_model()
+    let mut hook = NativeGamepadHook<PadMessage>.new()
+    assert(hook.set(Option.Some(pad_message)).is_none())?
+    assert(native_gamepad_scope(&app.tree, true, true, true))?
+    offer_pad(&mut app, &mut hook, owner, &press, true)
+    assert_eq(app.model.held, Option.Some(id))?
+
+    app.send(PadMessage.ShowModal(true))
+    // Model messages coalesce until the normal frame commits the new tree.
+    assert(native_gamepad_scope(&app.tree, true, true, true))?
+    let _ = app.frame()
+    assert_eq(app.tree.modal_index, 0)?
+    assert(!native_gamepad_scope(&app.tree, true, true, true))?
+    if let Option.Some(reset) = hook.suspend() {
+        app.send(reset)
+    }
+    offer_pad(&mut app, &mut hook, owner, &press, false)
+    assert_eq(app.model.packets.len(), 2)?
+    assert_eq(app.model.packets[1], NativeGamepadEvent.Suspended)?
+    assert(app.model.held.is_none() && !hook.active())?
+
+    app.send(PadMessage.ShowModal(false))
+    let _ = app.frame()
+    assert(native_gamepad_scope(&app.tree, true, true, true))?
+    assert_eq(app.model.packets.len(), 2)?
+    for (focused, visible, idle) in [(false, true, true), (true, false, true), (true, true, false)] {
+        offer_pad(&mut app, &mut hook, owner, &press, true)
+        assert_eq(app.model.held, Option.Some(id))?
+        let allowed = native_gamepad_scope(&app.tree, focused, visible, idle)
+        assert(!allowed)?
+        let before = app.model.packets.len()
+        offer_pad(&mut app, &mut hook, owner, &press, allowed)
+        offer_pad(&mut app, &mut hook, owner, &press, allowed)
+        assert_eq(app.model.packets.len(), before + 1)?
+        assert_eq(app.model.packets[before], NativeGamepadEvent.Suspended)?
+        assert(app.model.held.is_none() && hook.suspend().is_none())?
+    }
+
+    offer_pad(&mut app, &mut hook, owner, &press, true)
+    if let Option.Some(reset) = hook.set(Option.None) {
+        app.send(reset)
+    }
+    assert(!hook.enabled() && !hook.active() && app.model.held.is_none())?
+    assert_eq(app.model.packets.len(), 10)?
+    offer_pad(&mut app, &mut hook, owner, &press, true)
+    assert_eq(app.model.packets.len(), 10)?
+}
+
+priv fn contact(window: WindowId, id: u64, phase: TouchPhase): TargetedEvent {
+    TargetedEvent {
+        window_id: window,
+        event: WindowEvent.Touch(TouchEvent {
+            id,
+            phase,
+            position: PhysicalPosition.new(24, 20),
+            force: Option.None,
+        }),
+    }
+}
+
+test "native controller hook does not change the primary touch pointer or add pad pointer actions" {
+    let owner = WindowId.new(21)
+    let pad = TargetedEvent { window_id: owner, event: WindowEvent.Gamepad(pad_press(GamepadId.new(9), true)) }
+    let mut hook = NativeGamepadHook<PadMessage>.new()
+    let mut input = WindowInput.new(2.0)
+    assert(hook.set(Option.Some(pad_message)).is_none())?
+    let down = contact(owner, 101, TouchPhase.Started)
+    let extra = contact(owner, 102, TouchPhase.Started)
+    let up = contact(owner, 101, TouchPhase.Ended)
+    assert(hook.offer(owner, &down, true).is_none() && !hook.active())?
+    if let Option.Some(DesktopAction.Input(Input.Down(x, y))) = input.translate(&down.event) {
+        assert_eq((x, y), (12.0, 10.0))?
+    } else {
+        assert(false)?
+    }
+    assert(hook.offer(owner, &pad, true).is_some())?
+    assert(input.translate(&pad.event).is_none())?
+    assert(hook.offer(owner, &extra, true).is_none())?
+    assert(input.translate(&extra.event).is_none())?
+    assert(hook.offer(owner, &up, true).is_none())?
+    if let Option.Some(DesktopAction.Input(Input.Up(x, y))) = input.translate(&up.event) {
+        assert_eq((x, y), (12.0, 10.0))?
+    } else {
+        assert(false)?
+    }
+}

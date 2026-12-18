@@ -159,6 +159,13 @@ up, and triggers are normalized 0..1. Focus handoff retires the previous route;
 closing the native loop closes every device descriptor. Portable tests inject
 records and do not open physical input devices.
 
+Radish's opt-in single-window `NativeRunner.on_gamepad` maps a live,
+matching-window `GamepadEvent` to an app-owned message without changing
+ordinary pointer or keyboard dispatch. Its route can suspend after blur,
+hide, a committed Radish modal or guarded close. A suspension is an app
+reset, not a physical device disconnect. The hook does not replay packets,
+enable haptics, or change SDL/WindowSet behavior.
+
 The opt-in Win32 host supports explicit, bounded haptics for XInput 1.4
 controllers which report force feedback. `NativeEventLoop.gamepad_rumble_supported`
 queries the currently routed `GamepadId` without touching a motor. No app input

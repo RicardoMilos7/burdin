@@ -536,6 +536,29 @@ The fake watchdog/provider tests do not use Windows or controller hardware.
 Rumble on other native backends, SDL/Radish integration, and touch gestures
 are outside this checkpoint.
 
+## #1752: controller messages in native Radish
+
+With a compatible controller, run
+`carrot run packages/radish/examples/native_gamepad_actions.ct -- x11`,
+replacing `x11` with `wayland`, `win32` or `cocoa` for the desktop you are
+testing. `--help` does not open a window or use a controller.
+
+- [ ] Focus the window. Press and release the south button and move the left
+  stick. Each new south press increments once, and a stick movement shows its
+  device ID and value. Ordinary click, keyboard and single touch still work.
+- [ ] Hold south and switch focus or minimize. The held/axis status should clear
+  and the count must not change while the window is inactive. Focus it again
+  and use a new button press. The demo does not replay an old press.
+- [ ] Open the Radish modal using the pointer or keyboard, then press south.
+  The count should stay unchanged. Close the modal with its button or Escape
+  and confirm a fresh controller press reaches the app.
+- [ ] Unplug while holding south and confirm the held status clears. Repeat
+  after reconnecting. No motor activity is requested by this sample.
+
+These checks concern the opt-in `NativeRunner` message mapper. Synthetic
+tests do not use controller hardware. The SDL runner, `WindowSet`, gesture
+routing and Radish haptics are still separate work.
+
 ## #1751: audio playback on a real desktop
 
 Build the branch's driver to embed the `carrot_audio` shim. For playback,

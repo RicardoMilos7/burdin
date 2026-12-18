@@ -1462,6 +1462,35 @@ When testing, click **Increment**, then focus it with Tab and activate it with
 the keyboard. Resize and close the window. Repeat the check with `gpu` and use
 a real supported adapter before reporting hardware GPU presentation.
 
+### Map native controller input to app messages
+
+Call `runner.on_gamepad(mapper)` to opt in. A mapper receives one
+`NativeGamepadEvent` and returns `Option<Msg>`; returning `None` ignores
+that packet. `Event` wraps `window.GamepadEvent` with the original device
+ID, button/axis or connection data. Map only the controls your app needs.
+Radish does not turn a controller into a mouse or keyboard.
+
+The window must be visible and focused, with no blocking Radish modal in the
+committed view or active close guard. After the mapper sees input,
+`Suspended` is delivered once on route loss (for example blur, hide, a modal,
+closing, replacing or removing the mapper, or a failed step). Clear all held
+buttons and axes in the model on this signal. It is not a hardware
+`Disconnected` event. A closed runner delivers the reset to its model but
+does not start new effects. Fresh packets resume when eligible; the hook does
+not replay the connection list or held inputs. For decisions made before the
+next view commits, also check your model state in `update`.
+
+Run the controller sample on a compatible desktop with
+`carrot run packages/radish/examples/native_gamepad_actions.ct -- x11`,
+replacing `x11` with `wayland`, `win32` or `cocoa` as appropriate. The
+sample maps the south button to an increment and shows the most recent
+left-stick X event. It also works with the usual keyboard and pointer
+controls when no controller is available.
+
+This hook does not enumerate devices, offer haptics, or route two-contact
+gestures. It is not an SDL `Runner` or `WindowSet` API. Actual device support
+and real desktop behavior depend on the native backend.
+
 ## Configure an opt-in native window
 
 Use `NativeRunner.open_configured(program, window_config, backend, mode)`

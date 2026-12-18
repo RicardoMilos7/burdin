@@ -11,6 +11,7 @@ priv use window.{
     NativeFileSelectionResult,
     NativeMetrics,
     NativePresent,
+    TargetedEvent,
     WindowConfig,
     WindowError,
     WindowEvent,
@@ -24,6 +25,7 @@ priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_fai
 priv use editor_menu.EditorMenuClipboard
 priv use events.Input
 priv use native_access.NativeAccess
+priv use native_gamepad.{NativeGamepadEvent, NativeGamepadHook, native_gamepad_scope}
 priv use platform_access.access_action
 priv use platform_bridge.{AccessStatus, accesskit_provider_status}
 priv use platform_events.{DesktopAction, DialogResult, FileSelectionResult, WindowInput}
@@ -148,6 +150,7 @@ struct NativeRunner<A: App<M>, M: Clone> {
     priv metrics: NativeMetrics,
     priv capabilities: u32,
     priv adapter: WindowInput,
+    priv gamepad: NativeGamepadHook<M>,
     priv started: Instant,
     priv elapsed_ms: u64,
     priv pacing: NativePacing,
@@ -248,6 +251,7 @@ where
             metrics,
             capabilities,
             adapter: WindowInput.new(metrics.scale),
+            gamepad: NativeGamepadHook<M>.new(),
             started: Instant.now(),
             elapsed_ms: 0,
             pacing: NativePacing.new(),
@@ -398,6 +402,67 @@ where
         self.services = Option.Some(handler)
     }
 
+    /// Turn this focused, visible native window's controller packets into app
+    /// messages. No default mapping to clicks or keyboard shortcuts is installed.
+    /// A committed Radish modal or active close guard suspends the route.
+    ///
+    /// After any routed packets, blur, hide, suspension, handler removal or
+    /// runner close retires that interval once. No previous packets are replayed
+    /// on resume. Handle Suspended by clearing any held state in the model.
+    ///
+    /// ```
+    /// use radish.{App, NativeGamepadEvent, NativeRunner}
+    /// fn controls<A: App<M>, M: Clone>(
+    ///     runner: &mut NativeRunner<A, M>,
+    ///     wrap: Fn(NativeGamepadEvent): Option<M>,
+    /// ) {
+    ///     runner.on_gamepad(wrap)
+    /// }
+    /// ```
+    fn on_gamepad(&mut self, handler: Fn(NativeGamepadEvent): Option<M>) {
+        if !self.closed {
+            let reset = self.gamepad.set(Option.Some(handler))
+            if let Option.Some(message) = reset {
+                self.program.send(message)
+            }
+        }
+    }
+
+    /// Remove the opt-in controller mapper. The old mapper gets the route
+    /// reset, if active; no other native input routes are changed.
+    fn clear_gamepad_handler(&mut self) {
+        let reset = self.gamepad.set(Option.None)
+        if let Option.Some(message) = reset {
+            self.program.send(message)
+        }
+    }
+
+    priv fn suspend_gamepad(&mut self) {
+        let reset = self.gamepad.suspend()
+        if let Option.Some(message) = reset {
+            self.program.send(message)
+        }
+    }
+
+    priv fn route_gamepad(&mut self, packet: &TargetedEvent) {
+        if !self.gamepad.enabled() {
+            return
+        }
+        let event = &packet.event
+        if let WindowEvent.Gamepad(_) = *event {
+            let mut idle = true
+            if let Option.Some(read) = self.close_guard {
+                idle = read(&self.program.model).phase() == ClosePhase.Idle
+            }
+            let allowed =
+                !self.closed && native_gamepad_scope(&self.program.tree, self.focused, self.metrics.visible, idle)
+            let message = self.gamepad.offer(self.window, packet, allowed)
+            if let Option.Some(message) = message {
+                self.program.send(message)
+            }
+        }
+    }
+
     /// Request a platform file or folder chooser. Results arrive through on_service.
     ///
     /// ```
@@ -497,10 +562,17 @@ where
 
     priv fn settle_close(&mut self): Result<()> {
         if !self.closed {
+            let mut idle = true
             if let Option.Some(read) = self.close_guard {
-                if read(&self.program.model).phase() == ClosePhase.Accepted {
+                let phase = read(&self.program.model).phase()
+                if phase == ClosePhase.Accepted {
                     return self.finish(false)
                 }
+                idle = phase == ClosePhase.Idle
+            }
+            if self.gamepad.active()
+                && !native_gamepad_scope(&self.program.tree, self.focused, self.metrics.visible, idle) {
+                self.suspend_gamepad()
             }
         }
         Result.Ok(())
@@ -529,6 +601,12 @@ where
         self.release_pipeline(destroyed)
         self.closed = true
         self.program.abandon_work()
+        let reset = self.gamepad.suspend()
+        if let Option.Some(message) = reset {
+            // Like CloseEvent.Destroyed, retirement updates the stopped model
+            // but cannot enqueue work against the closed native host.
+            let _ = self.program.model.update_effect(message)
+        }
         if !destroyed {
             self.host.close_window(self.window)?
         }
@@ -543,6 +621,9 @@ where
     priv fn update_metrics(&mut self): Result<()> {
         let metrics = self.host.metrics(self.window)?
         self.metrics = metrics
+        if !metrics.visible {
+            self.suspend_gamepad()
+        }
         self.access.window(self.focused, metrics)
         self.program.tree.set_scale(metrics.scale)
         self.program.tree.resize(
@@ -571,6 +652,7 @@ where
                     self.access.window(self.focused, self.metrics)
                     if !self.focused {
                         let _ = self.program.dispatch(Input.Blur)
+                        self.suspend_gamepad()
                     }
                 }
                 DesktopAction.Input(input) => {
@@ -699,6 +781,16 @@ where
     /// }
     /// ```
     fn step(&mut self): Result<bool> {
+        match self.step_native() {
+            Result.Ok(result) => Result.Ok(result),
+            Result.Err(err) => {
+                self.suspend_gamepad()
+                Result.Err(err)
+            }
+        }
+    }
+
+    priv fn step_native(&mut self): Result<bool> {
         self.model_close()?
         if self.closed {
             return Result.Ok(false)
@@ -707,6 +799,7 @@ where
         for e in events.iter() {
             if e.window_id == self.window {
                 self.handle(&e.event)?
+                self.route_gamepad(&e)
                 self.model_close()?
                 if self.closed {
                     return Result.Ok(false)
