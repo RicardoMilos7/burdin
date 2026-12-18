@@ -106,6 +106,30 @@ carrot run packages/radish/examples/configured_window.ct -- --capture startup.pn
 
 ## Manage the window
 
+### Update tray menu entries
+
+After `show_tray` creates the tray, use `add_tray_item` with a stable ID to
+change or remove that entry later. Stable IDs are local to the window and
+distinct from the command ID delivered in `DesktopAction.Command`. Set
+`checked_state` at creation to make a checkbox. The app can update its check
+mark without resetting the menu or changing the emitted command ID.
+
+```carrot no-run
+use radish.{Desktop, add_tray_item, remove_tray_item, update_tray_item}
+
+fn set_up(host: &Desktop): Result<()> {
+    add_tray_item(host, 1, "Pause updates", 41, checked_state: Option.Some(false))?
+    update_tray_item(host, 1, "Pause updates", checked_state: Option.Some(true))?
+    remove_tray_item(host, 1)?
+    Result.Ok(())
+}
+```
+
+For append-only menus, `tray_item` still works. Labels must be nonblank,
+and command IDs run from 1 to 65535. Recreating or hiding a tray removes its
+items. Icon clicks and system notification clicks are not app messages.
+Tray availability depends on the SDL build and desktop shell.
+
 ### Request a close from the model
 
 Return `Effect.close_window()` from your reducer to request closure of the

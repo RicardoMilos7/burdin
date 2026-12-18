@@ -409,7 +409,7 @@ static void test_services(uint32_t id) {
     assert(!carrot_ui_tray_item(id, "bad", 1, 1));
     double data[8] = {0};
     const char *text = NULL;
-    MenuItem item = {.token = lookup(id)->token, .command = 123};
+    MenuItem item = {.token = lookup(id)->token, .command = 123, .enabled = true};
     tray_selected(&item, NULL);
     assert(queue_next(data, &text) == UI_COMMAND);
     assert(data[1] == 123);

@@ -114,6 +114,7 @@ use platform_system.{
     FileDialog,
     FileFilter,
     MessageKind,
+    add_tray_item,
     choose_file,
     choose_file_filtered,
     choose_folder,
@@ -121,12 +122,14 @@ use platform_system.{
     clipboard_text,
     hide_tray,
     notify,
+    remove_tray_item,
     set_clipboard_image,
     set_clipboard_text,
     show_message,
     show_tray,
     system_theme,
     tray_item,
+    update_tray_item,
 }
 use platform_windows.{WindowApp, WindowSet}
 use popover.{Popover, PopoverDismiss, Side, popover}

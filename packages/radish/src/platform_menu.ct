@@ -148,7 +148,11 @@ struct MenuBar : Clone, Debug {
 }
 
 fn valid_label(value: str): bool {
-    !value.trim().is_empty() && !value.contains("\0") && !value.contains("\n") && !value.contains("\t")
+    !value.trim().is_empty()
+        && !value.contains("\0")
+        && !value.contains("\n")
+        && !value.contains("\r")
+        && !value.contains("\t")
 }
 
 MenuBar {

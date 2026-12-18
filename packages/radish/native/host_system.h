@@ -155,13 +155,14 @@ int carrot_ui_file_dialog(uint32_t id, uint32_t request, int save, const char *l
 
 struct MenuItem {
     struct MenuItem *next;
-    uint32_t token, command;
+    TrayEntry *entry;
+    uint32_t token, command, item_id;
+    bool checkable, enabled;
 };
 
 static void tray_selected(void *userdata, TrayEntry *entry) {
-    (void)entry;
     MenuItem *item = userdata;
-    post(item->token, UI_COMMAND, item->command, 0, NULL);
+    if (item->entry == entry && item->enabled) post(item->token, UI_COMMAND, item->command, 0, NULL);
 }
 
 static void clear_tray(Host *h) {
@@ -202,20 +203,84 @@ int carrot_ui_tray(uint32_t id, const char *tip, const uint8_t *rgba, size_t len
     return 1;
 }
 
-int carrot_ui_tray_item(uint32_t id, const char *label, uint32_t command, int enabled) {
+static bool tray_label(const char *label) {
+    if (!label) return false;
+    bool ink = false;
+    for (const unsigned char *p = (const unsigned char *)label; *p; ++p) {
+        if (*p == '\n' || *p == '\r' || *p == '\t') return false;
+        if (*p > ' ' && *p != 127) ink = true;
+    }
+    return ink;
+}
+
+static MenuItem **tray_slot(Host *host, uint32_t item_id) {
+    MenuItem **slot = &host->tray_actions;
+    while (*slot && (*slot)->item_id != item_id) slot = &(*slot)->next;
+    return slot;
+}
+
+static int add_tray_item(uint32_t id, uint32_t item_id, const char *label, uint32_t command, int enabled, int checked) {
+    if (!command || command > 65535 || !tray_label(label)) return fail("Invalid tray label or command ID");
     Host *h = lookup(id);
     if (!h || !h->tray_menu) return fail("No system tray menu");
+    if (item_id && *tray_slot(h, item_id)) return fail("Tray item ID is already in use");
     MenuItem *item = malloc(sizeof(*item));
     if (!item) return fail("Cannot allocate tray action");
-    TrayEntry *entry = sdl.InsertTrayEntryAt(h->tray_menu, -1, label, 1u | (enabled ? 0u : 0x80000000u));
+    uint32_t flags = checked < 0 ? 1u : 2u; // BUTTON or CHECKBOX; SDL toggles checkboxes on activation
+    if (!enabled) flags |= 0x80000000u;
+    if (checked > 0) flags |= 0x40000000u;
+    TrayEntry *entry = sdl.InsertTrayEntryAt(h->tray_menu, -1, label, flags);
     if (!entry) {
         free(item);
         return sdl_error();
     }
     item->token = h->token;
     item->command = command;
+    item->entry = entry;
+    item->item_id = item_id;
+    item->checkable = checked >= 0;
+    item->enabled = enabled != 0;
     item->next = h->tray_actions;
     h->tray_actions = item;
     sdl.SetTrayEntryCallback(entry, tray_selected, item);
+    return 1;
+}
+
+int carrot_ui_tray_item(uint32_t id, const char *label, uint32_t command, int enabled) {
+    return add_tray_item(id, 0, label, command, enabled, -1);
+}
+
+int carrot_ui_add_tray_item(uint32_t id, uint32_t item_id, const char *label, uint32_t command, int enabled, int checked) {
+    if (!item_id || item_id > 65535 || checked < -1 || checked > 1) return fail("Invalid tray item ID or kind");
+    return add_tray_item(id, item_id, label, command, enabled, checked);
+}
+
+int carrot_ui_update_tray_item(uint32_t id, uint32_t item_id, const char *label, int enabled, int checked) {
+    if (!item_id || item_id > 65535 || checked < -1 || checked > 1 || !tray_label(label))
+        return fail("Invalid tray label, item ID or kind");
+    Host *h = lookup(id);
+    MenuItem *item = h ? *tray_slot(h, item_id) : NULL;
+    if (!item) return fail("No tray item with this ID");
+    if (checked >= 0 && !item->checkable) return fail("Only a tray checkbox can be checked");
+    if (!sdl.SetTrayEntryLabel || !sdl.SetTrayEntryEnabled || (checked >= 0 && !sdl.SetTrayEntryChecked))
+        return fail("This SDL build does not support updating tray entries");
+    item->enabled = enabled != 0;
+    sdl.SetTrayEntryLabel(item->entry, label);
+    sdl.SetTrayEntryEnabled(item->entry, item->enabled);
+    if (checked >= 0) sdl.SetTrayEntryChecked(item->entry, checked != 0);
+    return 1;
+}
+
+int carrot_ui_remove_tray_item(uint32_t id, uint32_t item_id) {
+    if (!item_id || item_id > 65535) return fail("Invalid tray item ID");
+    Host *h = lookup(id);
+    MenuItem **slot = h ? tray_slot(h, item_id) : NULL;
+    if (!slot || !*slot) return fail("No tray item with this ID");
+    if (!sdl.RemoveTrayEntry) return fail("This SDL build does not support removing tray entries");
+    MenuItem *item = *slot;
+    *slot = item->next;
+    sdl.SetTrayEntryCallback(item->entry, NULL, NULL);
+    sdl.RemoveTrayEntry(item->entry);
+    free(item);
     return 1;
 }

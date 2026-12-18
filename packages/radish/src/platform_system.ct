@@ -7,6 +7,7 @@ priv use window.WindowError
 
 priv use events.{Input, Key}
 priv use platform.{Desktop, checked, last_error}
+priv use platform_menu.valid_label
 priv use render_style.Theme
 priv use retained.Tree
 
@@ -32,6 +33,16 @@ extern "C" {
     ): i32
     priv fn carrot_ui_tray(id: u32, label: CPtr<CChar>, rgba: CPtr<u8>, length: usize, width: i32, height: i32): i32
     priv fn carrot_ui_tray_item(id: u32, label: CPtr<CChar>, command: u32, enabled: i32): i32
+    priv fn carrot_ui_add_tray_item(
+        id: u32,
+        item: u32,
+        label: CPtr<CChar>,
+        command: u32,
+        enabled: i32,
+        checked: i32,
+    ): i32
+    priv fn carrot_ui_update_tray_item(id: u32, item: u32, label: CPtr<CChar>, enabled: i32, checked: i32): i32
+    priv fn carrot_ui_remove_tray_item(id: u32, item: u32): i32
     priv fn carrot_ui_hide_tray(id: u32)
 }
 
@@ -390,10 +401,93 @@ fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), Wind
 
 /// Add a menu command to the current tray icon.
 fn tray_item(host: &Desktop, label: str, command: u32, enabled: bool = true): Result<(), WindowError> {
-    valid_text(label)?
+    validate_tray(label, command)?
     let name = CString.from(label)
     let active: i32 = if enabled { 1 } else { 0 }
     checked(unsafe { carrot_ui_tray_item(host.id().raw as u32, name.as_ptr(), command, active) })
+}
+
+priv fn validate_tray(label: str, command: u32): Result<(), WindowError> {
+    if !valid_label(label) || command == 0 || command > 65535 {
+        return Result.Err(
+            WindowError.BackendError("Expected a nonblank menu label and a command ID from 1 to 65535".to_string()),
+        )
+    }
+    Result.Ok(())
+}
+
+priv fn tray_checked(state: Option<bool>): i32 {
+    match state {
+        Option.None => -1,
+        Option.Some(true) => 1,
+        Option.Some(false) => 0,
+    }
+}
+
+/// Add a stable item to this window's tray. Set `checked` to create a
+/// checkbox, or leave it absent for a command. Activations deliver the
+/// command ID through the same `DesktopAction.Command` path as `tray_item`.
+fn add_tray_item(
+    host: &Desktop,
+    item: u32,
+    label: str,
+    command: u32,
+    enabled: bool = true,
+    checked_state: Option<bool> = Option.None,
+): Result<(), WindowError> {
+    validate_tray(label, command)?
+    let name = CString.from(label)
+    let active: i32 = if enabled { 1 } else { 0 }
+    checked(
+        unsafe {
+            carrot_ui_add_tray_item(
+                host.id().raw as u32,
+                item,
+                name.as_ptr(),
+                command,
+                active,
+                tray_checked(checked_state),
+            )
+        },
+    )
+}
+
+/// Change a stable entry without rebuilding the tray. `checked_state: None`
+/// leaves the current check mark unchanged; specifying it on a command is an error.
+fn update_tray_item(
+    host: &Desktop,
+    item: u32,
+    label: str,
+    enabled: bool = true,
+    checked_state: Option<bool> = Option.None,
+): Result<(), WindowError> {
+    validate_tray(label, item)?
+    let name = CString.from(label)
+    let active: i32 = if enabled { 1 } else { 0 }
+    checked(
+        unsafe {
+            carrot_ui_update_tray_item(host.id().raw as u32, item, name.as_ptr(), active, tray_checked(checked_state))
+        },
+    )
+}
+
+/// Remove a stable entry from this window's tray, leaving all others intact.
+fn remove_tray_item(host: &Desktop, item: u32): Result<(), WindowError> {
+    checked(unsafe { carrot_ui_remove_tray_item(host.id().raw as u32, item) })
+}
+
+test "tray item validation matches nonblank menu labels and 16-bit commands" {
+    assert(validate_tray("Preferences", 1).is_ok())?
+    assert(validate_tray("Éditer", 65535).is_ok())?
+    for label in ["", " ", "\u{2003}", "a\t", "a\n", "a\0b"] {
+        assert(validate_tray(label, 1).is_err())?
+    }
+    assert(validate_tray("Close", 0).is_err())?
+    assert(validate_tray("Close", 65536).is_err())?
+    assert_eq(
+        (tray_checked(Option.None), tray_checked(Option.Some(false)), tray_checked(Option.Some(true))),
+        (-1, 0, 1),
+    )?
 }
 
 /// Remove the tray icon early. Window teardown also removes it.

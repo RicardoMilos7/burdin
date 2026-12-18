@@ -131,6 +131,10 @@ typedef void (*TrayCallback)(void *, TrayEntry *);
 // Window controls are independent of SDL host initialization. SDL can be
 // built with reduced capabilities and still provide the historical API.
 #define UI_SDL_WINDOW_FUNCTIONS(F) \
+    F(void, RemoveTrayEntry, (TrayEntry *)) \
+    F(void, SetTrayEntryLabel, (TrayEntry *, const char *)) \
+    F(void, SetTrayEntryEnabled, (TrayEntry *, bool)) \
+    F(void, SetTrayEntryChecked, (TrayEntry *, bool)) \
     F(const char *, GetCurrentVideoDriver, (void)) \
     F(bool, SetWindowSize, (Window *, int, int)) \
     F(bool, SetWindowMinimumSize, (Window *, int, int)) \
