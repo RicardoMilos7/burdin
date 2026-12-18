@@ -498,6 +498,33 @@ a current candidate that should be revealed again after viewport or DPI changes,
 such as a highlighted dropdown row. That opt-in still doesn't intercept wheel
 browsing. Keep at most one active target per viewport when practical.
 
+## Find and replace in a document buffer
+
+Apps with a model-owned `Editor` can add their own search bar or command
+palette. `find_literal(query)` selects the next case-sensitive match;
+pass `true` as the second argument to search backwards, or `false` as
+the third argument to stop at the edge instead of wrapping. Matches start
+and end at grapheme boundaries, so a search cannot select only an accent
+from a combined letter.
+
+```carrot
+use radish.Editor
+
+let mut document = Editor.new("Red green Red", true)
+document.select(0, 0)
+assert(document.find_literal("Red"))
+assert(document.replace_literal_selection("Red", "Orange"))
+assert_eq(document.text.as_str(), "Orange green Red")
+assert(document.undo())
+assert_eq(document.text.as_str(), "Red green Red")
+```
+
+Replacing checks that the current selection still equals the query. It
+runs the normal editor validator and adds one undo step. Search leaves
+password fields and active IME composition alone. A read-only buffer can
+search but cannot replace. These APIs do not add a search bar to
+`text_input` or `text_area` automatically.
+
 ## Test the behavior that matters
 
 With a [headless driver](../testing/#drive-a-real-radish-model), submit an invalid
