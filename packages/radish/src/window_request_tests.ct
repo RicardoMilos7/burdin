@@ -1,0 +1,58 @@
+priv use app.{App, Effect, WindowRequest}
+priv use driver.Driver
+priv use platform_windows.{WindowApp, WindowSet}
+priv use tree.{Element, button}
+
+priv struct Document {}
+
+Document : App<i32> {
+    fn view(&self): Element<i32> {
+        button("Close document").on_press(1).key("close")
+    }
+    fn update_effect(&mut self, count: i32): Effect<i32> {
+        if count == 1 {
+            return Effect<i32>.close_window()
+        }
+        Effect<i32>.batch([Effect<i32>.close_window(), Effect<i32>.quit(), Effect<i32>.close_window()])
+    }
+}
+
+priv struct Documents {}
+
+Documents : WindowApp<i32> {
+    fn view(&self, _key: usize): Element<i32> {
+        button("Close document").on_press(1).key("close")
+    }
+    fn update_effect(&mut self, _key: usize, count: i32): Effect<i32> {
+        if count == 1 {
+            Effect<i32>.close_window()
+        } else {
+            Effect<i32>.quit()
+        }
+    }
+}
+
+test "window requests are observable in Driver and quit wins a batch" {
+    let mut driver = Driver<Document, i32>.new(Document {}, 160.0, 60.0)
+    assert(driver.click("close"))?
+    assert_eq(driver.take_window_request(), Option.Some(WindowRequest.Close))?
+    assert_eq(driver.take_window_request(), Option.None)?
+    driver.program.send(2)
+    assert_eq(driver.take_window_request(), Option.Some(WindowRequest.Quit))?
+    driver.program.submit(Effect<i32>.quit().map<i32>("child", |msg| msg))
+    assert_eq(driver.take_window_request(), Option.Some(WindowRequest.Quit))?
+}
+
+test "WindowSet model close targets its source and quit removes the remaining windows" {
+    let mut group = WindowSet<Documents, i32>.new(Documents {})
+    assert(group.mount(1, 200, 150))?
+    assert(group.mount(2, 200, 150))?
+    assert(group.mount(3, 150, 100, 2))?
+    group.send(3, 1)
+    group.frame()?
+    assert(group.tree(3).is_none())?
+    assert(group.tree(1).is_some() && group.tree(2).is_some())?
+    group.send(1, 2)
+    group.frame()?
+    assert(group.tree(1).is_none() && group.tree(2).is_none())?
+}

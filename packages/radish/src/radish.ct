@@ -7,7 +7,7 @@
 use window.CursorIcon
 
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
-use app.{App, Derived, Effect, FrameTime, Poll, Program, Source, Subscription, Timer}
+use app.{App, Derived, Effect, FrameTime, Poll, Program, Source, Subscription, Timer, WindowRequest}
 use app_metadata.{BundleMetadata, BundleMetadataError, bundle_metadata, read_bundle_metadata}
 use app_preferences.{
     PreferencesError,

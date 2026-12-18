@@ -5,7 +5,7 @@ priv use std.time.Instant
 
 priv use window.{WindowError, WindowId}
 
-priv use app.{Effect, EffectQueue}
+priv use app.{Effect, EffectQueue, WindowRequest}
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use events.Input
 priv use platform.{Desktop, DesktopMetrics, WindowState}
@@ -707,6 +707,7 @@ where
     /// Advance every pane's logical clock and deliver up to 64 due messages.
     /// Real desktop steps derive elapsed time from a monotonic clock.
     fn advance(&mut self, milliseconds: u64) {
+        self.model_closes()
         if self.changed {
             self.settle_closes()
         }
@@ -714,15 +715,39 @@ where
             self.panes[i].advance(milliseconds)
         }
         let _ = self.pump(true)
+        self.model_closes()
+    }
+
+    priv fn model_closes(&mut self) {
+        let mut keys: List<usize> = List.new()
+        let mut quit = false
+        for i in 0..self.panes.len() {
+            match self.panes[i].work.take_window_request() {
+                Option.Some(WindowRequest.Quit) => { quit = true }
+                Option.Some(WindowRequest.Close) => { keys.push(self.panes[i].key) }
+                Option.None => (),
+            }
+        }
+        if quit {
+            self.request_quit()
+            return
+        }
+        // Descendants are mounted after their owners. Process their requests
+        // first, then resolve owner requests through the same modal guard.
+        while let Option.Some(key) = keys.pop() {
+            let _ = self.request_close(key)
+        }
     }
 
     /// Deliver up to 64 task replies, rebuild shared-model views once and
     /// present dirty native trees. Headless views remain available for inspection.
     fn frame(&mut self): Result<()> {
+        self.model_closes()
         if self.changed {
             self.settle_closes()
         }
         if self.pump(false) {
+            self.model_closes()
             self.settle_closes()
         }
         // Focus changes may synthesize a transient dismissal without a
@@ -731,6 +756,7 @@ where
             for i in 0..self.panes.len() {
                 self.flush(i, Option.None)
             }
+            self.model_closes()
             if !self.changed {
                 break
             }

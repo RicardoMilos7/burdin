@@ -106,6 +106,18 @@ carrot run packages/radish/examples/configured_window.ct -- --capture startup.pn
 
 ## Manage the window
 
+### Request a close from the model
+
+Return `Effect.close_window()` from your reducer to request closure of the
+window that delivered the message. Return `Effect.quit()` to request closure
+of all the windows in its `WindowSet`. A single-window runner treats both as
+the same request. These go through the normal close guard, including its
+cancel and save paths. They never force a process exit.
+
+In a headless test, `driver.take_window_request()` returns the coalesced
+request once without closing a window. A batch that requests both local
+closure and quit is reported as quit.
+
 Use `Desktop` to change window size, placement and mode without recreating the
 window or GPU surface. This example opens a desktop window, so the website
 checker compiles it but does not run it.

@@ -18,6 +18,7 @@ priv enum Message : Clone {
     Close(CloseEvent),
     BeforeClose,
     Late,
+    Exit,
 }
 
 priv struct Probe {
@@ -81,6 +82,7 @@ Document : App<Message> {
             }
             Message.BeforeClose => { self.delivered += 1 }
             Message.Late => { self.late += 1 }
+            Message.Exit => return Effect<Message>.quit(),
         }
         Effect<Message>.none()
     }
@@ -167,4 +169,34 @@ test "Runner teardown from a native Destroyed signal is idempotent and leaves no
     assert(runner.program.timers.is_empty())?
     assert(runner.program.clocks.is_empty())?
     assert(runner.program.subscriptions.is_empty())?
+}
+
+test "model quit without a guard stops the single window without presenting" {
+    let mut runner = retired_runner()
+    runner.guard = Option.None
+    runner.close_message = Option.None
+    runner.program.send(Message.Exit)
+    assert(!runner.step(0)?)?
+    assert(runner.closed)?
+    assert_eq(runner.stats.frames, 0)?
+}
+
+test "model quit requests the guard and cancellation does not replay the request" {
+    let mut runner = retired_runner()
+    runner.program.send(Message.Exit)
+    runner.model_close()
+    assert_eq(runner.program.model.guard.phase(), ClosePhase.Prompt)?
+    assert(!runner.closed)?
+    let first = runner.program.model.guard.ticket().unwrap()
+    runner.program.send(Message.Close(CloseEvent.Cancel(first)))
+    runner.model_close()
+    assert_eq(runner.program.model.requested, 1)?
+    assert(!runner.closed)?
+    runner.program.send(Message.Exit)
+    runner.model_close()
+    let next = runner.program.model.guard.ticket().unwrap()
+    assert(next != first)?
+    runner.program.send(Message.Close(CloseEvent.Discard(next)))
+    assert(!runner.step(0)?)?
+    assert_eq(runner.program.model.destroyed, 1)?
 }

@@ -1,7 +1,7 @@
 //! Deterministic interaction driver. No display, wall clock or OS event queue
 //! is used. Each operation runs the real Program dispatch and frame paths.
 
-priv use app.{App, Program}
+priv use app.{App, Program, WindowRequest}
 priv use assets.Assets
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.{Accessibility, Role, accessibility}
@@ -313,6 +313,12 @@ where
     fn advance(&mut self, milliseconds: u64) {
         self.program.advance(milliseconds)
         let _ = self.program.frame()
+    }
+
+    /// Observe and consume a requested close or quit without exiting the
+    /// process. Driver has no native host or close prompt policy of its own.
+    fn take_window_request(&mut self): Option<WindowRequest> {
+        self.program.take_window_request()
     }
 
     /// Change viewport and device pixel scale without accessing a display.

@@ -546,6 +546,12 @@ where
         }
     }
 
+    priv fn model_close(&mut self) {
+        if self.program.take_window_request().is_some() {
+            self.request_close()
+        }
+    }
+
     /// Ask to close. Without a guard this immediately stops the event loop.
     fn request_close(&mut self) {
         if self.closed {
@@ -656,6 +662,7 @@ where
     /// Pump up to 128 events and present at most one dirty frame. Pass zero for non-blocking
     /// integration with another main-thread loop. False indicates that the user closed the window.
     fn step(&mut self, max_wait_ms: u64 = 250): Result<bool> {
+        self.model_close()
         self.settle_close()
         if self.closed {
             return Result.Ok(false)
@@ -678,6 +685,7 @@ where
                 self.program.tree.reduced_motion = self.renderer.theme.reduced_motion
                 self.program.advance(now.saturating_sub(self.elapsed_ms))
                 self.elapsed_ms = now
+                self.model_close()
                 self.settle_close()
                 if self.closed {
                     return Result.Ok(false)
@@ -695,6 +703,7 @@ where
                     if id.raw == 0 || id == self.output.host.id() {
                         if let Option.Some(value) = action {
                             self.handle(value)?
+                            self.model_close()
                             if self.closed {
                                 return Result.Ok(false)
                             }
@@ -710,6 +719,7 @@ where
         let start = Instant.now()
         let rebuild = self.program.view_dirty || self.program.frames == 0
         let mut changed = self.program.frame()
+        self.model_close()
         self.settle_close()
         if self.closed {
             return Result.Ok(false)
