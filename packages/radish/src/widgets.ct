@@ -117,6 +117,8 @@ Element<M> {
     }
 
     /// Dismiss a modal surface with Escape or a pointer press outside it.
+    /// An expanded semantic ComboBox also uses this message for assistive
+    /// Collapse/Activate without changing ordinary pointer activation.
     fn on_dismiss(self, message: M): Element<M> {
         let mut out = self
         out.dismiss_message = Option.Some(message)

@@ -389,7 +389,11 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             live: el.live && !el.secret,
             can_focus: focusable,
             can_activate: active
-                && (el.message.is_some() || (el.focusable && role != Role.SpinButton && el.event_handler.is_some())),
+                && (
+                    el.message.is_some()
+                        || (el.focusable && role != Role.SpinButton && el.event_handler.is_some())
+                        || (el.semantic_hint == Semantic.ComboBox(true) && el.dismiss_message.is_some())
+                ),
             can_adjust: focusable
                 && (
                     (role == Role.SpinButton && el.event_handler.is_some())
@@ -458,7 +462,16 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
             let _ = tree.focus(id)
             Option.None
         }
-        AccessAction.Activate => tree.activate(id),
+        AccessAction.Activate => {
+            // A compound editable combo can expose dismissal without making
+            // ordinary input clicks activate its container or adding a Tab stop.
+            if tree.nodes[index].element.semantic_hint == Semantic.ComboBox(true)
+                && tree.nodes[index].element.message.is_none()
+                && tree.nodes[index].element.dismiss_message.is_some() {
+                return tree.nodes[index].element.dismiss_message.clone()
+            }
+            tree.activate(id)
+        }
         AccessAction.Expand | AccessAction.Collapse => {
             let open = action == AccessAction.Expand
             match tree.nodes[index].element.semantic_hint {
@@ -470,8 +483,11 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
                     tree.dispatch(Input.KeyDown(key, Modifiers.none()))
                 }
                 Semantic.ComboBox(current) => {
-                    if open == current || tree.nodes[index].element.message.is_none() {
+                    if open == current {
                         return Option.None
+                    }
+                    if !open && tree.nodes[index].element.dismiss_message.is_some() {
+                        return tree.nodes[index].element.dismiss_message.clone()
                     }
                     tree.activate(id)
                 }

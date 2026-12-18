@@ -256,8 +256,10 @@ ComboBox {
             ComboEvent.Select(key) => self.select(key.as_str()),
             ComboEvent.Scroll(delta) => self.open && self.viewport.scroll_by(delta),
             ComboEvent.Clear => {
+                let changed = self.open || self.selected.is_some()
                 self.close()
-                self.selected.take().is_some()
+                let _ = self.selected.take()
+                changed
             }
         }
     }
@@ -307,6 +309,7 @@ ComboBox {
                 .key("search")
                 .named(title)
                 .semantic(Semantic.ComboBox(true))
+                .on_dismiss(dispatch(ComboEvent.Toggle))
                 .width(w)
                 .height(30.0)
             editor.focusable = false

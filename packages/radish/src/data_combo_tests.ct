@@ -93,7 +93,7 @@ test "data combo maps pointer, editor text, filtered keyboard selection and reop
     assert_eq(app.model.city.highlighted().unwrap().key.as_str(), "b")?
 }
 
-priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use platform_access.{AccessAction, Accessibility, Role, access_action, accessibility}
 
 test "data select distinguishes disabled, committed and highlighted options in the accessibility tree" {
     let mut city = cities()
@@ -128,4 +128,78 @@ test "data select distinguishes disabled, committed and highlighted options in t
     app.send(select)
     assert(app.frame())?
     assert_eq(app.model.city.selected().unwrap().key.as_str(), "s")?
+}
+
+test "data combo Clear reports changes for open and selected states independently" {
+    for opened in [false, true] {
+        for selected in [false, true] {
+            let mut city = cities()
+            if selected {
+                assert(city.select("l"))?
+            }
+            if opened {
+                assert(city.update(ComboEvent.Toggle))?
+            }
+            assert_eq(city.update(ComboEvent.Clear), opened || selected)?
+            assert(!city.is_open() && city.selected().is_none())?
+            assert(!city.update(ComboEvent.Clear))?
+        }
+    }
+}
+
+priv fn combo_id(snapshot: &Accessibility): usize {
+    for node in snapshot.nodes {
+        if node.role == Role.ComboBox {
+            return node.id
+        }
+    }
+    panic("missing combo semantic node")
+}
+
+test "open searchable and plain combos expose assistive Collapse and Activate and can expand again" {
+    for searchable in [false, true] {
+        let mut city = cities()
+        city.searchable = searchable
+        let mut app = Program<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+        assert(app.frame())?
+        let closed = accessibility(&app.tree)
+        let trigger = combo_id(&closed)
+        let message = access_action(&mut app.tree, trigger, AccessAction.Expand).unwrap()
+        app.send(message)
+        assert(app.frame())?
+        let opened = accessibility(&app.tree)
+        let control = combo_id(&opened)
+        assert_eq(opened.get(control).unwrap().expanded, Option.Some(true))?
+        assert(opened.get(control).unwrap().can_activate)?
+        let message = access_action(&mut app.tree, control, AccessAction.Collapse).unwrap()
+        app.send(message)
+        assert(app.frame())?
+        assert(!app.model.city.is_open())?
+        let closed = accessibility(&app.tree)
+        let trigger = combo_id(&closed)
+        assert_eq(closed.get(trigger).unwrap().expanded, Option.Some(false))?
+        let message = access_action(&mut app.tree, trigger, AccessAction.Expand).unwrap()
+        app.send(message)
+        assert(app.frame())?
+        let control = combo_id(&accessibility(&app.tree))
+        let message = access_action(&mut app.tree, control, AccessAction.Activate).unwrap()
+        app.send(message)
+        assert(app.frame())?
+        assert(!app.model.city.is_open())?
+    }
+}
+
+test "searchable combo semantic dismissal does not turn ordinary editor clicks into activation" {
+    let mut city = cities()
+    assert(city.update(ComboEvent.Toggle))?
+    let mut app = Program<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+    assert(app.frame())?
+    let search = app.tree.find_key("search").unwrap()
+    let input = app.tree.nodes[search + 1].bounds
+    let _ = app.dispatch(Input.Down(input.x + 12.0, input.y + 10.0))
+    let _ = app.dispatch(Input.Up(input.x + 12.0, input.y + 10.0))
+    assert(app.model.city.is_open())?
+    let _ = app.dispatch(Input.Text("Bar".to_string()))
+    assert(app.frame())?
+    assert_eq(app.model.city.query(), "Bar")?
 }
