@@ -1,0 +1,62 @@
+# AppKit transport checkpoint
+
+`host_cocoa.h` is the C11 implementation of the private `window_host.h`
+transport. It uses the system Objective-C runtime and AppKit framework; no SDL,
+project build script, Objective-C compiler, or third-party window runtime is
+loaded. The common frontend owns dispatch and the public Carrot API.
+
+## Implemented in this checkpoint
+
+- One main-thread `NSApplication` pump, multiple owned `NSWindow`/`NSView` pairs,
+  close requests that the application may refuse, and callback detachment before
+  destruction. The backend does not terminate the process on close.
+- Real, borrowed AppKit handles. Asking for handles does not attach a Metal layer
+  or silently disable software presentation.
+- Window title, visibility, content-size constraints, move/resize/focus/redraw
+  events, and current backing-scale changes. Initial sizes and constraints are
+  logical points; reported content sizes, pointer-local coordinates and explicit
+  resize requests are backing pixels. Global window positions remain AppKit
+  desktop points, because mixed-DPI displays have no universal global pixel grid.
+- Owned, straight-alpha RGBA8 software frames, explicitly non-premultiplied bitmap
+  interpretation, full-frame copy compositing and flipped-view-aware drawing.
+- Native physical keys and modifiers, layout-aware committed text, pointer
+  buttons/motion/entry/exit, and wheel events with line/pixel units. Keypad input
+  is not incorrectly reported as Num Lock.
+- Bounded owned event transport, immutable per-window tokens, scalar-safe UTF-8
+  commit chunks and UTF-16-to-UTF-8 preedit selection conversion.
+
+## Deliberate remaining work
+
+This is **not** a production-readiness or SDL-replacement claim. The capability
+mask excludes clipboard, dialogs, file drops and complete IME support. The text
+client accepts composition callbacks, but the shared transport still needs the
+editor's caret rectangle and replacement/surrounding-text contract before
+`CW_CAP_PREEDIT` can be advertised. Preedit is limited to 1023 UTF-8 bytes and
+committed text to 1 MiB per callback; overflow is reported, not silently truncated.
+
+Metal acquisition/release must be explicit, with the GPU surface destroyed before
+switching to software. Fullscreen, cursor/grab modes, parent/modal relationships,
+touch/gamepads, clipboard, dialogs and framed file drops still need their shared
+transport methods and implementation. AccessKit integration is owned by the
+frontend; these NSViews have not been tested with VoiceOver.
+
+## Checks
+
+From the repository root:
+
+```sh
+python3 tests/check_cocoa_native_transport.py
+```
+
+This runs pure C transport tests and checks both struct-return source branches.
+It is not a macOS SDK cross-build. There is no macOS SDK, clang, AppKit or graphical
+Mac session in the Linux development environment, so actual window creation,
+software pixels, IME, monitor changes, Metal and native accessibility remain
+unverified. Do not remove SDL on the strength of these tests alone.
+
+The runtime calls follow Apple's documented interfaces:
+[Objective-C messaging](https://developer.apple.com/documentation/objectivec/objc_msgsend_stret),
+[view backing conversion](https://developer.apple.com/documentation/appkit/nsview/converttobacking(_:)-3zors),
+[bitmap format](https://developer.apple.com/documentation/appkit/nsbitmapimagerep/format),
+[flipped image drawing](https://developer.apple.com/documentation/appkit/nsimagerep/draw(in:from:operation:fraction:respectflipped:hints:)),
+and [text input clients](https://developer.apple.com/documentation/appkit/nstextinputclient).
