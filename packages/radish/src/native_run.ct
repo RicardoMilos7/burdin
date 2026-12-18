@@ -15,6 +15,7 @@ priv use window.{
 }
 
 priv use app.{App, Program}
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use events.Input
 priv use native_access.NativeAccess
 priv use platform_access.access_action
@@ -105,6 +106,9 @@ struct NativeRunner<A: App<M>, M: Clone> {
     priv dirty: bool,
     priv closed: bool,
     priv services: Option<Fn(DesktopAction): Option<M>>,
+    priv close_guard: Option<Fn(&A): CloseGuard>,
+    priv close_message: Option<Fn(CloseEvent): M>,
+    priv close_serial: u64,
 }
 
 NativeRunner<A, M> : Drop {
@@ -181,6 +185,9 @@ where
             dirty: true,
             closed: false,
             services: Option.None,
+            close_guard: Option.None,
+            close_message: Option.None,
+            close_serial: 0,
         })
     }
 
@@ -238,6 +245,59 @@ where
         }
     }
 
+    /// Keep close requests model-owned. The request uses single-window key 1,
+    /// matching Runner, and does not close until the guard accepts it.
+    ///
+    /// ```
+    /// use radish.{App, CloseEvent, CloseGuard, NativeRunner}
+    /// fn guard<A: App<M>, M: Clone>(
+    ///     runner: &mut NativeRunner<A, M>,
+    ///     read: Fn(&A): CloseGuard,
+    ///     wrap: Fn(CloseEvent): M,
+    /// ) {
+    ///     runner.on_close(read, wrap)
+    /// }
+    /// ```
+    fn on_close(&mut self, read: Fn(&A): CloseGuard, wrap: Fn(CloseEvent): M) {
+        self.close_guard = Option.Some(read)
+        self.close_message = Option.Some(wrap)
+    }
+
+    /// Request a close, using the same model protocol as the titlebar button.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn close<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>): Result<()> {
+    ///     runner.request_close()
+    /// }
+    /// ```
+    fn request_close(&mut self): Result<()> {
+        if self.closed {
+            return Result.Ok(())
+        }
+        if let Option.Some(read) = self.close_guard {
+            if read(&self.program.model).phase() == ClosePhase.Idle && self.close_serial < u64.MAX {
+                if let Option.Some(wrap) = self.close_message {
+                    self.close_serial += 1
+                    self.program.send(wrap(CloseEvent.request(1, self.close_serial)))
+                }
+            }
+            return self.settle_close()
+        }
+        self.finish(false)
+    }
+
+    priv fn settle_close(&mut self): Result<()> {
+        if !self.closed {
+            if let Option.Some(read) = self.close_guard {
+                if read(&self.program.model).phase() == ClosePhase.Accepted {
+                    return self.finish(false)
+                }
+            }
+        }
+        Result.Ok(())
+    }
+
     priv fn release_pipeline(&mut self, destroyed: bool) {
         let metal = !self.pipeline.is_empty() && self.pipeline[0].metal
         self.renderer.release_gpu()
@@ -255,6 +315,11 @@ where
         self.closed = true
         if !destroyed {
             self.host.close_window(self.window)?
+        }
+        if let Option.Some(wrap) = self.close_message {
+            // Teardown notification is observational: do not schedule effects
+            // against a native window which has already been retired.
+            let _ = self.program.model.update_effect(wrap(CloseEvent.Destroyed(1)))
         }
         Result.Ok(())
     }
@@ -280,7 +345,7 @@ where
         }
         if let Option.Some(action) = self.adapter.translate(event) {
             match action {
-                DesktopAction.Close | DesktopAction.Quit => return self.finish(false),
+                DesktopAction.Close | DesktopAction.Quit => return self.request_close(),
                 DesktopAction.Resize | DesktopAction.Moved => { self.update_metrics()? }
                 DesktopAction.Redraw => {
                     self.started_presenting = true
@@ -401,6 +466,7 @@ where
     /// }
     /// ```
     fn step(&mut self): Result<bool> {
+        self.settle_close()?
         if self.closed {
             return Result.Ok(false)
         }
@@ -427,7 +493,15 @@ where
         let now = self.started.elapsed().as_millis()
         self.program.advance(now.saturating_sub(self.elapsed_ms))
         self.elapsed_ms = now
+        self.settle_close()?
+        if self.closed {
+            return Result.Ok(false)
+        }
         let changed = self.program.frame()
+        self.settle_close()?
+        if self.closed {
+            return Result.Ok(false)
+        }
         if changed || accessibility_action || self.access.pending() {
             let _ = self.access.update(&self.program.tree, self.metrics.scale)
         }
