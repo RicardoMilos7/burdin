@@ -1,0 +1,109 @@
+priv use editor_widget.text_input
+priv use events.Input
+priv use layout_spacing.Insets
+priv use retained.Tree
+priv use tree.{Align, Limits, Rect, button, row, stack, text, wrap}
+
+priv fn bounds(tree: &Tree<i32>, key: str): Rect {
+    tree.nodes[tree.find_key(key).unwrap()].bounds
+}
+
+priv fn clip(tree: &Tree<i32>, key: str): Rect {
+    tree.nodes[tree.find_key(key).unwrap()].clip
+}
+
+priv fn box(rect: Rect): (f64, f64, f64, f64) {
+    (rect.x, rect.y, rect.width, rect.height)
+}
+
+test "asymmetric padding box keeps the leaf's key and allocates all four physical sides" {
+    let action = button("Open").on_press(1).key("action").padding_each(3.0, 7.0, 5.0, 11.0)
+    let mut tree = Tree<i32>.new(60.0, 35.0)
+    tree.rebuild(action)
+    assert_eq(box(bounds(&tree, "action")), (11.0, 3.0, 42.0, 27.0))?
+    assert_eq(box(clip(&tree, "action")), (11.0, 3.0, 42.0, 27.0))?
+    let id = tree.nodes[tree.find_key("action").unwrap()].id
+    assert(tree.focus(id))?
+    let sides = Insets.xy(8.0, 3.0)
+    assert_eq((sides.top, sides.right, sides.bottom, sides.left), (3.0, 8.0, 3.0, 8.0))?
+    let invalid = Insets.new(-4.0, f64.NAN, 1.0, f64.INFINITY)
+    assert_eq((invalid.top, invalid.right, invalid.bottom, invalid.left), (0.0, 0.0, 1.0, 0.0))?
+}
+
+test "asymmetric spacing clips a minimum-sized child to the area inside the insets" {
+    let action = button("Open")
+        .on_press(1)
+        .key("action")
+        .constrain(Limits.new(40.0, 40.0, 120.0, 120.0))
+        .margin_each(3.0, 9.0, 5.0, 7.0)
+    let mut tree = Tree<i32>.new(30.0, 26.0)
+    tree.rebuild(action)
+    assert_eq(box(bounds(&tree, "action")), (7.0, 3.0, 40.0, 40.0))?
+    assert_eq(box(clip(&tree, "action")), (7.0, 3.0, 14.0, 18.0))?
+    let _ = tree.dispatch(Input.Down(23.0, 10.0))
+    assert_eq(tree.dispatch(Input.Up(23.0, 10.0)), Option.None)?
+    let _ = tree.dispatch(Input.Down(15.0, 10.0))
+    assert_eq(tree.dispatch(Input.Up(15.0, 10.0)), Option.Some(1))?
+}
+
+test "a transparent margin does not steal pointer input from an underlying surface" {
+    let back = button("Background").on_press(1).key("under").width(100.0).height(60.0)
+    let front = button("Open").on_press(2).key("front").width(20.0).height(12.0).margin_xy(8.0, 6.0)
+    let mut tree = Tree<i32>.new(100.0, 60.0)
+    tree.rebuild(stack([back, front]))
+    assert_eq(box(bounds(&tree, "front")), (8.0, 6.0, 20.0, 12.0))?
+    let _ = tree.dispatch(Input.Down(3.0, 3.0))
+    assert_eq(tree.dispatch(Input.Up(3.0, 3.0)), Option.Some(1))?
+    let _ = tree.dispatch(Input.Down(16.0, 10.0))
+    assert_eq(tree.dispatch(Input.Up(16.0, 10.0)), Option.Some(2))?
+}
+
+test "changing a keyed editor's outer space or order does not replace its focused identity" {
+    let mut tree = Tree<i32>.new(300.0, 72.0)
+    tree.rebuild(row([
+            text_input<i32>("Draft").named("Draft").key("input").margin_xy(0.0, 5.0),
+            text<i32>("Description").key("hint").margin_x(4.0),
+        ]))
+    let original = tree.find_key("input").unwrap()
+    let id = tree.nodes[original].id
+    assert(tree.focus(id))?
+    tree.rebuild(row([
+            text<i32>("Description").key("hint").margin_x(0.0),
+            text_input<i32>("Draft").named("Draft").key("input").margin_xy(8.0, 0.0),
+        ]))
+    let after = tree.find_key("input").unwrap()
+    assert_eq(tree.nodes[after].id, id)?
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.nodes[after].editor().unwrap().text.as_str(), "Draft")?
+}
+
+test "padded wrap grows to the resolved width without fixed card heights" {
+    let tags = wrap(
+        [text<i32>("A").key("a").width(40.0).height(14.0), text<i32>("B").key("b").width(40.0).height(14.0)],
+    )
+        .key("tags")
+        .padding_each(4.0, 5.0, 6.0, 9.0)
+        .key("card")
+        .width(62.0)
+    let mut tree = Tree<i32>.new(100.0, 74.0)
+    tree.rebuild(stack([tags]))
+    assert_eq(box(bounds(&tree, "card")), (0.0, 0.0, 62.0, 38.0))?
+    assert_eq(box(bounds(&tree, "tags")), (9.0, 4.0, 48.0, 28.0))?
+    assert_eq(box(clip(&tree, "a")), (9.0, 4.0, 40.0, 14.0))?
+    assert_eq(box(clip(&tree, "b")), (9.0, 18.0, 40.0, 14.0))?
+}
+
+test "alignment box can dock an independently spaced child at the bottom right on resize" {
+    let chip = button("More")
+        .on_press(1)
+        .key("more")
+        .width(25.0)
+        .height(12.0)
+        .margin_each(0.0, 7.0, 5.0, 0.0)
+        .align_in(Align.End, Align.End)
+    let mut tree = Tree<i32>.new(100.0, 80.0)
+    tree.rebuild(stack([chip]).align_children(Align.Stretch))
+    assert_eq(box(bounds(&tree, "more")), (68.0, 63.0, 25.0, 12.0))?
+    tree.resize(160.0, 100.0)
+    assert_eq(box(bounds(&tree, "more")), (128.0, 83.0, 25.0, 12.0))?
+}

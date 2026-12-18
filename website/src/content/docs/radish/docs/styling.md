@@ -11,6 +11,7 @@ new set of colors.
 | Need | Start with | Section |
 | --- | --- | --- |
 | Change one control's colors or shape | `.styled(Style.new()...)` | [Customize one control](#customize-one-control) |
+| Add asymmetric space around a widget | `.padding_each(...)` or `.margin_each(...)` | [Space and align a layout box](#space-and-align-a-layout-box) |
 | Add a hint or short description | `.tooltip(...)` | [Add a hint](#add-a-hint) |
 | Animate a property change | `.transition(Motion...)` | [Animate a change in the model](#animate-a-change-in-the-model) |
 | Tune a theme while running | `ThemeFile` | [Reload a development theme](#reload-a-development-theme) |
@@ -66,6 +67,62 @@ the theme's original palette had sufficient contrast.
 
 > **Keep state readable without color.** Keep a distinct focus indicator and
 > don't use color as the only signal for a selected value.
+
+## Space and align a layout box
+
+For uneven gutters, use `.padding_each(top, right, bottom, left)`. These
+are physical edges in logical pixels. Use `.padding_x(amount)` for just the
+left and right, `.padding_y(amount)` for the top and bottom, or `padding_xy`
+to specify both axes in one box. An `Insets` value (`Insets.all`, `Insets.xy`,
+or `Insets.new`) can be reused with `.padded(...)` and `.with_margin(...)`.
+
+```carrot
+use radish.{Style, Tree, column, stack, text}
+
+fn main() {
+    // No fixed text or card height: the panel follows the measured content.
+    let card = column([text<i32>("Project summary").key("summary")])
+        .padding_each(8.0, 12.0, 16.0, 24.0)
+        .styled(Style.new().background(0xffffffff).rounded(8.0))
+    let mut scene = Tree<i32>.new(250.0, 90.0)
+    scene.rebuild(stack([card]))
+    let label = scene.find_key("summary").unwrap()
+    assert_eq(scene.nodes[label].bounds.x, 24.0)
+    assert_eq(scene.nodes[label].bounds.y, 8.0)
+}
+```
+
+Style the **returned** padding box to paint its gutters. For a margin, style
+the **child** first and then apply `.margin_each(...)`, `.margin_xy(...)`,
+`.margin_x(...)`, `.margin_y(...)`, or uniform `.margin(...)`. Margins don't
+collapse, and the padding/margin boxes don't extend the inner control's hit
+area. A child too large for its inner slot is clipped there. Keep using
+`.padding(amount)` for uniform padding *inside* a built-in button or editor.
+These are compositional layout boxes: keep the wrapper mounted when spacing
+changes, and place it inside a dialog or popover rather than wrapping that
+surface itself. The wrappers add ordinary layout nodes, so include them in
+your live-node budget when composing virtualized rows.
+
+To position one child within space its parent already gives it, use
+`.align_in(horizontal, vertical)`. For example, a stretched stack can give
+an alignment box the viewport, and its child will stay at the bottom right
+after resizing. This is not a child-side override of the parent's flex rule.
+
+```carrot
+use radish.{Align, Tree, button, stack}
+
+fn main() {
+    let action = button("Filters").on_press(1).key("filter")
+        .margin_each(0.0, 8.0, 6.0, 0.0)
+        .align_in(Align.End, Align.End)
+    let mut scene = Tree<i32>.new(120.0, 72.0)
+    scene.rebuild(stack([action]).align_children(Align.Stretch))
+    let item = scene.find_key("filter").unwrap()
+    let bounds = scene.nodes[item].bounds
+    assert_eq(bounds.x + bounds.width, 112.0)
+    assert_eq(bounds.y + bounds.height, 66.0)
+}
+```
 
 ## Keep grid columns separate
 
