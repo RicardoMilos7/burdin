@@ -45,6 +45,12 @@ to require a software adapter for testing. Inspect `adapter.features()` and
 `adapter.limits()` before requesting nondefault capabilities. Unsupported
 requirements return an error rather than silently selecting something else.
 
+On Windows, run `python tests/check_gpu_backends.py` from a Visual Studio
+Native Tools Command Prompt to include the C presentation shader check.
+`cl.exe` on `PATH` alone is not enough: MSVC also needs the SDK/CRT `INCLUDE`
+and `LIB` environment. In a plain shell, the backend matrix still runs and
+the script explains why the optional C check was skipped.
+
 ## Draw a frame
 
 A `QuadBatch` records rectangles, rounded corners and tinted images in

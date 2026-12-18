@@ -21,6 +21,7 @@ export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -
 test -f "$VK_DRIVER_FILES"
 
 python3 tests/check_gpu.py --carrot "$compiler" --provider "$CARROT_WGPU_LIBRARY" --require-software --require-backend Vulkan
+python3 -B tests/test_gpu_backends.py
 python3 tests/check_gpu_backends.py --carrot "$compiler" --provider "$CARROT_WGPU_LIBRARY" --require-software --require-backend Vulkan
 CARROT_FONTS_REQUIRE_COLOR=1 CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=vulkan \
   "$compiler" run tests/s3_fonts/color
