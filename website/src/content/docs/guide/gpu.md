@@ -82,6 +82,12 @@ Update a same-sized atlas with `device.update_rgba` rather than recreating
 the texture. To add one glyph, use `device.update_rgba_region` with its
 rectangle and the byte stride of the source rows. Use `append_batch` to draw over existing content.
 
+`read_rgba` assumes render targets store premultiplied color, as `QuadBatch`
+uses. If a custom shader writes **straight-alpha** color or data, use
+`read_rgba_raw` to keep the exact channel values, including RGB at alpha zero.
+Both return tightly packed RGBA, swizzling BGRA if needed. For native storage
+order and alignment, use `copy_texture_to_buffer` instead.
+
 Readback intentionally waits for the GPU. For a live window use
 `surface.present(&mut device, &target)` instead. Construct a surface from
 a real `window.RawWindowHandle`, or a CAMetalLayer on macOS, and keep the

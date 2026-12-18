@@ -66,9 +66,16 @@ last row needs no trailing padding. `Texture.view()` creates an independent whol
 clamp to the edge and use nearest or linear filtering. Buffer/texture copies
 use rows of `Texture.row_pitch()` bytes (width × 4 rounded up to 256). Raw
 texture copies do not change alpha convention. `read_rgba` explicitly waits
-for a staging copy, strips row padding and converts premultiplied targets to
-straight RGBA8. Transparent target pixels read back black. Readback is not
-part of normal presentation.
+for a staging copy, strips row padding and assumes premultiplied targets when
+converting to straight RGBA8. Transparent target pixels read back black;
+uploaded straight-alpha images are already in that convention. Choose
+`read_rgba_raw` for custom straight-alpha shader output or exact channel values:
+it uses the same validated staging read, strips padding and normalizes BGRA to
+RGBA order without changing alpha or RGB (even at alpha zero). Both reject
+depth textures and wait for completion. `copy_texture_to_buffer` retains native
+format order and row pitch. Readback is not part of normal presentation.
+`readback_tests.ct` covers exact byte values with synthetic padding and an
+offscreen custom shader using both RGBA8 and BGRA8 attachments.
 
 ## Pipelines and commands
 

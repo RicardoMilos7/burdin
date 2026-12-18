@@ -66,6 +66,14 @@ textures.as_slice(), background, regions)?` with up to eight disjoint
 clip fits a single region. The GPU clears only those areas and paints
 the clipped items once without redrawing the gap.
 
+When saving a Radish or `QuadBatch` target, `read_rgba` converts its
+premultiplied pixels to straight-alpha RGBA8. If your own WGSL pass wrote
+straight-alpha colors, use `read_rgba_raw(&target)` instead. It retains every
+channel value, including RGB under zero alpha, removes row padding, and
+reorders BGRA textures to RGBA. For storage-order bytes and row padding, use
+`copy_texture_to_buffer`. Both packed readers wait for completion, so keep
+readback off your onscreen frame path.
+
 ## Go lower level
 
 1. Create a shader with `device.shader(wgsl)`. Double WGSL braces in Carrot

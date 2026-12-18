@@ -1,3 +1,4 @@
+priv use commands.{Buffer, MapMode}
 use ffi
 use gpu.{Device, GpuError, Handle, Queue, checked, handle, invalid, wait}
 
@@ -252,8 +253,11 @@ Device {
         checked(status, "Device.update_rgba_region")
     }
 
-    /// Read a color texture to straight-alpha RGBA8, with padding and channel order removed.
-    /// This waits for the GPU. Use surface presentation instead on the frame path.
+    /// Read a color texture to straight-alpha RGBA8. Render targets are assumed
+    /// premultiplied; unpremultiplication makes alpha-zero pixels black. Uploaded
+    /// straight-alpha images are unchanged. Use read_rgba_raw if a custom
+    /// shader wrote straight-alpha colors or if exact channel values matter.
+    /// Readback waits for the GPU; use surface presentation on the frame path.
     ///
     /// ```
     /// use gpu.Device
@@ -272,6 +276,41 @@ Device {
         Result.Ok(bytes)
     }
 
+    /// Read tightly packed, top-row-first RGBA8 without alpha conversion.
+    /// Preserve channel values, including RGB under zero alpha. BGRA textures
+    /// are reordered to RGBA; use copy_texture_to_buffer for native byte order
+    /// and row padding. Depth textures cannot be read as color. This waits for
+    /// the GPU, like read_rgba.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() {
+    ///     let image: [u8; 4] = [128, 64, 0, 0]
+    ///     let texture = device.rgba_texture(1, 1, image[0..4]).unwrap()
+    ///     let raw = device.read_rgba_raw(&texture).unwrap()
+    ///     assert_eq(raw[0], 128)
+    ///     assert_eq(raw[3], 0)
+    /// }
+    /// ```
+    #[track_caller]
+    fn read_rgba_raw(&self, texture: &Texture): Result<List<u8>, GpuError> {
+        // Same validated texture copy, one padded map, no extra GPU submission.
+        let owner = unsafe { handle(ffi.cgp_download(self.handle.ptr, texture.handle.ptr), "Device.read_rgba_raw") }?
+        let pitch = texture.row_pitch() as usize
+        let height = texture.h as usize
+        let mut staging = Buffer.unmapped(owner, (pitch as u64) * (height as u64))
+        staging.map_async(MapMode.Read)?
+        let pixels = raw_color_rows(
+            staging.mapped_range(),
+            texture.w as usize * 4,
+            height,
+            pitch,
+            texture.kind == TextureFormat.Bgra8Unorm,
+        )
+        staging.unmap()?
+        Result.Ok(pixels)
+    }
+
     /// Create a nearest or bilinear sampler, clamped to image edges.
     ///
     /// ```
@@ -285,6 +324,25 @@ Device {
         let ptr = unsafe { handle(ffi.cgp_sampler(self.handle.ptr, if linear { 1 } else { 0 }), "Device.sampler") }?
         Result.Ok(Sampler { handle: ptr })
     }
+}
+
+// Only active row bytes are copied. The mapped handle and its view stay alive
+// for the entire bulk copy, and the final List does not borrow GPU memory.
+priv fn raw_color_rows(source: [u8], row: usize, height: usize, pitch: usize, bgra: bool): List<u8> {
+    let mut pixels = List<u8>.new()
+    pixels.resize(row * height, 0)
+    for y in 0..height {
+        let mut line = pixels[y * row..(y + 1) * row]
+        line.copy_from_slice(source[y * pitch..y * pitch + row])
+        if bgra {
+            let mut x: usize = 0
+            while x < row {
+                line.swap(x, x + 2)
+                x += 4
+            }
+        }
+    }
+    pixels
 }
 
 Queue {
