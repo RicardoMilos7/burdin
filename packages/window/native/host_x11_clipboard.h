@@ -160,7 +160,7 @@ static int cwx_selection_pump_others(CwxLoop *current) {
         cwx_begin(loop);
         for (unsigned budget = 0; budget < 32 && loop->count < CWX_QUEUE - 2 && loop->api.Pending(loop->display); ++budget) {
             CwxEvent event = {0}; loop->api.NextEvent(loop->display, &event);
-            cwx_decode(loop, &event);
+            cwx_dispatch(loop, &event);
         }
         if (!cwx_end(loop)) clean = 0;
     }
@@ -182,7 +182,7 @@ static int cwx_selection_wait(CwxLoop *loop, CwxWindow requestor, CwxAtom select
                 (incremental && event.type == 28 && event.property.window == requestor &&
                  event.property.atom == property && event.property.state == 0)) { *found = event; return 1; }
             if (loop->count >= CWX_QUEUE - 2) return cw_fail("X11 input queue filled during selection transfer");
-            cwx_decode(loop, &event);
+            cwx_dispatch(loop, &event);
         } else {
             if (!cwx_selection_pump_others(loop)) return 0;
             struct pollfd fd = {loop->api.ConnectionNumber(loop->display), POLLIN, 0};

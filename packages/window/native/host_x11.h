@@ -17,6 +17,9 @@ typedef struct CwxHost {
     CwxImage *image;
     struct CwxDrop *drop;
     int width, height, x, y, visible;
+    int cursor_icon, cursor_visible, cursor_grab;
+    unsigned long cursor;
+    uint64_t modal_parent;
     int min_width, min_height, max_width, max_height;
     unsigned int repeated_key;
     unsigned long repeated_time;
@@ -34,6 +37,11 @@ typedef struct CwxLoop {
     struct CwxClipboard *clipboard;
     struct CwxDropAtoms *drop_atoms;
     size_t drop_bytes;
+    void *cursor_library;
+    unsigned long (*load_cursor)(CwxDisplay *, const char *);
+    int tried_cursor;
+    unsigned long hidden_cursor;
+    CwxHost *grabbed;
     CwxHost *hosts;
     CwEvent queue[CWX_QUEUE];
     size_t read, count;
@@ -54,6 +62,9 @@ static int cwx_drop_setup(CwxLoop *loop, CwxHost *host);
 static void cwx_drop_retire(CwxLoop *loop, CwxHost *host);
 static int cwx_drop_event(CwxLoop *loop, CwxEvent *event);
 static int cwx_drop_next(CwxLoop *loop, CwEvent *out);
+static void cwx_cursor_release(CwxLoop *loop, CwxHost *host);
+static int cwx_accepts_input(CwxLoop *loop, CwxHost *host);
+static void cwx_control_metrics(CwxLoop *loop, CwxHost *host, CwMetrics *out);
 static int cwx_error(CwxDisplay *display, CwxErrorEvent *event) {
     CwxLoop *loop = cwx_trap;
     if (loop && loop->display == display) { loop->trapped_error = event->error_code; return 0; }
@@ -138,6 +149,8 @@ static void cwx_destroy(void *state, void *window) {
     cwx_clipboard_retire(loop, host);
     cwx_release_image(loop, host);
     cwx_begin(loop);
+    cwx_cursor_release(loop, host);
+    if (host->cursor) loop->api.FreeCursor(loop->display, host->cursor);
     if (host->ic) loop->api.DestroyIC(host->ic);
     if (host->gc) loop->api.FreeGC(loop->display, host->gc);
     if (host->window) loop->api.DestroyWindow(loop->display, host->window);
@@ -153,7 +166,11 @@ static void cwx_close(void *state) {
     cwx_clipboard_dispose(loop);
     free(loop->drop_atoms);
     if (loop->im) loop->api.CloseIM(loop->im);
+    if (loop->hidden_cursor) {
+        cwx_begin(loop); loop->api.FreeCursor(loop->display, loop->hidden_cursor); (void)cwx_end(loop);
+    }
     loop->api.CloseDisplay(loop->display);
+    if (loop->cursor_library) dlclose(loop->cursor_library);
     dlclose(loop->library);
     free(loop);
 }
@@ -174,6 +191,7 @@ static void *cwx_create(void *state, const CwConfig *config) {
     CwxHost *host = calloc(1, sizeof(*host));
     if (!host) { cw_fail("Cannot allocate X11 window"); return NULL; }
     host->token = config->token;
+    host->cursor_visible = 1;
     host->width = config->width; host->height = config->height;
     host->x = (config->flags & 8) ? config->x : 0;
     host->y = (config->flags & 8) ? config->y : 0;
@@ -235,6 +253,7 @@ static int cwx_metrics(void *state, void *window, CwMetrics *out) {
         return cw_fail("Cannot query live X11 window geometry");
     out->width = (int)width; out->height = (int)height;
     out->x = x; out->y = y; out->scale = 1.0; out->visible = host->visible; out->maximized = 0;
+    cwx_control_metrics(loop, host, out);
     return 1;
 }
 static int cwx_native(void *state, void *window, uint64_t out[4]) {
@@ -266,6 +285,7 @@ static int cwx_visible(void *state, void *window, int visible) {
     else loop->api.UnmapWindow(loop->display, host->window);
     if (!cwx_end(loop)) return 0;
     host->visible = visible;
+    if (!visible) cwx_cursor_release(loop, host);
     return 1;
 }
 static unsigned long cwx_channel(unsigned char value, unsigned long mask) {
@@ -372,6 +392,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     if (native->type == 17) window = native->destroy.window;
     CwxHost *host = cwx_find(loop, window);
     if (!host) return;
+    if ((native->type >= 2 && native->type <= 8) && !cwx_accepts_input(loop, host)) return;
     CwEvent event = {0}; event.window = host->token;
     switch (native->type) {
     case 2: case 3:
@@ -409,6 +430,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     case 8: event.kind = CW_LEAVE; break;
     case 9: case 10:
         event.kind = CW_FOCUS; event.a = native->type == 9;
+        if (!event.a) cwx_cursor_release(loop, host);
         if (host->ic) {
             if (event.a) loop->api.SetICFocus(host->ic);
             else loop->api.UnsetICFocus(host->ic);
@@ -442,8 +464,19 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     }
     (void)cwx_queue(loop, event);
 }
+// Every path that services X events also services the IM filter. Clipboard
+// transfers must not lose composition messages while waiting for selection data.
+static void cwx_dispatch(CwxLoop *loop, CwxEvent *event) {
+    if (event->type == 2 || event->type == 3) {
+        CwxHost *host = cwx_find(loop, event->key.window);
+        if (host && !cwx_accepts_input(loop, host)) return;
+    }
+    if (loop->im && loop->api.FilterEvent(event, 0)) return;
+    cwx_decode(loop, event);
+}
 #include "host_x11_clipboard.h"
 #include "host_x11_drop.h"
+#include "host_x11_controls.h"
 
 static int cwx_poll(void *state, CwEvent *out) {
     CwxLoop *loop = state;
@@ -454,8 +487,7 @@ static int cwx_poll(void *state, CwEvent *out) {
         unsigned budget = 0;
         while (budget++ < 512 && loop->count < CWX_QUEUE - 2 && loop->api.Pending(loop->display)) {
             CwxEvent event = {0}; loop->api.NextEvent(loop->display, &event);
-            if (loop->im && loop->api.FilterEvent(&event, 0)) continue;
-            cwx_decode(loop, &event);
+            cwx_dispatch(loop, &event);
         }
         if (!cwx_end(loop)) return -1;
     }
@@ -466,10 +498,10 @@ static int cwx_poll(void *state, CwEvent *out) {
 }
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_CLIPBOARD | CW_CAP_DROP,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_CURSOR | CW_CAP_MANAGE,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
-        cwx_clipboard_get, cwx_clipboard_set, NULL, NULL, NULL, NULL, NULL
+        cwx_clipboard_get, cwx_clipboard_set, NULL, NULL, NULL, cwx_cursor, cwx_manage
     };
     return &api;
 }

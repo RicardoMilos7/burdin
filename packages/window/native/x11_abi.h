@@ -23,6 +23,7 @@ typedef unsigned long CwxWindow;
 typedef unsigned long CwxAtom;
 typedef unsigned long CwxKeySym;
 typedef void *CwxGC;
+typedef struct { unsigned long pixel; unsigned short red, green, blue; char flags, pad; } CwxColor;
 typedef void *CwxIM;
 typedef void *CwxIC;
 typedef struct CwxVisual {
@@ -99,6 +100,17 @@ typedef int (*CwxErrorHandler)(CwxDisplay *, CwxErrorEvent *);
     X(CwxWindow, CreateSimpleWindow, (CwxDisplay *, CwxWindow, int, int, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long)) \
     X(int, DestroyWindow, (CwxDisplay *, CwxWindow)) \
     X(int, SelectInput, (CwxDisplay *, CwxWindow, long)) \
+    X(unsigned long, CreateFontCursor, (CwxDisplay *, unsigned int)) \
+    X(unsigned long, CreateBitmapFromData, (CwxDisplay *, CwxWindow, const char *, unsigned int, unsigned int)) \
+    X(unsigned long, CreatePixmapCursor, (CwxDisplay *, unsigned long, unsigned long, CwxColor *, CwxColor *, unsigned int, unsigned int)) \
+    X(int, FreeCursor, (CwxDisplay *, unsigned long)) \
+    X(int, FreePixmap, (CwxDisplay *, unsigned long)) \
+    X(int, DefineCursor, (CwxDisplay *, CwxWindow, unsigned long)) \
+    X(int, UndefineCursor, (CwxDisplay *, CwxWindow)) \
+    X(int, GrabPointer, (CwxDisplay *, CwxWindow, int, unsigned int, int, int, CwxWindow, unsigned long, unsigned long)) \
+    X(int, UngrabPointer, (CwxDisplay *, unsigned long)) \
+    X(int, GetInputFocus, (CwxDisplay *, CwxWindow *, int *)) \
+    X(int, SetTransientForHint, (CwxDisplay *, CwxWindow, CwxWindow)) \
     X(int, Free, (void *)) \
     X(int, ConnectionNumber, (CwxDisplay *)) \
     X(CwxWindow, GetSelectionOwner, (CwxDisplay *, CwxAtom)) \

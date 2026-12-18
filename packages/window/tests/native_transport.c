@@ -234,6 +234,67 @@ static void drop_tests(void) {
     assert(cwx_drop_next(loop, &out) && out.kind == CW_DROP_END && !loop->drop_bytes && !host.drop->bytes);
     cwx_drop_retire(loop, &host); assert(!host.drop); free(loop);
 }
+static CwxErrorHandler test_error_handler;
+static int supports_protocols = 1, defined_cursor, confined, released, transient;
+static CwxAtom atom_name(CwxDisplay *display, const char *name, int only) {
+    (void)display; (void)only; unsigned long hash = 5381;
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p) hash = hash * 33 + *p;
+    return hash & UINT32_MAX;
+}
+static CwxErrorHandler error_handler(CwxErrorHandler handler) { CwxErrorHandler old = test_error_handler; test_error_handler = handler; return old; }
+static int synced(CwxDisplay *display, int discard) { (void)display; (void)discard; return 1; }
+static int free_property(void *data) { free(data); return 0; }
+static int wm_property(CwxDisplay *display, CwxWindow window, CwxAtom property, long offset, long length, int delete,
+        CwxAtom requested, CwxAtom *type, int *format, unsigned long *count, unsigned long *after, unsigned char **bytes) {
+    (void)window; (void)offset; (void)length; (void)delete; (void)requested;
+    static const char *names[] = {"_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_MODAL", "_NET_MOVERESIZE_WINDOW", "_NET_ACTIVE_WINDOW"};
+    *type = 4; *format = 32; *after = 0; *count = 0; *bytes = NULL;
+    if (!supports_protocols) return 0;
+    size_t n = property == atom_name(display, "_NET_SUPPORTED", 0) ? 8 : 2;
+    unsigned long *atoms = malloc(n * sizeof(*atoms)); assert(atoms);
+    if (n == 8) for (size_t i = 0; i < n; ++i) atoms[i] = atom_name(display, names[i], 0);
+    else { atoms[0] = atom_name(display, names[2], 0); atoms[1] = atom_name(display, names[3], 0); }
+    *count = (unsigned long)n; *bytes = (unsigned char *)atoms; return 0;
+}
+static int defined(CwxDisplay *display, CwxWindow window, unsigned long cursor) { (void)display; assert(window == 42); defined_cursor = (int)cursor; return 1; }
+static int undefined(CwxDisplay *display, CwxWindow window) { (void)display; assert(window == 42); defined_cursor = 0; return 1; }
+static int focused(CwxDisplay *display, CwxWindow *window, int *revert) { (void)display; *window = 42; *revert = 0; return 1; }
+static int grab_pointer(CwxDisplay *display, CwxWindow window, int owner, unsigned mask, int pointer_mode, int keyboard_mode, CwxWindow confine, unsigned long cursor, unsigned long time) {
+    (void)display; (void)owner; (void)mask; (void)pointer_mode; (void)keyboard_mode; (void)cursor; (void)time;
+    assert(window == 42 && confine == 42); ++confined; return 0;
+}
+static int ungrab_pointer(CwxDisplay *display, unsigned long time) { (void)display; (void)time; ++released; return 1; }
+static int transient_for(CwxDisplay *display, CwxWindow window, CwxWindow parent) { (void)display; assert(window == 43 && parent == 42); ++transient; return 1; }
+static void control_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost parent = {0}, child = {0}; parent.window = 42; parent.token = 1; parent.visible = 1; parent.cursor_visible = 1;
+    child.window = 43; child.token = 2; child.visible = 0; parent.next = &child; loop->hosts = &parent;
+    loop->root = 100; loop->hidden_cursor = 77;
+    loop->api.InternAtom = atom_name; loop->api.SetErrorHandler = error_handler; loop->api.Sync = synced;
+    loop->api.GetWindowProperty = wm_property; loop->api.Free = free_property; loop->api.SendEvent = record_notify;
+    loop->api.DefineCursor = defined; loop->api.UndefineCursor = undefined; loop->api.GetInputFocus = focused;
+    loop->api.GrabPointer = grab_pointer; loop->api.UngrabPointer = ungrab_pointer; loop->api.Flush = flush;
+    loop->api.SetTransientForHint = transient_for;
+    assert(cwx_font_cursor(2) == 152 && cwx_font_cursor(21) == 0);
+    assert(cwx_cursor(loop, &parent, 0, 0, 0) && defined_cursor == 77);
+    assert(cwx_cursor(loop, &parent, 0, 1, 0) && defined_cursor == 0);
+    assert(!cwx_cursor(loop, &parent, 0, 1, 2));
+    assert(cwx_cursor(loop, &parent, 0, 1, 1) && confined == 1 && loop->grabbed == &parent);
+    CwxEvent blur = {0}; blur.any.type = 10; blur.any.window = 42; cwx_decode(loop, &blur);
+    assert(!loop->grabbed && released == 1 && !parent.cursor_grab); loop->count = 0;
+    assert(cwx_manage(loop, &child, 6, 1, 0) && transient == 1 && child.modal_parent == 1);
+    child.visible = 1; assert(!cwx_accepts_input(loop, &parent) && cwx_accepts_input(loop, &child));
+    CwxEvent key = {0}; key.key.type = 2; key.key.window = 42; cwx_decode(loop, &key); assert(!loop->count);
+    assert(!cwx_manage(loop, &parent, 6, 2, 0));
+    child.visible = 0; assert(cwx_accepts_input(loop, &parent));
+    assert(cwx_manage(loop, &parent, 2, 1, 0));
+    assert(selection_notify.client.data.l[0] == 1 && selection_notify.client.data.l[3] == 1);
+    assert(cwx_manage(loop, &parent, 1, -22, 40));
+    assert(selection_notify.client.data.l[1] == -22 && selection_notify.client.data.l[2] == 40);
+    CwMetrics metrics = {0}; cwx_control_metrics(loop, &parent, &metrics); assert(metrics.maximized);
+    supports_protocols = 0; assert(!cwx_manage(loop, &parent, 2, 1, 0)); supports_protocols = 1;
+    assert(!test_error_handler); free(loop);
+}
 static void native_x11(void) {
     uint64_t loop = carrot_window_open(4);
     if (!loop) { fprintf(stderr, "%s\n", carrot_window_error()); exit(1); }
@@ -260,7 +321,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--native-x11")) { native_x11(); return 0; }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests(); clipboard_tests(); drop_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests();
 #else
     (void)argc; (void)argv;
 #endif

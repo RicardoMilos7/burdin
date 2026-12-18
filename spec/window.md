@@ -94,3 +94,13 @@ atomically. Raw-handle queries do not lease Metal; `acquire_metal_layer` and
 `release_metal_layer` are explicit unsafe operations whose caller must keep all
 surface/window lifetimes valid. Missing optional methods report unsupported;
 capability bits do not claim a native service or desktop test that did not occur.
+
+X11 cursor controls use per-window X cursors, optional system Xcursor theme
+shapes, and core cursor-font fallback. An unavailable shape fails explicitly.
+Confined grabs require a visible, focused, unblocked window and release on
+blur/hide/destruction; relative locked mode remains unsupported. EWMH placement,
+activation, maximize, topmost and borderless fullscreen requests require the
+window manager's advertised protocol. Actual metrics/events, not request dispatch,
+confirm their outcome. Native modality sets transient/modal WM properties and
+blocks parent input while its modal child is visible; a parent relationship is
+not merely a cosmetic label.

@@ -100,3 +100,12 @@ show it explicitly if it should become independent.
 X11 selections and XDND transfers have bounded time/event/size budgets. No real
 clipboard, drag source, display server, or file chooser was used by the portable
 protocol tests. Actual interoperability must still be checked on your desktop.
+
+The X11 control slice uses per-window cursor resources and advertised EWMH
+protocols for placement, activation, maximize/topmost and borderless fullscreen.
+A focused visible window can request confinement, released on blur/hide/close;
+relative locked pointers remain unsupported. Theme-only cursor shapes can be
+unavailable when the optional system Xcursor library/theme is absent. Modal
+parents cannot receive input while a visible modal child is active. These are
+implemented code paths with deterministic protocol tests, not verified claims
+about every window manager or desktop session.
