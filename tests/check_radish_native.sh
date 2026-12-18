@@ -45,7 +45,7 @@ test "$staged" = $'Asset: Fresh Radish\nFirst frame: Software'
 # The package suite checks Runner events, fallback, and pixel parity with an adapter required.
 CARROT_WINDOW_BACKEND=headless \
   CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 \
-  CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=Vulkan \
+  CARROT_UI_REQUIRE_GPU=1 CARROT_UI_TEST_BACKEND=vulkan \
   "$compiler" test packages/radish
 
 CARROT_WINDOW_BACKEND=x11 xvfb-run -a "$compiler" run packages/radish/examples/gpu_window.ct

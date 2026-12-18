@@ -278,7 +278,9 @@ priv use graphics.{ColorType, Image, compare_images}
 
 #[
     pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_UI_TEST_BACKEND"),
     pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("VK_DRIVER_FILES"),
     pass_env("XDG_RUNTIME_DIR"),
     pass_env("EGL_PLATFORM"),
     pass_env("LIBGL_ALWAYS_SOFTWARE"),
@@ -286,16 +288,24 @@ priv use graphics.{ColorType, Image, compare_images}
     pass_env("LD_LIBRARY_PATH"),
 ]
 test "paragraph CPU and GPU draws agree after reflow and a DPI change" {
-    let mut device = match Device.open(Backend.GL) {
+    let backend = match env.get("CARROT_UI_TEST_BACKEND") {
+        Option.Some(name) => match name.to_ascii_lowercase().as_str() {
+            "gl" => Backend.GL,
+            "vulkan" => Backend.Vulkan,
+            _ => panic("CARROT_UI_TEST_BACKEND must be gl or vulkan"),
+        }
+        Option.None => Backend.Auto,
+    }
+    let mut device = match Device.open(backend) {
         Result.Ok(value) => value,
         Result.Err(reason) => {
             if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
-                panic(format("Paragraph GPU parity requires OpenGL: {reason}").as_str())
+                panic(format("Paragraph GPU parity requires a graphics adapter: {reason}").as_str())
             }
-            skip("OpenGL adapter unavailable")
+            skip("GPU adapter unavailable")
         }
     }
-    if env.get("LIBGL_ALWAYS_SOFTWARE").is_some() {
+    if backend == Backend.GL && env.get("LIBGL_ALWAYS_SOFTWARE").is_some() {
         assert(device.info().software)?
     }
     let mut scene = Tree<i32>.new(190.0, 100.0)
