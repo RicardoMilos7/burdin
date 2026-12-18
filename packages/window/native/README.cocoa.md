@@ -17,8 +17,9 @@ loaded. The common frontend owns dispatch and the public Carrot API.
   logical points; reported content sizes, pointer-local coordinates and explicit
   resize requests are backing pixels. Global window positions remain AppKit
   desktop points, because mixed-DPI displays have no universal global pixel grid.
-- Owned, straight-alpha RGBA8 software frames, explicitly non-premultiplied bitmap
-  interpretation, full-frame copy compositing and flipped-view-aware drawing.
+- Owned, straight-alpha RGBA8 software frames, explicitly flattened onto black
+  for the shared opaque-host contract, full-frame copy compositing and
+  flipped-view-aware drawing.
 - Native physical keys and modifiers, layout-aware committed text, pointer
   buttons/motion/entry/exit, and wheel events with line/pixel units. Keypad input
   is not incorrectly reported as Num Lock.

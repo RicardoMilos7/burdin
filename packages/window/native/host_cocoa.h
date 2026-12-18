@@ -207,7 +207,15 @@ static int cw_cocoa_copy_frame(CwCocoaWindow *host, int width, int height, const
         if (!pixels) return cw_fail("Could not allocate AppKit RGBA frame");
         host->pixels = pixels; host->pixel_length = bytes;
     }
-    memcpy(host->pixels, rgba, bytes); host->pixel_width = width; host->pixel_height = height;
+    // Native hosts are opaque. Match the shared straight-RGBA-on-black policy.
+    for (size_t i = 0; i < bytes; i += 4u) {
+        unsigned alpha = rgba[i + 3u];
+        host->pixels[i] = (uint8_t)(((unsigned)rgba[i] * alpha + 127u) / 255u);
+        host->pixels[i + 1u] = (uint8_t)(((unsigned)rgba[i + 1u] * alpha + 127u) / 255u);
+        host->pixels[i + 2u] = (uint8_t)(((unsigned)rgba[i + 2u] * alpha + 127u) / 255u);
+        host->pixels[i + 3u] = 255u;
+    }
+    host->pixel_width = width; host->pixel_height = height;
     return 1;
 }
 static CwCocoaPoint cw_cocoa_point(CwCocoaWindow *host, CwCocoaId event) {

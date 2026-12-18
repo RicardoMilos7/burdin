@@ -70,13 +70,15 @@ int main(void) {
     assert(loop.count == 4); // Late native callbacks do not touch dead application state.
     free(loop.events);
     CwCocoaWindow frame = {0};
-    uint8_t pixels[24] = {1, 2, 3, 4};
+    uint8_t pixels[24] = {255, 127, 0, 128, 255, 255, 255, 0, 4, 5, 6, 255};
     assert(cw_cocoa_copy_frame(&frame, 2, 3, pixels, sizeof(pixels)));
     pixels[0] = 99;
-    assert(frame.pixels[0] == 1 && frame.pixel_width == 2 && frame.pixel_height == 3);
+    assert(frame.pixels[0] == 128 && frame.pixel_width == 2 && frame.pixel_height == 3);
+    assert(frame.pixels[1]==64 && frame.pixels[2]==0 && frame.pixels[3]==255);
+    assert(frame.pixels[4]==0 && frame.pixels[7]==255 && frame.pixels[8]==4);
     uint8_t *owned = frame.pixels;
     assert(!cw_cocoa_copy_frame(&frame, 2, 3, pixels, sizeof(pixels)-1));
-    assert(frame.pixels == owned && frame.pixels[0] == 1);
+    assert(frame.pixels == owned && frame.pixels[0] == 128);
     assert(!cw_cocoa_copy_frame(&frame, 2, 3, NULL, sizeof(pixels)));
     free(frame.pixels);
     loop=(CwCocoaLoop){0}; first.loop=&loop; first.live=1;
