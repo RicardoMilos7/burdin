@@ -1,0 +1,116 @@
+//@ carrot-test passed=3 failed=0
+
+// Compile all allocator variants together: sharing drop/clone glue by element types alone can call the wrong
+// allocator or read a stored allocator from a Global container that has no such field (AL7).
+
+use std.alloc.{Allocator, Arena}
+use std.mem.drop
+
+struct Boxed<A: Allocator> : Clone {
+    value: Heap<i32, A>,
+}
+
+struct First : Clone {
+    calls: CPtr<i32>,
+}
+
+struct Second : Clone {
+    calls: CPtr<i32>,
+}
+
+First : Allocator {
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8> {
+        unsafe { __alloc(size, align) }
+    }
+
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+        unsafe { __realloc(ptr, old_size, new_size, align) }
+    }
+
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+        unsafe {
+            *self.calls = *self.calls + 1
+            __dealloc(ptr, size, align)
+        }
+    }
+}
+
+Second : Allocator {
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8> {
+        unsafe { __alloc(size, align) }
+    }
+
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+        unsafe { __realloc(ptr, old_size, new_size, align) }
+    }
+
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+        unsafe {
+            *self.calls = *self.calls + 10
+            __dealloc(ptr, size, align)
+        }
+    }
+}
+
+test "default and arena containers keep separate drop glue" {
+    let mut plain = Set<i32>.new()
+    plain.insert(1)
+    let mut arena = Set<i32, Arena>.new_in(Arena.new())
+    arena.insert(2)
+    assert(plain.contains(&1))?
+    assert(arena.contains(&2))?
+    drop(plain)
+    drop(arena)
+
+    let mut xs = List<i32>.new()
+    xs.push(3)
+    let mut ys = List<i32, Arena>.new_in(Arena.new())
+    ys.push(4)
+    drop(xs)
+    drop(ys)
+}
+
+test "equally shaped allocators keep their own map and list cleanup" {
+    let mut calls = 0
+    {
+        let mut a = Map<i32, bool, First>.new_in(unsafe { First { calls: &mut calls as CPtr<i32> } })
+        let mut b = Map<i32, bool, Second>.new_in(unsafe { Second { calls: &mut calls as CPtr<i32> } })
+        a.insert(1, true)
+        b.insert(2, false)
+        drop(a.clone())
+        drop(b.clone())
+        assert_eq(*a.get(&1).unwrap(), true)?
+        assert_eq(*b.get(&2).unwrap(), false)?
+    }
+    assert_eq(calls, 22)?
+    calls = 0
+    {
+        let mut a = List<i32, First>.new_in(unsafe { First { calls: &mut calls as CPtr<i32> } })
+        let mut b = List<i32, Second>.new_in(unsafe { Second { calls: &mut calls as CPtr<i32> } })
+        a.push(1)
+        b.push(2)
+        drop(a.clone())
+        drop(b.clone())
+        // Partially consumed owning iterators must free through the allocator they carry as well.
+        a.push(3)
+        b.push(4)
+        let mut ai = a.into_iter()
+        let mut bi = b.into_iter()
+        assert_eq(ai.next().unwrap(), 1)?
+        assert_eq(bi.next().unwrap(), 2)?
+    }
+    assert_eq(calls, 22)?
+}
+
+test "nested heaps keep allocator identity in clone and drop glue" {
+    let mut calls = 0
+    {
+        let a = Boxed { value: Heap.new_in(unsafe { First { calls: &mut calls as CPtr<i32> } }, 1) }
+        let b = Boxed { value: Heap.new_in(unsafe { Second { calls: &mut calls as CPtr<i32> } }, 2) }
+        let ac = a.clone()
+        let bc = b.clone()
+        assert_eq(*ac.value, 1)?
+        assert_eq(*bc.value, 2)?
+    }
+    assert_eq(calls, 22)?
+}

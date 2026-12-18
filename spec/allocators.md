@@ -173,6 +173,8 @@ MV6); the allocator only supplies the function that frees.
 container with a non-`Clone` allocator cannot be cloned (`E0141` on the call). Cloning a container clones the
 allocator value first, then allocates the new buffer through that clone and deep-clones the elements, so the
 clone frees its buffer through its own allocator. `Heap<T, A>` likewise clones its allocator and its pointee.
+Containers with different allocator types keep these behaviors even when their element types and allocator layouts
+match; generated drop and clone routines must distinguish the allocator implementation (`allocator_glue.ct`).
 `Global` is a zero-sized struct with no stored value, so the default-layout containers keep the clone rules
 they had. `unit/src/allocator_clone.ct` clones an arena-backed list through a `Clone` pool allocator.
 

@@ -136,6 +136,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// one generic enum (`Option<Guard>` here, `Option<Other>` there) drop their payloads differently, so
     /// sharing drop glue by clone identity dropped the wrong payload type (issue #1415). Drop-method types key
     /// by name and id instead, at every depth.
+    /// Allocator-aware containers also key by the allocator's exact identity: equally shaped allocator values
+    /// can call different allocation methods, and `Global` has no stored allocator field (AL7).
     fn structural_key(&self, ty: &Ty) -> String {
         self.structural_key_in(ty, &mut Vec::new(), false)
     }
@@ -159,22 +161,22 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             Ty::Array(inner, n) => format!("[{},{}]", self.structural_key_in(inner, seen, for_drop), n),
             Ty::Struct(_) if self.list_info(ty).is_some() => {
-                let (inner, _) = self.list_info(ty).expect("a list");
-                format!("List<{}>", self.structural_key_in(&inner, seen, for_drop))
+                let (inner, alloc) = self.list_info(ty).expect("a list");
+                format!("List<{},{alloc:?}>", self.structural_key_in(&inner, seen, for_drop))
             }
             Ty::Struct(_) if self.list_iter_info(ty).is_some() => {
-                let (inner, _) = self.list_iter_info(ty).expect("a list iterator");
-                format!("ListIntoIter<{}>", self.structural_key_in(&inner, seen, for_drop))
+                let (inner, alloc) = self.list_iter_info(ty).expect("a list iterator");
+                format!("ListIntoIter<{},{alloc:?}>", self.structural_key_in(&inner, seen, for_drop))
             }
             Ty::Struct(_) if self.map_info(ty).is_some() => {
-                let (k, v, _) = self.map_info(ty).expect("a map");
+                let (k, v, alloc) = self.map_info(ty).expect("a map");
                 format!(
-                    "Map<{},{}>",
+                    "Map<{},{},{alloc:?}>",
                     self.structural_key_in(&k, seen, for_drop),
                     self.structural_key_in(&v, seen, for_drop)
                 )
             }
-            Ty::Heap(inner, _) => format!("Heap<{}>", self.structural_key_in(inner, seen, for_drop)),
+            Ty::Heap(inner, alloc) => format!("Heap<{},{alloc:?}>", self.structural_key_in(inner, seen, for_drop)),
             Ty::Ref { mutable, inner } => {
                 format!("&{}{}", if *mutable { "mut " } else { "" }, self.structural_key_in(inner, seen, for_drop))
             }
@@ -851,5 +853,114 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let size = self.usize_ty.const_int(size, false);
         self.builder.build_memcpy(dst, 1, src, 1, size).map_err(llvm_err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::emit::ProfileFlags;
+    use carrot_diag::{FileId, Span};
+    use carrot_tir::{AdtRef, Alloc, FieldDef, IntTy, LangItem, Program, StructDef};
+    use inkwell::context::Context;
+
+    fn add_struct(program: &mut Program, name: &str, fields: Vec<Ty>, lang: Option<LangItem>) -> Ty {
+        let id = program.structs.len();
+        program.structs.push(StructDef {
+            name: name.into(),
+            fields: fields
+                .into_iter()
+                .enumerate()
+                .map(|(i, ty)| FieldDef { name: i.to_string(), ty, span: Span::new(FileId(0), 0, 0), is_priv: false })
+                .collect(),
+            repr_c: false,
+            derives: Default::default(),
+            drop_method: None,
+            lang,
+        });
+        Ty::Struct(AdtRef { id, name: name.into(), second_class: false })
+    }
+
+    #[test]
+    fn container_glue_distinguishes_allocator_identity() {
+        let mut program = Program {
+            functions: Default::default(),
+            closures: Vec::new(),
+            consts: Vec::new(),
+            structs: Default::default(),
+            enums: Default::default(),
+            signatures: Default::default(),
+            externs: Vec::new(),
+            main: None,
+            tests: Vec::new(),
+            test_hooks: Vec::new(),
+            no_mutate_funcs: Vec::new(),
+            benches: Vec::new(),
+            fuzzes: Vec::new(),
+            fuzz_target: None,
+            static_init: None,
+            any_ifaces: Vec::new(),
+            any_vtables: Vec::new(),
+            any_type_ids: Vec::new(),
+            build_inputs: Vec::new(),
+            allocator_fns: Vec::new(),
+            global_alloc_ty: None,
+            precompiled: None,
+            evaluated: Vec::new(),
+            bundled_consts: 0,
+            extra_consts: Vec::new(),
+        };
+        // Same name and layout, different type ids: their allocator methods need not do the same thing.
+        let first = add_struct(&mut program, "Pool", vec![], None);
+        let second = add_struct(&mut program, "Pool", vec![], None);
+        let global = add_struct(&mut program, "std.alloc.Global", vec![], None);
+        let mut groups = Vec::new();
+        for lang in [LangItem::List, LangItem::ListIntoIter, LangItem::Map] {
+            let mut types = Vec::new();
+            for alloc in [&global, &first, &second] {
+                let elem = if lang == LangItem::Map {
+                    Ty::Tuple(vec![Ty::Bool, Ty::Bool, Ty::Int(IntTy::U64)])
+                } else {
+                    Ty::Bool
+                };
+                let mut fields = vec![Ty::CPtr(Box::new(elem)), Ty::Int(IntTy::Usize), Ty::Int(IntTy::Usize)];
+                if lang == LangItem::ListIntoIter {
+                    fields.push(Ty::Int(IntTy::Usize));
+                }
+                fields.push(alloc.clone());
+                types.push(add_struct(&mut program, "Container", fields, Some(lang)));
+            }
+            groups.push(types);
+        }
+        groups.push(
+            [Alloc::Global, Alloc::Value(Box::new(first)), Alloc::Value(Box::new(second))]
+                .into_iter()
+                .map(|alloc| Ty::Tuple(vec![Ty::Heap(Box::new(Ty::Bool), alloc)]))
+                .collect(),
+        );
+        let cx = Context::create();
+        let module = cx.create_module("allocator_glue");
+        let machine = crate::target_machine(crate::OptLevel::None).unwrap();
+        let sources = carrot_diag::SourceMap::default();
+        let flags = ProfileFlags {
+            debug_assertions: true,
+            optimized: false,
+            overflow_checks: true,
+            packages: Vec::new(),
+            library: false,
+            profile_alloc: false,
+            library_code: Default::default(),
+        };
+        let mut cg = Codegen::new(&cx, &module, &machine, &program, &sources, flags, None).unwrap();
+        for types in groups {
+            for (i, ty) in types.iter().enumerate() {
+                for other in &types[..i] {
+                    assert_ne!(cg.drop_glue(ty), cg.drop_glue(other));
+                    assert_ne!(cg.clone_glue(ty), cg.clone_glue(other));
+                }
+                assert_eq!(cg.drop_glue(ty), cg.drop_glue(ty), "identical types still share glue");
+                assert_eq!(cg.clone_glue(ty), cg.clone_glue(ty));
+            }
+        }
     }
 }

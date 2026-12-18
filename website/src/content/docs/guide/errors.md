@@ -190,6 +190,12 @@ fn main(): Outcome {
 }
 ```
 
+## I/O error kinds
+
+`std.io.IoError.kind()` classifies operating-system failures, and `os_code()` preserves the original code.
+On Windows, socket access denied (`WSAEACCES`, code 10013) is `IoErrorKind.PermissionDenied`. This can occur
+when binding a socket to a port reserved by the system, even when that port is free for another protocol.
+
 ## Panics
 
 Some failures are bugs, and Carrot treats them that way. A panic stops the program, prints a message and a backtrace, and

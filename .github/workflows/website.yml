@@ -171,17 +171,16 @@ jobs:
 
       # The base path goes on at the end, so the pages are written for /<repo>/ or /<repo>/nightly/.
       # The token lets the build read the latest release without hitting GitHub's anonymous rate limit.
-      - name: Build the site
+      - name: Build the site and check the links and theme
         working-directory: website
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CARROT_SITE_BASE: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.stable.outputs.tag != '') && format('/{0}/nightly/', github.event.repository.name) || format('/{0}/', github.event.repository.name) }}
           CARROT_DOCS_CHANNEL: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.stable.outputs.tag != '') && 'nightly' || 'stable' }}
-        run: bun run build:pages
-
-      - name: Check the links and theme
-        working-directory: website
-        run: bun run check:links
+        # Both commands must use the same base: nightly output is served one level below the stable site.
+        run: |
+          bun run build:pages
+          bun run check:links
 
       - name: Check documentation routes
         run: target/carrot_test_driver check_website
