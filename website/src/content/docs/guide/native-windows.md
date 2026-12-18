@@ -142,3 +142,9 @@ carrot run packages/window/examples/native.ct -- x11 --text-locale
 
 This setup cannot make an unavailable XIM service or rejected caret hint work.
 Live input-method/candidate UI behavior remains a native verification step.
+
+X11 and Wayland share the Linux standard-gamepad evdev transport. Events route
+only to a live, visible, unblocked keyboard-focused window. Stick Y uses the same
+positive-up convention as Windows/AppKit; triggers use 0..1. Deterministic tests
+inject gamepad records and discard ordinary keyboard events; no physical
+controller was tested in the cloud. The transport does not grab input devices.

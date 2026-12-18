@@ -4,6 +4,7 @@
 #define CARROT_WINDOW_X11_HOST_H
 #include "x11_abi.h"
 #include "host_portal.h"
+#include "host_linux_gamepad.h"
 #include <dlfcn.h>
 #include <limits.h>
 
@@ -41,6 +42,8 @@ typedef struct CwxLoop {
     size_t text_bytes, ime_bytes;
     int text_failed;
     CwPortal portal;
+    CwGamepads gamepads;
+    uint64_t focused;
     struct CwxClipboard *clipboard;
     struct CwxDropAtoms *drop_atoms;
     size_t drop_bytes;
@@ -181,6 +184,7 @@ static void cwx_close(void *state) {
     while (*link && *link != loop) link = &(*link)->next_connection;
     if (*link) *link = loop->next_connection;
     cw_portal_close(&loop->portal);
+    cw_pad_close(&loop->gamepads);
     while (loop->hosts) cwx_destroy(loop, loop->hosts);
     cwx_clipboard_dispose(loop);
     free(loop->drop_atoms);
@@ -307,6 +311,7 @@ static int cwx_visible(void *state, void *window, int visible) {
     }
     if (!cwx_end(loop)) return 0;
     host->visible = visible;
+    if (!visible && loop->focused == host->token) loop->focused = 0;
     return 1;
 }
 static unsigned long cwx_channel(unsigned char value, unsigned long mask) {
@@ -434,6 +439,8 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     case 8: event.kind = CW_LEAVE; break;
     case 9: case 10:
         event.kind = CW_FOCUS; event.a = native->type == 9;
+        if (event.a) loop->focused = host->token;
+        else if (loop->focused == host->token) loop->focused = 0;
         if (!event.a) cwx_cursor_release(loop, host);
         cwx_ime_focus(loop, host, event.a);
         break;
@@ -444,6 +451,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
         break;
     case 17:
         event.kind = CW_DESTROYED;
+        if (loop->focused == host->token) loop->focused = 0;
         cw_portal_retire(&loop->portal, host->token);
         cwx_drop_cancel(loop, host);
         cwx_ime_retire(loop, host);
@@ -496,6 +504,11 @@ static int cwx_dialog(void *state, void *owner, uint32_t request, int kind,
     return cw_portal_dialog(&loop->portal, host->token, parent, request, kind, filters, length, location);
 }
 
+static uint64_t cwx_gamepad_focus(CwxLoop *loop) {
+    for (CwxHost *host = loop->hosts; host; host = host->next)
+        if (host->token == loop->focused && host->window && host->visible && cwx_accepts_input(loop, host)) return host->token;
+    return 0;
+}
 static int cwx_poll(void *state, CwEvent *out) {
     CwxLoop *loop = state;
     cwx_expire_sends(loop);
@@ -511,13 +524,14 @@ static int cwx_poll(void *state, CwEvent *out) {
     if (!loop->count) {
         if (loop->text_failed) { loop->text_failed = 0; return -1; }
         if (cwx_drop_next(loop, out)) return 1;
-        return cw_portal_poll(&loop->portal, out);
+        if (cw_portal_poll(&loop->portal, out)) return 1;
+        return cw_pad_next(&loop->gamepads, cwx_milliseconds() * UINT64_C(1000000), cwx_gamepad_focus(loop), out);
     }
     return cwx_text_next(loop, out);
 }
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
         cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage

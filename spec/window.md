@@ -136,3 +136,10 @@ XIM modifiers from the environment, requires the main thread before any native
 windows, and is never called implicitly by `open`. The application must ensure
 there are no other threads or locale-sensitive contexts. Failed setup preserves
 the previous LC_CTYPE where possible; no display connection is opened.
+
+X11 now shares Linux's validated standard-gamepad evdev helper with Wayland.
+Only the live visible, unblocked keyboard-focused native window receives the
+route. Non-gamepad keyboard/button events are discarded; stick Y is positive
+up, and triggers are normalized 0..1. Focus handoff retires the previous route;
+closing the native loop closes every device descriptor. Portable tests inject
+records and do not open physical input devices.

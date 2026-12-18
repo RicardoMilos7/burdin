@@ -374,6 +374,27 @@ static void long_text_tests(void) {
     assert(!cwx_text_packet(loop, &host, CW_TEXT, text, CWX_TEXT_MAX + 1, 0, 0) && loop->text_failed);
     free(loop);
 }
+static void gamepad_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost first = {0}, second = {0}; first.window = 42; first.token = 7; first.visible = 1;
+    second.window = 43; second.token = 8; second.visible = 1; first.next = &second; loop->hosts = &first;
+    loop->focused = 7; assert(cwx_gamepad_focus(loop) == 7);
+    second.modal_parent = 7; assert(!cwx_gamepad_focus(loop));
+    second.visible = 0; assert(cwx_gamepad_focus(loop) == 7);
+    first.visible = 0; assert(!cwx_gamepad_focus(loop)); first.visible = 1;
+    loop->focused = 8; assert(!cwx_gamepad_focus(loop));
+    CwPad pad = {0}; pad.id = 9; pad.announced = 7; pad.axis_mask = 2;
+    pad.axes[1] = (struct input_absinfo){.minimum = -100, .maximum = 100};
+    struct input_event input = {.type = EV_ABS, .code = ABS_Y, .value = -100};
+    cw_pad_input(&loop->gamepads, &pad, &input);
+    assert(loop->gamepads.event_count == 1 && loop->gamepads.queue[0].kind == CW_GAMEPAD);
+    assert(loop->gamepads.queue[0].window == 7 && loop->gamepads.queue[0].code == 9 && loop->gamepads.queue[0].scan == 1 && loop->gamepads.queue[0].x == 1.0);
+    input = (struct input_event){.type = EV_KEY, .code = KEY_A, .value = 1};
+    cw_pad_input(&loop->gamepads, &pad, &input); assert(loop->gamepads.event_count == 1);
+    input.code = BTN_SOUTH; cw_pad_input(&loop->gamepads, &pad, &input);
+    assert(loop->gamepads.event_count == 2 && loop->gamepads.queue[1].scan == 0 && loop->gamepads.queue[1].b == 1);
+    cw_pad_close(&loop->gamepads); free(loop);
+}
 static void native_x11(void) {
     uint64_t loop = carrot_window_open(4);
     if (!loop) { fprintf(stderr, "%s\n", carrot_window_error()); exit(1); }
@@ -403,7 +424,7 @@ int main(int argc, char **argv) {
     }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests();
 #else
     (void)argc; (void)argv;
 #endif
