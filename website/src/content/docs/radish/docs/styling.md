@@ -236,7 +236,7 @@ at most twice a second. Edit a token from the [theme example](#reload-a-developm
 valid edits change the running view without resetting its model, while
 invalid edits keep the previous theme. Only the last two commands write
 PNGs. They use the [headless driver](../testing/) and system fonts to
-reproduce the [details card](../../#dui-screens-title) and widget tree
+reproduce the [details card](../../#capture-inspector) and widget tree
 without a window.
 
 For a test, assign `driver.renderer.inspector = Option.Some(Inspector.new())`
@@ -343,7 +343,7 @@ scrolls without moving the mouse. Schedule the next `expire(now_ms)` for
 
 Run `carrot run packages/radish/examples/undo_notice.ct` for a native demo.
 It gives Undo no deadline, so a user can reach it at their own pace. To
-regenerate the [gallery screenshot](../../#dui-screens-title), add
+regenerate the [gallery screenshot](../../examples/#undo-notices), add
 `-- website/public/radish/undo-notice.png` to the command from the repository
 root. It captures the same model after the headless driver removes a row.
 
@@ -483,7 +483,7 @@ panel from the next view before opening it again.
   `.dismissal(PopoverDismiss.Escape)`, `Outside` or `Manual` before
   `.show`. Include a keyboard-reachable Cancel action for manual dismissal.
 
-The [harvest planner screenshot](../../#dui-screens-title) shows a draft
+The [harvest planner screenshot](../../examples/#layout-and-styling) shows a draft
 selection before Apply. Try closing the panel with Escape, then reopening
 it. The example keeps the original list and selection until you apply
 a change. From the repository root:

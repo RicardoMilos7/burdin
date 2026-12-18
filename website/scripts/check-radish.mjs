@@ -1,4 +1,5 @@
 import './check-radish-accessibility.mjs';
+import './check-radish-captures.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import './check-example-copy.mjs';
@@ -63,7 +64,7 @@ for (const path of docRoutes) {
     assert.match(doc, /data-radish-theme/);
 }
 
-// Docs cross-links keep pointing at real anchors and captions on the landing page.
+// Docs cross-links keep pointing at real capture entries on the landing/Examples pages.
 assert.match(html, /id="dui-screens-title"/);
 assert.ok(html.includes('/radish/docs/#navigate-between-screens'), 'missing navigation guide link');
 assert.ok(start.includes('id="navigate-between-screens"'), 'missing navigation guide section');
@@ -91,7 +92,7 @@ for (const card of examples.match(/<article\b[^>]*data-example-card[^>]*>[\s\S]*
 assert.ok(examples.includes('data-example-copy'), 'expected copyable examples');
 
 // Every real capture ships at the documented 900 x 532 size.
-const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'find-commands', 'filters', 'reorder', 'navigation', 'dual-search', 'inspector', 'unsaved-note', 'undo-notice'];
+const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'find-commands', 'filters', 'reorder', 'navigation', 'dual-search', 'inspector', 'inspector-tree', 'unsaved-note', 'undo-notice'];
 for (const name of captures) {
     const bytes = readFileSync(new URL('../dist/radish/' + name + '.png', import.meta.url));
     assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');

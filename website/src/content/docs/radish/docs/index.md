@@ -264,7 +264,7 @@ The original task runs on its worker; only the UI thread wraps its reply.
 
 ### Run two copies of a search pane
 
-The [native dual-search capture](../#dui-screens-title) shows two instances of
+The [dual-search software capture](../#capture-dual-search) shows two instances of
 one `Pane`. Each builds an editor called `"query"` and debounces a timer called
 `"filter"`. The parent uses `Element.map` and `Effect.map` with matching
 instance IDs. The filtering itself is local, so no network or worker is needed.

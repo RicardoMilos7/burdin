@@ -278,7 +278,7 @@ deleted key but not its ID.
 In the harvest queue, drag a crate to the red line or select it with the
 arrow keys and press **Alt + Up** or **Alt + Down**. Escape cancels a drag.
 Run the native example from the repository root, or pass a path to capture
-the [mid-drag frame](../../#dui-screens-title) without opening a window:
+the [mid-drag frame](../../#capture-reorder) without opening a window:
 
 ```shell
 carrot run packages/radish/examples/reorder.ct
