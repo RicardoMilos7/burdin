@@ -13,6 +13,20 @@ repeatable sequence and relevant log output. Test the native backend explicitly
 when the checkpoint provides a selector: an SDL3 or software fallback can
 otherwise hide an untested native path.
 
+## Choose a desktop check
+
+Start with the native window smoke on each desktop. Then run only the checks
+for the features and devices you want to verify. You do not need to install
+a package to inspect it.
+
+| What to try | Where to start |
+| --- | --- |
+| Window opens, resizes, minimizes, restores, and closes | [Native window and Radish smoke apps](#1639-native-radish-windows) |
+| The window can actually present on the selected GPU | [Native surface policy](#1719-native-gpu-surface-policy) and [textured cube](#1721-textured-gpu-draw-through-a-live-window) |
+| File chooser, keyboard input, or assistive technology | [Desktop-only checks](#other-desktop-only-checks) and [multiple file selection](#1750-multiple-file-selection-with-sdl-and-native-runners) |
+| Speakers or a deliberately opened microphone | [Playback](#1751-audio-playback-on-a-real-desktop) or [separate opt-in recording](#1751-opt-in-default-microphone-recording) |
+| An installable package's layout and metadata | [macOS package inspection](#1742-verify-a-macos-package-on-a-clean-test-mac) or [Debian package inspection](#1742-verify-a-linux-installer-on-a-clean-test-desktop) |
+
 ## #1639: native Radish windows
 
 **Status: opt-in window smoke available for Linux X11, Linux Wayland, Windows
