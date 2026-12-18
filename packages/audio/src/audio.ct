@@ -1,4 +1,5 @@
 //! Bounded PCM16 output and offline sample helpers (spec/audio.md).
+use outputs.{OutputCatalog, OutputDevice, OutputId}
 use pcm.{PcmSpec, pcm16}
 use playback.Playback
 use wave.{WaveError, WavePcm16, decode_wave_pcm16, encode_wave_pcm16}

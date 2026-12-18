@@ -24,6 +24,13 @@ static CaStream streams[CA_MAX_OUTPUTS];
 static unsigned init_calls, refs, put_calls, closes, quits;
 static unsigned other_subsystem_refs = 1;
 static bool on_main = true, fail_init, fail_open, fail_queue, fail_put;
+enum { DESK_OUTPUT = 101, HEADPHONE_OUTPUT = 202 };
+static uint32_t output_ids[CA_CATALOG_ROWS + 1] = { DESK_OUTPUT, HEADPHONE_OUTPUT };
+static int output_count = 2;
+static bool fail_catalog, long_label, missing_label;
+static unsigned catalog_reads, catalog_frees, open_calls;
+static uint32_t last_opened;
+static char mock_label[CA_CATALOG_NAME_BYTES + 16];
 
 static int mock_version(void) { return 3002000; }
 static const char *mock_error(void) { return "mock unavailable\n"; }
@@ -42,7 +49,10 @@ static void mock_quit(uint32_t flags) {
     ++quits;
 }
 static CaStream *mock_open(uint32_t device, const CaSpec *spec, CaCallback callback, void *data) {
-    assert(device == CA_OUTPUT_DEFAULT && !callback && !data && refs);
+    assert((device == CA_OUTPUT_DEFAULT || device == DESK_OUTPUT || device == HEADPHONE_OUTPUT) &&
+        !callback && !data && refs);
+    ++open_calls;
+    last_opened = device;
     const uint16_t one = 1;
     assert(spec->format == (*(const unsigned char *)&one ? CA_S16LE : CA_S16BE));
     assert(spec->freq == 48000 && spec->channels == 2);
@@ -101,10 +111,128 @@ static bool mock_gain(CaStream *s, float gain) {
     return true;
 }
 
+static uint32_t *mock_outputs(int *count) {
+    assert(refs);
+    ++catalog_reads;
+    if (fail_catalog) { *count = 0; return NULL; }
+    assert(output_count >= 0 && output_count <= CA_CATALOG_ROWS + 1);
+    uint32_t *copy = calloc((size_t)output_count + 1, sizeof(*copy));
+    assert(copy);
+    *count = output_count;
+    memcpy(copy, output_ids, (size_t)output_count * sizeof(*copy));
+    return copy;
+}
+
+static void mock_sdl_free(void *list) {
+    assert(list && refs);
+    ++catalog_frees;
+    free(list);
+}
+
+static const char *mock_output_name(uint32_t id) {
+    assert(refs && (id == DESK_OUTPUT || id == HEADPHONE_OUTPUT));
+    if (id == HEADPHONE_OUTPUT && missing_label) return NULL;
+    // Reuse one backing buffer between calls: every name must be copied.
+    if (id == DESK_OUTPUT && long_label) {
+        memset(mock_label, 'A', sizeof(mock_label) - 1);
+        mock_label[sizeof(mock_label) - 1] = '\0';
+    } else {
+        snprintf(mock_label, sizeof(mock_label), "%s", id == DESK_OUTPUT ? "Desk speakers" : "Headphones");
+    }
+    return mock_label;
+}
+
+static void check_output_catalog(void) {
+    uint32_t ids[CA_CATALOG_ROWS] = {0};
+    unsigned char names[CA_CATALOG_ROWS * CA_CATALOG_NAME_BYTES];
+    uint64_t first_generation = 0, generation = 0;
+    int status = 0;
+    unsigned opens = open_calls;
+
+    // Explicit choices cannot forward a capture sentinel or use a past raw ID
+    // without a live catalog. Default output still has its own route.
+    assert(!carrot_audio_open_device(CA_RECORDING_DEFAULT, 48000, 2, 4, &status) && status == CA_INVALID);
+    assert(!carrot_audio_open_device(CA_OUTPUT_DEFAULT, 48000, 2, 4, &status) && status == CA_INVALID);
+    assert(!carrot_audio_open_device(DESK_OUTPUT, 48000, 2, 4, &status) && status == CA_BACKEND);
+    assert(!refs && !ca_catalog_count && !catalog_reads && opens == open_calls);
+
+    ca_api.GetAudioDeviceName = NULL;
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == CA_UNAVAILABLE);
+    assert(!generation && !refs && !catalog_reads);
+    CaOutput *legacy = carrot_audio_open(48000, 2, 4, &status);
+    assert(legacy && status == CA_OK && last_opened == CA_OUTPUT_DEFAULT);
+    carrot_audio_close(legacy);
+    assert(!refs && !catalog_reads);
+    ca_api.GetAudioDeviceName = mock_output_name;
+    opens = open_calls;
+
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &first_generation) == 2);
+    assert(first_generation && refs == 1 && ca_catalog_count == 1 && open_calls == opens);
+    assert(catalog_reads == 1 && catalog_frees == 1);
+    assert(ids[0] == DESK_OUTPUT && ids[1] == HEADPHONE_OUTPUT);
+    assert(!strcmp((const char *)names, "Desk speakers"));
+    assert(!strcmp((const char *)names + CA_CATALOG_NAME_BYTES, "Headphones"));
+
+    // A fresh list is used for selection; a disconnected choice does not
+    // try to open default output instead.
+    output_ids[0] = HEADPHONE_OUTPUT;
+    output_count = 1;
+    assert(!carrot_audio_open_device(DESK_OUTPUT, 48000, 2, 4, &status) && status == CA_BACKEND);
+    assert(strstr(carrot_audio_error(), "no longer connected"));
+    assert(refs == 1 && open_calls == opens && catalog_reads == 2 && catalog_frees == 2);
+
+    fail_open = true;
+    assert(!carrot_audio_open_device(HEADPHONE_OUTPUT, 48000, 2, 4, &status) && status == CA_BACKEND);
+    assert(refs == 1 && ca_catalog_count == 1 && last_opened == HEADPHONE_OUTPUT);
+    fail_open = false;
+    CaOutput *selected = carrot_audio_open_device(HEADPHONE_OUTPUT, 48000, 2, 4, &status);
+    assert(selected && status == CA_OK && selected->stream->paused && last_opened == HEADPHONE_OUTPUT);
+    assert(refs == 2 && catalog_reads == 4 && catalog_frees == 4);
+    carrot_audio_output_drop();
+    assert(!ca_catalog_count && refs == 1 && carrot_audio_queued(selected) == 0);
+    carrot_audio_close(selected);
+    assert(!refs);
+
+    // Empty is a successful catalog. Count failures and null SDL results
+    // roll back their own AUDIO refs. Never retain the SDL array on error.
+    output_count = 0;
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == 0);
+    assert(generation > first_generation && refs == 1 && catalog_reads == 5 && catalog_frees == 5);
+    carrot_audio_output_drop();
+    output_count = CA_CATALOG_ROWS + 1;
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == CA_BACKEND);
+    assert(!generation && !refs && catalog_reads == 6 && catalog_frees == 6);
+    output_count = 2;
+    output_ids[0] = HEADPHONE_OUTPUT;
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == CA_BACKEND);
+    assert(!generation && !refs && catalog_reads == 7 && catalog_frees == 7);
+    output_ids[0] = CA_RECORDING_DEFAULT;
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == CA_BACKEND);
+    assert(!generation && !refs && catalog_reads == 8 && catalog_frees == 8);
+    fail_catalog = true;
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == CA_BACKEND);
+    assert(!generation && !refs && catalog_reads == 9 && catalog_frees == 8);
+    fail_catalog = false;
+
+    output_ids[0] = DESK_OUTPUT;
+    long_label = true;
+    missing_label = true;
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == 2);
+    assert(generation > first_generation && catalog_reads == 10 && catalog_frees == 9);
+    assert(strlen((const char *)names) == CA_CATALOG_NAME_BYTES - 1 && !names[CA_CATALOG_NAME_BYTES]);
+    carrot_audio_output_drop();
+    assert(!refs && !ca_catalog_count && other_subsystem_refs == 1);
+}
+
 static void reject_foreign_thread(void) {
     int status = 0;
     assert(!carrot_audio_open(48000, 2, 4, &status) && status == CA_WRONG_THREAD);
     assert(strstr(carrot_audio_error(), "process main thread"));
+    uint32_t ids[CA_CATALOG_ROWS];
+    unsigned char names[CA_CATALOG_ROWS * CA_CATALOG_NAME_BYTES];
+    uint64_t generation = 0;
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == CA_WRONG_THREAD);
+    assert(!generation);
 }
 #ifdef _WIN32
 static unsigned __stdcall foreign_worker(void *ignored) {
@@ -130,6 +258,7 @@ int main(void) {
         .GetAudioStreamQueued = mock_queued, .PutAudioStreamData = mock_put,
         .PauseAudioStreamDevice = mock_pause, .ResumeAudioStreamDevice = mock_resume,
         .ClearAudioStream = mock_clear, .FlushAudioStream = mock_finish, .SetAudioStreamGain = mock_gain,
+        .GetAudioPlaybackDevices = mock_outputs, .GetAudioDeviceName = mock_output_name, .free = mock_sdl_free,
     };
     int status = 42;
     assert(!carrot_audio_open(0, 2, 4, &status) && status == CA_INVALID);
@@ -204,6 +333,7 @@ int main(void) {
     carrot_audio_close(NULL);
     assert(!refs && !ca_open_count && quits == 3 && closes == 2);
     assert(other_subsystem_refs == 1);
-    puts("audio bridge mock: copied PCM, backpressure, paused start, and scoped teardown");
+    check_output_catalog();
+    puts("audio bridge mock: copied PCM, catalog selection, backpressure, paused start, and scoped teardown");
     return 0;
 }

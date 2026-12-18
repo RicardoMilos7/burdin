@@ -532,6 +532,7 @@ open a microphone. A help run needs no device or SDL runtime.
 ```sh
 cargo build --locked --profile ci -p carrot_driver --bin carrot
 target/ci/carrot run packages/audio/examples/tone.ct -- --help
+target/ci/carrot run packages/audio/examples/tone.ct -- --list-outputs
 # Deliberate sound test only:
 target/ci/carrot run packages/audio/examples/tone.ct -- --play
 ```
@@ -541,6 +542,7 @@ cargo build --locked --profile ci -p carrot_driver --bin carrot
 .\target\ci\carrot.exe build packages/audio/examples/tone.ct -o target/audio-tone.exe
 .\target\audio-tone.exe --help
 # When you have a trusted SDL3.dll beside the exe or in an approved DLL directory:
+.\target\audio-tone.exe --list-outputs
 .\target\audio-tone.exe --play
 ```
 
@@ -552,6 +554,14 @@ cargo build --locked --profile ci -p carrot_driver --bin carrot
   actually used, any silence, crackle, device shutdown delay or errors.
 - [ ] In an app using both bridges on the main thread, close a playback
   stream without closing the Radish window. The window should stay responsive.
+
+- [ ] `--list-outputs` pairs a separate System default line with the
+  discoverable physical playback devices. It must not start a tone or open
+  recording. Repeat after plugging in or removing a device.
+- [ ] In an app picker, select a non-default output by an ID from the live
+  `OutputCatalog`. Check that sound follows the selected device, not the
+  first row or System default. Disconnect before opening a stored choice:
+  opening should fail, with a refresh or an explicit default choice available.
 
 Offline PCM and fake-queue checks are not sound, driver, timing, or
 device-loss tests. No persistent system setting changes are needed.

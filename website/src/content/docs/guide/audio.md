@@ -85,6 +85,27 @@ independently of the UI loop and Carrot never runs on its audio callback.
 Opening or closing a device can take time; submission can use native
 locks or allocate/copy a block. This is not a hard-real-time mixer.
 
+## Choose a physical output (optional)
+
+Use `Playback.open_default(spec)` for a **System default** menu item. That
+choice asks SDL to follow the system output rather than selecting the first
+listed device.
+
+When the user opens or refreshes an output picker, call `OutputCatalog.scan()`
+on the main thread. It copies up to 64 physical outputs, each with a display
+`name()` and an opaque `id()`; it does not open a stream. Use the ID, not
+the name or the row number, to select a device. Keep the catalog alive
+while displaying its choices and pass the selected ID to
+`catalog.open_device(id, spec)`. The resulting `Playback` is paused and
+independent of that catalog. A disconnected output or an old catalog's ID
+returns an error. Refresh the list or let the user explicitly choose System
+default; don't silently send sound elsewhere.
+
+An empty snapshot means no physical outputs were listed. If the provider
+does not expose discovery, default playback is still available where
+supported. Device IDs are local to a catalog and should not be saved to
+disk or reused after refresh.
+
 ## Try the default output
 
 Build the driver from the same checkout; old drivers do not have the embedded
@@ -94,11 +115,13 @@ audio shim. The desktop executable expects an already installed, trusted SDL
 executable and use an approved DLL directory or put the trusted DLL beside it.
 No provider is downloaded or installed by Carrot.
 
-The example prints help without touching audio. Use `--play` only when you
-want to hear a quiet, brief 440 Hz tone:
+The example prints help without touching audio. Use `--list-outputs` to
+list playback devices without starting sound, or `--play` to hear a quiet,
+brief 440 Hz tone on the default output:
 
 ```sh
 carrot run packages/audio/examples/tone.ct -- --help
+carrot run packages/audio/examples/tone.ct -- --list-outputs
 carrot run packages/audio/examples/tone.ct -- --play
 ```
 
@@ -107,6 +130,7 @@ On Windows, the explicit executable path also makes the DLL placement clear:
 ```powershell
 carrot build packages/audio/examples/tone.ct -o target/audio-tone.exe
 .\target\audio-tone.exe --help
+.\target\audio-tone.exe --list-outputs
 .\target\audio-tone.exe --play
 ```
 
@@ -115,7 +139,7 @@ For a hardware-free check, build this checkout's compiler and run
 
 An absent or incompatible provider, failing device, and wrong-thread open
 return errors rather than a silent fallback. SDL's video and Radish's window
-stay independent. The current scope is default PCM playback in standalone
-desktop executables. Device lists and selection, recording, seeking, looping,
-compressed formats, built-in mixer buses and device-change notifications are
+stay independent. The current scope is PCM playback in standalone desktop
+executables. Hardware format/capability queries, recording, seeking, looping,
+compressed formats, built-in mixer buses and live device-change notifications are
 not provided yet. Offline tests do not measure sound or latency.

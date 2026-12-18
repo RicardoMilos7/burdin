@@ -1,12 +1,22 @@
-// No audio action without an explicit --play argument. This is a desktop
+// No audio setup without an explicit --play or --list-outputs. This is a desktop
 // command-line smoke example, not a UI-thread wait loop.
 
-use audio.{AudioError, PcmSpec, Playback, pcm16}
+use audio.{AudioError, OutputCatalog, PcmSpec, Playback, pcm16}
 
 fn main(): Result<()> {
     let args = env.args()
+    if args.len() == 2 && args[1].as_str() == "--list-outputs" {
+        let catalog = OutputCatalog.scan()?
+        println("System default (automatic)")
+        let devices = catalog.devices()
+        for i in 0..devices.len() {
+            println("  {}", devices[i].name())
+        }
+        return Result.Ok(())
+    }
     if args.len() != 2 || args[1].as_str() != "--play" {
         println("tone --play    Play one quiet 440 Hz tone through the default output.")
+        println("tone --list-outputs    List playback devices without starting sound.")
         return Result.Ok(())
     }
     let frames: usize = 12000

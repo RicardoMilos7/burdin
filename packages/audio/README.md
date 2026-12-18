@@ -15,6 +15,13 @@ set volume, and resume explicitly. The stream owns one queue and one logical
 device, and drop discards pending data and closes the device. This does not
 take ownership of Radish's SDL video subsystem.
 
+`OutputCatalog.scan()` is an opt-in main-thread snapshot of physical outputs.
+A catalog owns copied labels and snapshot-local IDs, not SDL device pointers.
+Use `catalog.open_device(id, spec)` for an explicitly selected output, or
+`Playback.open_default` for the system-following choice. Scanning does not
+open a playback stream. Names may repeat, and IDs are not persisted across
+scans. Do not infer the default from device order.
+
 See the [audio guide](../../website/src/content/docs/guide/audio.md) for use
 and [the desktop checklist](../../docs/desktop-verification-1639-1759.md#1751-default-audio-playback-on-a-real-desktop)
 for deliberate playback. Compile with a Carrot driver built from the same
@@ -35,6 +42,6 @@ MSVC developer environment active. You may set `SDL3_INCLUDE_DIR` to an
 existing local headers directory for the optional SDL ABI check, or `CARROT`
 to another driver built from this checkout.
 
-Device enumeration, hardware format/capability queries, compressed media decoding and
+Hardware format/capability queries, compressed media decoding and
 seeking, recording permissions and microphone capture, integrated realtime
 mixing and device loss notifications are outside this checkpoint.

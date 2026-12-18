@@ -67,6 +67,7 @@ static bool ca_on_main_thread(void) { return syscall(SYS_gettid) == (long)getpid
 enum { CA_OK = 1, CA_FULL = 0, CA_BACKEND = -1, CA_UNAVAILABLE = -2, CA_WRONG_THREAD = -3, CA_INVALID = -4 };
 enum { CA_RESUME, CA_PAUSE, CA_CLEAR, CA_FINISH, CA_GAIN };
 enum { CA_MAX_BLOCK_FRAMES = 16384, CA_MAX_OUTPUTS = 16 };
+enum { CA_MAX_CATALOGS = 8, CA_CATALOG_ROWS = 64, CA_CATALOG_NAME_BYTES = 256 };
 
 typedef struct {
     CaStream *stream;
@@ -116,6 +117,13 @@ static bool ca_load(void) {
 } while (0);
     CA_AUDIO_API(CA_GET)
 #undef CA_GET
+#define CA_TRY_GET(ret, name, args) do { \
+    void (*fn)(void) = (void (*)(void))CA_SYMBOL(lib, "SDL_" #name); \
+    _Static_assert(sizeof(api.name) == sizeof(fn), "SDL function pointer size"); \
+    if (fn) memcpy(&api.name, &fn, sizeof(fn)); \
+} while (0);
+    CA_CATALOG_API(CA_TRY_GET)
+#undef CA_TRY_GET
     if (!ca_version_ok(api.GetVersion())) {
         CA_UNLOAD(lib);
         ca_fail(CA_UNAVAILABLE, "audio provider", "expected SDL major 3, version 3.2 or newer");
@@ -124,9 +132,27 @@ static bool ca_load(void) {
     ca_api = api;
     return true;
 }
+
+static int ca_audio_ready(const char *operation) {
+    if (!ca_on_main_thread())
+        return ca_fail(CA_WRONG_THREAD, operation, "use playback setup on the process main thread");
+    if (!ca_load()) return CA_UNAVAILABLE;
+    if (!ca_api.IsMainThread())
+        return ca_fail(CA_WRONG_THREAD, operation, "SDL belongs to a different main thread");
+    return CA_OK;
+}
+
+static int ca_init_audio(void) {
+    ca_api.SetMainReady();
+    if (!ca_api.InitSubSystem(CA_INIT_AUDIO))
+        return ca_fail(CA_UNAVAILABLE, "initialize SDL audio", ca_api.GetError());
+    return CA_OK;
+}
 #endif
 
-CaOutput *carrot_audio_open(int rate, int channels, int capacity_frames, int *status) {
+#include "output_catalog.h"
+
+static CaOutput *ca_open(uint32_t device, int rate, int channels, int capacity_frames, int *status) {
     if (!status) return NULL;
     if (rate < 8000 || rate > 192000 || (channels != 1 && channels != 2) ||
         capacity_frames < 1 || capacity_frames > rate * 2) {
@@ -134,17 +160,15 @@ CaOutput *carrot_audio_open(int rate, int channels, int capacity_frames, int *st
         return NULL;
     }
 #ifndef CA_LOAD
+    (void)device;
     *status = ca_fail(CA_UNAVAILABLE, "audio open", "playback is unavailable for this target");
     return NULL;
 #else
-    if (!ca_on_main_thread()) {
-        *status = ca_fail(CA_WRONG_THREAD, "audio open", "open playback on the process main thread");
-        return NULL;
-    }
-    if (!ca_load()) { *status = CA_UNAVAILABLE; return NULL; }
-    if (!ca_api.IsMainThread()) {
-        *status = ca_fail(CA_WRONG_THREAD, "audio open", "SDL belongs to a different main thread");
-        return NULL;
+    *status = ca_audio_ready("audio open");
+    if (*status < 0) return NULL;
+    if (device != CA_OUTPUT_DEFAULT) {
+        *status = ca_check_selected_output(device);
+        if (*status < 0) return NULL;
     }
     if (ca_open_count >= CA_MAX_OUTPUTS) {
         *status = ca_fail(CA_BACKEND, "audio open", "at most 16 playback streams may be open");
@@ -155,17 +179,17 @@ CaOutput *carrot_audio_open(int rate, int channels, int capacity_frames, int *st
         *status = ca_fail(CA_BACKEND, "audio open", "cannot allocate playback owner");
         return NULL;
     }
-    ca_api.SetMainReady();
-    if (!ca_api.InitSubSystem(CA_INIT_AUDIO)) {
-        *status = ca_fail(CA_UNAVAILABLE, "initialize SDL audio", ca_api.GetError());
+    *status = ca_init_audio();
+    if (*status < 0) {
         free(out); // We do not own an initialization reference after failure.
         return NULL;
     }
     const uint16_t one = 1;
     CaSpec spec = { *(const unsigned char *)&one ? CA_S16LE : CA_S16BE, channels, rate };
-    out->stream = ca_api.OpenAudioDeviceStream(CA_OUTPUT_DEFAULT, &spec, NULL, NULL);
+    out->stream = ca_api.OpenAudioDeviceStream(device, &spec, NULL, NULL);
     if (!out->stream) {
-        *status = ca_fail(CA_BACKEND, "open default output", ca_api.GetError());
+        *status = ca_fail(CA_BACKEND, device == CA_OUTPUT_DEFAULT ? "open default output" : "open selected output",
+            ca_api.GetError());
         ca_api.QuitSubSystem(CA_INIT_AUDIO);
         free(out);
         return NULL;
@@ -176,6 +200,19 @@ CaOutput *carrot_audio_open(int rate, int channels, int capacity_frames, int *st
     *status = CA_OK;
     return out; // SDL opens the logical device paused.
 #endif
+}
+
+CaOutput *carrot_audio_open(int rate, int channels, int capacity_frames, int *status) {
+    return ca_open(CA_OUTPUT_DEFAULT, rate, channels, capacity_frames, status);
+}
+
+CaOutput *carrot_audio_open_device(uint32_t device, int rate, int channels, int capacity_frames, int *status) {
+    if (!status) return NULL;
+    if (!ca_physical_output_id(device)) {
+        *status = ca_fail(CA_INVALID, "open selected output", "invalid physical output ID");
+        return NULL;
+    }
+    return ca_open(device, rate, channels, capacity_frames, status);
 }
 
 void carrot_audio_close(CaOutput *out) {

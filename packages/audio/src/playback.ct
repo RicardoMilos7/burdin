@@ -3,6 +3,13 @@ priv use audio.{AudioError, MAX_BLOCK_FRAMES, PcmSpec}
 extern "C" {
     priv fn carrot_audio_error(): CPtr<CChar>
     priv fn carrot_audio_open(rate: i32, channels: i32, capacity_frames: i32, status: CPtr<i32>): CPtr<CVoid>
+    priv fn carrot_audio_open_device(
+        device: u32,
+        rate: i32,
+        channels: i32,
+        capacity_frames: i32,
+        status: CPtr<i32>,
+    ): CPtr<CVoid>
     priv fn carrot_audio_close(out: CPtr<CVoid>)
     priv fn carrot_audio_queued(out: CPtr<CVoid>): i32
     priv fn carrot_audio_push(out: CPtr<CVoid>, samples: CPtr<i16>, count: usize): i32
@@ -45,17 +52,22 @@ Playback {
     /// assert(Playback.open_default(stereo, queue_frames: 96001).is_err())
     /// ```
     fn open_default(pcm: PcmSpec, queue_frames: usize = 4096): Result<Playback, AudioError> {
+        Playback.open_for(pcm, queue_frames, Option.None)
+    }
+
+    priv fn open_for(pcm: PcmSpec, queue_frames: usize, device: Option<u32>): Result<Playback, AudioError> {
         if queue_frames == 0 || queue_frames > 2 * pcm.sample_rate() as usize {
             return Result.Err(AudioError.InvalidQueue)
         }
         let mut status: i32 = 0
         let out = unsafe {
-            carrot_audio_open(
-                pcm.sample_rate() as i32,
-                pcm.channels() as i32,
-                queue_frames as i32,
-                &mut status as CPtr<i32>,
-            )
+            let rate = pcm.sample_rate() as i32
+            let channels = pcm.channels() as i32
+            let capacity = queue_frames as i32
+            match device {
+                Option.None => carrot_audio_open(rate, channels, capacity, &mut status as CPtr<i32>),
+                Option.Some(id) => carrot_audio_open_device(id, rate, channels, capacity, &mut status as CPtr<i32>),
+            }
         }
         if unsafe { out.is_null() } {
             return Result.Err(native_error(status))

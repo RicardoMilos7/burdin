@@ -1,6 +1,6 @@
 # PCM audio playback (`audio` official package)
 
-This is the default-output playback slice of #1751, not a complete media,
+This is the desktop PCM playback slice of #1751, not a complete media,
 game audio, or recording stack. Import `audio` without a manifest dependency.
 
 - **AU1, PCM input.** A `PcmSpec` has 8,000–192,000 input frames per second
@@ -28,16 +28,16 @@ game audio, or recording stack. Import `audio` without a manifest dependency.
   on the main thread. The private pointer owner is neither Send nor Sync.
   The compiler ships only its allowlisted C shim and small ABI description.
   It loads the existing matching SDL major 3 (3.2+) audio symbols only on
-  explicit open; no network, library installation, unsafe path override,
+  explicit open or catalog scan; no app-managed network, library installation, unsafe path override,
   or automatic fallback to a fake device. SDL owns format conversion.
-  The shim opens only the default playback sentinel, and creates no app
-  audio callbacks. Each owned AUDIO initialization reference is released on
+  The shim opens only playback outputs, default or explicitly enumerated,
+  and creates no app audio callbacks. Each owned AUDIO initialization reference is released on
   successful stream drop or subsequent open failure. There is no global
   SDL_Quit or VIDEO shutdown; a resolved provider stays loaded. Audio is
   supported through SDL for standalone Windows, macOS and Linux executables;
   other targets report unavailable. Treat DLL/plugin hosts separately.
 - **AU5, scope and verification.** Playback uses no microphone or permission
-  prompt. Device lists, explicit selection, recording/permission policy,
+  prompt. Recording/permission policy, hardware format and capability queries,
   compressed codecs, seek/loop, music and SFX buses, output clock and device-change
   notifications are not implemented in this slice. Carrot unit/doc examples
   cover format validation, signal conversion, mixing, clipping and preflight
@@ -62,6 +62,23 @@ game audio, or recording stack. Import `audio` without a manifest dependency.
   owned. No file I/O, network, media provider, playback, or recording is
   invoked. `wave_tests.ct` checks exact byte vectors, mono/stereo and
   limits, odd padding, metadata, truncation and shape validation.
+
+- **AU7, output selection.** An explicit main-thread `OutputCatalog.scan`
+  copies a snapshot of at most 64 physical playback devices from
+  [SDL_GetAudioPlaybackDevices](https://wiki.libsdl.org/SDL3/SDL_GetAudioPlaybackDevices), with up to 255
+  bytes per UTF-8 display label. Missing, blank or invalid labels become
+  `Unnamed audio output`; controls and bidi formatting are not copied into
+  display text. Names/order are not identities and the list does not mark a
+  current default. At most eight live catalogs own one AUDIO reference
+  each. They contain no provider pointers and open no stream. Free the
+  SDL-owned ID array immediately; copied IDs are tagged with the catalog
+  generation and may not be reused with a different scan. A selected ID is
+  checked against current physical outputs before opening its own paused
+  stream. An absent output or a removal race is an error, not a fallback.
+  `Playback.open_default` still uses SDL's separate system-following output
+  sentinel. It does not require catalog symbols. The mock covers scoped
+  teardown, copied labels, a fresh physical list, and default independence;
+  hotplug and real output routing are desktop checks.
 
 The container and classic format layouts follow Microsoft's
 [RIFF description](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-)

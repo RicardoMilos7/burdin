@@ -1,0 +1,236 @@
+//! Copied physical playback devices from a scoped main-thread audio catalog.
+priv use audio.{AudioError, PcmSpec}
+priv use playback.{Playback, native_error}
+
+priv const MAX_ROWS: usize = 64
+priv const NAME_ROW_BYTES: usize = 256
+priv const NAME_STORAGE: usize = MAX_ROWS * NAME_ROW_BYTES
+priv const UNNAMED_OUTPUT: str = "Unnamed audio output"
+
+extern "C" {
+    priv fn carrot_audio_output_scan(
+        ids: CPtr<u32>,
+        slots: usize,
+        names: CPtr<u8>,
+        capacity: usize,
+        generation: CPtr<u64>,
+    ): i32
+    priv fn carrot_audio_output_drop()
+}
+
+/// Ephemeral selection key for one specific catalog. It is not a persisted
+/// device ID. Select System default separately with `Playback.open_default`.
+///
+/// ```
+/// use audio.{OutputDevice, OutputId}
+/// fn same_choice(device: &OutputDevice, selected: OutputId): bool {
+///     device.id() == selected
+/// }
+/// ```
+struct OutputId : Copy, Eq, Debug {
+    priv generation: u64,
+    priv raw: u32,
+}
+
+/// A copied physical playback device descriptor. Names are display labels,
+/// not identities; several devices can have the same name.
+///
+/// ```
+/// use audio.OutputDevice
+/// fn display_name(device: &OutputDevice): String {
+///     device.name().to_string()
+/// }
+/// ```
+struct OutputDevice {
+    priv key: OutputId,
+    priv label: String,
+}
+
+OutputDevice {
+    /// A selection key accepted only by the catalog that produced it.
+    ///
+    /// ```
+    /// use audio.{OutputDevice, OutputId}
+    /// fn remember(device: &OutputDevice): OutputId {
+    ///     device.id()
+    /// }
+    /// ```
+    fn id(&self): OutputId {
+        self.key
+    }
+
+    /// Owned-by-catalog display text, bounded to 255 UTF-8 bytes. Missing or
+    /// unusable names use a fallback. Do not treat a name as a device ID.
+    ///
+    /// ```
+    /// use audio.OutputDevice
+    /// fn label(device: &OutputDevice): String {
+    ///     device.name().to_string()
+    /// }
+    /// ```
+    fn name(&self): str {
+        self.label.as_str()
+    }
+}
+
+/// A main-thread snapshot of up to 64 physical playback devices. Holds one
+/// audio subsystem reference, but no SDL pointer or opened sound device.
+///
+/// ```
+/// use audio.OutputCatalog
+/// fn first_label(catalog: &OutputCatalog): Option<String> {
+///     let rows = catalog.devices()
+///     if rows.is_empty() {
+///         Option.None
+///     } else {
+///         Option.Some(rows[0].name().to_string())
+///     }
+/// }
+/// ```
+struct OutputCatalog {
+    priv generation: u64,
+    // An always-null !Send/!Sync marker, never an SDL pointer.
+    priv thread_affine: CPtr<u8>,
+    priv rows: List<OutputDevice>,
+}
+
+OutputCatalog {
+    /// Deliberately initialize the playback catalog on the process main
+    /// thread without starting sound. An empty list is not an API failure.
+    /// Up to eight catalogs can be held at once; drop old ones after refresh.
+    ///
+    /// ```
+    /// use audio.{AudioError, OutputCatalog}
+    /// fn refresh_when_requested(): Result<OutputCatalog, AudioError> {
+    ///     OutputCatalog.scan()
+    /// }
+    /// ```
+    fn scan(): Result<OutputCatalog, AudioError> {
+        let mut ids: [u32; MAX_ROWS] = [0; MAX_ROWS]
+        let mut names: [u8; NAME_STORAGE] = [0; NAME_STORAGE]
+        let mut generation: u64 = 0
+        let count = unsafe {
+            carrot_audio_output_scan(
+                &mut ids[0] as CPtr<u32>,
+                MAX_ROWS,
+                &mut names[0] as CPtr<u8>,
+                NAME_STORAGE,
+                &mut generation as CPtr<u64>,
+            )
+        }
+        if count < 0 {
+            return Result.Err(native_error(count))
+        }
+        let mut catalog = unsafe {
+            OutputCatalog { generation: generation, thread_affine: CPtr<u8>.null(), rows: List<OutputDevice>.new() }
+        }
+        if generation == 0 || count as usize > MAX_ROWS {
+            return Result.Err(AudioError.Backend("invalid native output catalog".to_string()))
+        }
+        catalog.rows
+            .try_reserve_exact(count as usize)
+            .map_err(|_| { AudioError.Backend("cannot allocate playback catalog".to_string()) })?
+        for i in 0..count as usize {
+            let start = i * NAME_ROW_BYTES
+            catalog.rows.push(OutputDevice {
+                key: OutputId { generation: generation, raw: ids[i] },
+                label: output_label(names[start..start + NAME_ROW_BYTES]),
+            })
+        }
+        Result.Ok(catalog)
+    }
+
+    /// The copied physical devices, without a synthetic System default row
+    /// and without claiming that the first item is the system default.
+    ///
+    /// ```
+    /// use audio.OutputCatalog
+    /// fn output_count(catalog: &OutputCatalog): usize {
+    ///     catalog.devices().len()
+    /// }
+    /// ```
+    fn devices(&self): [OutputDevice] {
+        self.rows.as_slice()
+    }
+
+    /// Open a paused stream for one of this snapshot's physical outputs.
+    /// If it disconnected, fail rather than falling back. Dropping this
+    /// catalog later does not close the returned playback stream.
+    ///
+    /// ```
+    /// use audio.{AudioError, OutputCatalog, OutputId, PcmSpec, Playback}
+    /// fn choose(catalog: &OutputCatalog, id: OutputId, spec: PcmSpec): Result<Playback, AudioError> {
+    ///     catalog.open_device(id, spec, queue_frames: 2048)
+    /// }
+    /// ```
+    fn open_device(&self, device: OutputId, pcm: PcmSpec, queue_frames: usize = 4096): Result<Playback, AudioError> {
+        if !output_from_catalog(self.generation, device) {
+            return Result.Err(AudioError.Backend("output selection belongs to a different catalog".to_string()))
+        }
+        Playback.open_for(pcm, queue_frames, Option.Some(device.raw))
+    }
+}
+
+OutputCatalog : Drop {
+    fn drop(&mut self) {
+        unsafe { carrot_audio_output_drop() }
+    }
+}
+
+priv fn output_from_catalog(generation: u64, device: OutputId): bool {
+    generation == device.generation
+}
+
+priv fn output_label(raw: [u8]): String {
+    let mut len: usize = 0
+    while len < raw.len() && len < NAME_ROW_BYTES - 1 && raw[len] != 0 {
+        len = len + 1
+    }
+    let text = match str.from_utf8(raw[0..len]) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return UNNAMED_OUTPUT.to_string(),
+    }
+    let mut cleaned = String.new()
+    for ch in text.chars() {
+        let cp = ch as u32
+        let format_control =
+            cp == 0x061c
+            || cp == 0x200e
+            || cp == 0x200f
+            || (cp >= 0x2028 && cp <= 0x202e)
+            || (cp >= 0x2066 && cp <= 0x206f)
+            || cp == 0xfeff
+        cleaned.push(if ch.is_control() || format_control { ' ' } else { ch })
+    }
+    let display = cleaned.as_str().trim()
+    if display.is_empty() {
+        UNNAMED_OUTPUT.to_string()
+    } else {
+        display.to_string()
+    }
+}
+
+test "output labels preserve Unicode and strip terminal and directional controls" {
+    let simple = "  Écouteurs 🎧  \n".to_utf8()
+    assert_eq(output_label(simple.as_slice()), "Écouteurs 🎧".to_string())?
+    let mut controls = String.from("Hall")
+    controls.push((0x202e as u32).to_char().unwrap())
+    controls.push((0x1b as u32).to_char().unwrap())
+    controls.push_str("A")
+    let bytes = controls.to_utf8()
+    assert_eq(output_label(bytes.as_slice()), "Hall  A".to_string())?
+    let bad = List<u8>.from([255, 0])
+    assert_eq(output_label(bad.as_slice()), UNNAMED_OUTPUT.to_string())?
+    assert_eq(output_label(" \n\t".as_bytes()), UNNAMED_OUTPUT.to_string())?
+    let mut long = List<u8>.new()
+    long.resize(NAME_ROW_BYTES + 10, 65)
+    assert_eq(output_label(long.as_slice()).len(), NAME_ROW_BYTES - 1)?
+}
+
+test "a foreign output snapshot key is declined before native open" {
+    // A local catalog model without an acquired ref. Use the pure
+    // ownership check through a non-owning helper so no Drop calls SDL.
+    let device = OutputId { generation: 12, raw: 3 }
+    assert(!output_from_catalog(11, device))?
+    assert(output_from_catalog(12, device))?
+}

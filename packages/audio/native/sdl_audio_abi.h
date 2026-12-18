@@ -8,6 +8,7 @@
 #ifdef CARROT_CHECK_SDL_AUDIO_ABI
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_init.h>
+#include <SDL3/SDL_stdinc.h>
 #ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
 #endif
@@ -25,6 +26,7 @@ typedef void (*CaCallback)(void *, CaStream *, int, int);
 #endif
 
 #define CA_OUTPUT_DEFAULT UINT32_C(0xffffffff)
+#define CA_RECORDING_DEFAULT UINT32_C(0xfffffffe)
 enum { CA_S16LE = 0x8010, CA_S16BE = 0x9010, CA_INIT_AUDIO = 0x10 };
 
 #define CA_AUDIO_API(F) \
@@ -44,8 +46,15 @@ enum { CA_S16LE = 0x8010, CA_S16BE = 0x9010, CA_INIT_AUDIO = 0x10 };
     F(bool, FlushAudioStream, (CaStream *)) \
     F(bool, SetAudioStreamGain, (CaStream *, float))
 
+// Optional for an audio-only provider: a missing catalog symbol must not
+// stop already-supported default device playback.
+#define CA_CATALOG_API(F) \
+    F(uint32_t *, GetAudioPlaybackDevices, (int *)) \
+    F(const char *, GetAudioDeviceName, (uint32_t)) \
+    F(void, free, (void *))
+
 #define CA_DECL(ret, name, args) ret (*name) args;
-typedef struct { CA_AUDIO_API(CA_DECL) } CaApi;
+typedef struct { CA_AUDIO_API(CA_DECL) CA_CATALOG_API(CA_DECL) } CaApi;
 #undef CA_DECL
 
 _Static_assert(sizeof(CaSpec) == 12, "SDL audio spec size");
@@ -55,11 +64,13 @@ _Static_assert(sizeof(int16_t) == 2, "PCM16 sample size");
 _Static_assert(offsetof(CaSpec, format) == 0 && offsetof(CaSpec, channels) == 4 &&
     offsetof(CaSpec, freq) == 8, "SDL audio spec offsets");
 _Static_assert(CA_OUTPUT_DEFAULT == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK &&
+    CA_RECORDING_DEFAULT == SDL_AUDIO_DEVICE_DEFAULT_RECORDING &&
     CA_INIT_AUDIO == SDL_INIT_AUDIO && CA_S16LE == (int)SDL_AUDIO_S16LE &&
     CA_S16BE == (int)SDL_AUDIO_S16BE, "SDL audio constants");
 #define CA_CHECK(ret, name, args) \
     _Static_assert(_Generic(&SDL_##name, ret (*) args: 1, default: 0), "SDL " #name " ABI");
 CA_AUDIO_API(CA_CHECK)
+CA_CATALOG_API(CA_CHECK)
 #undef CA_CHECK
 #endif
 #endif
