@@ -51,6 +51,39 @@ the theme's original palette had sufficient contrast.
 > **Keep state readable without color.** Keep a distinct focus indicator and
 > don't use color as the only signal for a selected value.
 
+## Show focus on actionable labels
+
+A label with `on_press`, an event handler, or an explicit `tab_stop()` gets
+keyboard-focus feedback without becoming a button-shaped filled surface.
+This includes unselected `TreeView` rows and `DataTable` cells. Passive labels
+keep the same pixels. The outline uses `Style.focus` or the theme's focus
+color, at two logical pixels (three in high-contrast mode), with a thin surface-colored
+contrast edge for filled or selected rows. Hover and pressed
+outlines use `Style.hover`/`Style.active` or their theme colors.
+
+Fills, text colors, layout and Tab order do not change. Give text some padding
+so an inset outline has room around the glyphs. Feedback stays within the
+control and its inherited clip at every device scale; a box too small to
+leave an interior is not filled over with an outline. Choose readable contrast
+when overriding the theme's state colors.
+
+```carrot
+use radish.{Renderer, Style, Theme, Tree, text}
+
+fn main() {
+    let mut style = Style.new()
+    style.focus = Option.Some(0x7b168bff)
+    let mut tree = Tree<i32>.new(160.0, 32.0)
+    tree.rebuild(text<i32>("Open details").padding(4.0).styled(style).on_press(1))
+    let id = tree.nodes[0].id
+    assert(tree.focus(id))
+    let mut renderer = Renderer.new()
+    renderer.theme = Theme.preferences(false, true, false)
+    renderer.paint(&tree, 160, 32, 1.0)
+    assert_eq(renderer.image().unwrap().width(), 160)
+}
+```
+
 ### Keep a label on one line
 
 Ordinary labels clip at their edges. Opt in to `.ellipsize()` for a file

@@ -80,6 +80,7 @@ assert.ok(styling.includes('#capture-find-commands'), 'missing recent commands s
 assert.ok(data.includes('id="choose-from-a-searchable-combo"'));
 assert.ok(data.replace(/<[^>]*>/g, '').includes('carrot test packages/radish/examples/reorder.ct'));
 assert.ok(styling.includes('id="install-a-native-menu-and-route-commands"'));
+assert.ok(styling.includes('id="show-focus-on-actionable-labels"'));
 const desktop = read('radish/docs/desktop/index.html');
 assert.ok(desktop.includes('id="wire-a-close-guard-to-the-runner"'));
 for (const [page, command] of [[styling, 'commands.ct'], [desktop, 'unsaved_note.ct']]) {

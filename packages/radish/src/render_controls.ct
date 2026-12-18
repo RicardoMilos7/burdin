@@ -98,6 +98,55 @@ priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: R
     }
 }
 
+// Filled strips keep label feedback on the shared quad path: no per-frame vector texture.
+priv fn label_outline(frame: &mut DisplayList, rect: Rect, width: f64, color: u32) {
+    // Leave an interior rather than painting over an entire tiny drawing primitive.
+    if rect.width <= width * 2.0 || rect.height <= width * 2.0 {
+        return
+    }
+    frame.rect(rect.x, rect.y, rect.width, width, 0.0, color)
+    frame.rect(rect.x, rect.y + rect.height - width, rect.width, width, 0.0, color)
+    frame.rect(rect.x, rect.y + width, width, rect.height - width * 2.0, 0.0, color)
+    frame.rect(rect.x + rect.width - width, rect.y + width, width, rect.height - width * 2.0, 0.0, color)
+}
+
+priv fn label_feedback<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>) {
+    let el = &node.element
+    if !el.enabled || (!el.focusable && el.message.is_none() && el.event_handler.is_none()) {
+        return
+    }
+    let focus = if node.focused {
+        if theme.high_contrast {
+            3.0
+        } else {
+            2.0
+        }
+    } else {
+        0.0
+    }
+    if node.focused {
+        label_outline(frame, node.bounds, focus, el.style.focus orelse theme.focus)
+        // A contrasting inner edge keeps the ring visible on a selected/filled row.
+        label_outline(frame, inset(node.bounds, focus), 1.0, theme.surface)
+    }
+    if node.pressed || node.hovered {
+        let color = if node.pressed { el.style.active orelse theme.active } else { el.style.hover orelse theme.hover }
+        label_outline(frame, inset(node.bounds, if node.focused { focus + 1.0 } else { 0.0 }), 1.0, color)
+    }
+}
+
+/// Record built-in controls through Renderer; label feedback preserves text and layout.
+///
+/// ```
+/// # use radish.{Renderer, Tree, text}
+/// let mut tree = Tree<i32>.new(80.0, 28.0)
+/// tree.rebuild(text<i32>("Edit").padding(4.0).on_press(1))
+/// let id = tree.nodes[0].id
+/// assert(tree.focus(id))
+/// let mut renderer = Renderer.new()
+/// renderer.paint(&tree, 80, 28, 1.0)
+/// assert(renderer.image().is_some())
+/// ```
 fn paint_control<M>(
     frame: &mut DisplayList,
     atlas: &mut TextAtlas,
@@ -161,6 +210,9 @@ fn paint_control<M>(
                 box(frame, rect, style.radius orelse 0.0, fill)
             }
             label = el.kind == Kind.Text || el.kind == Kind.RichText
+            if label {
+                label_feedback(frame, theme, node)
+            }
         }
     }
     if !label || (el.kind == Kind.RichText && !el.spans.is_empty()) || area.width <= 0.0 || area.height <= 0.0 {

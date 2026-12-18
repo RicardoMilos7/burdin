@@ -1,0 +1,209 @@
+//! Pixel evidence for interactive labels; no native window or external font.
+priv use graphics.{Image, Rgba, compare_images}
+
+priv use app.App
+priv use data_table.{DataTable, TableColumn, TableRow}
+priv use data_tree.{TreeEntry, TreeView}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{Role, accessibility}
+priv use render.Renderer
+priv use render_style.{Style, Theme}
+priv use retained.Tree
+priv use tree.{Element, Limits, button, column, stack, text}
+priv use widgets.{Span, rich_text}
+
+priv struct Labels {
+    rich: bool,
+    mode: i32,
+    focus: Option<u32>,
+}
+Labels : App<i32> {
+    fn view(&self): Element<i32> {
+        let mut style = Style.new()
+        style.focus = self.focus
+        let mut label = if self.rich { rich_text<i32, 1>([Span.new("Edit")]) } else { text<i32>("Edit") }
+        label = label.key("edit").padding(4.0).width(120.0).height(32.0).styled(style)
+        if self.mode == 0 {
+            label = label.on_press(1)
+        } else if self.mode == 1 {
+            label = label.on_event(|_input: Input|: Option<i32> { Option.None }).tab_stop()
+        } else if self.mode == 2 {
+            label = label.tab_stop()
+        }
+        column([label, button("Next").on_press(2).key("next")]).padding(4.0).spacing(4.0)
+    }
+}
+
+priv fn rgba(color: u32): Rgba {
+    Rgba.new((color >> 24) as u8, (color >> 16) as u8, (color >> 8) as u8, color as u8)
+}
+
+priv fn painted(tree: &Tree<i32>, theme: Theme, width: i32, height: i32, scale: f64 = 1.0): Image {
+    let mut renderer = Renderer.new()
+    renderer.theme = theme
+    renderer.paint(tree, width, height, scale)
+    renderer.image().unwrap()
+}
+
+test "interactive text feedback distinguishes focus hover and pressed in all palettes without changing Tab order" {
+    for theme in [
+        Theme.light(),
+        Theme.dark(),
+        Theme.preferences(false, true, false),
+        Theme.preferences(true, true, false),
+    ] {
+        for rich in [false, true] {
+            let mut d = Driver<Labels, i32>.new(Labels { rich, mode: 0, focus: Option.None }, 128.0, 80.0)
+            d.renderer.theme = theme
+            let id = d.find_key("edit").unwrap()
+            let bounds = d.bounds(id).unwrap()
+            let resting = d.screenshot().unwrap()
+            let _ = d.input(Input.Move(bounds.x + 8.0, bounds.y + 8.0))
+            let hovered = d.screenshot().unwrap()
+            assert(compare_images(&resting, &hovered, 0).differing_pixels > 0)?
+            assert(d.focus_id(id))?
+            let focused = d.screenshot().unwrap()
+            assert(compare_images(&resting, &focused, 0).differing_pixels > 0)?
+            assert_eq(focused.get_pixel(bounds.x as u32, bounds.y as u32 + 3).unwrap(), rgba(theme.focus))?
+            let _ = d.input(Input.Down(bounds.x + 8.0, bounds.y + 8.0))
+            let pressed = d.screenshot().unwrap()
+            assert(compare_images(&focused, &pressed, 0).differing_pixels > 0)?
+            let edge = if theme.high_contrast { 3.0 } else { 2.0 }
+            let px = (bounds.x + bounds.width * 0.5) as u32
+            let py = (bounds.y + bounds.height - edge - 2.0) as u32
+            assert_eq(focused.get_pixel(px, py).unwrap(), rgba(theme.hover))?
+            assert_eq(pressed.get_pixel(px, py).unwrap(), rgba(theme.active))?
+            let _ = d.input(Input.Up(bounds.x + 8.0, bounds.y + 8.0))
+            assert_eq(d.program.tree.focus_id, id)?
+            let next = d.find_key("next").unwrap()
+            let _ = d.press(Key.Tab, Modifiers.none())
+            assert_eq(d.program.tree.focus_id, next)?
+            let mut shift = Modifiers.none()
+            shift.shift = true
+            let _ = d.press(Key.Tab, shift)
+            assert_eq(d.program.tree.focus_id, id)?
+        }
+    }
+}
+
+test "interactive text feedback respects focus overrides and strengthens high contrast outlines" {
+    for high in [false, true] {
+        for mode in [0, 1, 2] {
+            let theme = Theme.preferences(false, high, false)
+            let custom: u32 = 0x7b168bff
+            let mut d = Driver<Labels, i32>.new(Labels { rich: false, mode, focus: Option.Some(custom) }, 128.0, 80.0)
+            d.renderer.theme = theme
+            let id = d.find_key("edit").unwrap()
+            let bounds = d.bounds(id).unwrap()
+            let resting = d.screenshot().unwrap()
+            assert(d.focus_id(id))?
+            let focused = d.screenshot().unwrap()
+            assert(compare_images(&resting, &focused, 0).differing_pixels > 0)?
+            let x = bounds.x as u32
+            let y = bounds.y as u32 + 3
+            assert_eq(focused.get_pixel(x, y).unwrap(), rgba(custom))?
+            assert_eq(focused.get_pixel(x + 2, y).unwrap(), rgba(if high { custom } else { theme.surface }))?
+        }
+    }
+}
+
+test "interactive text feedback leaves passive labels and tiny colored draw primitives unchanged" {
+    for rich in [false, true] {
+        let label = if rich { rich_text<i32, 1>([Span.new("Passive")]) } else { text<i32>("Passive") }
+        let mut tree = Tree<i32>.new(120.0, 32.0)
+        tree.rebuild(label.allow_selection(false))
+        assert(!tree.nodes[0].element.focusable)?
+        let before = painted(&tree, Theme.light(), 120, 32)
+        tree.nodes[0].focused = true
+        tree.nodes[0].hovered = true
+        tree.nodes[0].pressed = true
+        let after = painted(&tree, Theme.light(), 120, 32)
+        assert_eq(compare_images(&before, &after, 0).differing_pixels, 0)?
+    }
+    let mut tiny = Tree<i32>.new(2.0, 2.0)
+    tiny.rebuild(text<i32>("").on_press(1).styled(Style.new().background(0xff0000ff)))
+    let before = painted(&tiny, Theme.light(), 2, 2)
+    tiny.nodes[0].focused = true
+    tiny.nodes[0].hovered = true
+    tiny.nodes[0].pressed = true
+    let after = painted(&tiny, Theme.light(), 2, 2)
+    assert_eq(compare_images(&before, &after, 0).differing_pixels, 0)?
+}
+
+priv fn unselected_rows(table: bool): Element<i32> {
+    if table {
+        let mut rows = DataTable.new(List<TableColumn>.from([TableColumn.new("City", 120.0)]), 56.0)
+        assert(rows.push(TableRow.new("l", ["León"])))
+        return rows.view(|_event| 1)
+    }
+    let mut rows = TreeView.new(56.0)
+    assert(rows.push(TreeEntry.new("l", "León")))
+    rows.view(140.0, |_event| 1)
+}
+
+test "interactive text feedback exposes focus on unselected DataTable cells and TreeView rows" {
+    for theme in [Theme.light(), Theme.dark(), Theme.preferences(false, true, false)] {
+        for table in [false, true] {
+            let mut tree = Tree<i32>.new(160.0, 96.0)
+            tree.rebuild(unselected_rows(table))
+            let role = if table { Role.Cell } else { Role.TreeItem }
+            let before = painted(&tree, theme, 160, 96)
+            let semantics = accessibility(&tree)
+            let mut id: usize = 0
+            for node in semantics.nodes {
+                if node.role == role {
+                    id = node.id
+                    assert_eq(node.selected, Option.Some(false))?
+                    break
+                }
+            }
+            assert(id != 0 && tree.focus(id))?
+            let after = painted(&tree, theme, 160, 96)
+            assert(compare_images(&before, &after, 0).differing_pixels > 0)?
+            let focused = accessibility(&tree)
+            assert_eq(focused.get(id).unwrap().selected, Option.Some(false))?
+        }
+    }
+}
+
+test "interactive text feedback stays inside inherited clips at fractional device scales" {
+    for scale in [1.0, 1.5, 2.0] {
+        let mut tree = Tree<i32>.new(64.0, 40.0)
+        tree.rebuild(
+            stack([text<i32>("Edit").on_press(1).width(60.0).height(32.0).at(8.25, 6.25)]).constrain(
+                Limits.new(32.0, 20.0, 32.0, 20.0),
+            ),
+        )
+        assert_eq(tree.nodes[0].bounds.width, 32.0)?
+        assert_eq(tree.nodes[0].bounds.height, 20.0)?
+        let width = (64.0 * scale) as i32
+        let height = (40.0 * scale) as i32
+        let before = painted(&tree, Theme.light(), width, height, scale)
+        let id = tree.nodes[1].id
+        assert(tree.focus(id))?
+        let after = painted(&tree, Theme.light(), width, height, scale)
+        assert(compare_images(&before, &after, 0).differing_pixels > 0)?
+        for y in 0..height {
+            for x in 0..width {
+                if before.get_pixel(x as u32, y as u32).unwrap() != after.get_pixel(x as u32, y as u32).unwrap() {
+                    assert(x >= (8.25 * scale).floor() as i32 && x < (32.0 * scale) as i32)?
+                    assert(y >= (6.25 * scale).floor() as i32 && y < (20.0 * scale) as i32)?
+                }
+            }
+        }
+    }
+}
+
+test "interactive text feedback keeps a contrast edge when the row fill matches its focus color" {
+    let theme = Theme.light()
+    let mut tree = Tree<i32>.new(120.0, 32.0)
+    let style = Style.new().background(theme.focus).foreground(0xffffffff)
+    tree.rebuild(text<i32>("Selected").on_press(1).padding(4.0).styled(style))
+    let before = painted(&tree, theme, 120, 32)
+    let id = tree.nodes[0].id
+    assert(tree.focus(id))?
+    let after = painted(&tree, theme, 120, 32)
+    assert(compare_images(&before, &after, 0).differing_pixels > 0)?
+    assert_eq(after.get_pixel(2, 3).unwrap(), rgba(theme.surface))?
+}
