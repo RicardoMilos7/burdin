@@ -273,3 +273,194 @@ test "a query edit invalidates an old completion even during the debounce interv
     assert(!p.frame())?
     assert_eq(p.next_delay_ms(500), 500)?
 }
+
+priv struct StreamApp {
+    initial: Option<Channel<i32>>,
+    values: List<i32>,
+}
+
+StreamApp : App<i32> {
+    fn view(&self): Element<i32> {
+        let count = self.values.len()
+        text<i32>("Messages: {count}")
+    }
+
+    fn init_effect(&mut self): Effect<i32> {
+        if let Option.Some(channel) = self.initial.take() {
+            return Effect<i32>.subscribe("events", channel)
+        }
+        Effect<i32>.none()
+    }
+
+    fn update_effect(&mut self, value: i32): Effect<i32> {
+        if value == -1 {
+            return Effect<i32>.cancel_scope("left")
+        }
+        self.values.push(value)
+        Effect<i32>.none()
+    }
+}
+
+priv fn streamed(channel: Channel<i32>): StreamApp {
+    StreamApp { initial: Option.Some(channel), values: List<i32>.new() }
+}
+
+test "channel effect delivers every worker reply and retires only after the closed queue drains" {
+    let channel = Channel<i32>.bounded(4)
+    let sender = channel.clone()
+    let worker = task.spawn(|| {
+        assert(sender.send(2).is_ok())
+        assert(sender.send(3).is_ok())
+        sender.close()
+        2 as usize
+    })
+    assert_eq(worker.join(), 2)?
+    let mut driver = Driver<StreamApp, i32>.new(streamed(channel), 180.0, 60.0)
+    driver.advance(0)
+    assert_eq(driver.program.model.values, [2, 3].to_list())?
+    assert(driver.program.subscriptions.is_empty())?
+    assert_eq(driver.program.next_delay_ms(500), 500)?
+}
+
+test "channel effect draining yields after the normal frame budget and does not busy-poll an empty stream" {
+    let channel = Channel<i32>.bounded(128)
+    let mut p = Program<StreamApp, i32>.new(streamed(channel.clone()), 180.0, 60.0)
+    assert(p.frame())?
+    assert_eq(p.next_delay_ms(500), 16)?
+    assert(!p.frame())?
+    for value in 0..100 {
+        assert(channel.send(value).is_ok())?
+    }
+    assert(p.frame())?
+    assert_eq(p.model.values.len(), 64)?
+    assert(p.frame())?
+    assert_eq(p.model.values.len(), 100)?
+    for i in 0..p.model.values.len() {
+        assert_eq(p.model.values[i], i as i32)?
+    }
+    channel.close()
+    assert(!p.frame())?
+    assert(p.subscriptions.is_empty())?
+    assert_eq(p.next_delay_ms(500), 500)?
+}
+
+test "channel effect replacement and cancellation close old producers and discard queued stale messages" {
+    let stale = Channel<i32>.bounded(4)
+    let mut p = Program<StreamApp, i32>.new(streamed(stale.clone()), 180.0, 60.0)
+    assert(p.frame())?
+    assert(stale.send(99).is_ok())?
+    let current = Channel<i32>.bounded(4)
+    p.submit(Effect<i32>.subscribe("events", current.clone()))
+    assert(stale.send(100).is_err())?
+    assert_eq(p.subscriptions.len(), 1)?
+    assert(current.send(1).is_ok())?
+    assert(current.send(2).is_ok())?
+    assert(p.frame())?
+    assert_eq(p.model.values, [1, 2].to_list())?
+    assert(current.send(3).is_ok())?
+    p.submit(Effect<i32>.cancel_task("events"))
+    assert(current.send(4).is_err())?
+    assert(p.subscriptions.is_empty())?
+    assert(!p.frame())?
+    assert_eq(p.model.values, [1, 2].to_list())?
+}
+
+#[timeout(2000)]
+test "channel effect cancellation releases a backpressured producer and program drop closes its stream" {
+    let channel = Channel<i32>.bounded(1)
+    let mut p = Program<StreamApp, i32>.new(streamed(channel.clone()), 180.0, 60.0)
+    assert(channel.send(1).is_ok())?
+    let sender = channel.clone()
+    let worker = task.spawn(|| sender.send(2).is_err())
+    p.submit(Effect<i32>.cancel_task("events"))
+    assert(worker.join())?
+    assert(p.model.values.is_empty())?
+    let dropped = Channel<i32>.bounded(1)
+    {
+        let owner = Program<StreamApp, i32>.new(streamed(dropped.clone()), 180.0, 60.0)
+        assert_eq(owner.subscriptions.len(), 1)?
+    }
+    assert(dropped.send(3).is_err())?
+}
+
+test "mapped channel effects cancel their own nested scope mid-poll without dropping sibling streams" {
+    let channel = Channel<i32>.bounded(1)
+    let mut p = Program<StreamApp, i32>.new(streamed(channel), 180.0, 60.0)
+    p.submit(Effect<i32>.cancel_task("events"))
+    let left = Channel<i32>.bounded(4)
+    let right = Channel<i32>.bounded(4)
+    p.submit(Effect<i32>.batch([
+            Effect<i32>.subscribe("events", left.clone()).map<i32>("nested", |n| n).map<i32>("left", |n| n),
+            Effect<i32>.subscribe("events", right.clone()).map<i32>("right", |n| n + 20),
+        ]))
+    assert(left.send(-1).is_ok())?
+    assert(left.send(100).is_ok())?
+    assert(right.send(3).is_ok())?
+    assert(right.send(4).is_ok())?
+    assert(p.frame())?
+    assert_eq(p.model.values, [23, 24].to_list())?
+    assert(left.send(101).is_err())?
+    assert_eq(p.subscriptions.len(), 1)?
+    p.submit(Effect<i32>.cancel_scope("right"))
+    assert(right.send(5).is_err())?
+    assert(p.subscriptions.is_empty())?
+}
+
+priv struct FiniteStream {
+    next: i32,
+}
+
+FiniteStream : Source<i32> {
+    fn poll(&mut self): Poll<i32> {
+        if self.next >= 3 {
+            return Poll.Closed
+        }
+        let value = self.next
+        self.next += 1
+        Poll.Ready(value)
+    }
+}
+
+test "general Source stream effects deliver multiple replies independently of one-shot request behavior" {
+    let mut p = Program<StreamApp, i32>.new(
+        StreamApp { initial: Option.None, values: List<i32>.new() },
+        180.0,
+        60.0,
+    )
+    let source: any Source<i32> = FiniteStream { next: 0 }
+    p.submit(Effect<i32>.stream("numbers", source))
+    assert(p.frame())?
+    assert_eq(p.model.values, [0, 1, 2].to_list())?
+    assert(p.subscriptions.is_empty())?
+    let source: any Source<i32> = FiniteStream { next: 0 }
+    p.submit(Effect<i32>.request("numbers", source))
+    assert(p.frame())?
+    assert_eq(p.model.values, [0, 1, 2, 0].to_list())?
+    assert(p.subscriptions.is_empty())?
+}
+
+priv use platform_events.DesktopAction
+priv use render_run.{RenderMode, Runner}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("SDL_VIDEODRIVER"),
+    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "desktop Runner drains and cancels channel effects through the ordinary public frame path" {
+    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
+    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let channel = Channel<i32>.bounded(4)
+    let program = Program<StreamApp, i32>.new(streamed(channel.clone()), 180.0, 60.0)
+    let mut runner = Runner<StreamApp, i32>.open(program, "Streaming", RenderMode.Software).unwrap()
+    assert(channel.send(2).is_ok())?
+    assert(channel.send(3).is_ok())?
+    assert(runner.step(0).unwrap())?
+    assert_eq(runner.program.model.values, [2, 3].to_list())?
+    runner.program.submit(Effect<i32>.cancel_task("events"))
+    assert(channel.send(4).is_err())?
+    runner.handle(DesktopAction.Close).unwrap()
+    assert(!runner.step(0).unwrap())?
+}

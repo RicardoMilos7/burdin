@@ -60,6 +60,7 @@ struct Subscription<M> {
 priv enum Operation<M> {
     Schedule(Option<String>, u64, u64, M),
     Request(Option<String>, FnOnce(): any Source<M>),
+    Stream(String, FnOnce(): any Source<M>),
     CancelTimer(String),
     CancelTask(String),
     CancelScope,
@@ -114,6 +115,11 @@ priv fn map_action<M, N>(action: Operation<M>, route: &Shared<Fn(M): N>): Operat
             let owner = (*route).clone()
             let start: FnOnce(): any Source<N> = || mapped_source(launch(), owner)
             Operation.Request(key, start)
+        }
+        Operation.Stream(key, launch) => {
+            let owner = (*route).clone()
+            let start: FnOnce(): any Source<N> = || mapped_source(launch(), owner)
+            Operation.Stream(key, start)
         }
         Operation.CancelTimer(key) => Operation.CancelTimer(key),
         Operation.CancelTask(key) => Operation.CancelTask(key),
@@ -213,6 +219,15 @@ Effect<M> {
     fn request(key: str, source: any Source<M>): Effect<M> {
         let launch: FnOnce(): any Source<M> = || source
         Effect<M>.one(Operation.Request(Option.Some(String.from(key)), launch))
+    }
+
+    /// Subscribe to every reply of a nonblocking producer until it closes.
+    /// A key replaces either an older stream or a one-shot request in the same
+    /// scope. cancel_task/cancel_scope retire the source; map lifts each reply.
+    /// Polling uses the ordinary bounded frame budget and never blocks the UI.
+    fn stream(key: str, source: any Source<M>): Effect<M> {
+        let launch: FnOnce(): any Source<M> = || source
+        Effect<M>.one(Operation.Stream(String.from(key), launch))
     }
 
     /// Suppress delivery. This does not forcibly interrupt a worker or undo its side effects.
@@ -505,6 +520,11 @@ EffectQueue<M> where M: Clone {
                     }
                     let _ = self.attach(launch(), key, true, item.scope)
                 }
+                Operation.Stream(key, launch) => {
+                    let key = Option.Some(key)
+                    self.cancel_task(&key, item.scope.as_str())
+                    let _ = self.attach(launch(), key, false, item.scope)
+                }
                 Operation.CancelTimer(key) => { self.cancel_timer(&Option.Some(key), item.scope.as_str()) }
                 Operation.CancelTask(key) => { self.cancel_task(&Option.Some(key), item.scope.as_str()) }
                 Operation.CancelScope => { self.discard_scope(item.scope.as_str()) }
@@ -756,6 +776,24 @@ Receiver<M> : Source<M> where M: Send {
 Receiver<M> : Drop {
     fn drop(&mut self) {
         self.channel.close()
+    }
+}
+
+Effect<M> where M: Send {
+    /// Subscribe to a dedicated channel using the ordinary app/runner loop.
+    /// Closing drains already queued messages; replacement or cancellation
+    /// closes the channel and discards queued replies, unblocking producers.
+    /// Do not share one channel between independent subscriptions.
+    ///
+    /// ```
+    /// # use std.channel.Channel
+    /// # use radish.Effect
+    /// let channel = Channel<i32>.bounded(8)
+    /// let effect = Effect<i32>.subscribe("updates", channel)
+    /// ```
+    fn subscribe(key: str, channel: Channel<M>): Effect<M> {
+        let source: any Source<M> = Receiver<M> { channel }
+        Effect<M>.stream(key, source)
     }
 }
 

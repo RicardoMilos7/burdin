@@ -275,3 +275,27 @@ test "window reply budget gives each busy pane a turn" {
     assert_eq(group.model.values[1], 80)?
     assert_eq(group.next_delay_ms(500), 500)?
 }
+
+test "channel effects use independent window scopes and closing a pane retires only its producer" {
+    let mut group = panes()
+    assert(group.mount(1, 300, 100))?
+    assert(group.mount(2, 300, 100))?
+    let left = Channel<Work>.bounded(4)
+    let right = Channel<Work>.bounded(4)
+    assert(group.submit(1, Effect<Work>.subscribe("events", left.clone())))?
+    assert(group.submit(2, Effect<Work>.subscribe("events", right.clone())))?
+    assert(left.send(Work.Add(1)).is_ok())?
+    assert(left.send(Work.Add(2)).is_ok())?
+    assert(right.send(Work.Add(3)).is_ok())?
+    assert(right.send(Work.Add(4)).is_ok())?
+    group.frame().unwrap()
+    assert_eq(group.model.values[0], 3)?
+    assert_eq(group.model.values[1], 7)?
+    assert(group.close(1))?
+    assert(left.send(Work.Add(100)).is_err())?
+    assert(right.send(Work.Add(5)).is_ok())?
+    group.frame().unwrap()
+    assert_eq(group.model.values[1], 12)?
+    assert(group.close(2))?
+    assert(right.send(Work.Add(6)).is_err())?
+}

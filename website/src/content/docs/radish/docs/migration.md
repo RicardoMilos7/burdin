@@ -136,7 +136,7 @@ the start and stop operations instead.
 | One-shot task | `Effect.perform` returning a typed reply message. |
 | Latest-wins reload | `Effect.latest` with a stable key. |
 | Periodic subscription | `Effect.every("refresh", 5000, Msg.Tick)` while enabled; `Effect.cancel_timer("refresh")` when disabled. Don't return the same timer after each tick: replacing the key starts its timing over. |
-| Continuing stream | A custom host uses `Program.subscribe` and owns that subscription's lifetime. `Effect.request` accepts one reply, so it isn't a stream. |
+| Continuing stream | `Effect.subscribe("events", channel)` or `Effect.stream("events", source)` until the producer closes. Replace the key or return `Effect.cancel_task("events")` to stop it; mapped child streams follow `Effect.cancel_scope`. `Effect.request` still accepts just one reply. |
 
 Try the multi-window example if you need the same timer key in two
 independent panes, or the [Market search example](../#return-work-from-an-update)
