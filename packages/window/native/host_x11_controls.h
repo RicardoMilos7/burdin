@@ -101,9 +101,15 @@ static int cwx_wm_supports(CwxLoop *loop, CwxAtom atom) {
 // Before the first MapWindow, EWMH initial state is a property, not a
 // ClientMessage to an as-yet unmanaged window. Check WM protocol support first.
 static int cwx_initial_state(CwxLoop *loop, CwxHost *host, unsigned flags) {
-    if (!(flags & (16u | 32u))) return 1;
+    flags &= 16u | 32u | CW_INITIAL_FULLSCREEN;
+    if (!flags && !host->initial_states) return 1;
     CwxAtom property = loop->api.InternAtom(loop->display, "_NET_WM_STATE", 0);
-    CwxAtom states[3];
+    if (!flags) {
+        loop->api.DeleteProperty(loop->display, host->window, property);
+        host->initial_states = 0;
+        return 1;
+    }
+    CwxAtom states[4];
     int count = 0;
     if (!cwx_wm_supports(loop, property)) return cw_fail("X11 window manager lacks initial state support");
     if (flags & 16u) {
@@ -111,12 +117,24 @@ static int cwx_initial_state(CwxLoop *loop, CwxHost *host, unsigned flags) {
         states[count++] = loop->api.InternAtom(loop->display, "_NET_WM_STATE_MAXIMIZED_HORZ", 0);
     }
     if (flags & 32u) states[count++] = loop->api.InternAtom(loop->display, "_NET_WM_STATE_ABOVE", 0);
+    if (flags & CW_INITIAL_FULLSCREEN)
+        states[count++] = loop->api.InternAtom(loop->display, "_NET_WM_STATE_FULLSCREEN", 0);
     for (int i = 0; i < count; ++i)
         if (!cwx_wm_supports(loop, states[i])) return cw_fail("X11 window manager lacks the requested initial state");
     loop->api.ChangeProperty(loop->display, host->window, property, 4, 32, 0,
                              (const unsigned char *)states, count);
+    host->initial_states = flags;
     return 1;
 }
+static int cwx_set_initial(CwxLoop *loop, CwxHost *host, unsigned flag, int enabled) {
+    unsigned next = enabled ? (host->initial_states | flag) : (host->initial_states & ~flag);
+    if ((next & CW_INITIAL_FULLSCREEN) && (next & 16u))
+        return cw_fail("Initial X11 fullscreen and maximization are mutually exclusive");
+    if (flag == 16u && enabled && !host->resizable)
+        return cw_fail("Initial X11 maximization requires a resizable window");
+    return next == host->initial_states || cwx_initial_state(loop, host, next);
+}
+
 static int cwx_state_request(CwxLoop *loop, CwxHost *host, const char *name, const char *other, int enabled) {
     CwxAtom state = loop->api.InternAtom(loop->display, "_NET_WM_STATE", 0);
     CwxAtom first = loop->api.InternAtom(loop->display, name, 0);
@@ -143,10 +161,16 @@ static int cwx_manage(void *state, void *owner, int action, int a, int b) {
             ok = loop->api.SendEvent(loop->display, loop->root, 0, 1572864L, &event) != 0;
         } else cw_fail("X11 window manager does not advertise the requested management protocol");
     } else if (action == 2) {
-        if (a == 0 || a == 1) ok = cwx_state_request(loop, host, "_NET_WM_STATE_FULLSCREEN", NULL, a);
-        else cw_fail("X11 exclusive video mode switching is not implemented");
-    } else if (action == 3) ok = cwx_state_request(loop, host, "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", a != 0);
-    else if (action == 4) ok = cwx_state_request(loop, host, "_NET_WM_STATE_ABOVE", NULL, a != 0);
+        if (a != 0 && a != 1) cw_fail("X11 exclusive video mode switching is not implemented");
+        else if (!host->ever_mapped) ok = cwx_set_initial(loop, host, CW_INITIAL_FULLSCREEN, a);
+        else ok = cwx_state_request(loop, host, "_NET_WM_STATE_FULLSCREEN", NULL, a);
+    } else if (action == 3) {
+        if (!host->ever_mapped) ok = cwx_set_initial(loop, host, 16u, a != 0);
+        else ok = cwx_state_request(loop, host, "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", a != 0);
+    } else if (action == 4) {
+        if (!host->ever_mapped) ok = cwx_set_initial(loop, host, 32u, a != 0);
+        else ok = cwx_state_request(loop, host, "_NET_WM_STATE_ABOVE", NULL, a != 0);
+    }
     else {
         uint64_t parent = (uint32_t)a | ((uint64_t)(uint32_t)b << 32);
         CwxHost *ancestor = NULL;

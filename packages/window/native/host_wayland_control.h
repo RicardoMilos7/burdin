@@ -187,6 +187,10 @@ static int cww_cursor(void *ctx, void *owner, int icon, int visible, int grab) {
     return 0;
 }
 
+static void cww_apply_fullscreen(CwwLoop *loop, CwwWindow *w) {
+    if (w->fullscreen_request == 1) CWW_REQUEST(loop, w->toplevel, 11, NULL);
+    else if (w->fullscreen_request == 2) CWW_REQUEST0(loop, w->toplevel, 12);
+}
 static int cww_manage(void *ctx, void *owner, int action, int a, int b) {
     CwwLoop *loop = ctx;
     CwwWindow *w = owner;
@@ -210,9 +214,9 @@ static int cww_manage(void *ctx, void *owner, int action, int a, int b) {
         return 1;
     }
     if (action == 2) {
-        if (a == 0) CWW_REQUEST0(loop, w->toplevel, 12);
-        else if (a == 1) CWW_REQUEST(loop, w->toplevel, 11, NULL);
-        else return cw_fail("Wayland does not support exclusive display modes");
+        if (a != 0 && a != 1) return cw_fail("Wayland does not support exclusive display modes");
+        w->fullscreen_request = a ? 1 : 2;
+        if (w->visible) cww_apply_fullscreen(loop, w);
     } else if (action == 3) {
         if (a) CWW_REQUEST0(loop, w->toplevel, 9);
         else CWW_REQUEST0(loop, w->toplevel, 10);

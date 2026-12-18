@@ -55,15 +55,18 @@ static void registry_tests(void) {
     int config[9] = {4, 8, 6, 2, 20, 40, -7, 9, 7};
     assert(!carrot_window_create(loop, "", config, 8));
     config[0] = 0; assert(!carrot_window_create(loop, "", config, 9)); config[0] = 4;
-    config[8] = 64; assert(!carrot_window_create(loop, "", config, 9));
+    config[8] = 128; assert(!carrot_window_create(loop, "", config, 9));
+    config[8] = CW_INITIAL_FULLSCREEN | 16 | 7; assert(!carrot_window_create(loop, "", config, 9));
     config[8] = 16 | 4; assert(!carrot_window_create(loop, "", config, 9));
     config[8] = 16 | 32 | 7;
     config[4] = 2; assert(!carrot_window_create(loop, "", config, 9)); config[4] = 20;
     uint64_t first = carrot_window_create(loop, "first", config, 9);
+    assert(captured.flags == (16u | 32u | 7u));
+    config[8] = CW_INITIAL_FULLSCREEN | 6;
     uint64_t second = carrot_window_create(loop, "second", config, 9);
     assert(first && second && first != second); assert(captured.width == 6);
     assert(captured.token == second && captured.x == -7 && captured.y == 9);
-    assert(captured.flags == (16u | 32u | 7u));
+    assert(captured.flags == (CW_INITIAL_FULLSCREEN | 6u));
     assert(carrot_window_capabilities(loop) == (CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE));
     uint64_t handles[4]; assert(carrot_window_handles(loop, first, handles));
     assert(handles[0] == 123 && handles[1] == 456 && handles[2] == 0 && handles[3] == 0);
@@ -393,6 +396,7 @@ static int wm_property(CwxDisplay *display, CwxWindow window, CwxAtom property, 
     if (n == 8) {
         for (size_t i = 0; i < n; ++i) atoms[i] = atom_name(display, names[i], 0);
         if (supports_protocols == 2) atoms[4] = 0; // WM has maximize, but not above.
+        if (supports_protocols == 3) atoms[1] = 0; // WM has state, but no fullscreen.
     }
     else { atoms[0] = atom_name(display, names[2], 0); atoms[1] = atom_name(display, names[3], 0); }
     *count = (unsigned long)n; *bytes = (unsigned char *)atoms; return 0;
@@ -406,7 +410,11 @@ static int grab_pointer(CwxDisplay *display, CwxWindow window, int owner, unsign
 }
 static int ungrab_pointer(CwxDisplay *display, unsigned long time) { (void)display; (void)time; ++released; return 1; }
 static int transient_for(CwxDisplay *display, CwxWindow window, CwxWindow parent) { (void)display; assert(window == 43 && parent == 42); ++transient; return 1; }
-static int startup_properties;
+static int startup_properties, startup_removed;
+static int startup_delete(CwxDisplay *display, CwxWindow window, CwxAtom property) {
+    assert(window == 42 && property == atom_name(display, "_NET_WM_STATE", 0));
+    ++startup_removed; return 1;
+}
 static unsigned long startup_atoms[3];
 static int initial_property(CwxDisplay *display, CwxWindow window, CwxAtom property,
         CwxAtom type, int format, int mode, const unsigned char *data, int count) {
@@ -427,6 +435,7 @@ static void control_tests(void) {
     loop->api.GrabPointer = grab_pointer; loop->api.UngrabPointer = ungrab_pointer; loop->api.Flush = flush;
     loop->api.SetTransientForHint = transient_for;
     loop->api.ChangeProperty = initial_property;
+    loop->api.DeleteProperty = startup_delete;
     assert(cwx_initial_state(loop, &parent, 7) && !startup_properties);
     assert(cwx_initial_state(loop, &parent, 7 | 16 | 32) && startup_properties == 1);
     assert(startup_atoms[0] == atom_name(NULL, "_NET_WM_STATE_MAXIMIZED_VERT", 0));
@@ -438,6 +447,16 @@ static void control_tests(void) {
     supports_protocols = 0;
     assert(!cwx_initial_state(loop, &parent, 7 | 16 | 32) && startup_properties == 2);
     supports_protocols = 1;
+    assert(cwx_initial_state(loop, &parent, 6 | 32 | CW_INITIAL_FULLSCREEN) && startup_properties == 3);
+    assert(startup_atoms[0] == atom_name(NULL, "_NET_WM_STATE_ABOVE", 0));
+    assert(startup_atoms[1] == atom_name(NULL, "_NET_WM_STATE_FULLSCREEN", 0));
+    supports_protocols = 3;
+    assert(!cwx_initial_state(loop, &parent, 7 | CW_INITIAL_FULLSCREEN) && startup_properties == 3);
+    supports_protocols = 1;
+    assert(cwx_manage(loop, &parent, 2, 0, 0) && startup_properties == 4 && parent.initial_states == 32);
+    assert(cwx_initial_state(loop, &parent, CW_INITIAL_FULLSCREEN) && startup_properties == 5);
+    assert(cwx_manage(loop, &parent, 2, 0, 0) && startup_removed == 1 && !parent.initial_states);
+    parent.ever_mapped = 1;
     assert(cwx_font_cursor(2) == 152 && cwx_font_cursor(21) == 0);
     assert(cwx_cursor(loop, &parent, 0, 0, 0) && defined_cursor == 77);
     assert(cwx_cursor(loop, &parent, 0, 1, 0) && defined_cursor == 0);

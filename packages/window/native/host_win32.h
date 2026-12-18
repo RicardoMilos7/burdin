@@ -797,6 +797,8 @@ static int cw_win32_resize_window(CwWin32Window *window, int width, int height) 
         SetWindowPos(window->hwnd, NULL, 0, 0, outer_width, outer_height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+static int cw_win32_dispose(CwWin32Loop *loop, CwWin32Window *window);
+
 static void *cw_win32_create(void *state, const CwConfig *config) {
     CwWin32Loop *loop = state;
     if (!cw_win32_owner(loop)) return NULL;
@@ -849,6 +851,13 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
         cw_win32_resize_window(window, client_width, client_height);
     window->next = loop->windows;
     loop->windows = window;
+    // Configure the hidden HWND before enabling input or showing the popup.
+    // The existing fullscreen path captures the windowed frame for restore.
+    if ((config->flags & CW_INITIAL_FULLSCREEN) && !cw_win32_fullscreen(window, 1)) {
+        cw_win32_dispose(loop, window);
+        cw_win32_leave_dpi(loop, previous);
+        return NULL;
+    }
     window->ready = 1;
     DragAcceptFiles(hwnd, TRUE);
     window->accepts_drops = 1;

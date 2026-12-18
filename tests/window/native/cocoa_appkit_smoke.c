@@ -68,6 +68,17 @@ int main(void) {
     assert(backend->manage(loop,initial,3,0,0));
     assert(!cw_cocoa_boolean(managed->window,"isZoomed"));
     backend->destroy(loop,initial);
+    config = (CwConfig){.token=4, .title="Initial AppKit fullscreen", .width=320, .height=200,
+                       .flags=2u|4u|CW_INITIAL_FULLSCREEN};
+    initial = backend->create(loop, &config); assert(initial);
+    managed = initial;
+    assert(!cw_cocoa_boolean(managed->window,"isVisible"));
+    assert(managed->initial_fullscreen && !managed->fullscreen_transition);
+    assert(backend->manage(loop, initial, 2, 0, 0)); // cancel before first show
+    assert(!managed->initial_fullscreen && !managed->fullscreen_transition);
+    assert(backend->visible(loop, initial, 1));
+    assert(!managed->fullscreen_transition);
+    backend->destroy(loop, initial);
     // Native performClose calls the NSWindow delegate; it must not destroy the live window.
     cw_cocoa_object(((CwCocoaWindow *)first)->window, "performClose:", NULL);
     CwEvent event={0}; int saw_close=0;

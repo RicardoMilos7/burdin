@@ -330,6 +330,21 @@ static void check_initial_state(const CwBackend *backend, void *loop) {
     assert(backend->visible(loop, state, 1));
     drain(backend, loop); assert(!IsZoomed(hwnd));
     backend->destroy(loop, state);
+    // An initially full-screen popup is still hidden. Restore windowed
+    // geometry before (or after) first show without losing the saved frame.
+    config.token = 92;
+    config.flags = 2u | 4u | CW_INITIAL_FULLSCREEN;
+    state = backend->create(loop, &config); assert(state);
+    window = state; hwnd = hwnd_for(backend, loop, state);
+    assert(!IsWindowVisible(hwnd) && window->fullscreen);
+    assert(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_POPUP);
+    assert(backend->visible(loop, state, 1));
+    drain(backend, loop);
+    assert(IsWindowVisible(hwnd) && window->fullscreen);
+    assert(backend->manage(loop, state, 2, 0, 0) && !window->fullscreen);
+    assert(IsWindowVisible(hwnd) && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION));
+    backend->destroy(loop, state);
+
 }
 
 static void check_window_management(const CwBackend *backend, void *loop, void *first, void *second, HWND a, HWND b) {

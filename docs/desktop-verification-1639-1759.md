@@ -54,7 +54,7 @@ window keeps a pending request until first show instead of flashing a window.
 `with_always_on_top(true)` uses Win32/AppKit state or the X11 window manager's
 advertised EWMH protocol; Wayland xdg-shell has no such request and returns an
 explicit error. Neither state request guarantees that the window manager
-honors it. Initial fullscreen, transparency and forced scale remain unsupported.
+honors it. Initial transparency, forced scale and exclusive mode switching remain unsupported.
 
 ```sh
 target/ci/carrot run packages/window/examples/native_initial_state.ct -- x11 --topmost
@@ -82,6 +82,37 @@ Cloud checks cover configuration encoding/rejection, native registry flags,
 X11 EWMH properties and missing protocol support, and a mocked Wayland creation
 sequence that sends maximize before commit while leaving metrics authoritative
 to the compositor. They do not prove actual window-manager behavior.
+
+### Initial native fullscreen
+
+The initial borderless request is supported on all four opt-in transports;
+do not combine it with initial maximization. X11 needs a window manager
+advertising the fullscreen state; Wayland decides the output and sends
+the dimensions in its configure event. Win32 prepares the hidden popup
+before showing it. macOS uses the asynchronous AppKit Spaces transition
+after the first show and requires a titled, resizable window.
+
+```sh
+target/ci/carrot run packages/window/examples/native_initial_state.ct -- x11 --fullscreen
+target/ci/carrot run packages/window/examples/native_initial_state.ct -- wayland --fullscreen
+target/ci/carrot run packages/window/examples/native_initial_state.ct -- cocoa --fullscreen
+```
+
+```powershell
+.\target\ci\carrot.exe run packages/window/examples/native_initial_state.ct -- win32 --fullscreen
+```
+
+- [ ] Run only the matching command. Nothing should appear for the first
+  half-second. Check native fullscreen coverage; on macOS, a window may
+  appear while the Spaces animation runs.
+- [ ] Press R to restore the requested windowed size, then M to enter
+  fullscreen again. Press H to hide briefly and show again. On X11,
+  post-map state restoration is still window-manager policy.
+- [ ] Repeat with `--fullscreen-cancel`; it should first appear windowed,
+  with no fullscreen transition. M should then enter fullscreen normally.
+- [ ] On a multi-monitor setup, report the actual output and scaling; then
+  close during or just after a fullscreen transition. No crashes or stale
+  native handles should remain.
 
 ## What still needs work
 

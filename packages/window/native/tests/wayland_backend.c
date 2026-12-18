@@ -3,6 +3,7 @@
 // Run with XDG_RUNTIME_DIR=/nonexistent WAYLAND_DISPLAY=carrot-absent ./wayland_backend.
 #include <assert.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include "../host_wayland.h"
 
 static const char *last_error;
@@ -12,7 +13,7 @@ static int cw_fail(const char *message) {
 }
 
 static int fake_compositor, fake_shell, fake_surface, fake_xdg, fake_toplevel;
-static unsigned startup_order, maximized_at, commit_at, construction_calls;
+static unsigned startup_order, maximized_at, fullscreen_at, exit_at, commit_at, construction_calls;
 static uint32_t startup_version(struct CwwProxy *p) { (void)p; return 1; }
 static int startup_listen(struct CwwProxy *p, void (**listener)(void), void *data) {
     assert(p && listener && data); return 0;
@@ -30,6 +31,14 @@ static struct CwwProxy *startup_marshal(struct CwwProxy *p, uint32_t opcode,
         assert(0);
     }
     if (p == (void *)&fake_toplevel && opcode == 9) maximized_at = startup_order;
+    if (p == (void *)&fake_toplevel && opcode == 11) {
+        va_list args;
+        va_start(args, flags);
+        assert(!va_arg(args, void *)); // compositor picks the output
+        va_end(args);
+        fullscreen_at = startup_order;
+    }
+    if (p == (void *)&fake_toplevel && opcode == 12) exit_at = startup_order;
     if (p == (void *)&fake_surface && opcode == 6) commit_at = startup_order;
     return NULL;
 }
@@ -50,6 +59,27 @@ static void startup_tests(void) {
     window = cww_create(&loop, &config);
     assert(window && maximized_at && !commit_at && !window->visible);
     assert(cww_visible(&loop, window, 1) && commit_at > maximized_at);
+    cww_destroy(&loop, window);
+    config.flags = 7u | CW_INITIAL_FULLSCREEN;
+    maximized_at = fullscreen_at = commit_at = 0;
+    window = cww_create(&loop, &config);
+    assert(window && fullscreen_at && commit_at > fullscreen_at && !maximized_at);
+    assert(!window->configured && window->width == 320 && window->height == 200);
+    cww_destroy(&loop, window);
+    config.flags = 6u | CW_INITIAL_FULLSCREEN;
+    fullscreen_at = commit_at = 0;
+    window = cww_create(&loop, &config);
+    assert(window && !fullscreen_at && !commit_at && !window->visible);
+    assert(cww_visible(&loop, window, 1) && fullscreen_at && commit_at > fullscreen_at);
+    assert(cww_visible(&loop, window, 0));
+    fullscreen_at = commit_at = 0;
+    assert(cww_visible(&loop, window, 1) && fullscreen_at && commit_at > fullscreen_at);
+    cww_destroy(&loop, window);
+    fullscreen_at = exit_at = commit_at = 0;
+    window = cww_create(&loop, &config);
+    assert(window && !fullscreen_at && !commit_at);
+    assert(cww_manage(&loop, window, 2, 0, 0) && !exit_at);
+    assert(cww_visible(&loop, window, 1) && !fullscreen_at && exit_at && commit_at > exit_at);
     cww_destroy(&loop, window);
     config.flags = 7u | 32u;
     unsigned before = construction_calls;

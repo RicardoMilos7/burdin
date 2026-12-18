@@ -22,7 +22,8 @@ typedef struct CwxHost {
     int xi_pointer;
     CwxImage *image;
     struct CwxDrop *drop;
-    int width, height, x, y, visible;
+    int width, height, x, y, visible, ever_mapped;
+    unsigned initial_states;
     int cursor_icon, cursor_visible, cursor_grab;
     unsigned long cursor;
     uint64_t modal_parent;
@@ -277,7 +278,10 @@ static void *cwx_create(void *state, const CwConfig *config) {
         }
         if (loop->im) cwx_ime_create(loop, host);
         startup_ok = cwx_initial_state(loop, host, config->flags);
-        if (startup_ok && host->visible) loop->api.MapWindow(loop->display, host->window);
+        if (startup_ok && host->visible) {
+            loop->api.MapWindow(loop->display, host->window);
+            host->ever_mapped = 1;
+        }
     }
     int ok = cwx_end(loop);
     if (!ok || !startup_ok || !host->window || !host->gc) {
@@ -351,6 +355,7 @@ static int cwx_visible(void *state, void *window, int visible) {
     }
     if (!cwx_end(loop)) return 0;
     host->visible = visible;
+    if (visible) host->ever_mapped = 1;
     if (!visible && loop->focused == host->token) loop->focused = 0;
     return 1;
 }

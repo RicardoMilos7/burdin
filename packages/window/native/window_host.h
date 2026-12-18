@@ -7,12 +7,13 @@
 
 // Backend codes match NativeEventLoop: 1 Win32, 2 AppKit, 3 Wayland, 4 X11.
 // Tokens are assigned by the common frontend and never reused in a process.
+enum { CW_INITIAL_FULLSCREEN = 64 };
 typedef struct CwConfig {
     uint64_t token;
     const char *title;
     int width, height, min_width, min_height, max_width, max_height; // initial logical units
     int x, y; // native global desktop coordinates
-    unsigned flags; // visible=1, resizable=2, decorations=4, positioned=8, maximized=16, topmost=32
+    unsigned flags; // visible=1, resizable=2, decorations=4, positioned=8, maximized=16, topmost=32, borderless fullscreen=64
 } CwConfig;
 
 typedef struct CwMetrics {

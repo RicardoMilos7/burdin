@@ -173,11 +173,14 @@ void carrot_window_close(uint64_t token) {
 uint64_t carrot_window_create(uint64_t token, const char *title, const int *values, size_t count) {
     CwLoop *loop = cw_loop(token);
     if (!loop) return 0;
-    if (!title || !values || count != 9 || !cw_extent(values[0], values[1]) || (values[8] & ~63)) {
+    if (!title || !values || count != 9 || !cw_extent(values[0], values[1]) || (values[8] & ~(63 | CW_INITIAL_FULLSCREEN))) {
         cw_fail("Invalid native window configuration"); return 0;
     }
     if ((values[8] & 16) && !(values[8] & 2)) {
         cw_fail("Initial native maximization requires a resizable window"); return 0;
+    }
+    if ((values[8] & CW_INITIAL_FULLSCREEN) && (values[8] & 16)) {
+        cw_fail("Initial native fullscreen and maximization are mutually exclusive"); return 0;
     }
     if (loop->count >= 1024) { cw_fail("At most 1024 windows may belong to a native event loop"); return 0; }
     int min_w = values[2], min_h = values[3], max_w = values[4], max_h = values[5];

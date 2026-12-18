@@ -64,10 +64,25 @@ static int cw_cocoa_fullscreen_needed(int desired, int current, int transitionin
 }
 static void cw_cocoa_fullscreen_apply(CwCocoaWindow *host) {
     int current = (cw_cocoa_number(host->window, "styleMask") & (1ul << 14)) != 0;
+    if (!cw_cocoa_boolean(host->window, "isVisible") || cw_cocoa_boolean(host->window, "isMiniaturized")) return;
     if (cw_cocoa_fullscreen_needed(host->fullscreen_desired, current, host->fullscreen_transition)) {
         host->fullscreen_transition = 1;
         cw_cocoa_object(host->window, "toggleFullScreen:", NULL);
     }
+}
+static void cw_cocoa_request_fullscreen(CwCocoaWindow *host, int requested) {
+    unsigned long behavior = cw_cocoa_number(host->window, "collectionBehavior");
+    CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, unsigned long))(
+        host->window, cw_cocoa_sel("setCollectionBehavior:"), behavior | (1ul << 7));
+    host->fullscreen_desired = requested;
+    cw_cocoa_fullscreen_apply(host);
+}
+static void cw_cocoa_start_initial_fullscreen(CwCocoaWindow *host) {
+    if (!host->initial_fullscreen) { cw_cocoa_fullscreen_apply(host); return; }
+    // AppKit runs the transition asynchronously and needs an ordered-in
+    // window. Hidden initial windows must not start a Space until shown.
+    host->initial_fullscreen = 0;
+    cw_cocoa_request_fullscreen(host, 1);
 }
 static void cw_cocoa_fullscreen(CwCocoaId self, CwCocoaSel command, CwCocoaId notification) {
     (void)notification;
@@ -104,14 +119,11 @@ static int cw_cocoa_manage(void *opaque, void *owner, int action, int a, int b) 
         unsigned long style = cw_cocoa_number(host->window, "styleMask");
         if (a && !(style & 1ul)) result = cw_fail("AppKit system fullscreen requires a titled window");
         else {
-            unsigned long behavior = cw_cocoa_number(host->window, "collectionBehavior");
-            CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, unsigned long))(
-                host->window, cw_cocoa_sel("setCollectionBehavior:"), behavior | (1ul << 7));
-            host->fullscreen_desired = a;
-            cw_cocoa_fullscreen_apply(host);
+            host->initial_fullscreen = 0;
+            cw_cocoa_request_fullscreen(host, a);
         }
     } else if (action == 3) {
-        if (host->fullscreen_transition || (cw_cocoa_number(host->window, "styleMask") & (1ul << 14)))
+        if (host->initial_fullscreen || host->fullscreen_transition || (cw_cocoa_number(host->window, "styleMask") & (1ul << 14)))
             result = cw_fail("Leave AppKit fullscreen before changing maximization");
         else if (a && !(cw_cocoa_number(host->window, "styleMask") & 8ul))
             result = cw_fail("This AppKit window is not resizable");
@@ -121,6 +133,7 @@ static int cw_cocoa_manage(void *opaque, void *owner, int action, int a, int b) 
     } else if (action == 5) {
         cw_cocoa_object(host->window, "makeKeyAndOrderFront:", NULL);
         cw_cocoa_bool(host->loop->app, "activateIgnoringOtherApps:", 1);
+        cw_cocoa_start_initial_fullscreen(host);
     } else if (action == 6) {
         uint64_t token = cw_cocoa_parent_token(a, b);
         CwCocoaWindow *parent = host->loop->windows;

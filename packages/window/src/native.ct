@@ -32,6 +32,7 @@ priv use types.{
     PhysicalSize,
     RawDisplayHandle,
     RawWindowHandle,
+    VideoMode,
     WindowConfig,
     WindowError,
     WindowId,
@@ -158,10 +159,12 @@ priv fn native_window_config(kind: BackendKind, config: &WindowConfig): Result<[
             WindowError.CreationFailed("native window dimensions must be finite and in 1..32768".to_string()),
         )
     }
-    if config.transparent || config.fullscreen != FullscreenMode.None || config.scale_factor != 1.0 {
+    if config.transparent
+        || (config.fullscreen != FullscreenMode.None && config.fullscreen != FullscreenMode.Borderless)
+        || config.scale_factor != 1.0 {
         return Result.Err(
             WindowError.UnsupportedPlatform(
-                "native initial fullscreen, transparency and forced scale are not implemented yet".to_string(),
+                "native initial exclusive fullscreen, transparency and forced scale are not implemented yet".to_string(),
             ),
         )
     }
@@ -174,6 +177,22 @@ priv fn native_window_config(kind: BackendKind, config: &WindowConfig): Result<[
         return Result.Err(
             WindowError.UnsupportedPlatform("Wayland xdg-shell has no always-on-top request".to_string()),
         )
+    }
+    if config.fullscreen == FullscreenMode.Borderless {
+        if config.maximized {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "initial native fullscreen and maximization are mutually exclusive".to_string(),
+                ),
+            )
+        }
+        if kind == BackendKind.Cocoa && !(config.decorations && config.resizable) {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "initial AppKit fullscreen requires a titled, resizable window".to_string(),
+                ),
+            )
+        }
     }
     let mut values: [i32; 9] = [0; 9]
     values[0] = (config.size.width + 0.5) as i32
@@ -197,6 +216,9 @@ priv fn native_window_config(kind: BackendKind, config: &WindowConfig): Result<[
     }
     if config.always_on_top {
         values[8] = values[8] | 32
+    }
+    if config.fullscreen == FullscreenMode.Borderless {
+        values[8] = values[8] | 64
     }
     if config.visible {
         values[8] = values[8] | 1
@@ -1672,7 +1694,17 @@ test "native initial managed state encoding and unsupported requests" {
     assert_eq(native_window_config(BackendKind.Wayland, &wayland)?[8], 2 | 4 | 16)?
     let fixed = wayland.with_resizable(false)
     assert(native_window_config(BackendKind.Win32, &fixed).is_err())?
-    let fullscreen = WindowConfig.new("Unsupported", 640.0, 400.0).with_fullscreen(FullscreenMode.Borderless)
-    assert(native_window_config(BackendKind.Win32, &fullscreen).is_err())?
+    let fullscreen = WindowConfig
+        .new("Fullscreen", 640.0, 400.0)
+        .with_visible(false)
+        .with_fullscreen(FullscreenMode.Borderless)
+    for backend in [BackendKind.Win32, BackendKind.Wayland, BackendKind.X11, BackendKind.Cocoa] {
+        assert_eq(native_window_config(backend, &fullscreen)?[8], 2 | 4 | 64)?
+        assert(native_window_config(backend, &fullscreen.clone().with_maximized(true)).is_err())?
+    }
+    assert(native_window_config(BackendKind.Cocoa, &fullscreen.clone().with_decorations(false)).is_err())?
+    assert(native_window_config(BackendKind.Cocoa, &fullscreen.clone().with_resizable(false)).is_err())?
+    let exclusive = fullscreen.with_fullscreen(FullscreenMode.Exclusive(VideoMode.new(1920, 1080, 60000, 32)))
+    assert(native_window_config(BackendKind.Win32, &exclusive).is_err())?
     assert_eq(native_window_config(BackendKind.Win32, &WindowConfig.new("Normal", 320.0, 200.0))?[8], 7)?
 }

@@ -73,7 +73,7 @@ struct CwCocoaWindow {
     uint8_t *pixels;
     size_t pixel_length;
     int pixel_width, pixel_height, live, editing;
-    int cursor_visible, pointer_inside, fullscreen_desired, fullscreen_transition;
+    int cursor_visible, pointer_inside, fullscreen_desired, fullscreen_transition, initial_fullscreen;
     double scale;
     CwCocoaRange selection;
     CwCocoaRect caret;
@@ -86,6 +86,7 @@ static void cw_cocoa_cancel_dialogs(CwCocoaLoop *loop, uint64_t owner);
 static void cw_cocoa_touch_cancel_recognizer(CwCocoaWindow *host);
 static void cw_cocoa_cursor_sync(CwCocoaWindow *host, int inside);
 static void cw_cocoa_cursor_rects(CwCocoaId self, CwCocoaSel command);
+static void cw_cocoa_start_initial_fullscreen(CwCocoaWindow *host);
 static void cw_cocoa_fullscreen(CwCocoaId self, CwCocoaSel command, CwCocoaId notification);
 
 // objc_msgSend is always cast to the exact method ABI, including floating-point
@@ -832,6 +833,9 @@ static void *cw_cocoa_create(void *opaque, const CwConfig *config) {
     host->loop = loop; host->token = config->token; host->live = 1; host->cursor_visible = 1;
     host->caret = (CwCocoaRect){{0, 0}, {1, 16}};
     host->selection = (CwCocoaRange){CW_COCOA_NOT_FOUND, 0};
+    if ((config->flags & CW_INITIAL_FULLSCREEN) && (config->flags & 6u) != 6u) {
+        cw_fail("Initial AppKit fullscreen requires a titled, resizable window"); return NULL;
+    }
     CwCocoaId pool = cw_cocoa_pool();
     const char *text = config->title ? config->title : "";
     CwCocoaId title = cw_cocoa_string(text, strlen(text));
@@ -882,7 +886,12 @@ static void *cw_cocoa_create(void *opaque, const CwConfig *config) {
         ((config->flags & 16u) && !cw_cocoa_manage(loop, host, 3, 1, 0))) {
         cw_cocoa_destroy(loop, host); cw_cocoa_void(pool, "drain"); return NULL;
     }
-    if (config->flags & 1u) { cw_cocoa_object(host->window, "makeKeyAndOrderFront:", NULL); cw_cocoa_bool(loop->app, "activateIgnoringOtherApps:", 1); }
+    host->initial_fullscreen = (config->flags & CW_INITIAL_FULLSCREEN) != 0;
+    if (config->flags & 1u) {
+        cw_cocoa_object(host->window, "makeKeyAndOrderFront:", NULL);
+        cw_cocoa_bool(loop->app, "activateIgnoringOtherApps:", 1);
+        cw_cocoa_start_initial_fullscreen(host);
+    }
     cw_cocoa_void(pool, "drain");
     return host;
 }
@@ -939,6 +948,7 @@ static int cw_cocoa_visible(void *opaque, void *value, int visible) {
     CwCocoaId pool = cw_cocoa_pool();
     if (!visible) cw_cocoa_touch_cancel_recognizer(host);
     cw_cocoa_object(host->window, visible ? "makeKeyAndOrderFront:" : "orderOut:", NULL);
+    if (visible) cw_cocoa_start_initial_fullscreen(host);
     cw_cocoa_void(pool, "drain");
     return 1;
 }
