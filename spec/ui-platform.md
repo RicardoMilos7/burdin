@@ -481,6 +481,47 @@ contents; it does not install or run the fixture.
 Linux app with SDL's dummy driver. These do not certify a native window,
 physical GPU or screen-reader session on any desktop.
 
+### Offline signed release manifests (#1743)
+
+`packages/radish/tools/update_manifest.py` signs no files itself. It
+prepares an unsigned canonical release payload, assembles a manifest with
+a separately produced Ed25519 signature, and verifies the manifest against
+an explicitly named local artifact. Use final archive or Debian bytes
+after staging and any release-side transformations, not a live bundle
+directory. v1 holds a single artifact per app, channel, version and target.
+
+The signed payload is this exact object: `schema` = `radish.update.v1`,
+`app_id` = bounded reverse-DNS identifier, `version` = one to three
+numeric components with no leading zeroes, `channel` = bounded
+lowercase slug, `target` = one of the six staging targets, `artifact` =
+portable base filename (the appropriate .zip, .tar.gz or Linux .deb),
+`size` = 1 byte through 4 GiB, `sha256` = lowercase hexadecimal digest.
+Serialize sorted keys as compact ASCII JSON with one trailing LF.
+The outer canonical JSON is `{"payload":{...},"signature":"..."}`;
+the signature is canonical padded base64 for exactly 64 raw Ed25519
+bytes over the **serialized payload**, not the envelope or a prehash.
+Unknown, duplicate, noncanonical, oversized and malformed data fail.
+
+`assemble` and `verify` require the independently trusted SHA-256 of an
+Ed25519 SubjectPublicKeyInfo key in canonical DER form. A public file
+can be DER or a standard PEM wrapper; it is not taken from the manifest
+or the staged app. A caller-selected absolute path to local OpenSSL 3
+verifies the signature using bounded public scratch files and a blank
+config. No URL, key discovery, private key input, network or runtime
+process is derived from the untrusted manifest. Only after successful
+signature verification is the named artifact streamed and checked for
+exact basename, size and SHA-256; verification never unpacks or executes it.
+`verify` also requires exact app ID, version, channel and target from the
+caller. Inputs must stay unchanged during the check; it does not bind a
+later operation on the same path. Publishing refuses to overwrite.
+
+This is offline authentication of bytes against a pinned publisher key
+and caller-selected release identity. It does not prove architecture,
+source provenance, platform code signing, notarization or entitlement.
+Version selection, rollback protection over time, revocation/rotation
+policy, online discovery/downloading, installation, restart/rollback,
+OS signing and store submission are separate work.
+
 ## Native-window migration (#1639)
 
 `window.NativeEventLoop` is the explicit, real-native transport under construction.

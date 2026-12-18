@@ -114,8 +114,9 @@ boundary with a separate HTTP service and SQLite.
 Radish does not embed a browser or run DOM or CSS components. A screen that
 depends on web editing, HTML previews, CSS layout, or extension APIs is not
 a drop-in port. Keep that screen in its existing host until there's a tested
-replacement. The [desktop guide](../desktop/) covers offline bundle staging;
-signing, installers and automatic updates are separate work.
+replacement. The [desktop guide](../desktop/) covers offline bundle staging
+and [release manifest verification](../desktop/#verify-a-signed-release-manifest-offline).
+Platform code signing, installers and automatic updates are separate work.
 
 ## Port iced tasks and subscriptions
 

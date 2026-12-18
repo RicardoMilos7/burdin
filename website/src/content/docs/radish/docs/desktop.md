@@ -866,6 +866,56 @@ Passing this check does not prove the application will run against a clean
 distribution's installed libraries. Verify your real desktop and intended
 Linux distribution separately before shipping.
 
+## Verify a signed release manifest offline
+
+Use the finished portable archive or Debian package, not the staging
+directory. The tool records the app ID, exact numeric version, channel,
+target, safe filename, bytes and SHA-256. It does not interpret the
+artifact's contents.
+
+```shell
+tool=packages/radish/tools/update_manifest.py
+artifact=dist/Field-1.2.3-linux-x86_64.tar.gz
+public_key=trusted-release-public.pem
+openssl=/usr/bin/openssl   # change to your trusted local OpenSSL 3 executable
+python3 "$tool" prepare "$artifact" dist/field.payload.json \
+  --app-id org.example.field --version 1.2.3 --channel stable --target linux-x86_64
+```
+
+Have your release signer sign the **exact** payload bytes with its
+Ed25519 key. Do not reformat the file or sign just the artifact digest.
+For example, the release signer can use
+`openssl pkeyutl -sign -rawin -inkey /secure/release-key.pem -in field.payload.json -out field.sig`.
+That is separate from the Radish tool, which never accepts a private key.
+
+Obtain the trusted public key and its pinned SHA-256 separately from
+the artifact and manifest. `key-id` prints the SHA-256 of the canonical
+DER for a public key you already trust. Do not copy a key or fingerprint
+from an unverified download and treat it as a trust decision.
+
+```shell
+pin=REPLACE_WITH_INDEPENDENTLY_TRUSTED_PUBLIC_KEY_SHA256
+python3 "$tool" assemble dist/field.payload.json dist/field.sig "$artifact" dist/field.signed.json \
+  --public-key "$public_key" --key-sha256 "$pin" --openssl "$openssl"
+python3 "$tool" verify dist/field.signed.json "$artifact" \
+  --app-id org.example.field --version 1.2.3 --channel stable --target linux-x86_64 \
+  --public-key "$public_key" --key-sha256 "$pin" --openssl "$openssl"
+```
+
+Assembly verifies before publishing and refuses to replace an existing
+file. Verification uses a local OpenSSL 3 program and rehashes the exact
+artifact without extracting, executing or modifying it. Get the expected
+release identity from your own policy, not from the manifest you're checking.
+Never reuse the same app, channel, target and version for different release
+bytes. The verifier does not choose a newer version, remember an installed
+version, rotate keys, or prevent replay on its own. Keep artifacts immutable
+after verification, including before a separate installer consumes them.
+
+The signed manifest is not Authenticode, Developer ID signing, notarization,
+a signed Linux repository or an auto-updater. It does not download or install.
+See the [support status](../status/#match-the-checks-to-the-app-you-are-shipping)
+before relying on it for a release.
+
 ## Keep unsaved work on close
 
 A window can opt into a close guard. Leave it unguarded for immediate closure.
