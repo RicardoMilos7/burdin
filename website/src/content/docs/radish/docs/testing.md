@@ -19,6 +19,7 @@ From a Carrot source checkout that contains Radish:
 carrot test packages/radish
 carrot run tests/s3_ui/counter
 carrot run tests/s3_ui/todo
+carrot run tests/s3_ui/form
 carrot run tests/s3_ui/browser
 carrot run tests/s3_ui/chart
 carrot run website/native-examples/radish-capture.ct -- website/public/radish
@@ -28,6 +29,7 @@ carrot run website/native-examples/radish-capture.ct -- website/public/radish
 | --- | --- |
 | `counter` | Message and update path, stable identity, and idle frames. |
 | `todo` | Saves and restores JSON in a temporary directory. |
+| `form` | Types a Unicode name and checks invalid and accepted submissions. |
 | `browser` | Loads a temporary directory on a task. |
 | `chart` | Checks pixels and verifies that a repeated frame does not repaint its quads. |
 
@@ -37,9 +39,27 @@ locally, set `CARROT` to your compiler and run
 `python tests/check_radish_examples.py` from the repository root. No display
 server or GPU driver is needed for this check.
 
-The last command runs the same renderer used by headless tests to create the
-PNG files displayed on the [Radish page](../../). It uses the bundled
+The last command runs the same renderer used by headless tests and writes
+exactly seven files: `counter-day.png`, `counter-night.png`, `controls.png`,
+`tasks.png`, `form.png`, `browser.png`, and `chart.png`. It uses the bundled
 deterministic font, not a system font or a browser simulation.
+
+The other [gallery captures](../../#dui-screens-title) come from individual
+examples, not `radish-capture.ct`. See the commands for
+[dual search](../#run-two-copies-of-a-search-pane),
+[navigation](../#try-the-native-packet-notebook),
+[Find and recent commands](../data/#find-a-record-by-name),
+[reordering](../data/#reorder-by-key),
+[calendar](../forms/#choose-a-delivery-date),
+[notices](../styling/#show-a-notice-with-undo),
+[filter panels](../styling/#anchor-a-filter-panel-to-a-button),
+[the inspector](../styling/#try-it-on-a-real-view), and
+[Harvest Sync](../full-stack/#verify-the-whole-stack-without-a-window).
+The unsaved-note example also accepts a PNG path:
+
+```shell
+carrot run packages/radish/examples/unsaved_note.ct -- website/public/radish/unsaved-note.png
+```
 
 ## Choose assertions by failure mode
 

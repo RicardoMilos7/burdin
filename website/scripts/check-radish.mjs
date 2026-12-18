@@ -67,6 +67,14 @@ assert.ok(data.includes('id="find-a-record-by-name"'), 'missing Find guide secti
 assert.ok(data.includes('#capture-find-commands'), 'missing Find software capture link');
 assert.ok(styling.includes('#capture-find-commands'), 'missing recent commands software capture link');
 
+// The headless example matrix and the seven-file capture command stay documented.
+const testing = read('radish/docs/testing/index.html');
+assert.ok(testing.replace(/<[^>]*>/g, '').includes('carrot run tests/s3_ui/form'), 'testing guide omits the form command');
+assert.match(testing, /<td><code>form<\/code><\/td>/);
+for (const name of ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart']) {
+    assert.ok(testing.includes(`<code>${name}.png</code>`), `testing guide omits capture output: ${name}`);
+}
+
 // Every card that offers copy ships an initially empty live region and focusable source.
 for (const card of examples.match(/<article\b[^>]*data-example-card[^>]*>[\s\S]*?<\/article>/g) ?? []) {
     if (!card.includes('data-example-copy')) continue;
