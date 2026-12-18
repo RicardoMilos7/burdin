@@ -76,8 +76,13 @@ fn main() {
 ```
 
 A later `.tooltip(...)` replaces the description, but does not change the
-returned readout. Existing `slider(label, fraction)` and split behavior are
-unchanged. Tick marks remain separate.
+returned readout. Use `.slider_ticks()` on the slider to show up to 12
+marks, or `.slider_ticks(8)` for a smaller count. They sample real stops,
+include both endpoints when there is room, and follow the track in RTL.
+At most 32 marks are drawn even for very large ranges. Counts below two
+remove the marks. Marks are visual only; they do not change stops, layout
+or accessibility values. Existing `slider(label, fraction)` and split
+behavior are unchanged.
 
 ## Explain a validation error on the field
 

@@ -1,7 +1,10 @@
+priv use graphics.{Rgba, compare_images}
+
 priv use events.{Input, Key, Modifiers}
-priv use graphics.compare_images
 priv use platform_access.{AccessAction, Role, access_action, accessibility}
 priv use render.Renderer
+priv use render_canvas.WidgetSemantics
+priv use render_style.Theme
 priv use retained.Tree
 priv use slider_range.{SLIDER_THUMB_RADIUS, SliderRange, SliderRangeError}
 priv use tree.{column, slider}
@@ -184,4 +187,107 @@ test "model-unit slider readout retains bounded plain text and leaves the track 
     assert(compare_images(&baseline.image().unwrap(), &actual.image().unwrap(), 0).matches())?
     assert(accessibility(&ordinary).nodes[0].description.is_empty())?
     assert_eq(accessibility(&with_readout).nodes[0].description.as_str(), "A  B")?
+}
+
+test "model-unit slider tick marks sample actual stops with a bounded budget" {
+    let range = SliderRange.new(2.0, 18.0, 3.0).unwrap()
+    let (last, count) = range.tick_plan(32, 160.0)
+    assert_eq((last, count), (6, 7))?
+    assert_eq(range.tick_fraction(last, count, 0), 0.0)?
+    assert_eq(range.tick_fraction(last, count, 5), 0.9375)?
+    assert_eq(range.tick_fraction(last, count, 6), 1.0)?
+    let (last, count) = range.tick_plan(5, 160.0)
+    assert_eq(count, 5)?
+    assert_eq(range.tick_fraction(last, count, 1), 0.375)?
+    assert_eq(range.tick_fraction(last, count, 3), 0.9375)?
+    assert_eq(range.tick_plan(32, 5.0), (0, 0))?
+    assert_eq(range.tick_plan(32, 12.0), (6, 3))?
+    assert_eq(range.tick_plan(1, 160.0), (0, 0))?
+
+    let dense = SliderRange.new(0.0, 1000000.0, 1.0).unwrap()
+    let (last, count) = dense.tick_plan(255, 10000.0)
+    assert_eq((last, count), (1000000, 32))?
+    assert_eq(dense.tick_fraction(last, count, 0), 0.0)?
+    let mut previous = 0.0
+    for i in 1..count {
+        let next = dense.tick_fraction(last, count, i)
+        assert(next > previous && next <= 1.0)?
+        previous = next
+    }
+    assert_eq(previous, 1.0)?
+}
+
+priv fn tick_rgba(value: u32): Rgba {
+    Rgba.new((value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+test "model-unit slider tick marks align to the padded track in RTL and disabled state" {
+    let range = SliderRange.new(2.0, 18.0, 3.0).unwrap()
+    let theme = Theme.light()
+    for (rtl, disabled) in [(false, false), (true, true)] {
+        let mut scene = Tree<f64>.new(182.0, 40.0)
+        scene.rebuild(
+            range
+                .view<f64>("Temperature", 11.0)
+                .padding(4.0)
+                .mirrored(rtl)
+                .disabled(disabled)
+                .slider_ticks(usize.MAX)
+                .on_change(|value| value),
+        )
+        let mut renderer = Renderer.new()
+        renderer.paint(&scene, 182, 40, 1.0)
+        let image = renderer.image().unwrap()
+        let ink = tick_rgba(if disabled { theme.muted } else { theme.text })
+        let first_step = if rtl { 141 } else { 41 }
+        let last_step = if rtl { 21 } else { 161 }
+        assert_eq(image.get_pixel(11, 25).unwrap(), ink)?
+        assert_eq(image.get_pixel(first_step as u32, 25).unwrap(), ink)?
+        assert_eq(image.get_pixel(last_step as u32, 25).unwrap(), ink)?
+        assert_eq(image.get_pixel(171, 25).unwrap(), ink)?
+        assert_eq(image.get_pixel(31, 25).unwrap(), tick_rgba(theme.background))?
+
+        let snapshot = accessibility(&scene)
+        let bar = &snapshot.nodes[0]
+        assert_eq(bar.role, Role.Slider)?
+        assert_eq(bar.number, Option.Some(11.0))?
+        assert_eq((bar.minimum, bar.maximum, bar.step), (Option.Some(2.0), Option.Some(18.0), Option.Some(3.0)))?
+        assert_eq(bar.can_set_number, !disabled)?
+        assert_eq(
+            access_action(&mut scene, bar.id, AccessAction.Increment),
+            if disabled { Option.None } else { Option.Some(14.0) },
+        )?
+    }
+}
+
+// Keep a local shape of the previous private descriptor; compare in the
+// active target layout rather than assuming a fixed host byte count.
+priv struct LegacySliderDescriptor {
+    minimum_bits: u64,
+    maximum_bits: u64,
+    step_bits: u64,
+    role: Role,
+    flags: u8,
+    builtin_slider: bool,
+}
+
+test "model-unit slider tick marks keep the legacy descriptor and default pixels" {
+    assert_eq(WidgetSemantics.size(), LegacySliderDescriptor.size())?
+    assert_eq(WidgetSemantics.align(), LegacySliderDescriptor.align())?
+    let mut a = Tree<f64>.new(182.0, 40.0)
+    let mut b = Tree<f64>.new(182.0, 40.0)
+    let mut plain = Renderer.new()
+    let mut checked = Renderer.new()
+    a.rebuild(slider<f64>("Normalized", 0.75))
+    b.rebuild(slider<f64>("Normalized", 0.75).slider_ticks(32))
+    plain.paint(&a, 182, 40, 1.0)
+    checked.paint(&b, 182, 40, 1.0)
+    assert(compare_images(&plain.image().unwrap(), &checked.image().unwrap(), 0).matches())?
+
+    let range = SliderRange.new(-2.0, 8.0, 2.5).unwrap()
+    a.rebuild(range.view<f64>("Model units", 5.5))
+    b.rebuild(range.view<f64>("Model units", 5.5).slider_ticks().slider_ticks(0))
+    plain.paint(&a, 182, 40, 1.0)
+    checked.paint(&b, 182, 40, 1.0)
+    assert(compare_images(&plain.image().unwrap(), &checked.image().unwrap(), 0).matches())?
 }

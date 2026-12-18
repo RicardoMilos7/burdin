@@ -1,18 +1,17 @@
 //! Built-in widget paint functions. Layout has already resolved clipping, position and direction.
 
-priv use graphics.{Canvas, Image, Paint, Path, Stroke}
-
 priv use animation.mix_rgba
 priv use design_tokens.{control_scale, danger_solid, radius_scale}
 priv use editor.Editor
 priv use editor_view.EditorView
+priv use graphics.{Canvas, Image, Paint, Path, Stroke}
 priv use menu_mark.MenuMark
 priv use paragraph.ParagraphAlign
 priv use render_list.DisplayList
 priv use render_style.{Style, Theme}
 priv use render_text.TextAtlas
 priv use retained.Node
-priv use slider_range.SLIDER_THUMB_RADIUS
+priv use slider_range.{SLIDER_THUMB_RADIUS, SliderRange}
 priv use text_overflow.shortened_label
 priv use tree.{Kind, Rect}
 
@@ -262,7 +261,35 @@ priv fn choice<M>(
     label
 }
 
-priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: Rect) {
+priv fn paint_slider_ticks(
+    frame: &mut DisplayList,
+    range: SliderRange,
+    budget: u8,
+    track: Rect,
+    bottom: f64,
+    rtl: bool,
+    ink: u32,
+) {
+    let y = track.y + track.height + 2.0
+    let height = (bottom - y).min(3.0)
+    if height < 2.0 {
+        return
+    }
+    let (last, count) = range.tick_plan(budget, track.width)
+    let mut previous = -2.0
+    for i in 0..count {
+        let offset = track.width * range.tick_fraction(last, count, i)
+        // Leave the endpoints legible, even beside a short terminal interval.
+        if i > 0 && i + 1 < count && (offset - previous < 2.0 || track.width - offset < 2.0) {
+            continue
+        }
+        previous = offset
+        let x = track.x + (if rtl { track.width - offset } else { offset })
+        frame.rect(x - 1.0, y, 2.0, height, 0.0, ink)
+    }
+}
+
+priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: Rect, enabled: bool) {
     let el = &node.element
     let slider = el.kind == Kind.Slider
     let center = area.y + area.height * 0.5
@@ -270,11 +297,8 @@ priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: R
     let height = if slider { 4.0 } else { 8.0 }
     let width = (area.width - thumb * 2.0).max(0.0)
     let x = area.x + thumb
-    let position = if let Option.Some(range) = el.slider_range() {
-        range.fraction(el.value)
-    } else {
-        el.value.clamp(0.0, 1.0)
-    }
+    let model = el.slider_range()
+    let position = if let Option.Some(range) = model { range.fraction(el.value) } else { el.value.clamp(0.0, 1.0) }
     let end = width * position
     let sx = if el.rtl { x + width - end } else { x }
     let color = el.style.control_fill(theme, node.hovered, node.pressed, el.enabled)
@@ -282,6 +306,21 @@ priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: R
     frame.rect(x, y, width, height, height * 0.5, theme.border)
     frame.rect(sx, y, end, height, height * 0.5, color)
     if slider {
+        let budget = el.slider_tick_budget()
+        if budget >= 2 {
+            if let Option.Some(range) = model {
+                let ink = if enabled || theme.high_contrast { theme.text } else { theme.muted }
+                paint_slider_ticks(
+                    frame,
+                    range,
+                    budget,
+                    Rect.new(x, y, width, height),
+                    area.y + area.height,
+                    el.rtl,
+                    ink,
+                )
+            }
+        }
         let cx = if el.rtl { sx } else { sx + end }
         if node.focused {
             frame.rect(cx - 9.0, center - 9.0, 18.0, 18.0, 9.0, el.style.focus orelse theme.focus)
@@ -468,7 +507,7 @@ fn paint_control<M>(
             label = false
         }
         Kind.Slider | Kind.Progress => {
-            track(frame, theme, node, area)
+            track(frame, theme, node, area, el.enabled && control_enabled)
             label = false
         }
         Kind.Input | Kind.TextArea | Kind.ComboBox => {

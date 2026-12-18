@@ -5,6 +5,8 @@ priv use tree.{Element, Kind, Semantic}
 
 priv const MAX_SLIDER_INTERVALS: f64 = 1000000.0
 priv const MAX_SLIDER_READOUT_BYTES: usize = 128
+priv const MAX_SLIDER_TICKS: u8 = 32
+priv const SLIDER_TICK_PITCH: f64 = 6.0
 priv const SLIDER_THUMB_RADIUS: f64 = 7.0
 // Eight binary64 epsilons. Merge a near-aligned final stop with the exact
 // maximum rather than require an additional barely representable step.
@@ -127,6 +129,24 @@ SliderRange {
         ((self.snap(value) - self.minimum) / self.width()).clamp(0.0, 1.0)
     }
 
+    priv fn tick_plan(self, budget: u8, track_width: f64): (u32, u32) {
+        if budget < 2 || !track_width.is_finite() || track_width < SLIDER_TICK_PITCH {
+            return (0, 0)
+        }
+        let last = self.last_stop()
+        let fit = (track_width / SLIDER_TICK_PITCH).floor().min(MAX_SLIDER_TICKS as f64) as u32 + 1
+        let count = (budget.min(MAX_SLIDER_TICKS) as u32).min(last + 1).min(fit)
+        (last, count)
+    }
+
+    // Sample stop indices, not equally spaced decorative fractions. The
+    // product is at most 31 million; painting never walks all the stops.
+    priv fn tick_fraction(self, last: u32, count: u32, mark: u32): f64 {
+        let intervals = count - 1
+        let index = (mark * last + intervals / 2) / intervals
+        ((self.stop(index, last) - self.minimum) / self.width()).clamp(0.0, 1.0)
+    }
+
     priv fn at_fraction(self, fraction: f64): f64 {
         if fraction <= 0.0 {
             return self.minimum
@@ -191,6 +211,31 @@ priv fn slider_readout(text: str): String {
 }
 
 Element<M> {
+    /// Draw up to max_ticks marks on a SliderRange view. At most 32 marks
+    /// are painted, including the real endpoints when there is room. Dense
+    /// ranges show a sample of their stops. Counts below two turn marks off.
+    /// Normalized sliders and other controls ignore this option.
+    fn slider_ticks(self, max_ticks: usize = 12): Element<M> {
+        let mut out = self
+        if out.kind == Kind.Slider {
+            if let Semantic.Custom(info) = out.semantic_hint {
+                out.semantic_hint = Semantic.Custom(
+                    info.with_slider_ticks(max_ticks.min(MAX_SLIDER_TICKS as usize) as u8),
+                )
+            }
+        }
+        out
+    }
+
+    priv fn slider_tick_budget(&self): u8 {
+        if self.kind == Kind.Slider {
+            if let Semantic.Custom(info) = self.semantic_hint {
+                return info.slider_tick_budget()
+            }
+        }
+        0
+    }
+
     priv fn slider_range(&self): Option<SliderRange> {
         if self.kind == Kind.Slider {
             if let Semantic.Custom(info) = self.semantic_hint {
