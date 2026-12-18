@@ -491,6 +491,25 @@ the same table and the planned destinations still match your app's edit
 policy before applying. Use stable source IDs, not new display positions,
 particularly when an edit changes a sort key.
 
+```carrot
+use radish.{DataTable, TableCell, TableColumn, TableRow}
+
+fn main(): Result<()> {
+    let columns = List<TableColumn>.from([TableColumn.new("Crop", 140.0)])
+    let mut table = DataTable.new(columns, 120.0)
+    assert(table.push(TableRow.new("r", ["Radish"])))
+    assert(table.push(TableRow.new("b", ["Beet"])))
+    let anchor = TableCell.new(table.source_id("r").unwrap(), 0)
+    let plan = table.plan_paste_tsv(anchor, "Red radish\nGolden beet")?
+    assert_eq(plan.rows, 2)
+    assert_eq(plan.edits[1].target.source, table.source_id("b").unwrap())
+    assert_eq(plan.edits[1].value.as_str(), "Golden beet")
+    // Nothing changes while the app previews the proposed edits.
+    assert_eq(table.row(1).unwrap().cells[0].as_str(), "Beet")
+    Result.Ok(())
+}
+```
+
 ## Remove records without rebuilding the table
 
 Call `remove_row(key)` when a sync reply removes a record. A draft stays open if
