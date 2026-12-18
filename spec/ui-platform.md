@@ -272,11 +272,52 @@ benchmark. The dummy driver has no surface for direct GPU presentation;
 the Vulkan path renders a texture, reads it back and presents it via SDL.
 Only the `gpu-surface` result measures direct presentation.
 
+## Scaffold and stage a Radish app (#1665)
+
+`carrot new <name> --radish` is exclusive with `--lib` and `--bin`, and only
+creates a new directory. Its runnable `src/main.ct` imports the bundled
+Radish package and includes a headless `Driver` test; its `carrot.toml`
+contains `[tool.radish]` metadata and assets. `.gitignore` covers generated
+build and distribution output. No provider is downloaded or presumed to
+exist in the scaffold.
+
+TOML staging needs Python 3.11+. The stager reads this metadata without
+changing the legacy JSON input. `[package] name` and `version` supply
+defaults; `[tool.radish]` requires `identifier` and can override `name` or
+numeric distribution `version`, set a `title`, and refer to an `icon` by
+its destination in `[tool.radish.assets]`. The asset and notice tables map
+portable destination names to local source paths. Provider and library
+files are selected for the requested target, using the same metadata and
+checks as the JSON format:
+
+```toml
+[tool.radish.targets.linux-x86_64.providers.sdl3]
+file = "vendor/linux-x86_64/libSDL3.so.0"
+version = "3.2.28"
+license = "vendor/linux-x86_64/SDL-LICENSE.txt"
+```
+
+Use `python3 packages/radish/tools/stage.py APP/carrot.toml NEW_DIRECTORY
+--target linux-x86_64 --executable LOCAL_FILE` to stage a prebuilt local
+executable. The file passed to `--executable` is relative to the caller's
+working directory; declared inputs are relative to the manifest. Use
+`--build` instead of `--executable` to validate inputs then run a trusted
+local `carrot build --release --offline --target <triple>` into a temporary
+build directory. `--carrot` can select a local compiler. This never launches
+the result or fetches providers; arbitrary project build scripts are not a
+sandboxed part of the staging tool. Output is a directory that can be
+verified before signing, not an installer or update mechanism.
+
+The generated `bundle.json` records an optional display title and declared
+icon path in addition to the name and version. macOS also receives the
+display title in `Info.plist`. The icon is a staged asset, not a platform
+resource injection, conversion, or signing step.
+
 ## Offline staging (#1584)
 
 `python packages/radish/tools/stage.py app.json NEW_DIRECTORY` is a
-distribution step for an **already built** desktop app. It requires Python
-3.9+ on the staging host, not on the target. It never searches for libraries,
+distribution step for an **already built** desktop app. JSON staging requires
+Python 3.9+ on the host, not on the target. This JSON mode never searches for libraries,
 downloads a provider, links an executable, invokes a build script, runs
 target code, signs, installs or publishes anything.
 

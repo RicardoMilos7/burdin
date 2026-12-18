@@ -2,7 +2,10 @@
 """Stage a Radish desktop application using only explicitly named local files.
 
 Usage: python packages/radish/tools/stage.py app.json NEW_DIRECTORY
+       python packages/radish/tools/stage.py carrot.toml NEW_DIRECTORY --target TARGET --build
+       python packages/radish/tools/stage.py carrot.toml NEW_DIRECTORY --target TARGET --executable LOCAL_FILE
        python packages/radish/tools/stage.py --verify DIRECTORY [--sha256 DIGEST]
+Project TOML mode needs Python 3.11+. Building is explicit, offline, and for trusted projects only.
 See spec/ui-platform.md for the manifest, supported targets and limitations.
 """
 
@@ -14,7 +17,9 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import stat
+import subprocess
 import tempfile
 import unicodedata
 
@@ -39,6 +44,13 @@ MACHINES = {
     "linux": {"x86_64": 62, "aarch64": 183},
     "macos": {"x86_64": 0x01000007, "aarch64": 0x0100000C},
     "windows": {"x86_64": 0x8664, "aarch64": 0xAA64},
+}
+
+
+TARGET_TRIPLES = {
+    f"{system}-{arch}": f"{arch}-{suffix}"
+    for system, suffix in (("linux", "unknown-linux-gnu"), ("macos", "apple-darwin"), ("windows", "pc-windows-msvc"))
+    for arch in MACHINES[system]
 }
 
 
@@ -92,8 +104,11 @@ def local_file(base, value, field):
     path = Path(raw)
     # Relative paths are confined to the manifest tree, even through links.
     # An absolute path names a specific file, not a search directory.
-    root = path.parent.resolve(strict=True) if path.is_absolute() else base
-    resolved = (base / path).resolve(strict=True)
+    try:
+        root = path.parent.resolve(strict=True) if path.is_absolute() else base
+        resolved = (base / path).resolve(strict=True)
+    except FileNotFoundError as error:
+        raise ValueError(f"{field}: missing local file: {raw}") from error
     require(resolved.is_relative_to(root), f"{field}: input escapes {root}: {raw}")
     require(resolved.is_file(), f"{field}: not a regular file: {raw}")
     return resolved
@@ -249,12 +264,23 @@ def runtimes(data, system, lib, resources):
         yield metadata("libraries", filename, filename, runtime)
 
 
+def validate_title(value):
+    title = text(value, "title")
+    require(len(title) <= 128 and not any(unicodedata.category(char) == "Cc" for char in title),
+            "title must be at most 128 characters and contain no control characters")
+    return title
+
+
 def plan(manifest):
+    """Legacy JSON continues to use the same local-only staging plan."""
     manifest = manifest.resolve(strict=True)
-    base = manifest.parent
     data = json.loads(manifest.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    return plan_data(data, manifest.parent)
+
+
+def plan_data(data, base, *, has_executable=True):
     fields(data, "manifest", ("name", "identifier", "version", "target", "executable", "providers"),
-           ("assets", "notices", "libraries"))
+           ("assets", "notices", "libraries", "title", "icon"))
     system, arch, binary, lib, resources, entry = layout(data)
     name = data["name"]
     files = {}
@@ -264,17 +290,27 @@ def plan(manifest):
         reserve(paths, dest)
         files[dest] = (source, executable)
 
+    title = validate_title(data["title"]) if "title" in data else None
     if system == "macos":
-        add(f"{name}.app/Contents/Info.plist", plistlib.dumps({
+        info = {
             "CFBundleName": name, "CFBundleExecutable": "run", "CFBundleIdentifier": data["identifier"],
             "CFBundlePackageType": "APPL", "CFBundleVersion": data["version"], "CFBundleShortVersionString": data["version"],
-        }))
-    exe = local_file(base, data["executable"], "executable")
-    check_binary(exe, system, arch, False)
-    add(binary, exe, True)
+        }
+        if title is not None:
+            info["CFBundleDisplayName"] = title
+        add(f"{name}.app/Contents/Info.plist", plistlib.dumps(info))
+    if has_executable:
+        exe = local_file(base, data["executable"], "executable")
+        check_binary(exe, system, arch, False)
+        add(binary, exe, True)
+    else:
+        # The production build uses the same collision checks before running a compiler.
+        reserve(paths, binary)
     add(entry, launcher(system, name, data["providers"]), True)
     report = {key: data[key] for key in ("name", "version", "identifier", "target")}
     report.update(entrypoint=entry, resources=resources, providers={}, libraries={}, files={})
+    if title is not None:
+        report["title"] = title
 
     for group, key, metadata in runtimes(data, system, lib, resources):
         runtime = data[group][key]
@@ -294,11 +330,82 @@ def plan(manifest):
             if group == "notices":
                 require(source.stat().st_size, f"empty notice for {relative}")
             add(f"{resources}/{dest}/{relative}", source)
+    if "icon" in data:
+        icon = f"{resources}/assets/{text(data['icon'], 'icon')}"
+        require(icon in files, "icon must name a destination declared in assets")
+        report["icon"] = icon
     return report, files
 
 
+def project_data(manifest, target, executable):
+    """Read package metadata and explicit target providers without invoking a compiler."""
+    require(target in TARGET_TRIPLES, f"unsupported target {target!r}; use one of {', '.join(TARGET_TRIPLES)}")
+    try:
+        import tomllib
+    except ImportError as error:
+        raise ValueError("staging carrot.toml requires Python 3.11 or newer; JSON works with Python 3.9+") from error
+    require(manifest.is_file(), f"expected a local project manifest: {manifest}")
+    with manifest.open("rb") as source:
+        doc = tomllib.load(source)
+    package = doc.get("package")
+    require(isinstance(package, dict), "carrot.toml requires a [package] table")
+    tool = doc.get("tool", {})
+    require(isinstance(tool, dict), "expected a [tool.radish] table")
+    radish = tool.get("radish")
+    require(isinstance(radish, dict), "carrot.toml requires [tool.radish] metadata")
+    fields(radish, "tool.radish", ("identifier",), ("name", "version", "title", "icon", "assets", "notices", "targets"))
+    targets = radish.get("targets", {})
+    require(isinstance(targets, dict), "tool.radish.targets must be a table")
+    require(not targets.keys() - TARGET_TRIPLES.keys(),
+            f"tool.radish.targets contains unknown targets: {', '.join(sorted(targets.keys() - TARGET_TRIPLES.keys()))}")
+    context = f"tool.radish.targets.{target}"
+    require(target in targets, f"missing [{context}.providers.sdl3]; declare a local SDL library, version, and license")
+    selected = targets[target]
+    fields(selected, context, ("providers",), ("libraries",))
+    name = radish.get("name", package.get("name"))
+    version = radish.get("version", package.get("version"))
+    require(isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version),
+            "set a numeric [tool.radish] version if [package] version is missing, inherited, or pre-release")
+    data = {"name": name, "version": version, "identifier": radish["identifier"], "target": target,
+            "executable": str(executable), "providers": selected["providers"], "libraries": selected.get("libraries", {})}
+    data.update({key: radish[key] for key in ("title", "icon", "assets", "notices") if key in radish})
+    return data
+
+
+def stage_project(manifest, output, target, *, executable=None, build=False, carrot=None):
+    """Stage a project's existing executable, or explicitly invoke a trusted offline release build."""
+    require((executable is not None) != build, "choose exactly one of --executable and --build")
+    require(carrot is None or build, "--carrot requires --build")
+    require(not os.path.lexists(output), f"refusing to overwrite {output}")
+    manifest = manifest.resolve(strict=True)
+    if not build:
+        data = project_data(manifest, target, executable.absolute())
+        return stage_plan(plan_data(data, manifest.parent), output)
+
+    require(manifest.name == "carrot.toml", "--build expects the package's carrot.toml")
+    data = project_data(manifest, target, "not-built-yet")
+    plan_data(data, manifest.parent, has_executable=False)
+    requested = carrot or os.environ.get("CARROT") or "carrot"
+    compiler = shutil.which(requested)
+    require(compiler is not None, f"Carrot compiler not found: {requested}; use --carrot with a local executable")
+    compiler = str(Path(compiler).absolute())
+    with tempfile.TemporaryDirectory(prefix="radish-build-") as temp:
+        artifact = Path(temp).resolve() / ("app.exe" if target.startswith("windows-") else "app")
+        command = [compiler, "build", ".", "--release", "--offline", "--target", TARGET_TRIPLES[target],
+                   "-o", str(artifact)]
+        offline = dict(os.environ, CARROT_OFFLINE="1", CARGO_NET_OFFLINE="true")
+        result = subprocess.run(command, cwd=manifest.parent, env=offline, check=False)
+        require(result.returncode == 0, f"offline Carrot build failed (exit {result.returncode}); see compiler output")
+        data["executable"] = str(artifact)
+        return stage_plan(plan_data(data, manifest.parent), output)
+
+
 def stage(manifest, output):
-    report, files = plan(manifest)
+    return stage_plan(plan(manifest), output)
+
+
+def stage_plan(planned, output):
+    report, files = planned
     require(not os.path.lexists(output), f"refusing to overwrite {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".radish-", dir=output.parent) as temp:
@@ -358,7 +465,9 @@ def verify(root, expected_sha256=None):
                 "bundle.json SHA-256 mismatch")
     report = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     fields(report, "bundle.json", ("name", "identifier", "version", "target", "providers", "libraries",
-                                  "entrypoint", "resources", "files"))
+                                  "entrypoint", "resources", "files"), ("title", "icon"))
+    if "title" in report:
+        validate_title(report["title"])
     system, arch, binary, lib, resources, entry = layout(report)
     require(report["entrypoint"] == entry and report["resources"] == resources, "incorrect bundle layout")
     require(isinstance(report["files"], dict), "files must be an object")
@@ -367,6 +476,10 @@ def verify(root, expected_sha256=None):
         reserve(paths, dest)
         digests[dest] = valid_digest(digest, dest)
     required = {binary, entry}
+    if "icon" in report:
+        icon = text(report["icon"], "icon")
+        require(icon.startswith(f"{resources}/assets/") and icon in digests, "icon must name a listed asset")
+        required.add(icon)
     if system == "macos":
         required.add(f"{report['name']}.app/Contents/Info.plist")
     libraries = set()
@@ -400,6 +513,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify", action="store_true", help="check a staged directory without running it")
     parser.add_argument("--sha256", help="trusted digest of bundle.json for --verify")
+    parser.add_argument("--target", choices=TARGET_TRIPLES, help="target used for carrot.toml staging")
+    parser.add_argument("--build", action="store_true", help="build a trusted carrot.toml project offline in release mode")
+    parser.add_argument("--executable", type=Path, help="prebuilt target executable for carrot.toml staging")
+    parser.add_argument("--carrot", help="path to the local compiler for --build (default: CARROT or carrot on PATH)")
     parser.add_argument("source", type=Path, help="input manifest, or staged directory for --verify")
     parser.add_argument("output", nargs="?", type=Path, help="new directory when staging")
     args, unknown = parser.parse_known_args()
@@ -408,11 +525,19 @@ if __name__ == "__main__":
     try:
         if args.verify:
             require(args.output is None, "--verify takes one directory")
+            require(not (args.target or args.build or args.executable or args.carrot), "--verify does not take build options")
             result = verify(args.source, args.sha256)
             print(f"Verified {result['target']}: {len(result['files'])} files")
         else:
             require(args.output is not None and args.sha256 is None, "expected MANIFEST NEW_DIRECTORY")
-            result = stage(args.source, args.output)
+            if args.source.suffix.lower() == ".toml":
+                require(args.target is not None, "carrot.toml staging requires --target")
+                result = stage_project(args.source, args.output, args.target, executable=args.executable,
+                                       build=args.build, carrot=args.carrot)
+            else:
+                require(not (args.target or args.build or args.executable or args.carrot),
+                        "--target, --build, --executable and --carrot are for carrot.toml")
+                result = stage(args.source, args.output)
             print(f"Staged {result['target']}: {args.output / result['entrypoint']}")
             print("bundle.json SHA-256:", hashlib.sha256((args.output / "bundle.json").read_bytes()).hexdigest())
     except (OSError, ValueError, RuntimeError) as error:

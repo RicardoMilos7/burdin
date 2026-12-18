@@ -426,5 +426,152 @@ class Staging(unittest.TestCase):
             self.assertNotIn("Traceback", result.stderr)
 
 
+@unittest.skipIf(sys.version_info < (3, 11), "project staging uses tomllib")
+class ProjectStaging(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+        self.project = self.root / "my app"
+        self.project.mkdir()
+        self.manifest = self.project / "carrot.toml"
+        self.output = self.root / "distribution with spaces"
+        self.artifact = self.root / "prebuilt"
+        self.target = "linux-x86_64"
+        self.fixture()
+
+    def fixture(self, system="linux", arch="x86_64"):
+        self.target = f"{system}-{arch}"
+        self.artifact.write_bytes(header(system, arch == "aarch64"))
+        (self.project / "local-sdl").write_bytes(header(system, arch == "aarch64", True))
+        (self.project / "SDL-LICENSE.txt").write_bytes(b"fixture SDL terms")
+        (self.project / "icon.svg").write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+        self.text = f'''[package]
+name = "field_notes"
+version = "1.2.3"
+edition = "2027"
+
+[tool.radish]
+identifier = "org.example.field-notes"
+title = "Field Notes"
+icon = "brand/app.svg"
+
+[tool.radish.assets]
+"brand/app.svg" = "icon.svg"
+
+[tool.radish.targets.{self.target}.providers.sdl3]
+file = "local-sdl"
+version = "3.2.28"
+license = "SDL-LICENSE.txt"
+'''
+        self.manifest.write_text(self.text, encoding="utf-8")
+
+    def test_project_uses_package_metadata_assets_and_selected_provider(self):
+        self.fixture("macos", "aarch64")
+        report = stage.stage_project(self.manifest, self.output, self.target, executable=self.artifact)
+        self.assertEqual(report["name"], "field_notes")
+        self.assertEqual(report["version"], "1.2.3")
+        self.assertEqual(report["identifier"], "org.example.field-notes")
+        self.assertEqual(report["title"], "Field Notes")
+        self.assertEqual(report["icon"], "field_notes.app/Contents/Resources/assets/brand/app.svg")
+        self.assertEqual((self.output / report["icon"]).read_bytes(), (self.project / "icon.svg").read_bytes())
+        self.assertEqual(set(report["providers"]), {"sdl3"})
+        license_file = self.output / report["providers"]["sdl3"]["license"]
+        self.assertEqual(license_file.read_bytes(), b"fixture SDL terms")
+        info = plistlib.loads((self.output / "field_notes.app/Contents/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleDisplayName"], "Field Notes")
+        self.assertEqual(stage.verify(self.output), report)
+        self.assertNotIn(str(self.root), (self.output / "bundle.json").read_text(encoding="utf-8"))
+        self.assertFalse((self.project / "app.json").exists())
+
+    def test_cli_packages_a_prebuilt_project_without_a_compiler(self):
+        cmd = [sys.executable, stage.__file__, str(self.manifest), str(self.output), "--target", self.target,
+               "--executable", str(self.artifact)]
+        result = subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=30)
+        self.assertIn("Staged linux-x86_64:", result.stdout)
+        self.assertEqual(stage.verify(self.output)["target"], self.target)
+
+    def test_explicit_build_uses_offline_release_and_stages_only_its_output(self):
+        compiler = self.project / "local compiler"
+
+        def compile_fixture(command, *, cwd, env, check):
+            self.assertEqual(cwd, self.project)
+            self.assertEqual(env["CARROT_OFFLINE"], "1")
+            self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+            self.assertEqual(command[:-1], [str(compiler), "build", ".", "--release", "--offline", "--target",
+                                             "x86_64-unknown-linux-gnu", "-o"])
+            self.assertFalse(check)
+            self.assertFalse(self.output.exists())
+            target = Path(command[-1])
+            self.assertFalse(target.exists())
+            target.write_bytes(header("linux"))
+            self.built = target
+            return subprocess.CompletedProcess(command, 0)
+
+        with mock.patch.object(stage.shutil, "which", return_value=str(compiler)), \
+                mock.patch.object(stage.subprocess, "run", side_effect=compile_fixture) as run:
+            report = stage.stage_project(self.manifest, self.output, self.target, build=True, carrot=str(compiler))
+            run.assert_called_once()
+        self.assertFalse(self.built.exists())
+        self.assertEqual((self.output / "bin/field_notes").read_bytes(), header("linux"))
+        self.assertEqual(stage.verify(self.output), report)
+
+    def test_invalid_project_inputs_fail_before_build_or_output_creation(self):
+        for original, replacement, expected in (
+            ('identifier = "org.example.field-notes"', '# missing ID', "missing identifier"),
+            ('identifier = "org.example.field-notes"', 'identifier = "bad"', "invalid bundle identifier"),
+            ('title = "Field Notes"', 'unexpected = "Field Notes"', "unknown unexpected"),
+            ('version = "1.2.3"', 'version = "1.2.3-rc.1"', "numeric .tool.radish. version"),
+            ('icon = "brand/app.svg"', 'icon = "missing.svg"', "icon must name a destination"),
+            ('"brand/app.svg" = "icon.svg"', '"brand/app.svg" = "missing.svg"', "missing local file: missing.svg"),
+            ('file = "local-sdl"', 'file = "missing.dll"', "sdl3.file: missing local file"),
+            ('license = "SDL-LICENSE.txt"', 'license = "missing.txt"', "sdl3.license: missing local file"),
+            (f"targets.{self.target}", "targets.haiku-x86_64", "unknown targets"),
+        ):
+            with self.subTest(expected=expected), mock.patch.object(stage.subprocess, "run") as run:
+                self.manifest.write_text(self.text.replace(original, replacement), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, expected):
+                    stage.stage_project(self.manifest, self.output, self.target, build=True)
+                run.assert_not_called()
+                self.assertFalse(self.output.exists())
+        self.manifest.write_text(self.text, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing .*providers.sdl3"):
+            stage.stage_project(self.manifest, self.output, "windows-x86_64", executable=self.artifact)
+        (self.project / "local-sdl").write_bytes(header("windows", library=True))
+        with mock.patch.object(stage.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "expected a thin linux-x86_64 shared library"):
+                stage.stage_project(self.manifest, self.output, self.target, build=True)
+            run.assert_not_called()
+        self.assertFalse(self.output.exists())
+        self.fixture()
+        self.artifact.write_bytes(header("windows"))
+        with self.assertRaisesRegex(ValueError, "expected a thin linux-x86_64 executable"):
+            stage.stage_project(self.manifest, self.output, self.target, executable=self.artifact)
+        self.assertFalse(self.output.exists())
+
+    def test_failed_build_leaves_no_bundle_and_cleans_private_artifact(self):
+        partial = []
+
+        def build_failure(command, **_):
+            artifact = Path(command[-1])
+            artifact.write_bytes(b"partial build")
+            partial.append(artifact)
+            return subprocess.CompletedProcess(command, 7)
+
+        with mock.patch.object(stage.shutil, "which", return_value="/local/carrot"), \
+                mock.patch.object(stage.subprocess, "run", side_effect=build_failure):
+            with self.assertRaisesRegex(ValueError, "offline Carrot build failed .exit 7."):
+                stage.stage_project(self.manifest, self.output, self.target, build=True)
+        self.assertFalse(partial[0].exists())
+        self.assertFalse(self.output.exists())
+
+    def test_verify_requires_icon_metadata_to_name_a_listed_asset(self):
+        report = stage.stage_project(self.manifest, self.output, self.target, executable=self.artifact)
+        report["icon"] = "resources/assets/not-listed.svg"
+        (self.output / "bundle.json").write_text(json.dumps(report), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "icon must name a listed asset"):
+            stage.verify(self.output)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -527,10 +527,71 @@ manager to verify the behavior on each desktop.
 > Leave the setting unset or set it to `0` when testing the cue. The injected
 > DPI test checks Radish's coordinate conversion, not a real compositor.
 
+## Start a Radish app
+
+Use a compiler from this checkout that bundles the Radish package and SDL
+bridge. The starter provides a window, an Elm-style counter model, a
+headless `Driver` test, and local greeting and icon assets.
+
+```shell
+carrot new field_notes --radish
+carrot test --offline field_notes
+carrot run field_notes
+```
+
+The test does not open a window. Running the app uses your installed
+SDL3 provider. `use radish` loads the official package included with
+Carrot; you do not need a registry dependency. Unlike plain `carrot new`,
+the Radish template uses a portable app name that can be staged on all
+three desktop platforms.
+
+## Build and stage from the package manifest
+
+TOML staging needs Python 3.11 or newer. The starter already declares
+its application ID, display title and assets in `carrot.toml`. Give the app
+its own reverse-DNS identifier before shipping. Add your actual local SDL
+library and license for each target you build, for example:
+
+```toml
+[tool.radish.targets.linux-x86_64.providers.sdl3]
+file = "vendor/linux-x86_64/libSDL3.so.0"
+version = "3.2.28"
+license = "vendor/linux-x86_64/SDL-LICENSE.txt"
+```
+
+These paths are examples, not files that the template installs. Use
+relative paths inside the project, or explicit absolute paths to specific
+local files. Other providers, additional shared libraries, and notices
+use the same version/license and destination rules as JSON staging below.
+
+From the Carrot checkout, with a matching `carrot` on your `PATH`:
+
+```shell
+python3 packages/radish/tools/stage.py field_notes/carrot.toml dist/field_notes --target linux-x86_64 --build
+python3 packages/radish/tools/stage.py --verify dist/field_notes
+```
+
+`--build` validates the manifest, assets, and provider files before invoking
+Carrot for a release build with `--offline`. It runs the build of a trusted
+local project; it does not sandbox project build scripts. The stager does
+not fetch providers or launch the resulting app. Replace `--build` with
+`--executable /path/to/field_notes` to stage a prebuilt executable instead,
+including a matching build from another desktop platform.
+
+The name and version default to `[package]`. Set `name` or a numeric
+`version` in `[tool.radish]` if the package name isn't a portable bundle
+name or its version is inherited or pre-release. `title` becomes display
+metadata, and optional `icon` names a destination in `[tool.radish.assets]`.
+The icon file is staged as a resource, not embedded into the executable
+or converted to a platform icon. Use a new output directory; the tool
+won't replace an existing bundle. Signing, notarization, installers,
+store submission, and updates are not part of this workflow.
+
 ## Stage an app with its assets
 
-To try the offline staging tool, build the small greeting app and give it
-one line of text. These commands assume Linux x86-64, Python 3.9 or newer,
+The original JSON workflow still works for any already-built app. To try it,
+build the small greeting app and give it one line of text. These commands
+assume Linux x86-64, Python 3.9 or newer,
 and an existing local SDL build. The staging step never downloads anything.
 
 ```shell
