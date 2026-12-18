@@ -323,7 +323,7 @@ fn link_again(
     }
     let version_script = crate::write_version_script(&dir.path, &archives, &record.defines, &record.needs).ok()?;
     objects.extend(archives.paths);
-    crate::native::append_objects(&mut objects, loaded, &dir.path).ok()?;
+    crate::native::append_objects(&mut objects, loaded, &dir.path, None).ok()?;
     let staged = plan.staging().ok()?;
     let libs: Vec<String> = options.link_libs.iter().chain(rust_libs).cloned().collect();
     let started = std::time::Instant::now();

@@ -112,6 +112,16 @@ each test close to the function it checks, so a reader sees the rule and its che
 Doc comments can also hold examples. A code block in a `///` comment is compiled and run as a test, so an example in the
 documentation cannot go out of date.
 
+When testing the native `fonts`, `gpu`, or `radish` package directly, its doc examples keep the same bundled native
+bridge as its test blocks. This also works for a copied source-test package: there is no need to point
+`CARROT_PACKAGES` at that copy. Other dependencies are still resolved normally, and the compiler never compiles C
+files from the package being tested.
+
+```sh
+carrot test --release packages/fonts
+carrot test --release packages/fonts --doc
+```
+
 ## Leaks and allocation counts
 
 `carrot test` builds the tests with a checking allocator. A test that passes but leaves memory allocated fails, and the

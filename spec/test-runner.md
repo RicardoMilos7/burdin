@@ -467,6 +467,12 @@ example is an ordinary program with no dispatcher to return an error.
   imported by its examples; the runner says so once on standard error and the examples still run, standing alone. A
   one-file target is a package of one module: it is copied into a package of the build directory (when its stem is
   an identifier), so an example imports it by its own stem.
+- A selected package test target retains its permission to link a compiler-bundled native bridge when the
+  doc-test wrapper makes it a path dependency (#1729). This includes relocated copies of `fonts`, `gpu`, and
+  `radish`, without setting `CARROT_PACKAGES` to the copy. The exception matches the original target's canonical
+  directory, not a dependency's name or manifest contents. Other path dependencies still require the normal
+  canonical official-package match. Native C code always comes from the compiler distribution, never the target
+  or dependency checkout.
 - The example's lines are the block's lines with a hidden `# ` marker removed (`# use geometry.{Point}` compiles as
   `use geometry.{Point}`; DC6 says what `carrot doc` does with them). The example is the whole program when one of
   its lines declares `fn main`; otherwise its leading declarations — the longest prefix of its lines that parses as
@@ -535,6 +541,7 @@ example is an ordinary program with no dispatcher to return an error.
 | Doc-test attributes: `ignore`, `no_run`, `should_panic`, `compile_fail`, `compile_fail E0003`, unknown warns (#651) | `tests/runner/doctests/`, unit tests in `doc_tests.rs` |
 | Hidden `# ` setup lines are compiled and hidden (#652) | `crates/carrot_doc/src/markdown.rs` (unit tests), `tests/doc/geometry`, `carrot_test_driver check_doc`, `carrot_test_driver check_test_runner` |
 | Doc tests: `--doc`, one-file targets, a package without an importable root | `tests/runner/doctest_one.ct`, `tests/runner/doctests-bin/`, `carrot_test_driver check_test_runner` |
+| Native doc-test linkage: installed-style lookup, selected/copy targets, no name-only dependency exception (#1729) | `crates/carrot_driver/tests/library_code.rs` (`native_doc_tests_keep_the_tested_entry_identity`, `native_objects_belong_to_resolved_official_packages`) |
 | The `carrot doc` fixture's example runs green | `carrot_test_driver check_test_runner` (the `tests/doc/geometry` doc test) |
 | Snapshots: file and inline matches, a changed and a missing snapshot with a diff and a `.snap.new`, `--review`, `--bless` rewriting a file and an inline literal, and a stale snapshot (SN1-SN8, #616) | `tests/runner/snapshots/`, `carrot_test_driver check_test_runner`, unit tests in `crates/carrot_driver/src/test_runner/snapshots.rs` |
 | An inline snapshot outside `assert_snapshot`, bad `assert_snapshot` arguments (E0172) | `tests/m10_test_runner/snapshot_invalid.ct` (`//@ test-compile-fail`) |

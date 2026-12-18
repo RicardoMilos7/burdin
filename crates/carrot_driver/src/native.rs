@@ -18,15 +18,21 @@ const PACKAGES: &[Native] = include!(concat!(env!("OUT_DIR"), "/native.rs"));
 
 /// Add each required object once, before the manifest's system libraries. A workspace contains canonical package
 /// directories; an explicit path dependency shadowing an official name is not that package. The entry package
-/// itself may be a copied official package (the source-test harness copies it to a temporary directory).
+/// itself may be a copied official package (the source-test harness copies it to a temporary directory). A doc
+/// test preserves that exception for its documented test target: `doc_test_entry` is the canonical directory
+/// selected by the test runner, not the generated wrapper or an arbitrary named dependency.
 pub(crate) fn append_objects(
     objects: &mut Vec<PathBuf>,
     loaded: &package::Workspace,
     dir: &Path,
+    doc_test_entry: Option<&Path>,
 ) -> Result<(), String> {
     for native in PACKAGES {
         let used = loaded.packages.iter().enumerate().any(|(i, p)| {
-            p.name == native.name && (i == loaded.entry_package || is_official(native.name, p.dir.as_deref()))
+            p.name == native.name
+                && (i == loaded.entry_package
+                    || is_official(native.name, p.dir.as_deref())
+                    || doc_test_entry.is_some_and(|entry| p.dir.as_deref() == Some(entry)))
         });
         if !used {
             continue;

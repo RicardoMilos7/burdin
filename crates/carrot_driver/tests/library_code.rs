@@ -662,6 +662,79 @@ fn native_objects_belong_to_resolved_official_packages() {
             bytes.windows(member.len()).any(|window| window == member.as_bytes())
         };
         assert_eq!(includes("gpu"), official);
-        assert!(!includes("fonts") && !includes("ui"));
+        assert!(!includes("fonts") && !includes("radish"));
+    }
+}
+
+/// The test target can be a checkout or a source-test copy, neither matching the installed packages directory.
+/// Its wrapper must retain that exact entry's bundled bridge, with no display, font, or GPU provider required.
+#[test]
+fn native_doc_tests_keep_the_tested_entry_identity() {
+    let dir = TempDir::new("native-doc-entry");
+    let fixtures = [
+        ("fonts", "carrot_fonts_close(handle: CPtr<CVoid>)", "carrot_fonts_close(CPtr.null())"),
+        ("gpu", "cgp_release(handle: CPtr<CVoid>)", "cgp_release(CPtr.null())"),
+        ("radish", "carrot_ui_close(id: u32)", "carrot_ui_close(0)"),
+        // The extra link input must not change ordinary packages' doc or unit tests.
+        ("plain", "", ""),
+    ];
+    for (name, signature, call) in fixtures {
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2027\"\n\
+             [target.'cfg(target_os = \"linux\")'.link]\nlibs = [\"dl\"]\n"
+        );
+        let manifest = if name == "radish" {
+            format!("{manifest}[target.'cfg(windows)'.link]\nlibs = [\"user32\", \"shell32\"]\n")
+        } else {
+            manifest
+        };
+        let native = if signature.is_empty() {
+            String::new()
+        } else {
+            format!("extern \"C\" {{\n    priv fn {signature}\n}}\n")
+        };
+        let probe = if call.is_empty() { String::new() } else { format!("    unsafe {{ {call} }}\n") };
+        let source = format!(
+            "//! ```\n//! use {name}.probe\n//! probe()\n//! ```\n\n\
+             {native}\nfn probe() {{\n{probe}}}\n\n\
+             test \"unit native bridge\" {{\n    probe()\n}}\n"
+        );
+        let original = format!("checkout/packages/{name}");
+        let copied = format!("source-test-copy/{name}");
+        dir.write(&format!("{original}/carrot.toml"), &manifest);
+        dir.write(&format!("{original}/src/{name}.ct"), &source);
+        for path in ["carrot.toml".to_string(), format!("src/{name}.ct")] {
+            let dest = dir.0.join(&copied).join(&path);
+            fs::create_dir_all(dest.parent().expect("a parent")).expect("create copied package");
+            fs::copy(dir.0.join(&original).join(&path), dest).expect("copy the test target");
+        }
+        for target in [&original, &copied] {
+            for release in [false, true] {
+                for doc_only in [false, true] {
+                    let mut command = Command::new(env!("CARGO_BIN_EXE_carrot"));
+                    command.arg("test").arg(target).args(["-j", "1"]);
+                    if release {
+                        command.arg("--release");
+                    }
+                    if doc_only {
+                        command.arg("--doc");
+                    }
+                    let out = command
+                        .current_dir(&dir.0)
+                        .env("CARROT_HOME", dir.0.join("home"))
+                        .env_remove("CARROT_PACKAGES")
+                        .env_remove("CARROT_MAKE_BUNDLE")
+                        .env_remove("CARROT_NO_LIBRARY_CODE")
+                        .env_remove("CARROT_NO_STD_CACHE")
+                        .env_remove("CARROT_STD_CACHE_DIR")
+                        .output()
+                        .expect("run native package tests with installed-style package lookup");
+                    let log = format!("{}\n{}", text(&out.stdout), text(&out.stderr));
+                    assert!(out.status.success(), "{target}, release={release}, doc={doc_only}:\n{log}");
+                    let expected = if doc_only { "1 passed" } else { "2 passed" };
+                    assert!(log.contains(expected) && log.contains("0 failed"), "{log}");
+                }
+            }
+        }
     }
 }
