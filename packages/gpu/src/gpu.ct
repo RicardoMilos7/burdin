@@ -502,6 +502,11 @@ Device {
         Result.Ok(Queue { handle: handle(unsafe { ffi.cgp_queue(self.handle.ptr) }, "Device.queue")? })
     }
 
+    /// Alignment in bytes for uniform binding base offsets and dynamic offsets.
+    fn uniform_offset_alignment(&self): u32 {
+        unsafe { ffi.cgp_limit(self.handle.ptr, 6) as u32 }
+    }
+
     /// Poll once without blocking. Device loss remains an error on later polls.
     ///
     /// ```

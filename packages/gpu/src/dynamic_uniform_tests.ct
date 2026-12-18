@@ -1,0 +1,182 @@
+priv use std.env
+
+priv use commands.{BufferUsage, MapMode}
+priv use gpu.{Backend, Device}
+priv use pipelines.{Binding, BindingType, ShaderStage}
+priv use render.RenderConfig
+
+priv fn dynamic_device(): Device {
+    let required = env.get("CARROT_GPU_REQUIRE_DYNAMIC").is_some()
+    let backend = if required { Backend.GL } else { Backend.Auto }
+    let device = match Device.open(backend) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("GPU dynamic uniform test requires software GL: {reason}").as_str())
+            }
+            skip("GPU adapter unavailable")
+        }
+    }
+    let info = device.info()
+    if required {
+        assert_eq(info.backend, Backend.GL)
+        assert(info.software)
+    }
+    println("Dynamic offsets oracle: {} ({:?}, software={})", info.name, info.backend, info.software)
+    device
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_DYNAMIC"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LP_NUM_THREADS"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "dynamic uniform offsets retain explicit layout metadata and follow binding numbers" {
+    let mut device = dynamic_device()
+    let alignment = device.uniform_offset_alignment()
+    assert(alignment > 0 && alignment <= 65536)?
+    let a = alignment as u64
+    let queue = device.queue()?
+    let uniform = BufferUsage.uniform()
+    let first = device.buffer(a + 16, uniform)?
+    let second = device.buffer(a + 16, uniform)?
+    let out = device.buffer(8, BufferUsage.storage())?
+    let mut readback = device.buffer(8, BufferUsage.readback())?
+    let a0: [u32; 4] = [1, 0, 0, 0]
+    let a1: [u32; 4] = [2, 1, 0, 0]
+    let b0: [u32; 4] = [3, 0, 0, 0]
+    let b1: [u32; 4] = [4, 0, 0, 0]
+    queue.write_u32(&first, 0, a0[0..4])?
+    queue.write_u32(&first, a, a1[0..4])?
+    queue.write_u32(&second, 0, b0[0..4])?
+    queue.write_u32(&second, a, b1[0..4])?
+
+    let shader = device.shader(
+        "
+        @group(0) @binding(5) var<uniform> second: vec4u;
+        @group(0) @binding(0) var<uniform> first: vec4u;
+        @group(0) @binding(2) var<storage, read_write> dst: array<u32>;
+        @compute @workgroup_size(1) fn main() {{
+            dst[first.y] = first.x * 100u + second.x;
+        }}",
+    )?
+    let pipeline = {
+        // Deliberately declare the dynamic slots out of order. Drop the
+        // original layout owners before retrieving the pipeline's group.
+        let bindings = [
+            Binding.new(5, BindingType.DynamicUniform, ShaderStage.Compute),
+            Binding.new(2, BindingType.Storage, ShaderStage.Compute),
+            Binding.new(0, BindingType.DynamicUniform, ShaderStage.Compute),
+        ]
+        let layouts = [device.bind_group_layout(bindings[0..3])?]
+        let layout = device.pipeline_layout(layouts[0..1])?
+        device.compute_pipeline_with_layout(&shader, &layout)?
+    }
+    let group_layout = pipeline.bind_group_layout(0)?
+    device.push_error_scope()?
+    if alignment > 4 {
+        let mut bad = group_layout.bindings()?
+        bad.buffer(0, &first, 4, 16)?
+        bad.buffer(5, &second, 0, 16)?
+        bad.buffer(2, &out, 0, 8)?
+        assert(bad.finish().is_err())?
+    }
+    let mut builder = group_layout.bindings()?
+    builder.buffer(0, &first, 0, 16)?
+    builder.buffer(5, &second, 0, 16)?
+    builder.buffer(2, &out, 0, 8)?
+    let group = builder.finish()?
+    let mut pass = device.command_encoder()?.begin_compute()?
+    pass.set_pipeline(&pipeline)?
+    assert(pass.set_bind_group(0, &group).is_err())?
+    let extra: [u32; 3] = [0, 0, 0]
+    assert(pass.set_bind_group_offsets(0, &group, extra[0..3]).is_err())?
+    let mut remainder = group_layout.bindings()?
+    remainder.buffer(0, &first)?
+    remainder.buffer(5, &second, 0, 16)?
+    remainder.buffer(2, &out, 0, 8)?
+    let remainder_group = remainder.finish()?
+    let shifted: [u32; 2] = [alignment, 0]
+    assert(pass.set_bind_group_offsets(0, &remainder_group, shifted[0..2]).is_err())?
+    let misaligned: [u32; 2] = [1, 0]
+    if alignment > 1 {
+        assert(pass.set_bind_group_offsets(0, &group, misaligned[0..2]).is_err())?
+    }
+    let too_far: [u32; 2] = [alignment * 2, 0]
+    assert(pass.set_bind_group_offsets(0, &group, too_far[0..2]).is_err())?
+    assert(device.pop_error_scope()?.is_none())?
+    let offsets_a: [u32; 2] = [0, alignment]
+    let offsets_b: [u32; 2] = [alignment, 0]
+    pass.set_bind_group_offsets(0, &group, offsets_a[0..2])?
+    pass.dispatch(1)?
+    pass.set_bind_group_offsets(0, &group, offsets_b[0..2])?
+    pass.dispatch(1)?
+    let mut enc = pass.end()?
+    enc.copy_buffer(&out, 0, &readback, 0, 8)?
+    queue.submit(enc.finish()?)?
+    readback.map_async(MapMode.Read)?
+    assert_eq(readback.mapped_u32()[0], 104)?
+    assert_eq(readback.mapped_u32()[1], 203)?
+    readback.unmap()?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_DYNAMIC"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LP_NUM_THREADS"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "dynamic uniform offsets render two draws from different records in one pass" {
+    let device = dynamic_device()
+    let alignment = device.uniform_offset_alignment()
+    assert(alignment > 0 && alignment <= 65536)?
+    let stride = ((32 + alignment - 1) / alignment) * alignment
+    let records = device.buffer(stride as u64 + 32, BufferUsage.uniform())?
+    let queue = device.queue()?
+    let left: [f32; 8] = [-0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+    let right: [f32; 8] = [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
+    queue.write_f32(&records, 0, left[0..8])?
+    queue.write_f32(&records, stride as u64, right[0..8])?
+    let bind = [Binding.new(7, BindingType.DynamicUniform, ShaderStage.Graphics)]
+    let layouts = [device.bind_group_layout(bind[0..1])?]
+    let layout = device.pipeline_layout(layouts[0..1])?
+    let shader = device.shader(
+        "
+        struct Params {{ shift: vec4f, color: vec4f }}
+        @group(0) @binding(7) var<uniform> params: Params;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-0.4,-0.75), vec2f(0.4,-0.75), vec2f(0,0.75));
+            return vec4f(vertices[n] + params.shift.xy, 0, 1);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return params.color; }}
+    ",
+    )?
+    let pipe = device.render_pipeline_with_layout(&shader, &RenderConfig.new(), &layout)?
+    let mut builder = pipe.bind_group_layout(0)?.bindings()?
+    builder.buffer(7, &records, 0, 32)?
+    let group = builder.finish()?
+    let image = device.render_target(16, 8)?
+    let mut pass = device.command_encoder()?.begin_render(&image)?
+    pass.set_pipeline(&pipe)?
+    let first: [u32; 1] = [0]
+    let second: [u32; 1] = [stride]
+    pass.set_bind_group_offsets(0, &group, first[0..1])?
+    pass.draw(3)?
+    pass.set_bind_group_offsets(0, &group, second[0..1])?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let pixels = device.read_rgba(&image)?
+    let left_at: usize = (4 * 16 + 3) * 4
+    let right_at: usize = (4 * 16 + 12) * 4
+    assert_eq(pixels[left_at], 255)?
+    assert_eq(pixels[left_at + 2], 0)?
+    assert_eq(pixels[right_at], 0)?
+    assert_eq(pixels[right_at + 2], 255)?
+}

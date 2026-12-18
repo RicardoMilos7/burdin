@@ -114,6 +114,15 @@ groups by index. A group builder retains buffers, texture views and samplers
 until `finish()`, rejects duplicate slots, checks offsets/sizes, and passes
 the complete group to provider validation. Layouts and pipelines are reusable.
 
+Explicit layouts may use `BindingType.DynamicUniform` for uniform arrays
+or per-object records. When setting such a bind group, provide byte offsets
+in ascending binding-number order. The base buffer range and its size are
+fixed by the group; each additional offset only shifts that range.
+`Device.uniform_offset_alignment()` reports the required alignment.
+Misaligned or overflowing ranges and incorrect offset counts are rejected
+before they reach the native pass. Inferred layouts and dynamic storage
+offsets are outside this explicit uniform API.
+
 **GPU7.** A command encoder is a one-shot owner. Beginning a pass consumes the
 encoder; ending the pass returns it. This prevents recording a second pass or
 a copy while a pass is open. Finishing the encoder consumes it and returns a

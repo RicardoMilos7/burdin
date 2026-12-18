@@ -484,6 +484,20 @@ RenderPass {
         checked(unsafe { ffi.cgp_group(self.handle.ptr, index, group.handle.ptr) }, "RenderPass.set_bind_group")
     }
 
+    /// Set a group with one byte offset per dynamic uniform, in ascending
+    /// binding-number order. Offsets must meet the device's uniform alignment.
+    /// The static bound size does not shrink when the offset is applied.
+    #[track_caller]
+    fn set_bind_group_offsets(&mut self, index: u32, group: &BindGroup, offsets: [u32]): Result<(), GpuError> {
+        if offsets.is_empty() {
+            return self.set_bind_group(index, group)
+        }
+        let status = unsafe {
+            ffi.cgp_group_offsets(self.handle.ptr, index, group.handle.ptr, (&offsets[0]) as CPtr<u32>, offsets.len())
+        }
+        checked(status, "RenderPass.set_bind_group_offsets")
+    }
+
     /// Bind an interleaved vertex or instance stream. Zero size means the remainder.
     ///
     /// ```

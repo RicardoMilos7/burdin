@@ -162,6 +162,11 @@ typedef struct {
 } VertexInput;
 enum { HAS_PIPELINE = 1u, HAS_VERTEX_BUFFER = 2u };
 
+typedef struct {
+    uint32_t binding;
+    uint64_t max_offset;
+} DynamicUniform;
+
 typedef struct Object {
     Counter refs;
     Kind kind;
@@ -183,6 +188,11 @@ typedef struct Object {
     // Keep staging buffers alive and unmapped until submit or encoder drop.
     struct Object **staging;
     size_t staged, reserved, pending;
+    // Explicit layout metadata survives short-lived builders and wrappers.
+    struct Object **layouts;
+    size_t layout_count;
+    DynamicUniform *dynamic_uniforms;
+    size_t dynamic_count;
 } Object;
 
 static void release_context(Context *ctx) {
@@ -254,6 +264,9 @@ void cgp_release(void *handle) {
     if (obj->source) p.BindGroupRelease(obj->source);
     if (obj->blit) p.RenderPipelineRelease(obj->blit);
     release_raw(obj->kind, obj->raw);
+    for (size_t i = 0; i < obj->layout_count; ++i) cgp_release(obj->layouts[i]);
+    free(obj->layouts);
+    free(obj->dynamic_uniforms);
     release_context(obj->ctx);
     cgp_release(obj->parent);
     free(obj);
@@ -426,6 +439,7 @@ uint64_t cgp_limit(void *handle, uint32_t field) {
     case 3: return limits.maxStorageBufferBindingSize;
     case 4: return limits.maxComputeWorkgroupsPerDimension;
     case 5: return limits.maxComputeInvocationsPerWorkgroup;
+    case 6: return limits.minUniformBufferOffsetAlignment;
     default: return 0;
     }
 }
@@ -1630,12 +1644,17 @@ void *cgp_shader(void *device, const uint8_t *source, size_t count) {
     return module ? wrap(ctx, SHADER, module) : NULL;
 }
 
+static int ordered_binding(const void *a, const void *b) {
+    uint32_t x = ((const DynamicUniform *)a)->binding, y = ((const DynamicUniform *)b)->binding;
+    return (x > y) - (x < y);
+}
 void *cgp_layout(void *device, const void *bindings, size_t count) {
     Context *ctx = ((Object *)device)->ctx;
     if (!alive(ctx)) return NULL;
     if (count > ctx->limits.maxBindingsPerBindGroup) return fail("too many bind group entries");
     WGPUBindGroupLayoutEntry *entries = calloc(count ? count : 1, sizeof *entries);
     if (!entries) return fail("out of memory allocating layout");
+    size_t dynamic_count = 0;
     for (size_t i = 0; i < count; ++i) {
         // Matches Binding's repr(C) layout. Avoid type-punning Carrot memory.
         uint32_t args[3];
@@ -1658,6 +1677,11 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
             e.texture.sampleType = WGPUTextureSampleType_Depth;
             e.texture.viewDimension = WGPUTextureViewDimension_2D;
             break;
+        case 8:
+            e.buffer.type = WGPUBufferBindingType_Uniform;
+            e.buffer.hasDynamicOffset = 1;
+            ++dynamic_count;
+            break;
         default: free(entries); return fail("unknown binding type");
         }
         entries[i] = e;
@@ -1665,9 +1689,22 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
     WGPUBindGroupLayoutDescriptor desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     desc.entries = entries;
     desc.entryCount = count;
+    DynamicUniform *dynamic = NULL;
+    if (dynamic_count) {
+        dynamic = calloc(dynamic_count, sizeof *dynamic);
+        if (!dynamic) { free(entries); return fail("out of memory allocating dynamic bindings"); }
+        size_t used = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (entries[i].buffer.hasDynamicOffset) dynamic[used++].binding = entries[i].binding;
+        qsort(dynamic, dynamic_count, sizeof *dynamic, ordered_binding);
+    }
     WGPUBindGroupLayout raw = p.DeviceCreateBindGroupLayout(ctx->device, &desc);
     free(entries);
-    return wrap(ctx, BIND_LAYOUT, raw);
+    Object *out = wrap(ctx, BIND_LAYOUT, raw);
+    if (!out) { free(dynamic); return NULL; }
+    out->dynamic_uniforms = dynamic;
+    out->dynamic_count = dynamic_count;
+    return out;
 }
 void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count) {
     Context *ctx = ((Object *)device)->ctx;
@@ -1685,7 +1722,13 @@ void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count) {
     desc.bindGroupLayoutCount = count;
     WGPUPipelineLayout raw = p.DeviceCreatePipelineLayout(ctx->device, &desc);
     free(groups);
-    return wrap(ctx, PIPE_LAYOUT, raw);
+    Object *out = wrap(ctx, PIPE_LAYOUT, raw);
+    if (!out || !count) return out;
+    out->layouts = calloc(count, sizeof *out->layouts);
+    if (!out->layouts) { cgp_release(out); return fail("out of memory retaining group layouts"); }
+    out->layout_count = count;
+    for (size_t i = 0; i < count; ++i) out->layouts[i] = retain(layouts[i]);
+    return out;
 }
 
 // Builders retain each added resource until the driver has consumed the
@@ -1754,13 +1797,45 @@ void *cgp_bind_group(void *builder) {
     if (!entries) return fail("out of memory creating bind group");
     size_t i = 0;
     for (Slot *slot = list->head; slot; slot = slot->next) entries[i++] = slot->entry;
+    Object *layout = obj->parent;
+    DynamicUniform *dynamic = NULL;
+    if (layout->dynamic_count) {
+        dynamic = calloc(layout->dynamic_count, sizeof *dynamic);
+        if (!dynamic) { free(entries); return fail("out of memory retaining dynamic buffer ranges"); }
+        uint32_t alignment = obj->ctx->limits.minUniformBufferOffsetAlignment;
+        for (size_t j = 0; j < layout->dynamic_count; ++j) {
+            uint32_t binding = layout->dynamic_uniforms[j].binding;
+            Slot *slot = list->head;
+            while (slot && slot->entry.binding != binding) slot = slot->next;
+            if (!slot || slot->resource->kind != BUFFER ||
+                !(slot->resource->usage & WGPUBufferUsage_Uniform) || !alignment ||
+                slot->entry.offset % alignment || !slot->entry.size ||
+                slot->entry.offset >= slot->resource->size ||
+                slot->entry.size > slot->resource->size - slot->entry.offset ||
+                slot->entry.size > obj->ctx->limits.maxUniformBufferBindingSize) {
+                char problem[128];
+                snprintf(problem, sizeof problem,
+                         "dynamic uniform binding %u needs an aligned buffer range within device limits",
+                         (unsigned)binding);
+                free(dynamic);
+                free(entries);
+                return fail(problem);
+            }
+            dynamic[j].binding = binding;
+            dynamic[j].max_offset = slot->resource->size - slot->entry.offset - slot->entry.size;
+        }
+    }
     WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    desc.layout = obj->parent->raw;
+    desc.layout = layout->raw;
     desc.entryCount = list->count;
     desc.entries = entries;
     WGPUBindGroup raw = p.DeviceCreateBindGroup(obj->ctx->device, &desc);
     free(entries);
-    return wrap(obj->ctx, BIND_GROUP, raw);
+    Object *out = wrap(obj->ctx, BIND_GROUP, raw);
+    if (!out) { free(dynamic); return NULL; }
+    out->dynamic_uniforms = dynamic;
+    out->dynamic_count = layout->dynamic_count;
+    return out;
 }
 
 void *cgp_compute_pipeline(void *device, void *shader_handle, const uint8_t *entry, size_t count, void *layout) {
@@ -1771,12 +1846,18 @@ void *cgp_compute_pipeline(void *device, void *shader_handle, const uint8_t *ent
     desc.compute.module = module->raw;
     desc.compute.entryPoint = str_view((const char *)entry, count);
     if (layout) desc.layout = cgp_raw(layout);
-    return wrap(ctx, COMPUTE_PIPE, p.DeviceCreateComputePipeline(ctx->device, &desc));
+    Object *out = wrap(ctx, COMPUTE_PIPE, p.DeviceCreateComputePipeline(ctx->device, &desc));
+    if (out && layout) out->parent = retain(layout);
+    return out;
 }
 void *cgp_pipeline_group(void *pipeline, uint32_t index) {
     Object *obj = pipeline;
     if (!alive(obj->ctx)) return NULL;
     if (index >= obj->ctx->limits.maxBindGroups) return fail("bind group index exceeds device limit");
+    if (obj->parent && index < obj->parent->layout_count) {
+        Object *known = obj->parent->layouts[index];
+        if (known->dynamic_count) return retain(known);
+    }
     WGPUBindGroupLayout raw = obj->kind == COMPUTE_PIPE ?
         p.ComputePipelineGetBindGroupLayout(obj->raw, index) : p.RenderPipelineGetBindGroupLayout(obj->raw, index);
     return wrap(obj->ctx, BIND_LAYOUT, raw);
@@ -1803,13 +1884,33 @@ int32_t cgp_pipeline(void *pass, void *pipeline) {
     record->flags |= HAS_PIPELINE;
     return healthy(record->ctx);
 }
-int32_t cgp_group(void *pass, uint32_t index, void *group) {
+int32_t cgp_group_offsets(void *pass, uint32_t index, void *group, const uint32_t *offsets, size_t count) {
     Object *record = pass, *obj = group;
     if (!same_device(record->ctx, obj)) return 0;
     if (index >= record->ctx->limits.maxBindGroups) { fail("bind group index exceeds device limit"); return 0; }
-    if (record->kind == COMPUTE_PASS) p.ComputePassEncoderSetBindGroup(record->raw, index, obj->raw, 0, NULL);
-    else p.RenderPassEncoderSetBindGroup(record->raw, index, obj->raw, 0, NULL);
+    if (count != obj->dynamic_count || (count && !offsets)) {
+        fail("expected one offset per dynamic uniform binding, in ascending binding order");
+        return 0;
+    }
+    uint32_t alignment = record->ctx->limits.minUniformBufferOffsetAlignment;
+    for (size_t i = 0; i < count; ++i) {
+        if (!alignment || offsets[i] % alignment || offsets[i] > obj->dynamic_uniforms[i].max_offset) {
+            char problem[160];
+            snprintf(problem, sizeof problem,
+                     "dynamic uniform binding %u: offset %u must align to %u bytes and be <= %llu",
+                     (unsigned)obj->dynamic_uniforms[i].binding, (unsigned)offsets[i], (unsigned)alignment,
+                     (unsigned long long)obj->dynamic_uniforms[i].max_offset);
+            fail(problem);
+            return 0;
+        }
+    }
+    if (record->kind == COMPUTE_PASS)
+        p.ComputePassEncoderSetBindGroup(record->raw, index, obj->raw, count, offsets);
+    else p.RenderPassEncoderSetBindGroup(record->raw, index, obj->raw, count, offsets);
     return healthy(record->ctx);
+}
+int32_t cgp_group(void *pass, uint32_t index, void *group) {
+    return cgp_group_offsets(pass, index, group, NULL, 0);
 }
 int32_t cgp_dispatch(void *pass, uint32_t x, uint32_t y, uint32_t z) {
     Object *record = pass;
@@ -1926,6 +2027,7 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
     free(attrs);
     Object *obj = wrap(ctx, RENDER_PIPE, pipeline);
     if (obj) {
+        if (layout) obj->parent = retain(layout);
         obj->format = color.format;
         obj->depth_format = opt.depth ? depth.format : WGPUTextureFormat_Undefined;
         obj->input = input;

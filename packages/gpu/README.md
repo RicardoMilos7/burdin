@@ -209,3 +209,16 @@ sampling. Level zero is the full image; later levels halve each axis
 Mip chains support texture bindings and copies, not rendering into a mip
 level. The ordinary upload, readback, and copy APIs still refer to the
 base image. The library does not generate downsampled pixels for you.
+
+
+## Reuse a dynamic uniform binding
+
+Use an explicit layout with `BindingType.DynamicUniform` for per-object
+uniform records. Pad each record's stride to
+`device.uniform_offset_alignment()`, and bind the size of one record,
+not the entire buffer. In a compute or render pass,
+`set_bind_group_offsets(index, &group, offsets)` shifts each uniform's
+bound range by the supplied byte offset. Pass offsets in ascending binding
+number, regardless of descriptor order. This does not resize the range or
+rewrite the buffer. A zero binding size selects the remainder, so it leaves
+no room for a nonzero offset.
