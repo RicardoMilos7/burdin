@@ -50,7 +50,8 @@ enum {
     CW_CAP_LIFECYCLE = 1, CW_CAP_HANDLES = 2, CW_CAP_SOFTWARE = 4,
     CW_CAP_POINTER = 8, CW_CAP_KEYBOARD = 16, CW_CAP_TEXT = 32,
     CW_CAP_PREEDIT = 64, CW_CAP_HIDPI = 128,
-    CW_CAP_CLIPBOARD = 256, CW_CAP_DIALOGS = 512, CW_CAP_DROP = 1024
+    CW_CAP_CLIPBOARD = 256, CW_CAP_DIALOGS = 512, CW_CAP_DROP = 1024,
+    CW_CAP_CURSOR = 2048, CW_CAP_MANAGE = 4096
 };
 
 typedef struct CwBackend {
@@ -83,6 +84,14 @@ typedef struct CwBackend {
     // Explicit Metal lease. Raw native() handle queries never acquire a layer.
     // acquire=0 releases after every GPU surface using it has been destroyed.
     int (*metal)(void *loop, void *owner, int acquire, uint64_t *layer);
+    // CursorIcon declaration order 0..21; grab: 0 none, 1 confined, 2 locked.
+    // Unsupported icons/grabs fail explicitly, never silently approximate a lock.
+    int (*cursor)(void *loop, void *owner, int icon, int visible, int grab);
+    // action1=move(a,b native desktop coords),2=fullscreen(a0none/1borderless),
+    // 3=maximize(a bool),4=topmost(a bool),5=request foreground,
+    // 6=modal parent token split a=low32,b=high32; zero detaches parent.
+    // Common registry validates parent membership/cycles and child lifetimes.
+    int (*manage)(void *loop, void *owner, int action, int a, int b);
 } CwBackend;
 
 // Sets the common thread-local last-error text; returns 0 for convenience.

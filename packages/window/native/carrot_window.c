@@ -59,7 +59,7 @@ int carrot_window_supported(int kind) { return cw_backend(kind) != NULL; }
 
 typedef struct CwWindow {
     struct CwWindow *next;
-    uint64_t token;
+    uint64_t token, parent;
     void *state;
 } CwWindow;
 typedef struct CwLoop {
@@ -149,8 +149,17 @@ void carrot_window_close(uint64_t token) {
     CwLoop *loop = cw_loop(token);
     if (!loop) return;
     while (loop->windows) {
+        // Retire modal descendants before their borrowed native parent.
         CwWindow *window = loop->windows;
-        loop->windows = window->next;
+        for (CwWindow *candidate = loop->windows; candidate; candidate = candidate->next) {
+            int parent = 0;
+            for (CwWindow *child = loop->windows; child; child = child->next)
+                if (child->parent == candidate->token) { parent = 1; break; }
+            if (!parent) { window = candidate; break; }
+        }
+        CwWindow **window_link = &loop->windows;
+        while (*window_link != window) window_link = &(*window_link)->next;
+        *window_link = window->next;
         loop->api->destroy(loop->state, window->state);
         free(window);
     }
@@ -195,6 +204,8 @@ int carrot_window_destroy(uint64_t token, uint64_t id) {
     CwLoop *loop = cw_loop(token);
     CwWindow *window = cw_window(loop, id);
     if (!window) return 0;
+    for (CwWindow *child = loop->windows; child; child = child->next)
+        if (child->parent == id) return cw_fail("Close modal children before their native parent");
     CwWindow **link = &loop->windows;
     while (*link != window) link = &(*link)->next;
     *link = window->next;
@@ -322,4 +333,34 @@ int carrot_window_metal(uint64_t token, uint64_t id, int acquire, uint64_t *laye
     *layer = 0;
     if (!loop->api->metal) return cw_fail("Metal layers are not implemented for this backend");
     return loop->api->metal(loop->state, window->state, acquire != 0, layer);
+}
+
+int carrot_window_cursor(uint64_t token, uint64_t id, int icon, int visible, int grab) {
+    CwLoop *loop = cw_loop(token); CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (icon < 0 || icon > 21 || grab < 0 || grab > 2) return cw_fail("Invalid native cursor request");
+    if (!loop->api->cursor) return cw_fail("Native cursor control is not implemented for this backend");
+    return loop->api->cursor(loop->state, window->state, icon, visible != 0, grab);
+}
+int carrot_window_manage(uint64_t token, uint64_t id, int action, int a, int b) {
+    CwLoop *loop = cw_loop(token); CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (!loop->api->manage) return cw_fail("Native window management is not implemented for this backend");
+    if (action < 1 || action > 6 || (action == 2 && (a < 0 || a > 1)) ||
+        ((action == 3 || action == 4) && (a < 0 || a > 1))) return cw_fail("Invalid native window management request");
+    uint64_t parent = 0;
+    if (action == 6) {
+        parent = (uint32_t)a | ((uint64_t)(uint32_t)b << 32);
+        if (parent) {
+            CwWindow *ancestor = cw_window(loop, parent);
+            if (!ancestor) return 0;
+            for (size_t budget = 0; ancestor; ++budget) {
+                if (ancestor == window || budget >= loop->count) return cw_fail("Cyclic native modal relationship");
+                ancestor = ancestor->parent ? cw_window(loop, ancestor->parent) : NULL;
+            }
+        }
+    }
+    int result = loop->api->manage(loop->state, window->state, action, a, b);
+    if (result && action == 6) window->parent = parent;
+    return result;
 }
