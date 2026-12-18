@@ -254,6 +254,40 @@ downloads a provider.
 - Open a native window and test scaling, text entry, and accessibility
   separately from [headless tests](../testing/).
 
+## Bind desktop shortcuts
+
+Use `Key.F5`, `Key.F11`, `Key.Insert` and the other named desktop keys in
+`Element.shortcut`, `MenuCommand`, or `AppCommand`. The menu and command builder
+methods still accept printable characters, so `.primary('s')` remains the
+platform's usual Save chord. Use `.shortcut(Key.F5, modifiers)` when the key is
+not a character, or when it must distinguish a keypad key from the main row.
+
+```carrot
+use radish.{AppCommand, CommandPalette, Key, Modifiers}
+
+fn main(): Result<()> {
+    let mut commands = CommandPalette<i32>.new()
+    let plain = Modifiers.none()
+    let mut control = Modifiers.none()
+    control.ctrl = true
+    commands.register(AppCommand.new(5, "Refresh", 50).shortcut(Key.F5, plain)).unwrap()
+    commands.register(AppCommand.new(6, "Hard refresh", 60).shortcut(Key.F5, control)).unwrap()
+    commands.register(AppCommand.new(11, "Fullscreen", 110).shortcut(Key.F11, plain)).unwrap()
+    let menu = commands.menu_bar()
+    assert_eq(menu.shortcut_command(Key.F5, plain), Option.Some(5))
+    assert_eq(menu.shortcut_command(Key.F5, control), Option.Some(6))
+    Result.Ok(())
+}
+```
+
+The palette requires Ctrl, Alt, or the platform Meta modifier for keys that
+normally type text or activate an editor, but it accepts unmodified function
+keys. `Key.KeypadEnter` remains distinct in `Input.KeyDown` and custom shortcuts,
+while default widget activation still treats it like Enter. Text and IME
+commits are independent of key identity. An unmapped key remains `Key.Other`.
+Desktop-reserved chords such as Alt+F4 may go directly to the OS; binding them
+does not override that policy.
+
 ## Paste into a focused editor
 
 Scroll a text field out of view without moving keyboard focus. Ctrl+V or

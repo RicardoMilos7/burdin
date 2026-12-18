@@ -277,10 +277,26 @@ fn sdl_key(scan: u32, symbol: u32): Key {
     if named != Key.Other {
         return named
     }
+    if symbol & 0x40000000 != 0 {
+        return named_sdl_key(symbol ^ 0x40000000)
+    }
     if symbol >= 33 && symbol <= 126 {
         if let Option.Some(ch) = symbol.to_char() {
             return Key.Letter(ch.to_ascii_lowercase())
         }
     }
     Key.Other
+}
+
+// Must match the AppKit equivalent projection in native/host_keyboard.h.
+// Keys without a native character still route through SDL and use a caption.
+fn cocoa_native_shortcut(symbol: u32): bool {
+    if symbol >= 33 && symbol <= 126 {
+        return true
+    }
+    if symbol & 0x40000000 == 0 {
+        return false
+    }
+    let scan = symbol ^ 0x40000000
+    (scan >= 40 && scan <= 44) || (scan >= 58 && scan <= 82) || (scan >= 104 && scan <= 115)
 }

@@ -8,6 +8,7 @@ priv use unicode
 priv use window.WindowError
 
 priv use data_list.VirtualList
+priv use desktop_keys.{IntoShortcutKey, normalize_key, shortcut_wire, typing_key}
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
 priv use platform.Desktop
@@ -51,17 +52,18 @@ AppCommand<M> {
     }
 
     /// Register a platform-appropriate Cmd or Ctrl shortcut.
-    fn primary(self, key: char): AppCommand<M> {
+    fn primary<K: IntoShortcutKey>(self, key: K): AppCommand<M> {
         let mut mods = Modifiers.none()
         mods.meta = os == Os.MacOs
         mods.ctrl = !mods.meta
         self.shortcut(key, mods)
     }
 
-    /// Bind an ASCII letter or digit with at least Ctrl, Alt or Meta.
-    fn shortcut(self, key: char, mods: Modifiers): AppCommand<M> {
+    /// Bind a named key or printable char. Typing keys require Ctrl, Alt or
+    /// Meta so the command does not intercept ordinary text entry.
+    fn shortcut<K: IntoShortcutKey>(self, key: K, mods: Modifiers): AppCommand<M> {
         let mut out = self
-        out.item.key = Option.Some(key.to_ascii_lowercase())
+        out.item.key = Option.Some(normalize_key(key.into_shortcut_key()))
         out.item.modifiers = mods
         out
     }
@@ -98,20 +100,20 @@ enum CommandEvent : Clone, Eq, Debug {
 }
 
 priv struct Binding : Copy, Clone {
-    key: char,
+    key: Key,
     mods: Modifiers,
     id: u32,
 }
 
-priv fn valid_binding(key: char, mods: Modifiers): bool {
-    ((key >= 'a' && key <= 'z') || (key >= '0' && key <= '9')) && (mods.ctrl || mods.alt || mods.meta)
+priv fn valid_binding(key: Key, mods: Modifiers): bool {
+    shortcut_wire(key) != 0 && (!typing_key(key) || mods.ctrl || mods.alt || mods.meta)
 }
 
-priv fn find_binding(bindings: &List<Binding>, key: char, mods: Modifiers): Option<u32> {
-    let ch = key.to_ascii_lowercase()
+priv fn find_binding(bindings: &List<Binding>, key: Key, mods: Modifiers): Option<u32> {
+    let target = normalize_key(key)
     for i in 0..bindings.len() {
         let item = bindings[i]
-        if item.key == ch && item.mods == mods {
+        if item.key == target && item.mods == mods {
             return Option.Some(item.id)
         }
     }
@@ -192,7 +194,7 @@ CommandPalette<M> where M: Clone {
             commands: List<AppCommand<M>>.new(),
             ids: Map<u32, usize>.new(),
             bindings: List<Binding>.new(),
-            opener: Binding { key: 'k', mods: primary.modifiers, id: 0 },
+            opener: Binding { key: Key.Letter('k'), mods: primary.modifiers, id: 0 },
             normalized: List<String>.new(),
             matches: List<usize>.new(),
             recent_ids: List<u32>.new(),
@@ -262,8 +264,8 @@ CommandPalette<M> where M: Clone {
     }
 
     /// Reserve a non-typing chord for opening the palette.
-    fn set_opener(&mut self, key: char, mods: Modifiers): Result<(), CommandError> {
-        let ch = key.to_ascii_lowercase()
+    fn set_opener<K: IntoShortcutKey>(&mut self, key: K, mods: Modifiers): Result<(), CommandError> {
+        let ch = normalize_key(key.into_shortcut_key())
         if !valid_binding(ch, mods) {
             return Result.Err(CommandError.InvalidShortcut)
         }
@@ -286,7 +288,8 @@ CommandPalette<M> where M: Clone {
         if !valid_label(command.item.label.as_str()) || !valid_label(command.group_name.as_str()) {
             return Result.Err(CommandError.InvalidLabel)
         }
-        if let Option.Some(ch) = command.item.key {
+        if let Option.Some(key) = command.item.key {
+            let ch = normalize_key(key)
             let mods = command.item.modifiers
             if !valid_binding(ch, mods) {
                 return Result.Err(CommandError.InvalidShortcut)
@@ -690,7 +693,7 @@ CommandPalette<M> where M: Clone {
                     Key.Up | Key.Down | Key.PageUp | Key.PageDown => {
                         return Option.Some(emit(CommandEvent.Navigate(key)))
                     }
-                    Key.Enter => {
+                    Key.Enter | Key.KeypadEnter => {
                         if let Option.Some(id) = selection {
                             return Option.Some(emit(CommandEvent.Choose(id)))
                         }
@@ -721,9 +724,10 @@ CommandPalette<M> where M: Clone {
         // of bindings is bounded by the available distinct key chords.
         let bindings = self.bindings.clone()
         root.on_event(|input: Input|: Option<T> {
-            if let Input.KeyDown(Key.Letter(ch), mods) = input {
+            if let Input.KeyDown(key, mods) = input {
+                let ch = normalize_key(key)
                 let send = route.get()
-                if ch.to_ascii_lowercase() == opener.key && mods == opener.mods {
+                if ch == opener.key && mods == opener.mods {
                     return Option.Some(send(CommandEvent.Open))
                 }
                 if let Option.Some(id) = find_binding(&bindings, ch, mods) {

@@ -382,3 +382,18 @@ Default headless `Renderer`/`Driver` paths keep the embedded face and do not run
 Provider overrides and loader/dependency rules are defined in [fonts.md](fonts.md), FONT3.
 Offline staging validates headers, declared metadata and notices, not provider authenticity or an actual
 font backend/window launch. Real native typography still requires validation on each shipping platform.
+
+
+## Logical desktop keys and shortcuts (#1657)
+
+SDL and the `WindowInput` adapter expose named function/editing/lock/context keys and distinct
+keypad identities where supplied by the backend. `Input.KeyDown` and `Input.KeyUp` use the same
+logical key; keyboard text and IME remain independent. Existing widget activation treats keypad
+Enter as Enter if no custom handler or exact accelerator handles it. Unknown keys stay `Key.Other`.
+
+`AppCommand` and `MenuCommand` accept typed keys and keep the printable `char` builders. The
+`MenuCommand.key` field now holds `Option<Key>`; construct bindings with `.shortcut`/`.primary`,
+or explicitly store `Key.Letter` for an old printable field value. Matching uses the normalized
+key and exact modifier mask. The palette disallows unmodified typing chords; the platform still
+controls reserved keys. AppKit uses native key equivalents when representable and the SDL event
+route for keypad/lock cases without a safe distinct native character.

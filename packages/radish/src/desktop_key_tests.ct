@@ -1,6 +1,8 @@
 priv use events.{Input, Key, Modifiers}
+priv use platform_commands.{AppCommand, CommandError, CommandEvent, CommandPalette}
+priv use platform_menu.{MenuBar, MenuCommand, MenuSection}
 priv use retained.Tree
-priv use tree.{button, column}
+priv use tree.{button, column, text}
 
 priv fn ctrl(): Modifiers {
     let mut mods = Modifiers.none()
@@ -39,4 +41,75 @@ test "desktop key keypad enter retains button activation but raw listeners recei
             }))
     assert_eq(tree.dispatch(Input.KeyDown(Key.KeypadEnter, Modifiers.none())), Option.Some(17))?
     assert_eq(tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(5))?
+}
+
+test "desktop key command palette routes F5 Ctrl+F5 F11 and reserves typed openers" {
+    let bare = Modifiers.none()
+    let mut palette = CommandPalette<i32>.new()
+    palette.register(AppCommand.new(5, "Refresh", 50).shortcut(Key.F5, bare)).unwrap()
+    palette.register(AppCommand.new(6, "Hard refresh", 60).shortcut(Key.F5, ctrl())).unwrap()
+    palette.register(AppCommand.new(11, "Fullscreen", 110).shortcut(Key.F11, bare)).unwrap()
+    palette.register(AppCommand.new(12, "Preferences", 120).shortcut(',', ctrl())).unwrap()
+    assert_eq(
+        palette.register(AppCommand.new(50, "Duplicate", 0).shortcut(Key.F5, bare)),
+        Result.Err(CommandError.ShortcutInUse(5)),
+    )?
+    assert_eq(
+        palette.register(AppCommand.new(51, "Typing", 0).shortcut(Key.Keypad1, bare)),
+        Result.Err(CommandError.InvalidShortcut),
+    )?
+    assert_eq(
+        palette.register(AppCommand.new(52, "Unknown", 0).shortcut(Key.Other, bare)),
+        Result.Err(CommandError.InvalidShortcut),
+    )?
+    assert_eq(palette.set_opener(Key.F11, bare), Result.Err(CommandError.ShortcutInUse(11)))?
+    palette.set_opener(Key.F1, bare).unwrap()
+    let mut tree = Tree<CommandEvent>.new(320.0, 240.0)
+    tree.rebuild(palette.view(text<CommandEvent>("Workspace"), 320.0, |event| event))
+    assert_eq(tree.dispatch(Input.KeyDown(Key.F5, bare)), Option.Some(CommandEvent.Shortcut(5)))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.F5, ctrl())), Option.Some(CommandEvent.Shortcut(6)))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.F11, bare)), Option.Some(CommandEvent.Shortcut(11)))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.Letter(','), ctrl())), Option.Some(CommandEvent.Shortcut(12)))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.F1, bare)), Option.Some(CommandEvent.Open))?
+    assert(tree.dispatch(Input.KeyDown(Key.Other, bare)).is_none())?
+}
+
+test "desktop key menu caption and typed binding retain exact modifiers and names" {
+    let bare = Modifiers.none()
+    let refresh = MenuCommand.new("Refresh", 5).shortcut(Key.F5, bare)
+    let hard = MenuCommand.new("Hard refresh", 6).shortcut(Key.F5, ctrl())
+    let fullscreen = MenuCommand.new("Fullscreen", 11).shortcut(Key.F11, bare)
+    let keypad = MenuCommand.new("Keypad one", 21).shortcut(Key.Keypad1, bare)
+    assert_eq(refresh.caption().as_str(), "Refresh   F5")?
+    assert_eq(hard.caption().as_str(), "Hard refresh   Ctrl+F5")?
+    assert_eq(fullscreen.caption().as_str(), "Fullscreen   F11")?
+    assert_eq(keypad.caption().as_str(), "Keypad one   Num 1")?
+    let items = MenuSection
+        .new("View")
+        .item(refresh)
+        .item(hard)
+        .item(fullscreen)
+        .item(keypad)
+        .item(MenuCommand.new("One", 22).shortcut('1', bare))
+        .item(MenuCommand.new("Greater", 23).shortcut('>', bare))
+        .item(MenuCommand.new("Paused", 24).shortcut(Key.Pause, bare).disabled())
+    let bar = MenuBar.new().section(items)
+    // F5's masked scan must not alias '>' when building the duplicate check.
+    assert(bar.valid())?
+    assert_eq(bar.shortcut_command(Key.F5, bare), Option.Some(5))?
+    assert_eq(bar.shortcut_command(Key.F5, ctrl()), Option.Some(6))?
+    assert_eq(bar.shortcut_command(Key.F11, bare), Option.Some(11))?
+    assert_eq(bar.shortcut_command(Key.Keypad1, bare), Option.Some(21))?
+    assert_eq(bar.shortcut_command(Key.Letter('1'), bare), Option.Some(22))?
+    assert(bar.shortcut_command(Key.Pause, bare).is_none())?
+    assert(bar.shortcut_command(Key.Other, bare).is_none())?
+    let duplicate = MenuBar
+        .new()
+        .section(
+            MenuSection
+                .new("View")
+                .item(MenuCommand.new("One", 1).shortcut(Key.F1, bare))
+                .item(MenuCommand.new("Duplicate", 2).shortcut(Key.F1, bare)),
+        )
+    assert(!duplicate.valid())?
 }
