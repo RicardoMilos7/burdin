@@ -129,3 +129,10 @@ unfinished commit. Teardown frees pending ownership, and shared Carrot assembly
 produces complete typed strings. The source checks exercise callbacks without
 an X server; actual IM server behavior, candidate UI and locale configuration
 still require native desktop verification.
+
+X11 text-locale initialization is a separate **unsafe, explicit startup**
+operation. `NativeEventLoop.configure_x11_text_locale()` selects LC_CTYPE and
+XIM modifiers from the environment, requires the main thread before any native
+windows, and is never called implicitly by `open`. The application must ensure
+there are no other threads or locale-sensitive contexts. Failed setup preserves
+the previous LC_CTYPE where possible; no display connection is opened.

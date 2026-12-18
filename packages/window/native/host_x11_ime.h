@@ -262,4 +262,30 @@ static void cwx_text(CwxLoop *loop, CwxHost *host, CwxKeyEvent *key) {
         if (length) (void)cwx_text_packet(loop, host, CW_TEXT, utf8, length, 0, 0);
     }
 }
+
+// Kept separate from normal window initialization so applications do not
+// acquire a surprise process-global locale mutation while other threads run.
+#include <locale.h>
+static int cwx_configure_text_locale(void) {
+    static void *locale_library;
+    const char *before = setlocale(LC_CTYPE, NULL);
+    if (!before) return cw_fail("Cannot query the process text locale");
+    char *saved = malloc(strlen(before) + 1);
+    if (!saved) return cw_fail("Cannot preserve the process text locale");
+    strcpy(saved, before);
+    if (!setlocale(LC_CTYPE, "")) { free(saved); return cw_fail("The environment's LC_CTYPE locale is not installed"); }
+    void *library = locale_library ? locale_library : dlopen("libX11.so.6", RTLD_LOCAL | RTLD_NOW);
+    char *(*modifiers)(const char *) = NULL;
+    if (library) { void *symbol = dlsym(library, "XSetLocaleModifiers"); memcpy(&modifiers, &symbol, sizeof(symbol)); }
+    if (!modifiers || !modifiers("")) {
+        (void)setlocale(LC_CTYPE, saved); free(saved);
+        if (library && !locale_library) dlclose(library);
+        return cw_fail("X11 rejected locale modifiers for the environment's text locale");
+    }
+    // Xlib owns process-global modifier state; retain its provider until exit.
+    locale_library = library;
+    free(saved);
+    return 1;
+}
+
 #endif

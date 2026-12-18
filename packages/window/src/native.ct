@@ -40,6 +40,7 @@ priv use window.TargetedEvent
 
 extern "C" {
     priv fn carrot_window_error(): CPtr<CChar>
+    priv fn carrot_window_x11_text_locale(): i32
     priv fn carrot_window_supported(backend: i32): i32
     priv fn carrot_window_open(backend: i32): u64
     priv fn carrot_window_close(token: u64)
@@ -1584,5 +1585,27 @@ NativeEventLoop {
         native_checked(
             unsafe { carrot_window_manage(self.token, child.as_u64(), 6, token as i32, (token >> 32) as i32) },
         )
+    }
+}
+
+NativeEventLoop {
+    /// Explicitly initialize Linux XIM's LC_CTYPE and locale modifiers from the
+    /// environment. Call only at startup before any windows, other threads or
+    /// locale-sensitive libraries. Normal native open never changes the locale.
+    /// The caller is responsible for exclusive process-wide locale ownership.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// unsafe fn startup_locale(): Result<()> {
+    ///     Result.Ok(unsafe { NativeEventLoop.configure_x11_text_locale() }?)
+    /// }
+    /// ```
+    unsafe fn configure_x11_text_locale(): Result<(), WindowError> {
+        if !NativeEventLoop.supported(BackendKind.X11) {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("X11 text locale setup is only available on Linux".to_string()),
+            )
+        }
+        native_checked(carrot_window_x11_text_locale())
     }
 }

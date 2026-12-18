@@ -20,8 +20,8 @@ priv fn pixels(size: PhysicalSize): List<u8> {
 
 fn main(): Result<()> {
     let args = env.args()
-    if args.len() != 2 || args[1].as_str() == "--help" {
-        println("Usage: native x11|wayland|win32|cocoa")
+    if (args.len() != 2 && args.len() != 3) || args[1].as_str() == "--help" {
+        println("Usage: native x11|wayland|win32|cocoa [--text-locale]")
         println(
             "Opens a real OS window without SDL. Escape or Close exits; a 30-second limit prevents unattended hangs.",
         )
@@ -36,6 +36,14 @@ fn main(): Result<()> {
             println("Unknown transport; use x11, wayland, win32 or cocoa.")
             return Result.Ok(())
         }
+    }
+    if args.len() == 3 {
+        if args[2].as_str() != "--text-locale" || backend != BackendKind.X11 {
+            println("--text-locale is an explicit startup-only X11 option.")
+            return Result.Ok(())
+        }
+        // This demo has started no threads or locale-sensitive libraries.
+        unsafe { NativeEventLoop.configure_x11_text_locale()? }
     }
     let mut host = NativeEventLoop.open(backend)?
     let id = host.create_window(

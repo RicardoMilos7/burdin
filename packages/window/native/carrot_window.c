@@ -364,3 +364,16 @@ int carrot_window_manage(uint64_t token, uint64_t id, int action, int a, int b) 
     if (result && action == 6) window->parent = parent;
     return result;
 }
+
+// Explicit process-global startup operation, never called by native open.
+// The public Carrot API is unsafe: the caller must run it before other threads
+// or locale-sensitive application/library initialization.
+int carrot_window_x11_text_locale(void) {
+#if defined(__linux__)
+    if (syscall(SYS_gettid) != (long)getpid() || cw_loops || cwx_connections)
+        return cw_fail("Configure X11 text locale on the main thread before opening windows");
+    return cwx_configure_text_locale();
+#else
+    return cw_fail("X11 text locale setup is only available on Linux");
+#endif
+}

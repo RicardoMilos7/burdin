@@ -47,6 +47,11 @@ static uint64_t fake_loop(void) {
 static void registry_tests(void) {
     assert(!carrot_window_supported(0)); assert(!carrot_window_open(0));
     uint64_t loop = fake_loop(), other = fake_loop();
+#if defined(__linux__)
+    // Refuse implicit locale mutation once any native owner exists.
+    const char *locale = setlocale(LC_CTYPE, NULL);
+    assert(!carrot_window_x11_text_locale()); assert(!strcmp(locale, setlocale(LC_CTYPE, NULL)));
+#endif
     int config[9] = {4, 8, 6, 2, 20, 40, -7, 9, 7};
     assert(!carrot_window_create(loop, "", config, 8));
     config[0] = 0; assert(!carrot_window_create(loop, "", config, 9)); config[0] = 4;
@@ -393,6 +398,9 @@ static void native_x11(void) {
 int main(int argc, char **argv) {
 #if defined(__linux__)
     if (argc == 2 && !strcmp(argv[1], "--native-x11")) { native_x11(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--locale-helper")) {
+        assert(carrot_window_x11_text_locale()); puts("Explicit X11 startup locale configured (no display opened)"); return 0;
+    }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
     pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests();

@@ -124,3 +124,21 @@ and correctly initialized application locale are required. Opening a native
 window does not silently mutate global LC_CTYPE. Candidate positioning is an
 input-method hint, not a desktop-verified promise. Pure callback tests are not
 Japanese/Chinese/Korean IM server interoperability tests.
+
+### Explicit X11 text-locale startup
+
+C starts in the `C` locale even when a UTF-8 environment locale is configured.
+For a real XIM service, an application that owns startup initialization may call
+`unsafe { NativeEventLoop.configure_x11_text_locale()? }` **before** creating
+windows, other threads or locale-sensitive libraries. This explicitly selects
+LC_CTYPE and XIM modifiers from the environment; it does not change numeric or
+other locale categories. Normal native open never does this implicitly.
+
+The transport demo accepts an explicit startup flag:
+
+```sh
+carrot run packages/window/examples/native.ct -- x11 --text-locale
+```
+
+This setup cannot make an unavailable XIM service or rejected caret hint work.
+Live input-method/candidate UI behavior remains a native verification step.
