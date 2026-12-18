@@ -115,6 +115,19 @@ enum Compare : Copy, Clone, Eq, Debug {
     Always,
 }
 
+priv fn compare_id(value: Compare): u32 {
+    match value {
+        Compare.Never => 1,
+        Compare.Less => 2,
+        Compare.Equal => 3,
+        Compare.LessEqual => 4,
+        Compare.Greater => 5,
+        Compare.NotEqual => 6,
+        Compare.GreaterEqual => 7,
+        Compare.Always => 8,
+    }
+}
+
 /// Optional 8-bit stencil masking with a dynamic reference.
 ///
 /// ```
@@ -239,16 +252,7 @@ RenderConfig {
         if self.depth.is_some() && depth < 3 {
             return Result.Err(invalid("Device.render_pipeline", "expected a depth/stencil format"))
         }
-        let compare: u32 = match self.compare {
-            Compare.Never => 1,
-            Compare.Less => 2,
-            Compare.Equal => 3,
-            Compare.LessEqual => 4,
-            Compare.Greater => 5,
-            Compare.NotEqual => 6,
-            Compare.GreaterEqual => 7,
-            Compare.Always => 8,
-        }
+        let compare = compare_id(self.compare)
         let strip: u32 = match self.strip_index {
             Option.None => 0,
             Option.Some(IndexFormat.Uint16) => 1,

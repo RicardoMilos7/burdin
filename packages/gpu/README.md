@@ -187,6 +187,11 @@ fn tiled(device: &Device): Result<Sampler, GpuError> {
 ```
 
 The provider may reduce requested anisotropy. A level above 1 requires
-all three filters to be linear. Mip filtering does not allocate mip levels;
-portable sampled-depth/comparison binding, border color and LOD bias are
-not included in this API.
+all three filters to be linear. Mip filtering does not allocate mip levels.
+
+For shadow comparisons, add texture-binding usage to a Depth24Plus texture
+and set `config.compare = Option.Some(Compare.Less)` (or another comparison).
+An explicit group layout uses `BindingType.DepthTexture` with
+`BindingType.ComparisonSampler`. Ordinary nearest-only layouts can instead
+use `BindingType.NonFilteringSampler`. Depth24PlusStencil8 sampling, border
+color and LOD bias are not included.

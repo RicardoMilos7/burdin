@@ -59,7 +59,9 @@ be mapped until the commands are submitted or discarded. Drop also unmaps.
 Depth24Plus or Depth24PlusStencil8. Dimensions must be positive and within
 device limits. A color texture may combine render attachment, texture binding,
 copy source and copy destination usage through `TextureUsage` and
-`Device.texture_with_usage`. A depth texture only supports render attachment.
+`Device.texture_with_usage`. Depth24Plus can be a render attachment or a
+sampled depth texture, or both. Depth24PlusStencil8 remains render-only.
+Depth copies and color alpha encodings on depth textures are not supported.
 `Device.texture` and `render_target` grant all four color usages and declare
 premultiplied alpha. `rgba_texture` uploads a tightly packed, top-row-first
 straight RGBA8 image with texture binding and copy usages, but no render
@@ -77,9 +79,11 @@ min/mag filtering. The explicit color sampler descriptor selects clamp, repeat
 or mirror-repeat independently on U/V/W; nearest or linear minification,
 magnification and mip filtering; and finite, ordered nonnegative LOD clamps.
 Anisotropy is a request from 1 through 16; above 1 requires all filters to be
-linear and may be reduced by the adapter. Comparison sampling, LOD bias and
-border colors are not provided. Single-level textures cannot exercise
-interpolation between mip levels.
+linear and may be reduced by the adapter. Set `SamplerConfig.compare` to
+create a comparison sampler. Explicit group layouts distinguish filtering,
+nonfiltering and comparison samplers, and depth textures from color textures.
+LOD bias and border colors are not provided. Single-level textures cannot
+exercise interpolation between mip levels.
 
 Copies require the respective copy usages and do not change alpha convention.
 Buffer/texture copies use `Texture.row_pitch()` (width × 4 rounded up to 256).

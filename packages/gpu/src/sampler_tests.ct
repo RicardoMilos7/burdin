@@ -1,8 +1,9 @@
 priv use std.env
 
-priv use drawing.{Sampler, SamplerAddress, SamplerConfig, SamplerFilter, Texture}
+priv use drawing.{Sampler, SamplerAddress, SamplerConfig, SamplerFilter, Texture, TextureFormat, TextureUsage}
 priv use gpu.{Backend, Device, GpuError}
-priv use render.{RenderConfig, RenderPipeline}
+priv use pipelines.{Binding, BindingType, ShaderStage}
+priv use render.{Compare, RenderConfig, RenderPipeline}
 
 test "sampler configuration rejects invalid LOD and anisotropy before contacting the GPU" {
     let mut config = SamplerConfig.new()
@@ -42,17 +43,7 @@ priv fn sample(device: &Device, pipeline: &RenderPipeline, src: &Texture, sample
     device.read_rgba(&out)
 }
 
-#[
-    pass_env("CARROT_WGPU_LIBRARY"),
-    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
-    pass_env("XDG_RUNTIME_DIR"),
-    pass_env("EGL_PLATFORM"),
-    pass_env("LIBGL_ALWAYS_SOFTWARE"),
-    pass_env("VK_DRIVER_FILES"),
-    pass_env("LD_LIBRARY_PATH"),
-    pass_env("LP_NUM_THREADS"),
-]
-test "sampler addressing and linear interpolation produce the expected offscreen texels" {
+priv fn sampler_device(): Device {
     let setting = env.get("CARROT_GPU_SAMPLER_BACKEND")
     let required = setting.is_some()
     let backend = if let Option.Some(name) = setting {
@@ -64,7 +55,7 @@ test "sampler addressing and linear interpolation produce the expected offscreen
     } else {
         Backend.Auto
     }
-    let mut device = match Device.open(backend) {
+    let device = match Device.open(backend) {
         Result.Ok(value) => value,
         Result.Err(reason) => {
             if required {
@@ -75,12 +66,27 @@ test "sampler addressing and linear interpolation produce the expected offscreen
     }
     let info = device.info()
     if required {
-        assert_eq(info.backend, backend)?
+        assert_eq(info.backend, backend)
     }
     if env.get("LIBGL_ALWAYS_SOFTWARE").is_some() && backend == Backend.GL {
-        assert(info.software)?
+        assert(info.software)
     }
     println("Sampler oracle adapter: {} ({:?}, software={})", info.name, info.backend, info.software)
+    device
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "sampler addressing and linear interpolation produce the expected offscreen texels" {
+    let mut device = sampler_device()
     let pixels: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 255]
     let src = device.rgba_texture(2, 1, pixels[0..8])?
     let shader = device.shader(
@@ -111,4 +117,67 @@ test "sampler addressing and linear interpolation produce the expected offscreen
     config.mag_filter = SamplerFilter.Linear
     let linear = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
     assert(linear[8] >= 152 && linear[8] <= 154 && linear[10] >= 101 && linear[10] <= 103)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "sampler comparison reads a depth attachment with an explicit depth bind layout" {
+    let device = sampler_device()
+    let target = device.render_target(2, 2)?
+    let usage = TextureUsage.texture_binding().combine(TextureUsage.render_attachment())
+    let depth = device.texture_with_usage(2, 2, TextureFormat.Depth24Plus, usage)?
+    let queue = device.queue()?
+    queue.submit(device.command_encoder()?.begin_render_depth(&target, &depth, depth_clear: 0.5)?.end()?.finish()?)?
+
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_depth_2d;
+        @group(0) @binding(1) var sampling: sampler_comparison;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            let reference = select(0.75, 0.25, at.x < 1.0);
+            let d = textureSampleCompareLevel(source, sampling, vec2f(0.5, 0.5), reference);
+            return vec4f(d, 0, 0, 1);
+        }}",
+    )?
+    let bindings = [
+        Binding.new(0, BindingType.DepthTexture, ShaderStage.Fragment),
+        Binding.new(1, BindingType.ComparisonSampler, ShaderStage.Fragment),
+    ]
+    let layouts = [device.bind_group_layout(bindings[0..2])?]
+    let layout = device.pipeline_layout(layouts[0..1])?
+    let pipeline = device.render_pipeline_with_layout(&shader, &RenderConfig.new(), &layout)?
+    let mut config = SamplerConfig.new()
+    config.compare = Option.Some(Compare.Less)
+    let less = sample(&device, &pipeline, &depth, &device.sampler_with(&config)?)?
+    assert_eq(less, List<u8>.from([255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]))?
+    config.compare = Option.Some(Compare.Greater)
+    let greater = sample(&device, &pipeline, &depth, &device.sampler_with(&config)?)?
+    assert_eq(greater, List<u8>.from([0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]))?
+
+    let mut wrong = layouts[0].bindings()?
+    wrong.texture(0, &depth.view()?)?
+    wrong.sampler(1, &device.sampler(false)?)?
+    assert(wrong.finish().is_err())?
+    let again = sample(&device, &pipeline, &depth, &device.sampler_with(&config)?)?
+    let plain = [Binding.new(0, BindingType.NonFilteringSampler, ShaderStage.Fragment)]
+    let layout = device.bind_group_layout(plain[0..1])?
+    let mut unfiltered = layout.bindings()?
+    unfiltered.sampler(0, &device.sampler(false)?)?
+    assert(unfiltered.finish().is_ok())?
+    let mut filtered = layout.bindings()?
+    filtered.sampler(0, &device.sampler(true)?)?
+    assert(filtered.finish().is_err())?
+    assert_eq(greater, again)?
 }

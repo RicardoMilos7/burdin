@@ -100,6 +100,9 @@ enum BindingType : Copy, Clone, Eq, Debug {
     ReadOnlyStorage,
     Texture,
     Sampler,
+    NonFilteringSampler,
+    ComparisonSampler,
+    DepthTexture,
 }
 
 /// Stages which may access a binding.
@@ -142,6 +145,9 @@ Binding {
             BindingType.ReadOnlyStorage => 2,
             BindingType.Texture => 3,
             BindingType.Sampler => 4,
+            BindingType.NonFilteringSampler => 5,
+            BindingType.ComparisonSampler => 6,
+            BindingType.DepthTexture => 7,
         }
         let visible: u32 = match stage {
             ShaderStage.Vertex => 1,

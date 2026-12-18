@@ -1,6 +1,7 @@
 priv use commands.{Buffer, MapMode}
 use ffi
 use gpu.{Device, GpuError, Handle, Queue, checked, handle, invalid, wait}
+priv use render.{Compare, compare_id}
 
 /// Portable two-dimensional color and depth formats.
 ///
@@ -157,7 +158,7 @@ enum SamplerFilter : Copy, Clone, Eq, Debug {
     Linear,
 }
 
-/// Configures ordinary color sampling. Single-level textures ignore mip
+/// Configures ordinary or depth-comparison sampling. Single-level textures ignore mip
 /// interpolation; anisotropy is a request, not guaranteed adapter support.
 struct SamplerConfig : Copy, Clone, Debug {
     address_u: SamplerAddress,
@@ -169,6 +170,7 @@ struct SamplerConfig : Copy, Clone, Debug {
     lod_min: f32,
     lod_max: f32,
     anisotropy: u16,
+    compare: Option<Compare>,
 }
 
 SamplerConfig {
@@ -184,6 +186,7 @@ SamplerConfig {
             lod_min: 0.0,
             lod_max: 32.0,
             anisotropy: 1,
+            compare: Option.None,
         }
     }
 
@@ -223,7 +226,7 @@ priv fn sampler_filter_id(mode: SamplerFilter): u32 {
     }
 }
 
-/// An ordinary texture sampler.
+/// An ordinary or comparison sampler.
 ///
 /// ```
 /// use gpu.Device
@@ -599,7 +602,8 @@ Device {
     #[track_caller]
     fn sampler_with(&self, config: &SamplerConfig): Result<Sampler, GpuError> {
         config.validate()?
-        let wire: [u32; 7] = [
+        let compare = if let Option.Some(value) = config.compare { compare_id(value) } else { 0 }
+        let wire: [u32; 8] = [
             address_id(config.address_u),
             address_id(config.address_v),
             address_id(config.address_w),
@@ -607,6 +611,7 @@ Device {
             sampler_filter_id(config.mag_filter),
             sampler_filter_id(config.mip_filter),
             config.anisotropy as u32,
+            compare,
         ]
         let ptr = unsafe {
             handle(

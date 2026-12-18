@@ -765,9 +765,12 @@ void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t
                                        WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
     if (!usage || (usage & ~supported) || alpha >= ALPHA_COUNT)
         return fail("expected supported texture usages and alpha encoding");
-    if (!color_format(formats[format]) &&
-        (usage != WGPUTextureUsage_RenderAttachment || alpha != ALPHA_PREMULTIPLIED))
-        return fail("depth textures only support render attachment usage and no alpha encoding");
+    if (!color_format(formats[format])) {
+        uint32_t mask = WGPUTextureUsage_RenderAttachment;
+        if (formats[format] == WGPUTextureFormat_Depth24Plus) mask |= WGPUTextureUsage_TextureBinding;
+        if ((usage & ~mask) || alpha != ALPHA_PREMULTIPLIED)
+            return fail("unsupported depth texture usage or alpha encoding");
+    }
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
     desc.format = formats[format];
     desc.dimension = WGPUTextureDimension_2D;
@@ -808,7 +811,7 @@ void *cgp_sampler(void *device, int32_t linear) {
 }
 static int sampler_descriptor(const uint32_t *options, size_t count, float lod_min, float lod_max,
                               WGPUSamplerDescriptor *desc) {
-    if (!options || count != 7 || options[0] > 2 || options[1] > 2 || options[2] > 2 ||
+    if (!options || count != 8 || options[7] > WGPUCompareFunction_Always || options[0] > 2 || options[1] > 2 || options[2] > 2 ||
         options[3] > 1 || options[4] > 1 || options[5] > 1 || !options[6] || options[6] > 16 ||
         !isfinite(lod_min) || !isfinite(lod_max) || lod_min < 0 || lod_max < lod_min ||
         (options[6] > 1 && (!options[3] || !options[4] || !options[5]))) {
@@ -828,6 +831,7 @@ static int sampler_descriptor(const uint32_t *options, size_t count, float lod_m
     desc->lodMinClamp = lod_min;
     desc->lodMaxClamp = lod_max;
     desc->maxAnisotropy = (uint16_t)options[6];
+    desc->compare = (WGPUCompareFunction)options[7];
     return 1;
 }
 
@@ -1609,6 +1613,12 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
             e.texture.viewDimension = WGPUTextureViewDimension_2D;
             break;
         case 4: e.sampler.type = WGPUSamplerBindingType_Filtering; break;
+        case 5: e.sampler.type = WGPUSamplerBindingType_NonFiltering; break;
+        case 6: e.sampler.type = WGPUSamplerBindingType_Comparison; break;
+        case 7:
+            e.texture.sampleType = WGPUTextureSampleType_Depth;
+            e.texture.viewDimension = WGPUTextureViewDimension_2D;
+            break;
         default: free(entries); return fail("unknown binding type");
         }
         entries[i] = e;
