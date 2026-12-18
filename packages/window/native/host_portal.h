@@ -198,18 +198,30 @@ static int cw_portal_parent(const char *parent) {
 }
 
 static int cw_portal_patterns(const char *pattern, size_t bytes, CwPortalBuilder *builder) {
-    if (!bytes || !cw_file_utf8(pattern, bytes)) return 0;
-    size_t offset = 0, count = 0;
+    if (!bytes || bytes > 255) return 0;
+    if (bytes == 1 && *pattern == '*') {
+        if (builder) cw_portal_gio.g_variant_builder_add(builder, "(us)", 0u, "*");
+        return 1;
+    }
+    size_t offset = 0;
     while (offset < bytes) {
         const char *current = pattern + offset;
         const char *sep = memchr(current, ';', bytes - offset);
         size_t size = sep ? (size_t)(sep - current) : bytes - offset;
-        if (!size || ++count > CW_PORTAL_FILTER_COUNT) return 0;
+        int component = 0;
+        for (size_t i = 0; i < size; ++i) {
+            unsigned char c = (unsigned char)current[i];
+            if (c == '.' && component) component = 0;
+            else if (cw_portal_element(c) || c == '-') component = 1;
+            else return 0;
+        }
+        if (!component) return 0;
         if (builder) {
-            char *part = cw_portal_copy(current, size);
-            if (!part) return 0;
-            cw_portal_gio.g_variant_builder_add(builder, "(us)", 0u, part);
-            free(part);
+            // NativeFileFilter stores extensions, not already-built globs.
+            char glob[258] = "*.";
+            memcpy(glob + 2, current, size);
+            glob[size + 2] = 0;
+            cw_portal_gio.g_variant_builder_add(builder, "(us)", 0u, glob);
         }
         offset += size;
         if (sep && ++offset == bytes) return 0;
@@ -226,7 +238,7 @@ static int cw_portal_filters(const char *filters, size_t bytes, CwPortalBuilder 
         size_t label_bytes = (size_t)(label_end - filters);
         const char *pattern = label_end + 1;
         const char *pattern_end = memchr(pattern, 0, bytes - label_bytes - 1);
-        if (!pattern_end || pattern_end == pattern || !cw_file_utf8(filters, label_bytes)) return 0;
+        if (!pattern_end || pattern_end == pattern || label_bytes > 255 || !cw_file_utf8(filters, label_bytes)) return 0;
         CwPortalBuilder *patterns = builder ? cw_portal_gio.g_variant_builder_new(CW_PORTAL_TYPE("a(us)")) : NULL;
         const int valid = cw_portal_patterns(pattern, (size_t)(pattern_end - pattern), patterns);
         if (patterns) {

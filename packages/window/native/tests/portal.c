@@ -41,11 +41,16 @@ static void pure_codecs(void) {
     assert(cw_portal_parent("") && cw_portal_parent("x11:3f8a") && cw_portal_parent("wayland:foreign_1"));
     assert(!cw_portal_parent("x11:0") && !cw_portal_parent("x11:not-hex") && !cw_portal_parent("wayland:"));
 
-    char filters[] = "Text\0*.txt;*.md\0Image \xe9\x9b\xaa\0*.png\0";
+    char filters[] = "Text and archives\0txt;tar.gz\0Image \xe9\x9b\xaa\0png\0";
     assert(cw_portal_filters(filters, sizeof(filters) - 1, NULL));
     assert(!cw_portal_filters("Text\0", 5, NULL));
-    assert(!cw_portal_filters("Text\0*.txt;\0", 12, NULL));
-    assert(!cw_portal_filters("Text\0*.txt;;*.png\0", 19, NULL));
+    const char trailing[] = "Text\0txt;\0", empty[] = "Text\0txt;;png\0", glob_input[] = "Text\0*.txt\0";
+    const char bad_component[] = "Text\0tar..gz\0", all[] = "All\0*\0";
+    assert(!cw_portal_filters(trailing, sizeof(trailing) - 1, NULL));
+    assert(!cw_portal_filters(empty, sizeof(empty) - 1, NULL));
+    assert(!cw_portal_filters(glob_input, sizeof(glob_input) - 1, NULL));
+    assert(!cw_portal_filters(bad_component, sizeof(bad_component) - 1, NULL));
+    assert(cw_portal_filters(all, sizeof(all) - 1, NULL));
     assert(!cw_portal_filters("\xff\0*\0", 4, NULL));
     CwPortalJob job = {.parent = "x11:3f8a", .kind = 1,
         .filters = filters, .filters_bytes = sizeof(filters) - 1, .location = "/mock/workspace"};
@@ -64,12 +69,12 @@ static void pure_codecs(void) {
     CwPortalVariant *first = api->g_variant_get_child_value(value, 0), *patterns;
     const char *label;
     api->g_variant_get(first, "(&s@a(us))", &label, &patterns);
-    assert(!strcmp(label, "Text") && api->g_variant_n_children(patterns) == 2);
+    assert(!strcmp(label, "Text and archives") && api->g_variant_n_children(patterns) == 2);
     CwPortalVariant *last = api->g_variant_get_child_value(patterns, 1);
     uint32_t type;
     const char *glob;
     api->g_variant_get(last, "(u&s)", &type, &glob);
-    assert(type == 0 && !strcmp(glob, "*.md"));
+    assert(type == 0 && !strcmp(glob, "*.tar.gz"));
     api->g_variant_unref(last);
     api->g_variant_unref(patterns);
     api->g_variant_unref(first);
@@ -304,7 +309,7 @@ static void fake_bus(void) {
     fake.kind = 1;
     fake.parent = "x11:123";
     fake.uri = "file:///mock/Carrot%20Patch/%E9%9B%AA";
-    const char filters[] = "Text\0*.txt\0";
+    const char filters[] = "Text\0txt\0";
     assert(cw_portal_dialog(&portal, 11, fake.parent, 1, fake.kind, filters, sizeof(filters) - 1, "/mock/folder"));
     CwEvent event;
     assert(!cw_portal_poll(&portal, &event)); // no server pump yet: cannot have a reply
