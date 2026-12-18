@@ -1,0 +1,95 @@
+// Run with stage.py's launcher, or pass --assets packages/radish/examples.
+// Add --capture LIGHT.png DARK.png to draw headlessly without SDL or a GPU.
+use images
+
+use radish.{App, AssetFile, Assets, Driver, DriverOptions, Element, Fit, Style, Theme, icon, image, run, stack, text}
+
+const WIDTH: f64 = 450.0
+const HEIGHT: f64 = 266.0
+
+struct Gallery {
+    assets: Assets,
+}
+
+Gallery : App<i32> {
+    fn initial_assets(&self): Option<&Assets> {
+        Option.Some(&self.assets)
+    }
+
+    fn view(&self): Element<i32> {
+        let mut title = Style.new()
+        title.font_size = 27.0
+        let mut caption = Style.new()
+        caption.font_size = 11.0
+        let mut detail = Style.new()
+        detail.font_size = 13.0
+        let mut card_title = Style.new()
+        card_title.font_size = 15.0
+        let tint = Style.new().background(0xc02e5930).rounded(14.0)
+        let icon_card = stack([
+            icon<i32>("gallery/pulse", 40.0, 40.0).named("Signal pulse icon").at(50.0, 14.0),
+            text<i32>("Signal pulse").styled(card_title).at(16.0, 66.0),
+            text<i32>("Follows theme").styled(caption).at(24.0, 96.0),
+        ]).width(140.0).height(130.0).styled(tint).border(1.0, 0xbc4a775c)
+        stack([
+            text<i32>("R A D I S H   /   R E S O U R C E S").styled(caption).at(18.0, 13.0),
+            text<i32>("Asset studio").styled(title).at(18.0, 31.0),
+            text<i32>("One catalog, two render paths").styled(detail).at(18.0, 67.0),
+            image<i32>("gallery/orchard", 260.0, 130.0)
+                .fit(Fit.Cover)
+                .named("Illustration of the orchard at sunset")
+                .at(18.0, 94.0),
+            icon_card.at(292.0, 94.0),
+            text<i32>("01   /   PNG  +  COVER").styled(caption).at(18.0, 236.0),
+            text<i32>("02   /   SVG  +  MASK").styled(caption).at(292.0, 236.0),
+        ])
+    }
+}
+
+error enum GalleryError : Copy, Clone, Eq, Debug {
+    Usage "usage: asset_gallery [--assets DIRECTORY] [--capture LIGHT.png DARK.png]",
+    InvalidViewport "the asset gallery could not create a headless capture",
+}
+
+fn check_args(valid: bool): Result<(), GalleryError> {
+    if !valid {
+        return Result.Err(GalleryError.Usage)
+    }
+    Result.Ok(())
+}
+
+fn capture(assets: &Assets, dark: bool, path: str): Result<()> {
+    let mut options = DriverOptions.new()
+    options.scale = 2.0
+    options.theme = if dark { Theme.dark() } else { Theme.light() }
+    options.theme.background = if dark { 0x22131fff } else { 0xfff2f5ff }
+    options.theme.text = if dark { 0xffe6f4ff } else { 0x4a1634ff }
+    let mut driver = Driver<Gallery, i32>.with_options(Gallery { assets: (*assets).clone() }, WIDTH, HEIGHT, options)
+    let frame = driver.screenshot().ok_or(GalleryError.InvalidViewport)?
+    images.save(&frame, path)?
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let explicit = args.len() >= 3 && args[1].as_str() == "--assets"
+    let offset: usize = if explicit { 3 } else { 1 }
+    let headless = args.len() == offset + 3 && args[offset].as_str() == "--capture"
+    check_args(args.len() == offset || headless)?
+    let manifest = [
+        AssetFile.png("gallery/orchard", "assets/gallery/orchard.png"),
+        AssetFile.svg_icon("gallery/pulse", "assets/gallery/pulse.svg", 64, 64),
+    ]
+    let assets = if explicit {
+        Assets.from_directory(args[2].as_str(), manifest[0..2])?
+    } else {
+        Assets.from_bundle(manifest[0..2])?
+    }
+    if headless {
+        capture(&assets, false, args[offset + 1].as_str())?
+        capture(&assets, true, args[offset + 2].as_str())?
+        println("Drew light and dark captures from the declared PNG and SVG assets.")
+        return Result.Ok(())
+    }
+    run<Gallery, i32>(Gallery { assets }, "Radish asset studio", WIDTH as i32, HEIGHT as i32)
+}

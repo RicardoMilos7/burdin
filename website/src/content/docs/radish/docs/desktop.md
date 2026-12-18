@@ -135,6 +135,67 @@ interactive content under a stationary pointer. Check system title bar, resizing
 icon, DPI and focus on the actual
 desktops you ship. The headless fixture only verifies the bridge contract.
 
+## Load named images and vector icons
+
+Keep a typed asset manifest in the app rather than passing filenames to views.
+Load it before opening a window. An `App` can return its catalog from
+`initial_assets`; ordinary `radish.run` then installs the images before its
+first frame. The same hook works in the headless `Driver`.
+
+```carrot no-run
+use radish.{App, AssetFile, Assets, Element, Fit, icon, image, row, run}
+
+struct Studio { assets: Assets }
+
+Studio : App<i32> {
+    fn initial_assets(&self): Option<&Assets> {
+        Option.Some(&self.assets)
+    }
+
+    fn view(&self): Element<i32> {
+        row([
+            image<i32>("gallery/orchard", 260.0, 130.0).fit(Fit.Cover).named("Orchard sunset"),
+            icon<i32>("gallery/pulse", 40.0, 40.0).named("Signal pulse"),
+        ]).spacing(12.0)
+    }
+}
+
+fn main(): Result<()> {
+    let manifest = [
+        AssetFile.png("gallery/orchard", "assets/gallery/orchard.png"),
+        AssetFile.svg_icon("gallery/pulse", "assets/gallery/pulse.svg", 64, 64),
+    ]
+    let assets = Assets.from_bundle(manifest[0..2])?
+    run<Studio, i32>(Studio { assets }, "Asset studio", 450, 266)
+}
+```
+
+- **Choose paths once.** `AssetFile` maps a logical name to a local path relative
+  to `RADISH_RESOURCES`. In a stage manifest, an `assets` destination named
+  `gallery/orchard.png` lands at `assets/gallery/orchard.png` relative to that
+  directory. Use `Assets.from_directory` with an explicit root during development.
+- **Keep color or tint by theme.** `AssetFile.svg` rasterizes a self-contained SVG
+  in color. `AssetFile.svg_icon` retains its alpha mask, and `icon` draws it using
+  the theme foreground or `Style.foreground`. It doesn't rerasterize or replace the
+  texture when the palette changes. `Fit` and clipping apply as for other images.
+- **Report bad assets early.** Missing files, duplicate names, invalid paths,
+  corrupt inputs and excessive sizes return `AssetError` before first paint.
+  SVG rasterization does not open files referenced inside the document. Use
+  `Assets.get` when you need to verify a logical name explicitly; an unknown name
+  in an ordinary image view remains blank instead of panicking.
+- **Replace a live resource.** Use `put_png`, `put_image` or `put_svg` on your catalog,
+  then `Runner.install_assets` to update a running window without resetting the
+  model. Existing `Renderer.register_image` and manual runners still work.
+
+The [Asset studio example](../../#asset-studio) uses these same
+local source files for its native run and static light/dark captures. Run it
+headlessly from the repository root, without a display or downloads:
+
+```sh
+carrot run packages/radish/examples/asset_gallery.ct -- \
+  --assets packages/radish/examples --capture studio-light.png studio-dark.png
+```
+
 ## Install or bundle the window runtime
 
 Desktop apps use SDL 3.2 or newer in the 3.x series. Use a package from your

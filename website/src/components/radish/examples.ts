@@ -48,6 +48,25 @@ const definitions: RadishExampleDefinition[] = [
 		guide: { label: 'Read the getting-started guide', href: 'docs/' },
 	},
 	{
+		id: 'asset-studio',
+		category: 'Rendering',
+		title: 'Asset studio',
+		description:
+			'One named catalog loads a PNG illustration and a theme-tinted SVG icon. The simple run entry point uses the same view as these headless captures.',
+		points: [
+			'Assets are declared once and available before first paint',
+			'The same SVG mask follows the light and dark foreground colors',
+			'Bundle-relative lookup reports missing and invalid files',
+		],
+		sourceFile: 'packages/radish/examples/asset_gallery.ct',
+		captureFile: 'packages/radish/examples/asset_gallery.ct',
+		image: 'asset-studio-day.png',
+		imageNight: 'asset-studio-night.png',
+		imageAlt:
+			'Radish Asset studio shows a pink sunset PNG next to a pulse-shaped SVG icon that uses the current theme foreground.',
+		guide: { label: 'Load named images and icons', href: 'docs/desktop/#load-named-images-and-vector-icons' },
+	},
+	{
 		id: 'form-validation',
 		category: 'Forms & inputs',
 		title: 'Typed form validation',
