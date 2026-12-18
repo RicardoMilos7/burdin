@@ -20,6 +20,17 @@ Doc tests (` ``` ` blocks run as tests, issues #250 and #650-#652) exist now: `c
 blocks of the doc comments and runs them ([`test-runner.md`](test-runner.md), "Doc tests"). They are not part of
 `carrot doc`'s behavior: this command shows the code blocks and never runs them.
 
+## Opt-in export-surface documentation
+
+A package may put an exact `<!-- carrot-doc: public-reexports -->` line in its
+root module's `//!` documentation. Its public docs then contain root
+definitions, explicitly re-exported module namespaces, and the definitions
+behind public re-exports. Internal test and helper modules are not indexed.
+Definition-only modules keep links for their exported items, but aren't
+listed as public namespaces; those JSON module records have `"listed": false`.
+This does not change module visibility in Carrot code. `--private` shows the
+usual complete developer view. The directive itself is not rendered.
+
 ## Doc comments
 
 **DC1. Where a doc comment is.** A run of `///` lines directly above a declaration, with no blank line and no ordinary

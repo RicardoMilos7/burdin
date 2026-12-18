@@ -1,4 +1,9 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
+//!
+//! Start with the [Radish handbook](https://ricardomilos7.github.io/carrot/radish/docs/) for the Elm-style
+//! application loop, widgets, layout, and desktop/headless examples.
+//!
+//! <!-- carrot-doc: public-reexports -->
 use window.CursorIcon
 
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
