@@ -353,3 +353,13 @@ In `software` mode the button should not open a GPU device.
 
 Do not infer device-loss recovery from the cloud's pacing test. Adapter
 availability, surface recreation and native presentation need a desktop.
+
+### #1745: Model-issued focus
+
+Run `carrot run packages/radish/examples/focus_effects.ct`. Press
+Ctrl/Cmd+K, then type into Search. Activate Submit and confirm focus moves
+to Required field. Activate Clear focus and ensure keyboard focus is cleared
+before pressing Tab again. Check the screen reader announces the new field
+and that an active IME follows it. Separate headless package checks cover
+dialog focus, independent windows, deletion and scrolling. They do not
+verify native announcements or IME positioning.

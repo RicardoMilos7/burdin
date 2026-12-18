@@ -757,15 +757,28 @@ where
                 self.flush(i, Option.None)
             }
             self.model_closes()
-            if !self.changed {
+            let rebuild = self.changed
+            if rebuild {
+                self.settle_closes()
+                for i in 0..self.panes.len() {
+                    let root = self.model.view(self.panes[i].key)
+                    self.panes[i].tree.rebuild(root)
+                }
+                self.changed = false
+            }
+            let mut focused = false
+            for i in 0..self.panes.len() {
+                if let Option.Some(request) = self.panes[i].work.take_focus_request() {
+                    let key = self.panes[i].key
+                    if self.child(key).is_none() {
+                        self.panes[i].tree.apply_focus_request(request)
+                        focused = true
+                    }
+                }
+            }
+            if !rebuild && !focused {
                 break
             }
-            self.settle_closes()
-            for i in 0..self.panes.len() {
-                let root = self.model.view(self.panes[i].key)
-                self.panes[i].tree.rebuild(root)
-            }
-            self.changed = false
         }
         for i in 0..self.panes.len() {
             self.panes[i].present()?

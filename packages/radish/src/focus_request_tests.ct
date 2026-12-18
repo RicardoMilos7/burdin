@@ -1,0 +1,153 @@
+priv use app.Effect
+priv use platform_windows.{WindowApp, WindowSet}
+priv use tree.{Element, button, row}
+
+priv struct PaneFocus {}
+
+PaneFocus : WindowApp<i32> {
+    fn view(&self, _key: usize): Element<i32> {
+        row([
+            button("Primary").on_press(1).key("primary"),
+            button("Secondary").on_press(2).key("secondary"),
+        ])
+    }
+
+    fn update_effect(&mut self, _key: usize, message: i32): Effect<i32> {
+        if message == 1 {
+            Effect<i32>.focus("primary")
+        } else {
+            Effect<i32>.focus("secondary")
+        }
+    }
+}
+
+test "focus effects stay in their window and ignore a native-modal-blocked owner" {
+    let mut group = WindowSet<PaneFocus, i32>.new(PaneFocus {})
+    assert(group.mount(1, 200, 80))?
+    assert(group.mount(2, 200, 80))?
+    group.send(1, 1)
+    group.frame().unwrap()
+    let owner = group.tree(1).unwrap()
+    assert_eq(owner.nodes[owner.find_key("primary").unwrap()].id, owner.focus_id)?
+    assert_eq(group.tree(2).unwrap().focus_id, 0)?
+    assert(group.mount(3, 200, 80, 1))?
+    let previous = group.tree(1).unwrap().focus_id
+    group.send(1, 2)
+    group.send(3, 2)
+    group.frame().unwrap()
+    assert_eq(group.tree(1).unwrap().focus_id, previous)?
+    let modal = group.tree(3).unwrap()
+    assert_eq(modal.nodes[modal.find_key("secondary").unwrap()].id, modal.focus_id)?
+}
+
+priv use app.App
+priv use driver.Driver
+priv use events.{Key, Modifiers}
+priv use tree.{column, scroll, stack, text}
+priv use widgets.dialog
+
+priv struct Switcher {
+    removed: bool,
+    opened: bool,
+    activations: i32,
+}
+
+Switcher : App<i32> {
+    fn view(&self): Element<i32> {
+        let main = if self.removed {
+            button("Replacement").on_press(9).key("replacement")
+        } else {
+            button("Remove").on_press(1).key("remove")
+        }
+        let visible = column([
+            main,
+            button("Inactive").on_press(9).disabled().key("disabled"),
+            text<i32>("Status").key("label"),
+        ])
+        if self.opened {
+            let action = button("Dialog action").on_press(9).key("dialog-action")
+            return stack([visible, dialog("Modal", action, 4)])
+        }
+        stack([visible])
+    }
+
+    fn update_effect(&mut self, message: i32): Effect<i32> {
+        match message {
+            1 => {
+                self.removed = true
+                Effect<i32>.focus("replacement")
+            }
+            2 => {
+                self.opened = true
+                Effect<i32>.focus("dialog-action")
+            }
+            3 => Effect<i32>.focus("replacement"),
+            4 => {
+                self.opened = false
+                Effect<i32>.focus("replacement")
+            }
+            5 => Effect<i32>.batch(
+                [Effect<i32>.focus("label").map("scope", |value| value), Effect<i32>.cancel_scope("scope")],
+            ),
+            9 => {
+                self.activations += 1
+                Effect<i32>.none()
+            }
+            _ => Effect<i32>.none(),
+        }
+    }
+}
+
+test "focus effects use the post-rebuild replacement and cannot escape a dialog scope" {
+    let mut driver = Driver<Switcher, i32>.new(Switcher { removed: false, opened: false, activations: 0 }, 400.0, 210.0)
+    assert(driver.focus("remove"))?
+    let _ = driver.press(Key.Enter, Modifiers.none())
+    assert_eq(driver.focused_key(), Option.Some("replacement"))?
+    let _ = driver.press(Key.Space, Modifiers.none())
+    assert_eq(driver.program.model.activations, 1)?
+    driver.program.submit(Effect<i32>.focus("disabled"))
+    let _ = driver.program.frame()
+    driver.program.submit(Effect<i32>.focus("label"))
+    let _ = driver.program.frame()
+    driver.program.submit(Effect<i32>.focus("missing"))
+    let _ = driver.program.frame()
+    assert_eq(driver.focused_key(), Option.Some("replacement"))?
+    driver.program.send(2)
+    let _ = driver.program.frame()
+    assert_eq(driver.focused_key(), Option.Some("dialog-action"))?
+    driver.program.send(3)
+    let _ = driver.program.frame()
+    assert_eq(driver.focused_key(), Option.Some("dialog-action"))?
+    driver.program.send(4)
+    let _ = driver.program.frame()
+    assert_eq(driver.focused_key(), Option.Some("replacement"))?
+}
+
+priv struct ListFocus {}
+ListFocus : App<i32> {
+    fn view(&self): Element<i32> {
+        scroll(column([
+                column([button("First local").on_press(0).key("item")]).key("one"),
+                text<i32>("Scroll down").height(160.0),
+                column([button("Second local").on_press(0).key("item")]).key("two"),
+            ])).height(72.0)
+    }
+}
+
+test "focus effects disambiguate local keys and reveal a clipped scroll descendant" {
+    let mut driver = Driver<ListFocus, i32>.new(ListFocus {}, 220.0, 76.0)
+    let owner = driver.find_key("two").unwrap()
+    let item = driver.find_key_in(owner, "item").unwrap()
+    assert_eq(driver.semantics().get(item).unwrap().clip.height, 0.0)?
+    driver.program.submit(Effect<i32>.focus("item"))
+    let _ = driver.program.frame()
+    assert_eq(driver.focused_key(), Option.None)?
+    let cancelled = Effect<i32>.focus_in("two", "item").map("scoped", |value| value)
+    driver.program.submit(Effect<i32>.batch([cancelled, Effect<i32>.cancel_scope("scoped")]))
+    let _ = driver.program.frame()
+    assert_eq(driver.focused_key(), Option.None)?
+    driver.program.submit(Effect<i32>.focus_in("two", "item"))
+    let _ = driver.program.frame()
+    assert(driver.semantics().get(item).unwrap().focused)?
+    assert(driver.semantics().get(item).unwrap().clip.height > 0.0)?
+}

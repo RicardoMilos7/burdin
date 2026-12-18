@@ -4,6 +4,7 @@ priv use std.mem
 
 priv use assets.Assets
 priv use events.Input
+priv use focus_request.{FocusRequest, ScopedFocus}
 priv use retained.Tree
 priv use tree.Element
 
@@ -103,6 +104,7 @@ priv enum Operation<M> {
     CancelTask(String),
     CancelScope,
     Window(WindowRequest),
+    Focus(FocusRequest),
 }
 
 // A scope is a path of length-prefixed UTF-8 components. Keeping the key
@@ -172,6 +174,7 @@ priv fn map_action<M, N>(action: Operation<M>, route: &Shared<Fn(M): N>): Operat
         Operation.CancelTask(key) => Operation.CancelTask(key),
         Operation.CancelScope => Operation.CancelScope,
         Operation.Window(request) => Operation.Window(request),
+        Operation.Focus(request) => Operation.Focus(request),
     }
 }
 
@@ -202,6 +205,23 @@ Effect<M> {
     /// Ask the owning shell to close all its windows through their guards.
     fn quit(): Effect<M> {
         Effect<M>.one(Operation.Window(WindowRequest.Quit))
+    }
+
+    /// Focus a unique visible or scroll-revealable key after the model's view
+    /// is committed. Resolve only in the active modal scope.
+    fn focus(key: str): Effect<M> {
+        Effect<M>.one(Operation.Focus(FocusRequest.Key(Option.None, key.to_string())))
+    }
+
+    /// Focus a unique descendant of a keyed parent in the active scope.
+    /// Useful when several reusable components share the same local keys.
+    fn focus_in(parent: str, key: str): Effect<M> {
+        Effect<M>.one(Operation.Focus(FocusRequest.Key(Option.Some(parent.to_string()), key.to_string())))
+    }
+
+    /// Clear the current focus after view commit using normal focus-loss rules.
+    fn blur(): Effect<M> {
+        Effect<M>.one(Operation.Focus(FocusRequest.Blur))
     }
 
     /// Install effects in order, including nested batches. Replies may arrive in any order.
@@ -365,6 +385,7 @@ struct Program<A: App<M>, M: Clone> {
     priv source_cursor: usize,
     frames: u64,
     priv window_request: Option<WindowRequest>,
+    priv focus_request: Option<ScopedFocus>,
 }
 
 Program<A, M>
@@ -390,6 +411,7 @@ where
             source_cursor: 0,
             frames: 0,
             window_request: Option.None,
+            focus_request: Option.None,
         }
         program.submit(initial)
         program
@@ -439,11 +461,16 @@ where
             for message in queued.into_iter() {
                 self.send(message)
             }
-            if !self.view_dirty {
+            let rebuild = self.view_dirty
+            if rebuild {
+                self.tree.rebuild(self.model.view())
+                self.view_dirty = false
+            }
+            if let Option.Some(pending) = self.focus_request.take() {
+                self.tree.apply_focus_request(pending.request)
+            } else if !rebuild {
                 break
             }
-            self.tree.rebuild(self.model.view())
-            self.view_dirty = false
         }
         if !self.tree.dirty {
             return false
@@ -475,6 +502,7 @@ where
             timer_cursor: self.timer_cursor,
             source_cursor: self.source_cursor,
             window_request: self.window_request.take(),
+            focus_request: self.focus_request.take(),
         }
     }
 
@@ -486,6 +514,7 @@ where
         self.timer_cursor = work.timer_cursor
         self.source_cursor = work.source_cursor
         self.window_request = work.window_request
+        self.focus_request = work.focus_request
     }
 
     priv fn schedule(&mut self, delay: u64, period: u64, message: M): usize {
@@ -555,7 +584,11 @@ where
 
     /// Time until the next timer or background poll; never exceed the platform's idle budget.
     fn next_delay_ms(&self, idle_ms: u64): u64 {
-        if self.window_request.is_some() || self.view_dirty || self.tree.dirty || !self.tree.queued.is_empty() {
+        if self.window_request.is_some()
+            || self.focus_request.is_some()
+            || self.view_dirty
+            || self.tree.dirty
+            || !self.tree.queued.is_empty() {
             return 0
         }
         let mut delay = if self.subscriptions.is_empty() { idle_ms } else { idle_ms.min(16) }
@@ -603,6 +636,7 @@ struct EffectQueue<M> {
     priv timer_cursor: usize,
     priv source_cursor: usize,
     priv window_request: Option<WindowRequest>,
+    priv focus_request: Option<ScopedFocus>,
 }
 
 EffectQueue<M> where M: Clone {
@@ -615,6 +649,7 @@ EffectQueue<M> where M: Clone {
             timer_cursor: 0,
             source_cursor: 0,
             window_request: Option.None,
+            focus_request: Option.None,
         }
     }
 
@@ -627,7 +662,7 @@ EffectQueue<M> where M: Clone {
     }
 
     fn next_delay_ms(&self, now: u64, idle: u64): u64 {
-        if self.window_request.is_some() {
+        if self.window_request.is_some() || self.focus_request.is_some() {
             return 0
         }
         let mut delay = if self.subscriptions.is_empty() { idle } else { idle.min(16) }
@@ -642,6 +677,13 @@ EffectQueue<M> where M: Clone {
 
     priv fn take_window_request(&mut self): Option<WindowRequest> {
         self.window_request.take()
+    }
+
+    priv fn take_focus_request(&mut self): Option<FocusRequest> {
+        if let Option.Some(pending) = self.focus_request.take() {
+            return Option.Some(pending.request)
+        }
+        Option.None
     }
 
     fn submit(&mut self, now: u64, effect: Effect<M>) {
@@ -674,6 +716,10 @@ EffectQueue<M> where M: Clone {
                 Operation.CancelTimer(key) => { self.cancel_timer(&Option.Some(key), item.scope.as_str()) }
                 Operation.CancelTask(key) => { self.cancel_task(&Option.Some(key), item.scope.as_str()) }
                 Operation.CancelScope => { self.discard_scope(item.scope.as_str()) }
+                Operation.Focus(request) => {
+                    // Use the last requested target for this committed view.
+                    self.focus_request = Option.Some(ScopedFocus { scope: item.scope, request })
+                }
                 Operation.Window(request) => {
                     // Coalesce identical requests; whole-app quit dominates local close.
                     if self.window_request != Option.Some(WindowRequest.Quit) {
@@ -687,6 +733,9 @@ EffectQueue<M> where M: Clone {
     // Compact in token order. Cancellation from inside update may remove
     // many siblings of the triggering item; the pump resumes by ascending ID.
     priv fn discard_scope(&mut self, path: str) {
+        if self.focus_request.is_some_and(|pending| pending.scope.as_str().starts_with(path)) {
+            self.focus_request = Option.None
+        }
         let mut kept: usize = 0
         for i in 0..self.timers.len() {
             if !self.timers[i].scope.as_str().starts_with(path) {

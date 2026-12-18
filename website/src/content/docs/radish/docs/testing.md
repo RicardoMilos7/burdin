@@ -308,3 +308,24 @@ A moved child keeps its ID. A removed child doesn't: the old ID returns
 > the model and accessible role after each input, advance the clock instead
 > of sleeping, and add one image check where visual regressions matter. Test
 > native clipboard, IME, and presentation on a real desktop separately.
+
+## Test focus requested by the model
+
+Return `Effect.focus("search")` from `update_effect` instead of toggling
+an autofocus flag. Radish resolves the key after committing the updated
+view. Use `Effect.focus_in("panel", "field")` when reusable components
+share a local key, and `Effect.blur()` to clear focus using normal
+focus-loss behavior. Only the last request before a frame is applied, in
+the originating window and active dialog or popover. A missing, ambiguous,
+disabled, zero-sized or non-focusable target is ignored; focused mounted
+controls can be revealed through their scroll ancestors.
+
+Inspect the result with `driver.focused_key()` or the focus state in
+`driver.semantics()`. The example exercises a shortcut, validation
+and clearing focus. Package tests also cover dialog entry/restoration,
+focus after deletion, independent windows, and scrolling to a hidden item.
+
+```shell
+carrot test packages/radish/examples/focus_effects.ct
+carrot run packages/radish/examples/focus_effects.ct
+```

@@ -128,6 +128,18 @@ where
         driver
     }
 
+    /// The focused widget's explicit key, if it has one.
+    fn focused_key(&self): Option<str> {
+        let tree = &self.program.tree
+        let i = tree.index_of(tree.focus_id) orelse return Option.None
+        let key = tree.nodes[i].element.key_name.as_str()
+        if key.is_empty() {
+            Option.None
+        } else {
+            Option.Some(key)
+        }
+    }
+
     /// The first explicit key in document order.
     fn find_key(&self, key: str): Option<usize> {
         if let Option.Some(i) = self.program.tree.find_key(key) {
