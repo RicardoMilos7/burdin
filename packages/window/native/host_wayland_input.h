@@ -152,6 +152,8 @@ static int cww_xkb_load(CwwXkb *xkb) {
     CWW_XKB(sym, "xkb_state_key_get_one_sym");
     CWW_XKB(utf8, "xkb_state_key_get_utf8");
     CWW_XKB(active, "xkb_state_mod_name_is_active");
+    CWW_XKB(state_keymap, "xkb_state_get_keymap");
+    CWW_XKB(key_repeats, "xkb_keymap_key_repeats");
     CWW_XKB(compose_table, "xkb_compose_table_new_from_locale");
     CWW_XKB(compose_table_unref, "xkb_compose_table_unref");
     CWW_XKB(compose_state, "xkb_compose_state_new");
@@ -165,6 +167,7 @@ static int cww_xkb_load(CwwXkb *xkb) {
 }
 
 static void cww_clear_keymap(CwwLoop *loop) {
+    loop->repeat_token = 0;
     if (loop->xkb_state) loop->xkb.state_unref(loop->xkb_state);
     if (loop->compose_state) loop->xkb.compose_unref(loop->compose_state);
     loop->xkb_state = NULL;
@@ -225,7 +228,7 @@ static void cww_keyboard_leave(void *data, struct CwwProxy *keyboard, uint32_t s
     CwwLoop *loop = data;
     CwwWindow *w = cww_find_surface(loop, surface);
     if (w && w->token == loop->keyboard_token) {
-        loop->keyboard_token = 0;
+        loop->keyboard_token = loop->repeat_token = 0;
         if (loop->clipboard_serial_token == w->token) loop->clipboard_serial_token = 0;
         if (loop->compose_state) loop->xkb.compose_reset(loop->compose_state);
     }
@@ -248,19 +251,17 @@ static int cww_key_text(CwwLoop *loop, uint32_t code, uint32_t key, char *out, s
     return loop->xkb.utf8(loop->xkb_state, key + 8u, out, capacity);
 }
 
-static void cww_keyboard_key(void *data, struct CwwProxy *keyboard, uint32_t serial,
-                             uint32_t time, uint32_t key, uint32_t state) {
-    (void)keyboard; (void)time;
-    CwwLoop *loop = data;
-    if (state == 1 && loop->keyboard_token) {
-        loop->clipboard_serial = serial;
-        loop->clipboard_serial_token = loop->keyboard_token;
-    }
+static uint64_t cww_monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0 ||
+        (uint64_t)ts.tv_sec > UINT64_MAX / UINT64_C(1000000000) - 1) return 0;
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+static void cww_emit_key(CwwLoop *loop, uint32_t key, uint32_t state, int repeat) {
     uint32_t code = 0, modifiers = cww_modifiers(loop);
-    if (key > UINT32_MAX - 8u || state > 1) return;
     if (loop->xkb_state) code = loop->xkb.sym(loop->xkb_state, key + 8u);
     cww_input_enqueue(loop, (CwEvent){.window = loop->keyboard_token, .kind = CW_KEY,
-                                      .a = state != 0, .scan = key, .code = code,
+                                      .a = state != 0, .b = repeat, .scan = key, .code = code,
                                       .modifiers = modifiers});
     if (state && loop->xkb_state && !(modifiers & (2u | 4u | 8u)) &&
         !(loop->ime_enabled && loop->ime_token == loop->keyboard_token)) {
@@ -273,6 +274,37 @@ static void cww_keyboard_key(void *data, struct CwwProxy *keyboard, uint32_t ser
         }
     }
 }
+
+static void cww_repeat_key(CwwLoop *loop, uint64_t now) {
+    if (!now || !loop->repeat_token || loop->keyboard_token != loop->repeat_token ||
+        loop->repeat_rate <= 0 || now < loop->repeat_at) return;
+    cww_emit_key(loop, loop->repeat_scan, 1, 1);
+    uint64_t interval = UINT64_C(1000000000) / (uint32_t)loop->repeat_rate;
+    // Do not catch up missed repeats after sleep/resize or a slow app frame.
+    loop->repeat_at = now <= UINT64_MAX - interval ? now + interval : UINT64_MAX;
+}
+
+static void cww_keyboard_key(void *data, struct CwwProxy *keyboard, uint32_t serial,
+                             uint32_t time, uint32_t key, uint32_t state) {
+    (void)keyboard; (void)time;
+    CwwLoop *loop = data;
+    if (key > UINT32_MAX - 8u || state > 1 || !loop->keyboard_token) return;
+    if (state) {
+        loop->clipboard_serial = serial;
+        loop->clipboard_serial_token = loop->keyboard_token;
+        if (loop->repeat_rate > 0 && loop->xkb_state &&
+            loop->xkb.key_repeats(loop->xkb.state_keymap(loop->xkb_state), key + 8u)) {
+            uint64_t now = cww_monotonic_ns();
+            uint64_t delay = (uint32_t)loop->repeat_delay * UINT64_C(1000000);
+            loop->repeat_scan = key;
+            loop->repeat_token = now ? loop->keyboard_token : 0;
+            loop->repeat_at = now <= UINT64_MAX - delay ? now + delay : UINT64_MAX;
+        }
+    } else if (loop->repeat_scan == key) {
+        loop->repeat_token = 0;
+    }
+    cww_emit_key(loop, key, state, 0);
+}
 static void cww_keyboard_modifiers(void *data, struct CwwProxy *keyboard, uint32_t serial,
                                    uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
     (void)keyboard; (void)serial;
@@ -280,7 +312,11 @@ static void cww_keyboard_modifiers(void *data, struct CwwProxy *keyboard, uint32
     if (loop->xkb_state) loop->xkb.mask(loop->xkb_state, depressed, latched, locked, 0, 0, group);
 }
 static void cww_keyboard_repeat(void *data, struct CwwProxy *keyboard, int32_t rate, int32_t delay) {
-    (void)data; (void)keyboard; (void)rate; (void)delay;
+    (void)keyboard;
+    CwwLoop *loop = data;
+    loop->repeat_rate = rate > 0 ? (rate > 250 ? 250 : rate) : 0;
+    loop->repeat_delay = delay > 0 ? delay : 0;
+    if (!loop->repeat_rate) loop->repeat_token = 0;
 }
 static const struct {
     void (*keymap)(void *, struct CwwProxy *, uint32_t, int, uint32_t);

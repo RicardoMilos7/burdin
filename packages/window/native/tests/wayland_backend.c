@@ -74,6 +74,20 @@ int main(void) {
     assert(loop.input[4].kind == CW_KEY && loop.input[4].scan == 30 && loop.input[4].a == 1);
     assert(loop.input[5].kind == CW_LEAVE && loop.pointer_token == 0);
     loop.input_count = loop.input_head = 0;
+    cww_keyboard_repeat(&loop, NULL, 25, 300);
+    loop.repeat_token = window.token;
+    loop.repeat_scan = 30;
+    loop.repeat_at = 100;
+    cww_repeat_key(&loop, 99);
+    assert(loop.input_count == 0);
+    cww_repeat_key(&loop, 1000000000u);
+    cww_repeat_key(&loop, 1000000000u);
+    assert(loop.input_count == 1 && loop.input[0].b == 1);
+    assert(loop.repeat_at == 1040000000u);
+    cww_keyboard_leave(&loop, NULL, 11, surface);
+    assert(!loop.repeat_token);
+
+    loop.input_count = loop.input_head = 0;
     loop.ime_token = window.token;
     loop.ime_enabled = 1;
     cww_ime_preedit(&loop, NULL, "e\xcc\x81", 2, 3);
@@ -108,7 +122,7 @@ int main(void) {
     close(closed_pipe[0]);
     assert(cww_clip_write(closed_pipe[1], "x", 1) == -1 && errno == EPIPE);
     close(closed_pipe[1]);
-    assert(loop.clipboard_serial == 8 && loop.clipboard_serial_token == 41);
+    assert(loop.clipboard_serial == 8 && loop.clipboard_serial_token == 0);
     assert(!backend->clipboard_set(&loop, &window, "text", 4));
 
     assert(!backend->open());

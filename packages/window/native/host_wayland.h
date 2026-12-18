@@ -66,6 +66,8 @@ typedef struct CwwXkb {
     uint32_t (*sym)(void *, uint32_t);
     int (*utf8)(void *, uint32_t, char *, size_t);
     int (*active)(void *, const char *, unsigned);
+    void *(*state_keymap)(void *);
+    int (*key_repeats)(void *, uint32_t);
     void *(*compose_table)(void *, const char *, unsigned);
     void (*compose_table_unref)(void *);
     void *(*compose_state)(void *, unsigned);
@@ -119,7 +121,9 @@ struct CwwLoop {
     CwwOutput outputs[CWW_OUTPUT_CAP];
     struct CwwProxy *seat, *pointer, *keyboard;
     uint32_t seat_name;
-    uint64_t pointer_token, keyboard_token;
+    uint64_t pointer_token, keyboard_token, repeat_at, repeat_token;
+    uint32_t repeat_scan;
+    int32_t repeat_rate, repeat_delay;
     double pointer_x, pointer_y;
     CwwXkb xkb;
     void *xkb_state, *compose_state;
@@ -718,6 +722,7 @@ static int cww_poll(void *ctx, CwEvent *out) {
         return -1;
     }
     cww_clip_send_pending(loop);
+    cww_repeat_key(loop, cww_monotonic_ns());
     if (cww_emit_drop(loop, out)) return 1;
     for (CwwWindow *w = loop->windows; w; w = w->next) {
         CwEvent event = {.window = w->token};
