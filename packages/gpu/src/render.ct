@@ -45,6 +45,40 @@ enum VertexFormat : Copy, Clone, Eq, Debug {
     Unorm8x4,
     Uint32,
     Sint32,
+    Uint8,
+    Uint8x2,
+    Uint8x4,
+    Sint8,
+    Sint8x2,
+    Sint8x4,
+    Unorm8,
+    Unorm8x2,
+    Snorm8,
+    Snorm8x2,
+    Snorm8x4,
+    Uint16,
+    Uint16x2,
+    Uint16x4,
+    Sint16,
+    Sint16x2,
+    Sint16x4,
+    Unorm16,
+    Unorm16x2,
+    Unorm16x4,
+    Snorm16,
+    Snorm16x2,
+    Snorm16x4,
+    Float16,
+    Float16x2,
+    Float16x4,
+    Uint32x2,
+    Uint32x3,
+    Uint32x4,
+    Sint32x2,
+    Sint32x3,
+    Sint32x4,
+    Unorm10_10_10_2,
+    Unorm8x4BGRA,
 }
 
 /// Width of a vertex index.
@@ -156,7 +190,9 @@ struct VertexAttribute : Copy repr(C) {
 }
 
 VertexAttribute {
-    /// Specify a WGSL location, data format and byte offset.
+    /// An offset must be aligned to the smaller of four bytes and the
+    /// format width. The entire attribute must fit in the record. Normalized
+    /// and half-precision formats are read as f32 components by the shader.
     ///
     /// ```
     /// use gpu.{VertexAttribute, VertexFormat}
@@ -171,6 +207,40 @@ VertexAttribute {
             VertexFormat.Unorm8x4 => 4,
             VertexFormat.Uint32 => 5,
             VertexFormat.Sint32 => 6,
+            VertexFormat.Uint8 => 7,
+            VertexFormat.Uint8x2 => 8,
+            VertexFormat.Uint8x4 => 9,
+            VertexFormat.Sint8 => 10,
+            VertexFormat.Sint8x2 => 11,
+            VertexFormat.Sint8x4 => 12,
+            VertexFormat.Unorm8 => 13,
+            VertexFormat.Unorm8x2 => 14,
+            VertexFormat.Snorm8 => 15,
+            VertexFormat.Snorm8x2 => 16,
+            VertexFormat.Snorm8x4 => 17,
+            VertexFormat.Uint16 => 18,
+            VertexFormat.Uint16x2 => 19,
+            VertexFormat.Uint16x4 => 20,
+            VertexFormat.Sint16 => 21,
+            VertexFormat.Sint16x2 => 22,
+            VertexFormat.Sint16x4 => 23,
+            VertexFormat.Unorm16 => 24,
+            VertexFormat.Unorm16x2 => 25,
+            VertexFormat.Unorm16x4 => 26,
+            VertexFormat.Snorm16 => 27,
+            VertexFormat.Snorm16x2 => 28,
+            VertexFormat.Snorm16x4 => 29,
+            VertexFormat.Float16 => 30,
+            VertexFormat.Float16x2 => 31,
+            VertexFormat.Float16x4 => 32,
+            VertexFormat.Uint32x2 => 33,
+            VertexFormat.Uint32x3 => 34,
+            VertexFormat.Uint32x4 => 35,
+            VertexFormat.Sint32x2 => 36,
+            VertexFormat.Sint32x3 => 37,
+            VertexFormat.Sint32x4 => 38,
+            VertexFormat.Unorm10_10_10_2 => 39,
+            VertexFormat.Unorm8x4BGRA => 40,
         }
         VertexAttribute { location: location, format: kind, offset: offset }
     }

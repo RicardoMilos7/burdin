@@ -2059,11 +2059,49 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
     if (!same_device(ctx, module) || (layout && !same_device(ctx, layout))) return NULL;
     RenderOptions opt;
     memcpy(&opt, options, sizeof opt);
-    static const WGPUVertexFormat vertex_formats[] = {
-        WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3,
-        WGPUVertexFormat_Float32x4, WGPUVertexFormat_Unorm8x4, WGPUVertexFormat_Uint32, WGPUVertexFormat_Sint32
+    static const struct { WGPUVertexFormat format; uint32_t width; } vertex_formats[] = {
+        {WGPUVertexFormat_Float32, 4},
+        {WGPUVertexFormat_Float32x2, 8},
+        {WGPUVertexFormat_Float32x3, 12},
+        {WGPUVertexFormat_Float32x4, 16},
+        {WGPUVertexFormat_Unorm8x4, 4},
+        {WGPUVertexFormat_Uint32, 4},
+        {WGPUVertexFormat_Sint32, 4},
+        {WGPUVertexFormat_Uint8, 1},
+        {WGPUVertexFormat_Uint8x2, 2},
+        {WGPUVertexFormat_Uint8x4, 4},
+        {WGPUVertexFormat_Sint8, 1},
+        {WGPUVertexFormat_Sint8x2, 2},
+        {WGPUVertexFormat_Sint8x4, 4},
+        {WGPUVertexFormat_Unorm8, 1},
+        {WGPUVertexFormat_Unorm8x2, 2},
+        {WGPUVertexFormat_Snorm8, 1},
+        {WGPUVertexFormat_Snorm8x2, 2},
+        {WGPUVertexFormat_Snorm8x4, 4},
+        {WGPUVertexFormat_Uint16, 2},
+        {WGPUVertexFormat_Uint16x2, 4},
+        {WGPUVertexFormat_Uint16x4, 8},
+        {WGPUVertexFormat_Sint16, 2},
+        {WGPUVertexFormat_Sint16x2, 4},
+        {WGPUVertexFormat_Sint16x4, 8},
+        {WGPUVertexFormat_Unorm16, 2},
+        {WGPUVertexFormat_Unorm16x2, 4},
+        {WGPUVertexFormat_Unorm16x4, 8},
+        {WGPUVertexFormat_Snorm16, 2},
+        {WGPUVertexFormat_Snorm16x2, 4},
+        {WGPUVertexFormat_Snorm16x4, 8},
+        {WGPUVertexFormat_Float16, 2},
+        {WGPUVertexFormat_Float16x2, 4},
+        {WGPUVertexFormat_Float16x4, 8},
+        {WGPUVertexFormat_Uint32x2, 8},
+        {WGPUVertexFormat_Uint32x3, 12},
+        {WGPUVertexFormat_Uint32x4, 16},
+        {WGPUVertexFormat_Sint32x2, 8},
+        {WGPUVertexFormat_Sint32x3, 12},
+        {WGPUVertexFormat_Sint32x4, 16},
+        {WGPUVertexFormat_Unorm10_10_10_2, 4},
+        {WGPUVertexFormat_Unorm8x4BGRA, 4},
     };
-    static const uint32_t widths[] = {4, 8, 12, 16, 4, 4, 4};
     if (count > ctx->limits.maxVertexAttributes || opt.stride > ctx->limits.maxVertexBufferArrayStride ||
         opt.stride % 4 || (count && !opt.stride)) return fail("invalid vertex stride or attribute count");
     if ((opt.color != 0 && opt.color != 2) || (opt.depth && opt.depth != 3 && opt.depth != 4) || (opt.stencil && opt.depth != 4))
@@ -2079,8 +2117,11 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
     for (size_t i = 0; i < count; ++i) {
         VertexAttribute a;
         memcpy(&a, (const uint8_t *)attributes + i * sizeof a, sizeof a);
-        if (a.format >= COUNT(vertex_formats) || a.offset % 4 || a.offset >= opt.stride ||
-            widths[a.format] > opt.stride - a.offset || a.location >= ctx->limits.maxVertexAttributes) {
+        if (a.format >= COUNT(vertex_formats)) { free(attrs); return fail("unknown vertex format"); }
+        uint32_t width = vertex_formats[a.format].width;
+        uint32_t alignment = width < 4 ? width : 4;
+        if (a.offset % alignment || a.offset >= opt.stride ||
+            width > opt.stride - a.offset || a.location >= ctx->limits.maxVertexAttributes) {
             free(attrs); return fail("vertex attribute outside stride or device limits");
         }
         for (size_t j = 0; j < i; ++j) {
@@ -2088,10 +2129,10 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
                 free(attrs); return fail("duplicate vertex attribute location");
             }
         }
-        uint32_t end = (uint32_t)a.offset + widths[a.format];
+        uint32_t end = (uint32_t)a.offset + width;
         if (input.last_byte < end) input.last_byte = end;
         attrs[i] = WGPU_VERTEX_ATTRIBUTE_INIT;
-        attrs[i].format = vertex_formats[a.format];
+        attrs[i].format = vertex_formats[a.format].format;
         attrs[i].offset = a.offset;
         attrs[i].shaderLocation = a.location;
     }
