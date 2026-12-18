@@ -218,18 +218,22 @@ UVs or change rounded corners. Colors are straight 0xRRGGBBAA in the
 image's numeric color space. Positive radii are
 clamped to half the smaller dimension. Rounded edges use coverage
 `clamp(0.5 - signed_distance, 0, 1)`. Image UV coordinates are normalized
-edges. Nearest samples are tinted in either alpha convention without
-multiplying premultiplied RGB by the sampled alpha again. The shader emits
-premultiplied source-over color into a premultiplied RGBA8 attachment.
+edges. Nearest is the default; the batch may opt into bilinear filtering.
+Both filters tint either alpha convention without multiplying premultiplied
+RGB by sampled alpha again. The shader emits premultiplied color into a
+premultiplied RGBA8 attachment. Source-over is the default blend. A batch
+can opt into `QuadBlend.Additive`, which sums the premultiplied RGB and
+alpha channels and clamps them to the target's range. The mode applies
+to the entire batch and survives `clear()`. Damage replacement is unblended.
 
 **GPU10.** `draw_batch` clears, then draws a nonempty batch with one instanced
 draw of six procedural vertices. `append_batch` loads existing attachment
 contents. Sources are sampleable RGBA8 or BGRA8, distinct from the current
 attachment. A one-pixel white image suffices for an all-solid batch. The device
-lazily reuses the pipeline for each used alpha encoding, one sampler, viewport
-uniform and growing instance buffer. Each atlas lazily owns one cached binding.
-Updating its pixels does not invalidate the binding; dropping the texture
-releases it. Mixed encodings switch pipelines only between adjacent runs
+lazily reuses a pipeline per used blend and alpha encoding, a sampler per
+used filter, the viewport uniform and a growing instance buffer. Each atlas
+lazily owns a bind group per used blend and filter. Updating its pixels does
+not invalidate the groups; dropping the texture releases them. Mixed encodings switch pipelines only between adjacent runs
 when needed, without reordering draws or adding submissions.
 
 **GPU10a.** For multiple atlases, `QuadBatch.bind(index)` selects a slot for

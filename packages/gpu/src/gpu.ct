@@ -7,6 +7,7 @@ use commands.{Buffer, BufferUsage, CommandBuffer, CommandEncoder, MapMode}
 use drawing.{
     MultisampledColor,
     QuadBatch,
+    QuadBlend,
     Region,
     Sampler,
     SamplerAddress,

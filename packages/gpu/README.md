@@ -64,6 +64,14 @@ bleeding into neighbors. For translucent textures, use a premultiplied
 source when you need interpolation across transparent colors; straight
 sources are filtered as straight RGBA and then premultiplied as before.
 
+For glowing particles or light overlays, opt in with
+`batch.set_blend(QuadBlend.Additive)`. Additive sums premultiplied RGB and
+alpha, clamping each channel on the RGBA8 target. It works with either atlas
+alpha convention and does not affect filtering, clipping or draw count.
+Source-over remains the default. The chosen blend survives `clear()`; put
+ordinary overlays in a separate source-over batch. A damage replacement
+still clears its region before applying the batch's blend.
+
 For partial redraw, `device.draw_region(&target, &batch, textures.as_slice(), background, x, y, w, h)?`
 replaces just that rectangle, even for a transparent background. It also
 clips the entire batch to the rectangle, preserving everything outside it.

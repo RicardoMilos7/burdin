@@ -840,6 +840,14 @@ priv const QUAD_LAYOUT: () = if Quad.size() == 64
     panic("unexpected GPU command layout")
 }
 
+/// How a whole quad batch composites over its premultiplied RGBA8 target.
+enum QuadBlend : Copy, Clone, Eq, Debug {
+    /// Default premultiplied source-over composition.
+    SourceOver,
+    /// Add premultiplied color and alpha independently, clamped to 1.
+    Additive,
+}
+
 /// A reusable, painter-ordered list of solid and textured quads. Coordinates
 /// are physical pixels, top left origin. Colors use straight 0xRRGGBBAA.
 ///
@@ -855,6 +863,7 @@ struct QuadBatch {
     priv selected: usize,
     priv clip_bounds: [f32; 4],
     priv filter: u32,
+    priv blend: u32,
 }
 
 priv fn unclipped(): [f32; 4] {
@@ -876,6 +885,7 @@ QuadBatch {
             selected: 0,
             clip_bounds: unclipped(),
             filter: 0,
+            blend: 0,
         }
     }
 
@@ -887,6 +897,26 @@ QuadBatch {
         self.filter = match filter {
             SamplerFilter.Nearest => 0,
             SamplerFilter.Linear => 1,
+        }
+    }
+
+    /// Select a blend for the entire batch. SourceOver is the default.
+    /// Additive sums shader-premultiplied RGB and alpha on the target, making
+    /// it useful for light and particle overlays. This also applies to
+    /// append and damage draws; it does not change how damage is cleared.
+    /// The setting survives clear() and does not create extra draw runs.
+    ///
+    /// ```
+    /// use gpu.{QuadBatch, QuadBlend}
+    /// let mut batch = QuadBatch.new()
+    /// batch.set_blend(QuadBlend.Additive)
+    /// batch.rect(0.0, 0.0, 8.0, 8.0, 0.0, 0xff800040)
+    /// assert_eq(batch.draw_count(), 1)
+    /// ```
+    fn set_blend(&mut self, blend: QuadBlend) {
+        self.blend = match blend {
+            QuadBlend.SourceOver => 0,
+            QuadBlend.Additive => 1,
         }
     }
 
@@ -988,7 +1018,7 @@ QuadBatch {
         })
     }
 
-    /// Nearest sampling from normalized atlas UV edges, multiplied by a tint.
+    /// Sample normalized atlas UV edges with the batch's filter, multiplied by a tint.
     ///
     /// ```
     /// use gpu.QuadBatch
@@ -1034,16 +1064,37 @@ Device {
         }
         let status = unsafe {
             let ptr: CPtr<CVoid> = if batch.len() == 0 { CPtr.null() } else { &batch.items[0] as CPtr<CVoid> }
-            ffi.cgp_draw_filtered(
-                self.handle.ptr,
-                target.handle.ptr,
-                atlas.handle.ptr,
-                ptr,
-                batch.len(),
-                background,
-                if clear { 1 } else { 0 },
-                batch.filter,
-            )
+            if batch.blend == 0 {
+                ffi.cgp_draw_filtered(
+                    self.handle.ptr,
+                    target.handle.ptr,
+                    atlas.handle.ptr,
+                    ptr,
+                    batch.len(),
+                    background,
+                    if clear { 1 } else { 0 },
+                    batch.filter,
+                )
+            } else {
+                // Match the single-atlas path without allocating an atlas table.
+                let atlases = [atlas.handle.ptr]
+                ffi.cgp_paint_regions_blended(
+                    self.handle.ptr,
+                    target.handle.ptr,
+                    &atlases[0] as CPtr<CPtr<CVoid>>,
+                    1,
+                    CPtr.null(),
+                    0,
+                    ptr,
+                    batch.len(),
+                    background,
+                    if clear { 1 } else { 0 },
+                    CPtr.null(),
+                    0,
+                    batch.filter,
+                    batch.blend,
+                )
+            }
         }
         checked(status, operation)
     }
@@ -1169,7 +1220,7 @@ Device {
             let runs: CPtr<CVoid> = if batch.runs.is_empty() { CPtr.null() } else { &batch.runs[0] as CPtr<CVoid> }
             let items: CPtr<CVoid> = if batch.items.is_empty() { CPtr.null() } else { &batch.items[0] as CPtr<CVoid> }
             let areas: CPtr<CVoid> = if partial { &regions[0] as CPtr<CVoid> } else { CPtr.null() }
-            ffi.cgp_paint_regions_filtered(
+            ffi.cgp_paint_regions_blended(
                 self.handle.ptr,
                 target.handle.ptr,
                 &self.atlas_table[0] as CPtr<CPtr<CVoid>>,
@@ -1183,6 +1234,7 @@ Device {
                 areas,
                 regions.len(),
                 batch.filter,
+                batch.blend,
             )
         }
         self.atlas_table.clear()

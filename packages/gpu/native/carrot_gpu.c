@@ -128,6 +128,7 @@ typedef struct Scope {
 // Texture alpha is independent of its pixel format and device usages.
 enum { ALPHA_PREMULTIPLIED, ALPHA_STRAIGHT, ALPHA_COUNT };
 enum { QUAD_FILTER_COUNT = 2 };
+enum { QUAD_SOURCE_OVER, QUAD_ADDITIVE, QUAD_BLEND_COUNT };
 
 typedef struct {
     Counter refs;
@@ -139,7 +140,7 @@ typedef struct {
     char validation[ERROR_SIZE];
     char lost[ERROR_SIZE];
     Scope *scope;
-    WGPURenderPipeline quads[ALPHA_COUNT];
+    WGPURenderPipeline quads[QUAD_BLEND_COUNT][ALPHA_COUNT];
     WGPURenderPipeline replace;
     WGPUBindGroup replacement;
     WGPUSampler quad_samplers[QUAD_FILTER_COUNT];
@@ -199,7 +200,7 @@ typedef struct Object {
     WGPURenderPipeline blit;
     SurfaceState *surface_state;
     WGPUBindGroup source;
-    WGPUBindGroup paint[QUAD_FILTER_COUNT]; // one lazy bind group per atlas and filter
+    WGPUBindGroup paint[QUAD_BLEND_COUNT][QUAD_FILTER_COUNT]; // one lazy group per inferred layout and filter
     uint64_t source_id;
     WGPUTextureView view;
     uint8_t *mapping;
@@ -229,8 +230,9 @@ static void release_context(Context *ctx) {
     if (ctx->instances) p.BufferRelease(ctx->instances);
     for (size_t i = 0; i < QUAD_FILTER_COUNT; ++i)
         if (ctx->quad_samplers[i]) p.SamplerRelease(ctx->quad_samplers[i]);
-    for (unsigned a = 0; a < ALPHA_COUNT; ++a)
-        if (ctx->quads[a]) p.RenderPipelineRelease(ctx->quads[a]);
+    for (unsigned b = 0; b < QUAD_BLEND_COUNT; ++b)
+        for (unsigned a = 0; a < ALPHA_COUNT; ++a)
+            if (ctx->quads[b][a]) p.RenderPipelineRelease(ctx->quads[b][a]);
     if (ctx->queue) p.QueueRelease(ctx->queue);
     if (ctx->device) p.DeviceRelease(ctx->device);
     if (ctx->adapter) p.AdapterRelease(ctx->adapter);
@@ -282,8 +284,9 @@ void cgp_release(void *handle) {
     }
     free(obj->staging);
     if (obj->mapping) p.BufferUnmap(obj->raw);
-    for (size_t i = 0; i < QUAD_FILTER_COUNT; ++i)
-        if (obj->paint[i]) p.BindGroupRelease(obj->paint[i]);
+    for (unsigned b = 0; b < QUAD_BLEND_COUNT; ++b)
+        for (size_t i = 0; i < QUAD_FILTER_COUNT; ++i)
+            if (obj->paint[b][i]) p.BindGroupRelease(obj->paint[b][i]);
     if (obj->view) p.TextureViewRelease(obj->view);
     if (obj->source) p.BindGroupRelease(obj->source);
     if (obj->blit) p.RenderPipelineRelease(obj->blit);
@@ -1194,14 +1197,14 @@ static WGPUBlendState source_over(void) {
     return blend;
 }
 
-static WGPURenderPipeline ui_pipeline(Context *ctx, WGPUTextureFormat format, const char *code,
-                                      const char *fragment, const WGPUVertexBufferLayout *vertices) {
+static WGPURenderPipeline ui_pipeline_with_blend(Context *ctx, WGPUTextureFormat format, const char *code,
+                                                 const char *fragment, const WGPUVertexBufferLayout *vertices,
+                                                 const WGPUBlendState *blend) {
     WGPUShaderModule module = shader(ctx, code, WGPU_STRLEN);
     if (!module) return NULL;
-    WGPUBlendState blend = source_over();
     WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
     color.format = format;
-    color.blend = vertices ? &blend : NULL;
+    color.blend = blend;
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
     fs.module = module;
     fs.entryPoint = str_view(fragment, WGPU_STRLEN);
@@ -1217,6 +1220,12 @@ static WGPURenderPipeline ui_pipeline(Context *ctx, WGPUTextureFormat format, co
     p.ShaderModuleRelease(module);
     if (!healthy(ctx)) { if (pipe) p.RenderPipelineRelease(pipe); return NULL; }
     return pipe;
+}
+
+static WGPURenderPipeline ui_pipeline(Context *ctx, WGPUTextureFormat format, const char *code,
+                                      const char *fragment, const WGPUVertexBufferLayout *vertices) {
+    WGPUBlendState blend = source_over();
+    return ui_pipeline_with_blend(ctx, format, code, fragment, vertices, vertices ? &blend : NULL);
 }
 
 typedef struct { float width, height; uint32_t background, pad; } PaintUniform;
@@ -1250,10 +1259,10 @@ static int prepare_replacement(Context *ctx) {
 }
 
 #define QUAD_BYTES 64u
-static int prepare_quads(Context *ctx, uint64_t bytes, unsigned alpha_mask, uint32_t filter) {
+static int prepare_quads(Context *ctx, uint64_t bytes, unsigned alpha_mask, uint32_t filter, uint32_t blend) {
     if (bytes > ctx->limits.maxBufferSize) { fail("quad batch exceeds device buffer limit"); return 0; }
     for (unsigned a = 0; a < ALPHA_COUNT; ++a) {
-        if (!(alpha_mask & (1u << a)) || ctx->quads[a]) continue;
+        if (!(alpha_mask & (1u << a)) || ctx->quads[blend][a]) continue;
         WGPUVertexAttribute attrs[6];
         for (uint32_t i = 0; i < COUNT(attrs); ++i) {
             attrs[i] = WGPU_VERTEX_ATTRIBUTE_INIT;
@@ -1266,9 +1275,13 @@ static int prepare_quads(Context *ctx, uint64_t bytes, unsigned alpha_mask, uint
         layout.arrayStride = QUAD_BYTES;
         layout.attributeCount = COUNT(attrs);
         layout.attributes = attrs;
-        ctx->quads[a] = ui_pipeline(ctx, formats[0], quad_shader,
-                                    a == ALPHA_STRAIGHT ? "fs" : "fs_premul", &layout);
-        if (!ctx->quads[a]) return 0;
+        WGPUBlendState color = source_over();
+        // Both shaders emit premultiplied RGBA. Add alpha as well as color
+        // so the sum remains premultiplied even on a translucent target.
+        if (blend == QUAD_ADDITIVE) color.color.dstFactor = color.alpha.dstFactor = WGPUBlendFactor_One;
+        ctx->quads[blend][a] = ui_pipeline_with_blend(ctx, formats[0], quad_shader,
+                                                     a == ALPHA_STRAIGHT ? "fs" : "fs_premul", &layout, &color);
+        if (!ctx->quads[blend][a]) return 0;
     }
     if (!ctx->quad_samplers[filter]) {
         WGPUSampler sampler = sampler_new(ctx, (int)filter);
@@ -1290,8 +1303,8 @@ static int prepare_quads(Context *ctx, uint64_t bytes, unsigned alpha_mask, uint
 
 // A bind group owns its provider resources. Keep it with the texture, not
 // in a global cache that would prevent unused atlases from being released.
-static int prepare_paint(Context *ctx, Object *atlas, uint32_t filter) {
-    if (atlas->paint[filter]) return 1;
+static int prepare_paint(Context *ctx, Object *atlas, uint32_t filter, uint32_t blend) {
+    if (atlas->paint[blend][filter]) return 1;
     WGPUBindGroupEntry entries[3];
     for (unsigned i = 0; i < COUNT(entries); ++i) {
         entries[i] = WGPU_BIND_GROUP_ENTRY_INIT;
@@ -1302,13 +1315,14 @@ static int prepare_paint(Context *ctx, Object *atlas, uint32_t filter) {
     entries[1].textureView = atlas->view;
     entries[2].sampler = ctx->quad_samplers[filter];
     WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    desc.layout = p.RenderPipelineGetBindGroupLayout(ctx->quads[atlas->flags], 0);
+    // An inferred bind group layout belongs to its pipeline, not just its shader.
+    desc.layout = p.RenderPipelineGetBindGroupLayout(ctx->quads[blend][atlas->flags], 0);
     desc.entryCount = COUNT(entries);
     desc.entries = entries;
     WGPUBindGroup fresh = p.DeviceCreateBindGroup(ctx->device, &desc);
     p.BindGroupLayoutRelease(desc.layout);
     if (!healthy(ctx) || !fresh) { if (fresh) p.BindGroupRelease(fresh); return 0; }
-    atlas->paint[filter] = fresh;
+    atlas->paint[blend][filter] = fresh;
     return 1;
 }
 static WGPUColor clear_color(uint32_t rgba, uint32_t alpha) {
@@ -1351,14 +1365,15 @@ typedef struct { uint32_t x, y, width, height; } Damage;
 _Static_assert(sizeof(Damage) == 16, "damage rectangle layout");
 enum { MAX_DAMAGE = 8 };
 
-int32_t cgp_paint_regions_filtered(void *device, void *target, void *const *atlases, size_t atlas_count,
-                                   const void *runs, size_t run_count, const void *instances, size_t count,
-                                   uint32_t background, int32_t clear, const void *regions, size_t region_count,
-                                   uint32_t filter) {
+int32_t cgp_paint_regions_blended(void *device, void *target, void *const *atlases, size_t atlas_count,
+                                  const void *runs, size_t run_count, const void *instances, size_t count,
+                                  uint32_t background, int32_t clear, const void *regions, size_t region_count,
+                                  uint32_t filter, uint32_t blend) {
     Context *ctx = ((Object *)device)->ctx;
     Object *dst = target;
     if (!same_device(ctx, dst)) return 0;
     if (filter >= QUAD_FILTER_COUNT) { fail("unknown quad texture filter"); return 0; }
+    if (blend >= QUAD_BLEND_COUNT) { fail("unknown quad blend mode"); return 0; }
     Damage areas[MAX_DAMAGE];
     if (region_count > MAX_DAMAGE || (region_count && (clear || !regions))) {
         fail("invalid damage rectangle list");
@@ -1411,9 +1426,9 @@ int32_t cgp_paint_regions_filtered(void *device, void *target, void *const *atla
     if ((count || region_count) && !prepare_viewport(ctx)) return 0;
     if (region_count && !prepare_replacement(ctx)) return 0;
     if (count) {
-        if (!prepare_quads(ctx, bytes, alpha_mask, filter)) return 0;
+        if (!prepare_quads(ctx, bytes, alpha_mask, filter, blend)) return 0;
         for (size_t i = 0; i < run_count; ++i)
-            if (!prepare_paint(ctx, atlases[run_at(runs, i).slot], filter)) return 0;
+            if (!prepare_paint(ctx, atlases[run_at(runs, i).slot], filter, blend)) return 0;
         p.QueueWriteBuffer(ctx->queue, ctx->instances, 0, instances, bytes);
     }
     if (count || region_count) {
@@ -1443,16 +1458,25 @@ int32_t cgp_paint_regions_filtered(void *device, void *target, void *const *atla
             Object *atlas = atlases[run.slot];
             if (alpha != atlas->flags) {
                 alpha = atlas->flags;
-                p.RenderPassEncoderSetPipeline(pass, ctx->quads[alpha]);
+                p.RenderPassEncoderSetPipeline(pass, ctx->quads[blend][alpha]);
             }
             size_t end = i + 1 == run_count ? count : run_at(runs, i + 1).start;
-            p.RenderPassEncoderSetBindGroup(pass, 0, atlas->paint[filter], 0, NULL);
+            p.RenderPassEncoderSetBindGroup(pass, 0, atlas->paint[blend][filter], 0, NULL);
             p.RenderPassEncoderDraw(pass, 6, (uint32_t)(end - run.start), 0, (uint32_t)run.start);
         }
     }
     p.RenderPassEncoderEnd(pass);
     p.RenderPassEncoderRelease(pass);
     return finish_submit(ctx, encoder);
+}
+
+int32_t cgp_paint_regions_filtered(void *device, void *target, void *const *atlases, size_t atlas_count,
+                                   const void *runs, size_t run_count, const void *instances, size_t count,
+                                   uint32_t background, int32_t clear, const void *regions, size_t region_count,
+                                   uint32_t filter) {
+    return cgp_paint_regions_blended(device, target, atlases, atlas_count, runs, run_count,
+                                     instances, count, background, clear, regions, region_count, filter,
+                                     QUAD_SOURCE_OVER);
 }
 
 int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size_t atlas_count,

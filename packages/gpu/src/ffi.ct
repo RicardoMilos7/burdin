@@ -94,6 +94,22 @@ extern "C" {
         region_count: usize,
         filter: u32,
     ): i32
+    priv fn cgp_paint_regions_blended(
+        device: CPtr<CVoid>,
+        target: CPtr<CVoid>,
+        atlases: CPtr<CPtr<CVoid>>,
+        atlas_count: usize,
+        runs: CPtr<CVoid>,
+        run_count: usize,
+        instances: CPtr<CVoid>,
+        count: usize,
+        background: u32,
+        clear: i32,
+        regions: CPtr<CVoid>,
+        region_count: usize,
+        filter: u32,
+        blend: u32,
+    ): i32
     priv fn cgp_paint_regions(
         device: CPtr<CVoid>,
         target: CPtr<CVoid>,

@@ -57,6 +57,10 @@ int32_t cgp_paint_regions_filtered(void *device, void *target, void *const *atla
                                    const void *runs, size_t run_count, const void *instances, size_t count,
                                    uint32_t background, int32_t clear, const void *regions, size_t region_count,
                                    uint32_t filter);
+int32_t cgp_paint_regions_blended(void *device, void *target, void *const *atlases, size_t atlas_count,
+                                  const void *runs, size_t run_count, const void *instances, size_t count,
+                                  uint32_t background, int32_t clear, const void *regions, size_t region_count,
+                                  uint32_t filter, uint32_t blend);
 int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size_t atlas_count,
                           const void *runs, size_t run_count, const void *instances, size_t count,
                           uint32_t background, int32_t clear, const void *regions, size_t region_count);

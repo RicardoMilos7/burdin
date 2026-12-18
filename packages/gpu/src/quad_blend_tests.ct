@@ -1,0 +1,109 @@
+//! Exact offscreen pixels from the bundled quad shaders, with no window setup.
+priv use std.env
+
+priv use drawing.{QuadBatch, QuadBlend, Region, SamplerFilter}
+priv use gpu.{Backend, Device}
+
+priv fn quad_blend_device(): Result<Device> {
+    let required = env.get("CARROT_GPU_REQUIRE_QUAD_BLEND").is_some()
+    let device = match Device.open(if required { Backend.GL } else { Backend.Auto }) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("quad blend oracle requires software GL: {reason}").as_str())
+            }
+            skip("quad blend adapter unavailable")
+        }
+    }
+    let info = device.info()
+    if required {
+        assert_eq(info.backend, Backend.GL)?
+        assert(info.software)?
+    }
+    println("Quad blend oracle: {} ({:?}, software={})", info.name, info.backend, info.software)
+    Result.Ok(device)
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_QUAD_BLEND"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "quad blend changes the composition without disturbing source-over or filter caches" {
+    let mut device = quad_blend_device()?
+    let red: [u8; 4] = [255, 0, 0, 64]
+    let atlas = device.rgba_texture(1, 1, red[0..4])?
+    let target = device.render_target(1, 1)?
+    let background: u32 = 0x20408080
+    let mut batch = QuadBatch.new()
+    batch.image(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    device.draw_batch(&target, &batch, &atlas, background)?
+    let source_over = List<u8>.from([76, 24, 48, 160])
+    assert_eq(device.read_rgba_raw(&target)?, source_over)?
+
+    batch.set_blend(QuadBlend.Additive)
+    assert_eq(batch.draw_count(), 1)?
+    let plus = List<u8>.from([80, 32, 64, 192])
+    device.draw_batch(&target, &batch, &atlas, background)?
+    assert_eq(device.read_rgba_raw(&target)?, plus)?
+    batch.set_filter(SamplerFilter.Linear)
+    device.draw_batch(&target, &batch, &atlas, background)?
+    assert_eq(device.read_rgba_raw(&target)?, plus)?
+    device.append_batch(&target, &batch, &atlas)?
+    assert_eq(device.read_rgba_raw(&target)?, List<u8>.from([144, 32, 64, 255]))?
+
+    batch.set_blend(QuadBlend.SourceOver)
+    device.draw_batch(&target, &batch, &atlas, background)?
+    assert_eq(device.read_rgba_raw(&target)?, source_over)?
+    batch.set_filter(SamplerFilter.Nearest)
+    device.draw_batch(&target, &batch, &atlas, background)?
+    assert_eq(device.read_rgba_raw(&target)?, source_over)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_QUAD_BLEND"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "quad additive uses both source alpha conventions and preserves disjoint damage gaps" {
+    let mut device = quad_blend_device()?
+    let red: [u8; 4] = [255, 0, 0, 64]
+    let green: [u8; 4] = [0, 100, 0, 100]
+    let straight = device.rgba_texture(1, 1, red[0..4])?
+    let premultiplied = device.render_target(1, 1)?
+    device.update_rgba(&premultiplied, green[0..4])?
+    let atlases = [straight, premultiplied]
+    let target = device.render_target(5, 1)?
+    let background: u32 = 0x20408080
+    let mut batch = QuadBatch.new()
+    batch.set_blend(QuadBlend.Additive)
+    batch.image(0.0, 0.0, 3.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(1)
+    batch.image(2.0, 0.0, 3.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    assert_eq(batch.draw_count(), 2)?
+    device.draw_batches(&target, &batch, atlases[0..2], background)?
+    let mixed = List<u8>.from([80, 32, 64, 192, 80, 32, 64, 192, 80, 132, 64, 255, 16, 132, 64, 228, 16, 132, 64, 228])
+    assert_eq(device.read_rgba_raw(&target)?, mixed)?
+
+    device.draw_batch(&target, &QuadBatch.new(), &atlases[0], 0x0000ffff)?
+    batch.clear()
+    // clear() resets clip/atlas, but retains Additive.
+    batch.clip(0.0, 0.0, 1.0, 1.0)
+    batch.image(0.0, 0.0, 5.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(1)
+    batch.clip(4.0, 0.0, 1.0, 1.0)
+    batch.image(0.0, 0.0, 5.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    let regions = [Region { x: 0, y: 0, width: 2, height: 1 }, Region { x: 3, y: 0, width: 2, height: 1 }]
+    device.draw_regions(&target, &batch, atlases[0..2], background, regions[0..2])?
+    // Damage replaces the two unpainted region pixels, and leaves the blue gap.
+    let damage = List<u8>.from([80, 32, 64, 192, 16, 32, 64, 128, 0, 0, 255, 255, 16, 32, 64, 128, 16, 132, 64, 228])
+    assert_eq(device.read_rgba_raw(&target)?, damage)?
+}
