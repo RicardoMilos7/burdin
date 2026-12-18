@@ -35,7 +35,8 @@ static int fake_poll(void *state, CwEvent *out) {
 }
 static const CwBackend fake_api = {
     CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE, NULL, fake_close, fake_create, fake_destroy,
-    fake_metrics, fake_native, fake_title, fake_size, fake_visible, fake_present, fake_poll
+    fake_metrics, fake_native, fake_title, fake_size, fake_visible, fake_present, fake_poll,
+    NULL, NULL, NULL, NULL, NULL
 };
 static uint64_t fake_loop(void) {
     CwLoop *loop = calloc(1, sizeof(*loop)); assert(loop);

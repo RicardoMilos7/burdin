@@ -440,7 +440,8 @@ static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
         CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
-        cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll
+        cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
+        NULL, NULL, NULL, NULL, NULL
     };
     return &api;
 }

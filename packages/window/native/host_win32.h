@@ -706,6 +706,7 @@ static const CwBackend *cw_win32_backend(void) {
         CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT,
         cw_win32_open, cw_win32_close, cw_win32_create, cw_win32_destroy, cw_win32_metrics, cw_win32_handles,
         cw_win32_title, cw_win32_size, cw_win32_visible, cw_win32_present, cw_win32_poll,
+        NULL, NULL, NULL, NULL, NULL,
     };
     return &backend;
 }

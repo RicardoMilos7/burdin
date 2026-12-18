@@ -5,6 +5,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <stdatomic.h>
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+extern long syscall(long number, ...);
+#endif
 
 #ifdef _MSC_VER
 #define CW_LOCAL __declspec(thread)
@@ -19,7 +27,9 @@ static int cw_fail(const char *message) {
 }
 const char *carrot_window_error(void) { return cw_error; }
 
-#if defined(__linux__)
+#if defined(_WIN32)
+#include "host_win32.h"
+#elif defined(__linux__)
 #include "host_x11.h"
 #include "host_wayland.h"
 #endif
@@ -27,7 +37,9 @@ const char *carrot_window_error(void) { return cw_error; }
 // Backends are deliberately opt-in until the parity matrix is complete. Radish's
 // existing SDL host and deterministic EventLoop.headless remain unchanged.
 static const CwBackend *cw_backend(int kind) {
-#if defined(__linux__)
+#if defined(_WIN32)
+    if (kind == 1) return cw_win32_backend();
+#elif defined(__linux__)
     if (kind == 4) return cw_x11_backend();
     if (kind == 3) return cw_wayland_backend();
 #else
@@ -51,14 +63,33 @@ typedef struct CwLoop {
     CwWindow *windows;
     size_t count;
 } CwLoop;
-static CwLoop *cw_loops;
-static uint64_t cw_next_token = 1;
-static size_t cw_loop_count;
+// Different native loops never race through a process-global registry. Tokens
+// remain process-unique even if unsafe C callers create loops on several threads.
+static CW_LOCAL CwLoop *cw_loops;
+static CW_LOCAL size_t cw_loop_count;
+#if defined(_WIN32)
+static volatile LONG64 cw_next_token = 1;
+#else
+static _Atomic uint64_t cw_next_token = 1;
+#endif
 
 static uint64_t cw_token(void) {
-    // Never wrap a token: an old user-visible ID must not name a new object.
-    if (cw_next_token == INT64_MAX) { cw_fail("Native window token space exhausted"); return 0; }
-    return cw_next_token++;
+#if defined(_WIN32)
+    LONG64 next = InterlockedCompareExchange64(&cw_next_token, 0, 0);
+    while (next < INT64_MAX) {
+        LONG64 actual = InterlockedCompareExchange64(&cw_next_token, next + 1, next);
+        if (actual == next) return (uint64_t)next;
+        next = actual;
+    }
+#else
+    uint64_t next = atomic_load_explicit(&cw_next_token, memory_order_relaxed);
+    while (next < INT64_MAX) {
+        if (atomic_compare_exchange_weak_explicit(&cw_next_token, &next, next + 1,
+                memory_order_relaxed, memory_order_relaxed)) return next;
+    }
+#endif
+    cw_fail("Native window token space exhausted");
+    return 0;
 }
 static CwLoop *cw_loop(uint64_t token) {
     for (CwLoop *loop = cw_loops; loop; loop = loop->next) {
@@ -79,6 +110,11 @@ static int cw_extent(int width, int height) {
     return width > 0 && height > 0 && width <= 32768 && height <= 32768;
 }
 uint64_t carrot_window_open(int kind) {
+#if defined(__linux__)
+    if (syscall(SYS_gettid) != (long)getpid()) {
+        cw_fail("Native windows must be opened on the process main thread"); return 0;
+    }
+#endif
     const CwBackend *api = cw_backend(kind);
     if (!api) { cw_fail("Native backend not implemented for this platform"); return 0; }
     if (cw_loop_count >= 64) { cw_fail("At most 64 native event loops may be open"); return 0; }
@@ -215,7 +251,7 @@ int carrot_window_poll(uint64_t token, int64_t *values, double *coords, char *te
         CwWindow *window = loop->windows;
         while (window && window->token != event.window) window = window->next;
         if (!window) continue; // queued event for an already retired host
-        if (event.kind < CW_CLOSE || event.kind > CW_DROP_END || event.length >= sizeof(event.text)) {
+        if (event.kind < CW_CLOSE || event.kind > CW_IME_COMMIT || event.length >= sizeof(event.text)) {
             cw_fail("Native backend produced an invalid event"); return -1;
         }
         values[0] = (int64_t)event.window; values[1] = event.kind;
@@ -227,4 +263,53 @@ int carrot_window_poll(uint64_t token, int64_t *values, double *coords, char *te
         return 1;
     }
     return 0;
+}
+
+int carrot_window_clipboard_get(uint64_t token, uint64_t id, char *out, size_t capacity, size_t *written) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window || !out || !written || capacity < 1048577) {
+        cw_fail("Invalid clipboard snapshot output"); return -1;
+    }
+    *written = 0;
+    if (!loop->api->clipboard_get) { cw_fail("Native clipboard is not implemented for this backend"); return -1; }
+    int result = loop->api->clipboard_get(loop->state, window->state, out, capacity, written);
+    if (*written > 1048576 || *written >= capacity) { cw_fail("Native clipboard snapshot exceeds bounds"); return -1; }
+    if (result > 0) out[*written] = 0;
+    return result;
+}
+int carrot_window_clipboard_set(uint64_t token, uint64_t id, const char *text, size_t length) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window || !text || length > 1048576 || memchr(text, 0, length)) return cw_fail("Invalid clipboard text");
+    if (!loop->api->clipboard_set) return cw_fail("Native clipboard is not implemented for this backend");
+    return loop->api->clipboard_set(loop->state, window->state, text, length);
+}
+int carrot_window_edit(uint64_t token, uint64_t id, int active, double x, double y, double width, double height) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (!(x >= -1e7 && x <= 1e7 && y >= -1e7 && y <= 1e7 &&
+          width >= 0.0 && width <= 32768.0 && height >= 0.0 && height <= 32768.0))
+        return cw_fail("Invalid native IME caret rectangle");
+    if (!loop->api->edit) return cw_fail("Native text-input positioning is not implemented for this backend");
+    return loop->api->edit(loop->state, window->state, active != 0, x, y, width, height);
+}
+int carrot_window_dialog(uint64_t token, uint64_t id, uint32_t request, int kind,
+                          const char *filters, size_t length, const char *location) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (kind < 1 || kind > 3 || !filters || length > 16384 || !location || (kind == 3 && length))
+        return cw_fail("Invalid native dialog request");
+    if (!loop->api->dialog) return cw_fail("Native dialogs are not implemented for this backend");
+    return loop->api->dialog(loop->state, window->state, request, kind, filters, length, location);
+}
+int carrot_window_metal(uint64_t token, uint64_t id, int acquire, uint64_t *layer) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window || !layer) return cw_fail("Invalid Metal layer request");
+    *layer = 0;
+    if (!loop->api->metal) return cw_fail("Metal layers are not implemented for this backend");
+    return loop->api->metal(loop->state, window->state, acquire != 0, layer);
 }

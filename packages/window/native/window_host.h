@@ -10,8 +10,8 @@
 typedef struct CwConfig {
     uint64_t token;
     const char *title;
-    int width, height, min_width, min_height, max_width, max_height;
-    int x, y;
+    int width, height, min_width, min_height, max_width, max_height; // initial logical units
+    int x, y; // native global desktop coordinates
     unsigned flags; // visible=1, resizable=2, decorations=4, positioned=8
 } CwConfig;
 
@@ -25,7 +25,7 @@ enum {
     CW_CLOSE = 1, CW_DESTROYED, CW_RESIZED, CW_MOVED, CW_FOCUS,
     CW_REDRAW, CW_KEY, CW_MOTION, CW_ENTER, CW_LEAVE, CW_BUTTON,
     CW_WHEEL, CW_TEXT, CW_PREEDIT, CW_SCALE,
-    CW_DROP_BEGIN, CW_DROP_FILE, CW_DROP_END
+    CW_DROP_BEGIN, CW_DROP_FILE, CW_DROP_END, CW_DIALOG, CW_IME_COMMIT
 };
 // Modifiers: shift=1, ctrl=2, alt=4, super=8, caps=16, num=32.
 // KEY a=pressed, b=repeat, code=native virtual key/keysym, scan=scan code.
@@ -33,6 +33,10 @@ enum {
 // WHEEL a=0 lines/1 pixels, x/y are signed deltas.
 // TEXT/PREEDIT length bytes are valid UTF-8, excluding the final terminator.
 // PREEDIT a/b are UTF-8 byte cursor offsets (-1 means unknown).
+// DROP_FILE a=1 continuation / a=0 final UTF-8 path fragment. Backends stage
+// the complete bounded gesture before BEGIN; no truncated paths are published.
+// DIALOG code=request, a=1 selected/0 cancelled/-1 failed; b=1 continuation,
+// b=0 final. Selected path fragments must end on a UTF-8 codepoint boundary.
 typedef struct CwEvent {
     uint64_t window;
     int kind, a, b;
@@ -66,6 +70,19 @@ typedef struct CwBackend {
                    const uint8_t *rgba, size_t length);
     // -1 error, 0 no event available, 1 event. Never blocks waiting for input.
     int (*poll)(void *loop, CwEvent *out);
+    // Optional services. NULL means not implemented; capability bits must agree.
+    // get: -1 error, 0 no text format, 1 snapshot (including empty); max 1 MiB.
+    int (*clipboard_get)(void *loop, void *owner, char *out, size_t capacity, size_t *written);
+    int (*clipboard_set)(void *loop, void *owner, const char *text, size_t length);
+    // Caret rectangle in physical client pixels; active=0 disables composition.
+    int (*edit)(void *loop, void *owner, int active, double x, double y, double width, double height);
+    // Asynchronous open=1/save=2/folder=3. NUL-delimited label/pattern pairs;
+    // at most 32 pairs/16 KiB, caller validated. Empty filters means no hint.
+    int (*dialog)(void *loop, void *owner, uint32_t request, int kind,
+                  const char *filters, size_t filters_length, const char *location);
+    // Explicit Metal lease. Raw native() handle queries never acquire a layer.
+    // acquire=0 releases after every GPU surface using it has been destroyed.
+    int (*metal)(void *loop, void *owner, int acquire, uint64_t *layer);
 } CwBackend;
 
 // Sets the common thread-local last-error text; returns 0 for convenience.
