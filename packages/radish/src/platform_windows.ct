@@ -625,7 +625,16 @@ where
         if self.pump(false) {
             self.settle_closes()
         }
-        if self.changed {
+        // Focus changes may synthesize a transient dismissal without a
+        // physical event. Bound settling across the shared model as well.
+        for _ in 0..2 {
+            for i in 0..self.panes.len() {
+                self.flush(i, Option.None)
+            }
+            if !self.changed {
+                break
+            }
+            self.settle_closes()
             for i in 0..self.panes.len() {
                 let root = self.model.view(self.panes[i].key)
                 self.panes[i].tree.rebuild(root)
@@ -715,6 +724,9 @@ where
         let mut delay = if self.changed { 0 as u64 } else { max_wait_ms.min(1000) }
         let mut count: usize = 0
         for i in 0..self.panes.len() {
+            if !self.panes[i].tree.queued.is_empty() {
+                delay = 0
+            }
             if let Option.Some(output) = self.panes[i].output.first() {
                 count += 1
                 delay = output.next_delay_ms(delay)

@@ -1,0 +1,145 @@
+// A real floating selector. Run normally for a window, or pass a PNG path for a capture.
+use std.env
+
+use images
+
+use radish.{
+    Align,
+    App,
+    ComboBox,
+    ComboChoice,
+    ComboEvent,
+    Driver,
+    Element,
+    Key,
+    Modifiers,
+    Program,
+    Runner,
+    Style,
+    Theme,
+    button,
+    column,
+    row,
+    text,
+}
+
+const RED: u32 = 0xa9234aff
+const INK: u32 = 0x3c2330ff
+const MUTED: u32 = 0x785768ff
+
+enum Msg : Clone {
+    Crop(ComboEvent),
+    Save,
+}
+struct Harvest {
+    crop: ComboBox,
+    status: String,
+}
+
+fn label(value: str, size: f64, color: u32): Element<Msg> {
+    let mut style = Style.new().foreground(color)
+    style.font_size = size
+    text<Msg>(value).styled(style)
+}
+fn theme(): Theme {
+    let mut out = Theme.light()
+    out.accent = RED
+    out.focus = RED
+    out.hover = 0x8c1c3eff
+    out.active = 0x741636ff
+    out.text = INK
+    out.muted = MUTED
+    out.border = 0xdcc6cfff
+    out.background = 0xfff8faff
+    out.surface = 0xffffffff
+    out
+}
+Harvest {
+    fn new(): Harvest {
+        let mut crop = ComboBox.new("Harvest crop", 72.0, 24.0)
+        crop.highlight_style = Style.new().background(RED).foreground(0xffffffff)
+        for (key, name, available) in [
+            ("french", "French Breakfast", true),
+            ("scarlet", "Scarlet Globe", true),
+            ("watermelon", "Watermelon", false),
+            ("nantes", "Nantes carrot", true),
+            ("purple", "Purple Haze carrot", true),
+            ("golden", "Golden beet", true),
+            ("kale", "Tuscan kale", true),
+        ] {
+            assert(crop.push(ComboChoice.new(key, name, available)))
+        }
+        assert(crop.select("french"))
+        Harvest { crop, status: String.from("Bed 04 / Thu harvest") }
+    }
+}
+Harvest : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let fields = column([
+            label("VARIETY", 12.0, MUTED),
+            self.crop.view(210.0, Msg.Crop).key("crop"),
+            button("Save harvest plan").on_press(Msg.Save).key("save").width(210.0).height(30.0),
+        ]).spacing(8.0).width(210.0)
+        let notes = column([
+            label("A POPUP, NOT A REFLOW", 11.0, RED),
+            label("Form stays put.", 17.0, INK),
+            label(
+                "Type to filter.\nArrows move.\nEnter selects.\nTab goes onward.",
+                13.0,
+                MUTED,
+            ),
+            label(self.status.as_str(), 12.0, RED).live_region(),
+        ]).spacing(10.0).width(180.0)
+        column([
+            label("RADISH / TYPED SELECTORS", 12.0, RED),
+            label("Pick the next harvest", 26.0, INK).height(34.0),
+            row([fields, notes]).spacing(20.0).align_children(Align.Start),
+        ]).padding(18.0).spacing(10.0).background(0xfff8faff)
+    }
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Crop(event) => {
+                let _ = self.crop.update(event)
+            }
+            Msg.Save => {
+                self.status = if let Option.Some(choice) = self.crop.selected() {
+                    format("Saved: {}", choice.label)
+                } else {
+                    String.from("Choose a variety first")
+                }
+            }
+        }
+    }
+}
+fn capture(): Driver<Harvest, Msg> {
+    let mut driver = Driver<Harvest, Msg>.new(Harvest.new(), 450.0, 266.0)
+    driver.renderer.theme = theme()
+    driver.resize(450.0, 266.0, 2.0)
+    let root = driver.find_key("crop").unwrap()
+    let trigger = driver.find_key_in(root, "control").unwrap()
+    assert(driver.click_id(trigger))
+    driver
+}
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 2 {
+        let mut driver = capture()
+        images.save(&driver.screenshot().unwrap(), args[1].as_str())?
+        return Result.Ok(())
+    }
+    let program = Program<Harvest, Msg>.new(Harvest.new(), 450.0, 266.0)
+    let mut runner = Runner<Harvest, Msg>.open(program, "Radish · Harvest choices")?
+    runner.set_theme(theme())
+    runner.run()
+}
+
+test "selector capture leaves the following action in place and Tab returns to it without committing" {
+    let mut driver = capture()
+    assert(driver.program.model.crop.is_open())?
+    let _ = driver.press(Key.Down, Modifiers.none())
+    let _ = driver.press(Key.Tab, Modifiers.none())
+    assert(!driver.program.model.crop.is_open())?
+    assert_eq(driver.program.model.crop.selected().unwrap().key.as_str(), "french")?
+    assert_eq(driver.program.tree.focus_id, driver.find_key("save").unwrap())?
+    assert(driver.screenshot().is_some())?
+}

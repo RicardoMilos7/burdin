@@ -110,7 +110,10 @@ test "data select distinguishes disabled, committed and highlighted options in t
     app.send(ComboEvent.Navigate(Key.Down))
     assert(app.frame())?
     let snapshot = accessibility(&app.tree)
-    assert_eq(snapshot.get(trigger).unwrap().expanded, Option.Some(true))?
+    // The trigger remains mounted behind the modal popup; the expanded
+    // ComboBox semantic node is the active floating surface, not that anchor.
+    let expanded = combo_id(&snapshot)
+    assert_eq(snapshot.get(expanded).unwrap().expanded, Option.Some(true))?
     let l = app.tree.find_key("l").unwrap()
     let m = app.tree.find_key("m").unwrap()
     let s = app.tree.find_key("s").unwrap()

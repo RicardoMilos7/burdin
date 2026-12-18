@@ -463,6 +463,12 @@ Tree<M> {
     /// ```
     fn focus(&mut self, id: usize): bool {
         if id == 0 {
+            if !self.nodes.is_empty() {
+                let modal = self.modal()
+                if let Option.Some(message) = self.retire_transient(modal) {
+                    self.queued.push(message)
+                }
+            }
             self.blur_focus()
             return true
         }
@@ -470,11 +476,21 @@ Tree<M> {
             Option.Some(i) => i,
             Option.None => return false,
         }
+        if !self.nodes[index].element.focusable || !self.enabled_at(index) {
+            return false
+        }
+        let active = self.modal()
+        if (index < active || index >= self.nodes[active].end) && self.transient_panel(active) {
+            let outer = self.outer_panel_scope(active)
+            if index < outer || index >= self.nodes[outer].end {
+                return false
+            }
+            if let Option.Some(message) = self.retire_transient(active) {
+                self.queued.push(message)
+            }
+        }
         let modal = self.modal()
-        if index < modal
-            || index >= self.nodes[modal].end
-            || !self.nodes[index].element.focusable
-            || !self.enabled_at(index) {
+        if index < modal || index >= self.nodes[modal].end {
             return false
         }
         if self.focus_id != id {
@@ -906,6 +922,11 @@ Tree<M> where M: Clone {
                 }
             }
         }
+        if key == Key.Tab && !mods.ctrl && !mods.alt && !mods.meta && self.transient_panel(modal) {
+            let message = self.retire_transient(modal)
+            let _ = self.next_focus(mods.shift)
+            return message
+        }
         if key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some() {
             let dismissed = self.dismiss_surface(modal, false)
             if dismissed.is_some() {
@@ -1026,10 +1047,12 @@ Tree<M> where M: Clone {
                 Option.None
             }
             Input.Blur => {
+                let modal = self.modal()
+                let message: Option<M> = if self.nodes.is_empty() { Option.None } else { self.retire_transient(modal) }
                 self.release()
                 self.hover(Option.None)
                 self.blur_focus()
-                Option.None
+                message
             }
             _ => {
                 if let Option.Some(index) = self.index_of(self.focus_id) {

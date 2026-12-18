@@ -399,6 +399,7 @@ Tree<M> {
         self.capture_id = 0
         // Visibility of a panel depends on the new anchor clip. Resolve it before modal selection.
         self.layout_pass(true, false)
+        self.retire_hidden_transients()
         self.modal_index = self.find_modal()
         let modal = self.modal()
         let active = self.nodes[modal].modal_surface()

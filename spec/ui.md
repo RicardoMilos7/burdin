@@ -282,6 +282,19 @@ active modal. They never scroll an ancestor behind a dialog or menu, even
 when all its content fits (`modal_wheel_tests.ct`, `menu_overflow_tests.ct`).
 Escape and outside presses request dismissal; unmount restores the preceding
 focus if the widget still exists.
+
+A `ComboBox.view` keeps a thirty-logical-pixel trigger in flow and mounts
+its open option menu as an anchored, window-clamped popover. Its search
+header stays outside the option scroller. Only selection commits a candidate;
+Escape or outside press closes and restores the trigger. Tab and Shift+Tab
+close and continue form traversal, explicit valid focus changes keep their
+destination, and window blur clears focus. An outside press is consumed.
+`Popover.local` scopes an anchor key to the panel's immediate parent, and
+`PopoverDismiss.Transient` additionally retires on focus departure or a hidden
+anchor. Other dismissal policies keep their existing behavior. Synthesized
+dismissals drain through bounded ordinary Program/WindowSet frame turns.
+See `combo_overlay_tests.ct` and `data_combo_tests.ct`.
+
 `.autofocus()` requests focus on mount or a false-to-true edge. A `.tooltip(text)`
 appears at the end of `tree.tooltip_delay` milliseconds of uninterrupted
 hover, without keeping the window awake while idle.

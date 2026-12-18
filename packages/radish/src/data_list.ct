@@ -267,10 +267,14 @@ VirtualList {
 
     /// Determine the half-open range needed to paint the viewport and its overscan.
     fn window(&self): RowWindow {
-        if self.count == 0 || self.viewport == 0.0 {
+        self.window_height(self.viewport)
+    }
+
+    priv fn window_height(&self, height: f64): RowWindow {
+        if self.count == 0 || height == 0.0 {
             return RowWindow { first: 0, end: 0, top: 0.0 }
         }
-        let bottom = self.offset + self.viewport
+        let bottom = self.offset + height
         let first = self.prefix(self.offset).saturating_sub(self.overscan)
         let mut end = self.prefix(bottom)
         if end < self.count && self.top(end) < bottom {
@@ -308,8 +312,18 @@ VirtualList {
     /// assert_eq(list.children.len(), 6)
     /// ```
     fn view<M, F: Fn(usize): Element<M>>(&self, width: f64, row: F, on_scroll: Fn(f64): M): Element<M> {
+        self.view_height(width, self.viewport, row, Option.Some(on_scroll))
+    }
+
+    priv fn view_height<M, F: Fn(usize): Element<M>>(
+        &self,
+        width: f64,
+        height: f64,
+        row: F,
+        on_scroll: Option<Fn(f64): M>,
+    ): Element<M> {
         let w = size(width)
-        let window = self.window()
+        let window = self.window_height(height)
         let mut elements = List<Element<M>>.with_capacity(window.end - window.first)
         let mut y = window.top
         for i in window.first..window.end {
@@ -325,15 +339,19 @@ VirtualList {
             elements.push(element.width(w).height(h).at(0.0, y))
             y += h
         }
-        let offset = self.offset
-        let limit = self.max_offset()
-        Element<M>.group(Kind.ListView, elements).width(w).height(self.viewport).on_event(|input: Input|: Option<M> {
+        let mut view = Element<M>.group(Kind.ListView, elements).width(w).height(height)
+        if let Option.Some(callback) = on_scroll {
+            let offset = self.offset
+            let limit = self.max_offset()
+            view = view.on_event(|input: Input|: Option<M> {
                 if let Input.Scroll(_, _, _, dy) = input {
                     if (dy < 0.0 && offset > 0.0) || (dy > 0.0 && offset < limit) {
-                        return Option.Some(on_scroll(dy))
+                        return Option.Some(callback(dy))
                     }
                 }
                 Option.None
             })
+        }
+        view
     }
 }

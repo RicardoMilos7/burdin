@@ -40,6 +40,31 @@ without committing its highlighted candidate. Enter in the search field
 still commits. A plain, non-searchable select has no separate Close button:
 its display keeps ordinary Enter/Space commit behavior and Escape cancels.
 
+The menu is a floating, viewport-clamped popover. It can flip above the
+trigger near the bottom edge; opening it never moves the following form
+control. Its search header stays fixed while the options scroll. Escape or
+an outside press dismisses it and restores the trigger. Tab and Shift+Tab
+close it and continue to the next or previous form control; explicit focus
+changes stay at their valid destination, and window blur leaves focus clear.
+An outside press is consumed rather than clicking through the popup.
+
+Forward **all** `ComboEvent` values to `update`, including the view-generated
+`Dismiss`, `NavigateViewport` and `ScrollViewport` messages. The latter two
+report actual option allocation before paging or scrolling in a short window.
+Searching, moving the candidate and dismissal never change the saved
+selection. Give each sibling combo a different root `.key(...)`; its internal
+anchor and editor keys are scoped to that component instance.
+
+The [floating selector capture](../../#dui-screens-title) comes from an actual
+Radish frame, not an interactive browser recreation. Run the same Elm model
+as a desktop app or capture it with the deterministic embedded font:
+
+```shell
+carrot run packages/radish/examples/combo_form.ct
+carrot test packages/radish/examples/combo_form.ct
+carrot run packages/radish/examples/combo_form.ct -- combo-popup.png
+```
+
 ```carrot
 use radish.{ComboBox, ComboChoice, ComboEvent, Key, Tree, check_accessibility}
 

@@ -391,7 +391,17 @@ where
     /// Redraw at most once per presentation opportunity. False means no presentation is necessary.
     fn frame(&mut self): bool {
         self.poll_sources(64)
-        if self.view_dirty {
+        // Explicit focus requests can close a transient panel without a
+        // physical input event. Settle at most one follow-up rebuild, never
+        // an unbounded reducer/view loop in a presentation opportunity.
+        for _ in 0..2 {
+            let queued = mem.take(&mut self.tree.queued)
+            for message in queued.into_iter() {
+                self.send(message)
+            }
+            if !self.view_dirty {
+                break
+            }
             self.tree.rebuild(self.model.view())
             self.view_dirty = false
         }
@@ -503,7 +513,7 @@ where
 
     /// Time until the next timer or background poll; never exceed the platform's idle budget.
     fn next_delay_ms(&self, idle_ms: u64): u64 {
-        if self.view_dirty || self.tree.dirty {
+        if self.view_dirty || self.tree.dirty || !self.tree.queued.is_empty() {
             return 0
         }
         let mut delay = if self.subscriptions.is_empty() { idle_ms } else { idle_ms.min(16) }
