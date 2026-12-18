@@ -332,7 +332,7 @@ Packing : App<Msg> {
         match message {
             Msg.Table(event) => { let _ = self.table.update(event) }
             Msg.Check(TableCheckEvent.Toggle(id)) => {
-                if self.table.row_by_source_id(id).is_none() {
+                if !self.table.row_is_visible(id) {
                     return
                 }
                 if !self.marked.remove(&id) {
@@ -362,9 +362,10 @@ fn main() {
 
 Keep marked IDs consistent with the current table:
 
-- Always check `row_by_source_id` before changing membership or resolving a
-  marked record for a batch.
-- Sorting and refreshing don't change the ID.
+- On a queued checkbox action use `row_is_visible` to reject a deleted or
+  newly filtered-out record. Use `row_by_source_id` when resolving saved
+  members for a batch, including those still hidden.
+- Sorting, refreshing, and filtering don't change the ID.
 - When deleting a record, remove its mark by source ID.
 - A record inserted later under the same key gets a new ID and starts unchecked.
 - If you replace the whole table, reset its marks and discard queued messages
@@ -403,14 +404,52 @@ reveals the new value. Committing updates the one edited cell and keeps
 the other refreshed cells. The app still decides how to resolve conflicts
 between local edits and a server version.
 
+### Filter the table from the model
+
+Call `set_row_filter` from your app's update when the search query or filter
+changes. Pass a typed predicate over committed records. The table uses it
+for subsequent inserts, replacements, and commits, rather than running it
+inside the view. Call `clear_row_filter()` to restore the complete sorted
+order. `visible_len()` counts matches, while `len()` still counts source
+records. Here the app keeps exact category tags on each record:
+
+```carrot
+use radish.{DataTable, TableColumn, TableRow}
+
+fn main() {
+    let columns = List<TableColumn>.from([TableColumn.new("Crop", 120.0), TableColumn.new("Type", 100.0)])
+    let mut table = DataTable.new(columns, 120.0)
+    assert(table.push(TableRow.new("red", ["Radish", "Root"])))
+    assert(table.push(TableRow.new("gold", ["Squash", "Fruit"])))
+    let root = "Root".to_string()
+    table.set_row_filter(|row: &TableRow| row.cells[1].as_str() == root.as_str())
+    assert_eq(table.visible_len(), 1)
+    assert_eq(table.len(), 2)
+    assert_eq(table.row(0).unwrap().key.as_str(), "red")
+    assert(table.clear_row_filter())
+    assert_eq(table.visible_len(), 2)
+}
+```
+
+Hidden rows keep their IDs, marked membership, and saved values. A selected
+row stays selected in the model until you select a different cell; it has no
+selection highlight or assistive node while filtered out. If a draft becomes
+hidden, the text stays private in the model, and the table suspends selection
+and edits rather than committing it on another click. Clear or change the
+filter to resume its text, or explicitly commit or cancel it in your app.
+The remounted editor starts a new widget session, not a saved caret or IME
+composition. The header and its sort/resize actions remain when no records match. This is
+a display filter, not an authorization boundary for model values.
+
 ### Copy a cell rectangle as text
 
 For an app-owned Copy command, pass two `TableCell` corners to
 `table.export_range_tsv(first, last)`. A corner uses a stable source ID
 from `table.source_id(key)` and a zero-based column. The rectangle follows
-the table's current sort order, even when some rows are offscreen. Corners
-can be passed in either order. The export uses committed source values,
-not formatters or uncommitted drafts.
+the table's current filtered and sorted order, even when matching rows are
+offscreen. A filtered-out corner is not valid. Corners can be passed in
+either order. The export uses committed source values, not formatters or
+uncommitted drafts.
 
 The result is tab-separated text with quotes around embedded tabs,
 line breaks, and quotes. The method does not change selection or write
