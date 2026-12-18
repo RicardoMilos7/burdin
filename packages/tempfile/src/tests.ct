@@ -326,3 +326,25 @@ test "persist_noclobber_closed publishes one complete Unicode artifact and clean
     assert_eq(empty.persist_noclobber_closed(""), Result.Err(IoError.InvalidInput))?
     assert(!fs.exists(empty_path.as_str()))?
 }
+
+test "temporary directories publish without replacing even an empty directory" {
+    let parent = TempDir.new().unwrap()
+    let blocked = parent.join("reserved")
+    fs.create_dir(blocked.as_str()).unwrap()
+    let draft = TempDir.new_in(parent.path()).unwrap()
+    let old_name = draft.path().to_string()
+    fs.write(draft.join("bundle.json").as_str(), "draft only".as_bytes()).unwrap()
+    let refusal = draft.persist_noclobber(blocked.as_str()).err().unwrap()
+    assert_eq(refusal.kind(), IoErrorKind.AlreadyExists)?
+    assert(fs.read_dir(blocked.as_str()).unwrap().is_empty())?
+    assert(!fs.exists(old_name.as_str()))?
+
+    let fresh = parent.join("récolte🥕")
+    let stage = TempDir.new_in(parent.path()).unwrap()
+    let from = stage.path().to_string()
+    fs.write(stage.join("bundle.json").as_str(), "complete local stage".as_bytes()).unwrap()
+    stage.persist_noclobber(fresh.as_str()).unwrap()
+    assert(!fs.exists(from.as_str()))?
+    let manifest = Path.new(fresh.as_str()).join("bundle.json")
+    assert_eq(read_to_string(manifest.as_str()).unwrap().as_str(), "complete local stage")?
+}

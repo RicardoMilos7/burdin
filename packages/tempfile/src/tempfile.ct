@@ -527,6 +527,21 @@ TempDir {
         Path.new(self.path.as_str()).join(name).as_str().to_string()
     }
 
+    /// Publish this directory at an unused path by one atomic rename. Put
+    /// the temporary directory next to the destination and close all payload
+    /// files first. An existing name, including an empty directory, is
+    /// never replaced. On failure, dropping the temporary directory cleans
+    /// its own contents. This operation does not sync files or directories.
+    fn persist_noclobber(self, to: str): Result<(), IoError> {
+        let mut me = self
+        if to.is_empty() || to.contains("\0") {
+            return Result.Err(IoError.InvalidInput)
+        }
+        rename_file(me.path.as_str(), to, false)?
+        me.kept = true
+        Result.Ok(())
+    }
+
     /// Leaves the directory on disk and returns its path.
     fn keep(self): String {
         let mut me = self
