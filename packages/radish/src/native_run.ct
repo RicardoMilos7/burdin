@@ -7,10 +7,8 @@ priv use window.{
     FullscreenMode,
     NativeDesktopPosition,
     NativeDialogKind,
-    NativeDialogResult,
     NativeEventLoop,
     NativeFileFilter,
-    NativeFileSelectionResult,
     NativeMetrics,
     NativePresent,
     TargetedEvent,
@@ -30,7 +28,13 @@ priv use native_access.NativeAccess
 priv use native_gamepad.{NativeGamepadEvent, NativeGamepadHook, native_gamepad_scope}
 priv use platform_access.access_action
 priv use platform_bridge.{AccessStatus, accesskit_provider_status}
-priv use platform_events.{DesktopAction, DialogResult, FileSelectionResult, WindowInput, native_batch_destroyed}
+priv use platform_events.{
+    DesktopAction,
+    WindowInput,
+    native_batch_destroyed,
+    native_dialog_event,
+    native_file_selection_event,
+}
 priv use render.{CaptureError, GpuCaptureError, GpuCaptureStamp, Renderer, SceneCapture}
 priv use render_fonts.system_font_warning
 priv use render_list.Scissor
@@ -890,22 +894,12 @@ where
         let _ = self.adapter.set_scale(self.metrics.scale)
         for answer in self.host.take_dialogs().into_iter() {
             if answer.window_id == self.window {
-                let result = match answer.result {
-                    NativeDialogResult.Selected(path) => DialogResult.Selected(path),
-                    NativeDialogResult.Cancelled => DialogResult.Cancelled,
-                    NativeDialogResult.Failed(text) => DialogResult.Failed(text),
-                }
-                self.service(DesktopAction.File(answer.request, result))
+                self.service(native_dialog_event(answer).action)
             }
         }
         for answer in self.host.take_file_selections().into_iter() {
             if answer.window_id == self.window {
-                let result = match answer.result {
-                    NativeFileSelectionResult.Selected(paths) => FileSelectionResult.Selected(paths),
-                    NativeFileSelectionResult.Cancelled => FileSelectionResult.Cancelled,
-                    NativeFileSelectionResult.Failed(text) => FileSelectionResult.Failed(text),
-                }
-                self.service(DesktopAction.FileSelection(answer.request, result))
+                self.service(native_file_selection_event(answer).action)
             }
         }
         let accessibility_action = self.pump_accessibility()

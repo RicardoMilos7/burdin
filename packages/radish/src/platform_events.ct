@@ -8,6 +8,10 @@ priv use window.{
     KeyCode,
     KeyState,
     MouseButton,
+    NativeDialogAnswer,
+    NativeDialogResult,
+    NativeFileSelectionAnswer,
+    NativeFileSelectionResult,
     PhysicalPosition,
     ScrollDelta,
     TargetedEvent,
@@ -147,10 +151,33 @@ priv fn enable_drop_preview(id: WindowId) {
     unsafe { carrot_ui_enable_drop_preview(id.raw as u32) }
 }
 
-/// One item from the process-wide queue. Theme and Quit have WindowId(0).
+/// Action with its original destination. SDL Theme and Quit have WindowId(0).
+/// Native chooser results keep the window ID of the original request.
 struct DesktopEvent : Clone, Debug {
     window_id: WindowId,
     action: DesktopAction,
+}
+
+priv fn native_dialog_event(answer: NativeDialogAnswer): DesktopEvent {
+    let window_id = answer.window_id
+    let request = answer.request
+    let result = match answer.result {
+        NativeDialogResult.Selected(path) => DialogResult.Selected(path),
+        NativeDialogResult.Cancelled => DialogResult.Cancelled,
+        NativeDialogResult.Failed(text) => DialogResult.Failed(text),
+    }
+    DesktopEvent { window_id, action: DesktopAction.File(request, result) }
+}
+
+priv fn native_file_selection_event(answer: NativeFileSelectionAnswer): DesktopEvent {
+    let window_id = answer.window_id
+    let request = answer.request
+    let result = match answer.result {
+        NativeFileSelectionResult.Selected(paths) => FileSelectionResult.Selected(paths),
+        NativeFileSelectionResult.Cancelled => FileSelectionResult.Cancelled,
+        NativeFileSelectionResult.Failed(text) => FileSelectionResult.Failed(text),
+    }
+    DesktopEvent { window_id, action: DesktopAction.FileSelection(request, result) }
 }
 
 priv fn key(code: KeyCode): Key {
@@ -516,6 +543,31 @@ WindowInputRoutes {
     /// The owner should also check its own request ID.
     fn contains(&self, id: WindowId): bool {
         self.inputs.contains_key(&id)
+    }
+
+    priv fn app_key(&self, id: WindowId): Option<usize> {
+        let route = self.inputs.get(&id) orelse return Option.None
+        route.app_key
+    }
+
+    /// Address a drained single-path chooser reply to its live app key.
+    /// Use only replies from the loop that registered these IDs, after
+    /// retiring terminal events and any accepted closes. Unknown, unkeyed
+    /// and retired IDs return None. This never opens or validates a path.
+    /// Match the model's pending request ID. Before delivering a queued
+    /// result, also recheck the returned event's WindowId against
+    /// window_for_key(key); a reused app key is a different lifetime.
+    /// Do not reuse a request ID in one lifetime while a reply may be queued.
+    fn route_dialog_answer(&self, answer: NativeDialogAnswer): Option<(usize, DesktopEvent)> {
+        let key = self.app_key(answer.window_id) orelse return Option.None
+        Option.Some((key, native_dialog_event(answer)))
+    }
+
+    /// Address a drained multi-file chooser reply, preserving path order.
+    /// Use the same retirement and request checks as route_dialog_answer.
+    fn route_file_selection_answer(&self, answer: NativeFileSelectionAnswer): Option<(usize, DesktopEvent)> {
+        let key = self.app_key(answer.window_id) orelse return Option.None
+        Option.Some((key, native_file_selection_event(answer)))
     }
 
     /// Apply authoritative metrics to one window's adapter only.
@@ -1020,6 +1072,114 @@ test "native app keys keep old packets from inheriting reopened routes" {
     assert_eq(routes.window_for_key(1), Option.Some(owner))?
     assert_eq(routes.window_for_key(2), Option.Some(replacement))?
     assert(routed_event(&mut routes, replacement, WindowEvent.RedrawRequested).is_some())?
+}
+
+test "keyed native chooser answers preserve owner request status and path order" {
+    let a = WindowId.new(17)
+    let b = WindowId.new(18014398509482107)
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register_keyed(1, a, 1.0))?
+    assert(routes.register_keyed(2, b, 2.0))?
+    let same_request: u32 = 7
+    let single_cases = List<(NativeDialogResult, DialogResult)>.from([
+        (NativeDialogResult.Selected("report.txt".to_string()), DialogResult.Selected("report.txt".to_string())),
+        (NativeDialogResult.Cancelled, DialogResult.Cancelled),
+        (NativeDialogResult.Failed("not available".to_string()), DialogResult.Failed("not available".to_string())),
+    ])
+    for (result, expected) in single_cases.into_iter() {
+        let (key, event) = routes
+            .route_dialog_answer(
+                NativeDialogAnswer { window_id: a, request: same_request, result: result },
+            )
+            .unwrap()
+        assert_eq((key, event.window_id), (1, a))?
+        if let DesktopAction.File(id, payload) = event.action {
+            assert_eq((id, payload), (same_request, expected))?
+        } else {
+            assert(false)?
+        }
+    }
+
+    let names = List<String>.from(["b.txt".to_string(), "a.txt".to_string()])
+    let multiple_cases = List<(NativeFileSelectionResult, FileSelectionResult)>.from([
+        (NativeFileSelectionResult.Selected(names.clone()), FileSelectionResult.Selected(names)),
+        (NativeFileSelectionResult.Cancelled, FileSelectionResult.Cancelled),
+        (
+            NativeFileSelectionResult.Failed("no chooser".to_string()),
+            FileSelectionResult.Failed("no chooser".to_string()),
+        ),
+    ])
+    for (result, expected) in multiple_cases.into_iter() {
+        let (key, event) = routes
+            .route_file_selection_answer(
+                NativeFileSelectionAnswer { window_id: b, request: same_request, result: result },
+            )
+            .unwrap()
+        assert_eq((key, event.window_id), (2, b))?
+        if let DesktopAction.FileSelection(id, payload) = event.action {
+            assert_eq((id, payload), (same_request, expected))?
+        } else {
+            assert(false)?
+        }
+    }
+}
+
+test "keyed native chooser answers skip terminal generations and never follow an app key" {
+    let sibling = WindowId.new(17)
+    let retired = WindowId.new(23)
+    let replacement = WindowId.new(37)
+    let unkeyed = WindowId.new(49)
+    let same_request: u32 = 8
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register_keyed(1, sibling, 1.0))?
+    assert(routes.register_keyed(2, retired, 1.0))?
+    assert(routes.register(unkeyed, 1.0))?
+    let old_answer = NativeDialogAnswer {
+        window_id: retired,
+        request: same_request,
+        result: NativeDialogResult.Cancelled,
+    }
+    let (key, held) = routes.route_dialog_answer(old_answer.clone()).unwrap()
+    let terminal = List<TargetedEvent>.from([
+        TargetedEvent { window_id: retired, event: WindowEvent.CloseRequested },
+        TargetedEvent { window_id: retired, event: WindowEvent.Destroyed },
+    ])
+    assert_eq(routes.retire_destroyed(terminal.as_slice()), List<WindowId>.from([retired]))?
+    assert(routes.route_dialog_answer(old_answer.clone()).is_none())?
+    assert(routes.register_keyed(2, replacement, 1.0))?
+    assert(routes.window_for_key(key) != Option.Some(held.window_id))?
+    assert(routes.route_dialog_answer(old_answer).is_none())?
+
+    let old_selection = NativeFileSelectionAnswer {
+        window_id: retired,
+        request: same_request,
+        result: NativeFileSelectionResult.Cancelled,
+    }
+    assert(routes.route_file_selection_answer(old_selection).is_none())?
+    assert(
+        routes
+            .route_dialog_answer(
+                NativeDialogAnswer { window_id: unkeyed, request: same_request, result: NativeDialogResult.Cancelled },
+            )
+            .is_none(),
+    )?
+    for (app_key, native_id) in [(1 as usize, sibling), (2 as usize, replacement)] {
+        let (target_key, event) = routes
+            .route_dialog_answer(
+                NativeDialogAnswer {
+                    window_id: native_id,
+                    request: same_request,
+                    result: NativeDialogResult.Cancelled,
+                },
+            )
+            .unwrap()
+        assert_eq((target_key, event.window_id), (app_key, native_id))?
+        if let DesktopAction.File(id, DialogResult.Cancelled) = event.action {
+            assert_eq(id, same_request)?
+        } else {
+            assert(false)?
+        }
+    }
 }
 
 test "native accessibility events round trip stable identifiers beyond float precision" {

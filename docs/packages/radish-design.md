@@ -165,7 +165,19 @@ The app can reuse a key after retirement, but its new window gets a
 fresh native ID, pointer route, tree and renderer. Treat a lookup as a
 local binding, not proof that an OS resource is still available. The
 example's `--reopen` mode demonstrates this lifecycle without adopting
-the SDL host. Native integration with the shared-model `WindowSet` still needs:
+the SDL host.
+
+After retiring terminal windows and accepting any closes, use
+`WindowInputRoutes.route_dialog_answer` or `route_file_selection_answer`
+on the owning loop's drained replies. Each returns the app key and
+a `DesktopEvent` with the original native ID and request status. Handle the
+reply against that pane's current request ID. If a reply is queued for
+later, first recheck that the key still maps to the event's native ID;
+the replacement pane must not inherit work from an earlier lifetime. Do
+not reuse a request ID in one lifetime while an earlier reply may be
+queued. Routing neither opens a chooser nor accesses any selected path.
+
+Native integration with the shared-model `WindowSet` still needs:
 
 - An opt-in host selected once, retaining both app key and actual WindowId
   per pane. Reject stale events after key reuse. Leave the SDL `Desktop`
@@ -174,9 +186,9 @@ the SDL host. Native integration with the shared-model `WindowSet` still needs:
   pacing, and explicit release of all resources before native close.
   For Cocoa, release a real Metal lease only while the owner is live.
   Create hidden, attach AccessKit for the pane, and only then show it.
-- Native single/multi-file replies addressed by live WindowId and the
-  pane-local request; never retarget a late completion to a reused key.
-  Route local AccessKit IDs only via their own adapter. Refresh IME
+- Wire the keyed chooser reply helpers into the group pump and check the
+  pane-local pending request. Route local AccessKit IDs only via their own
+  adapter. Refresh IME
   geometry on that visible active pane, with focus/hidden/modal gating
   and no synthetic clipboard fallback.
 - Keep existing owner/child guard, quit and effect cancellation semantics.
