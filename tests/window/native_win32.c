@@ -1,5 +1,5 @@
 // Win32 private transport smoke test. Run on a Windows desktop session:
-//   cl /nologo /std:c11 /W4 tests\window\native_win32.c user32.lib gdi32.lib shell32.lib
+//   cl /nologo /std:c11 /W4 tests\window\native_win32.c user32.lib gdi32.lib shell32.lib imm32.lib
 //   native_win32.exe
 // Add --replace-clipboard only on a test desktop where replacing the system
 // clipboard is OK. A MinGW cross-link is not native runtime verification.
@@ -214,14 +214,35 @@ static void check_drops(const CwBackend *backend, void *loop, HWND a, HWND b) {
     assert(result == 0 && !((CwWin32Loop *)loop)->drop_memory);
 }
 
+static void check_ime_encoding(void) {
+    const wchar_t text[] = L"A\U0001f331\u304b";
+    const char expected[] = "A\xf0\x9f\x8c\xb1\xe3\x81\x8b";
+    size_t units = sizeof(text) / sizeof(*text) - 1;
+    CwEvent event = {.kind = CW_PREEDIT};
+    assert(cw_win32_ime_text(&event, text, units));
+    assert(event.length == sizeof(expected) - 1 && !memcmp(event.text, expected, event.length));
+    assert(cw_win32_ime_offset(text, units, 0, 0) == 0);
+    assert(cw_win32_ime_offset(text, units, 2, 0) == 1); // cursor inside surrogate pair rounds down
+    assert(cw_win32_ime_offset(text, units, 2, 1) == 5); // selection end includes full scalar
+    assert(cw_win32_ime_offset(text, units, 3, 0) == 5);
+    assert(cw_win32_ime_offset(text, units, 5, 0) == -1);
+    const wchar_t broken[] = {(wchar_t)0xd800};
+    assert(!cw_win32_ime_text(&event, broken, 1));
+    wchar_t long_text[CW_WIN32_IME_UNITS];
+    for (size_t i = 0; i < CW_WIN32_IME_UNITS; ++i) long_text[i] = L'x';
+    assert(!cw_win32_ime_text(&event, long_text, CW_WIN32_IME_UNITS)); // never truncate
+}
+
 int main(int argc, char **argv) {
     check_clipboard_encoding();
+    check_ime_encoding();
     const CwBackend *backend = cw_win32_backend();
     assert((backend->capabilities & (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE)) ==
         (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE));
     assert(backend->capabilities & CW_CAP_DROP);
     assert(backend->capabilities & CW_CAP_CLIPBOARD);
-    assert(!(backend->capabilities & (CW_CAP_PREEDIT | CW_CAP_DIALOGS)));
+    assert(backend->capabilities & CW_CAP_PREEDIT);
+    assert(!(backend->capabilities & CW_CAP_DIALOGS));
     // A second independent loop tests class reuse and message isolation.
     void *loop = backend->open(), *other = backend->open();
     assert(loop && other);
@@ -236,6 +257,11 @@ int main(int argc, char **argv) {
     assert(first && second && foreign);
     HWND a = hwnd_for(backend, loop, first), b = hwnd_for(backend, loop, second), c = hwnd_for(backend, other, foreign);
     assert(a != b && b != c && a != c);
+    assert(backend->edit(loop, first, 1, 13, 27, 2, 18));
+    COMPOSITIONFORM form = {0};
+    assert(SendMessageW(a, WM_IME_REQUEST, IMR_COMPOSITIONWINDOW, (LPARAM)&form));
+    assert(form.dwStyle == CFS_POINT && form.ptCurrentPos.x == 13 && form.ptCurrentPos.y == 27);
+    assert(!backend->edit(loop, first, 1, INT32_MAX, 0, 10, 4));
     if (argc > 1 && !strcmp(argv[1], "--replace-clipboard")) check_live_clipboard(backend, loop, first, second);
     uint64_t handles[4];
     assert(!backend->native(loop, foreign, handles));

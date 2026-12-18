@@ -48,6 +48,8 @@ typedef struct CwWin32Window {
     unsigned buttons;
     uint16_t high_surrogate;
     int tracking, ready, destroying, accepts_drops;
+    int ime_mode, ime_preedit;
+    RECT ime_rect;
     uint8_t *frame;
     size_t frame_capacity;
     int frame_width, frame_height;
@@ -441,6 +443,8 @@ static void cw_win32_track_limits(CwWin32Window *window, MINMAXINFO *limits) {
     }
 }
 
+#include "win32_ime.h"
+
 static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_NCCREATE) {
         if (!lparam) return FALSE;
@@ -506,10 +510,12 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             return 0;
         }
         case WM_SETFOCUS:
+            cw_win32_place_ime(window, 0);
             cw_win32_queue(window, (CwEvent){.kind = CW_FOCUS, .a = 1});
             return 0;
         case WM_KILLFOCUS:
             window->high_surrogate = 0;
+            cw_win32_clear_preedit(window);
             cw_win32_cancel_buttons(window);
             if (GetCapture() == hwnd) ReleaseCapture();
             cw_win32_queue(window, (CwEvent){.kind = CW_FOCUS});
@@ -533,6 +539,31 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         case WM_SYSKEYDOWN: case WM_SYSKEYUP:
             cw_win32_key(window, message == WM_SYSKEYDOWN, wparam, lparam);
             break; // keep default system commands such as Alt+F4
+        case WM_IME_SETCONTEXT:
+            if (window->ime_mode == CW_WIN32_EDIT_ACTIVE) lparam &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW;
+            break; // keep the operating system's candidate window
+        case WM_IME_STARTCOMPOSITION:
+            if (window->ime_mode == CW_WIN32_EDIT_ACTIVE) {
+                cw_win32_clear_preedit(window);
+                cw_win32_place_ime(window, 0);
+                return 0;
+            }
+            break;
+        case WM_IME_COMPOSITION:
+            if (window->ime_mode == CW_WIN32_EDIT_ACTIVE) return cw_win32_ime_composing(window, wparam, lparam);
+            break;
+        case WM_IME_ENDCOMPOSITION:
+            cw_win32_clear_preedit(window);
+            break;
+        case WM_IME_NOTIFY:
+            if (wparam == IMN_OPENCANDIDATE) cw_win32_place_ime(window, (DWORD)lparam);
+            break;
+        case WM_IME_REQUEST:
+            if (window->ime_mode == CW_WIN32_EDIT_ACTIVE && wparam == IMR_COMPOSITIONWINDOW && lparam) {
+                *(COMPOSITIONFORM *)lparam = cw_win32_composition_form(window);
+                return TRUE;
+            }
+            break;
         case WM_CHAR: cw_win32_utf16(window, (uint16_t)wparam); return 0;
         case WM_UNICHAR:
             if (wparam == UNICODE_NOCHAR) return TRUE;
@@ -864,7 +895,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD,
+            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT,
         .open = cw_win32_open,
         .close = cw_win32_close,
         .create = cw_win32_create,
@@ -878,6 +909,7 @@ static const CwBackend *cw_win32_backend(void) {
         .poll = cw_win32_poll,
         .clipboard_get = cw_win32_clipboard_get,
         .clipboard_set = cw_win32_clipboard_set,
+        .edit = cw_win32_edit,
     };
     return &backend;
 }
