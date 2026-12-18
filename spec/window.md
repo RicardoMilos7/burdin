@@ -32,3 +32,45 @@ drag-and-drop events, and raw window/display handles for GPU surfaces.
 - Unit tests: `packages/window/src/tests.ct` (`carrot test packages/window` in debug and release).
 - Fixture vectors: `tests/window/keycodes.tsv` verified by `tests/driver/src/programs/window.txt` via
   `target/carrot_test_driver check_window`.
+
+## Staged native transport (#1639)
+
+**WIN8 (Real native transport is explicit).** `NativeEventLoop.open(BackendKind)`
+opens an OS connection and fails if that transport is unavailable. It never
+substitutes synthetic IDs. `EventLoop.headless()` and existing model APIs retain
+their deterministic behavior; `with_backend` is not proof of a real OS window.
+`NativeEventLoop` is neither `Send` nor `Sync`, and must be created, pumped and
+dropped on the process main thread. Its monotonically allocated window IDs are
+never reused; stale, cross-loop, and wrong-thread requests fail. It owns every
+native window until `close_window` or drop. GPU surfaces must drop first.
+
+Initial size/limits use logical layout units; metrics, resize requests, pointer
+coordinates, framebuffer extents, resize and scale events use physical pixels.
+Global window positions retain the platform desktop coordinate space (Win32
+virtual-desktop pixels, AppKit global points); no single physical transform is
+invented for a mixed-DPI desktop. Scale comes from the native host, not the
+synthetic `WindowConfig.scale_factor`. Unsupported config is rejected rather
+than becoming a successful model-only state change.
+
+The native bridge is compiler-owned and allowlisted alongside GPU/fonts/Radish.
+Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads system
+`libX11` or `libwayland-client`; no runtime is fetched or shell command run.
+`capabilities()` reports implemented transport services, not desktop test evidence.
+The X11 slice provides real Xlib handles, lifetime/event routing, ordinary keys,
+XIM committed text when available (Latin-1 fallback otherwise), pointer events,
+and software submission. X11 full preedit/caret, live monitor scaling, clipboard,
+dialogs, XDND and the remaining system integrations are not implemented yet.
+
+**WIN9 (Native software frames).** `present_rgba` accepts exact-size straight
+RGBA8 and composites alpha onto black for opaque hosts. Extents must be positive,
+at most 32768 per side and at most 256 MiB of RGBA bytes. Frame length must match
+exactly. A resize between query and submission fails safely and can be retried.
+No caller pixel pointer is retained. The X11 path caches an owned native-format
+image, validates its masks/stride, and converts 16/24/32-bit byte order explicitly.
+
+Tests: `packages/window/tests/native_transport.c` validates registry generations,
+foreign IDs, bounded event decoding and X11 software conversion without opening
+a display; `--native-x11` opts into real connection/lifecycle/blit submission.
+`packages/window/examples/native.ct` is the user-run desktop smoke entry point.
+The package's `native.ct` tests validate the typed event adapter. This is staged
+implementation, not a claim that #1639 or native desktop parity is complete.

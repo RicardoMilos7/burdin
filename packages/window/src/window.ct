@@ -535,3 +535,5 @@ EventLoop {
         out
     }
 }
+
+use native.{NativeEventLoop, NativeMetrics}

@@ -111,3 +111,12 @@ They are not ratios for an entire Radish application and do not predict
 hardware frame rates. Run either path with
 `LP_NUM_THREADS=2 carrot run packages/gpu/benchmarks/quad_batch.ct --release -- Vulkan`
 or replace `Vulkan` with `GL` on a compatible machine.
+
+### Native host migration (#1639)
+
+The new opt-in `window.NativeEventLoop` owns actual OS windows independently of
+Radish's existing SDL3 host. It is the transport migration surface, not a second
+widget toolkit and not a completed SDL replacement. Use the committed native
+window example for platform smoke checks. Keep GPU surfaces inside the lifetime
+of their native window/display. Until every required service is implemented and
+tested, Radish keeps its existing SDL3 fallback and deterministic headless driver.

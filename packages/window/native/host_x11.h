@@ -1,0 +1,447 @@
+// Native Xlib transport. Only the OS-provided libX11 is loaded; no SDL, display
+// server, shell command, or package installer is launched by this backend.
+#ifndef CARROT_WINDOW_X11_HOST_H
+#define CARROT_WINDOW_X11_HOST_H
+#include "x11_abi.h"
+#include <dlfcn.h>
+#include <limits.h>
+
+#define CWX_QUEUE 256
+#define CWX_FRAME_LIMIT ((size_t)256 * 1024 * 1024)
+typedef struct CwxHost {
+    struct CwxHost *next;
+    CwxWindow window;
+    uint64_t token;
+    CwxGC gc;
+    CwxIC ic;
+    CwxImage *image;
+    int width, height, x, y, visible;
+    int min_width, min_height, max_width, max_height;
+    unsigned int repeated_key;
+    unsigned long repeated_time;
+} CwxHost;
+typedef struct CwxLoop {
+    void *library;
+    CwxApi api;
+    CwxDisplay *display;
+    int screen, depth;
+    CwxWindow root;
+    CwxVisual *visual;
+    CwxAtom protocols, delete_window, utf8, title;
+    CwxIM im;
+    CwxHost *hosts;
+    CwEvent queue[CWX_QUEUE];
+    size_t read, count;
+    int trapped_error;
+    CwxErrorHandler previous_error;
+} CwxLoop;
+
+// Xlib's error hook is process-global. Scope the hook to one synchronous batch
+// on our owned display and forward errors from unrelated Xlib users unchanged.
+// Calls must remain serialized on the main thread, including with other Xlib
+// integrations. Connection loss still has Xlib's process-fatal I/O semantics.
+static CwxLoop *cwx_trap;
+static int cwx_error(CwxDisplay *display, CwxErrorEvent *event) {
+    CwxLoop *loop = cwx_trap;
+    if (loop && loop->display == display) { loop->trapped_error = event->error_code; return 0; }
+    return loop && loop->previous_error ? loop->previous_error(display, event) : 0;
+}
+static void cwx_begin(CwxLoop *loop) {
+    loop->trapped_error = 0;
+    cwx_trap = loop;
+    loop->previous_error = loop->api.SetErrorHandler(cwx_error);
+}
+static int cwx_end(CwxLoop *loop) {
+    loop->api.Sync(loop->display, 0);
+    loop->api.SetErrorHandler(loop->previous_error);
+    cwx_trap = NULL;
+    if (loop->trapped_error) return cw_fail("X11 rejected a native window operation");
+    return 1;
+}
+static int cwx_load(CwxLoop *loop) {
+    loop->library = dlopen("libX11.so.6", RTLD_LOCAL | RTLD_NOW);
+    if (!loop->library) return cw_fail("Cannot load the system libX11.so.6");
+#define CWX_LOAD(result, name, args) do { \
+    void *symbol = dlsym(loop->library, "X" #name); \
+    if (!symbol) return cw_fail("The system X11 library lacks X" #name); \
+    _Static_assert(sizeof(loop->api.name) == sizeof(symbol), "Xlib function pointer ABI"); \
+    memcpy(&loop->api.name, &symbol, sizeof(symbol)); \
+} while (0);
+    CWX_FUNCTIONS(CWX_LOAD)
+#undef CWX_LOAD
+#define CWX_OPTIONAL(name) do { void *symbol = dlsym(loop->library, "X" #name); memcpy(&loop->api.name, &symbol, sizeof(symbol)); } while (0)
+    CWX_OPTIONAL(OpenIM); CWX_OPTIONAL(CloseIM); CWX_OPTIONAL(CreateIC);
+    CWX_OPTIONAL(DestroyIC); CWX_OPTIONAL(SetICFocus); CWX_OPTIONAL(UnsetICFocus);
+    CWX_OPTIONAL(FilterEvent); CWX_OPTIONAL(utf8LookupString);
+#undef CWX_OPTIONAL
+    return 1;
+}
+static int cwx_has_im(const CwxLoop *loop) {
+    return loop->api.OpenIM && loop->api.CloseIM && loop->api.CreateIC &&
+        loop->api.DestroyIC && loop->api.SetICFocus && loop->api.UnsetICFocus &&
+        loop->api.FilterEvent && loop->api.utf8LookupString;
+}
+static void *cwx_open(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop));
+    if (!loop) { cw_fail("Cannot allocate X11 connection"); return NULL; }
+    if (!cwx_load(loop)) { if (loop->library) dlclose(loop->library); free(loop); return NULL; }
+    loop->display = loop->api.OpenDisplay(NULL);
+    if (!loop->display) {
+        cw_fail("Cannot open the X11 DISPLAY (use a native X11 or XWayland session)");
+        dlclose(loop->library); free(loop); return NULL;
+    }
+    loop->screen = loop->api.DefaultScreen(loop->display);
+    loop->root = loop->api.RootWindow(loop->display, loop->screen);
+    loop->visual = loop->api.DefaultVisual(loop->display, loop->screen);
+    loop->depth = loop->api.DefaultDepth(loop->display, loop->screen);
+    if (!loop->root || !loop->visual || loop->visual->visual_class != 4) {
+        cw_fail("Native X11 requires a TrueColor default visual");
+        loop->api.CloseDisplay(loop->display); dlclose(loop->library); free(loop); return NULL;
+    }
+    cwx_begin(loop);
+    loop->protocols = loop->api.InternAtom(loop->display, "WM_PROTOCOLS", 0);
+    loop->delete_window = loop->api.InternAtom(loop->display, "WM_DELETE_WINDOW", 0);
+    loop->utf8 = loop->api.InternAtom(loop->display, "UTF8_STRING", 0);
+    loop->title = loop->api.InternAtom(loop->display, "_NET_WM_NAME", 0);
+    if (cwx_has_im(loop)) loop->im = loop->api.OpenIM(loop->display, NULL, NULL, NULL);
+    if (!cwx_end(loop)) {
+        if (loop->im) loop->api.CloseIM(loop->im);
+        loop->api.CloseDisplay(loop->display); dlclose(loop->library); free(loop); return NULL;
+    }
+    return loop;
+}
+static void cwx_release_image(CwxLoop *loop, CwxHost *host) {
+    if (host->image) loop->api.DestroyImage(host->image);
+    host->image = NULL;
+}
+static void cwx_destroy(void *state, void *window) {
+    CwxLoop *loop = state;
+    CwxHost *host = window;
+    CwxHost **link = &loop->hosts;
+    while (*link && *link != host) link = &(*link)->next;
+    if (*link) *link = host->next;
+    cwx_release_image(loop, host);
+    cwx_begin(loop);
+    if (host->ic) loop->api.DestroyIC(host->ic);
+    if (host->gc) loop->api.FreeGC(loop->display, host->gc);
+    if (host->window) loop->api.DestroyWindow(loop->display, host->window);
+    (void)cwx_end(loop);
+    free(host);
+}
+static void cwx_close(void *state) {
+    CwxLoop *loop = state;
+    while (loop->hosts) cwx_destroy(loop, loop->hosts);
+    if (loop->im) loop->api.CloseIM(loop->im);
+    loop->api.CloseDisplay(loop->display);
+    dlclose(loop->library);
+    free(loop);
+}
+static int cwx_title(void *state, void *window, const char *title) {
+    CwxLoop *loop = state;
+    CwxHost *host = window;
+    if (!host->window) return cw_fail("X11 window was destroyed");
+    size_t length = strlen(title);
+    if (length > 1024 * 1024) return cw_fail("Native X11 title exceeds 1 MiB");
+    cwx_begin(loop);
+    loop->api.StoreName(loop->display, host->window, title);
+    loop->api.ChangeProperty(loop->display, host->window, loop->title, loop->utf8, 8, 0,
+                             (const unsigned char *)title, (int)length);
+    return cwx_end(loop);
+}
+static void *cwx_create(void *state, const CwConfig *config) {
+    CwxLoop *loop = state;
+    CwxHost *host = calloc(1, sizeof(*host));
+    if (!host) { cw_fail("Cannot allocate X11 window"); return NULL; }
+    host->token = config->token;
+    host->width = config->width; host->height = config->height;
+    host->x = (config->flags & 8) ? config->x : 0;
+    host->y = (config->flags & 8) ? config->y : 0;
+    host->visible = (config->flags & 1) != 0;
+    host->min_width = config->min_width; host->min_height = config->min_height;
+    host->max_width = config->max_width; host->max_height = config->max_height;
+    cwx_begin(loop);
+    host->window = loop->api.CreateSimpleWindow(loop->display, loop->root, host->x, host->y,
+                                               (unsigned)host->width, (unsigned)host->height, 0, 0, 0);
+    if (host->window) {
+        // Key/button/motion/enter/leave/expose/structure/focus events only.
+        loop->api.SelectInput(loop->display, host->window, 1L | 2L | 4L | 8L | 16L | 32L | 64L | 32768L | 131072L | 2097152L);
+        loop->api.SetWMProtocols(loop->display, host->window, &loop->delete_window, 1);
+        host->gc = loop->api.CreateGC(loop->display, host->window, 0, NULL);
+        CwxSizeHints hints = {0};
+        hints.flags = 16L | 32L; // PMinSize / PMaxSize
+        hints.min_width = host->min_width ? host->min_width : 1;
+        hints.min_height = host->min_height ? host->min_height : 1;
+        hints.max_width = host->max_width ? host->max_width : 32768;
+        hints.max_height = host->max_height ? host->max_height : 32768;
+        if (!(config->flags & 2)) {
+            hints.min_width = hints.max_width = host->width;
+            hints.min_height = hints.max_height = host->height;
+        }
+        if (config->flags & 8) { hints.flags |= 4L; hints.x = host->x; hints.y = host->y; }
+        loop->api.SetWMNormalHints(loop->display, host->window, &hints);
+        if (!(config->flags & 4)) {
+            CwxAtom motif = loop->api.InternAtom(loop->display, "_MOTIF_WM_HINTS", 0);
+            unsigned long decorations[5] = {2, 0, 0, 0, 0};
+            loop->api.ChangeProperty(loop->display, host->window, motif, motif, 32, 0,
+                                     (const unsigned char *)decorations, 5);
+        }
+        if (loop->im) host->ic = loop->api.CreateIC(loop->im, "inputStyle", 8UL | 1024UL,
+                                                   "clientWindow", host->window,
+                                                   "focusWindow", host->window, NULL);
+        if (host->visible) loop->api.MapWindow(loop->display, host->window);
+    }
+    int ok = cwx_end(loop);
+    if (!ok || !host->window || !host->gc) {
+        cwx_destroy(loop, host); cw_fail("Cannot create a native X11 window"); return NULL;
+    }
+    host->next = loop->hosts; loop->hosts = host;
+    if (!cwx_title(loop, host, config->title)) { cwx_destroy(loop, host); return NULL; }
+    return host;
+}
+static int cwx_metrics(void *state, void *window, CwMetrics *out) {
+    CwxLoop *loop = state;
+    CwxHost *host = window;
+    if (!host->window) return cw_fail("X11 window was destroyed");
+    CwxWindow root, child;
+    unsigned width = 0, height = 0, border, depth;
+    int x, y;
+    cwx_begin(loop);
+    int ok = loop->api.GetGeometry(loop->display, host->window, &root, &x, &y, &width, &height, &border, &depth);
+    if (ok) ok = loop->api.TranslateCoordinates(loop->display, host->window, loop->root, 0, 0, &x, &y, &child);
+    int clean = cwx_end(loop);
+    if (!ok || !clean || !width || !height || width > 32768 || height > 32768)
+        return cw_fail("Cannot query live X11 window geometry");
+    out->width = (int)width; out->height = (int)height;
+    out->x = x; out->y = y; out->scale = 1.0; out->visible = host->visible; out->maximized = 0;
+    return 1;
+}
+static int cwx_native(void *state, void *window, uint64_t out[4]) {
+    CwxLoop *loop = state;
+    CwxHost *host = window;
+    if (!host->window) return cw_fail("X11 window was destroyed");
+    out[0] = (uint64_t)(uintptr_t)loop->display; out[1] = host->window;
+    out[2] = loop->visual->visualid; out[3] = (uint64_t)loop->screen;
+    return 1;
+}
+static int cwx_size(void *state, void *window, int width, int height) {
+    CwxLoop *loop = state;
+    CwxHost *host = window;
+    if (!host->window) return cw_fail("X11 window was destroyed");
+    if (width < host->min_width) width = host->min_width;
+    if (height < host->min_height) height = host->min_height;
+    if (host->max_width && width > host->max_width) width = host->max_width;
+    if (host->max_height && height > host->max_height) height = host->max_height;
+    cwx_begin(loop);
+    loop->api.ResizeWindow(loop->display, host->window, (unsigned)width, (unsigned)height);
+    return cwx_end(loop);
+}
+static int cwx_visible(void *state, void *window, int visible) {
+    CwxLoop *loop = state;
+    CwxHost *host = window;
+    if (!host->window) return cw_fail("X11 window was destroyed");
+    cwx_begin(loop);
+    if (visible) loop->api.MapWindow(loop->display, host->window);
+    else loop->api.UnmapWindow(loop->display, host->window);
+    if (!cwx_end(loop)) return 0;
+    host->visible = visible;
+    return 1;
+}
+static unsigned long cwx_channel(unsigned char value, unsigned long mask) {
+    if (!mask) return 0;
+    unsigned shift = 0;
+    while (!(mask & 1UL)) { mask >>= 1; ++shift; }
+    return (((unsigned long)value * mask + 127UL) / 255UL) << shift;
+}
+static int cwx_mask(unsigned long mask) {
+    if (!mask || mask > UINT32_MAX) return 0;
+    while (!(mask & 1UL)) mask >>= 1;
+    return (mask & (mask + 1UL)) == 0;
+}
+static int cwx_fill(CwxImage *image, const uint8_t *rgba, int width, int height, size_t length) {
+    if (width <= 0 || height <= 0 || width > 32768 || height > 32768 || !rgba ||
+        length != (size_t)width * (size_t)height * 4 || length > CWX_FRAME_LIMIT ||
+        image->width != width || image->height != height || !image->data ||
+        (image->bits_per_pixel != 16 && image->bits_per_pixel != 24 && image->bits_per_pixel != 32) ||
+        (image->byte_order != 0 && image->byte_order != 1) ||
+        image->bytes_per_line < width * (image->bits_per_pixel / 8) ||
+        !cwx_mask(image->red_mask) || !cwx_mask(image->green_mask) || !cwx_mask(image->blue_mask) ||
+        (image->red_mask & image->green_mask) || (image->red_mask & image->blue_mask) ||
+        (image->green_mask & image->blue_mask)) return cw_fail("Unsupported or invalid X11 software framebuffer layout");
+    int bytes = image->bits_per_pixel / 8;
+    for (int y = 0; y < height; ++y) {
+        unsigned char *dst = (unsigned char *)image->data + (size_t)y * (size_t)image->bytes_per_line;
+        const uint8_t *src = rgba + (size_t)y * (size_t)width * 4;
+        for (int x = 0; x < width; ++x) {
+            unsigned alpha = src[3];
+            unsigned long pixel = cwx_channel((unsigned char)((src[0] * alpha + 127) / 255), image->red_mask) |
+                cwx_channel((unsigned char)((src[1] * alpha + 127) / 255), image->green_mask) |
+                cwx_channel((unsigned char)((src[2] * alpha + 127) / 255), image->blue_mask);
+            for (int byte = 0; byte < bytes; ++byte) {
+                int shift = (image->byte_order ? bytes - 1 - byte : byte) * 8;
+                dst[x * bytes + byte] = (unsigned char)(pixel >> shift);
+            }
+            src += 4;
+        }
+    }
+    return 1;
+}
+static int cwx_present(void *state, void *window, int width, int height, const uint8_t *rgba, size_t length) {
+    CwxLoop *loop = state;
+    CwxHost *host = window;
+    CwMetrics live = {0};
+    if (!cwx_metrics(loop, host, &live)) return 0;
+    if (width != live.width || height != live.height) return cw_fail("RGBA frame no longer matches the X11 client area");
+    if (!host->image || host->image->width != width || host->image->height != height) {
+        cwx_release_image(loop, host);
+        host->image = loop->api.CreateImage(loop->display, loop->visual, (unsigned)loop->depth,
+                                           2, 0, NULL, (unsigned)width, (unsigned)height, 32, 0);
+        if (!host->image) return cw_fail("Cannot create X11 software framebuffer");
+        if (host->image->bytes_per_line <= 0 ||
+            (size_t)host->image->bytes_per_line > CWX_FRAME_LIMIT / (size_t)height) {
+            cwx_release_image(loop, host); return cw_fail("X11 software framebuffer exceeds 256 MiB");
+        }
+        host->image->data = calloc((size_t)height, (size_t)host->image->bytes_per_line);
+        if (!host->image->data) { cwx_release_image(loop, host); return cw_fail("Cannot allocate X11 software framebuffer"); }
+    }
+    if (!cwx_fill(host->image, rgba, width, height, length)) return 0;
+    cwx_begin(loop);
+    loop->api.PutImage(loop->display, host->window, host->gc, host->image, 0, 0, 0, 0,
+                       (unsigned)width, (unsigned)height);
+    return cwx_end(loop);
+}
+static CwxHost *cwx_find(CwxLoop *loop, CwxWindow window) {
+    for (CwxHost *host = loop->hosts; host; host = host->next) if (host->window == window) return host;
+    return NULL;
+}
+static unsigned cwx_modifiers(unsigned state) {
+    return ((state & 1) ? 1u : 0u) | ((state & 4) ? 2u : 0u) | ((state & 8) ? 4u : 0u) |
+        ((state & 64) ? 8u : 0u) | ((state & 2) ? 16u : 0u) | ((state & 16) ? 32u : 0u);
+}
+static int cwx_queue(CwxLoop *loop, CwEvent event) {
+    if (loop->count == CWX_QUEUE) return cw_fail("Native X11 event queue overflow");
+    loop->queue[(loop->read + loop->count) % CWX_QUEUE] = event;
+    ++loop->count;
+    return 1;
+}
+static void cwx_text(CwxLoop *loop, CwxHost *host, CwxKeyEvent *key) {
+    CwEvent text = {0}; text.window = host->token; text.kind = CW_TEXT;
+    CwxKeySym symbol = 0;
+    if (host->ic) {
+        int status = 0;
+        int n = loop->api.utf8LookupString(host->ic, key, text.text, (int)sizeof(text.text) - 1, &symbol, &status);
+        if ((status == 2 || status == 4) && n > 0 && n < (int)sizeof(text.text)) text.length = (size_t)n;
+    } else {
+        // XLookupString is ISO-8859-1, not UTF-8. Convert each byte explicitly.
+        char bytes[256];
+        int n = loop->api.LookupString(key, bytes, (int)sizeof(bytes), &symbol, NULL);
+        if (n > 0 && n < (int)sizeof(bytes)) for (int i = 0; i < n; ++i) {
+            unsigned c = (unsigned char)bytes[i];
+            if (c < 32 || c == 127) continue;
+            if (c >= 128) text.text[text.length++] = (char)(0xC0 | (c >> 6));
+            text.text[text.length++] = (char)(c >= 128 ? 0x80 | (c & 63) : c);
+        }
+    }
+    if (text.length) (void)cwx_queue(loop, text);
+}
+static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
+    CwxWindow window = native->any.window;
+    if (native->type == 22) window = native->configure.window;
+    if (native->type == 17) window = native->destroy.window;
+    CwxHost *host = cwx_find(loop, window);
+    if (!host) return;
+    CwEvent event = {0}; event.window = host->token;
+    switch (native->type) {
+    case 2: case 3:
+        if (native->type == 3 && loop->api.Pending(loop->display)) {
+            CwxEvent next = {0}; loop->api.PeekEvent(loop->display, &next);
+            if (next.type == 2 && next.key.window == native->key.window &&
+                next.key.time == native->key.time && next.key.keycode == native->key.keycode) {
+                host->repeated_key = native->key.keycode; host->repeated_time = native->key.time; return;
+            }
+        }
+        event.kind = CW_KEY; event.a = native->type == 2;
+        event.b = event.a && host->repeated_key == native->key.keycode && host->repeated_time == native->key.time;
+        host->repeated_key = 0; host->repeated_time = 0;
+        event.code = (uint32_t)loop->api.LookupKeysym(&native->key, 0);
+        event.scan = native->key.keycode; event.modifiers = cwx_modifiers(native->key.state);
+        (void)cwx_queue(loop, event);
+        if (event.a && !(native->key.state & (4u | 8u | 64u))) cwx_text(loop, host, &native->key);
+        return;
+    case 4: case 5: {
+        unsigned button = native->button.button;
+        event.modifiers = cwx_modifiers(native->button.state);
+        if (button >= 4 && button <= 7) {
+            if (native->type == 5) return;
+            event.kind = CW_WHEEL;
+            if (button <= 5) event.y = button == 4 ? 1.0 : -1.0;
+            else event.x = button == 6 ? -1.0 : 1.0;
+        } else {
+            event.kind = CW_BUTTON; event.b = native->type == 4;
+            event.a = button == 8 ? 4 : button == 9 ? 5 : (int)button;
+        }
+        break;
+    }
+    case 6: event.kind = CW_MOTION; event.x = native->motion.x; event.y = native->motion.y; break;
+    case 7: event.kind = CW_ENTER; break;
+    case 8: event.kind = CW_LEAVE; break;
+    case 9: case 10:
+        event.kind = CW_FOCUS; event.a = native->type == 9;
+        if (host->ic) {
+            if (event.a) loop->api.SetICFocus(host->ic);
+            else loop->api.UnsetICFocus(host->ic);
+        }
+        break;
+    case 12:
+        event.kind = CW_REDRAW;
+        if (host->image) loop->api.PutImage(loop->display, host->window, host->gc, host->image, 0, 0, 0, 0,
+                                           (unsigned)host->image->width, (unsigned)host->image->height);
+        break;
+    case 17: event.kind = CW_DESTROYED; host->window = 0; host->visible = 0; break;
+    case 18: host->visible = 0; return;
+    case 19: host->visible = 1; return;
+    case 22: {
+        CwxConfigureEvent *c = &native->configure;
+        if (c->width > 0 && c->height > 0 && c->width <= 32768 && c->height <= 32768 &&
+            (c->width != host->width || c->height != host->height)) {
+            host->width = c->width; host->height = c->height; cwx_release_image(loop, host);
+            CwEvent resized = {0}; resized.window = host->token; resized.kind = CW_RESIZED;
+            resized.a = c->width; resized.b = c->height; (void)cwx_queue(loop, resized);
+        }
+        if (c->x == host->x && c->y == host->y) return;
+        host->x = c->x; host->y = c->y; event.kind = CW_MOVED; event.a = c->x; event.b = c->y;
+        break;
+    }
+    case 33:
+        if (native->client.message_type != loop->protocols || native->client.format != 32 ||
+            (CwxAtom)native->client.data.l[0] != loop->delete_window) return;
+        event.kind = CW_CLOSE; break;
+    default: return;
+    }
+    (void)cwx_queue(loop, event);
+}
+static int cwx_poll(void *state, CwEvent *out) {
+    CwxLoop *loop = state;
+    if (!loop->count) {
+        cwx_begin(loop);
+        unsigned budget = 0;
+        while (budget++ < 512 && loop->count < CWX_QUEUE - 2 && loop->api.Pending(loop->display)) {
+            CwxEvent event = {0}; loop->api.NextEvent(loop->display, &event);
+            if (loop->im && loop->api.FilterEvent(&event, 0)) continue;
+            cwx_decode(loop, &event);
+        }
+        if (!cwx_end(loop)) return -1;
+    }
+    if (!loop->count) return 0;
+    *out = loop->queue[loop->read];
+    loop->read = (loop->read + 1) % CWX_QUEUE; --loop->count;
+    return 1;
+}
+static const CwBackend *cw_x11_backend(void) {
+    static const CwBackend api = {
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT,
+        cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
+        cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll
+    };
+    return &api;
+}
+#endif

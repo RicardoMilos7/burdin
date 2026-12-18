@@ -93,7 +93,7 @@ fn native_packages() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut registry = std::fs::File::create(out.join("native.rs")).unwrap();
     writeln!(registry, "&[").unwrap();
-    for (name, stem) in [("gpu", "gpu"), ("fonts", "fonts"), ("radish", "ui")] {
+    for (name, stem) in [("gpu", "gpu"), ("fonts", "fonts"), ("radish", "ui"), ("window", "window")] {
         let dir = Path::new("../../packages").join(name).join("native");
         println!("cargo:rerun-if-changed={}", dir.display());
         if !dir.is_dir() {

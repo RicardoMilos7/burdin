@@ -83,3 +83,11 @@ The full matrix, with the test behind each row, is in
 A problem with a program, a message, or a missing feature is worth reporting in the
 [issue tracker](https://github.com/RicardoMilos7/carrot/issues). Include the smallest program that shows the problem, the
 `carrot --version` output, and the platform.
+
+### Native desktop migration
+
+The [SDL-free native window transport](/guide/native-windows/) is opt-in and in
+active development (#1639). It does not replace Radish's SDL3 host yet. Real
+window/GPU/accessibility behavior on each desktop remains separate from the
+headless unit tests and cross-compilation checks. Missing services must not be
+reported as fully implemented or production-verified.

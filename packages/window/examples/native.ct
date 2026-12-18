@@ -1,0 +1,85 @@
+// Run with an explicit OS transport: native x11|wayland|win32|cocoa.
+// This demo needs a compiler built from the #1639 branch, not an older nightly.
+use std.env
+use std.time.{Duration, Instant, sleep}
+
+use window.{BackendKind, KeyCode, KeyState, NativeEventLoop, PhysicalSize, WindowConfig, WindowEvent}
+
+priv fn pixels(size: PhysicalSize): List<u8> {
+    let mut out = List<u8>.with_capacity((size.width as usize) * (size.height as usize) * 4)
+    for y in 0..size.height {
+        for x in 0..size.width {
+            out.push((80 + (x * 140 / size.width)) as u8)
+            out.push((25 + (y * 50 / size.height)) as u8)
+            out.push(65)
+            out.push(255)
+        }
+    }
+    out
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 || args[1].as_str() == "--help" {
+        println("Usage: native x11|wayland|win32|cocoa")
+        println(
+            "Opens a real OS window without SDL. Escape or Close exits; a 30-second limit prevents unattended hangs.",
+        )
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => {
+            println("Unknown transport; use x11, wayland, win32 or cocoa.")
+            return Result.Ok(())
+        }
+    }
+    let mut host = NativeEventLoop.open(backend)?
+    let id = host.create_window(
+        WindowConfig.new("Carrot native window — #1639", 640.0, 400.0).with_min_size(160.0, 100.0),
+    )?
+    println("Backend: {:?}; capabilities: {}", backend, host.capabilities())
+    println("Real surface handle: {:?}", host.raw_window_handle(id)?)
+    let started = Instant.now()
+    let mut dirty = true
+    while started.elapsed().as_millis() < 30000 {
+        for event in host.poll_events()?.iter() {
+            if event.window_id != id {
+                continue
+            }
+            match event.event {
+                WindowEvent.CloseRequested | WindowEvent.Destroyed => return Result.Ok(()),
+                WindowEvent.Keyboard(key) => {
+                    if key.code == KeyCode.Escape && key.state == KeyState.Pressed {
+                        return Result.Ok(())
+                    }
+                }
+                WindowEvent.Resized(_)
+                    | WindowEvent.ScaleFactorChanged { scale_factor: _, new_inner_size: _ }
+                    | WindowEvent.RedrawRequested => dirty = true,
+                _ => (),
+            }
+        }
+        if dirty {
+            let metrics = host.metrics(id)?
+            if metrics.size.width > 0
+                && metrics.size.height > 0
+                && metrics.size.width <= 4096
+                && metrics.size.height <= 4096 {
+                let frame = pixels(metrics.size)
+                // A resize can race with submission. Report a stale extent and
+                // retry a fresh native query rather than terminating the loop.
+                match host.present_rgba(id, metrics.size, frame.as_slice()) {
+                    Result.Ok(_) => dirty = false,
+                    Result.Err(err) => eprintln("Frame deferred: {}", err),
+                }
+            }
+        }
+        sleep(Duration.from_millis(16))
+    }
+    host.close_window(id)?
+    Result.Ok(())
+}

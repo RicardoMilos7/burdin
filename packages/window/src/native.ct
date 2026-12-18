@@ -1,0 +1,651 @@
+//! Opt-in real desktop transport for the native-host migration (#1639).
+//! Existing deterministic EventLoop and Radish SDL3 behavior are unchanged.
+priv use std.cstring.CString
+
+priv use backend_cocoa.cocoa_keycode_to_keycode
+priv use backend_wayland.wayland_scancode_to_keycode
+priv use backend_win32.win32_vk_to_keycode
+priv use backend_x11.x11_keysym_to_keycode
+priv use events.{DragDropEvent, ImeEvent, KeyCode, KeyEvent, KeyState, Modifiers, MouseButton, ScrollDelta, WindowEvent}
+priv use types.{
+    BackendKind,
+    FullscreenMode,
+    PhysicalPosition,
+    PhysicalSize,
+    RawDisplayHandle,
+    RawWindowHandle,
+    WindowConfig,
+    WindowError,
+    WindowId,
+}
+priv use window.TargetedEvent
+
+extern "C" {
+    priv fn carrot_window_error(): CPtr<CChar>
+    priv fn carrot_window_supported(backend: i32): i32
+    priv fn carrot_window_open(backend: i32): u64
+    priv fn carrot_window_close(token: u64)
+    priv fn carrot_window_capabilities(token: u64): u32
+    priv fn carrot_window_create(token: u64, title: CPtr<CChar>, values: CPtr<i32>, count: usize): u64
+    priv fn carrot_window_destroy(token: u64, window: u64): i32
+    priv fn carrot_window_metrics(token: u64, window: u64, values: CPtr<f64>): i32
+    priv fn carrot_window_handles(token: u64, window: u64, values: CPtr<u64>): i32
+    priv fn carrot_window_title(token: u64, window: u64, title: CPtr<CChar>): i32
+    priv fn carrot_window_size(token: u64, window: u64, width: i32, height: i32): i32
+    priv fn carrot_window_visible(token: u64, window: u64, visible: i32): i32
+    priv fn carrot_window_present(token: u64, window: u64, width: i32, height: i32, bytes: CPtr<u8>, length: usize): i32
+    priv fn carrot_window_poll(token: u64, values: CPtr<i64>, coords: CPtr<f64>, text: CPtr<u8>, capacity: usize): i32
+}
+
+priv fn native_error(): WindowError {
+    WindowError.BackendError(unsafe { CStr.to_string(carrot_window_error()) })
+}
+priv fn native_checked(result: i32): Result<(), WindowError> {
+    if result == 0 {
+        return Result.Err(native_error())
+    }
+    Result.Ok(())
+}
+priv fn backend_number(backend: BackendKind): i32 {
+    match backend {
+        BackendKind.Win32 => 1,
+        BackendKind.Cocoa => 2,
+        BackendKind.Wayland => 3,
+        BackendKind.X11 => 4,
+        BackendKind.Headless => 0,
+    }
+}
+priv fn native_title(title: str): Result<CString, WindowError> {
+    if title.contains("\0") || title.len() > 1048576 {
+        return Result.Err(WindowError.CreationFailed("title contains NUL or exceeds 1 MiB".to_string()))
+    }
+    Result.Ok(CString.from(title))
+}
+
+/// Live native framebuffer metrics. Sizes/positions are physical pixels;
+/// scale is pixels per logical layout unit, not a caller-supplied estimate.
+///
+/// ```
+/// use window.{NativeEventLoop, NativeMetrics, WindowId}
+/// fn size(host: &NativeEventLoop, id: WindowId): Result<NativeMetrics> {
+///     Result.Ok(host.metrics(id)?)
+/// }
+/// ```
+struct NativeMetrics : Copy, Clone, Debug {
+    size: PhysicalSize,
+    position: PhysicalPosition,
+    scale: f64,
+    visible: bool,
+    maximized: bool,
+}
+
+priv struct NativeDrop {
+    id: u64,
+    paths: List<String>,
+    bytes: usize,
+    rejected: bool,
+}
+
+/// Owns opt-in OS windows without SDL. Create, pump and drop it on the process
+/// main thread. This is the staged #1639 migration, not full backend parity.
+/// GPU surfaces must drop before their window or this owner. Native handles
+/// borrow these resources and never refer to synthetic EventLoop IDs.
+///
+/// ```
+/// use window.{BackendKind, NativeEventLoop}
+/// // Deterministic/headless apps keep using EventLoop.headless().
+/// assert(!NativeEventLoop.supported(BackendKind.Headless))
+/// ```
+struct NativeEventLoop {
+    priv token: u64,
+    // Raw pointers are neither Send nor Sync: this owner cannot cross threads.
+    priv thread_affine: CPtr<u8>,
+    priv kind: BackendKind,
+    priv drops: List<NativeDrop>,
+}
+
+NativeEventLoop {
+    /// Whether this compiler includes an implementation for the requested OS
+    /// transport. This does not open a display or prove a session is available.
+    ///
+    /// ```
+    /// use window.{BackendKind, NativeEventLoop}
+    /// assert(!NativeEventLoop.supported(BackendKind.Headless))
+    /// ```
+    fn supported(backend: BackendKind): bool {
+        unsafe { carrot_window_supported(backend_number(backend)) != 0 }
+    }
+
+    /// Open an explicit native transport. Failure is reported, not silently
+    /// replaced with synthetic handles or another backend.
+    ///
+    /// ```
+    /// use window.{BackendKind, NativeEventLoop}
+    /// assert(NativeEventLoop.open(BackendKind.Headless).is_err())
+    /// ```
+    fn open(backend: BackendKind): Result<NativeEventLoop, WindowError> {
+        if !NativeEventLoop.supported(backend) {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("native transport is not implemented for this backend".to_string()),
+            )
+        }
+        let token = unsafe { carrot_window_open(backend_number(backend)) }
+        if token == 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(
+            NativeEventLoop {
+                token: token,
+                thread_affine: unsafe { 0 as CPtr<u8> },
+                kind: backend,
+                drops: List<NativeDrop>.new(),
+            },
+        )
+    }
+
+    /// The explicitly selected backend.
+    ///
+    /// ```
+    /// use window.{BackendKind, NativeEventLoop}
+    /// fn selected(host: &NativeEventLoop): BackendKind {
+    ///     host.backend()
+    /// }
+    /// ```
+    fn backend(&self): BackendKind {
+        self.kind
+    }
+
+    /// Implemented transport capabilities: lifecycle=1, handles=2, software=4,
+    /// pointer=8, keyboard=16, committed text=32, preedit=64, live HiDPI=128,
+    /// clipboard=256, dialogs=512, file drops=1024. Missing bits mean missing
+    /// implementation, not a successful no-op. They are not platform test claims.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// fn can_blit(host: &NativeEventLoop): bool {
+    ///     (host.capabilities() & 4) != 0
+    /// }
+    /// ```
+    fn capabilities(&self): u32 {
+        unsafe { carrot_window_capabilities(self.token) }
+    }
+
+    /// Create a real window. Initial geometry and limits use logical units.
+    /// Unsupported configuration is rejected before native dispatch; no silent
+    /// synthetic fullscreen, transparency or user-forced DPI state is created.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig, WindowId}
+    /// fn create(host: &mut NativeEventLoop): Result<WindowId> {
+    ///     Result.Ok(host.create_window(WindowConfig.new("Native Carrot", 640.0, 480.0))?)
+    /// }
+    /// ```
+    fn create_window(&mut self, config: WindowConfig): Result<WindowId, WindowError> {
+        if !(
+            config.size.width > 0.0
+                && config.size.width <= 32768.0
+                && config.size.height > 0.0
+                && config.size.height <= 32768.0
+        ) {
+            return Result.Err(
+                WindowError.CreationFailed("native window dimensions must be finite and in 1..32768".to_string()),
+            )
+        }
+        if config.transparent
+            || config.maximized
+            || config.always_on_top
+            || config.fullscreen != FullscreenMode.None
+            || config.scale_factor != 1.0 {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "native fullscreen, transparency, initial maximize/topmost and forced scale are not implemented yet".to_string(),
+                ),
+            )
+        }
+        let mut values: [i32; 9] = [0; 9]
+        values[0] = (config.size.width + 0.5) as i32
+        values[1] = (config.size.height + 0.5) as i32
+        if let Option.Some(minimum) = config.min_size {
+            if !(minimum.width > 0.0 && minimum.width <= 32768.0 && minimum.height > 0.0 && minimum.height <= 32768.0) {
+                return Result.Err(WindowError.CreationFailed("invalid native minimum size".to_string()))
+            }
+            values[2] = (minimum.width + 0.5) as i32
+            values[3] = (minimum.height + 0.5) as i32
+        }
+        if let Option.Some(maximum) = config.max_size {
+            if !(maximum.width > 0.0 && maximum.width <= 32768.0 && maximum.height > 0.0 && maximum.height <= 32768.0) {
+                return Result.Err(WindowError.CreationFailed("invalid native maximum size".to_string()))
+            }
+            values[4] = (maximum.width + 0.5) as i32
+            values[5] = (maximum.height + 0.5) as i32
+        }
+        if config.visible {
+            values[8] = values[8] | 1
+        }
+        if config.resizable {
+            values[8] = values[8] | 2
+        }
+        if config.decorations {
+            values[8] = values[8] | 4
+        }
+        if let Option.Some(position) = config.position {
+            if !(
+                position.x >= -2147483648.0
+                    && position.x <= 2147483647.0
+                    && position.y >= -2147483648.0
+                    && position.y <= 2147483647.0
+            ) {
+                return Result.Err(WindowError.CreationFailed("invalid native window position".to_string()))
+            }
+            values[6] = position.x as i32
+            values[7] = position.y as i32
+            values[8] = values[8] | 8
+        }
+        let title = native_title(config.title.as_str())?
+        let id = unsafe { carrot_window_create(self.token, title.as_ptr(), (&values[0]) as CPtr<i32>, values.len()) }
+        if id == 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(WindowId.new(id))
+    }
+
+    /// Query the current native client area rather than cached resize events.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, NativeMetrics, WindowId}
+    /// fn metrics(host: &NativeEventLoop, id: WindowId): Result<NativeMetrics> {
+    ///     Result.Ok(host.metrics(id)?)
+    /// }
+    /// ```
+    fn metrics(&self, id: WindowId): Result<NativeMetrics, WindowError> {
+        let mut values: [f64; 7] = [0.0; 7]
+        native_checked(unsafe { carrot_window_metrics(self.token, id.as_u64(), (&mut values[0]) as CPtr<f64>) })?
+        Result.Ok(
+            NativeMetrics {
+                size: PhysicalSize.new(values[0] as u32, values[1] as u32),
+                position: PhysicalPosition.new(values[2] as i32, values[3] as i32),
+                scale: values[4],
+                visible: values[5] != 0.0,
+                maximized: values[6] != 0.0,
+            },
+        )
+    }
+
+    /// Borrow real OS surface handles. They become invalid when the window or
+    /// event loop closes. Raw handles are for unsafe platform/GPU interop only.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, RawWindowHandle, WindowId}
+    /// fn handle(host: &NativeEventLoop, id: WindowId): Result<RawWindowHandle> {
+    ///     Result.Ok(host.raw_window_handle(id)?)
+    /// }
+    /// ```
+    fn raw_window_handle(&self, id: WindowId): Result<RawWindowHandle, WindowError> {
+        let mut values: [u64; 4] = [0; 4]
+        native_checked(unsafe { carrot_window_handles(self.token, id.as_u64(), (&mut values[0]) as CPtr<u64>) })?
+        Result.Ok(
+            match self.kind {
+                BackendKind.Win32 => RawWindowHandle.Win32 { hwnd: values[0], hinstance: values[1] },
+                BackendKind.Cocoa => RawWindowHandle.AppKit { ns_window: values[0], ns_view: values[1] },
+                BackendKind.Wayland => RawWindowHandle.Wayland { display: values[0], surface: values[1] },
+                BackendKind.X11 => RawWindowHandle.Xlib { display: values[0], window: values[1], visual_id: values[2] },
+                BackendKind.Headless => return Result.Err(WindowError.InvalidHandle),
+            },
+        )
+    }
+
+    /// Borrow the corresponding live OS display connection.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, RawDisplayHandle, WindowId}
+    /// fn handle(host: &NativeEventLoop, id: WindowId): Result<RawDisplayHandle> {
+    ///     Result.Ok(host.raw_display_handle(id)?)
+    /// }
+    /// ```
+    fn raw_display_handle(&self, id: WindowId): Result<RawDisplayHandle, WindowError> {
+        let mut values: [u64; 4] = [0; 4]
+        native_checked(unsafe { carrot_window_handles(self.token, id.as_u64(), (&mut values[0]) as CPtr<u64>) })?
+        Result.Ok(
+            match self.kind {
+                BackendKind.Win32 => RawDisplayHandle.Windows,
+                BackendKind.Cocoa => RawDisplayHandle.AppKit,
+                BackendKind.Wayland => RawDisplayHandle.Wayland { display: values[0] },
+                BackendKind.X11 => RawDisplayHandle.Xlib { display: values[0], screen: values[3] as i32 },
+                BackendKind.Headless => return Result.Err(WindowError.InvalidHandle),
+            },
+        )
+    }
+
+    /// Change a live window title. NUL and over-1-MiB titles are rejected.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn rename(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_title(id, "Native Carrot")?)
+    /// }
+    /// ```
+    fn set_title(&self, id: WindowId, title: str): Result<(), WindowError> {
+        let name = native_title(title)?
+        native_checked(unsafe { carrot_window_title(self.token, id.as_u64(), name.as_ptr()) })
+    }
+
+    /// Request a physical client size; the backend applies the window's limits.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, PhysicalSize, WindowId}
+    /// fn resize(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_inner_size(id, PhysicalSize.new(640, 480))?)
+    /// }
+    /// ```
+    fn set_inner_size(&self, id: WindowId, size: PhysicalSize): Result<(), WindowError> {
+        if size.width == 0 || size.height == 0 || size.width > 32768 || size.height > 32768 {
+            return Result.Err(WindowError.BackendError("native extent is outside 1..32768".to_string()))
+        }
+        native_checked(unsafe { carrot_window_size(self.token, id.as_u64(), size.width as i32, size.height as i32) })
+    }
+
+    /// Show or hide a real window without destroying its resource ID.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn hide(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_visible(id, false)?)
+    /// }
+    /// ```
+    fn set_visible(&self, id: WindowId, visible: bool): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_visible(self.token, id.as_u64(), if visible { 1 } else { 0 }) })
+    }
+
+    /// Blit exact-size straight-alpha RGBA8 to an opaque native window. Alpha
+    /// composites over black. Reject stale extents, malformed lengths and frames
+    /// over 256 MiB instead of accessing caller memory out of bounds.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, PhysicalSize, WindowId}
+    /// fn paint(host: &NativeEventLoop, id: WindowId, size: PhysicalSize, rgba: [u8]): Result<()> {
+    ///     Result.Ok(host.present_rgba(id, size, rgba)?)
+    /// }
+    /// ```
+    fn present_rgba(&self, id: WindowId, size: PhysicalSize, rgba: [u8]): Result<(), WindowError> {
+        let bytes = (size.width as u64) * (size.height as u64) * 4
+        if size.width == 0
+            || size.height == 0
+            || size.width > 32768
+            || size.height > 32768
+            || bytes > 268435456
+            || bytes != rgba.len() as u64 {
+            return Result.Err(WindowError.BackendError("native RGBA extent or length is invalid".to_string()))
+        }
+        native_checked(
+            unsafe {
+                carrot_window_present(
+                    self.token,
+                    id.as_u64(),
+                    size.width as i32,
+                    size.height as i32,
+                    (&rgba[0]) as CPtr<u8>,
+                    rgba.len(),
+                )
+            },
+        )
+    }
+
+    /// Retire a window and discard its queued input/drop payloads. Drop every
+    /// GPU surface borrowing it before calling this method.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn close(host: &mut NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.close_window(id)?)
+    /// }
+    /// ```
+    fn close_window(&mut self, id: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_destroy(self.token, id.as_u64()) })?
+        self.remove_drop(id.as_u64())
+        Result.Ok(())
+    }
+
+    priv fn remove_drop(&mut self, id: u64) {
+        let mut i: usize = 0
+        while i < self.drops.len() {
+            if self.drops[i].id == id {
+                self.drops.remove(i)
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    priv fn drop_event(&mut self, id: u64, kind: i64, text: String): Option<WindowEvent> {
+        if kind == 16 {
+            self.remove_drop(id)
+            self.drops.push(NativeDrop { id: id, paths: List<String>.new(), bytes: 0, rejected: false })
+            return Option.None
+        }
+        let mut index: usize = 0
+        while index < self.drops.len() {
+            if self.drops[index].id == id {
+                break
+            }
+            index = index + 1
+        }
+        if index == self.drops.len() {
+            return Option.None
+        }
+        if kind == 18 {
+            let drop = self.drops.remove(index)
+            if drop.rejected || drop.paths.is_empty() {
+                return Option.None
+            }
+            return Option.Some(WindowEvent.DragDrop(DragDropEvent.Dropped(drop.paths)))
+        }
+        let count = self.drops[index].paths.len()
+        let bytes = self.drops[index].bytes + text.len() + 1
+        if self.drops[index].rejected {
+            return Option.None
+        }
+        if text.is_empty() || text.contains("\0") || count >= 256 || bytes > 1048576 {
+            self.drops[index].rejected = true
+            self.drops[index].paths.clear()
+            return Option.None
+        }
+        self.drops[index].paths.push(text)
+        self.drops[index].bytes = bytes
+        Option.None
+    }
+
+    /// Drain at most 256 native messages without waiting for user input.
+    /// Events keep their original native window IDs. Unfinished file drops are
+    /// accumulated per window and delivered only on a complete bounded gesture.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, TargetedEvent}
+    /// fn events(host: &mut NativeEventLoop): Result<List<TargetedEvent>> {
+    ///     Result.Ok(host.poll_events()?)
+    /// }
+    /// ```
+    fn poll_events(&mut self): Result<List<TargetedEvent>, WindowError> {
+        let mut out = List<TargetedEvent>.new()
+        for _ in 0..256 {
+            let mut values: [i64; 8] = [0; 8]
+            let mut coords: [f64; 2] = [0.0; 2]
+            let mut bytes: [u8; 1024] = [0; 1024]
+            let result = unsafe {
+                carrot_window_poll(
+                    self.token,
+                    (&mut values[0]) as CPtr<i64>,
+                    (&mut coords[0]) as CPtr<f64>,
+                    (&mut bytes[0]) as CPtr<u8>,
+                    bytes.len(),
+                )
+            }
+            if result == 0 {
+                break
+            }
+            if result < 0 {
+                return Result.Err(native_error())
+            }
+            if values[7] < 0 || values[7] >= 1024 {
+                return Result.Err(WindowError.BackendError("native event text exceeds bounds".to_string()))
+            }
+            let text = match str.from_utf8(bytes[0..(values[7] as usize)]) {
+                Result.Ok(value) => value.to_string(),
+                Result.Err(_) => return Result.Err(
+                    WindowError.BackendError("native event contains invalid UTF-8".to_string()),
+                ),
+            }
+            let id = values[0] as u64
+            let event = if values[1] >= 16 && values[1] <= 18 {
+                self.drop_event(id, values[1], text)
+            } else {
+                native_event(self.kind, &values, &coords, text)
+            }
+            if let Option.Some(event) = event {
+                out.push(TargetedEvent { window_id: WindowId.new(id), event: event })
+            }
+        }
+        Result.Ok(out)
+    }
+}
+
+NativeEventLoop : Drop {
+    fn drop(&mut self) {
+        if self.token != 0 {
+            unsafe { carrot_window_close(self.token) }
+        }
+    }
+}
+
+priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2], text: String): Option<WindowEvent> {
+    let flags = values[4] as u32
+    let modifiers = Modifiers {
+        shift: flags & 1 != 0,
+        ctrl: flags & 2 != 0,
+        alt: flags & 4 != 0,
+        super_key: flags & 8 != 0,
+        caps_lock: flags & 16 != 0,
+        num_lock: flags & 32 != 0,
+    }
+    let state = if values[2] != 0 { KeyState.Pressed } else { KeyState.Released }
+    Option.Some(
+        match values[1] {
+            1 => WindowEvent.CloseRequested,
+            2 => WindowEvent.Destroyed,
+            3 => WindowEvent.Resized(PhysicalSize.new(values[2] as u32, values[3] as u32)),
+            4 => WindowEvent.Moved(PhysicalPosition.new(values[2] as i32, values[3] as i32)),
+            5 => WindowEvent.Focused(values[2] != 0),
+            6 => WindowEvent.RedrawRequested,
+            7 => {
+                let code = match backend {
+                    BackendKind.Win32 => win32_vk_to_keycode(values[5] as u32),
+                    BackendKind.Cocoa => cocoa_keycode_to_keycode(values[5] as u16),
+                    BackendKind.Wayland => wayland_scancode_to_keycode(values[6] as u32),
+                    BackendKind.X11 => x11_keysym_to_keycode(values[5] as u32),
+                    BackendKind.Headless => KeyCode.Unknown(values[5] as u32),
+                }
+                WindowEvent.Keyboard(
+                    KeyEvent {
+                        code: code,
+                        state: state,
+                        repeat: values[3] != 0,
+                        modifiers: modifiers,
+                        text: Option.None,
+                    },
+                )
+            }
+            8 => WindowEvent.CursorMoved { position: PhysicalPosition.new(coords[0] as i32, coords[1] as i32) },
+            9 => WindowEvent.CursorEntered,
+            10 => WindowEvent.CursorLeft,
+            11 => WindowEvent.MouseInput {
+                button: match values[2] {
+                    1 => MouseButton.Left,
+                    2 => MouseButton.Middle,
+                    3 => MouseButton.Right,
+                    4 => MouseButton.Back,
+                    5 => MouseButton.Forward,
+                    other => MouseButton.Other(other as u16),
+                },
+                state: if values[3] != 0 { KeyState.Pressed } else { KeyState.Released },
+                modifiers: modifiers,
+            },
+            12 => WindowEvent.MouseWheel {
+                delta: if values[2] != 0 {
+                    ScrollDelta.PixelDelta { x: coords[0], y: coords[1] }
+                } else {
+                    ScrollDelta.LineDelta { x: coords[0], y: coords[1] }
+                },
+                modifiers: modifiers,
+            },
+            13 => WindowEvent.TextInput(text),
+            14 => WindowEvent.Ime(
+                ImeEvent.Preedit {
+                    text: text,
+                    cursor_start: if values[2] < 0 { Option.None } else { Option.Some(values[2] as u64) },
+                    cursor_end: if values[3] < 0 { Option.None } else { Option.Some(values[3] as u64) },
+                },
+            ),
+            15 => WindowEvent.ScaleFactorChanged {
+                scale_factor: coords[0],
+                new_inner_size: PhysicalSize.new(values[2] as u32, values[3] as u32),
+            },
+            _ => return Option.None,
+        },
+    )
+}
+
+test "native event adapter keeps signed positions window input modifiers and Unicode" {
+    let mut values: [i64; 8] = [0; 8]
+    let coords: [f64; 2] = [-12.0, 40.0]
+    values[1] = 4
+    values[2] = -120
+    values[3] = 30
+    assert_eq(
+        native_event(BackendKind.X11, &values, &coords, String.new()),
+        Option.Some(WindowEvent.Moved(PhysicalPosition.new(-120, 30))),
+    )?
+    values[1] = 7
+    values[2] = 1
+    values[3] = 1
+    values[4] = 1 | 2 | 8
+    values[5] = 0x61
+    let expected = KeyEvent
+        .pressed(
+            KeyCode.KeyA,
+            Modifiers { shift: true, ctrl: true, alt: false, super_key: true, caps_lock: false, num_lock: false },
+        )
+        .with_repeat(true)
+    assert_eq(
+        native_event(BackendKind.X11, &values, &coords, String.new()),
+        Option.Some(WindowEvent.Keyboard(expected)),
+    )?
+    values[1] = 13
+    assert_eq(
+        native_event(BackendKind.X11, &values, &coords, "é 🥕".to_string()),
+        Option.Some(WindowEvent.TextInput("é 🥕".to_string())),
+    )?
+}
+
+test "native event adapter distinguishes line wheel preedit and unsupported events" {
+    let mut values: [i64; 8] = [0; 8]
+    let coords: [f64; 2] = [1.0, -2.0]
+    values[1] = 12
+    assert_eq(
+        native_event(BackendKind.X11, &values, &coords, String.new()),
+        Option.Some(
+            WindowEvent.MouseWheel { delta: ScrollDelta.LineDelta { x: 1.0, y: -2.0 }, modifiers: Modifiers.none() },
+        ),
+    )?
+    values[1] = 14
+    values[2] = -1
+    values[3] = -1
+    assert_eq(
+        native_event(BackendKind.Cocoa, &values, &coords, "かな".to_string()),
+        Option.Some(
+            WindowEvent.Ime(
+                ImeEvent.Preedit { text: "かな".to_string(), cursor_start: Option.None, cursor_end: Option.None },
+            ),
+        ),
+    )?
+    values[1] = 100
+    assert(native_event(BackendKind.X11, &values, &coords, String.new()).is_none())?
+}

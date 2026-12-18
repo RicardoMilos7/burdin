@@ -327,3 +327,15 @@ output and verification of damaged or altered bundles.
 `tests/check_radish_native.sh` additionally launches a real staged
 Linux app with SDL's dummy driver. These do not certify a native window,
 physical GPU or screen-reader session on any desktop.
+
+## Native-window migration (#1639)
+
+`window.NativeEventLoop` is the explicit, real-native transport under construction.
+The first transport checkpoints do **not** replace Radish's SDL3 host. Headless
+rendering remains dependency-free. Native windows, raw handles and software
+submission can be tested independently with `packages/window/examples/native.ct`.
+The transport's capability bits describe implemented services, not a production
+certification. Full platform/event/IME/dialog/accessibility/GPU parity must be
+implemented and separately verified before removing SDL3. In particular, a
+successful native software submission is not evidence of physical GPU or
+compositor presentation. See [the window contract](window.md#staged-native-transport-1639).

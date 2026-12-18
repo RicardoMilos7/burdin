@@ -1,0 +1,184 @@
+// Deterministic transport/pixel/event tests. No display server or SDL needed.
+#define _POSIX_C_SOURCE 200809L
+#include "../native/carrot_window.c"
+#include <assert.h>
+
+static unsigned destroyed;
+static CwConfig captured;
+static CwEvent fake_event;
+static int fake_pending;
+static void *fake_create(void *state, const CwConfig *config) {
+    (void)state; captured = *config;
+    int *window = malloc(sizeof(*window)); assert(window); *window = config->width; return window;
+}
+static void fake_destroy(void *state, void *window) { (void)state; ++destroyed; free(window); }
+static void fake_close(void *state) { (void)state; }
+static int fake_metrics(void *state, void *window, CwMetrics *out) {
+    (void)state; out->width = *(int *)window; out->height = 8; out->x = -20;
+    out->y = 7; out->scale = 1.5; out->visible = 1; return 1;
+}
+static int fake_native(void *state, void *window, uint64_t out[4]) {
+    (void)state; (void)window; out[0] = 123; out[1] = 456; return 1;
+}
+static int fake_title(void *state, void *window, const char *title) {
+    (void)state; (void)window; return *title == 'x';
+}
+static int fake_size(void *state, void *window, int width, int height) {
+    (void)state; (void)height; *(int *)window = width; return 1;
+}
+static int fake_visible(void *state, void *window, int visible) { (void)state; (void)window; return visible == 0; }
+static int fake_present(void *state, void *window, int width, int height, const uint8_t *rgba, size_t length) {
+    (void)state; (void)window; (void)width; (void)height; (void)rgba; return length == 4;
+}
+static int fake_poll(void *state, CwEvent *out) {
+    (void)state; if (!fake_pending) return 0; *out = fake_event; fake_pending = 0; return 1;
+}
+static const CwBackend fake_api = {
+    CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE, NULL, fake_close, fake_create, fake_destroy,
+    fake_metrics, fake_native, fake_title, fake_size, fake_visible, fake_present, fake_poll
+};
+static uint64_t fake_loop(void) {
+    CwLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    loop->token = cw_token(); loop->owner = &cw_thread; loop->api = &fake_api;
+    loop->next = cw_loops; cw_loops = loop; ++cw_loop_count; return loop->token;
+}
+static void registry_tests(void) {
+    assert(!carrot_window_supported(0)); assert(!carrot_window_open(0));
+    uint64_t loop = fake_loop(), other = fake_loop();
+    int config[9] = {4, 8, 6, 2, 20, 40, -7, 9, 7};
+    assert(!carrot_window_create(loop, "", config, 8));
+    config[0] = 0; assert(!carrot_window_create(loop, "", config, 9)); config[0] = 4;
+    config[4] = 2; assert(!carrot_window_create(loop, "", config, 9)); config[4] = 20;
+    uint64_t first = carrot_window_create(loop, "first", config, 9);
+    uint64_t second = carrot_window_create(loop, "second", config, 9);
+    assert(first && second && first != second); assert(captured.width == 6);
+    assert(captured.token == second && captured.x == -7 && captured.y == 9);
+    assert(carrot_window_capabilities(loop) == (CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE));
+    uint64_t handles[4]; assert(carrot_window_handles(loop, first, handles));
+    assert(handles[0] == 123 && handles[1] == 456 && handles[2] == 0 && handles[3] == 0);
+    assert(!carrot_window_handles(other, first, handles));
+    double metrics[7]; assert(carrot_window_metrics(loop, first, metrics));
+    assert(metrics[0] == 6 && metrics[2] == -20 && metrics[4] == 1.5);
+    assert(carrot_window_title(loop, first, "x")); assert(!carrot_window_title(loop, first, NULL));
+    assert(!carrot_window_size(loop, first, 0, 3)); assert(carrot_window_size(loop, first, 10, 3));
+    assert(carrot_window_visible(loop, first, 0));
+    uint8_t pixel[4] = {1, 2, 3, 255};
+    assert(carrot_window_present(loop, first, 1, 1, pixel, 4));
+    assert(!carrot_window_present(loop, first, 1, 1, pixel, 3));
+    assert(!carrot_window_present(loop, first, 32768, 32768, pixel, (size_t)32768 * 32768 * 4));
+    int64_t values[8]; double coords[2]; char text[1024];
+    assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 0);
+    fake_event = (CwEvent){0}; fake_event.window = first; fake_event.kind = CW_TEXT;
+    memcpy(fake_event.text, "hello", 5); fake_event.length = 5; fake_pending = 1;
+    assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 1);
+    assert((uint64_t)values[0] == first && values[1] == CW_TEXT && values[7] == 5 && !strcmp(text, "hello"));
+    assert(carrot_window_poll(loop, values, coords, text, 2) == -1);
+    fake_event.length = 1024; fake_pending = 1;
+    assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == -1);
+    assert(carrot_window_destroy(loop, first)); assert(!carrot_window_destroy(loop, first));
+    fake_event.window = first; fake_event.kind = CW_CLOSE; fake_event.length = 0; fake_pending = 1;
+    assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 0);
+    uint64_t replacement = carrot_window_create(loop, "new", config, 9);
+    assert(replacement > second && replacement != first);
+    CwLoop *native = cw_loop(loop); const void *owner = native->owner; unsigned char foreign;
+    native->owner = &foreign; assert(!carrot_window_size(loop, second, 3, 3)); native->owner = owner;
+    carrot_window_close(loop); assert(!carrot_window_handles(loop, second, handles));
+    carrot_window_close(other); assert(cw_loop_count == 0 && !cw_loops && destroyed == 3);
+    uint64_t next = cw_next_token; cw_next_token = INT64_MAX; assert(!cw_token()); cw_next_token = next;
+}
+#if defined(__linux__)
+static void pixel_tests(void) {
+    uint8_t rgba[8] = {255, 0, 0, 255, 0, 255, 0, 128};
+    unsigned char data[12]; memset(data, 0xAA, sizeof(data));
+    CwxImage image = {0}; image.width = 2; image.height = 1; image.data = (char *)data;
+    image.bytes_per_line = 12; image.bits_per_pixel = 32;
+    image.red_mask = 0xFF0000; image.green_mask = 0x00FF00; image.blue_mask = 0x0000FF;
+    assert(cwx_fill(&image, rgba, 2, 1, sizeof(rgba)));
+    assert(data[0] == 0 && data[1] == 0 && data[2] == 255 && data[3] == 0);
+    assert(data[4] == 0 && data[5] == 128 && data[6] == 0 && data[7] == 0 && data[8] == 0xAA);
+    image.byte_order = 1; assert(cwx_fill(&image, rgba, 2, 1, sizeof(rgba)));
+    assert(data[0] == 0 && data[1] == 255 && data[2] == 0 && data[3] == 0);
+    image.bits_per_pixel = 16; image.bytes_per_line = 4;
+    image.red_mask = 0xF800; image.green_mask = 0x07E0; image.blue_mask = 0x001F;
+    assert(cwx_fill(&image, rgba, 2, 1, sizeof(rgba))); assert(data[0] == 0xF8 && data[1] == 0);
+    image.bits_per_pixel = 24; image.bytes_per_line = 6;
+    image.red_mask = 0xFF0000; image.green_mask = 0x00FF00; image.blue_mask = 0x0000FF;
+    assert(cwx_fill(&image, rgba, 2, 1, sizeof(rgba))); assert(data[0] == 255 && data[1] == 0 && data[2] == 0);
+    image.bytes_per_line = 5; assert(!cwx_fill(&image, rgba, 2, 1, sizeof(rgba)));
+    image.bytes_per_line = 6; image.blue_mask = image.red_mask; assert(!cwx_fill(&image, rgba, 2, 1, sizeof(rgba)));
+    image.blue_mask = 0x0000FF; image.red_mask = 0xF10000; assert(!cwx_fill(&image, rgba, 2, 1, sizeof(rgba)));
+    assert(!cwx_fill(&image, rgba, 2, 1, 7));
+}
+static int no_pending(CwxDisplay *display) { (void)display; return 0; }
+static CwxKeySym key_a(CwxKeyEvent *key, int index) { (void)key; (void)index; return 'a'; }
+static int latin1(CwxKeyEvent *key, char *out, int length, CwxKeySym *symbol, void *compose) {
+    (void)key; (void)length; (void)symbol; (void)compose; out[0] = (char)0xE9; return 1;
+}
+static void event_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost first = {0}, second = {0}; first.window = 42; first.token = 7;
+    first.width = 10; first.height = 20; first.next = &second;
+    second.window = 43; second.token = 8; loop->hosts = &first;
+    loop->protocols = 100; loop->delete_window = 200;
+    loop->api.Pending = no_pending; loop->api.LookupKeysym = key_a; loop->api.LookupString = latin1;
+    CwxEvent event = {0}; event.client.type = 33; event.client.window = 42;
+    event.client.message_type = 100; event.client.format = 32; event.client.data.l[0] = 201;
+    cwx_decode(loop, &event); assert(!loop->count);
+    event.client.data.l[0] = 200; cwx_decode(loop, &event);
+    assert(loop->count == 1 && loop->queue[0].window == 7 && loop->queue[0].kind == CW_CLOSE);
+    loop->count = 0;
+    event = (CwxEvent){0}; event.configure.type = 22; event.configure.event = 999;
+    event.configure.window = 43; event.configure.width = 30; event.configure.height = 40;
+    event.configure.x = -12; event.configure.y = 4; cwx_decode(loop, &event);
+    assert(loop->count == 2 && loop->queue[0].window == 8 && loop->queue[0].kind == CW_RESIZED);
+    assert(loop->queue[1].kind == CW_MOVED && loop->queue[1].a == -12);
+    loop->count = 0;
+    event = (CwxEvent){0}; event.button.type = 4; event.button.window = 42; event.button.button = 4;
+    event.button.state = 1 | 4 | 64; cwx_decode(loop, &event);
+    assert(loop->count == 1 && loop->queue[0].kind == CW_WHEEL && loop->queue[0].y == 1);
+    assert(loop->queue[0].modifiers == (1 | 2 | 8));
+    event.button.type = 5; cwx_decode(loop, &event); assert(loop->count == 1);
+    loop->count = 0;
+    event = (CwxEvent){0}; event.key.type = 2; event.key.window = 42; event.key.keycode = 38;
+    cwx_decode(loop, &event); assert(loop->count == 2);
+    assert(loop->queue[0].kind == CW_KEY && loop->queue[0].code == 'a' && loop->queue[0].scan == 38);
+    assert(loop->queue[1].kind == CW_TEXT && loop->queue[1].length == 2);
+    assert((unsigned char)loop->queue[1].text[0] == 0xC3 && (unsigned char)loop->queue[1].text[1] == 0xA9);
+    loop->count = 0;
+    event = (CwxEvent){0}; event.destroy.type = 17; event.destroy.event = 999; event.destroy.window = 42;
+    cwx_decode(loop, &event); assert(loop->count == 1 && first.window == 0);
+    loop->count = CWX_QUEUE; assert(!cwx_queue(loop, (CwEvent){0})); free(loop);
+}
+static void native_x11(void) {
+    uint64_t loop = carrot_window_open(4);
+    if (!loop) { fprintf(stderr, "%s\n", carrot_window_error()); exit(1); }
+    int config[9] = {32, 24, 1, 1, 128, 128, 0, 0, 6};
+    uint64_t first = carrot_window_create(loop, "Carrot native test", config, 9);
+    uint64_t second = carrot_window_create(loop, "Second native test", config, 9);
+    assert(first && second && first != second);
+    uint64_t a[4], b[4]; assert(carrot_window_handles(loop, first, a)); assert(carrot_window_handles(loop, second, b));
+    assert(a[0] && a[1] && a[2] && a[0] == b[0] && a[1] != b[1]);
+    uint8_t pixels[32 * 24 * 4]; for (size_t i = 0; i < sizeof(pixels); i += 4) {
+        pixels[i] = 240; pixels[i + 1] = 40; pixels[i + 2] = 80; pixels[i + 3] = 255;
+    }
+    assert(carrot_window_present(loop, first, 32, 24, pixels, sizeof(pixels)));
+    assert(!carrot_window_present(loop, first, 31, 24, pixels, sizeof(pixels)));
+    assert(carrot_window_size(loop, second, 48, 36));
+    double metrics[7]; assert(carrot_window_metrics(loop, second, metrics)); assert(metrics[0] == 48 && metrics[1] == 36);
+    assert(carrot_window_destroy(loop, first)); assert(!carrot_window_present(loop, first, 32, 24, pixels, sizeof(pixels)));
+    assert(carrot_window_metrics(loop, second, metrics));
+    carrot_window_close(loop); puts("Native X11 lifecycle and software submission passed (not GPU or compositor verification)");
+}
+#endif
+int main(int argc, char **argv) {
+#if defined(__linux__)
+    if (argc == 2 && !strcmp(argv[1], "--native-x11")) { native_x11(); return 0; }
+    assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
+    assert(!carrot_window_open(4)); assert(strstr(carrot_window_error(), "DISPLAY"));
+    pixel_tests(); event_tests();
+#else
+    (void)argc; (void)argv;
+#endif
+    registry_tests(); puts("Native transport registry, pixels and events passed (no display opened)");
+    return 0;
+}
