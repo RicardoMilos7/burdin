@@ -65,7 +65,14 @@ then receive logical rectangles top-down. A row or column accounts for insets an
 gaps before distributing free space by grow weight, or shortages by shrink weight
 times base length. Saturated min/max constraints free their remainder for peers.
 Wrap flows into lines. A grid resolves fixed and auto columns before sharing the
-balance among fractional tracks. A stack overlays children in paint order.
+balance among fractional tracks. Fractional tracks honor the greatest explicit
+child minimum width in their column: tracks below that floor are frozen before the
+remaining weighted balance is shared. Minimum overflow stays ordered and is
+clipped by the parent. Auto tracks retain intrinsic sizing. A fixed track keeps
+its declared extent; an oversized cell retains its minimum bounds but clips
+paint and hit testing to that track. `layout_grid_min_tests.ct` covers these
+rules, weighted/gapped and zero-weight tracks, RTL, and a many-column case.
+A stack overlays children in paint order.
 `.at(x, y)` removes a child from normal flow and positions it relative to the
 parent's content box. `.mirrored()` reflects child x coordinates locally.
 

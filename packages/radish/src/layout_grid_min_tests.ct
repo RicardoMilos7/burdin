@@ -1,0 +1,163 @@
+//! Grid minimums affect track allocation, never overlapping paint or hit areas.
+priv use graphics.Rgba
+
+priv use render.Renderer
+priv use render_style.Style
+priv use retained.Tree
+priv use tree.{Element, Kind, Limits, Track, grid, text}
+
+priv fn cell(label: str, minimum: f64, message: i32, color: u32): Element<i32> {
+    text<i32>(label)
+        .on_press(message)
+        .constrain(Limits.new(minimum, 0.0, 1000000.0, 1000.0))
+        .styled(Style.new().background(color))
+}
+
+priv fn no_overlap(scene: &Tree<i32>, first: usize, second: usize) {
+    let a = scene.nodes[first].bounds
+    let b = scene.nodes[second].bounds
+    assert(a.x + a.width <= b.x)
+}
+
+test "grid fractional minimum freezes one track and redistributes the rest without overlap" {
+    let mut scene = Tree<i32>.new(200.0, 40.0)
+    scene.rebuild(grid([Track.Fraction(1.0), Track.Fraction(1.0)], [
+            cell("A", 150.0, 1, 0xff0000ff),
+            cell("B", 0.0, 2, 0x0000ffff),
+        ]))
+    assert_eq(scene.nodes[1].bounds.width, 150.0)?
+    assert_eq(scene.nodes[2].bounds.x, 150.0)?
+    assert_eq(scene.nodes[2].bounds.width, 50.0)?
+    no_overlap(&scene, 1, 2)
+    assert_eq(scene.hit_test(125.0, 10.0), Option.Some(1))?
+    assert_eq(scene.hit_test(175.0, 10.0), Option.Some(2))?
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 200, 40, 1.0)
+    let image = renderer.image().unwrap()
+    assert_eq(image.get_pixel(125, 10).unwrap(), Rgba.rgb(255, 0, 0))?
+    assert_eq(image.get_pixel(175, 10).unwrap(), Rgba.rgb(0, 0, 255))?
+}
+
+test "grid weighted minimum distribution respects gaps and minimums from every row" {
+    let mut scene = Tree<i32>.new(320.0, 60.0)
+    scene.rebuild(grid([Track.Fraction(1.0), Track.Fraction(2.0), Track.Fraction(1.0)], [
+            cell("A", 150.0, 1, 0),
+            cell("B", 0.0, 2, 0),
+            cell("C", 20.0, 3, 0),
+        ]).spacing(10.0))
+    assert_eq(scene.nodes[1].bounds.width, 150.0)?
+    assert_eq(scene.nodes[2].bounds.x, 160.0)?
+    assert_eq(scene.nodes[2].bounds.width, 100.0)?
+    assert_eq(scene.nodes[3].bounds.x, 270.0)?
+    assert_eq(scene.nodes[3].bounds.width, 50.0)?
+    no_overlap(&scene, 1, 2)
+    no_overlap(&scene, 2, 3)
+    scene.resize(200.0, 60.0)
+    scene.rebuild(grid([Track.Fraction(1.0), Track.Fraction(1.0)], [
+            cell("A", 0.0, 1, 0),
+            cell("B", 0.0, 2, 0),
+            cell("C", 150.0, 3, 0),
+            cell("D", 0.0, 4, 0),
+        ]))
+    assert_eq(scene.nodes[1].bounds.width, 150.0)?
+    assert_eq(scene.nodes[3].bounds.width, 150.0)?
+    assert_eq(scene.nodes[2].bounds.x, 150.0)?
+    assert_eq(scene.nodes[4].bounds.x, 150.0)?
+    no_overlap(&scene, 1, 2)
+    no_overlap(&scene, 3, 4)
+}
+
+test "grid minimum overflow remains nonoverlapping and clips to the constrained parent in both directions" {
+    for rtl in [false, true] {
+        let mut scene = Tree<i32>.new(200.0, 40.0)
+        let view = grid([Track.Fraction(1.0), Track.Fraction(1.0)], [
+            cell("A", 130.0, 1, 0),
+            cell("B", 130.0, 2, 0),
+        ]).mirrored(rtl)
+        scene.rebuild(view)
+        let a = scene.nodes[1].bounds
+        let b = scene.nodes[2].bounds
+        assert_eq(a.width, 130.0)?
+        assert_eq(b.width, 130.0)?
+        if rtl {
+            assert(b.x + b.width <= a.x)?
+        } else {
+            no_overlap(&scene, 1, 2)
+        }
+        for i in (1 as usize)..(3 as usize) {
+            let clip = scene.nodes[i].clip
+            assert(clip.x >= 0.0 && clip.x + clip.width <= 200.0)?
+        }
+    }
+    let mut scene = Tree<i32>.new(200.0, 40.0)
+    scene.rebuild(grid([Track.Fraction(1.0e20), Track.Fraction(1.0)], [
+            cell("A", 250.0, 1, 0),
+            cell("B", 0.0, 2, 0),
+        ]))
+    assert_eq(scene.nodes[1].bounds.width, 250.0)?
+    assert_eq(scene.nodes[2].bounds.width, 0.0)?
+    assert(scene.nodes[2].bounds.width.is_finite())?
+}
+
+test "grid auto tracks keep intrinsic minimums and fixed tracks clip oversized cells" {
+    let mut scene = Tree<i32>.new(200.0, 40.0)
+    scene.rebuild(grid([Track.Auto, Track.Fraction(1.0)], [
+            cell("A", 150.0, 1, 0),
+            cell("B", 0.0, 2, 0),
+        ]).spacing(10.0))
+    assert_eq(scene.nodes[1].bounds.width, 150.0)?
+    assert_eq(scene.nodes[2].bounds.x, 160.0)?
+    assert_eq(scene.nodes[2].bounds.width, 40.0)?
+    scene.rebuild(grid([Track.Fixed(80.0), Track.Fraction(1.0)], [
+            cell("A", 150.0, 1, 0xff0000ff),
+            cell("B", 0.0, 2, 0),
+        ]))
+    assert_eq(scene.nodes[1].bounds.width, 150.0)?
+    assert_eq(scene.nodes[1].clip.width, 80.0)?
+    assert_eq(scene.nodes[2].bounds.x, 80.0)?
+    assert_eq(scene.hit_test(125.0, 10.0), Option.Some(2))?
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 200, 40, 1.0)
+    let pixel = renderer.image().unwrap().get_pixel(125, 10).unwrap()
+    assert_ne(pixel, Rgba.rgb(255, 0, 0))?
+}
+
+test "grid equal tracks remain unchanged and zero-weight minimums reserve real width" {
+    let mut scene = Tree<i32>.new(200.0, 40.0)
+    scene.rebuild(grid([Track.Fraction(1.0), Track.Fraction(1.0)], [
+            cell("A", 0.0, 1, 0),
+            cell("B", 0.0, 2, 0),
+        ]))
+    assert_eq(scene.nodes[1].bounds.width, 100.0)?
+    assert_eq(scene.nodes[2].bounds.x, 100.0)?
+    assert_eq(scene.nodes[2].bounds.width, 100.0)?
+    scene.rebuild(grid([Track.Fraction(0.0), Track.Fraction(1.0)], [
+            cell("A", 30.0, 1, 0),
+            cell("B", 0.0, 2, 0),
+        ]))
+    assert_eq(scene.nodes[1].bounds.width, 30.0)?
+    assert_eq(scene.nodes[2].bounds.x, 30.0)?
+    assert_eq(scene.nodes[2].bounds.width, 170.0)?
+    scene.set_scale(1.5)
+    no_overlap(&scene, 1, 2)
+}
+
+test "grid many minimum-constrained tracks stay ordered without repeated deficit rescans" {
+    let mut items = List<Element<i32>>.new()
+    let mut tracks = List<Track>.new()
+    for i in 0..64 {
+        let min = if i % 4 == 0 { 10.0 + i as f64 } else { 0.0 }
+        items.push(cell("X", min, i as i32, 0))
+        tracks.push(Track.Fraction(1.0))
+    }
+    let mut view = Element<i32>.group(Kind.Grid, items)
+    view.tracks = tracks
+    let mut scene = Tree<i32>.new(320.0, 40.0)
+    scene.rebuild(view)
+    for i in (1 as usize)..(64 as usize) {
+        no_overlap(&scene, i, i + 1)
+        assert(scene.nodes[i].bounds.width.is_finite())?
+    }
+    assert_eq(scene.nodes[64].bounds.x + scene.nodes[64].bounds.width, 640.0)?
+    assert_eq(scene.nodes[64].clip.width, 0.0)?
+}

@@ -161,6 +161,62 @@ priv fn extent(values: &List<f64>, gap: f64): f64 {
     total
 }
 
+// Only constrained fractional grids need this temporary sorted work list.
+priv struct GridShare : Copy {
+    index: usize,
+    weight: f64,
+    threshold: f64,
+    tail_weight: f64,
+}
+
+priv fn constrained_fractions<M>(item: &Element<M>, cols: &mut List<f64>, width: f64) {
+    let mut remaining = width
+    let mut shares = List<GridShare>.with_capacity(cols.len())
+    for k in 0..cols.len() {
+        if k > 0 {
+            remaining -= item.gap
+        }
+        if let Track.Fraction(value) = item.tracks[k] {
+            let weight = value.max(0.0)
+            if weight > 0.0 {
+                shares.push(GridShare { index: k, weight, threshold: cols[k] / weight, tail_weight: 0.0 })
+            } else {
+                remaining -= cols[k]
+            }
+        } else {
+            remaining -= cols[k]
+        }
+    }
+    // Freeze tracks with the greatest minimum/weight ratio first: O(C log C),
+    // not repeated full-grid deficit scans. Column order itself never changes.
+    shares.sort_unstable_by(|a, b| b.threshold.total_cmp(a.threshold))
+    let mut tail = 0.0
+    let mut at = shares.len()
+    while at > 0 {
+        at -= 1
+        tail += shares[at].weight
+        shares[at].tail_weight = tail
+    }
+    let mut frozen: usize = 0
+    while frozen < shares.len() {
+        // Suffix sums avoid losing a small remaining weight by subtracting a
+        // previously frozen very large weight from the rounded total.
+        let unit = remaining.max(0.0) / shares[frozen].tail_weight
+        if unit >= shares[frozen].threshold {
+            break
+        }
+        remaining -= cols[shares[frozen].index]
+        frozen += 1
+    }
+    if frozen < shares.len() {
+        let unit = remaining.max(0.0) / shares[frozen].tail_weight
+        for i in frozen..shares.len() {
+            let share = shares[i]
+            cols[share.index] = unit * share.weight
+        }
+    }
+}
+
 priv fn grid_tracks<M>(nodes: &List<Node<M>>, index: usize, width: f64): (List<f64>, List<f64>) {
     let item = &nodes[index].element
     let n = item.tracks.len()
@@ -168,6 +224,7 @@ priv fn grid_tracks<M>(nodes: &List<Node<M>>, index: usize, width: f64): (List<f
     let mut rows = List<f64>.new()
     let mut weight = 0.0
     let mut responsive = false
+    let mut has_minimum = false
     for k in 0..n {
         match item.tracks[k] {
             Track.Fixed(value) => cols.push(value.max(0.0)),
@@ -197,16 +254,24 @@ priv fn grid_tracks<M>(nodes: &List<Node<M>>, index: usize, width: f64): (List<f
             }
             if auto {
                 cols[column] = cols[column].max(c.natural_width)
+            } else if let Track.Fraction(_) = item.tracks[column] {
+                cols[column] = cols[column].max(c.element.limits.min_width)
+                has_minimum = has_minimum || cols[column] > 0.0
             }
             seq += 1
         }
         child = c.end
     }
     if width >= 0.0 && weight > 0.0 {
-        let unit = (width - extent(&cols, item.gap)).max(0.0) / weight
-        for k in 0..n {
-            if let Track.Fraction(value) = item.tracks[k] {
-                cols[k] = unit * value.max(0.0)
+        if has_minimum {
+            constrained_fractions(item, &mut cols, width)
+        } else {
+            // Keep ordinary grids on the original arithmetic without an extra work list.
+            let unit = (width - extent(&cols, item.gap)).max(0.0) / weight
+            for k in 0..n {
+                if let Track.Fraction(value) = item.tracks[k] {
+                    cols[k] = unit * value.max(0.0)
+                }
             }
         }
     }
@@ -517,7 +582,10 @@ priv fn arrange_grid<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rec
             let w = clamp(cols[col], limits.min_width, limits.max_width)
             let h = clamp(rows[row], limits.min_height, limits.max_height)
             let cell = Rect.new(left, top, w, h)
-            place(tree, child, mirror(cell, area, rtl), clip)
+            // Fixed tracks stay fixed even if a cell's explicit minimum is wider.
+            // Its clipped paint and hit area must not cover an adjacent column.
+            let track = mirror(Rect.new(left, top, cols[col], rows[row]), area, rtl).snap(tree.scale)
+            place(tree, child, mirror(cell, area, rtl), clip.intersection(track))
             left += cols[col] + gap
             if col + 1 == cols.len() {
                 top += rows[row] + gap

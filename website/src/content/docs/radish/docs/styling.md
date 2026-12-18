@@ -51,6 +51,35 @@ the theme's original palette had sufficient contrast.
 > **Keep state readable without color.** Keep a distinct focus indicator and
 > don't use color as the only signal for a selected value.
 
+## Keep grid columns separate
+
+`Track.Fixed` keeps a declared width, `Track.Auto` uses the column's intrinsic
+width, and `Track.Fraction` shares the width left after fixed/auto tracks and
+gaps. Fractional shares honor the largest explicit child minimum width in each
+column across all rows. A minimum-sized track is reserved first, then its peers
+share the remainder; a 150-pixel minimum in this 200-pixel grid leaves 50 for
+the second column, not an overlapping 100-pixel allocation.
+
+```carrot
+use radish.{Limits, Track, Tree, grid, text}
+
+fn main() {
+    let mut scene = Tree<i32>.new(200.0, 40.0)
+    scene.rebuild(grid([Track.Fraction(1.0), Track.Fraction(1.0)], [
+        text<i32>("Name").constrain(Limits.new(150.0, 0.0, 1000.0, 1000.0)),
+        text<i32>("Status"),
+    ]))
+    assert_eq(scene.nodes[1].bounds.width, 150.0)
+    assert_eq(scene.nodes[2].bounds.x, 150.0)
+    assert_eq(scene.nodes[2].bounds.width, 50.0)
+}
+```
+
+If the minimums exceed the available width, columns stay ordered and the
+parent clips overflow. A child wider than a **fixed** track is clipped to its
+own track for painting and hit testing; it cannot cover the next column.
+Choose appropriate limits and a scrollable containing view for wide data.
+
 ## Position responsive overlays
 
 `.at(x, y)` takes a child out of normal flow; it does not force wrapped
