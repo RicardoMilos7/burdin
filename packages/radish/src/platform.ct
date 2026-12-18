@@ -21,6 +21,7 @@ priv use tree.Rect
 
 extern "C" {
     priv fn carrot_ui_open(title: CPtr<CChar>, width: i32, height: i32, parent: u32): u32
+    priv fn carrot_ui_open_fixed(title: CPtr<CChar>, width: i32, height: i32): u32
     priv fn carrot_ui_close(id: u32)
     priv fn carrot_ui_error(): CPtr<CChar>
     priv fn carrot_ui_metrics(id: u32, values: CPtr<f64>): i32
@@ -206,12 +207,38 @@ Desktop {
         Desktop.create(title, width, height, self.number())
     }
 
-    priv fn create(title: str, width: i32, height: i32, parent: u32): Result<Desktop, WindowError> {
+    /// Open with creation-time sizing policy and, optionally, saved placement.
+    fn open_for_startup(
+        title: str,
+        width: i32,
+        height: i32,
+        resizable: bool,
+        placement: Option<WindowPlacement>,
+    ): Result<Desktop, WindowError> {
+        let host = Desktop.create(title, width, height, 0, resizable)?
+        if let Option.Some(saved) = placement {
+            let flag: i32 = if saved.state.maximized { 1 } else { 0 }
+            checked(unsafe { carrot_ui_restore(host.number(), saved.state.x, saved.state.y, flag) })?
+            if saved.fullscreen {
+                host.set_fullscreen(true)?
+            }
+        }
+        Result.Ok(host)
+    }
+
+    priv fn create(title: str, width: i32, height: i32, parent: u32, resizable: bool = true): Result<
+        Desktop,
+        WindowError,
+    > {
         if title.contains("\0") {
             return Result.Err(WindowError.CreationFailed("Title contains a null byte".to_string()))
         }
         let name = CString.from(title)
-        let raw = unsafe { carrot_ui_open(name.as_ptr(), width, height, parent) }
+        let raw = if resizable {
+            unsafe { carrot_ui_open(name.as_ptr(), width, height, parent) }
+        } else {
+            unsafe { carrot_ui_open_fixed(name.as_ptr(), width, height) }
+        }
         if raw == 0 {
             return Result.Err(WindowError.CreationFailed(last_error()))
         }

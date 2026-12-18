@@ -1,0 +1,463 @@
+//! Startup configuration for the single-window convenience entry point.
+priv use std.sync.Shared
+
+priv use images.{ColorType, Image}
+
+priv use app.{App, Effect, Program}
+priv use assets.Assets
+priv use close_guard.{CloseEvent, CloseGuard}
+priv use driver.{Driver, DriverOptions, prepare_driver}
+priv use platform.Desktop
+priv use platform_control.WindowPlacement
+priv use platform_events.{DesktopAction, DropPreview}
+priv use render.Renderer
+priv use render_run.{RenderMode, Runner}
+priv use render_style.Theme
+
+priv const STARTUP_SIDE_LIMIT: i32 = 16384
+
+/// How a configured startup size is interpreted. The desktop compositor may
+/// round or defer the actual size; headless physical dimensions are explicit.
+enum StartupSize : Copy, Clone, Eq, Debug {
+    Logical(i32, i32),
+    Physical(i32, i32),
+}
+
+/// Invalid startup choices detected without opening a native window.
+error enum StartupError : Copy, Clone, Eq, Debug {
+    InvalidTitle "window title contains a null byte",
+    InvalidSize "window dimensions must be between 1 and 16384 pixels or layout units",
+    ConflictingPlacement "choose either a startup size or saved placement, not both",
+    InvalidIcon "window icon must be square and between 1 and 512 pixels per side",
+    InvalidScale "headless scale must be finite and positive",
+    UnavailableGeometry "the window did not report initial size and pixel density",
+}
+
+priv struct CloseSetup<A, M> {
+    rule: Fn(&A): CloseGuard,
+    wrap: Fn(CloseEvent): M,
+}
+
+/// An app-owned, consuming builder. Nothing is opened or read while building
+/// options; `run_with`, `open`, and `headless` validate them before use.
+struct RunOptions<A, M> {
+    priv title: String,
+    priv size: Option<StartupSize>,
+    priv placement: Option<WindowPlacement>,
+    priv resizable_window: bool,
+    priv window_icon: Option<Shared<Image>>,
+    priv mode: RenderMode,
+    priv palette: Option<Theme>,
+    priv native_fonts: Option<bool>,
+    priv catalog: Option<Assets>,
+    priv customize: Option<FnOnce(&mut Renderer): Result<()>>,
+    priv close: Option<CloseSetup<A, M>>,
+    priv services: Option<Fn(DesktopAction): Option<M>>,
+    priv preview: Option<Fn(DropPreview): Option<M>>,
+    priv initial: Option<Effect<M>>,
+}
+
+priv fn valid_axis(value: i32): bool {
+    value >= 1 && value <= STARTUP_SIDE_LIMIT
+}
+
+priv fn client_axis(value: i32, pixels: i32, units: i32, scale: f64, logical: bool): Result<i32, StartupError> {
+    if pixels <= 0 || units <= 0 || !(scale > 0.0 && scale.is_finite()) {
+        return Result.Err(StartupError.UnavailableGeometry)
+    }
+    let target = (value as f64) * (if logical { scale } else { 1.0 })
+    if target > STARTUP_SIDE_LIMIT as f64 {
+        return Result.Err(StartupError.InvalidSize)
+    }
+    let requested = (target * (units as f64) / (pixels as f64)).round().max(1.0)
+    if requested > 32768.0 {
+        return Result.Err(StartupError.InvalidSize)
+    }
+    Result.Ok(requested as i32)
+}
+
+RunOptions<A, M>
+where
+    A: App<M>,
+    M: Clone,
+{
+    /// A resizable 800 × 600 window with the current system desktop palette,
+    /// system fonts and automatic presentation. Headless defaults are deterministic.
+    fn new(title: str): RunOptions<A, M> {
+        RunOptions<A, M> {
+            title: title.to_string(),
+            size: Option.None,
+            placement: Option.None,
+            resizable_window: true,
+            window_icon: Option.None,
+            mode: RenderMode.Auto,
+            palette: Option.None,
+            native_fonts: Option.None,
+            catalog: Option.None,
+            customize: Option.None,
+            close: Option.None,
+            services: Option.None,
+            preview: Option.None,
+            initial: Option.None,
+        }
+    }
+
+    /// Request a size in layout units, independent of pixel density.
+    fn logical_size(self, width: i32, height: i32): RunOptions<A, M> {
+        let mut out = self
+        out.size = Option.Some(StartupSize.Logical(width, height))
+        out
+    }
+
+    /// Request a drawable pixel size instead of a layout size.
+    fn physical_size(self, width: i32, height: i32): RunOptions<A, M> {
+        let mut out = self
+        out.size = Option.Some(StartupSize.Physical(width, height))
+        out
+    }
+
+    /// Restore a versioned placement using the host's stale-monitor policy.
+    /// Do not also set an explicit logical or physical size.
+    fn restore(self, placement: WindowPlacement): RunOptions<A, M> {
+        let mut out = self
+        out.placement = Option.Some(placement)
+        out
+    }
+
+    /// Set user resize permission when creating the native window.
+    fn resizable(self, enabled: bool): RunOptions<A, M> {
+        let mut out = self
+        out.resizable_window = enabled
+        out
+    }
+
+    /// Request a square per-window icon. Hosts without icon support report an error.
+    fn icon(self, image: Image): RunOptions<A, M> {
+        let mut out = self
+        out.window_icon = Option.Some(Shared.new(image))
+        out
+    }
+
+    /// Auto can fall back to software, while Gpu reports unavailable GPU presentation.
+    fn render_mode(self, mode: RenderMode): RunOptions<A, M> {
+        let mut out = self
+        out.mode = mode
+        out
+    }
+
+    /// Stop following system appearance and use this custom palette.
+    fn theme(self, theme: Theme): RunOptions<A, M> {
+        let mut out = self
+        out.palette = Option.Some(theme)
+        out
+    }
+
+    /// Choose platform fonts or the deterministic embedded face for layout and paint.
+    fn system_fonts(self, enabled: bool): RunOptions<A, M> {
+        let mut out = self
+        out.native_fonts = Option.Some(enabled)
+        out
+    }
+
+    /// Upsert explicit images after the model's `initial_assets` catalog.
+    fn assets(self, assets: Assets): RunOptions<A, M> {
+        let mut out = self
+        out.catalog = Option.Some(assets)
+        out
+    }
+
+    /// Configure an owned renderer once, after default fonts and catalogs but
+    /// before the first frame. Use `theme` for persistent palette selection.
+    fn configure_renderer(self, init: FnOnce(&mut Renderer): Result<()>): RunOptions<A, M> {
+        let mut out = self
+        out.customize = Option.Some(init)
+        out
+    }
+
+    /// Use the same model-owned close guard and event wrapping as Runner.on_close.
+    fn on_close(self, rule: Fn(&A): CloseGuard, wrap: Fn(CloseEvent): M): RunOptions<A, M> {
+        let mut out = self
+        out.close = Option.Some(CloseSetup<A, M> { rule, wrap })
+        out
+    }
+
+    /// Route native file/drop/command services through application messages.
+    fn on_service(self, handler: Fn(DesktopAction): Option<M>): RunOptions<A, M> {
+        let mut out = self
+        out.services = Option.Some(handler)
+        out
+    }
+
+    /// Route advisory native drag previews through application messages.
+    fn on_drop_preview(self, handler: Fn(DropPreview): Option<M>): RunOptions<A, M> {
+        let mut out = self
+        out.preview = Option.Some(handler)
+        out
+    }
+
+    /// Queue additional startup work after App.init_effect. Timers, work and
+    /// subscriptions use the Program's usual scheduling and teardown rules.
+    fn initial_effect(self, effect: Effect<M>): RunOptions<A, M> {
+        let mut out = self
+        out.initial = Option.Some(effect)
+        out
+    }
+
+    /// Validate dimensions, placement conflicts, title and icon before opening.
+    fn validate(&self): Result<(), StartupError> {
+        if self.title.contains("\0") {
+            return Result.Err(StartupError.InvalidTitle)
+        }
+        if self.placement.is_some() && self.size.is_some() {
+            return Result.Err(StartupError.ConflictingPlacement)
+        }
+        let (width, height) = self.dimensions()
+        if !valid_axis(width) || !valid_axis(height) {
+            return Result.Err(StartupError.InvalidSize)
+        }
+        if let Option.Some(source) = self.window_icon.clone() {
+            let icon = source.get()
+            if icon.width() == 0 || icon.width() != icon.height() || icon.width() > 512 {
+                return Result.Err(StartupError.InvalidIcon)
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn dimensions(&self): (i32, i32) {
+        if let Option.Some(saved) = self.placement {
+            return (saved.state.width, saved.state.height)
+        }
+        match self.size {
+            Option.Some(StartupSize.Logical(w, h)) | Option.Some(StartupSize.Physical(w, h)) => (w, h),
+            Option.None => (800, 600),
+        }
+    }
+
+    /// Open a preconfigured Runner for advanced hosts without starting the loop.
+    fn open(self, model: A): Result<Runner<A, M>> {
+        self.validate()?
+        let (width, height) = self.dimensions()
+        let host = Desktop.open_for_startup(self.title.as_str(), width, height, self.resizable_window, self.placement)?
+        if self.size.is_some() {
+            let geometry = host.geometry()?
+            let metrics = host.metrics()?
+            let logical = match self.size {
+                Option.Some(StartupSize.Logical(_, _)) => true,
+                _ => false,
+            }
+            let client_w = client_axis(width, metrics.width, geometry.width, metrics.scale, logical)?
+            let client_h = client_axis(height, metrics.height, geometry.height, metrics.scale, logical)?
+            if client_w != geometry.width || client_h != geometry.height {
+                // SDL/window-manager sizing is asynchronous. Runner already
+                // refreshes actual metrics on resize, including the first frame.
+                host.set_size(client_w, client_h)?
+            }
+        }
+        if let Option.Some(source) = self.window_icon {
+            let icon = source.get()
+            if icon.color_type() == ColorType.Rgba8 {
+                host.set_icon(icon.width() as i32, icon.as_bytes())?
+            } else {
+                let pixels = icon.to_rgba8()
+                host.set_icon(pixels.width() as i32, pixels.as_bytes())?
+            }
+        }
+        let program = Program<A, M>.new(model, width as f64, height as f64)
+        let mut runner = Runner<A, M>.from_desktop(
+            program,
+            host,
+            self.mode,
+            self.palette,
+            self.native_fonts.unwrap_or(true),
+        )?
+        if let Option.Some(catalog) = self.catalog {
+            let _ = runner.install_assets(&catalog)
+        }
+        if let Option.Some(init) = self.customize {
+            init(&mut runner.renderer)?
+        }
+        if let Option.Some(setup) = self.close {
+            runner.on_close(setup.rule, setup.wrap)
+        }
+        if let Option.Some(handler) = self.services {
+            runner.on_service(handler)
+        }
+        if let Option.Some(handler) = self.preview {
+            runner.on_drop_preview(handler)
+        }
+        if let Option.Some(effect) = self.initial {
+            runner.program.submit(effect)
+        }
+        Result.Ok(runner)
+    }
+
+    /// Use the same palette, viewport, fonts, assets, renderer hook, and
+    /// startup work without SDL or a GPU. Native placement, icon, resizing
+    /// restrictions, native events and close callbacks aren't simulated here.
+    fn headless(self, model: A, scale: f64 = 1.0): Result<Driver<A, M>> {
+        self.validate()?
+        if !(scale > 0.0 && scale.is_finite()) {
+            return Result.Err(StartupError.InvalidScale)
+        }
+        let (width, height) = self.dimensions()
+        let physical = match self.size {
+            Option.Some(StartupSize.Physical(_, _)) => true,
+            _ => false,
+        }
+        if !physical
+            && (
+                (width as f64) * scale > STARTUP_SIDE_LIMIT as f64
+                    || (height as f64) * scale > STARTUP_SIDE_LIMIT as f64
+            ) {
+            return Result.Err(StartupError.InvalidSize)
+        }
+        let options = DriverOptions {
+            scale,
+            system_fonts: self.native_fonts.unwrap_or(false),
+            theme: self.palette.unwrap_or(Theme.light()),
+            physical_pixels: physical,
+        }
+        let mut driver = match self.catalog {
+            Option.Some(catalog) => prepare_driver<A, M>(
+                model,
+                width as f64,
+                height as f64,
+                options,
+                Option.Some(&catalog),
+            ),
+            Option.None => prepare_driver<A, M>(model, width as f64, height as f64, options, Option.None),
+        }
+        if let Option.Some(init) = self.customize {
+            init(&mut driver.renderer)?
+        }
+        if let Option.Some(effect) = self.initial {
+            driver.program.submit(effect)
+        }
+        let _ = driver.program.frame()
+        Result.Ok(driver)
+    }
+}
+
+/// Run one configured desktop window without writing an event loop.
+fn run_with<A: App<M>, M: Clone>(model: A, options: RunOptions<A, M>): Result<()> {
+    let mut runner = options.open(model)?
+    runner.run()
+}
+
+priv use images.Rgba
+
+// The same builder accepts pure/headless verification without opening SDL.
+priv use close_guard.ClosePhase
+priv use platform.WindowState
+priv use tree.{Element, column, image}
+
+priv struct SetupTest {
+    sum: i32,
+}
+
+SetupTest : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            image<i32>("configured", 12.0, 12.0).named("Startup asset"),
+            image<i32>("registered", 12.0, 12.0).named("Setup callback asset"),
+        ])
+    }
+
+    fn init_effect(&mut self): Effect<i32> {
+        Effect<i32>.after(5, 1)
+    }
+
+    fn update(&mut self, message: i32) {
+        self.sum += message
+    }
+}
+
+test "startup options share theme assets font selection and initial work with headless frames" {
+    let mut assets = Assets.new()
+    let blue = Rgba.rgb(30, 75, 235)
+    let red = Rgba.rgb(235, 43, 65)
+    assets.put_image("configured", Image.filled(1, 1, blue).unwrap()).unwrap()
+    let mut theme = Theme.dark()
+    theme.background = 0x31182aff
+    let settings = RunOptions<SetupTest, i32>
+        .new("Startup test")
+        .render_mode(RenderMode.Software)
+        .physical_size(96, 64)
+        .theme(theme)
+        .system_fonts(false)
+        .assets(assets)
+        .configure_renderer(|renderer: &mut Renderer|: Result<()> {
+            renderer.register_image("registered", Image.filled(1, 1, Rgba.rgb(235, 43, 65)).unwrap())
+            Result.Ok(())
+        })
+        .initial_effect(Effect<i32>.after(5, 2))
+    assert_eq(settings.mode, RenderMode.Software)?
+    let mut driver = settings.headless(SetupTest { sum: 0 }, 2.0).unwrap()
+    assert(!driver.program.tree.system_fonts && driver.renderer.theme.is_dark)?
+    assert_eq(driver.program.tree.width, 48.0)?
+    assert_eq(driver.program.frames, 1)?
+    let frame = driver.screenshot().unwrap()
+    assert_eq(frame.width(), 96)?
+    assert_eq(frame.height(), 64)?
+    assert_eq(frame.get_pixel(10, 10), Option.Some(blue))?
+    assert_eq(frame.get_pixel(10, 30), Option.Some(red))?
+    assert_eq(frame.get_pixel(95, 63), Option.Some(Rgba.rgb(49, 24, 42)))?
+    driver.program.advance(5)
+    assert_eq(driver.program.model.sum, 3)?
+}
+
+test "startup options reject invalid window requests before opening any display" {
+    let state = WindowState { x: 0, y: 0, width: 640, height: 480, maximized: false }
+    let saved = WindowPlacement { state, fullscreen: false }
+    assert_eq(RunOptions<SetupTest, i32>.new("bad\0title").validate(), Result.Err(StartupError.InvalidTitle))?
+    assert_eq(
+        RunOptions<SetupTest, i32>.new("Oversized").logical_size(0, 480).validate(),
+        Result.Err(StartupError.InvalidSize),
+    )?
+    assert_eq(
+        RunOptions<SetupTest, i32>.new("Conflict").physical_size(640, 480).restore(saved).validate(),
+        Result.Err(StartupError.ConflictingPlacement),
+    )?
+    let icon = Image.filled(2, 1, Rgba.white()).unwrap()
+    assert_eq(RunOptions<SetupTest, i32>.new("Icon").icon(icon).validate(), Result.Err(StartupError.InvalidIcon))?
+    assert_eq(client_axis(800, 1600, 800, 2.0, true), Result.Ok(800))?
+    assert_eq(client_axis(800, 1600, 800, 2.0, false), Result.Ok(400))?
+    assert_eq(client_axis(800, 0, 800, 2.0, true), Result.Err(StartupError.UnavailableGeometry))?
+    let settings = RunOptions<SetupTest, i32>.new("GPU").render_mode(RenderMode.Gpu).resizable(false)
+    assert_eq(settings.mode, RenderMode.Gpu)?
+    assert(!settings.resizable_window)?
+    assert(settings.validate().is_ok())?
+}
+
+priv struct DraftSetup {
+    guard: CloseGuard,
+    requests: usize,
+}
+
+DraftSetup : App<CloseEvent> {
+    fn view(&self): Element<CloseEvent> {
+        image<CloseEvent>("draft-awake", 16.0, 16.0)
+    }
+
+    fn update(&mut self, event: CloseEvent) {
+        self.requests += 1
+        let _ = self.guard.update(event)
+    }
+}
+
+test "startup options close callbacks keep an unsaved draft pending without an OS window" {
+    let mut draft = DraftSetup { guard: CloseGuard.new(true), requests: 0 }
+    let options = RunOptions<DraftSetup, CloseEvent>
+        .new("Unsaved")
+        .on_close(|model: &DraftSetup| model.guard, |event: CloseEvent| event)
+    let config = options.close.unwrap()
+    assert(config.rule(&draft).dirty())?
+    draft.update(config.wrap(CloseEvent.request(1, 1)))
+    assert_eq(draft.requests, 1)?
+    assert_eq(draft.guard.phase(), ClosePhase.Prompt)?
+    let current = draft.guard.ticket().unwrap()
+    draft.update(config.wrap(CloseEvent.Cancel(current)))
+    assert(draft.guard.dirty())?
+    assert_eq(draft.guard.phase(), ClosePhase.Idle)?
+}

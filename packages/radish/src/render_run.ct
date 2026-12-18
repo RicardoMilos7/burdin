@@ -336,21 +336,39 @@ where
     /// Open using the program's logical width and height. Desktop text uses the same system
     /// face as its layout; the headless renderer remains deterministic by default.
     fn open(program: Program<A, M>, title: str, mode: RenderMode = RenderMode.Auto): Result<Runner<A, M>> {
-        let mut app = program
-        let width = app.tree.width.clamp(1.0, 16384.0).ceil() as i32
-        let height = app.tree.height.clamp(1.0, 16384.0).ceil() as i32
+        let width = program.tree.width.clamp(1.0, 16384.0).ceil() as i32
+        let height = program.tree.height.clamp(1.0, 16384.0).ceil() as i32
         let host = Desktop.open(title, width, height)?
+        Runner<A, M>.from_desktop(program, host, mode, Option.None, true)
+    }
+
+    /// Use a configured desktop host and apply the requested palette/font
+    /// policy before creating any presentation resources.
+    fn from_desktop(
+        program: Program<A, M>,
+        host: Desktop,
+        mode: RenderMode,
+        theme: Option<Theme>,
+        system_fonts: bool,
+    ): Result<Runner<A, M>> {
+        let mut app = program
         let metrics = host.metrics()?
         let mut renderer = Renderer.new()
-        renderer.theme = system_theme(&host)
+        let follow_system_theme = theme.is_none()
+        renderer.theme = match theme {
+            Option.Some(value) => value,
+            Option.None => system_theme(&host),
+        }
         if let Option.Some(catalog) = app.model.initial_assets() {
             let _ = catalog.install(&mut renderer)
         }
         app.tree.reduced_motion = renderer.theme.reduced_motion
-        if let Option.Some(warning) = system_font_warning() {
-            eprintln(warning.as_str())
+        if system_fonts {
+            if let Option.Some(warning) = system_font_warning() {
+                eprintln(warning.as_str())
+            }
         }
-        app.tree.use_system_fonts(true)
+        app.tree.use_system_fonts(system_fonts)
         app.tree.set_scale(metrics.scale)
         app.tree.resize(metrics.logical_width(), metrics.logical_height())
         app.tree.dirty = true
@@ -360,7 +378,7 @@ where
             stats: FrameStats.new(),
             presentation: Option.None,
             fallback_reason: Option.None,
-            follow_system_theme: true,
+            follow_system_theme,
             services: Option.None,
             preview_handler: Option.None,
             preview: DropCue.new(),

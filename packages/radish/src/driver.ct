@@ -123,22 +123,9 @@ where
         A,
         M,
     > {
-        let scale = if options.scale > 0.0 && options.scale.is_finite() { options.scale } else { 1.0 }
-        let divisor = if options.physical_pixels { scale } else { 1.0 }
-        let mut program = Program<A, M>.new(model, width / divisor, height / divisor)
-        program.tree.set_scale(scale)
-        program.tree.use_system_fonts(options.system_fonts)
-        program.tree.reduced_motion = options.theme.reduced_motion
-        let mut renderer = Renderer.new()
-        renderer.theme = options.theme
-        if let Option.Some(catalog) = program.model.initial_assets() {
-            let _ = catalog.install(&mut renderer)
-        }
-        if let Option.Some(catalog) = assets {
-            let _ = catalog.install(&mut renderer)
-        }
-        let _ = program.frame()
-        Driver<A, M> { program, renderer }
+        let mut driver = prepare_driver<A, M>(model, width, height, options, assets)
+        let _ = driver.program.frame()
+        driver
     }
 
     /// The first explicit key in document order.
@@ -334,4 +321,30 @@ where
         self.program.tree.set_scale(scale)
         let _ = self.program.frame()
     }
+}
+
+// Setup shared with startup options. The caller owns the first frame; this
+// permits initial work and renderer customization before committing it.
+fn prepare_driver<A: App<M>, M: Clone>(
+    model: A,
+    width: f64,
+    height: f64,
+    options: DriverOptions,
+    assets: Option<&Assets>,
+): Driver<A, M> {
+    let scale = if options.scale > 0.0 && options.scale.is_finite() { options.scale } else { 1.0 }
+    let divisor = if options.physical_pixels { scale } else { 1.0 }
+    let mut program = Program<A, M>.new(model, width / divisor, height / divisor)
+    program.tree.set_scale(scale)
+    program.tree.use_system_fonts(options.system_fonts)
+    program.tree.reduced_motion = options.theme.reduced_motion
+    let mut renderer = Renderer.new()
+    renderer.theme = options.theme
+    if let Option.Some(catalog) = program.model.initial_assets() {
+        let _ = catalog.install(&mut renderer)
+    }
+    if let Option.Some(catalog) = assets {
+        let _ = catalog.install(&mut renderer)
+    }
+    Driver<A, M> { program, renderer }
 }

@@ -119,6 +119,8 @@ static void dispatch(uint32_t id, uint32_t type, uint32_t expected) {
 }
 
 int main(void) {
+    assert(startup_window_flags(true) == (UI_HIDPI | UI_HIDDEN | UI_RESIZABLE));
+    assert(startup_window_flags(false) == (UI_HIDPI | UI_HIDDEN));
     sdl = (Sdl){
         .GetError = error, .GetCurrentVideoDriver = video_driver, .IsMainThread = is_main,
         .GetWindowSize = get_size, .GetWindowSizeInPixels = get_pixels, .GetWindowPosition = get_position,

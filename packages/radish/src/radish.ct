@@ -130,6 +130,7 @@ use render_style.{Style, Theme}
 use render_text.{TextAtlas, TextPositioning}
 use retained.{Change, Node, Phase, Tree}
 use spin_box.{SpinBox, SpinError, SpinEvent}
+use startup_options.{RunOptions, StartupError, StartupSize, run_with}
 use tab_pages.{TabHeader, TabKeyError, keyed_tabs}
 use time_picker.{TimeEvent, TimePicker, TimePickerError}
 use tree.{
