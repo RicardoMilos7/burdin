@@ -10,6 +10,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,9 +19,24 @@
 #define CW_WIN32_MAX_EXTENT 32768
 #define CW_WIN32_QUEUE_CAPACITY 256u
 #define CW_WIN32_PUMP_BUDGET 64u
+#define CW_WIN32_DROP_PATHS 256u
+#define CW_WIN32_DROP_BYTES ((size_t)1024 * 1024)
+#define CW_WIN32_DROP_QUEUE_BYTES ((size_t)4 * 1024 * 1024)
 static const wchar_t cw_win32_class[] = L"Carrot.NativeWindow.1";
 
 typedef struct CwWin32Loop CwWin32Loop;
+typedef struct CwWin32Drop {
+    uint64_t window;
+    size_t count, used, capacity, file, offset;
+    uint32_t offsets[CW_WIN32_DROP_PATHS];
+    char paths[];
+} CwWin32Drop;
+
+typedef struct CwWin32Queued {
+    CwEvent event;
+    CwWin32Drop *drop; // owned whole batch, only on CW_DROP_BEGIN
+} CwWin32Queued;
+
 typedef struct CwWin32Window {
     struct CwWin32Window *next;
     CwWin32Loop *loop;
@@ -31,7 +47,7 @@ typedef struct CwWin32Window {
     int pointer_x, pointer_y;
     unsigned buttons;
     uint16_t high_surrogate;
-    int tracking, ready, destroying;
+    int tracking, ready, destroying, accepts_drops;
     uint8_t *frame;
     size_t frame_capacity;
     int frame_width, frame_height;
@@ -53,8 +69,10 @@ struct CwWin32Loop {
     CwWin32SystemDpi system_dpi;
     CwWin32AdjustDpi adjust_dpi;
     DPI_AWARENESS_CONTEXT context;
-    CwEvent events[CW_WIN32_QUEUE_CAPACITY];
+    CwWin32Queued events[CW_WIN32_QUEUE_CAPACITY];
     size_t event_head, event_count;
+    CwWin32Drop *active_drop;
+    size_t drop_memory;
     int overflowed;
 };
 
@@ -153,32 +171,152 @@ static wchar_t *cw_win32_title_text(const char *text) {
     return wide;
 }
 
-static void cw_win32_queue(CwWin32Window *window, CwEvent event) {
-    if (!window->ready || window->destroying) return;
+static int cw_win32_enqueue(CwWin32Window *window, CwEvent event, CwWin32Drop *drop) {
+    if (!window->ready || window->destroying) return 0;
     CwWin32Loop *loop = window->loop;
     event.window = window->token;
-    if (loop->event_count && (event.kind == CW_REDRAW || event.kind == CW_MOTION ||
-                              event.kind == CW_RESIZED || event.kind == CW_MOVED)) {
+    if (drop && sizeof(*drop) + drop->capacity > CW_WIN32_DROP_QUEUE_BYTES - loop->drop_memory) return 0;
+    if (!drop && loop->event_count && (event.kind == CW_REDRAW || event.kind == CW_MOTION ||
+                                       event.kind == CW_RESIZED || event.kind == CW_MOVED)) {
         size_t tail = (loop->event_head + loop->event_count - 1) % CW_WIN32_QUEUE_CAPACITY;
-        if (loop->events[tail].window == event.window && loop->events[tail].kind == event.kind) {
-            loop->events[tail] = event;
-            return;
+        if (loop->events[tail].event.window == event.window && loop->events[tail].event.kind == event.kind) {
+            loop->events[tail].event = event;
+            return 1;
         }
     }
     // Synchronous/native-modal messages can arrive even outside poll. Bound
     // memory, but report overflow after draining; never silently drop keys.
-    if (loop->event_count == CW_WIN32_QUEUE_CAPACITY) { loop->overflowed = 1; return; }
-    loop->events[(loop->event_head + loop->event_count++) % CW_WIN32_QUEUE_CAPACITY] = event;
+    if (loop->event_count == CW_WIN32_QUEUE_CAPACITY) {
+        if (!drop) loop->overflowed = 1;
+        return 0;
+    }
+    loop->events[(loop->event_head + loop->event_count++) % CW_WIN32_QUEUE_CAPACITY] = (CwWin32Queued){event, drop};
+    if (drop) loop->drop_memory += sizeof(*drop) + drop->capacity;
+    return 1;
 }
 
-static void cw_win32_forget_events(CwWin32Loop *loop, uint64_t token) {
+static void cw_win32_queue(CwWin32Window *window, CwEvent event) {
+    cw_win32_enqueue(window, event, NULL);
+}
+
+static void cw_win32_free_drop(CwWin32Loop *loop, CwWin32Drop *drop) {
+    if (drop) {
+        loop->drop_memory -= sizeof(*drop) + drop->capacity;
+        free(drop);
+    }
+}
+
+static void cw_win32_forget_events(CwWin32Loop *loop, uint64_t token, int drops_only) {
+    if (loop->active_drop && loop->active_drop->window == token) {
+        cw_win32_free_drop(loop, loop->active_drop);
+        loop->active_drop = NULL;
+    }
     size_t kept = 0;
     for (size_t i = 0; i < loop->event_count; ++i) {
         size_t from = (loop->event_head + i) % CW_WIN32_QUEUE_CAPACITY;
-        if (loop->events[from].window != token)
-            loop->events[(loop->event_head + kept++) % CW_WIN32_QUEUE_CAPACITY] = loop->events[from];
+        const CwWin32Queued *queued = &loop->events[from];
+        if (queued->event.window == token && (!drops_only || queued->drop)) {
+            cw_win32_free_drop(loop, queued->drop);
+        } else {
+            loop->events[(loop->event_head + kept++) % CW_WIN32_QUEUE_CAPACITY] = *queued;
+        }
     }
     loop->event_count = kept;
+}
+
+static int cw_win32_add_drop(CwWin32Drop **batch, const wchar_t *path, int length) {
+    int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, length, NULL, 0, NULL, NULL);
+    CwWin32Drop *drop = *batch;
+    if (bytes <= 0 || drop->count >= CW_WIN32_DROP_PATHS || (size_t)bytes >= CW_WIN32_DROP_BYTES - drop->used)
+        return 0;
+    size_t required = drop->used + (size_t)bytes + 1;
+    if (required > drop->capacity) {
+        size_t capacity = drop->capacity ? drop->capacity : 256;
+        while (capacity < required) capacity *= 2;
+        drop = realloc(drop, sizeof(*drop) + capacity);
+        if (!drop) return 0;
+        drop->capacity = capacity;
+        *batch = drop;
+    }
+    char *dest = drop->paths + drop->used;
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, length, dest, bytes, NULL, NULL) != bytes) return 0;
+    dest[bytes] = 0;
+    drop->offsets[drop->count++] = (uint32_t)drop->used;
+    drop->used = required;
+    return 1;
+}
+
+static void cw_win32_receive_drop(CwWin32Window *window, HDROP handle) {
+    if (!handle) return;
+    CwWin32Drop *batch = NULL;
+    wchar_t *path = NULL;
+    size_t units = 0;
+    if (!window->accepts_drops || window->destroying) goto finish;
+    UINT count = DragQueryFileW(handle, 0xffffffffu, NULL, 0);
+    if (!count || count > CW_WIN32_DROP_PATHS) goto finish;
+    batch = calloc(1, sizeof(*batch));
+    if (!batch) goto finish;
+    batch->window = window->token;
+    for (UINT i = 0; i < count; ++i) {
+        UINT length = DragQueryFileW(handle, i, NULL, 0);
+        if (!length || length > 32767) goto finish;
+        if ((size_t)length + 1 > units) {
+            units = (size_t)length + 1;
+            wchar_t *grown = realloc(path, units * sizeof(*path));
+            if (!grown) goto finish;
+            path = grown;
+        }
+        if (DragQueryFileW(handle, i, path, length + 1) != length || path[length] != 0 ||
+            !cw_win32_add_drop(&batch, path, (int)length)) goto finish;
+    }
+    // Publish one queue marker only after every path was copied. A batch can
+    // outlive the HDROP and contain more events than the fixed input ring.
+    POINT point = {0};
+    int in_client = DragQueryPoint(handle, &point) != 0;
+    if (cw_win32_enqueue(window, (CwEvent){.kind = CW_DROP_BEGIN, .a = (int)count, .b = in_client,
+            .x = point.x, .y = point.y}, batch)) batch = NULL;
+finish:
+    free(path);
+    free(batch);
+    DragFinish(handle);
+}
+
+static void cw_win32_stop_drops(CwWin32Window *window) {
+    if (!window->accepts_drops || !window->hwnd) return;
+    HWND hwnd = window->hwnd;
+    window->accepts_drops = 0;
+    DragAcceptFiles(hwnd, FALSE);
+    // Retire handles from messages already posted to this HWND. The native
+    // drop has not been copied into our queue until its WndProc handles it.
+    MSG message;
+    while (window->hwnd == hwnd && PeekMessageW(&message, hwnd, WM_DROPFILES, WM_DROPFILES, PM_REMOVE)) {
+        if (message.message == WM_QUIT) { PostQuitMessage((int)message.wParam); break; }
+        if (message.wParam) DragFinish((HDROP)message.wParam);
+    }
+}
+
+static void cw_win32_drop_next(CwWin32Loop *loop, CwEvent *out) {
+    CwWin32Drop *drop = loop->active_drop;
+    if (drop->file == drop->count) {
+        *out = (CwEvent){.window = drop->window, .kind = CW_DROP_END};
+        cw_win32_free_drop(loop, drop);
+        loop->active_drop = NULL;
+        return;
+    }
+    size_t start = drop->offsets[drop->file];
+    size_t end = (drop->file + 1 == drop->count ? drop->used : drop->offsets[drop->file + 1]) - 1;
+    size_t from = start + drop->offset;
+    size_t length = end - from;
+    if (length >= sizeof(out->text)) {
+        length = sizeof(out->text) - 1;
+        // Each fragment is independently valid UTF-8 at the Carrot boundary.
+        while (((unsigned char)drop->paths[from + length] & 0xc0) == 0x80) --length;
+    }
+    int more = from + length < end;
+    *out = (CwEvent){.window = drop->window, .kind = CW_DROP_FILE, .a = more, .length = length};
+    memcpy(out->text, drop->paths + from, length);
+    if (more) drop->offset += length;
+    else { ++drop->file; drop->offset = 0; }
 }
 
 static uint32_t cw_win32_modifiers(void) {
@@ -312,12 +450,23 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         window->hwnd = hwnd;
     }
     CwWin32Window *window = (CwWin32Window *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if (!window) return DefWindowProcW(hwnd, message, wparam, lparam);
+    if (!window) {
+        if (message == WM_DROPFILES) {
+            if (wparam) DragFinish((HDROP)wparam);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
     switch (message) {
         case WM_CLOSE:
             cw_win32_queue(window, (CwEvent){.kind = CW_CLOSE});
             return 0; // the application decides when to destroy the HWND
+        case WM_DROPFILES:
+            cw_win32_receive_drop(window, (HDROP)wparam);
+            return 0;
         case WM_NCDESTROY:
+            cw_win32_stop_drops(window);
+            cw_win32_forget_events(window->loop, window->token, 1);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             window->hwnd = NULL;
             cw_win32_queue(window, (CwEvent){.kind = CW_DESTROYED});
@@ -529,6 +678,8 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
     window->next = loop->windows;
     loop->windows = window;
     window->ready = 1;
+    DragAcceptFiles(hwnd, TRUE);
+    window->accepts_drops = 1;
     if (config->flags & 1u) ShowWindow(hwnd, SW_SHOW);
     cw_win32_leave_dpi(loop, previous);
     return window;
@@ -537,9 +688,12 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
 static int cw_win32_dispose(CwWin32Loop *loop, CwWin32Window *window) {
     if (!cw_win32_owner(loop) || !window || window->loop != loop) return 0;
     window->destroying = 1;
+    cw_win32_stop_drops(window);
     if (window->hwnd && !DestroyWindow(window->hwnd) && window->hwnd) {
         // Do not free memory still attached to a live HWND's WndProc.
         window->destroying = 0;
+        DragAcceptFiles(window->hwnd, TRUE);
+        window->accepts_drops = 1;
         return cw_fail("Cannot destroy Win32 window");
     }
     CwWin32Window **link = &loop->windows;
@@ -547,7 +701,7 @@ static int cw_win32_dispose(CwWin32Loop *loop, CwWin32Window *window) {
     if (!*link) return cw_fail("Win32 window is not owned by its event loop");
     *link = window->next;
     if (loop->poll_from == window) loop->poll_from = window->next ? window->next : loop->windows;
-    cw_win32_forget_events(loop, window->token);
+    cw_win32_forget_events(loop, window->token, 0);
     free(window->frame);
     free(window);
     return 1;
@@ -685,10 +839,14 @@ static int cw_win32_poll(void *state, CwEvent *out) {
     CwWin32Loop *loop = state;
     if (!cw_win32_owner(loop)) return -1;
     if (!out) { cw_fail("Missing Win32 event output"); return -1; }
+    if (loop->active_drop) { cw_win32_drop_next(loop, out); return 1; }
     for (size_t i = 0; !loop->event_count && !loop->overflowed && i < CW_WIN32_PUMP_BUDGET; ++i)
         if (!cw_win32_pump(loop)) break;
     if (loop->event_count) {
-        *out = loop->events[loop->event_head];
+        CwWin32Queued *queued = &loop->events[loop->event_head];
+        *out = queued->event;
+        loop->active_drop = queued->drop;
+        queued->drop = NULL;
         loop->event_head = (loop->event_head + 1) % CW_WIN32_QUEUE_CAPACITY;
         --loop->event_count;
         return 1;
@@ -703,7 +861,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP,
         cw_win32_open, cw_win32_close, cw_win32_create, cw_win32_destroy, cw_win32_metrics, cw_win32_handles,
         cw_win32_title, cw_win32_size, cw_win32_visible, cw_win32_present, cw_win32_poll,
         NULL, NULL, NULL, NULL, NULL,

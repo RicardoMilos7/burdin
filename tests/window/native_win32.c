@@ -1,9 +1,10 @@
 // Win32 private transport smoke test. Run on a Windows desktop session:
-//   cl /nologo /std:c11 /W4 tests\window\native_win32.c user32.lib gdi32.lib
+//   cl /nologo /std:c11 /W4 tests\window\native_win32.c user32.lib gdi32.lib shell32.lib
 //   native_win32.exe
 // A MinGW cross-link verifies imports/layout, not native runtime behavior.
 #include "../../packages/window/native/host_win32.h"
 #include <assert.h>
+#include <shlobj.h>
 #include <stdio.h>
 
 _Static_assert(sizeof(void *) == 8, "supported Win32 package targets are 64-bit");
@@ -82,11 +83,92 @@ static void check_blit(const CwBackend *backend, void *loop, void *window) {
     DeleteDC(dc);
 }
 
+static HDROP make_drop(const wchar_t **paths, size_t count) {
+    size_t units = 1; // extra NUL at the end of the sequence
+    for (size_t i = 0; i < count; ++i) units += wcslen(paths[i]) + 1;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + units * sizeof(wchar_t));
+    assert(memory);
+    DROPFILES *drop = GlobalLock(memory);
+    assert(drop);
+    drop->pFiles = sizeof(*drop);
+    drop->pt.x = 13;
+    drop->pt.y = 25;
+    drop->fWide = TRUE;
+    wchar_t *out = (wchar_t *)(drop + 1);
+    for (size_t i = 0; i < count; ++i) {
+        size_t length = wcslen(paths[i]) + 1;
+        memcpy(out, paths[i], length * sizeof(*out));
+        out += length;
+    }
+    GlobalUnlock(memory);
+    return (HDROP)memory;
+}
+
+static void check_drops(const CwBackend *backend, void *loop, HWND a, HWND b) {
+    wchar_t long_path[520];
+    long_path[0] = L'C';
+    long_path[1] = L':';
+    long_path[2] = L'\\';
+    for (size_t i = 3; i < sizeof(long_path) / sizeof(*long_path) - 1; ++i) long_path[i] = L'\u96ea';
+    long_path[sizeof(long_path) / sizeof(*long_path) - 1] = 0;
+    const wchar_t *batch[] = {L"C:\\Carrot patches\\leaf \U0001f331.txt", long_path, L"C:\\Radish\\last.txt"};
+    const wchar_t *other_batch[] = {L"C:\\Radish\\other.txt"};
+    // Each synthetic HDROP's lifetime ends in the WndProc. Polling still
+    // returns both complete gestures in order and with the right window.
+    SendMessageW(b, WM_DROPFILES, (WPARAM)make_drop(batch, 3), 0);
+    SendMessageW(a, WM_DROPFILES, (WPARAM)make_drop(other_batch, 1), 0);
+    CwEvent event = take(backend, loop, 20, CW_DROP_BEGIN);
+    assert(event.a == 3 && event.b == 1 && event.x == 13.0 && event.y == 25.0);
+    for (size_t i = 0; i < 3; ++i) {
+        wchar_t combined[520];
+        size_t written = 0;
+        do {
+            assert(backend->poll(loop, &event) == 1);
+            assert(event.window == 20 && event.kind == CW_DROP_FILE && event.length < sizeof(event.text));
+            // Every fragment must be independently decodable, with no
+            // splitting in the middle of a multibyte character.
+            int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, event.text, (int)event.length,
+                combined + written, (int)(sizeof(combined) / sizeof(*combined) - 1 - written));
+            assert(units > 0);
+            written += (size_t)units;
+        } while (event.a != 0);
+        combined[written] = 0;
+        assert(!wcscmp(combined, batch[i]));
+        if (i == 1) assert(written > 500);
+    }
+    assert(backend->poll(loop, &event) == 1 && event.kind == CW_DROP_END && event.window == 20);
+    assert(backend->poll(loop, &event) == 1 && event.kind == CW_DROP_BEGIN && event.window == 10);
+    assert(backend->poll(loop, &event) == 1 && event.kind == CW_DROP_FILE && event.window == 10);
+    assert(!strcmp(event.text, "C:\\Radish\\other.txt"));
+    assert(backend->poll(loop, &event) == 1 && event.kind == CW_DROP_END && event.window == 10);
+    assert(!((CwWin32Loop *)loop)->drop_memory);
+
+    const wchar_t *many[CW_WIN32_DROP_PATHS + 1];
+    for (size_t i = 0; i < CW_WIN32_DROP_PATHS + 1; ++i) many[i] = batch[0];
+    SendMessageW(b, WM_DROPFILES, (WPARAM)make_drop(many, CW_WIN32_DROP_PATHS), 0);
+    event = take(backend, loop, 20, CW_DROP_BEGIN);
+    assert(event.a == CW_WIN32_DROP_PATHS);
+    for (size_t i = 0; i < CW_WIN32_DROP_PATHS; ++i)
+        assert(backend->poll(loop, &event) == 1 && event.kind == CW_DROP_FILE && event.window == 20);
+    assert(backend->poll(loop, &event) == 1 && event.kind == CW_DROP_END);
+    // Excess count or malformed UTF-16 rejects the whole gesture, never
+    // presenting a partial set of paths to the application.
+    SendMessageW(b, WM_DROPFILES, (WPARAM)make_drop(many, CW_WIN32_DROP_PATHS + 1), 0);
+    const wchar_t malformed[] = {(wchar_t)0xd800, 0};
+    const wchar_t *invalid[] = {batch[0], malformed};
+    SendMessageW(b, WM_DROPFILES, (WPARAM)make_drop(invalid, 2), 0);
+    int result;
+    while ((result = backend->poll(loop, &event)) == 1)
+        assert(event.kind < CW_DROP_BEGIN || event.kind > CW_DROP_END);
+    assert(result == 0 && !((CwWin32Loop *)loop)->drop_memory);
+}
+
 int main(void) {
     const CwBackend *backend = cw_win32_backend();
     assert((backend->capabilities & (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE)) ==
         (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE));
-    assert(!(backend->capabilities & (CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DIALOGS | CW_CAP_DROP)));
+    assert(backend->capabilities & CW_CAP_DROP);
+    assert(!(backend->capabilities & (CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DIALOGS)));
     // A second independent loop tests class reuse and message isolation.
     void *loop = backend->open(), *other = backend->open();
     assert(loop && other);
@@ -175,7 +257,15 @@ int main(void) {
     }
     assert(backend->poll(loop, &queued) == -1 && strstr(error, "overflowed"));
     drain(backend, loop);
+    check_drops(backend, loop, a, b);
+    // Destroying a window while its batch is being streamed retires the
+    // active and still-queued batches and sends the lifecycle event.
+    const wchar_t *pending[] = {L"C:\\Radish\\first.txt", L"C:\\Radish\\second.txt"};
+    SendMessageW(b, WM_DROPFILES, (WPARAM)make_drop(pending, 2), 0);
+    SendMessageW(b, WM_DROPFILES, (WPARAM)make_drop(pending, 2), 0);
+    take(backend, loop, 20, CW_DROP_BEGIN);
     assert(DestroyWindow(b));
+    assert(!((CwWin32Loop *)loop)->drop_memory);
     take(backend, loop, 20, CW_DESTROYED);
     assert(!backend->native(loop, second, handles));
     backend->destroy(loop, second); // wrapper remains valid after OS destroys HWND
@@ -184,6 +274,6 @@ int main(void) {
     backend->close(loop);
     backend->close(other);
     assert(!IsWindow(c));
-    puts("Win32 window lifecycle, event routing, and GDI smoke passed");
+    puts("Win32 lifecycle, event routing, GDI, and framed Unicode file-drop smoke passed");
     return 0;
 }
