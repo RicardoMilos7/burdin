@@ -1,11 +1,13 @@
 use std.env
+use std.time.{Duration, sleep}
 
 use window.{BackendKind, WindowConfig}
 
-use radish.{App, Element, NativeRunner, Program, RenderMode, button, column, text}
+use radish.{App, Element, NativeRunner, Presentation, Program, RenderMode, button, column, text}
 
 struct Counter {
     count: i32,
+    retry: bool,
 }
 
 Counter : App<i32> {
@@ -13,12 +15,44 @@ Counter : App<i32> {
         column([
             text<i32>(format("Count: {}", self.count).as_str()),
             button("Increment").on_press(1),
+            button("Retry GPU").on_press(-1),
         ]).padding(24.0)
     }
 
     fn update(&mut self, amount: i32) {
-        self.count += amount
+        if amount == -1 {
+            self.retry = true
+        } else {
+            self.count += amount
+        }
     }
+}
+
+fn drive(runner: &mut NativeRunner<Counter, i32>): Result<()> {
+    let mut last: Option<Presentation> = Option.None
+    let mut reported: Option<String> = Option.None
+    while runner.step()? {
+        if runner.presentation != last {
+            last = runner.presentation
+            println("Presentation: {:?}", last)
+            if let Option.Some(adapter) = runner.adapter_info() {
+                println("Adapter: {}", adapter.name)
+            }
+        }
+        if runner.fallback_reason != reported {
+            reported = runner.fallback_reason.clone()
+            if let Option.Some(reason) = reported.clone() {
+                println("GPU fallback: {reason}")
+            }
+        }
+        if runner.program.model.retry {
+            runner.program.model.retry = false
+            runner.retry_gpu()
+            println("GPU retry requested (software-only mode ignores it).")
+        }
+        sleep(Duration.from_millis(runner.program.next_delay_ms(16).max(1)))
+    }
+    Result.Ok(())
 }
 
 fn main(): Result<()> {
@@ -49,7 +83,7 @@ fn main(): Result<()> {
             }
         }
     }
-    let program = Program<Counter, i32>.new(Counter { count: 0 }, 400.0, 250.0)
+    let program = Program<Counter, i32>.new(Counter { count: 0, retry: false }, 400.0, 250.0)
     if args.len() == 4 && args[3].as_str() == "--configured" {
         let config = WindowConfig
             .new("Radish configured native counter", 460.0, 270.0)
@@ -61,8 +95,8 @@ fn main(): Result<()> {
         let during_setup = runner.window_metrics()
         println("Before first show: visible={}, presentation={:?}", during_setup.visible, runner.presentation)
         runner.set_visible(true)?
-        return runner.run()
+        return drive(&mut runner)
     }
     let mut runner = NativeRunner<Counter, i32>.open(program, "Radish native counter", backend, mode)?
-    runner.run()
+    drive(&mut runner)
 }

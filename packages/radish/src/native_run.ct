@@ -1,7 +1,7 @@
 //! Opt-in Radish presentation using the window package's native transport.
 priv use std.time.{Duration, Instant, sleep}
 
-priv use gpu.{Backend, Device, FrameStatus, Surface, Texture}
+priv use gpu.{AdapterInfo, Backend, Device, FrameStatus, Surface, Texture}
 priv use window.{
     BackendKind,
     NativeDialogKind,
@@ -44,6 +44,31 @@ priv fn native_renderer(initial: Option<&Assets>): Renderer {
         let _ = catalog.install(&mut renderer)
     }
     renderer
+}
+
+priv struct NativePacing {
+    after: u64,
+    backoff: u64,
+}
+
+NativePacing {
+    priv fn new(): NativePacing {
+        NativePacing { after: 0, backoff: 16 }
+    }
+
+    priv fn reset(&mut self) {
+        self.after = 0
+        self.backoff = 16
+    }
+
+    priv fn defer(&mut self, now: u64) {
+        self.after = now.saturating_add(self.backoff)
+        self.backoff = (self.backoff * 2).min(250)
+    }
+
+    priv fn ready(&self, now: u64): bool {
+        now >= self.after
+    }
 }
 
 priv const NATIVE_PREEDIT: u32 = 64
@@ -120,8 +145,7 @@ struct NativeRunner<A: App<M>, M: Clone> {
     priv adapter: WindowInput,
     priv started: Instant,
     priv elapsed_ms: u64,
-    priv retry_after: u64,
-    priv backoff: u64,
+    priv pacing: NativePacing,
     priv started_presenting: bool,
     priv dirty: bool,
     priv closed: bool,
@@ -214,8 +238,7 @@ where
             adapter: WindowInput.new(metrics.scale),
             started: Instant.now(),
             elapsed_ms: 0,
-            retry_after: 0,
-            backoff: 16,
+            pacing: NativePacing.new(),
             started_presenting: visible && backend != BackendKind.Wayland,
             dirty: true,
             closed: false,
@@ -224,6 +247,29 @@ where
             close_message: Option.None,
             close_serial: 0,
         })
+    }
+
+    /// Re-arm GPU presentation after a driver or surface problem. Drop the
+    /// previous pipeline before releasing its native surface. The next
+    /// eligible step opens a fresh device; a hidden or not-yet-configured
+    /// window still waits. Software-only and closed runners ignore this.
+    fn retry_gpu(&mut self) {
+        if self.closed || self.mode == RenderMode.Software {
+            return
+        }
+        self.release_pipeline(false)
+        self.fallback_reason = Option.None
+        self.pacing.reset()
+        self.dirty = true
+    }
+
+    /// The current native GPU adapter, if a device has been opened. This
+    /// does not initialize the GPU or imply successful presentation.
+    fn adapter_info(&self): Option<AdapterInfo> {
+        if let Option.Some(pipeline) = self.pipeline.first() {
+            return Option.Some(pipeline.device.info())
+        }
+        Option.None
     }
 
     /// Upsert a catalog for the future native frames. Repaint only when a
@@ -447,8 +493,7 @@ where
             (metrics.size.height as f64) / metrics.scale,
         )
         self.dirty = true
-        self.retry_after = 0
-        self.backoff = 16
+        self.pacing.reset()
         Result.Ok(())
     }
 
@@ -545,8 +590,7 @@ where
     }
 
     priv fn defer_presentation(&mut self, now: u64) {
-        self.retry_after = now.saturating_add(self.backoff)
-        self.backoff = (self.backoff * 2).min(250)
+        self.pacing.defer(now)
         self.dirty = true
     }
 
@@ -555,7 +599,7 @@ where
             match self.gpu_frame() {
                 Result.Ok(FrameStatus.Presented) => {
                     self.presentation = Option.Some(Presentation.GpuSurface)
-                    self.backoff = 16
+                    self.pacing.reset()
                     return Result.Ok(())
                 }
                 Result.Ok(FrameStatus.TimedOut) => {
@@ -577,7 +621,7 @@ where
         match self.host.try_present_rgba(self.window, m.size, self.renderer.bytes())? {
             NativePresent.Submitted => {
                 self.presentation = Option.Some(Presentation.Software)
-                self.backoff = 16
+                self.pacing.reset()
             }
             NativePresent.Deferred => self.defer_presentation(now),
         }
@@ -657,7 +701,7 @@ where
         if self.started_presenting
             && self.metrics.visible
             && self.dirty
-            && now >= self.retry_after
+            && self.pacing.ready(now)
             && self.metrics.size.width > 0
             && self.metrics.size.height > 0 {
             self.dirty = false
@@ -716,4 +760,25 @@ test "native startup installs declared assets before recording the first scene" 
     let captured = first.capture_scene(&scene, 8, 8, 1.0, Option.None).unwrap()
     assert_eq(captured.image.get_pixel(4, 4), Option.Some(Rgba.rgb(158, 32, 62)))?
     assert(!catalog.install(&mut first))?
+}
+
+test "native GPU presentation pacing resets a deferred retry without changing ready boundaries" {
+    let mut pacing = NativePacing.new()
+    assert(pacing.ready(0))?
+    pacing.defer(100)
+    assert(!pacing.ready(115))?
+    assert(pacing.ready(116))?
+    pacing.defer(116)
+    assert(!pacing.ready(147))?
+    assert(pacing.ready(148))?
+    for _i in 0..10 {
+        pacing.defer(200)
+    }
+    assert_eq(pacing.after, 450)?
+    pacing.defer(u64.MAX - 10)
+    assert_eq(pacing.after, u64.MAX)?
+    pacing.reset()
+    assert(pacing.ready(0))?
+    pacing.defer(200)
+    assert_eq(pacing.after, 216)?
 }

@@ -339,3 +339,17 @@ SDL/compositor support for custom hit regions varies; the example reports
 a rejected map and restores standard decorations when possible. This
 checkpoint does not implement transparent, blurred, rounded OS windows,
 or guarantee compositor snap or double-click behavior.
+
+### #1639: Retry a native GPU surface
+
+Run `carrot run packages/radish/examples/native_counter.ct -- x11 auto`
+(substitute your native backend) and select **Retry GPU**. The next eligible
+frame should reopen a device and continue updating the same counter. Confirm
+resize and increment still work after repeated retries. The console reports
+the last successful presentation path and available adapter. If Auto has
+fallen back after an actual driver failure, refresh the provider and retry
+where the running process can recover; record the reason if it cannot.
+In `software` mode the button should not open a GPU device.
+
+Do not infer device-loss recovery from the cloud's pacing test. Adapter
+availability, surface recreation and native presentation need a desktop.
