@@ -3,7 +3,7 @@
 use images.encode_png
 use std.fs
 use std.path.Path
-use radish.{App, DisplayList, Element, Program, Renderer, Software, Style, Theme, Tree, button, checkbox, column, progress, row, slider, text, text_input}
+use radish.{App, DisplayList, Element, Program, Renderer, Software, Style, Theme, Tree, button, checkbox, column, progress, radio, row, slider, text, text_input, toggle}
 
 enum Msg : Clone { Decrement, Increment }
 
@@ -66,7 +66,11 @@ fn main(): Result<()> {
     controls.rebuild(column([
         text<i32>("RADISH / SOFTWARE RENDERER"),
         text<i32>("Control panel"),
-        checkbox("Show advanced settings", true).on_press(1).key("advanced"),
+        row([
+            checkbox("Advanced", true).on_press(1).key("advanced").width(122.0),
+            radio("Manual", false).on_press(4).key("manual").width(114.0),
+            toggle("Hints", true).on_press(5).key("hints").width(118.0),
+        ]).spacing(10.0),
         slider<i32>("Brightness", 0.72).width(300.0),
         progress<i32>(0.43).width(300.0).height(12.0),
         row([button("Apply").on_press(2), button("Cancel").on_press(3)]).spacing(8.0),

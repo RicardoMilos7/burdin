@@ -2,12 +2,14 @@
 
 priv use graphics.{Canvas, Image, Paint, Path, Stroke}
 
+priv use animation.mix_rgba
+priv use design_tokens.{control_scale, radius_scale}
 priv use editor.Editor
 priv use editor_view.EditorView
 priv use menu_mark.MenuMark
 priv use paragraph.ParagraphAlign
 priv use render_list.DisplayList
-priv use render_style.Theme
+priv use render_style.{Style, Theme}
 priv use render_text.TextAtlas
 priv use retained.Node
 priv use text_overflow.shortened_label
@@ -40,42 +42,159 @@ priv fn direction(rtl: bool): f64 {
     }
 }
 
-priv fn choice<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, mark: &Shared<Image>, area: Rect): Rect {
+priv struct ChoiceColors : Copy, Clone {
+    face: u32,
+    edge: u32,
+    mark: u32,
+    thumb: u32,
+    thumb_edge: u32,
+}
+
+priv fn choice_colors(
+    theme: &Theme,
+    style: &Style,
+    toggle: bool,
+    checked: bool,
+    enabled: bool,
+    hovered: bool,
+    pressed: bool,
+): ChoiceColors {
+    let high = theme.high_contrast
+    let off = if enabled && !checked && toggle && !high {
+        mix_rgba(theme.surface, theme.text, 0.11)
+    } else {
+        theme.surface
+    }
+    let face = if !enabled {
+        style.disabled
+            orelse (
+                if high {
+                    mix_rgba(theme.disabled, theme.text, 0.20)
+                } else if checked {
+                    mix_rgba(theme.disabled, theme.accent, 0.16)
+                } else {
+                    theme.disabled
+                }
+            )
+    } else if pressed {
+        style.active
+            orelse (if checked { theme.active } else if high { off } else { mix_rgba(off, theme.accent, 0.22) })
+    } else if hovered {
+        style.hover orelse (if checked { theme.hover } else if high { off } else { mix_rgba(off, theme.accent, 0.12) })
+    } else {
+        style.fill orelse (if checked { theme.accent } else { off })
+    }
+    let stroke = if !enabled {
+        if high {
+            theme.border
+        } else {
+            mix_rgba(theme.border, theme.muted, 0.40)
+        }
+    } else if checked && (face & 255) == 255 {
+        face
+    } else if pressed {
+        if high {
+            theme.active
+        } else {
+            theme.accent
+        }
+    } else if hovered {
+        theme.hover
+    } else if high {
+        theme.border
+    } else {
+        // An unchecked control needs a legible outline, not just the
+        // separator color used for dividing large surfaces.
+        mix_rgba(theme.border, theme.muted, 0.68)
+    }
+    let mark = if enabled { style.ink orelse theme.on_accent } else { theme.muted }
+    ChoiceColors {
+        face,
+        edge: stroke,
+        mark,
+        thumb: if checked { mark } else { theme.surface },
+        thumb_edge: if checked { mark } else if !enabled { theme.muted } else { stroke },
+    }
+}
+
+priv fn choice_face(frame: &mut DisplayList, outer: Rect, radius: f64, stroke: f64, face: u32, edge: u32) {
+    if stroke <= 0.0 || face == edge {
+        box(frame, outer, radius, face)
+        return
+    }
+    if (face & 255) == 255 {
+        box(frame, outer, radius, edge)
+    } else {
+        // A caller-supplied transparent face must not show an opaque plate
+        // behind it. Draw only the outline in that case.
+        label_outline(frame, outer, stroke, edge)
+    }
+    box(frame, inset(outer, stroke), (radius - stroke).max(0.0), face)
+}
+
+priv fn choice<M>(
+    frame: &mut DisplayList,
+    theme: &Theme,
+    node: &Node<M>,
+    mark: &Shared<Image>,
+    area: Rect,
+    enabled: bool,
+): Rect {
     let el = &node.element
     let toggle = el.kind == Kind.Toggle
     let radio = el.kind == Kind.Radio
-    let height = 18.0.min(area.height)
-    let width = if toggle { 28.0 } else { height }
-    let x = if el.rtl { area.x + area.width - width } else { area.x }
-    let y = area.y + (area.height - height) * 0.5
-    let radius = if toggle || radio { height * 0.5 } else { 4.0 }
-    let outer = Rect.new(x, y, width, height)
-    let active = el.style.control_fill(theme, node.hovered, node.pressed, el.enabled)
-    let border = if node.focused {
-        el.style.focus orelse theme.focus
-    } else if node.hovered {
-        theme.accent
-    } else {
-        theme.border
+    let tokens = control_scale(theme.high_contrast, false)
+    let label_left = if el.rtl { area.x } else { area.x + 32.0 }
+    let label = Rect.new(label_left, area.y, area.width - 32.0, area.height)
+    let gutter = area.width.min(32.0)
+    if gutter <= 0.0 || area.height <= 0.0 {
+        return label
     }
-    let face = if el.checked { active } else if toggle { border } else { theme.surface }
-    box(frame, outer, radius, border)
-    let stroke = if node.focused || theme.high_contrast { 2.0 } else { 1.0 }
-    box(frame, inset(outer, stroke), radius - stroke, face)
-    let glyph = if el.enabled { theme.on_accent } else { theme.muted }
+
+    // Reserve the same room in all states: the mark stays still on focus,
+    // narrow allocations scale the chrome, and the label never shifts.
+    let reserve = (tokens.focus_width + tokens.focus_offset).min(gutter.min(area.height) * 0.25)
+    let height = tokens.icon.min(area.height - 2.0 * reserve).min(gutter - 2.0 * reserve)
+    let width = if toggle { (height * 1.5).min(gutter - 2.0 * reserve) } else { height }
+    let lane = if el.rtl { area.x + area.width - gutter } else { area.x }
+    let x = lane + (gutter - width) * 0.5
+    let y = area.y + (area.height - height) * 0.5
+    let radius = if toggle || radio {
+        height * 0.5
+    } else {
+        let value = el.style.radius orelse radius_scale(theme.radius).sm
+        if value.is_finite() {
+            value.clamp(0.0, height * 0.5)
+        } else {
+            0.0
+        }
+    }
+    let outer = Rect.new(x, y, width, height)
+    if enabled && node.focused {
+        let gap = tokens.focus_offset.min(reserve / 3.0)
+        let stroke = tokens.focus_width.min(reserve - gap)
+        label_outline(frame, inset(outer, -(gap + stroke)), stroke, el.style.focus orelse theme.focus)
+    }
+
+    let colors = choice_colors(theme, &el.style, toggle, el.checked, enabled, node.hovered, node.pressed)
+    let extra = if enabled && theme.high_contrast && node.pressed && !el.checked { 1.0 } else { 0.0 }
+    let stroke = (tokens.border_width + extra).min(height * 0.25)
+    choice_face(frame, outer, radius, stroke, colors.face, colors.edge)
+
     if toggle {
-        let shifted = el.checked != el.rtl
-        let cx = if shifted { x + width - height } else { x }
-        let knob = if el.checked { glyph } else { theme.surface }
-        box(frame, inset(Rect.new(cx, y, height, height), 3.0), radius, knob)
+        let pad = (stroke + 1.5).min(height * 0.24)
+        let thumb = height - 2.0 * pad
+        let cx = if el.checked != el.rtl { x + width - pad - thumb } else { x + pad }
+        let rect = Rect.new(cx, y + pad, thumb, thumb)
+        choice_face(frame, rect, thumb * 0.5, stroke.min(thumb * 0.18), colors.thumb, colors.thumb_edge)
     } else if el.checked && radio {
-        box(frame, inset(outer, 5.0), radius, glyph)
+        let dot = inset(outer, height * 0.28)
+        box(frame, dot, dot.height * 0.5, colors.mark)
     } else if el.checked {
         let icon = frame.texture((*mark).clone())
-        frame.sprite(icon, 0.0, 0.0, 32.0, 32.0, x, y, width, height, glyph)
+        frame.sprite(icon, 0.0, 0.0, 32.0, 32.0, x, y, width, height, colors.mark)
     }
-    let left = if el.rtl { area.x } else { area.x + 32.0 }
-    Rect.new(left, area.y, area.width - 32.0, area.height)
+    label
 }
 
 priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: Rect) {
@@ -195,13 +314,14 @@ fn paint_control<M>(
     theme: &Theme,
     node: &Node<M>,
     mark: &Shared<Image>,
+    choice_enabled: bool = true,
 ) {
     let el = &node.element
     let rect = node.bounds
     let style = el.style
     let radius = style.radius orelse theme.radius
     let mut area = inset(rect, el.inset)
-    let mut ink = if el.enabled { style.ink orelse theme.text } else { theme.muted }
+    let mut ink = if el.enabled && choice_enabled { style.ink orelse theme.text } else { theme.muted }
     let mut align = direction(el.rtl)
     let mut label = true
     match el.kind {
@@ -237,7 +357,9 @@ fn paint_control<M>(
             }
             align = 0.5
         }
-        Kind.Checkbox | Kind.Toggle | Kind.Radio => { area = choice(frame, theme, node, mark, area) }
+        Kind.Checkbox | Kind.Toggle | Kind.Radio => {
+            area = choice(frame, theme, node, mark, area, el.enabled && choice_enabled)
+        }
         Kind.Slider | Kind.Progress => {
             track(frame, theme, node, area)
             label = false

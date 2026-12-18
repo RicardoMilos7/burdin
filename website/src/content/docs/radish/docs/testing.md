@@ -66,6 +66,24 @@ The unsaved-note example also accepts a PNG path:
 carrot run packages/radish/examples/unsaved_note.ct -- website/public/radish/unsaved-note.png
 ```
 
+### Review changes to checkboxes, radios and switches
+
+The settings panel screenshot shows all three control shapes. The task list
+shows checked and unchecked checkboxes against the light palette.
+
+Capture the existing settings and task scenes to a temporary output directory
+with the capture command above before replacing any website PNGs. To review the
+choice family together, use the same software `Driver.screenshot()` path with
+light, dark, high-contrast light and high-contrast dark palettes. Include checked
+and unchecked controls, hover and press, Tab focus, and controls disabled through
+a parent. Capture at 1× and 2×, with a short or narrow row and an RTL row as well
+as the standard size. Use fixed dimensions and the bundled font.
+
+Check that the focus ring is separated from the mark, the checked radio dot and
+switch thumb remain readable, and the label and hit target don't move between
+states. These are real Radish frames, not browser demos. The software fixtures
+do not replace native screen-reader checks.
+
 ## Choose assertions by failure mode
 
 | Failure mode | How to test it | Remember |

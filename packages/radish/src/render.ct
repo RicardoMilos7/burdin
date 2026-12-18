@@ -295,8 +295,12 @@ Renderer {
         }
         frame.save()
         frame.clip(clip.x, clip.y, clip.width, clip.height)
-        paint_control(frame, &mut self.atlas, &self.theme, node, &self.check)
         let el = &node.element
+        let choice_enabled = match el.kind {
+            Kind.Checkbox | Kind.Toggle | Kind.Radio => el.enabled && tree.enabled_at(index),
+            _ => true,
+        }
+        paint_control(frame, &mut self.atlas, &self.theme, node, &self.check, choice_enabled)
         let r = node.bounds
         if el.kind == Kind.VectorIcon {
             let ink = if tree.enabled_at(index) { el.style.ink orelse self.theme.text } else { self.theme.muted }
