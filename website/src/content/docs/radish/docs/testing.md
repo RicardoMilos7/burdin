@@ -175,6 +175,47 @@ fn main() {
 }
 ```
 
+## Test elapsed-time animation
+
+Use `Effect.every_elapsed` when a stopwatch or animation needs actual elapsed
+time rather than one fixed increment per callback. Radish still delivers one
+message when a slow frame misses several intervals. The message carries the
+logical clock, elapsed time since the last delivery, and the number of
+intervals coalesced. No wall clock is needed in the model or the test.
+
+```carrot
+use radish.{App, Effect, Element, FrameTime, Program, text}
+
+struct Stopwatch {
+    elapsed: u64,
+    callbacks: u64,
+}
+
+Stopwatch : App<FrameTime> {
+    fn view(&self): Element<FrameTime> {
+        text<FrameTime>(format("{} ms", self.elapsed).as_str())
+    }
+
+    fn update(&mut self, time: FrameTime) {
+        self.elapsed += time.elapsed_ms
+        self.callbacks += 1
+    }
+}
+
+fn main() {
+    let model = Stopwatch { elapsed: 0, callbacks: 0 }
+    let mut stopwatch = Program<Stopwatch, FrameTime>.new(model, 160.0, 40.0)
+    stopwatch.submit(Effect<FrameTime>.every_elapsed("stopwatch", 10, |time: FrameTime| time))
+    stopwatch.advance(500)
+    assert_eq(stopwatch.model.elapsed, 500)
+    assert_eq(stopwatch.model.callbacks, 1)
+    assert_eq(stopwatch.now_ms(), 500)
+}
+```
+
+Cancel the keyed timer with `Effect.cancel_timer("stopwatch")`.
+Starting the same key again establishes a new timing baseline.
+
 ## Check keyboard focus after a resize
 
 Tab to the second 32-pixel button in a 64-pixel-high `scroll` view. Save

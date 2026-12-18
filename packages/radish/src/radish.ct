@@ -1,6 +1,6 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
-use app.{App, Derived, Effect, Poll, Program, Source, Subscription, Timer}
+use app.{App, Derived, Effect, FrameTime, Poll, Program, Source, Subscription, Timer}
 use app_preferences.{PreferencesError, preferences_dir}
 use calendar.{CalendarDay, DateChange, DateEvent, DatePicker, DatePickerError}
 use calendar_labels.CalendarLabels

@@ -98,6 +98,13 @@ a backend should present. A host should call `advance(delta_ms)` with elapsed
 monotonic milliseconds, use `next_delay_ms(idle_budget)` to bound its wait,
 and only present at its next display opportunity. `after` and `every` return
 cancellable tokens. Missed repeated timer intervals coalesce to one message.
+`Effect.every_elapsed` keeps the same phase and shared timer budget, but reports
+`FrameTime { now_ms, elapsed_ms, ticks }`. Elapsed time is measured from timer
+installation or the previous delivery, while ticks counts the due periodic
+intervals represented by this delivery. Replacing the scoped key resets both
+the elapsed baseline and phase; named or scope cancellation retires the timer.
+Use elapsed milliseconds for time-based animation rather than multiplying a
+fixed increment by the number of handler calls.
 
 `perform` starts a command and non-blockingly joins its task before delivering
 the result. `subscribe` consumes a dedicated channel; close it to signal end of

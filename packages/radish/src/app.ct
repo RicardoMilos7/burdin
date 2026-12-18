@@ -36,6 +36,30 @@ struct Timer<M> {
     message: M,
 }
 
+/// A logical-clock sample. Elapsed time is measured since installation or
+/// the previous delivery, even when a delayed frame coalesces many ticks.
+///
+/// ```
+/// use radish.FrameTime
+/// let time = FrameTime { now_ms: 500, elapsed_ms: 500, ticks: 50 }
+/// assert_eq(time.elapsed_ms, 500)
+/// ```
+struct FrameTime : Copy, Clone, Eq, Debug {
+    now_ms: u64,
+    elapsed_ms: u64,
+    ticks: u64,
+}
+
+priv struct ClockTimer<M> {
+    id: usize,
+    key: String,
+    scope: String,
+    due: u64,
+    period: u64,
+    last: u64,
+    make: Fn(FrameTime): M,
+}
+
 /// One non-blocking read of a task or stream.
 enum Poll<M> {
     Ready(M),
@@ -59,6 +83,7 @@ struct Subscription<M> {
 
 priv enum Operation<M> {
     Schedule(Option<String>, u64, u64, M),
+    Clock(String, u64, Fn(FrameTime): M),
     Request(Option<String>, FnOnce(): any Source<M>),
     Stream(String, FnOnce(): any Source<M>),
     CancelTimer(String),
@@ -110,6 +135,14 @@ priv fn map_action<M, N>(action: Operation<M>, route: &Shared<Fn(M): N>): Operat
         Operation.Schedule(key, delay, period, message) => {
             let lift = route.get()
             Operation.Schedule(key, delay, period, lift(message))
+        }
+        Operation.Clock(key, period, make) => {
+            let owner = (*route).clone()
+            let clock: Fn(FrameTime): N = |sample: FrameTime| {
+                let route = owner.get()
+                route(make(sample))
+            }
+            Operation.Clock(key, period, clock)
         }
         Operation.Request(key, launch) => {
             let owner = (*route).clone()
@@ -209,6 +242,18 @@ Effect<M> {
         Effect<M>.one(Operation.Schedule(Option.Some(String.from(key)), period, period, message))
     }
 
+    /// Deliver logical time on a periodic timer without replaying missed frames.
+    /// Ticks keep their original phase; elapsed time measures actual logical
+    /// advancement since the prior delivery. Shares keys/cancellation with every.
+    ///
+    /// ```
+    /// use radish.{Effect, FrameTime}
+    /// let clock = Effect<u64>.every_elapsed("playback", 16, |time: FrameTime| time.elapsed_ms)
+    /// ```
+    fn every_elapsed(key: str, milliseconds: u64, make: Fn(FrameTime): M): Effect<M> {
+        Effect<M>.one(Operation.Clock(String.from(key), milliseconds.max(1), make))
+    }
+
     /// Cancel only the named timer. Missing and already-fired keys are harmless.
     fn cancel_timer(key: str): Effect<M> {
         Effect<M>.one(Operation.CancelTimer(String.from(key)))
@@ -288,6 +333,7 @@ struct Program<A: App<M>, M: Clone> {
     tree: Tree<M>,
     view_dirty: bool,
     timers: List<Timer<M>>,
+    priv clocks: List<ClockTimer<M>>,
     subscriptions: List<Subscription<M>>,
     next_token: usize,
     priv timer_cursor: usize,
@@ -311,6 +357,7 @@ where
             tree,
             view_dirty: false,
             timers: List<Timer<M>>.new(),
+            clocks: List<ClockTimer<M>>.new(),
             subscriptions: List<Subscription<M>>.new(),
             next_token: 1,
             timer_cursor: 0,
@@ -372,6 +419,7 @@ where
     priv fn take_work(&mut self): EffectQueue<M> {
         EffectQueue<M> {
             timers: mem.take(&mut self.timers),
+            clocks: mem.take(&mut self.clocks),
             subscriptions: mem.take(&mut self.subscriptions),
             next_token: self.next_token,
             timer_cursor: self.timer_cursor,
@@ -381,6 +429,7 @@ where
 
     priv fn restore_work(&mut self, work: EffectQueue<M>) {
         self.timers = work.timers
+        self.clocks = work.clocks
         self.subscriptions = work.subscriptions
         self.next_token = work.next_token
         self.timer_cursor = work.timer_cursor
@@ -392,6 +441,18 @@ where
         let id = work.schedule(self.tree.now_ms, delay, period, message, Option.None, String.new())
         self.restore_work(work)
         id
+    }
+
+    /// Current logical UI time in milliseconds, including time between ticks.
+    ///
+    /// ```
+    /// use radish.{App, Program}
+    /// fn milliseconds<A: App<M>, M: Clone>(program: &Program<A, M>): u64 {
+    ///     program.now_ms()
+    /// }
+    /// ```
+    fn now_ms(&self): u64 {
+        self.tree.now_ms
     }
 
     /// Post a one-shot message after the requested interval.
@@ -425,6 +486,12 @@ where
                 return true
             }
         }
+        for i in 0..self.clocks.len() {
+            if self.clocks[i].id == id {
+                let _ = self.clocks.remove(i)
+                return true
+            }
+        }
         for i in 0..self.subscriptions.len() {
             if self.subscriptions[i].id == id {
                 let _ = self.subscriptions.remove(i)
@@ -443,13 +510,16 @@ where
         for timer in self.timers {
             delay = delay.min(timer.due.saturating_sub(self.tree.now_ms))
         }
+        for clock in self.clocks {
+            delay = delay.min(clock.due.saturating_sub(self.tree.now_ms))
+        }
         self.tree.visual_delay_ms(delay)
     }
 
     /// Advance the deterministic UI clock by a delta. Called by both the OS loop and tests.
     fn advance(&mut self, milliseconds: u64) {
         self.tree.advance_visual(milliseconds)
-        if !self.timers.is_empty() {
+        if !self.timers.is_empty() || !self.clocks.is_empty() {
             let now = self.tree.now_ms
             let mut work = self.take_work()
             let count = work.advance(now, &mut self.model, 64, |owner: &mut A, msg: M| owner.update_effect(msg))
@@ -475,6 +545,7 @@ where
 // child scopes and fair delivery cursors belong to this queue only.
 struct EffectQueue<M> {
     priv timers: List<Timer<M>>,
+    priv clocks: List<ClockTimer<M>>,
     priv subscriptions: List<Subscription<M>>,
     priv next_token: usize,
     priv timer_cursor: usize,
@@ -485,6 +556,7 @@ EffectQueue<M> where M: Clone {
     fn new(): EffectQueue<M> {
         EffectQueue<M> {
             timers: List<Timer<M>>.new(),
+            clocks: List<ClockTimer<M>>.new(),
             subscriptions: List<Subscription<M>>.new(),
             next_token: 1,
             timer_cursor: 0,
@@ -494,7 +566,7 @@ EffectQueue<M> where M: Clone {
 
     fn pending(&self, timers: bool): bool {
         if timers {
-            !self.timers.is_empty()
+            !self.timers.is_empty() || !self.clocks.is_empty()
         } else {
             !self.subscriptions.is_empty()
         }
@@ -505,6 +577,9 @@ EffectQueue<M> where M: Clone {
         for timer in self.timers {
             delay = delay.min(timer.due.saturating_sub(now))
         }
+        for clock in self.clocks {
+            delay = delay.min(clock.due.saturating_sub(now))
+        }
         delay
     }
 
@@ -513,6 +588,16 @@ EffectQueue<M> where M: Clone {
             match item.action {
                 Operation.Schedule(key, delay, period, message) => {
                     let _ = self.schedule(now, delay, period, message, key, item.scope)
+                }
+                Operation.Clock(key, period, make) => {
+                    let scope = item.scope
+                    let lookup = Option.Some(key.clone())
+                    self.cancel_timer(&lookup, scope.as_str())
+                    let id = self.next_token
+                    self.next_token += 1
+                    self.clocks.push(
+                        ClockTimer<M> { id, key, scope, due: now.saturating_add(period), period, last: now, make },
+                    )
                 }
                 Operation.Request(key, launch) => {
                     if key.is_some() {
@@ -546,6 +631,16 @@ EffectQueue<M> where M: Clone {
         }
         self.timers.truncate(kept)
         kept = 0
+        for i in 0..self.clocks.len() {
+            if !self.clocks[i].scope.as_str().starts_with(path) {
+                if i != kept {
+                    self.clocks.swap(kept, i)
+                }
+                kept += 1
+            }
+        }
+        self.clocks.truncate(kept)
+        kept = 0
         for i in 0..self.subscriptions.len() {
             if !self.subscriptions[i].scope.as_str().starts_with(path) {
                 if i != kept {
@@ -563,6 +658,15 @@ EffectQueue<M> where M: Clone {
             if same {
                 let _ = self.timers.remove(i)
                 return
+            }
+        }
+        if let Option.Some(name) = *key {
+            for i in 0..self.clocks.len() {
+                let same = self.clocks[i].key.as_str() == name.as_str() && self.clocks[i].scope.as_str() == scope
+                if same {
+                    let _ = self.clocks.remove(i)
+                    return
+                }
             }
         }
     }
@@ -609,7 +713,7 @@ EffectQueue<M> where M: Clone {
         budget: usize,
         update: F,
     ): usize {
-        if budget == 0 || self.timers.is_empty() {
+        if budget == 0 || (self.timers.is_empty() && self.clocks.is_empty()) {
             return 0
         }
         // Only tokens live at entry are eligible this turn. A reply can
@@ -617,11 +721,120 @@ EffectQueue<M> where M: Clone {
         let cutoff = self.next_token
         let start = self.timer_cursor
         self.timer_cursor = 0
-        let mut left = self.deliver_due(start, cutoff, budget, now, model, &update)
+        let mix_clocks = !self.clocks.is_empty()
+        let mut left = if mix_clocks {
+            self.deliver_time(start, cutoff, budget, now, model, &update)
+        } else {
+            self.deliver_due(start, cutoff, budget, now, model, &update)
+        }
         if left > 0 && start > 0 {
-            left = self.deliver_due(0, start, left, now, model, &update)
+            left = if mix_clocks {
+                self.deliver_time(0, start, left, now, model, &update)
+            } else {
+                self.deliver_due(0, start, left, now, model, &update)
+            }
         }
         budget - left
+    }
+
+    // Lower bounds by token recover independently after update() removes
+    // either list's entries. The old timer path stays unchanged when no elapsed
+    // timers exist; both kinds share the same cutoff, ID order and frame budget.
+    priv fn first_due_timer(&self, start: usize, end: usize, now: u64): Option<usize> {
+        let mut low: usize = 0
+        let mut high = self.timers.len()
+        while low < high {
+            let mid = low + (high - low) / 2
+            if self.timers[mid].id < start {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        while low < self.timers.len() && self.timers[low].id < end {
+            if self.timers[low].due <= now {
+                return Option.Some(low)
+            }
+            low += 1
+        }
+        Option.None
+    }
+    priv fn first_due_clock(&self, start: usize, end: usize, now: u64): Option<usize> {
+        let mut low: usize = 0
+        let mut high = self.clocks.len()
+        while low < high {
+            let mid = low + (high - low) / 2
+            if self.clocks[mid].id < start {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        while low < self.clocks.len() && self.clocks[low].id < end {
+            if self.clocks[low].due <= now {
+                return Option.Some(low)
+            }
+            low += 1
+        }
+        Option.None
+    }
+    priv fn deliver_time<A, F: Fn(&mut A, M): Effect<M>>(
+        &mut self,
+        start: usize,
+        end: usize,
+        budget: usize,
+        now: u64,
+        model: &mut A,
+        update: &F,
+    ): usize {
+        let mut from = start
+        let mut left = budget
+        while left > 0 {
+            let timer = self.first_due_timer(from, end, now)
+            let clock = self.first_due_clock(from, end, now)
+            let timer_id = if let Option.Some(i) = timer { self.timers[i].id } else { end }
+            let clock_id = if let Option.Some(i) = clock { self.clocks[i].id } else { end }
+            if timer_id == end && clock_id == end {
+                break
+            }
+            let id = timer_id.min(clock_id)
+            let message = if timer_id < clock_id {
+                let i = timer.unwrap()
+                let period = self.timers[i].period
+                if period == 0 {
+                    self.timers.remove(i).message
+                } else {
+                    let message = self.timers[i].message.clone()
+                    let next = period - ((now - self.timers[i].due) % period)
+                    self.timers[i].due = now.saturating_add(next)
+                    message
+                }
+            } else {
+                let i = clock.unwrap()
+                let period = self.clocks[i].period
+                let late = now - self.clocks[i].due
+                let sample = FrameTime {
+                    now_ms: now,
+                    elapsed_ms: now.saturating_sub(self.clocks[i].last),
+                    ticks: (late / period).saturating_add(1),
+                }
+                let message = self.clocks[i].make(sample)
+                if now == u64.MAX {
+                    let _ = self.clocks.remove(i)
+                } else {
+                    self.clocks[i].last = now
+                    self.clocks[i].due = now.saturating_add(period - late % period)
+                }
+                message
+            }
+            self.submit(now, update(model, message))
+            from = id + 1
+            left -= 1
+            if left == 0 {
+                self.timer_cursor = from
+            }
+        }
+        left
     }
 
     priv fn deliver_due<A, F: Fn(&mut A, M): Effect<M>>(
