@@ -9,6 +9,7 @@ priv use window.{
     NativeEventLoop,
     NativeFileFilter,
     NativeMetrics,
+    NativePresent,
     WindowConfig,
     WindowEvent,
     WindowId,
@@ -426,6 +427,12 @@ where
         pipelines[0].draw(renderer, tree, metrics)
     }
 
+    priv fn defer_presentation(&mut self, now: u64) {
+        self.retry_after = now.saturating_add(self.backoff)
+        self.backoff = (self.backoff * 2).min(250)
+        self.dirty = true
+    }
+
     priv fn present(&mut self, now: u64): Result<()> {
         if self.mode != RenderMode.Software && self.fallback_reason.is_none() {
             match self.gpu_frame() {
@@ -435,9 +442,7 @@ where
                     return Result.Ok(())
                 }
                 Result.Ok(FrameStatus.TimedOut) => {
-                    self.retry_after = now.saturating_add(self.backoff)
-                    self.backoff = (self.backoff * 2).min(250)
-                    self.dirty = true
+                    self.defer_presentation(now)
                     return Result.Ok(())
                 }
                 Result.Ok(_) => return Result.Ok(()),
@@ -452,8 +457,13 @@ where
         }
         let m = self.metrics
         self.renderer.paint(&self.program.tree, m.size.width as i32, m.size.height as i32, m.scale)
-        self.host.present_rgba(self.window, m.size, self.renderer.bytes())?
-        self.presentation = Option.Some(Presentation.Software)
+        match self.host.try_present_rgba(self.window, m.size, self.renderer.bytes())? {
+            NativePresent.Submitted => {
+                self.presentation = Option.Some(Presentation.Software)
+                self.backoff = 16
+            }
+            NativePresent.Deferred => self.defer_presentation(now),
+        }
         Result.Ok(())
     }
 

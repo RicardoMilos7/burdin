@@ -53,13 +53,16 @@ int main(void) {
     assert(metrics.width == 30 && metrics.height == 13 && metrics.scale == 1.25);
     assert(cww_logical(30, 150) == 24);
     window.scale_120 = 120;
-    assert(!backend->present(&loop, &window, 24, 10, NULL, 0));
-    assert(strstr(last_error, "initial configure"));
+    uint8_t test_frame[24u * 10u * 4u] = {0};
+    assert(backend->present(&loop, &window, 24, 10, test_frame, sizeof(test_frame)) == CW_DEFERRED);
     window.configured = 1;
     window.visible = 1;
     uint8_t byte = 0;
     assert(!backend->present(&loop, &window, INT_MAX, 8, &byte, 1));
     assert(strstr(last_error, "configured extent"));
+    for (size_t i = 0; i < 3; i++) window.buffers[i].busy = 1;
+    assert(backend->present(&loop, &window, 24, 10, test_frame, sizeof(test_frame)) == CW_DEFERRED);
+    for (size_t i = 0; i < 3; i++) window.buffers[i].busy = 0;
 
     struct CwwProxy *surface = (struct CwwProxy *)&window;
     window.token = 41;

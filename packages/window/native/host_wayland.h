@@ -735,8 +735,7 @@ static int cww_present(void *ctx, void *window, int width, int height,
                        const uint8_t *rgba, size_t length) {
     CwwLoop *loop = ctx;
     CwwWindow *w = window;
-    if (!w->configured || !w->visible)
-        return cw_fail("Wayland window is awaiting its initial configure event");
+    if (!w->configured || !w->visible) return CW_DEFERRED;
     if (width <= 0 || height <= 0 || width > INT_MAX / 4 ||
         (size_t)height > ((size_t)256 * 1024 * 1024) / ((size_t)width * 4) ||
         length != (size_t)width * (size_t)height * 4 || !rgba ||
@@ -753,7 +752,7 @@ static int cww_present(void *ctx, void *window, int width, int height,
             break;
         }
     }
-    if (!buffer) return cw_fail("Wayland compositor has not released any software buffer");
+    if (!buffer) return CW_DEFERRED;
     if ((buffer->width != width || buffer->height != height) &&
         !cww_allocate_buffer(loop, buffer, width, height, length)) return 0;
     uint8_t *out = buffer->pixels;
@@ -765,7 +764,7 @@ static int cww_present(void *ctx, void *window, int width, int height,
         CWW_REQUEST(loop, w->surface, 2, 0, 0, w->width, w->height);
     CWW_REQUEST0(loop, w->surface, 6);
     buffer->busy = 1;
-    return 1;
+    return CW_SUBMITTED;
 }
 
 static int cww_pump(CwwLoop *loop) {

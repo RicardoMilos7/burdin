@@ -119,6 +119,18 @@ struct NativeMetrics : Copy, Clone, Debug {
     maximized: bool,
 }
 
+/// Result of a software frame attempt with a native transport. Submission
+/// is not proof of compositor display; a deferred frame can be retried.
+///
+/// ```
+/// use window.NativePresent
+/// assert(NativePresent.Submitted != NativePresent.Deferred)
+/// ```
+enum NativePresent : Copy, Clone, Eq, Debug {
+    Submitted,
+    Deferred,
+}
+
 priv struct NativeDrop {
     id: u64,
     paths: List<String>,
@@ -423,6 +435,24 @@ NativeEventLoop {
     /// }
     /// ```
     fn present_rgba(&self, id: WindowId, size: PhysicalSize, rgba: [u8]): Result<(), WindowError> {
+        if self.try_present_rgba(id, size, rgba)? == NativePresent.Deferred {
+            return Result.Err(
+                WindowError.BackendError("native software frame deferred; retry after polling".to_string()),
+            )
+        }
+        Result.Ok(())
+    }
+
+    /// Try exactly one software frame. The compositor may not be configured
+    /// yet or may still own all of its software buffers.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, NativePresent, PhysicalSize, WindowId}
+    /// fn submit(host: &NativeEventLoop, id: WindowId, size: PhysicalSize, pixels: [u8]): Result<NativePresent> {
+    ///     Result.Ok(host.try_present_rgba(id, size, pixels)?)
+    /// }
+    /// ```
+    fn try_present_rgba(&self, id: WindowId, size: PhysicalSize, rgba: [u8]): Result<NativePresent, WindowError> {
         let bytes = (size.width as u64) * (size.height as u64) * 4
         if size.width == 0
             || size.height == 0
@@ -432,18 +462,21 @@ NativeEventLoop {
             || bytes != rgba.len() as u64 {
             return Result.Err(WindowError.BackendError("native RGBA extent or length is invalid".to_string()))
         }
-        native_checked(
-            unsafe {
-                carrot_window_present(
-                    self.token,
-                    id.as_u64(),
-                    size.width as i32,
-                    size.height as i32,
-                    (&rgba[0]) as CPtr<u8>,
-                    rgba.len(),
-                )
-            },
-        )
+        let result = unsafe {
+            carrot_window_present(
+                self.token,
+                id.as_u64(),
+                size.width as i32,
+                size.height as i32,
+                (&rgba[0]) as CPtr<u8>,
+                rgba.len(),
+            )
+        }
+        match result {
+            1 => Result.Ok(NativePresent.Submitted),
+            2 => Result.Ok(NativePresent.Deferred),
+            _ => Result.Err(native_error()),
+        }
     }
 
     /// Retire a window and discard its queued input/drop payloads. Drop every

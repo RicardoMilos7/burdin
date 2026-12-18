@@ -58,6 +58,9 @@ enum {
     CW_CAP_CURSOR = 2048, CW_CAP_MANAGE = 4096, CW_CAP_TOUCH = 8192, CW_CAP_GAMEPAD = 16384
 };
 
+// A submitted frame was accepted by the transport, not measured on a display.
+enum { CW_SUBMITTED = 1, CW_DEFERRED = 2 };
+
 typedef struct CwBackend {
     unsigned capabilities;
     void *(*open)(void);
@@ -71,6 +74,7 @@ typedef struct CwBackend {
     int (*title)(void *loop, void *window, const char *title);
     int (*size)(void *loop, void *window, int width, int height);
     int (*visible)(void *loop, void *window, int visible);
+    // 0 failure, CW_SUBMITTED accepted, CW_DEFERRED retry on a later pump.
     int (*present)(void *loop, void *window, int width, int height,
                    const uint8_t *rgba, size_t length);
     // -1 error, 0 no event available, 1 event. Never blocks waiting for input.
