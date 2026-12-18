@@ -32,6 +32,7 @@ priv use render_fonts.system_font_warning
 priv use render_list.Scissor
 priv use render_style.Theme
 priv use retained.Tree
+priv use startup_font.AppFont
 
 /// How a desktop window should render. Auto prefers GPU and falls back on a failed adapter,
 /// device or draw. Gpu reports errors rather than silently switching. Software never opens a device.
@@ -510,6 +511,11 @@ where
         self.renderer.theme = theme
         self.program.tree.set_reduced_motion(theme.reduced_motion)
         self.program.tree.dirty = true
+    }
+
+    /// Apply or clear the tree's matching-size app face and request repaint.
+    fn set_font(&mut self, font: Option<AppFont>): bool {
+        self.renderer.set_font(&mut self.program.tree, font)
     }
 
     /// Map dropped paths, asynchronous file chooser answers and tray/menu commands into messages.

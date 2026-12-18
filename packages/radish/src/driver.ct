@@ -8,6 +8,7 @@ priv use events.{Input, Key, Modifiers}
 priv use platform_access.{Accessibility, Role, accessibility}
 priv use render.Renderer
 priv use render_style.Theme
+priv use startup_font.AppFont
 priv use tree.Rect
 
 /// Explicit initial rendering and viewport settings for a headless window.
@@ -96,6 +97,12 @@ where
         self.renderer.theme = theme
         self.program.tree.set_reduced_motion(theme.reduced_motion)
         self.program.tree.dirty = true
+    }
+
+    /// Apply or clear the tree's matching-size app face. Layout and pixels
+    /// update without rebuilding the model or changing the default font policy.
+    fn set_font(&mut self, font: Option<AppFont>): bool {
+        self.renderer.set_font(&mut self.program.tree, font)
     }
 
     /// Mount with deterministic defaults and consume its first frame.

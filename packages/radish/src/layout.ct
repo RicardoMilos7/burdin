@@ -5,7 +5,7 @@ priv use fonts.Font
 
 priv use paragraph.ParagraphLayout
 priv use retained.{Node, Tree}
-priv use startup_font.StartupFace
+priv use startup_font.{AppFont, StartupFace, same_startup_face}
 priv use text_overflow.first_line_end
 priv use tree.{Align, Element, Justify, Kind, Limits, Rect, Track}
 
@@ -759,8 +759,24 @@ Tree<M> {
     }
 
     fn use_startup_font(&mut self, font: Shared<StartupFace>) {
-        self.startup_font = Option.Some(font)
+        let _ = self.replace_font(Option.Some(font))
+    }
+
+    /// Install or clear the one-size app face for this tree. A change
+    /// remeasures widgets and editors without remounting them, and marks the
+    /// scene for repaint. A renderer recording this tree uses the same face.
+    /// Pass None to restore the selected system or embedded policy.
+    fn set_font(&mut self, font: Option<AppFont>): bool {
+        self.replace_font(font.map(|face| face.into_face()))
+    }
+
+    priv fn replace_font(&mut self, next: Option<Shared<StartupFace>>): bool {
+        if same_startup_face(&self.startup_font, &next) {
+            return false
+        }
+        self.startup_font = next
         self.refresh_font_layout()
+        true
     }
 
     priv fn refresh_font_layout(&mut self) {

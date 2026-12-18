@@ -1,12 +1,12 @@
 //! Shaped glyphs are placements, not characters. Snap native UI glyphs without filtering their masks.
 //! Each mutable shelf has an immutable front image, shared by every frame until a glyph is added.
 
-priv use fonts.{Bitmap, Font, LayoutCache, WrappedLine}
+priv use fonts.{Bitmap, Font, LayoutCache, RasterOptions, WrappedLine}
 priv use graphics.{ColorType, Image}
 
 priv use render_color.{ColorCache, ColorTile}
 priv use render_list.{DisplayList, Scissor}
-priv use startup_font.{StartupFace, same_startup_face}
+priv use startup_font.{AppFont, StartupFace, same_startup_face}
 
 priv fn glyph_key(face: usize, glyph: u32, phase_x: u32, phase_y: u32): u64 {
     ((face as u64) << 36) | ((glyph as u64) << 4) | ((phase_y as u64) << 2) | (phase_x as u64)
@@ -23,6 +23,7 @@ priv fn quarter_baseline(physical: f64): (f64, u32) {
 
 priv struct Face {
     pixels: f64,
+    app_face: bool,
     runs: LayoutCache,
 }
 
@@ -249,7 +250,7 @@ TextAtlas {
     fn with_font(font: Font): TextAtlas {
         let mut atlas = TextAtlas.new()
         let pixels = font.pixel_size()
-        atlas.faces.push(Face { pixels, runs: LayoutCache.new(font, 256, 262144) })
+        atlas.faces.push(Face { pixels, app_face: false, runs: LayoutCache.new(font, 256, 262144) })
         atlas.pinned = true
         atlas
     }
@@ -353,10 +354,10 @@ TextAtlas {
     /// atlas.use_system_fonts(true)
     /// ```
     fn use_system_fonts(&mut self, enabled: bool) {
-        self.use_font_source(enabled, &Option.None, 1.0)
+        let _ = self.use_font_source(enabled, &Option.None, 1.0)
     }
 
-    fn use_font_source(&mut self, enabled: bool, startup: &Option<Shared<StartupFace>>, scale: f64) {
+    fn use_font_source(&mut self, enabled: bool, startup: &Option<Shared<StartupFace>>, scale: f64): bool {
         let pixels = if let Option.Some(source) = (*startup).clone() {
             source.get().size * (if scale > 0.0 && scale.is_finite() { scale } else { 1.0 })
         } else {
@@ -371,7 +372,9 @@ TextAtlas {
             self.faces.clear()
             self.slots.clear()
             self.pages.clear()
+            return true
         }
+        false
     }
 
     /// Number of cached glyph slots, including paint phase variants and whitespace with no bitmap.
@@ -387,17 +390,23 @@ TextAtlas {
         self.slots.len() + self.colors.tiles.len()
     }
 
-    priv fn face(&mut self, pixels: f64): usize {
+    priv fn face(&mut self, pixels: f64, exact: bool = true): usize {
         // Undo only floating-point roundoff in logical size × scale.
         // Falling through here would change the typeface, not just its size.
         if self.pinned && (self.faces[0].pixels - pixels).abs() < 0.000000001 {
             return 0
         }
-        let use_startup = self.startup_pixels > 0.0 && (self.startup_pixels - pixels).abs() < 0.000000001
+        // A size clamped to the rasterizer's edge must not borrow the
+        // source of a different widget that requested that exact size.
+        let use_startup =
+            exact
+            && self.startup_pixels >= 1.0
+            && self.startup_pixels <= 512.0
+            && (self.startup_pixels - pixels).abs() < 0.000000001
         let pixels = if use_startup { self.startup_pixels } else { pixels }
         let mut i: usize = 0
         while i < self.faces.len() {
-            if self.faces[i].pixels == pixels {
+            if self.faces[i].pixels == pixels && self.faces[i].app_face == use_startup {
                 return i
             }
             i += 1
@@ -416,7 +425,7 @@ TextAtlas {
             Option.None => if self.system { Font.system(pixels) } else { Font.fallback(pixels) }
         }
         // Keep the most frequently reused labels hot while bounding UTF-8 and glyph storage.
-        self.faces.push(Face { pixels, runs: LayoutCache.new(font, 256, 262144) })
+        self.faces.push(Face { pixels, app_face: use_startup, runs: LayoutCache.new(font, 256, 262144) })
         i
     }
 
@@ -433,7 +442,7 @@ TextAtlas {
     /// ```
     fn metrics(&mut self, text: str, size: f64): (f64, f64) {
         let pixels = if size.is_finite() { size.clamp(1.0, 512.0) } else { 16.0 }
-        let face = self.face(pixels)
+        let face = self.face(pixels, (size - pixels).abs() < 0.000000001)
         let shaped = self.faces[face].runs.shape(text)
         let run = shaped.get()
         let height = self.faces[face].runs.font().line_height().max(pixels).max(run.ascent + run.descent)
@@ -444,7 +453,7 @@ TextAtlas {
     // an explicitly pinned font. Only the next line, never the whole paragraph.
     priv fn fit_line(&mut self, text: str, size: f64, width: f64): WrappedLine {
         let pixels = if size.is_finite() { size.clamp(1.0, 512.0) } else { 16.0 }
-        let face = self.face(pixels)
+        let face = self.face(pixels, (size - pixels).abs() < 0.000000001)
         self.faces[face].runs.font().fit_line(text, width)
     }
 
@@ -537,8 +546,9 @@ TextAtlas {
             return 0.0
         }
         let scale = frame.device_scale()
-        let pixels = (size * scale).clamp(1.0, 512.0)
-        let face = self.face(pixels)
+        let requested = size * scale
+        let pixels = requested.clamp(1.0, 512.0)
+        let face = self.face(pixels, (requested - pixels).abs() < 0.000000001)
         let shaped = self.faces[face].runs.shape(text)
         let run = shaped.get()
         let advance = run.width / scale
@@ -631,17 +641,32 @@ test "startup options rasterize the chosen logical face at the current DPI" {
     let physical = Font.from_bytes(bytes.get().as_slice(), 32.0).unwrap()
     let source = Option.Some(Shared.new(StartupFace.open(bytes, 16.0).unwrap()))
     let mut atlas = TextAtlas.new()
-    atlas.use_font_source(false, &source, 2.0)
+    assert(atlas.use_font_source(false, &source, 2.0))?
     let custom_index = atlas.face(32.0)
     assert(atlas.faces[custom_index].runs.font().is_native())?
     assert((atlas.metrics("WiiiMMMM", 32.0).0 - physical.measure("WiiiMMMM")).abs() < 0.000001)?
     let other = atlas.face(30.0)
     assert(!atlas.faces[other].runs.font().is_native())?
-    atlas.use_font_source(false, &source, 1.0)
+    assert(atlas.use_font_source(false, &source, 1.0))?
     let native_index = atlas.face(16.0)
     assert(atlas.faces[native_index].runs.font().is_native())?
     let previously_used_index = atlas.face(32.0)
     assert(!atlas.faces[previously_used_index].runs.font().is_native())?
+}
+
+test "a clamped glyph size never aliases an exact app font cache entry" {
+    let mut raster = RasterOptions.new()
+    raster.gamma = 2.0
+    let source = Option.Some(AppFont.embedded(16.0, raster)?.into_face())
+    let mut atlas = TextAtlas.new()
+    assert(atlas.use_font_source(false, &source, 0.0625))?
+    let fallback = atlas.face(1.0, false)
+    let app = atlas.face(1.0, true)
+    assert(fallback != app)?
+    assert_eq(atlas.face(1.0, false), fallback)?
+    assert_eq(atlas.face(1.0, true), app)?
+    assert_eq(atlas.faces[fallback].runs.font().raster_options().gamma, 1.0)?
+    assert_eq(atlas.faces[app].runs.font().raster_options().gamma, 2.0)?
 }
 
 test "vertical quarter phases round ties consistently through negative physical rows" {

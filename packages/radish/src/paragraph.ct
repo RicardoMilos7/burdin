@@ -167,20 +167,26 @@ Node<M> {
 
 Tree<M> {
     priv fn paragraph_font(&mut self, size: f64): Shared<Font> {
-        let pixels = (size * self.scale).clamp(1.0, 512.0)
-        let use_startup = if let Option.Some(source) = self.startup_font.clone() {
-            (source.get().size * self.scale - pixels).abs() < 0.000000001
+        let mut actual = (size * self.scale).clamp(1.0, 512.0)
+        let selected = if let Option.Some(source) = self.startup_font.clone() {
+            let physical = source.get().size * self.scale
+            if source.get().matches(size) && physical >= 1.0 && physical <= 512.0 {
+                actual = physical
+                Option.Some(source)
+            } else {
+                Option.None
+            }
         } else {
-            false
+            Option.None
         }
-        let actual = if use_startup { self.startup_font.clone().unwrap().get().size * self.scale } else { pixels }
+        let use_startup = selected.is_some()
         for i in 0..self.paragraph_fonts.len() {
-            if self.paragraph_fonts[i].0 == actual {
-                return self.paragraph_fonts[i].1.clone()
+            if self.paragraph_fonts[i].0 == actual && self.paragraph_fonts[i].1 == use_startup {
+                return self.paragraph_fonts[i].2.clone()
             }
         }
-        let custom = if use_startup {
-            self.startup_font.clone().unwrap().get().raster_font(actual).ok()
+        let custom = if let Option.Some(source) = selected {
+            source.get().raster_font(actual).ok()
         } else {
             Option.None
         }
@@ -192,7 +198,7 @@ Tree<M> {
         if self.paragraph_fonts.len() >= 16 {
             let _ = self.paragraph_fonts.remove(0)
         }
-        self.paragraph_fonts.push((actual, shared.clone()))
+        self.paragraph_fonts.push((actual, use_startup, shared.clone()))
         shared
     }
 }

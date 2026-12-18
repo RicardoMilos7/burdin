@@ -18,6 +18,7 @@ priv use render_style.Theme
 priv use render_text.{BaselinePositioning, TextAtlas, TextPositioning}
 priv use retained.{Node, Tree}
 priv use scrollbar.Axis
+priv use startup_font.AppFont
 priv use tree.{Kind, Rect}
 priv use widget_paint.{paint_details, paint_overlay}
 
@@ -141,6 +142,28 @@ Renderer {
             gpu: GpuPainter.new(),
             scratch: DisplayList.new(0, 0, 0),
         }
+    }
+
+    /// Configure the tree's app face for both measurement and painting. Both
+    /// software and GPU drawing read it from this tree on the next frame.
+    /// A change invalidates memoized pixels without replacing paint options.
+    ///
+    /// ```
+    /// use radish.{AppFont, Renderer, Tree, text}
+    /// let mut tree = Tree<i32>.new(120.0, 40.0)
+    /// tree.rebuild(text<i32>("Hello"))
+    /// let mut renderer = Renderer.new()
+    /// let font = AppFont.embedded(16.0).unwrap()
+    /// assert(renderer.set_font(&mut tree, Option.Some(font)))
+    /// assert(renderer.set_font(&mut tree, Option.None))
+    /// ```
+    fn set_font<M>(&mut self, tree: &mut Tree<M>, font: Option<AppFont>): bool {
+        if !tree.set_font(font) {
+            return false
+        }
+        self.layers.clear()
+        self.layer_cache_bytes = 0
+        true
     }
 
     /// Choose horizontal glyph placement. Snap (the default) keeps raster
@@ -538,7 +561,9 @@ Renderer {
             self.layers.clear()
             return frame
         }
-        self.atlas.use_font_source(tree.system_fonts, &tree.startup_font, scale)
+        if self.atlas.use_font_source(tree.system_fonts, &tree.startup_font, scale) {
+            self.layers.clear()
+        }
         frame.scale(scale)
         let mut previous = mem.replace(&mut self.layers, Map<usize, Layer>.new())
         self.paint_span(&mut frame, tree, 0, tree.nodes.len(), &mut previous)

@@ -84,7 +84,18 @@ fn main(): Result<()> {
   `custom_font(bytes, 16.0)` uses the first face in a local TTF/OTF buffer at
   that logical size for layout, editing, and painting at the current DPI.
   Other sizes still use the chosen system or embedded policy. Unavailable
-  providers and invalid font data are returned as startup errors.
+  providers and invalid font data are returned as startup errors. To change a
+  running single-window app or its headless preview, construct
+  `AppFont.from_bytes(bytes, logical_size, face_index)` from a local font
+  buffer, then pass `Option.Some(font)` to `Runner.set_font`,
+  `NativeRunner.set_font`, or `Driver.set_font`. Pass `Option.None` to clear the
+  override. In a custom renderer, use `Renderer.set_font(&mut tree, font)`
+  with an `Option<AppFont>` so measurement and paint change together.
+  `AppFont.embedded(size, raster_options)` requires no provider. A face
+  replaces only the matching logical size, not all style sizes. Physical font
+  sizes beyond the rasterizer's range, or later native raster-face initialization
+  failures, keep the existing system or embedded paint fallback. This is not
+  a font-family matcher, synthetic styling, or per-widget weight selection.
 - **Work and services:** `assets` adds to the model's catalog, and
   `configure_renderer` runs once before paint. `on_close`, `on_service` and
   `on_drop_preview` use the same event model as `Runner`. `initial_effect`

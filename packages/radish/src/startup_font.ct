@@ -1,20 +1,29 @@
-//! One explicitly loaded startup face, shared for logical layout and editors.
+//! One app-selected face shared by logical layout, editors and the renderer.
 //! The atlas keeps its own physical raster face at the current display scale.
 priv use std.sync.Shared
 
-priv use fonts.{Font, FontError}
+priv use fonts.{Font, FontError, FontInfo, RasterOptions}
+
+priv enum FaceData : Clone {
+    Native(Shared<List<u8>>, u32),
+    Embedded(RasterOptions),
+}
 
 struct StartupFace {
-    priv bytes: Shared<List<u8>>,
+    priv data: FaceData,
     size: f64,
     priv logical: Font,
 }
 
 StartupFace {
-    /// Validate the requested font before a native window is opened.
+    /// Validate the first face before a native window is opened.
     fn open(bytes: Shared<List<u8>>, size: f64): Result<StartupFace, FontError> {
-        let logical = Font.from_bytes(bytes.get().as_slice(), size)?
-        Result.Ok(StartupFace { bytes, size, logical })
+        StartupFace.open_index(bytes, size, 0)
+    }
+
+    priv fn open_index(bytes: Shared<List<u8>>, size: f64, index: u32): Result<StartupFace, FontError> {
+        let logical = Font.from_bytes_index(bytes.get().as_slice(), size, index)?
+        Result.Ok(StartupFace { data: FaceData.Native(bytes, index), size, logical })
     }
 
     fn matches(&self, logical_size: f64): bool {
@@ -26,7 +35,69 @@ StartupFace {
     }
 
     fn raster_font(&self, pixels: f64): Result<Font, FontError> {
-        Font.from_bytes(self.bytes.get().as_slice(), pixels)
+        if !(pixels >= 1.0 && pixels <= 512.0) {
+            return Result.Err(FontError.InvalidSize)
+        }
+        match self.data.clone() {
+            FaceData.Native(bytes, index) => Font.from_bytes_index(bytes.get().as_slice(), pixels, index),
+            FaceData.Embedded(options) => Font.fallback(pixels).with_raster_options(options),
+        }
+    }
+}
+
+/// One validated typeface for all widgets in a tree using its logical size.
+/// Other sizes retain the tree's system or embedded font policy. Cloning
+/// shares the face; Tree.set_font reuses caches when given that same handle.
+struct AppFont : Clone {
+    priv face: Shared<StartupFace>,
+}
+
+AppFont {
+    /// Load from up to 32 MiB of caller-owned TTF/OTF/TTC/OTC bytes at one
+    /// logical size. The zero-based collection index defaults to zero. This needs
+    /// the existing native font providers and reports initialization errors;
+    /// it does not read files, download or provision a provider.
+    fn from_bytes(bytes: List<u8>, size: f64, face_index: u32 = 0): Result<AppFont, FontError> {
+        if bytes.len() < 12 || bytes.len() > 32 * 1024 * 1024 {
+            return Result.Err(FontError.InvalidFont)
+        }
+        let face = StartupFace.open_index(Shared.new(bytes), size, face_index)?
+        Result.Ok(AppFont { face: Shared.new(face) })
+    }
+
+    /// Use the embedded face with a coverage policy and no native provider.
+    /// This is also suitable for deterministic headless screenshots.
+    ///
+    /// ```
+    /// use fonts.RasterOptions
+    /// use radish.AppFont
+    /// let mut coverage = RasterOptions.new()
+    /// coverage.gamma = 1.25
+    /// let font = AppFont.embedded(16.0, coverage).unwrap()
+    /// assert_eq(font.logical_size(), 16.0)
+    /// assert(!font.info().native)
+    /// ```
+    fn embedded(size: f64, options: RasterOptions = RasterOptions.new()): Result<AppFont, FontError> {
+        if !(size >= 1.0 && size <= 512.0) {
+            return Result.Err(FontError.InvalidSize)
+        }
+        let logical = Font.fallback(size).with_raster_options(options)?
+        let face = StartupFace { data: FaceData.Embedded(options), size, logical }
+        Result.Ok(AppFont { face: Shared.new(face) })
+    }
+
+    /// The exact logical widget font size this face replaces.
+    fn logical_size(&self): f64 {
+        self.face.get().size
+    }
+
+    /// Descriptive metadata of the selected primary face, not a family matcher.
+    fn info(&self): FontInfo {
+        self.face.get().logical_font().info()
+    }
+
+    priv fn into_face(self): Shared<StartupFace> {
+        self.face
     }
 }
 

@@ -1,12 +1,15 @@
 //! Construction-time DPI, font and palette configuration must match later manual configuration.
 
-priv use fonts.Font
+priv use fonts.{Font, FontError, RasterOptions}
 priv use graphics.compare_images
 
 priv use app.{App, Program}
 priv use driver.{Driver, DriverOptions}
+priv use editor_widget.text_input
+priv use paragraph.paragraph
 priv use render.Renderer
-priv use render_style.Theme
+priv use render_style.{Style, Theme}
+priv use startup_font.AppFont
 priv use tree.{Element, button, column, text}
 
 priv struct OptionsModel {
@@ -129,5 +132,71 @@ test "driver options normalize invalid scales before converting physical sizes" 
         let image = d.screenshot().unwrap()
         assert_eq(image.width(), 160)?
         assert_eq(image.height(), 96)?
+    }
+}
+
+priv struct FontModel {
+    size: f64,
+}
+
+FontModel : App<i32> {
+    fn view(&self): Element<i32> {
+        let mut style = Style.new()
+        style.font_size = self.size
+        column([
+            paragraph<i32>("A memoized label").styled(style).key("intro"),
+            text_input<i32>("A").styled(style).key("field").on_input(|_| 1),
+        ]).memo(1)
+    }
+}
+
+test "app font refreshes a retained scene and its raster at fractional DPI" {
+    let mut options = DriverOptions.new()
+    options.scale = 1.5
+    let mut driver = Driver<FontModel, i32>.with_options(FontModel { size: 16.0 }, 180.0, 100.0, options)
+    assert(driver.focus("field"))?
+    let field = driver.find_key("field").unwrap()
+    let original_layout = driver.layout_snapshot()
+    let original = driver.screenshot().unwrap()
+    assert(driver.renderer.layer_cache_bytes > 0)?
+
+    let mut raster = RasterOptions.new()
+    raster.gamma = 2.0
+    let font = AppFont.embedded(16.0, raster)?
+    assert(driver.set_font(Option.Some(font.clone())))?
+    assert_eq(driver.renderer.layer_cache_bytes, 0)?
+    assert(driver.program.tree.dirty)?
+    assert(driver.program.tree.measured > 0)?
+    assert_eq(driver.find_key("field"), Option.Some(field))?
+    assert_eq(driver.focused_key(), Option.Some("field"))?
+    assert_eq(driver.layout_snapshot(), original_layout)?
+
+    let tree = &driver.program.tree
+    let i = tree.index_of(field).unwrap()
+    assert_eq(tree.nodes[i].editor().unwrap().active_face().raster_options().gamma, 2.0)?
+    let altered = driver.screenshot().unwrap()
+    assert(!compare_images(&original, &altered, 0).matches())?
+    assert(!driver.set_font(Option.Some(font)))?
+    assert(driver.matches(&altered))?
+    assert(driver.set_font(Option.None))?
+    assert(driver.matches(&original))?
+    assert(!driver.set_font(Option.None))?
+}
+
+test "app font leaves other sizes alone and rejects invalid explicit sources" {
+    let mut driver = Driver<FontModel, i32>.new(FontModel { size: 20.0 }, 180.0, 100.0)
+    let original = driver.screenshot().unwrap()
+    let mut raster = RasterOptions.new()
+    raster.gamma = 2.0
+    assert(driver.set_font(Option.Some(AppFont.embedded(16.0, raster)?)))?
+    assert(driver.matches(&original))?
+
+    match AppFont.embedded(0.0, raster) {
+        Result.Err(FontError.InvalidSize) => {}
+        _ => panic("app font must reject a nonpositive logical size"),
+    }
+    match AppFont.from_bytes(List<u8>.from([0; 12]), 16.0, 65536) {
+        Result.Err(FontError.InvalidFaceIndex) => {}
+        _ => panic("an invalid collection index must fail before provider access"),
     }
 }
