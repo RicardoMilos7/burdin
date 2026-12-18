@@ -462,6 +462,21 @@ Effect<M> {
     /// A key replaces either an older stream or a one-shot request in the same
     /// scope. cancel_task/cancel_scope retire the source; map lifts each reply.
     /// Polling uses the ordinary bounded frame budget and never blocks the UI.
+    ///
+    /// ```
+    /// use radish.{Effect, Poll, Source}
+    /// struct Numbers { next: i32 }
+    /// Numbers : Source<i32> {
+    ///     fn poll(&mut self): Poll<i32> {
+    ///         if self.next > 2 { return Poll.Closed }
+    ///         let value = self.next
+    ///         self.next += 1
+    ///         Poll.Ready(value)
+    ///     }
+    /// }
+    /// let source: any Source<i32> = Numbers { next: 0 }
+    /// let effect = Effect<i32>.stream("numbers", source)
+    /// ```
     fn stream(key: str, source: any Source<M>): Effect<M> {
         let launch: FnOnce(): any Source<M> = || source
         Effect<M>.one(Operation.Stream(String.from(key), launch))

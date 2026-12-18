@@ -545,7 +545,12 @@ pub(crate) fn prepare_module(
     // keep their C signatures.
     let exported: std::collections::HashSet<String> =
         program.functions.made().filter(|(_, f)| f.exported).map(|(_, f)| f.name.clone()).collect();
-    legalize::legalize_large_aggregates(&module, &exported);
+    let carrot: std::collections::HashSet<String> = program
+        .functions
+        .made()
+        .map(|(_, f)| if f.exported { f.name.clone() } else { format!("carrot.{}", f.name) })
+        .collect();
+    legalize::legalize_large_aggregates(&module, &exported, &carrot);
     if opts.sanitize.address {
         runtime::define_asan_default_options(&context, &module)?;
     }

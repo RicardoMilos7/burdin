@@ -33,13 +33,15 @@ use inkwell::module::Module;
 pub(crate) const LARGE_AGGREGATE_LEAVES: u64 = 1024;
 
 /// Moves every large aggregate value in `module` into memory (see the module documentation). `c_abi` names the
-/// defined functions that keep their C signature: the exported ones.
-pub(crate) fn legalize_large_aggregates(module: &Module<'_>, c_abi: &HashSet<String>) {
+/// functions that keep their C signature: the exported ones and the C declarations. `carrot` names the Carrot
+/// functions of the program, including those another codegen unit defines, whose declarations take the same Carrot
+/// signature as their definitions (`partition.rs`).
+pub(crate) fn legalize_large_aggregates(module: &Module<'_>, c_abi: &HashSet<String>, carrot: &HashSet<String>) {
     // SAFETY: the module is valid and owned by the caller for the whole pass, and every reference the pass creates
     // or reads belongs to it and its context.
     unsafe {
         let mut pass = Pass::new(module.as_mut_ptr());
-        pass.signatures(c_abi);
+        pass.signatures(c_abi, carrot);
         for f in functions(pass.module) {
             if LLVMCountBasicBlocks(f) > 0 {
                 pass.demote(f);
@@ -109,7 +111,7 @@ impl Pass {
 
     // --- Step 1: signatures --------------------------------------------------------------------------------------
 
-    unsafe fn signatures(&mut self, c_abi: &HashSet<String>) {
+    unsafe fn signatures(&mut self, c_abi: &HashSet<String>, carrot: &HashSet<String>) {
         unsafe {
             let mut c_functions = HashSet::new();
             for f in functions(self.module) {
@@ -117,8 +119,16 @@ impl Pass {
                 if name.starts_with("llvm.") || !self.signature_is_large(LLVMGlobalGetValueType(f)) {
                     continue;
                 }
-                if LLVMCountBasicBlocks(f) > 0 && !c_abi.contains(&name) {
-                    self.rewrite_function(f);
+                if LLVMCountBasicBlocks(f) > 0 {
+                    if c_abi.contains(&name) {
+                        c_functions.insert(f);
+                    } else {
+                        self.rewrite_function(f);
+                    }
+                } else if carrot.contains(&name) && !c_abi.contains(&name) {
+                    // Another codegen unit defines this Carrot function; its declaration must take the same
+                    // rewritten signature as that definition (`partition.rs`).
+                    self.rewrite_declaration(f);
                 } else {
                     c_functions.insert(f);
                 }
@@ -232,6 +242,34 @@ impl Pass {
                         LLVMBuildRetVoid(self.builder);
                         LLVMInstructionEraseFromParent(inst);
                     }
+                }
+            }
+            // The calls keep their old function type until `rewrite_call` replaces them.
+            LLVMReplaceAllUsesWith(f, nf);
+            LLVMDeleteFunction(f);
+        }
+    }
+
+    /// Replaces the declaration `f` with one of the Carrot signature, as `rewrite_function` does for a definition.
+    unsafe fn rewrite_declaration(&mut self, f: LLVMValueRef) {
+        unsafe {
+            let old_ty = LLVMGlobalGetValueType(f);
+            let (new_ty, ret_large, large) = self.carrot_signature(old_ty);
+            let name = value_name(f);
+            LLVMSetValueName2(f, c"".as_ptr(), 0);
+            let nf = LLVMAddFunction(self.module, cstring(&name).as_ptr(), new_ty);
+            LLVMSetLinkage(nf, LLVMGetLinkage(f));
+            LLVMSetVisibility(nf, LLVMGetVisibility(f));
+            LLVMSetUnnamedAddress(nf, LLVMGetUnnamedAddress(f));
+            LLVMSetFunctionCallConv(nf, LLVMGetFunctionCallConv(f));
+            let shift = u32::from(ret_large);
+            copy_attributes(f, LLVMAttributeFunctionIndex, nf, LLVMAttributeFunctionIndex);
+            if !ret_large {
+                copy_attributes(f, LLVMAttributeReturnIndex, nf, LLVMAttributeReturnIndex);
+            }
+            for (i, &l) in large.iter().enumerate() {
+                if !l {
+                    copy_attributes(f, i as u32 + 1, nf, i as u32 + 1 + shift);
                 }
             }
             // The calls keep their old function type until `rewrite_call` replaces them.
@@ -744,4 +782,45 @@ unsafe fn value_name(value: LLVMValueRef) -> String {
 
 fn cstring(text: &str) -> std::ffi::CString {
     std::ffi::CString::new(text).expect("an LLVM symbol name has no NUL byte")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::legalize_large_aggregates;
+    use inkwell::context::Context;
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_carrot_declaration_takes_the_same_signature_as_its_definition() {
+        let context = Context::create();
+        let module = context.create_module("declarations");
+        let large = context.i64_type().array_type(1024);
+        let callee_ty = large.fn_type(&[large.into()], false);
+        let callee = module.add_function("carrot.callee", callee_ty, None);
+        let caller_ty = context.void_type().fn_type(&[], false);
+        let caller = module.add_function("carrot.caller", caller_ty, None);
+        let entry = context.append_basic_block(caller, "entry");
+        let builder = context.create_builder();
+        builder.position_at_end(entry);
+        let arg = large.const_zero();
+        builder.build_call(callee, &[arg.into()], "").unwrap();
+        builder.build_return(None).unwrap();
+
+        let c_abi = HashSet::new();
+        let carrot: HashSet<String> = ["carrot.callee".to_string()].into_iter().collect();
+        legalize_large_aggregates(&module, &c_abi, &carrot);
+
+        let callee = module.get_function("carrot.callee").unwrap();
+        let ty = callee.get_type();
+        assert!(ty.get_return_type().is_none(), "a large return moves to a leading pointer");
+        let params = ty.get_param_types();
+        assert_eq!(params.len(), 2);
+        assert!(params.iter().all(|p| p.is_pointer_type()));
+        let ir = module.print_to_string().to_string();
+        assert!(
+            ir.contains("declare void @carrot.callee(ptr, ptr)") && ir.contains("call void @carrot.callee(ptr "),
+            "the declaration and call in the other unit take the Carrot signature:\n{ir}"
+        );
+        module.verify().unwrap();
+    }
 }

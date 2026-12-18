@@ -11,7 +11,7 @@ local and report a typed change only when it is accepted.
 | Task | Start with | Remember |
 | --- | --- | --- |
 | Explain a validation error | `.validation_error(detail)` and a live status | Keep the draft; never change focus or caret. |
-| Accept a whole number | `SpinBox` | Enter or an explicit adjustment commits; blur keeps the uncommitted draft; Escape cancels. |
+| Accept a whole number | `SpinBox` | Enter, explicit step buttons, or accessibility actions commit; blur preserves the uncommitted draft (even invalid or out of range); Escape cancels and restores the committed value. |
 | Accept a fractional measurement | `DecimalField` | Enter or Apply commits a valid finite `f64`; blur keeps the draft; Escape or Cancel restores the committed value. |
 | Adjust a measurement with a slider | `SliderRange` | Events and accessibility use app units; keep the chosen value in the model. |
 | Choose a civil date | `DatePicker` or `calendar` | Values are `datetime.Date`, not an instant. |
@@ -217,9 +217,10 @@ carrot run packages/radish/examples/editor_context_menu.ct -- --capture editor-c
 ## Accept only a valid quantity
 
 Give a spin box an accessible label, inclusive bounds and an optional
-step. Enter accepts a valid draft. An explicit step or accessibility adjustment
-also commits its accepted value. Escape restores the previous committed value
-when the containing surface doesn't consume it first.
+step. Enter accepts a valid draft. An explicit step button or accessibility
+action also commits its accepted value. Escape cancels the edit and restores
+the previous committed value when the containing surface doesn't consume it
+first.
 
 Blur never commits or cancels an edit: it preserves the exact uncommitted
 text, whether valid, blank, out of range or not an integer. The committed

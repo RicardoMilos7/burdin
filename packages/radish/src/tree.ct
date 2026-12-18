@@ -698,7 +698,7 @@ Element<M> {
     /// # use radish.{Align, Element, Tree, button, column, stack}
     /// let work = button("Work").on_press(1).key("work")
     /// let tools = column([button("Help").on_press(2)]).pointer_children_only()
-    /// let overlay = Element<i32> { key_name: "tools".to_string(), ..tools }
+    /// let overlay = tools.key("tools")
     /// let mut tree = Tree<i32>.new(240.0, 120.0)
     /// tree.rebuild(stack([work, overlay]).align_children(Align.Stretch))
     /// assert_eq(tree.hit_test(180.0, 80.0), tree.find_key("work"))

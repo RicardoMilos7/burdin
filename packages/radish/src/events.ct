@@ -226,6 +226,23 @@ Element<M> {
     /// The second argument is the current zero-origin allocation rectangle.
     /// None bubbles the original window event, not an already-translated copy.
     /// This replaces any previous on_event/on_local_event callback.
+    ///
+    /// ```
+    /// # use radish.{DisplayList, Input, Rect, Tree, canvas, column}
+    /// let mut tree = Tree<(f64, f64)>.new(120.0, 60.0)
+    /// let plot = canvas<(f64, f64)>(100.0, 40.0, |_frame: &mut DisplayList, _area: Rect| {})
+    ///     .key("plot")
+    ///     .on_local_event(|input, area| {
+    ///         assert_eq((area.x, area.y, area.width, area.height), (0.0, 0.0, 100.0, 40.0))
+    ///         if let Input.Down(x, y) = input {
+    ///             return Option.Some((x, y))
+    ///         }
+    ///         Option.None
+    ///     })
+    /// tree.rebuild(column([plot]).padding(10.0))
+    /// let bounds = tree.nodes[tree.find_key("plot").unwrap()].bounds
+    /// assert_eq(tree.dispatch(Input.Down(bounds.x + 3.0, bounds.y + 4.0)), Option.Some((3.0, 4.0)))
+    /// ```
     fn on_local_event(self, handler: Fn(Input, Rect): Option<M>): Element<M> {
         let mut out = self
         out.event_handler = Option.Some(replace_event(out.event_handler.take(), EventHandler.Local(handler)))

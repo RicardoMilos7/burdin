@@ -324,9 +324,12 @@ ComboBox {
                 changed
             }
             ComboEvent.Clear => {
-                let changed = self.open || self.selected.is_some()
+                let changed = self.open || self.selected.is_some() || !self.query.is_empty()
                 self.close()
                 let _ = self.selected.take()
+                if !self.query.is_empty() {
+                    self.refresh(String.new())
+                }
                 changed
             }
         }
@@ -448,16 +451,21 @@ ComboBox {
                 })
             inside.push(options)
             let keys = route.clone()
+            let surface = column_of(inside)
+                .key("combo")
+                .named(title)
+                .semantic(Semantic.ComboBox(true))
+                .on_dismiss(dispatch(ComboEvent.Toggle))
+                .align_children(Align.Stretch)
+                .tab_stop(!editing)
+                .autofocus(!editing)
             let panel = Popover
                 .local("control")
                 .gap(2.0)
                 .dismissal(PopoverDismiss.Transient)
-                .show_content(column_of(inside).align_children(Align.Stretch), dispatch(ComboEvent.Dismiss))
+                .show_content(surface, dispatch(ComboEvent.Dismiss))
                 .key("popup")
                 .named(title)
-                .semantic(Semantic.ComboBox(true))
-                .tab_stop(!editing)
-                .autofocus(!editing)
                 .width(w)
                 .height(header_height + body_height + 16.0)
                 .on_local_event(|input: Input, bounds: Rect|: Option<M> {

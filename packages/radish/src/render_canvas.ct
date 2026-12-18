@@ -246,8 +246,33 @@ interface Widget<M> {
     fn event(&self, input: Input): Option<M> {
         Option.None
     }
-    /// Opt in with custom_local. Coordinates and area match the local paint
-    /// allocation; the default forwards to event using those local coordinates.
+    /// Opt in with custom_local. Pointer positions are relative to the live
+    /// node bounds; area is the current zero-origin allocation rectangle.
+    /// The default forwards to event using those local coordinates.
+    ///
+    /// ```
+    /// # use radish.{DisplayList, Input, Limits, Rect, Tree, Widget, WidgetInfo, WidgetState, custom_local, stack}
+    /// struct Dot {}
+    /// Dot : Widget<(f64, f64)> {
+    ///     fn measure(&self, _limits: Limits): (f64, f64) { (40.0, 30.0) }
+    ///     fn layout(&self, area: Rect): Rect { area }
+    ///     fn paint(&self, _frame: &mut DisplayList, _area: Rect, _state: WidgetState) {}
+    ///     fn event_local(&self, input: Input, area: Rect): Option<(f64, f64)> {
+    ///         assert_eq((area.x, area.y, area.width, area.height), (0.0, 0.0, 40.0, 30.0))
+    ///         if let Input.Down(x, y) = input {
+    ///             return Option.Some((x, y))
+    ///         }
+    ///         Option.None
+    ///     }
+    ///     fn accessibility(&self): WidgetInfo {
+    ///         WidgetInfo.new("Dot")
+    ///     }
+    /// }
+    /// let mut tree = Tree<(f64, f64)>.new(80.0, 60.0)
+    /// let dot = custom_local<Dot, (f64, f64)>(Dot {}, Limits.new(40.0, 30.0, 40.0, 30.0))
+    /// tree.rebuild(stack([dot.at(12.0, 8.0).key("dot")]))
+    /// assert_eq(tree.dispatch(Input.Down(17.0, 15.0)), Option.Some((5.0, 7.0)))
+    /// ```
     fn event_local(&self, input: Input, area: Rect): Option<M> {
         self.event(input)
     }
@@ -302,7 +327,32 @@ fn custom<W: Widget<M>, M>(widget: W, limits: Limits): Element<M> {
 }
 
 /// Opt a custom widget into local pointer input plus its live allocation.
-/// Legacy custom/widget.event keep window-coordinate behavior unchanged.
+/// Pointer positions are translated relative to the element's current bounds,
+/// and event_local receives the zero-origin allocation rectangle. Legacy
+/// custom/widget.event keep window-coordinate behavior unchanged.
+///
+/// ```
+/// # use radish.{DisplayList, Input, Limits, Rect, Tree, Widget, WidgetInfo, WidgetState, custom_local, stack}
+/// struct Pad {}
+/// Pad : Widget<(f64, f64)> {
+///     fn measure(&self, _limits: Limits): (f64, f64) { (40.0, 30.0) }
+///     fn layout(&self, area: Rect): Rect { area }
+///     fn paint(&self, _frame: &mut DisplayList, _area: Rect, _state: WidgetState) {}
+///     fn event(&self, input: Input): Option<(f64, f64)> {
+///         if let Input.Down(x, y) = input {
+///             return Option.Some((x, y))
+///         }
+///         Option.None
+///     }
+///     fn accessibility(&self): WidgetInfo {
+///         WidgetInfo.new("Pad")
+///     }
+/// }
+/// let mut tree = Tree<(f64, f64)>.new(80.0, 60.0)
+/// let pad = custom_local<Pad, (f64, f64)>(Pad {}, Limits.new(40.0, 30.0, 40.0, 30.0))
+/// tree.rebuild(stack([pad.at(12.0, 8.0).key("pad")]))
+/// assert_eq(tree.dispatch(Input.Down(17.0, 15.0)), Option.Some((5.0, 7.0)))
+/// ```
 fn custom_local<W: Widget<M>, M>(widget: W, limits: Limits): Element<M> {
     adapt<W, M>(widget, limits, true)
 }

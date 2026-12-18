@@ -148,6 +148,15 @@ test "data combo Clear reports changes for open and selected states independentl
             assert(!city.update(ComboEvent.Clear))?
         }
     }
+    let mut filtered = cities()
+    assert(filtered.update(ComboEvent.Filter("Bar".to_string())))?
+    assert(filtered.update(ComboEvent.Navigate(Key.Escape)))?
+    assert(!filtered.is_open())?
+    assert_eq(filtered.query(), "Bar")?
+    assert(filtered.update(ComboEvent.Clear))?
+    assert_eq(filtered.query(), "")?
+    assert_eq(filtered.match_count(), 4)?
+    assert(!filtered.update(ComboEvent.Clear))?
 }
 
 priv fn combo_id(snapshot: &Accessibility): usize {
@@ -159,36 +168,55 @@ priv fn combo_id(snapshot: &Accessibility): usize {
     panic("missing combo semantic node")
 }
 
+priv fn routes_toggle(event: ComboEvent): bool {
+    match event {
+        ComboEvent.Toggle => true,
+        _ => false,
+    }
+}
+
 test "open searchable and plain combos expose assistive Collapse and Activate and can expand again" {
     for searchable in [false, true] {
-        let mut city = cities()
-        city.searchable = searchable
-        let mut app = Program<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
-        assert(app.frame())?
-        let closed = accessibility(&app.tree)
-        let trigger = combo_id(&closed)
-        let message = access_action(&mut app.tree, trigger, AccessAction.Expand).unwrap()
-        app.send(message)
-        assert(app.frame())?
-        let opened = accessibility(&app.tree)
-        let control = combo_id(&opened)
-        assert_eq(opened.get(control).unwrap().expanded, Option.Some(true))?
-        assert(opened.get(control).unwrap().can_activate)?
-        let message = access_action(&mut app.tree, control, AccessAction.Collapse).unwrap()
-        app.send(message)
-        assert(app.frame())?
-        assert(!app.model.city.is_open())?
-        let closed = accessibility(&app.tree)
-        let trigger = combo_id(&closed)
-        assert_eq(closed.get(trigger).unwrap().expanded, Option.Some(false))?
-        let message = access_action(&mut app.tree, trigger, AccessAction.Expand).unwrap()
-        app.send(message)
-        assert(app.frame())?
-        let control = combo_id(&accessibility(&app.tree))
-        let message = access_action(&mut app.tree, control, AccessAction.Activate).unwrap()
-        app.send(message)
-        assert(app.frame())?
-        assert(!app.model.city.is_open())?
+        for closing in [AccessAction.Collapse, AccessAction.Activate] {
+            for opening in [AccessAction.Expand, AccessAction.Activate] {
+                let mut city = cities()
+                city.searchable = searchable
+                let mut app = Program<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+                assert(app.frame())?
+                let closed = accessibility(&app.tree)
+                let trigger = combo_id(&closed)
+                let message = access_action(&mut app.tree, trigger, AccessAction.Expand).unwrap()
+                assert(routes_toggle(message.clone()))?
+                app.send(message)
+                assert(app.frame())?
+                let opened = accessibility(&app.tree)
+                let control = combo_id(&opened)
+                assert_eq(opened.get(control).unwrap().expanded, Option.Some(true))?
+                assert(opened.get(control).unwrap().can_activate)?
+                let message = access_action(&mut app.tree, control, closing.clone()).unwrap()
+                assert(routes_toggle(message.clone()))?
+                app.send(message)
+                assert(app.frame())?
+                assert(!app.model.city.is_open())?
+                let closed = accessibility(&app.tree)
+                let trigger = combo_id(&closed)
+                assert_eq(closed.get(trigger).unwrap().expanded, Option.Some(false))?
+                assert(closed.get(trigger).unwrap().can_activate)?
+                let message = access_action(&mut app.tree, trigger, opening.clone()).unwrap()
+                assert(routes_toggle(message.clone()))?
+                app.send(message)
+                assert(app.frame())?
+                assert(app.model.city.is_open())?
+                let reopened = accessibility(&app.tree)
+                let control = combo_id(&reopened)
+                assert_eq(reopened.get(control).unwrap().expanded, Option.Some(true))?
+                let message = access_action(&mut app.tree, control, AccessAction.Collapse).unwrap()
+                assert(routes_toggle(message.clone()))?
+                app.send(message)
+                assert(app.frame())?
+                assert(!app.model.city.is_open())?
+            }
+        }
     }
 }
 

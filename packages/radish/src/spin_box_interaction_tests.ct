@@ -86,10 +86,20 @@ test "spin box keeps Home and End in the editor for canonical and edited drafts"
     let mut extend = Modifiers.none()
     extend.shift = true
     let i = d.program.tree.index_of(id).unwrap()
+    // Issue #1666: focusing the canonical field, pressing Left and Home must
+    // move the caret to the start without emitting Minimum. End must move the
+    // caret to the end without emitting Maximum.
+    let _ = d.press(Key.Left, mods)
     let _ = d.press(Key.Home, mods)
     assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 0)?
+    assert_eq(d.program.model.quantity.value(), 2)?
+    assert_eq(d.program.model.quantity.draft(), "2")?
+    assert_eq(d.program.model.messages, 0)?
     let _ = d.press(Key.End, mods)
     assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 1)?
+    assert_eq(d.program.model.quantity.value(), 2)?
+    assert_eq(d.program.model.quantity.draft(), "2")?
+    assert_eq(d.program.model.messages, 0)?
     let _ = d.press(Key.Left, mods)
     assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 0)?
     let _ = d.press(Key.Right, mods)
