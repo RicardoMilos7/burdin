@@ -1,0 +1,89 @@
+//! Coverage curves are immutable, bounded, and independent of font layout or intrinsic color opacity.
+
+priv use fonts.{Coverage, Font, FontError, Hinting, RasterOptions}
+
+priv fn invalid(gamma: f64, contrast: f64) {
+    let mut options = RasterOptions.new()
+    options.gamma = gamma
+    options.contrast = contrast
+    match Font.fallback(16.0).with_raster_options(options) {
+        Result.Err(reason) => assert_eq(reason, FontError.InvalidRasterOptions),
+        Result.Ok(_) => panic("invalid raster options must be rejected"),
+    }
+}
+
+test "coverage options validate finite ranges before changing owned font state" {
+    for value in [0.0, -1.0, 0.099, 10.001, f64.INFINITY, f64.from_bits(0x7ff8000000000000)] {
+        invalid(value, 1.0)
+    }
+    for value in [-0.001, 4.001, f64.INFINITY, f64.from_bits(0x7ff8000000000000)] {
+        invalid(1.0, value)
+    }
+    for gamma in [0.1, 1.0, 10.0] {
+        for contrast in [0.0, 1.0, 4.0] {
+            let mut options = RasterOptions.new()
+            options.gamma = gamma
+            options.contrast = contrast
+            let font = Font.fallback(16.0).with_raster_options(options)?
+            assert_eq(font.raster_options().gamma, gamma)?
+            assert_eq(font.raster_options().contrast, contrast)?
+        }
+    }
+}
+
+test "coverage lookup tables have exact endpoints and monotone gamma and contrast" {
+    let identity = Coverage.new(1.0, 1.0)
+    let stronger = Coverage.new(2.0, 1.0)
+    assert_eq(stronger.table[0], 0)?
+    assert_eq(stronger.table[64], 128)?
+    assert_eq(stronger.table[128], 181)?
+    assert_eq(stronger.table[255], 255)?
+    let mut i: usize = 0
+    while i < 256 {
+        assert_eq(identity.table[i], i as u8)?
+        i += 1
+    }
+    for gamma in [0.1, 1.0, 10.0] {
+        for contrast in [0.0, 1.0, 4.0] {
+            let curve = Coverage.new(gamma, contrast)
+            assert_eq(curve.table[0], 0)?
+            assert_eq(curve.table[255], 255)?
+            let mut i: usize = 1
+            while i < 256 {
+                assert(curve.table[i] >= curve.table[i - 1])?
+                i += 1
+            }
+        }
+    }
+}
+
+test "coverage options change grayscale only and default reset restores exact masks" {
+    let plain = Font.fallback(24.0)
+    let run = plain.shape("A")
+    let before = plain.rasterize(run.glyphs[0].id)
+    let mut options = RasterOptions.new()
+    options.gamma = 2.0
+    let corrected = Font.fallback(24.0).with_raster_options(options)?
+    assert_eq(corrected.shape("A").width, run.width)?
+    let after = corrected.rasterize(run.glyphs[0].id)
+    assert_eq(after.width, before.width)?
+    assert_eq(after.height, before.height)?
+    assert_eq(after.left, before.left)?
+    assert_eq(after.top, before.top)?
+    let mut changed = false
+    for i in 0..before.coverage.len() {
+        let old = before.coverage[i]
+        if old == 0 || old == 255 {
+            assert_eq(after.coverage[i], old)?
+        } else {
+            assert(after.coverage[i] >= old)?
+            changed = changed || after.coverage[i] != old
+        }
+    }
+    assert(changed)?
+    let corrected = corrected.with_hinting(Hinting.None)
+    assert_eq(corrected.raster_options().gamma, 2.0)?
+    let reset = corrected.with_raster_options(RasterOptions.new())?
+    assert_eq(reset.raster_options().gamma, 1.0)?
+    assert_eq(reset.rasterize(run.glyphs[0].id).coverage, before.coverage)?
+}

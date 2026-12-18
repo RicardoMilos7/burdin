@@ -52,12 +52,22 @@ Font data is processed by the installed libraries. Keep them up to date; do not 
 
 For native shaping, the shaper reads the face's cmap, advances, kerning and OpenType substitutions/positioning.
 Positions are scaled to 1/64 pixel before converting to Carrot `f64`. A missing character may map to the face's
-.notdef glyph. FreeType loads the outline without hinting or embedded strikes, with grayscale coverage. Unsupported
-pixel modes, invalid ids and empty glyphs produce empty masks. The bridge limits a coverage mask to 4096 per side.
+.notdef glyph. FreeType uses grayscale coverage without embedded strikes. Native faces default to `Hinting.Light`;
+`Font.with_hinting(Hinting.None|Light|Default)` consumes an owned font to choose unhinted, light-target, or normal
+hinting. Existing and future fallback faces inherit that policy. Configure before moving into caches/atlases,
+whose shared font accessor cannot change the mode. Shaping/caret advances remain HarfBuzz OT values, independent
+of raster coverage and bearings. Font-specific native hinters may interpret a requested light target differently.
+Color loads retain the chosen hint target but explicitly render in NORMAL mode for COLR blending.
+`RasterOptions` additionally supplies finite grayscale gamma [0.1,10] and contrast [0,4]. An owned
+`Font.with_raster_options` rejects invalid values with `InvalidRasterOptions`, precomputes a 256-entry immutable
+lookup table for non-default coverage, and otherwise retains no table. It maps a^(1/gamma), then contrast around
+0.5 and clamps to [0,1]; 0 and 255 remain exact. This applies only to grayscale masks, not shaped metrics or
+intrinsic COLR colors/palette opacity. RGB LCD and fractional-origin rasterization are not supplied by this slice of #1727.
+Unsupported pixel modes, invalid ids and empty glyphs produce empty masks. The bridge limits a coverage mask to 4096 per side.
 
 `pixel_size()` returns the physical size requested when opening the font, after fallback size validation.
 `rasterize_color(id, max_bytes)` opts in to the existing face's default FreeType color rendering for
-scalable COLR v0/CPAL glyphs. It uses the same slot and unhinted scale as `rasterize`. On success the
+scalable COLR v0/CPAL glyphs. It uses the same slot, hinting choice and shaping scale as `rasterize`. On success the
 owned `ColorBitmap` has signed left/top bearings and tightly packed straight-alpha sRGB RGBA8 rows.
 The bridge converts positive-pitch premultiplied BGRA8, zeroing transparent channels, before copying
 the result. A color output must fit both 1024 pixels per axis and the requested byte limit (default
@@ -157,3 +167,8 @@ whole document. `wrap_in` and `fit_line_in` keep an explicit paragraph direction
 prevents an initial neutral or numeric prefix from choosing a different base level. They do not carry
 embedding or isolate state from one row to another. These APIs implement greedy layout, not balanced
 paragraphs or dictionary hyphenation.
+
+Hinting verification: `tests/s3_fonts/vectors/src/hinting.ct` checks all three modes at 13/16/24/32px, immutable
+shaping/carets and fallback inheritance; the existing COLR conformance runs its exact pixels in every mode.
+`tests/s3_fonts/hinting_cached_immutable.ct` requires E0101 when attempting to consume a cache's shared font.
+`packages/fonts/benchmarks/hinting.c` is a reproducible native coverage probe, not a UI or GPU timing benchmark.

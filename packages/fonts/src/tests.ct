@@ -4,7 +4,7 @@ priv use std.fs
 use unicode
 
 use caret.collect_carets
-use fonts.{Bitmap, Font, FontError, GlyphCache, LayoutCache}
+use fonts.{Bitmap, Font, FontError, GlyphCache, Hinting, LayoutCache}
 
 priv fn total(mask: &Bitmap): usize {
     let mut sum: usize = 0
@@ -525,4 +525,20 @@ test "invalid native font libraries report an error instead of loading another p
         Result.Ok(_) => panic("an invalid explicit font provider must not be ignored"),
     }
     assert(!Font.system(16.0).is_native())?
+}
+
+test "hinting configuration preserves embedded masks and is fixed before cache ownership" {
+    let original = Font.fallback(24.0)
+    let id = original.shape("A").glyphs[0].id
+    let baseline = original.rasterize(id)
+    assert_eq(original.hinting(), Hinting.Light)?
+    for mode in [Hinting.None, Hinting.Light, Hinting.Default] {
+        let font = Font.fallback(24.0).with_hinting(mode)
+        assert_eq(font.hinting(), mode)?
+        assert_eq(font.rasterize(id).coverage, baseline.coverage)?
+        let mut cache = GlyphCache.new(font, 4)
+        assert_eq(cache.font().hinting(), mode)?
+        assert_eq(cache.get(id).coverage, baseline.coverage)?
+        assert_eq(cache.get(id).coverage, baseline.coverage)?
+    }
 }

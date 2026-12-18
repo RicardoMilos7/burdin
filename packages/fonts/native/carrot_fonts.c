@@ -82,7 +82,7 @@ typedef struct cf_font {
     void *library, *face, *font, *buffer;
     unsigned char *bytes, *pixels;
     size_t length, capacity;
-    int32_t scale;
+    int32_t scale, hinting;
     struct cf_font *fallback[CF_MAX_FALLBACKS];
     size_t family_bytes;
     unsigned count, attempts, discover;
@@ -114,6 +114,7 @@ static int cf_bind(cf_font *f) {
     CF_BIND(ft, FT_Done_Face);
     CF_BIND(ft, FT_Set_Char_Size);
     CF_BIND(ft, FT_Load_Glyph);
+    CF_BIND(ft, FT_Render_Glyph);
     CF_BIND(hb, hb_blob_create);
     CF_BIND(hb, hb_blob_destroy);
     CF_BIND(hb, hb_face_create);
@@ -266,6 +267,22 @@ void carrot_fonts_close(cf_font *f) {
     free(f);
 }
 
+/* Configuration belongs to the owned family, not a global FreeType setting.
+ * Call before giving a font to a glyph cache; HarfBuzz's OT advances stay unhinted. */
+void carrot_fonts_hinting(cf_font *f, int32_t mode) {
+    if (!f || mode < 0 || mode > 2) return;
+    f->hinting = mode;
+    for (unsigned i = 0; i < f->count; ++i) carrot_fonts_hinting(f->fallback[i], mode);
+}
+
+static int32_t cf_raster_flags(const cf_font *f) {
+    /* FT_LOAD_RENDER | FT_LOAD_NO_BITMAP, with one optional hinting target. */
+    int32_t flags = 4 | 8;
+    if (f->hinting == 0) flags |= 2;            /* FT_LOAD_NO_HINTING */
+    if (f->hinting == 1) flags |= (1L << 16);   /* FT_LOAD_TARGET_LIGHT */
+    return flags;                              /* otherwise FT_LOAD_TARGET_NORMAL */
+}
+
 static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, uint32_t scalar, int32_t *status) {
     *status = 1;
     if (scale < 64 || scale > 512 * 64 || len > CF_MAX_FILE) return NULL;
@@ -274,6 +291,7 @@ static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, u
     int index = 0;
     if (!cf_bind(f)) goto fail;
     f->scale = scale;
+    f->hinting = 1; /* Light grayscale hinting by default. */
     *status = 2;
     if (bytes) {
         if (!len) goto fail;
@@ -334,6 +352,7 @@ static unsigned cf_add(cf_font *f, cf_font *candidate) {
         carrot_fonts_close(candidate);
         return 0;
     }
+    carrot_fonts_hinting(candidate, f->hinting);
     f->family_bytes += candidate->length;
     f->fallback[f->count++] = candidate;
     return f->count;
@@ -470,8 +489,7 @@ const unsigned char *carrot_fonts_bitmap(cf_font *f, uint32_t id, int32_t *box) 
     f = carrot_fonts_at(f, id >> 24);
     if (!f) return NULL;
     id &= 0x00FFFFFFu;
-    /* FT_LOAD_NO_HINTING | FT_LOAD_RENDER | FT_LOAD_NO_BITMAP */
-    if (f->api.FT_Load_Glyph(f->face, id, 2 | 4 | 8)) return NULL;
+    if (f->api.FT_Load_Glyph(f->face, id, cf_raster_flags(f))) return NULL;
     cf_face_prefix face;
     cf_slot_prefix slot;
     memcpy(&face, f->face, sizeof face);
@@ -507,12 +525,15 @@ const unsigned char *carrot_fonts_color(cf_font *f, uint32_t id, size_t limit, i
     memcpy(&face, f->face, sizeof face);
     /* FT_FACE_FLAG_COLOR. Do not render ordinary outline-only fonts twice. */
     if (!(face.flags & (1L << 14))) return NULL;
-    /* FT_LOAD_COLOR | FT_LOAD_NO_HINTING | FT_LOAD_RENDER | FT_LOAD_NO_BITMAP.
+    /* FT_LOAD_COLOR and the family's grayscale hinting/load policy.
      * FreeType blends COLR v0 layers at the same scale as the grayscale face.
      * No strike selection, SVG renderer or COLR v1 paint interpreter here. */
-    if (f->api.FT_Load_Glyph(f->face, id & 0x00FFFFFFu, (1L << 20) | 2 | 4 | 8)) return NULL;
+    /* Keep hinting and render mode separate: COLR blending requires NORMAL
+     * rendering even when the outlines request the LIGHT hinting target. */
+    const int32_t flags = (1L << 20) | (cf_raster_flags(f) & ~4);
+    if (f->api.FT_Load_Glyph(f->face, id & 0x00FFFFFFu, flags)) return NULL;
     memcpy(&face, f->face, sizeof face);
-    if (!face.slot) return NULL;
+    if (!face.slot || f->api.FT_Render_Glyph(face.slot, 0)) return NULL;
     cf_slot_prefix slot;
     memcpy(&slot, face.slot, sizeof slot);
     const cf_bitmap *b = &slot.bitmap;

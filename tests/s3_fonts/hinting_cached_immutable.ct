@@ -1,0 +1,9 @@
+//@ compile-fail
+
+use fonts.{Font, GlyphCache, Hinting, RasterOptions}
+
+fn main() {
+    let cache = GlyphCache.new(Font.fallback(16.0), 8)
+    let _ = cache.font().with_hinting(Hinting.None) //~ E0101
+    let _ = cache.font().with_raster_options(RasterOptions.new()) //~ E0101
+}

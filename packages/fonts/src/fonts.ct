@@ -26,6 +26,8 @@ error enum FontError : Clone, Eq, Debug {
     InvalidFont "invalid or unsupported font data",
     /// More than 15 additional faces or 256 MiB in one font family.
     FallbackLimit "font fallback family is full",
+    /// Coverage gamma/contrast must be finite and inside their supported ranges.
+    InvalidRasterOptions "font coverage gamma must be in [0.1,10] and contrast in [0,4]",
     /// Both HarfBuzz and FreeType are required to open explicit files.
     BackendUnavailable "font backend unavailable: install HarfBuzz and FreeType",
 }
@@ -112,6 +114,82 @@ struct ColorBitmap {
     rgba: List<u8>,
 }
 
+/// Grayscale outline hinting for native FreeType faces. This affects raster
+/// coverage and bearings, not HarfBuzz shaping advances or caret positions.
+/// The embedded bitmap face is unchanged. Grayscale coverage curves are
+/// configured separately through RasterOptions; RGB LCD rendering is not supplied.
+///
+/// ```
+/// use fonts.{Font, Hinting}
+/// let font = Font.fallback(16.0).with_hinting(Hinting.None)
+/// assert_eq(font.hinting(), Hinting.None)
+/// ```
+enum Hinting : Copy, Clone, Eq, Debug {
+    /// No outline grid fitting, preserving the previous unhinted raster policy.
+    None,
+    /// Request FreeType's light grayscale algorithm, the native default.
+    /// Some native font hinters may select their own compatible algorithm.
+    Light,
+    /// FreeType's normal grayscale hinting with the font's preferred hinter.
+    Default,
+}
+
+/// Immutable raster configuration selected before moving a font into caches.
+/// Gamma and contrast adjust grayscale coverage, not layout or display RGB
+/// color management. These curves leave intrinsic COLR palette opacity unchanged.
+///
+/// ```
+/// use fonts.{Font, RasterOptions}
+/// let mut options = RasterOptions.new()
+/// options.gamma = 1.2
+/// let font = Font.fallback(16.0).with_raster_options(options).unwrap()
+/// assert_eq(font.raster_options().gamma, 1.2)
+/// ```
+struct RasterOptions : Copy, Clone, Debug {
+    /// Native grayscale hint target; embedded bitmaps retain their stored shapes.
+    hinting: Hinting,
+    /// Coverage curve a^(1/gamma), finite in [0.1,10]. Values above one strengthen edges.
+    gamma: f64,
+    /// Contrast around coverage 0.5, finite in [0,4]. Zero/full endpoints stay transparent/opaque.
+    contrast: f64,
+}
+
+RasterOptions {
+    /// Light native hinting with unchanged coverage. No lookup table is allocated.
+    ///
+    /// ```
+    /// use fonts.{Hinting, RasterOptions}
+    /// let options = RasterOptions.new()
+    /// assert_eq(options.hinting, Hinting.Light)
+    /// assert_eq(options.gamma, 1.0)
+    /// assert_eq(options.contrast, 1.0)
+    /// ```
+    fn new(): RasterOptions {
+        RasterOptions { hinting: Hinting.Light, gamma: 1.0, contrast: 1.0 }
+    }
+}
+
+priv struct Coverage {
+    gamma: f64,
+    contrast: f64,
+    table: [u8; 256],
+}
+
+Coverage {
+    priv fn new(gamma: f64, contrast: f64): Coverage {
+        let mut table: [u8; 256] = [0; 256]
+        table[255] = 255
+        let mut i: usize = 1
+        while i < 255 {
+            let a = (i as f64 / 255.0).powf(1.0 / gamma)
+            let value = ((a - 0.5) * contrast + 0.5).clamp(0.0, 1.0)
+            table[i] = (value * 255.0).round() as u8
+            i += 1
+        }
+        Coverage { gamma, contrast, table }
+    }
+}
+
 /// A face at a fixed pixel size. Keep it alive while shaping and rasterizing its glyphs.
 ///
 /// ```
@@ -122,6 +200,7 @@ struct ColorBitmap {
 struct Font {
     priv size: f64,
     priv face: Face,
+    priv coverage: Option<Shared<Coverage>>,
 }
 
 // These bytes are all single-cell, single-grapheme labels with no bidi controls.
@@ -167,7 +246,7 @@ Font {
     /// ```
     fn fallback(size: f64): Font {
         let px = checked_size(size)
-        Font { size: px, face: Face.fallback(px) }
+        Font { size: px, face: Face.fallback(px), coverage: Option.None }
     }
 
     /// The platform sans-serif face, or the embedded bitmap fallback if no backend or system font is available.
@@ -180,7 +259,7 @@ Font {
     /// ```
     fn system(size: f64): Font {
         let px = checked_size(size)
-        Font { size: px, face: Face.system(px) }
+        Font { size: px, face: Face.system(px), coverage: Option.None }
     }
 
     /// Open the platform sans-serif face without silently selecting the bitmap fallback.
@@ -201,7 +280,80 @@ Font {
             return Result.Err(FontError.InvalidSize)
         }
         let face = Face.system_checked(size)?
-        Result.Ok(Font { size, face })
+        Result.Ok(Font { size, face, coverage: Option.None })
+    }
+
+    /// Choose grayscale native hinting for this owned font and its fallback
+    /// family. Configure before moving it into GlyphCache/LayoutCache/atlases;
+    /// caches expose only a shared Font reference, so they cannot be mutated
+    /// into returning masks produced by a different hinting mode.
+    /// Embedded bitmap masks do not change. Shaping/caret advances remain OT
+    /// metrics even when the hinted mask's bearings or size change.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache, Hinting}
+    /// let font = Font.fallback(16.0).with_hinting(Hinting.Default)
+    /// let cache = GlyphCache.new(font, 32)
+    /// assert_eq(cache.font().hinting(), Hinting.Default)
+    /// ```
+    fn with_hinting(self, mode: Hinting): Font {
+        let mut out = self
+        out.face.configure_hinting(mode)
+        out
+    }
+
+    /// The raster hinting requested for this immutable font/cache identity.
+    /// Native faces default to Light; the embedded face records the request
+    /// without changing its deterministic bitmap data.
+    ///
+    /// ```
+    /// use fonts.{Font, Hinting}
+    /// assert_eq(Font.fallback(16.0).hinting(), Hinting.Light)
+    /// ```
+    fn hinting(&self): Hinting {
+        self.face.hinting
+    }
+
+    /// Configure an owned font's hinting and grayscale coverage before cache
+    /// ownership. Invalid/non-finite parameters return InvalidRasterOptions.
+    /// A non-default curve builds one 256-entry immutable lookup table, not a
+    /// power operation per pixel. Default coverage allocates no table. Zero
+    /// and full coverage remain unchanged; the curve leaves COLR palette opacity untouched.
+    ///
+    /// ```
+    /// use fonts.{Font, RasterOptions}
+    /// let mut options = RasterOptions.new()
+    /// options.gamma = 1.2
+    /// options.contrast = 1.1
+    /// let font = Font.fallback(24.0).with_raster_options(options).unwrap()
+    /// assert_eq(font.raster_options().contrast, 1.1)
+    /// ```
+    fn with_raster_options(self, options: RasterOptions): Result<Font, FontError> {
+        if !(options.gamma >= 0.1 && options.gamma <= 10.0 && options.contrast >= 0.0 && options.contrast <= 4.0) {
+            return Result.Err(FontError.InvalidRasterOptions)
+        }
+        let mut out = self.with_hinting(options.hinting)
+        out.coverage = if options.gamma == 1.0 && options.contrast == 1.0 {
+            Option.None
+        } else {
+            Option.Some(Shared.new(Coverage.new(options.gamma, options.contrast)))
+        }
+        Result.Ok(out)
+    }
+
+    /// The immutable policy belonging to this font/cache identity.
+    ///
+    /// ```
+    /// use fonts.{Font, RasterOptions}
+    /// let font = Font.fallback(16.0)
+    /// assert_eq(font.raster_options().gamma, RasterOptions.new().gamma)
+    /// ```
+    fn raster_options(&self): RasterOptions {
+        if let Option.Some(curve) = self.coverage {
+            let options = curve.get()
+            return RasterOptions { hinting: self.hinting(), gamma: options.gamma, contrast: options.contrast }
+        }
+        RasterOptions { hinting: self.hinting(), gamma: 1.0, contrast: 1.0 }
     }
 
     /// Open a font file at a pixel size. Unlike system discovery, this reports a missing font or backend.
@@ -242,7 +394,7 @@ Font {
             return Result.Err(FontError.InvalidSize)
         }
         let face = Face.load(bytes, size)?
-        Result.Ok(Font { size: size, face: face })
+        Result.Ok(Font { size: size, face: face, coverage: Option.None })
     }
 
     /// Append another OpenType face to try when the primary face lacks a character. The bytes are copied.
@@ -542,9 +694,13 @@ Font {
     /// assert_eq(font.rasterize(run.glyphs[0].id).width, 0)
     /// ```
     fn rasterize(&self, id: u32): Bitmap {
-        if self.is_native() {
-            return self.face.rasterize(id)
+        let mut mask = if self.is_native() { self.face.rasterize(id) } else { mono_bitmap(id, self.size) }
+        if let Option.Some(curve) = self.coverage {
+            let table = curve.get()
+            for i in 0..mask.coverage.len() {
+                mask.coverage[i] = table.table[mask.coverage[i] as usize]
+            }
         }
-        mono_bitmap(id, self.size)
+        mask
     }
 }

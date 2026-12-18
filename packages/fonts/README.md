@@ -56,6 +56,38 @@ The test fonts are not bundled in applications. Reproduce the TrueType subsets a
 For a warm-cache CPU microbenchmark run `carrot run --release packages/fonts/benchmarks/cache.ct`. It compares
 the same positioned line with and without a per-font `GlyphCache`; it does not measure text layout or GPU uploads.
 
+### Native grayscale hinting
+
+Native faces now default to `Hinting.Light`, FreeType's light grayscale target. Use
+`font.with_hinting(Hinting.None)` for the previous unhinted policy or `Hinting.Default` for FreeType's normal
+hinter. Configure the owned font **before** moving it into a `GlyphCache`, `LayoutCache` or atlas; these expose
+only immutable font references, preventing stale mask-cache hits after a mode switch. Existing and newly added
+fallback faces inherit the family setting. Embedded bitmap masks do not change.
+
+HarfBuzz OT advances, source clusters and caret positions stay unchanged; FreeType may change the mask's
+coverage, dimensions and bearings. Font-specific hinters may interpret the light target differently.
+COLR rendering keeps NORMAL color blending while applying the selected hinting target to loaded outlines.
+`RasterOptions` adds finite grayscale coverage gamma [0.1,10] and contrast [0,4], selected with
+`font.with_raster_options(options)`. The default (1,1) allocates no lookup table. A custom curve builds one
+immutable 256-entry table, applying `a^(1/gamma)` then contrast around 0.5, with zero/full coverage preserved.
+It does not change shaped metrics or intrinsic COLR colors/palette opacity and is not RGB display color management.
+RGB LCD antialiasing and fractional raster origins remain separate work under #1727 and the text-phase issues.
+
+A native coverage probe uses the existing licensed fixtures and reports all supported modes at 13/16/24/32px.
+From the repository root on Linux, with local HarfBuzz/FreeType:
+
+```sh
+mkdir -p target
+cc -std=c11 -O2 packages/fonts/benchmarks/hinting.c -ldl -o target/fonts-hinting
+target/fonts-hinting
+CARROT_FONTS_REQUIRE_NATIVE=1 carrot run tests/s3_fonts/vectors
+CARROT_FONTS_REQUIRE_COLOR=1 carrot run tests/s3_fonts/color
+```
+
+The probe checks exact load flags, family inheritance, unchanged shaping and COLR pixel channels. Its counts
+are per-glyph masks, not assembled UI contrast or GPU/frame-rate measurements. See
+[the recorded comparison](../../docs/packages/fonts-hinting-measurements.md) for all results and tradeoffs.
+
 ### Optional color rasterization
 
 `Font.rasterize_color` uses the existing HarfBuzz/FreeType bridge. Its first verified path is FreeType's

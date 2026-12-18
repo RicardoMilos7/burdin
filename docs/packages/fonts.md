@@ -17,6 +17,11 @@ and [coordinate conventions](../../spec/fonts.md).
 | `Font.open(path: str, size: f64): Result<Font, FontError>` | First face from a file |
 | `Font.from_bytes(data: [u8], size: f64): Result<Font, FontError>` | First face from owned or embedded data |
 | `font.is_native(): bool` | Whether the font uses the HarfBuzz and FreeType bridge |
+| `font.with_hinting(mode: Hinting): Font` | Configure an owned font/family before cache ownership; `None`, `Light` (default), or `Default` normal grayscale hinting |
+| `font.hinting(): Hinting` | Requested immutable raster policy; shaping/caret metrics remain independent |
+| `RasterOptions.new(): RasterOptions` | Light hinting, identity grayscale gamma/contrast |
+| `font.with_raster_options(options: RasterOptions): Result<Font, FontError>` | Validate and configure owned hinting/grayscale coverage before cache ownership |
+| `font.raster_options(): RasterOptions` | Current immutable hinting, grayscale gamma and contrast |
 | `font.has_glyph(ch: char): bool` | Nominal coverage for one Unicode scalar |
 
 For runtime library locations and the test command see the [package README](../../packages/fonts/README.md).

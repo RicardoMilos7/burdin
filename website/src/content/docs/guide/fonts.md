@@ -86,6 +86,53 @@ To select an exact face, use `Font.open(path, size)` or `Font.from_bytes(data, s
 its own copy. A nominal character lookup with `font.has_glyph(ch)` can help select a face covering a script.
 Do not assume that each Unicode character produces exactly one glyph: a ligature may represent several.
 
+## Choose native grayscale hinting
+
+Native faces default to FreeType's light grayscale hinting target. Select an
+owned font's mode before handing it to a glyph/layout cache or text atlas:
+
+```carrot
+use fonts.{Font, GlyphCache, Hinting}
+
+fn main() {
+    let font = Font.system(16.0).with_hinting(Hinting.Default)
+    let cache = GlyphCache.new(font, 128)
+    assert_eq(cache.font().hinting(), Hinting.Default)
+}
+```
+
+`Hinting.None` keeps the former unhinted outlines, `Light` requests gentle
+vertical grid fitting, and `Default` uses FreeType's normal grayscale hinter.
+Results vary by face and native hinter; there is no universal contrast guarantee.
+Existing and newly added fallback faces follow the family setting. Embedded
+bitmap masks stay unchanged, even though they record the requested mode.
+
+Hinting may change coverage, mask bounds and bearings, not HarfBuzz OT advances,
+clusters or caret positions. A cache owns its font and exposes only a shared
+reference, so consuming `with_hinting` cannot silently invalidate cached masks.
+Color glyphs retain NORMAL COLR blending independently of the hinting target.
+Use `RasterOptions` for an explicit grayscale coverage curve as well:
+
+```carrot
+use fonts.{Font, RasterOptions}
+
+fn main() {
+    let mut options = RasterOptions.new()
+    options.gamma = 1.2
+    options.contrast = 1.1
+    let font = Font.fallback(24.0).with_raster_options(options).unwrap()
+    assert_eq(font.raster_options().gamma, 1.2)
+}
+```
+
+Gamma must be finite in [0.1,10], contrast in [0,4]; invalid values return
+`FontError.InvalidRasterOptions`. The curve maps coverage through `a^(1/gamma)`
+and contrast around 0.5, preserving exact transparent/opaque endpoints. Default
+(1,1) allocates no table; custom coverage uses one immutable 256-entry lookup,
+not per-pixel powers. It does not change layout, intrinsic COLR colors/palette
+opacity, or perform RGB display color management. RGB LCD antialiasing and
+fractional-origin rasterization remain separate work.
+
 ## Draw a native color glyph
 
 After shaping, ask `font.rasterize_color(glyph.id)` for the face’s own colors.

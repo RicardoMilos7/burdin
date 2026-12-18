@@ -72,6 +72,7 @@ typedef struct {
     int (*FT_Done_Face)(void *);
     int (*FT_Set_Char_Size)(void *, long, long, unsigned, unsigned);
     int (*FT_Load_Glyph)(void *, unsigned, int32_t);
+    int (*FT_Render_Glyph)(void *, int);
 
     void *(*hb_blob_create)(const char *, unsigned, int, void *, void (*)(void *));
     void (*hb_blob_destroy)(void *);
