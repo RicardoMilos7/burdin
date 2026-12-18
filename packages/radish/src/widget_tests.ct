@@ -1,4 +1,5 @@
 priv use app.{App, Program}
+priv use driver.Driver
 priv use events.{Input, Key, Modifiers}
 priv use render_list.DisplayList
 priv use render_style.Theme
@@ -208,6 +209,103 @@ test "tooltip delay wakes exactly once, paints outside the control and clears on
     assert(!app.frame())?
     let _ = app.dispatch(Input.Move(190.0, 90.0))
     assert(app.tree.tooltip_target().is_none())?
+}
+
+priv struct FocusTips {}
+
+FocusTips : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            button("Save").on_press(1).key("first").tooltip("Save this file"),
+            button("Close").on_press(2).key("second").tooltip("Close this file"),
+        ])
+    }
+}
+
+test "keyboard focus hints share the logical tooltip deadline and clear on blur or leave" {
+    let mut driver = Driver<FocusTips, i32>.new(FocusTips {}, 200.0, 100.0)
+    driver.program.tree.tooltip_delay = 10
+    let first = driver.find_key("first").unwrap()
+    let second = driver.find_key("second").unwrap()
+    assert(driver.focus("first"))?
+    assert(driver.program.tree.tooltip_target().is_none())?
+    assert_eq(driver.program.next_delay_ms(1000), 10)?
+    driver.advance(9)
+    assert(driver.program.tree.tooltip_target().is_none())?
+    driver.advance(1)
+    assert_eq(driver.program.tree.tooltip_target(), driver.program.tree.index_of(first))?
+    assert(driver.focus("second"))?
+    assert(driver.program.tree.tooltip_target().is_none())?
+    assert_eq(driver.program.next_delay_ms(1000), 10)?
+    driver.advance(10)
+    assert_eq(driver.program.tree.tooltip_target(), driver.program.tree.index_of(second))?
+    let _ = driver.input(Input.Blur)
+    assert(driver.program.tree.tooltip_target().is_none())?
+    assert_eq(driver.program.next_delay_ms(1000), 1000)?
+    assert(driver.focus("first"))?
+    driver.advance(10)
+    assert(driver.program.tree.tooltip_target().is_some())?
+    let _ = driver.input(Input.Leave)
+    assert(driver.program.tree.tooltip_target().is_none())?
+    assert_eq(driver.program.tree.focus_id, first)?
+}
+
+test "disabled controls offer hint-only hover but still block pointer focus and activation" {
+    let mut scene = Tree<i32>.new(200.0, 100.0)
+    scene.tooltip_delay = 0
+    let disabled = button("Save")
+        .on_press(1)
+        .key("save")
+        .disabled()
+        .tooltip("Choose a destination first")
+        .on_event(|_| Option.Some(9))
+    scene.rebuild(stack([button("Behind").on_press(2), disabled]))
+    let save = scene.find_key("save").unwrap()
+    let id = scene.nodes[save].id
+    assert(scene.dispatch(Input.Move(8.0, 8.0)).is_none())?
+    assert_eq(scene.tooltip_target(), Option.Some(save))?
+    assert_eq(scene.hover_id, 0)?
+    assert(scene.queued.is_empty())?
+    assert(scene.hit_test(8.0, 8.0).is_none())?
+    assert(!scene.focus(id))?
+    assert(scene.dispatch(Input.Down(8.0, 8.0)).is_none())?
+    assert(scene.dispatch(Input.Up(8.0, 8.0)).is_none())?
+    assert(scene.activate(id).is_none())?
+    assert_eq(scene.tooltip_target(), Option.Some(save))?
+    let snapshot = accessibility(&scene)
+    assert_eq(snapshot.get(id).unwrap().description.as_str(), "Choose a destination first")?
+    assert(!snapshot.get(id).unwrap().can_activate)?
+    let mut frame = DisplayList.new(200, 100, 0)
+    let mut atlas = TextAtlas.new()
+    paint_overlay(&mut frame, &mut atlas, &Theme.light(), &scene)
+    atlas.finish(&mut frame)
+    assert(frame.len() > 1)?
+    scene.rebuild(column([button("Child").on_press(3).disabled()]).tooltip("Parent explanation"))
+    assert(scene.dispatch(Input.Move(8.0, 8.0)).is_none())?
+    assert_eq(scene.tooltip_target(), Option.Some(0))?
+    assert_eq(scene.hover_id, 0)?
+}
+
+test "focused tooltip timing resets on a modal and never exposes a covered hint" {
+    let mut scene = Tree<i32>.new(200.0, 100.0)
+    scene.tooltip_delay = 10
+    scene.rebuild(stack([button("Behind").on_press(1).tooltip("Covered hint")]))
+    let behind = scene.nodes[1].id
+    assert(scene.focus(behind))?
+    scene.now_ms = 10
+    assert_eq(scene.tooltip_target(), Option.Some(1))?
+    scene.rebuild(stack([
+            button("Behind").on_press(1).tooltip("Covered hint"),
+            dialog("Review", button("Confirm").on_press(2).tooltip("Confirm changes"), 3),
+        ]))
+    assert(!scene.focus(behind))?
+    assert(scene.tooltip_target().is_none())?
+    scene.now_ms = 20
+    let target = scene.tooltip_target().unwrap()
+    assert(target >= scene.modal_index)?
+    assert_eq(scene.nodes[target].element.hint.as_str(), "Confirm changes")?
+    let _ = scene.dispatch(Input.Blur)
+    assert(scene.tooltip_target().is_none())?
 }
 
 test "an autofocus rising edge selects a mounted row but memo reuse stays passive" {

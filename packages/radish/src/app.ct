@@ -243,9 +243,9 @@ Tree<M> {
             return 0
         }
         let delay = if self.animations.running() { idle.min(16) } else { idle }
-        if self.capture_id == 0 && self.hover_id != 0 {
+        if self.capture_id == 0 && self.tooltip_id != 0 {
             let elapsed = self.now_ms.saturating_sub(self.hover_since)
-            // Resolving a hovered ID may scan the tree. Skip that work after
+            // Resolving a hint target ID may scan the tree. Skip that work after
             // the deadline or when an earlier wake-up is already scheduled.
             if elapsed < self.tooltip_delay && self.tooltip_delay - elapsed < delay && self.hinted_node().is_some() {
                 return self.tooltip_delay - elapsed

@@ -223,6 +223,7 @@ Tree<M> {
             self.dirty = true
         }
         self.focus_id = 0
+        self.tooltip_hint(Option.None)
     }
 
     priv fn reveal_in(&mut self, parent: usize, index: usize) {
@@ -394,6 +395,9 @@ Tree<M> {
                 self.reveal_hidden_focus(index, id)
             }
         }
+        if self.focus_id == id {
+            self.tooltip_hint(Option.Some(index))
+        }
         true
     }
 
@@ -488,7 +492,6 @@ Tree<M> {
             }
         }
         self.hover_id = id
-        self.hover_since = self.now_ms
         if let Option.Some(i) = target {
             self.nodes[i].hovered = true
             if let Option.Some(message) = self.route(i, &Input.Enter) {
@@ -496,6 +499,36 @@ Tree<M> {
             }
         }
         self.dirty = true
+    }
+
+    // A hint target is not an interactive hover. Disabled controls may
+    // explain themselves without receiving Enter/Leave, Move or activation.
+    priv fn tooltip_hint(&mut self, target: Option<usize>) {
+        let id = match target {
+            Option.Some(i) => self.nodes[i].id,
+            Option.None => 0,
+        }
+        if self.tooltip_id != id {
+            let before = self.hinted_node().is_some()
+            self.tooltip_id = id
+            self.hover_since = self.now_ms
+            // A disabled, unhinted control remains a complete visual no-op.
+            // Only a real hint transition needs a paint/deadline update.
+            if before || self.hinted_node().is_some() {
+                self.dirty = true
+            }
+        }
+    }
+
+    priv fn hover_at(&mut self, x: f64, y: f64): Option<usize> {
+        let target = self.pointer_index(x, y)
+        self.tooltip_hint(target)
+        let hit = match target {
+            Option.Some(i) => if self.enabled_at(i) { Option.Some(i) } else { Option.None }
+            Option.None => Option.None,
+        }
+        self.hover(hit)
+        hit
     }
 
     priv fn route(&self, target: usize, input: &Input): Option<M> {
@@ -539,8 +572,7 @@ Tree<M> {
     }
 
     priv fn handle_move(&mut self, x: f64, y: f64, event: &Input): Option<M> {
-        let hit = self.hit_test(x, y)
-        self.hover(hit)
+        let hit = self.hover_at(x, y)
         if let Option.Some(i) = self.index_of(self.capture_id) {
             if self.pointer.beyond(x, y, self.pointer.down_x, self.pointer.down_y) {
                 self.pointer.dragging = true
@@ -564,8 +596,7 @@ Tree<M> {
     }
 
     priv fn handle_down(&mut self, x: f64, y: f64, event: &Input): Option<M> {
-        let hit = self.hit_test(x, y)
-        self.hover(hit)
+        let hit = self.hover_at(x, y)
         self.release()
         self.pointer.down_x = x
         self.pointer.down_y = y
@@ -654,8 +685,7 @@ Tree<M> {
         // A consumed wheel, focus reveal or accessibility scroll does not
         // move the pointer. Never invent hover when no pointer was tracked.
         if scrolled && self.hover_id != 0 {
-            let under_pointer = self.hit_test(x, y)
-            self.hover(under_pointer)
+            let _ = self.hover_at(x, y)
         }
         Option.None
     }
@@ -690,8 +720,7 @@ Tree<M> where M: Clone {
     }
 
     priv fn handle_up(&mut self, x: f64, y: f64, event: &Input): Option<M> {
-        let hit = self.hit_test(x, y)
-        self.hover(hit)
+        let hit = self.hover_at(x, y)
         let captured = self.index_of(self.capture_id)
         let dragged = self.pointer.dragging || self.pointer.beyond(x, y, self.pointer.down_x, self.pointer.down_y)
         self.release()
@@ -853,6 +882,11 @@ Tree<M> where M: Clone {
                 Option.None
             }
             Input.KeyDown(key, mods) => self.handle_key(key, mods, &input),
+            Input.Leave => {
+                self.hover(Option.None)
+                self.tooltip_hint(Option.None)
+                Option.None
+            }
             Input.Blur => {
                 self.release()
                 self.hover(Option.None)
