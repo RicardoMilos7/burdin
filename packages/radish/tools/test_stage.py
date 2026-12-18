@@ -98,6 +98,12 @@ class Staging(unittest.TestCase):
                         self.assertTrue(os.access(dest / entry, os.X_OK))
                         self.assertTrue(os.access(dest / binary, os.X_OK))
                     first = (dest / "bundle.json").read_bytes()
+                    launcher = (dest / entry).read_text(encoding="utf-8")
+                    if system == "windows":
+                        self.assertIn('set "RADISH_BUNDLE_MANIFEST=%~dp0bundle.json"', launcher)
+                    else:
+                        suffix = "../../bundle.json" if system == "macos" else "bundle.json"
+                        self.assertIn(f'export RADISH_BUNDLE_MANIFEST="$root/{suffix}"', launcher)
                     self.assertNotIn(str(self.root).encode(), first)
                     self.assertEqual(json.loads(first), report)
                     self.assertNotIn("unrelated", str(report))
@@ -384,11 +390,15 @@ class Staging(unittest.TestCase):
                 'test -f "$RADISH_RESOURCES/assets/icons/greeting.txt"\n'
                 'test -f "$CARROT_WGPU_LIBRARY"\n'
                 'test -f "$CARROT_ACCESSKIT_LIBRARY"\n'
-                'printf "%s\\n" "$1" "$PWD"\n', encoding="utf-8")
-            env = {"PATH": os.defpath, loader: "/wrong/developer/path", "RADISH_RESOURCES": "/wrong"}
+                'test -f "$RADISH_BUNDLE_MANIFEST"\n'
+                'printf "%s\\n" "$1" "$PWD" "$RADISH_BUNDLE_MANIFEST"\n', encoding="utf-8")
+            env = {"PATH": os.defpath, loader: "/wrong/developer/path", "RADISH_RESOURCES": "/wrong",
+                   "RADISH_BUNDLE_MANIFEST": "/wrong/bundle.json"}
             launch = [str(dest / report["entrypoint"]), "two words"]
             result = subprocess.run(launch, cwd=self.app, env=env, check=True, capture_output=True, text=True)
-            self.assertEqual(result.stdout.splitlines(), ["two words", str(self.app)])
+            lines = result.stdout.splitlines()
+            self.assertEqual(lines[:2], ["two words", str(self.app)])
+            self.assertEqual(Path(lines[2]).resolve(), dest / "bundle.json")
             (dest / report["providers"]["sdl3"]["file"]).unlink()
             result = subprocess.run(launch, cwd=self.app, env=env, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)

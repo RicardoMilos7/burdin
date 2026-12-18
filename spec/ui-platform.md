@@ -56,6 +56,28 @@ fn main() {
   independent availability. Use the GPU package's pinned provider, not an
   arbitrary WebGPU library with a potentially incompatible C ABI.
 
+## Runtime bundle identity (#1689, metadata slice)
+
+Staged launchers replace any inherited `RADISH_BUNDLE_MANIFEST` with the
+absolute path to their own `bundle.json` on Linux, macOS and Windows. The
+macOS report remains at the outer staged directory, not inside `Contents`.
+`bundle_metadata()` returns `None` when this variable is unset, without
+searching the working directory. `read_bundle_metadata(path)` is the explicit
+alternative; it requires an absolute path ending in `bundle.json`.
+
+The reader accepts at most 1 MiB of UTF-8 staging-report JSON and retains
+only `name`, `identifier`, `version`, `target` and optional `title`.
+`BundleMetadata.display_name()` falls back from the title to the app slug.
+The current report's files/providers/libraries are decoded, but none of
+their declared paths or programs are opened or executed. Invalid, missing,
+non-file, oversized, malformed or unsupported-schema reports are errors.
+
+Identity data is **not authentication**: this API does not verify the file
+hashes, a trusted digest, signatures or source origin. Do not treat metadata
+as an authorization decision. `stage.py --verify` remains a separate bundle
+verification operation. Single-instance IPC and OS deep-link/file-open
+delivery are not implemented by this metadata slice.
+
 ## SDL window-management contract (#1658)
 
 `Desktop.control` and its typed convenience methods address only its own live main-thread

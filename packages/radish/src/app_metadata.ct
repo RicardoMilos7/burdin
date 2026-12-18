@@ -1,0 +1,210 @@
+//! Read-only identity of an explicitly staged Radish app. Metadata is not authentication.
+priv use std.env
+priv use std.fs
+priv use std.path.Path
+priv use std.serialize.default
+
+priv use json
+
+priv use app_preferences.load_settings_text
+
+priv const MANIFEST_LIMIT: usize = 1024 * 1024
+
+/// The public identity from a staged `bundle.json`. No file paths or URLs in
+/// the manifest are opened by the reader.
+///
+/// ```
+/// # use radish
+/// let identity = radish.bundle_metadata().unwrap()
+/// if let Option.Some(app) = identity {
+///     assert(!app.display_name().is_empty())
+/// }
+/// ```
+struct BundleMetadata : Clone, Eq, Debug {
+    /// Portable executable/bundle slug, not a path.
+    name: String,
+    /// Declared application identifier; storage helpers validate it separately.
+    identifier: String,
+    /// Declared application version, not a compatibility or update decision.
+    version: String,
+    /// Declared staging target, not a probe of the running host.
+    target: String,
+    /// Optional display title. Use `display_name()` for a fallback to `name`.
+    title: Option<String>,
+}
+
+// Match the staging report, not the input project's provider paths. The
+// decoder validates ordinary JSON types, but opens none of these paths.
+priv struct Provider : Deserialize {
+    file: String,
+    version: String,
+    license: String,
+    #[default] loader_name: Option<String>,
+}
+
+priv struct Manifest : Deserialize {
+    name: String,
+    identifier: String,
+    version: String,
+    target: String,
+    #[default] title: Option<String>,
+    #[default] icon: Option<String>,
+    #[default] entrypoint: Option<String>,
+    #[default] resources: Option<String>,
+    #[default] files: Map<String, String>,
+    #[default] providers: Map<String, Provider>,
+    #[default] libraries: Map<String, Provider>,
+}
+
+BundleMetadata {
+    /// A user-facing name when the bundle declares one; otherwise its slug.
+    fn display_name(&self): str {
+        if let Option.Some(title) = self.title {
+            return title.as_str()
+        }
+        self.name.as_str()
+    }
+}
+
+error enum BundleMetadataError : Clone, Eq, Debug {
+    InvalidPath "the bundle metadata path must name an absolute bundle.json file",
+    NotAFile "bundle.json is not a regular file",
+    Read(String) "could not read bundle.json: {0}",
+    Invalid(String) "invalid bundle.json metadata: {0}",
+}
+
+priv fn clean(value: str, max: usize): bool {
+    !value.trim().is_empty() && value.len() <= max && !value.chars().any(|c| c.is_control())
+}
+
+priv fn decode_metadata(data: str): Result<BundleMetadata, BundleMetadataError> {
+    let app = match json.from_str<Manifest>(data) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => return Result.Err(BundleMetadataError.Invalid(format("{reason}"))),
+    }
+    if !clean(app.name.as_str(), 63)
+        || !clean(app.identifier.as_str(), 128)
+        || !clean(app.version.as_str(), 64)
+        || !clean(app.target.as_str(), 64)
+        || app.title.is_some_and(|t| !clean(t.as_str(), 512)) {
+        return Result.Err(
+            BundleMetadataError.Invalid("empty, oversized, or control-containing identity field".to_string()),
+        )
+    }
+    Result.Ok(BundleMetadata {
+        name: app.name,
+        identifier: app.identifier,
+        version: app.version,
+        target: app.target,
+        title: app.title,
+    })
+}
+
+/// Read identity from an explicitly named local staging manifest. Reads at
+/// most 1 MiB and retains only identity fields. This does not verify hashes,
+/// signatures, or permissions; do not use it as an authorization decision.
+fn read_bundle_metadata(path: str): Result<BundleMetadata, BundleMetadataError> {
+    let parsed = Path.new(path)
+    if !parsed.is_absolute()
+        || path.contains("\0")
+        || parsed.file_name().is_none_or(|name| name.as_str() != "bundle.json") {
+        return Result.Err(BundleMetadataError.InvalidPath)
+    }
+    match fs.metadata(path) {
+        Result.Ok(meta) if !meta.is_file() => return Result.Err(BundleMetadataError.NotAFile),
+        Result.Ok(_) => (),
+        Result.Err(reason) => return Result.Err(BundleMetadataError.Read(format("{reason}"))),
+    }
+    match load_settings_text(path, MANIFEST_LIMIT) {
+        Result.Ok(Option.Some(text)) => decode_metadata(text.as_str()),
+        Result.Ok(Option.None) => Result.Err(BundleMetadataError.Read("manifest disappeared".to_string())),
+        Result.Err(reason) => Result.Err(BundleMetadataError.Read(format("{reason}"))),
+    }
+}
+
+/// Read metadata from a launcher created by `radish/tools/stage.py`.
+/// Development runs that have no `RADISH_BUNDLE_MANIFEST` return `None`.
+/// Does not search the current directory or load any manifest-listed file.
+/// This reads the current staging-report schema; a future incompatible report
+/// is an error rather than guessed metadata. The caller may choose defaults.
+fn bundle_metadata(): Result<Option<BundleMetadata>, BundleMetadataError> {
+    let path = env.get("RADISH_BUNDLE_MANIFEST") orelse return Result.Ok(Option.None)
+    let app = read_bundle_metadata(path.as_str())?
+    Result.Ok(Option.Some(app))
+}
+
+test "bundle metadata decodes older manifests and ignores the file index" {
+    let plain = decode_metadata(
+        "{{\"name\":\"field-notes\",\"identifier\":\"org.example.fieldnotes\",\"version\":\"1.2\",\"target\":\"linux-x86_64\",\"files\":{{\"../never-read\":\"data\"}}}}",
+    )?
+    assert_eq(plain.display_name(), "field-notes")?
+    let titled = decode_metadata(
+        "{{\"name\":\"radish\",\"identifier\":\"org.example.radish\",\"version\":\"0\",\"target\":\"macos-aarch64\",\"title\":\"Radish Notes\"}}",
+    )?
+    assert_eq(titled.display_name(), "Radish Notes")?
+    assert_eq(titled.target.as_str(), "macos-aarch64")?
+    assert(decode_metadata("{{\"name\":\"\",\"identifier\":\"x\",\"version\":\"1\",\"target\":\"linux\"}}").is_err())?
+    assert(decode_metadata("{{\"name\":\"radish\"}}").is_err())?
+}
+
+test "bundle metadata keeps only identity from a full staging report" {
+    let report = r#"{"name":"field-notes","identifier":"org.example.fieldnotes","version":"1.2","target":"windows-aarch64","title":"Field Notes 🥕","icon":"resources/assets/app.svg","entrypoint":"run.cmd","resources":"resources","providers":{"sdl3":{"file":"SDL3.dll","version":"3.2.10","license":"resources/licenses/sdl3.txt"},"harfbuzz":{"file":"libharfbuzz-0.dll","version":"10.2.0","license":"resources/licenses/harfbuzz.txt","loader_name":"libharfbuzz-0.dll"}},"libraries":{},"files":{"../not-opened":"unused"}}"#
+    let app = decode_metadata(report)?
+    assert_eq(app.display_name(), "Field Notes 🥕")?
+    assert_eq(app.name.as_str(), "field-notes")?
+    assert_eq(app.identifier.as_str(), "org.example.fieldnotes")?
+    assert_eq(app.version.as_str(), "1.2")?
+    assert_eq(app.target.as_str(), "windows-aarch64")?
+    let duplicate = r#"{"name":"first","name":"second","identifier":"org.example.notes","version":"1","target":"linux-x86_64"}"#
+    assert(decode_metadata(duplicate).is_err())?
+    let control = r#"{"name":"radish","identifier":"org.example.notes","version":"1","target":"linux-x86_64","title":"bad\nname"}"#
+    assert(decode_metadata(control).is_err())?
+    let c1 = r#"{"name":"radish","identifier":"org.example.notes","version":"1","target":"linux-x86_64","title":"bad\u0085name"}"#
+    assert(decode_metadata(c1).is_err())?
+}
+
+priv use tempfile.TempDir
+
+test "bundle metadata accepts only an explicit bounded local manifest" {
+    assert_eq(read_bundle_metadata("bundle.json").err(), Option.Some(BundleMetadataError.InvalidPath))?
+    let root = TempDir.new().unwrap()
+    let path = root.join("bundle.json")
+    assert(read_bundle_metadata(path.as_str()).is_err())?
+    fs
+        .write(
+            path.as_str(),
+            "{{\"name\":\"radish\",\"identifier\":\"org.example.radish\",\"version\":\"0\",\"target\":\"linux-x86_64\"}}".as_bytes(),
+        )
+        .unwrap()
+    assert_eq(read_bundle_metadata(path.as_str())?.identifier.as_str(), "org.example.radish")?
+    let oversized = " ".repeat(MANIFEST_LIMIT + 1)
+    fs.write(path.as_str(), oversized.as_bytes()).unwrap()
+    assert(read_bundle_metadata(path.as_str()).is_err())?
+    let invalid = [0xff as u8]
+    fs.write(path.as_str(), invalid[0..1]).unwrap()
+    assert(read_bundle_metadata(path.as_str()).is_err())?
+    fs.remove_file(path.as_str()).unwrap()
+    fs.create_dir(path.as_str()).unwrap()
+    assert_eq(read_bundle_metadata(path.as_str()).err(), Option.Some(BundleMetadataError.NotAFile))?
+}
+
+test "bundle metadata uses only the explicit launcher manifest and never the current directory" {
+    let root = TempDir.new().unwrap()
+    let manifest = root.join("bundle.json")
+    fs
+        .write(
+            manifest.as_str(),
+            r#"{"name":"radish","identifier":"org.example.radish","version":"0","target":"linux-x86_64"}"#.as_bytes(),
+        )
+        .unwrap()
+    env.remove("RADISH_BUNDLE_MANIFEST").unwrap()
+    let before = env.current_dir().unwrap()
+    env.set_current_dir(root.path()).unwrap()
+    let missing = bundle_metadata()
+    env.set_current_dir(before.as_str()).unwrap()
+    assert_eq(missing?, Option.None)?
+    env.set("RADISH_BUNDLE_MANIFEST", "bundle.json").unwrap()
+    assert_eq(bundle_metadata().err(), Option.Some(BundleMetadataError.InvalidPath))?
+    env.set("RADISH_BUNDLE_MANIFEST", manifest.as_str()).unwrap()
+    assert_eq(bundle_metadata()?.unwrap().identifier.as_str(), "org.example.radish")?
+}

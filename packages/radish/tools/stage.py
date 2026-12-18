@@ -173,6 +173,7 @@ def launcher(system, name, providers):
         lines = [
             "@echo off", "setlocal DisableDelayedExpansion",
             'set "RADISH_RESOURCES=%~dp0resources"',
+            'set "RADISH_BUNDLE_MANIFEST=%~dp0bundle.json"',
             'if not exist "%~dp0SDL3.dll" (echo Missing SDL3.dll 1>&2 & exit /b 1)',
         ]
         for key, env in OVERRIDES.items():
@@ -187,6 +188,7 @@ def launcher(system, name, providers):
     resources = "Resources" if mac else "resources"
     binary = "MacOS" if mac else "bin"
     search = "DYLD_LIBRARY_PATH" if mac else "LD_LIBRARY_PATH"
+    manifest = "../../bundle.json" if mac else "bundle.json"
     sdl = PROVIDERS[system]["sdl3"]
     lines = [
         "#!/bin/sh", "set -eu",
@@ -196,6 +198,7 @@ def launcher(system, name, providers):
         f'lib="$root/{libraries}"',
         f'''[ -f "$lib/{sdl}" ] || {{ echo 'Missing {sdl}' >&2; exit 1; }}''',
         f'export {search}="$lib" RADISH_RESOURCES="$root/{resources}"',
+        f'export RADISH_BUNDLE_MANIFEST="$root/{manifest}"',
     ]
     for key, env in OVERRIDES.items():
         filename = provider_filename(system, key, providers[key]) if key in providers else ""

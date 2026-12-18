@@ -996,6 +996,45 @@ fn main() {
 }
 ```
 
+## Read the staged app's identity
+
+Staged launchers point `RADISH_BUNDLE_MANIFEST` at their own `bundle.json`,
+even when the app is launched from another working directory. Use
+`bundle_metadata()` to get the app slug, identifier, version, target and
+optional display title without hard-coding them again:
+
+```carrot
+use radish.bundle_metadata
+
+fn main() {
+    match bundle_metadata() {
+        Result.Ok(Option.Some(app)) => {
+            println("{app.display_name()} ({app.version})")
+            println("Settings identifier: {app.identifier}")
+        }
+        Result.Ok(Option.None) => println("Development run: no staged identity"),
+        Result.Err(reason) => eprintln("Bundle identity unavailable: {reason}"),
+    }
+}
+```
+
+An ordinary development run returns `None`; it does not search the current
+directory. `read_bundle_metadata(absolute_path)` also accepts an explicit
+`bundle.json`. Both paths are read-only, cap input at 1 MiB and retain only
+identity fields. Neither opens assets/providers listed by the manifest.
+Missing or incompatible reports, invalid UTF-8/JSON and oversized input are
+errors; handle them without overwriting the report.
+
+`packages/radish/examples/bundle_identity.ct` is a no-window identity probe.
+It prints the staged identity when launched from a bundle and a development
+message when `RADISH_BUNDLE_MANIFEST` is unset. It doesn't load SDL or a GPU.
+
+This is **descriptive identity, not proof of authenticity**. It does not
+verify signatures, file hashes or a trusted bundle digest. Keep bundle
+verification separate, and never use this API for an authorization decision.
+Single-instance activation, OS deep-link/file-open delivery and update
+installation remain separate work; reading the identity enables none of them.
+
 ## Experimental native window runner
 
 `NativeRunner` opts a single-window Elm program into the Carrot `window`
