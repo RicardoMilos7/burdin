@@ -15,6 +15,7 @@ struct accesskit_node {
     accesskit_node_id id, child;
     accesskit_rect bounds;
     char label[80], description[80];
+    bool invalid;
 };
 struct accesskit_tree_info { accesskit_node_id root; };
 struct accesskit_tree_update {
@@ -36,6 +37,7 @@ static accesskit_unix_adapter *interrupt_request;
 static accesskit_node_id last_focus;
 static accesskit_rect last_bounds;
 static char last_root[80], last_label[80], last_description[80];
+static bool last_invalid;
 accesskit_node *accesskit_node_new(accesskit_role role) {
     accesskit_node *node = calloc(1, sizeof(*node));
     assert(node); node->role = role; ++nodes_alive;
@@ -45,6 +47,10 @@ void accesskit_node_free(accesskit_node *node) { assert(node); --nodes_alive; fr
 void accesskit_node_push_child(accesskit_node *node, accesskit_node_id id) { node->child = id; }
 void accesskit_node_set_label(accesskit_node *node, const char *label) { snprintf(node->label, sizeof(node->label), "%s", label); }
 void accesskit_node_set_description(accesskit_node *node, const char *description) { snprintf(node->description, sizeof(node->description), "%s", description); }
+void accesskit_node_set_invalid(accesskit_node *node, accesskit_invalid invalid) {
+    assert(invalid == ACCESSKIT_INVALID_TRUE);
+    node->invalid = true;
+}
 void accesskit_node_set_bounds(accesskit_node *node, accesskit_rect bounds) { node->bounds = bounds; }
 void accesskit_node_set_disabled(accesskit_node *node) { (void)node; }
 #define MOCK_FIELD(name, type) void accesskit_node_set_##name(accesskit_node *node, type value) { (void)node; (void)value; }
@@ -128,6 +134,7 @@ void accesskit_unix_adapter_update_if_active(accesskit_unix_adapter *adapter,
         assert(update->nodes[0]->child == update->nodes[1]->id);
         strcpy(last_label, update->nodes[1]->label);
         strcpy(last_description, update->nodes[1]->description);
+        last_invalid = update->nodes[1]->invalid;
     }
     ++commits;
     accesskit_tree_update_free(update);
@@ -155,8 +162,8 @@ size_t test_accesskit_stat(size_t index) {
     const size_t stats[] = {created, released, nodes_alive, trees_alive, commits, frees, focuses, geometry};
     return stats[index];
 }
-void test_accesskit_assert_update(accesskit_node_id expected_focus) {
-    assert(last_focus == expected_focus);
+void test_accesskit_assert_update(accesskit_node_id expected_focus, bool expected_invalid) {
+    assert(last_focus == expected_focus && last_invalid == expected_invalid);
     assert(strcmp(last_root, "Owned window") == 0);
     assert(strcmp(last_label, "Name 🥕") == 0);
     assert(strcmp(last_description, "A description é") == 0);
@@ -170,7 +177,7 @@ void test_accesskit_assert_update(accesskit_node_id expected_focus) {
 } while (0)
 static void (*activate)(size_t), (*deactivate)(size_t), (*update_mode)(int), (*interrupt)(size_t);
 static void (*send_action)(size_t, accesskit_action, uint64_t, const char *, double);
-static void (*assert_update)(accesskit_node_id);
+static void (*assert_update)(accesskit_node_id, bool);
 static size_t (*stat)(size_t);
 static const uint64_t large_id = UINT64_C(9007199254740997);
 static void *reader_thread(void *arg) {
@@ -181,11 +188,19 @@ static void *reader_thread(void *arg) {
     send_action(0, ACCESSKIT_ACTION_SET_VALUE, large_id, "Name é 🥕\nnext", 0);
     return NULL;
 }
+static int field_node(uint64_t token, uint64_t id, size_t parent, bool invalid) {
+    uint32_t flags = 2 | 256 | (invalid ? UI_ACCESS_INVALID_FIELD : 0);
+    return carrot_ui_native_access_node(token, id, parent, 15, flags, "Name 🥕", "A description é", "Value", 0, 3, 5, 120, 25, 0);
+}
 static int node(uint64_t token, uint64_t id, size_t parent) {
-    return carrot_ui_native_access_node(token, id, parent, 15, 2 | 256, "Name 🥕", "A description é", "Value", 0, 3, 5, 120, 25, 0);
+    return field_node(token, id, parent, false);
+}
+static int submit_field(uint64_t token, bool invalid) {
+    return carrot_ui_native_access_begin(token, 1, large_id) &&
+        field_node(token, large_id, 0, invalid) && carrot_ui_native_access_commit(token);
 }
 static int submit(uint64_t token) {
-    return carrot_ui_native_access_begin(token, 1, large_id) && node(token, large_id, 0) && carrot_ui_native_access_commit(token);
+    return submit_field(token, false);
 }
 int main(int argc, char **argv) {
     if (argc > 1) {
@@ -218,8 +233,8 @@ int main(int argc, char **argv) {
     carrot_ui_native_access_window(a, 1, -15, -5, 640, 400); // no duplicate focus or bounds notifications
     carrot_ui_native_access_window(b, 1, 0, 0, 640, 400); // no Wayland global coordinate guess
     assert(stat(6) == 2 && stat(7) == 1);
-    assert(submit(a) && !carrot_ui_native_access_pending(a));
-    assert_update(large_id);
+    assert(submit_field(a, true) && !carrot_ui_native_access_pending(a));
+    assert_update(large_id, true);
     uint64_t target = 0; double number = 0; const char *text = NULL;
     assert(!carrot_ui_native_access_next(b, &target, &number, &text));
     assert(carrot_ui_native_access_next(a, &target, &number, &text) == 5);
@@ -232,8 +247,13 @@ int main(int argc, char **argv) {
     activate(0); assert(carrot_ui_native_access_pending(a));
     update_mode(1); assert(!submit(a) && carrot_ui_native_access_pending(a));
     assert(!stat(2) && !stat(3)); // refused update frees all owned projection nodes
-    update_mode(2); assert(submit(a) && carrot_ui_native_access_pending(a)); // newer activation must survive
+    void (*saved_invalid)(accesskit_node *, accesskit_invalid) = ak.node_set_invalid;
+    ak.node_set_invalid = NULL; // A provider missing the optional setter still gets the description.
+    update_mode(2); assert(submit_field(a, true) && carrot_ui_native_access_pending(a)); // newer activation survives
+    assert_update(large_id, false);
+    ak.node_set_invalid = saved_invalid;
     update_mode(0); assert(submit(a) && !carrot_ui_native_access_pending(a));
+    assert_update(large_id, false);
     assert(carrot_ui_native_access_begin(a, 2, large_id) && node(a, large_id, 0) && node(a, large_id, 1));
     assert(!carrot_ui_native_access_commit(a) && !stat(2));
     assert(carrot_ui_native_access_begin(a, 1, 123) && node(a, large_id, 0));

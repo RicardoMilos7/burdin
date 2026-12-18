@@ -109,6 +109,7 @@ use platform_access.{
     Role,
     access_action,
     accessibility,
+    accessibility_with_invalid_fields,
     check_accessibility,
 }
 use platform_bridge.{

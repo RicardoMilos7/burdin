@@ -145,8 +145,12 @@ message.
 > UTF-8 bytes of error text and stops before an embedded NUL.
 
 The native bridge passes the field description and live text to the available
-accessibility adapter. It does not set a separate platform invalid property.
-Check what actual assistive technology presents on each platform.
+accessibility adapter. If the adapter supports the invalid property, Radish
+also marks the field invalid until the app clears `.validation_error`. The
+property does not change validation rules or editing behavior. For a headless
+check, `accessibility_with_invalid_fields(&driver.program.tree)` returns the
+ordinary snapshot and its invalid field IDs in projection order. Check what
+actual assistive technology presents on each platform.
 
 ## Use the editing menu
 

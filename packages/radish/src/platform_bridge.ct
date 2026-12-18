@@ -2,7 +2,7 @@
 priv use std.cstring.CString
 
 priv use platform.Desktop
-priv use platform_access.{AccessNode, Role, accessibility}
+priv use platform_access.{AccessNode, Role, accessibility_with_invalid_fields}
 priv use retained.Tree
 
 extern "C" {
@@ -292,13 +292,14 @@ AccessProjection {
         }
     }
 
-    priv fn node(self, n: &AccessNode, parent: usize, scale: f64): bool {
+    priv fn node(self, n: &AccessNode, parent: usize, scale: f64, invalid: bool): bool {
         let label = CString.from(n.name.as_str())
         let description = CString.from(n.description.as_str())
         let value = CString.from(n.value.as_str())
         let bounds = n.bounds
         let role = role_number(n.role)
-        let flags = properties(n)
+        // Bit 14 is the matching optional field state in host_access.h.
+        let flags = properties(n) | (if invalid { 16384 } else { 0 })
         let number = n.number.unwrap_or(0.0)
         let level = n.level.unwrap_or(0)
         unsafe {
@@ -378,15 +379,20 @@ AccessProjection {
 }
 
 priv fn project_accessibility<M>(target: AccessProjection, tree: &Tree<M>, scale: f64): bool {
-    let snapshot = accessibility(tree)
+    let (snapshot, invalid_fields) = accessibility_with_invalid_fields(tree)
     if !target.begin(snapshot.nodes.len(), snapshot.focus as u64) {
         return false
     }
     let mut i: usize = 0
+    let mut invalid_index: usize = 0
     while i < snapshot.nodes.len() {
         let n = &snapshot.nodes[i]
         let parent: usize = if i == 0 { 0 } else { n.parent + 1 }
-        if !target.node(n, parent, scale) {
+        let invalid = invalid_index < invalid_fields.len() && invalid_fields[invalid_index] == n.id
+        if invalid {
+            invalid_index += 1
+        }
+        if !target.node(n, parent, scale, invalid) {
             target.abort()
             return false
         }

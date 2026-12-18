@@ -35,6 +35,10 @@
     F(void, tree_update_free, (accesskit_tree_update *)) \
     F(void, action_request_free, (accesskit_action_request *))
 
+// Older providers can continue sending descriptions and other properties.
+#define AK_FIELD_OPTIONAL(F) \
+    F(void, node_set_invalid, (accesskit_node *, accesskit_invalid))
+
 #define AK_CALLBACKS accesskit_activation_handler_callback, void *, accesskit_action_handler_callback, void *
 #define AK_UPDATE accesskit_tree_update_factory, void *
 #if defined(_WIN32)
@@ -71,9 +75,11 @@ typedef accesskit_unix_adapter Adapter;
     _Static_assert(_Generic(&accesskit_##name, result (*) params: 1, default: 0), "accesskit_" #name);
 AK_COMMON(AK_CHECK)
 AK_PLATFORM(AK_CHECK)
+AK_FIELD_OPTIONAL(AK_CHECK)
 typedef struct {
     AK_COMMON(AK_DECLARE)
     AK_PLATFORM(AK_DECLARE)
+    AK_FIELD_OPTIONAL(AK_DECLARE)
 } AccessKit;
 static AccessKit ak;
 #undef AK_DECLARE
@@ -152,6 +158,13 @@ static bool load_accesskit_locked(void) {
     AK_COMMON(AK_LOAD)
     AK_PLATFORM(AK_LOAD)
 #undef AK_LOAD
+#define AK_TRY_LOAD(result, symbol, params) do { \
+    void (*fn)(void) = (void (*)(void))UI_SYMBOL(lib, "accesskit_" #symbol); \
+    _Static_assert(sizeof(api.symbol) == sizeof(fn), "AccessKit function pointer size"); \
+    if (fn) memcpy(&api.symbol, &fn, sizeof(fn)); \
+} while (0);
+    AK_FIELD_OPTIONAL(AK_TRY_LOAD)
+#undef AK_TRY_LOAD
     ak = api;
     access_provider_state = AK_PROVIDER_AVAILABLE;
     snprintf(access_provider_detail, sizeof(access_provider_detail),
@@ -357,6 +370,8 @@ static const accesskit_role roles[] = {
     ACCESSKIT_ROLE_MENU_ITEM_CHECK_BOX, ACCESSKIT_ROLE_MENU_ITEM_RADIO
 };
 
+enum { UI_ACCESS_INVALID_FIELD = 16384 };
+
 static int access_append_projection(Access *a, uint64_t node, size_t parent, int role, uint32_t flags,
                           const char *name, const char *description, const char *value,
                           double number, double x, double y, double w, double height, size_t level) {
@@ -371,6 +386,9 @@ static int access_append_projection(Access *a, uint64_t node, size_t parent, int
     ak.node_set_bounds(n, bounds);
     if (*name && (roles[role] != ACCESSKIT_ROLE_LABEL || strcmp(name, value))) ak.node_set_label(n, name);
     if (*description) ak.node_set_description(n, description);
+    // Every projected node is new. Omitting the property clears old errors.
+    if ((flags & UI_ACCESS_INVALID_FIELD) && ak.node_set_invalid)
+        ak.node_set_invalid(n, ACCESSKIT_INVALID_TRUE);
     bool spin = roles[role] == ACCESSKIT_ROLE_SPIN_BUTTON;
     if (*value && (spin || !(flags & 128))) ak.node_set_value(n, value);
     if (roles[role] == ACCESSKIT_ROLE_DIALOG) ak.node_set_modal(n);

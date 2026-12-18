@@ -365,9 +365,23 @@ priv fn description_of<M>(element: &Element<M>): String {
 /// Project the foremost modal subtree, or the whole tree when there is no
 /// modal. Hidden background controls cannot steal assistive-technology focus.
 fn accessibility<M>(tree: &Tree<M>): Accessibility {
+    let (snapshot, _) = collect_accessibility(tree, false)
+    snapshot
+}
+
+/// Return the ordinary accessibility snapshot and the stable IDs of its
+/// text fields marked invalid by a nonempty validation_error. IDs are in
+/// projection order, not sorted by ID. A tooltip, validator, or disabled
+/// state alone does not imply an invalid field.
+fn accessibility_with_invalid_fields<M>(tree: &Tree<M>): (Accessibility, List<usize>) {
+    collect_accessibility(tree, true)
+}
+
+priv fn collect_accessibility<M>(tree: &Tree<M>, collect_invalid: bool): (Accessibility, List<usize>) {
     let mut result = Accessibility { nodes: List<AccessNode>.new(), focus: 0, indices: Map<usize, usize>.new() }
+    let mut invalid = List<usize>.new()
     if tree.nodes.is_empty() {
-        return result
+        return (result, invalid)
     }
     // Use the exact modal scope used by hit testing and focus traversal.
     let start = tree.modal_index
@@ -494,6 +508,9 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         } else {
             Option.None
         }
+        if collect_invalid && (el.kind == Kind.Input || el.kind == Kind.TextArea) && el.field_error.is_some() {
+            invalid.push(node.id)
+        }
         result.indices.insert(node.id, result.nodes.len())
         result.nodes.push(AccessNode {
             id: node.id,
@@ -524,7 +541,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         })
         i += 1
     }
-    result
+    (result, invalid)
 }
 
 /// Commands supported by the native adapter. Requests can race with a model
