@@ -918,8 +918,8 @@ two probe datasets, not end-to-end search latency or display performance.
 
 ## Build large galleries
 
-Store a `VirtualGrid` in your model when a gallery has equal-height cards.
-Use `fixed` for an explicit column count or `auto_fit` for equal-width
+Store a `VirtualGrid` in your model for an equal-column gallery. Use
+`fixed` for an explicit column count or `auto_fit` for equal-width
 columns based on the viewport. Update it with `resize` and `set_count`;
 feed the scroll callback back to `scroll_by`. Give each cell an app-owned
 key so a move between rows preserves identity while the cell stays mounted.
@@ -939,9 +939,17 @@ For a keyboard picker, attach arrow, Page, Home and End key handlers to
 its focusable cards. Use `navigate` and `reveal` in the update function
 and request focus on the newly selected card. `set_rtl` mirrors columns
 and arrow movement, not reading direction. The view keeps each card's
-semantics and disables fully clipped overscan controls. This layout
-virtualizes vertically; variable cell sizes and horizontal virtualization
-are not included.
+semantics and disables fully clipped overscan controls.
+
+Fixed-column galleries can give a row a measured height with
+`set_row_height(row, height)`. Cells in that row share the height, and
+unmeasured rows keep the construction height. The visible row keeps its
+clipped fraction through a measurement unless scroll bounds clamp it.
+Measurements are by row position, not item key: clear or remeasure them
+after a reorder. The measured index is bounded to 65,536 rows; growing
+past that limit or emptying the gallery restores uniform heights.
+Auto-fit galleries remain uniform. This is vertical virtualization, not
+different widths within a row, masonry, or horizontal virtualization.
 
 ```shell
 carrot run packages/radish/examples/virtual_gallery.ct
