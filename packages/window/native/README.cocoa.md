@@ -94,6 +94,30 @@ freeing the host. A late completion retains only a tombstone with no loop/window
 pointer and cannot deliver a result to a new window. Native callback scheduling
 and panel UI remain unverified until the Mac-only tests run.
 
+## Direct display touch (bundle opt-in)
+
+A native macOS app bundle can opt in by setting `NSIsTouchNative` to a Boolean
+`true` in its `Info.plist`. The backend checks the bundle and the required
+AppKit selectors before adding a direct-touch `NSGestureRecognizer` and exposing
+`CW_CAP_TOUCH`. This does not claim that a touch-capable display is connected.
+Without explicit opt-in, the normal AppKit pointer behavior stays unchanged.
+
+Only actual direct-display/Sidecar contacts can map to client pixels. AppKit's
+recognizer supplies view-local positions, converted to backing pixels. The
+bridge owns contact identities through start/move/end/cancel; it drops contacts
+lost before recognition and cancels published contacts on reset, focus loss or
+hide. A destroyed window releases contacts and ignores later callbacks.
+
+No trackpad normals are treated as screen positions, and no touch is manufactured
+from mouse events. Mouse process routing is left alone. Apple documents direct
+touch through gesture recognizers for Sidecar on macOS 27 and also requires
+explicit touch-mask configuration on earlier releases. See
+[Sidecar gesture handling](https://developer.apple.com/documentation/technotes/tn3212-adopting-gesture-recognizers-for-sidecar-touch-support)
+and [native touch opt-in](https://developer.apple.com/documentation/technotes/tn3216-supporting-touch-input-for-games-on-macos).
+The pure tests verify contact state/ownership, not hardware delivery. A supported
+Mac/Sidecar pair must still verify tap/drag cancellation, concurrent contacts,
+scale conversion and absence of duplicate emulated mouse activation.
+
 ## Game controllers
 
 The optional system GameController framework is loaded only by this opt-in

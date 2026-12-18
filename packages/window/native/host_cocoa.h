@@ -52,6 +52,7 @@ static CwCocoaRuntime cw_cocoa_runtime;
 
 typedef struct CwCocoaWindow CwCocoaWindow;
 typedef struct CwCocoaGamepads CwCocoaGamepads;
+typedef struct CwCocoaTouchState CwCocoaTouchState;
 typedef struct CwCocoaDialog CwCocoaDialog;
 typedef struct CwCocoaLoop {
     CwCocoaId app;
@@ -66,6 +67,7 @@ typedef struct CwCocoaLoop {
 struct CwCocoaWindow {
     CwCocoaLoop *loop;
     CwCocoaWindow *next;
+    CwCocoaTouchState *touch;
     CwCocoaId window, view, delegate, tracking, marked, metal, cursor;
     uint64_t token;
     uint8_t *pixels;
@@ -81,6 +83,7 @@ struct CwCocoaWindow {
 static CwCocoaLoop *cw_cocoa_active;
 static CwBackend cw_cocoa_api;
 static void cw_cocoa_cancel_dialogs(CwCocoaLoop *loop, uint64_t owner);
+static void cw_cocoa_touch_cancel_recognizer(CwCocoaWindow *host);
 static void cw_cocoa_cursor_sync(CwCocoaWindow *host, int inside);
 static void cw_cocoa_cursor_rects(CwCocoaId self, CwCocoaSel command);
 static void cw_cocoa_fullscreen(CwCocoaId self, CwCocoaSel command, CwCocoaId notification);
@@ -303,6 +306,7 @@ static void cw_cocoa_focus(CwCocoaId self, CwCocoaSel command, CwCocoaId notific
     event.a = command == cw_cocoa_sel("windowDidBecomeKey:");
     if (!event.a) {
         memset(host->keys, 0, sizeof(host->keys));
+        cw_cocoa_touch_cancel_recognizer(host);
         int inside = host->pointer_inside; cw_cocoa_cursor_sync(host, 0); host->pointer_inside = inside;
     }
     else cw_cocoa_cursor_sync(host, host->pointer_inside);
@@ -744,6 +748,7 @@ static int cw_cocoa_main(void) {
     return 1;
 }
 #include "host_cocoa_gamepad.h"
+#include "host_cocoa_touch.h"
 static void *cw_cocoa_open(void) {
 #if defined(__APPLE__)
     extern int pthread_main_np(void);
@@ -763,6 +768,8 @@ static void *cw_cocoa_open(void) {
     }
     if (cw_cocoa_gamepads_open(loop)) cw_cocoa_api.capabilities |= CW_CAP_GAMEPAD;
     else cw_cocoa_api.capabilities &= ~CW_CAP_GAMEPAD;
+    if (cw_cocoa_touch_open()) cw_cocoa_api.capabilities |= CW_CAP_TOUCH;
+    else cw_cocoa_api.capabilities &= ~CW_CAP_TOUCH;
     cw_cocoa_void(pool, "drain");
     cw_cocoa_active = loop;
     return loop;
@@ -781,6 +788,7 @@ static void cw_cocoa_destroy(void *opaque, void *value) {
     CwEvent event = {0}; event.kind = CW_DESTROYED;
     cw_cocoa_queue(host, event);
     host->live = 0; // Native callbacks must never dereference freed application state.
+    cw_cocoa_touch_detach(host);
     cw_cocoa_void(host->view, "unregisterDraggedTypes");
     cw_cocoa_runtime.set_ivar(host->view, "_carrotHost", NULL);
     cw_cocoa_runtime.set_ivar(host->delegate, "_carrotHost", NULL);
@@ -850,6 +858,7 @@ static void *cw_cocoa_create(void *opaque, const CwConfig *config) {
     cw_cocoa_bool(host->window, "setReleasedWhenClosed:", 0);
     cw_cocoa_bool(host->window, "setAcceptsMouseMovedEvents:", 1);
     cw_cocoa_object(host->window, "setContentView:", host->view);
+    cw_cocoa_touch_attach(host);
     cw_cocoa_object(host->window, "setDelegate:", host->delegate);
     CW_COCOA_SEND(unsigned char (*)(CwCocoaId, CwCocoaSel, CwCocoaId))(host->window, cw_cocoa_sel("makeFirstResponder:"), host->view);
 
@@ -921,6 +930,7 @@ static int cw_cocoa_visible(void *opaque, void *value, int visible) {
     CwCocoaWindow *host = value;
     if (!host || !host->live || host->loop != opaque || !cw_cocoa_main()) return cw_fail("Invalid AppKit visibility request");
     CwCocoaId pool = cw_cocoa_pool();
+    if (!visible) cw_cocoa_touch_cancel_recognizer(host);
     cw_cocoa_object(host->window, visible ? "makeKeyAndOrderFront:" : "orderOut:", NULL);
     cw_cocoa_void(pool, "drain");
     return 1;

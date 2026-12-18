@@ -199,5 +199,39 @@ int main(void) {
     assert(cw_cocoa_reserve(&loop,CW_COCOA_QUEUE_LIMIT-loop.count));loop.count=CW_COCOA_QUEUE_LIMIT;
     assert(!cw_cocoa_pad_sample(&loop,&first,&pad,&sample)&&!pad.owner&&loop.failed);
     free(loop.events);
+    loop=(CwCocoaLoop){0};first=(CwCocoaWindow){.loop=&loop,.token=11,.live=1};
+    second=(CwCocoaWindow){.loop=&loop,.token=22,.live=1};
+    CwCocoaTouchState touch_a={0},touch_b={0};first.touch=&touch_a;second.touch=&touch_b;
+    CwCocoaContact *primary=&touch_a.slots[0],*secondary=&touch_a.slots[1],*other=&touch_b.slots[0];
+    assert(!cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_MOVE,(CwCocoaPoint){1,2}));
+    assert(cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_START,(CwCocoaPoint){2,4}));
+    uint32_t first_id=primary->id;
+    assert(first_id&&!primary->published&&!loop.count); // no events before AppKit recognition
+    assert(!cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_START,(CwCocoaPoint){2,4}));
+    assert(cw_cocoa_touch_stage(&first,&touch_a,secondary,CW_TOUCH_START,(CwCocoaPoint){-3,6}));
+    uint32_t second_id=secondary->id;
+    assert(second_id!=first_id&&cw_cocoa_touch_active(&touch_a));
+    assert(cw_cocoa_touch_publish(&first,&touch_a)&&loop.count==2&&primary->published&&secondary->published);
+    assert(loop.events[0].kind==CW_TOUCH&&loop.events[0].a==CW_TOUCH_START&&loop.events[0].code==first_id);
+    assert(loop.events[1].code==second_id&&loop.events[1].x==-3&&loop.events[1].y==6);
+    assert(cw_cocoa_touch_stage(&second,&touch_b,other,CW_TOUCH_START,(CwCocoaPoint){15,30})&&other->id!=first_id);
+    assert(cw_cocoa_touch_publish(&second,&touch_b)&&loop.events[2].window==22);
+    assert(cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_MOVE,(CwCocoaPoint){10,20}));
+    assert(!cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_MOVE,(CwCocoaPoint){10,20}));
+    assert(cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_END,(CwCocoaPoint){NAN,NAN}));
+    assert(!cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_MOVE,(CwCocoaPoint){30,40}));
+    assert(cw_cocoa_touch_publish(&first,&touch_a)&&!primary->id&&loop.count==5);
+    assert(loop.events[4].a==CW_TOUCH_END&&loop.events[4].code==first_id&&loop.events[4].x==10&&loop.events[4].y==20);
+    assert(cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_START,(CwCocoaPoint){44,66})&&primary->id!=first_id);
+    cw_cocoa_touch_cancel(&first,1); // only published contacts cancel; pending new start is invisible
+    assert(loop.count==6&&loop.events[5].a==CW_TOUCH_CANCEL&&loop.events[5].code==second_id&&loop.events[5].window==11);
+    assert(!cw_cocoa_touch_active(&touch_a)&&cw_cocoa_touch_active(&touch_b));
+    second.live=0;cw_cocoa_touch_cancel(&second,1);
+    assert(loop.count==6&&!other->id);
+    assert(cw_cocoa_touch_stage(&first,&touch_a,primary,CW_TOUCH_START,(CwCocoaPoint){2,4}));
+    assert(cw_cocoa_reserve(&loop,CW_COCOA_QUEUE_LIMIT-loop.count));loop.count=CW_COCOA_QUEUE_LIMIT;
+    assert(!cw_cocoa_touch_publish(&first,&touch_a)&&!primary->published&&loop.failed);
+    cw_cocoa_touch_cancel(&first,0);assert(!primary->id);
+    free(loop.events);
     puts("Cocoa pure transport tests passed (no AppKit runtime)");
 }
