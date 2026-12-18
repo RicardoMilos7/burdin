@@ -422,6 +422,11 @@ priv fn native_batch_destroyed(events: [TargetedEvent], id: WindowId): bool {
     false
 }
 
+priv struct WindowRoute {
+    input: WindowInput,
+    app_key: Option<usize>,
+}
+
 /// One input adapter per live WindowId from a single event pump.
 /// This registry does not own windows, invoke a platform API or replace
 /// their individual models, renderers, accessibility or close policies.
@@ -452,7 +457,8 @@ priv fn native_batch_destroyed(events: [TargetedEvent], id: WindowId): bool {
 /// assert(routes.translate(&batch[2]).is_none()) // no duplicate teardown
 /// ```
 struct WindowInputRoutes {
-    priv inputs: Map<WindowId, WindowInput>,
+    priv inputs: Map<WindowId, WindowRoute>,
+    priv keys: Map<usize, WindowId>,
 }
 
 WindowInputRoutes {
@@ -468,16 +474,41 @@ WindowInputRoutes {
     /// assert(routes.retire(WindowId.new(1)))
     /// ```
     fn new(): WindowInputRoutes {
-        WindowInputRoutes { inputs: Map<WindowId, WindowInput>.new() }
+        WindowInputRoutes { inputs: Map<WindowId, WindowRoute>.new(), keys: Map<usize, WindowId>.new() }
     }
 
     /// Add a new live ID without resetting a duplicate's pointer or touch.
     /// WindowId zero is never a native destination.
     fn register(&mut self, id: WindowId, scale: f64): bool {
+        self.add_route(id, scale, Option.None)
+    }
+
+    /// Bind a nonzero app key to one live native window. Both keys and
+    /// WindowIds are unique among live routes. Reopening a key requires
+    /// retiring its old route and passing the freshly created WindowId.
+    /// Incoming packets still route by native ID, never by a reusable key.
+    fn register_keyed(&mut self, key: usize, id: WindowId, scale: f64): bool {
+        self.add_route(id, scale, Option.Some(key))
+    }
+
+    /// Resolve an app-owned command to the current lifetime of its window.
+    /// This is a local lookup, not a native handle or an OS liveness query.
+    fn window_for_key(&self, key: usize): Option<WindowId> {
+        let id = self.keys.get(&key) orelse return Option.None
+        Option.Some(*id)
+    }
+
+    priv fn add_route(&mut self, id: WindowId, scale: f64, key: Option<usize>): bool {
         if id.as_u64() == 0 || self.inputs.contains_key(&id) {
             return false
         }
-        self.inputs.insert(id, WindowInput.new(scale))
+        if let Option.Some(value) = key {
+            if value == 0 || self.keys.contains_key(&value) {
+                return false
+            }
+            self.keys.insert(value, id)
+        }
+        self.inputs.insert(id, WindowRoute { input: WindowInput.new(scale), app_key: key })
         true
     }
 
@@ -489,8 +520,8 @@ WindowInputRoutes {
 
     /// Apply authoritative metrics to one window's adapter only.
     fn set_scale(&mut self, id: WindowId, scale: f64): bool {
-        if let Option.Some(input) = self.inputs.get_mut(&id) {
-            return input.set_scale(scale)
+        if let Option.Some(route) = self.inputs.get_mut(&id) {
+            return route.input.set_scale(scale)
         }
         false
     }
@@ -498,7 +529,11 @@ WindowInputRoutes {
     /// Forget an explicitly closed window. Queued events for it won't be
     /// routed to a sibling or to a future window with the same app key.
     fn retire(&mut self, id: WindowId): bool {
-        self.inputs.remove(&id).is_some()
+        let route = self.inputs.remove(&id) orelse return false
+        if let Option.Some(key) = route.app_key {
+            let _ = self.keys.remove(&key)
+        }
+        true
     }
 
     /// Before translating a drained batch, retire its destroyed IDs in
@@ -527,8 +562,8 @@ WindowInputRoutes {
             }
             return Option.None
         }
-        let input = self.inputs.get_mut(&id) orelse return Option.None
-        let signal = input.translate_signal(&event.event) orelse return Option.None
+        let route = self.inputs.get_mut(&id) orelse return Option.None
+        let signal = route.input.translate_signal(&event.event) orelse return Option.None
         Option.Some((id, signal))
     }
 }
@@ -953,6 +988,38 @@ test "native terminal batches retire even earlier handle-sensitive events withou
         assert(false)?
     }
     assert(routed_event(&mut routes, second, WindowEvent.RedrawRequested).is_none())?
+}
+
+test "native app keys keep old packets from inheriting reopened routes" {
+    let owner = WindowId.new(7)
+    let old = WindowId.new(18014398509482107)
+    let replacement = WindowId.new(18014398509482108)
+    let unkeyed = WindowId.new(91)
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register_keyed(1, owner, 1.0))?
+    assert(routes.register_keyed(2, old, 2.0))?
+    assert(routes.register(unkeyed, 1.0))?
+    assert(!routes.register_keyed(0, replacement, 1.0))?
+    assert(!routes.register_keyed(2, replacement, 1.0))?
+    assert(!routes.register_keyed(3, old, 1.0))?
+    assert(!routes.register_keyed(3, unkeyed, 1.0))?
+    assert_eq(routes.window_for_key(2), Option.Some(old))?
+    assert(routed_event(&mut routes, old, WindowEvent.CloseRequested).is_some())?
+    assert_eq(routes.window_for_key(2), Option.Some(old))?
+    let terminal = List<TargetedEvent>.from([
+        TargetedEvent { window_id: old, event: WindowEvent.RedrawRequested },
+        TargetedEvent { window_id: old, event: WindowEvent.Destroyed },
+    ])
+    assert_eq(routes.retire_destroyed(terminal.as_slice()), List<WindowId>.from([old]))?
+    assert(routes.window_for_key(2).is_none())?
+    assert(routes.register_keyed(2, replacement, 3.0))?
+    for packet in terminal.iter() {
+        assert(routes.translate(&packet).is_none())?
+    }
+    assert(!routes.retire(old))?
+    assert_eq(routes.window_for_key(1), Option.Some(owner))?
+    assert_eq(routes.window_for_key(2), Option.Some(replacement))?
+    assert(routed_event(&mut routes, replacement, WindowEvent.RedrawRequested).is_some())?
 }
 
 test "native accessibility events round trip stable identifiers beyond float precision" {

@@ -94,6 +94,30 @@ target/ci/carrot run packages/radish/examples/native_multiple_windows.ct -- coco
   record the native session and compositor. These checks do not verify
   multiple GPU swapchains, AccessKit, clipboard, chooser or native modal parity.
 
+#### Reopen an independent sibling
+
+First run the no-desktop ownership fixture:
+
+```sh
+target/ci/carrot run packages/radish/examples/native_multiple_windows.ct -- --check-reopen
+```
+
+Then append `--reopen` to the matching desktop selector above (for example,
+`target/ci/carrot run packages/radish/examples/native_multiple_windows.ct -- wayland --reopen`).
+
+- [ ] In the primary counter, click **Open sibling window** repeatedly
+  while the sibling is open. No duplicate window should appear.
+- [ ] Increment both counters. Close the sibling using its window controls.
+  Nothing should reopen until you press **Open sibling window** again.
+- [ ] Open the sibling. Its count and widget focus should start fresh; the
+  original primary counter's count should not reset. Resize the new sibling,
+  close it again, and repeat. Close the primary and confirm the surviving
+  sibling still works independently until closed or the demo times out.
+
+The fixture synthesizes terminal events including resize/redraw before
+destruction and packets for an old native ID after its app key is reused.
+It does not verify compositor behavior or real native window creation.
+
 ### Initial native maximized/topmost state
 
 Initial `WindowConfig.with_maximized(true)` is now forwarded to each native

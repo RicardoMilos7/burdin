@@ -159,8 +159,13 @@ once, without querying that handle. A close request is not terminal; the
 app decides whether the live window should close.
 
 The `native_multiple_windows.ct` example owns two independent programs
-and software renderers under one event loop. Native integration with
-the shared-model `WindowSet` still needs:
+and software renderers under one event loop. Bind a nonzero app key with
+`register_keyed` to look up a live destination with `window_for_key`.
+The app can reuse a key after retirement, but its new window gets a
+fresh native ID, pointer route, tree and renderer. Treat a lookup as a
+local binding, not proof that an OS resource is still available. The
+example's `--reopen` mode demonstrates this lifecycle without adopting
+the SDL host. Native integration with the shared-model `WindowSet` still needs:
 
 - An opt-in host selected once, retaining both app key and actual WindowId
   per pane. Reject stale events after key reuse. Leave the SDL `Desktop`

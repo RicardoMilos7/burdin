@@ -30,26 +30,43 @@ use radish.{
     Theme,
     WindowInputRoutes,
     button,
-    column,
+    column_of,
     text,
+}
+
+priv const PRIMARY: usize = 1
+priv const SIBLING: usize = 2
+
+priv enum CounterMessage : Copy, Clone, Eq, Debug {
+    Increment,
+    OpenSibling,
 }
 
 priv struct Counter {
     label: String,
     count: i32,
+    reopen: bool,
+    reopen_requested: bool,
 }
 
-Counter : App<i32> {
-    fn view(&self): Element<i32> {
-        column([
-            text<i32>(self.label.as_str()),
-            text<i32>("Count: {self.count}"),
-            button("Increment here").on_press(1).key("increment"),
-        ]).padding(20.0).spacing(10.0)
+Counter : App<CounterMessage> {
+    fn view(&self): Element<CounterMessage> {
+        let mut items = List<Element<CounterMessage>>.from([
+            text<CounterMessage>(self.label.as_str()),
+            text<CounterMessage>("Count: {self.count}"),
+            button("Increment here").on_press(CounterMessage.Increment).key("increment"),
+        ])
+        if self.reopen {
+            items.push(button("Open sibling window").on_press(CounterMessage.OpenSibling).key("open-sibling"))
+        }
+        column_of(items).padding(20.0).spacing(10.0)
     }
 
-    fn update(&mut self, count: i32) {
-        self.count += count
+    fn update(&mut self, message: CounterMessage) {
+        match message {
+            CounterMessage.Increment => { self.count += 1 }
+            CounterMessage.OpenSibling => { self.reopen_requested = self.reopen }
+        }
     }
 }
 
@@ -62,7 +79,7 @@ priv enum PaneAction : Copy, Clone, Eq, Debug {
 
 priv struct Pane {
     id: WindowId,
-    program: Program<Counter, i32>,
+    program: Program<Counter, CounterMessage>,
     renderer: Renderer,
     metrics: NativeMetrics,
     configured: bool,
@@ -78,11 +95,18 @@ priv fn layout_scale(metrics: NativeMetrics): f64 {
 }
 
 Pane {
-    priv fn new(id: WindowId, title: str, metrics: NativeMetrics, configured: bool, theme: Theme): Pane {
+    priv fn new(
+        id: WindowId,
+        title: str,
+        metrics: NativeMetrics,
+        configured: bool,
+        theme: Theme,
+        reopen: bool = false,
+    ): Pane {
         let scale = layout_scale(metrics)
         let logical = metrics.size.to_logical(scale)
-        let mut program = Program<Counter, i32>.new(
-            Counter { label: title.to_string(), count: 0 },
+        let mut program = Program<Counter, CounterMessage>.new(
+            Counter { label: title.to_string(), count: 0, reopen, reopen_requested: false },
             logical.width,
             logical.height,
         )
@@ -157,11 +181,75 @@ priv fn index_of(panes: &List<Pane>, id: WindowId): Option<usize> {
     Option.None
 }
 
+priv fn retire_destroyed_panes(routes: &mut WindowInputRoutes, panes: &mut List<Pane>, events: [TargetedEvent]) {
+    // A terminal event invalidates even earlier handle-sensitive traffic.
+    for id in routes.retire_destroyed(events).into_iter() {
+        if let Option.Some(i) = index_of(&*panes, id) {
+            let _ = panes.remove(i)
+        }
+    }
+}
+
+priv fn can_open_sibling(routes: &WindowInputRoutes, source: WindowId): bool {
+    routes.window_for_key(PRIMARY) == Option.Some(source) && routes.window_for_key(SIBLING).is_none()
+}
+
+priv fn take_sibling_request(routes: &WindowInputRoutes, pane: &mut Pane): bool {
+    let requested = pane.program.model.reopen_requested
+    pane.program.model.reopen_requested = false
+    requested && can_open_sibling(routes, pane.id)
+}
+
+priv fn open_counter(
+    host: &mut NativeEventLoop,
+    routes: &mut WindowInputRoutes,
+    panes: &mut List<Pane>,
+    key: usize,
+    reopen: bool = false,
+): Result<()> {
+    if routes.window_for_key(key).is_some() {
+        return Result.Ok(())
+    }
+    let (title, theme) = if key == PRIMARY {
+        ("Radish native left", Theme.light())
+    } else if key == SIBLING {
+        ("Radish native right", Theme.dark())
+    } else {
+        return Result.Err(WindowError.InvalidHandle)
+    }
+    let controls = reopen && key == PRIMARY
+    let height = if controls { 220.0 } else { 180.0 }
+    let config = WindowConfig.new(title, 320.0, height).with_min_size(180.0, 128.0)
+    let id = host.create_window(config)?
+    let metrics = match host.metrics(id) {
+        Result.Ok(metrics) => metrics,
+        Result.Err(err) => {
+            host.close_window(id)?
+            return Result.Err(err)
+        }
+    }
+    if !routes.register_keyed(key, id, layout_scale(metrics)) {
+        host.close_window(id)?
+        return Result.Err(WindowError.InvalidHandle)
+    }
+    let configured = host.backend() != BackendKind.Wayland
+    panes.push(Pane.new(id, title, metrics, configured, theme, controls))
+    Result.Ok(())
+}
+
 fn main(): Result<()> {
     let args = env.args()
-    if args.len() != 2 || args[1].as_str() == "--help" {
-        println("Usage: native_multiple_windows x11|wayland|win32|cocoa")
+    if args.len() == 2 && args[1].as_str() == "--check-reopen" {
+        verify_reopened_sibling()?
+        println("Native sibling ownership sequence passed (no desktop opened).")
+        return Result.Ok(())
+    }
+    let reopen = args.len() == 3 && args[2].as_str() == "--reopen"
+    if (args.len() != 2 && !reopen) || args[1].as_str() == "--help" {
+        println("Usage: native_multiple_windows x11|wayland|win32|cocoa [--reopen]")
         println("Opens two independent software-rendered counters; closes after 60 seconds.")
+        println("With --reopen, close the sibling and use Open sibling window in the primary counter.")
+        println("Use --check-reopen for the ownership fixture without opening windows.")
         return Result.Ok(())
     }
     let backend = match args[1].as_str() {
@@ -177,26 +265,14 @@ fn main(): Result<()> {
     let mut host = NativeEventLoop.open(backend)?
     let mut routes = WindowInputRoutes.new()
     let mut panes = List<Pane>.new()
-    for (title, theme) in [("Radish native left", Theme.light()), ("Radish native right", Theme.dark())] {
-        let config = WindowConfig.new(title, 320.0, 180.0).with_min_size(180.0, 128.0)
-        let id = host.create_window(config)?
-        let metrics = host.metrics(id)?
-        if !routes.register(id, layout_scale(metrics)) {
-            return Result.Err(WindowError.InvalidHandle)
-        }
-        panes.push(Pane.new(id, title, metrics, backend != BackendKind.Wayland, theme))
-    }
+    open_counter(&mut host, &mut routes, &mut panes, PRIMARY, reopen)?
+    open_counter(&mut host, &mut routes, &mut panes, SIBLING)?
     let started = Instant.now()
     let mut elapsed: u64 = 0
     while !panes.is_empty() && elapsed < 60000 {
         let events = host.poll_events()?
-        // The pump already ran the OS. A Destroyed later in the batch
-        // invalidates even earlier Resize/Redraw records for this ID.
-        for id in routes.retire_destroyed(events.as_slice()).into_iter() {
-            if let Option.Some(i) = index_of(&panes, id) {
-                let _ = panes.remove(i)
-            }
-        }
+        retire_destroyed_panes(&mut routes, &mut panes, events.as_slice())
+        let mut reopen_from: Option<WindowId> = Option.None
         for event in events.iter() {
             if let Option.Some((id, signal)) = routes.translate(&event) {
                 if let Option.Some(i) = index_of(&panes, id) {
@@ -210,9 +286,20 @@ fn main(): Result<()> {
                         PaneAction.Destroyed => {
                             let _ = panes.remove(i)
                         }
-                        PaneAction.NoChange => (),
+                        PaneAction.NoChange => {
+                            if take_sibling_request(&routes, &mut panes[i]) {
+                                reopen_from = Option.Some(id)
+                            }
+                        }
                     }
                 }
+            }
+        }
+        // The origin must still exist after ordinary closes in this batch.
+        // The new generation never sees input from this already-drained batch.
+        if let Option.Some(id) = reopen_from {
+            if can_open_sibling(&routes, id) {
+                open_counter(&mut host, &mut routes, &mut panes, SIBLING)?
             }
         }
         let now = started.elapsed().as_millis()
@@ -236,6 +323,74 @@ fn main(): Result<()> {
         host.close_window(pane.id)?
     }
     Result.Ok(())
+}
+
+priv fn press_open_sibling(pane: &mut Pane): Result<()> {
+    let button_index = pane.program.tree.find_key("open-sibling").unwrap()
+    let id = pane.program.tree.nodes[button_index].id
+    assert(pane.program.tree.focus(id))
+    let key = Input.KeyDown(radish.Key.Enter, radish.Modifiers.none())
+    assert_eq(pane.input(DesktopSignal.Action(DesktopAction.Input(key))), PaneAction.NoChange)
+    assert(pane.program.model.reopen_requested)
+    Result.Ok(())
+}
+
+priv fn verify_reopened_sibling(): Result<()> {
+    let primary = WindowId.new(7)
+    let old = WindowId.new(23)
+    let replacement = WindowId.new(74)
+    let metrics = NativeMetrics {
+        size: PhysicalSize.new(320, 220),
+        position: PhysicalPosition.new(0, 0),
+        scale: 1.0,
+        visible: true,
+        maximized: false,
+    }
+    let mut panes = List<Pane>.from([
+        Pane.new(primary, "Left", metrics, true, Theme.light(), true),
+        Pane.new(old, "Right", metrics, true, Theme.dark()),
+    ])
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register_keyed(PRIMARY, primary, 1.0) && routes.register_keyed(SIBLING, old, 1.0))
+    panes[0].program.send(CounterMessage.Increment)
+    panes[1].program.send(CounterMessage.Increment)
+    press_open_sibling(&mut panes[0])?
+    let focus = panes[0].program.tree.focus_id
+    assert(!take_sibling_request(&routes, &mut panes[0]))
+    let ended = List<TargetedEvent>.from([
+        TargetedEvent { window_id: old, event: WindowEvent.Resized(PhysicalSize.new(640, 320)) },
+        TargetedEvent { window_id: old, event: WindowEvent.RedrawRequested },
+        TargetedEvent { window_id: old, event: WindowEvent.Destroyed },
+    ])
+    retire_destroyed_panes(&mut routes, &mut panes, ended.as_slice())
+    assert_eq(panes.len(), 1)
+    assert(!take_sibling_request(&routes, &mut panes[0]))
+    for packet in ended.iter() {
+        assert(routes.translate(&packet).is_none())
+    }
+    press_open_sibling(&mut panes[0])?
+    assert(take_sibling_request(&routes, &mut panes[0]))
+    assert(can_open_sibling(&routes, primary))
+    assert(routes.register_keyed(SIBLING, replacement, 1.0))
+    panes.push(Pane.new(replacement, "Right", metrics, true, Theme.dark()))
+    retire_destroyed_panes(&mut routes, &mut panes, ended.as_slice())
+    assert_eq(panes.len(), 2)
+    assert_eq(routes.window_for_key(SIBLING), Option.Some(replacement))
+    assert_eq(panes[1].program.model.count, 0)
+    assert_eq(panes[1].program.tree.focus_id, 0)
+    assert_eq(panes[0].program.model.count, 1)
+    assert_eq(panes[0].program.tree.focus_id, focus)
+    assert(!can_open_sibling(&routes, primary))
+    // A command accepted earlier in a batch must revalidate its origin.
+    assert(routes.retire(replacement))
+    assert(can_open_sibling(&routes, primary))
+    assert(routes.retire(primary))
+    assert(!can_open_sibling(&routes, primary))
+    Result.Ok(())
+}
+
+test "a native sibling can reopen with a fresh route after terminal retirement" {
+    verify_reopened_sibling()?
 }
 
 test "a shared native input batch updates only the receiving Radish counter" {
