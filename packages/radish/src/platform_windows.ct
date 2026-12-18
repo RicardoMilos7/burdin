@@ -86,6 +86,10 @@ Pane<M> where M: Clone {
 
     priv fn configure(&mut self, metrics: DesktopMetrics) {
         self.surface_changed()
+        self.apply_metrics(metrics)
+    }
+
+    priv fn apply_metrics(&mut self, metrics: DesktopMetrics) {
         self.metrics = metrics
         self.tree.set_scale(metrics.scale)
         self.tree.resize(metrics.logical_width(), metrics.logical_height())
@@ -133,6 +137,14 @@ Pane<M> where M: Clone {
     }
 
     priv fn present(&mut self): Result<()> {
+        let refreshed = if let Option.Some(output) = self.output.first_mut() {
+            output.refresh_metrics()?
+        } else {
+            Option.None
+        }
+        if let Option.Some(metrics) = refreshed {
+            self.apply_metrics(metrics)
+        }
         let m = self.metrics
         let mut draw = false
         if let Option.Some(output) = self.output.first() {

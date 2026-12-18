@@ -28,6 +28,7 @@ extern "C" {
     priv fn carrot_ui_native(id: u32, a: CPtr<u64>, b: CPtr<u64>): i32
     priv fn carrot_ui_release_metal(id: u32)
     priv fn carrot_ui_present(id: u32, w: i32, h: i32, pixels: CPtr<u8>, length: usize): i32
+    priv fn carrot_ui_try_present(id: u32, w: i32, h: i32, pixels: CPtr<u8>, length: usize): i32
     priv fn carrot_ui_title(id: u32, title: CPtr<CChar>): i32
     priv fn carrot_ui_edit(id: u32, active: i32, x: f64, y: f64, width: f64, height: f64): i32
     priv fn carrot_ui_restore(id: u32, x: i32, y: i32, maximized: i32): i32
@@ -438,6 +439,20 @@ Desktop {
             return Result.Err(WindowError.BackendError("Empty frame".to_string()))
         }
         checked(unsafe { carrot_ui_present(self.number(), width, height, (&rgba[0]) as CPtr<u8>, rgba.len()) })
+    }
+
+    // The managed loops can recover a stale snapshot by querying metrics and
+    // rebuilding the frame. Retain the strict direct-presentation API above.
+    priv fn present_snapshot(&self, width: i32, height: i32, rgba: [u8]): Result<bool, WindowError> {
+        if rgba.is_empty() {
+            return Result.Err(WindowError.BackendError("Empty frame".to_string()))
+        }
+        let status = unsafe { carrot_ui_try_present(self.number(), width, height, (&rgba[0]) as CPtr<u8>, rgba.len()) }
+        if status < 0 {
+            return Result.Ok(false)
+        }
+        checked(status)?
+        Result.Ok(true)
     }
 
     /// Query real platform handles. Keep this window alive until all

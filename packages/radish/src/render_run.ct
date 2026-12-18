@@ -64,14 +64,16 @@ priv struct SurfacePacing {
     shown: bool,
     retry_at: Option<u64>,
     delay_ms: u64,
+    metrics_stale: bool,
 }
 
 SurfacePacing {
     priv fn new(): SurfacePacing {
-        SurfacePacing { status: Option.None, shown: false, retry_at: Option.None, delay_ms: 16 }
+        SurfacePacing { status: Option.None, shown: false, retry_at: Option.None, delay_ms: 16, metrics_stale: false }
     }
 
     priv fn observe(&mut self, status: Option<FrameStatus>, now: u64) {
+        self.metrics_stale = false
         self.status = status
         self.shown = status.is_none() || status == Option.Some(FrameStatus.Presented)
         if status == Option.Some(FrameStatus.TimedOut) {
@@ -81,6 +83,14 @@ SurfacePacing {
             self.retry_at = Option.None
             self.delay_ms = 16
         }
+    }
+
+    priv fn defer_metrics(&mut self, now: u64) {
+        self.metrics_stale = true
+        self.shown = false
+        self.status = Option.None
+        self.retry_at = Option.Some(now.saturating_add(self.delay_ms))
+        self.delay_ms = (self.delay_ms * 2).min(250)
     }
 
     priv fn ready(&self, dirty: bool, now: u64): bool {
@@ -129,7 +139,7 @@ DeviceWindow {
     }
 
     priv fn draw<M>(&mut self, host: &Desktop, m: DesktopMetrics, renderer: &mut Renderer, tree: &Tree<M>): Result<
-        (Presentation, Option<FrameStatus>),
+        (Presentation, Option<FrameStatus>, bool),
     > {
         let w = m.width as u32
         let h = m.height as u32
@@ -144,11 +154,11 @@ DeviceWindow {
             }
             let status = surface.try_present(&mut self.device, &self.target)?
             self.surface = Option.Some(surface)
-            return Result.Ok((Presentation.GpuSurface, Option.Some(status)))
+            return Result.Ok((Presentation.GpuSurface, Option.Some(status), true))
         }
         let bytes = self.device.read_rgba(&self.target)?
-        host.present(m.width, m.height, bytes.as_slice())?
-        Result.Ok((Presentation.GpuReadback, Option.None))
+        let current = host.present_snapshot(m.width, m.height, bytes.as_slice())?
+        Result.Ok((Presentation.GpuReadback, Option.None, current))
     }
 }
 
@@ -236,6 +246,19 @@ Presenter {
         self.pacing.ready(dirty, self.started.elapsed().as_millis())
     }
 
+    priv fn refresh_metrics(&mut self): Result<Option<DesktopMetrics>> {
+        if !self.pacing.metrics_stale || !self.should_present(false) {
+            return Result.Ok(Option.None)
+        }
+        let metrics = self.host.metrics()?
+        self.pacing.metrics_stale = false
+        if metrics.width <= 0 || metrics.height <= 0 {
+            // A minimized/empty window waits for a new native event.
+            self.pacing.observe(Option.Some(FrameStatus.Suspended), self.started.elapsed().as_millis())
+        }
+        Result.Ok(Option.Some(metrics))
+    }
+
     /// Did the most recent attempt reach a presentable window rather than being deferred?
     fn presented(&self): bool {
         self.pacing.shown
@@ -279,8 +302,13 @@ Presenter {
             }
         }
         renderer.paint(tree, m.width, m.height, m.scale)
-        self.host.present(m.width, m.height, renderer.bytes())?
-        self.pacing.observe(Option.None, self.started.elapsed().as_millis())
+        let current = self.host.present_snapshot(m.width, m.height, renderer.bytes())?
+        let now = self.started.elapsed().as_millis()
+        if current {
+            self.pacing.observe(Option.None, now)
+        } else {
+            self.pacing.defer_metrics(now)
+        }
         Result.Ok(Presentation.Software)
     }
 
@@ -292,8 +320,13 @@ Presenter {
             self.devices.push(opened)
         }
         let active = self.devices.first_mut().unwrap()
-        let (path, status) = active.draw(&self.host, m, renderer, tree)?
-        self.pacing.observe(status, self.started.elapsed().as_millis())
+        let (path, status, current) = active.draw(&self.host, m, renderer, tree)?
+        let now = self.started.elapsed().as_millis()
+        if current {
+            self.pacing.observe(status, now)
+        } else {
+            self.pacing.defer_metrics(now)
+        }
         Result.Ok(path)
     }
 }
@@ -676,10 +709,16 @@ where
         }
         let start = Instant.now()
         let rebuild = self.program.view_dirty || self.program.frames == 0
-        let changed = self.program.frame()
+        let mut changed = self.program.frame()
         self.settle_close()
         if self.closed {
             return Result.Ok(false)
+        }
+        if let Option.Some(metrics) = self.output.refresh_metrics()? {
+            self.metrics = metrics
+            self.program.tree.set_scale(metrics.scale)
+            self.program.tree.resize(metrics.logical_width(), metrics.logical_height())
+            changed = true
         }
         let m = self.metrics
         if changed {
@@ -771,4 +810,47 @@ test "hidden surfaces wait for exposure while software and GPU readback count su
         pacing.observe(Option.None, 302)
         assert(pacing.shown)?
     }
+}
+
+test "stale SDL metrics defer presentation without reporting a GPU timeout" {
+    let mut pacing = SurfacePacing.new()
+    pacing.observe(Option.None, 9)
+    assert(pacing.shown)?
+    pacing.defer_metrics(10)
+    assert(pacing.metrics_stale && !pacing.shown && pacing.status.is_none())?
+    assert_eq(pacing.wait(250, 10), 16)?
+    assert(!pacing.ready(true, 25))?
+    assert(pacing.ready(false, 26))?
+    pacing.defer_metrics(26)
+    assert_eq(pacing.wait(250, 26), 32)?
+    pacing.observe(Option.None, 58)
+    assert(pacing.shown && !pacing.metrics_stale)?
+    assert(!pacing.ready(false, 59))?
+    assert_eq(pacing.wait(250, 59), 250)?
+}
+
+#[only_if(env: "CARROT_UI_TEST_DESKTOP"), pass_env("LD_LIBRARY_PATH")]
+test "the dummy SDL presenter refreshes a stale snapshot and draws the next frame" {
+    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
+    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let host = match Desktop.open("Stale metrics", 120, 80) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => panic(format("could not create dummy SDL fixture: {reason}").as_str()),
+    }
+    let actual = host.metrics().unwrap()
+    let mut stale = actual
+    stale.width -= 1
+    let mut present = Presenter.new(host, RenderMode.Software)
+    let mut renderer = Renderer.new()
+    let mut view = Tree<i32>.new(actual.logical_width(), actual.logical_height())
+    view.rebuild(tree.text<i32>("Paint"))
+    assert_eq(present.present(stale, &mut renderer, &view).unwrap(), Presentation.Software)?
+    assert(!present.presented())?
+    assert(present.surface_status().is_none())?
+    present.pacing.retry_at = Option.Some(0)
+    let next = present.refresh_metrics().unwrap().unwrap()
+    assert_eq(next.width, actual.width)?
+    assert_eq(next.height, actual.height)?
+    assert_eq(present.present(next, &mut renderer, &view).unwrap(), Presentation.Software)?
+    assert(present.presented())?
 }

@@ -349,7 +349,16 @@ int carrot_ui_edit(uint32_t id, int enabled, double x, double y, double w, doubl
 
 int carrot_ui_dark(void) { return hosts && sdl.GetSystemTheme() == UI_DARK; }
 
-int carrot_ui_present(uint32_t id, int width, int height, const uint8_t *rgba, size_t length) {
+// Recheck only after an SDL failure, preserving that failure's diagnostic
+// when dimensions stay unchanged. -1 explicitly requests fresh metrics.
+static int present_failed(Host *host, int width, int height) {
+    sdl_error();
+    int w, h;
+    if (sdl.GetWindowSizeInPixels(host->window, &w, &h) && (w != width || h != height)) return -1;
+    return 0;
+}
+
+int carrot_ui_try_present(uint32_t id, int width, int height, const uint8_t *rgba, size_t length) {
     Host *h = lookup(id);
     if (!h) return 0;
     if (!rgba || width <= 0 || height <= 0 || width > INT_MAX / 4 ||
@@ -357,17 +366,24 @@ int carrot_ui_present(uint32_t id, int width, int height, const uint8_t *rgba, s
         return fail("Expected one RGBA8 pixel per device pixel");
     int w, y;
     if (!sdl.GetWindowSizeInPixels(h->window, &w, &y)) return sdl_error();
-    if (w != width || y != height) return fail("Surface resized before presentation");
+    if (w != width || y != height) return -1;
     Surface *dst = sdl.GetWindowSurface(h->window);
-    if (!dst) return sdl_error();
+    if (!dst) return present_failed(h, width, height);
     // Wrap, don't copy, the Carrot buffer. SDL performs the one format
     // conversion into the actual platform surface. No pointer is retained.
     Surface *src = sdl.CreateSurfaceFrom(width, height, UI_RGBA32, (void *)rgba, width * 4);
     if (!src) return sdl_error();
     bool ok = sdl.SetSurfaceBlendMode(src, 0) && sdl.BlitSurface(src, NULL, dst, NULL);
-    if (!ok) sdl_error();
+    int status = ok ? 1 : present_failed(h, width, height);
     sdl.DestroySurface(src);
-    return ok && (sdl.UpdateWindowSurface(h->window) || sdl_error());
+    if (!ok) return status;
+    return sdl.UpdateWindowSurface(h->window) ? 1 : present_failed(h, width, height);
+}
+
+int carrot_ui_present(uint32_t id, int width, int height, const uint8_t *rgba, size_t length) {
+    int status = carrot_ui_try_present(id, width, height, rgba, length);
+    if (status < 0) return fail("Surface resized before presentation");
+    return status;
 }
 
 // Return one event and copy numeric fields to the caller's stack. Text is
