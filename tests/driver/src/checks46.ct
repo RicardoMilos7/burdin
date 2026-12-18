@@ -301,7 +301,7 @@ fn check_features(_args: &List<String>): i32 {
     // A request for a dependency this platform does not select is ignored (PKG30).
     let winfeature = feat_package46(
         format("{}/winfeature", work_path).as_str(),
-        "[package]\nname = \"winfeature\"\n\n[target.'cfg(windows)'.dependencies]\nextra = {{ path = \"../extra\", features = [\"nope\"] }}\n",
+        "[package]\nname = \"winfeature\"\n\n[target.windows.dependencies]\nextra = {{ path = \"../extra\", features = [\"nope\"] }}\n",
         "main.ct",
         "fn main() {{\n    println(\"ok\")\n}}\n",
     )
@@ -463,7 +463,7 @@ fn check_features(_args: &List<String>): i32 {
     // Target-specific dependencies (PKG27).
     let winapp = feat_package46(
         format("{}/winapp", work_path).as_str(),
-        "[package]\nname = \"winapp\"\n\n[target.'cfg(windows)'.dependencies]\nwinbroken = {{ path = \"../winbroken\" }}\n",
+        "[package]\nname = \"winapp\"\n\n[target.windows.dependencies]\nwinbroken = {{ path = \"../winbroken\" }}\n",
         "main.ct",
         "fn main() {{\n    println(\"host\")\n}}\n",
     )
@@ -490,7 +490,7 @@ fn check_features(_args: &List<String>): i32 {
     }
     let unixapp = feat_package46(
         format("{}/unixapp", work_path).as_str(),
-        "[package]\nname = \"unixapp\"\n\n[target.'cfg(unix)'.dependencies]\nunixonly = {{ path = \"../unixonly\" }}\n",
+        "[package]\nname = \"unixapp\"\n\n[target.unix.dependencies]\nunixonly = {{ path = \"../unixonly\" }}\n",
         "main.ct",
         "use unixonly.platform\n\nfn main() {{\n    println(\"{{platform()}}\")\n}}\n",
     )
@@ -500,7 +500,7 @@ fn check_features(_args: &List<String>): i32 {
             checker.check(
                 unix_dep.code == Option.Some(0) && out46(&unix_dep).as_str() == "1\n",
                 format(
-                    "a `cfg(unix)` dependency was not loaded on {}: {}",
+                    "a `unix` dependency was not loaded on {}: {}",
                     platform,
                     head_text(err46(&unix_dep).as_str(), 300),
                 ).as_str(),
@@ -509,7 +509,7 @@ fn check_features(_args: &List<String>): i32 {
             checker.check(
                 unix_dep.code == Option.Some(1) && err46(&unix_dep).contains("E0002"),
                 format(
-                    "a `cfg(unix)` dependency was loaded on {}: {}",
+                    "a `unix` dependency was loaded on {}: {}",
                     platform,
                     head_text(err46(&unix_dep).as_str(), 300),
                 ).as_str(),
@@ -521,7 +521,7 @@ fn check_features(_args: &List<String>): i32 {
     let devtarget = feat_package46(
         format("{}/devtarget", work_path).as_str(),
         format(
-            "[package]\nname = \"devtarget\"\n\n[target.'cfg(target_os = \"{}\")'.dev-dependencies]\nbrokenkit = {{ path = \"../brokenkit\" }}\n",
+            "[package]\nname = \"devtarget\"\n\n[target.{}.dev-dependencies]\nbrokenkit = {{ path = \"../brokenkit\" }}\n",
             platform,
         ).as_str(),
         "main.ct",
@@ -574,11 +574,15 @@ fn check_features(_args: &List<String>): i32 {
         ("[package]\nname = \"bad\"\n\n[features]\n\"not ok\" = []\n", "is not a feature name"),
         (
             "[package]\nname = \"bad\"\n\n[target.'cfg(bogus)'.dependencies]\nextra = {{ path = \"../extra\" }}\n",
-            "unknown predicate `bogus`",
+            "quoted target table",
+        ),
+        (
+            "[package]\nname = \"bad\"\n\n[target.bogus.dependencies]\nextra = {{ path = \"../extra\" }}\n",
+            "unknown target platform `bogus`",
         ),
         (
             "[package]\nname = \"bad\"\n\n[target.x86_64-unknown-linux-gnu.dependencies]\nextra = {{ path = \"../extra\" }}\n",
-            "a target table is",
+            "unknown target platform `x86_64-unknown-linux-gnu`",
         ),
     ]
     for case in bad_cases.iter() {
@@ -679,7 +683,7 @@ fn check_features(_args: &List<String>): i32 {
     }
 
     // The lockfile pins the potential graph (PKG33).
-    let lockapp_manifest = "[package]\nname = \"lockapp\"\nversion = \"1.0.0\"\n\n[dependencies]\ngreet = {{ path = \"../greet\" }}\nextra = {{ path = \"../extra\", optional = true }}\n\n[dev-dependencies]\ntestkit = {{ path = \"../testkit\" }}\n\n[target.'cfg(windows)'.dependencies]\nwinonly = {{ path = \"../winonly\" }}\n"
+    let lockapp_manifest = "[package]\nname = \"lockapp\"\nversion = \"1.0.0\"\n\n[dependencies]\ngreet = {{ path = \"../greet\" }}\nextra = {{ path = \"../extra\", optional = true }}\n\n[dev-dependencies]\ntestkit = {{ path = \"../testkit\" }}\n\n[target.windows.dependencies]\nwinonly = {{ path = \"../winonly\" }}\n"
     let lockapp = feat_package46(
         format("{}/lockapp", work_path).as_str(),
         lockapp_manifest,

@@ -284,11 +284,11 @@ fn check_tls(_args: &List<String>): i32 {
     )
     let link_manifest = read_text(format("{}/packages/tls/openssl_link/carrot.toml", root).as_str())
     checker.check(
-        link_manifest.contains("[target.'cfg(unix)'.link]"),
+        link_manifest.contains("[target.unix.link]"),
         "packages/tls/openssl_link/carrot.toml has no Unix [link] table",
     )
     checker.check(
-        !link_manifest.contains("[target.'cfg(windows)'.link]"),
+        !link_manifest.contains("[target.windows.link]"),
         "packages/tls/openssl_link declares a Windows [link] table, but Windows links SChannel (TLS1)",
     )
     for name in ["tls", "openssl", "errors", "certs", "config", "engine", "stream", "ffi"] {

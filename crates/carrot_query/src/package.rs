@@ -7,12 +7,13 @@
 //! relative to `src/` (`geometry/shapes.ct` is module `geometry.shapes`).
 //!
 //! Which dependencies a build loads is decided here: features, optional dependencies, dev-dependencies of the entry
-//! package in a test build, and `[target.'cfg(...)']` tables (`spec/packages.md`, PKG25-PKG33). The loader activates
-//! packages from the entry package outward, until the features of every package are settled (`Loader::activate`).
+//! package in a test build, and `[target.<platform>.<kind>]` tables (`spec/packages.md`, PKG25-PKG33). The loader
+//! activates packages from the entry package outward, until the features of every package are settled
+//! (`Loader::activate`).
 
-use crate::cfg::{self, Cfg, Host};
 use crate::features::{self, Item};
 use crate::lockfile::{self, GitRef, Lockfile};
+use crate::platform::{Host, Platform};
 use crate::workspace;
 use carrot_diag::{Diagnostics, FileId};
 use carrot_sema::EntryMode;
@@ -45,7 +46,7 @@ pub struct PackageFiles {
     /// entry package's list is consulted; a package's own script is trusted (`spec/build-scripts.md`, BS2).
     pub build_allow: Vec<String>,
     /// The native libraries the package's manifest links on this host (`[link] libs` and the matching
-    /// `[target.'cfg(...)'.link]` tables, `spec/packages.md`, PKG34), without duplicates.
+    /// `[target.<platform>.link]` tables, `spec/packages.md`, PKG34), without duplicates.
     pub link_libs: Vec<String>,
     /// The module other packages reach as `use <package>`.
     pub root_module: Option<usize>,
@@ -1134,7 +1135,7 @@ impl Loader {
         let mut changed = false;
         let mut edges = Vec::new();
         for dep in deps {
-            if dep.target.as_ref().is_some_and(|cfg| !cfg.matches(host)) {
+            if dep.target.as_ref().is_some_and(|platform| !platform.matches(host)) {
                 continue;
             }
             if dep.optional && !self.nodes[i].state.optional_on.contains(&dep.name) {
@@ -1296,7 +1297,7 @@ pub enum DepSource {
     Official,
 }
 
-/// One entry of a dependency table: `[dependencies]`, `[dev-dependencies]`, or a `[target.'cfg(...)']` table of either
+/// One entry of a dependency table: `[dependencies]`, `[dev-dependencies]`, or a `[target.<platform>.<kind>]` table
 /// (`spec/packages.md`, PKG25-PKG27).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dependency {
@@ -1311,8 +1312,8 @@ pub struct Dependency {
     pub default_features: bool,
     /// `features = [...]`: the features the dependency is asked to enable (PKG25).
     pub features: Vec<String>,
-    /// The predicate of a `[target.'cfg(...)']` table; `None` applies to every platform (PKG27).
-    pub target: Option<Cfg>,
+    /// The platform of a `[target.<platform>.<kind>]` table; `None` applies to every platform (PKG27).
+    pub target: Option<Platform>,
 }
 
 /// One entry of the `[features]` table: its name and the items enabling it turns on (PKG28).
@@ -1357,9 +1358,9 @@ pub struct Manifest {
     pub license: Option<String>,
     /// `[package] authors`, when the manifest gives them or inherits them (WS15).
     pub authors: Vec<String>,
-    /// `[dependencies]` and the `[target.'cfg(...)'.dependencies]` tables, in file order (PKG25).
+    /// `[dependencies]` and the `[target.<platform>.dependencies]` tables, in file order (PKG25).
     pub deps: Vec<Dependency>,
-    /// `[dev-dependencies]` and the target tables of them, in file order (PKG26).
+    /// `[dev-dependencies]` and the `[target.<platform>.dev-dependencies]` tables, in file order (PKG26).
     pub dev_deps: Vec<Dependency>,
     /// The `[features]` entries, in file order (PKG28).
     pub features: Vec<Feature>,
@@ -1368,8 +1369,8 @@ pub struct Manifest {
     pub features_section: bool,
     /// The dependency names whose build scripts the manifest grants (`[build] allow`).
     pub build_allow: Vec<String>,
-    /// The `[link]` and `[target.'cfg(...)'.link]` entries (PKG34): `(predicate, library)` in file order.
-    pub link: Vec<(Option<Cfg>, String)>,
+    /// The `[link]` and `[target.<platform>.link]` entries (PKG34): `(platform, library)` in file order.
+    pub link: Vec<(Option<Platform>, String)>,
     /// The `[lint]` entries: `(name, level, line)`.
     pub lint: Vec<(String, String, usize)>,
     /// The `[lib]` entries: `(key, value, line)`, the value as written (`spec/library.md`, LB1).
@@ -1414,7 +1415,7 @@ impl Manifest {
     pub fn link_libs_for(&self, host: Host) -> Vec<String> {
         let mut libs: Vec<String> = Vec::new();
         for (target, lib) in &self.link {
-            if target.as_ref().is_none_or(|cfg| cfg.matches(host)) && !libs.contains(lib) {
+            if target.as_ref().is_none_or(|platform| platform.matches(host)) && !libs.contains(lib) {
                 libs.push(lib.clone());
             }
         }
@@ -2128,7 +2129,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
     let mut features: Vec<Feature> = Vec::new();
     let mut features_section = false;
     let mut build_allow: Vec<String> = Vec::new();
-    let mut link: Vec<(Option<Cfg>, String)> = Vec::new();
+    let mut link: Vec<(Option<Platform>, String)> = Vec::new();
     let mut lint: Vec<(String, String, usize)> = Vec::new();
     let mut lib: Vec<(String, String, usize)> = Vec::new();
     let mut rust = RustConfig::default();
@@ -2199,7 +2200,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                 ];
                 return Err(format!(
                     "{}: unknown section `[{section}]`{}: known sections are {}; `[profile.<name>]` and \
-                     `[target.'cfg(...)'.dependencies]` are also sections",
+                     `[target.<platform>.<kind>]` are also sections",
                     where_(),
                     suggestion_text(&section, KNOWN),
                     KNOWN.join(", ")
@@ -2241,7 +2242,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                         where_()
                     ));
                 }
-                link.push((target.clone(), lib));
+                link.push((target, lib));
             }
             continue;
         }
@@ -2602,7 +2603,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
 }
 
 /// Whether `section` is a section a manifest may have (PKG51): the named tables, `[profile.<name>...]`, and the
-/// `[target.'cfg(...)'.<kind>]` tables (validated by `link_table`/`dependency_table`).
+/// `[target.<platform>.<kind>]` tables (validated by `link_table`/`dependency_table`).
 fn is_known_section(section: &str) -> bool {
     matches!(
         section,
@@ -2626,51 +2627,113 @@ fn is_known_section(section: &str) -> bool {
         || section.starts_with("target.")
 }
 
-/// The predicate of a `[link]` table header: `Some(Ok(None))` for `[link]`, `Some(Ok(Some(predicate)))` for
-/// `[target.'cfg(...)'.link]` (PKG34), `None` for every other section.
-fn link_table(section: &str) -> Option<Result<Option<Cfg>, String>> {
-    if section == "link" {
-        return Some(Ok(None));
-    }
-    let rest = section.strip_prefix("target.")?;
-    let quote = rest.chars().next().filter(|c| *c == '\'' || *c == '"')?;
-    let end = rest[1..].find(quote)?;
-    if &rest[end + 2..] != ".link" {
-        return None;
-    }
-    Some(cfg::parse_cfg(&rest[1..end + 1]).map(Some))
+/// The kind of a `[target.<platform>.<kind>]` table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetKind {
+    Dependencies,
+    DevDependencies,
+    Link,
 }
 
-/// The predicate and kind of a dependency table header: `Some(Ok((predicate, dev)))` for `[dependencies]`,
-/// `[dev-dependencies]`, and the `[target.'cfg(...)']` tables of either; `None` for every other section.
-fn dependency_table(section: &str) -> Option<Result<(Option<Cfg>, bool), String>> {
-    match section {
-        "dependencies" => Some(Ok((None, false))),
-        "dev-dependencies" => Some(Ok((None, true))),
-        _ if section.starts_with("target.") => Some(target_table(section)),
+/// Parses a `[target.<platform>.<kind>]` header (PKG27, PKG34). `None` for every section that does not start with
+/// `target.`. The old quoted `[target.'cfg(...)'.<kind>]` form is rejected with the plain header to write instead.
+fn target_table(section: &str) -> Option<Result<(Platform, TargetKind), String>> {
+    let rest = section.strip_prefix("target.")?;
+    if rest.starts_with('\'') || rest.starts_with('"') {
+        return Some(Err(old_target_table_error(section)));
+    }
+    let mut parts = rest.split('.');
+    let platform_name = parts.next().unwrap_or("");
+    let kind_name = parts.next().unwrap_or("");
+    if platform_name.is_empty() || kind_name.is_empty() || parts.next().is_some() {
+        return Some(Err(format!(
+            "a target table is `[target.<platform>.<kind>]` with platform `windows`, `linux`, `macos`, or `unix` \
+             and kind `dependencies`, `dev-dependencies`, or `link`, found `[{section}]`"
+        )));
+    }
+    let kind = match kind_name {
+        "dependencies" => TargetKind::Dependencies,
+        "dev-dependencies" => TargetKind::DevDependencies,
+        "link" => TargetKind::Link,
+        other => {
+            return Some(Err(format!(
+                "`[{section}]`: a target table kind is `dependencies`, `dev-dependencies`, or `link`, found `{other}`"
+            )));
+        }
+    };
+    match Platform::parse(platform_name) {
+        Ok(platform) => Some(Ok((platform, kind))),
+        Err(error) => Some(Err(format!("`[{section}]`: {error}"))),
+    }
+}
+
+/// The old quoted target table is an error that shows the plain header to write when the old predicate names one of
+/// the four platforms directly.
+fn old_target_table_error(section: &str) -> String {
+    let rest = section.strip_prefix("target.").unwrap_or(section);
+    let quote = rest.chars().next().unwrap_or('\'');
+    let body = &rest[1..];
+    let (predicate, kind) = match body.find(quote) {
+        Some(end) => (&body[..end], body[end + 1..].strip_prefix('.').unwrap_or("")),
+        None => (body, ""),
+    };
+    let kind = if kind.is_empty() { "<kind>" } else { kind };
+    let suggestion = plain_platform(predicate)
+        .map(|platform| format!("; write `[target.{platform}.{kind}]`"))
+        .unwrap_or_else(|| format!("; write `[target.<platform>.{kind}]` with a plain platform name"));
+    format!(
+        "quoted target table `[{section}]` is no longer supported: use a plain platform name instead of \
+         `cfg(...)`{suggestion}"
+    )
+}
+
+/// The plain platform a simple old predicate names directly: `cfg(windows)`, `cfg(unix)`,
+/// `cfg(target_os = "linux")`, or `cfg(not(windows))` (which is `unix` on this compiler's platforms).
+fn plain_platform(predicate: &str) -> Option<&'static str> {
+    let inner = predicate.trim().strip_prefix("cfg(")?.strip_suffix(')')?.trim();
+    match inner {
+        "windows" => Some("windows"),
+        "linux" => Some("linux"),
+        "macos" => Some("macos"),
+        "unix" | "not(windows)" => Some("unix"),
+        "target_os = \"linux\"" => Some("linux"),
+        "target_os = \"macos\"" => Some("macos"),
+        "target_os = \"windows\"" => Some("windows"),
+        "target_family = \"unix\"" => Some("unix"),
+        "target_family = \"windows\"" => Some("windows"),
         _ => None,
     }
 }
 
-/// `target.'cfg(...)'.dependencies` or `target.'cfg(...)'.dev-dependencies`, with either quote mark (PKG27). The
-/// result is the predicate and whether the table holds dev-dependencies.
-fn target_table(section: &str) -> Result<(Option<Cfg>, bool), String> {
-    let usage = format!(
-        "a target table is `[target.'cfg(...)'.dependencies]`, `[target.'cfg(...)'.dev-dependencies]`, or `[target.'cfg(...)'.link]`, found `[{section}]`"
-    );
-    let rest = section.strip_prefix("target.").unwrap_or(section);
-    let Some(quote) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') else {
-        return Err(usage);
+/// The platform of a `[link]` or `[target.<platform>.link]` table (PKG34): `Some(Ok(None))` for `[link]`, and
+/// `Some(Ok(Some(platform)))` for `[target.<platform>.link]`; `None` for every other section.
+fn link_table(section: &str) -> Option<Result<Option<Platform>, String>> {
+    if section == "link" {
+        return Some(Ok(None));
+    }
+    let (platform, kind) = match target_table(section)? {
+        Ok(found) => found,
+        Err(error) => return Some(Err(error)),
     };
-    let body = &rest[1..];
-    let Some(end) = body.find(quote) else {
-        return Err(format!("an unterminated predicate in `[{section}]`"));
+    (kind == TargetKind::Link).then_some(Ok(Some(platform)))
+}
+
+/// The platform and kind of a dependency table header (PKG27): `[dependencies]`, `[dev-dependencies]`, and the
+/// `[target.<platform>.dependencies]` / `[target.<platform>.dev-dependencies]` tables; `None` for every other section.
+fn dependency_table(section: &str) -> Option<Result<(Option<Platform>, bool), String>> {
+    match section {
+        "dependencies" => return Some(Ok((None, false))),
+        "dev-dependencies" => return Some(Ok((None, true))),
+        _ => {}
+    }
+    let (platform, kind) = match target_table(section)? {
+        Ok(found) => found,
+        Err(error) => return Some(Err(error)),
     };
-    let predicate = cfg::parse_cfg(&body[..end])?;
-    match &body[end + 1..] {
-        ".dependencies" => Ok((Some(predicate), false)),
-        ".dev-dependencies" => Ok((Some(predicate), true)),
-        _ => Err(usage),
+    match kind {
+        TargetKind::Dependencies => Some(Ok((Some(platform), false))),
+        TargetKind::DevDependencies => Some(Ok((Some(platform), true))),
+        TargetKind::Link => None,
     }
 }
 
@@ -3500,17 +3563,28 @@ d = { git = \"https://example.com/d.git\", rev = \"1a2b3c\" }
 name = \"tls\"
 [link]
 libs = [\"z\", \"m\"]
-[target.'cfg(unix)'.link]
+[target.unix.link]
 libs = [\"ssl\", \"crypto\", \"z\"]
-[target.\"cfg(windows)\".link]
+[target.windows.link]
 libs = [\"libssl\", \"libcrypto\"]
 ";
         let m = manifest(text).unwrap();
-        let linux = Host { os: "linux", arch: "x86_64" };
-        let windows = Host { os: "windows", arch: "x86_64" };
+        let linux = Host { os: "linux" };
+        let mac = Host { os: "macos" };
+        let windows = Host { os: "windows" };
         assert_eq!(m.link_libs_for(linux), ["z", "m", "ssl", "crypto"]);
+        assert_eq!(m.link_libs_for(mac), ["z", "m", "ssl", "crypto"]);
         assert_eq!(m.link_libs_for(windows), ["z", "m", "libssl", "libcrypto"]);
         assert!(manifest("[package]\nname = \"app\"\n").unwrap().link_libs_for(linux).is_empty());
+
+        let specific = manifest(
+            "[package]\nname = \"a\"\n[link]\nlibs = [\"z\"]\n[target.linux.link]\nlibs = [\"dl\"]\n\
+             [target.macos.link]\nlibs = [\"mac\"]\n[target.windows.link]\nlibs = [\"win\"]\n",
+        )
+        .unwrap();
+        assert_eq!(specific.link_libs_for(linux), ["z", "dl"]);
+        assert_eq!(specific.link_libs_for(mac), ["z", "mac"]);
+        assert_eq!(specific.link_libs_for(windows), ["z", "win"]);
 
         let unknown_key = manifest("[package]\nname = \"a\"\n[link]\nsearch = [\"x\"]\n");
         assert!(unknown_key.unwrap_err().contains("unknown key `search`"));
@@ -3518,8 +3592,28 @@ libs = [\"libssl\", \"libcrypto\"]
         assert!(not_array.is_err());
         let flag = manifest("[package]\nname = \"a\"\n[link]\nlibs = [\"-lssl\"]\n");
         assert!(flag.unwrap_err().contains("not a library name"));
-        let bad_predicate = manifest("[package]\nname = \"a\"\n[target.'cfg(bogus)'.link]\nlibs = [\"x\"]\n");
-        assert!(bad_predicate.is_err());
+        let bad_platform = manifest("[package]\nname = \"a\"\n[target.freebsd.link]\nlibs = [\"x\"]\n");
+        let error = bad_platform.unwrap_err();
+        assert!(error.contains("carrot.toml:3"), "{error}");
+        assert!(error.contains("unknown target platform `freebsd`"), "{error}");
+
+        // The old quoted `cfg(...)` form is rejected with its line and the plain table to write.
+        let old = manifest("[package]\nname = \"a\"\n[target.'cfg(windows)'.link]\nlibs = [\"x\"]\n");
+        let error = old.unwrap_err();
+        assert!(error.contains("carrot.toml:3"), "{error}");
+        assert!(error.contains("quoted target table"), "{error}");
+        assert!(error.contains("[target.windows.link]"), "{error}");
+        let old_double = manifest("[package]\nname = \"a\"\n[target.\"cfg(unix)\".link]\nlibs = [\"x\"]\n");
+        let error = old_double.unwrap_err();
+        assert!(error.contains("quoted target table"), "{error}");
+        assert!(error.contains("[target.unix.link]"), "{error}");
+        let old_os = manifest("[package]\nname = \"a\"\n[target.'cfg(target_os = \"macos\")'.link]\nlibs = [\"x\"]\n");
+        assert!(old_os.unwrap_err().contains("[target.macos.link]"));
+        let old_not = manifest("[package]\nname = \"a\"\n[target.'cfg(not(windows))'.dependencies]\nx = \"../x\"\n");
+        assert!(old_not.unwrap_err().contains("[target.unix.dependencies]"));
+        let old_complex =
+            manifest("[package]\nname = \"a\"\n[target.'cfg(all(windows, unix))'.dependencies]\nx = \"../x\"\n");
+        assert!(old_complex.unwrap_err().contains("[target.<platform>.dependencies]"));
     }
 
     #[test]
@@ -3531,24 +3625,33 @@ lib = { path = \"../lib\", features = [\"a\", \"b\"], default-features = false }
 ui = { path = \"../ui\", optional = true }
 [dev-dependencies]
 testkit = \"../testkit\"
-[target.'cfg(windows)'.dependencies]
+[target.linux.dependencies]
+linuxonly = { path = \"../linuxonly\" }
+[target.macos.dependencies]
+maconly = { path = \"../maconly\" }
+[target.windows.dependencies]
 winapi = { path = \"../winapi\" }
-[target.\"cfg(unix)\".dev-dependencies]
+[target.unix.dev-dependencies]
 bench = { path = \"../bench\", optional = false }
 ";
         let m = manifest(text).unwrap();
         let names: Vec<&str> = m.deps.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["lib", "ui", "winapi"]);
+        assert_eq!(names, ["lib", "ui", "linuxonly", "maconly", "winapi"]);
         let lib = &m.deps[0];
         assert!(!lib.optional && !lib.default_features);
         assert_eq!(lib.features, ["a", "b"]);
         assert!(m.deps[1].optional && m.deps[1].default_features && m.deps[1].target.is_none());
-        assert_eq!(m.deps[2].target, Some(Cfg::Windows));
+        assert_eq!(m.deps[2].target, Some(Platform::Linux));
+        assert_eq!(m.deps[3].target, Some(Platform::Macos));
+        assert_eq!(m.deps[4].target, Some(Platform::Windows));
         let dev: Vec<&str> = m.dev_deps.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(dev, ["testkit", "bench"]);
         assert!(m.dev_deps[0].target.is_none());
-        assert_eq!(m.dev_deps[1].target, Some(Cfg::Unix));
-        assert_eq!(dependency_names_of_manifest(&m), ["lib", "ui", "winapi", "testkit", "bench"]);
+        assert_eq!(m.dev_deps[1].target, Some(Platform::Unix));
+        assert_eq!(
+            dependency_names_of_manifest(&m),
+            ["lib", "ui", "linuxonly", "maconly", "winapi", "testkit", "bench"]
+        );
 
         let dev_optional =
             manifest("[package]\nname = \"app\"\n[dev-dependencies]\nt = { path = \"../t\", optional = true }\n");
@@ -3557,10 +3660,18 @@ bench = { path = \"../bench\", optional = false }
             "[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../a\" }\n[dev-dependencies]\nlib = { path = \"../b\" }\n",
         );
         assert!(twice.unwrap_err().contains("declared twice (first on line 4)"));
-        let header = manifest("[package]\nname = \"app\"\n[target.x86_64.dependencies]\n");
+        let header = manifest("[package]\nname = \"app\"\n[target.windows]\n");
         assert!(header.unwrap_err().contains("a target table is"));
-        let predicate = manifest("[package]\nname = \"app\"\n[target.'cfg(wasm)'.dependencies]\n");
-        assert!(predicate.unwrap_err().contains("unknown predicate `wasm`"));
+        let extra = manifest("[package]\nname = \"app\"\n[target.windows.dependencies.extra]\n");
+        assert!(extra.unwrap_err().contains("a target table is"));
+        let bad_platform = manifest("[package]\nname = \"app\"\n[target.x86_64.dependencies]\n");
+        assert!(bad_platform.unwrap_err().contains("unknown target platform `x86_64`"));
+        let bad_kind = manifest("[package]\nname = \"app\"\n[target.windows.build]\n");
+        assert!(bad_kind.unwrap_err().contains("a target table kind is"));
+        let old = manifest("[package]\nname = \"app\"\n[target.\"cfg(unix)\".dev-dependencies]\nx = \"../x\"\n");
+        let error = old.unwrap_err();
+        assert!(error.contains("carrot.toml:3"), "{error}");
+        assert!(error.contains("[target.unix.dev-dependencies]"), "{error}");
         let flag = manifest(
             "[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../a\", default-features = maybe }\n",
         );
@@ -3681,10 +3792,13 @@ helper = []
         // The dev-dependency and the other platform's dependency name directories that do not exist: a build never
         // reads them, so it succeeds, while a test build reads the dev-dependency and fails.
         let app = temp.0.join("app");
+        let other = if Host::current().os == "windows" { "unix" } else { "windows" };
         write_package(
             &app,
-            "[package]\nname = \"app\"\n[dev-dependencies]\ntestkit = { path = \"../missing\" }\n\
-             [target.'cfg(all(windows, unix))'.dependencies]\nghost = { path = \"../ghost\", features = [\"nope\"] }\n",
+            &format!(
+                "[package]\nname = \"app\"\n[dev-dependencies]\ntestkit = {{ path = \"../missing\" }}\n\
+                 [target.{other}.dependencies]\nghost = {{ path = \"../ghost\", features = [\"nope\"] }}\n"
+            ),
             &[("main.ct", "fn main() {}\n")],
         );
         let app = app.canonicalize().unwrap();

@@ -351,8 +351,9 @@ A build selects a part of the graph the manifests describe: the dependencies its
 of a test build, and the dependencies of its own platform. The lockfile does not change with that selection (PKG33).
 
 **PKG25. The dependency tables.** A manifest has three kinds of dependency table: `[dependencies]` (every build),
-`[dev-dependencies]` (the entry package's test, bench, and fuzz builds, PKG26), and `[target.'cfg(<predicate>)'.dependencies]`
-or `[target.'cfg(<predicate>)'.dev-dependencies]` (the builds on the platforms the predicate holds for, PKG27). An entry
+`[dev-dependencies]` (the entry package's test, bench, and fuzz builds, PKG26), and
+`[target.<platform>.dependencies]` or `[target.<platform>.dev-dependencies]` (the builds on the platforms the target
+table names, PKG27). An entry
 takes the source of PKG1-PKG2 (an official package is not a dependency source; PKG15), and the optional keys
 `optional = true|false` (default `false`),
 `default-features = true|false` (default `true`), and `features = ["a", "b"]` (default none). Other keys are
@@ -371,15 +372,15 @@ build`. Their manifests are still resolved for the lockfile (PKG33), so a missin
 or a manifest that does not parse is an error in every build. A dependency's own dev-dependencies are never loaded, whatever the command: they are not part of the graph
 a dependency contributes. Tests: `carrot_test_driver check_features`.
 
-**PKG27. Target-specific dependencies.** A `[target.'cfg(P)'...]` table applies on the host the compiler runs on, which is
-the target it builds for (`std/src/target.ct`). The predicate `P` is one of `unix` (Linux and macOS), `windows`,
-`target_os = "<os>"` (`linux`, `macos`, `windows`), `target_arch = "<arch>"` (`x86_64`, `aarch64`),
-`target_family = "unix"|"windows"`, `all(P, ...)`, `any(P, ...)`, or `not(P)`. A value that names no operating system or
-architecture the compiler knows is a valid predicate that is false. Other tables (a bare target triple, for example) are
-errors, and so is a predicate name that is none of these, or a malformed one; each is reported with its manifest line.
-A dependency whose predicate does not hold is not loaded, and its features and optional-ness do not matter (PKG30).
-Tests: the loader's unit tests (`cfg::tests::the_predicates_match_their_platforms`,
-`cfg::tests::combinators_compose`, `target_and_dev_dependencies_are_not_read_by_a_build`), `carrot_test_driver check_features`.
+**PKG27. Target-specific dependencies.** A `[target.<platform>.<kind>]` table applies on the host the compiler runs on,
+which is the target it builds for (`std/src/target.ct`). `<platform>` is a plain unquoted name: `windows`, `linux`,
+`macos`, or `unix` (Linux and macOS). `<kind>` is `dependencies`, `dev-dependencies`, or `link`. Other target headers
+(a quoted `[target.'cfg(...)'.<kind>]` table, a bare target triple, an unknown platform, or an unknown kind) are errors
+reported with their manifest line; a quoted table that names one of the platforms suggests the plain header to write.
+A dependency whose platform does not hold is not loaded, and its features and optional-ness do not matter (PKG30).
+Tests: the loader's unit tests (`platform::tests::the_platforms_match_their_hosts`,
+`platform::tests::unknown_platforms_are_errors`, `dependency_tables_are_parsed`,
+`target_and_dev_dependencies_are_not_read_by_a_build`), `carrot_test_driver check_features`.
 
 **PKG28. Declaring features.** The `[features]` table names the package's features: `name = ["item", ...]` lists what
 enabling the feature turns on. A feature name is an identifier that is not a keyword, because it names a constant of the
@@ -404,7 +405,7 @@ each item is as in PKG28, and an item naming a feature the entry package does no
 no feature `x``). With `--all-features`, `--no-default-features` changes nothing. Tests: `carrot_test_driver check_features`.
 
 **PKG30. Active dependencies and unification.** A dependency is active in a build when its table applies to the build
-(PKG26), its predicate holds (PKG27), and it is not optional or an enabled item names it (PKG28). An active dependency
+(PKG26), its platform holds (PKG27), and it is not optional or an enabled item names it (PKG28). An active dependency
 enables its `features` list, and `default` unless `default-features = false`. Features unify across the graph: a package
 has one feature set, the union of every request from the entry package and from every active dependent, and an enabled
 feature stays enabled. Enabling a feature can activate an optional dependency and request features of another, so the
@@ -455,18 +456,18 @@ manifest, so a program that depends on the package links it without a `--link-li
 [link]
 libs = ["z"]
 
-[target.'cfg(unix)'.link]
+[target.unix.link]
 libs = ["ssl", "crypto"]
 
-[target.'cfg(windows)'.link]
+[target.windows.link]
 libs = ["libssl", "libcrypto"]
 ```
 
 `[link]` has one key, `libs`, an array of strings; any other key is an error that names it and its line. A name is a
 library as `--link-lib` takes it: `ssl` becomes `-lssl` on Unix and `ssl.lib` with MSVC, and a value with a path
 separator or a library or object file extension names that file as it is. A name that is empty, starts with `-`, or
-contains a space is an error (`write ssl, not -lssl or a command line`). `[target.'cfg(P)'.link]` takes the
-predicates of PKG27 (a bad predicate is an error with its line) and applies on the platform the compiler builds for.
+contains a space is an error (`write ssl, not -lssl or a command line`). `[target.<platform>.link]` takes the plain
+platform names of PKG27 (a bad platform is an error with its line) and applies on the platform the compiler builds for.
 The tables are **additive**: a package's libraries on a platform are `[link]`'s followed by the matching target tables',
 in file order, without duplicates; a target table does not replace `[link]`. There is no `search` key: a library in an
 unusual place is found through the linker's variables (`LIBRARY_PATH`, `LIB`) or `CARROT_CC` flags.
@@ -591,7 +592,7 @@ a value of the wrong type is an error naming the manifest line, with the closest
 (PKG58). The sections are `[package]`, `[dependencies]`, `[dev-dependencies]`, `[features]`, `[build]`, `[link]`,
 `[lint]`, `[lib]`, `[rust]`, `[rust.crates]`, `[fmt]`, `[test]`, `[workspace]`, `[workspace.package]`,
 `[workspace.dependencies]`, `[patch]` (PKG57), `[profile.<name>]` (and its `.package.<pkg>` form), the
-`[target.'cfg(...)'.<kind>]` tables of PKG25/PKG27/PKG34, and the `[[bin]]` array. `[package]` has the keys
+`[target.<platform>.<kind>]` tables of PKG25/PKG27/PKG34, and the `[[bin]]` array. `[package]` has the keys
 `name`, `version`, `edition`, `license`, `authors`, `description`, `repository`, `homepage`, `readme`,
 `keywords`, `categories`, `include`, and `exclude`; `name`, `version`, `edition`, `license`, `description`,
 `repository`, `homepage`, and `readme` are quoted strings, the rest arrays of quoted strings. `[build]` has only
@@ -648,7 +649,7 @@ version below the one being published; with none, there is no warning. Tests: `s
 
 **PKG55. `carrot remove` and the `carrot add` tables.** `carrot remove <name> [--manifest-path <path>]` (alias
 `rm`) deletes the one manifest line declaring `name` — in `[dependencies]`, `[dev-dependencies]`, a
-`[target.'cfg(...)'.<kind>]` dependency table, `[workspace.dependencies]`, or `[patch]` — preserving every
+`[target.<platform>.<kind>]` dependency table, `[workspace.dependencies]`, or `[patch]` — preserving every
 other line, comment, and blank line and the file's line endings, then re-resolves the graph and rewrites
 `carrot.lock` when the graph pins anything or a lockfile exists, printing `Removed dependency \`<name>\` (from
 [<section>])`. Removing a `[patch]` entry goes through the same edit. An undeclared name is an error listing the
@@ -724,7 +725,7 @@ one with no non-yanked versions is an error. Tests: `crates/carrot_driver/tests/
 ## Not yet
 
 - Official packages in a script's inline manifest.
-- `carrot add --target 'cfg(...)'`: declaring into a target table is by hand for now (the `--dev` table of
+- `carrot add --target <platform>`: declaring into a target table is by hand for now (the `--dev` table of
   PKG55 is written for you).
 - Weak features (`dep?/feature`), and a resolver that does not unify features across the graph.
 - A git dependency whose package is in a subdirectory of the repository.
