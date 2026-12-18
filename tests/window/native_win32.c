@@ -310,6 +310,7 @@ int main(int argc, char **argv) {
     assert(backend->capabilities & CW_CAP_CLIPBOARD);
     assert(backend->capabilities & CW_CAP_PREEDIT);
     assert(backend->capabilities & CW_CAP_DIALOGS);
+    assert(backend->capabilities & CW_CAP_CURSOR);
     // A second independent loop tests class reuse and message isolation.
     void *loop = backend->open(), *other = backend->open();
     assert(loop && other);
@@ -324,6 +325,18 @@ int main(int argc, char **argv) {
     assert(first && second && foreign);
     HWND a = hwnd_for(backend, loop, first), b = hwnd_for(backend, loop, second), c = hwnd_for(backend, other, foreign);
     assert(a != b && b != c && a != c);
+    assert(cw_win32_cursor_resource(0) == 32512 && cw_win32_cursor_resource(1) == 32649);
+    assert(cw_win32_cursor_resource(10) == 32645 && cw_win32_cursor_resource(21) == 32512);
+    assert(!cw_win32_cursor_resource(-1) && !cw_win32_cursor_resource(22));
+    // Hidden windows retain cursor settings without touching the actual
+    // desktop cursor or imposing a desktop-global clip.
+    assert(backend->cursor(loop, first, 1, 0, 1));
+    CwWin32Window *cursor_owner = first;
+    assert(cursor_owner->cursor && cursor_owner->cursor_hidden && cursor_owner->cursor_grab && !cursor_owner->cursor_clipped);
+    assert(!backend->cursor(loop, first, 1, 1, 2));
+    assert(cursor_owner->cursor_hidden && cursor_owner->cursor_grab == 1);
+    assert(backend->cursor(loop, first, 0, 1, 0));
+    assert(!cursor_owner->cursor_hidden && !cursor_owner->cursor_grab);
     assert(backend->edit(loop, first, 1, 13, 27, 2, 18));
     COMPOSITIONFORM form = {0};
     assert(SendMessageW(a, WM_IME_REQUEST, IMR_COMPOSITIONWINDOW, (LPARAM)&form));

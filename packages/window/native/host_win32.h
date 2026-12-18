@@ -51,6 +51,10 @@ typedef struct CwWin32Window {
     int tracking, ready, destroying, accepts_drops;
     int ime_mode, ime_preedit;
     RECT ime_rect;
+    HCURSOR cursor;
+    int cursor_hidden, cursor_grab, cursor_clipped;
+    unsigned cursor_suspend;
+    RECT cursor_clip;
     uint8_t *frame;
     size_t frame_capacity;
     int frame_width, frame_height;
@@ -446,6 +450,7 @@ static void cw_win32_track_limits(CwWin32Window *window, MINMAXINFO *limits) {
 }
 
 #include "win32_ime.h"
+#include "win32_cursor.h"
 #include "win32_dialog.h"
 
 static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -474,6 +479,7 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_receive_drop(window, (HDROP)wparam);
             return 0;
         case WM_NCDESTROY:
+            cw_win32_unclip(window);
             cw_win32_stop_drops(window);
             cw_win32_cancel_dialogs(window->loop, window->token);
             cw_win32_forget_events(window->loop, window->token, 1);
@@ -485,12 +491,15 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             if (lparam) cw_win32_track_limits(window, (MINMAXINFO *)lparam);
             return 0;
         case WM_SIZE: {
+            if (wparam == SIZE_MINIMIZED) cw_win32_unclip(window);
+            else cw_win32_update_clip(window);
             int width = 0, height = 0;
             if (wparam == SIZE_MINIMIZED || cw_win32_client(window, &width, &height))
                 cw_win32_queue(window, (CwEvent){.kind = CW_RESIZED, .a = width, .b = height});
             return 0;
         }
         case WM_MOVE: {
+            cw_win32_update_clip(window);
             RECT rect;
             if (GetWindowRect(hwnd, &rect))
                 cw_win32_queue(window, (CwEvent){.kind = CW_MOVED, .a = rect.left, .b = rect.top,
@@ -513,11 +522,48 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
                 .x = (double)dpi / CW_WIN32_STANDARD_DPI});
             return 0;
         }
+        case WM_SETCURSOR:
+            if (!window->destroying && LOWORD(lparam) == HTCLIENT) {
+                cw_win32_apply_cursor(window);
+                return TRUE;
+            }
+            break;
+        case WM_ACTIVATE:
+            if (LOWORD(wparam) == WA_INACTIVE) cw_win32_unclip(window);
+            else cw_win32_update_clip(window);
+            break;
+        case WM_ACTIVATEAPP:
+        case WM_SHOWWINDOW:
+        case WM_ENABLE:
+            if (!wparam) cw_win32_unclip(window);
+            else cw_win32_update_clip(window);
+            break;
+        case WM_ENTERSIZEMOVE:
+            window->cursor_suspend |= CW_WIN32_SIZING_CURSOR;
+            cw_win32_unclip(window);
+            break;
+        case WM_EXITSIZEMOVE:
+            window->cursor_suspend &= ~CW_WIN32_SIZING_CURSOR;
+            cw_win32_update_clip(window);
+            break;
+        case WM_ENTERMENULOOP:
+            window->cursor_suspend |= CW_WIN32_MENU_CURSOR;
+            cw_win32_unclip(window);
+            break;
+        case WM_EXITMENULOOP:
+            window->cursor_suspend &= ~CW_WIN32_MENU_CURSOR;
+            cw_win32_update_clip(window);
+            break;
+        case WM_CANCELMODE:
+            cw_win32_unclip(window);
+            break;
         case WM_SETFOCUS:
+            cw_win32_update_clip(window);
             cw_win32_place_ime(window, 0);
             cw_win32_queue(window, (CwEvent){.kind = CW_FOCUS, .a = 1});
             return 0;
         case WM_KILLFOCUS:
+            cw_win32_unclip(window);
             window->high_surrogate = 0;
             cw_win32_clear_preedit(window);
             cw_win32_cancel_buttons(window);
@@ -725,6 +771,7 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
 static int cw_win32_dispose(CwWin32Loop *loop, CwWin32Window *window) {
     if (!cw_win32_owner(loop) || !window || window->loop != loop) return 0;
     window->destroying = 1;
+    cw_win32_unclip(window);
     cw_win32_cancel_dialogs(loop, window->token);
     cw_win32_stop_drops(window);
     if (window->hwnd && !DestroyWindow(window->hwnd) && window->hwnd) {
@@ -805,6 +852,7 @@ static int cw_win32_size(void *state, void *opaque, int width, int height) {
 static int cw_win32_visible(void *state, void *opaque, int visible) {
     CwWin32Window *window = cw_win32_live(state, opaque);
     if (!window) return 0;
+    if (!visible) cw_win32_unclip(window);
     // ShowWindow returns the *previous* visibility, not success.
     ShowWindow(window->hwnd, visible ? SW_SHOW : SW_HIDE);
     return 1;
@@ -903,7 +951,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS,
+            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR,
         .open = cw_win32_open,
         .close = cw_win32_close,
         .create = cw_win32_create,
@@ -919,6 +967,7 @@ static const CwBackend *cw_win32_backend(void) {
         .clipboard_set = cw_win32_clipboard_set,
         .edit = cw_win32_edit,
         .dialog = cw_win32_dialog,
+        .cursor = cw_win32_cursor,
     };
     return &backend;
 }
