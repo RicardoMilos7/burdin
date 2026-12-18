@@ -117,7 +117,7 @@ test "custom color equations blend channels independently and preserve masked wr
     queue.submit(pass.end()?.finish()?)?
     let raw = device.read_rgba_raw(&target)?
     pixel(raw[0..4], [32, 32, 0, 128])?
-    pixel(raw[4..8], [32, 32, 0, 128])
+    pixel(raw[4..8], [32, 32, 0, 128])?
 }
 
 #[
@@ -202,7 +202,7 @@ test "four-sample color resolve averages covered samples and rejects mismatched 
     queue.submit(pass.end()?.finish()?)?
     let bytes = device.read_rgba_raw(&bgra_target)?
     pixel(bytes[0..4], [255, 0, 0, 255])?
-    pixel(bytes[4..8], [128, 0, 32, 255])
+    pixel(bytes[4..8], [128, 0, 32, 255])?
 }
 
 priv use pipelines.{BindGroupLayout, Binding}
