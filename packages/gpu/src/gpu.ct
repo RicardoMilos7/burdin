@@ -52,6 +52,7 @@ use render.{
     ColorWrites,
     Compare,
     CullMode,
+    DepthBias,
     DepthLoad,
     IndexFormat,
     RenderConfig,

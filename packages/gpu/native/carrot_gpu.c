@@ -2543,6 +2543,9 @@ typedef struct { uint32_t src, dst, op; } ColorEquation;
 typedef struct { uint32_t mask, enabled; ColorEquation rgb, alpha; } ColorTargetOptions;
 _Static_assert(sizeof(ColorTargetOptions) == 32, "ColorTargetOptions layout");
 
+// Internal only. The ABI carries these two values as scalars.
+typedef struct { int32_t constant; float slope_scale; } DepthBiasOptions;
+
 static int color_equation(ColorEquation in, WGPUBlendComponent *out, int *constant) {
     if (in.src < WGPUBlendFactor_Zero || in.src > WGPUBlendFactor_OneMinusConstant ||
         in.dst < WGPUBlendFactor_Zero || in.dst > WGPUBlendFactor_OneMinusConstant ||
@@ -2565,12 +2568,16 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
                              size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                              RenderOptions opt, const void *attributes, size_t count,
                              const void *streams, size_t slots, const void *color_options, int depth_only,
-                             const WGPUMultisampleState *multisample) {
+                             const WGPUMultisampleState *multisample, const DepthBiasOptions *bias) {
     Context *ctx = ((Object *)device)->ctx;
     Object *module = shader_handle;
     if (!same_device(ctx, module) || (layout && !same_device(ctx, layout))) return NULL;
     if (multisample && (depth_only || opt.depth || opt.stencil))
         return fail("multisampled color pipelines do not support depth/stencil");
+    if (bias && (multisample || opt.depth != 3 || !isfinite(bias->slope_scale) ||
+                 (opt.topology != WGPUPrimitiveTopology_TriangleList &&
+                  opt.topology != WGPUPrimitiveTopology_TriangleStrip)))
+        return fail("depth bias requires finite slope scale and single-sampled Depth24Plus triangles");
     static const struct { WGPUVertexFormat format; uint32_t width; } vertex_formats[] = {
         {WGPUVertexFormat_Float32, 4},
         {WGPUVertexFormat_Float32x2, 8},
@@ -2730,6 +2737,12 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
         depth.format = formats[opt.depth];
         depth.depthWriteEnabled = opt.write ? WGPUOptionalBool_True : WGPUOptionalBool_False;
         depth.depthCompare = (WGPUCompareFunction)opt.compare;
+        if (bias) {
+            depth.depthBias = bias->constant;
+            depth.depthBiasSlopeScale = bias->slope_scale;
+            // Keep the default zero clamp: the pinned C API does not expose
+            // the downlevel DEPTH_BIAS_CLAMP capability.
+        }
         if (opt.stencil == 1) {
             depth.stencilFront.compare = WGPUCompareFunction_Always;
             depth.stencilFront.passOp = WGPUStencilOperation_Replace;
@@ -2767,27 +2780,37 @@ static void *render_pipeline_configured(
     void *device, void *shader, void *layout, const uint8_t *vertex, size_t vertex_len,
     const uint8_t *fragment, size_t fragment_len, const void *options, const void *attributes,
     size_t count, const void *streams, size_t slots, const void *color, int depth_only,
-    const WGPUMultisampleState *multisample) {
+    const WGPUMultisampleState *multisample, const DepthBiasOptions *bias) {
     RenderOptions opt;
     memcpy(&opt, options, sizeof opt);
     if (slots) {
         if (opt.stride || opt.step) return fail("explicit vertex streams cannot be mixed with legacy fields");
         return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                               opt, attributes, count, streams, slots, color, depth_only, multisample);
+                               opt, attributes, count, streams, slots, color, depth_only, multisample, bias);
     }
     Object *owner = device;
     if (opt.stride > owner->ctx->limits.maxVertexBufferArrayStride || opt.stride % 4 || count > UINT32_MAX)
         return fail("invalid vertex stride or attribute count");
     VertexStream stream = {opt.stride, 0, (uint32_t)count, opt.step, 0};
     return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                           opt, attributes, count, &stream, count ? 1 : 0, color, depth_only, multisample);
+                           opt, attributes, count, &stream, count ? 1 : 0, color, depth_only, multisample, bias);
 }
 
 void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,
                           size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                           const void *options, const void *attributes, size_t count) {
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                                      options, attributes, count, NULL, 0, NULL, 0, NULL);
+                                      options, attributes, count, NULL, 0, NULL, 0, NULL, NULL);
+}
+
+void *cgp_render_pipeline_bias(void *device, void *shader, const uint8_t *vertex,
+                               size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                               const void *options, const void *attributes, size_t count,
+                               uint32_t depth_only, int32_t constant, float slope_scale) {
+    if (depth_only > 1) return fail("unknown biased pipeline variant");
+    DepthBiasOptions bias = {constant, slope_scale};
+    return render_pipeline_configured(device, shader, NULL, vertex, vertex_len, fragment, fragment_len,
+                                      options, attributes, count, NULL, 0, NULL, (int)depth_only, NULL, &bias);
 }
 
 void *cgp_render_pipeline_multisampled(void *device, void *shader, void *layout, const uint8_t *vertex,
@@ -2796,7 +2819,7 @@ void *cgp_render_pipeline_multisampled(void *device, void *shader, void *layout,
     WGPUMultisampleState samples = WGPU_MULTISAMPLE_STATE_INIT;
     samples.count = COLOR_MSAA_SAMPLES;
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                                      options, attributes, count, NULL, 0, NULL, 0, &samples);
+                                      options, attributes, count, NULL, 0, NULL, 0, &samples, NULL);
 }
 
 void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
@@ -2805,7 +2828,7 @@ void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, cons
                                   const void *streams, size_t slots) {
     if (!slots) return fail("expected one or more explicit vertex streams");
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                                      options, attributes, count, streams, slots, NULL, 0, NULL);
+                                      options, attributes, count, streams, slots, NULL, 0, NULL, NULL);
 }
 
 void *cgp_render_pipeline_color(void *device, void *shader, void *layout, const uint8_t *vertex,
@@ -2814,14 +2837,14 @@ void *cgp_render_pipeline_color(void *device, void *shader, void *layout, const 
                                 const void *streams, size_t slots, const void *color) {
     if (!color) return fail("expected custom color target options");
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                                      options, attributes, count, streams, slots, color, 0, NULL);
+                                      options, attributes, count, streams, slots, color, 0, NULL, NULL);
 }
 
 void *cgp_render_pipeline_depth(void *device, void *shader, void *layout, const uint8_t *vertex,
                                 size_t vertex_len, const void *options, const void *attributes,
                                 size_t count, const void *streams, size_t slots) {
     return render_pipeline_configured(device, shader, layout, vertex, vertex_len, NULL, 0,
-                                      options, attributes, count, streams, slots, NULL, 1, NULL);
+                                      options, attributes, count, streams, slots, NULL, 1, NULL, NULL);
 }
 
 static void *render_pass(void *encoder, void *color, void *depth, uint32_t clear,

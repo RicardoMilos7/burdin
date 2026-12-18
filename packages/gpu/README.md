@@ -432,6 +432,21 @@ discarded attachment before writing it again. To sample a stored depth
 texture later, give it both render-attachment and texture-binding usage
 and bind it with a comparison sampler.
 
+### Offset triangle depth
+
+Opt in with `Device.render_depth_pipeline_with_bias(&shader, &config, DepthBias.new(2, 1.0))`
+for a depth-only pass, or `Device.render_pipeline_with_bias` for a color
+pass with depth. Set `config.depth = Option.Some(TextureFormat.Depth24Plus)`
+and use triangle-list or triangle-strip topology. The constant is in
+adapter-dependent depth units; slope scale multiplies the triangle's depth
+slope. Both default to zero, and ordinary pipeline constructors are unchanged.
+Tune the sign and size for your depth comparison and projection.
+
+These single-sample constructors use inferred groups and the legacy single
+vertex stream. Bias is pipeline state, not a per-draw setting. Depth/stencil
+formats other than Depth24Plus and non-finite slopes are rejected. Bias clamp
+is not exposed because it is not portable across the current native adapters.
+
 ## Select a native presentation policy
 
 `Device.surface_with` and `Device.metal_surface_with` accept a

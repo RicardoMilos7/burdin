@@ -2,7 +2,17 @@ priv use std.env
 
 priv use drawing.{TextureAlpha, TextureFormat, TextureUsage}
 priv use gpu.{Backend, Device}
-priv use render.{BlendComponent, BlendFactor, BlendOperation, BlendState, ColorTargetConfig, ColorWrites, RenderConfig}
+priv use render.{
+    BlendComponent,
+    BlendFactor,
+    BlendOperation,
+    BlendState,
+    ColorTargetConfig,
+    ColorWrites,
+    Compare,
+    DepthBias,
+    RenderConfig,
+}
 
 priv fn color_device(): Result<Device> {
     let backend = match env.get("CARROT_GPU_COLOR_TEST_BACKEND") {
@@ -118,6 +128,111 @@ test "custom color equations blend channels independently and preserve masked wr
     let raw = device.read_rgba_raw(&target)?
     pixel(raw[0..4], [32, 32, 0, 128])?
     pixel(raw[4..8], [32, 32, 0, 128])?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "constant and slope bias affect depth tests and depth-only writes" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        fn plane(n: u32) -> vec4f {{
+            let p = array(vec3f(-1, -1, 0.25), vec3f(3, -1, 0.5), vec3f(-1, 3, 0.25));
+            return vec4f(p[n], 1.0);
+        }}
+        @vertex fn fill(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            return plane(n);
+        }}
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            return plane(n) + vec4f(0, 0, 1.0 / 65536.0, 0);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(0, 1, 0, 1); }}",
+    )?
+    let target = device.render_target(8, 1)?
+    let depth = device.texture(8, 1, TextureFormat.Depth24Plus)?
+    let mut config = RenderConfig.new()
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    config.vertex_entry = "fill".to_string()
+    let prepass = device.render_depth_pipeline(&shader, &config)?
+    config.compare = Compare.Always
+    let raised_prepass = device.render_depth_pipeline_with_bias(&shader, &config, DepthBias.new(0, 1.0))?
+
+    config.vertex_entry = "vs".to_string()
+    config.compare = Compare.Less
+    config.depth_write = false
+    let plain = device.render_pipeline(&shader, &config)?
+    let constant = device.render_pipeline_with_bias(&shader, &config, DepthBias.new(-16384))?
+    let slope = device.render_pipeline_with_bias(&shader, &config, DepthBias.new(0, -1.0))?
+
+    let commands = device.command_encoder()?.begin_render(&target, 0x0000ffff)?.end()?
+    let mut shadow = commands.begin_depth_only(&depth)?
+    shadow.set_pipeline(&prepass)?
+    shadow.draw(3)?
+    shadow.set_pipeline(&raised_prepass)?
+    shadow.set_scissor(3, 0, 1, 1)?
+    shadow.draw(3)?
+
+    // The test triangle is slightly farther than the prepass. Negative bias
+    // passes the Less test at x=1 and x=2. At x=3 the prepass itself wrote
+    // biased farther depth, so the plain pipeline passes there too.
+    let mut pass = shadow.end()?.load_render_depth(&target, &depth)?
+    pass.set_pipeline(&plain)?
+    pass.draw(3)?
+    pass.set_pipeline(&constant)?
+    pass.set_scissor(1, 0, 1, 1)?
+    pass.draw(3)?
+    pass.set_pipeline(&slope)?
+    pass.set_scissor(2, 0, 1, 1)?
+    pass.draw(3)?
+    // Switching back must not carry bias into an unbiased adjacent pixel.
+    pass.set_pipeline(&plain)?
+    pass.set_scissor(4, 0, 1, 1)?
+    pass.draw(3)?
+    device.queue()?.submit(pass.end()?.finish()?)?
+
+    let expected = List<u8>.from([
+        0,
+        0,
+        255,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        0,
+        255,
+        255,
+        0,
+        0,
+        255,
+        255,
+        0,
+        0,
+        255,
+        255,
+        0,
+        0,
+        255,
+        255,
+    ])
+    assert_eq(device.read_rgba_raw(&target)?, expected)?
 }
 
 #[

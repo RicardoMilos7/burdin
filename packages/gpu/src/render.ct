@@ -323,6 +323,42 @@ priv fn compare_id(value: Compare): u32 {
     }
 }
 
+/// A pipeline's constant and slope-scaled offset for Depth24Plus triangles.
+/// Positive values generally move standard-depth fragments farther away;
+/// negative values move them closer. Constant units depend on the adapter's
+/// underlying depth representation. This is not a normalized depth offset.
+/// There is no bias clamp in this portable configuration.
+struct DepthBias : Copy, Clone, Debug {
+    constant: i32,
+    slope_scale: f32,
+}
+
+DepthBias {
+    /// Set a constant offset and an optional multiplier of the triangle's
+    /// depth slope. Pipeline creation rejects a non-finite multiplier.
+    ///
+    /// ```
+    /// use gpu.DepthBias
+    /// let bias = DepthBias.new(2, 1.0)
+    /// assert_eq(bias.constant, 2)
+    /// ```
+    fn new(constant: i32 = 0, slope_scale: f32 = 0.0): DepthBias {
+        DepthBias { constant: constant, slope_scale: slope_scale }
+    }
+
+    #[track_caller]
+    priv fn validate(self, config: &RenderConfig, operation: str): Result<(), GpuError> {
+        if config.depth != Option.Some(TextureFormat.Depth24Plus)
+            || (config.topology != Topology.Triangles && config.topology != Topology.TriangleStrip) {
+            return Result.Err(invalid(operation, "depth bias requires Depth24Plus and a triangle topology"))
+        }
+        if !self.slope_scale.is_finite() {
+            return Result.Err(invalid(operation, "depth bias slope scale must be finite"))
+        }
+        Result.Ok(())
+    }
+}
+
 /// Load existing depth or clear an attachment before drawing.
 enum DepthLoad : Copy, Clone, Debug {
     Load,
@@ -860,6 +896,73 @@ Device {
         unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null()) }
     }
 
+    #[track_caller]
+    priv fn graphics_bias(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        bias: DepthBias,
+        depth_only: bool,
+    ): Result<RenderPipeline, GpuError> {
+        let operation = if depth_only {
+            "Device.render_depth_pipeline_with_bias"
+        } else {
+            "Device.render_pipeline_with_bias"
+        }
+        bias.validate(config, operation)?
+        let options = config.options(depth_only)?
+        let vertex = config.vertex_entry.as_bytes()
+        let fragment = config.fragment_entry.as_bytes()
+        let ptr = unsafe {
+            let fragment_ptr: CPtr<u8> = if depth_only { CPtr.null() } else { &fragment[0] as CPtr<u8> }
+            let attributes: CPtr<CVoid> = if config.attributes.is_empty() {
+                CPtr.null()
+            } else {
+                &config.attributes[0] as CPtr<CVoid>
+            }
+            ffi.cgp_render_pipeline_bias(
+                self.handle.ptr,
+                shader.handle.ptr,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                fragment_ptr,
+                if depth_only { 0 } else { fragment.len() },
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+                if depth_only { 1 } else { 0 },
+                bias.constant,
+                bias.slope_scale,
+            )
+        }
+        unsafe { Result.Ok(RenderPipeline { handle: handle(ptr, operation)? }) }
+    }
+
+    /// Build a single-sample color and Depth24Plus pipeline with triangle
+    /// depth bias. Uses the same inferred groups, single vertex stream and
+    /// legacy blend state as render_pipeline. Depth compare/write still apply.
+    #[track_caller]
+    fn render_pipeline_with_bias(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        bias: DepthBias,
+    ): Result<RenderPipeline, GpuError> {
+        self.graphics_bias(shader, config, bias, false)
+    }
+
+    /// Build a biased vertex-only Depth24Plus pipeline for begin_depth_only.
+    /// Uses an inferred layout and the same vertex input as render_depth_pipeline.
+    #[track_caller]
+    fn render_depth_pipeline_with_bias(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        bias: DepthBias,
+    ): Result<RenderPipeline, GpuError> {
+        self.graphics_bias(shader, config, bias, true)
+    }
+
     /// Build a four-sample pipeline for a color-only resolve pass. The
     /// depth format must be None and stencil Off. Legacy single-stream vertex
     /// input and BlendMode work as on a regular color pipeline.
@@ -1348,6 +1451,26 @@ RenderPipeline {
     unsafe fn raw_handle(&self): CPtr<CVoid> {
         ffi.cgp_raw(self.handle.ptr)
     }
+}
+
+test "depth bias accepts finite triangle offsets without querying a device" {
+    let mut config = RenderConfig.new()
+    let bias = DepthBias.new(-3, 0.75)
+    let operation = "Device.render_pipeline_with_bias"
+    assert(bias.validate(&config, operation).is_err())?
+    config.depth = Option.Some(TextureFormat.Depth24PlusStencil8)
+    assert(bias.validate(&config, operation).is_err())?
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    bias.validate(&config, operation)?
+    config.topology = Topology.TriangleStrip
+    DepthBias.new(2, -0.75).validate(&config, operation)?
+    DepthBias.new().validate(&config, operation)?
+    assert(DepthBias.new(2, f32.NAN).validate(&config, operation).is_err())?
+    assert(DepthBias.new(2, f32.INFINITY).validate(&config, operation).is_err())?
+    config.topology = Topology.Lines
+    assert(bias.validate(&config, operation).is_err())?
+    config.topology = Topology.Points
+    assert(bias.validate(&config, operation).is_err())?
 }
 
 test "indexed vertices, scissor, depth and stencil" {

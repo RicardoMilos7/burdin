@@ -221,6 +221,20 @@ extern "C" {
         attributes: CPtr<CVoid>,
         count: usize,
     ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_bias(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        depth_only: u32,
+        constant: i32,
+        slope_scale: f32,
+    ): CPtr<CVoid>
     priv fn cgp_render_pipeline_multisampled(
         device: CPtr<CVoid>,
         shader: CPtr<CVoid>,
