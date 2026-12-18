@@ -644,8 +644,7 @@ interrupt a worker already writing.
 
 `NativeRunner` opts a single-window Elm program into the Carrot `window`
 package's own host instead of SDL3. It remains separate from `Runner` and
-`WindowSet`; don't switch a production app that requires their desktop services
-or accessibility integration yet.
+`WindowSet`; this does not establish parity with all of their desktop services.
 
 Build the compiler from the same checkout so it contains the native shim, then
 run the example on a supported desktop. Select the backend explicitly:
@@ -667,6 +666,12 @@ provide them. Request an asynchronous file or folder chooser with
 `choose_file` and route its answer with `on_service`. Native service failures
 are distinct from cancellation; `desktop_error` reports a clipboard, caret or
 Metal-release failure without stopping the Elm loop.
+
+When the pinned AccessKit provider is available, the native runner attaches it
+before showing the window and services accessibility even when no repaint is
+needed. Check `accessibility_status` rather than inferring support from a visible
+window. Real screen-reader behavior, including Wayland window-origin limitations,
+still needs to be checked on the target desktop.
 
 When testing, click **Increment**, then focus it with Tab and activate it with
 the keyboard. Resize and close the window. Repeat the check with `gpu` and use

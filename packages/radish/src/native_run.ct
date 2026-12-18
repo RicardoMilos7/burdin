@@ -16,8 +16,12 @@ priv use window.{
 
 priv use app.{App, Program}
 priv use events.Input
+priv use native_access.NativeAccess
+priv use platform_access.access_action
+priv use platform_bridge.AccessStatus
 priv use platform_events.{DesktopAction, DialogResult, WindowInput}
 priv use render.Renderer
+priv use render_fonts.system_font_warning
 priv use render_run.{Presentation, RenderMode}
 priv use retained.Tree
 
@@ -66,7 +70,8 @@ NativePipeline {
 }
 
 /// Opt-in single-window Radish loop on a real OS backend, without SDL.
-/// This staged API does not replace Runner, WindowSet, or their desktop services.
+/// This staged API does not replace Runner or WindowSet; some platform services
+/// and native verification are still pending.
 /// Gpu requires a direct surface; Auto falls back to native software presentation.
 ///
 /// ```
@@ -84,6 +89,8 @@ struct NativeRunner<A: App<M>, M: Clone> {
     fallback_reason: Option<String>,
     desktop_error: Option<String>,
     priv pipeline: List<NativePipeline>,
+    priv access: NativeAccess,
+    priv focused: bool,
     priv host: NativeEventLoop,
     priv window: WindowId,
     priv mode: RenderMode,
@@ -102,6 +109,7 @@ struct NativeRunner<A: App<M>, M: Clone> {
 
 NativeRunner<A, M> : Drop {
     fn drop(&mut self) {
+        self.access.close()
         let metal = !self.pipeline.is_empty() && self.pipeline[0].metal
         self.renderer.release_gpu()
         self.pipeline.clear()
@@ -132,9 +140,21 @@ where
         let mut app = program
         let width = app.tree.width.clamp(1.0, 16384.0)
         let height = app.tree.height.clamp(1.0, 16384.0)
-        let id = host.create_window(WindowConfig.new(title, width, height))?
+        // AccessKit's host subclasses must be in place before the first
+        // visible HWND/content view can be discovered by assistive software.
+        let id = host.create_window(WindowConfig.new(title, width, height).with_visible(false))?
+        let mut access = NativeAccess.open(&host, id, title)
+        let show = host.set_visible(id, true)
+        if show.is_err() {
+            access.close()
+        }
+        show?
         let metrics = host.metrics(id)?
         let capabilities = host.capabilities()
+        access.window(false, metrics)
+        if let Option.Some(warning) = system_font_warning() {
+            eprintln("{}", warning)
+        }
         app.tree.use_system_fonts(true)
         app.tree.set_scale(metrics.scale)
         app.tree.resize((metrics.size.width as f64) / metrics.scale, (metrics.size.height as f64) / metrics.scale)
@@ -145,6 +165,8 @@ where
             fallback_reason: Option.None,
             desktop_error: Option.None,
             pipeline: List<NativePipeline>.new(),
+            access,
+            focused: false,
             host,
             window: id,
             mode,
@@ -160,6 +182,18 @@ where
             closed: false,
             services: Option.None,
         })
+    }
+
+    /// Discover whether the native accessibility provider is unavailable, idle, or active.
+    ///
+    /// ```
+    /// use radish.{AccessStatus, App, NativeRunner}
+    /// fn status<A: App<M>, M: Clone>(runner: &NativeRunner<A, M>): AccessStatus {
+    ///     runner.accessibility_status()
+    /// }
+    /// ```
+    fn accessibility_status(&self): AccessStatus {
+        self.access.status()
     }
 
     /// Install a callback for native file drops and file chooser answers.
@@ -216,6 +250,7 @@ where
     }
 
     priv fn finish(&mut self, destroyed: bool): Result<()> {
+        self.access.close()
         self.release_pipeline(destroyed)
         self.closed = true
         if !destroyed {
@@ -227,6 +262,7 @@ where
     priv fn update_metrics(&mut self): Result<()> {
         let metrics = self.host.metrics(self.window)?
         self.metrics = metrics
+        self.access.window(self.focused, metrics)
         self.program.tree.set_scale(metrics.scale)
         self.program.tree.resize(
             (metrics.size.width as f64) / metrics.scale,
@@ -251,6 +287,8 @@ where
                     self.update_metrics()?
                 }
                 DesktopAction.Focused(focused) => {
+                    self.focused = focused
+                    self.access.window(focused, self.metrics)
                     if !focused {
                         let _ = self.program.dispatch(Input.Blur)
                     }
@@ -290,6 +328,26 @@ where
             }
         }
         Result.Ok(())
+    }
+
+    priv fn pump_accessibility(&mut self): bool {
+        let mut changed = false
+        for _ in 0..64 {
+            match self.access.next_action() {
+                Result.Ok(Option.Some((id, action))) => {
+                    if let Option.Some(message) = access_action(&mut self.program.tree, id, action) {
+                        self.program.send(message)
+                    }
+                    changed = true
+                }
+                Result.Ok(Option.None) => break,
+                Result.Err(err) => {
+                    self.desktop_error = Option.Some(format("{}", err))
+                    break
+                }
+            }
+        }
+        changed
     }
 
     priv fn gpu_frame(&mut self): Result<FrameStatus> {
@@ -365,10 +423,15 @@ where
                 self.service(DesktopAction.File(answer.request, result))
             }
         }
+        let accessibility_action = self.pump_accessibility()
         let now = self.started.elapsed().as_millis()
         self.program.advance(now.saturating_sub(self.elapsed_ms))
         self.elapsed_ms = now
-        if self.program.frame() {
+        let changed = self.program.frame()
+        if changed || accessibility_action || self.access.pending() {
+            let _ = self.access.update(&self.program.tree, self.metrics.scale)
+        }
+        if changed {
             self.dirty = true
             if (self.capabilities & NATIVE_PREEDIT) != 0 {
                 let scale = self.metrics.scale
