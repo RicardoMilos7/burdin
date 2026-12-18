@@ -4,7 +4,7 @@ use color.{ColorType, Rgba, linear_to_srgb, rgb_to_luma_bt601, rgb_to_luma_bt709
 use gif.{GifAnimation, GifFrame, decode_gif_animation, encode_gif_animation}
 use ico.{decode_ico_entries}
 use image.{Image, Limits}
-use images.{Format, decode, decode_with_limits, detect_format, encode, open, save}
+use images.{Format, decode, decode_with_limits, detect_format, encode, format_from_path, open, save}
 use jpeg.{decode_jpeg, encode_jpeg}
 
 priv fn make_test_rgba(w: u32, h: u32): Image {
@@ -261,6 +261,13 @@ test "webp lossless roundtrip" {
     let encoded = encode(&rgba, Format.Webp).unwrap()
     assert_eq(detect_format(encoded.as_slice()), Option.Some(Format.Webp))?
     assert_eq(decode(encoded.as_slice()).unwrap(), rgba)?
+}
+
+test "DDS remains outside automatic image detection and file formats" {
+    let magic: [u8; 4] = [0x44, 0x44, 0x53, 0x20]
+    assert_eq(detect_format(magic[0..4]), Option.None)?
+    assert_eq(format_from_path("texture.dds"), Option.None)?
+    assert(decode(magic[0..4]).is_err())?
 }
 
 test "limits enforcement" {

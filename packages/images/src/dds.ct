@@ -1,0 +1,391 @@
+//! Opt-in CPU decoding of one legacy DDS BC1/DXT1 surface.
+use color.{ColorType, Rgba}
+use errors.ImageError
+use image.{Image, Limits}
+
+priv const DDS_HEADER_BYTES: usize = 128 // magic + 124-byte DDS_HEADER
+priv const DDS_MAGIC: u32 = 0x20534444 // DDS plus space
+priv const DXT1_FOURCC: u32 = 0x31545844
+priv const DDSD_DIMENSIONS: u32 = 0x00000006
+priv const DDSD_PITCH: u32 = 0x00000008
+priv const DDSD_MIPMAPCOUNT: u32 = 0x00020000
+priv const DDSD_LINEARSIZE: u32 = 0x00080000
+priv const DDSD_DEPTH: u32 = 0x00800000
+priv const DDSD_2D_FLAGS: u32 = 0x000A1007 // dimensions, caps, pixel format, mip count, linear size
+priv const DDPF_FOURCC: u32 = 0x00000004
+priv const DDPF_BC1_FLAGS: u32 = 0x00000005 // optional alpha pixels plus FourCC
+priv const DDSCAPS_TEXTURE: u32 = 0x00001000
+
+priv struct Bc1Layout {
+    width: u32,
+    height: u32,
+    columns: usize,
+    rows: usize,
+    rgba_bytes: usize,
+}
+
+priv fn dds_u16(data: [u8], at: usize): u16 {
+    (data[at] as u16) | ((data[at + 1] as u16) << 8)
+}
+
+priv fn dds_u32(data: [u8], at: usize): u32 {
+    (dds_u16(data, at) as u32) | ((dds_u16(data, at + 2) as u32) << 16)
+}
+
+priv fn dds_bc1_layout(data: [u8], limits: Limits): Result<Bc1Layout, ImageError> {
+    if data.len() < DDS_HEADER_BYTES {
+        return Result.Err(ImageError.UnexpectedEof(String.from("truncated DDS header")))
+    }
+    if dds_u32(data, 0) != DDS_MAGIC || dds_u32(data, 4) != 124 || dds_u32(data, 76) != 32 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid DDS magic or header size")))
+    }
+    let flags = dds_u32(data, 8)
+    let height = dds_u32(data, 12)
+    let width = dds_u32(data, 16)
+    let depth = dds_u32(data, 24)
+    let mip_count = dds_u32(data, 28)
+    let pixel_flags = dds_u32(data, 80)
+    if (pixel_flags & DDPF_FOURCC) == 0 || dds_u32(data, 84) != DXT1_FOURCC {
+        return Result.Err(ImageError.Unsupported(String.from("only the legacy DDS DXT1 FourCC is supported")))
+    }
+    if (flags & DDSD_DIMENSIONS) != DDSD_DIMENSIONS
+        || (flags & DDSD_PITCH) != 0
+        || (pixel_flags & DDPF_BC1_FLAGS) != pixel_flags
+        || ((flags & DDSD_MIPMAPCOUNT) != 0 && mip_count == 0)
+        || width == 0
+        || height == 0 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid DDS DXT1 flags or dimensions")))
+    }
+    let caps = dds_u32(data, 108)
+    let caps2 = dds_u32(data, 112)
+    if (flags & DDSD_DEPTH) != 0
+        || depth > 1
+        || mip_count > 1
+        || (flags & DDSD_2D_FLAGS) != flags
+        || (caps & DDSCAPS_TEXTURE) != caps
+        || caps2 != 0 {
+        return Result.Err(ImageError.Unsupported(String.from("DDS DXT1 requires one plain 2D surface")))
+    }
+
+    // A product of two u32 extents fits u64, but its four-channel byte
+    // count need not. Guard both the shared check and signed address space.
+    let pixels = (width as u64) * (height as u64)
+    if pixels > (isize.MAX as u64) / 4 {
+        return Result.Err(ImageError.LimitExceeded(String.from("DDS RGBA raster is too large to address")))
+    }
+    limits.check(width, height, 4)?
+    let columns = ((width as u64) + 3) / 4
+    let rows = ((height as u64) + 3) / 4
+    let encoded_bytes = columns * rows * 8
+    if (flags & DDSD_LINEARSIZE) != 0 && (dds_u32(data, 20) as u64) != encoded_bytes {
+        return Result.Err(ImageError.InvalidData(String.from("DDS linear size disagrees with the DXT1 block layout")))
+    }
+    let available = (data.len() - DDS_HEADER_BYTES) as u64
+    if available < encoded_bytes {
+        return Result.Err(ImageError.UnexpectedEof(String.from("truncated DDS DXT1 blocks")))
+    }
+    if available > encoded_bytes {
+        return Result.Err(ImageError.InvalidData(String.from("unexpected data after the DDS DXT1 surface")))
+    }
+    Result.Ok(
+        Bc1Layout {
+            width,
+            height,
+            columns: columns as usize,
+            rows: rows as usize,
+            rgba_bytes: (pixels * 4) as usize,
+        },
+    )
+}
+
+priv fn bc1_rgb565(word: u16): Rgba {
+    let red = (word >> 11) as u8
+    let green = ((word >> 5) & 63) as u8
+    let blue = (word & 31) as u8
+    Rgba.rgb((red << 3) | (red >> 2), (green << 2) | (green >> 4), (blue << 3) | (blue >> 2))
+}
+
+priv fn bc1_blend_channel(first: u8, second: u8, thirds: bool): u8 {
+    let a = first as u16
+    let b = second as u16
+    if thirds {
+        ((2 * a + b + 1) / 3) as u8
+    } else {
+        ((a + b) / 2) as u8
+    }
+}
+
+priv fn bc1_blend(a: Rgba, b: Rgba, thirds: bool): Rgba {
+    Rgba.rgb(
+        bc1_blend_channel(a.r, b.r, thirds),
+        bc1_blend_channel(a.g, b.g, thirds),
+        bc1_blend_channel(a.b, b.b, thirds),
+    )
+}
+
+priv fn bc1_palette(first: u16, second: u16): [Rgba; 4] {
+    let a = bc1_rgb565(first)
+    let b = bc1_rgb565(second)
+    if first > second {
+        [a, b, bc1_blend(a, b, true), bc1_blend(b, a, true)]
+    } else {
+        [a, b, bc1_blend(a, b, false), Rgba.transparent()]
+    }
+}
+
+/// Decode one legacy DDS DXT1 (BC1) 2D surface into straight-alpha RGBA8.
+/// Only tightly packed blocks are supported. Mip chains, cube maps, volume
+/// textures, DX10 headers and other codecs are not flattened into a raster.
+/// This opt-in decoder does not change format detection or support encoding.
+///
+/// Varying endpoint order selects four opaque colors or three colors plus
+/// transparent black. The decoder does not transform the RGB color space.
+///
+/// ```
+/// use images.{Image, ImageError, Limits, decode_dds_bc1}
+/// fn texture_to_raster(bytes: [u8]): Result<Image, ImageError> {
+///     decode_dds_bc1(bytes, Limits.default())
+/// }
+/// ```
+fn decode_dds_bc1(data: [u8], limits: Limits): Result<Image, ImageError> {
+    let layout = dds_bc1_layout(data, limits)?
+    let mut rgba = match List<u8>.try_with_capacity(layout.rgba_bytes) {
+        Result.Ok(bytes) => bytes,
+        Result.Err(_) => { return Result.Err(ImageError.LimitExceeded(String.from("cannot allocate DDS RGBA raster"))) }
+    }
+    for _ in 0..layout.rgba_bytes {
+        rgba.push(0)
+    }
+
+    let width = layout.width as usize
+    let height = layout.height as usize
+    let mut at = DDS_HEADER_BYTES
+    for block_y in 0..layout.rows {
+        let top = block_y * 4
+        let rows = (height - top).min(4)
+        for block_x in 0..layout.columns {
+            let left = block_x * 4
+            let columns = (width - left).min(4)
+            let palette = bc1_palette(dds_u16(data, at), dds_u16(data, at + 2))
+            for y in 0..rows {
+                let mut selectors = data[at + 4 + y]
+                let mut dst = ((top + y) * width + left) * 4
+                for _ in 0..columns {
+                    let pixel = palette[(selectors & 3) as usize]
+                    rgba[dst] = pixel.r
+                    rgba[dst + 1] = pixel.g
+                    rgba[dst + 2] = pixel.b
+                    rgba[dst + 3] = pixel.a
+                    dst = dst + 4
+                    selectors = selectors >> 2
+                }
+            }
+            at = at + 8
+        }
+    }
+    Result.Ok(Image { width: layout.width, height: layout.height, color_type: ColorType.Rgba8, data: rgba })
+}
+
+priv fn dds_fixture_word(bytes: &mut List<u8>, at: usize, value: u32) {
+    bytes[at] = (value & 255) as u8
+    bytes[at + 1] = ((value >> 8) & 255) as u8
+    bytes[at + 2] = ((value >> 16) & 255) as u8
+    bytes[at + 3] = (value >> 24) as u8
+}
+
+priv fn dds_fixture(width: u32, height: u32, blocks: [u8]): List<u8> {
+    let header: [u8; 128] = [0; 128]
+    let mut bytes = List.from(header)
+    dds_fixture_word(&mut bytes, 0, DDS_MAGIC)
+    dds_fixture_word(&mut bytes, 4, 124)
+    dds_fixture_word(&mut bytes, 8, 0x00081007)
+    dds_fixture_word(&mut bytes, 12, height)
+    dds_fixture_word(&mut bytes, 16, width)
+    dds_fixture_word(&mut bytes, 20, blocks.len() as u32)
+    dds_fixture_word(&mut bytes, 76, 32)
+    dds_fixture_word(&mut bytes, 80, DDPF_FOURCC)
+    dds_fixture_word(&mut bytes, 84, DXT1_FOURCC)
+    dds_fixture_word(&mut bytes, 108, DDSCAPS_TEXTURE)
+    bytes.extend_from_slice(blocks)
+    bytes
+}
+
+test "DDS BC1 uses opaque and transparent palettes in raster order" {
+    let opaque: [u8; 8] = [0x00, 0xf8, 0x1f, 0x00, 0xe4, 0x1b, 0, 0x55] // red and blue
+    let src = dds_fixture(4, 4, opaque[0..8])
+    let img = decode_dds_bc1(src.as_slice(), Limits.default()).unwrap()
+    assert_eq(img.color_type(), ColorType.Rgba8)?
+    assert_eq(img.as_bytes().len(), 64)?
+    assert_eq(img.get_pixel(0, 0), Option.Some(Rgba.rgb(255, 0, 0)))?
+    assert_eq(img.get_pixel(1, 0), Option.Some(Rgba.rgb(0, 0, 255)))?
+    assert_eq(img.get_pixel(2, 0), Option.Some(Rgba.rgb(170, 0, 85)))?
+    assert_eq(img.get_pixel(3, 0), Option.Some(Rgba.rgb(85, 0, 170)))?
+    assert_eq(img.get_pixel(0, 1), img.get_pixel(3, 0))?
+    assert_eq(img.get_pixel(3, 3), img.get_pixel(1, 0))?
+
+    let alpha: [u8; 8] = [0x1f, 0x00, 0xe0, 0x07, 0xe4, 0x0e, 0xff, 0xff] // blue then green
+    let src = dds_fixture(2, 2, alpha[0..8])
+    let img = decode_dds_bc1(src.as_slice(), Limits.default()).unwrap()
+    assert_eq(img.get_pixel(1, 0), Option.Some(Rgba.rgb(0, 255, 0)))?
+    assert_eq(img.get_pixel(0, 1), Option.Some(Rgba.rgb(0, 127, 127)))?
+    assert_eq(img.get_pixel(1, 1), Option.Some(Rgba.transparent()))?
+
+    let equal: [u8; 8] = [0x34, 0x12, 0x34, 0x12, 0x0c, 0, 0, 0]
+    let src = dds_fixture(2, 1, equal[0..8])
+    let img = decode_dds_bc1(src.as_slice(), Limits.default()).unwrap()
+    assert_eq(img.get_pixel(0, 0), Option.Some(Rgba.rgb(16, 69, 165)))?
+    assert_eq(img.get_pixel(1, 0), Option.Some(Rgba.transparent()))?
+}
+
+test "DDS BC1 clips four blocks to an odd width and height without changing row stride" {
+    let blocks: [u8; 32] = [
+        0x00,
+        0xf8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0xe0,
+        0x07,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x1f,
+        0x00,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0xff,
+        0xff,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let src = dds_fixture(5, 5, blocks[0..32])
+    let rgba_cap = Limits { max_width: 5, max_height: 5, max_decoded_bytes: 100 }
+    let img = decode_dds_bc1(src.as_slice(), rgba_cap).unwrap()
+    assert_eq(img.width(), 5)?
+    assert_eq(img.height(), 5)?
+    assert_eq(img.stride(), 20)?
+    assert_eq(img.as_bytes().len(), 100)?
+    for y in 0..5 {
+        for x in 0..5 {
+            let expected = if y == 4 {
+                if x == 4 {
+                    Rgba.white()
+                } else {
+                    Rgba.rgb(0, 0, 255)
+                }
+            } else {
+                if x == 4 {
+                    Rgba.rgb(0, 255, 0)
+                } else {
+                    Rgba.rgb(255, 0, 0)
+                }
+            }
+            assert_eq(img.get_pixel(x as u32, y as u32), Option.Some(expected))?
+        }
+    }
+}
+
+test "DDS BC1 accepts a declared single mip and missing optional legacy flags" {
+    let block: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let mut src = dds_fixture(1, 1, block[0..8])
+    dds_fixture_word(&mut src, 8, DDSD_DIMENSIONS | DDSD_MIPMAPCOUNT)
+    dds_fixture_word(&mut src, 20, 0)
+    dds_fixture_word(&mut src, 24, 1)
+    dds_fixture_word(&mut src, 28, 1)
+    dds_fixture_word(&mut src, 80, DDPF_BC1_FLAGS)
+    dds_fixture_word(&mut src, 108, 0)
+    let img = decode_dds_bc1(src.as_slice(), Limits.default()).unwrap()
+    assert_eq(img.get_pixel(0, 0), Option.Some(Rgba.black()))?
+}
+
+test "DDS BC1 rejects unsupported surfaces and malformed or extra blocks" {
+    let block: [u8; 8] = [0; 8]
+    let src = dds_fixture(4, 4, block[0..8])
+    let data = src.as_slice()
+    let limits = Limits.default()
+    match decode_dds_bc1(data[0..127], limits) {
+        Result.Err(ImageError.UnexpectedEof(_)) => {}
+        other => panic("expected a truncated DDS header, got {other:?}"),
+    }
+    match decode_dds_bc1(data[0..135], limits) {
+        Result.Err(ImageError.UnexpectedEof(_)) => {}
+        other => panic("expected truncated DDS block data, got {other:?}"),
+    }
+    let unsupported: [(usize, u32); 8] = [
+        (84, 0x30315844), // DX10 extension
+        (84, 0x33545844), // DXT3
+        (108, 0x00401008), // mipmapped/complex
+        (112, 0x00000200), // cube
+        (112, 0x00000400), // cube face without the cube flag
+        (112, 0x00200000), // volume
+        (24, 4), // depth without its flag
+        (28, 2), // extra mip without its flag
+    ]
+    for (field, value) in unsupported {
+        let mut changed = src.clone()
+        dds_fixture_word(&mut changed, field, value)
+        match decode_dds_bc1(changed.as_slice(), limits) {
+            Result.Err(ImageError.Unsupported(_)) => {}
+            other => panic("expected an unsupported DDS surface at field {field}, got {other:?}"),
+        }
+    }
+    let invalid: [(usize, u32); 7] = [
+        (0, 0),
+        (4, 120),
+        (76, 28),
+        (16, 0),
+        (20, 16),
+        (8, 0x0008100f), // pitch flag conflicts with BC1
+        (8, 0x000a1007), // mip count flag with a count of zero
+    ]
+    for (field, value) in invalid {
+        let mut changed = src.clone()
+        dds_fixture_word(&mut changed, field, value)
+        match decode_dds_bc1(changed.as_slice(), limits) {
+            Result.Err(ImageError.InvalidData(_)) => {}
+            other => panic("expected invalid DDS data at field {field}, got {other:?}"),
+        }
+    }
+    let mut extra = src.clone()
+    extra.push(0)
+    match decode_dds_bc1(extra.as_slice(), limits) {
+        Result.Err(ImageError.InvalidData(_)) => {}
+        other => panic("expected rejection of extra DDS data, got {other:?}"),
+    }
+}
+
+test "DDS BC1 honors output limits before allocation even with maximal custom extents" {
+    let block: [u8; 8] = [0; 8]
+    let src = dds_fixture(4, 4, block[0..8])
+    let small = [
+        Limits { max_width: 3, max_height: 4, max_decoded_bytes: 64 },
+        Limits { max_width: 4, max_height: 3, max_decoded_bytes: 64 },
+        Limits { max_width: 4, max_height: 4, max_decoded_bytes: 63 },
+    ]
+    for limit in small {
+        match decode_dds_bc1(src.as_slice(), limit) {
+            Result.Err(ImageError.LimitExceeded(_)) => {}
+            other => panic("expected caller DDS limit rejection, got {other:?}"),
+        }
+    }
+    let huge = dds_fixture(u32.MAX, u32.MAX, block[0..8])
+    let custom = Limits { max_width: u32.MAX, max_height: u32.MAX, max_decoded_bytes: usize.MAX }
+    match decode_dds_bc1(huge.as_slice(), custom) {
+        Result.Err(ImageError.LimitExceeded(_)) => {}
+        other => panic("expected DDS address-space limit rejection, got {other:?}"),
+    }
+}

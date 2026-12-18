@@ -31,6 +31,23 @@ fn main() {
 | PNM | Yes | Yes | P1–P6 (PBM, PGM, PPM) and P7 PAM |
 | TIFF | Yes | Yes | Baseline TIFF (`II` and `MM`), uncompressed, PackBits, and Deflate; Gray, RGB, RGBA, Palette |
 
+## Import a DDS DXT1 texture as RGBA
+
+Call `images.decode_dds_bc1(bytes, Limits.default())` to explicitly decode
+one 2D legacy DDS/DXT1 color surface into a straight-alpha RGBA8 `Image`.
+BC1 blocks use RGB565 endpoints and can contain a transparent-black
+selector. Partial edge blocks are cropped to the declared image size.
+A supplied linear size must match the computed tightly packed block
+count; extra data and unsupported multiple surfaces are rejected rather
+than silently flattened. The normal dimension and decoded-byte limits
+apply, and no raster is allocated before validating its layout.
+
+This opt-in import does not add `Format.Dds` or change `detect_format`,
+`decode`, `open`, or `save`. It does not decode DX10 headers/arrays, mip
+chains, cube faces, volume textures or other codecs, or upload compressed
+bytes to the GPU. The subset follows the [DDS file layout](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dx-graphics-dds-pguide)
+and [DXT1 block layout](https://learn.microsoft.com/en-us/windows/win32/direct3d9/opaque-and-1-bit-alpha-textures).
+
 ## Processing operations
 
 - `resize(img, width, height, filter)` with `Filter.Nearest`, `Filter.Bilinear`, `Filter.Bicubic`, and `Filter.Lanczos3`

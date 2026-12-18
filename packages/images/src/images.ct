@@ -4,10 +4,12 @@ use ops.{Filter, crop, fill_rect, flip_horizontal, flip_vertical, overlay, resiz
 ///
 /// Supports PNG, baseline JPEG, GIF (including animations), lossless WebP,
 /// BMP, ICO/CUR, QOI, PNM (P1–P7), and baseline TIFF, plus resizing, cropping,
-/// geometric transforms, and color conversion.
+/// geometric transforms, and color conversion. An opt-in DDS DXT1 import
+/// gives a raster without changing the default image format dispatch.
 
 use bmp.{decode_bmp, encode_bmp}
 use color.{ColorType, Rgb, Rgba, clamp_u8, linear_to_srgb, rgb_to_luma_bt601, rgb_to_luma_bt709, srgb_to_linear}
+use dds.decode_dds_bc1
 use errors.ImageError
 use gif.{GifAnimation, GifFrame, decode_gif, decode_gif_animation, encode_gif, encode_gif_animation}
 use ico.{IcoEntry, decode_ico, decode_ico_entries, encode_ico}
