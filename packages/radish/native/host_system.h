@@ -210,13 +210,21 @@ void carrot_ui_hide_tray(uint32_t id) {
     if (h) clear_tray(h);
 }
 
+static Surface *tray_surface(const uint8_t *rgba, size_t length, int w, int height) {
+    if (!rgba || w < 1 || height < 1 || w > 1024 || height > 1024 || length != (size_t)w * height * 4) {
+        fail("Expected a non-empty RGBA8 tray icon no larger than 1024x1024");
+        return NULL;
+    }
+    Surface *surface = sdl.CreateSurfaceFrom(w, height, UI_RGBA32, (void *)rgba, w * 4);
+    if (!surface) sdl_error();
+    return surface;
+}
+
 int carrot_ui_tray(uint32_t id, const char *tip, const uint8_t *rgba, size_t length, int w, int height) {
     Host *h = lookup(id);
     if (!h) return 0;
-    if (!rgba || w < 1 || height < 1 || w > 1024 || height > 1024 || length != (size_t)w * height * 4)
-        return fail("Expected a non-empty RGBA8 tray icon no larger than 1024x1024");
-    Surface *surface = sdl.CreateSurfaceFrom(w, height, UI_RGBA32, (void *)rgba, w * 4);
-    if (!surface) return sdl_error();
+    Surface *surface = tray_surface(rgba, length, w, height);
+    if (!surface) return 0;
     Tray *tray = sdl.CreateTray(surface, tip);
     sdl.DestroySurface(surface);
     if (!tray) return sdl_error();
@@ -229,6 +237,51 @@ int carrot_ui_tray(uint32_t id, const char *tip, const uint8_t *rgba, size_t len
     clear_tray(h);
     h->tray = tray;
     h->tray_menu = menu;
+    return 1;
+}
+
+static Host *live_tray_for_update(uint32_t id) {
+    if (!sdl.IsMainThread || !sdl.IsMainThread()) {
+        fail("Update the tray on the desktop thread");
+        return NULL;
+    }
+    Host *h = lookup(id);
+    if (!h) return NULL;
+    if (sdl.GetWindowFromID(id) != h->window) {
+        fail("Window closed or unknown");
+        return NULL;
+    }
+    if (!h->tray) {
+        fail("No system tray icon");
+        return NULL;
+    }
+    return h;
+}
+
+int carrot_ui_set_tray_icon(uint32_t id, const uint8_t *rgba, size_t length, int w, int height) {
+    Host *h = live_tray_for_update(id);
+    if (!h) return 0;
+    if (!sdl.SetTrayIcon) {
+        fail("This SDL build does not provide a tray icon setter");
+        return -1;
+    }
+    Surface *surface = tray_surface(rgba, length, w, height);
+    if (!surface) return 0;
+    // SDL uses the surface during the call. No Radish menu state is touched.
+    sdl.SetTrayIcon(h->tray, surface);
+    sdl.DestroySurface(surface);
+    return 1;
+}
+
+int carrot_ui_set_tray_tooltip(uint32_t id, const char *tip) {
+    Host *h = live_tray_for_update(id);
+    if (!h) return 0;
+    if (!tip) return fail("Expected tray tooltip text");
+    if (!sdl.SetTrayTooltip) {
+        fail("This SDL build does not provide a tray tooltip setter");
+        return -1;
+    }
+    sdl.SetTrayTooltip(h->tray, tip);
     return 1;
 }
 

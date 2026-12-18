@@ -41,6 +41,8 @@ extern "C" {
         count: usize,
     ): i32
     priv fn carrot_ui_tray(id: u32, label: CPtr<CChar>, rgba: CPtr<u8>, length: usize, width: i32, height: i32): i32
+    priv fn carrot_ui_set_tray_icon(id: u32, rgba: CPtr<u8>, length: usize, width: i32, height: i32): i32
+    priv fn carrot_ui_set_tray_tooltip(id: u32, tooltip: CPtr<CChar>): i32
     priv fn carrot_ui_tray_item(id: u32, label: CPtr<CChar>, command: u32, enabled: i32): i32
     priv fn carrot_ui_add_tray_item(
         id: u32,
@@ -440,13 +442,18 @@ fn choose_folder(host: &Desktop, request: u32, location: str = ""): Result<(), W
     checked(status)
 }
 
+priv fn validate_tray_icon(icon: &images.Image): Result<(), WindowError> {
+    if icon.width == 0 || icon.height == 0 || icon.width > 1024 || icon.height > 1024 {
+        return Result.Err(WindowError.BackendError("Invalid tray icon dimensions".to_string()))
+    }
+    Result.Ok(())
+}
+
 /// Create or replace this window's system tray or status item. The icon is
 /// copied, and subsequent tray actions arrive as DesktopAction.Command.
 fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), WindowError> {
     valid_text(tooltip)?
-    if icon.width == 0 || icon.height == 0 || icon.width > 1024 || icon.height > 1024 {
-        return Result.Err(WindowError.BackendError("Invalid tray icon dimensions".to_string()))
-    }
+    validate_tray_icon(icon)?
     let image = icon.to_rgba8()
     let tip = CString.from(tooltip)
     checked(
@@ -461,6 +468,40 @@ fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), Wind
             )
         },
     )
+}
+
+priv fn tray_appearance_result(status: i32): Result<(), WindowError> {
+    if status < 0 {
+        return Result.Err(WindowError.UnsupportedPlatform(last_error()))
+    }
+    checked(status)
+}
+
+/// Request a new image for an existing tray on the desktop thread without
+/// recreating it or changing its menu, check marks or command IDs. Ok means
+/// the update was passed to SDL, not that the desktop displayed the image.
+fn set_tray_icon(host: &Desktop, icon: &images.Image): Result<(), WindowError> {
+    validate_tray_icon(icon)?
+    let image = icon.to_rgba8()
+    tray_appearance_result(
+        unsafe {
+            carrot_ui_set_tray_icon(
+                host.id().raw as u32,
+                (&image.data[0]) as CPtr<u8>,
+                image.data.len(),
+                image.width as i32,
+                image.height as i32,
+            )
+        },
+    )
+}
+
+/// Request a new tooltip for an existing tray on the desktop thread. Some
+/// shells, including SDL's AppIndicator backend, may ignore tooltip updates.
+fn set_tray_tooltip(host: &Desktop, tooltip: str): Result<(), WindowError> {
+    valid_text(tooltip)?
+    let tip = CString.from(tooltip)
+    tray_appearance_result(unsafe { carrot_ui_set_tray_tooltip(host.id().raw as u32, tip.as_ptr()) })
 }
 
 /// Add a menu command to the current tray icon.

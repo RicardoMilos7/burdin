@@ -558,6 +558,28 @@ on the owning SDL-backed Radish window. This does not claim Linux/macOS
 notification actions, native-runner support, or direct tray-icon clicks.
 The shell may suppress notifications; no click is synthesized.
 
+### #1693: Update tray appearance without resetting the menu
+
+On Linux, run the provider-free fixture from the repository root:
+
+```sh
+cc -std=c11 -O2 packages/radish/tests/native_host.c -ldl -lm -o /tmp/radish-tray-test
+/tmp/radish-tray-test --tray-appearance-only
+```
+
+The fixture checks optional setters, stale or missing owners, failed surface
+setup, and command delivery to the same window after an update. It does not
+open SDL or a desktop tray.
+
+- [ ] In an app which already calls `show_tray`, add a checked item and a
+  regular command. Call `set_tray_icon` and then `set_tray_tooltip` on the
+  desktop thread without another `show_tray`. Confirm that the displayed
+  icon updates and both entries retain their IDs, check state, and actions.
+- [ ] Verify on actual Windows and macOS shells; also check the icon on a
+  Linux shell with a working SDL tray. AppIndicator may ignore tooltips.
+  Hide the tray, then verify setters reject the missing tray rather than
+  creating a new one. Updates do not enable direct icon click callbacks.
+
 ### #1639: Radish configured native startup
 
 Run the following on each desktop session, substituting `wayland`,

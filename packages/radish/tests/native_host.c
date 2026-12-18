@@ -49,6 +49,8 @@ MATCH(drop.x, drop.x);
 MATCH(drop.y, drop.y);
 MATCH(drop.data, drop.data);
 _Static_assert(sizeof(HostEvent) == sizeof(SDL_Event), "SDL_Event size");
+_Static_assert(_Generic(&SDL_SetTrayIcon, void (*)(Tray *, Surface *): 1, default: 0), "tray icon setter ABI");
+_Static_assert(_Generic(&SDL_SetTrayTooltip, void (*)(Tray *, const char *): 1, default: 0), "tray tooltip setter ABI");
 _Static_assert(UI_RGBA32 == (int)SDL_PIXELFORMAT_RGBA32, "RGBA32");
 _Static_assert(UI_MAXIMIZED == SDL_WINDOW_MAXIMIZED, "maximized");
 _Static_assert(UI_MINIMIZED == SDL_WINDOW_MINIMIZED, "minimized");
@@ -857,7 +859,109 @@ static void test_dialog_without_sdl(void) {
     puts("multi-file chooser callback and mail routing: ok (no SDL or desktop)");
 }
 
+static Tray *appearance_tray;
+static uint32_t appearance_stale;
+static bool appearance_main_thread = true;
+static bool appearance_fail_surface;
+static int appearance_icon_calls, appearance_tip_calls, appearance_surfaces_freed, appearance_trays_freed;
+static uintptr_t appearance_surface;
+static bool appearance_thread(void) { return appearance_main_thread; }
+static const char *appearance_error(void) { return "mock tray surface failed"; }
+static Window *appearance_window(uint32_t id) {
+    Host *h = find_host(id);
+    return h && id != appearance_stale ? h->window : NULL;
+}
+static Surface *appearance_create_surface(int w, int h, uint32_t format, void *data, int stride) {
+    const uint8_t *bytes = data;
+    assert(w == 1 && h == 1 && format == UI_RGBA32 && stride == 4 && bytes[0] == 0xc1 && bytes[3] == 255);
+    return appearance_fail_surface ? NULL : (Surface *)&appearance_surface;
+}
+static void appearance_set_icon(Tray *tray, Surface *surface) {
+    assert(tray == appearance_tray && surface == (Surface *)&appearance_surface);
+    ++appearance_icon_calls;
+}
+static void appearance_set_tooltip(Tray *tray, const char *tip) {
+    assert(tray == appearance_tray && !strcmp(tip, "Sync paused"));
+    ++appearance_tip_calls;
+}
+static void appearance_destroy_surface(Surface *surface) {
+    assert(surface == (Surface *)&appearance_surface && appearance_icon_calls > appearance_surfaces_freed);
+    ++appearance_surfaces_freed;
+}
+static void appearance_destroy_tray(Tray *tray) {
+    assert(tray == appearance_tray);
+    ++appearance_trays_freed;
+}
+
+static void test_tray_appearance_without_sdl(void) {
+    uintptr_t mutex = 0, tray = 0, menu = 0, entry = 0;
+    queue_lock = (Mutex *)&mutex;
+    wake_event = 0x8101;
+    sdl.LockMutex = test_mail_lock;
+    sdl.UnlockMutex = test_mail_lock;
+    sdl.PushEvent = test_mail_wake;
+    sdl.IsMainThread = appearance_thread;
+    sdl.GetError = appearance_error;
+    sdl.GetWindowFromID = appearance_window;
+    sdl.CreateSurfaceFrom = appearance_create_surface;
+    sdl.DestroySurface = appearance_destroy_surface;
+    sdl.DestroyTray = appearance_destroy_tray;
+    const uint8_t rgba[4] = {0xc1, 12, 34, 255};
+    Host owner = {.id = 101, .window = (Window *)&owner, .tray = (Tray *)&tray, .tray_menu = (TrayMenu *)&menu};
+    Host sibling = {.id = 102, .window = (Window *)&sibling};
+    queue_add(&owner);
+    queue_add(&sibling);
+    appearance_tray = owner.tray;
+    MenuItem *item = calloc(1, sizeof(*item));
+    assert(item);
+    *item = (MenuItem){.token = owner.token, .command = 42, .item_id = 7,
+                       .entry = (TrayEntry *)&entry, .checkable = true, .enabled = true};
+    owner.tray_actions = item;
+
+    assert(carrot_ui_set_tray_icon(owner.id, rgba, sizeof(rgba), 1, 1) == -1);
+    assert(carrot_ui_set_tray_tooltip(owner.id, "Sync paused") == -1);
+    sdl.SetTrayIcon = appearance_set_icon;
+    sdl.SetTrayTooltip = appearance_set_tooltip;
+    assert(!carrot_ui_set_tray_icon(sibling.id, rgba, sizeof(rgba), 1, 1));
+    assert(!carrot_ui_set_tray_tooltip(99, "Sync paused"));
+    appearance_stale = owner.id;
+    assert(!carrot_ui_set_tray_tooltip(owner.id, "Sync paused"));
+    appearance_stale = 0;
+    appearance_main_thread = false;
+    assert(!carrot_ui_set_tray_tooltip(owner.id, "Sync paused"));
+    appearance_main_thread = true;
+    assert(!carrot_ui_set_tray_icon(owner.id, rgba, sizeof(rgba) - 1, 1, 1));
+    appearance_fail_surface = true;
+    assert(!carrot_ui_set_tray_icon(owner.id, rgba, sizeof(rgba), 1, 1));
+    assert(!strcmp(carrot_ui_error(), "mock tray surface failed"));
+    appearance_fail_surface = false;
+    assert(!appearance_icon_calls && !appearance_tip_calls && !appearance_surfaces_freed);
+
+    assert(carrot_ui_set_tray_icon(owner.id, rgba, sizeof(rgba), 1, 1) == 1);
+    assert(carrot_ui_set_tray_tooltip(owner.id, "Sync paused") == 1);
+    assert(appearance_icon_calls == 1 && appearance_tip_calls == 1 && appearance_surfaces_freed == 1);
+    assert(!appearance_trays_freed && owner.tray == appearance_tray && owner.tray_menu == (TrayMenu *)&menu);
+    assert(owner.tray_actions == item && item->checkable && item->enabled && item->item_id == 7);
+
+    tray_selected(item, item->entry);
+    double data[8] = {0};
+    const char *text = NULL;
+    assert(queue_next(data, &text) == UI_COMMAND && data[0] == owner.id && data[1] == 42);
+    assert(!queue_next(data, &text) && !sibling.first);
+    carrot_ui_hide_tray(owner.id); // Calls the fake DestroyTray.
+    assert(appearance_trays_freed == 1 && !owner.tray && !owner.tray_actions);
+    assert(!carrot_ui_set_tray_tooltip(owner.id, "Sync paused") && appearance_tip_calls == 1);
+    queue_remove(&owner);
+    queue_remove(&sibling);
+    assert(!hosts && !current_mail);
+    puts("in-place tray appearance and owned command routing: ok (no SDL or desktop)");
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--tray-appearance-only")) {
+        test_tray_appearance_without_sdl();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--dialog-mail-only")) {
         test_dialog_without_sdl();
         return 0;

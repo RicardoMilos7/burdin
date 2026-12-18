@@ -166,6 +166,8 @@ use platform_system.{
     remove_tray_item,
     set_clipboard_image,
     set_clipboard_text,
+    set_tray_icon,
+    set_tray_tooltip,
     show_message,
     show_tray,
     system_theme,

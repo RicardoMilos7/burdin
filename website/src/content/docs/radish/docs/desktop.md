@@ -137,9 +137,14 @@ fn set_up(host: &Desktop): Result<()> {
 ```
 
 For append-only menus, `tray_item` still works. Labels must be nonblank,
-and command IDs run from 1 to 65535. Recreating or hiding a tray removes its
-items. Icon clicks and system notification clicks are not app messages.
-Tray availability depends on the SDL build and desktop shell.
+and command IDs run from 1 to 65535. Recreating or hiding a tray removes
+its items. To update just the image or tooltip, use `set_tray_icon` or
+`set_tray_tooltip` on the desktop thread. These keep the current tray,
+menu entries, check marks and commands. Missing setters return
+`UnsupportedPlatform`; a successful request doesn't guarantee that the shell
+shows the change. SDL's AppIndicator backend may ignore tooltip updates.
+Direct clicks on the tray icon aren't app messages; the separate Windows
+`notify_action` API can deliver a click on its notification.
 
 ### Request a close from the model
 
