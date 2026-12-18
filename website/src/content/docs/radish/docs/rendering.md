@@ -489,10 +489,39 @@ encoder storage are separate. A full buffer keeps the existing frames
 rather than replacing old ones. Inspect the finished sequence and
 `frame.encode_png()` only for the frames you choose to export.
 
-Only frames the app submits are kept; this is not desktop capture, GIF or
-video encoding, background recording, or automatic file or network output.
-Review the scene pixels before exporting them. The app chooses whether, when,
-and where to write any PNG bytes.
+Only frames the app submits are kept. This is not desktop capture, video
+encoding, background recording, or automatic file or network output.
+Review the scene pixels before exporting them. The app chooses whether,
+when, and where to save any exported bytes.
+
+## Export a small GIF
+
+`recording.encode_small_gif(background)` borrows already recorded frames
+and returns GIF89a bytes. It flattens RGBA8 over the supplied opaque RGB
+backdrop and maps every pixel to a fixed 216-color palette. It does not
+preserve alpha, dither, add a loop extension, or open a file. Use
+`frame.encode_png()` if you need the exact colors or transparency.
+
+Record frame times and the stop on a 10 ms grid, with holds of at least
+20 ms and total duration at most 60 seconds. The encoder rejects
+unsupported holds rather than rounding them; viewers may still vary in
+playback. The small GIF export has stricter limits than recording:
+1–24 frames, at most 512 pixels on each axis, 131,072 pixels per frame,
+524,288 pixels total, 2 MiB of retained pixel buffers, and 512 KiB of
+encoded output. The predictable literal stream can exceed that last
+limit even when the source fits. Save smaller frames or a shorter sequence.
+
+```carrot
+use images.{Image, Rgb, Rgba}
+use radish.FrameRecorder
+
+let mut recorder = FrameRecorder.start(2, 1, interval_ms: 20).unwrap()
+assert(recorder.push_frame(0, Image.filled(2, 1, Rgba.white()).unwrap()).unwrap())
+assert(recorder.push_frame(50, Image.filled(2, 1, Rgba.black()).unwrap()).unwrap())
+let recording = recorder.stop(100).unwrap()
+let gif = recording.encode_small_gif(Rgb.new(255, 255, 255)).unwrap()
+assert_eq(gif[0], 71)
+```
 
 ## Export captured pages as a raster PDF
 

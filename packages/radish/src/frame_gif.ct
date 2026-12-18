@@ -1,0 +1,310 @@
+//! Explicit, bounded GIF89a export for already recorded app pixels.
+priv use images.{ColorType, Rgb}
+
+priv use frame_recording.{RecordedFrame, RecordedFrames}
+
+priv const GIF_MAX_AXIS: u32 = 512
+priv const GIF_MAX_FRAMES: usize = 24
+priv const GIF_MAX_FRAME_PIXELS: usize = 128 * 1024
+priv const GIF_MAX_PIXELS: usize = 512 * 1024
+priv const GIF_MAX_SOURCE: usize = 2 * 1024 * 1024
+priv const GIF_MAX_OUTPUT: usize = 512 * 1024
+priv const GIF_MAX_MS: u64 = 60000
+priv const GIF_CLEAR_INTERVAL: usize = 253
+priv const GIF_BLOCK_BYTES: usize = 255
+
+/// Errors for the small, opaque, in-memory GIF export.
+error enum FrameGifError : Copy, Clone, Eq, Debug {
+    /// A GIF requires 1–24 accepted frames.
+    FrameCount "small GIF requires 1 to 24 frames",
+    /// Canvas axes must be in 1–512 pixels.
+    Dimensions "small GIF canvas axes must be 1 to 512 pixels",
+    /// The frame or sequence exceeds its pixel budget.
+    PixelLimit "small GIF exceeds its pixel budget",
+    /// Retained source capacity exceeds 2 MiB.
+    SourceLimit "small GIF exceeds its retained source-byte limit",
+    /// The recorded dimensions and packed RGBA8 storage do not agree.
+    InvalidFrame "small GIF requires matching packed RGBA8 frames",
+    /// Holds must be exact multiples of 10 ms, at least 20 ms, within a 60-second sequence.
+    Timing "small GIF requires exact centisecond holds of at least 20 ms",
+    /// The exact GIF size exceeds 512 KiB.
+    OutputLimit "small GIF exceeds its encoded byte limit",
+    /// Could not reserve the exact bounded output buffer.
+    Allocation "cannot allocate small GIF output",
+    /// The private writer did not match the preflight byte count.
+    Encoding "small GIF size differs from its preflight",
+}
+
+// One full-canvas image per frame. The fixed, nine-bit literal stream has an
+// exact length, including a clear after each completed group of 253 pixels.
+priv fn small_gif_layout(width: u32, height: u32, frames: usize): Result<(usize, usize), FrameGifError> {
+    if frames == 0 || frames > GIF_MAX_FRAMES {
+        return Result.Err(FrameGifError.FrameCount)
+    }
+    if width == 0 || height == 0 || width > GIF_MAX_AXIS || height > GIF_MAX_AXIS {
+        return Result.Err(FrameGifError.Dimensions)
+    }
+    let pixels = (width as usize) * (height as usize)
+    if pixels > GIF_MAX_FRAME_PIXELS || pixels > GIF_MAX_PIXELS / frames {
+        return Result.Err(FrameGifError.PixelLimit)
+    }
+    // With these caps, all size arithmetic also fits a 32-bit usize.
+    let codes = pixels + pixels / GIF_CLEAR_INTERVAL + 2
+    let lzw_bytes = (9 * codes + 7) / 8
+    let block_headers = (lzw_bytes + GIF_BLOCK_BYTES - 1) / GIF_BLOCK_BYTES
+    // 6-byte signature, 7-byte screen descriptor, 768-byte palette and trailer.
+    // Per frame: 8-byte control, 10-byte descriptor, min-code byte and terminator.
+    let output_bytes = 782 + frames * (20 + lzw_bytes + block_headers)
+    if output_bytes > GIF_MAX_OUTPUT {
+        return Result.Err(FrameGifError.OutputLimit)
+    }
+    Result.Ok((pixels * 4, output_bytes))
+}
+
+priv fn small_gif_preflight(recording: &RecordedFrames): Result<usize, FrameGifError> {
+    let (width, height) = recording.dimensions()
+    let frames = recording.frames()
+    let (frame_bytes, output_bytes) = small_gif_layout(width, height, frames.len())?
+    if recording.retained_bytes() > GIF_MAX_SOURCE {
+        return Result.Err(FrameGifError.SourceLimit)
+    }
+    let mut source_bytes: usize = 0
+    let mut elapsed: u64 = 0
+    for frame in frames {
+        let image = frame.image()
+        if image.color_type() != ColorType.Rgba8
+            || image.width() != width
+            || image.height() != height
+            || image.as_bytes().len() != frame_bytes {
+            return Result.Err(FrameGifError.InvalidFrame)
+        }
+        let capacity = image.data.capacity()
+        if capacity > GIF_MAX_SOURCE - source_bytes {
+            return Result.Err(FrameGifError.SourceLimit)
+        }
+        source_bytes += capacity
+        let hold = frame.delay_ms()
+        if hold < 20 || hold % 10 != 0 || hold > GIF_MAX_MS - elapsed || frame.offset_ms() != elapsed {
+            return Result.Err(FrameGifError.Timing)
+        }
+        elapsed += hold
+    }
+    if source_bytes != recording.retained_bytes() {
+        return Result.Err(FrameGifError.InvalidFrame)
+    }
+    if elapsed != recording.duration_ms() {
+        return Result.Err(FrameGifError.Timing)
+    }
+    Result.Ok(output_bytes)
+}
+
+priv struct SmallGifBuffer {
+    bytes: List<u8>,
+}
+
+SmallGifBuffer {
+    priv fn new(size: usize): Result<SmallGifBuffer, FrameGifError> {
+        if size > GIF_MAX_OUTPUT {
+            return Result.Err(FrameGifError.OutputLimit)
+        }
+        let bytes = List<u8>.try_with_capacity(size).map_err(|_| FrameGifError.Allocation)?
+        if bytes.capacity() != size {
+            return Result.Err(FrameGifError.Encoding)
+        }
+        Result.Ok(SmallGifBuffer { bytes })
+    }
+
+    priv fn append(&mut self, data: [u8]): Result<(), FrameGifError> {
+        if data.len() > self.bytes.capacity() - self.bytes.len() {
+            return Result.Err(FrameGifError.Encoding)
+        }
+        for byte in data {
+            self.bytes.push(byte)
+        }
+        Result.Ok(())
+    }
+
+    priv fn byte(&mut self, value: u8): Result<(), FrameGifError> {
+        let data: [u8; 1] = [value]
+        self.append(data[0..1])
+    }
+
+    priv fn word(&mut self, value: u16): Result<(), FrameGifError> {
+        let data: [u8; 2] = [(value & 0xFF) as u8, (value >> 8) as u8]
+        self.append(data[0..2])
+    }
+}
+
+// One size byte followed by at most 255 payload bytes. There is no heap
+// storage for a palette, indices, LZW dictionary or per-frame compressed data.
+priv struct SmallGifCodes {
+    block: [u8; 256],
+    used: usize,
+    accumulator: u32,
+    bits: u32,
+}
+
+SmallGifCodes {
+    priv fn flush(&mut self, out: &mut SmallGifBuffer): Result<(), FrameGifError> {
+        if self.used > 0 {
+            self.block[0] = self.used as u8
+            out.append(self.block[0..(self.used + 1)])?
+            self.used = 0
+        }
+        Result.Ok(())
+    }
+
+    priv fn byte(&mut self, out: &mut SmallGifBuffer, value: u8): Result<(), FrameGifError> {
+        self.block[self.used + 1] = value
+        self.used += 1
+        if self.used == GIF_BLOCK_BYTES {
+            self.flush(out)?
+        }
+        Result.Ok(())
+    }
+
+    priv fn code(&mut self, out: &mut SmallGifBuffer, value: u32): Result<(), FrameGifError> {
+        self.accumulator = self.accumulator | (value << self.bits)
+        self.bits += 9
+        while self.bits >= 8 {
+            let byte = (self.accumulator & 0xFF) as u8
+            self.byte(out, byte)?
+            self.accumulator = self.accumulator >> 8
+            self.bits -= 8
+        }
+        Result.Ok(())
+    }
+
+    priv fn finish(&mut self, out: &mut SmallGifBuffer): Result<(), FrameGifError> {
+        if self.bits > 0 {
+            let byte = (self.accumulator & 0xFF) as u8
+            self.byte(out, byte)?
+        }
+        self.flush(out)?
+        out.byte(0)
+    }
+}
+
+priv fn small_gif_composite(channel: u8, alpha: u32, background: u8): u32 {
+    ((channel as u32) * alpha + (background as u32) * (255 - alpha) + 127) / 255
+}
+
+priv fn small_gif_index(red: u32, green: u32, blue: u32): u8 {
+    let r = (red * 5 + 127) / 255
+    let g = (green * 5 + 127) / 255
+    let b = (blue * 5 + 127) / 255
+    (r * 36 + g * 6 + b) as u8
+}
+
+priv fn small_gif_header(
+    out: &mut SmallGifBuffer,
+    width: u16,
+    height: u16,
+    background: Rgb,
+): Result<(), FrameGifError> {
+    out.append("GIF89a".as_bytes())?
+    out.word(width)?
+    out.word(height)?
+    // One 256-entry global table; use the quantized backdrop as its background index.
+    let backdrop = small_gif_index(background.r as u32, background.g as u32, background.b as u32)
+    let screen: [u8; 3] = [0xF7, backdrop, 0]
+    out.append(screen[0..3])?
+    for index in 0..216 {
+        let entry: [u8; 3] = [
+            ((index / 36) * 51) as u8,
+            (((index / 6) % 6) * 51) as u8,
+            ((index % 6) * 51) as u8,
+        ]
+        out.append(entry[0..3])?
+    }
+    let padding: [u8; 120] = [0; 120]
+    out.append(padding[0..120])
+}
+
+priv fn small_gif_frame(
+    out: &mut SmallGifBuffer,
+    width: u16,
+    height: u16,
+    frame: &RecordedFrame,
+    background: Rgb,
+): Result<(), FrameGifError> {
+    // Graphic control: leave in place, no user input, no transparency.
+    let control: [u8; 4] = [0x21, 0xF9, 4, 4]
+    out.append(control[0..4])?
+    out.word((frame.delay_ms() / 10) as u16)?
+    // End the extension and start the full-canvas image at (0, 0).
+    let descriptor: [u8; 7] = [0, 0, 0x2C, 0, 0, 0, 0]
+    out.append(descriptor[0..7])?
+    out.word(width)?
+    out.word(height)?
+    out.byte(0)? // No local palette or interlace.
+    out.byte(8)? // Minimum LZW code width; actual codes start at nine bits.
+
+    let mut codes = SmallGifCodes { block: [0; 256], used: 0, accumulator: 0, bits: 0 }
+    codes.code(out, 256)?
+    let image = frame.image()
+    let pixels = image.as_bytes()
+    let mut group: usize = 0
+    let mut at: usize = 0
+    while at < pixels.len() {
+        let alpha = pixels[at + 3] as u32
+        let index = small_gif_index(
+            small_gif_composite(pixels[at], alpha, background.r),
+            small_gif_composite(pixels[at + 1], alpha, background.g),
+            small_gif_composite(pixels[at + 2], alpha, background.b),
+        )
+        codes.code(out, index as u32)?
+        group += 1
+        if group == GIF_CLEAR_INTERVAL {
+            // At most 252 dictionary insertions, never growing to ten bits.
+            codes.code(out, 256)?
+            group = 0
+        }
+        at += 4
+    }
+    codes.code(out, 257)?
+    codes.finish(out)
+}
+
+RecordedFrames {
+    /// Encode a small, stopped sequence as opaque GIF89a bytes. Straight
+    /// RGBA8 is flattened over the explicit RGB background, then quantized
+    /// to a fixed 216-color palette. This is lossy and has no alpha, dither,
+    /// loop extension or automatic resampling. Use per-frame PNG for
+    /// original colors and transparency.
+    ///
+    /// Holds must be whole centiseconds, at least 20 ms, with total duration
+    /// at most 60 seconds. Holds are not rounded; viewer playback may vary.
+    /// Limits: 1–24 frames, each axis at most 512 pixels, 131,072 pixels per
+    /// frame, 524,288 pixels total, 2 MiB of retained source capacity, and
+    /// 512 KiB of output. Not every sequence within the source caps fits the
+    /// output cap. The exact length is checked before reserving one buffer.
+    ///
+    /// The sequence is borrowed and unchanged; this takes no new captures,
+    /// opens no files, devices or network connections, and inserts no metadata.
+    ///
+    /// ```
+    /// use images.{Image, Rgb, Rgba}
+    /// use radish.FrameRecorder
+    /// let mut recorder = FrameRecorder.start(1, 1).unwrap()
+    /// recorder.push_frame(0, Image.filled(1, 1, Rgba.transparent()).unwrap()).unwrap()
+    /// let frames = recorder.stop(100).unwrap()
+    /// let gif = frames.encode_small_gif(Rgb.new(255, 255, 255)).unwrap()
+    /// assert_eq(gif[0], 71)
+    /// ```
+    fn encode_small_gif(&self, background: Rgb): Result<List<u8>, FrameGifError> {
+        let size = small_gif_preflight(self)?
+        let mut out = SmallGifBuffer.new(size)?
+        let (width, height) = self.dimensions()
+        small_gif_header(&mut out, width as u16, height as u16, background)?
+        let frames = self.frames()
+        for index in 0..frames.len() {
+            small_gif_frame(&mut out, width as u16, height as u16, &frames[index], background)?
+        }
+        out.byte(0x3B)?
+        if out.bytes.len() != size {
+            return Result.Err(FrameGifError.Encoding)
+        }
+        Result.Ok(out.bytes)
+    }
+}

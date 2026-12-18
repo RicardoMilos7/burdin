@@ -1,0 +1,191 @@
+//! Verify bytes produced from known app frames, without opening a decoder.
+priv use images.{ColorType, Image, Rgb, Rgba}
+
+priv use frame_gif.{FrameGifError, SmallGifBuffer, small_gif_layout}
+priv use frame_recording.{FrameRecorder, RecordedFrames}
+
+priv fn gif_solid_frames(width: u32, height: u32, count: usize, hold_ms: u64): Result<RecordedFrames> {
+    let mut recorder = FrameRecorder.start(width, height, interval_ms: 1)?
+    for i in 0..count {
+        let image = Image.filled(width, height, Rgba.black())?
+        assert(recorder.push_frame((i as u64) * hold_ms, image)?)?
+    }
+    Result.Ok(recorder.stop((count as u64) * hold_ms)?)
+}
+
+test "small GIF exact header, palette, timing and opaque frame bytes" {
+    let white = Rgb.new(255, 255, 255)
+    let front = List<u8>.from([255, 0, 0, 255, 8, 24, 42, 0])
+    let next = List<u8>.from([0, 0, 255, 128, 0, 255, 0, 255])
+    let mut recorder = FrameRecorder.start(2, 1, interval_ms: 20)?
+    assert(recorder.push_frame(50, Image.from_raw(2, 1, ColorType.Rgba8, front)?)?)?
+    assert(recorder.push_frame(70, Image.from_raw(2, 1, ColorType.Rgba8, next)?)?)?
+    let recording = recorder.stop(220)?
+    let gif = recording.encode_small_gif(white)?
+    assert_eq(gif.len(), 834)?
+    assert_eq(gif.capacity(), 834)?
+    assert_eq(gif, recording.encode_small_gif(white)?)?
+    let screen = List<u8>.from([71, 73, 70, 56, 57, 97, 2, 0, 1, 0, 0xF7, 215, 0])
+    assert_eq(gif[0..13].to_list(), screen)?
+    assert_eq(gif[280..283].to_list(), List<u8>.from([102, 102, 255]))?
+    assert_eq(gif[553..556].to_list(), List<u8>.from([255, 0, 0]))?
+    assert_eq(gif[658..661].to_list(), List<u8>.from([255, 255, 255]))?
+    for byte in gif[661..781] {
+        assert_eq(byte, 0)?
+    }
+    // Known-answer blocks: literal indices [180, 215] and [89, 30]
+    // between each initial clear and EOI, packed little-endian at nine bits.
+    let first = List<u8>.from([
+        0x21,
+        0xF9,
+        4,
+        4,
+        2,
+        0,
+        0,
+        0,
+        0x2C,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        1,
+        0,
+        0,
+        8,
+        5,
+        0,
+        105,
+        93,
+        11,
+        8,
+        0,
+    ])
+    let second = List<u8>.from([
+        0x21,
+        0xF9,
+        4,
+        4,
+        15,
+        0,
+        0,
+        0,
+        0x2C,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        1,
+        0,
+        0,
+        8,
+        5,
+        0,
+        179,
+        120,
+        8,
+        8,
+        0,
+    ])
+    assert_eq(gif[781..807].to_list(), first)?
+    assert_eq(gif[807..833].to_list(), second)?
+    assert_eq(gif[833], 0x3B)?
+
+    let dark = recording.encode_small_gif(Rgb.new(0, 0, 0))?
+    assert_eq(dark[11], 0)?
+    assert_eq(dark[801..806].to_list(), List<u8>.from([0, 105, 1, 8, 8]))?
+    assert_eq(dark[827..832].to_list(), List<u8>.from([0, 7, 120, 8, 8]))?
+    let frames = recording.frames()
+    assert_eq(frames[0].image().get_pixel(1, 0), Option.Some(Rgba.new(8, 24, 42, 0)))?
+    assert_eq(frames[1].image().get_pixel(0, 0), Option.Some(Rgba.new(0, 0, 255, 128)))?
+    assert_eq(frames[0].delay_ms(), 20)?
+    assert_eq(frames[1].offset_ms(), 20)?
+    assert_eq(frames[1].delay_ms(), 150)?
+    assert_eq(recording.duration_ms(), 170)?
+}
+
+test "small GIF exact sub-block sizes at packet and dictionary reset boundaries" {
+    let cases: [(u32, usize, u8, u8, u8); 5] = [
+        (224, 1058, 0, 2, 2),
+        (225, 1060, 1, 4, 4),
+        (252, 1090, 31, 32, 32),
+        (253, 1092, 33, 192, 128),
+        (254, 1094, 35, 1, 1),
+    ]
+    for (width, length, second_block_size, penultimate, ultimate) in cases {
+        let recording = gif_solid_frames(width, 1, 1, 20)?
+        let gif = recording.encode_small_gif(Rgb.new(0, 0, 0))?
+        assert_eq(gif.len(), length)?
+        assert_eq(gif.capacity(), length)?
+        assert_eq(gif[800], 255)?
+        assert_eq(gif[801], 0)?
+        assert_eq(gif[802], 1)?
+        assert_eq(gif[1056], second_block_size)?
+        // A one-byte final packet puts its length byte between the
+        // final two LZW bytes; the penultimate byte is in packet one.
+        let prior = if second_block_size == 1 { 1055 as usize } else { length - 4 }
+        assert_eq(gif[prior], penultimate)?
+        assert_eq(gif[length - 3], ultimate)?
+        assert_eq(gif[length - 2], 0)?
+        assert_eq(gif[length - 1], 0x3B)?
+    }
+}
+
+test "small GIF preflight distinguishes shape, frame, pixel and output caps" {
+    assert_eq(small_gif_layout(1, 1, 0), Result.Err(FrameGifError.FrameCount))?
+    assert_eq(small_gif_layout(1, 1, 25), Result.Err(FrameGifError.FrameCount))?
+    assert_eq(small_gif_layout(0, 1, 1), Result.Err(FrameGifError.Dimensions))?
+    assert_eq(small_gif_layout(1, u32.MAX, 1), Result.Err(FrameGifError.Dimensions))?
+    assert_eq(small_gif_layout(512, 257, 1), Result.Err(FrameGifError.PixelLimit))?
+    assert_eq(small_gif_layout(512, 256, 5), Result.Err(FrameGifError.PixelLimit))?
+    assert_eq(small_gif_layout(512, 256, 4), Result.Err(FrameGifError.OutputLimit))?
+    assert_eq(small_gif_layout(320, 144, 10)?, (184320 as usize, 523502 as usize))?
+    assert_eq(small_gif_layout(320, 144, 11), Result.Err(FrameGifError.OutputLimit))?
+    assert_eq(small_gif_layout(354, 326, 4), Result.Err(FrameGifError.OutputLimit))?
+    let recording = gif_solid_frames(271, 74, 23, 20)?
+    let gif = recording.encode_small_gif(Rgb.new(0, 0, 0))?
+    assert_eq(gif.len(), 524285)?
+    assert_eq(gif.capacity(), 524285)?
+    assert_eq(gif[524284], 0x3B)?
+}
+
+test "small GIF rejects non-centisecond holds and counts actual source backing capacity" {
+    let black = Rgb.new(0, 0, 0)
+    for hold in [15 as u64, 21 as u64] {
+        let recording = gif_solid_frames(1, 1, 2, hold)?
+        assert_eq(recording.encode_small_gif(black).err(), Option.Some(FrameGifError.Timing))?
+    }
+    for capacity in [2097152 as usize, 2097153 as usize] {
+        let mut bytes = List<u8>.with_capacity(capacity)
+        for _ in 0..4 {
+            bytes.push(0)
+        }
+        let image = Image.from_raw(1, 1, ColorType.Rgba8, bytes)?
+        let mut recorder = FrameRecorder.start(1, 1)?
+        assert(recorder.push_frame(0, image)?)?
+        let recording = recorder.stop(60000)?
+        assert_eq(recording.retained_bytes(), capacity)?
+        let result = recording.encode_small_gif(black)
+        if capacity == 2097152 {
+            let gif = result?
+            assert_eq(gif[785..787].to_list(), List<u8>.from([112, 23]))?
+        } else {
+            assert_eq(result.err(), Option.Some(FrameGifError.SourceLimit))?
+        }
+    }
+}
+
+test "small GIF writer refuses growth and keeps its partial buffer private" {
+    let mut out = SmallGifBuffer.new(2)?
+    let data: [u8; 3] = [1, 2, 3]
+    assert_eq(out.append(data[0..3]), Result.Err(FrameGifError.Encoding))?
+    assert(out.bytes.is_empty())?
+    out.word(0x0201)?
+    assert_eq(out.byte(3), Result.Err(FrameGifError.Encoding))?
+    assert_eq(out.bytes.capacity(), 2)?
+    assert_eq(out.bytes, List<u8>.from([1, 2]))?
+}

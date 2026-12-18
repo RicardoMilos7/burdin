@@ -71,7 +71,7 @@ RecordedFrame {
     }
 }
 
-/// A stopped sequence ready to preview or export a frame at a time.
+/// A stopped sequence ready for optional preview or explicit export.
 /// Owns only the submitted pixels, dimensions and relative timings.
 ///
 /// ```
