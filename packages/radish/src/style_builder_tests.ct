@@ -1,0 +1,89 @@
+priv use graphics.compare_images
+
+priv use render.Renderer
+priv use render_style.{Style, Theme}
+priv use retained.Tree
+priv use tree.button
+
+priv fn chained(): Style {
+    Style
+        .new()
+        .background(0x9a2043ff)
+        .foreground(0xffffffff)
+        .hovered(0x801938ff)
+        .pressed(0x65132aff)
+        .focus_ring(0x0073ccff)
+        .disabled_fill(0x777777ff)
+        .rounded(10.0)
+        .font_size(19.0)
+}
+
+priv fn direct(): Style {
+    let mut style = Style.new()
+    style.fill = Option.Some(0x9a2043ff)
+    style.ink = Option.Some(0xffffffff)
+    style.hover = Option.Some(0x801938ff)
+    style.active = Option.Some(0x65132aff)
+    style.focus = Option.Some(0x0073ccff)
+    style.disabled = Option.Some(0x777777ff)
+    style.radius = Option.Some(10.0)
+    style.font_size = 19.0
+    style
+}
+
+test "style builder chaining matches public field mutation and state precedence" {
+    let fluent = chained()
+    let raw = direct()
+    assert_eq(fluent.fill, raw.fill)?
+    assert_eq(fluent.ink, raw.ink)?
+    assert_eq(fluent.hover, raw.hover)?
+    assert_eq(fluent.active, raw.active)?
+    assert_eq(fluent.focus, raw.focus)?
+    assert_eq(fluent.disabled, raw.disabled)?
+    assert_eq(fluent.radius, raw.radius)?
+    assert_eq(fluent.font_size, raw.font_size)?
+    let theme = Theme.dark()
+    assert_eq(fluent.control_fill(&theme, false, false, true), 0x9a2043ff)?
+    assert_eq(fluent.control_fill(&theme, true, false, true), 0x801938ff)?
+    assert_eq(fluent.control_fill(&theme, true, true, true), 0x65132aff)?
+    assert_eq(fluent.control_fill(&theme, true, true, false), 0x777777ff)?
+    assert_eq(chained().font_size(f64.NAN).text_size(&theme), theme.body)?
+    assert_eq(chained().font_size(-1.0).text_size(&theme), theme.body)?
+}
+
+test "style builder fade affects only explicit alphas and clamps finite factors" {
+    let base = Style.new().background(0x123456ff).foreground(0x11223300).hovered(0x01020381)
+    let half = base.fade_overrides(0.5)
+    assert_eq(half.fill, Option.Some(0x12345680 as u32))?
+    assert_eq(half.ink, Option.Some(0x11223300 as u32))?
+    assert_eq(half.hover, Option.Some(0x01020341 as u32))?
+    assert(half.active.is_none() && half.focus.is_none() && half.disabled.is_none())?
+    assert_eq(base.fade_overrides(f64.INFINITY).fill, base.fill)?
+    assert_eq(base.fade_overrides(1.5).fill, base.fill)?
+    assert_eq(base.fade_overrides(-1.0).fill, Option.Some(0x12345600 as u32))?
+    let theme = Theme.light()
+    assert_eq(half.control_fill(&theme, true, true, false), theme.disabled)?
+}
+
+test "style builder and direct overrides render identical focused and disabled pixels" {
+    for theme in [Theme.light(), Theme.dark(), Theme.preferences(false, true, true)] {
+        for enabled in [true, false] {
+            let mut first = Tree<i32>.new(180.0, 48.0)
+            let mut second = Tree<i32>.new(180.0, 48.0)
+            first.rebuild(button("Save changes").on_press(1).disabled(!enabled).styled(chained()))
+            second.rebuild(button("Save changes").on_press(1).disabled(!enabled).styled(direct()))
+            if enabled {
+                let a = first.nodes[0].id
+                let b = second.nodes[0].id
+                assert(first.focus(a) && second.focus(b))?
+            }
+            let mut first_renderer = Renderer.new()
+            let mut second_renderer = Renderer.new()
+            first_renderer.theme = theme
+            second_renderer.theme = theme
+            first_renderer.paint(&first, 180, 48, 1.0)
+            second_renderer.paint(&second, 180, 48, 1.0)
+            assert(compare_images(&first_renderer.image().unwrap(), &second_renderer.image().unwrap(), 0).matches())?
+        }
+    }
+}

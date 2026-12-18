@@ -32,17 +32,33 @@ the active theme. A background of zero means transparent, not inherited.
 use radish.{Element, Style, button}
 
 fn save_button(): Element<i32> {
-    let mut style = Style.new()
+    let style = Style.new()
         .background(0x9a2043ff)
         .foreground(0xffffffff)
+        .hovered(0x801938ff)
+        .pressed(0x65132aff)
+        .focus_ring(0x0073ccff)
+        .font_size(18.0)
         .rounded(10.0)
-    let hover: u32 = 0x801938ff
-    let active: u32 = 0x65132aff
-    style.hover = Option.Some(hover)
-    style.active = Option.Some(active)
     button("Save changes").on_press(1).key("save").styled(style)
 }
+
+fn main() {
+    // Existing field assignment and the fluent style can be mixed.
+    let mut before = Style.new()
+    before.hover = Option.Some(0x801938ff as u32)
+    before.font_size = 18.0
+    let after = Style.new().hovered(0x801938ff).font_size(18.0)
+    assert_eq(after.hover, before.hover)
+    assert_eq(after.font_size, before.font_size)
+    let _ = save_button()
+}
 ```
+
+`disabled_fill` sets a disabled color without disabling the control. Use
+`.fade_overrides(0.5)` to halve the alpha of colors you set explicitly.
+This leaves inherited theme colors, hit testing, and child elements unchanged.
+It is not whole-widget opacity or a way to hide a control.
 
 Check the resting, hovered, pressed, disabled and keyboard-focused states.
 In particular, changing the fill or foreground can reduce contrast, even when
