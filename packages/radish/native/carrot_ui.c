@@ -100,7 +100,10 @@ typedef struct Host {
     Access *access;
     bool reading;
     void *metal;
-    bool editing, notifying;
+    bool editing;
+#ifdef _WIN32
+    HWND notification;
+#endif
     Tray *tray;
     TrayMenu *tray_menu;
     MenuItem *tray_actions;
@@ -197,7 +200,6 @@ void carrot_ui_close(uint32_t id) {
     // dequeue the notification. Never query an expired window pointer.
     if (!sdl.GetWindowFromID(id)) {
         h->window = NULL;
-        h->notifying = false;
     }
     window_cursor_leave(h, true);
     window_hit_close(h);

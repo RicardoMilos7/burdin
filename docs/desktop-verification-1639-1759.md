@@ -119,6 +119,24 @@ target/ci/carrot run packages/radish/examples/native_services.ct -- wayland
 
 ## Other desktop-only checks
 
+### #1688: Windows notification cleanup
+
+The Win32 adapter cross-compiles on x64 and ARM64, and the callback fixture
+covers replacement, dismiss/click/timer cleanup and separate tray ownership.
+Actual Windows notification display and tray behavior still need a desktop.
+
+```powershell
+.\target\ci\carrot.exe run packages/radish/examples/notification_lifetime.ct
+```
+
+- [ ] With Windows notifications enabled, press **Send test notification**.
+  Dismiss it, then repeat and let it time out. Check hidden tray icons too:
+  the notification icon should be removed, and the red test tray stays.
+- [ ] Send two notifications in quick succession, then close the app with
+  a notification still present. Neither icon should remain after closing.
+- [ ] Record the app's submission messages and Windows quiet-hours state.
+  The shell accepting a request does not guarantee that it displays a balloon.
+
 ### #1676, #1677, #1684: website keyboard and screen reader
 
 Static checks cover the landmarks, skip-link structure, and copy controls.

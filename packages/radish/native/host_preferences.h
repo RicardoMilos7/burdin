@@ -34,42 +34,7 @@ static int preference_flags(void) {
     return flags;
 }
 
-static NOTIFYICONDATAW notification_icon(Host *h) {
-    NOTIFYICONDATAW icon = {0};
-    icon.cbSize = sizeof(icon);
-    icon.hWnd = native_hwnd(h);
-    icon.uID = 0x43545549;
-    return icon;
-}
-
-static void clear_notification(Host *h) {
-    if (!h->notifying) return;
-    NOTIFYICONDATAW icon = notification_icon(h);
-    Shell_NotifyIconW(NIM_DELETE, &icon);
-    h->notifying = false;
-}
-
-static int notify_platform(Host *h, const char *title, const char *message) {
-    NOTIFYICONDATAW icon = notification_icon(h);
-    if (!icon.hWnd) return fail("No HWND for notification");
-    wchar_t *a = wide(title), *b = wide(message);
-    if (!a || !b || wcslen(a) >= sizeof(icon.szInfoTitle) / sizeof(*a) ||
-        wcslen(b) >= sizeof(icon.szInfo) / sizeof(*b)) {
-        free(a);
-        free(b);
-        return fail("Invalid or oversized Windows notification");
-    }
-    memcpy(icon.szInfoTitle, a, (wcslen(a) + 1) * sizeof(*a));
-    memcpy(icon.szInfo, b, (wcslen(b) + 1) * sizeof(*b));
-    free(a);
-    free(b);
-    icon.uFlags = NIF_INFO | NIF_ICON;
-    icon.dwInfoFlags = NIIF_INFO;
-    icon.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
-    if (!Shell_NotifyIconW(h->notifying ? NIM_MODIFY : NIM_ADD, &icon)) return fail("Shell notification failed");
-    h->notifying = true;
-    return 1;
-}
+#include "host_notification_win32.h"
 
 #elif defined(__APPLE__)
 // SDL has already initialized AppKit. Calling the public Objective-C runtime

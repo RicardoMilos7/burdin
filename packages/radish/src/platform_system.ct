@@ -51,6 +51,10 @@ fn system_theme(host: &Desktop): Theme {
 
 /// Request a system notification. The OS decides whether to display it
 /// under the current application identity, permissions and quiet hours.
+/// On Windows the temporary notification icon is removed when the balloon
+/// ends, is replaced, or its owner closes. A one-minute cleanup timer also
+/// covers shell sessions that do not report the end. This never updates
+/// or removes an app tray created with `show_tray`.
 fn notify(host: &Desktop, title: str, message: str): Result<(), WindowError> {
     valid_text(title)?
     valid_text(message)?

@@ -1,0 +1,45 @@
+//! Desktop verification for Windows notification and independent tray lifetimes.
+use images.{ColorType, Image, Rgba}
+
+use radish.{Element, RenderMode, WindowApp, WindowSet, button, column, notify, show_tray, text}
+
+priv struct Smoke {
+    count: u64,
+}
+
+Smoke : WindowApp<u64> {
+    fn view(&self, _key: usize): Element<u64> {
+        column([
+            text<u64>("Leave the test tray icon in place while balloons come and go."),
+            button("Send test notification").on_press(1 as u64),
+        ]).padding(18.0).spacing(12.0)
+    }
+
+    fn update(&mut self, _key: usize, delta: u64) {
+        self.count += delta
+    }
+}
+
+fn main(): Result<()> {
+    let mut group = WindowSet<Smoke, u64>.new(Smoke { count: 0 })
+    group.open(1, "Radish notification check", 580, 150, mode: RenderMode.Software)?
+    let mut marker = Image.new(16, 16, ColorType.Rgba8).unwrap()
+    for y in 0..16 {
+        for x in 0..16 {
+            marker.set_pixel(x as u32, y as u32, Rgba.new(207, 27, 73, 255))
+        }
+    }
+    show_tray(group.desktop(1).unwrap(), "Radish test tray (should stay)", &marker)?
+    let mut sent: u64 = 0
+    while group.step()? {
+        if group.model.count != sent {
+            sent = group.model.count
+            let line = format("Radish test {sent}. Your red tray icon should remain.")
+            match notify(group.desktop(1).unwrap(), "Radish notification check", line.as_str()) {
+                Result.Ok(()) => { println("Windows accepted test notification {sent}.") }
+                Result.Err(reason) => { eprintln("Notification failed: {reason}") }
+            }
+        }
+    }
+    Result.Ok(())
+}
