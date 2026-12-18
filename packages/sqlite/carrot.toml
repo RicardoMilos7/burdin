@@ -5,8 +5,8 @@ edition = "2027"
 
 # SQLite through the C bridge (spec/databases.md, SQ1): the system library on Linux (`libsqlite3-dev`) and macOS (in
 # the SDK), and `winsqlite3`, the copy Windows 10 and later ship, on Windows.
-[target.'cfg(unix)'.link]
+[target.unix.link]
 libs = ["sqlite3"]
 
-[target.'cfg(windows)'.link]
+[target.windows.link]
 libs = ["winsqlite3"]

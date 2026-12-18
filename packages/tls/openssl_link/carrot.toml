@@ -8,5 +8,5 @@ version = "0.1.0"
 #
 # This package has no code of its own. It exists so that the libraries reach the link only when the `openssl` feature of
 # `tls` is on (PKG34: an inactive optional dependency contributes no libraries).
-[target.'cfg(unix)'.link]
+[target.unix.link]
 libs = ["ssl", "crypto"]

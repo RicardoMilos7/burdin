@@ -3,5 +3,5 @@ name = "gpu"
 version = "0.1.0"
 edition = "2027"
 
-[target.'cfg(target_os = "linux")'.link]
+[target.linux.link]
 libs = ["dl"]

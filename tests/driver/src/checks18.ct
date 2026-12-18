@@ -817,12 +817,11 @@ fn check_link(_args: &List<String>): i32 {
 
     // A table for another platform adds nothing; this platform's table does.
     let case = format("{}/targets", work_path)
-    let other_table = format("[target.'cfg({})'.link]\nlibs = [\"carrot_no_such_lib_other\"]\n", other)
-    let unknown_os = "[target.'cfg(target_os = \"no_such_os\")'.link]\nlibs = [\"carrot_no_such_lib_unknown_os\"]\n"
+    let other_table = format("[target.{}.link]\nlibs = [\"carrot_no_such_lib_other\"]\n", other)
     link_package(
         case.as_str(),
         "native",
-        format("{}{}", other_table, unknown_os).as_str(),
+        other_table.as_str(),
         &List<String>.new(),
         link_value_source().as_str(),
     )
@@ -851,7 +850,7 @@ fn check_link(_args: &List<String>): i32 {
             head_text(strip_cr(ran.stderr.as_str()).as_str(), 300),
         ).as_str(),
     )
-    let host_table = format("[target.'cfg({})'.link]\nlibs = [\"carrot_no_such_lib_host\"]\n", host)
+    let host_table = format("[target.{}.link]\nlibs = [\"carrot_no_such_lib_host\"]\n", host)
     link_package(
         case.as_str(),
         "native",
@@ -978,7 +977,16 @@ fn check_link(_args: &List<String>): i32 {
         ),
         ("space", "[link]\nlibs = [\"a b\"]\n", List<String>.from(["is not a library name".to_string()])),
         ("empty", "[link]\nlibs = [\"\"]\n", List<String>.from(["is not a library name".to_string()])),
-        ("predicate", "[target.'cfg(bogus)'.link]\nlibs = [\"x\"]\n", List<String>.from(["carrot.toml:5".to_string()])),
+        (
+            "old-cfg",
+            "[target.'cfg(bogus)'.link]\nlibs = [\"x\"]\n",
+            List<String>.from(["carrot.toml:5".to_string(), "quoted target table".to_string()]),
+        ),
+        (
+            "unknown-platform",
+            "[target.no_such_os.link]\nlibs = [\"x\"]\n",
+            List<String>.from(["carrot.toml:5".to_string(), "unknown target platform `no_such_os`".to_string()]),
+        ),
     ] {
         let err_case = format("{}/error-{}", work_path, spec.0)
         let err_dir = link_app(err_case.as_str(), spec.1, &List<String>.new())

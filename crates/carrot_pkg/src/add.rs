@@ -227,7 +227,7 @@ pub fn remove(request: &RemoveRequest) -> Result<Removed, String> {
 }
 
 /// The manifest `text` with the line declaring `name` deleted, and the table it came from: the first line for
-/// `name` in a dependency table (`[dependencies]`, `[dev-dependencies]`, a `[target.'cfg(...)'.<kind>]` table,
+/// `name` in a dependency table (`[dependencies]`, `[dev-dependencies]`, a `[target.<platform>.<kind>]` table,
 /// `[workspace.dependencies]`, or `[patch]`), as written with the dotted `name.workspace = true` spelling too.
 /// Every other line is kept byte for byte.
 fn delete_dependency_line(text: &str, name: &str) -> Option<(String, String)> {

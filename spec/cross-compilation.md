@@ -28,8 +28,8 @@ It cannot be combined with `--sanitize` or profile-guided optimization, whose ru
 ## What follows the target
 
 XC2. The compile-time facts follow the target, not the host: `target.os` and `target.arch` (`spec/const-eval.md`,
-CE4) in a compile-time `if` and at run time, the `cfg(...)` predicates of a manifest's `[target.'cfg(...)'...]` tables
-(`spec/packages.md`), and the `[link]` tables chosen by them. The driver records the target once, before the front end
+CE4) in a compile-time `if` and at run time, the plain platform names of a manifest's `[target.<platform>.<kind>]`
+tables (`spec/packages.md`), and the `[link]` tables chosen by them. The driver records the target once, before the front end
 starts (`carrot_tir::target`); the checker, the compile-time interpreter, and the code generator all read it from
 there, so they cannot disagree. Compile-time evaluation still runs on the host, so what it *does* (reading a file with
 `embed`, a `const` initializer that calls the file system) is the host's; only what it reports about the target is the target's.

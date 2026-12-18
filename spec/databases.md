@@ -121,7 +121,8 @@ statement belongs to the connection that prepared it in every one of these proto
 
 ## SQLite (SQ1-SQ6)
 
-- **SQ1.** The package links `sqlite3` on Unix and `winsqlite3` on Windows (`[target.'cfg(...)'.link]`), and calls
+- **SQ1.** The package links `sqlite3` on Unix and `winsqlite3` on Windows (`[target.unix.link]` and
+  `[target.windows.link]`), and calls
   it through `extern "C"` declarations. `sqlite.version()` is the library's version.
 - **SQ2.** `sqlite.open(path)` or `Options.open()` gives a `Database`, one connection and a `db.Connection`. `Options`
   has `read_only`, `create`, `busy_timeout` (5 seconds), `statement_cache`, and `init` statements run after opening

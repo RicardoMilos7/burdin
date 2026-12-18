@@ -865,7 +865,7 @@ mod tests {
             "app",
             "[package]\nname = \"app\"\nversion = \"1.0.0\"\n\
              [dependencies]\nlib = { path = \"../lib\" }\nopt = { path = \"../opt\", optional = true }\n\
-             [target.'cfg(windows)'.dependencies]\nwintool = { path = \"../wintool\" }\n\
+             [target.windows.dependencies]\nwintool = { path = \"../wintool\" }\n\
              [dev-dependencies]\ntestkit = { path = \"../testkit\" }\n",
         );
         let lock = resolve(&app, None, None, false).unwrap().lock;
