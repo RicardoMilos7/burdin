@@ -1,0 +1,171 @@
+//! Mixed dynamic buffer ranges on owned offscreen compute resources.
+priv use std.env
+
+priv use commands.{BufferUsage, MapMode}
+priv use gpu.{Backend, Device, GpuError}
+priv use pipelines.{Binding, BindingType, ShaderStage}
+
+priv fn dynamic_storage_device(): Result<Device> {
+    let required = env.get("CARROT_GPU_REQUIRE_DYNAMIC_STORAGE").is_some()
+    let device = match Device.open(if required { Backend.GL } else { Backend.Auto }) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("dynamic storage oracle requires software GL: {reason}").as_str())
+            }
+            skip("dynamic storage adapter unavailable")
+        }
+    }
+    let info = device.info()
+    if required {
+        assert_eq(info.backend, Backend.GL)?
+        assert(info.software)?
+    }
+    let limit = device.resource_limits()?.max_dynamic_storage_buffers_per_pipeline_layout
+    if limit == 0 || limit == u32.MAX {
+        if required {
+            panic("software GL device does not advertise dynamic storage buffers")
+        }
+        skip("GPU device exposes no dynamic storage buffer slots")
+    }
+    println("Dynamic storage oracle: {} ({:?}, software={})", info.name, info.backend, info.software)
+    Result.Ok(device)
+}
+
+priv fn dynamic_storage_error(failure: GpuError, operation: str, detail: str): Result<()> {
+    assert_eq(failure.operation.as_str(), operation)?
+    assert(failure.message.as_str().contains(detail))?
+    Result.Ok(())
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_DYNAMIC_STORAGE"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "dynamic storage and uniform offsets follow binding order and keep a fixed compute range" {
+    let mut device = dynamic_storage_device()?
+    let limits = device.resource_limits()?
+    let max_storage_span = device.limits().max_storage_buffer_binding_size
+    let sa = limits.min_storage_buffer_offset_alignment as u64
+    let ua = limits.min_uniform_buffer_offset_alignment as u64
+    assert(sa > 0 && sa <= 65536 && ua > 0 && ua <= 65536)?
+    let storage_base = sa
+    let storage_stride = ((16 + sa - 1) / sa) * sa
+    let uniform_stride = ((16 + ua - 1) / ua) * ua
+    let output = device.buffer(storage_base + storage_stride + 16, BufferUsage.storage())?
+    let inputs = device.buffer(uniform_stride + 16, BufferUsage.uniform())?
+    let mut staging = device.buffer(32, BufferUsage.readback())?
+    let queue = device.queue()?
+    let a: [u32; 4] = [1, 2, 3, 4]
+    let b: [u32; 4] = [10, 20, 30, 40]
+    queue.write_u32(&inputs, 0, a[0..4])?
+    queue.write_u32(&inputs, uniform_stride, b[0..4])?
+    let shader = device.shader(
+        "
+        @group(0) @binding(7) var<uniform> source: vec4u;
+        @group(0) @binding(2) var<storage, read_write> destination: vec4u;
+        @compute @workgroup_size(1) fn main() {{
+            destination = source + vec4u(1, 2, 3, 4);
+        }}",
+    )?
+    let pipeline = {
+        let binds = [
+            Binding.new(7, BindingType.DynamicUniform, ShaderStage.Compute),
+            Binding.new(2, BindingType.DynamicStorage, ShaderStage.Compute),
+        ]
+        let layouts = [device.bind_group_layout(binds[0..2])?]
+        let layout = device.pipeline_layout(layouts[0..1])?
+        device.compute_pipeline_with_layout(&shader, &layout)?
+    }
+    // Retrieve the explicit metadata after the original layout owners die.
+    let layout = pipeline.bind_group_layout(0)?
+    device.push_error_scope()?
+    let graphics = [Binding.new(2, BindingType.DynamicStorage, ShaderStage.Fragment)]
+    dynamic_storage_error(
+        device.bind_group_layout(graphics[0..1]).unwrap_err(),
+        "Device.bind_group_layout",
+        "compute-only",
+    )?
+    let wrong = device.buffer(16, BufferUsage.uniform())?
+    let mut wrong_usage = layout.bindings()?
+    wrong_usage.buffer(7, &inputs, 0, 16)?
+    wrong_usage.buffer(2, &wrong, 0, 16)?
+    dynamic_storage_error(wrong_usage.finish().unwrap_err(), "BindGroupBuilder.finish", "dynamic storage binding 2")?
+    if sa > 4 {
+        let mut wrong_base = layout.bindings()?
+        wrong_base.buffer(7, &inputs, 0, 16)?
+        wrong_base.buffer(2, &output, storage_base + 4, 16)?
+        dynamic_storage_error(wrong_base.finish().unwrap_err(), "BindGroupBuilder.finish", "storage alignment")?
+    }
+    assert(device.pop_error_scope()?.is_none())?
+
+    let mut builder = layout.bindings()?
+    // Deliberately use declaration order instead of offset order at construction.
+    builder.buffer(7, &inputs, 0, 16)?
+    builder.buffer(2, &output, storage_base, 16)?
+    let group = builder.finish()?
+    let mut pass = device.command_encoder()?.begin_compute()?
+    pass.set_pipeline(&pipeline)?
+    device.push_error_scope()?
+    let missing: [u32; 1] = [0]
+    let extra: [u32; 3] = [0, 0, 0]
+    let operation = "ComputePass.set_bind_group_offsets"
+    dynamic_storage_error(
+        pass.set_bind_group_offsets(0, &group, missing[0..1]).unwrap_err(),
+        operation,
+        "ascending binding order",
+    )?
+    dynamic_storage_error(
+        pass.set_bind_group_offsets(0, &group, extra[0..3]).unwrap_err(),
+        operation,
+        "ascending binding order",
+    )?
+    let beyond: [u32; 2] = [(storage_stride * 2) as u32, 0]
+    dynamic_storage_error(
+        pass.set_bind_group_offsets(0, &group, beyond[0..2]).unwrap_err(),
+        operation,
+        "dynamic storage binding 2",
+    )?
+    if sa > 1 {
+        let unaligned: [u32; 2] = [1, 0]
+        dynamic_storage_error(
+            pass.set_bind_group_offsets(0, &group, unaligned[0..2]).unwrap_err(),
+            operation,
+            "dynamic storage binding 2",
+        )?
+    }
+    if storage_stride + 16 <= max_storage_span {
+        let mut remainder = layout.bindings()?
+        remainder.buffer(7, &inputs, 0, 16)?
+        remainder.buffer(2, &output, storage_base)?
+        let full = remainder.finish()?
+        let shifted: [u32; 2] = [storage_stride as u32, 0]
+        dynamic_storage_error(
+            pass.set_bind_group_offsets(0, &full, shifted[0..2]).unwrap_err(),
+            operation,
+            "dynamic storage binding 2",
+        )?
+    }
+    assert(device.pop_error_scope()?.is_none())?
+    let first: [u32; 2] = [0, uniform_stride as u32]
+    let second: [u32; 2] = [storage_stride as u32, 0]
+    pass.set_bind_group_offsets(0, &group, first[0..2])?
+    pass.dispatch(1)?
+    pass.set_bind_group_offsets(0, &group, second[0..2])?
+    pass.dispatch(1)?
+    let mut encoder = pass.end()?
+    encoder.copy_buffer(&output, storage_base, &staging, 0, 16)?
+    encoder.copy_buffer(&output, storage_base + storage_stride, &staging, 16, 16)?
+    queue.submit(encoder.finish()?)?
+    staging.map_async(MapMode.Read)?
+    let expected: [u32; 8] = [11, 22, 33, 44, 2, 4, 6, 8]
+    for i in 0..8 as usize {
+        assert_eq(staging.mapped_u32()[i], expected[i])?
+    }
+    staging.unmap()?
+}

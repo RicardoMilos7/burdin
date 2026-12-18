@@ -144,14 +144,18 @@ resources. `BindGroupBuilder.storage_texture` accepts its matching owned
 view, not an ordinary sample view. Explicit slot metadata survives retrieval
 from the pipeline. Inferred layouts and render passes cannot bind this kind.
 
-Explicit layouts may use `BindingType.DynamicUniform` for uniform arrays
-or per-object records. When setting such a bind group, provide byte offsets
-in ascending binding-number order. The base buffer range and its size are
-fixed by the group; each additional offset only shifts that range.
-`Device.uniform_offset_alignment()` reports the required alignment.
-Misaligned or overflowing ranges and incorrect offset counts are rejected
-before they reach the native pass. Inferred layouts and dynamic storage
-offsets are outside this explicit uniform API.
+Explicit layouts may use `BindingType.DynamicUniform` for uniform records
+or `BindingType.DynamicStorage` for writable compute storage. Give offsets
+in ascending binding-number order across both roles. Each offset shifts the
+base range without changing its size. Size zero when binding selects the
+rest of the buffer, so it leaves no room for a nonzero shift. Both base and
+dynamic offsets must meet their role's enabled device alignment, available
+from `Device.resource_limits()`. A storage range must have a size divisible
+by four. The builder checks usage, bounds and binding sizes at `finish()`,
+and a pipeline layout cannot exceed the enabled dynamic storage slot limit.
+The pass checks offset count, alignment and the shifted ranges before passing
+them to the provider. Inferred layouts, read-only dynamic storage and dynamic
+storage in render passes are outside this API.
 
 Portable timestamp writes require the device's `timestamp_query` feature.
 A timestamp set has 1–4096 slots. Timed compute and color-render passes

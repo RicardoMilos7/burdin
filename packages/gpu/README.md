@@ -290,6 +290,14 @@ number, regardless of descriptor order. This does not resize the range or
 rewrite the buffer. A zero binding size selects the remainder, so it leaves
 no room for a nonzero offset.
 
+For writable compute output, declare a `BindingType.DynamicStorage` slot with
+`ShaderStage.Compute` and use a storage buffer. Align the base and each shift
+to `device.resource_limits()?.min_storage_buffer_offset_alignment`. Use a
+nonempty multiple-of-four size for one record. When mixing storage and
+uniform offsets, supply one list sorted by binding number, not by buffer
+kind. The enabled device limits both the binding size and the number of
+dynamic storage slots. Read-only and graphics dynamic storage are not exposed.
+
 ## Time a GPU pass
 
 Check that the adapter supports `timestamp_query` and request the feature

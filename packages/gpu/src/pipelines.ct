@@ -108,6 +108,8 @@ enum BindingType : Copy, Clone, Eq, Debug {
     DynamicUniform,
     /// One `texture_storage_2d<rgba8unorm, write>` slot in an explicit compute layout.
     WriteOnlyRgba8StorageTexture,
+    /// A writable storage buffer range with a dynamic byte offset, compute-only.
+    DynamicStorage,
 }
 
 /// Stages which may access a binding.
@@ -155,6 +157,7 @@ Binding {
             BindingType.DepthTexture => 7,
             BindingType.DynamicUniform => 8,
             BindingType.WriteOnlyRgba8StorageTexture => 9,
+            BindingType.DynamicStorage => 10,
         }
         let visible: u32 = match stage {
             ShaderStage.Vertex => 1,
@@ -348,7 +351,7 @@ BindGroupBuilder {
     /// Bind an aligned uniform or storage range. Size zero selects the remainder.
     /// A static Uniform slot in an explicit layout checks uniform usage, device
     /// alignment and maximum range size here. Inferred layouts use provider
-    /// validation. A dynamic uniform's base range is checked by finish().
+    /// validation. A dynamic buffer's base range is checked by finish().
     ///
     /// ```
     /// use gpu.{BindGroupBuilder, Buffer}
@@ -495,9 +498,9 @@ ComputePass {
         checked(unsafe { ffi.cgp_group(self.handle.ptr, index, group.handle.ptr) }, "ComputePass.set_bind_group")
     }
 
-    /// Set a group with one byte offset per dynamic uniform, in ascending
-    /// binding-number order. Offsets must meet the device's uniform alignment.
-    /// The static bound size does not shrink when the offset is applied.
+    /// Set a group with one byte offset per dynamic buffer, in ascending
+    /// binding-number order across Uniform and Storage slots. Each uses the
+    /// device alignment for its role. The bound size stays fixed.
     #[track_caller]
     fn set_bind_group_offsets(&mut self, index: u32, group: &BindGroup, offsets: [u32]): Result<(), GpuError> {
         if offsets.is_empty() {

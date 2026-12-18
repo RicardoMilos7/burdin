@@ -55,8 +55,9 @@ test "storage texture has an additive usage bit and preserves the 12-byte bindin
         BindingType.DepthTexture,
         BindingType.DynamicUniform,
         BindingType.WriteOnlyRgba8StorageTexture,
+        BindingType.DynamicStorage,
     ]
-    for index in 0..10 as usize {
+    for index in 0..11 as usize {
         let binding = Binding.new(3, kinds[index], ShaderStage.Compute)
         assert_eq(binding.index, 3)?
         assert_eq(binding.kind, index as u32)?
