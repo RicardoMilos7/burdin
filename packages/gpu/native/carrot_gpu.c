@@ -2109,7 +2109,7 @@ static int color_equation(ColorEquation in, WGPUBlendComponent *out, int *consta
 static void *render_pipeline(void *device, void *shader_handle, void *layout, const uint8_t *vertex,
                              size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                              RenderOptions opt, const void *attributes, size_t count,
-                             const void *streams, size_t slots, const void *color_options) {
+                             const void *streams, size_t slots, const void *color_options, int depth_only) {
     Context *ctx = ((Object *)device)->ctx;
     Object *module = shader_handle;
     if (!same_device(ctx, module) || (layout && !same_device(ctx, layout))) return NULL;
@@ -2159,11 +2159,16 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
     if (count > ctx->limits.maxVertexAttributes || (count && !attributes) ||
         slots > ctx->limits.maxVertexBuffers || (slots && !streams))
         return fail("vertex stream or attribute count exceeds device limits");
-    if ((opt.color != 0 && opt.color != 2) || (opt.depth && opt.depth != 3 && opt.depth != 4) || (opt.stencil && opt.depth != 4))
+    if (depth_only) {
+        if (opt.depth != 3 || opt.stencil || opt.blend || color_options)
+            return fail("depth-only pipelines require Depth24Plus and no color blend or stencil");
+    } else if ((opt.color != 0 && opt.color != 2) || (opt.depth && opt.depth != 3 && opt.depth != 4) ||
+               (opt.stencil && opt.depth != 4)) {
         return fail("expected color format, and Depth24PlusStencil8 when stencil is enabled");
+    }
     WGPUBlendState blend = source_over();
     WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
-    color.format = formats[opt.color];
+    color.format = depth_only ? WGPUTextureFormat_Undefined : formats[opt.color];
     int needs_constant = 0;
     if (color_options) {
         ColorTargetOptions custom;
@@ -2256,7 +2261,7 @@ static void *render_pipeline(void *device, void *shader_handle, void *layout, co
     desc.vertex.entryPoint = str_view((const char *)vertex, vertex_len);
     desc.vertex.bufferCount = slots;
     desc.vertex.buffers = slots ? layouts : NULL;
-    desc.fragment = &fs;
+    desc.fragment = depth_only ? NULL : &fs;
     desc.primitive.topology = (WGPUPrimitiveTopology)opt.topology;
     desc.primitive.cullMode = (WGPUCullMode)opt.cull;
     desc.primitive.stripIndexFormat = (WGPUIndexFormat)opt.strip;
@@ -2298,48 +2303,55 @@ invalid_layout:
     return fail(problem);
 }
 
-void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,
-                          size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
-                          const void *options, const void *attributes, size_t count) {
+static void *render_pipeline_configured(
+    void *device, void *shader, void *layout, const uint8_t *vertex, size_t vertex_len,
+    const uint8_t *fragment, size_t fragment_len, const void *options, const void *attributes,
+    size_t count, const void *streams, size_t slots, const void *color, int depth_only) {
     RenderOptions opt;
     memcpy(&opt, options, sizeof opt);
-    Object *owner = device;
-    if (opt.stride > owner->ctx->limits.maxVertexBufferArrayStride || opt.stride % 4 || count > UINT32_MAX)
-        return fail("invalid vertex stride or attribute count");
-    VertexStream stream = {opt.stride, 0, (uint32_t)count, opt.step, 0};
-    return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                           opt, attributes, count, &stream, count ? 1 : 0, NULL);
-}
-
-void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
-                                  size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
-                                  const void *options, const void *attributes, size_t count,
-                                  const void *streams, size_t slots) {
-    RenderOptions opt;
-    memcpy(&opt, options, sizeof opt);
-    if (opt.stride || opt.step) return fail("explicit vertex streams cannot be mixed with legacy fields");
-    return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                           opt, attributes, count, streams, slots, NULL);
-}
-
-void *cgp_render_pipeline_color(void *device, void *shader, void *layout, const uint8_t *vertex,
-                                size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
-                                const void *options, const void *attributes, size_t count,
-                                const void *streams, size_t slots, const void *color) {
-    RenderOptions opt;
-    memcpy(&opt, options, sizeof opt);
-    if (!color) return fail("expected custom color target options");
     if (slots) {
         if (opt.stride || opt.step) return fail("explicit vertex streams cannot be mixed with legacy fields");
         return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                               opt, attributes, count, streams, slots, color);
+                               opt, attributes, count, streams, slots, color, depth_only);
     }
     Object *owner = device;
     if (opt.stride > owner->ctx->limits.maxVertexBufferArrayStride || opt.stride % 4 || count > UINT32_MAX)
         return fail("invalid vertex stride or attribute count");
     VertexStream stream = {opt.stride, 0, (uint32_t)count, opt.step, 0};
     return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                           opt, attributes, count, &stream, count ? 1 : 0, color);
+                           opt, attributes, count, &stream, count ? 1 : 0, color, depth_only);
+}
+
+void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,
+                          size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                          const void *options, const void *attributes, size_t count) {
+    return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                                      options, attributes, count, NULL, 0, NULL, 0);
+}
+
+void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                  size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                  const void *options, const void *attributes, size_t count,
+                                  const void *streams, size_t slots) {
+    if (!slots) return fail("expected one or more explicit vertex streams");
+    return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                                      options, attributes, count, streams, slots, NULL, 0);
+}
+
+void *cgp_render_pipeline_color(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                const void *options, const void *attributes, size_t count,
+                                const void *streams, size_t slots, const void *color) {
+    if (!color) return fail("expected custom color target options");
+    return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                                      options, attributes, count, streams, slots, color, 0);
+}
+
+void *cgp_render_pipeline_depth(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                size_t vertex_len, const void *options, const void *attributes,
+                                size_t count, const void *streams, size_t slots) {
+    return render_pipeline_configured(device, shader, layout, vertex, vertex_len, NULL, 0,
+                                      options, attributes, count, streams, slots, NULL, 1);
 }
 
 static void *render_pass(void *encoder, void *color, void *depth, uint32_t clear,
@@ -2386,6 +2398,30 @@ void *cgp_render_pass_timed(void *encoder, void *color, uint32_t clear,
     if (!timestamp_pair(encoder, queries, first, last, &writes)) return NULL;
     return render_pass(encoder, color, NULL, clear, 1.0f, 0, 0, &writes);
 }
+void *cgp_render_pass_depth_only(void *encoder, void *depth, float clear, uint32_t load, uint32_t discard) {
+    Object *cmd = encoder, *z = depth;
+    if (!same_device(cmd->ctx, z)) return NULL;
+    if (!(z->usage & WGPUTextureUsage_RenderAttachment) || z->format != WGPUTextureFormat_Depth24Plus ||
+        !z->view || load > 1 || discard > 1 || (!load && !(clear >= 0.0f && clear <= 1.0f)))
+        return fail("depth-only passes require renderable Depth24Plus and a valid depth load/store");
+    WGPURenderPassDepthStencilAttachment ds = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    ds.view = z->view;
+    ds.depthLoadOp = load ? WGPULoadOp_Load : WGPULoadOp_Clear;
+    ds.depthStoreOp = discard ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+    ds.depthClearValue = clear;
+    WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.depthStencilAttachment = &ds;
+    WGPURenderPassEncoder raw = p.CommandEncoderBeginRenderPass(cmd->raw, &desc);
+    Object *pass = wrap(cmd->ctx, RENDER_PASS, raw);
+    if (pass) {
+        pass->parent = retain(cmd);
+        pass->width = z->width;
+        pass->height = z->height;
+        pass->format = WGPUTextureFormat_Undefined;
+        pass->depth_format = z->format;
+    }
+    return pass;
+}
 int32_t cgp_vertex_slot(void *pass, uint32_t slot, void *buffer, uint64_t offset, uint64_t size) {
     Object *record = pass, *obj = buffer;
     if (!same_device(record->ctx, obj)) return 0;
@@ -2424,7 +2460,7 @@ int32_t cgp_scissor(void *pass, uint32_t x, uint32_t y, uint32_t width, uint32_t
     Object *record = pass;
     if (!alive(record->ctx)) return 0;
     if (x > record->width || y > record->height || width > record->width - x || height > record->height - y) {
-        fail("scissor extends outside the color attachment"); return 0;
+        fail("scissor extends outside the render-pass extent"); return 0;
     }
     p.RenderPassEncoderSetScissorRect(record->raw, x, y, width, height);
     return healthy(record->ctx);

@@ -212,6 +212,25 @@ extern "C" {
         slots: usize,
         color: CPtr<CVoid>,
     ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_depth(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        streams: CPtr<CVoid>,
+        slots: usize,
+    ): CPtr<CVoid>
+    priv fn cgp_render_pass_depth_only(
+        encoder: CPtr<CVoid>,
+        depth: CPtr<CVoid>,
+        clear: f32,
+        load: u32,
+        discard: u32,
+    ): CPtr<CVoid>
     priv fn cgp_render_pass(
         encoder: CPtr<CVoid>,
         color: CPtr<CVoid>,

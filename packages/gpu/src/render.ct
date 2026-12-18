@@ -323,6 +323,18 @@ priv fn compare_id(value: Compare): u32 {
     }
 }
 
+/// Load existing depth or clear an attachment before drawing.
+enum DepthLoad : Copy, Clone, Debug {
+    Load,
+    Clear(f32),
+}
+
+/// What to do with an attachment after the render pass.
+enum AttachmentStore : Copy, Clone, Eq, Debug {
+    Store,
+    Discard,
+}
+
 /// Optional 8-bit stencil masking with a dynamic reference.
 ///
 /// ```
@@ -495,8 +507,8 @@ RenderConfig {
     }
 
     #[track_caller]
-    priv fn options(&self): Result<RenderOptions, GpuError> {
-        if self.vertex_entry.len() == 0 || self.fragment_entry.len() == 0 {
+    priv fn options(&self, depth_only: bool = false): Result<RenderOptions, GpuError> {
+        if self.vertex_entry.len() == 0 || (!depth_only && self.fragment_entry.len() == 0) {
             return Result.Err(invalid("Device.render_pipeline", "vertex and fragment entry points cannot be empty"))
         }
         let depth: u32 = match self.depth {
@@ -554,8 +566,9 @@ Device {
         config: &RenderConfig,
         layout: CPtr<CVoid>,
         color: CPtr<CVoid>,
+        depth_only: bool = false,
     ): Result<RenderPipeline, GpuError> {
-        let options = config.options()?
+        let options = config.options(depth_only)?
         let vertex = config.vertex_entry.as_bytes()
         let fragment = config.fragment_entry.as_bytes()
         let attributes: CPtr<CVoid> = if config.attributes.len() == 0 {
@@ -563,7 +576,20 @@ Device {
         } else {
             &config.attributes[0] as CPtr<CVoid>
         }
-        let ptr = if color == CPtr.null() {
+        let ptr = if depth_only {
+            ffi.cgp_render_pipeline_depth(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+                CPtr.null(),
+                0,
+            )
+        } else if color == CPtr.null() {
             ffi.cgp_render_pipeline(
                 self.handle.ptr,
                 shader.handle.ptr,
@@ -604,6 +630,7 @@ Device {
         layout: CPtr<CVoid>,
         streams: [VertexBufferLayout],
         color: CPtr<CVoid>,
+        depth_only: bool = false,
     ): Result<RenderPipeline, GpuError> {
         let operation = "Device.render_pipeline_streams"
         if config.stride != 0 || config.per_instance || !config.attributes.is_empty() {
@@ -613,7 +640,7 @@ Device {
         if streams.is_empty() || streams.len() > limits.max_vertex_buffers as usize {
             return Result.Err(invalid(operation, "expected one or more vertex streams within the device limit"))
         }
-        let options = config.options()?
+        let options = config.options(depth_only)?
         let vertex = config.vertex_entry.as_bytes()
         let fragment = config.fragment_entry.as_bytes()
         let mut attrs = List<VertexAttribute>.new()
@@ -636,7 +663,20 @@ Device {
                 attrs.push(stream.attributes[j])
             }
         }
-        let ptr = if color == CPtr.null() {
+        let ptr = if depth_only {
+            ffi.cgp_render_pipeline_depth(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &options as CPtr<CVoid>,
+                &attrs[0] as CPtr<CVoid>,
+                attrs.len(),
+                &raw[0] as CPtr<CVoid>,
+                raw.len(),
+            )
+        } else if color == CPtr.null() {
             ffi.cgp_render_pipeline_streams(
                 self.handle.ptr,
                 shader.handle.ptr,
@@ -748,6 +788,48 @@ Device {
     ): Result<RenderPipeline, GpuError> {
         let wire = color.raw()
         unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams, &wire as CPtr<CVoid>) }
+    }
+
+    /// Build a vertex-only pipeline for a Depth24Plus pass, with no
+    /// fragment stage or stencil. The configured compare and write state
+    /// still apply. The fragment entry and color format are ignored.
+    #[track_caller]
+    fn render_depth_pipeline(&self, shader: &ShaderModule, config: &RenderConfig): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null(), true) }
+    }
+
+    /// Build a depth-only pipeline with explicit resource group layouts.
+    #[track_caller]
+    fn render_depth_pipeline_with_layout(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null(), true) }
+    }
+
+    /// Build a depth-only pipeline with separate streams.
+    #[track_caller]
+    fn render_depth_pipeline_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics_streams(shader, config, CPtr.null(), streams, CPtr.null(), true) }
+    }
+
+    /// Build a depth-only pipeline with explicit group layouts and streams.
+    #[track_caller]
+    fn render_depth_pipeline_with_layout_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams, CPtr.null(), true) }
     }
 
     /// Build a graphics pipeline, inferring resource groups from the shader.
@@ -868,6 +950,26 @@ CommandEncoder {
     #[track_caller]
     fn load_render(self, target: &Texture): Result<RenderPass, GpuError> {
         unsafe { self.render(target, CPtr.null(), 0, 1.0, 0, true) }
+    }
+
+    /// Open a pass with no color attachments and one writable Depth24Plus
+    /// target. Discarded depth contents must not be used by later passes.
+    #[track_caller]
+    fn begin_depth_only(
+        self,
+        depth: &Texture,
+        load: DepthLoad = DepthLoad.Clear(1.0),
+        store: AttachmentStore = AttachmentStore.Store,
+    ): Result<RenderPass, GpuError> {
+        let (clear, load_flag): (f32, u32) = match load {
+            DepthLoad.Load => (1.0, 1),
+            DepthLoad.Clear(value) => (value, 0),
+        }
+        let discard: u32 = if store == AttachmentStore.Discard { 1 } else { 0 }
+        let ptr = unsafe {
+            ffi.cgp_render_pass_depth_only(self.handle.ptr, depth.handle.ptr, clear, load_flag, discard)
+        }
+        Result.Ok(RenderPass { handle: unsafe { handle(ptr, "CommandEncoder.begin_depth_only") }?, encoder: self })
     }
 
     /// Clear matching color and depth/stencil attachments. Clear depth

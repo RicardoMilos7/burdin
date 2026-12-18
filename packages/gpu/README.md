@@ -302,3 +302,20 @@ components before drawing; it stays set when switching pipelines within
 the pass. Dedicated methods combine the same color settings with
 explicit resource layouts and independent vertex streams. This API
 still uses one color attachment and no multisampling.
+
+## Draw without a color attachment
+
+For a depth prepass or shadow-map pass, create a renderable
+`Depth24Plus` texture and call `encoder.begin_depth_only(&depth)`.
+Build a matching pipeline with `Device.render_depth_pipeline` and
+`RenderConfig.depth = Option.Some(TextureFormat.Depth24Plus)`. The
+shader needs only its vertex entry point; no fragment stage or
+placeholder color texture is required. The pipeline still honors the
+configured depth comparison and depth-write switch.
+
+The pass defaults to clearing to 1 and storing the result. Use
+`DepthLoad.Load` to preserve a previously written attachment, or
+`AttachmentStore.Discard` if no later pass needs it. Don't sample a
+discarded attachment before writing it again. To sample a stored depth
+texture later, give it both render-attachment and texture-binding usage
+and bind it with a comparison sampler.

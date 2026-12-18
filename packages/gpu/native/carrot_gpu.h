@@ -113,6 +113,10 @@ void *cgp_render_pipeline_color(void *device, void *shader, void *layout, const 
                                 size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                                 const void *options, const void *attributes, size_t count,
                                 const void *streams, size_t slots, const void *color);
+void *cgp_render_pipeline_depth(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                size_t vertex_len, const void *options, const void *attributes,
+                                size_t count, const void *streams, size_t slots);
+void *cgp_render_pass_depth_only(void *encoder, void *depth, float clear, uint32_t load, uint32_t discard);
 void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
                       float depth_clear, uint32_t stencil_clear, int32_t load);
 int32_t cgp_vertex(void *pass, void *buffer, uint64_t offset, uint64_t size);
