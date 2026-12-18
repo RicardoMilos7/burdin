@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 src="$work/project with spaces"
 mkdir -p "$src/assets" "$work/one-step" "$work/two-step" "$work/rejected"
 if [ "$deb_test" = "--deb" ]; then
-    mkdir "$work/deb-first" "$work/deb-again"
+    mkdir "$work/deb-first" "$work/deb-again" "$work/deb-dist"
 fi
 
 elf() {
@@ -86,6 +86,10 @@ for arch in x86_64 aarch64; do
         esac
         deb_file="org.example.field_1.2.3_${deb_arch}.deb"
         cmp "$work/deb-first/$deb_file" "$work/deb-again/$deb_file"
+        "$radish" dist "$src/carrot.toml" "$work/deb-dist" --target "$target" \
+            --executable "$src/built-$arch" --format deb --maintainer 'Example Packaging <maintainer@example.invalid>' \
+            --depends libz1 --depends 'libc6 (>= 2.34)' --sha256 "$pin" >/dev/null
+        cmp "$work/deb-first/$deb_file" "$work/deb-dist/$deb_file"
         if command -v dpkg-deb >/dev/null 2>&1; then
             test "$(dpkg-deb --field "$work/deb-first/$deb_file" Architecture)" = "$deb_arch"
             test "$(dpkg-deb --field "$work/deb-first/$deb_file" Depends)" = 'libc6 (>= 2.34), libz1'
@@ -118,5 +122,20 @@ test ! -e "$work/invalid"
 test -z "$(ls -A "$work/rejected")"
 printf 'Radish installed project stage and dist smoke passed for both Linux targets.\n'
 if [ "$deb_test" = "--deb" ]; then
+    if "$radish" dist "$src/carrot.toml" "$work/rejected" --target linux-x86_64 \
+        --executable "$src/built-x86_64" --format deb >/dev/null 2>&1; then
+        echo 'dist unexpectedly accepted a Debian package without a maintainer' >&2
+        exit 1
+    else
+        test "$?" -eq 2
+    fi
+    if "$radish" dist "$src/carrot.toml" "$work/rejected" --target linux-x86_64 \
+        --executable "$src/built-x86_64" --depends libz1 >/dev/null 2>&1; then
+        echo 'dist unexpectedly accepted Debian-only flags for an archive' >&2
+        exit 1
+    else
+        test "$?" -eq 2
+    fi
+    test -z "$(ls -A "$work/rejected")"
     printf 'Radish installed Debian package smoke passed for both Linux architectures.\n'
 fi

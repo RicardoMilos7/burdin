@@ -869,6 +869,12 @@ portable ASCII ustar names; those bundles can use the [Python Debian
 writer](#prepare-a-debian-package). The Python tools below still cover
 compiler builds, staging on Windows and macOS hosts or for macOS targets, MSI and macOS installers.
 
+If you already have the Linux executable but have not staged it yet, use
+`radish dist --format deb` with the same project arguments as above and
+`--maintainer 'Field Notes Team <packaging@example.org>'`. The stage is
+private and temporary, and the final unsigned package is published only
+after verification.
+
 ## Build and stage from the package manifest
 
 TOML staging needs Python 3.11 or newer. The starter already declares

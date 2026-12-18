@@ -3,7 +3,7 @@ priv use std.process
 priv use args.{Arg, Args, Command, Positional, Subcommand}
 
 priv use distribution.{ArchiveBuilt, package_deb, package_stage}
-priv use project_distribution.package_project
+priv use project_distribution.{package_project, package_project_deb}
 priv use staging.stage_project
 priv use verified.verify_stage
 
@@ -41,9 +41,14 @@ priv struct StageArgs : Args, Deserialize {
     #[Arg(value_name: "FILE", help: "Local prebuilt executable (not launched)")] executable: String,
 }
 
+priv enum DistFormat : Deserialize {
+    Archive,
+    Deb,
+}
+
 priv struct DistArgs : Args, Deserialize {
     #[Positional(help: "Local application carrot.toml")] manifest: String,
-    #[Positional(help: "Existing directory to receive the archive")] output_dir: String,
+    #[Positional(help: "Existing directory to receive the package")] output_dir: String,
     #[Arg(
         value_name: "TARGET",
         choices: "linux-x86_64,linux-aarch64,windows-x86_64,windows-aarch64",
@@ -51,6 +56,9 @@ priv struct DistArgs : Args, Deserialize {
     )]
     target: String,
     #[Arg(value_name: "FILE", help: "Local prebuilt executable (not launched)")] executable: String,
+    #[Arg(default: "archive", help: "Portable archive or unsigned Debian package")] format: DistFormat,
+    #[Arg(value_name: "CONTACT", help: "Required Debian maintainer as Name <email>")] maintainer: Option<String>,
+    #[Arg(value_name: "RELATION", help: "Literal Debian dependency; repeatable")] depends: List<String>,
     #[Arg(long: "sha256", value_name: "DIGEST", help: "Independently saved bundle.json SHA-256")]
     sha256: Option<String>,
 }
@@ -145,14 +153,45 @@ priv fn stage_local(options: StageArgs) {
 
 priv fn dist_local(options: DistArgs) {
     let pin = pin_arg(options.sha256)
-    match package_project(
-        options.manifest.as_str(),
-        options.output_dir.as_str(),
-        options.target.as_str(),
-        options.executable.as_str(),
-        pin.as_str(),
-    ) {
-        Result.Ok(result) => print_archive(result),
+    let result = match options.format {
+        DistFormat.Archive => {
+            if options.maintainer.is_some() || !options.depends.is_empty() {
+                eprintln("radish: --maintainer and --depends require --format deb")
+                process.exit(2)
+            }
+            package_project(
+                options.manifest.as_str(),
+                options.output_dir.as_str(),
+                options.target.as_str(),
+                options.executable.as_str(),
+                pin.as_str(),
+            )
+        }
+        DistFormat.Deb => {
+            let maintainer =
+                options.maintainer
+                orelse {
+                    eprintln("radish: --format deb requires --maintainer")
+                    process.exit(2)
+                }
+            package_project_deb(
+                options.manifest.as_str(),
+                options.output_dir.as_str(),
+                options.target.as_str(),
+                options.executable.as_str(),
+                maintainer.as_str(),
+                options.depends.as_slice(),
+                pin.as_str(),
+            )
+        }
+    }
+    match result {
+        Result.Ok(artifact) => {
+            match options.format {
+                DistFormat.Archive => print_archive(artifact),
+                DistFormat.Deb => print_deb(artifact),
+            }
+        }
         Result.Err(reason) => {
             eprintln("radish: {}", reason)
             process.exit(1)
@@ -169,14 +208,16 @@ priv fn deb_stage(options: DebArgs) {
         options.depends.as_slice(),
         pin.as_str(),
     ) {
-        Result.Ok(result) => {
-            println("Packaged: {}", result.path)
-            println("Debian package SHA-256: {}", result.archive_sha256)
-            println("bundle.json SHA-256: {}", result.bundle_sha256)
-        }
+        Result.Ok(result) => print_deb(result),
         Result.Err(reason) => {
             eprintln("radish: {}", reason)
             process.exit(1)
         }
     }
+}
+
+priv fn print_deb(artifact: ArchiveBuilt) {
+    println("Packaged: {}", artifact.path)
+    println("Debian package SHA-256: {}", artifact.archive_sha256)
+    println("bundle.json SHA-256: {}", artifact.bundle_sha256)
 }

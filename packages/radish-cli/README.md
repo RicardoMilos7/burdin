@@ -97,6 +97,17 @@ payload paths that do not fit portable ASCII ustar names; use the existing
 Python Debian writer for those stages. This command does not install or
 launch the app.
 
+On Linux, use `dist --format deb` to take a prebuilt project straight to a
+`.deb` without leaving a staging directory:
+
+```sh
+"$root/bin/radish" dist field_notes/carrot.toml packages-out \
+  --target linux-x86_64 --executable /path/to/field_notes --format deb \
+  --maintainer 'Field Notes Team <packaging@example.org>' --depends libc6
+```
+
+Without `--format deb`, `dist` still creates a portable archive.
+
 To exercise the installed executable without running an app or provider:
 
 ```sh
