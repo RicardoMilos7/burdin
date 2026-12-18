@@ -119,6 +119,22 @@ target/ci/carrot run packages/radish/examples/native_services.ct -- wayland
 
 ## Other desktop-only checks
 
+### #1687: SDL resize during presentation
+
+The resize race is covered by a fake SDL surface in the C fixture. The
+managed software and GPU-readback paths should retry without closing the
+window. Real window-manager behavior still needs a desktop run.
+
+```sh
+target/ci/carrot run packages/radish/examples/notification_lifetime.ct
+```
+
+Use the notification sample on Windows (where it can create its test tray
+icon), or any SDL Radish app with software rendering on other platforms.
+Resize rapidly, maximize and restore, and move between displays with different
+scales. Check that the app keeps running and the content catches up when the
+window stops changing. Repeat in a second window if the app supports them.
+
 ### #1688: Windows notification cleanup
 
 The Win32 adapter cross-compiles on x64 and ARM64, and the callback fixture
