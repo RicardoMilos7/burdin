@@ -5,12 +5,15 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 import stage
 
@@ -114,6 +117,118 @@ class Staging(unittest.TestCase):
                     self.build(again)
                     self.assertEqual(first, (again / "bundle.json").read_bytes())
                     self.assertEqual(stage.verify(again, hashlib.sha256(first).hexdigest()), report)
+
+    def test_portable_archives_preserve_all_six_target_layouts_and_are_reproducible(self):
+        releases, again = self.root / "releases", self.root / "another folder"
+        releases.mkdir()
+        again.mkdir()
+        for system in ("windows", "linux", "macos"):
+            for arm in (False, True):
+                with self.subTest(system=system, arm=arm):
+                    self.fixture(system, arm)
+                    self.data["assets"]["notes/雪.txt"] = "greeting"
+                    self.data["icon"] = "icons/greeting.txt"
+                    target = self.data["target"]
+                    source, copy = self.root / f"stage-{target}", self.root / f"second-{target}"
+                    report = self.build(source)
+                    self.build(copy)
+                    for path in copy.rglob("*"):
+                        os.utime(path, (1400000000, 1400000000))
+                    raw_manifest = (source / "bundle.json").read_bytes()
+                    manifest_sha256 = hashlib.sha256(raw_manifest).hexdigest()
+                    artifact, digest, manifest = stage.archive(source, releases, manifest_sha256.upper())
+                    artifact2, digest2, manifest2 = stage.archive(copy, again)
+                    is_zip = system == "windows"
+                    root = f"Field-1.2.3-{target}"
+                    self.assertEqual(artifact.name, root + (".zip" if is_zip else ".tar.gz"))
+                    self.assertEqual(manifest, manifest_sha256)
+                    self.assertEqual((digest, manifest), (digest2, manifest2))
+                    self.assertEqual(digest, hashlib.sha256(artifact.read_bytes()).hexdigest())
+                    self.assertEqual(artifact.read_bytes(), artifact2.read_bytes())
+                    expected = {f"{root}/{name}" for name in report["files"]} | {f"{root}/bundle.json"}
+                    binary = stage.layout(report)[2]
+                    modes = {f"{root}/{binary}": 0o755, f"{root}/{report['entrypoint']}": 0o755}
+                    if is_zip:
+                        with zipfile.ZipFile(artifact) as packaged:
+                            self.assertIsNone(packaged.testzip())
+                            contents = {}
+                            for member in packaged.infolist():
+                                self.assertEqual(member.date_time, (1980, 1, 1, 0, 0, 0))
+                                if member.is_dir():
+                                    self.assertEqual(stat.S_IMODE(member.external_attr >> 16), 0o755)
+                                else:
+                                    contents[member.filename] = packaged.read(member)
+                                    self.assertEqual(stat.S_IMODE(member.external_attr >> 16),
+                                                     modes.get(member.filename, 0o644))
+                    else:
+                        with tarfile.open(artifact, "r:gz") as packaged:
+                            contents = {}
+                            for member in packaged.getmembers():
+                                self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
+                                if member.isdir():
+                                    self.assertEqual(member.mode, 0o755)
+                                else:
+                                    self.assertTrue(member.isfile())
+                                    with packaged.extractfile(member) as content:
+                                        contents[member.name] = content.read()
+                                    self.assertEqual(member.mode, modes.get(member.name, 0o644))
+                    self.assertEqual(set(contents), expected)
+                    self.assertEqual(contents.pop(f"{root}/bundle.json"), raw_manifest)
+                    for name, value in contents.items():
+                        relative = name[len(root) + 1:]
+                        self.assertEqual(value, (source / relative).read_bytes())
+                        self.assertEqual(hashlib.sha256(value).hexdigest(), report["files"][relative])
+                    self.assertEqual(contents[f"{root}/{report['resources']}/licenses/art.txt"], b"art license")
+                    if system == "macos":
+                        plist = plistlib.loads(contents[f"{root}/Field.app/Contents/Info.plist"])
+                        self.assertEqual(plist["CFBundleExecutable"], "run")
+                    with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+                        stage.archive(source, releases)
+                    self.assertEqual(digest, hashlib.sha256(artifact.read_bytes()).hexdigest())
+
+    def test_portable_archive_refuses_unverified_or_nested_output(self):
+        report = self.build()
+        releases = self.root / "releases"
+        releases.mkdir()
+        with self.assertRaisesRegex(ValueError, "outside the staged bundle"):
+            stage.archive(self.out, self.out / report["resources"])
+        with self.assertRaisesRegex(ValueError, "bundle.json SHA-256 mismatch"):
+            stage.archive(self.out, releases, "0" * 64)
+        extra = self.out / "not in manifest"
+        extra.write_bytes(b"not to distribute")
+        with self.assertRaisesRegex(ValueError, "unlisted file"):
+            stage.archive(self.out, releases)
+        extra.unlink()
+        self.assertEqual(list(releases.iterdir()), [])
+
+        verify_tree = stage._verified_tree
+        asset = self.out / report["resources"] / "assets/icons/greeting.txt"
+
+        def change_after_check(*args):
+            result = verify_tree(*args)
+            asset.write_bytes(b"other")
+            return result
+
+        with mock.patch.object(stage, "_verified_tree", side_effect=change_after_check):
+            with self.assertRaisesRegex(ValueError, "changed while archiving"):
+                stage.archive(self.out, releases)
+        self.assertEqual(list(releases.iterdir()), [])
+
+    def test_portable_archive_cli_reports_hashes_and_does_not_build(self):
+        result = self.build()
+        releases = self.root / "cli releases"
+        releases.mkdir()
+        command = [sys.executable, stage.__file__, "--archive", self.out, releases]
+        invalid = subprocess.run([*command, "--build"], text=True, capture_output=True)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("--archive does not take build options", invalid.stderr)
+        self.assertEqual(list(releases.iterdir()), [])
+        valid = subprocess.run(command, text=True, capture_output=True, check=True)
+        artifact = releases / f"Field-1.2.3-{result['target']}.tar.gz"
+        archive_sha256 = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        manifest_sha256 = hashlib.sha256((self.out / "bundle.json").read_bytes()).hexdigest()
+        self.assertIn(f"Archive SHA-256: {archive_sha256}", valid.stdout)
+        self.assertIn(f"bundle.json SHA-256: {manifest_sha256}", valid.stdout)
 
     def test_font_providers_in_all_six_layouts_and_launchers(self):
         for system in ("linux", "macos", "windows"):

@@ -5,11 +5,13 @@ Usage: python packages/radish/tools/stage.py app.json NEW_DIRECTORY
        python packages/radish/tools/stage.py carrot.toml NEW_DIRECTORY --target TARGET --build
        python packages/radish/tools/stage.py carrot.toml NEW_DIRECTORY --target TARGET --executable LOCAL_FILE
        python packages/radish/tools/stage.py --verify DIRECTORY [--sha256 DIGEST]
+       python packages/radish/tools/stage.py --archive DIRECTORY OUTPUT_DIRECTORY [--sha256 DIGEST]
 Project TOML mode needs Python 3.11+. Building is explicit, offline, and for trusted projects only.
 See spec/ui-platform.md for the manifest, supported targets and limitations.
 """
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -20,8 +22,11 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
+import tarfile
 import tempfile
 import unicodedata
+import zipfile
 
 
 # Names are the lookup contract of carrot_ui.c, carrot_gpu.c and the
@@ -458,8 +463,8 @@ def valid_digest(value, label):
     return value.lower()
 
 
-def verify(root, expected_sha256=None):
-    """Check an immutable staged tree. Only an independent digest pins the manifest."""
+def _verified_tree(root, expected_sha256=None):
+    """Return the verified manifest snapshot and physical tree for packaging."""
     files, directories = inventory(root)
     require("bundle.json" in files, "missing bundle.json")
     raw = files.pop("bundle.json").read_bytes()
@@ -509,24 +514,168 @@ def verify(root, expected_sha256=None):
             require(path.stat().st_size, f"empty license or notice: {dest}")
         if os.name != "nt" and system != "windows" and dest in (binary, entry):
             require(path.stat().st_mode & stat.S_IXUSR, f"not executable: {dest}")
+    return report, raw, files, directories
+
+
+def verify(root, expected_sha256=None):
+    """Check an immutable staged tree. Only an independent digest pins the manifest."""
+    report, _, _, _ = _verified_tree(root, expected_sha256)
     return report
+
+
+class _ArchiveReader:
+    """Hash the actual bytes copied by the ZIP or tar writer."""
+
+    def __init__(self, source, size):
+        self.source = source
+        self.size = size
+        self.digest = hashlib.sha256()
+        self.copied = 0
+
+    def read(self, size):
+        block = self.source.read(min(size, self.size - self.copied))
+        self.digest.update(block)
+        self.copied += len(block)
+        return block
+
+    def verify(self, expected, relative):
+        require(self.copied == self.size and not self.source.read(1)
+                and self.digest.hexdigest() == expected, f"file changed while archiving: {relative}")
+
+
+def _archive_open(path, flags):
+    # A staged tree must stay immutable. On Unix also reject swapped final
+    # symlinks and avoid blocking if a regular file is replaced with a FIFO.
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+
+def _zip_entry(name, mode, directory, size=0):
+    info = zipfile.ZipInfo(name + ("/" if directory else ""), (1980, 1, 1, 0, 0, 0))
+    info.create_system = 3  # consistently record Unix mode bits, including on Windows
+    info.external_attr = ((stat.S_IFDIR if directory else stat.S_IFREG) | mode) << 16
+    if directory:
+        info.external_attr |= 0x10  # DOS directory flag for Windows extractors
+    info.compress_type = zipfile.ZIP_STORED if directory else zipfile.ZIP_DEFLATED
+    info.file_size = size
+    return info
+
+
+def _write_archive_entries(writer, is_zip, prefix, files, directories, raw, digests, executables):
+    order = ["", *sorted(directories | files.keys() | {"bundle.json"})]
+    for relative in order:
+        name = f"{prefix}/{relative}" if relative else prefix
+        directory = not relative or relative in directories
+        mode = 0o755 if directory or relative in executables else 0o644
+        if directory:
+            if is_zip:
+                writer.writestr(_zip_entry(name, mode, True), b"")
+            else:
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.DIRTYPE
+                info.mode = mode
+                writer.addfile(info)
+            continue
+
+        source = io.BytesIO(raw) if relative == "bundle.json" else open(files[relative], "rb", opener=_archive_open)
+        with source:
+            if relative == "bundle.json":
+                size = len(raw)
+            else:
+                info = os.fstat(source.fileno())
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"not an owned file: {relative}")
+                size = info.st_size
+            checked = _ArchiveReader(source, size)
+            if is_zip:
+                info = _zip_entry(name, mode, False, size)
+                with writer.open(info, "w") as member:
+                    shutil.copyfileobj(checked, member, length=1024 * 1024)
+            else:
+                info = tarfile.TarInfo(name)
+                info.mode = mode
+                info.size = size
+                writer.addfile(info, checked)
+            checked.verify(digests[relative], relative)
+
+
+def archive(root, output_directory, expected_sha256=None):
+    """Revalidate a staged app and publish a new, unsigned portable archive."""
+    report, raw, files, directories = _verified_tree(root, expected_sha256)
+    system, _, binary, _, _, entry = layout(report)
+    prefix = f"{report['name']}-{report['version']}-{report['target']}"
+    is_zip = system == "windows"
+    filename = prefix + (".zip" if is_zip else ".tar.gz")
+    require(len(filename) <= 255, "archive filename is too long; shorten the app version")
+    portable(filename)
+
+    output_info = output_directory.lstat()
+    require(stat.S_ISDIR(output_info.st_mode)
+            and not (getattr(output_info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+            "expected an existing archive output directory, not a link")
+    output_directory = output_directory.resolve(strict=True)
+    require(not output_directory.is_relative_to(root.resolve(strict=True)),
+            "archive output directory must be outside the staged bundle")
+    output = output_directory / filename
+    require(not os.path.lexists(output), f"refusing to overwrite {output}")
+
+    manifest_sha256 = hashlib.sha256(raw).hexdigest()
+    digests = {name: digest.lower() for name, digest in report["files"].items()}
+    digests["bundle.json"] = manifest_sha256
+    with tempfile.TemporaryDirectory(prefix=".radish-archive-", dir=output_directory) as work:
+        temporary = Path(work) / filename
+        if is_zip:
+            with zipfile.ZipFile(temporary, "x") as writer:
+                _write_archive_entries(writer, True, prefix, files, directories, raw, digests, (binary, entry))
+        else:
+            with temporary.open("xb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as zipped:
+                with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.PAX_FORMAT) as writer:
+                    _write_archive_entries(writer, False, prefix, files, directories, raw, digests, (binary, entry))
+
+        digest = hashlib.sha256()
+        with temporary.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        try:
+            if os.name == "nt":
+                # Windows rename fails when the destination already exists.
+                temporary.rename(output)
+            else:
+                # POSIX rename can overwrite an existing destination; a hard
+                # link is atomic and fails even if the name appeared meanwhile.
+                os.link(temporary, output)
+        except FileExistsError as error:
+            raise ValueError(f"refusing to overwrite {output}") from error
+        except OSError as error:
+            raise ValueError(f"cannot publish archive in {output_directory} without overwriting: {error}") from error
+    return output, digest.hexdigest(), manifest_sha256
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify", action="store_true", help="check a staged directory without running it")
-    parser.add_argument("--sha256", help="trusted digest of bundle.json for --verify")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true", help="check a staged directory without running it")
+    mode.add_argument("--archive", action="store_true", help="package a verified stage into a new portable archive")
+    parser.add_argument("--sha256", help="trusted digest of bundle.json for --verify or --archive")
     parser.add_argument("--target", choices=TARGET_TRIPLES, help="target used for carrot.toml staging")
     parser.add_argument("--build", action="store_true", help="build a trusted carrot.toml project offline in release mode")
     parser.add_argument("--executable", type=Path, help="prebuilt target executable for carrot.toml staging")
     parser.add_argument("--carrot", help="path to the local compiler for --build (default: CARROT or carrot on PATH)")
-    parser.add_argument("source", type=Path, help="input manifest, or staged directory for --verify")
-    parser.add_argument("output", nargs="?", type=Path, help="new directory when staging")
+    parser.add_argument("source", type=Path, help="input manifest or already staged directory")
+    parser.add_argument("output", nargs="?", type=Path, help="new staging directory or existing archive output directory")
     args, unknown = parser.parse_known_args()
     if unknown:
-        parser.error("--verify takes one directory" if args.verify else "expected MANIFEST NEW_DIRECTORY")
+        parser.error("--verify takes one directory" if args.verify else
+                     "--archive expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.archive else
+                     "expected MANIFEST NEW_DIRECTORY")
     try:
-        if args.verify:
+        if args.archive:
+            require(args.output is not None, "--archive expects STAGED_DIRECTORY OUTPUT_DIRECTORY")
+            require(not (args.target or args.build or args.executable or args.carrot), "--archive does not take build options")
+            artifact, checksum, manifest_checksum = archive(args.source, args.output, args.sha256)
+            print(f"Archived: {artifact}")
+            print(f"Archive SHA-256: {checksum}")
+            print(f"bundle.json SHA-256: {manifest_checksum}")
+            sys.exit(0)
+        elif args.verify:
             require(args.output is None, "--verify takes one directory")
             require(not (args.target or args.build or args.executable or args.carrot), "--verify does not take build options")
             result = verify(args.source, args.sha256)

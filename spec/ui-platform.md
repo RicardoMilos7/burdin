@@ -428,9 +428,22 @@ mode signs a bundle or establishes who built it. Review notices, launch on
 each target, then apply platform-specific packaging and signing to a copy.
 Signing may change the digests.
 
+`python packages/radish/tools/stage.py --archive DIRECTORY OUTPUT_DIRECTORY
+[--sha256 DIGEST]` verifies an existing stage and packages its complete layout
+as a ZIP for Windows or a gzip-compressed tar archive for Linux/macOS. Its
+name and containing directory use the verified app name, version and target.
+It normalizes metadata to fixed times, executable app/launcher files and
+directories at mode 0755, and other files at 0644. The bytes written to the
+archive are hashed again against the verified manifest; on failure no archive
+is published. No new file is added to the stage. The destination must be
+outside the stage and must not contain an archive of the same name.
+The printed archive SHA-256 checks the transport artifact; the optional
+independent manifest digest checks that the inputs are the intended stage.
+Neither is a signature. Archives are not installers or notarized artifacts.
+
 `python packages/radish/tools/test_stage.py` exercises the six target
 layouts with fake headers and checks rejected inputs, deterministic
-output and verification of damaged or altered bundles.
+output, portable archive members and verification of damaged or altered bundles.
 `tests/check_radish_native.sh` additionally launches a real staged
 Linux app with SDL's dummy driver. These do not certify a native window,
 physical GPU or screen-reader session on any desktop.

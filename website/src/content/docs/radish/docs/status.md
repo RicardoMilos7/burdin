@@ -60,7 +60,7 @@ as production-ready.
 | Editable forms and settings | Use the [forms examples](../forms/) to exercise validation, keyboard input, civil dates, and advanced sections without a window. | Try your actual IME, clipboard, platform accessibility tools and scaled displays. |
 | Large lists and tables | The [data guide](../data/) covers virtual rows, selection and keyboard reorder. | Measure sustained scroll performance and memory on your real data and the slowest target you support. |
 | App and backend | [Harvest Sync](../full-stack/) uses a typed Radish effect, a real HTTP request and SQLite. Its local check verifies persistence across a restart. | Deploy and test your own authentication, access controls and service configuration. The example is local-only. |
-| Installation and distribution | [Stage the native executable and its assets](../desktop/#stage-an-app-with-its-assets), then test it without your build environment. | Test the bundle on each target. Staging does not sign, notarize, create an installer or set up automatic updates. |
+| Portable distribution | [Package a verified stage as a ZIP or tar archive](../desktop/#package-a-portable-archive). | Extract and launch on each clean target. The archive is unsigned and does not install or set up automatic updates. |
 
 ## If you try Radish
 
@@ -80,5 +80,5 @@ Before treating an app as ready to ship:
 1. Run the headless tests and compare any reference images with a deliberate tolerance.
 2. Check the native window on each target: presentation, scaling, text entry, clipboard, and system menu behavior.
 3. Run a real screen-reader session on every target where accessibility is required.
-4. Stage the executable and assets, verify the bundle, and test it from a clean environment.
+4. Stage and verify the bundle. If you distribute an archive, check its hash and test the extracted app in a clean environment.
 5. Test failure paths for network requests, file access, and SQLite writes, including app restarts.

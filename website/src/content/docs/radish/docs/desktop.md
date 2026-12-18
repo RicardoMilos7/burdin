@@ -778,6 +778,45 @@ a rewritten manifest can agree. Verify before signing, not after.
 | **Extra runtimes** | Add `wgpu` (version `29.0.1.1`) or `accesskit` (version `0.24.0`) under `providers`, each with its own `file`, `version` and `license`. For other shared dependencies use a top-level `libraries` object keyed by loader filename with the same three fields. Omitted providers may still be available through system lookup. |
 | **Before shipping** | Inspect `bundle.json` for files, SHA-256 digests and declared versions. Include any extra licenses through `notices`, a destination-to-source map like `assets`. Test each target with a clean environment. Staging checks binary headers, not provider authenticity, ABI compatibility or transitive dependencies. The result is unsigned; installers, signing and store submission are separate steps. |
 
+## Package a portable archive
+
+Once an app is staged, package that exact directory for download. This works
+with either a project's `carrot.toml` staging flow or the JSON manifest above:
+
+```shell
+python3 packages/radish/tools/stage.py --archive dist/field_notes dist
+```
+
+The output directory must already exist and be outside the staged bundle.
+The target selects the format: Windows gets a ZIP; Linux and macOS get a
+`.tar.gz` with executable permissions preserved. For example, an app named
+`Field` at version `1.2.3` staged for Linux x86_64 becomes
+`Field-1.2.3-linux-x86_64.tar.gz`. The archive contains one outer folder with
+the complete staged layout, including the launchers, assets, provider
+licenses, notices and `bundle.json`. On macOS keep that folder intact:
+the `.app` is next to the manifest, not a replacement for the outer folder.
+
+Packaging verifies the stage first and rechecks file digests while copying.
+Keep the stage unchanged during the operation. Pass `--sha256 DIGEST` to
+compare `bundle.json` with a digest you saved independently. The command
+prints both the archive and manifest SHA-256. It won't overwrite an existing
+archive. On POSIX, the output filesystem must support hard links so a
+finished archive can be published without replacing another file.
+
+The archive uses fixed times and portable permissions, without machine-
+specific owner information or source paths. Identical staged bytes
+produce the same archive with the same Python compression tools.
+No compiler, SDK or network connection is needed for this step.
+
+On each clean target, compare the archive SHA-256 with the value from your
+trusted release, extract into a new directory, then run `stage.py --verify`
+on the extracted outer folder. Launch with `run.cmd` on Windows, `./run` on
+Linux, or open the contained `.app` on macOS. Check that the asset,
+window and bundled providers work on that machine. Archives are **not**
+installers: they don't register apps, sign code or notarize macOS
+downloads. Unsigned downloads may be blocked by the target's normal
+security policy.
+
 ## Keep unsaved work on close
 
 A window can opt into a close guard. Leave it unguarded for immediate closure.
