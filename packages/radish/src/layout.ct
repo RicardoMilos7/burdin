@@ -3,6 +3,7 @@
 
 priv use fonts.Font
 
+priv use paragraph.ParagraphLayout
 priv use retained.{Node, Tree}
 priv use startup_font.StartupFace
 priv use text_overflow.first_line_end
@@ -116,7 +117,7 @@ priv fn natural<M>(
     let (initial_w, initial_h) = leaf_size(item, system, startup, cache)
     let mut width = initial_w
     let mut height = initial_h
-    let mut responsive = kind == Kind.Wrap
+    let mut responsive = kind == Kind.Wrap || item.paragraph_options().is_some()
     let mut n: usize = 0
     let mut child = index + 1
     while child < nodes[index].end {
@@ -426,6 +427,9 @@ priv fn height_for_width<M>(nodes: &List<Node<M>>, index: usize, width: f64): f6
     let kind = item.kind
     let pad = 2.0 * item.inset
     let room = (width - pad).max(0.0)
+    if let Option.Some(options) = item.paragraph_options() {
+        return clamp(node.paragraph_height(options, room) + pad, item.limits.min_height, item.limits.max_height)
+    }
     let mut height = 0.0
     let mut child = index + 1
     if kind == Kind.Wrap || kind == Kind.Row || kind == Kind.Tabs {
@@ -649,6 +653,8 @@ priv fn arrange_split<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Re
 priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Rect) {
     let rect = requested.snap(tree.scale)
     let clip = rect.intersection(ancestor)
+    let paragraph_width = (requested.width - 2.0 * tree.nodes[index].element.inset).max(0.0)
+    tree.nodes[index].arrange_paragraph(paragraph_width)
     if !tree.nodes[index].layout_dirty && equal(tree.nodes[index].bounds, rect) && equal(tree.nodes[index].clip, clip) {
         return
     }
@@ -759,6 +765,7 @@ Tree<M> {
 
     priv fn refresh_font_layout(&mut self) {
         self.font_cache.clear()
+        self.paragraph_fonts.clear()
         for i in 0..self.nodes.len() {
             self.nodes[i].layout_dirty = true
         }
@@ -848,11 +855,18 @@ Tree<M> {
     fn set_scale(&mut self, scale: f64) {
         if scale > 0.0 && scale.is_finite() && self.scale != scale {
             self.scale = scale
+            self.paragraph_fonts.clear()
+            let mut prose = false
             for i in 0..self.nodes.len() {
                 self.nodes[i].layout_dirty = true
+                prose = prose || self.nodes[i].element.paragraph_options().is_some()
             }
             self.dirty = true
-            self.arrange()
+            if prose {
+                self.layout()
+            } else {
+                self.arrange()
+            }
             self.reveal_resized()
         }
     }
@@ -883,6 +897,13 @@ Tree<M> {
         while i > 0 {
             i -= 1
             if self.nodes[i].layout_dirty {
+                if self.nodes[i].element.paragraph_options().is_some() {
+                    let size = self.nodes[i].element.paragraph_size()
+                    let font = self.paragraph_font(size)
+                    self.nodes[i].paragraph_layout = Option.Some(Shared.new(ParagraphLayout.new(font, self.scale)))
+                } else {
+                    self.nodes[i].paragraph_layout = Option.None
+                }
                 let (w, h, responsive) = natural(
                     &self.nodes,
                     i,

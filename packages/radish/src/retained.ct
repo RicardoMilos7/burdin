@@ -7,6 +7,7 @@ priv use fonts.Font
 priv use animation.AnimationSet
 priv use editor.Editor
 priv use events.Pointer
+priv use paragraph.ParagraphLayout
 priv use reveal.RevealSetting
 priv use startup_font.StartupFace
 priv use tree.{Element, Kind, Rect, Track}
@@ -35,6 +36,7 @@ struct Node<M> {
     ordinal: usize,
     element: Element<M>,
     editing: List<Editor>,
+    priv paragraph_layout: Option<Shared<ParagraphLayout>>,
     bounds: Rect,
     clip: Rect,
     hovered: bool,
@@ -65,6 +67,7 @@ Node<M> {
             ordinal,
             element,
             editing: List<Editor>.new(),
+            paragraph_layout: Option.None,
             bounds: empty,
             clip: empty,
             hovered: false,
@@ -100,6 +103,7 @@ Node<M> {
         self.natural_width = before.natural_width
         self.natural_height = before.natural_height
         self.width_sensitive = before.width_sensitive
+        self.paragraph_layout = before.paragraph_layout.clone()
         self.content_width = before.content_width
         self.content_height = before.content_height
         self.layout_dirty = before.layout_dirty || !same_measure(&self.element, &before.element)
@@ -146,6 +150,7 @@ priv fn same_measure<M>(a: &Element<M>, b: &Element<M>): bool {
         && a.align_items == b.align_items
         && a.rtl == b.rtl
         && a.plain_preview() == b.plain_preview()
+        && a.paragraph_options() == b.paragraph_options()
         && a.split_vertical == b.split_vertical
         && (a.kind != Kind.Split || a.value == b.value)
         && (a.kind != Kind.Menu || a.dismiss_message.is_some() == b.dismiss_message.is_some())
@@ -169,6 +174,7 @@ struct Tree<M> {
     system_fonts: bool,
     startup_font: Option<Shared<StartupFace>>,
     font_cache: List<(f64, Font)>,
+    priv paragraph_fonts: List<(f64, Shared<Font>)>,
     dirty: bool,
     animations: AnimationSet,
     reduced_motion: bool,
@@ -285,6 +291,7 @@ Tree<M> {
             system_fonts: false,
             startup_font: Option.None,
             font_cache: List<(f64, Font)>.new(),
+            paragraph_fonts: List<(f64, Shared<Font>)>.new(),
             dirty: true,
             animations: AnimationSet.new(),
             reduced_motion: false,

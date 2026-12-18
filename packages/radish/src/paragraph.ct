@@ -1,0 +1,266 @@
+//! An opt-in, width-sensitive plain-label layout. The accessible label is
+//! never shortened, and painting uses the same line ranges as placement.
+priv use std.sync.Shared
+priv use unicode
+
+priv use fonts.Font
+
+priv use retained.{Node, Tree}
+priv use tree.{Element, Kind, text}
+
+enum ParagraphAlign : Copy, Clone, Eq, Debug {
+    Start,
+    Center,
+    End,
+}
+
+enum ParagraphOverflow : Copy, Clone, Eq, Debug {
+    Clip,
+    Ellipsis,
+}
+
+struct ParagraphOptions : Copy, Clone, Eq, Debug {
+    align: ParagraphAlign,
+    /// Zero uses the safety cap of 4,096 lines.
+    max_lines: u16,
+    overflow: ParagraphOverflow,
+}
+
+ParagraphOptions {
+    fn new(): ParagraphOptions {
+        ParagraphOptions { align: ParagraphAlign.Start, max_lines: 0, overflow: ParagraphOverflow.Clip }
+    }
+}
+
+/// A plain label that wraps to its allocated width. Unlike text(), it
+/// requests enough height for the wrapped lines. The default size is
+/// 16 logical pixels; use Style.font_size to change it.
+fn paragraph<M>(label: str, options: ParagraphOptions = ParagraphOptions.new()): Element<M> {
+    let mut element = text<M>(label)
+    element.paragraph = Option.Some(options)
+    element
+}
+
+Element<M> {
+    priv fn paragraph_options(&self): Option<ParagraphOptions> {
+        if self.kind == Kind.Text && !self.selectable {
+            self.paragraph
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn paragraph_size(&self): f64 {
+        if self.style.font_size > 0.0 && self.style.font_size.is_finite() {
+            self.style.font_size
+        } else {
+            16.0
+        }
+    }
+}
+
+priv struct ParagraphLine {
+    start: usize,
+    end: usize,
+    height: f64,
+    replacement: Option<String>,
+}
+
+priv struct ParagraphLayout {
+    font: Shared<Font>,
+    scale: f64,
+    width: f64,
+    height: f64,
+    lines: List<ParagraphLine>,
+}
+
+priv fn ellipsis(font: &Font, raw: str, width: f64): String {
+    let mark = font.measure("…")
+    if mark > width {
+        return String.new()
+    }
+    let cut = font.fit_line(raw, width - mark)
+    let mut end = raw[0..cut.end].trim_end().len()
+    for _trial in 0..32 {
+        if end == 0 {
+            break
+        }
+        let prefix = raw[0..end]
+        let label = if unicode.is_rtl(raw) && !unicode.is_rtl(prefix) {
+            format("\u{200f}{}…", prefix)
+        } else {
+            format("{}…", prefix)
+        }
+        if font.measure(label.as_str()) <= width {
+            return label
+        }
+        end = unicode.previous_grapheme(prefix, end)
+    }
+    "…".to_string()
+}
+
+ParagraphLayout {
+    priv fn new(font: Shared<Font>, scale: f64): ParagraphLayout {
+        ParagraphLayout { font: font, scale: scale, width: -1.0, height: 0.0, lines: List<ParagraphLine>.new() }
+    }
+
+    priv fn at_width(&self, label: str, options: ParagraphOptions, width: f64, keep_lines: bool): ParagraphLayout {
+        let font = self.font.get()
+        let pixels = width.max(0.0) * self.scale
+        let mut layout = ParagraphLayout.new(self.font.clone(), self.scale)
+        layout.width = width
+        let max: usize = if options.max_lines == 0 { 4096 } else { (options.max_lines as usize).min(4096) }
+        let mut start: usize = 0
+        for line in 0..max {
+            let raw = label[start..label.len()]
+            let measured = font.fit_line(raw, pixels)
+            let end = start + measured.end
+            let last = measured.next == raw.len() && !measured.hard_break
+            let replace = line + 1 == max && !last && options.overflow == ParagraphOverflow.Ellipsis
+            let (replacement, extent) = if replace {
+                let cut = ellipsis(font, label[start..end], pixels)
+                let metrics = font.shape(cut.as_str())
+                (Option.Some(cut), metrics.ascent + metrics.descent)
+            } else {
+                (Option.None, measured.ascent + measured.descent)
+            }
+            let height = extent.max(font.line_height()).ceil().max(1.0) / self.scale
+            layout.height += height
+            if keep_lines {
+                layout.lines.push(ParagraphLine { start: start, end: end, height: height, replacement: replacement })
+            }
+            if last {
+                break
+            }
+            // A hard trailing break intentionally creates an empty final line.
+            if measured.next == 0 {
+                break
+            }
+            start += measured.next
+        }
+        layout
+    }
+}
+
+Node<M> {
+    priv fn paragraph_height(&self, options: ParagraphOptions, width: f64): f64 {
+        if let Option.Some(layout) = self.paragraph_layout.clone() {
+            if layout.get().width == width {
+                return layout.get().height
+            }
+            return layout.get().at_width(self.element.label.as_str(), options, width, false).height
+        }
+        self.natural_height
+    }
+
+    priv fn arrange_paragraph(&mut self, width: f64) {
+        if let Option.Some(options) = self.element.paragraph_options() {
+            if let Option.Some(layout) = self.paragraph_layout.clone() {
+                if layout.get().width != width {
+                    let updated = layout.get().at_width(self.element.label.as_str(), options, width, true)
+                    self.paragraph_layout = Option.Some(Shared.new(updated))
+                }
+            }
+        }
+    }
+}
+
+Tree<M> {
+    priv fn paragraph_font(&mut self, size: f64): Shared<Font> {
+        let pixels = (size * self.scale).clamp(1.0, 512.0)
+        let use_startup = if let Option.Some(source) = self.startup_font.clone() {
+            (source.get().size * self.scale - pixels).abs() < 0.000000001
+        } else {
+            false
+        }
+        let actual = if use_startup { self.startup_font.clone().unwrap().get().size * self.scale } else { pixels }
+        for i in 0..self.paragraph_fonts.len() {
+            if self.paragraph_fonts[i].0 == actual {
+                return self.paragraph_fonts[i].1.clone()
+            }
+        }
+        let custom = if use_startup {
+            self.startup_font.clone().unwrap().get().raster_font(actual).ok()
+        } else {
+            Option.None
+        }
+        let font = match custom {
+            Option.Some(face) => face,
+            Option.None => if self.system_fonts { Font.system(actual) } else { Font.fallback(actual) }
+        }
+        let shared = Shared.new(font)
+        if self.paragraph_fonts.len() >= 16 {
+            let _ = self.paragraph_fonts.remove(0)
+        }
+        self.paragraph_fonts.push((actual, shared.clone()))
+        shared
+    }
+}
+
+priv use platform_access.{Role, accessibility}
+priv use render.Renderer
+priv use tree.{Align, column, row, scroll}
+
+test "paragraph wraps and resizes against its allocated width without truncating accessibility" {
+    let source = "Read the overview before choosing a workspace. Here are several options you can change later."
+    let mut scene = Tree<i32>.new(115.0, 200.0)
+    scene.rebuild(
+        column([paragraph<i32>(source).key("intro").padding(4.0), text<i32>("Next").key("next")]).align_children(
+            Align.Stretch,
+        ),
+    )
+    let index = scene.find_key("intro").unwrap()
+    let after = scene.find_key("next").unwrap()
+    let narrow = scene.nodes[index].paragraph_layout.clone().unwrap()
+    let narrow_height = scene.nodes[after].bounds.y
+    assert(narrow.get().lines.len() > 2)?
+    assert_eq(narrow.get().width, 107.0)?
+    scene.resize(320.0, 200.0)
+    let wide = scene.nodes[index].paragraph_layout.clone().unwrap()
+    assert(wide.get().lines.len() < narrow.get().lines.len())?
+    assert(scene.nodes[after].bounds.y < narrow_height)?
+    let a11y = accessibility(&scene)
+    let label = a11y.get(scene.nodes[index].id).unwrap()
+    assert_eq(label.role, Role.Label)?
+    assert_eq(label.name.as_str(), source)?
+    scene.set_scale(1.75)
+    let scaled = scene.nodes[index].paragraph_layout.clone().unwrap()
+    assert_eq(scaled.get().scale, 1.75)?
+}
+
+test "paragraph line cap ellipsizes one grapheme-safe tail and paints stable frames" {
+    let source = "café 👩‍🌾 café 👩‍🌾 café 👩‍🌾\r\nעוד טקסט"
+    let mut options = ParagraphOptions.new()
+    options.max_lines = 2
+    options.overflow = ParagraphOverflow.Ellipsis
+    options.align = ParagraphAlign.Center
+    let mut scene = Tree<i32>.new(90.0, 90.0)
+    scene.rebuild(scroll(paragraph<i32>(source, options).key("cap")).width(90.0))
+    let index = scene.find_key("cap").unwrap()
+    let prepared = scene.nodes[index].paragraph_layout.clone().unwrap()
+    let lines = &prepared.get().lines
+    assert_eq(lines.len(), 2)?
+    assert(lines[0].replacement.is_none())?
+    let tail = lines[1].replacement.clone().unwrap()
+    assert(tail.as_str().ends_with("…"))?
+    let prefix = tail.as_str()[0..tail.len() - "…".len()]
+    assert(!prefix.ends_with("\u{200d}"))?
+    assert(prepared.get().font.get().measure(tail.as_str()) <= prepared.get().width)?
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 90, 90, 1.0)
+    assert(renderer.image().is_some())?
+    renderer.paint(&scene, 90, 90, 1.0)
+    assert_eq(renderer.stats.drawn, 0)?
+}
+
+test "paragraph fills assigned flex width and keeps mandatory separators" {
+    let mut scene = Tree<i32>.new(160.0, 100.0)
+    let item = paragraph<i32>("First\r\nSecond").key("body").grow()
+    scene.rebuild(row([text<i32>("Tag").width(34.0), item]).spacing(6.0))
+    let index = scene.find_key("body").unwrap()
+    let layout = scene.nodes[index].paragraph_layout.clone().unwrap()
+    assert_eq(layout.get().lines.len(), 2)?
+    assert_eq(layout.get().lines[0].end, 5)?
+    assert_eq(layout.get().lines[1].start, 7)?
+    assert_eq(scene.nodes[index].bounds.width, 120.0)?
+}

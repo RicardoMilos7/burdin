@@ -119,6 +119,7 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         selectable: item.selectable,
         live: item.live,
         ellipsis: item.ellipsis,
+        paragraph: item.paragraph,
         value: item.value,
         style: item.style,
         motion: item.motion,

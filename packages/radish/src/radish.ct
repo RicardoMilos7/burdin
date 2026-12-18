@@ -86,6 +86,7 @@ use motion_tokens.{MotionRole, MotionTokens}
 use native_run.NativeRunner
 use navigation.{ScreenId, ScreenMessage, ScreenStack}
 use notices.{Notice, NoticeAction, NoticeEvent, NoticeLevel, NoticeQueue}
+use paragraph.{ParagraphAlign, ParagraphOptions, ParagraphOverflow, paragraph}
 use platform.{Desktop, DesktopMetrics, NativeSurface, WindowState}
 use platform_access.{
     AccessAction,

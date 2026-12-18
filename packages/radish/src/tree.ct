@@ -4,6 +4,7 @@ priv use std.sync.Shared
 
 priv use animation.Motion
 priv use events.{EventHandler, Key, Modifiers}
+priv use paragraph.ParagraphOptions
 priv use popover.Popover
 priv use render_canvas.WidgetSemantics
 priv use render_list.DisplayList
@@ -251,6 +252,7 @@ struct Element<M> {
     live: bool,
     /// Opt-in single-line preview for plain, nonselectable labels.
     ellipsis: bool,
+    priv paragraph: Option<ParagraphOptions>,
     value: f64,
     style: Style,
     motion: Motion,
@@ -334,6 +336,7 @@ Element<M> {
             selectable: false,
             live: false,
             ellipsis: false,
+            paragraph: Option.None,
             value: 0.0,
             style: Style.new(),
             motion: Motion.None,
@@ -999,7 +1002,7 @@ Element<M> {
     }
 
     priv fn plain_preview(&self): bool {
-        self.ellipsis && self.kind == Kind.Text && !self.selectable && !self.secret
+        self.ellipsis && self.kind == Kind.Text && !self.selectable && !self.secret && self.paragraph.is_none()
     }
 
     /// Announce label changes through the accessibility bridge.

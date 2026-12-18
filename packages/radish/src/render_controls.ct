@@ -2,6 +2,7 @@
 
 priv use graphics.{Canvas, Image, Paint, Path, Stroke}
 
+priv use paragraph.ParagraphAlign
 priv use render_list.DisplayList
 priv use render_style.Theme
 priv use render_text.TextAtlas
@@ -246,6 +247,45 @@ fn paint_control<M>(
         }
         if node.focused && !editor.readonly {
             box(frame, view.caret, 0.0, ink)
+        }
+        frame.restore()
+        return
+    }
+    if let Option.Some(options) = el.paragraph_options() {
+        if let Option.Some(stored) = node.paragraph_layout.clone() {
+            let layout = stored.get()
+            let alignment = match options.align {
+                ParagraphAlign.Start => if el.rtl { 1.0 } else { 0.0 }
+                ParagraphAlign.Center => 0.5,
+                ParagraphAlign.End => if el.rtl { 0.0 } else { 1.0 }
+            }
+            let mut y = area.y
+            let size = el.paragraph_size()
+            for i in 0..layout.lines.len() {
+                if y >= node.clip.y + node.clip.height || y >= area.y + area.height {
+                    break
+                }
+                let wrapped = &layout.lines[i]
+                if y + wrapped.height > node.clip.y {
+                    if let Option.Some(line) = wrapped.replacement.clone() {
+                        let _ = atlas.line(
+                            frame,
+                            line.as_str(),
+                            area.x,
+                            y,
+                            area.width,
+                            wrapped.height,
+                            alignment,
+                            size,
+                            ink,
+                        )
+                    } else {
+                        let text = el.label.as_str()[wrapped.start..wrapped.end]
+                        let _ = atlas.line(frame, text, area.x, y, area.width, wrapped.height, alignment, size, ink)
+                    }
+                }
+                y += wrapped.height
+            }
         }
         frame.restore()
         return

@@ -765,6 +765,25 @@ The last command clicks the button and a radio option with the
 [headless driver](../testing/) and saves the resulting frame. It uses
 system fonts, so text metrics can vary by platform.
 
+## Wrap a paragraph
+
+Use `paragraph(message)` for a plain label that wraps to its available
+logical width and requests the corresponding height. It works in
+columns, scroll panels, grids, and shrinking flex rows. Plain
+`text(message)` is unchanged.
+
+Set `ParagraphOptions.align` to Start, Center, or End. Set
+`max_lines` and `overflow = ParagraphOverflow.Ellipsis` for a compact
+preview. Ellipsis affects only the display, not the accessible label.
+Use `.styled(Style.new().font_size(...))` to change the default 16-pixel
+type size. This element is plain text; mixed fonts, in-line links, and
+selectable rich paragraphs are not part of this API.
+
+```shell
+carrot run packages/radish/examples/paragraph_layout.ct
+carrot run packages/radish/examples/paragraph_layout.ct -- --capture paragraphs.png
+```
+
 ## Derive reusable design tokens
 
 `DesignTokens.from_theme(theme)` gives custom components shared semantic
