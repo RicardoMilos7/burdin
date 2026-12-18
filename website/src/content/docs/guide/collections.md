@@ -105,6 +105,26 @@ fn main() {
 }
 ```
 
+## Allocators
+
+`List`, `Map`, `Set`, and `Heap` use `Global` by default. Pass an allocator to `new_in` to store it with the
+container. Each container frees its storage through its own allocator, including when several allocator types
+are used for the same element type in one program. A clone uses a clone of its allocator; an owning iterator
+keeps the allocator until it is dropped.
+
+```carrot
+use std.alloc.Arena
+
+test "sets with different allocators" {
+    let mut regular = Set<i32>.new()
+    regular.insert(1)
+    let mut arena = Set<i32, Arena>.new_in(Arena.new())
+    arena.insert(2)
+    assert(regular.contains(&1))?
+    assert(arena.contains(&2))?
+}
+```
+
 ## Deque
 
 `Deque<T>` is a double-ended queue. It is fast to add or remove at either end:

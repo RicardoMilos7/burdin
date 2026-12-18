@@ -292,7 +292,7 @@ The codes that matter are:
 | Kind | Linux / macOS | Windows |
 | --- | --- | --- |
 | `NotFound` | `ENOENT` | `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`, `ERROR_INVALID_DRIVE` |
-| `PermissionDenied` | `EACCES`, `EPERM`, `EROFS` | `ERROR_ACCESS_DENIED`, `ERROR_WRITE_PROTECT`, `ERROR_SHARING_VIOLATION` |
+| `PermissionDenied` | `EACCES`, `EPERM`, `EROFS` | `ERROR_ACCESS_DENIED`, `ERROR_WRITE_PROTECT`, `ERROR_SHARING_VIOLATION`, `WSAEACCES` (10013, including a socket bind to a reserved port) |
 | `AlreadyExists` | `EEXIST` | `ERROR_ALREADY_EXISTS`, `ERROR_FILE_EXISTS` |
 | `IsADirectory` | `EISDIR` | none: removing a directory is `ERROR_ACCESS_DENIED`, so `PermissionDenied` |
 | `NotADirectory` | `ENOTDIR` | `ERROR_DIRECTORY` |

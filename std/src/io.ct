@@ -446,6 +446,14 @@ priv const EOF_IS_UNEXPECTED: bool = __io_kind(38) == IoErrorKind.UnexpectedEof
 
 priv const INTERRUPT_IS_INTERRUPTED: bool = __io_kind(4) == IoErrorKind.Interrupted
 
+test "winsock access denied is permission denied" {
+    if target.os == target.Os.Windows {
+        assert_eq(kind(10013), IoErrorKind.PermissionDenied)?
+        let code = black_box(10013)
+        assert_eq(kind(code), IoErrorKind.PermissionDenied)?
+    }
+}
+
 test "io error kind mapping" {
     testout.line(format("{}", kind(2) == IoErrorKind.NotFound)) // ENOENT / ERROR_FILE_NOT_FOUND
     if target.os == target.Os.Windows {

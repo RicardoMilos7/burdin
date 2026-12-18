@@ -140,41 +140,65 @@ fn contains_bytes41(haystack: &List<u8>, needle: &List<u8>): bool {
     false
 }
 
-fn measure41(checker: &mut Checker, work_path: str, exe_name: str): Option<i64> {
-    let mut times = List<i64>.new()
-    let mut run_i: i64 = 0
-    while run_i < 3 {
-        let ran = run_command(
-            executable_in41(work_path, exe_name).as_str(),
-            &List<String>.new(),
-            work_path,
-            &List<String>.new(),
-            "",
-            1800,
-        )
-        if ran.code != Option.Some(0) {
-            checker.problems.push(format("{}: exited {}", exe_name, code41(ran.code)))
-            return Option.None
-        }
-        let stdout_text = out41(&ran)
-        let parts = stdout_text.trim().split_whitespace()
-        let mut parts_list = List<String>.new()
-        for part in parts {
-            parts_list.push(part.to_string())
-        }
-        if parts_list.len() != 2 || parts_list[0].as_str() != "1250000" {
-            checker.problems.push(format("{}: unexpected output {:?}", exe_name, stdout_text))
-            return Option.None
-        }
-        let mut value: i64 = 0
-        for b in parts_list[1].bytes() {
-            value = value * 10 + (b as i64) - 48
-        }
-        times.push(value)
-        run_i = run_i + 1
+fn measure_once41(checker: &mut Checker, work_path: str, exe_name: str): Option<i64> {
+    let ran = run_command(
+        executable_in41(work_path, exe_name).as_str(),
+        &List<String>.new(),
+        work_path,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    if ran.code != Option.Some(0) {
+        checker.problems.push(format("{}: exited {}", exe_name, code41(ran.code)))
+        return Option.None
     }
-    times.sort()
-    Option.Some(times[1])
+    let stdout_text = out41(&ran)
+    let parts = stdout_text.trim().split_whitespace()
+    let mut parts_list = List<String>.new()
+    for part in parts {
+        parts_list.push(part.to_string())
+    }
+    if parts_list.len() != 2 || parts_list[0].as_str() != "12500000" {
+        checker.problems.push(format("{}: unexpected output {:?}", exe_name, stdout_text))
+        return Option.None
+    }
+    let mut value: i64 = 0
+    for b in parts_list[1].bytes() {
+        value = value * 10 + (b as i64) - 48
+    }
+    Option.Some(value)
+}
+
+// Warm both binaries first, then alternate which runs first in each pair. Measuring all baseline runs before
+// all task-enabled runs biases the comparison when a shared runner's load or CPU frequency changes. Longer
+// samples and a median of seven pairs reduce brief interruptions without changing the 1.25x regression limit.
+fn measure_pair41(checker: &mut Checker, work_path: str): Option<(i64, i64)> {
+    match (measure_once41(checker, work_path, "scan_no_task"), measure_once41(checker, work_path, "scan_with_task")) {
+        (Option.Some(_), Option.Some(_)) => {}
+        _ => return Option.None,
+    }
+    let mut no_task = List<i64>.new()
+    let mut with_task = List<i64>.new()
+    for run_i in 0..7 {
+        let pair = if run_i % 2 == 0 {
+            (measure_once41(checker, work_path, "scan_no_task"), measure_once41(checker, work_path, "scan_with_task"))
+        } else {
+            let with = measure_once41(checker, work_path, "scan_with_task")
+            let without = measure_once41(checker, work_path, "scan_no_task")
+            (without, with)
+        }
+        match pair {
+            (Option.Some(without), Option.Some(with)) => {
+                no_task.push(without)
+                with_task.push(with)
+            }
+            _ => return Option.None,
+        }
+    }
+    no_task.sort()
+    with_task.sort()
+    Option.Some((no_task[3], with_task[3]))
 }
 
 /// `check_codegen_opt` (issues #426-#428, #1156, #1415): drop-flag elimination, bounds-check elision,
@@ -550,7 +574,7 @@ fn check_codegen_opt(_args: &List<String>): i32 {
     // Safepoint loop versioning (issue #1457).
     {
         let scan_body = "fn count_lines(buf: &[u8]): usize {{\n    let mut i: usize = 0\n    let mut count: usize = 0\n    let n = buf.len()\n    while i < n {{\n        if buf[i] == 10 {{\n            count = count + 1\n        }}\n        i = i + 1\n    }}\n    count\n}}\n"
-        let scan_main_body = "    let mut buf: List<u8> = List.with_capacity(4_000_000)\n    let mut k: usize = 0\n    while k < 4_000_000 {{\n        buf.push((k % 64) as u8)\n        k = k + 1\n    }}\n    let slice = buf.as_slice()\n    let mut total: usize = 0\n    let start = time.Instant.now()\n    let mut r = 0\n    while r < 20 {{\n        total = total + count_lines(&slice)\n        r = r + 1\n    }}\n    let elapsed = start.elapsed().as_micros()\n    println(\"{{total}} {{elapsed}}\")\n}}\n"
+        let scan_main_body = "    let mut buf: List<u8> = List.with_capacity(4_000_000)\n    let mut k: usize = 0\n    while k < 4_000_000 {{\n        buf.push((k % 64) as u8)\n        k = k + 1\n    }}\n    let slice = buf.as_slice()\n    let mut total: usize = 0\n    let start = time.Instant.now()\n    let mut r = 0\n    while r < 200 {{\n        total = total + count_lines(&slice)\n        r = r + 1\n    }}\n    let elapsed = start.elapsed().as_micros()\n    println(\"{{total}} {{elapsed}}\")\n}}\n"
         write_text(
             format("{}/scan_no_task.ct", work_path).as_str(),
             format("use std.time\n\n{}\nfn main() {{\n{}", scan_body, scan_main_body).as_str(),
@@ -615,10 +639,8 @@ fn check_codegen_opt(_args: &List<String>): i32 {
                 "safepoint loop versioning: expected carrot_rt_tls_get to be memory(read)",
             )
             checker.bump()
-            let t_no_task = measure41(&mut checker, work_path.as_str(), "scan_no_task")
-            let t_with_task = measure41(&mut checker, work_path.as_str(), "scan_with_task")
-            match (t_no_task, t_with_task) {
-                (Option.Some(t_no), Option.Some(t_with)) => {
+            match measure_pair41(&mut checker, work_path.as_str()) {
+                Option.Some((t_no, t_with)) => {
                     let denom = if t_no > 1 { t_no as f64 } else { 1.0 }
                     let ratio = t_with as f64 / denom
                     println("safepoint loop versioning: no-task {} us, with-task {} us ({:.2}x)", t_no, t_with, ratio)

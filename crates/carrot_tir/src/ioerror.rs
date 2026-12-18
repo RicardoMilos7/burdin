@@ -166,6 +166,7 @@ const WINDOWS: &[(i32, &str)] = &[
     (995, "Interrupted"),          // ERROR_OPERATION_ABORTED
     (997, "WouldBlock"),           // ERROR_IO_PENDING
     (1460, "TimedOut"),            // ERROR_TIMEOUT
+    (10013, "PermissionDenied"),   // WSAEACCES
     (10048, "AddrInUse"),          // WSAEADDRINUSE
     (10049, "AddrNotAvailable"),   // WSAEADDRNOTAVAIL
     (10051, "NetworkUnreachable"), // WSAENETUNREACH
@@ -248,6 +249,7 @@ mod tests {
         assert_eq!(kind_name(Platform::Windows, 145), "DirectoryNotEmpty"); // ERROR_DIR_NOT_EMPTY
         assert_eq!(kind_name(Platform::Windows, 38), "UnexpectedEof"); // ERROR_HANDLE_EOF
         assert_eq!(kind_name(Platform::Windows, 13), "InvalidData"); // ERROR_INVALID_DATA
+        assert_eq!(kind_name(Platform::Windows, 10013), "PermissionDenied"); // WSAEACCES
     }
 
     /// The Linux table against the host library's constants, so a mistyped number fails here instead of on a
