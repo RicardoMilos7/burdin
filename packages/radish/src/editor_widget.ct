@@ -10,6 +10,8 @@ priv use startup_font.StartupFace
 priv use tree.{Element, Kind, Rect, Semantic}
 
 priv const FIELD_ERROR_BYTES: usize = 512
+priv const LINE_NUMBER_GUTTER: f64 = 56.0
+priv const MIN_NUMBERED_BODY: f64 = 32.0
 
 /// A controlled single-line text field. Use on_input to map edits into messages.
 fn text_input<M>(value: str, placeholder: str = ""): Element<M> {
@@ -31,6 +33,24 @@ Element<M> {
         let mut out = self
         out.secret = enabled
         out
+    }
+
+    /// Show a fixed-width line-number gutter in a multiline text_area.
+    /// The gutter is visual only. It skips wrapped continuations and is not
+    /// shown on password fields, single-line controls, or small viewports.
+    ///
+    /// ```
+    /// # use radish.text_area
+    /// let _ = text_area<i32>("first\nsecond").line_numbers()
+    /// ```
+    fn line_numbers(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.show_line_numbers = enabled
+        out
+    }
+
+    priv fn editor_line_numbers_enabled(&self): bool {
+        self.kind == Kind.TextArea && self.show_line_numbers && !self.secret
     }
 
     /// Reject edits that would produce an invalid value.
@@ -122,12 +142,36 @@ Node<M> {
         }
     }
 
-    /// The same logical content rectangle used by the text renderer.
+    /// The same logical text body used by paint, hit testing, scrolling and IME.
     fn editor_area(&self): Rect {
+        self.editor_regions().0
+    }
+
+    priv fn editor_regions(&self): (Rect, Option<Rect>) {
         let extra = self.element.kind == Kind.Input || self.element.kind == Kind.TextArea
         let x = self.element.inset + if extra { 8.0 } else { 0.0 }
         let y = self.element.inset + if extra { 3.0 } else { 0.0 }
-        Rect.new(self.bounds.x + x, self.bounds.y + y, self.bounds.width - 2.0 * x, self.bounds.height - 2.0 * y)
+        let area = Rect.new(
+            self.bounds.x + x,
+            self.bounds.y + y,
+            self.bounds.width - 2.0 * x,
+            self.bounds.height - 2.0 * y,
+        )
+        if !self.element.editor_line_numbers_enabled()
+            || area.width < LINE_NUMBER_GUTTER + MIN_NUMBERED_BODY
+            || area.height <= 0.0 {
+            return (area, Option.None)
+        }
+        let editor = self.editor() orelse return (area, Option.None)
+        if editor.secret || !editor.multiline {
+            return (area, Option.None)
+        }
+        // Reserve a stable width: adding the 100th line must not reflow the
+        // text body or require a second caret reveal during an editor event.
+        let gutter_x = if self.element.rtl { area.x + area.width - LINE_NUMBER_GUTTER } else { area.x }
+        let text_x = if self.element.rtl { area.x } else { area.x + LINE_NUMBER_GUTTER }
+        let body = Rect.new(text_x, area.y, area.width - LINE_NUMBER_GUTTER, area.height)
+        (body, Option.Some(Rect.new(gutter_x, area.y, LINE_NUMBER_GUTTER, area.height)))
     }
 
     // The editor clips to its own content area. Keep ancestor clipping out of

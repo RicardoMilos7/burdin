@@ -1,0 +1,73 @@
+//! A numbered multiline editor, using the same view for desktop and capture.
+use std.env
+
+use images
+
+use radish.{App, Driver, DriverOptions, Element, RunOptions, Style, Theme, column, text, text_area}
+
+struct Document {
+    draft: String,
+}
+
+Document {
+    fn new(): Document {
+        Document {
+            draft: "// Radish workspace\nlet name = \"Spring beds\"\nlet plan = [\"radish\", \"carrot\", \"beet\"]\n\n// The gutter tracks hard lines.\nprintln(name)\n".to_string(),
+        }
+    }
+}
+
+Document : App<String> {
+    fn view(&self): Element<String> {
+        column([
+            text<String>("RADISH / DOCUMENTS").styled(Style.new().foreground(0x9b2947ff).font_size(12.0)),
+            text<String>("Spring beds").styled(Style.new().foreground(0x482337ff).font_size(21.0)),
+            text_area<String>(self.draft.as_str(), "Start a document")
+                .line_numbers()
+                .named("Planting notes")
+                .styled(Style.new().font_size(14.0).background(0xfffaffff))
+                .width(402.0)
+                .height(152.0)
+                .on_input(|value| value),
+            text<String>("Line numbers follow the document, not wrapped rows.").styled(
+                Style.new().foreground(0x7d3855ff).font_size(12.0),
+            ),
+        ]).padding(18.0).spacing(10.0)
+    }
+    fn update(&mut self, draft: String) {
+        self.draft = draft
+    }
+}
+
+fn theme(): Theme {
+    let mut theme = Theme.light()
+    theme.background = 0xfff1f5ff
+    theme.surface = 0xfffaffff
+    theme.text = 0x482337ff
+    theme.border = 0xe7bdd1ff
+    theme.muted = 0x7f4b65ff
+    theme.focus = 0x9b2947ff
+    theme
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() > 1 && args[1].as_str() == "--help" {
+        println("line_number_editor [--capture OUTPUT.png]")
+        return Result.Ok(())
+    }
+    if args.len() == 3 && args[1].as_str() == "--capture" {
+        let mut options = DriverOptions.new()
+        options.theme = theme()
+        options.scale = 2.0
+        let mut d = Driver<Document, String>.with_options(Document.new(), 450.0, 266.0, options)
+        images.save(&d.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    RunOptions<Document, String>
+        .new("Radish document")
+        .logical_size(450, 266)
+        .theme(theme())
+        .open(Document.new())?
+        .run()
+}

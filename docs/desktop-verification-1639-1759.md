@@ -552,3 +552,12 @@ carrot run packages/gpu/examples/windowed_cube.ct -- cocoa
 
 The offscreen `--capture cube.png` mode uses the same draw path without a
 window or swapchain and is not evidence that the desktop checks passed.
+
+## #1748: type beside the editor's numbered gutter
+
+Run `carrot run packages/radish/examples/line_number_editor.ct` on your
+desktop. Type and wrap a line, then select across the wrap and use your
+input method for a composition. The gutter should number hard lines only.
+Click and drag in the text body and confirm caret, selection, and IME
+candidate placement stay inside the text body. Verify the numbers are not
+announced as independently focusable controls by your screen reader.

@@ -266,6 +266,30 @@ Editor {
         low
     }
 
+    /// One-based hard-line number if `offset` is the exact start of a line.
+    /// Useful with a visible EditorLine's `start`: wrapped continuations
+    /// return None, as do single-line and password buffers. This queries the
+    /// line index without shaping, slicing, or scanning the document.
+    ///
+    /// ```
+    /// # use radish.Editor
+    /// let doc = Editor.new("one\ntwo", true)
+    /// assert_eq(doc.hard_line_number_at_start(4), Option.Some(2))
+    /// assert(doc.hard_line_number_at_start(5).is_none())
+    /// ```
+    fn hard_line_number_at_start(&self, offset: usize): Option<usize> {
+        if !self.multiline || self.secret || offset > self.text.len() {
+            return Option.None
+        }
+        let row = self.line_at(offset)
+        if let Option.Some(start) = self.line_starts.get(row) {
+            if *start == offset {
+                return Option.Some(row + 1)
+            }
+        }
+        Option.None
+    }
+
     /// Byte range of a hard line, excluding CRLF or LF.
     fn line_range(&self, line: usize): (usize, usize) {
         if line >= self.line_starts.len() {

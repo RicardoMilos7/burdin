@@ -265,6 +265,7 @@ struct Element<M> {
     field_error: Option<Shared<String>>,
     placeholder: String,
     secret: bool,
+    priv show_line_numbers: bool,
     /// A single-line value may reject a whole multi-line insertion instead of joining rows.
     reject_line_breaks: bool,
     validator: Option<Fn(str): bool>,
@@ -351,6 +352,7 @@ Element<M> {
             field_error: Option.None,
             placeholder: String.new(),
             secret: false,
+            show_line_numbers: false,
             reject_line_breaks: false,
             validator: Option.None,
             enabled: true,

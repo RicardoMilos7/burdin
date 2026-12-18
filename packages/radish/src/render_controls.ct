@@ -2,6 +2,8 @@
 
 priv use graphics.{Canvas, Image, Paint, Path, Stroke}
 
+priv use editor.Editor
+priv use editor_view.EditorView
 priv use menu_mark.MenuMark
 priv use paragraph.ParagraphAlign
 priv use render_list.DisplayList
@@ -137,6 +139,44 @@ priv fn label_feedback<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>
     }
 }
 
+priv fn paint_line_numbers(
+    frame: &mut DisplayList,
+    atlas: &mut TextAtlas,
+    theme: &Theme,
+    editor: &Editor,
+    view: &EditorView,
+    gutter: Rect,
+    size: f64,
+    rtl: bool,
+) {
+    frame.save()
+    frame.clip(gutter.x, gutter.y, gutter.width, gutter.height)
+    let edge = if rtl { gutter.x } else { gutter.x + gutter.width - 1.0 }
+    frame.rect(edge, gutter.y, 1.0, gutter.height, 0.0, theme.border)
+    let left = gutter.x + 5.0
+    let width = gutter.width - 10.0
+    let size = size.clamp(1.0, 12.0)
+    let scale = frame.device_scale()
+    let color = if theme.high_contrast { theme.text } else { theme.muted }
+    if !view.placeholder {
+        for row in view.lines.iter() {
+            if !frame.visible(left, row.y, width, row.height) {
+                continue
+            }
+            if let Option.Some(number) = editor.hard_line_number_at_start(row.start) {
+                let label = format("{}", number)
+                // Don't let a wide custom numeral or a long line number be clipped
+                // into an apparently different number. Layout remains unchanged.
+                if atlas.metrics(label.as_str(), size * scale).0 <= width * scale {
+                    let align = if rtl { 0.0 } else { 1.0 }
+                    let _ = atlas.line(frame, label.as_str(), left, row.y, width, row.height, align, size, color)
+                }
+            }
+        }
+    }
+    frame.restore()
+}
+
 /// Record built-in controls through Renderer; label feedback preserves text and layout.
 ///
 /// ```
@@ -260,14 +300,22 @@ fn paint_control<M>(
     if let Option.Some(editor) = node.editor() {
         // This is the same bounded viewport used by hit testing and the platform IME.
         // Never shape the raw model string here: password masking and wrapping live in Editor.
-        let view = editor.viewport(node.editor_area(), size)
+        let (body, gutter) = node.editor_regions()
+        let view = editor.viewport(body, size)
+        let text_width = if let Option.Some(gutter) = gutter {
+            paint_line_numbers(frame, atlas, theme, editor, &view, gutter, size, el.rtl)
+            frame.clip(body.x, body.y, body.width, body.height)
+            body.width
+        } else {
+            area.width
+        }
         let selection = (theme.accent & 0xffffff00) | 0x55
         for highlight in view.selection {
             box(frame, highlight, 0.0, selection)
         }
         let color = if view.placeholder { theme.muted } else { ink }
         for line in view.lines {
-            let _ = atlas.line(frame, line.text.as_str(), line.x, line.y, area.width, line.height, 0.0, size, color)
+            let _ = atlas.line(frame, line.text.as_str(), line.x, line.y, text_width, line.height, 0.0, size, color)
         }
         for underline in view.preedit {
             box(frame, underline, 0.0, theme.focus)

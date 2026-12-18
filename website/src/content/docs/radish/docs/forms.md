@@ -498,6 +498,36 @@ a current candidate that should be revealed again after viewport or DPI changes,
 such as a highlighted dropdown row. That opt-in still doesn't intercept wheel
 browsing. Keep at most one active target per viewport when practical.
 
+## Show line numbers in a multiline field
+
+```carrot
+use radish.text_area
+
+let _ = text_area<i32>("First line\nSecond line").line_numbers()
+```
+
+The gutter labels actual newline-separated lines. Soft-wrapped continuations
+are blank, including when the editor is scrolled into the middle of one.
+Only visible rows are drawn. The gutter reserves a fixed width at the start
+edge so line-count changes do not resize the text body. On narrow controls
+it hides rather than squeeze the text, and numbers too wide for the gutter
+are skipped instead of truncated. Password and single-line fields never get
+line numbers.
+
+Wrapping, pointer selection, scrolling and the IME all use the same inner
+text area. This is a visual guide, not a separate keyboard or accessibility
+control; selecting and copying text does not include the numbers.
+
+For custom decorations, `Editor.hard_line_number_at_start(row.start)` returns
+a one-based number from the existing hard-line index, or `None` for a wrapped
+continuation, password buffer or single-line editor.
+
+<img src="../../line-number-editor.png" width="900" height="532" loading="lazy" alt="Radish editor with a numbered gutter beside a short document, including a numbered blank line" />
+
+```sh
+carrot run packages/radish/examples/line_number_editor.ct -- --capture line-number-editor.png
+```
+
 ## Find and replace in a document buffer
 
 Apps with a model-owned `Editor` can add their own search bar or command
