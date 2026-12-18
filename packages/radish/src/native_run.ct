@@ -19,6 +19,7 @@ priv use window.{
 priv use app.{App, Program}
 priv use assets.Assets
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_failure}
 priv use events.Input
 priv use native_access.NativeAccess
 priv use platform_access.access_action
@@ -708,6 +709,25 @@ where
             self.present(now)?
         }
         Result.Ok(true)
+    }
+
+    /// Observe one returned frame error without changing normal shutdown.
+    /// The original error is returned unchanged. Panics are not caught.
+    fn run_reported(&mut self, observer: Fn(RunDiagnostic)): Result<()> {
+        match self.run() {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(original) => {
+                notify_failure(
+                    DiagnosticPhase.Frame,
+                    DiagnosticHost.Native(self.host.backend()),
+                    Option.Some(self.window.as_u64()),
+                    self.elapsed_ms,
+                    self.presentation,
+                    observer,
+                )
+                Result.Err(original)
+            }
+        }
     }
 
     /// Drive the experimental runner until it is closed. Keep it on the process main thread.

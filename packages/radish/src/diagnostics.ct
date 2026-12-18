@@ -1,0 +1,229 @@
+//! Opt-in reports for returned desktop errors, not an unwinder or crash uploader.
+priv use std.path.Path
+priv use std.time.SystemTime
+
+priv use window.BackendKind
+
+priv use app_preferences.{StorageError, StorageKind, create_storage_dir, save_atomic}
+priv use render_run.Presentation
+
+/// The boundary which returned an error. Frame covers the whole runner
+/// step, including events, geometry queries and presentation.
+enum DiagnosticPhase : Copy, Clone, Eq, Debug {
+    Startup,
+    Frame,
+}
+
+enum DiagnosticHost : Copy, Clone, Eq, Debug {
+    Sdl,
+    Native(BackendKind),
+}
+
+/// A small local diagnostic. It deliberately contains no formatted error,
+/// path, title, provider name, environment, state, or input data. The
+/// original application error remains available to the caller separately.
+struct RunDiagnostic : Copy, Clone, Eq, Debug {
+    phase: DiagnosticPhase,
+    host: DiagnosticHost,
+    window: Option<u64>,
+    elapsed_ms: u64,
+    last_presented: Option<Presentation>,
+    unix_seconds: i64,
+}
+
+RunDiagnostic {
+    /// A fixed-schema report suitable for an app to display locally or
+    /// save explicitly. This method does not write or transmit anything.
+    fn report_text(self): String {
+        format(
+            "radish-diagnostic-v1\nphase={:?}\nhost={:?}\nwindow={:?}\nelapsed_ms={}\nlast_presented={:?}\nunix_seconds={}\n",
+            self.phase,
+            self.host,
+            self.window,
+            self.elapsed_ms,
+            self.last_presented,
+            self.unix_seconds,
+        )
+    }
+}
+
+priv fn notify_failure(
+    phase: DiagnosticPhase,
+    host: DiagnosticHost,
+    window: Option<u64>,
+    elapsed_ms: u64,
+    last_presented: Option<Presentation>,
+    observer: Fn(RunDiagnostic),
+) {
+    observer(RunDiagnostic {
+        phase: phase,
+        host: host,
+        window: window,
+        elapsed_ms: elapsed_ms,
+        last_presented: last_presented,
+        unix_seconds: SystemTime.now().unix_secs(),
+    })
+}
+
+priv const DIAGNOSTIC_LIMIT: usize = 32
+
+/// An optional local buffer. Only the newest 32 sanitized reports are
+/// retained. A fresh buffer does not read or write any files.
+struct RunDiagnostics {
+    priv records: List<RunDiagnostic>,
+}
+
+RunDiagnostics {
+    fn new(): RunDiagnostics {
+        RunDiagnostics { records: List<RunDiagnostic>.new() }
+    }
+
+    fn record(&mut self, diagnostic: RunDiagnostic) {
+        if self.records.len() >= DIAGNOSTIC_LIMIT {
+            let _ = self.records.remove(0)
+        }
+        self.records.push(diagnostic)
+    }
+
+    fn entries(&self): [RunDiagnostic] {
+        self.records.as_slice()
+    }
+
+    /// Format the retained entries, oldest first, using only fixed labels
+    /// and bounded numeric fields. This never formats the raw error.
+    fn report_text(&self): String {
+        let mut out = String.new()
+        for i in 0..self.records.len() {
+            out.push_str(self.records[i].report_text().as_str())
+        }
+        out
+    }
+
+    /// Atomically replace one chosen report file. The parent must exist
+    /// and be trusted by the app. No file is written unless called.
+    fn save(&self, path: str): Result<(), StorageError> {
+        let text = self.report_text()
+        save_atomic(path, text.as_bytes()).map_err(|reason| StorageError.File { reason })
+    }
+}
+
+/// Four fixed report slots in an application-owned directory. A journal
+/// overwrites its own oldest slot after four successful writes and does
+/// not read old reports. Independent instances may reuse the same slots.
+struct DiagnosticJournal {
+    priv directory: Path,
+    priv slot: u8,
+}
+
+DiagnosticJournal {
+    /// Use a directory that the application already owns. No I/O happens
+    /// until record is called; the directory must exist at that point.
+    fn in_directory(directory: &Path): DiagnosticJournal {
+        DiagnosticJournal { directory: (*directory).clone(), slot: 0 }
+    }
+
+    /// Explicitly create or reuse the app's per-user data directory.
+    /// No diagnostic contents are written by this constructor.
+    fn for_app(app_id: str): Result<DiagnosticJournal, StorageError> {
+        let directory = create_storage_dir(app_id, StorageKind.Data)?
+        Result.Ok(DiagnosticJournal.in_directory(&directory))
+    }
+
+    /// Write one sanitized report and return its path. An I/O error is
+    /// returned to the caller and does not advance the slot.
+    fn record(&mut self, diagnostic: RunDiagnostic): Result<Path, StorageError> {
+        let name = match self.slot {
+            0 => "radish-diagnostic-0.txt",
+            1 => "radish-diagnostic-1.txt",
+            2 => "radish-diagnostic-2.txt",
+            _ => "radish-diagnostic-3.txt",
+        }
+        let path = self.directory.join(name)
+        let text = diagnostic.report_text()
+        save_atomic(path.as_str(), text.as_bytes()).map_err(|reason| StorageError.File { reason })?
+        self.slot = (self.slot + 1) % 4
+        Result.Ok(path)
+    }
+}
+
+priv use tempfile.TempDir
+
+priv use app_preferences.load_settings_text
+
+priv fn fixture(number: u64): RunDiagnostic {
+    RunDiagnostic {
+        phase: DiagnosticPhase.Frame,
+        host: DiagnosticHost.Native(BackendKind.Wayland),
+        window: Option.Some(number),
+        elapsed_ms: number,
+        last_presented: Option.Some(Presentation.Software),
+        unix_seconds: 127,
+    }
+}
+
+test "runtime diagnostics keep bounded reports ordered and replace only fixed journal slots" {
+    let dir = TempDir.new().unwrap()
+    let mut buffer = RunDiagnostics.new()
+    for i in 0..40 {
+        buffer.record(fixture(i as u64))
+    }
+    let entries = buffer.entries()
+    assert_eq(entries.len(), 32)?
+    assert_eq(entries[0].window, Option.Some(8))?
+    assert_eq(entries[31].window, Option.Some(39))?
+    assert(buffer.report_text().len() <= 8192)?
+    let export = dir.join("export.txt")
+    buffer.save(export.as_str())?
+    assert_eq(load_settings_text(export.as_str())?.unwrap(), buffer.report_text())?
+
+    let mut journal = DiagnosticJournal.in_directory(&Path.new(dir.path()))
+    let first = journal.record(fixture(1))?
+    let second = journal.record(fixture(2))?
+    let _ = journal.record(fixture(3))?
+    let _ = journal.record(fixture(4))?
+    let again = journal.record(fixture(5))?
+    assert_eq(first, again)?
+    assert_eq(load_settings_text(first.as_str())?.unwrap(), fixture(5).report_text())?
+    assert_eq(load_settings_text(second.as_str())?.unwrap(), fixture(2).report_text())?
+
+    let absent = dir.join("absent")
+    let mut bad = DiagnosticJournal.in_directory(&Path.new(absent.as_str()))
+    assert(bad.record(fixture(9)).is_err())?
+    assert_eq(bad.slot, 0)?
+}
+
+priv use app.App
+priv use startup_options.{RunOptions, StartupError, run_with_diagnostics}
+priv use tree.{Element, text}
+
+priv struct BadStartup {}
+
+BadStartup : App<i32> {
+    fn view(&self): Element<i32> {
+        text<i32>("This model text should not be in the report")
+    }
+}
+
+test "runtime diagnostics preserve the original startup error and never log the window title" {
+    let dir = TempDir.new().unwrap()
+    let location = Path.new(dir.path())
+    let options = RunOptions<BadStartup, i32>.new("private title /secret/file\0")
+    // A validated invalid title fails before SDL opens, so this fixture also
+    // exercises the real startup boundary without a display or network.
+    let result = run_with_diagnostics<BadStartup, i32>(BadStartup {}, options, |diagnostic| {
+        assert_eq(diagnostic.phase, DiagnosticPhase.Startup)
+        assert(diagnostic.window.is_none())
+        let mut journal = DiagnosticJournal.in_directory(&location)
+        let _ = journal.record(diagnostic).unwrap()
+    })
+    let original = result.unwrap_err()
+    assert(original.is<StartupError>())?
+    let path = dir.join("radish-diagnostic-0.txt")
+    let report = load_settings_text(path.as_str())?.unwrap()
+    assert(report.as_str().contains("phase=Startup"))?
+    assert(!report.as_str().contains("private title"))?
+    assert(!report.as_str().contains("/secret/file"))?
+    assert(!report.as_str().contains("model text"))?
+    let next = dir.join("radish-diagnostic-1.txt")
+    assert(load_settings_text(next.as_str())?.is_none())?
+}

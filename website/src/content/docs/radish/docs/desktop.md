@@ -1195,3 +1195,24 @@ does not open it. NativeRunner multi-select is not part of this API yet.
 ```shell
 carrot run packages/radish/examples/multi_file_picker.ct
 ```
+
+### Observe terminal run errors
+
+Use `run_with_diagnostics(model, options, observer)` to observe a
+returned SDL startup or frame error. An already opened SDL or native
+runner also has `run_reported(observer)`. The observer receives a
+`RunDiagnostic` with the phase, host, timing, and last presentation
+mode if known. The original error still returns to your caller.
+Ordinary window closure and successful GPU fallback do not report
+a terminal failure.
+
+Nothing is saved or transmitted by default. Keep recent reports in
+`RunDiagnostics` (up to 32 entries) or explicitly write reports to four
+reused local slots with `DiagnosticJournal`. Choose a directory your
+app owns; `DiagnosticJournal.for_app` explicitly creates the per-user
+data directory. Reports exclude the raw error and stack trace, window
+title, model, input, and file paths. Don't format those details into a
+report unless your app has a separate policy for them.
+
+This observes returned errors, not aborting panics. It does not restart
+the app, recover a corrupted frame, or open a crash dialog.

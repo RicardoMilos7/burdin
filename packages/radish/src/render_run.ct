@@ -10,6 +10,7 @@ priv use window.WindowError
 priv use app.{App, Program}
 priv use assets.Assets
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_failure}
 priv use events.Input
 priv use inspect_stats.{FrameSample, FrameStats}
 priv use platform.{Desktop, DesktopMetrics, NativeSurface}
@@ -771,6 +772,25 @@ where
             }
         }
         Result.Ok(true)
+    }
+
+    /// Observe one returned frame error without changing normal shutdown.
+    /// The original error is returned unchanged. Panics are not caught.
+    fn run_reported(&mut self, observer: Fn(RunDiagnostic)): Result<()> {
+        match self.run() {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(original) => {
+                notify_failure(
+                    DiagnosticPhase.Frame,
+                    DiagnosticHost.Sdl,
+                    Option.Some(self.desktop().id().as_u64()),
+                    self.elapsed_ms,
+                    self.presentation,
+                    observer,
+                )
+                Result.Err(original)
+            }
+        }
     }
 
     /// Block in the native event loop until Close or Quit. Idle frames wait for input or a timer.

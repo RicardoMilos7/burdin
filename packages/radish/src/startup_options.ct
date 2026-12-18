@@ -7,6 +7,7 @@ priv use images.{ColorType, Image}
 priv use app.{App, Effect, Program}
 priv use assets.Assets
 priv use close_guard.{CloseEvent, CloseGuard}
+priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_failure}
 priv use driver.{Driver, DriverOptions, prepare_driver}
 priv use platform.Desktop
 priv use platform_control.WindowPlacement
@@ -369,6 +370,23 @@ where
 fn run_with<A: App<M>, M: Clone>(model: A, options: RunOptions<A, M>): Result<()> {
     let mut runner = options.open(model)?
     runner.run()
+}
+
+/// Open and run an SDL window, observing a sanitized startup or frame
+/// error once. Nothing is written or uploaded by this function. Ordinary
+/// shutdown is silent, and the original error still goes to the caller.
+fn run_with_diagnostics<A: App<M>, M: Clone>(
+    model: A,
+    options: RunOptions<A, M>,
+    observer: Fn(RunDiagnostic),
+): Result<()> {
+    match options.open(model) {
+        Result.Ok(mut runner) => runner.run_reported(observer),
+        Result.Err(original) => {
+            notify_failure(DiagnosticPhase.Startup, DiagnosticHost.Sdl, Option.None, 0, Option.None, observer)
+            Result.Err(original)
+        }
+    }
 }
 
 priv use images.Rgba
