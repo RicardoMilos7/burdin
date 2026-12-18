@@ -1,4 +1,5 @@
 //! Input values are independent of any desktop, device or native event loop.
+priv use desktop_keys.{desktop_key_label, normalize_key, typing_key}
 
 /// Logical keys shared by the headless driver and the platform adapter.
 enum Key : Copy, Clone, Eq, Debug {
@@ -18,6 +19,63 @@ enum Key : Copy, Clone, Eq, Debug {
     PageDown,
     Letter(char),
     Other,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+    Insert,
+    PrintScreen,
+    CapsLock,
+    NumLock,
+    ScrollLock,
+    Pause,
+    ContextMenu,
+    Keypad0,
+    Keypad1,
+    Keypad2,
+    Keypad3,
+    Keypad4,
+    Keypad5,
+    Keypad6,
+    Keypad7,
+    Keypad8,
+    Keypad9,
+    KeypadEnter,
+    KeypadAdd,
+    KeypadSubtract,
+    KeypadMultiply,
+    KeypadDivide,
+    KeypadDecimal,
+    KeypadComma,
+    KeypadEqual,
+    KeypadClear,
+}
+
+Key {
+    /// A locale-independent desktop caption such as F5, Esc or Num 1.
+    fn label(&self): String {
+        desktop_key_label(*self)
+    }
 }
 
 /// Modifier state at the time of a key event.
@@ -143,7 +201,7 @@ Element<M> {
     /// Activate this widget with a key chord, subject to disabled state and modal scope.
     fn shortcut(self, key: Key, mods: Modifiers): Element<M> {
         let mut out = self
-        out.accelerator = Option.Some((key, mods))
+        out.accelerator = Option.Some((normalize_key(key), mods))
         out
     }
 
@@ -821,6 +879,7 @@ Tree<M> where M: Clone {
         let modal = self.modal()
         let focused = self.index_of(self.focus_id)
         let mut editor_key = false
+        let enter = key == Key.Enter || key == Key.KeypadEnter
         if let Option.Some(i) = focused {
             if !self.nodes[i].editing.is_empty() {
                 editor_key =
@@ -829,10 +888,7 @@ Tree<M> where M: Clone {
                     && !mods.ctrl
                     && !mods.alt
                     && !mods.meta
-                    && match key {
-                        Key.Letter(_) | Key.Space | Key.Enter => true,
-                        _ => false,
-                    }
+                    && typing_key(key)
                 // Commit/candidate keys belong to the platform IME, not an app shortcut or popup.
                 if !self.nodes[i].editing[0].preedit.is_empty() {
                     if key == Key.Escape {
@@ -863,9 +919,10 @@ Tree<M> where M: Clone {
         // not sibling accelerators. Shift remains a text modifier; explicit
         // Ctrl/Alt/Command app shortcuts keep their existing priority.
         if !editor_key {
+            let chord = normalize_key(key)
             for i in modal..self.nodes[modal].end {
                 if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
-                    if key == target && mods == required && self.enabled_at(i) {
+                    if chord == target && mods == required && self.enabled_at(i) {
                         return self.activate(self.nodes[i].id)
                     }
                 }
@@ -877,10 +934,13 @@ Tree<M> where M: Clone {
                 return result
             }
             let kind = self.nodes[i].element.kind
-            if !self.nodes[i].editing.is_empty() && key != Key.Tab && !(key == Key.Enter && kind == Kind.Input) {
+            if !self.nodes[i].editing.is_empty() && key != Key.Tab && !(enter && kind == Kind.Input) {
+                if key == Key.KeypadEnter {
+                    return self.edit(i, &Input.KeyDown(Key.Enter, mods))
+                }
                 return self.edit(i, event)
             }
-            if key == Key.Enter || key == Key.Space {
+            if enter || key == Key.Space {
                 return self.activate(self.focus_id)
             }
             let previous = key == Key.Left || key == Key.Up

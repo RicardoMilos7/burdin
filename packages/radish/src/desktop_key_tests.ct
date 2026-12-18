@@ -1,0 +1,42 @@
+priv use events.{Input, Key, Modifiers}
+priv use retained.Tree
+priv use tree.{button, column}
+
+priv fn ctrl(): Modifiers {
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    mods
+}
+
+test "desktop key element shortcuts distinguish function modifiers and keypad digits" {
+    let bare = Modifiers.none()
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    tree.rebuild(column([
+            button("Refresh").on_press(5).shortcut(Key.F5, bare),
+            button("Hard refresh").on_press(6).shortcut(Key.F5, ctrl()),
+            button("Fullscreen").on_press(11).shortcut(Key.F11, bare),
+            button("One").on_press(1).shortcut(Key.Letter('1'), bare),
+            button("Keypad one").on_press(21).shortcut(Key.Keypad1, bare),
+        ]))
+    assert_eq(tree.dispatch(Input.KeyDown(Key.F5, bare)), Option.Some(5))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.F5, ctrl())), Option.Some(6))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.F11, bare)), Option.Some(11))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.Letter('1'), bare)), Option.Some(1))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.Keypad1, bare)), Option.Some(21))?
+    assert(tree.dispatch(Input.KeyDown(Key.Other, bare)).is_none())?
+}
+
+test "desktop key keypad enter retains button activation but raw listeners receive its identity" {
+    let mut tree = Tree<i32>.new(320.0, 240.0)
+    tree.rebuild(button("Submit").on_press(5))
+    let _ = tree.next_focus(false)
+    assert_eq(tree.dispatch(Input.KeyDown(Key.KeypadEnter, Modifiers.none())), Option.Some(5))?
+    tree.rebuild(button("Submit").on_press(5).on_event(|input: Input|: Option<i32> {
+                if let Input.KeyDown(Key.KeypadEnter, _) = input {
+                    return Option.Some(17)
+                }
+                Option.None
+            }))
+    assert_eq(tree.dispatch(Input.KeyDown(Key.KeypadEnter, Modifiers.none())), Option.Some(17))?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(5))?
+}

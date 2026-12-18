@@ -15,6 +15,7 @@ priv use window.{
     WindowId,
 }
 
+priv use desktop_keys.sdl_key
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.AccessAction
 
@@ -165,33 +166,24 @@ priv fn key(code: KeyCode): Key {
         KeyCode.KeyX => Key.Letter('x'),
         KeyCode.KeyY => Key.Letter('y'),
         KeyCode.KeyZ => Key.Letter('z'),
-        _ => Key.Other,
-    }
-}
-
-// SDL shortcuts follow the active keyboard layout. Physical USB scancodes
-// still identify navigation keys, including keypad Enter.
-priv fn sdl_key(scan: u32, symbol: u32): Key {
-    if (symbol >= 97 && symbol <= 122) || (symbol >= 65 && symbol <= 90) || (symbol >= 48 && symbol <= 57) {
-        if let Option.Some(ch) = symbol.to_char() {
-            return Key.Letter(ch.to_ascii_lowercase())
-        }
-    }
-    match scan {
-        40 | 88 => Key.Enter,
-        41 => Key.Escape,
-        42 => Key.Backspace,
-        43 => Key.Tab,
-        44 => Key.Space,
-        74 => Key.Home,
-        75 => Key.PageUp,
-        76 => Key.Delete,
-        77 => Key.End,
-        78 => Key.PageDown,
-        79 => Key.Right,
-        80 => Key.Left,
-        81 => Key.Down,
-        82 => Key.Up,
+        KeyCode.F1 => Key.F1,
+        KeyCode.F2 => Key.F2,
+        KeyCode.F3 => Key.F3,
+        KeyCode.F4 => Key.F4,
+        KeyCode.F5 => Key.F5,
+        KeyCode.F6 => Key.F6,
+        KeyCode.F7 => Key.F7,
+        KeyCode.F8 => Key.F8,
+        KeyCode.F9 => Key.F9,
+        KeyCode.F10 => Key.F10,
+        KeyCode.F11 => Key.F11,
+        KeyCode.F12 => Key.F12,
+        KeyCode.Insert => Key.Insert,
+        KeyCode.PrintScreen => Key.PrintScreen,
+        KeyCode.CapsLock => Key.CapsLock,
+        KeyCode.NumLock => Key.NumLock,
+        KeyCode.ScrollLock => Key.ScrollLock,
+        KeyCode.Pause => Key.Pause,
         _ => Key.Other,
     }
 }
@@ -584,7 +576,7 @@ test "native input keeps fractional coordinates and scroll sign at high DPI" {
     assert(decode(0x402, [3.0, 30.0, 100.0, 3.0, 0.0, 1.0, 0.0, 0.0]).is_none())?
     assert_eq(sdl_key(20, 97), Key.Letter('a'))?
     assert_eq(sdl_key(20, 65), Key.Letter('a'))?
-    assert_eq(sdl_key(88, 0), Key.Enter)?
+    assert_eq(sdl_key(88, 0), Key.KeypadEnter)?
     assert_eq(sdl_key(30, 49), Key.Letter('1'))?
     assert(decode(0x300, [5.0, 20.0, 64.0, 1.0, 65.0, 0.0, 0.0, 0.0]).is_none())?
 }
@@ -659,4 +651,71 @@ test "advisory drag preview has no duplicate motion or end while idle" {
     assert(cue.accept(DropPreview.Over(0.5, 0.0)))?
     assert(cue.accept(DropPreview.Ended))?
     assert(!cue.accept(DropPreview.Ended))?
+}
+
+test "desktop key event translation distinguishes function, keypad and unknown keys" {
+    let function_keys: [Key; 12] = [
+        Key.F1,
+        Key.F2,
+        Key.F3,
+        Key.F4,
+        Key.F5,
+        Key.F6,
+        Key.F7,
+        Key.F8,
+        Key.F9,
+        Key.F10,
+        Key.F11,
+        Key.F12,
+    ]
+    for i in 0..12 {
+        let scan = 58 + i as u32
+        assert_eq(sdl_key(scan, 0x40000000 | scan), function_keys[i as usize])?
+    }
+    assert_eq(sdl_key(104, 0), Key.F13)?
+    assert_eq(sdl_key(115, 0), Key.F24)?
+    assert_eq(sdl_key(73, 0), Key.Insert)?
+    assert_eq(sdl_key(70, 0), Key.PrintScreen)?
+    assert_eq(sdl_key(57, 0), Key.CapsLock)?
+    assert_eq(sdl_key(83, 0), Key.NumLock)?
+    assert_eq(sdl_key(71, 0), Key.ScrollLock)?
+    assert_eq(sdl_key(72, 0), Key.Pause)?
+    assert_eq(sdl_key(101, 0), Key.ContextMenu)?
+    assert_eq(sdl_key(118, 0), Key.ContextMenu)?
+    assert_eq(sdl_key(89, 49), Key.Keypad1)?
+    assert_eq(sdl_key(98, 48), Key.Keypad0)?
+    assert_eq(sdl_key(99, 46), Key.KeypadDecimal)?
+    assert_eq(sdl_key(87, 43), Key.KeypadAdd)?
+    assert_eq(sdl_key(88, 13), Key.KeypadEnter)?
+    assert_eq(sdl_key(40, 13), Key.Enter)?
+    assert_eq(sdl_key(54, 44), Key.Letter(','))?
+    assert_eq(sdl_key(999, 0x400003e7), Key.Other)?
+    let down = decode(0x300, [2.0, 62.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    if let Option.Some(DesktopAction.Input(Input.KeyDown(key, mods))) = down {
+        assert_eq(key, Key.F5)?
+        assert(mods.ctrl && !mods.shift && !mods.alt && !mods.meta)?
+    } else {
+        assert(false)?
+    }
+    let up = decode(0x301, [2.0, 68.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    if let Option.Some(DesktopAction.Input(Input.KeyUp(key, mods))) = up {
+        assert_eq(key, Key.F11)?
+        assert_eq(mods, Modifiers.none())?
+    } else {
+        assert(false)?
+    }
+}
+
+test "desktop key WindowInput preserves named physical keys without synthesizing text" {
+    let mut adapter = WindowInput.new()
+    let raw = WindowEvent.Keyboard(window.KeyEvent.pressed(KeyCode.F5, window.Modifiers.none()))
+    if let Option.Some(DesktopAction.Input(Input.KeyDown(key, mods))) = adapter.translate(&raw) {
+        assert_eq(key, Key.F5)?
+        assert_eq(mods, Modifiers.none())?
+    } else {
+        assert(false)?
+    }
+    assert_eq(key(KeyCode.Insert), Key.Insert)?
+    assert_eq(key(KeyCode.PrintScreen), Key.PrintScreen)?
+    assert_eq(key(KeyCode.Unknown(999)), Key.Other)?
 }

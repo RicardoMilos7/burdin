@@ -1,0 +1,286 @@
+//! Logical key names and the shared SDL desktop shortcut encoding.
+priv use events.Key
+
+/// Anything that provides a logical shortcut key. Radish supports both `Key`
+/// and the existing printable `char` convenience.
+interface IntoShortcutKey {
+    fn into_shortcut_key(self): Key
+}
+
+Key : IntoShortcutKey {
+    fn into_shortcut_key(self): Key {
+        normalize_key(self)
+    }
+}
+
+char : IntoShortcutKey {
+    fn into_shortcut_key(self): Key {
+        normalize_key(Key.Letter(self))
+    }
+}
+
+fn normalize_key(key: Key): Key {
+    match key {
+        Key.Letter(' ') => Key.Space,
+        Key.Letter(ch) => Key.Letter(ch.to_ascii_lowercase()),
+        other => other,
+    }
+}
+
+// These keys may insert text or activate the focused editor. Their raw
+// KeyDown identity is still preserved for custom control handlers.
+fn typing_key(key: Key): bool {
+    match key {
+        Key.Letter(_)
+            | Key.Space
+            | Key.Enter
+            | Key.KeypadEnter
+            | Key.Keypad0
+            | Key.Keypad1
+            | Key.Keypad2
+            | Key.Keypad3
+            | Key.Keypad4
+            | Key.Keypad5
+            | Key.Keypad6
+            | Key.Keypad7
+            | Key.Keypad8
+            | Key.Keypad9
+            | Key.KeypadAdd
+            | Key.KeypadSubtract
+            | Key.KeypadMultiply
+            | Key.KeypadDivide
+            | Key.KeypadDecimal
+            | Key.KeypadComma
+            | Key.KeypadEqual => true,
+        _ => false,
+    }
+}
+
+fn desktop_key_label(key: Key): String {
+    match normalize_key(key) {
+        Key.Letter(ch) => ch.to_ascii_uppercase().to_string(),
+        Key.Enter => "Enter".to_string(),
+        Key.Escape => "Esc".to_string(),
+        Key.Backspace => "Backspace".to_string(),
+        Key.Tab => "Tab".to_string(),
+        Key.Space => "Space".to_string(),
+        Key.CapsLock => "Caps Lock".to_string(),
+        Key.F1 => "F1".to_string(),
+        Key.F2 => "F2".to_string(),
+        Key.F3 => "F3".to_string(),
+        Key.F4 => "F4".to_string(),
+        Key.F5 => "F5".to_string(),
+        Key.F6 => "F6".to_string(),
+        Key.F7 => "F7".to_string(),
+        Key.F8 => "F8".to_string(),
+        Key.F9 => "F9".to_string(),
+        Key.F10 => "F10".to_string(),
+        Key.F11 => "F11".to_string(),
+        Key.F12 => "F12".to_string(),
+        Key.PrintScreen => "Print Screen".to_string(),
+        Key.ScrollLock => "Scroll Lock".to_string(),
+        Key.Pause => "Pause".to_string(),
+        Key.Insert => "Insert".to_string(),
+        Key.Home => "Home".to_string(),
+        Key.PageUp => "Page Up".to_string(),
+        Key.Delete => "Delete".to_string(),
+        Key.End => "End".to_string(),
+        Key.PageDown => "Page Down".to_string(),
+        Key.Right => "Right".to_string(),
+        Key.Left => "Left".to_string(),
+        Key.Down => "Down".to_string(),
+        Key.Up => "Up".to_string(),
+        Key.NumLock => "Num Lock".to_string(),
+        Key.KeypadDivide => "Num /".to_string(),
+        Key.KeypadMultiply => "Num *".to_string(),
+        Key.KeypadSubtract => "Num -".to_string(),
+        Key.KeypadAdd => "Num +".to_string(),
+        Key.KeypadEnter => "Num Enter".to_string(),
+        Key.Keypad1 => "Num 1".to_string(),
+        Key.Keypad2 => "Num 2".to_string(),
+        Key.Keypad3 => "Num 3".to_string(),
+        Key.Keypad4 => "Num 4".to_string(),
+        Key.Keypad5 => "Num 5".to_string(),
+        Key.Keypad6 => "Num 6".to_string(),
+        Key.Keypad7 => "Num 7".to_string(),
+        Key.Keypad8 => "Num 8".to_string(),
+        Key.Keypad9 => "Num 9".to_string(),
+        Key.Keypad0 => "Num 0".to_string(),
+        Key.KeypadDecimal => "Num .".to_string(),
+        Key.ContextMenu => "Menu".to_string(),
+        Key.KeypadEqual => "Num =".to_string(),
+        Key.F13 => "F13".to_string(),
+        Key.F14 => "F14".to_string(),
+        Key.F15 => "F15".to_string(),
+        Key.F16 => "F16".to_string(),
+        Key.F17 => "F17".to_string(),
+        Key.F18 => "F18".to_string(),
+        Key.F19 => "F19".to_string(),
+        Key.F20 => "F20".to_string(),
+        Key.F21 => "F21".to_string(),
+        Key.F22 => "F22".to_string(),
+        Key.F23 => "F23".to_string(),
+        Key.F24 => "F24".to_string(),
+        Key.KeypadComma => "Num ,".to_string(),
+        Key.KeypadClear => "Num Clear".to_string(),
+        Key.Other => "Unknown".to_string(),
+    }
+}
+
+// Special keys use a USB/SDL scancode with bit 30 set; normalized printable
+// ASCII retains the old wire encoding. Zero is reserved for "no binding".
+fn shortcut_wire(key: Key): u32 {
+    match normalize_key(key) {
+        Key.Letter(ch) => if ch >= '!' && ch <= '~' { ch as u32 } else { 0 }
+        Key.Enter => 0x40000000 | 40,
+        Key.Escape => 0x40000000 | 41,
+        Key.Backspace => 0x40000000 | 42,
+        Key.Tab => 0x40000000 | 43,
+        Key.Space => 0x40000000 | 44,
+        Key.CapsLock => 0x40000000 | 57,
+        Key.F1 => 0x40000000 | 58,
+        Key.F2 => 0x40000000 | 59,
+        Key.F3 => 0x40000000 | 60,
+        Key.F4 => 0x40000000 | 61,
+        Key.F5 => 0x40000000 | 62,
+        Key.F6 => 0x40000000 | 63,
+        Key.F7 => 0x40000000 | 64,
+        Key.F8 => 0x40000000 | 65,
+        Key.F9 => 0x40000000 | 66,
+        Key.F10 => 0x40000000 | 67,
+        Key.F11 => 0x40000000 | 68,
+        Key.F12 => 0x40000000 | 69,
+        Key.PrintScreen => 0x40000000 | 70,
+        Key.ScrollLock => 0x40000000 | 71,
+        Key.Pause => 0x40000000 | 72,
+        Key.Insert => 0x40000000 | 73,
+        Key.Home => 0x40000000 | 74,
+        Key.PageUp => 0x40000000 | 75,
+        Key.Delete => 0x40000000 | 76,
+        Key.End => 0x40000000 | 77,
+        Key.PageDown => 0x40000000 | 78,
+        Key.Right => 0x40000000 | 79,
+        Key.Left => 0x40000000 | 80,
+        Key.Down => 0x40000000 | 81,
+        Key.Up => 0x40000000 | 82,
+        Key.NumLock => 0x40000000 | 83,
+        Key.KeypadDivide => 0x40000000 | 84,
+        Key.KeypadMultiply => 0x40000000 | 85,
+        Key.KeypadSubtract => 0x40000000 | 86,
+        Key.KeypadAdd => 0x40000000 | 87,
+        Key.KeypadEnter => 0x40000000 | 88,
+        Key.Keypad1 => 0x40000000 | 89,
+        Key.Keypad2 => 0x40000000 | 90,
+        Key.Keypad3 => 0x40000000 | 91,
+        Key.Keypad4 => 0x40000000 | 92,
+        Key.Keypad5 => 0x40000000 | 93,
+        Key.Keypad6 => 0x40000000 | 94,
+        Key.Keypad7 => 0x40000000 | 95,
+        Key.Keypad8 => 0x40000000 | 96,
+        Key.Keypad9 => 0x40000000 | 97,
+        Key.Keypad0 => 0x40000000 | 98,
+        Key.KeypadDecimal => 0x40000000 | 99,
+        Key.ContextMenu => 0x40000000 | 101,
+        Key.KeypadEqual => 0x40000000 | 103,
+        Key.F13 => 0x40000000 | 104,
+        Key.F14 => 0x40000000 | 105,
+        Key.F15 => 0x40000000 | 106,
+        Key.F16 => 0x40000000 | 107,
+        Key.F17 => 0x40000000 | 108,
+        Key.F18 => 0x40000000 | 109,
+        Key.F19 => 0x40000000 | 110,
+        Key.F20 => 0x40000000 | 111,
+        Key.F21 => 0x40000000 | 112,
+        Key.F22 => 0x40000000 | 113,
+        Key.F23 => 0x40000000 | 114,
+        Key.F24 => 0x40000000 | 115,
+        Key.KeypadComma => 0x40000000 | 133,
+        Key.KeypadClear => 0x40000000 | 216,
+        Key.Other => 0,
+    }
+}
+
+fn named_sdl_key(scan: u32): Key {
+    match scan {
+        40 => Key.Enter,
+        41 => Key.Escape,
+        42 => Key.Backspace,
+        43 => Key.Tab,
+        44 => Key.Space,
+        57 => Key.CapsLock,
+        58 => Key.F1,
+        59 => Key.F2,
+        60 => Key.F3,
+        61 => Key.F4,
+        62 => Key.F5,
+        63 => Key.F6,
+        64 => Key.F7,
+        65 => Key.F8,
+        66 => Key.F9,
+        67 => Key.F10,
+        68 => Key.F11,
+        69 => Key.F12,
+        70 => Key.PrintScreen,
+        71 => Key.ScrollLock,
+        72 => Key.Pause,
+        73 => Key.Insert,
+        74 => Key.Home,
+        75 => Key.PageUp,
+        76 => Key.Delete,
+        77 => Key.End,
+        78 => Key.PageDown,
+        79 => Key.Right,
+        80 => Key.Left,
+        81 => Key.Down,
+        82 => Key.Up,
+        83 => Key.NumLock,
+        84 => Key.KeypadDivide,
+        85 => Key.KeypadMultiply,
+        86 => Key.KeypadSubtract,
+        87 => Key.KeypadAdd,
+        88 => Key.KeypadEnter,
+        89 => Key.Keypad1,
+        90 => Key.Keypad2,
+        91 => Key.Keypad3,
+        92 => Key.Keypad4,
+        93 => Key.Keypad5,
+        94 => Key.Keypad6,
+        95 => Key.Keypad7,
+        96 => Key.Keypad8,
+        97 => Key.Keypad9,
+        98 => Key.Keypad0,
+        99 | 220 => Key.KeypadDecimal,
+        101 | 118 => Key.ContextMenu,
+        103 | 134 => Key.KeypadEqual,
+        104 => Key.F13,
+        105 => Key.F14,
+        106 => Key.F15,
+        107 => Key.F16,
+        108 => Key.F17,
+        109 => Key.F18,
+        110 => Key.F19,
+        111 => Key.F20,
+        112 => Key.F21,
+        113 => Key.F22,
+        114 => Key.F23,
+        115 => Key.F24,
+        133 => Key.KeypadComma,
+        216 => Key.KeypadClear,
+        _ => Key.Other,
+    }
+}
+
+fn sdl_key(scan: u32, symbol: u32): Key {
+    // Named hardware keys outrank possible layout symbols. This retains
+    // keypad identity even when a layout reports its main-row equivalent.
+    let named = named_sdl_key(scan)
+    if named != Key.Other {
+        return named
+    }
+    if symbol >= 33 && symbol <= 126 {
+        if let Option.Some(ch) = symbol.to_char() {
+            return Key.Letter(ch.to_ascii_lowercase())
+        }
+    }
+    Key.Other
+}
