@@ -3,7 +3,7 @@
 priv use graphics.{Canvas, Image, Paint, Path, Stroke}
 
 priv use animation.mix_rgba
-priv use design_tokens.{control_scale, radius_scale}
+priv use design_tokens.{control_scale, danger_solid, radius_scale}
 priv use editor.Editor
 priv use editor_view.EditorView
 priv use menu_mark.MenuMark
@@ -130,6 +130,70 @@ priv fn choice_face(frame: &mut DisplayList, outer: Rect, radius: f64, stroke: f
         label_outline(frame, outer, stroke, edge)
     }
     box(frame, inset(outer, stroke), (radius - stroke).max(0.0), face)
+}
+
+priv fn field_edge(theme: &Theme): u32 {
+    if theme.high_contrast {
+        theme.border
+    } else {
+        mix_rgba(theme.border, theme.muted, 0.68)
+    }
+}
+
+priv fn field_chrome<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, enabled: bool) {
+    let el = &node.element
+    let style = el.style
+    let rect = node.bounds
+    let span = rect.width.min(rect.height)
+    if span <= 0.0 {
+        return
+    }
+    let tokens = control_scale(theme.high_contrast, false)
+    let requested_radius = style.radius orelse theme.radius
+    let radius = if requested_radius.is_finite() { requested_radius.clamp(0.0, span * 0.5) } else { 0.0 }
+    let fill = if enabled { style.fill orelse theme.surface } else { style.disabled orelse theme.disabled }
+    let invalid = enabled && (el.kind == Kind.Input || el.kind == Kind.TextArea) && el.field_error.is_some()
+    let problem = if theme.high_contrast { theme.text } else { danger_solid(theme.is_dark) }
+
+    if enabled && node.focused {
+        // Focus stays outside the error mark, but inside the widget. Ring
+        // plus separator fit the existing three logical pixels of padding.
+        let ring = tokens.focus_width.min(2.0).min(span * 0.25)
+        let gap = tokens.focus_offset.min(span * 0.125)
+        let color = style.focus orelse theme.focus
+        if (fill & 255) == 255 {
+            box(frame, rect, radius, color)
+        } else {
+            // Keep explicit transparent or translucent surfaces see-through.
+            label_outline(frame, rect, ring, color)
+        }
+        let separator = if fill == theme.surface { theme.background } else { theme.surface }
+        choice_face(frame, inset(rect, ring), (radius - ring).max(0.0), gap, fill, separator)
+    } else {
+        let edge = if !enabled {
+            theme.border
+        } else if invalid {
+            problem
+        } else if node.pressed {
+            theme.active
+        } else if node.hovered {
+            theme.hover
+        } else {
+            field_edge(theme)
+        }
+        choice_face(frame, rect, radius, tokens.border_width.min(span * 0.25), fill, edge)
+    }
+
+    if invalid && rect.height >= 6.0 {
+        // A short rule in the bottom padding distinguishes invalidity even
+        // when high contrast uses the same monochrome edge and focus ink.
+        let pad = (radius + 2.0).max(8.0)
+        let width = (rect.width - 2.0 * pad).min(18.0)
+        if width >= 4.0 {
+            let x = if el.rtl { rect.x + rect.width - pad - width } else { rect.x + pad }
+            frame.rect(x, rect.y + rect.height - 3.0, width, 1.0, 0.0, problem)
+        }
+    }
 }
 
 priv fn choice<M>(
@@ -402,11 +466,7 @@ fn paint_control<M>(
             label = false
         }
         Kind.Input | Kind.TextArea | Kind.ComboBox => {
-            let border = if node.focused { style.focus orelse theme.focus } else { theme.border }
-            let stroke = if node.focused || theme.high_contrast { 2.0 } else { 1.0 }
-            box(frame, rect, radius, border)
-            let fill = if el.enabled { style.fill orelse theme.surface } else { style.disabled orelse theme.disabled }
-            box(frame, inset(rect, stroke), radius - stroke, fill)
+            field_chrome(frame, theme, node, el.enabled && control_enabled)
             area = Rect.new(area.x + 8.0, area.y + 3.0, area.width - 16.0, area.height - 6.0)
         }
         Kind.Dialog | Kind.Tooltip => {

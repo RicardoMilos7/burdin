@@ -136,6 +136,16 @@ priv fn swatch(theme: Theme, solid: u32, ink: u32): IntentColors {
     }
 }
 
+// Share the danger ramp with built-in validation chrome without constructing
+// the full typography, surface and motion token set on the paint path.
+priv fn danger_solid(dark: bool): u32 {
+    if dark {
+        0xfda4afff
+    } else {
+        0x9f1239ff
+    }
+}
+
 // Shared by the opt-in recipes and the small built-in affordances. This
 // avoids building every intent, type and elevation token during painting.
 priv fn control_scale(high_contrast: bool, compact: bool): ControlTokens {
@@ -173,14 +183,14 @@ DesignTokens {
             (
                 swatch(theme, 0x99e6b5ff, 0x072a16ff),
                 swatch(theme, 0xffdb93ff, 0x342100ff),
-                swatch(theme, 0xfda4afff, 0x380716ff),
+                swatch(theme, danger_solid(true), 0x380716ff),
                 swatch(theme, 0xb6d4ffff, 0x10284eff),
             )
         } else {
             (
                 swatch(theme, 0x146439ff, 0xffffffff),
                 swatch(theme, 0x7f4a00ff, 0xffffffff),
-                swatch(theme, 0x9f1239ff, 0xffffffff),
+                swatch(theme, danger_solid(false), 0xffffffff),
                 swatch(theme, 0x174a8dff, 0xffffffff),
             )
         }

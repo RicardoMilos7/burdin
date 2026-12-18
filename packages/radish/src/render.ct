@@ -321,6 +321,7 @@ Renderer {
         let el = &node.element
         let control_enabled = match el.kind {
             Kind.Checkbox | Kind.Toggle | Kind.Radio => el.enabled && tree.enabled_at(index),
+            Kind.Input | Kind.TextArea | Kind.ComboBox => tree.enabled_at(index),
             Kind.Progress if el.is_indeterminate_progress() => tree.enabled_at(index),
             _ => true,
         }

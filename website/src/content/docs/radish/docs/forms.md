@@ -26,8 +26,16 @@ Use `.validate` to reject drafts the editor must never accept, or keep an
 editable draft and check it on submit. For the second case, put the same
 app-authored error text in `.validation_error(detail)` and a separate keyed,
 visible status. Neither setting changes the editor's focus, caret, selection
-or draft. An empty error clears the metadata and leaves the ordinary tooltip
-intact.
+or draft. An enabled input or text area with an error gets a danger-colored
+edge and a short rule at the bottom. When focused, its focus ring stays
+separate; in high contrast the shape of the rule still distinguishes the
+error. The rule does not replace the visible message. An empty error clears
+both the visual marker and metadata and leaves the ordinary tooltip intact.
+
+Inputs and selects use a distinct two-pixel focus edge and a one-pixel inset
+separator in their existing padding. Disabled controls, including those in a
+disabled parent, do not show interactive edges. These paint states do not
+change layout, hit targets, or editor geometry.
 
 ```carrot
 use radish.{App, Driver, Element, button, column, text, text_input}
