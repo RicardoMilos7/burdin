@@ -67,10 +67,19 @@ function highlight(source: string): string {
 }
 
 const sourceHtml = highlight(example.source);
+const sourceHref = 'https://github.com/RicardoMilos7/carrot/blob/main/' + example.sourceFile;
+const captureHref = 'https://github.com/RicardoMilos7/carrot/blob/main/' + example.captureFile;
+const companion = example.sourceFile !== example.captureFile;
 const guideHref = example.guide ? base + 'radish/' + example.guide.href : undefined;
 ---
 
-<article class="rdx-card" id={example.id} data-example-card>
+<article
+    class="rdx-card"
+    id={example.id}
+    data-example-card
+    data-example-source={example.sourceFile}
+    data-example-capture={example.captureFile}
+>
 	<figure class="rdx-preview">
 		<div class="rdx-chrome" aria-hidden="true">
 			<span class="rdx-dots"><i></i><i></i><i></i></span>
@@ -99,6 +108,10 @@ const guideHref = example.guide ? base + 'radish/' + example.guide.href : undefi
 				/>
 			)}
 		</div>
+        <figcaption class="rdx-provenance">
+            {companion ? 'Screenshot from a separate capture program.' : 'Screenshot produced by this example.'}
+            {' '}<a href={captureHref}>Capture source</a>
+        </figcaption>
 	</figure>
 
 	<div class="rdx-body">
@@ -120,7 +133,7 @@ const guideHref = example.guide ? base + 'radish/' + example.guide.href : undefi
 				aria-controls={codeId}
 			>
 				<span class="rdx-bracket" aria-hidden="true">&lt;/&gt;</span>
-				<span>Code</span>
+				<span>{companion ? 'Companion code' : 'Code'}</span>
 				<span class="rdx-chevron" aria-hidden="true">▾</span>
 			</button>
 			{example.guide && (
@@ -133,7 +146,7 @@ const guideHref = example.guide ? base + 'radish/' + example.guide.href : undefi
 
 	<section class="rdx-code" id={codeId} data-example-code hidden aria-label={example.title + ' Carrot source'}>
 		<div class="rdx-code-head">
-			<span class="rdx-code-file">{example.file}</span>
+			<a class="rdx-code-file" href={sourceHref}>{example.file}</a>
 			<span class="rdx-code-tools">
 				<span class="rdx-lang">CARROT</span>
 				{example.source.trim() && <button class="rdx-copy" type="button" data-example-copy>Copy</button>}
@@ -145,6 +158,12 @@ const guideHref = example.guide ? base + 'radish/' + example.guide.href : undefi
 </article>
 
 <style>
+    .rdx-provenance {
+        font-size: 0.8rem;
+        line-height: 1.4;
+        padding: 0.55rem 0.75rem;
+    }
+    .rdx-provenance a { text-decoration: underline; }
 	.rdx-card {
 		--rdx-str: #126052;
 		--rdx-kw: #9a1840;

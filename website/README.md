@@ -179,3 +179,13 @@ Markdown, and a stale cache keeps the old colours on the docs pages.
 `/errors/<code>` and `/lints/<code>`, the addresses every diagnostic links to (`URL_BASE` in
 `crates/carrot_diag/src/lib.rs`). `dev`, `build`, and `build:pages` run it first; the generated pages in
 `src/content/docs/errors/` and `src/content/docs/lints/` are not committed. Edit the `docs/` files, never the pages.
+
+### Radish example card sources
+
+The example card manifest links directly to the maintained `.ct` programs; it
+contains no copied code strings. Keep the program path and capture generator
+path explicit. If they differ, the card labels the runnable file as companion
+code and links to the screenshot generator. `bun run check:examples` compiles
+the card programs without opening native windows. The Radish website check
+compares the rendered, highlighted code against the repository file and checks
+the capture image and provenance labels.

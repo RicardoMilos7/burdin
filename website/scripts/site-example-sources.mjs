@@ -12,12 +12,12 @@ export function documentationSource(source, { info = '', radish = false } = {}) 
 
 export function embeddedSources(examples, counterSource) {
     const ids = new Set();
-    const sources = examples.map(({ id, source }) => {
+    const sources = examples.map(({ id, source, sourceFile }) => {
         if (!id || ids.has(id)) throw new Error(`Missing or duplicate example ID: ${id}`);
         ids.add(id);
         if (!source?.trim()) throw new Error(`Missing source for Radish example: ${id}`);
         // These programs open a native window, so compile but never launch them here.
-        return { name: `src/components/radish/examples.ts#${id}`, source, command: 'check' };
+        return { name: sourceFile ?? `src/components/radish/examples.ts#${id}`, source, command: 'check' };
     });
     if (!counterSource.trim()) throw new Error('Missing Architecture source');
     sources.push({ name: 'src/pages/radish/architecture.astro#counterSource', source: counterSource, command: 'run' });

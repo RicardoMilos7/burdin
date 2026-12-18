@@ -1,0 +1,51 @@
+use radish.{App, Element, button, column, run, text, text_input}
+
+enum Msg : Clone { Edit(String), Save }
+
+struct Profile {
+    draft: String,
+    saved: String,
+    invalid: bool,
+}
+
+Profile : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let detail = if self.invalid { "Enter a display name." } else { "" }
+        let status = if self.saved.is_empty() {
+            String.from("Not saved yet")
+        } else {
+            format("Saved as {self.saved}")
+        }
+        column([
+            text_input<Msg>(self.draft.as_str(), "e.g. Alex")
+                .key("name")
+                .named("Display name")
+                .tooltip("Shown on packing labels.")
+                .validation_error(detail)
+                .on_input(Msg.Edit),
+            text<Msg>(detail).key("name-error").live_region(self.invalid),
+            text<Msg>(status.as_str()).key("status"),
+            button("Save").on_press(Msg.Save).key("save"),
+        ]).padding(16.0).spacing(8.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Edit(value) => {
+                self.draft = value
+                self.invalid = false
+            }
+            Msg.Save => {
+                self.invalid = self.draft.as_str().trim().is_empty()
+                if !self.invalid {
+                    self.saved = self.draft.as_str().trim().to_string()
+                }
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let profile = Profile { draft: String.new(), saved: String.new(), invalid: false }
+    run<Profile, Msg>(profile, "Profile form", 420, 260)
+}

@@ -1,3 +1,4 @@
+import './check-radish-example-provenance.mjs';
 import './check-radish-accessibility.mjs';
 import './check-radish-captures.mjs';
 import assert from 'node:assert/strict';
