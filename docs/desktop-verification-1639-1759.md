@@ -46,10 +46,24 @@ then press Escape or use the window close button. The example also exits after
 30 seconds. On Wayland, wait for the compositor's initial configure before
 expecting a frame; on both Linux backends, report the actual session type.
 
-Cloud verification: a Linux x64 source build automatically linked the native
-shim; the example's `--help` and 27 window-package tests passed. The Win32
-transport cross-compiled for x64 and ARM64. None of these checks ran the
-example on a real desktop.
+## What still needs work
+
+The current native runner is opt-in and single-window; the default `Runner`
+and `WindowSet` still use SDL3. Cursor confinement and window control operations
+depend on the backend, compositor, or window manager. Relative pointer lock
+and exclusive display-mode switching are not implemented. Wayland does not
+expose global placement through xdg-shell; do not treat an unavailable position
+as a failed resize. AccessKit and GPU providers are optional; their absence
+must not be reported as a successful native integration.
+
+### Cloud evidence
+
+A Linux x64 source build automatically linked the native shims. That snapshot
+passed 53 window-package tests, 7 native-runner doc tests, and a native AccessKit
+action decode test. The C fixtures exercised ownership, no-provider fallback
+and mock accessibility; they did not use an actual screen reader. Win32
+transport/smoke source cross-compiled for x64 and ARM64. None of these checks
+establishes real desktop behavior or hardware GPU presentation.
 
 | Environment | Native path to select | Presentation to verify |
 | --- | --- | --- |
