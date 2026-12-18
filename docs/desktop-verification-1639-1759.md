@@ -325,6 +325,22 @@ The source fixture also covers flipped fractional/negative geometry, nil
 screens, current visible-frame reads, and rejection of nonfinite or collapsed
 edges. It does not verify WindowServer, real monitor arrangements or the Dock.
 
+### #1639: opt-in placement planning
+
+If the app already knows the desired outer frame and the target work area,
+pass a `Win32FrameRect` to `Win32MonitorWorkArea.fit_frame`, or pass an
+`AppKitFrameRect` to `AppKitScreenWorkArea.fit_frame`. Use the reported
+coordinate space. The helper moves each offscreen edge into view by shifting
+the proposed frame and shrinks only an axis that exceeds the area. It returns
+`None` for invalid geometry. It neither finds a display nor moves a window.
+
+Use signed, half-open frame edges. On Win32 both inputs must be in the same
+virtual-screen coordinate space and DPI context. On AppKit they are points
+with Y increasing down from the first screen's top. Framebuffer/client sizes
+and SDL `WindowState`/`WindowPlacement` are not interchangeable with either.
+The app chooses a fallback if a live window has no reported work area.
+Existing restore behavior and persisted formats are unchanged.
+
 ### #1639: Wayland pointer lock
 
 On a real Wayland compositor using the branch's compiler:
