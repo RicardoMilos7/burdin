@@ -1,6 +1,7 @@
 //! Accessibility is a projection of the retained tree, not of rendered pixels.
 //! No display, screen reader or platform libraries are needed to inspect it.
 priv use events.{Input, Key, Modifiers}
+priv use menu_mark.MenuMark
 priv use render_canvas.WidgetSemantics
 priv use retained.Tree
 priv use tree.{Element, Kind, Rect, Semantic}
@@ -41,6 +42,8 @@ enum Role : Copy, Clone, Eq, Debug {
     TreeItem,
     ComboOption,
     SpinButton,
+    MenuItemCheckbox,
+    MenuItemRadio,
 }
 
 priv fn role_for(kind: Kind): Role {
@@ -273,6 +276,11 @@ Element<M> {
                 }
                 Semantic.MenuBar => Role.MenuBar,
                 Semantic.MenuItem => Role.MenuItem,
+                Semantic.MarkedMenuItem(_) => match el.command_mark() {
+                    Option.Some(MenuMark.Check(_)) => Role.MenuItemCheckbox,
+                    Option.Some(MenuMark.Radio(_)) => Role.MenuItemRadio,
+                    _ => Role.MenuItem,
+                }
                 Semantic.RowGroup => Role.RowGroup,
                 Semantic.Row => Role.Row,
                 Semantic.ColumnHeader => Role.ColumnHeader,
@@ -290,7 +298,7 @@ Element<M> {
                     level = Option.Some(depth.max(1))
                     Role.TreeItem
                 }
-                Semantic.ComboOption(active) => {
+                Semantic.ComboOption(active) | Semantic.MarkedComboOption(active, _) => {
                     selected = Option.Some(active)
                     Role.ComboOption
                 }
@@ -420,6 +428,8 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
                 String.new()
             }
             info.checked()
+        } else if let Option.Some(mark) = el.command_mark() {
+            mark.checked()
         } else {
             match el.kind {
                 Kind.Checkbox | Kind.Toggle | Kind.Radio => Option.Some(el.checked),

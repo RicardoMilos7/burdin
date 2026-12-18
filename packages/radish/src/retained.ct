@@ -150,6 +150,7 @@ priv fn same_measure<M>(a: &Element<M>, b: &Element<M>): bool {
         && a.align_items == b.align_items
         && a.rtl == b.rtl
         && a.plain_preview() == b.plain_preview()
+        && a.command_gutter() == b.command_gutter()
         && a.paragraph_options() == b.paragraph_options()
         && a.split_vertical == b.split_vertical
         && (a.kind != Kind.Split || a.value == b.value)

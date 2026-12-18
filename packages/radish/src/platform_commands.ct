@@ -11,6 +11,7 @@ priv use data_list.VirtualList
 priv use desktop_keys.{IntoShortcutKey, normalize_key, shortcut_wire, typing_key}
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
+priv use menu_mark.{MenuMark, MenuMarks}
 priv use platform.Desktop
 priv use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal, valid_label}
 priv use render_style.Style
@@ -165,6 +166,7 @@ priv const RECENT_LIMIT: usize = 16
 struct CommandPalette<M> {
     highlight: Style,
     priv commands: List<AppCommand<M>>,
+    priv marks: MenuMarks,
     priv ids: Map<u32, usize>,
     priv bindings: List<Binding>,
     priv opener: Binding,
@@ -193,6 +195,7 @@ CommandPalette<M> where M: Clone {
         rows.overscan = 0
         CommandPalette<M> {
             commands: List<AppCommand<M>>.new(),
+            marks: MenuMarks.new(),
             ids: Map<u32, usize>.new(),
             bindings: List<Binding>.new(),
             opener: Binding { key: Key.Letter('k'), mods: primary.modifiers, id: 0 },
@@ -336,6 +339,7 @@ CommandPalette<M> where M: Clone {
         }
         let index = self.ids.remove(&id) orelse return false
         self.recent_ids.retain(|recent| *recent != id)
+        let _ = self.marks.set(id, MenuMark.None)
         let _ = self.commands.remove(index)
         let _ = self.normalized.remove(index)
         for i in index..self.commands.len() {
@@ -371,6 +375,17 @@ CommandPalette<M> where M: Clone {
         true
     }
 
+    /// Set model-owned state for a registered command without changing its
+    /// activation, filtering, result selection, or accelerator.
+    fn set_mark(&mut self, id: u32, mark: MenuMark): bool {
+        self.ids.contains_key(&id) && self.marks.set(id, mark)
+    }
+
+    /// Read marks for the current registry, for example to render a custom bar.
+    fn menu_marks(&self): &MenuMarks {
+        &self.marks
+    }
+
     /// Resolve a current command by ID, never by its position in old results.
     fn invoke(&self, id: u32): Option<M> {
         let command = self.get(id) orelse return Option.None
@@ -382,6 +397,8 @@ CommandPalette<M> where M: Clone {
 
     /// Build a menu from the same authoritative command records. This is
     /// separate from view so large registries need not build a menu per key.
+    /// For a client-area view, pass menu_marks() to the resulting bar's
+    /// view_marked(), or use client_menu() directly.
     fn menu_bar(&self): MenuBar {
         let mut bar = MenuBar.new()
         let mut sections = Map<String, usize>.new()
@@ -407,7 +424,7 @@ CommandPalette<M> where M: Clone {
 
     /// In client-menu mode include this inside the content passed to view.
     fn client_menu<T>(&self, wrap: Fn(CommandEvent): T): Element<T> {
-        self.menu_bar().view<T>(|signal| wrap(CommandEvent.Menu(signal)))
+        self.menu_bar().view_marked<T>(&self.marks, |signal| wrap(CommandEvent.Menu(signal)))
     }
 
     /// Report whether the palette owns the current modal scope.
@@ -611,11 +628,16 @@ CommandPalette<M> where M: Clone {
         let name = if recent { "{prefix}: {c.group_name}: {caption}" } else { "{c.group_name}: {caption}" }
         let label = if recent { "{prefix} · {caption}" } else { caption }
         let selected = self.cursor == Option.Some(i)
+        let semantic = if self.marks.is_empty() {
+            Semantic.ComboOption(selected)
+        } else {
+            Semantic.MarkedComboOption(selected, self.marks.get(id))
+        }
         let choose = send(CommandEvent.Choose(id))
         let mut row = text<T>(label.as_str())
             .key(id.to_string().as_str())
             .named(name.as_str())
-            .semantic(Semantic.ComboOption(selected))
+            .semantic(semantic)
             .on_press(choose)
             .disabled(!c.item.enabled)
             .padding(4.0)

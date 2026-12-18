@@ -2,6 +2,7 @@
 
 priv use graphics.{Canvas, Image, Paint, Path, Stroke}
 
+priv use menu_mark.MenuMark
 priv use paragraph.ParagraphAlign
 priv use render_list.DisplayList
 priv use render_style.Theme
@@ -229,6 +230,32 @@ fn paint_control<M>(
     }
     frame.save()
     frame.clip(area.x, area.y, area.width, area.height)
+    if let Option.Some(command) = el.command_mark() {
+        let gutter = el.command_gutter().min(area.width)
+        let size = area.height.min(gutter).min(14.0)
+        let slot = if el.rtl { area.x + area.width - gutter } else { area.x }
+        let x = slot + (gutter - size) * 0.5
+        let y = area.y + (area.height - size) * 0.5
+        match command {
+            MenuMark.Check(true) => {
+                let icon = frame.texture((*mark).clone())
+                frame.sprite(icon, 0.0, 0.0, 32.0, 32.0, x, y, size, size, ink)
+            }
+            MenuMark.Radio(true) => {
+                let dot = Rect.new(x + size * 0.25, y + size * 0.25, size * 0.5, size * 0.5)
+                box(frame, dot, size * 0.25, ink)
+            }
+            _ => {}
+        }
+        let left = if el.rtl { area.x } else { area.x + gutter }
+        area = Rect.new(left, area.y, area.width - gutter, area.height)
+        if area.width <= 0.0 {
+            frame.restore()
+            return
+        }
+        align = direction(el.rtl)
+        frame.clip(area.x, area.y, area.width, area.height)
+    }
     let size = style.text_size(theme)
     if let Option.Some(editor) = node.editor() {
         // This is the same bounded viewport used by hit testing and the platform IME.

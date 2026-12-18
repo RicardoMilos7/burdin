@@ -1,0 +1,123 @@
+//! Render a client-area Radish menu with model-owned checkbox and radio state.
+//! carrot run packages/radish/examples/menu_marks.ct -- menu-marks.png
+use std.env
+
+use images
+
+use radish.{
+    App,
+    Element,
+    MenuBar,
+    MenuCommand,
+    MenuMark,
+    MenuMarks,
+    MenuSection,
+    MenuSignal,
+    Renderer,
+    RunOptions,
+    Style,
+    Theme,
+    Tree,
+    column,
+    stack,
+    text,
+}
+
+struct Workspace {
+    menu: MenuBar,
+    marks: MenuMarks,
+}
+
+Workspace {
+    fn new(): Workspace {
+        let menu = MenuBar
+            .new()
+            .section(
+                MenuSection
+                    .new("View")
+                    .item(MenuCommand.new("Show grid", 1))
+                    .item(MenuCommand.new("Fit to window", 2))
+                    .item(MenuCommand.new("Actual size", 3))
+                    .item(MenuCommand.new("Inspector", 4).disabled()),
+            )
+        let mut marks = MenuMarks.new()
+        let _ = marks.set(1, MenuMark.Check(true))
+        let _ = marks.set(2, MenuMark.Radio(true))
+        let _ = marks.set(3, MenuMark.Radio(false))
+
+        Workspace { menu, marks }
+    }
+}
+
+Workspace : App<MenuSignal> {
+    fn view(&self): Element<MenuSignal> {
+        let info = column([
+            text<MenuSignal>("Radish / Workspace").styled(Style.new().font_size(13.0).foreground(0x9b2947ff)),
+            text<MenuSignal>("View options").styled(Style.new().font_size(22.0).foreground(0x482337ff)),
+            text<MenuSignal>("App-owned state").styled(Style.new().font_size(13.0)),
+            text<MenuSignal>("Check and radio").styled(Style.new().font_size(13.0)),
+        ]).width(201.0).spacing(10.0).padding(14.0).styled(Style.new().background(0xfffaffff).rounded(12.0))
+
+        let grid = if self.marks.get(1) == MenuMark.Check(true) { "GRID ON" } else { "GRID OFF" }
+        let zoom = if self.marks.get(2) == MenuMark.Radio(true) { "FIT" } else { "ACTUAL" }
+        let caption = "{grid}   ·   {zoom}"
+        let status = text<MenuSignal>(caption.as_str())
+            .styled(Style.new().foreground(0x8c2849ff).background(0xfde5ecff).font_size(12.0).rounded(8.0))
+            .width(201.0)
+            .height(32.0)
+            .padding(8.0)
+        stack([
+            info.at(225.0, 40.0),
+            status.at(225.0, 205.0),
+            self.menu.view_marked<MenuSignal>(&self.marks, |signal| signal).width(195.0).at(20.0, 20.0),
+        ])
+    }
+
+    fn update(&mut self, signal: MenuSignal) {
+        let id = self.menu.update(signal) orelse return
+        if id == 1 {
+            let enabled = self.marks.get(1) != MenuMark.Check(true)
+            let _ = self.marks.set(1, MenuMark.Check(enabled))
+        } else if id == 2 || id == 3 {
+            let _ = self.marks.set(2, MenuMark.Radio(id == 2))
+            let _ = self.marks.set(3, MenuMark.Radio(id == 3))
+        }
+    }
+}
+
+fn theme(): Theme {
+    let mut palette = Theme.light()
+    palette.background = 0xfff1f5ff
+    palette.surface = 0xfffaffff
+    palette.text = 0x482337ff
+    palette.accent = 0xb63259ff
+    palette.hover = 0x9b2947ff
+    palette.active = 0x7d2039ff
+    palette.focus = 0xe899afff
+    palette
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() < 2 || args[1].as_str() == "--help" {
+        println("menu_marks OUTPUT.png | --desktop")
+        return Result.Ok(())
+    }
+    let mut workspace = Workspace.new()
+    if args[1].as_str() == "--desktop" {
+        return RunOptions<Workspace, MenuSignal>
+            .new("Radish workspace")
+            .logical_size(450, 266)
+            .theme(theme())
+            .open(workspace)?
+            .run()
+    }
+    workspace.update(MenuSignal.Toggle(0))
+    let mut tree = Tree<MenuSignal>.new(450.0, 266.0)
+    tree.rebuild(workspace.view())
+    let mut renderer = Renderer.new()
+    renderer.theme = theme()
+    renderer.paint(&tree, 900, 532, 2.0)
+    images.save(&renderer.image().unwrap(), args[1].as_str())?
+    Result.Ok(())
+}

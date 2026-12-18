@@ -407,6 +407,18 @@ a rejected map and restores standard decorations when possible. This
 checkpoint does not implement transparent, blurred, rounded OS windows,
 or guarantee compositor snap or double-click behavior.
 
+### #1659: Client menu check and radio state
+
+Run `carrot run packages/radish/examples/menu_marks.ct -- --desktop`.
+Tab to **View** and press Enter. Use the arrow keys to visit **Show grid**,
+**Fit to window**, and **Actual size**. The disabled **Inspector** should
+be skipped. Press Space or Enter to change a selection, reopen the menu,
+and check that the marks match the status label. Escape should dismiss the
+menu without changing that state. With your platform's screen reader,
+verify the first item is announced as checkable and the two zoom choices
+as radio options. These checks are for the client-area Radish menu, not
+the system-installed menu.
+
 ### #1709: Present directly from a native window, without Radish
 
 Configure the pinned GPU provider for your desktop. On each matching

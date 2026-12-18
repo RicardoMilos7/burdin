@@ -652,6 +652,27 @@ scroll over a disabled command without activating it. When only the search
 field fits, Enter won't run an invisible result. Enlarge the window to
 restore the original result limit.
 
+### Show check or radio state next to a command
+
+Keep the state in your model. For a registered command,
+`commands.set_mark(id, MenuMark.Check(enabled))` shows a toggle;
+`MenuMark.Radio(selected)` shows which of several choices is active.
+Activating a command still sends its original message and does not
+automatically change the mark. Update related radio choices together in
+your reducer. `MenuMark.None` removes the mark.
+
+The command palette uses these marks independently of its highlighted
+search result. A standalone client-area `MenuBar` takes the same state
+through `bar.view_marked(&marks, wrap)`, where `marks` is a `MenuMarks`
+keyed by command ID. The ordinary `view` and native operating-system
+menu installation remain unchanged.
+
+<img src="../../menu-marks.png" width="900" height="532" loading="lazy" alt="Radish View menu with a checked Show grid item, a selected Fit to window radio item, and a disabled Inspector" />
+
+```sh
+carrot run packages/radish/examples/menu_marks.ct -- menu-marks.png
+```
+
 ### Show recently used commands
 
 The app owns the history. Keep stable command IDs, newest first, and call

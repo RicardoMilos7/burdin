@@ -222,6 +222,8 @@ priv fn role_number(role: Role): i32 {
         Role.TreeItem => 31,
         Role.ComboOption => 32,
         Role.SpinButton => 33,
+        Role.MenuItemCheckbox => 34,
+        Role.MenuItemRadio => 35,
     }
 }
 

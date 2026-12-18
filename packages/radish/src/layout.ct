@@ -61,7 +61,7 @@ priv fn size_with_face<M>(element: &Element<M>, face: &Font): (f64, f64) {
     } else if element.kind != Kind.Input && element.kind != Kind.TextArea {
         width = face.measure(element.label.as_str())
     }
-    intrinsic(element.kind, width, height)
+    intrinsic(element.kind, width + element.command_gutter(), height)
 }
 
 priv fn leaf_size<M>(

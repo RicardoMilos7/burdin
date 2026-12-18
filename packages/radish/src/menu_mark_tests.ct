@@ -1,0 +1,116 @@
+priv use graphics.compare_images
+
+priv use events.{Input, Key, Modifiers}
+priv use menu_mark.{MenuMark, MenuMarks}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use platform_commands.{AppCommand, CommandEvent, CommandPalette}
+priv use platform_menu.{MenuBar, MenuCommand, MenuSection, MenuSignal}
+priv use render.Renderer
+priv use retained.Tree
+priv use tree.{Element, Kind}
+
+priv fn key(pressed: Key): Input {
+    Input.KeyDown(pressed, Modifiers.none())
+}
+
+test "client menu check and radio marks preserve disabled skipping and overflow" {
+    let section = MenuSection
+        .new("View")
+        .item(MenuCommand.new("Show grid", 1))
+        .item(MenuCommand.new("Unavailable", 2).disabled())
+        .item(MenuCommand.new("Fit", 3))
+    let mut bar = MenuBar.new().section(section)
+    let _ = bar.update(MenuSignal.Toggle(0))
+    let mut marks = MenuMarks.new()
+    assert(marks.set(1, MenuMark.Check(true)))?
+    assert(marks.set(2, MenuMark.Radio(true)))?
+    assert(marks.set(3, MenuMark.Radio(false)))?
+    let mut tree = Tree<MenuSignal>.new(220.0, 92.0)
+    tree.rebuild(bar.view_marked<MenuSignal>(&marks, |signal| signal))
+    let menu = tree.modal_index
+    let check = tree.nodes[menu + 1].id
+    let disabled = tree.nodes[menu + 2].id
+    let radio = tree.nodes[menu + 3].id
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.get(check).unwrap().role, Role.MenuItemCheckbox)?
+    assert_eq(snapshot.get(check).unwrap().checked, Option.Some(true))?
+    assert_eq(snapshot.get(check).unwrap().name.as_str(), "Show grid")?
+    assert_eq(snapshot.get(disabled).unwrap().role, Role.MenuItemRadio)?
+    assert(!snapshot.get(disabled).unwrap().can_activate)?
+    assert_eq(snapshot.get(radio).unwrap().checked, Option.Some(false))?
+    assert_eq(tree.focus_id, check)?
+    let _ = tree.dispatch(key(Key.Down))
+    assert_eq(tree.focus_id, radio)?
+    assert(tree.nodes[menu + 3].clip.height > 0.0)?
+    assert_eq(tree.dispatch(key(Key.Space)), Option.Some(MenuSignal.Command(3)))?
+    assert_eq(access_action(&mut tree, radio, AccessAction.Activate), Option.Some(MenuSignal.Command(3)))?
+    assert_eq(marks.get(3), MenuMark.Radio(false))?
+    let _ = tree.dispatch(key(Key.Down))
+    assert_eq(tree.focus_id, check)?
+    assert_eq(tree.dispatch(key(Key.Enter)), Option.Some(MenuSignal.Command(1)))?
+    assert_eq(tree.dispatch(key(Key.Escape)), Option.Some(MenuSignal.Dismiss))?
+}
+
+test "changing only a client radio mark repaints without remeasure or a new node" {
+    let mut bar = MenuBar.new().section(MenuSection.new("View").item(MenuCommand.new("Fit", 3)))
+    let _ = bar.update(MenuSignal.Toggle(0))
+    let mut marks = MenuMarks.new()
+    let _ = marks.set(3, MenuMark.Radio(false))
+    let mut tree = Tree<MenuSignal>.new(180.0, 110.0)
+    tree.rebuild(bar.view_marked<MenuSignal>(&marks, |signal| signal))
+    let id = tree.focus_id
+    let mut renderer = Renderer.new()
+    renderer.paint(&tree, 180, 110, 1.0)
+    let before = renderer.image().unwrap()
+    let _ = marks.set(3, MenuMark.Radio(true))
+    tree.rebuild(bar.view_marked<MenuSignal>(&marks, |signal| signal))
+    assert_eq(tree.focus_id, id)?
+    assert_eq(tree.measured, 0)?
+    renderer.paint(&tree, 180, 110, 1.0)
+    assert(!compare_images(&before, &renderer.image().unwrap(), 0).matches())?
+}
+
+test "palette mark state is separate from selection and cleared on ID reuse" {
+    let mut palette = CommandPalette<i32>.new(84.0)
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    palette.register(AppCommand.new(31, "Show grid", 7).shortcut('g', mods)).unwrap()
+    assert(!palette.set_mark(32, MenuMark.Check(true)))?
+    assert(palette.set_mark(31, MenuMark.Check(true)))?
+    assert_eq(palette.update(CommandEvent.Shortcut(31)), Option.Some(7))?
+    assert_eq(palette.menu_marks().get(31), MenuMark.Check(true))?
+    let mut tree = Tree<CommandEvent>.new(320.0, 190.0)
+    let _ = palette.update(CommandEvent.Menu(MenuSignal.Toggle(0)))
+    tree.rebuild(palette.client_menu<CommandEvent>(|event| event))
+    let open_menu = accessibility(&tree)
+    assert_eq(open_menu.nodes[1].role, Role.MenuItemCheckbox)?
+    assert_eq(open_menu.nodes[1].checked, Option.Some(true))?
+
+    let _ = palette.update(CommandEvent.Open)
+    tree.rebuild(palette.view<CommandEvent>(Element.new(Kind.Spacer), 320.0, |event| event))
+    let editor = tree.focus_id
+    let before = accessibility(&tree)
+    let mut option = 0 as usize
+    for node in before.nodes {
+        if node.role == Role.ComboOption {
+            option = node.id
+            assert_eq(node.checked, Option.Some(true))?
+            assert_eq(node.selected, Option.Some(true))?
+            assert(node.can_activate)?
+        }
+    }
+    assert(option != 0)?
+    assert(palette.set_mark(31, MenuMark.Check(false)))?
+    tree.rebuild(palette.view<CommandEvent>(Element.new(Kind.Spacer), 320.0, |event| event))
+    assert_eq(tree.focus_id, editor)?
+    let after = accessibility(&tree)
+    assert_eq(after.get(option).unwrap().checked, Option.Some(false))?
+    assert_eq(after.get(option).unwrap().selected, Option.Some(true))?
+    assert_eq(tree.dispatch(key(Key.Enter)), Option.Some(CommandEvent.Choose(31)))?
+    assert_eq(palette.update(CommandEvent.Choose(31)), Option.Some(7))?
+    assert_eq(palette.menu_marks().get(31), MenuMark.Check(false))?
+
+    assert(palette.remove(31))?
+    palette.register(AppCommand.new(31, "Different action", 8)).unwrap()
+    assert_eq(palette.menu_marks().get(31), MenuMark.None)?
+}

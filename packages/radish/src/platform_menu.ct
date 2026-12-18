@@ -7,6 +7,7 @@ priv use window.WindowError
 
 priv use desktop_keys.{IntoShortcutKey, cocoa_native_shortcut, normalize_key, shortcut_wire}
 priv use events.{Key, Modifiers}
+priv use menu_mark.{MenuMark, MenuMarks}
 priv use platform.{Desktop, checked}
 priv use tree.{Align, Element, Kind, Semantic, button, column}
 
@@ -286,6 +287,16 @@ MenuBar {
     /// Client-side window menu using ordinary focusable, named controls.
     /// `wrap` turns MenuSignal into the app's message type.
     fn view<M>(&self, wrap: Fn(MenuSignal): M): Element<M> {
+        self.client_view(Option.None, wrap)
+    }
+
+    /// Render application-owned check/radio state in the client-area menu.
+    /// This does not alter the legacy native menu installation.
+    fn view_marked<M>(&self, marks: &MenuMarks, wrap: Fn(MenuSignal): M): Element<M> {
+        self.client_view(Option.Some(marks), wrap)
+    }
+
+    priv fn client_view<M>(&self, marks: Option<&MenuMarks>, wrap: Fn(MenuSignal): M): Element<M> {
         let mut titles = List<Element<M>>.new()
         for i in 0..self.sections.len() {
             titles.push(
@@ -300,13 +311,29 @@ MenuBar {
         if let Option.Some(index) = self.opened {
             if index < self.sections.len() {
                 let section = &self.sections[index]
+                let mut gutter = false
+                if let Option.Some(state) = marks {
+                    if !state.is_empty() {
+                        for item in section.commands {
+                            if state.get(item.id) != MenuMark.None {
+                                gutter = true
+                                break
+                            }
+                        }
+                    }
+                }
                 let mut entries = List<Element<M>>.new()
                 for item in section.commands {
                     let caption = item.caption(false)
+                    let semantic = if gutter {
+                        Semantic.MarkedMenuItem(marks.unwrap().get(item.id))
+                    } else {
+                        Semantic.MenuItem
+                    }
                     entries.push(
                         button(caption.as_str())
                             .on_press(wrap(MenuSignal.Command(item.id)))
-                            .semantic(Semantic.MenuItem)
+                            .semantic(semantic)
                             .named(item.label.as_str())
                             .disabled(!item.enabled),
                     )

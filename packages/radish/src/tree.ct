@@ -4,6 +4,7 @@ priv use std.sync.Shared
 
 priv use animation.Motion
 priv use events.{EventHandler, Key, Modifiers}
+priv use menu_mark.MenuMark
 priv use paragraph.ParagraphOptions
 priv use popover.Popover
 priv use render_canvas.WidgetSemantics
@@ -30,6 +31,9 @@ enum Semantic : Copy, Clone, Eq, Debug {
     SpinButton(i64, i64, i64, i64),
     MenuBar,
     MenuItem,
+    MarkedMenuItem(MenuMark),
+    /// Highlight and mark describe independent state.
+    MarkedComboOption(bool, MenuMark),
     /// Explicit semantic metadata supplied by a custom widget.
     Custom(WidgetSemantics),
 }
@@ -41,6 +45,25 @@ Element<M> {
         let mut out = self
         out.semantic_hint = hint
         out
+    }
+
+    priv fn command_mark(&self): Option<MenuMark> {
+        if !self.secret {
+            match self.semantic_hint {
+                Semantic.MarkedMenuItem(mark) if self.kind == Kind.Button => return Option.Some(mark),
+                Semantic.MarkedComboOption(_, mark) if self.kind == Kind.Text => return Option.Some(mark),
+                _ => {}
+            }
+        }
+        Option.None
+    }
+
+    priv fn command_gutter(&self): f64 {
+        if self.command_mark().is_some() {
+            22.0
+        } else {
+            0.0
+        }
     }
 }
 
