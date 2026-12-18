@@ -2,7 +2,9 @@ priv use std.process
 
 priv use args.{Arg, Args, Command, Positional, Subcommand}
 
-priv use distribution.package_stage
+priv use distribution.{ArchiveBuilt, package_stage}
+priv use project_distribution.package_project
+priv use staging.stage_project
 priv use verified.verify_stage
 
 priv struct VerifyArgs : Args, Deserialize {
@@ -18,9 +20,27 @@ priv struct ArchiveArgs : Args, Deserialize {
     sha256: Option<String>,
 }
 
+priv struct StageArgs : Args, Deserialize {
+    #[Positional(help: "Local application carrot.toml")] manifest: String,
+    #[Positional(help: "New directory for staging")] output: String,
+    #[Arg(value_name: "TARGET", choices: "linux-x86_64,linux-aarch64", help: "Prebuilt app target")] target: String,
+    #[Arg(value_name: "FILE", help: "Local prebuilt executable (not launched)")] executable: String,
+}
+
+priv struct DistArgs : Args, Deserialize {
+    #[Positional(help: "Local application carrot.toml")] manifest: String,
+    #[Positional(help: "Existing directory to receive the archive")] output_dir: String,
+    #[Arg(value_name: "TARGET", choices: "linux-x86_64,linux-aarch64", help: "Prebuilt app target")] target: String,
+    #[Arg(value_name: "FILE", help: "Local prebuilt executable (not launched)")] executable: String,
+    #[Arg(long: "sha256", value_name: "DIGEST", help: "Independently saved bundle.json SHA-256")]
+    sha256: Option<String>,
+}
+
 priv enum RadishCommand : Args, Deserialize {
     #[Command(about: "Check a staged directory without launching the app or its providers")] Verify(VerifyArgs),
     #[Command(about: "Make a portable archive from a verified local stage")] Archive(ArchiveArgs),
+    #[Command(about: "Stage a prebuilt Linux app from carrot.toml (Linux host)")] Stage(StageArgs),
+    #[Command(about: "Package a prebuilt Linux app from carrot.toml in one step (Linux host)")] Dist(DistArgs),
 }
 
 #[Command(name: "radish", version: "0.1.0", about: "Offline Radish distribution tools")]
@@ -34,6 +54,8 @@ fn main() {
         Option.None => print("{}", RadishCli.command().help()),
         Option.Some(RadishCommand.Verify(options)) => verify(options),
         Option.Some(RadishCommand.Archive(options)) => archive_stage(options),
+        Option.Some(RadishCommand.Stage(options)) => stage_local(options),
+        Option.Some(RadishCommand.Dist(options)) => dist_local(options),
     }
 }
 
@@ -64,14 +86,52 @@ priv fn verify(options: VerifyArgs) {
     }
 }
 
+priv fn print_archive(result: ArchiveBuilt) {
+    println("Packaged: {}", result.path)
+    println("Archive SHA-256: {}", result.archive_sha256)
+    println("bundle.json SHA-256: {}", result.bundle_sha256)
+}
+
 priv fn archive_stage(options: ArchiveArgs) {
     let pin = pin_arg(options.sha256)
     match package_stage(options.stage.as_str(), options.output_dir.as_str(), pin.as_str()) {
-        Result.Ok(result) => {
-            println("Packaged: {}", result.path)
-            println("Archive SHA-256: {}", result.archive_sha256)
-            println("bundle.json SHA-256: {}", result.bundle_sha256)
+        Result.Ok(result) => print_archive(result),
+        Result.Err(reason) => {
+            eprintln("radish: {}", reason)
+            process.exit(1)
         }
+    }
+}
+
+priv fn stage_local(options: StageArgs) {
+    match stage_project(
+        options.manifest.as_str(),
+        options.output.as_str(),
+        options.target.as_str(),
+        options.executable.as_str(),
+    ) {
+        Result.Ok(stage) => {
+            println("Staged: {}", options.output)
+            println("Entrypoint: {}", stage.entrypoint)
+            println("bundle.json SHA-256: {}", stage.manifest_sha256)
+        }
+        Result.Err(reason) => {
+            eprintln("radish: {}", reason)
+            process.exit(1)
+        }
+    }
+}
+
+priv fn dist_local(options: DistArgs) {
+    let pin = pin_arg(options.sha256)
+    match package_project(
+        options.manifest.as_str(),
+        options.output_dir.as_str(),
+        options.target.as_str(),
+        options.executable.as_str(),
+        pin.as_str(),
+    ) {
+        Result.Ok(result) => print_archive(result),
         Result.Err(reason) => {
             eprintln("radish: {}", reason)
             process.exit(1)

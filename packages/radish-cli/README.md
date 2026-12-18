@@ -59,9 +59,32 @@ one member in memory at a time, capped at 64 MiB per file. The result is a
 portable archive, not an installer; this command does not create a stage,
 sign the app, or run it. Keep the local stage unchanged while it is read.
 
+## Stage or package a prebuilt Linux app
+
+On a Linux host, read the settings and local providers from a project's
+`carrot.toml` and stage its prebuilt application:
+
+```sh
+mkdir -p dist packages-out
+"$root/bin/radish" stage field_notes/carrot.toml dist/field_notes \
+  --target linux-x86_64 --executable /path/to/field_notes
+"$root/bin/radish" dist field_notes/carrot.toml packages-out \
+  --target linux-x86_64 --executable /path/to/field_notes
+```
+
+`stage` creates a new directory. `dist` stages privately and publishes a
+portable tar.gz in an existing output directory. Both support
+`linux-x86_64` and `linux-aarch64` prebuilts. `dist` also accepts an
+independently obtained `--sha256 DIGEST` pin for the generated manifest.
+Use your own stable local source files and a trusted output directory.
+Neither command builds, loads, or runs the executable or providers.
+Windows/macOS project staging and platform installer formats still use
+the existing tooling.
+
 To exercise the installed executable without running an app or provider:
 
 ```sh
 sh packages/radish-cli/tests/check_verify.sh "$root/bin/radish"
 sh packages/radish-cli/tests/check_verify.sh "$root/bin/radish" --archive
+sh packages/radish-cli/tests/check_project_stage.sh "$root/bin/radish"
 ```

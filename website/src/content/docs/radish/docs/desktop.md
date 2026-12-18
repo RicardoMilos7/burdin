@@ -837,8 +837,26 @@ The CLI writes ZIP for Windows targets and tar.gz for Linux and macOS. It
 won't overwrite a previous archive. Both commands accept `--sha256 DIGEST`
 to pin `bundle.json` against an independently obtained digest. Matching the
 stage's own digests checks consistency, not who built it or whether to
-trust it. The Python stager below still covers building a stage and
-platform installer formats.
+trust it.
+
+On Linux, you can also turn a prebuilt app into a stage or portable
+archive directly. The `[tool.radish]` settings and target provider files
+are described in the next section.
+
+```shell
+mkdir -p dist packages-out
+radish stage field_notes/carrot.toml dist/field_notes \
+  --target linux-x86_64 --executable /path/to/field_notes
+radish dist field_notes/carrot.toml packages-out \
+  --target linux-x86_64 --executable /path/to/field_notes
+```
+
+The native `stage` and `dist` commands also accept Linux aarch64 prebuilts
+on a Linux host. Neither builds, downloads, launches, or loads anything
+from the app. `stage` publishes a new directory; `dist` publishes a
+portable tar.gz without leaving a staging directory. The Python
+stager below still covers compiler builds, Windows/macOS project staging,
+and platform installer formats.
 
 ## Build and stage from the package manifest
 
