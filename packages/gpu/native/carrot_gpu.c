@@ -1,6 +1,9 @@
 // The part of the private GPU ABI which cannot be expressed as extern "C":
 // runtime function pointers, by-value WebGPU structs and foreign callbacks.
 // See spec/gpu-backends.md. No driver is required to build an application.
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "carrot_gpu.h"
 #include "wgpu.h"
 #include "gpu_shaders.h"
@@ -26,6 +29,10 @@ typedef volatile LONG Counter;
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 typedef _Atomic int Counter;
 #define INC(x) (atomic_fetch_add(&(x), 1) + 1)
 #define DEC(x) (atomic_fetch_sub(&(x), 1) - 1)
@@ -67,25 +74,104 @@ static void copy_view(char *out, size_t cap, WGPUStringView view) {
     out[n] = '\0';
 }
 
+#ifdef _WIN32
+typedef HMODULE WgpuLib;
+static WgpuLib open_wgpu_path(const char *path) {
+    return LoadLibraryExA(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+}
+static WgpuLib open_wgpu_default(const char *name) {
+    return LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+}
+static int current_exe_dir(char *out, size_t cap) {
+    DWORD n = GetModuleFileNameA(NULL, out, (DWORD)cap);
+    if (!n || n >= cap) return 0;
+    char *sep = strrchr(out, '\\');
+    char *alt = strrchr(out, '/');
+    if (alt && (!sep || alt > sep)) sep = alt;
+    if (!sep) return 0;
+    *sep = '\0';
+    return 1;
+}
+#else
+typedef void *WgpuLib;
+static WgpuLib open_wgpu_path(const char *path) {
+    return dlopen(path, RTLD_LOCAL | RTLD_NOW);
+}
+static WgpuLib open_wgpu_default(const char *name) {
+    return dlopen(name, RTLD_LOCAL | RTLD_NOW);
+}
+static int current_exe_dir(char *out, size_t cap) {
+#ifdef __APPLE__
+    uint32_t size = (uint32_t)cap;
+    if (_NSGetExecutablePath(out, &size) != 0) return 0;
+#else
+    ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+    if (n <= 0 || (size_t)n >= cap) return 0;
+    out[n] = '\0';
+#endif
+    char *sep = strrchr(out, '/');
+    if (!sep) return 0;
+    *sep = '\0';
+    return 1;
+}
+#endif
+
+static WgpuLib try_wgpu_join(const char *base, const char *rel, const char *libname) {
+    if (!base || !*base) return NULL;
+    char buf[4096];
+    int n = rel && *rel
+        ? snprintf(buf, sizeof buf, "%s/%s/%s", base, rel, libname)
+        : snprintf(buf, sizeof buf, "%s/%s", base, libname);
+    if (n <= 0 || (size_t)n >= sizeof buf) return NULL;
+    return open_wgpu_path(buf);
+}
+
 // Cache the module for the lifetime of the process: unloading it would
 // invalidate callbacks, function pointers and native handles held by users.
 static void load_provider(void) {
     const char *path = getenv("CARROT_WGPU_LIBRARY");
 #ifdef _WIN32
-    HMODULE lib = path && *path ? LoadLibraryExA(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
-                               : LoadLibraryExA("wgpu_native.dll", NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    const char *default_lib = "wgpu_native.dll";
 #define LOOKUP(name) GetProcAddress(lib, "wgpu" #name)
-#else
-#ifdef __APPLE__
+#elif defined(__APPLE__)
     const char *default_lib = "libwgpu_native.dylib";
+#define LOOKUP(name) dlsym(lib, "wgpu" #name)
 #else
     const char *default_lib = "libwgpu_native.so";
-#endif
-    void *lib = dlopen(path && *path ? path : default_lib, RTLD_LOCAL | RTLD_NOW);
 #define LOOKUP(name) dlsym(lib, "wgpu" #name)
 #endif
+    WgpuLib lib = NULL;
+    if (path && *path) {
+        // Honor an explicit override strictly; never mask a bad path with a bundled copy.
+        lib = open_wgpu_path(path);
+    } else {
+        char exe_dir[4096];
+        if (current_exe_dir(exe_dir, sizeof exe_dir)) {
+            static const char *const exe_rels[] = {"", "lib", "../lib", "providers", "resources/providers"};
+            for (size_t i = 0; !lib && i < sizeof(exe_rels) / sizeof(exe_rels[0]); ++i) {
+                lib = try_wgpu_join(exe_dir, exe_rels[i], default_lib);
+            }
+        }
+        if (!lib) lib = try_wgpu_join(getenv("CARROT_HOME"), "lib", default_lib);
+#ifdef _WIN32
+        const char *local_app = getenv("LOCALAPPDATA");
+        if (!lib) lib = try_wgpu_join(local_app, "carrot/lib", default_lib);
+        if (!lib) lib = try_wgpu_join(local_app, "carrot/toolchains/stable/lib", default_lib);
+        if (!lib) lib = try_wgpu_join(local_app, "carrot/toolchains/nightly/lib", default_lib);
+#else
+        const char *xdg_state = getenv("XDG_STATE_HOME");
+        if (!lib) lib = try_wgpu_join(xdg_state, "carrot/lib", default_lib);
+        if (!lib) lib = try_wgpu_join(xdg_state, "carrot/toolchains/stable/lib", default_lib);
+        if (!lib) lib = try_wgpu_join(xdg_state, "carrot/toolchains/nightly/lib", default_lib);
+        const char *home = getenv("HOME");
+        if (!lib) lib = try_wgpu_join(home, ".local/state/carrot/lib", default_lib);
+        if (!lib) lib = try_wgpu_join(home, ".local/state/carrot/toolchains/stable/lib", default_lib);
+        if (!lib) lib = try_wgpu_join(home, ".local/state/carrot/toolchains/nightly/lib", default_lib);
+#endif
+        if (!lib) lib = open_wgpu_default(default_lib);
+    }
     if (!lib) {
-        loader_error = "wgpu-native not found; set CARROT_WGPU_LIBRARY to the absolute path of wgpu-native v29.0.1.1";
+        loader_error = "wgpu-native not found; install Carrot's bundled wgpu-native or set CARROT_WGPU_LIBRARY to the absolute path of wgpu-native v29.0.1.1";
         return;
     }
 #define GPU_PROC(name) do { \

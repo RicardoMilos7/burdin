@@ -28,7 +28,7 @@ use harness.{
     write_text,
 }
 
-const RELEASE_USAGE: str = "Builds, smoke-tests, packages, and checksums one Carrot compiler release archive (issues #452-#456).\n\nUsage: carrot_test_driver build_release [options]\n  --target <triple>       target triple for the archive name (default: the host triple)\n  --version <x.y.z>       version (default: the workspace version in Cargo.toml)\n  --channel <channel>     dev, nightly, or stable (default: CARROT_CHANNEL, else dev)\n  --out <dir>             output directory (default: dist/)\n  --binary <path>         package this binary instead of building; its --version must match\n  --llvm-dll <path>       Windows: bundle this LLVM-C.dll beside carrot.exe (default for a build: LLVM-C.dll in\n                          LLVM_SYS_231_PREFIX/bin, else on PATH; --binary bundles one only when this is given)\n  --manager <path>        with --binary: bundle this toolchain manager as carrot-toolchain (a build bundles its own)\n  --lsp <path>            with --binary: package this carrot-lsp as the lsp component (a build packages its own)\n  --components            with --binary: also package the std-src, docs, and debuggers components (a build always does)\n  --skip-smoke            do not run build/run/test with the binary\n  --verify-reproducible   build twice from two copies and require identical archives\n  --print-version         print the workspace version and exit\n  -h, --help              show this help"
+const RELEASE_USAGE: str = "Builds, smoke-tests, packages, and checksums one Carrot compiler release archive (issues #452-#456).\n\nUsage: carrot_test_driver build_release [options]\n  --target <triple>       target triple for the archive name (default: the host triple)\n  --version <x.y.z>       version (default: the workspace version in Cargo.toml)\n  --channel <channel>     dev, nightly, or stable (default: CARROT_CHANNEL, else dev)\n  --out <dir>             output directory (default: dist/)\n  --binary <path>         package this binary instead of building; its --version must match\n  --llvm-dll <path>       Windows: bundle this LLVM-C.dll beside carrot.exe (default for a build: LLVM-C.dll in\n                          LLVM_SYS_231_PREFIX/bin, else on PATH; --binary bundles one only when this is given)\n  --wgpu-lib <path>       bundle this wgpu-native library as lib/<name> (--binary bundles one only when this is\n                          given; a full build fetches the pinned v29.0.1.1 library unless --skip-wgpu)\n  --skip-wgpu             do not bundle the pinned wgpu-native library in a full build\n  --manager <path>        with --binary: bundle this toolchain manager as carrot-toolchain (a build bundles its own)\n  --lsp <path>            with --binary: package this carrot-lsp as the lsp component (a build packages its own)\n  --components            with --binary: also package the std-src, docs, and debuggers components (a build always does)\n  --skip-smoke            do not run build/run/test with the binary\n  --verify-reproducible   build twice from two copies and require identical archives\n  --print-version         print the workspace version and exit\n  -h, --help              show this help"
 
 fn die_br(message: str) {
     eprintln("error: {}", message)
@@ -48,6 +48,53 @@ fn exe_suffix_br(target: str): str {
     } else {
         ""
     }
+}
+
+fn wgpu_lib_name_br(target: str): str {
+    if target.ends_with("-pc-windows-msvc") {
+        "wgpu_native.dll"
+    } else if target.ends_with("-apple-darwin") {
+        "libwgpu_native.dylib"
+    } else {
+        "libwgpu_native.so"
+    }
+}
+
+/// Fetches the pinned, SHA-256 verified wgpu-native library for `target` into `stage/wgpu` and returns its path.
+fn fetch_wgpu_lib_br(repo: str, stage: str, target: str): String {
+    let out = format("{}/wgpu", stage)
+    let provider = format("{}/packages/gpu/tools/provider.py", repo)
+    let mut python = which("python3")
+    if python.len() == 0 {
+        python = which("python")
+    }
+    if python.len() == 0 {
+        python = "python3".to_string()
+    }
+    eprintln("fetching wgpu-native for {}", target)
+    let res = run_command(
+        python.as_str(),
+        &List<String>.from([
+            provider,
+            "--target".to_string(),
+            target.to_string(),
+            out.clone(),
+        ]),
+        "",
+        &List<String>.new(),
+        "",
+        300,
+    )
+    if res.code != Option.Some(0) {
+        die_br(format("wgpu-native provider failed: {}{}", res.stdout, res.stderr).as_str())
+        return String.new()
+    }
+    let lib = format("{}/{}", out, wgpu_lib_name_br(target))
+    if !is_file(lib.as_str()) {
+        die_br(format("wgpu-native provider did not produce {}", lib).as_str())
+        return String.new()
+    }
+    lib
 }
 
 fn env_var_br(name: str): String {
@@ -470,7 +517,10 @@ fn std_libraries_br(binary: str, stage: str, llvm_dll: str, target: str, package
         die_br(format("no official packages in {}", packages).as_str())
         return String.new()
     }
-    write_text(format("{}/bundle.ct", work).as_str(), format("{}\nfn main() {{\n    println(\"bundle\")\n}}\n", uses).as_str())
+    write_text(
+        format("{}/bundle.ct", work).as_str(),
+        format("{}\nfn main() {{\n    println(\"bundle\")\n}}\n", uses).as_str(),
+    )
     write_text(
         format("{}/bundle_test.ct", work).as_str(),
         format("{}\ntest \"bundle\" {{\n    assert_eq(1, 1)?\n}}\n", uses).as_str(),
@@ -793,6 +843,9 @@ fn package_binary_br(
     lsp: str,
     components: bool,
     std_libraries: bool,
+    wgpu_lib: str,
+    skip_wgpu: bool,
+    full_build: bool,
 ): String {
     let root = format("carrot-{}-{}", version, target)
     let name = format("{}.tar.gz", root)
@@ -825,6 +878,20 @@ fn package_binary_br(
     }
 
     let stage = temp_dir()
+    let mut wgpu_path = String.new()
+    if wgpu_lib.len() > 0 {
+        wgpu_path = wgpu_lib.to_string()
+    } else if full_build && !skip_wgpu {
+        wgpu_path = fetch_wgpu_lib_br(repo, stage.path(), target)
+        if wgpu_path.len() == 0 {
+            return String.new()
+        }
+    }
+    if wgpu_path.len() > 0 {
+        dirs.push(format("{}/lib", root))
+        let wgpu_mode: usize = if target.ends_with("-pc-windows-msvc") { 420 } else { 493 }
+        pairs.push((format("{}/lib/{}", root, wgpu_lib_name_br(target)), wgpu_path, wgpu_mode))
+    }
     if std_libraries {
         let library_dir = std_libraries_br(binary, stage.path(), llvm_dll, target, format("{}/packages", repo).as_str())
         if library_dir.len() == 0 {
@@ -934,6 +1001,8 @@ fn build_release_main(raw_args: &List<String>): i32 {
     let mut lsp = String.new()
     let mut components = false
     let mut skip_smoke = false
+    let mut skip_wgpu = false
+    let mut wgpu_lib = String.new()
     let mut reproducible = false
 
     let mut i: usize = 1
@@ -949,6 +1018,11 @@ fn build_release_main(raw_args: &List<String>): i32 {
         }
         if arg == "--skip-smoke" {
             skip_smoke = true
+            i = i + 1
+            continue
+        }
+        if arg == "--skip-wgpu" {
+            skip_wgpu = true
             i = i + 1
             continue
         }
@@ -968,6 +1042,7 @@ fn build_release_main(raw_args: &List<String>): i32 {
             || arg == "--out"
             || arg == "--binary"
             || arg == "--llvm-dll"
+            || arg == "--wgpu-lib"
             || arg == "--manager"
             || arg == "--lsp" {
             if i + 1 >= raw_args.len() {
@@ -987,6 +1062,8 @@ fn build_release_main(raw_args: &List<String>): i32 {
                 binary = val
             } else if arg == "--llvm-dll" {
                 llvm_dll = val
+            } else if arg == "--wgpu-lib" {
+                wgpu_lib = val
             } else if arg == "--manager" {
                 manager = val
             } else if arg == "--lsp" {
@@ -1044,6 +1121,10 @@ fn build_release_main(raw_args: &List<String>): i32 {
     }
     if llvm_dll.len() > 0 && !is_file(llvm_dll.as_str()) {
         die_br(format("--llvm-dll is not a file: {}", llvm_dll).as_str())
+        return 1
+    }
+    if wgpu_lib.len() > 0 && !is_file(wgpu_lib.as_str()) {
+        die_br(format("--wgpu-lib is not a file: {}", wgpu_lib).as_str())
         return 1
     }
     if binary.len() > 0 && !is_file(binary.as_str()) {
@@ -1129,6 +1210,9 @@ fn build_release_main(raw_args: &List<String>): i32 {
             lsp.as_str(),
             components,
             false,
+            wgpu_lib.as_str(),
+            skip_wgpu,
+            false,
         )
         if packaged.len() == 0 {
             return 1
@@ -1181,6 +1265,9 @@ fn build_release_main(raw_args: &List<String>): i32 {
             lsp_a.as_str(),
             true,
             true,
+            wgpu_lib.as_str(),
+            skip_wgpu,
+            true,
         )
         if archive_a.len() == 0 {
             return 1
@@ -1217,6 +1304,9 @@ fn build_release_main(raw_args: &List<String>): i32 {
             manager_b.as_str(),
             lsp_b.as_str(),
             true,
+            true,
+            wgpu_lib.as_str(),
+            skip_wgpu,
             true,
         )
         if archive_b.len() == 0 {
@@ -1285,6 +1375,9 @@ fn build_release_main(raw_args: &List<String>): i32 {
         mgr.as_str(),
         lsp_built.as_str(),
         true,
+        true,
+        wgpu_lib.as_str(),
+        skip_wgpu,
         true,
     )
     if packaged.len() == 0 {

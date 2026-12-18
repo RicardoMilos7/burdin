@@ -631,12 +631,13 @@ static void *cww_create(void *ctx, const CwConfig *config) {
     // Keep maximized metrics driven by the compositor's configure, not this request.
     if (config->flags & 16u) CWW_REQUEST0(loop, w->toplevel, 9);
     if (config->flags & CW_INITIAL_FULLSCREEN) w->fullscreen_request = 1;
+    w->next = loop->windows;
+    loop->windows = w;
     if (w->visible) {
         cww_apply_fullscreen(loop, w);
         CWW_REQUEST0(loop, w->surface, 6);
+        if (loop->api.roundtrip) (void)loop->api.roundtrip(loop->display);
     }
-    w->next = loop->windows;
-    loop->windows = w;
     return w;
 }
 
@@ -718,6 +719,7 @@ static int cww_visible(void *ctx, void *window, int visible) {
         cww_apply_fullscreen(loop, w);
     }
     CWW_REQUEST0(loop, w->surface, 6);
+    if (visible && loop->api.roundtrip) (void)loop->api.roundtrip(loop->display);
     return 1;
 }
 

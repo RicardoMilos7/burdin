@@ -6,6 +6,12 @@ BSD-3-Clause) are unmodified from the [wgpu-native v29.0.1.1 release](https://gi
 files. The optional runtime installer pins the archive SHA256 per platform.
 Nothing is downloaded when Carrot builds a program.
 
+`packages/gpu` automatically discovers the bundled `wgpu-native v29.0.1.1`
+shipped with Carrot releases: it looks beside the executable, in `lib/`, in
+`providers/`, in `CARROT_HOME/lib/`, in `~/.local/state/carrot/lib/`, and in
+installed toolchains. `CARROT_WGPU_LIBRARY` remains available as an explicit
+override that points at a specific library file.
+
 Regenerate from a Linux x86-64 checkout with:
 
     python3 packages/gpu/tools/bindgen.py --carrot target/ci/carrot

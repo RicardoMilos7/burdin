@@ -23,20 +23,39 @@ SHA256 = {
 }
 
 
-def install(directory: Path) -> Path:
+TRIPLE_TO_TARGET = {
+    "x86_64-unknown-linux-gnu": ("linux-x86_64", "libwgpu_native.so"),
+    "aarch64-unknown-linux-gnu": ("linux-aarch64", "libwgpu_native.so"),
+    "aarch64-apple-darwin": ("macos-aarch64", "libwgpu_native.dylib"),
+    "x86_64-apple-darwin": ("macos-x86_64", "libwgpu_native.dylib"),
+    "x86_64-pc-windows-msvc": ("windows-x86_64-msvc", "wgpu_native.dll"),
+    "aarch64-pc-windows-msvc": ("windows-aarch64-msvc", "wgpu_native.dll"),
+}
+
+
+def resolve_target(triple: str | None = None) -> tuple[str, str]:
+    if triple:
+        if triple not in TRIPLE_TO_TARGET:
+            raise SystemExit(f"No pinned wgpu-native build for target triple {triple}")
+        return TRIPLE_TO_TARGET[triple]
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-    os = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
-    target = f"{os}-{arch}" + ("-msvc" if os == "windows" else "")
+    os_name = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
+    target = f"{os_name}-{arch}" + ("-msvc" if os_name == "windows" else "")
     if target not in SHA256:
         raise SystemExit(f"No pinned wgpu-native build for {target}")
+    lib = {"windows": "wgpu_native.dll", "macos": "libwgpu_native.dylib",
+           "linux": "libwgpu_native.so"}[os_name]
+    return target, lib
+
+
+def install(directory: Path, triple: str | None = None) -> Path:
+    target, lib = resolve_target(triple)
     url = f"{RELEASE}/{VERSION}/wgpu-{target}-release.zip"
     with urllib.request.urlopen(url, timeout=90) as response:
         payload = response.read(64 * 1024 * 1024)
     if hashlib.sha256(payload).hexdigest() != SHA256[target]:
         raise SystemExit(f"SHA256 mismatch for {url}; refusing to install")
-    lib = {"windows": "wgpu_native.dll", "macos": "libwgpu_native.dylib",
-           "linux": "libwgpu_native.so"}[os]
     with ZipFile(io.BytesIO(payload)) as archive:
         data = archive.read("lib/" + lib)
     directory.mkdir(parents=True, exist_ok=True)
@@ -50,6 +69,13 @@ def install(directory: Path) -> Path:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: provider.py OUTPUT_DIRECTORY")
-    print(install(Path(sys.argv[1])))
+    args = sys.argv[1:]
+    triple = None
+    if len(args) == 3 and args[0] == "--target":
+        triple = args[1]
+        out_dir = args[2]
+    elif len(args) == 1:
+        out_dir = args[0]
+    else:
+        raise SystemExit("usage: provider.py [--target TRIPLE] OUTPUT_DIRECTORY")
+    print(install(Path(out_dir), triple=triple))
