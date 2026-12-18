@@ -1,0 +1,57 @@
+priv use graphics.compare_images
+
+priv use app.App
+priv use driver.Driver
+priv use render.{CaptureError, Renderer}
+priv use render_list.Scissor
+priv use tree.{Element, column, text}
+
+priv struct CaptureLabel {}
+
+CaptureLabel : App<i32> {
+    fn view(&self): Element<i32> {
+        column([text<i32>("Capture")]).padding(2.0)
+    }
+
+    fn update(&mut self, _message: i32) {}
+}
+
+test "scene capture matches Driver at high DPI and clips physical crop edges" {
+    let mut driver = Driver<CaptureLabel, i32>.new(CaptureLabel {}, 50.0, 24.0)
+    driver.resize(50.0, 24.0, 2.0)
+    let baseline = driver.screenshot().unwrap()
+    let mut renderer = Renderer.new()
+    let frame = renderer.capture_scene(&driver.program.tree, 100, 48, 2.0, Option.None).unwrap()
+    assert(compare_images(&baseline, &frame.image, 0).matches())?
+    assert_eq((frame.frame_width, frame.frame_height, frame.scale), (100, 48, 2.0))?
+    let region = Option.Some(Scissor.new(-4, 3, 35, 29))
+    let clip = renderer.capture_scene(&driver.program.tree, 100, 48, 2.0, region).unwrap()
+    assert_eq(clip.region, Scissor.new(0, 3, 35, 29))?
+    assert_eq((clip.image.width(), clip.image.height()), (35, 26))?
+    for y in 0..26 as u32 {
+        for x in 0..35 as u32 {
+            assert_eq(clip.image.get_pixel(x, y), baseline.get_pixel(x, y + 3))?
+        }
+    }
+    assert(renderer.image().is_none())?
+    renderer.paint(&driver.program.tree, 100, 48, 2.0)
+    let stats = renderer.stats.commands
+    let smaller = renderer.capture_scene(&driver.program.tree, 50, 24, 1.0, Option.None).unwrap()
+    assert_eq(smaller.image.width(), 50)?
+    assert_eq(renderer.stats.commands, stats)?
+    assert(compare_images(&baseline, &renderer.image().unwrap(), 0).matches())?
+}
+
+test "scene capture rejects empty or oversized frames and nonsensical crops before painting" {
+    let driver = Driver<CaptureLabel, i32>.new(CaptureLabel {}, 50.0, 24.0)
+    let scene = &driver.program.tree
+    let mut renderer = Renderer.new()
+    assert_eq(renderer.capture_scene(scene, 0, 24, 1.0, Option.None).unwrap_err(), CaptureError.Empty)?
+    assert_eq(renderer.capture_scene(scene, 4097, 4096, 1.0, Option.None).unwrap_err(), CaptureError.TooLarge)?
+    assert_eq(renderer.capture_scene(scene, 50, 24, 0.0, Option.None).unwrap_err(), CaptureError.InvalidScale)?
+    assert_eq(
+        renderer.capture_scene(scene, 50, 24, 1.0, Option.Some(Scissor.new(50, 0, 51, 24))).unwrap_err(),
+        CaptureError.EmptyRegion,
+    )?
+    assert(renderer.image().is_none())?
+}

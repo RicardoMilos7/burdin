@@ -514,6 +514,26 @@ Software {
         Option.Some((self.last, Shared.new(image)))
     }
 
+    // Called with a nonempty clipped region in this valid frame.
+    priv fn capture_region(self, region: Scissor): Image {
+        let w = (region.right - region.left) as u32
+        let h = (region.bottom - region.top) as u32
+        if w == self.last.width as u32 && h == self.last.height as u32 {
+            return Image.from_raw(w, h, ColorType.Rgba8, self.pixels).unwrap()
+        }
+        let row = w as usize * 4
+        let stride = self.last.width as usize * 4
+        let mut cropped = List<u8>.with_capacity(row * h as usize)
+        let mut start = region.top as usize * stride + region.left as usize * 4
+        for _y in 0..h {
+            for byte in self.pixels[start..start + row] {
+                cropped.push(byte)
+            }
+            start += stride
+        }
+        Image.from_raw(w, h, ColorType.Rgba8, cropped).unwrap()
+    }
+
     /// Borrow tightly packed rows of straight-alpha RGBA8 pixels until the next paint.
     ///
     /// ```

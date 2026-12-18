@@ -12,13 +12,33 @@ priv use render_controls.{check_mark, paint_control}
 priv use render_cpu.{RendererStats, Software, damage}
 priv use render_effects.ShadowCache
 priv use render_gpu.GpuPainter
-priv use render_list.DisplayList
+priv use render_list.{DisplayList, Scissor}
 priv use render_style.Theme
 priv use render_text.{TextAtlas, TextPositioning}
 priv use retained.{Node, Tree}
 priv use scrollbar.Axis
 priv use tree.{Kind, Rect}
 priv use widget_paint.{paint_details, paint_overlay}
+
+/// Why an explicit software scene capture could not produce an image.
+error enum CaptureError : Copy, Clone, Eq, Debug {
+    Empty "the capture framebuffer is empty",
+    TooLarge "the capture framebuffer exceeds the size limit",
+    InvalidScale "the capture scale must be between 0.0001 and 16384",
+    EmptyRegion "the capture crop does not intersect the framebuffer",
+    NotReady "step the runner to commit the current layout before capturing",
+    WindowUnavailable "the capture window is unavailable",
+}
+
+/// Owned straight-alpha RGBA8 scene pixels. Region edges are in the full
+/// frame's physical pixel coordinates. Divide by scale for layout units.
+struct SceneCapture : Debug {
+    image: Image,
+    frame_width: i32,
+    frame_height: i32,
+    scale: f64,
+    region: Scissor,
+}
 
 // A memoized callback owns its drawing inputs until its retained token changes. Bounds,
 // clip, DPI, interaction and mutable decorations can change independently of that token.
@@ -611,6 +631,39 @@ Renderer {
     /// ```
     fn image(&self): Option<Image> {
         self.software.image()
+    }
+
+    /// Repaint the committed scene in software without reading a native
+    /// surface or changing the last presentation's pixels, stats or damage.
+    /// No frame is retained by this call. The optional region is clipped
+    /// to the physical frame. Full-frame work is bounded to 16 Mi pixels.
+    fn capture_scene<M>(
+        &mut self,
+        tree: &Tree<M>,
+        width: i32,
+        height: i32,
+        scale: f64,
+        crop: Option<Scissor>,
+    ): Result<SceneCapture, CaptureError> {
+        if width <= 0 || height <= 0 {
+            return Result.Err(CaptureError.Empty)
+        }
+        if width > 16384 || height > 16384 || (width as u64) * (height as u64) > 16777216 {
+            return Result.Err(CaptureError.TooLarge)
+        }
+        if !scale.is_finite() || scale < 0.0001 || scale > 16384.0 {
+            return Result.Err(CaptureError.InvalidScale)
+        }
+        let bounds = Scissor.new(0, 0, width, height)
+        let region = (crop orelse bounds).intersect(bounds)
+        if region.empty() {
+            return Result.Err(CaptureError.EmptyRegion)
+        }
+        let recorded = self.record(tree, width, height, scale)
+        let mut raster = Software.new()
+        self.scratch = raster.exchange(recorded)
+        let image = raster.capture_region(region)
+        Result.Ok(SceneCapture { image, frame_width: width, frame_height: height, scale, region })
     }
 
     /// Produce an independent copy of the straight-alpha RGBA8 frame; invalid sizes return an empty list.

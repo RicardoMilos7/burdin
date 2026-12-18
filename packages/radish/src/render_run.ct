@@ -25,8 +25,9 @@ priv use platform_events.{
     next_routed_signal,
 }
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
-priv use render.Renderer
+priv use render.{CaptureError, Renderer, SceneCapture}
 priv use render_fonts.system_font_warning
+priv use render_list.Scissor
 priv use render_style.Theme
 priv use retained.Tree
 
@@ -445,6 +446,26 @@ where
             self.program.tree.dirty = true
         }
         changed
+    }
+
+    /// Capture the last committed app scene, not the desktop or GPU
+    /// swapchain. A nonempty occluded window can still render the scene.
+    /// Call step before capture and after a resize to commit current geometry.
+    fn capture_scene(&mut self, crop: Option<Scissor>): Result<SceneCapture, CaptureError> {
+        if self.closed {
+            return Result.Err(CaptureError.WindowUnavailable)
+        }
+        let live = self.output.host.metrics().map_err(|_| CaptureError.WindowUnavailable)?
+        if live.width <= 0 || live.height <= 0 {
+            return Result.Err(CaptureError.Empty)
+        }
+        if self.program.frames == 0
+            || self.metrics.width != live.width
+            || self.metrics.height != live.height
+            || self.metrics.scale != live.scale {
+            return Result.Err(CaptureError.NotReady)
+        }
+        self.renderer.capture_scene(&self.program.tree, live.width, live.height, live.scale, crop)
     }
 
     /// Borrow the native host for options such as updating the window title.

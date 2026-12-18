@@ -22,8 +22,9 @@ priv use native_access.NativeAccess
 priv use platform_access.access_action
 priv use platform_bridge.{AccessStatus, accesskit_provider_status}
 priv use platform_events.{DesktopAction, DialogResult, WindowInput}
-priv use render.Renderer
+priv use render.{CaptureError, Renderer, SceneCapture}
 priv use render_fonts.system_font_warning
+priv use render_list.Scissor
 priv use render_run.{Presentation, RenderMode}
 priv use retained.Tree
 
@@ -190,6 +191,31 @@ where
             close_message: Option.None,
             close_serial: 0,
         })
+    }
+
+    /// Repaint the committed native-runner scene in software without
+    /// reading back a swapchain or requiring a visible compositor surface.
+    fn capture_scene(&mut self, crop: Option<Scissor>): Result<SceneCapture, CaptureError> {
+        if self.closed {
+            return Result.Err(CaptureError.WindowUnavailable)
+        }
+        let live = self.host.metrics(self.window).map_err(|_| CaptureError.WindowUnavailable)?
+        if live.size.width == 0 || live.size.height == 0 {
+            return Result.Err(CaptureError.Empty)
+        }
+        if self.program.frames == 0 || live.size != self.metrics.size || live.scale != self.metrics.scale {
+            return Result.Err(CaptureError.NotReady)
+        }
+        if live.size.width > 16384 || live.size.height > 16384 {
+            return Result.Err(CaptureError.TooLarge)
+        }
+        self.renderer.capture_scene(
+            &self.program.tree,
+            live.size.width as i32,
+            live.size.height as i32,
+            live.scale,
+            crop,
+        )
     }
 
     /// Discover whether the native accessibility provider is unavailable, idle, or active.

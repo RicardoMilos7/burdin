@@ -385,3 +385,28 @@ from paint.
 
 See [headless tests](../testing/) for image and semantics assertions and
 [desktop setup](../desktop/) for GPU selection and native presentation.
+
+## Capture the app scene
+
+Call `Runner.capture_scene(Option.None)` (also available on
+`NativeRunner`) after stepping the runner. It repaints the last committed
+layout into an owned, straight-alpha RGBA8 image without capturing the
+desktop, window chrome, other apps, or the actual GPU framebuffer. This
+works independently of which presenter the runner uses. It uses the same
+software compositor as `Driver.screenshot()`, not GPU readback.
+
+For a crop, pass `Option.Some(Scissor.new(left, top, right, bottom))`.
+Edges are physical pixels. The returned `SceneCapture` carries the clipped
+region, full physical dimensions, and scale for converting to logical
+coordinates. A zero-size, closed or not-yet-committed resized window returns
+a distinct error. An occluded window can still capture if its committed
+framebuffer dimensions are usable. The full scene is repainted even when
+cropping, up to 16 Mi pixels; no frames are retained automatically.
+
+```shell
+carrot run packages/radish/examples/scene_capture.ct -- --headless scene.png
+carrot run packages/radish/examples/scene_capture.ct -- --desktop crop.png
+```
+
+This operation is synchronous. Recording, GPU framebuffer capture, and
+PDF/print export are not provided by this API.

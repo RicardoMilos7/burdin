@@ -273,3 +273,14 @@ Radish site on this branch:
 - [ ] From a fresh page, press Tab and confirm the skip link is visible above the navigation. Press Enter; focus moves to main, and the next Tab advances through main content.
 - [ ] In a screen reader's landmark list, confirm one banner, one main, and one content information landmark; the header/footer are outside main.
 - [ ] Copy a code sample and confirm the right panel announces success once. Deny clipboard permission and verify the manual-copy and retry paths. Close the panel during a copy request and confirm no stale feedback appears when reopened.
+
+### #1758: Scene capture PNG
+
+`carrot run packages/radish/examples/scene_capture.ct -- --desktop crop.png`
+captures the runner's committed app content into a cropped PNG. Check it
+on each desktop at normal and fractional/high DPI: the crop is in physical
+pixels, excludes desktop/window chrome, and must not contain a preceding
+frame. For a test with a runner you control, repeat after resize: call
+`step` to commit the new metrics before capturing, and check a zero-size
+frame returns `CaptureError.Empty`. Capture intentionally repaints in
+software; it is not evidence of native presentation or GPU readback.
