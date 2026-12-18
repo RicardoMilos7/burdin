@@ -74,7 +74,8 @@ mouse focus; SDL's process-global cursor doesn't leak from one Radish window to 
 
 The optional square RGBA8 icon is copied by SDL before the temporary surface is destroyed. Native
 custom frame hit regions are half-open client-space rectangles, first match wins, and an empty
-list clears them. The 16-region bound and C-owned snapshot keep OS hit tests free of application
+list detaches the native handler. SDL 3.2 Wayland refreshes modified nonempty maps on pointer motion.
+The 16-region bound and C-owned snapshot keep OS hit tests free of application
 callbacks or borrowed frame data. Named `Client` regions preserve interactive input inside a
 larger `Drag` rectangle. Unsupported icon/hit capabilities are not silently emulated; Cocoa resize
 zones are unsupported and Wayland icon support depends on its toplevel icon protocol.

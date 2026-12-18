@@ -280,13 +280,23 @@ static void window_hit_clear(Host *h) {
     free(previous);
 }
 
-static void window_hit_close(Host *h) {
+static int window_hit_detach(Host *h) {
     window_hit_clear(h);
-    // SDL can record the callback data before its driver reports failure.
-    // Always detach an attempted callback while the Host allocation is alive.
-    if (h->hit_test_attempted && h->window && sdl.GetWindowFromID(h->id) == h->window)
-        (void)sdl.SetWindowHitTest(h->window, NULL, NULL);
-    h->hit_test_attempted = h->hit_test_installed = false;
+    h->hit_test_installed = false;
+    if (!h->hit_test_attempted) return 1;
+    if (h->window && sdl.GetWindowFromID(h->id) == h->window) {
+        // SDL can record userdata before the driver reports failure. Detach
+        // while Host is alive. An empty map alone is insufficient on Wayland:
+        // SDL 3.2 caches the previous result until pointer motion.
+        int result = window_control_result(sdl.SetWindowHitTest(h->window, NULL, NULL));
+        if (result != 1) return result;
+    }
+    h->hit_test_attempted = false;
+    return 1;
+}
+
+static void window_hit_close(Host *h) {
+    (void)window_hit_detach(h);
 }
 
 // Regions are packed `[x, y, width, height, result]` in window units. The
@@ -297,14 +307,12 @@ int carrot_ui_window_hit_regions(uint32_t id, const int *fields, size_t count) {
     int result = window_control_host(id, &h);
     if (result != 1) return result;
     if (count > UI_WINDOW_HIT_LIMIT || (count && !fields)) return fail("Window hit tests accept at most 16 regions");
-    if (!count) {
-        window_hit_clear(h);
-        return 1;
-    }
+    if (!count) return window_hit_detach(h);
     if (!sdl.SetWindowHitTest) return window_unsupported("This SDL host does not provide native window hit testing");
     WindowHitZone zones[UI_WINDOW_HIT_LIMIT];
     const char *driver = window_driver();
     bool cocoa = driver && !strcmp(driver, "cocoa");
+    bool unchanged = h->window_hits && h->window_hits->count == count;
     for (size_t i = 0; i < count; ++i) {
         const int *r = fields + i * 5;
         if (r[0] < 0 || r[1] < 0 || !valid_window_axis(r[2], false) || !valid_window_axis(r[3], false) ||
@@ -313,13 +321,19 @@ int carrot_ui_window_hit_regions(uint32_t id, const int *fields, size_t count) {
         if (cocoa && r[4] > UI_HIT_DRAG)
             return window_unsupported("The SDL Cocoa host does not provide custom native resize regions");
         zones[i] = (WindowHitZone){{r[0], r[1], r[2], r[3]}, r[4]};
+        if (unchanged) {
+            const WindowHitZone *z = &h->window_hits->zones[i];
+            unchanged = z->area.x == r[0] && z->area.y == r[1] && z->area.w == r[2] &&
+                z->area.h == r[3] && z->result == r[4];
+        }
     }
+    if (unchanged) return 1;
     WindowHitMap *map = malloc(sizeof(*map) + count * sizeof(*zones));
     if (!map) return fail("Cannot allocate native window hit regions");
     map->count = count;
     memcpy(map->zones, zones, count * sizeof(*zones));
     if (!h->hit_test_installed) {
-        // Install once; subsequent updates and clears swap only the map. A
+        // Install once until explicitly cleared; updates swap only the map. A
         // driver may observe the callback during installation, so publish
         // nothing until native installation succeeds.
         h->hit_test_attempted = true;

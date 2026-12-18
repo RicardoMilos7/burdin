@@ -220,6 +220,8 @@ int main(void) {
     };
     assert(carrot_ui_window_hit_regions(1, zones, 17) == 0 && !a.hit);
     assert(carrot_ui_window_hit_regions(1, zones, 3) == 1 && a.hit && installed_hits == 1);
+    const WindowHitMap *same_map = first->window_hits;
+    assert(carrot_ui_window_hit_regions(1, zones, 3) == 1 && first->window_hits == same_map);
     zones[9] = UI_HIT_NORMAL; // The C callback owns the accepted snapshot.
     assert(hit_at(&a, 19, 19) == UI_HIT_NORMAL && hit_at(&a, 20, 19) == UI_HIT_DRAG);
     assert(hit_at(&a, 2, 39) == UI_HIT_DRAG && hit_at(&a, 2, 40) == UI_HIT_RESIZE_LAST);
@@ -228,13 +230,15 @@ int main(void) {
     assert(carrot_ui_window_hit_regions(1, bad, 1) == 0 && hit_at(&a, 20, 19) == UI_HIT_DRAG);
     driver = "cocoa";
     assert(carrot_ui_window_hit_regions(1, zones, 3) == UI_WINDOW_UNSUPPORTED && hit_at(&a, 20, 19) == UI_HIT_DRAG);
+    driver = "wayland";
+    assert(carrot_ui_window_hit_regions(1, NULL, 0) == 1 && !a.hit && cleared_hits == 1);
+    assert(carrot_ui_window_hit_regions(1, NULL, 0) == 1 && cleared_hits == 1);
     driver = "x11";
-    assert(carrot_ui_window_hit_regions(1, NULL, 0) == 1 && hit_at(&a, 20, 19) == UI_HIT_NORMAL);
     zones[9] = UI_HIT_DRAG;
-    assert(carrot_ui_window_hit_regions(1, zones, 3) == 1 && hit_at(&a, 20, 19) == UI_HIT_DRAG && installed_hits == 1);
+    assert(carrot_ui_window_hit_regions(1, zones, 3) == 1 && hit_at(&a, 20, 19) == UI_HIT_DRAG && installed_hits == 2);
     hit_allowed = false;
     assert(carrot_ui_window_hit_regions(2, zones, 3) == UI_WINDOW_UNSUPPORTED);
-    assert(b.hit && hit_at(&b, 40, 10) == UI_HIT_NORMAL && installed_hits == 2);
+    assert(b.hit && hit_at(&b, 40, 10) == UI_HIT_NORMAL && installed_hits == 3);
 
     first->children = 1;
     second->parent = first;
@@ -266,10 +270,10 @@ int main(void) {
     // Retirement of a blocked modal parent immediately invalidates controls,
     // but only the last child's close destroys both native windows.
     carrot_ui_close(1);
-    assert(!a.closed && !b.closed && !quits && current == normal_cursor() && !a.hit && cleared_hits == 1);
+    assert(!a.closed && !b.closed && !quits && current == normal_cursor() && !a.hit && cleared_hits == 2);
     assert(carrot_ui_window_geometry(1, geometry) == UI_WINDOW_INVALID);
     carrot_ui_close(2);
-    assert(a.closed && b.closed && quits == 1 && destroyed == 2 && !hosts && !b.hit && cleared_hits == 2);
+    assert(a.closed && b.closed && quits == 1 && destroyed == 2 && !hosts && !b.hit && cleared_hits == 3);
     assert(carrot_ui_window_geometry(2, geometry) == UI_WINDOW_INVALID);
     puts("SDL window-control fixture passed");
     return 0;

@@ -367,8 +367,8 @@ Desktop {
     }
 
     /// Replace up to 16 native custom frame regions, or clear with an empty
-    /// slice. The first matching region wins. An unsupported request leaves
-    /// the previous map intact; the host never stores borrowed layout data.
+    /// slice. The first matching region wins. An unsupported replacement
+    /// leaves the map intact; a clear always retires the app-owned hit map.
     fn set_hit_regions(&self, regions: [WindowHitRegion]): Result<(), WindowError> {
         if self.number() == 0 {
             return Result.Err(WindowError.InvalidHandle)

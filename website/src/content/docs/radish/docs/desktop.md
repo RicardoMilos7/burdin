@@ -129,7 +129,10 @@ The host copies up to 16 rectangles; it never calls into your view during an OS
 hit test. Rectangles use client window units, not framebuffer pixels. Recompute
 regions if layout or DPI changes and clear them with an empty slice. Native
 move/resize consumes its own pointer input; keep interactive areas explicitly
-client-owned. Check system title bar, resizing, icon, DPI and focus on the actual
+client-owned. SDL 3.2 on Wayland can reuse its last hit result until the pointer
+moves after a map update; clear the regions when replacing a draggable area with
+interactive content under a stationary pointer. Check system title bar, resizing,
+icon, DPI and focus on the actual
 desktops you ship. The headless fixture only verifies the bridge contract.
 
 ## Install or bundle the window runtime
