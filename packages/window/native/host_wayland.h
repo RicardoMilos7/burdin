@@ -51,7 +51,7 @@ typedef struct CwwApi {
     struct CwwProxy *(*marshal)(struct CwwProxy *, uint32_t,
                                 const CwwInterface *, uint32_t, uint32_t, ...);
     const CwwInterface *registry, *compositor, *surface, *shm, *pool, *buffer;
-    const CwwInterface *seat, *pointer, *keyboard, *output, *region, *data_manager, *data_device, *data_source;
+    const CwwInterface *seat, *pointer, *keyboard, *touch, *output, *region, *data_manager, *data_device, *data_source;
 } CwwApi;
 
 typedef struct CwwXkb {
@@ -81,6 +81,7 @@ typedef struct CwwXkb {
 #define CWW_OUTPUT_CAP 32u
 #define CWW_OFFER_CAP 32u
 #define CWW_CLIP_SEND_CAP 4u
+#define CWW_TOUCH_CAP 32u
 
 typedef struct CwwCursor CwwCursor;
 typedef struct CwwCursorImage CwwCursorImage;
@@ -102,6 +103,13 @@ typedef struct CwwClipSend {
     char *bytes;
     size_t size, sent;
 } CwwClipSend;
+typedef struct CwwTouch {
+    uint64_t window;
+    uint32_t id;
+    int32_t raw;
+    int used;
+    double x, y;
+} CwwTouch;
 typedef struct CwwBuffer {
     struct CwwProxy *proxy;
     void *pixels;
@@ -122,7 +130,9 @@ struct CwwLoop {
     CwwMessage viewporter_methods[2], fraction_manager_methods[2];
     const CwwInterface *viewport_constructor[2], *fraction_constructor[2];
     CwwOutput outputs[CWW_OUTPUT_CAP];
-    struct CwwProxy *seat, *pointer, *keyboard;
+    struct CwwProxy *seat, *pointer, *keyboard, *touch;
+    uint32_t touch_next;
+    CwwTouch touches[CWW_TOUCH_CAP];
     uint32_t seat_name;
     uint64_t pointer_token, keyboard_token, repeat_at, repeat_token;
     uint32_t repeat_scan;
@@ -228,6 +238,7 @@ static int cww_load(CwwApi *api) {
     CWW_IF(seat, "wl_seat_interface");
     CWW_IF(pointer, "wl_pointer_interface");
     CWW_IF(keyboard, "wl_keyboard_interface");
+    CWW_IF(touch, "wl_touch_interface");
     CWW_IF(output, "wl_output_interface");
     CWW_IF(region, "wl_region_interface");
     CWW_IF(data_manager, "wl_data_device_manager_interface");
@@ -400,6 +411,7 @@ static void cww_clear_buffer(CwwLoop *loop, CwwBuffer *buffer) {
     memset(buffer, 0, sizeof(*buffer));
 }
 static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
+    cww_cancel_touches(loop, w->token, 0);
     if (loop->clipboard_serial_token == w->token) loop->clipboard_serial_token = 0;
     if (loop->drop_token == w->token) cww_reset_drop(loop);
     if (loop->drag_token == w->token) cww_drag_leave(loop, NULL);
@@ -631,6 +643,7 @@ static int cww_visible(void *ctx, void *window, int visible) {
     w->configured = 0;
     w->redraw = 0;
     if (!visible) {
+        cww_cancel_touches(loop, w->token, 1);
         cww_release_confinement(w);
         CWW_REQUEST(loop, w->surface, 1, NULL, 0, 0);
     } else {
@@ -822,7 +835,7 @@ static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
                         CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP | CW_CAP_CLIPBOARD |
-                        CW_CAP_CURSOR | CW_CAP_MANAGE,
+                        CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
@@ -839,4 +852,5 @@ static const CwBackend *cw_wayland_backend(void) {
 #undef CWW_OUTPUT_CAP
 #undef CWW_OFFER_CAP
 #undef CWW_CLIP_SEND_CAP
+#undef CWW_TOUCH_CAP
 #endif

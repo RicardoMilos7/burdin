@@ -342,6 +342,8 @@ static void cww_drop_input_device(CwwLoop *loop, struct CwwProxy **slot, uint32_
     }
     *token = 0;
 }
+#include "host_wayland_touch.h"
+
 static void cww_seat_capabilities(void *data, struct CwwProxy *seat, uint32_t flags) {
     CwwLoop *loop = data;
     uint32_t version = loop->api.version(seat);
@@ -365,6 +367,11 @@ static void cww_seat_capabilities(void *data, struct CwwProxy *seat, uint32_t fl
         cww_drop_input_device(loop, &loop->keyboard, 0, &loop->keyboard_token);
         cww_clear_keymap(loop);
     }
+    if ((flags & 4u) && !loop->touch) {
+        loop->touch = loop->api.marshal(seat, 2, loop->api.touch, version, 0, NULL);
+        if (loop->touch && loop->api.listen(loop->touch, (void (**)(void))&cww_touch_listener, loop) < 0)
+            cww_drop_touch_device(loop, 0);
+    } else if (!(flags & 4u)) cww_drop_touch_device(loop, 1);
 }
 static void cww_seat_name(void *data, struct CwwProxy *seat, const char *name) {
     (void)data; (void)seat; (void)name;
@@ -376,6 +383,7 @@ static const struct {
 
 static void cww_clear_seat(CwwLoop *loop) {
     cww_clear_data_device(loop);
+    cww_drop_touch_device(loop, 1);
     cww_clear_ime(loop);
     cww_clear_pointer_cursor(loop);
     cww_drop_input_device(loop, &loop->pointer, 1, &loop->pointer_token);

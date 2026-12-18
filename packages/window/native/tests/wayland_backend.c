@@ -104,6 +104,21 @@ int main(void) {
     assert(loop.input_count == 3 && !loop.ime_composing);
     assert(loop.input[1].kind == CW_PREEDIT && loop.input[1].length == 0);
     assert(loop.input[2].kind == CW_IME_COMMIT && loop.input[2].length == 2);
+
+    loop.input_count = loop.input_head = 0;
+    window.scale_120 = 150;
+    cww_touch_down(&loop, NULL, 21, 0, surface, -1, 512, 1024);
+    cww_touch_down(&loop, NULL, 22, 0, surface, 1, 1024, 512);
+    cww_touch_motion(&loop, NULL, 1, -1, 1024, 2048);
+    cww_touch_up(&loop, NULL, 23, 2, 1);
+    cww_touch_cancel(&loop, NULL);
+    assert(loop.input_count == 5);
+    assert(loop.input[0].kind == CW_TOUCH && loop.input[0].a == 0 &&
+           loop.input[0].code == 1 && loop.input[0].x == 2.5);
+    assert(loop.input[1].code == 2 && loop.input[2].code == 1 && loop.input[2].y == 10.0);
+    assert(loop.input[3].a == 2 && loop.input[3].code == 2);
+    assert(loop.input[4].a == 3 && loop.input[4].code == 1);
+    assert(!cww_find_touch(&loop, -1) && !cww_find_touch(&loop, 1));
     loop.windows = NULL;
 
     int drop_pipe[2];
@@ -127,7 +142,7 @@ int main(void) {
     close(closed_pipe[0]);
     assert(cww_clip_write(closed_pipe[1], "x", 1) == -1 && errno == EPIPE);
     close(closed_pipe[1]);
-    assert(loop.clipboard_serial == 8 && loop.clipboard_serial_token == 0);
+    assert(loop.clipboard_serial == 22 && loop.clipboard_serial_token == 41);
     assert(!backend->clipboard_set(&loop, &window, "text", 4));
 
     assert(!backend->cursor(&loop, &window, 0, 1, 2));
