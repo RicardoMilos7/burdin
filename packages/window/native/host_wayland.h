@@ -6,7 +6,7 @@
 #include "window_host.h"
 #include "native_file_uri.h"
 #include "host_linux_gamepad.h"
-#include "host_portal.h"
+#include "host_linux_desktop.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -100,7 +100,7 @@ typedef struct CwwOutput {
 typedef struct CwwOffer {
     struct CwwProxy *proxy;
     unsigned actions, action;
-    int file, utf8, utf8_string, plain;
+    int file, utf8, utf8_string, plain, png;
 } CwwOffer;
 typedef struct CwwClipSend {
     int fd;
@@ -127,7 +127,7 @@ struct CwwLoop {
     CwwInterface shell_type, xdg_surface_type, toplevel_type;
     CwwMessage shell_methods[4], surface_methods[5], toplevel_methods[14];
     const CwwInterface *surface_constructor[2], *toplevel_constructor[1];
-    const CwwInterface *toplevel_parent[1], *fullscreen_output[1];
+    const CwwInterface *toplevel_parent[1], *fullscreen_output[1], *toplevel_seat[3];
     CwwWindow *windows;
     struct CwwProxy *viewporter, *fraction_manager;
     CwwInterface viewporter_type, fraction_manager_type;
@@ -165,6 +165,7 @@ struct CwwLoop {
     CwUriBatch drop_batch;
     CwGamepads gamepads;
     CwPortal portal;
+    CwDesktop desktop;
     struct CwwProxy *exporter;
     CwwInterface export_type;
     CwwMessage export_methods[2];
@@ -174,6 +175,7 @@ struct CwwLoop {
     uint32_t clipboard_serial;
     char *clipboard_bytes;
     size_t clipboard_size;
+    int clipboard_image; // the bytes are a PNG instead of text
     CwwClipSend clipboard_sends[CWW_CLIP_SEND_CAP];
     struct CwwProxy *cursor_manager, *cursor_device, *cursor_surface;
     CwwInterface cursor_manager_type;
@@ -213,6 +215,11 @@ struct CwwWindow {
     uint64_t modal_parent;
     char portal_parent[256];
     double edit_x, edit_y, edit_width, edit_height;
+    CwHitMap hits;
+    CwDrag drag;
+    int dark, resizable, pressed; // pressed: pressed_time holds a press on a move region
+    uint32_t pressed_time;
+    double pressed_x, pressed_y;
 };
 
 static const CwwMessage cww_shell_events[] = {{"ping", "u", NULL}};
@@ -293,6 +300,8 @@ static void cww_protocol(CwwLoop *loop) {
     loop->fullscreen_output[0] = loop->api.output;
     loop->toplevel_methods[1].types = loop->toplevel_parent;
     loop->toplevel_methods[11].types = loop->fullscreen_output;
+    loop->toplevel_seat[0] = loop->api.seat;
+    loop->toplevel_methods[5].types = loop->toplevel_methods[6].types = loop->toplevel_seat;
     loop->shell_type = (CwwInterface){"xdg_wm_base", 1, 4, loop->shell_methods, 1, cww_shell_events};
     loop->xdg_surface_type = (CwwInterface){"xdg_surface", 1, 5, loop->surface_methods, 1, cww_surface_events};
     loop->toplevel_type = (CwwInterface){"xdg_toplevel", 1, 14, loop->toplevel_methods, 2, cww_toplevel_events};
@@ -316,6 +325,8 @@ static int cww_show_cursor(CwwWindow *);
 static void cww_clear_pointer_cursor(CwwLoop *);
 static void cww_release_confinement(CwwWindow *);
 static void cww_release_lock(CwwWindow *);
+static int cww_frame_press(CwwLoop *, uint32_t, uint32_t);
+static int cww_dark_mode(void *);
 #include "host_wayland_scale.h"
 #include "host_wayland_input.h"
 #include "host_wayland_ime.h"
@@ -323,6 +334,7 @@ static void cww_release_lock(CwwWindow *);
 #include "host_wayland_clipboard.h"
 #include "host_wayland_control.h"
 #include "host_wayland_portal.h"
+#include "host_wayland_frame.h"
 
 static void cww_ping(void *data, struct CwwProxy *shell, uint32_t serial) {
     CwwLoop *loop = data;
@@ -455,6 +467,7 @@ static void cww_clear_buffer(CwwLoop *loop, CwwBuffer *buffer) {
 }
 static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
     cw_portal_retire(&loop->portal, w->token);
+    cw_desktop_retire(&loop->desktop, w->token);
     cww_cancel_touches(loop, w->token, 0);
     if (loop->clipboard_serial_token == w->token) loop->clipboard_serial_token = 0;
     if (loop->drop_token == w->token) cww_reset_drop(loop);
@@ -480,6 +493,7 @@ static void cww_close(void *ctx) {
     CwwLoop *loop = ctx;
     cw_pad_close(&loop->gamepads);
     cw_portal_close(&loop->portal);
+    cw_desktop_close(&loop->desktop);
     while (loop->windows) {
         CwwWindow *w = loop->windows;
         loop->windows = w->next;
@@ -536,6 +550,7 @@ static void *cww_open(void) {
         cww_close(loop);
         return NULL;
     }
+    cw_desktop_watch(&loop->desktop);
     return loop;
 }
 
@@ -599,11 +614,12 @@ static void *cww_create(void *ctx, const CwConfig *config) {
     w->loop = loop;
     w->token = config->token;
     w->scale_120 = 120;
+    w->dark = cww_dark_mode(loop);
     w->cursor_visible = 1;
     w->width = config->width;
     w->height = config->height;
     w->visible = (config->flags & 1u) != 0;
-    int resize = (config->flags & 2u) != 0;
+    int resize = w->resizable = (config->flags & 2u) != 0;
     w->min_width = resize ? config->min_width : config->width;
     w->min_height = resize ? config->min_height : config->height;
     w->max_width = resize ? config->max_width : config->width;
@@ -852,7 +868,11 @@ static int cww_poll(void *ctx, CwEvent *out) {
     }
     cww_clip_send_pending(loop);
     cww_repeat_key(loop, cww_monotonic_ns());
+    for (CwwWindow *w = loop->windows; w; w = w->next)
+        if (cw_drag_next(&w->drag, w->token, out) ||
+            cw_desktop_theme(&loop->desktop, &w->dark, w->token, out)) return 1;
     if (cww_emit_drop(loop, out)) return 1;
+    if (cw_desktop_poll(&loop->desktop, out)) return 1;
     for (CwwWindow *w = loop->windows; w; w = w->next) {
         CwEvent event = {.window = w->token};
         if (w->close_requested) {
@@ -906,8 +926,7 @@ static int cww_poll(void *ctx, CwEvent *out) {
 }
 
 static int cww_dark_mode(void *ctx) {
-    (void)ctx;
-    return cw_linux_dark_mode();
+    return cw_desktop_dark(&((const CwwLoop *)ctx)->desktop, cw_linux_dark_mode());
 }
 
 static int cww_wait(void *ctx, int timeout_ms) {
@@ -921,6 +940,8 @@ static int cww_wait(void *ctx, int timeout_ms) {
     int fd = loop->api.fd(loop->display);
     if (fd < 0) return 0;
     if (loop->api.flush) (void)loop->api.flush(loop->display);
+    // D-Bus arrives on GIO's own descriptor; come back for it soon enough.
+    if (loop->desktop.context && timeout_ms > 50) timeout_ms = 50;
     struct pollfd pfd = {.fd = fd, .events = POLLIN};
     int r = poll(&pfd, 1, timeout_ms);
     return r > 0 ? 1 : 0;
@@ -930,7 +951,8 @@ static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
                         CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_DIALOGS |
-                        CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH | CW_CAP_GAMEPAD,
+                        CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH | CW_CAP_GAMEPAD |
+                        CW_CAP_TRAY | CW_CAP_IMAGE | CW_CAP_MESSAGE | CW_CAP_DRAG | CW_CAP_THEME | CW_CAP_HIT_REGIONS,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
@@ -938,7 +960,9 @@ static const CwBackend *cw_wayland_backend(void) {
         .poll = cww_poll, .edit = cww_edit,
         .clipboard_get = cww_clipboard_get, .clipboard_set = cww_clipboard_set,
         .cursor = cww_cursor, .manage = cww_manage, .dialog = cww_dialog,
-        .dark_mode = cww_dark_mode, .geometry = cww_geometry, .wait = cww_wait
+        .dark_mode = cww_dark_mode, .geometry = cww_geometry, .wait = cww_wait,
+        .set_hit_regions = cww_set_hit_regions, .image_get = cww_image_get, .image_set = cww_image_set,
+        .message = cww_message, .tray = cww_tray
     };
     return &backend;
 }

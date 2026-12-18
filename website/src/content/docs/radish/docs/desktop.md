@@ -119,8 +119,10 @@ carrot run packages/radish/examples/configured_window.ct -- --capture startup.pn
 
 ### Update tray menu entries
 
-The desktop backends have no system tray yet, so every tray call currently
-returns an error. The API below describes the intended contract.
+`show_tray` puts an icon in the Windows notification area, the macOS menu bar,
+or a Linux panel that supports StatusNotifierItem. KDE Plasma has one; GNOME
+needs an extension such as AppIndicator. Without one, `show_tray` returns
+`UnsupportedPlatform`, so keep the same commands in your window too.
 
 After `show_tray` creates the tray, use `add_tray_item` with a stable ID to
 change or remove that entry later. Stable IDs are local to the window and
@@ -217,9 +219,10 @@ not every host provides per-window icons, and Wayland needs compositor support.
 For an app-owned title bar, set hit regions before hiding native decorations.
 Put `Client` regions for buttons or menus before a larger `Drag` region. Earlier
 rectangles win, and a point outside every rectangle keeps ordinary UI input.
-Edges and corners can be assigned native resize roles. Only the headless
-backend accepts hit regions today; the desktop backends return
-`UnsupportedPlatform`, so keep the native frame in that case.
+Edges and corners can be assigned native resize roles. A double click on a
+`Drag` region does what it does on the system's own title bar, such as
+maximizing. If the desktop can't move windows for an app, the call returns
+`UnsupportedPlatform`; keep the native frame in that case.
 
 ```carrot no-run
 use radish.{Desktop, WindowHitRegion, WindowHitRole}

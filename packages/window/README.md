@@ -34,6 +34,8 @@ fn main(): Result<()> {
 - **Platform backends:** Win32 (`user32` clipboard/DPI/client-rect FFI + `VK_*` keycodes), Cocoa (`kVK_*` keycodes and
   `NSCursor` selectors), Wayland (`evdev` scancodes and `wp_cursor_shape_device_v1` names), X11 (`XK_*` keysyms and
   Xcursor names), and `Headless` for CI and UI test harnesses.
+- **Desktop services:** text and image clipboard, file choosers, message boxes, a tray icon with a menu, the drag position
+  before a drop, light and dark theme changes, and hit regions for a custom frame (`NativeEventLoop`).
 - **Raw handles:** `RawWindowHandle` and `RawDisplayHandle` for Vulkan, Metal, DX12, OpenGL, and WebGPU surfaces.
 
 ## Real native windows (#1639, opt-in migration)

@@ -431,6 +431,8 @@ WindowInput {
             WindowEvent.RedrawRequested => Option.Some(DesktopAction.Redraw),
             WindowEvent.CloseRequested | WindowEvent.Destroyed => Option.Some(DesktopAction.Close),
             WindowEvent.DragDrop(DragDropEvent.Dropped(paths)) => Option.Some(DesktopAction.Files(paths.clone())),
+            WindowEvent.ThemeChanged { .. } => Option.Some(DesktopAction.Theme),
+            WindowEvent.TrayCommand(command) => Option.Some(DesktopAction.Command(command)),
             _ => Option.None,
         }
     }

@@ -94,6 +94,79 @@ extern "C" {
     priv fn carrot_window_set_icon(token: u64, window: u64, size: i32, rgba: CPtr<u8>, length: usize): i32
     priv fn carrot_window_hit_regions(token: u64, window: u64, regions: CPtr<i32>, count: usize): i32
     priv fn carrot_window_wait(token: u64, timeout_ms: i32): i32
+    priv fn carrot_window_free(bytes: CPtr<u8>)
+    priv fn carrot_window_image_get(token: u64, window: u64, info: CPtr<i32>, length: CPtr<usize>): CPtr<u8>
+    priv fn carrot_window_image_set(
+        token: u64,
+        window: u64,
+        width: i32,
+        height: i32,
+        rgba: CPtr<u8>,
+        rgba_length: usize,
+        png: CPtr<u8>,
+        png_length: usize,
+    ): i32
+    priv fn carrot_window_message(
+        token: u64,
+        window: u64,
+        style: i32,
+        title: CPtr<CChar>,
+        message: CPtr<CChar>,
+    ): i32
+    priv fn carrot_window_tray_show(
+        token: u64,
+        window: u64,
+        tooltip: CPtr<CChar>,
+        width: i32,
+        height: i32,
+        rgba: CPtr<u8>,
+        length: usize,
+    ): i32
+    priv fn carrot_window_tray_icon(
+        token: u64,
+        window: u64,
+        width: i32,
+        height: i32,
+        rgba: CPtr<u8>,
+        length: usize,
+    ): i32
+    priv fn carrot_window_tray_tooltip(token: u64, window: u64, tooltip: CPtr<CChar>): i32
+    priv fn carrot_window_tray_add(
+        token: u64,
+        window: u64,
+        item: u32,
+        label: CPtr<CChar>,
+        command: u32,
+        enabled: i32,
+        checked: i32,
+    ): i32
+    priv fn carrot_window_tray_update(
+        token: u64,
+        window: u64,
+        item: u32,
+        label: CPtr<CChar>,
+        enabled: i32,
+        checked: i32,
+    ): i32
+    priv fn carrot_window_tray_remove(token: u64, window: u64, item: u32): i32
+    priv fn carrot_window_tray_hide(token: u64, window: u64): i32
+    priv fn carrot_window_headless_theme(token: u64, dark: i32): i32
+    priv fn carrot_window_headless_drag(
+        token: u64,
+        window: u64,
+        action: i32,
+        x: f64,
+        y: f64,
+        paths: CPtr<CChar>,
+        length: usize,
+    ): i32
+    priv fn carrot_window_headless_tray(token: u64, window: u64, command: u32): i32
+    priv fn carrot_window_headless_message(
+        token: u64,
+        title: CPtr<CPtr<CChar>>,
+        message: CPtr<CPtr<CChar>>,
+    ): i32
+    priv fn carrot_window_headless_role(token: u64, window: u64, x: f64, y: f64): i32
 }
 
 priv fn native_error(): WindowError {
@@ -710,7 +783,12 @@ NativeEventLoop {
         native_checked(res)
     }
 
-    /// Configure frameless hit-test regions (`[x, y, w, h, role, ...]`) where supported.
+    /// Replace a window's hit-test regions (`[x, y, w, h, role, ...]`), in the
+    /// window's client units. Role 0 is an ordinary client area, 1 moves the
+    /// window, and 2 to 9 resize it from the NW, N, NE, E, SE, S, SW and W
+    /// edges. The first region that contains the pointer wins. At most 16
+    /// regions are accepted, and an empty slice removes them all. A double click
+    /// on a move region does what it does on the system's title bar.
     ///
     /// ```
     /// use window.{NativeEventLoop, WindowConfig}
@@ -763,7 +841,9 @@ NativeEventLoop {
 
     /// Implemented transport capabilities: lifecycle=1, handles=2, software=4,
     /// pointer=8, keyboard=16, committed text=32, preedit=64, live HiDPI=128,
-    /// clipboard=256, dialogs=512, file drops=1024, cursor=2048, window controls=4096. Missing bits mean missing
+    /// clipboard=256, dialogs=512, file drops=1024, cursor=2048, window controls=4096, tray=32768,
+    /// image clipboard=65536, message boxes=131072, drag position=262144, theme changes=524288,
+    /// hit regions=1048576. Missing bits mean missing
     /// implementation, not a successful no-op. They are not platform test claims.
     ///
     /// ```
@@ -1483,6 +1563,18 @@ priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2],
                 }
                 WindowEvent.CursorDelta { dx: coords[0], dy: coords[1] }
             }
+            24 | 25 => {
+                if !coords[0].is_finite() || !coords[1].is_finite() {
+                    return Option.None
+                }
+                let position = PhysicalPosition.new(coords[0] as i32, coords[1] as i32)
+                WindowEvent.DragDrop(
+                    if values[1] == 24 { DragDropEvent.Entered(position) } else { DragDropEvent.Moved(position) },
+                )
+            }
+            26 => WindowEvent.DragDrop(DragDropEvent.Left),
+            27 => WindowEvent.ThemeChanged { dark: values[2] != 0 },
+            28 => WindowEvent.TrayCommand(values[5] as u32),
             _ => return Option.None,
         },
     )
@@ -1727,6 +1819,69 @@ NativeFileFilter {
         Result.Ok(NativeFileFilter { label: label.to_string(), pattern: pattern.to_string() })
     }
 }
+/// An image read from the system clipboard, as the desktop supplied it. Decode
+/// `Png` bytes with limits: another application wrote them.
+///
+/// ```
+/// use window.NativeImage
+/// let pixel = NativeImage.Rgba { width: 1, height: 1, pixels: List<u8>.from([255, 0, 0, 128]) }
+/// assert(pixel != NativeImage.Png(List<u8>.new()))
+/// ```
+enum NativeImage : Clone, Eq, Debug {
+    /// A complete PNG file of at most 64 MiB.
+    Png(List<u8>),
+    /// Straight-alpha RGBA8 rows from the top, `width * height * 4` bytes.
+    Rgba {
+        width: u32,
+        height: u32,
+        pixels: List<u8>,
+    },
+}
+
+/// The icon and severity of a native message box.
+///
+/// ```
+/// use window.NativeMessageStyle
+/// assert(NativeMessageStyle.Warning != NativeMessageStyle.Error)
+/// ```
+enum NativeMessageStyle : Copy, Clone, Eq, Debug {
+    Information,
+    Warning,
+    Error,
+}
+
+priv fn native_text(text: str): Result<CString, WindowError> {
+    if text.contains("\0") {
+        return Result.Err(WindowError.BackendError("native text contains NUL".to_string()))
+    }
+    Result.Ok(CString.from(text))
+}
+priv fn native_pixels(width: u32, height: u32, rgba: [u8]): Result<(), WindowError> {
+    if width == 0
+        || height == 0
+        || width > 32768
+        || height > 32768
+        || rgba.len() as u64 != width as u64 * height as u64 * 4 {
+        return Result.Err(
+            WindowError.BackendError("expected width * height * 4 bytes of RGBA8 pixels".to_string()),
+        )
+    }
+    Result.Ok(())
+}
+priv fn native_optional(result: i32): Result<(), WindowError> {
+    if result == -1 {
+        return Result.Err(WindowError.UnsupportedPlatform(unsafe { CStr.to_string(carrot_window_error()) }))
+    }
+    native_checked(result)
+}
+priv fn native_check_mark(checked: Option<bool>): i32 {
+    match checked {
+        Option.None => -1,
+        Option.Some(false) => 0,
+        Option.Some(true) => 1,
+    }
+}
+
 NativeEventLoop {
     /// Read one bounded native clipboard snapshot. None means there is no text
     /// format; Some("") is an actual empty text value. Unsupported services fail.
@@ -1784,6 +1939,323 @@ NativeEventLoop {
         }
         let value = CString.from(text)
         native_checked(unsafe { carrot_window_clipboard_set(self.token, id.as_u64(), value.as_ptr(), text.len()) })
+    }
+
+    /// Read the system clipboard's image. None means the clipboard has no
+    /// image, such as after copying text. Images over 64 MiB of PNG or 256 MiB
+    /// of pixels fail, and so does an owner that stops answering.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Paste", 320.0, 240.0)).unwrap()
+    /// assert(host.clipboard_image(id).unwrap().is_none())
+    /// ```
+    fn clipboard_image(&self, id: WindowId): Result<Option<NativeImage>, WindowError> {
+        let mut info: [i32; 3] = [0; 3]
+        let mut length: usize = 0
+        let data = unsafe {
+            carrot_window_image_get(
+                self.token,
+                id.as_u64(),
+                (&mut info[0]) as CPtr<i32>,
+                &mut length as CPtr<usize>,
+            )
+        }
+        if unsafe { data.is_null() } {
+            if info[0] == 0 {
+                return Result.Ok(Option.None)
+            }
+            return Result.Err(WindowError.ClipboardError(unsafe { CStr.to_string(carrot_window_error()) }))
+        }
+        let mut bytes = List<u8>.with_capacity(length)
+        for i in 0..length {
+            bytes.push(unsafe { *(data + i) })
+        }
+        unsafe { carrot_window_free(data) }
+        if info[0] == 1 {
+            return Result.Ok(Option.Some(NativeImage.Png(bytes)))
+        }
+        Result.Ok(
+            Option.Some(NativeImage.Rgba { width: info[1] as u32, height: info[2] as u32, pixels: bytes }),
+        )
+    }
+
+    /// Replace the system clipboard with one image. `rgba` holds straight-alpha
+    /// rows from the top, and `png` is the same image as a PNG file. Both are
+    /// copied, and the desktop offers whichever form another application asks
+    /// for. Invalid input leaves the clipboard alone.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowError, WindowId}
+    /// fn copy(host: &NativeEventLoop, id: WindowId, pixel: [u8], png: [u8]): Result<(), WindowError> {
+    ///     host.set_clipboard_image(id, 1, 1, pixel, png)
+    /// }
+    /// ```
+    fn set_clipboard_image(&self, id: WindowId, width: u32, height: u32, rgba: [u8], png: [u8]): Result<
+        (),
+        WindowError,
+    > {
+        native_pixels(width, height, rgba)?
+        if png.is_empty() {
+            return Result.Err(WindowError.ClipboardError("a clipboard image needs its PNG encoding".to_string()))
+        }
+        let result = unsafe {
+            carrot_window_image_set(
+                self.token,
+                id.as_u64(),
+                width as i32,
+                height as i32,
+                (&rgba[0]) as CPtr<u8>,
+                rgba.len(),
+                (&png[0]) as CPtr<u8>,
+                png.len(),
+            )
+        }
+        if result == 0 {
+            return Result.Err(WindowError.ClipboardError(unsafe { CStr.to_string(carrot_window_error()) }))
+        }
+        Result.Ok(())
+    }
+
+    /// Show a message box with one button and return after the user closes it.
+    /// The title is at most 1 KiB and the message at most 64 KiB, without NUL.
+    /// A headless loop records the box and returns at once.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, NativeMessageStyle, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Editor", 320.0, 240.0)).unwrap()
+    /// host.show_message(id, NativeMessageStyle.Warning, "Unsaved", "Save your changes first.").unwrap()
+    /// ```
+    fn show_message(
+        &mut self,
+        id: WindowId,
+        style: NativeMessageStyle,
+        title: str,
+        message: str,
+    ): Result<(), WindowError> {
+        let name = native_text(title)?
+        let body = native_text(message)?
+        let code = match style {
+            NativeMessageStyle.Information => 0,
+            NativeMessageStyle.Warning => 1,
+            NativeMessageStyle.Error => 2,
+        }
+        native_checked(
+            unsafe { carrot_window_message(self.token, id.as_u64(), code, name.as_ptr(), body.as_ptr()) },
+        )
+    }
+
+    /// Create this window's tray icon with an empty menu, replacing an earlier
+    /// one. `rgba` is copied. Choosing an enabled entry sends
+    /// `WindowEvent.TrayCommand` to the window, and destroying the window
+    /// removes the icon. A desktop without a tray gives `UnsupportedPlatform`.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Player", 320.0, 240.0)).unwrap()
+    /// let pixel: [u8; 4] = [255, 128, 0, 255]
+    /// host.show_tray(id, "Player", 1, 1, pixel[0..4]).unwrap()
+    /// host.add_tray_item(id, 1, "Play", 40).unwrap()
+    /// host.add_tray_item(id, 2, "Shuffle", 41, checked: Option.Some(false)).unwrap()
+    /// host.update_tray_item(id, 2, "Shuffle", checked: Option.Some(true)).unwrap()
+    /// host.hide_tray(id).unwrap()
+    /// ```
+    fn show_tray(&mut self, id: WindowId, tooltip: str, width: u32, height: u32, rgba: [u8]): Result<(), WindowError> {
+        native_pixels(width, height, rgba)?
+        let tip = native_text(tooltip)?
+        native_optional(
+            unsafe {
+                carrot_window_tray_show(
+                    self.token,
+                    id.as_u64(),
+                    tip.as_ptr(),
+                    width as i32,
+                    height as i32,
+                    (&rgba[0]) as CPtr<u8>,
+                    rgba.len(),
+                )
+            },
+        )
+    }
+
+    /// Replace the image of an existing tray icon. Its menu stays.
+    fn set_tray_icon(&mut self, id: WindowId, width: u32, height: u32, rgba: [u8]): Result<(), WindowError> {
+        native_pixels(width, height, rgba)?
+        native_optional(
+            unsafe {
+                carrot_window_tray_icon(
+                    self.token,
+                    id.as_u64(),
+                    width as i32,
+                    height as i32,
+                    (&rgba[0]) as CPtr<u8>,
+                    rgba.len(),
+                )
+            },
+        )
+    }
+
+    /// Replace the tooltip of an existing tray icon.
+    fn set_tray_tooltip(&mut self, id: WindowId, tooltip: str): Result<(), WindowError> {
+        let tip = native_text(tooltip)?
+        native_optional(unsafe { carrot_window_tray_tooltip(self.token, id.as_u64(), tip.as_ptr()) })
+    }
+
+    /// Append an entry to the tray menu. `item` (1 to 65535) names it for later
+    /// changes, and `command` (1 to 65535) is what `WindowEvent.TrayCommand`
+    /// carries. Give `checked` to make it a checkbox. The application owns the
+    /// check mark: choosing the entry does not toggle it.
+    fn add_tray_item(
+        &mut self,
+        id: WindowId,
+        item: u32,
+        label: str,
+        command: u32,
+        enabled: bool = true,
+        checked: Option<bool> = Option.None,
+    ): Result<(), WindowError> {
+        if item == 0 {
+            return Result.Err(WindowError.BackendError("a tray item ID is from 1 to 65535".to_string()))
+        }
+        let name = native_text(label)?
+        native_optional(
+            unsafe {
+                carrot_window_tray_add(
+                    self.token,
+                    id.as_u64(),
+                    item,
+                    name.as_ptr(),
+                    command,
+                    if enabled { 1 } else { 0 },
+                    native_check_mark(checked),
+                )
+            },
+        )
+    }
+
+    /// Change an entry's label and state. `checked: None` keeps the check mark.
+    /// Only an entry created as a checkbox accepts a check mark.
+    fn update_tray_item(
+        &mut self,
+        id: WindowId,
+        item: u32,
+        label: str,
+        enabled: bool = true,
+        checked: Option<bool> = Option.None,
+    ): Result<(), WindowError> {
+        let name = native_text(label)?
+        native_optional(
+            unsafe {
+                carrot_window_tray_update(
+                    self.token,
+                    id.as_u64(),
+                    item,
+                    name.as_ptr(),
+                    if enabled { 1 } else { 0 },
+                    native_check_mark(checked),
+                )
+            },
+        )
+    }
+
+    /// Remove one entry from the tray menu.
+    fn remove_tray_item(&mut self, id: WindowId, item: u32): Result<(), WindowError> {
+        native_optional(unsafe { carrot_window_tray_remove(self.token, id.as_u64(), item) })
+    }
+
+    /// Remove this window's tray icon and menu. Without a tray it does nothing.
+    fn hide_tray(&mut self, id: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_tray_hide(self.token, id.as_u64()) })
+    }
+
+    /// Pretend that the system changed its appearance. Like every `headless_`
+    /// method it fails on a loop connected to a desktop.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig, WindowEvent}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let _ = host.create_window(WindowConfig.new("Themed", 320.0, 240.0)).unwrap()
+    /// host.headless_set_theme(true).unwrap()
+    /// assert(host.poll_events().unwrap().iter().any(|item| item.event == WindowEvent.ThemeChanged { dark: true }))
+    /// ```
+    fn headless_set_theme(&mut self, dark: bool): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_headless_theme(self.token, if dark { 1 } else { 0 }) })
+    }
+
+    /// Pretend that another application drags files over this window.
+    fn headless_drag(&mut self, id: WindowId, x: f64, y: f64): Result<(), WindowError> {
+        native_checked(
+            unsafe { carrot_window_headless_drag(self.token, id.as_u64(), 0, x, y, CPtr.null(), 0) },
+        )
+    }
+
+    /// Pretend that the drag left this window or was cancelled.
+    fn headless_drag_leave(&mut self, id: WindowId): Result<(), WindowError> {
+        native_checked(
+            unsafe { carrot_window_headless_drag(self.token, id.as_u64(), 1, 0.0, 0.0, CPtr.null(), 0) },
+        )
+    }
+
+    /// Pretend that the user dropped these paths on this window.
+    fn headless_drop(&mut self, id: WindowId, paths: [String]): Result<(), WindowError> {
+        let mut packed = String.new()
+        for path in paths {
+            if path.contains("\0") {
+                return Result.Err(WindowError.BackendError("a dropped path contains NUL".to_string()))
+            }
+            packed.push_str(path.as_str())
+            packed.push('\0')
+        }
+        let bytes = CString.from(packed.as_str())
+        native_checked(
+            unsafe { carrot_window_headless_drag(self.token, id.as_u64(), 2, 0.0, 0.0, bytes.as_ptr(), packed.len()) },
+        )
+    }
+
+    /// Pretend that the user chose a tray entry that sends `command`.
+    fn headless_tray_command(&mut self, id: WindowId, command: u32): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_headless_tray(self.token, id.as_u64(), command) })
+    }
+
+    /// The style, title and message of the latest headless message box.
+    fn headless_message(&self): Option<(NativeMessageStyle, String, String)> {
+        unsafe {
+            let mut title: CPtr<CChar> = CPtr.null()
+            let mut message: CPtr<CChar> = CPtr.null()
+            let code = carrot_window_headless_message(
+                self.token,
+                &mut title as CPtr<CPtr<CChar>>,
+                &mut message as CPtr<CPtr<CChar>>,
+            )
+            let style = match code {
+                0 => NativeMessageStyle.Information,
+                1 => NativeMessageStyle.Warning,
+                2 => NativeMessageStyle.Error,
+                _ => return Option.None,
+            }
+            Option.Some((style, CStr.to_string(title), CStr.to_string(message)))
+        }
+    }
+
+    /// The hit-region role at a client position of a headless window.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Frame", 320.0, 240.0)).unwrap()
+    /// let strip: [i32; 5] = [0, 0, 320, 32, 1]
+    /// host.set_hit_regions(id, strip[0..5]).unwrap()
+    /// assert_eq(host.headless_hit_role(id, 20.0, 10.0), Option.Some(1))
+    /// ```
+    fn headless_hit_role(&self, id: WindowId, x: f64, y: f64): Option<i32> {
+        let role = unsafe { carrot_window_headless_role(self.token, id.as_u64(), x, y) }
+        if role < 0 {
+            return Option.None
+        }
+        Option.Some(role)
     }
 
     /// Opt into native composition and candidate placement for the active editor.

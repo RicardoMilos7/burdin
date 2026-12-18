@@ -27,7 +27,8 @@ enum {
     CW_REDRAW, CW_KEY, CW_MOTION, CW_ENTER, CW_LEAVE, CW_BUTTON,
     CW_WHEEL, CW_TEXT, CW_PREEDIT, CW_SCALE,
     CW_DROP_BEGIN, CW_DROP_FILE, CW_DROP_END, CW_DIALOG, CW_IME_COMMIT, CW_TOUCH, CW_GAMEPAD,
-    CW_RELATIVE_MOTION = 23
+    CW_RELATIVE_MOTION = 23,
+    CW_DRAG_ENTER, CW_DRAG_MOVE, CW_DRAG_LEAVE, CW_THEME, CW_TRAY_COMMAND
 };
 // Modifiers: shift=1, ctrl=2, alt=4, super=8, caps=16, num=32.
 // KEY a=pressed, b=repeat, code=native virtual key/keysym, scan=scan code.
@@ -44,6 +45,12 @@ enum {
 // the complete bounded gesture before BEGIN; no truncated paths are published.
 // DIALOG code=request, a=1 selected/0 cancelled/-1 failed; b=1 continuation,
 // b=0 final. Selected path fragments must end on a UTF-8 codepoint boundary.
+// DRAG_ENTER/DRAG_MOVE x/y are the physical client position of an external file
+// drag, with at most one unread position per window. DRAG_LEAVE ends every
+// reported drag: the pointer left, the source cancelled, or files were dropped
+// (then DROP_BEGIN follows if the batch is valid).
+// THEME a=1 dark/0 light, once per window and only when the value changes.
+// TRAY_COMMAND code=command id of an enabled item in that window's tray.
 typedef struct CwEvent {
     uint64_t window;
     int kind, a, b;
@@ -58,7 +65,9 @@ enum {
     CW_CAP_POINTER = 8, CW_CAP_KEYBOARD = 16, CW_CAP_TEXT = 32,
     CW_CAP_PREEDIT = 64, CW_CAP_HIDPI = 128,
     CW_CAP_CLIPBOARD = 256, CW_CAP_DIALOGS = 512, CW_CAP_DROP = 1024,
-    CW_CAP_CURSOR = 2048, CW_CAP_MANAGE = 4096, CW_CAP_TOUCH = 8192, CW_CAP_GAMEPAD = 16384
+    CW_CAP_CURSOR = 2048, CW_CAP_MANAGE = 4096, CW_CAP_TOUCH = 8192, CW_CAP_GAMEPAD = 16384,
+    CW_CAP_TRAY = 32768, CW_CAP_IMAGE = 65536, CW_CAP_MESSAGE = 131072,
+    CW_CAP_DRAG = 262144, CW_CAP_THEME = 524288, CW_CAP_HIT_REGIONS = 1048576
 };
 
 // A submitted frame was accepted by the transport, not measured on a display.
@@ -87,6 +96,50 @@ enum {
     CW_WORK_AREA_UNSUPPORTED = -2, CW_WORK_AREA_ERROR = -1,
     CW_WORK_AREA_NONE = 0, CW_WORK_AREA_FOUND = 1, CW_WORK_AREA_COORDS = 4
 };
+
+// Hit-region roles, in the public declaration order.
+enum {
+    CW_HIT_CLIENT, CW_HIT_MOVE, CW_HIT_RESIZE_NW, CW_HIT_RESIZE_N, CW_HIT_RESIZE_NE, CW_HIT_RESIZE_E,
+    CW_HIT_RESIZE_SE, CW_HIT_RESIZE_S, CW_HIT_RESIZE_SW, CW_HIT_RESIZE_W,
+    CW_HIT_LIMIT = 16
+};
+typedef struct CwHitMap { size_t count; int32_t regions[CW_HIT_LIMIT][5]; } CwHitMap;
+typedef struct CwDrag { int active, entered, moved, left; double x, y; } CwDrag;
+
+// The common registry owns and validates this model. A backend reads the whole
+// current state; `change` only says what it may skip. The pointer stays valid
+// until CW_TRAY_HIDE, which also runs before the window is destroyed.
+enum {
+    CW_TRAY_ITEM_LIMIT = 256, CW_TRAY_LABEL_BYTES = 1024, CW_TRAY_TIP_BYTES = 4096, CW_TRAY_ICON_LIMIT = 1024
+};
+enum { CW_TRAY_SHOW = 1, CW_TRAY_ICON, CW_TRAY_TOOLTIP, CW_TRAY_MENU, CW_TRAY_HIDE };
+typedef struct CwTrayItem {
+    uint32_t id, command; // id 0 is an append-only entry
+    int enabled, checked; // checked: -1 command, 0/1 checkbox
+    char *label;
+    uint32_t serial; // never reused within one tray, unlike a position
+} CwTrayItem;
+typedef struct CwTray {
+    int width, height;
+    uint8_t *rgba;
+    char *tooltip;
+    size_t count;
+    uint32_t serials;
+    CwTrayItem items[CW_TRAY_ITEM_LIMIT];
+} CwTray;
+
+// Images cross the clipboard as PNG, which every platform but Win32 stores
+// natively, or as straight RGBA8 rows from the top when only a bitmap exists.
+#define CW_IMAGE_PNG_BYTES ((size_t)64 * 1024 * 1024)
+#define CW_IMAGE_PIXEL_BYTES ((size_t)256 * 1024 * 1024)
+enum { CW_IMAGE_PNG = 1, CW_IMAGE_RGBA = 2 };
+typedef struct CwImage {
+    int format, width, height; // the extent is meaningful only for RGBA
+    uint8_t *bytes;            // allocated with malloc, owned by the caller
+    size_t length;
+} CwImage;
+
+enum { CW_MESSAGE_INFO, CW_MESSAGE_WARNING, CW_MESSAGE_ERROR, CW_MESSAGE_BYTES = 65536 };
 
 typedef struct CwBackend {
     unsigned capabilities;
@@ -145,6 +198,15 @@ typedef struct CwBackend {
     int (*set_hit_regions)(void *loop, void *owner, const int32_t *regions, size_t count);
     // wait: block up to timeout_ms waiting for OS events (0 = no wait). Returns 1 ready/woken, 0 timeout, -1 error.
     int (*wait)(void *loop, int timeout_ms);
+    // image_get: -1 error, 0 no image on the clipboard, 1 with out filled in.
+    int (*image_get)(void *loop, void *owner, CwImage *out);
+    // Both encodings of one picture; a backend publishes what its system reads.
+    int (*image_set)(void *loop, void *owner, int width, int height, const uint8_t *rgba, size_t rgba_length,
+                     const uint8_t *png, size_t png_length);
+    // A modal box with one button. Returns when it is dismissed: 1 shown, 0 failure.
+    int (*message)(void *loop, void *owner, int style, const char *title, const char *text);
+    // Apply the current tray state. 1 accepted by the shell, 0 failure.
+    int (*tray)(void *loop, void *owner, const CwTray *tray, int change);
 } CwBackend;
 
 // Sets the common thread-local last-error text; returns 0 for convenience.

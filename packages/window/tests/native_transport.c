@@ -68,11 +68,245 @@ static int fake_rumble(void *state, void *window, uint32_t id, uint16_t low, uin
     ++rumble_calls;
     return 1;
 }
+static unsigned tray_changes[CW_TRAY_HIDE + 1];
+static int tray_refuse;
+static const CwTray *tray_seen;
+static int fake_tray(void *state, void *window, const CwTray *tray, int change) {
+    (void)state;
+    assert(window && change >= CW_TRAY_SHOW && change <= CW_TRAY_HIDE);
+    ++tray_changes[change];
+    if (change == CW_TRAY_HIDE) { tray_seen = NULL; return 1; }
+    if (tray_refuse) return cw_fail("fake shell refused the tray");
+    tray_seen = tray;
+    return 1;
+}
+static CwImage fake_image;
+static int fake_image_result;
+static int fake_image_get(void *state, void *window, CwImage *out) {
+    (void)state; (void)window;
+    if (fake_image_result < 0) cw_fail("fake clipboard owner went away");
+    *out = fake_image;
+    fake_image = (CwImage){0};
+    return fake_image_result;
+}
 static uint64_t fake_loop(void) {
     CwLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
     loop->token = cw_token(); loop->owner = &cw_thread; loop->api = &fake_api;
     loop->next = cw_loops; cw_loops = loop; ++cw_loop_count; return loop->token;
 }
+static void tray_tests(void) {
+    memset(tray_changes, 0, sizeof(tray_changes));
+    CwBackend api = fake_api;
+    uint64_t loop = fake_loop();
+    int config[9] = {4, 8, 0, 0, 0, 0, 0, 0, 7};
+    uint64_t first = carrot_window_create(loop, "a", config, 9), second = carrot_window_create(loop, "b", config, 9);
+    const uint8_t icon[4] = {1, 2, 3, 4}, other[8] = {9, 9, 9, 9, 8, 8, 8, 8};
+    assert(carrot_window_tray_show(loop, first, "tip", 1, 1, icon, 4) == -1); // this backend has no tray
+    api.tray = fake_tray;
+    cw_loop(loop)->api = &api;
+    // Nothing invalid reaches the backend.
+    assert(!carrot_window_tray_show(loop, first, "tip", 0, 1, icon, 0));
+    assert(!carrot_window_tray_show(loop, first, "tip", 1025, 1, icon, 4100));
+    assert(!carrot_window_tray_show(loop, first, "tip", 1, 1, icon, 3));
+    assert(!carrot_window_tray_show(loop, first, "\xff", 1, 1, icon, 4));
+    assert(!carrot_window_tray_add(loop, first, 1, "Open", 5, 1, -1)); // not shown yet
+    assert(!tray_changes[CW_TRAY_SHOW]);
+    tray_refuse = 1;
+    assert(!carrot_window_tray_show(loop, first, "tip", 1, 1, icon, 4) && !carrot_window_tray_tooltip(loop, first, "x"));
+    tray_refuse = 0;
+    assert(carrot_window_tray_show(loop, first, "tip", 1, 1, icon, 4) == 1);
+    assert(tray_seen->rgba != icon && !memcmp(tray_seen->rgba, icon, 4) && !strcmp(tray_seen->tooltip, "tip"));
+    assert(carrot_window_tray_icon(loop, first, 2, 1, other, 8) && tray_seen->width == 2 && !memcmp(tray_seen->rgba, other, 8));
+    assert(!carrot_window_tray_icon(loop, first, 2, 2, other, 8) && tray_seen->width == 2);
+    assert(carrot_window_tray_tooltip(loop, first, "") && !*tray_seen->tooltip);
+
+    assert(carrot_window_tray_add(loop, first, 1, "Open", 50, 1, -1));
+    assert(carrot_window_tray_add(loop, first, 2, "Sync", 51, 1, 0));
+    assert(!carrot_window_tray_add(loop, first, 2, "Again", 52, 1, -1));
+    assert(!carrot_window_tray_add(loop, first, 3, "  ", 52, 1, -1) && !carrot_window_tray_add(loop, first, 3, "a\nb", 52, 1, -1));
+    assert(!carrot_window_tray_add(loop, first, 3, "x", 0, 1, -1) && !carrot_window_tray_add(loop, first, 3, "x", 65536, 1, -1));
+    assert(!carrot_window_tray_add(loop, first, 65536, "x", 1, 1, -1) && !carrot_window_tray_add(loop, first, 3, "x", 1, 1, 2));
+    assert(tray_seen->count == 2 && tray_seen->items[1].checked == 0 && tray_seen->items[1].command == 51);
+    assert(carrot_window_tray_update(loop, first, 2, "Sync now", 0, 1));
+    assert(!strcmp(tray_seen->items[1].label, "Sync now") && !tray_seen->items[1].enabled && tray_seen->items[1].checked == 1);
+    assert(!carrot_window_tray_update(loop, first, 1, "Open", 1, 1)); // a command has no mark
+    assert(!carrot_window_tray_update(loop, first, 9, "x", 1, -1) && !carrot_window_tray_remove(loop, first, 9));
+
+    // Clicks are delivered only while their entry exists and is enabled.
+    int64_t values[8]; double coords[2]; char text[1024];
+    fake_event = (CwEvent){.window = first, .kind = CW_TRAY_COMMAND, .code = 50}; fake_pending = 1;
+    assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 1 && values[1] == CW_TRAY_COMMAND && values[5] == 50);
+    fake_event.code = 51; fake_pending = 1; // disabled
+    assert(!carrot_window_poll(loop, values, coords, text, sizeof(text)));
+    uint32_t serial = tray_seen->items[0].serial;
+    assert(carrot_window_tray_remove(loop, first, 1) && tray_seen->count == 1 && tray_seen->items[0].id == 2);
+    assert(!carrot_window_tray_remove(loop, first, 1)); // a stale id
+    fake_event.code = 50; fake_pending = 1;
+    assert(!carrot_window_poll(loop, values, coords, text, sizeof(text)));
+    assert(carrot_window_tray_add(loop, first, 1, "Open", 50, 1, -1) && tray_seen->items[1].serial > serial);
+    // A refused change leaves the model as it was.
+    tray_refuse = 1;
+    assert(!carrot_window_tray_update(loop, first, 1, "Other", 0, -1) && !carrot_window_tray_remove(loop, first, 2));
+    assert(!carrot_window_tray_add(loop, first, 7, "Other", 7, 1, -1) && !carrot_window_tray_tooltip(loop, first, "other"));
+    assert(!carrot_window_tray_icon(loop, first, 1, 1, icon, 4));
+    tray_refuse = 0;
+    assert(tray_seen->count == 2 && tray_seen->items[0].id == 2 && !strcmp(tray_seen->items[0].label, "Sync now"));
+    assert(!strcmp(tray_seen->items[1].label, "Open") && tray_seen->items[1].enabled && tray_seen->width == 2 && !*tray_seen->tooltip);
+    for (uint32_t i = 2; i < CW_TRAY_ITEM_LIMIT; ++i) assert(carrot_window_tray_add(loop, first, i + 100, "Item", i, 1, -1));
+    assert(!carrot_window_tray_add(loop, first, 900, "One too many", 1, 1, -1) && tray_seen->count == CW_TRAY_ITEM_LIMIT);
+
+    // Showing again replaces the icon; every way out removes it exactly once.
+    assert(carrot_window_tray_show(loop, first, "new", 1, 1, icon, 4) == 1 && !tray_seen->count && tray_changes[CW_TRAY_HIDE] == 1);
+    assert(carrot_window_tray_hide(loop, first) && carrot_window_tray_hide(loop, first) && tray_changes[CW_TRAY_HIDE] == 2);
+    assert(carrot_window_tray_show(loop, first, "", 1, 1, icon, 4) == 1 && carrot_window_destroy(loop, first));
+    assert(tray_changes[CW_TRAY_HIDE] == 3 && !carrot_window_tray_hide(loop, first));
+    assert(carrot_window_tray_show(loop, second, "", 1, 1, icon, 4) == 1);
+    carrot_window_close(loop);
+    assert(tray_changes[CW_TRAY_HIDE] == 4 && !cw_loop_count);
+
+    // The icon is centered, and transparent pixels never darken its edge.
+    uint8_t two[8] = {200, 100, 50, 255, 0, 0, 0, 0}, square[4 * 4 * 4];
+    CwTray wide = {.width = 2, .height = 1, .rgba = two};
+    cw_tray_square(&wide, 4, square);
+    assert(square[3] == 0 && square[16] == 200 && square[19] == 255 && square[16 + 8 + 3] == 0 && square[51] == 0);
+    cw_tray_square(&wide, 1, square);
+    assert(square[0] == 200 && square[1] == 100 && square[2] == 50 && square[3] == 128);
+}
+
+static const uint8_t tiny_png[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 1, 'I', 'D', 'A', 'T', 7, 0, 0, 0, 0,
+                                   0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82};
+static void image_tests(void) {
+    CwImage image = {0};
+    uint8_t padded[sizeof(tiny_png) + 3] = {0};
+    memcpy(padded, tiny_png, sizeof(tiny_png));
+    assert(cw_png_image(padded, sizeof(padded), &image) == 1 && image.format == CW_IMAGE_PNG && image.length == sizeof(tiny_png));
+    free(image.bytes);
+    assert(cw_png_image(tiny_png, sizeof(tiny_png) - 1, &image) == -1 && cw_png_image(tiny_png, 8, &image) == -1);
+    assert(cw_png_image(NULL, 0, &image) == -1 && cw_png_image(padded + 1, sizeof(padded) - 1, &image) == -1);
+    padded[8] = 0xff; // a chunk longer than the data
+    assert(cw_png_image(padded, sizeof(padded), &image) == -1);
+
+    uint64_t loop = fake_loop();
+    int config[9] = {4, 8, 0, 0, 0, 0, 0, 0, 7};
+    uint64_t window = carrot_window_create(loop, "a", config, 9);
+    int32_t info[3];
+    size_t length;
+    const uint8_t pixels[8] = {1, 2, 3, 0, 5, 6, 7, 128};
+    assert(!carrot_window_image_get(loop, window, info, &length) && info[0] == -1);
+    assert(!carrot_window_image_set(loop, window, 2, 1, pixels, 8, tiny_png, sizeof(tiny_png)));
+    CwBackend api = fake_api;
+    api.image_get = fake_image_get;
+    cw_loop(loop)->api = &api;
+    assert(!carrot_window_image_get(loop, window, info, &length) && info[0] == 0); // a text-only clipboard
+    fake_image_result = -1;
+    assert(!carrot_window_image_get(loop, window, info, &length) && info[0] == -1 && strstr(carrot_window_error(), "went away"));
+    fake_image_result = 1;
+    fake_image = (CwImage){CW_IMAGE_RGBA, 2, 2, malloc(8), 8}; // a backend that lies about the extent
+    assert(!carrot_window_image_get(loop, window, info, &length) && info[0] == -1);
+    fake_image = (CwImage){CW_IMAGE_RGBA, 2, 1, calloc(8, 1), 8};
+    uint8_t *got = carrot_window_image_get(loop, window, info, &length);
+    assert(got && info[0] == CW_IMAGE_RGBA && info[1] == 2 && info[2] == 1 && length == 8);
+    carrot_window_free(got);
+    carrot_window_close(loop);
+
+    loop = carrot_window_open_headless();
+    window = carrot_window_create(loop, "a", config, 9);
+    assert(!carrot_window_image_get(loop, window, info, &length) && info[0] == 0);
+    assert(!carrot_window_image_set(loop, window, 2, 2, pixels, 8, tiny_png, sizeof(tiny_png)));
+    assert(!carrot_window_image_set(loop, window, 0, 1, pixels, 0, tiny_png, sizeof(tiny_png)));
+    assert(!carrot_window_image_set(loop, window, 32768, 32768, pixels, (size_t)32768 * 32768 * 4, tiny_png, sizeof(tiny_png)));
+    assert(!carrot_window_image_set(loop, window, 2, 1, pixels, 8, pixels, 8));
+    assert(!carrot_window_image_set(loop, window, 2, 1, pixels, 8, tiny_png, CW_IMAGE_PNG_BYTES + 1));
+    assert(carrot_window_image_set(loop, window, 2, 1, pixels, 8, tiny_png, sizeof(tiny_png)));
+    got = carrot_window_image_get(loop, window, info, &length);
+    assert(got && info[0] == CW_IMAGE_RGBA && info[1] == 2 && info[2] == 1 && length == 8 && !memcmp(got, pixels, 8));
+    carrot_window_free(got);
+    assert(carrot_window_clipboard_set(loop, window, "text", 4)); // text replaces the image
+    assert(!carrot_window_image_get(loop, window, info, &length) && info[0] == 0);
+    carrot_window_close(loop);
+}
+
+static void desktop_tests(void) {
+    uint64_t loop = carrot_window_open_headless();
+    int config[9] = {100, 80, 0, 0, 0, 0, 0, 0, 7};
+    uint64_t window = carrot_window_create(loop, "a", config, 9), other = carrot_window_create(loop, "b", config, 9);
+    int64_t values[8]; double coords[2]; char text[1024];
+#define NEXT() carrot_window_poll(loop, values, coords, text, sizeof(text))
+    // Message boxes.
+    const char *title, *body;
+    assert(carrot_window_headless_message(loop, &title, &body) == -1);
+    for (int style = CW_MESSAGE_INFO; style <= CW_MESSAGE_ERROR; ++style) {
+        assert(carrot_window_message(loop, window, style, "T\xc3\xa9", "line\nline"));
+        assert(carrot_window_headless_message(loop, &title, &body) == style && !strcmp(title, "T\xc3\xa9") && !strcmp(body, "line\nline"));
+    }
+    assert(!carrot_window_message(loop, window, 3, "T", "x") && !carrot_window_message(loop, window, -1, "T", "x"));
+    assert(!carrot_window_message(loop, window, 0, "\xc3", "x") && !carrot_window_message(loop, window, 0, "T", "\xed\xa0\x80"));
+    char *huge = malloc(CW_MESSAGE_BYTES + 2);
+    assert(huge);
+    memset(huge, 'x', CW_MESSAGE_BYTES + 1); huge[CW_MESSAGE_BYTES + 1] = 0;
+    assert(!carrot_window_message(loop, window, 0, "T", huge) && !carrot_window_message(loop, window, 0, huge, "x"));
+    huge[CW_MESSAGE_BYTES] = 0;
+    assert(carrot_window_message(loop, window, 0, "T", huge));
+    free(huge);
+
+    // One change, one event for each window; no change, no event.
+    assert(!carrot_window_dark(loop) && carrot_window_headless_theme(loop, 0) && !NEXT());
+    assert(carrot_window_headless_theme(loop, 1) && carrot_window_dark(loop) == 1);
+    assert(NEXT() == 1 && values[1] == CW_THEME && values[2] == 1);
+    uint64_t told = (uint64_t)values[0];
+    assert(NEXT() == 1 && values[1] == CW_THEME && (uint64_t)values[0] != told && !NEXT());
+    assert(carrot_window_headless_theme(loop, 1) && !NEXT());
+    uint64_t late = carrot_window_create(loop, "c", config, 9);
+    assert(late && !NEXT() && carrot_window_destroy(loop, late)); // a new window starts with the current theme
+
+    // Drags: at most one unread position, and every start has an end.
+    assert(carrot_window_headless_drag(loop, window, 0, 5, 6, NULL, 0) && carrot_window_headless_drag(loop, window, 0, 7, 8, NULL, 0));
+    assert(NEXT() == 1 && values[1] == CW_DRAG_ENTER && coords[0] == 7 && coords[1] == 8 && !NEXT());
+    assert(carrot_window_headless_drag(loop, window, 0, 7, 8, NULL, 0) && !NEXT());
+    for (int i = 0; i < 200; ++i) assert(carrot_window_headless_drag(loop, window, 0, i, 1, NULL, 0));
+    assert(NEXT() == 1 && values[1] == CW_DRAG_MOVE && coords[0] == 199 && !NEXT());
+    assert(carrot_window_headless_drag(loop, window, 1, 0, 0, NULL, 0) && NEXT() == 1 && values[1] == CW_DRAG_LEAVE && !NEXT());
+    assert(carrot_window_headless_drag(loop, window, 1, 0, 0, NULL, 0) && !NEXT());
+    assert(carrot_window_headless_drag(loop, window, 0, 1, 1, NULL, 0) && carrot_window_headless_drag(loop, window, 1, 0, 0, NULL, 0) && !NEXT());
+    static const char paths[] = "/tmp/a\0/tmp/b";
+    assert(carrot_window_headless_drag(loop, window, 0, 1, 1, NULL, 0) && NEXT() == 1);
+    assert(!carrot_window_headless_drag(loop, window, 2, 0, 0, paths, sizeof(paths) - 1));
+    assert(carrot_window_headless_drag(loop, window, 2, 0, 0, paths, sizeof(paths)));
+    assert(NEXT() == 1 && values[1] == CW_DRAG_LEAVE && NEXT() == 1 && values[1] == CW_DROP_BEGIN);
+    assert(NEXT() == 1 && values[1] == CW_DROP_FILE && !strcmp(text, "/tmp/a") && NEXT() == 1 && !strcmp(text, "/tmp/b"));
+    assert(NEXT() == 1 && values[1] == CW_DROP_END && !NEXT());
+    assert(carrot_window_headless_drag(loop, other, 0, 1, 1, NULL, 0) && carrot_window_destroy(loop, other) && !NEXT());
+    assert(!carrot_window_headless_drag(loop, other, 0, 1, 1, NULL, 0));
+
+    // Hit regions: the first match wins, and a shrunk window just misses them.
+    const int32_t regions[] = {0, 0, 100, 4, CW_HIT_RESIZE_N, 0, 4, 80, 26, CW_HIT_MOVE, 80, 4, 16, 26, CW_HIT_CLIENT,
+                               80, 4, 20, 76, CW_HIT_RESIZE_E};
+    assert(carrot_window_hit_regions(loop, window, regions, 4) == 1);
+#define ROLE(x, y) carrot_window_headless_role(loop, window, x, y)
+    assert(ROLE(50, 2) == CW_HIT_RESIZE_N && ROLE(50, 4) == CW_HIT_MOVE && ROLE(85, 10) == CW_HIT_CLIENT && ROLE(98, 10) == CW_HIT_RESIZE_E);
+    assert(ROLE(50, 50) == CW_HIT_CLIENT && ROLE(100, 10) == CW_HIT_CLIENT && ROLE(-1, 2) == CW_HIT_CLIENT);
+    assert(carrot_window_size(loop, window, 40, 20) && ROLE(39, 19) == CW_HIT_MOVE);
+    int32_t bad[5] = {0, 0, 1, 1, 10};
+    assert(!carrot_window_hit_regions(loop, window, bad, 1)); bad[4] = -1;
+    assert(!carrot_window_hit_regions(loop, window, bad, 1)); bad[4] = 1; bad[2] = 0;
+    assert(!carrot_window_hit_regions(loop, window, bad, 1)); bad[2] = 1; bad[0] = 32768;
+    assert(!carrot_window_hit_regions(loop, window, bad, 1) && !carrot_window_hit_regions(loop, window, NULL, 1));
+    int32_t many[17 * 5] = {0};
+    for (int i = 0; i < 17; ++i) { many[i * 5 + 2] = many[i * 5 + 3] = 1; many[i * 5 + 4] = 1 + i % 9; }
+    assert(!carrot_window_hit_regions(loop, window, many, 17) && ROLE(39, 19) == CW_HIT_MOVE); // refused as a whole
+    for (int role = CW_HIT_MOVE; role <= CW_HIT_RESIZE_W; ++role) {
+        const int32_t one[5] = {1, 1, 2, 2, role};
+        assert(carrot_window_hit_regions(loop, window, one, 1) == 1 && ROLE(1, 1) == role && ROLE(3, 3) == CW_HIT_CLIENT);
+    }
+    assert(carrot_window_hit_regions(loop, window, many, 16) == 1 && carrot_window_hit_regions(loop, window, NULL, 0) == 1 && !ROLE(0, 0));
+#undef ROLE
+    uint64_t fake = fake_loop(); // the controls never reach a real desktop
+    assert(!carrot_window_headless_theme(fake, 1) && carrot_window_headless_message(fake, &title, &body) == -1);
+    carrot_window_close(fake);
+#undef NEXT
+    carrot_window_close(loop);
+}
+
 static void registry_tests(void) {
     assert(!carrot_window_supported(0)); assert(!carrot_window_open(0));
     uint64_t loop = fake_loop(), other = fake_loop();
@@ -263,14 +497,14 @@ static void event_tests(void) {
 }
 static CwxAtom selected_type;
 static int selected_format, selected_length, notify_count;
-static unsigned char selected_bytes[8192];
+static unsigned char selected_bytes[65536];
 static CwxEvent selection_notify;
 static CwxWindow selection_owner;
 static int record_property(CwxDisplay *display, CwxWindow window, CwxAtom property,
         CwxAtom type, int format, int mode, const unsigned char *data, int count) {
     (void)display; (void)window; (void)property; (void)mode;
     selected_type = type; selected_format = format; selected_length = count;
-    if (format == 8 && count) { assert(count <= 8192); memcpy(selected_bytes, data, (size_t)count); }
+    if (format == 8 && count) { assert((size_t)count <= sizeof(selected_bytes)); memcpy(selected_bytes, data, (size_t)count); }
     return 1;
 }
 static CwxWindow notify_target;
@@ -313,6 +547,111 @@ static void clipboard_tests(void) {
     selection_owner = 0; assert(cwx_clipboard_event(loop, &event)); assert(!clipboard->owner && !clipboard->bytes);
     assert(notify_count == 3);
     cwx_clipboard_dispose(loop); assert(!loop->clipboard); free(loop);
+}
+static const unsigned char *image_chunks[4];
+static size_t image_lengths[4];
+static unsigned image_read, image_windows;
+static CwxAtom image_reply;
+static int image_incremental;
+static CwxWindow image_window(CwxDisplay *display, CwxWindow parent, int x, int y, unsigned width, unsigned height,
+        unsigned border, unsigned long foreground, unsigned long background) {
+    (void)display; (void)parent; (void)x; (void)y; (void)width; (void)height; (void)border; (void)foreground; (void)background;
+    ++image_windows; return 800;
+}
+static int image_close(CwxDisplay *display, CwxWindow window) { (void)display; assert(window == 800); --image_windows; return 1; }
+static int image_convert(CwxDisplay *display, CwxAtom selection, CwxAtom target, CwxAtom property, CwxWindow requestor, unsigned long time) {
+    (void)display; (void)time; assert(selection == 10 && target == 14 && property == 15 && requestor == 800); return 1;
+}
+// The owner answers, then appends one property chunk for each read.
+static int image_waiting(CwxDisplay *display) {
+    (void)display;
+    return !image_read || (image_incremental && image_read <= 3 && image_chunks[image_read]); // otherwise the owner went away
+}
+static int image_socket(CwxDisplay *display) { (void)display; return -1; } // poll() ignores it and only waits
+static int image_event(CwxDisplay *display, CwxEvent *event) {
+    (void)display;
+    CwxEvent next = {0};
+    if (!image_read) {
+        next.selection.type = 31; next.selection.requestor = 800; next.selection.selection = 10;
+        next.selection.target = 14; next.selection.property = image_reply;
+    } else {
+        next.property.type = 28; next.property.window = 800; next.property.atom = 15;
+    }
+    *event = next; return 1;
+}
+static int image_property(CwxDisplay *display, CwxWindow window, CwxAtom property, long offset, long maximum, int remove,
+        CwxAtom requested, CwxAtom *type, int *format, unsigned long *count, unsigned long *after, unsigned char **bytes) {
+    (void)display; (void)offset; (void)maximum; (void)requested;
+    assert(window == 800 && property == 15 && remove);
+    *after = 0;
+    if (image_incremental && !image_read) {
+        *type = 12; *format = 32; *count = 1;
+        unsigned long *hint = malloc(sizeof(*hint)); assert(hint); *hint = image_lengths[0];
+        *bytes = (unsigned char *)hint;
+    } else {
+        *type = 14; *format = 8; *count = image_lengths[image_read];
+        *bytes = malloc(*count + 1); assert(*bytes); memcpy(*bytes, image_chunks[image_read], *count);
+    }
+    ++image_read; return 0;
+}
+static int image_free(void *bytes) { free(bytes); return 0; }
+static CwxErrorHandler image_handler(CwxErrorHandler handler) { return handler; }
+static int image_sync(CwxDisplay *display, int discard) { (void)display; (void)discard; return 1; }
+static int image_own(CwxDisplay *display, CwxAtom selection, CwxWindow owner, unsigned long time) {
+    (void)display; (void)selection; (void)time; selection_owner = owner; return 1;
+}
+static void x11_image_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost host = {.window = 42}; loop->hosts = &host; loop->utf8 = 99;
+    loop->api.ChangeProperty = record_property; loop->api.SendEvent = record_notify; loop->api.SelectInput = select_input;
+    loop->api.Flush = flush; loop->api.GetSelectionOwner = current_owner; loop->api.SetSelectionOwner = image_own;
+    loop->api.CreateSimpleWindow = image_window; loop->api.DestroyWindow = image_close; loop->api.ConvertSelection = image_convert;
+    loop->api.NextEvent = image_event; loop->api.Pending = image_waiting; loop->api.ConnectionNumber = image_socket; loop->api.GetWindowProperty = image_property; loop->api.Free = image_free;
+    loop->api.SetErrorHandler = image_handler; loop->api.Sync = image_sync;
+    CwxClipboard *clipboard = calloc(1, sizeof(*clipboard)); assert(clipboard); loop->clipboard = clipboard;
+    clipboard->selection = 10; clipboard->targets = 11; clipboard->incr = 12; clipboard->text = 13; clipboard->png = 14; clipboard->property = 15;
+    CwImage image = {0};
+    char text[64]; size_t written;
+
+    selection_owner = 0;
+    assert(!cwx_image_get(loop, &host, &image)); // an empty clipboard
+    selection_owner = 900; image_reply = 0; image_read = 0;
+    assert(!cwx_image_get(loop, &host, &image) && !image_windows); // its owner has no PNG
+    image_reply = 15; image_chunks[0] = tiny_png; image_lengths[0] = sizeof(tiny_png);
+    assert(cwx_image_get(loop, &host, &image) == 1 && image.length == sizeof(tiny_png) && !memcmp(image.bytes, tiny_png, sizeof(tiny_png)));
+    free(image.bytes);
+    image_read = 0; image_lengths[0] = 20;
+    assert(cwx_image_get(loop, &host, &image) == -1 && !image_windows); // damaged
+
+    image_incremental = 1; image_read = 0; image_lengths[0] = sizeof(tiny_png);
+    image_chunks[1] = tiny_png; image_lengths[1] = 10; image_chunks[2] = tiny_png + 10; image_lengths[2] = sizeof(tiny_png) - 10;
+    image_chunks[3] = tiny_png; image_lengths[3] = 0;
+    assert(cwx_image_get(loop, &host, &image) == 1 && image.length == sizeof(tiny_png) && !memcmp(image.bytes, tiny_png, sizeof(tiny_png)));
+    free(image.bytes);
+    image_read = 0; image_lengths[0] = CW_IMAGE_PNG_BYTES + 1;
+    assert(cwx_image_get(loop, &host, &image) == -1 && !image_windows); // announced too large
+    image_read = 0; image_lengths[0] = sizeof(tiny_png); image_chunks[2] = NULL;
+    uint64_t before = cwx_milliseconds();
+    assert(cwx_image_get(loop, &host, &image) == -1 && !image_windows); // the owner stopped halfway
+    assert(cwx_milliseconds() - before < 5000 && strstr(carrot_window_error(), "X11"));
+
+    // This process as the owner: a large image is served in 64 KiB steps.
+    size_t size = 100000;
+    uint8_t *large = malloc(size); assert(large); memset(large, 7, size); memcpy(large, tiny_png, sizeof(tiny_png));
+    assert(cwx_image_set(loop, &host, 1, 1, NULL, 0, large, size) && clipboard->image);
+    CwxSelectionRequest request = {.owner = 42, .requestor = 90, .selection = 10, .target = 11, .property = 50};
+    cwx_selection_request(loop, &request); assert(selected_length == 2 && selected_format == 32);
+    request.target = 99; cwx_selection_request(loop, &request); assert(!selection_notify.selection.property); // no text
+    request.target = 14; cwx_selection_request(loop, &request); assert(selected_type == 12 && clipboard->transfers == 1);
+    CwxEvent event = {0}; event.property.type = 28; event.property.window = 90; event.property.atom = 50; event.property.state = 1;
+    assert(cwx_clipboard_event(loop, &event) && selected_type == 14 && selected_length == 65536);
+    assert(cwx_clipboard_event(loop, &event) && selected_length == 100000 - 65536);
+    assert(cwx_clipboard_event(loop, &event) && !selected_length && !clipboard->sending);
+    free(large);
+    assert(!cwx_clipboard_get(loop, &host, text, sizeof(text), &written)); // an image is not text
+    assert(cwx_image_get(loop, &host, &image) == 1 && image.length == sizeof(tiny_png)); free(image.bytes);
+    assert(cwx_clipboard_set(loop, &host, "text", 4) && !cwx_image_get(loop, &host, &image));
+    cwx_clipboard_dispose(loop); free(loop); selection_owner = 0; notify_count = 0;
 }
 static CwxWindow drop_requestor = 700;
 static unsigned drop_destroyed, drop_converted, drop_property_reads;
@@ -442,13 +781,41 @@ static void async_drop_tests(void) {
     assert(drop_destroyed + 1 == drop_converted && drop_converted >= 1015);
     cwx_drop_retire(loop, &first); cwx_drop_retire(loop, &second); assert(!loop->drop_bytes); free(loop);
 }
+static int drop_translate(CwxDisplay *display, CwxWindow source, CwxWindow destination, int x, int y, int *out_x, int *out_y, CwxWindow *child) {
+    (void)display; assert(source == 100 && destination == 42);
+    *out_x = x - 1000; *out_y = y - 500; *child = 0; return 1;
+}
+static void drag_preview_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost host = {.window = 42, .token = 7, .visible = 1}; loop->hosts = &host; loop->root = 100;
+    CwxDropAtoms atoms = {.enter = 100, .position = 101, .status = 102, .leave = 103, .drop = 104, .finished = 105, .uri = 106, .copy = 107};
+    loop->drop_atoms = &atoms; host.drop = calloc(1, sizeof(*host.drop)); assert(host.drop);
+    loop->api.SendEvent = record_notify; loop->api.Flush = flush; loop->api.TranslateCoordinates = drop_translate;
+    CwEvent out;
+    CwxEvent enter = {0}; enter.client.type = 33; enter.client.format = 32; enter.client.window = 42; enter.client.message_type = 100;
+    enter.client.data.l[0] = 90; enter.client.data.l[1] = 5L << 24; enter.client.data.l[2] = 106;
+    CwxEvent at = enter; at.client.message_type = 101; at.client.data.l[1] = 0; at.client.data.l[2] = (1010L << 16) | 520;
+    assert(cwx_drop_event(loop, &enter) && cwx_drop_event(loop, &at));
+    assert(cw_drag_next(&host.drag, host.token, &out) && out.kind == CW_DRAG_ENTER && out.x == 10 && out.y == 20);
+    for (int i = 0; i < 50; ++i) { at.client.data.l[2] = ((1011L + i) << 16) | 520; assert(cwx_drop_event(loop, &at)); }
+    assert(cw_drag_next(&host.drag, host.token, &out) && out.kind == CW_DRAG_MOVE && out.x == 60 && !cw_drag_next(&host.drag, host.token, &out));
+    CwxEvent leave = enter; leave.client.message_type = 103;
+    assert(cwx_drop_event(loop, &leave) && cw_drag_next(&host.drag, host.token, &out) && out.kind == CW_DRAG_LEAVE);
+    // Files this window cannot take never start a preview.
+    enter.client.data.l[2] = 999; assert(cwx_drop_event(loop, &enter) && cwx_drop_event(loop, &at) && !cw_drag_next(&host.drag, host.token, &out));
+    assert(cwx_drop_event(loop, &leave) && !cw_drag_next(&host.drag, host.token, &out));
+    // A window that is hidden during the drag ends it.
+    enter.client.data.l[2] = 106; assert(cwx_drop_event(loop, &enter) && cwx_drop_event(loop, &at) && cw_drag_next(&host.drag, host.token, &out));
+    cwx_drop_inactive(loop, &host); assert(cw_drag_next(&host.drag, host.token, &out) && out.kind == CW_DRAG_LEAVE);
+    cwx_drop_retire(loop, &host); free(loop);
+}
 static void drop_tests(void) {
     CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
     CwxHost host = {0}; host.window = 42; host.token = 7; host.visible = 1; loop->hosts = &host;
     CwxDropAtoms atoms = {0}; atoms.enter = 100; atoms.position = 101; atoms.status = 102;
     atoms.leave = 103; atoms.drop = 104; atoms.finished = 105; atoms.uri = 106; atoms.copy = 107;
     loop->drop_atoms = &atoms; host.drop = calloc(1, sizeof(*host.drop)); assert(host.drop);
-    loop->api.SendEvent = record_notify; loop->api.Flush = flush;
+    loop->api.SendEvent = record_notify; loop->api.Flush = flush; loop->api.TranslateCoordinates = drop_translate; loop->root = 100;
     CwxEvent event = {0}; event.client.type = 33; event.client.format = 32; event.client.window = 42;
     event.client.message_type = atoms.enter; event.client.data.l[0] = 90;
     event.client.data.l[1] = 5L << 24; event.client.data.l[2] = 106;
@@ -490,12 +857,12 @@ static int free_property(void *data) { free(data); return 0; }
 static int wm_property(CwxDisplay *display, CwxWindow window, CwxAtom property, long offset, long length, int delete,
         CwxAtom requested, CwxAtom *type, int *format, unsigned long *count, unsigned long *after, unsigned char **bytes) {
     (void)window; (void)offset; (void)length; (void)delete; (void)requested;
-    static const char *names[] = {"_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_MODAL", "_NET_MOVERESIZE_WINDOW", "_NET_ACTIVE_WINDOW"};
+    static const char *names[] = {"_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_MODAL", "_NET_MOVERESIZE_WINDOW", "_NET_ACTIVE_WINDOW", "_NET_WM_MOVERESIZE"};
     *type = 4; *format = 32; *after = 0; *count = 0; *bytes = NULL;
     if (!supports_protocols) return 0;
-    size_t n = property == atom_name(display, "_NET_SUPPORTED", 0) ? 8 : 2;
+    size_t n = property == atom_name(display, "_NET_SUPPORTED", 0) ? 9 : 2;
     unsigned long *atoms = malloc(n * sizeof(*atoms)); assert(atoms);
-    if (n == 8) {
+    if (n == 9) {
         for (size_t i = 0; i < n; ++i) atoms[i] = atom_name(display, names[i], 0);
         if (supports_protocols == 2) atoms[4] = 0; // WM has maximize, but not above.
         if (supports_protocols == 3) atoms[1] = 0; // WM has state, but no fullscreen.
@@ -592,6 +959,44 @@ static void control_tests(void) {
     for (size_t i = 1; i < 5; ++i) assert(selection_notify.client.data.l[i] == 0);
     supports_protocols = 1;
     assert(!test_error_handler); free(loop);
+}
+static int frame_ungrab(CwxDisplay *display, unsigned long time) { (void)display; assert(time); return 1; }
+static void frame_tests(void) {
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
+    CwxHost host = {.window = 42, .token = 7, .visible = 1, .resizable = 1}; loop->hosts = &host; loop->root = 100;
+    loop->api.InternAtom = atom_name; loop->api.SetErrorHandler = error_handler; loop->api.Sync = synced;
+    loop->api.GetWindowProperty = wm_property; loop->api.Free = free_property; loop->api.SendEvent = record_notify;
+    loop->api.UngrabPointer = frame_ungrab; loop->api.Flush = flush; loop->api.Pending = no_pending;
+    supports_protocols = 1;
+    CwxEvent press = {0}; press.button.type = 4; press.button.window = 42; press.button.button = 1;
+    press.button.x = 5; press.button.y = 5; press.button.x_root = 305; press.button.y_root = 205; press.button.time = 1000;
+    int before = notify_count;
+    cwx_decode(loop, &press); assert(loop->count == 1 && notify_count == before); loop->count = 0; // no regions
+    static const long directions[] = {8, 0, 1, 2, 3, 4, 5, 6, 7}; // EWMH
+    for (int role = CW_HIT_MOVE; role <= CW_HIT_RESIZE_W; ++role) {
+        const int32_t region[5] = {0, 0, 10, 10, role};
+        assert(cwx_set_hit_regions(loop, &host, region, 1));
+        cwx_decode(loop, &press);
+        assert(!loop->count && notify_count == ++before && notify_target == 100 && notify_mask == 1572864L);
+        assert(selection_notify.client.window == 42 && selection_notify.client.message_type == atom_name(NULL, "_NET_WM_MOVERESIZE", 0));
+        assert(selection_notify.client.data.l[0] == 305 && selection_notify.client.data.l[1] == 205);
+        assert(selection_notify.client.data.l[2] == directions[role - 1] && selection_notify.client.data.l[3] == 1);
+    }
+    press.button.x = 10; cwx_decode(loop, &press); assert(loop->count == 1 && notify_count == before); loop->count = 0; press.button.x = 5;
+    host.resizable = 0; cwx_decode(loop, &press); assert(loop->count == 1 && notify_count == before); loop->count = 0; host.resizable = 1;
+    // A second press on a move region toggles maximize instead of moving.
+    const int32_t move[5] = {0, 0, 10, 10, CW_HIT_MOVE};
+    assert(cwx_set_hit_regions(loop, &host, move, 1));
+    host.pressed_time = 0;
+    press.button.time = 5000; cwx_decode(loop, &press); assert(selection_notify.client.message_type == atom_name(NULL, "_NET_WM_MOVERESIZE", 0));
+    press.button.time = 5200; cwx_decode(loop, &press);
+    assert(selection_notify.client.message_type == atom_name(NULL, "_NET_WM_STATE", 0) && selection_notify.client.data.l[0] == 0);
+    press.button.time = 5300; cwx_decode(loop, &press); // the third press starts over
+    assert(selection_notify.client.message_type == atom_name(NULL, "_NET_WM_MOVERESIZE", 0) && !loop->count);
+    before = notify_count; supports_protocols = 0; // no window manager to hand it to
+    cwx_decode(loop, &press); assert(loop->count == 1 && notify_count == before); loop->count = 0; supports_protocols = 1;
+    assert(cwx_set_hit_regions(loop, &host, NULL, 0)); cwx_decode(loop, &press); assert(loop->count == 1 && notify_count == before);
+    free(loop);
 }
 static void ime_tests(void) {
     CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
@@ -889,7 +1294,7 @@ static void native_x11(void) {
 #endif
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--registry-only")) {
-        registry_tests();
+        registry_tests(); tray_tests(); image_tests(); desktop_tests();
         puts("Native window registry and management requests passed (no desktop opened)");
         return 0;
     }
@@ -900,10 +1305,10 @@ int main(int argc, char **argv) {
     }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); async_drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests(); scale_tests(); x11_lifecycle_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); x11_image_tests(); drop_tests(); drag_preview_tests(); async_drop_tests(); control_tests(); frame_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests(); scale_tests(); x11_lifecycle_tests();
 #else
     (void)argc; (void)argv;
 #endif
-    registry_tests(); puts("Native transport registry, pixels and events passed (no display opened)");
+    registry_tests(); tray_tests(); image_tests(); desktop_tests(); puts("Native transport registry, pixels and events passed (no display opened)");
     return 0;
 }

@@ -3,15 +3,13 @@
 #ifndef CARROT_WINDOW_HOST_HEADLESS_H
 #define CARROT_WINDOW_HOST_HEADLESS_H
 
-#include "window_host.h"
+#include "window_model.h"
 #include <stdlib.h>
 #include <string.h>
 
 enum {
     CWH_EVENT_CAPACITY = 64,
-    CWH_CLIPBOARD_MAX = 1048576,
-    CWH_HIT_REGION_LIMIT = 16,
-    CWH_HIT_ROLE_MAX = 9
+    CWH_CLIPBOARD_MAX = 1048576
 };
 
 typedef struct CwhWindow {
@@ -23,6 +21,9 @@ typedef struct CwhWindow {
     int visible, resizable, decorated, maximized, minimized, fullscreen, topmost;
     uint64_t parent;
     double scale;
+    CwHitMap hits;
+    CwDrag drag;
+    int dark; // last value reported to this window
 } CwhWindow;
 
 typedef struct CwhLoop {
@@ -32,6 +33,11 @@ typedef struct CwhLoop {
     size_t event_count;
     char *clipboard;
     size_t clipboard_length;
+    uint8_t *image; // straight RGBA8; text and image replace each other
+    int image_width, image_height;
+    int dark;
+    char *message_title, *message_text;
+    int message_style;
 } CwhLoop;
 
 static char *cwh_copy_title(const char *title) {
@@ -39,35 +45,6 @@ static char *cwh_copy_title(const char *title) {
     char *copy = malloc(length);
     if (copy) memcpy(copy, title, length);
     return copy;
-}
-
-static int cwh_utf8(const char *text, size_t length) {
-    size_t i = 0;
-    while (i < length) {
-        unsigned lead = (unsigned char)text[i++];
-        if (!lead) return 0;
-        if (lead < 0x80u) continue;
-        unsigned rest;
-        uint32_t cp, minimum;
-        if (lead >= 0xc2u && lead <= 0xdfu) {
-            rest = 1u; cp = lead & 0x1fu; minimum = 0x80u;
-        } else if (lead >= 0xe0u && lead <= 0xefu) {
-            rest = 2u; cp = lead & 0x0fu; minimum = 0x800u;
-        } else if (lead >= 0xf0u && lead <= 0xf4u) {
-            rest = 3u; cp = lead & 0x07u; minimum = 0x10000u;
-        } else {
-            return 0;
-        }
-        if (rest > length - i) return 0;
-        for (unsigned j = 0; j < rest; ++j) {
-            unsigned next = (unsigned char)text[i++];
-            if ((next & 0xc0u) != 0x80u) return 0;
-            cp = (cp << 6) | (next & 0x3fu);
-        }
-        if (cp < minimum || cp > 0x10ffffu ||
-            (cp >= 0xd800u && cp <= 0xdfffu)) return 0;
-    }
-    return 1;
 }
 
 static CwhWindow *cwh_live(CwhLoop *loop, void *owner) {
@@ -116,6 +93,9 @@ static void cwh_close(void *ctx) {
         w = next;
     }
     free(loop->clipboard);
+    free(loop->image);
+    free(loop->message_title);
+    free(loop->message_text);
     free(loop);
 }
 
@@ -159,6 +139,7 @@ static void *cwh_create(void *ctx, const CwConfig *config) {
     w->topmost = (config->flags & 32u) != 0;
     w->parent = 0;
     w->scale = 1.0;
+    w->dark = loop->dark;
     w->next = loop->windows;
     loop->windows = w;
     return w;
@@ -246,6 +227,14 @@ static int cwh_poll(void *ctx, CwEvent *out) {
         cw_fail("Invalid headless event poll");
         return -1;
     }
+    for (CwhWindow *w = loop->windows; w; w = w->next) {
+        if (cw_drag_next(&w->drag, w->token, out)) return 1;
+        if (w->dark != loop->dark) {
+            w->dark = loop->dark;
+            *out = (CwEvent){.window = w->token, .kind = CW_THEME, .a = w->dark};
+            return 1;
+        }
+    }
     if (loop->event_count == 0) return 0;
     *out = loop->events[loop->event_head];
     memset(&loop->events[loop->event_head], 0, sizeof(CwEvent));
@@ -290,7 +279,7 @@ static int cwh_clipboard_set(void *ctx, void *owner, const char *text,
         return 0;
     }
     if (length > (size_t)CWH_CLIPBOARD_MAX || (!text && length) ||
-        (length && !cwh_utf8(text, length))) {
+        (length && !cw_text_valid(text, length))) {
         cw_fail("Headless clipboard text is invalid or too large");
         return 0;
     }
@@ -303,7 +292,91 @@ static int cwh_clipboard_set(void *ctx, void *owner, const char *text,
     free(loop->clipboard);
     loop->clipboard = copy;
     loop->clipboard_length = length;
+    free(loop->image);
+    loop->image = NULL;
     return 1;
+}
+
+static int cwh_image_set(void *ctx, void *owner, int width, int height, const uint8_t *rgba, size_t rgba_length,
+                         const uint8_t *png, size_t png_length) {
+    CwhLoop *loop = ctx;
+    (void)png; (void)png_length;
+    if (!cwh_live(loop, owner)) return cw_fail("Invalid headless clipboard window");
+    uint8_t *copy = malloc(rgba_length);
+    if (!copy) return cw_fail("Cannot allocate headless clipboard image");
+    memcpy(copy, rgba, rgba_length);
+    free(loop->image);
+    free(loop->clipboard);
+    loop->clipboard = NULL;
+    loop->clipboard_length = 0;
+    loop->image = copy;
+    loop->image_width = width;
+    loop->image_height = height;
+    return 1;
+}
+
+static int cwh_image_get(void *ctx, void *owner, CwImage *out) {
+    CwhLoop *loop = ctx;
+    if (!cwh_live(loop, owner)) { cw_fail("Invalid headless clipboard window"); return -1; }
+    if (!loop->image) return 0;
+    size_t length = (size_t)loop->image_width * (size_t)loop->image_height * 4u;
+    uint8_t *copy = malloc(length);
+    if (!copy) { cw_fail("Cannot allocate headless clipboard image"); return -1; }
+    memcpy(copy, loop->image, length);
+    *out = (CwImage){CW_IMAGE_RGBA, loop->image_width, loop->image_height, copy, length};
+    return 1;
+}
+
+// No screen to show it on: keep the request and answer at once.
+static int cwh_message(void *ctx, void *owner, int style, const char *title, const char *text) {
+    CwhLoop *loop = ctx;
+    if (!cwh_live(loop, owner)) return cw_fail("Invalid headless message box parent");
+    char *name = cwh_copy_title(title), *body = cwh_copy_title(text);
+    if (!name || !body) { free(name); free(body); return cw_fail("Cannot allocate headless message box"); }
+    free(loop->message_title);
+    free(loop->message_text);
+    loop->message_title = name;
+    loop->message_text = body;
+    loop->message_style = style;
+    return 1;
+}
+
+static int cwh_tray(void *ctx, void *owner, const CwTray *tray, int change) {
+    (void)tray; (void)change; // the common registry already holds the whole model
+    return cwh_live(ctx, owner) ? 1 : cw_fail("Invalid headless tray window");
+}
+
+static int cwh_set_theme(CwhLoop *loop, int dark) { loop->dark = dark; return 1; }
+
+// Replays what a desktop sends during an external file drag.
+static int cwh_drag(CwhLoop *loop, CwhWindow *w, int action, double x, double y, const char *paths, size_t length) {
+    if (action == 0) {
+        if (!(x >= -1e7 && x <= 1e7 && y >= -1e7 && y <= 1e7)) return cw_fail("Invalid headless drag position");
+        cw_drag_over(&w->drag, x, y);
+        return 1;
+    }
+    if (action == 1) { cw_drag_end(&w->drag); return 1; }
+    if (action != 2 || !paths || !length || paths[length - 1]) return cw_fail("Invalid headless drop");
+    size_t events = 2;
+    for (size_t i = 0; i < length;) {
+        size_t size = strlen(paths + i);
+        if (!size || size >= sizeof(((CwEvent *)0)->text) || !cw_text_valid(paths + i, size))
+            return cw_fail("Headless drop paths need 1 to 1023 bytes of UTF-8");
+        ++events;
+        i += size + 1;
+    }
+    if (events > (size_t)CWH_EVENT_CAPACITY - loop->event_count) return cw_fail("Headless event queue is full");
+    cw_drag_end(&w->drag);
+    CwEvent event = {.window = w->token, .kind = CW_DROP_BEGIN};
+    (void)cwh_push_event(loop, &event);
+    for (size_t i = 0; i < length;) {
+        event = (CwEvent){.window = w->token, .kind = CW_DROP_FILE, .length = strlen(paths + i)};
+        memcpy(event.text, paths + i, event.length);
+        (void)cwh_push_event(loop, &event);
+        i += event.length + 1;
+    }
+    event = (CwEvent){.window = w->token, .kind = CW_DROP_END};
+    return cwh_push_event(loop, &event);
 }
 
 static int cwh_edit(void *ctx, void *owner, int active,
@@ -422,8 +495,7 @@ static int cwh_manage(void *ctx, void *owner, int action, int a, int b) {
 }
 
 static int cwh_dark_mode(void *ctx) {
-    (void)ctx;
-    return 0;
+    return ((const CwhLoop *)ctx)->dark;
 }
 
 static int cwh_geometry(void *ctx, void *owner, int32_t out[5]) {
@@ -458,16 +530,7 @@ static int cwh_set_hit_regions(void *ctx, void *owner,
                                const int32_t *regions, size_t count) {
     CwhWindow *w = cwh_live(ctx, owner);
     if (!w) return cw_fail("Invalid headless window");
-    if (count > (size_t)CWH_HIT_REGION_LIMIT || (count && !regions))
-        return cw_fail("Headless hit tests accept at most 16 regions");
-    for (size_t i = 0; i < count; ++i) {
-        const int32_t *r = regions + i * 5u;
-        if (r[0] < 0 || r[1] < 0 || r[2] < 1 || r[2] > 32768 ||
-            r[3] < 1 || r[3] > 32768 || r[0] > 32768 - r[2] ||
-            r[1] > 32768 - r[3] || r[4] < 0 ||
-            r[4] > CWH_HIT_ROLE_MAX)
-            return cw_fail("Invalid headless hit region rectangle or role");
-    }
+    cw_hits_set(&w->hits, regions, count);
     return 1;
 }
 
@@ -482,7 +545,9 @@ static const CwBackend *cw_headless_backend(void) {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE | CW_CAP_POINTER |
                         CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT |
                         CW_CAP_HIDPI | CW_CAP_CLIPBOARD | CW_CAP_DIALOGS |
-                        CW_CAP_DROP | CW_CAP_CURSOR | CW_CAP_MANAGE,
+                        CW_CAP_DROP | CW_CAP_CURSOR | CW_CAP_MANAGE |
+                        CW_CAP_TRAY | CW_CAP_IMAGE | CW_CAP_MESSAGE |
+                        CW_CAP_DRAG | CW_CAP_THEME | CW_CAP_HIT_REGIONS,
         .open = cwh_open,
         .close = cwh_close,
         .create = cwh_create,
@@ -504,7 +569,11 @@ static const CwBackend *cw_headless_backend(void) {
         .geometry = cwh_geometry,
         .set_icon = cwh_set_icon,
         .set_hit_regions = cwh_set_hit_regions,
-        .wait = cwh_wait
+        .wait = cwh_wait,
+        .image_get = cwh_image_get,
+        .image_set = cwh_image_set,
+        .message = cwh_message,
+        .tray = cwh_tray
     };
     return &backend;
 }

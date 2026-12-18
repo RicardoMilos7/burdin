@@ -35,10 +35,12 @@ static void cwx_drop_reset(CwxLoop *loop, CwxHost *host) {
     drop->generation = generation == UINT64_MAX ? UINT64_MAX : generation + 1;
 }
 static void cwx_drop_cancel(CwxLoop *loop, CwxHost *host) {
+    cw_drag_end(&host->drag);
     if (host->drop && host->drop->pending) cwx_drop_reply(loop, host, 1, 0);
     cwx_drop_reset(loop, host);
 }
 static void cwx_drop_inactive(CwxLoop *loop, CwxHost *host) {
+    cw_drag_end(&host->drag);
     // A fully staged batch has already been accepted. Keep its outgoing frame
     // intact, but retire an unfinished selection immediately on native unmap.
     if (host->drop && host->drop->pending) cwx_drop_cancel(loop, host);
@@ -217,9 +219,18 @@ static int cwx_drop_event(CwxLoop *loop, CwxEvent *native) {
     }
     if ((CwxWindow)event->data.l[0] != drop->source || !drop->source) return 1;
     if (event->message_type == atoms->position) {
-        cwx_drop_reply(loop, host, 0, drop->accepted && host->visible && cwx_accepts_input(loop, host)); return 1;
+        int accepted = drop->accepted && host->visible && cwx_accepts_input(loop, host);
+        cwx_drop_reply(loop, host, 0, accepted);
+        // Root coordinates, 16 bits each; the preview reports client pixels.
+        int x = (int)(((unsigned long)event->data.l[2] >> 16) & 0xffffu), y = (int)((unsigned long)event->data.l[2] & 0xffffu);
+        CwxWindow child = 0;
+        if (accepted && loop->api.TranslateCoordinates(loop->display, loop->root, host->window, x, y, &x, &y, &child))
+            cw_drag_over(&host->drag, x, y);
+        else cw_drag_end(&host->drag);
+        return 1;
     }
     if (event->message_type == atoms->leave) { cwx_drop_cancel(loop, host); return 1; }
+    cw_drag_end(&host->drag); // the files follow once the selection arrives
     if (!drop->accepted || !host->visible || !cwx_accepts_input(loop, host) || drop->pending || drop->stage) {
         cwx_drop_reply(loop, host, 1, 0); cwx_drop_reset(loop, host); return 1;
     }

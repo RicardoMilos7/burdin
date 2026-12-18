@@ -589,8 +589,47 @@ The shell may suppress notifications; no click is synthesized.
 
 ### #1693: Update tray appearance without resetting the menu
 
-The `window` backends have no system tray yet: every tray call returns an
-error, so there is nothing to check on a desktop until one is added.
+See [the tray checks](#1770-tray-icon-and-menu).
+
+### #1770: Tray icon and menu
+
+**Ready, not run on a desktop.** Run
+`carrot run packages/radish/examples/desktop_services.ct` on Windows, macOS,
+GNOME (with and without the AppIndicator extension), and KDE Plasma. On each:
+
+- The icon appears with its tooltip, and disappears when the app closes.
+- The menu shows **Count**, a checked **Autosave**, and a disabled **Unavailable**.
+- **Count** increments the counter. **Autosave** changes its check mark.
+- **Change tray** replaces the icon and tooltip and keeps the menu.
+- On Windows, restart Explorer: the icon and its menu come back.
+- On GNOME without the extension, the app says that there is no tray.
+
+### #1771: Image clipboard
+
+**Ready, not run on a desktop.** In the same example, choose **Copy image** and
+paste in an image editor: a half-transparent orange square. Copy an image in
+another program and choose **Read image**: the app shows its size. Copy text and
+choose it again: the app says that there is no image. Check Windows, macOS, X11,
+and Wayland.
+
+### #1772: Message boxes
+
+**Ready, not run on a desktop.** Choose **Show messages**. An information, a
+warning, and an error box appear in turn, each with its own icon, above the app's
+window. Check Windows, macOS, X11, and Wayland; Linux needs `zenity` or `kdialog`.
+
+### #1773: Drag position before the drop
+
+**Ready, not run on a desktop.** Drag a file over the example's window. The
+status shows the position as it moves, and clears when the drag leaves, when
+Escape cancels it, and when the file drops. Check Windows, macOS, X11, and
+Wayland, with display scaling other than 100% on at least one.
+
+### #1774: Theme change while running
+
+**Ready, not run on a desktop.** With the example open, switch the system between
+light and dark. The window repaints at once in the new palette. Check Windows,
+macOS, GNOME, and KDE Plasma.
 
 ### #1639: Radish configured native startup
 
@@ -638,10 +677,12 @@ and corner. Tab to **Maximize or restore** and **Close window** and activate
 them by keyboard. Click those controls to confirm they do not become drag
 targets. Repeat at fractional/high DPI and after moving between monitors.
 
-Backend support for custom hit regions varies; the example reports
-a rejected map and restores standard decorations when possible. This
-checkpoint does not implement transparent, blurred, rounded OS windows,
-or guarantee compositor snap or double-click behavior.
+The hit regions come from #1775. Double-click the strip: the window does what
+the system's own title bars do. On Windows, also drag the strip to a screen edge
+and check that the window snaps. Check Windows, macOS, X11, and Wayland; none has
+been run on a desktop yet. If a backend rejects the map, the example says so and
+restores standard decorations. This checkpoint does not implement transparent,
+blurred, or rounded OS windows.
 
 ### #1659: Client menu check and radio state
 

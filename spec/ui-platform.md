@@ -116,8 +116,7 @@ custom frame hit regions are half-open client-space rectangles, first match wins
 list detaches the native handler.
 The 16-region bound and C-owned snapshot keep OS hit tests free of application
 callbacks or borrowed frame data. Named `Client` regions preserve interactive input inside a
-larger `Drag` rectangle. Unsupported icon/hit capabilities are not silently emulated; Cocoa resize
-zones are unsupported and Wayland icon support depends on its toplevel icon protocol.
+larger `Drag` rectangle. Unsupported icon/hit capabilities are not silently emulated; Wayland icon support depends on its toplevel icon protocol.
 
 `packages/window/tests/native_transport.c` and the headless backend test API and lifetime contracts, not
 actual platform window manager policies.

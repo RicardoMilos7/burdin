@@ -296,3 +296,61 @@ file transfers immediately, even before a later FocusOut. Hidden-window keys are
 not reinterpreted as fallback text. Programmatic resize of a non-resizable window
 updates its fixed WM hints first; min/max constraints still apply. These are
 source-level protocol tests, not evidence from a running window manager.
+
+**WIN11 (Image clipboard).** `set_clipboard_image` copies one straight-alpha
+RGBA8 image together with its PNG encoding. Both are checked before the
+clipboard changes: 1 to 32768 pixels per side, at most 256 MiB of pixels, and at
+most 64 MiB of PNG. `clipboard_image` returns `None` without an image, and
+otherwise `NativeImage.Png` or `NativeImage.Rgba`, whichever the desktop has.
+The package does not decode PNG, so the caller must decode it with limits. The
+limits apply to reads too. Windows uses the `PNG` format and `CF_DIBV5`, macOS
+`public.png` and TIFF, and X11 and Wayland `image/png`. A transfer from another
+program fails when its owner goes away or stops sending; no wait is unbounded.
+
+**WIN12 (Message boxes).** `show_message` shows one message with an information,
+warning, or error style and one button, and returns after it closes. The window
+must be live, the title at most 1 KiB, and the message at most 64 KiB of UTF-8
+without NUL. Windows uses `MessageBoxW` and macOS `NSAlert`. Linux runs `zenity`
+or `kdialog` and fails when neither is installed; the text is passed as literal
+text, never as markup or through a shell. While a Linux box is open, the
+application's own windows do not repaint.
+
+**WIN13 (Drag position).** A file drag over a window reports
+`DragDropEvent.Entered`, `Moved`, and `Left` with physical client positions. One
+window keeps at most one unread `Moved`, with the latest position. A drop reports
+`Left` before `Dropped`. No event is delivered for a window that closed.
+The paths are only known at the drop.
+
+**WIN14 (Theme changes).** `WindowEvent.ThemeChanged` arrives at each window when
+the system's light or dark appearance changes, and not when a notification
+repeats the current value. Linux reads the settings portal and reports nothing
+without one.
+
+**WIN15 (Tray).** A window owns at most one tray icon: a tooltip of at most 4 KiB,
+an icon of at most 1024 pixels per side, and a menu of at most 256 commands. An
+entry has an item ID that is unique in its menu and a command ID, both from 1 to
+65535, a label of at most 1 KiB, and an enabled state; one created with a check
+mark is a checkbox. A rejected change leaves the tray as it was. Choosing an
+enabled entry sends `WindowEvent.TrayCommand`, and never changes the check mark
+by itself. Hiding the tray or closing the window removes the icon. Linux uses
+StatusNotifierItem, and a session without a panel for it gives
+`UnsupportedPlatform`.
+
+**WIN16 (Hit regions).** `set_hit_regions` replaces a window's map of at most 16
+rectangles in client units, or clears it with an empty slice. Rectangles are
+half-open and the first match wins; outside them the client area is ordinary. An
+invalid list leaves the old map in place. A press on a move or resize region
+starts the desktop's own move or resize, and does not reach the application. A
+double click on a move region follows the system's title bar setting. Regions may
+lie outside the window after a resize. The resize cursor is not set for the
+application on X11 and Wayland.
+
+The `headless_` methods of `NativeEventLoop` stand in for the desktop in tests:
+they change the theme, replay a drag, choose a tray command, read the last
+message box, and look up a hit region. They fail on a real desktop.
+
+WIN11 to WIN16 are tested by `packages/window/src/desktop_service_tests.ct`, by
+`packages/radish/src/desktop_service_tests.ct` with
+`CARROT_WINDOW_BACKEND=headless CARROT_UI_TEST_DESKTOP=1`, and by the C fixtures
+that `python3 tests/check_native_window.py` builds for the host. The manual
+checks are in `docs/desktop-verification-1639-1759.md`.

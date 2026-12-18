@@ -175,7 +175,9 @@ static void cwx_xi_decode(CwxLoop *loop, CwxXiDeviceEvent *native) {
         event.kind = CW_WHEEL;
         if (button <= 5) event.y = button == 4 ? 1.0 : -1.0;
         else event.x = button == 6 ? -1.0 : 1.0;
-    } else { event.kind = CW_BUTTON; event.a = button == 8 ? 4 : button == 9 ? 5 : (int)button; event.b = native->evtype == 4; }
+    } else if (native->evtype == 4 && button == 1 &&
+               cwx_frame_press(loop, host, native->x, native->y, native->root_x, native->root_y, native->time)) return;
+    else { event.kind = CW_BUTTON; event.a = button == 8 ? 4 : button == 9 ? 5 : (int)button; event.b = native->evtype == 4; }
     (void)cwx_queue(loop, event);
 }
 static int cwx_touch_event(CwxLoop *loop, CwxEvent *event) {

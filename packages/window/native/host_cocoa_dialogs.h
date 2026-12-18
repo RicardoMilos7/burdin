@@ -267,6 +267,16 @@ static int cw_cocoa_dialog_location(CwCocoaId panel, int kind, const char *locat
     cw_cocoa_void(path, "release");
     return 1;
 }
+#ifndef RTLD_DEFAULT
+#define RTLD_DEFAULT ((void *)-2)
+#endif
+static int cw_cocoa_blocks(void) {
+    CwCocoaRuntime *r = &cw_cocoa_runtime;
+    if (!r->stack_block) r->stack_block = dlsym(RTLD_DEFAULT, "_NSConcreteStackBlock");
+    if (!r->block_copy) *(void **)(&r->block_copy) = dlsym(RTLD_DEFAULT, "_Block_copy");
+    if (!r->block_release) *(void **)(&r->block_release) = dlsym(RTLD_DEFAULT, "_Block_release");
+    return r->stack_block && r->block_copy && r->block_release;
+}
 static int cw_cocoa_dialog(void *opaque, void *owner, uint32_t request, int kind, const char *filters, size_t length, const char *location) {
     CwCocoaLoop *loop = opaque;
     CwCocoaWindow *host = owner;
@@ -276,13 +286,7 @@ static int cw_cocoa_dialog(void *opaque, void *owner, uint32_t request, int kind
     for (CwCocoaDialog *d = loop->dialogs; d; d = d->next)
         if (d->owner == host->token) return cw_fail("An AppKit dialog is already open for this window");
     CwCocoaRuntime *r = &cw_cocoa_runtime;
-#ifndef RTLD_DEFAULT
-#define RTLD_DEFAULT ((void *)-2)
-#endif
-    if (!r->stack_block) r->stack_block = dlsym(RTLD_DEFAULT, "_NSConcreteStackBlock");
-    if (!r->block_copy) *(void **)(&r->block_copy) = dlsym(RTLD_DEFAULT, "_Block_copy");
-    if (!r->block_release) *(void **)(&r->block_release) = dlsym(RTLD_DEFAULT, "_Block_release");
-    if (!r->stack_block || !r->block_copy || !r->block_release) return cw_fail("Apple block runtime is unavailable for asynchronous panels");
+    if (!cw_cocoa_blocks()) return cw_fail("Apple block runtime is unavailable for asynchronous panels");
     CwCocoaDialog *dialog = calloc(1, sizeof(*dialog));
     if (!dialog) return cw_fail("Could not allocate AppKit dialog state");
     atomic_init(&dialog->references, 1u);

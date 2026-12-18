@@ -120,8 +120,74 @@ static void check_screen_work_area(void) {
     assert(edges[0] == 0.0 && edges[1] == 0.0 && edges[2] == 1440.0 && edges[3] == 900.0);
 }
 
+static int same_rect(CwCocoaRect a, CwCocoaRect b) { return memcmp(&a, &b, sizeof(a)) == 0; }
+
+static void check_hit_resize(void) {
+    const CwCocoaRect frame = {{100, 100}, {400, 300}};
+    const CwCocoaSize minimum = {200, 150}, maximum = {600, 500};
+    // Screen coordinates grow upward: dragging the top edge up is a positive dy.
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_E, 50, 99, minimum, maximum), (CwCocoaRect){{100, 100}, {450, 300}}));
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_W, 50, 99, minimum, maximum), (CwCocoaRect){{150, 100}, {350, 300}}));
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_N, 99, 40, minimum, maximum), (CwCocoaRect){{100, 100}, {400, 340}}));
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_S, 99, 40, minimum, maximum), (CwCocoaRect){{100, 140}, {400, 260}}));
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_NW, -50, 40, minimum, maximum), (CwCocoaRect){{50, 100}, {450, 340}}));
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_NE, 50, 40, minimum, maximum), (CwCocoaRect){{100, 100}, {450, 340}}));
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_SE, 50, -40, minimum, maximum), (CwCocoaRect){{100, 60}, {450, 340}}));
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_SW, -50, -40, minimum, maximum), (CwCocoaRect){{50, 60}, {450, 340}}));
+    // A clamped edge stops; the opposite one never moves.
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_SW, 1000, 1000, minimum, maximum), (CwCocoaRect){{300, 250}, {200, 150}}));
+    assert(same_rect(cw_cocoa_resized_frame(frame, CW_HIT_RESIZE_NE, 1000, 1000, minimum, maximum), (CwCocoaRect){{100, 100}, {600, 500}}));
+}
+
+static void check_desktop_events(void) {
+    CwCocoaLoop loop = {0};
+    CwCocoaWindow first = {.loop = &loop, .token = 11, .live = 1, .dark = 0};
+    CwCocoaWindow second = {.loop = &loop, .token = 22, .live = 1, .dark = -1, .next = &first};
+    loop.windows = &second;
+    cw_cocoa_theme_set(&loop, 0); // no change, and a first known value is not one
+    assert(!loop.count && second.dark == 0);
+    cw_cocoa_theme_set(&loop, 1);
+    cw_cocoa_theme_set(&loop, 1);
+    cw_cocoa_theme_set(&loop, -1);
+    assert(loop.count == 2 && loop.events[0].kind == CW_THEME && loop.events[0].window == 22 && loop.events[0].a == 1);
+    assert(loop.events[1].window == 11 && first.dark == 1);
+    loop.count = 0;
+
+    CwEvent event = {0};
+    cw_drag_over(&first.drag, 4, 5);
+    cw_drag_over(&first.drag, 6, 7);
+    assert(cw_cocoa_drag_next(&loop, &event) && event.kind == CW_DRAG_ENTER && event.window == 11 && event.x == 6 && event.y == 7);
+    assert(!cw_cocoa_drag_next(&loop, &event));
+    cw_drag_over(&first.drag, 8, 9);
+    cw_drag_over(&first.drag, 10, 11);
+    assert(cw_cocoa_drag_next(&loop, &event) && event.kind == CW_DRAG_MOVE && event.x == 10);
+    cw_cocoa_drag_exit(&first, NULL, NULL); // left or cancelled
+    cw_cocoa_drag_exit(&first, NULL, NULL); // draggingEnded: follows draggingExited:
+    assert(cw_cocoa_drag_next(&loop, &event) && event.kind == CW_DRAG_LEAVE && !cw_cocoa_drag_next(&loop, &event));
+    first.live = 0;
+    cw_cocoa_drag_exit(&first, NULL, NULL); // a window closed during the drag
+    first.live = 1;
+
+    CwTray *tray = calloc(1, sizeof(*tray));
+    assert(tray);
+    tray->count = 2;
+    tray->items[0] = (CwTrayItem){.id = 1, .command = 70, .enabled = 1, .checked = -1, .serial = 5};
+    tray->items[1] = (CwTrayItem){.id = 2, .command = 71, .enabled = 0, .checked = 1, .serial = 6};
+    cw_cocoa_tray_choose(&first, 5); // no tray
+    assert(!loop.count);
+    first.tray_model = tray;
+    cw_cocoa_tray_choose(&first, 6); // disabled after the menu opened
+    cw_cocoa_tray_choose(&first, 9); // removed
+    assert(!loop.count);
+    cw_cocoa_tray_choose(&first, 5);
+    assert(loop.count == 1 && loop.events[loop.read].kind == CW_TRAY_COMMAND && loop.events[loop.read].code == 70 && loop.events[loop.read].window == 11);
+    free(tray);
+    free(loop.events);
+}
+
 int main(void) {
     check_screen_work_area();
+    check_hit_resize();
     const char text[] = "a\xc3\xa9\xf0\x9f\x8c\xb1z";
     assert(cw_cocoa_utf8_prefix(text, sizeof(text)-1, 2)==1);
     assert(cw_cocoa_utf8_prefix(text, sizeof(text)-1, 4)==3);
@@ -168,6 +234,7 @@ int main(void) {
     loop = (CwCocoaLoop){0}; first.loop = &loop; first.live = 1;
     cw_cocoa_runtime.get_ivar = fake_ivar;
     cw_cocoa_runtime.selector = fake_selector;
+    check_desktop_events();
     assert(cw_cocoa_should_close(&first, NULL, NULL) == 0);
     assert(loop.count == 1 && loop.events[0].kind == CW_CLOSE && first.live);
     first.keys[0x38] = 1;
@@ -249,6 +316,8 @@ int main(void) {
     assert(cw_cocoa_fullscreen_needed(1,0,0)&&cw_cocoa_fullscreen_needed(0,1,0));
     assert(!cw_cocoa_fullscreen_needed(1,1,0)&&!cw_cocoa_fullscreen_needed(0,1,1));
     assert(cw_cocoa_backend()->dialog);
+    assert(cw_cocoa_backend()->tray && cw_cocoa_backend()->message && cw_cocoa_backend()->set_hit_regions);
+    assert(cw_cocoa_backend()->image_get && cw_cocoa_backend()->image_set);
     int any=0;
     const char filters[]="Sources\0ct;rs\0Archives\0tar.gz;zip\0";
     assert(cw_cocoa_filters_valid(filters,sizeof(filters)-1,&any)&&!any);

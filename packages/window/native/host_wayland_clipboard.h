@@ -5,6 +5,7 @@
 #define CWW_CLIP_UTF8 "text/plain;charset=utf-8"
 #define CWW_CLIP_X11_UTF8 "UTF8_STRING"
 #define CWW_CLIP_PLAIN "text/plain"
+#define CWW_CLIP_PNG "image/png"
 
 static void cww_clip_send_close(CwwClipSend *send) {
     if (send->bytes) {
@@ -74,7 +75,8 @@ static void cww_clip_target(void *data, struct CwwProxy *p, const char *type) {
 static void cww_clip_send(void *data, struct CwwProxy *p, const char *type, int32_t fd) {
     CwwLoop *loop = data;
     if (p != loop->clipboard_source || !type || !loop->clipboard_size ||
-        (strcmp(type, CWW_CLIP_UTF8) && strcmp(type, CWW_CLIP_X11_UTF8) && strcmp(type, CWW_CLIP_PLAIN))) {
+        (loop->clipboard_image ? strcmp(type, CWW_CLIP_PNG) != 0 :
+         strcmp(type, CWW_CLIP_UTF8) && strcmp(type, CWW_CLIP_X11_UTF8) && strcmp(type, CWW_CLIP_PLAIN))) {
         close(fd);
         return;
     }
@@ -112,13 +114,9 @@ static const struct {
     cww_clip_target, cww_clip_send, cww_clip_cancelled, cww_clip_noop, cww_clip_noop, cww_clip_action
 };
 
-static int cww_clipboard_set(void *ctx, void *owner, const char *text, size_t length) {
-    CwwLoop *loop = ctx;
-    CwwWindow *w = owner;
+static int cww_clip_own(CwwLoop *loop, const CwwWindow *w, const void *text, size_t length, int image) {
     if (!loop->data_device || loop->clipboard_serial_token != w->token)
         return cw_fail("Wayland clipboard ownership requires an input event on this window");
-    if (length > CW_URI_MAX_BYTES || (!text && length) || !cw_file_utf8(text, length))
-        return cw_fail("Wayland clipboard text is invalid or too large");
     char *bytes = malloc(length ? length : 1);
     if (!bytes) return cw_fail("Could not allocate Wayland clipboard selection");
     if (length) memcpy(bytes, text, length);
@@ -129,15 +127,77 @@ static int cww_clipboard_set(void *ctx, void *owner, const char *text, size_t le
         free(bytes);
         return cw_fail("Could not create Wayland clipboard source");
     }
-    CWW_REQUEST(loop, source, 0, CWW_CLIP_UTF8);
-    CWW_REQUEST(loop, source, 0, CWW_CLIP_X11_UTF8);
-    CWW_REQUEST(loop, source, 0, CWW_CLIP_PLAIN);
+    if (image) CWW_REQUEST(loop, source, 0, CWW_CLIP_PNG);
+    else {
+        CWW_REQUEST(loop, source, 0, CWW_CLIP_UTF8);
+        CWW_REQUEST(loop, source, 0, CWW_CLIP_X11_UTF8);
+        CWW_REQUEST(loop, source, 0, CWW_CLIP_PLAIN);
+    }
     CWW_REQUEST(loop, loop->data_device, 1, source, loop->clipboard_serial);
     cww_retire_source(loop);
     loop->clipboard_source = source;
     loop->clipboard_bytes = bytes;
     loop->clipboard_size = length;
+    loop->clipboard_image = image;
     return 1;
+}
+static int cww_clipboard_set(void *ctx, void *owner, const char *text, size_t length) {
+    if (length > CW_URI_MAX_BYTES || (!text && length) || !cw_file_utf8(text, length))
+        return cw_fail("Wayland clipboard text is invalid or too large");
+    return cww_clip_own(ctx, owner, text, length, 0);
+}
+static int cww_image_set(void *ctx, void *owner, int width, int height, const uint8_t *rgba, size_t rgba_length,
+                         const uint8_t *png, size_t png_length) {
+    (void)width; (void)height; (void)rgba; (void)rgba_length;
+    return cww_clip_own(ctx, owner, png, png_length, 1);
+}
+
+// Read one image. The owner gets 1.5 seconds for each step and ten in all, so
+// a silent or vanished one cannot hold the caller.
+static int cww_image_get(void *ctx, void *owner, CwImage *image) {
+    CwwLoop *loop = ctx;
+    const CwwWindow *window = owner;
+    if (loop->keyboard_token != window->token || !loop->selection_offer || !loop->selection_offer->png) return 0;
+    int fds[2];
+    if (!cww_pipe(fds)) { cw_fail("Could not create Wayland clipboard pipe"); return -1; }
+    CWW_REQUEST(loop, loop->selection_offer->proxy, 1, CWW_CLIP_PNG, fds[1]);
+    close(fds[1]);
+    uint8_t *bytes = NULL;
+    size_t size = 0, capacity = 0;
+    uint64_t start = cww_monotonic_ns() / 1000000u, step = start;
+    const char *error = "Wayland clipboard owner timed out";
+    int complete = 0;
+    while (!complete) {
+        uint64_t now = cww_monotonic_ns() / 1000000u;
+        if (now - step >= 1500u || now - start >= 10000u) break;
+        if (!cww_pump(loop)) { error = "Wayland disconnected during clipboard transfer"; break; }
+        cww_clip_send_pending(loop);
+        if (capacity - size < 65536u) {
+            capacity = capacity ? capacity * 2 : 262144u;
+            uint8_t *grown = realloc(bytes, capacity);
+            if (!grown) { error = "Cannot allocate Wayland clipboard image"; break; }
+            bytes = grown;
+        }
+        ssize_t count = read(fds[0], bytes + size, capacity - size);
+        if (count > 0) {
+            size += (size_t)count;
+            step = now;
+            if (size > CW_IMAGE_PNG_BYTES) { error = "Wayland clipboard image exceeds 64 MiB"; break; }
+        } else if (count == 0) complete = 1;
+        else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            struct pollfd waits[] = {
+                {.fd = fds[0], .events = POLLIN},
+                {.fd = loop->api.fd(loop->display), .events = POLLIN}
+            };
+            if (poll(waits, 2, 4) < 0 && errno != EINTR) { error = "Wayland clipboard pipe failed"; break; }
+        } else { error = "Wayland clipboard pipe failed"; break; }
+    }
+    close(fds[0]);
+    int result = -1;
+    if (complete) result = cw_png_image(bytes, size, image);
+    else cw_fail(error);
+    free(bytes);
+    return result;
 }
 
 // Do not block indefinitely on a selection owner. There is one bounded
@@ -188,4 +248,5 @@ static int cww_clipboard_get(void *ctx, void *owner, char *out, size_t capacity,
 #undef CWW_CLIP_UTF8
 #undef CWW_CLIP_X11_UTF8
 #undef CWW_CLIP_PLAIN
+#undef CWW_CLIP_PNG
 #endif

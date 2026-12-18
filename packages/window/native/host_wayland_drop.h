@@ -36,6 +36,7 @@ static void cww_offer_mime(void *data, struct CwwProxy *p, const char *type) {
     else if (strcmp(type, "text/plain;charset=utf-8") == 0) offer->utf8 = 1;
     else if (strcmp(type, "UTF8_STRING") == 0) offer->utf8_string = 1;
     else if (strcmp(type, "text/plain") == 0) offer->plain = 1;
+    else if (strcmp(type, "image/png") == 0) offer->png = 1;
 }
 static void cww_offer_actions(void *data, struct CwwProxy *p, uint32_t actions) {
     (void)p;
@@ -67,11 +68,23 @@ static void cww_data_offer(void *data, struct CwwProxy *device, struct CwwProxy 
     }
     cww_dispose(loop, p, 2);
 }
+// Surface coordinates are 24.8 fixed point in logical units.
+static void cww_drag_at(CwwLoop *loop, int32_t x, int32_t y) {
+    CwwWindow *w = cww_find_token(loop, loop->drag_token);
+    if (!w) return;
+    double pixels = (double)w->scale_120 / (120.0 * 256.0);
+    cw_drag_over(&w->drag, (double)x * pixels, (double)y * pixels);
+}
+static void cww_drag_done(CwwLoop *loop) {
+    CwwWindow *w = cww_find_token(loop, loop->drag_token);
+    if (w) cw_drag_end(&w->drag);
+}
 static void cww_drag_enter(void *data, struct CwwProxy *device, uint32_t serial,
                            struct CwwProxy *surface, int32_t x, int32_t y, struct CwwProxy *offer) {
-    (void)device; (void)x; (void)y;
+    (void)device;
     CwwLoop *loop = data;
     CwwWindow *w = cww_find_surface(loop, surface);
+    cww_drag_done(loop);
     cww_drop_offer(loop, &loop->drag_offer);
     loop->drag_offer = cww_find_offer(loop, offer);
     loop->drag_token = w ? w->token : 0;
@@ -83,15 +96,18 @@ static void cww_drag_enter(void *data, struct CwwProxy *device, uint32_t serial,
     }
     CWW_REQUEST(loop, offer, 0, serial, accept ? CWW_FILE_MIME : NULL);
     if (!accept) loop->drag_token = 0;
+    cww_drag_at(loop, x, y);
 }
 static void cww_drag_leave(void *data, struct CwwProxy *device) {
     (void)device;
     CwwLoop *loop = data;
+    cww_drag_done(loop);
     cww_drop_offer(loop, &loop->drag_offer);
     loop->drag_token = 0;
 }
 static void cww_drag_motion(void *data, struct CwwProxy *device, uint32_t time, int32_t x, int32_t y) {
-    (void)data; (void)device; (void)time; (void)x; (void)y;
+    (void)device; (void)time;
+    cww_drag_at(data, x, y);
 }
 static int cww_pipe(int fds[2]) {
     if (pipe(fds) != 0) return 0;
@@ -106,6 +122,7 @@ static void cww_data_drop(void *data, struct CwwProxy *device) {
     (void)device;
     CwwLoop *loop = data;
     CwwOffer *offer = loop->drag_offer;
+    cww_drag_done(loop); // no leave follows a drop
     if (!offer || !loop->drag_token || loop->drop_token ||
         (loop->api.version(offer->proxy) >= 3 && offer->action != 1u)) return;
     char *bytes = malloc(CW_URI_MAX_BYTES + 1u);

@@ -1,0 +1,201 @@
+priv use events.{DragDropEvent, WindowEvent}
+priv use native.{NativeEventLoop, NativeImage, NativeMessageStyle}
+priv use types.{PhysicalPosition, PhysicalSize, WindowConfig, WindowError, WindowId}
+
+priv fn opened(): (NativeEventLoop, WindowId) {
+    let mut host = NativeEventLoop.open_headless().unwrap()
+    let id = host.create_window(WindowConfig.new("Services", 320.0, 240.0)).unwrap()
+    let _ = host.poll_events().unwrap()
+    (host, id)
+}
+
+// The events of one window that this file is about, without the repaints.
+priv fn desktop_events(host: &mut NativeEventLoop, id: WindowId): List<WindowEvent> {
+    let mut out = List<WindowEvent>.new()
+    for item in host.poll_events().unwrap().iter() {
+        let wanted = match item.event {
+            WindowEvent.DragDrop(_) | WindowEvent.ThemeChanged { .. } | WindowEvent.TrayCommand(_) => true,
+            _ => false,
+        }
+        if wanted && item.window_id == id {
+            out.push(item.event.clone())
+        }
+    }
+    out
+}
+
+// The signature is all the transport checks; decoding belongs to the caller.
+priv fn png_bytes(): List<u8> {
+    List<u8>.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 1, 2, 3])
+}
+
+test "an image on the clipboard keeps its bytes, and text replaces it" {
+    let (host, id) = opened()
+    assert_eq(host.clipboard_image(id).unwrap(), Option.None)?
+    let pixels: [u8; 8] = [255, 0, 0, 0, 9, 8, 7, 128]
+    let png = png_bytes()
+    host.set_clipboard_image(id, 2, 1, pixels[0..8], png.as_slice()).unwrap()
+    assert_eq(host.clipboard_text(id).unwrap(), Option.None)?
+    match host.clipboard_image(id).unwrap() {
+        Option.Some(NativeImage.Png(bytes)) => assert_eq(bytes, png)?,
+        Option.Some(NativeImage.Rgba { width, height, pixels: got }) => {
+            assert_eq((width, height), (2, 1))?
+            assert_eq(got, pixels[0..8].to_list())?
+        }
+        Option.None => assert(false)?,
+    }
+    host.set_clipboard_text(id, "words").unwrap()
+    assert_eq(host.clipboard_image(id).unwrap(), Option.None)?
+}
+
+test "an invalid image leaves the clipboard alone" {
+    let (host, id) = opened()
+    host.set_clipboard_text(id, "kept").unwrap()
+    let pixels: [u8; 4] = [1, 2, 3, 4]
+    let png = png_bytes()
+    let broken: [u8; 9] = [0; 9]
+    assert(host.set_clipboard_image(id, 2, 1, pixels[0..4], png.as_slice()).is_err())?
+    assert(host.set_clipboard_image(id, 0, 0, pixels[0..0], png.as_slice()).is_err())?
+    assert(host.set_clipboard_image(id, 32769, 1, pixels[0..4], png.as_slice()).is_err())?
+    assert(host.set_clipboard_image(id, 1, 1, pixels[0..4], png.as_slice()[0..0]).is_err())?
+    assert(host.set_clipboard_image(id, 1, 1, pixels[0..4], broken[0..9]).is_err())?
+    assert(host.set_clipboard_image(WindowId.new(999), 1, 1, pixels[0..4], png.as_slice()).is_err())?
+    assert(host.clipboard_image(WindowId.new(999)).is_err())?
+    assert_eq(host.clipboard_text(id).unwrap(), Option.Some("kept".to_string()))?
+}
+
+test "a message box keeps its style and text and needs a live window" {
+    let (mut host, id) = opened()
+    assert_eq(host.headless_message(), Option.None)?
+    for style in [NativeMessageStyle.Information, NativeMessageStyle.Warning, NativeMessageStyle.Error] {
+        host.show_message(id, style, "Título", "One\nTwo 🥕").unwrap()
+        assert_eq(host.headless_message(), Option.Some((style, "Título".to_string(), "One\nTwo 🥕".to_string())))?
+    }
+    let latest = host.headless_message()
+    assert(host.show_message(id, NativeMessageStyle.Error, "a\0b", "text").is_err())?
+    assert(host.show_message(id, NativeMessageStyle.Error, "title", "a\0b").is_err())?
+    assert(host.show_message(id, NativeMessageStyle.Error, "t".repeat(1025), "text").is_err())?
+    assert(host.show_message(id, NativeMessageStyle.Error, "title", "m".repeat(65537)).is_err())?
+    host.close_window(id).unwrap()
+    assert(host.show_message(id, NativeMessageStyle.Error, "title", "text").is_err())?
+    assert_eq(host.headless_message(), latest)?
+}
+
+test "a drag reports its entry, its latest position and its end" {
+    let (mut host, id) = opened()
+    host.headless_drag(id, 4.0, 5.0).unwrap()
+    let entered = WindowEvent.DragDrop(DragDropEvent.Entered(PhysicalPosition.new(4, 5)))
+    assert_eq(desktop_events(&mut host, id), List<WindowEvent>.from([entered]))?
+    for step in 0..100 {
+        host.headless_drag(id, step as f64, 9.0).unwrap()
+    }
+    assert_eq(
+        desktop_events(&mut host, id),
+        List<WindowEvent>.from([WindowEvent.DragDrop(DragDropEvent.Moved(PhysicalPosition.new(99, 9)))]),
+    )?
+    host.headless_drag_leave(id).unwrap()
+    host.headless_drag_leave(id).unwrap()
+    let left = WindowEvent.DragDrop(DragDropEvent.Left)
+    assert_eq(desktop_events(&mut host, id), List<WindowEvent>.from([left.clone()]))?
+    host.headless_drag(id, 4.0, 5.0).unwrap()
+    let paths = List<String>.from(["/tmp/a b".to_string(), "/tmp/🥕".to_string()])
+    let _ = desktop_events(&mut host, id)
+    host.headless_drop(id, paths.as_slice()).unwrap()
+    assert_eq(
+        desktop_events(&mut host, id),
+        List<WindowEvent>.from([left, WindowEvent.DragDrop(DragDropEvent.Dropped(paths))]),
+    )?
+    assert(host.headless_drag(id, f64.NAN, 0.0).is_err())?
+}
+
+test "closing a window during a drag leaves nothing for its sibling" {
+    let (mut host, id) = opened()
+    let other = host.create_window(WindowConfig.new("Other", 320.0, 240.0)).unwrap()
+    host.headless_drag(id, 4.0, 5.0).unwrap()
+    host.close_window(id).unwrap()
+    assert(desktop_events(&mut host, other).is_empty())?
+    assert(host.headless_drag(id, 4.0, 5.0).is_err())?
+}
+
+test "a theme change reaches each window once, and the same value sends nothing" {
+    let (mut host, id) = opened()
+    let other = host.create_window(WindowConfig.new("Other", 320.0, 240.0)).unwrap()
+    host.headless_set_theme(false).unwrap()
+    let _ = host.poll_events().unwrap()
+    host.headless_set_theme(true).unwrap()
+    let mut seen = List<WindowId>.new()
+    for item in host.poll_events().unwrap().iter() {
+        if let WindowEvent.ThemeChanged { dark: true } = item.event {
+            seen.push(item.window_id)
+        }
+    }
+    assert_eq(seen.len(), 2)?
+    assert(seen.contains(&id) && seen.contains(&other))?
+    host.headless_set_theme(true).unwrap()
+    assert(desktop_events(&mut host, id).is_empty())?
+}
+
+test "a tray menu keeps stable items and routes a command to its window" {
+    let (mut host, id) = opened()
+    let pixel: [u8; 4] = [9, 8, 7, 255]
+    assert(host.add_tray_item(id, 1, "Early", 5).is_err())?
+    host.show_tray(id, "Carrot", 1, 1, pixel[0..4]).unwrap()
+    host.add_tray_item(id, 1, "Open", 5).unwrap()
+    host.add_tray_item(id, 2, "Sync", 6, enabled: false, checked: Option.Some(true)).unwrap()
+    assert(host.add_tray_item(id, 1, "Again", 7).is_err())?
+    assert(host.add_tray_item(id, 0, "Zero", 7).is_err())?
+    assert(host.add_tray_item(id, 3, "No command", 0).is_err())?
+    assert(host.add_tray_item(id, 3, "Nul\0", 7).is_err())?
+    assert(host.update_tray_item(id, 1, "Open", checked: Option.Some(true)).is_err())?
+    host.update_tray_item(id, 2, "Synced", checked: Option.Some(false)).unwrap()
+    host.remove_tray_item(id, 1).unwrap()
+    assert(host.remove_tray_item(id, 1).is_err())?
+    host.set_tray_tooltip(id, "Working").unwrap()
+    host.set_tray_icon(id, 1, 1, pixel[0..4]).unwrap()
+    assert(host.set_tray_icon(id, 2, 2, pixel[0..4]).is_err())?
+    host.headless_tray_command(id, 6).unwrap()
+    assert_eq(desktop_events(&mut host, id), List<WindowEvent>.from([WindowEvent.TrayCommand(6)]))?
+    host.hide_tray(id).unwrap()
+    host.hide_tray(id).unwrap()
+    assert(host.set_tray_tooltip(id, "Gone").is_err())?
+}
+
+test "the first hit region wins, and an empty list clears the map" {
+    let (mut host, id) = opened()
+    let mut regions = List<i32>.new()
+    for role in 0..10 {
+        for field in [role * 10, 0, 10, 10, role] {
+            regions.push(field)
+        }
+    }
+    host.set_hit_regions(id, regions.as_slice()).unwrap()
+    for role in 0..10 {
+        assert_eq(host.headless_hit_role(id, role as f64 * 10.0 + 5.0, 5.0), Option.Some(role))?
+    }
+    let overlap: [i32; 10] = [0, 0, 20, 20, 2, 0, 0, 320, 40, 1]
+    host.set_hit_regions(id, overlap[0..10]).unwrap()
+    assert_eq(host.headless_hit_role(id, 19.0, 19.0), Option.Some(2))?
+    assert_eq(host.headless_hit_role(id, 20.0, 19.0), Option.Some(1))?
+    assert_eq(host.headless_hit_role(id, 20.0, 40.0), Option.Some(0))?
+    let invalid: [i32; 5] = [0, 0, 5, 5, 10]
+    assert(host.set_hit_regions(id, invalid[0..5]).is_err())?
+    assert(host.set_hit_regions(id, invalid[0..4]).is_err())?
+    assert_eq(host.headless_hit_role(id, 19.0, 19.0), Option.Some(2))?
+    host.set_inner_size(id, PhysicalSize.new(100, 30)).unwrap()
+    assert_eq(host.headless_hit_role(id, 90.0, 29.0), Option.Some(1))?
+    host.set_hit_regions(id, overlap[0..0]).unwrap()
+    assert_eq(host.headless_hit_role(id, 19.0, 19.0), Option.Some(0))?
+}
+
+test "a retired window refuses every desktop service" {
+    let (mut host, id) = opened()
+    host.close_window(id).unwrap()
+    let pixel: [u8; 4] = [0; 4]
+    let failed = match host.show_tray(id, "Late", 1, 1, pixel[0..4]) {
+        Result.Err(WindowError.BackendError(_)) => true,
+        _ => false,
+    }
+    assert(failed)?
+    assert(host.headless_tray_command(id, 1).is_err())?
+    assert_eq(host.headless_hit_role(id, 0.0, 0.0), Option.None)?
+}

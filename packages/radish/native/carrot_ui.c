@@ -61,8 +61,28 @@ extern int carrot_window_geometry(uint64_t token, uint64_t window, int32_t *fiel
 extern int carrot_window_set_icon(uint64_t token, uint64_t window, int32_t size, const uint8_t *rgba, size_t length);
 extern int carrot_window_hit_regions(uint64_t token, uint64_t window, const int32_t *regions, size_t count);
 extern int carrot_window_wait(uint64_t token, int32_t timeout_ms);
+extern uint8_t *carrot_window_image_get(uint64_t token, uint64_t window, int32_t *info, size_t *length);
+extern int carrot_window_image_set(uint64_t token, uint64_t window, int32_t width, int32_t height, const uint8_t *rgba,
+                                   size_t rgba_length, const uint8_t *png, size_t png_length);
+extern int carrot_window_message(uint64_t token, uint64_t window, int32_t style, const char *title, const char *text);
+extern int carrot_window_tray_show(uint64_t token, uint64_t window, const char *tooltip, int32_t width, int32_t height,
+                                   const uint8_t *rgba, size_t length);
+extern int carrot_window_tray_icon(uint64_t token, uint64_t window, int32_t width, int32_t height, const uint8_t *rgba, size_t length);
+extern int carrot_window_tray_tooltip(uint64_t token, uint64_t window, const char *tooltip);
+extern int carrot_window_tray_add(uint64_t token, uint64_t window, uint32_t item, const char *label, uint32_t command,
+                                  int32_t enabled, int32_t checked);
+extern int carrot_window_tray_update(uint64_t token, uint64_t window, uint32_t item, const char *label, int32_t enabled, int32_t checked);
+extern int carrot_window_tray_remove(uint64_t token, uint64_t window, uint32_t item);
+extern int carrot_window_tray_hide(uint64_t token, uint64_t window);
+extern int carrot_window_headless_theme(uint64_t token, int32_t dark);
+extern int carrot_window_headless_drag(uint64_t token, uint64_t window, int32_t action, double x, double y,
+                                       const char *paths, size_t length);
+extern int carrot_window_headless_tray(uint64_t token, uint64_t window, uint32_t command);
+extern int carrot_window_headless_message(uint64_t token, const char **title, const char **text);
+extern int carrot_window_headless_role(uint64_t token, uint64_t window, double x, double y);
 
 enum { UI_WINDOW_UNSUPPORTED = -1, UI_WINDOW_INVALID = -2 };
+enum { UI_THEME = 0x108, UI_DESTROYED = 0x219, UI_DRAG_END = 0x1002, UI_DRAG_OVER = 0x1004 };
 enum { UI_KEY_DOWN_NATIVE = 0x20007, UI_KEY_UP_NATIVE = 0x20008 };
 
 typedef struct Host Host;
@@ -554,33 +574,28 @@ char *carrot_ui_text(uint32_t id) {
     return buf;
 }
 
-// Image clipboard & tray (optional platform services)
-int carrot_ui_set_image(uint32_t id, const uint8_t *bytes, size_t size) {
-    (void)bytes; (void)size;
-    if (!lookup(id)) return 0;
-    return fail("Native image clipboard is not yet implemented on this backend");
+// Image clipboard, message boxes and tray via packages/window
+int carrot_ui_set_image(uint32_t id, const uint8_t *rgba, size_t length, int32_t width, int32_t height,
+                        const uint8_t *png, size_t png_length) {
+    Host *h = lookup(id);
+    if (!h) return 0;
+    return carrot_window_image_set(cw_loop_token, h->cw_id, width, height, rgba, length, png, png_length) ? 1 : cw_propagate_error();
 }
-uint8_t *carrot_ui_image(uint32_t id, size_t *size) {
-    if (size) *size = 0;
-    if (!lookup(id)) return NULL;
-    fail("Native image clipboard is not yet implemented on this backend");
+// info receives the format (1 PNG, 2 RGBA8), width and height. Free with carrot_ui_free.
+uint8_t *carrot_ui_image(uint32_t id, int32_t *info, size_t *length) {
+    Host *h = lookup(id);
+    if (!h) return NULL;
+    uint8_t *bytes = carrot_window_image_get(cw_loop_token, h->cw_id, info, length);
+    if (bytes) return bytes;
+    if (!info[0]) fail("The clipboard has no image");
+    else cw_propagate_error();
     return NULL;
 }
+// style: 0 information, 1 warning, 2 error
 int carrot_ui_message(uint32_t id, uint32_t style, const char *title, const char *message) {
     Host *h = lookup(id);
-    if (!h || !title || !message) return fail("Invalid message box arguments");
-#if defined(_WIN32)
-    wchar_t *wt = wide(title);
-    wchar_t *wm = wide(message);
-    if (!wt || !wm) { free(wt); free(wm); return fail("Invalid UTF-8 in message box"); }
-    UINT flags = MB_OK | (style == 1 ? MB_ICONWARNING : (style == 2 ? MB_ICONERROR : MB_ICONINFORMATION));
-    MessageBoxW((HWND)h->hwnd, wm, wt, flags);
-    free(wt); free(wm);
-    return 1;
-#else
-    (void)style;
-    return fail("Native message boxes are not supported on this backend");
-#endif
+    if (!h) return 0;
+    return carrot_window_message(cw_loop_token, h->cw_id, (int)style, title, message) ? 1 : cw_propagate_error();
 }
 
 static int start_dialog(uint32_t id, uint32_t request, int kind, const char *location,
@@ -614,42 +629,69 @@ int carrot_ui_open_multiple(uint32_t id, uint32_t request, const char *location,
     return start_dialog(id, request, 4, location, data, size);
 }
 
+static int tray_result(int result) { return result > 0 ? 1 : cw_propagate_error(); }
 int carrot_ui_tray(uint32_t id, const char *label, const uint8_t *rgba, size_t len, int w, int h_px) {
-    (void)label; (void)rgba; (void)len; (void)w; (void)h_px;
-    if (!lookup(id)) return 0;
-    return fail("System tray is not supported on this backend");
+    Host *h = lookup(id);
+    return h ? tray_result(carrot_window_tray_show(cw_loop_token, h->cw_id, label, w, h_px, rgba, len)) : 0;
 }
 int carrot_ui_set_tray_icon(uint32_t id, const uint8_t *rgba, size_t len, int w, int h_px) {
-    (void)rgba; (void)len; (void)w; (void)h_px;
-    if (!lookup(id)) return 0;
-    return fail("System tray is not supported on this backend");
+    Host *h = lookup(id);
+    return h ? tray_result(carrot_window_tray_icon(cw_loop_token, h->cw_id, w, h_px, rgba, len)) : 0;
 }
 int carrot_ui_set_tray_tooltip(uint32_t id, const char *tooltip) {
-    (void)tooltip;
-    if (!lookup(id)) return 0;
-    return fail("System tray is not supported on this backend");
+    Host *h = lookup(id);
+    return h ? tray_result(carrot_window_tray_tooltip(cw_loop_token, h->cw_id, tooltip)) : 0;
 }
 int carrot_ui_tray_item(uint32_t id, const char *label, uint32_t command, int enabled) {
-    (void)label; (void)command; (void)enabled;
-    if (!lookup(id)) return 0;
-    return fail("System tray is not supported on this backend");
+    Host *h = lookup(id);
+    return h ? tray_result(carrot_window_tray_add(cw_loop_token, h->cw_id, 0, label, command, enabled, -1)) : 0;
 }
 int carrot_ui_add_tray_item(uint32_t id, uint32_t item, const char *label, uint32_t command, int enabled, int checked) {
-    (void)item; (void)label; (void)command; (void)enabled; (void)checked;
-    if (!lookup(id)) return 0;
-    return fail("System tray is not supported on this backend");
+    Host *h = lookup(id);
+    if (!h) return 0;
+    if (!item) return fail("Expected a tray item ID from 1 to 65535");
+    return tray_result(carrot_window_tray_add(cw_loop_token, h->cw_id, item, label, command, enabled, checked));
 }
 int carrot_ui_update_tray_item(uint32_t id, uint32_t item, const char *label, int enabled, int checked) {
-    (void)item; (void)label; (void)enabled; (void)checked;
-    if (!lookup(id)) return 0;
-    return fail("System tray is not supported on this backend");
+    Host *h = lookup(id);
+    return h ? tray_result(carrot_window_tray_update(cw_loop_token, h->cw_id, item, label, enabled, checked)) : 0;
 }
 int carrot_ui_remove_tray_item(uint32_t id, uint32_t item) {
-    (void)item;
-    if (!lookup(id)) return 0;
-    return fail("System tray is not supported on this backend");
+    Host *h = lookup(id);
+    return h ? tray_result(carrot_window_tray_remove(cw_loop_token, h->cw_id, item)) : 0;
 }
-void carrot_ui_hide_tray(uint32_t id) { (void)id; }
+void carrot_ui_hide_tray(uint32_t id) {
+    Host *h = find_host(id);
+    if (h && !h->retired && h->cw_id) (void)carrot_window_tray_hide(cw_loop_token, h->cw_id);
+}
+
+// Headless controls for tests. Each fails on a real desktop.
+int carrot_ui_headless_theme(uint32_t id, int dark) {
+    return lookup(id) && carrot_window_headless_theme(cw_loop_token, dark) ? 1 : cw_propagate_error();
+}
+int carrot_ui_headless_drag(uint32_t id, int action, double x, double y, const char *paths, size_t length) {
+    Host *h = lookup(id);
+    return h && carrot_window_headless_drag(cw_loop_token, h->cw_id, action, x, y, paths, length) ? 1 : cw_propagate_error();
+}
+int carrot_ui_headless_tray(uint32_t id, uint32_t command) {
+    Host *h = lookup(id);
+    return h && carrot_window_headless_tray(cw_loop_token, h->cw_id, command) ? 1 : cw_propagate_error();
+}
+// The style of the latest message box, or -1. *text is its title, a newline, and its body; free it.
+int carrot_ui_headless_message(uint32_t id, char **text) {
+    const char *title = NULL, *body = NULL;
+    int style = lookup(id) ? carrot_window_headless_message(cw_loop_token, &title, &body) : -1;
+    if (style < 0) return -1;
+    size_t size = strlen(title) + strlen(body) + 2;
+    *text = malloc(size);
+    if (!*text) return -1;
+    snprintf(*text, size, "%s\n%s", title, body);
+    return style;
+}
+int carrot_ui_headless_role(uint32_t id, double x, double y) {
+    Host *h = lookup(id);
+    return h ? carrot_window_headless_role(cw_loop_token, h->cw_id, x, y) : -1;
+}
 
 const char *carrot_ui_event_text(void) { return event_text_ptr ? event_text_ptr : ""; }
 
@@ -691,7 +733,7 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
             case 1: return 0x210; // CW_CLOSE
             case 2: // CW_DESTROYED
                 h->retired = 1;
-                return 0x211;
+                return UI_DESTROYED;
             case 3: return 0x206; // CW_RESIZED
             case 4: return 0x205; // CW_MOVED
             case 5: // CW_FOCUS
@@ -777,6 +819,17 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
                 if (!current_drop_batch || current_drop_batch->count == 0) continue;
                 out[1] = (double)current_drop_batch->count;
                 return UI_DROP_FILES;
+            case 24: // CW_DRAG_ENTER
+            case 25: // CW_DRAG_MOVE
+                out[1] = coords[0];
+                out[2] = coords[1];
+                out[5] = scale;
+                return UI_DRAG_OVER;
+            case 26: return UI_DRAG_END; // CW_DRAG_LEAVE
+            case 27: return UI_THEME;
+            case 28: // CW_TRAY_COMMAND
+                out[1] = (double)(uint32_t)vals[5];
+                return UI_COMMAND;
             case 19: { // CW_DIALOG
                 uint32_t req = (uint32_t)vals[5];
                 int status = (int)vals[2]; // 1=selected, 0=cancelled, -1=failed

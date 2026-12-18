@@ -1,9 +1,10 @@
 // Native Xlib transport. Only the OS-provided libX11 is loaded; no display
-// server, shell command, or package installer is launched by this backend.
+// server, shell, or package installer is launched by this backend; only a
+// message box runs the desktop's dialog helper.
 #ifndef CARROT_WINDOW_X11_HOST_H
 #define CARROT_WINDOW_X11_HOST_H
 #include "x11_abi.h"
-#include "host_portal.h"
+#include "host_linux_desktop.h"
 #include "host_linux_gamepad.h"
 #include "xinput2_abi.h"
 #include <dlfcn.h>
@@ -33,6 +34,10 @@ typedef struct CwxHost {
     unsigned long scale_serial;
     unsigned int repeated_key;
     unsigned long repeated_time;
+    CwHitMap hits;
+    CwDrag drag;
+    unsigned long pressed_time; // the last press on a move region
+    int pressed_x, pressed_y, dark;
 } CwxHost;
 typedef struct CwxLoop {
     struct CwxLoop *next_connection;
@@ -48,6 +53,7 @@ typedef struct CwxLoop {
     size_t text_bytes, ime_bytes;
     int text_failed;
     CwPortal portal;
+    CwDesktop desktop;
     CwGamepads gamepads;
     uint64_t focused;
     struct CwxXi *xi;
@@ -101,6 +107,8 @@ static void cwx_touch_setup(CwxLoop *loop, CwxHost *host);
 static void cwx_touch_cancel(CwxLoop *loop, CwxHost *host);
 static int cwx_touch_event(CwxLoop *loop, CwxEvent *event);
 static void cwx_scale_open(CwxLoop *loop);
+static int cwx_frame_press(CwxLoop *loop, CwxHost *host, double x, double y, double root_x, double root_y, unsigned long time);
+static int cwx_dark_mode(void *state);
 static int cwx_scale_window(CwxLoop *loop, CwxHost *host, const CwConfig *config);
 static int cwx_scale_event(CwxLoop *loop, CwxEvent *event);
 static void cwx_scale_configure(CwxLoop *loop, CwxHost *host, int width, int height, unsigned long serial);
@@ -176,6 +184,7 @@ static void *cwx_open(void) {
     }
     cwx_scale_open(loop);
     cwx_touch_open(loop);
+    cw_desktop_watch(&loop->desktop);
     loop->next_connection = cwx_connections; cwx_connections = loop;
     return loop;
 }
@@ -190,6 +199,7 @@ static void cwx_destroy(void *state, void *window) {
     while (*link && *link != host) link = &(*link)->next;
     if (*link) *link = host->next;
     cw_portal_retire(&loop->portal, host->token);
+    cw_desktop_retire(&loop->desktop, host->token);
     cwx_begin(loop);
     cwx_touch_cancel(loop, host);
     cwx_drop_retire(loop, host);
@@ -209,6 +219,7 @@ static void cwx_close(void *state) {
     while (*link && *link != loop) link = &(*link)->next_connection;
     if (*link) *link = loop->next_connection;
     cw_portal_close(&loop->portal);
+    cw_desktop_close(&loop->desktop);
     cw_pad_close(&loop->gamepads);
     while (loop->hosts) cwx_destroy(loop, loop->hosts);
     cwx_clipboard_dispose(loop);
@@ -240,6 +251,7 @@ static void *cwx_create(void *state, const CwConfig *config) {
     CwxHost *host = calloc(1, sizeof(*host));
     if (!host) { cw_fail("Cannot allocate X11 window"); return NULL; }
     host->token = config->token;
+    host->dark = cwx_dark_mode(loop);
     host->cursor_visible = 1;
     host->width = config->width; host->height = config->height;
     host->x = (config->flags & 8) ? config->x : 0;
@@ -480,6 +492,8 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
             if (button <= 5) event.y = button == 4 ? 1.0 : -1.0;
             else event.x = button == 6 ? -1.0 : 1.0;
         } else {
+            if (native->type == 4 && button == 1 && cwx_frame_press(loop, host, native->button.x, native->button.y,
+                    native->button.x_root, native->button.y_root, native->button.time)) return;
             event.kind = CW_BUTTON; event.b = native->type == 4;
             event.a = button == 8 ? 4 : button == 9 ? 5 : (int)button;
         }
@@ -505,6 +519,8 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
         if (loop->focused == host->token) loop->focused = 0;
         cw_portal_retire(&loop->portal, host->token);
         cwx_drop_cancel(loop, host);
+        cw_drag_end(&host->drag);
+        cw_desktop_retire(&loop->desktop, host->token);
         cwx_touch_cancel(loop, host);
         cwx_ime_retire(loop, host);
         cwx_clipboard_retire(loop, host);
@@ -560,6 +576,7 @@ static void cwx_dispatch(CwxLoop *loop, CwxEvent *event) {
 #include "host_x11_clipboard.h"
 #include "host_x11_drop.h"
 #include "host_x11_controls.h"
+#include "host_x11_frame.h"
 
 static int cwx_dialog(void *state, void *owner, uint32_t request, int kind,
         const char *filters, size_t length, const char *location) {
@@ -590,15 +607,18 @@ static int cwx_poll(void *state, CwEvent *out) {
     }
     if (!loop->count) {
         if (loop->text_failed) { loop->text_failed = 0; return -1; }
+        for (CwxHost *host = loop->hosts; host; host = host->next)
+            if (cw_drag_next(&host->drag, host->token, out) ||
+                cw_desktop_theme(&loop->desktop, &host->dark, host->token, out)) return 1;
         if (cwx_drop_next(loop, out)) return 1;
+        if (cw_desktop_poll(&loop->desktop, out)) return 1;
         if (cw_portal_poll(&loop->portal, out)) return 1;
         return cw_pad_next(&loop->gamepads, cwx_milliseconds() * UINT64_C(1000000), cwx_gamepad_focus(loop), out);
     }
     return cwx_text_next(loop, out);
 }
 static int cwx_dark_mode(void *state) {
-    (void)state;
-    return cw_linux_dark_mode();
+    return cw_desktop_dark(&((const CwxLoop *)state)->desktop, cw_linux_dark_mode());
 }
 static int cwx_geometry(void *state, void *owner, int32_t out[5]) {
     CwxLoop *loop = state; CwxHost *host = owner;
@@ -640,11 +660,13 @@ static int cwx_set_icon(void *state, void *owner, int32_t size, const uint8_t *r
 }
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD | CW_CAP_TOUCH | CW_CAP_HIDPI,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD | CW_CAP_TOUCH | CW_CAP_HIDPI |
+            CW_CAP_TRAY | CW_CAP_IMAGE | CW_CAP_MESSAGE | CW_CAP_DRAG | CW_CAP_THEME | CW_CAP_HIT_REGIONS,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
         cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage, NULL, NULL,
-        cwx_dark_mode, cwx_geometry, cwx_set_icon, NULL, NULL
+        cwx_dark_mode, cwx_geometry, cwx_set_icon, cwx_set_hit_regions, NULL,
+        cwx_image_get, cwx_image_set, cwx_message, cwx_tray
     };
     return &api;
 }

@@ -379,6 +379,14 @@ enum DragDropEvent : Clone, Eq, Debug {
     Hovered(List<String>),
     Dropped(List<String>),
     Cancelled,
+    /// Files entered this window at a physical client position. The paths
+    /// are not known before the drop.
+    Entered(PhysicalPosition),
+    /// The drag moved. Several moves between two polls arrive as one.
+    Moved(PhysicalPosition),
+    /// The drag left, was cancelled, or ended in a drop. A drop reports this
+    /// before `Dropped`.
+    Left,
 }
 
 /// All events delivered by a window or event loop.
@@ -419,4 +427,11 @@ enum WindowEvent : Clone, Eq, Debug {
         dx: f64,
         dy: f64,
     },
+    /// The system changed between its light and dark appearance. It is sent
+    /// to each window, and only when the value changes.
+    ThemeChanged {
+        dark: bool,
+    },
+    /// The user chose an enabled entry of this window's tray menu.
+    TrayCommand(u32),
 }

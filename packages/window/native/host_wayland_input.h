@@ -109,7 +109,7 @@ static void cww_pointer_motion(void *data, struct CwwProxy *p, uint32_t time, in
 }
 static void cww_pointer_button(void *data, struct CwwProxy *p, uint32_t serial,
                                uint32_t time, uint32_t code, uint32_t state) {
-    (void)p; (void)time;
+    (void)p;
     CwwLoop *loop = data;
     if (state && loop->pointer_token) {
         loop->clipboard_serial = serial;
@@ -124,6 +124,7 @@ static void cww_pointer_button(void *data, struct CwwProxy *p, uint32_t serial,
         case 0x114: case 0x115: button = 5; break;
         default: return;
     }
+    if (state && button == 1 && cww_frame_press(loop, serial, time)) return;
     cww_input_enqueue(loop, (CwEvent){.window = loop->pointer_token, .kind = CW_BUTTON,
                                       .a = button, .b = state != 0,
                                       .x = loop->pointer_x, .y = loop->pointer_y,

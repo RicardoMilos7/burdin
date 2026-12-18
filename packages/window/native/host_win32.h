@@ -3,7 +3,7 @@
 #ifndef CARROT_WINDOW_HOST_WIN32_H
 #define CARROT_WINDOW_HOST_WIN32_H
 
-#include "window_host.h"
+#include "window_state.h"
 
 // Expose the Windows 8 pointer declarations even with older SDK default
 // target macros. GetPointerTouchInfo is still resolved at runtime.
@@ -39,6 +39,8 @@ static const wchar_t cw_win32_class[] = L"Carrot.NativeWindow.1";
 
 typedef struct CwWin32Loop CwWin32Loop;
 typedef struct CwWin32Dialog CwWin32Dialog;
+typedef struct CwWin32Tray CwWin32Tray;
+typedef struct CwWin32Target CwWin32Target;
 typedef struct CwWin32Drop {
     uint64_t window;
     size_t count, used, capacity, file, offset;
@@ -82,6 +84,11 @@ typedef struct CwWin32Window {
     uint8_t *frame;
     size_t frame_capacity;
     int frame_width, frame_height;
+    int dark, resizable; // dark: last reported value, -1 unknown
+    CwHitMap hits;
+    CwDrag drag;
+    CwWin32Target *target;
+    CwWin32Tray *tray;
 } CwWin32Window;
 
 // Resolve these optionally: linking the symbols by name makes the whole
@@ -127,7 +134,7 @@ struct CwWin32Loop {
     CwWin32Drop *active_drop;
     size_t drop_memory;
     CwWin32Dialog *dialogs;
-    int overflowed;
+    int overflowed, ole, ole_tried;
 };
 
 static int cw_win32_owner(const CwWin32Loop *loop) {
@@ -146,6 +153,7 @@ static CwWin32Window *cw_win32_live(CwWin32Loop *loop, CwWin32Window *window) {
 }
 
 #include "win32_clipboard.h"
+#include "win32_image.h"
 
 static DPI_AWARENESS_CONTEXT cw_win32_enter_dpi(CwWin32Loop *loop) {
     return loop->context ? loop->set_context(loop->context) : NULL;
@@ -305,8 +313,9 @@ static int cw_win32_add_drop(CwWin32Drop **batch, const wchar_t *path, int lengt
     return 1;
 }
 
-static void cw_win32_receive_drop(CwWin32Window *window, HDROP handle) {
-    if (!handle) return;
+// Copy a whole batch out of a borrowed HDROP. All or nothing.
+static int cw_win32_copy_drop(CwWin32Window *window, HDROP handle, POINT point, int in_client) {
+    int queued = 0;
     CwWin32Drop *batch = NULL;
     wchar_t *path = NULL;
     size_t units = 0;
@@ -330,20 +339,37 @@ static void cw_win32_receive_drop(CwWin32Window *window, HDROP handle) {
     }
     // Publish one queue marker only after every path was copied. A batch can
     // outlive the HDROP and contain more events than the fixed input ring.
-    POINT point = {0};
-    int in_client = DragQueryPoint(handle, &point) != 0;
-    if (cw_win32_enqueue(window, (CwEvent){.kind = CW_DROP_BEGIN, .a = (int)count, .b = in_client,
-            .x = point.x, .y = point.y}, batch)) batch = NULL;
+    queued = cw_win32_enqueue(window, (CwEvent){.kind = CW_DROP_BEGIN, .a = (int)count, .b = in_client,
+        .x = point.x, .y = point.y}, batch);
+    if (queued) batch = NULL;
 finish:
     free(path);
     free(batch);
+    return queued;
+}
+
+static void cw_win32_receive_drop(CwWin32Window *window, HDROP handle) {
+    if (!handle) return;
+    POINT point = {0};
+    int in_client = DragQueryPoint(handle, &point) != 0;
+    cw_win32_copy_drop(window, handle, point, in_client);
     DragFinish(handle);
 }
+
+#include "win32_drop_target.h"
 
 static void cw_win32_stop_drops(CwWin32Window *window) {
     if (!window->accepts_drops || !window->hwnd) return;
     HWND hwnd = window->hwnd;
     window->accepts_drops = 0;
+    cw_drag_end(&window->drag);
+    if (window->target) {
+        window->target->window = NULL;
+        RevokeDragDrop(hwnd);
+        IDropTarget_Release(&window->target->face);
+        window->target = NULL;
+        return;
+    }
     DragAcceptFiles(hwnd, FALSE);
     // Retire handles from messages already posted to this HWND. The native
     // drop has not been copied into our queue until its WndProc handles it.
@@ -504,6 +530,8 @@ static void cw_win32_track_limits(CwWin32Window *window, MINMAXINFO *limits) {
 #include "win32_touch.h"
 #include "win32_gamepad.h"
 #include "win32_dialog.h"
+#include "win32_tray.h"
+#include "win32_frame.h"
 
 static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_NCCREATE) {
@@ -532,6 +560,8 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_receive_drop(window, (HDROP)wparam);
             return 0;
         case WM_DESTROY:
+            cw_win32_stop_drops(window); // OLE needs the HWND alive
+            cw_win32_tray_retire(window);
             cw_win32_gamepad_leave(window, !window->destroying);
             cw_win32_touch_cancel(window);
             cw_win32_retire_modality(window);
@@ -550,7 +580,10 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             break;
         case WM_GETMINMAXINFO:
             if (window->fullscreen) break;
-            if (lparam) cw_win32_track_limits(window, (MINMAXINFO *)lparam);
+            if (lparam) {
+                cw_win32_maximized_area(window, (MINMAXINFO *)lparam);
+                cw_win32_track_limits(window, (MINMAXINFO *)lparam);
+            }
             return 0;
         case WM_SIZE: {
             if (wparam == SIZE_MINIMIZED) {
@@ -591,6 +624,16 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         }
         case WM_DISPLAYCHANGE:
             if (window->fullscreen) cw_win32_fit_monitor(window, NULL, 0);
+            break;
+        case WM_SETTINGCHANGE:
+            if (lparam && !lstrcmpW((const wchar_t *)lparam, L"ImmersiveColorSet")) cw_win32_check_theme(window);
+            break;
+        case WM_NCHITTEST: {
+            LRESULT hit = DefWindowProcW(hwnd, message, wparam, lparam);
+            return hit == HTCLIENT ? cw_win32_hit_test(window, lparam) : hit;
+        }
+        case WM_NCLBUTTONDBLCLK:
+            if (wparam == HTCAPTION && window->hits.count && cw_win32_toggle_zoom(window)) return 0;
             break;
         case WM_SETCURSOR:
             if (!window->destroying && LOWORD(lparam) == HTCLIENT) {
@@ -825,6 +868,8 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
     window->min_height = config->min_height;
     window->max_width = config->max_width;
     window->max_height = config->max_height;
+    window->resizable = (config->flags & 2u) != 0;
+    window->dark = cw_win32_dark_mode(loop);
     DPI_AWARENESS_CONTEXT previous = cw_win32_enter_dpi(loop);
     window->dpi = loop->system_dpi ? loop->system_dpi() : 0;
     if (!window->dpi) window->dpi = CW_WIN32_STANDARD_DPI;
@@ -869,8 +914,7 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
         return NULL;
     }
     window->ready = 1;
-    DragAcceptFiles(hwnd, TRUE);
-    window->accepts_drops = 1;
+    cw_win32_start_drops(window);
     if (config->flags & 1u) {
         ShowWindow(hwnd, window->initial_maximize ? SW_SHOWMAXIMIZED : SW_SHOW);
         window->initial_maximize = 0;
@@ -884,13 +928,13 @@ static int cw_win32_dispose(CwWin32Loop *loop, CwWin32Window *window) {
     window->destroying = 1;
     cw_win32_gamepad_leave(window, 0);
     cw_win32_unclip(window);
+    cw_win32_tray_retire(window);
     cw_win32_cancel_dialogs(loop, window->token);
     cw_win32_stop_drops(window);
     if (window->hwnd && !DestroyWindow(window->hwnd) && window->hwnd) {
         // Do not free memory still attached to a live HWND's WndProc.
         window->destroying = 0;
-        DragAcceptFiles(window->hwnd, TRUE);
-        window->accepts_drops = 1;
+        cw_win32_start_drops(window);
         return cw_fail("Cannot destroy Win32 window");
     }
     CwWin32Window **link = &loop->windows;
@@ -914,6 +958,7 @@ static void cw_win32_close(void *state) {
     while (loop->windows) if (!cw_win32_dispose(loop, loop->windows)) return;
     cw_win32_cancel_dialogs(loop, 0);
     if (loop->gamepad_library) FreeLibrary(loop->gamepad_library);
+    if (loop->ole) OleUninitialize();
     free(loop);
 }
 
@@ -1050,6 +1095,21 @@ static int cw_win32_present(void *state, void *opaque, int width, int height,
     return ok ? 1 : cw_fail("Win32 GDI software presentation failed");
 }
 
+// OLE delivers drags through hidden windows of this apartment, and each tray
+// has its own. A thread with native windows is their message loop, so once the
+// application's windows are idle the remaining ones get a turn.
+static int cw_win32_pump_others(void) {
+    MSG message;
+    if (!PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) return 0;
+    if (message.message == WM_QUIT) {
+        PostQuitMessage((int)message.wParam);
+        return 0;
+    }
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+    return 1;
+}
+
 static int cw_win32_pump(CwWin32Loop *loop) {
     CwWin32Window *first = loop->poll_from ? loop->poll_from : loop->windows;
     if (!first) return 0;
@@ -1072,7 +1132,7 @@ static int cw_win32_pump(CwWin32Loop *loop) {
         if (loop->event_count) return 1; // PeekMessage may dispatch sent messages synchronously
         window = next;
     } while (window != first);
-    return 0;
+    return cw_win32_pump_others();
 }
 
 static int cw_win32_poll(void *state, CwEvent *out) {
@@ -1091,6 +1151,8 @@ static int cw_win32_poll(void *state, CwEvent *out) {
     cw_win32_poll_gamepads(loop);
     for (size_t i = 0; !loop->event_count && !loop->overflowed && i < CW_WIN32_PUMP_BUDGET; ++i)
         if (!cw_win32_pump(loop)) break;
+    for (CwWin32Window *window = loop->windows; window; window = window->next)
+        if (cw_drag_next(&window->drag, window->token, out)) return 1;
     if (loop->event_count) {
         CwWin32Queued *queued = &loop->events[loop->event_head];
         *out = queued->event;
@@ -1111,7 +1173,8 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH | CW_CAP_GAMEPAD,
+            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH | CW_CAP_GAMEPAD |
+            CW_CAP_TRAY | CW_CAP_IMAGE | CW_CAP_MESSAGE | CW_CAP_DRAG | CW_CAP_THEME | CW_CAP_HIT_REGIONS,
         .open = cw_win32_open,
         .close = cw_win32_close,
         .create = cw_win32_create,
@@ -1134,6 +1197,11 @@ static const CwBackend *cw_win32_backend(void) {
         .dark_mode = cw_win32_dark_mode,
         .geometry = cw_win32_geometry,
         .wait = cw_win32_wait,
+        .set_hit_regions = cw_win32_set_hit_regions,
+        .image_get = cw_win32_image_get,
+        .image_set = cw_win32_image_set,
+        .message = cw_win32_message,
+        .tray = cw_win32_tray,
     };
     return &backend;
 }

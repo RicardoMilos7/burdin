@@ -747,7 +747,7 @@ where
                     let _ = self.program.dispatch(input)
                     self.flush_clipboard()
                 }
-                DesktopAction.Files(_) => self.service(action),
+                DesktopAction.Files(_) | DesktopAction.Command(_) | DesktopAction.Theme => self.service(action),
                 _ => (),
             }
         }

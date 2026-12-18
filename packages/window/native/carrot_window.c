@@ -29,6 +29,7 @@ static int cw_fail(const char *message) {
     return 0;
 }
 const char *carrot_window_error(void) { return cw_error; }
+#include "window_model.h"
 
 #if defined(_WIN32)
 #include "host_win32.h"
@@ -97,6 +98,7 @@ typedef struct CwWindow {
     struct CwWindow *next;
     uint64_t token, parent;
     void *state;
+    CwTray *tray;
 } CwWindow;
 typedef struct CwLoop {
     struct CwLoop *next;
@@ -150,6 +152,13 @@ static CwWindow *cw_window(CwLoop *loop, uint64_t token) {
     cw_fail("Closed, invalid or foreign native window");
     return NULL;
 }
+// The shell copy goes first: a backend may still read the model while hiding.
+static void cw_retire_tray(CwLoop *loop, CwWindow *window) {
+    if (!window->tray) return;
+    (void)loop->api->tray(loop->state, window->state, window->tray, CW_TRAY_HIDE);
+    cw_tray_free(window->tray);
+    window->tray = NULL;
+}
 static int cw_extent(int width, int height) {
     return width > 0 && height > 0 && width <= 32768 && height <= 32768;
 }
@@ -200,6 +209,7 @@ void carrot_window_close(uint64_t token) {
         }
         CwWindow **window_link = &loop->windows;
         while (*window_link != window) window_link = &(*window_link)->next;
+        cw_retire_tray(loop, window);
         *window_link = window->next;
         loop->api->destroy(loop->state, window->state);
         free(window);
@@ -255,6 +265,7 @@ int carrot_window_destroy(uint64_t token, uint64_t id) {
         if (child->parent == id) return cw_fail("Close modal children before their native parent");
     CwWindow **link = &loop->windows;
     while (*link != window) link = &(*link)->next;
+    cw_retire_tray(loop, window);
     *link = window->next;
     loop->api->destroy(loop->state, window->state);
     --loop->count;
@@ -363,9 +374,10 @@ int carrot_window_poll(uint64_t token, int64_t *values, double *coords, char *te
         CwWindow *window = loop->windows;
         while (window && window->token != event.window) window = window->next;
         if (!window) continue; // queued event for an already retired host
-        if (event.kind < CW_CLOSE || event.kind > CW_RELATIVE_MOTION || event.length >= sizeof(event.text)) {
+        if (event.kind < CW_CLOSE || event.kind > CW_TRAY_COMMAND || event.length >= sizeof(event.text)) {
             cw_fail("Native backend produced an invalid event"); return -1;
         }
+        if (event.kind == CW_TRAY_COMMAND && !cw_tray_accepts(window->tray, event.code)) continue;
         values[0] = (int64_t)event.window; values[1] = event.kind;
         values[2] = event.a; values[3] = event.b; values[4] = event.modifiers;
         values[5] = event.code; values[6] = event.scan; values[7] = (int64_t)event.length;
@@ -514,7 +526,7 @@ int carrot_window_hit_regions(uint64_t token, uint64_t id, const int32_t *region
     CwLoop *loop = cw_loop(token);
     CwWindow *window = cw_window(loop, id);
     if (!window) return 0;
-    if (count > 256 || (count > 0 && !regions)) return cw_fail("Invalid native hit regions");
+    if (!cw_hits_valid(regions, count)) return cw_fail("Expected at most 16 hit regions inside 32768 units with roles 0 to 9");
     if (!loop->api->set_hit_regions) return -1;
     return loop->api->set_hit_regions(loop->state, window->state, regions, count);
 }
@@ -524,6 +536,216 @@ int carrot_window_wait(uint64_t token, int timeout_ms) {
     if (timeout_ms < 0) timeout_ms = 0;
     if (!loop->api->wait) return 0;
     return loop->api->wait(loop->state, timeout_ms);
+}
+
+void carrot_window_free(void *bytes) { free(bytes); }
+// info receives format, width and height. 0 with *length 0 and info[0] 0 means
+// no image; a failure returns NULL with info[0] set to -1.
+uint8_t *carrot_window_image_get(uint64_t token, uint64_t id, int32_t *info, size_t *length) {
+    if (!info || !length) { cw_fail("Invalid clipboard image output"); return NULL; }
+    info[0] = -1; info[1] = info[2] = 0; *length = 0;
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return NULL;
+    if (!loop->api->image_get) { cw_fail("Native image clipboard is not implemented for this backend"); return NULL; }
+    CwImage image = {0};
+    int result = loop->api->image_get(loop->state, window->state, &image);
+    if (result > 0 && image.bytes && image.length &&
+        ((image.format == CW_IMAGE_PNG && image.length <= CW_IMAGE_PNG_BYTES) ||
+         (image.format == CW_IMAGE_RGBA && cw_extent(image.width, image.height) &&
+          image.length == (size_t)image.width * (size_t)image.height * 4u && image.length <= CW_IMAGE_PIXEL_BYTES))) {
+        info[0] = image.format; info[1] = image.width; info[2] = image.height;
+        *length = image.length;
+        return image.bytes;
+    }
+    free(image.bytes);
+    if (!result) info[0] = 0;
+    else if (result > 0) cw_fail("Native backend returned an invalid clipboard image");
+    return NULL;
+}
+int carrot_window_image_set(uint64_t token, uint64_t id, int width, int height, const uint8_t *rgba, size_t rgba_length,
+                            const uint8_t *png, size_t png_length) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (!cw_extent(width, height) || !rgba || (size_t)width > CW_IMAGE_PIXEL_BYTES / 4u / (size_t)height ||
+        rgba_length != (size_t)width * (size_t)height * 4u)
+        return cw_fail("Clipboard image dimensions or byte length are invalid, or exceed 256 MiB");
+    static const uint8_t signature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    if (!png || png_length < sizeof(signature) || png_length > CW_IMAGE_PNG_BYTES || memcmp(png, signature, sizeof(signature)))
+        return cw_fail("Clipboard image needs a PNG encoding of at most 64 MiB");
+    if (!loop->api->image_set) return cw_fail("Native image clipboard is not implemented for this backend");
+    return loop->api->image_set(loop->state, window->state, width, height, rgba, rgba_length, png, png_length);
+}
+int carrot_window_message(uint64_t token, uint64_t id, int style, const char *title, const char *text) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (style < CW_MESSAGE_INFO || style > CW_MESSAGE_ERROR || !title || !text) return cw_fail("Invalid message box style or text");
+    size_t title_length = cw_text_length(title, 1024), length = cw_text_length(text, CW_MESSAGE_BYTES);
+    if (title_length > 1024 || length > CW_MESSAGE_BYTES || !cw_text_valid(title, title_length) || !cw_text_valid(text, length))
+        return cw_fail("Message box text must be UTF-8, at most 1 KiB of title and 64 KiB of message");
+    if (!loop->api->message) return cw_fail("Native message boxes are not implemented for this backend");
+    return loop->api->message(loop->state, window->state, style, title, text);
+}
+
+// Tray operations return 1 success, 0 failure, -1 not implemented here.
+static CwWindow *cw_tray_window(uint64_t token, uint64_t id, CwLoop **loop) {
+    *loop = cw_loop(token);
+    CwWindow *window = cw_window(*loop, id);
+    if (window && !window->tray) { cw_fail("This window has no tray icon"); return NULL; }
+    return window;
+}
+static int cw_tray_apply(CwLoop *loop, CwWindow *window, int change) {
+    return loop->api->tray(loop->state, window->state, window->tray, change);
+}
+int carrot_window_tray_show(uint64_t token, uint64_t id, const char *tooltip, int width, int height,
+                            const uint8_t *rgba, size_t length) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (!loop->api->tray) { cw_fail("System tray is not implemented for this backend"); return -1; }
+    CwTray *tray = calloc(1, sizeof(*tray));
+    if (!tray) return cw_fail("Cannot allocate tray icon");
+    tray->width = width;
+    tray->height = height;
+    tray->rgba = cw_tray_pixels(width, height, rgba, length);
+    tray->tooltip = tray->rgba ? cw_tray_copy(tooltip, CW_TRAY_TIP_BYTES) : NULL;
+    if (!tray->tooltip) { cw_tray_free(tray); return 0; }
+    cw_retire_tray(loop, window);
+    window->tray = tray;
+    if (cw_tray_apply(loop, window, CW_TRAY_SHOW)) return 1;
+    cw_tray_free(tray);
+    window->tray = NULL;
+    return 0;
+}
+int carrot_window_tray_icon(uint64_t token, uint64_t id, int width, int height, const uint8_t *rgba, size_t length) {
+    CwLoop *loop;
+    CwWindow *window = cw_tray_window(token, id, &loop);
+    uint8_t *pixels = window ? cw_tray_pixels(width, height, rgba, length) : NULL;
+    if (!pixels) return 0;
+    CwTray old = *window->tray;
+    window->tray->width = width; window->tray->height = height; window->tray->rgba = pixels;
+    int ok = cw_tray_apply(loop, window, CW_TRAY_ICON);
+    if (!ok) { window->tray->width = old.width; window->tray->height = old.height; window->tray->rgba = old.rgba; }
+    free(ok ? old.rgba : pixels);
+    return ok;
+}
+int carrot_window_tray_tooltip(uint64_t token, uint64_t id, const char *tooltip) {
+    CwLoop *loop;
+    CwWindow *window = cw_tray_window(token, id, &loop);
+    char *text = window ? cw_tray_copy(tooltip, CW_TRAY_TIP_BYTES) : NULL;
+    if (!text) return 0;
+    char *old = window->tray->tooltip;
+    window->tray->tooltip = text;
+    int ok = cw_tray_apply(loop, window, CW_TRAY_TOOLTIP);
+    if (!ok) window->tray->tooltip = old;
+    free(ok ? old : text);
+    return ok;
+}
+// item 0 appends an entry that can only be removed with the whole tray.
+int carrot_window_tray_add(uint64_t token, uint64_t id, uint32_t item, const char *label, uint32_t command,
+                           int enabled, int checked) {
+    CwLoop *loop;
+    CwWindow *window = cw_tray_window(token, id, &loop);
+    if (!window) return 0;
+    if (item > 65535 || !command || command > 65535 || checked < -1 || checked > 1)
+        return cw_fail("Tray item and command ids must be in 1..65535");
+    CwTray *tray = window->tray;
+    if (cw_tray_find(tray, item)) return cw_fail("Tray item id is already in use");
+    if (tray->count == CW_TRAY_ITEM_LIMIT) return cw_fail("A tray menu accepts at most 256 items");
+    char *copy = cw_tray_label(label);
+    if (!copy) return 0;
+    tray->items[tray->count++] = (CwTrayItem){item, command, enabled != 0, checked, copy, ++tray->serials};
+    if (cw_tray_apply(loop, window, CW_TRAY_MENU)) return 1;
+    --tray->count;
+    free(copy);
+    return 0;
+}
+// checked -1 keeps the current mark.
+int carrot_window_tray_update(uint64_t token, uint64_t id, uint32_t item, const char *label, int enabled, int checked) {
+    CwLoop *loop;
+    CwWindow *window = cw_tray_window(token, id, &loop);
+    if (!window) return 0;
+    CwTrayItem *entry = cw_tray_find(window->tray, item);
+    if (!entry) return cw_fail("No tray item with this id");
+    if (checked < -1 || checked > 1 || (checked >= 0 && entry->checked < 0))
+        return cw_fail("Only a tray checkbox can be checked");
+    char *copy = cw_tray_label(label);
+    if (!copy) return 0;
+    CwTrayItem old = *entry;
+    entry->label = copy;
+    entry->enabled = enabled != 0;
+    if (checked >= 0) entry->checked = checked;
+    int ok = cw_tray_apply(loop, window, CW_TRAY_MENU);
+    if (!ok) *entry = old;
+    free(ok ? old.label : copy);
+    return ok;
+}
+int carrot_window_tray_remove(uint64_t token, uint64_t id, uint32_t item) {
+    CwLoop *loop;
+    CwWindow *window = cw_tray_window(token, id, &loop);
+    if (!window) return 0;
+    CwTray *tray = window->tray;
+    CwTrayItem *entry = cw_tray_find(tray, item);
+    if (!entry) return cw_fail("No tray item with this id");
+    size_t index = (size_t)(entry - tray->items);
+    CwTrayItem old = *entry;
+    memmove(entry, entry + 1, (--tray->count - index) * sizeof(*entry));
+    if (cw_tray_apply(loop, window, CW_TRAY_MENU)) { free(old.label); return 1; }
+    memmove(entry + 1, entry, (tray->count++ - index) * sizeof(*entry));
+    *entry = old;
+    return 0;
+}
+// Idempotent: hiding a tray that is not shown succeeds.
+int carrot_window_tray_hide(uint64_t token, uint64_t id) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    cw_retire_tray(loop, window);
+    return 1;
+}
+
+// Headless controls for tests: they stand in for the desktop, so they refuse a
+// loop connected to a real one.
+static CwhLoop *cw_headless_window(uint64_t token, uint64_t id, CwWindow **window) {
+    CwLoop *loop = cw_loop(token);
+    if (!loop) return NULL;
+    if (loop->api != cw_headless_backend()) { cw_fail("This control needs a headless event loop"); return NULL; }
+    if (window && !(*window = cw_window(loop, id))) return NULL;
+    return loop->state;
+}
+int carrot_window_headless_theme(uint64_t token, int dark) {
+    CwhLoop *loop = cw_headless_window(token, 0, NULL);
+    return loop ? cwh_set_theme(loop, dark != 0) : 0;
+}
+// action: 0 over, 1 leave, 2 drop. paths are NUL-terminated and concatenated.
+int carrot_window_headless_drag(uint64_t token, uint64_t id, int action, double x, double y,
+                                const char *paths, size_t length) {
+    CwWindow *window = NULL;
+    CwhLoop *loop = cw_headless_window(token, id, &window);
+    return loop ? cwh_drag(loop, window->state, action, x, y, paths, length) : 0;
+}
+int carrot_window_headless_tray(uint64_t token, uint64_t id, uint32_t command) {
+    CwWindow *window = NULL;
+    CwhLoop *loop = cw_headless_window(token, id, &window);
+    if (!loop) return 0;
+    CwEvent event = {.window = id, .kind = CW_TRAY_COMMAND, .code = command};
+    return cwh_push_event(loop, &event);
+}
+// The latest message box: its style, or -1 before the first one. The text is
+// valid until the next box or the end of the loop.
+int carrot_window_headless_message(uint64_t token, const char **title, const char **text) {
+    CwhLoop *loop = cw_headless_window(token, 0, NULL);
+    if (!loop || !title || !text || !loop->message_title) return -1;
+    *title = loop->message_title;
+    *text = loop->message_text;
+    return loop->message_style;
+}
+int carrot_window_headless_role(uint64_t token, uint64_t id, double x, double y) {
+    CwWindow *window = NULL;
+    if (!cw_headless_window(token, id, &window)) return -1;
+    return cw_hits_role(&((CwhWindow *)window->state)->hits, x, y);
 }
 
 // Explicit process-global startup operation, never called by native open.
