@@ -203,7 +203,8 @@ priv struct ActionCapabilities {
 
 Element<M> {
     priv fn widget_semantics(&self): Option<WidgetSemantics> {
-        if self.kind == Kind.Custom && !self.secret {
+        // Text-backed internal controls keep the themed text renderer.
+        if (self.kind == Kind.Custom || self.kind == Kind.Text) && !self.secret {
             if let Semantic.Custom(info) = self.semantic_hint {
                 return Option.Some(info)
             }
@@ -403,7 +404,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             }
         }
         let checked = if let Option.Some(info) = custom {
-            value = if !el.label.is_empty() {
+            value = if !el.label.is_empty() && (el.kind != Kind.Text || projection.number.is_none()) {
                 el.label.clone()
             } else if let Option.Some(number) = projection.number {
                 number.to_string()

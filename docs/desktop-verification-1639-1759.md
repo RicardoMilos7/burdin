@@ -135,6 +135,19 @@ target/ci/carrot run packages/radish/examples/editor_submit.ct
 These actions have headless coverage; real desktop/IME behavior remains
 unchecked. On Windows, use `.\target\ci\carrot.exe` for the same example.
 
+### #1705: wide tables and accessible column grips
+
+```sh
+target/ci/carrot run packages/radish/examples/wide_table.ct
+```
+
+- [ ] Tab to a grip. Check the focus outline, arrow changes and Home/End.
+- [ ] Pan horizontally with the bottom thumb; the header and body should line
+  up. Click a newly revealed cell, then use the wheel over the body to check
+  vertical scrolling without moving the header.
+- [ ] With a screen reader, check the splitter name, width and adjustment.
+  The headless tests verify semantics and rendered pixels, not OS announcements.
+
 ### #1731: logical startup size at fractional DPI
 
 The conversion is tested with synthetic SDL geometry. Check the real content

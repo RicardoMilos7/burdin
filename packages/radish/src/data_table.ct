@@ -8,8 +8,14 @@ priv use std.sync.Shared
 priv use data_list.VirtualList
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
+priv use platform_access.Role
+priv use render_canvas.WidgetInfo
 priv use render_style.Style
-priv use tree.{Element, Justify, Kind, Semantic, checkbox, row, text}
+priv use tree.{Element, Justify, Kind, Semantic, checkbox, row, scroll, text}
+
+priv const RESIZE_STEP: f64 = 8.0
+priv const RESIZE_LIMIT: f64 = 4096.0
+priv const VIEWPORT_BAR_GUTTER: f64 = 10.0
 
 /// Column configuration. Width includes the resize handle at its trailing edge.
 struct TableColumn {
@@ -176,6 +182,8 @@ enum TableEvent : Clone, Debug {
     ResizeStart(usize, f64),
     ResizeMove(f64),
     ResizeEnd,
+    ResizeKey(usize, Key),
+    ResizeSet(usize, f64),
 }
 
 /// Opt-in checkbox messages, separate from cell selection and editing.
@@ -592,6 +600,30 @@ DataTable {
         true
     }
 
+    priv fn resize_keyboard(&mut self, index: usize, key: Key): bool {
+        if index >= self.columns.len() {
+            return false
+        }
+        let column = &self.columns[index]
+        let (minimum, maximum) = interactive_limits(column)
+        let desired = match key {
+            Key.Left | Key.Down => (column.width - RESIZE_STEP).max(minimum),
+            Key.Right | Key.Up => (column.width + RESIZE_STEP).min(maximum),
+            Key.Home => minimum,
+            Key.End => maximum,
+            _ => return false,
+        }
+        self.resize_column(index, desired)
+    }
+
+    priv fn resize_access(&mut self, index: usize, value: f64): bool {
+        if index >= self.columns.len() || !value.is_finite() {
+            return false
+        }
+        let (minimum, maximum) = interactive_limits(&self.columns[index])
+        self.resize_column(index, value.clamp(minimum, maximum))
+    }
+
     /// Resize the body viewport, not the header.
     fn resize(&mut self, height: f64) {
         self.viewport.resize(height)
@@ -922,8 +954,17 @@ DataTable {
                 false
             }
             TableEvent.ResizeEnd => self.drag.take().is_some(),
+            TableEvent.ResizeKey(index, key) => self.resize_keyboard(index, key),
+            TableEvent.ResizeSet(index, value) => self.resize_access(index, value),
         }
     }
+}
+
+priv fn interactive_limits(column: &TableColumn): (f64, f64) {
+    let minimum = column.min_width.max(16.0)
+    // Let apps keep any existing wider programmatic/drag size, without
+    // letting an unbounded End or AT request expand it further.
+    (minimum, RESIZE_LIMIT.max(minimum).max(column.width))
 }
 
 priv fn send<M>(route: &Shared<Fn(TableEvent): M>, event: TableEvent): M {
@@ -984,14 +1025,33 @@ DataTable {
             let width = column.width - 8.0
             items.push(heading.width(width).height(self.header).at(x, 0.0))
             let resizer = (*route).clone()
-            let grip = text<M>("|").named("Resize {title}").on_event(|input: Input|: Option<M> {
+            let (minimum, maximum) = interactive_limits(column)
+            let mut info = WidgetInfo.new("Resize {title}").numeric_range(column.width, minimum, maximum, RESIZE_STEP)
+            info.role = Role.Splitter
+            info.focusable = true
+            info.can_adjust = true
+            info.can_set_number = true
+            let mut grip = text<M>("|")
+                .named("Resize {title}")
+                .key("resize:{i}")
+                .tab_stop()
+                .semantic(Semantic.Custom(info.semantic()))
+                .on_event(|input: Input|: Option<M> {
                     match input {
                         Input.Down(px, _) => Option.Some(send(&resizer, TableEvent.ResizeStart(i, px))),
                         Input.Drag(px, _) => Option.Some(send(&resizer, TableEvent.ResizeMove(px))),
                         Input.Up(_, _) => Option.Some(send(&resizer, TableEvent.ResizeEnd)),
+                        Input.KeyDown(key, mods) if mods == Modifiers.none() => match key {
+                            Key.Left | Key.Right | Key.Up | Key.Down | Key.Home | Key.End => Option.Some(
+                                send(&resizer, TableEvent.ResizeKey(i, key)),
+                            ),
+                            _ => Option.None,
+                        }
+                        Input.SetNumber(value) => Option.Some(send(&resizer, TableEvent.ResizeSet(i, value))),
                         _ => Option.None,
                     }
                 })
+            grip.value = column.width
             items.push(grip.width(8.0).height(self.header).at(x + width, 0.0))
             x += column.width
         }
@@ -1138,6 +1198,17 @@ DataTable {
     /// ```
     fn view<M>(&self, wrap: Fn(TableEvent): M): Element<M> {
         self.table_view(wrap, Option.None)
+    }
+
+    /// Constrain a wide table to a horizontal viewport. The header and
+    /// body pan together; the body still virtualizes and scrolls vertically.
+    /// Use a stable key on the returned viewport to preserve its scroll offset.
+    fn view_in<M>(&self, width: f64, wrap: Fn(TableEvent): M): Element<M> {
+        let table = self.view(wrap)
+        let preferred = table.preferred_width
+        let visible = if width.is_finite() { width.max(1.0) } else { preferred.max(1.0) }
+        let gutter = if preferred > visible { VIEWPORT_BAR_GUTTER } else { 0.0 }
+        scroll(table).width(visible).height(self.header + self.viewport.height() + gutter)
     }
 
     /// Draw eager visual contents for visible cells. The renderer receives the

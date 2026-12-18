@@ -12,6 +12,17 @@ using it as a key can move focus or selection to the wrong item after sorting.
 | `VirtualList` | Many fixed- or variable-height rows | Items, IDs, and row data; pass visible indices to a view builder |
 | `ReorderList` | Reorder virtual rows by dragging or using the keyboard | Ordered item keys and a reverse index |
 | `DataTable` | Sortable columns, resize grips, selection and editing | Rows and columns; handle edits when the table emits them |
+
+For a wide table, use `table.view_in(width, wrap)` in place of `view`.
+It pans the header and visible body columns together in an outer viewport,
+while keeping the virtualized body’s own vertical scrolling. Key that viewport
+to retain the horizontal position across app updates.
+
+Each header grip is a focusable splitter. Left/Down and Right/Up resize it
+by eight logical pixels; Home selects its minimum, and End selects the
+keyboard resize ceiling (4096 pixels, or a wider existing width).
+Assistive number adjustment uses the same range. Direct programmatic sizing
+and pointer dragging keep their existing behavior.
 | `TreeView` | Hierarchies that load on expansion | Root IDs and child-loading results |
 | `ComboBox` | A searchable selection of typed options | The selected key, not the filtered row index |
 
