@@ -42,6 +42,10 @@ unattended=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --choose-output 
             fi
             MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c11 /O2 /Fe:audio-mock.exe "${args[@]}" audio/tests/playback_mock.c
             ./audio-mock.exe
+            MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c11 /O2 /Fe:capture-ring-mock.exe audio/tests/capture_ring_mock.c
+            ./capture-ring-mock.exe
+            MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c11 /O2 /DCARROT_CAPTURE_RING_NO_ATOMICS=1 /Fe:capture-ring-disabled.exe audio/tests/capture_ring_mock.c
+            ./capture-ring-disabled.exe
             ;;
         Linux|Darwin)
             if [[ -n "${SDL3_INCLUDE_DIR:-}" ]]; then
@@ -53,6 +57,10 @@ unattended=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --choose-output 
             fi
             "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${args[@]}" audio/tests/playback_mock.c "${libs[@]}" -o audio-mock
             ./audio-mock
+            "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -pthread audio/tests/capture_ring_mock.c -o capture-ring-mock
+            ./capture-ring-mock
+            "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -pthread -DCARROT_CAPTURE_RING_NO_ATOMICS=1 audio/tests/capture_ring_mock.c -o capture-ring-disabled
+            ./capture-ring-disabled
             ;;
         *)
             echo "Run the native playback mock on Linux, macOS or Windows/MSVC." >&2
