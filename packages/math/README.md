@@ -48,8 +48,8 @@ fn main() {
 
 ## Decisions
 
-- **`f64` only.** There is no `f32` version and no generic float interface. The standard library has the `f32`
-  functions; a generic interface would need a bound that std does not declare.
+- **`f64` numerics.** There is no generic float interface or single-precision copy of the numerical APIs. The dedicated
+  graphics helpers below use `f32` storage for GPU interop.
 - **Fixed-size and heap-backed matrices, both.** `Matrix<R, C>` is the default for small matrices: no allocation, the
   shape is checked by the compiler, and it is a value. `DynMatrix` is for a size the program only learns when it
   runs. Both use the same elimination with partial pivoting, so one correct implementation serves both.
@@ -88,5 +88,9 @@ complete uniform buffer. The original f64 `Matrix` uses its own ordering.
 carrot run packages/math/examples/gpu_camera.ct
 ```
 
-This first graphics slice does not include quaternions, normal matrices,
-inverse, or left-handed constructors.
+`Quatf.from_axis_angle(axis, radians)` builds a right-handed rotation, or
+returns `None` for a zero axis or nonfinite inputs. Positive rotation about
++Z turns +X toward +Y. Use `turn.to_mat4()` as an active model transform, so
+`projection.times(&view).times(&model)` applies model, then view, then
+projection. This slice does not include quaternion composition,
+interpolation, normal matrices, inverse, or left-handed constructors.

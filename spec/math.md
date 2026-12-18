@@ -33,7 +33,7 @@ does not fit `u64` is `Option.None`, never a wrapped value.
 | `special.ct` | `gamma`, `ln_gamma` (MA4) |
 | `stats.ct` | statistics over a slice (MA5) |
 | `vector.ct` | `Vector<N>` (MA6) |
-| `graphics.ct` | `Vec3f`, `Mat4f`, and camera/projection constructors |
+| `graphics.ct` | `Vec3f`, `Mat4f`, `Quatf`, and camera/projection constructors |
 | `matrix.ct` | `Matrix<R, C>`, fixed size (MA7) |
 | `dyn_matrix.ct` | `DynMatrix`, heap-backed, and the linear algebra (MA8) |
 
@@ -268,12 +268,20 @@ invalid frusta and degenerate camera bases. Ordinary composition and
 transformation use standard `f32` arithmetic. The named graphics-math tests
 check output column order, camera orientation, composition, and clip depth.
 
+`Quatf` stores a right-handed rotation in four private `f32` components.
+`identity` has no rotation. `from_axis_angle` normalizes a finite, nonzero
+axis in wider arithmetic; a zero axis or nonfinite input returns `None`.
+`to_mat4` makes a rotation-only matrix in the same column-major convention.
+A positive quarter turn about +Z maps +X to +Y; it is an active transform,
+not the inverse of a camera's orientation. Numeric tests also check a
+non-axis-aligned rotation and normalization at extreme axis magnitudes.
+
 ## MA12. Deferred
 
 Not in this version, and each is a later package or a later decision:
 
 - a generic float interface and broad `f32` variants of the numerical APIs (MA1);
-- complex numbers and quaternions;
+- complex numbers and broader quaternion operations such as composition, inversion, and interpolation;
 - sparse matrices, eigenvalues, and singular value decomposition: the LU of MA8 is the only factorization;
 - an integer matrix or a rational type;
 - a random-number source for statistics (`std` has `Random`);

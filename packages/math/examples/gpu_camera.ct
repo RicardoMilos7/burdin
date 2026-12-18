@@ -1,14 +1,18 @@
-//! Build a right-handed WebGPU view and projection without a GPU device.
-use math.{Mat4f, Vec3f}
+//! Build a right-handed WebGPU model/view/projection matrix without a GPU device.
+use math.{Mat4f, Quatf, Vec3f}
 
 fn main(): Result<()> {
     let eye = Vec3f.new(0.0, 0.0, 4.0)
     let target = Vec3f.new(0.0, 0.0, 0.0)
     let view = Mat4f.look_at_rh(eye, target, Vec3f.new(0.0, 1.0, 0.0))?
     let projection = Mat4f.perspective_rh((f64.PI / 3.0) as f32, 16.0 / 9.0, 0.1, 100.0)?
-    let view_projection = projection.times(&view)
-    let clip = view_projection.transform([0.0, 0.0, 0.0, 1.0])
-    let uniform = view_projection.column_major()
+    let turn = Quatf.from_axis_angle(Vec3f.new(0.0, 0.0, 1.0), (f64.PI * 0.5) as f32).unwrap()
+    let model = turn.to_mat4()
+    let rotated_x = model.transform([1.0, 0.0, 0.0, 0.0])
+    assert((rotated_x[1] - 1.0).abs() < 0.000001)
+    let model_view_projection = projection.times(&view).times(&model)
+    let clip = model_view_projection.transform([0.0, 0.0, 0.0, 1.0])
+    let uniform = model_view_projection.column_major()
     assert_eq(uniform.len(), 16)
     println("Origin NDC depth = {}; WGSL matrix floats = {}", clip[2] / clip[3], uniform.len())
     Result.Ok(())
