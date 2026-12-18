@@ -1,0 +1,34 @@
+//! Native startup diagnostics do not turn optional font providers into a headless dependency.
+
+priv use std.env
+
+priv use fonts.Font
+
+priv use app.App
+priv use driver.Driver
+priv use render_fonts.system_font_warning
+priv use tree.{Element, text}
+
+priv struct FallbackModel {}
+
+FallbackModel : App<i32> {
+    fn view(&self): Element<i32> {
+        text<i32>("Carrot")
+    }
+}
+
+test "native font fallback diagnostics identify setup without leaking paths or breaking headless rendering" {
+    assert_eq(system_font_warning().is_none(), Font.system_checked(16.0).is_ok())?
+    let root = env.current_dir()?
+    let missing = format("{root}/private-font-provider-path/不存在.dll")
+    env.set("CARROT_HARFBUZZ_LIBRARY", missing.as_str())?
+    env.set("CARROT_FREETYPE_LIBRARY", missing.as_str())?
+    let warning = system_font_warning().unwrap()
+    assert(warning.as_str().contains("embedded bitmap fallback"))?
+    assert(warning.as_str().contains("CARROT_HARFBUZZ_LIBRARY"))?
+    assert(warning.as_str().contains("CARROT_FREETYPE_LIBRARY"))?
+    assert(!warning.as_str().contains("private-font-provider-path"))?
+    let mut driver = Driver<FallbackModel, i32>.new(FallbackModel {}, 100.0, 32.0)
+    assert(!driver.program.tree.system_fonts)?
+    assert(driver.screenshot().is_some())?
+}

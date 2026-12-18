@@ -45,6 +45,37 @@ static int cf_symbol(cf_lib lib, const char *name, void *target) {
 }
 #endif
 
+/* A nonempty override names one explicit provider. Never fall back to a
+ * different library when it cannot load. Windows reads the process's UTF-16
+ * environment directly, so non-ASCII installation paths remain lossless. */
+static cf_lib cf_provider(const char *variable, const char *const *names, size_t count) {
+#ifdef _WIN32
+    wchar_t key[64];
+    const size_t length = strlen(variable);
+    if (length >= sizeof key / sizeof *key) return NULL;
+    for (size_t i = 0; i <= length; ++i) key[i] = (unsigned char)variable[i];
+    DWORD needed = GetEnvironmentVariableW(key, NULL, 0);
+    if (needed > 1) {
+        if (needed > 32768) return NULL;
+        wchar_t *path = (wchar_t *)malloc((size_t)needed * sizeof *path);
+        if (!path) return NULL;
+        DWORD copied = GetEnvironmentVariableW(key, path, needed);
+        cf_lib lib = copied && copied < needed
+            ? LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) : NULL;
+        free(path);
+        return lib;
+    }
+#else
+    const char *path = getenv(variable);
+    if (path && *path) return cf_load(path);
+#endif
+    for (size_t i = 0; i < count; ++i) {
+        cf_lib lib = cf_load(names[i]);
+        if (lib) return lib;
+    }
+    return NULL;
+}
+
 typedef struct cf_font {
     cf_lib hb, ft;
     cf_api api;
@@ -60,21 +91,21 @@ typedef struct cf_font {
 
 static int cf_bind(cf_font *f) {
 #ifdef _WIN32
-    f->hb = cf_load("harfbuzz.dll");
-    if (!f->hb) f->hb = cf_load("libharfbuzz-0.dll");
-    f->ft = cf_load("freetype.dll");
-    if (!f->ft) f->ft = cf_load("libfreetype-6.dll");
+    static const char *const hb[] = {"harfbuzz.dll", "libharfbuzz-0.dll"};
+    static const char *const ft[] = {"freetype.dll", "libfreetype-6.dll"};
 #elif defined(__APPLE__)
-    f->hb = cf_load("libharfbuzz.0.dylib");
-    if (!f->hb) f->hb = cf_load("/opt/homebrew/lib/libharfbuzz.0.dylib");
-    if (!f->hb) f->hb = cf_load("/usr/local/lib/libharfbuzz.0.dylib");
-    f->ft = cf_load("libfreetype.6.dylib");
-    if (!f->ft) f->ft = cf_load("/opt/homebrew/lib/libfreetype.6.dylib");
-    if (!f->ft) f->ft = cf_load("/usr/local/lib/libfreetype.6.dylib");
+    static const char *const hb[] = {
+        "libharfbuzz.0.dylib", "/opt/homebrew/lib/libharfbuzz.0.dylib", "/usr/local/lib/libharfbuzz.0.dylib"
+    };
+    static const char *const ft[] = {
+        "libfreetype.6.dylib", "/opt/homebrew/lib/libfreetype.6.dylib", "/usr/local/lib/libfreetype.6.dylib"
+    };
 #else
-    f->hb = cf_load("libharfbuzz.so.0");
-    f->ft = cf_load("libfreetype.so.6");
+    static const char *const hb[] = {"libharfbuzz.so.0"};
+    static const char *const ft[] = {"libfreetype.so.6"};
 #endif
+    f->hb = cf_provider("CARROT_HARFBUZZ_LIBRARY", hb, sizeof hb / sizeof *hb);
+    f->ft = cf_provider("CARROT_FREETYPE_LIBRARY", ft, sizeof ft / sizeof *ft);
     if (!f->hb || !f->ft) return 0;
 #define CF_BIND(lib, member) if (!cf_symbol(f->lib, #member, &f->api.member)) return 0
     CF_BIND(ft, FT_Init_FreeType);

@@ -251,9 +251,15 @@ The UTF-8 JSON object has six required keys:
 - `target`: `linux`, `macos` or `windows`, a hyphen, then `x86_64` or `aarch64`.
 - `executable`: path to an existing native application of that target.
 - `providers`: object with mandatory `sdl3` (3.x, at least 3.2.0) and optional
-  `wgpu` (29.0.1.1) and `accesskit` (0.24.0). Each entry requires a local
+  `wgpu` (29.0.1.1), `accesskit` (0.24.0), `harfbuzz` (declared numeric version)
+  and `freetype` (declared 2.x version). Each entry requires a local
   `file`, a declared `version` and a separate, nonempty `license` file.
   A selected but missing optional component is an error.
+  Font providers may additionally set `loader_name`: on Windows, `harfbuzz.dll`
+  or `libharfbuzz-0.dll`, and `freetype.dll` or `libfreetype-6.dll`. This preserves
+  required import basenames instead of blindly renaming them; other platforms
+  use their fixed versioned names. The normalized font-provider report records
+  this loader name. All aliases are reserved even when the provider is omitted.
 
 Optional objects:
 
@@ -289,7 +295,7 @@ version, infer dependencies or guarantee ABI compatibility.
 
 The launchers preserve the working directory and supply an absolute
 `RADISH_RESOURCES`. They set the packaged search path on Linux and macOS
-and set absolute GPU and AccessKit overrides for bundled providers. If a
+and set absolute GPU, AccessKit, HarfBuzz and FreeType overrides for bundled providers. If a
 provider is omitted the normal system lookup can still succeed. Use
 `RenderMode.Software` for guaranteed software rendering. A bundle is not a
 sandbox. Test from an unrelated directory on the target OS: the OS loader,
@@ -339,3 +345,13 @@ certification. Full platform/event/IME/dialog/accessibility/GPU parity must be
 implemented and separately verified before removing SDL3. In particular, a
 successful native software submission is not evidence of physical GPU or
 compositor presentation. See [the window contract](window.md#staged-native-transport-1639).
+
+## Native font diagnostics (#1725)
+
+Native `Runner` and `WindowSet` creation probe the optional system face once per window.
+Failure emits one clear bitmap-fallback/setup warning before presentation; it does not abort launch.
+Direct `Font.system` retains its compatible fallback, and strict callers use `Font.system_checked`.
+Default headless `Renderer`/`Driver` paths keep the embedded face and do not run this startup probe.
+Provider overrides and loader/dependency rules are defined in [fonts.md](fonts.md), FONT3.
+Offline staging validates headers, declared metadata and notices, not provider authenticity or an actual
+font backend/window launch. Real native typography still requires validation on each shipping platform.

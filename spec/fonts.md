@@ -34,6 +34,17 @@ to load either is a normal condition. `Font.system` selects a sans-serif face th
 standard font paths as a fallback), the system Fonts directory on Windows, or the system fonts collection on macOS.
 When discovery or initialization fails it returns the embedded face; `is_native()` distinguishes the two.
 
+`Font.system_checked(size)` instead returns `Result<Font, FontError>` and never selects a fallback (#1725).
+Sizes outside [1,512], including non-finite sizes, return `InvalidSize`; an unavailable provider returns
+`BackendUnavailable`; failed system-face discovery/initialization returns `InvalidFont`.
+
+Nonempty `CARROT_HARFBUZZ_LIBRARY` and `CARROT_FREETYPE_LIBRARY` independently replace normal provider lookup
+for newly opened fonts. Failure to load an explicitly named file never falls through to another provider.
+Empty/unset variables retain ordinary lookup. Windows reads these overrides through the UTF-16 process environment
+and `LoadLibraryExW`; default DLL names use `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, which excludes implicit current-directory
+and `PATH` searches. An external absolute provider path does not add its directory to the dependency search path.
+Applications must supply trusted matching libraries, dependencies and notices themselves; the bridge does not fetch.
+
 `Font.open` and `Font.from_bytes` instead report a `FontError`. Input sizes must be in [1,512] pixels and font data
 at most 256 MiB. The first face in a supplied collection is used. Each native handle owns the font bytes, library
 handles, shape buffer and reusable mask storage; Carrot copies glyph positions and coverage before reusing them.

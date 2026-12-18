@@ -109,6 +109,59 @@ class Staging(unittest.TestCase):
                     self.assertEqual(first, (again / "bundle.json").read_bytes())
                     self.assertEqual(stage.verify(again, hashlib.sha256(first).hexdigest()), report)
 
+    def test_font_providers_in_all_six_layouts_and_launchers(self):
+        for system in ("linux", "macos", "windows"):
+            for arm in (False, True):
+                with self.subTest(system=system, arm=arm):
+                    self.fixture(system, arm)
+                    for key, version in (("harfbuzz", "10.2.0"), ("freetype", "2.13.3")):
+                        (self.app / key).write_bytes(header(system, arm, True) + key.encode())
+                        (self.app / (key + ".notice")).write_bytes(key.encode() + b" terms")
+                        self.data["providers"][key] = {
+                            "file": key, "version": version, "license": key + ".notice",
+                        }
+                    dest = self.root / self.data["target"]
+                    report = self.build(dest)
+                    launcher = (dest / report["entrypoint"]).read_text(encoding="utf-8")
+                    for key, env in (("harfbuzz", "CARROT_HARFBUZZ_LIBRARY"),
+                                     ("freetype", "CARROT_FREETYPE_LIBRARY")):
+                        provider = report["providers"][key]
+                        self.assertEqual((dest / provider["file"]).read_bytes(), (self.app / key).read_bytes())
+                        self.assertEqual((dest / provider["license"]).read_bytes(), key.encode() + b" terms")
+                        basename = stage.PROVIDERS[system][key]
+                        expected = (f'set "{env}=%~dp0{basename}"' if system == "windows"
+                                    else f'export {env}="$lib/{basename}"')
+                        self.assertIn(expected, launcher)
+                    self.assertEqual(stage.verify(dest), report)
+
+    def test_windows_font_loader_aliases_preserve_import_names(self):
+        self.fixture("windows")
+        for key, version, name in (("harfbuzz", "10.2.0", "libharfbuzz-0.dll"),
+                                   ("freetype", "2.13.3", "libfreetype-6.dll")):
+            (self.app / key).write_bytes(header("windows", library=True))
+            (self.app / (key + ".notice")).write_text(key + " terms", encoding="utf-8")
+            self.data["providers"][key] = {
+                "file": key, "version": version, "license": key + ".notice", "loader_name": name,
+            }
+        report = self.build()
+        launcher = (self.out / "run.cmd").read_text(encoding="utf-8")
+        self.assertIn('set "CARROT_HARFBUZZ_LIBRARY=%~dp0libharfbuzz-0.dll"', launcher)
+        self.assertIn('set "CARROT_FREETYPE_LIBRARY=%~dp0libfreetype-6.dll"', launcher)
+        self.assertEqual(report["providers"]["freetype"]["file"], "libfreetype-6.dll")
+        self.assertEqual(stage.verify(self.out), report)
+        self.data["providers"]["freetype"]["loader_name"] = "../untrusted.dll"
+        self.out = self.root / "invalid-alias"
+        self.rejected("invalid freetype.loader_name")
+
+    def test_font_providers_are_optional_and_reserved_even_when_omitted(self):
+        self.data["libraries"] = {"libfreetype.so.6": self.data["providers"]["sdl3"]}
+        self.rejected("reserved")
+        del self.data["libraries"]
+        report = self.build()
+        launcher = (self.out / report["entrypoint"]).read_text(encoding="utf-8")
+        self.assertIn("unset CARROT_HARFBUZZ_LIBRARY", launcher)
+        self.assertIn("unset CARROT_FREETYPE_LIBRARY", launcher)
+
     def test_relative_paths_symlink_escape_and_existing_output(self):
         outside = self.root / "private"
         outside.write_bytes(b"not bundled")

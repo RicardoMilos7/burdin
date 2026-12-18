@@ -21,7 +21,26 @@ or `Font.from_bytes` can use dynamically loaded HarfBuzz and FreeType 2. On Linu
 are `libharfbuzz.so.0` and `libfreetype.so.6`. Fontconfig is optional. On macOS the bridge checks the normal loader
 and Homebrew paths for `libharfbuzz.0.dylib` and `libfreetype.6.dylib`. On Windows put `harfbuzz.dll` and
 `freetype.dll` (or `libharfbuzz-0.dll` and `libfreetype-6.dll`) and their dependencies beside the executable or
-in a trusted DLL search directory. Their source and licenses are not part of this package.
+in a trusted DLL search directory. Windows uses `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`: the current directory and
+`PATH` are not implicitly searched. Their source and licenses are not part of this package.
+
+`Font.system` keeps the compatible embedded-bitmap fallback on a failed native lookup; `font.is_native()` reports
+which path was selected. Use `Font.system_checked(size): Result<Font, FontError>` to require a native system face.
+It returns `BackendUnavailable` for missing/unloadable libraries, `InvalidFont` when face discovery/initialization
+fails, and `InvalidSize` rather than silently normalizing an invalid size.
+
+Set nonempty `CARROT_HARFBUZZ_LIBRARY` and `CARROT_FREETYPE_LIBRARY` to explicit trusted provider files before
+launching. A failed override is an error, never a request to try another system library. Each override is independent;
+unset/empty variables retain normal lookup. On Windows the overrides use the UTF-16 process environment and wide
+loader, including non-ASCII paths. Provider dependencies must still be discoverable by the OS loader; keep DLLs and
+their matching dependencies beside the executable or in approved DLL directories, not only beside an external override.
+
+Obtain matching builds from your platform package manager or the upstream [HarfBuzz installation guide](https://harfbuzz.github.io/install-harfbuzz.html)
+and [FreeType downloads/build guidance](https://freetype.org/download.html). Match the app architecture and keep all
+required licenses. No Carrot build or runtime downloads these libraries. Radish's offline `stage.py` accepts optional
+`harfbuzz` and `freetype` providers, their declared versions and notices, and sets explicit packaged overrides.
+Use its allowlisted Windows `loader_name` aliases when dependencies import `libharfbuzz-0.dll`/`libfreetype-6.dll`;
+do not arbitrarily rename DLL dependencies. See the [desktop packaging guide](../../website/src/content/docs/radish/docs/desktop.md).
 
 Run from the repo root with a compiler built from this checkout:
 

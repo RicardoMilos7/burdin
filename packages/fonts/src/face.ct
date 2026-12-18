@@ -92,10 +92,14 @@ Face {
     }
 
     fn system(size: f64): Face {
-        match unsafe { open_face(CPtr.null(), 0, size) } {
+        match Face.system_checked(size) {
             Result.Ok(face) => face,
             Result.Err(_) => Face.fallback(size),
         }
+    }
+
+    fn system_checked(size: f64): Result<Face, FontError> {
+        unsafe { open_face(CPtr.null(), 0, size) }
     }
 
     fn load(bytes: [u8], size: f64): Result<Face, FontError> {

@@ -66,6 +66,44 @@ A headless test does not need SDL. A desktop app with software rendering still
 uses SDL for the window. Bundle the runtime for the architecture you ship and
 verify the app without developer tools on its library path.
 
+## Native text providers
+
+Desktop windows request native system typography through HarfBuzz and FreeType.
+These are separate from SDL3 and wgpu-native. Missing libraries or a failed
+system-face lookup use the embedded bitmap fallback, with one startup warning
+per native window. `Renderer.new`/`Driver.new` remain deterministic and embedded
+by default. Use `fonts.Font.system_checked(16.0)` to require native availability
+before opening the app; `Font.system(16.0).is_native()` reports the selected path.
+
+Obtain trusted matching-architecture builds, dependencies and notices through
+your platform package manager or the official [HarfBuzz installation guide](https://harfbuzz.github.io/install-harfbuzz.html)
+and [FreeType download/build guidance](https://freetype.org/download.html).
+No build, launch or staging command downloads them automatically.
+
+| Platform | Default loader names |
+| --- | --- |
+| Linux | `libharfbuzz.so.0`, `libfreetype.so.6` |
+| macOS | `libharfbuzz.0.dylib`, `libfreetype.6.dylib`, including standard Homebrew paths |
+| Windows | `harfbuzz.dll` / `libharfbuzz-0.dll`, `freetype.dll` / `libfreetype-6.dll` |
+
+Nonempty `CARROT_HARFBUZZ_LIBRARY` and `CARROT_FREETYPE_LIBRARY` select explicit
+provider files, independently. A failed override never falls back to system
+lookup. Windows uses the wide loader for override paths; ordinary lookup uses
+approved DLL directories and the executable directory, not implicit current
+directory or `PATH` searches. Dependencies must also be discoverable; an external
+provider's parent directory is not automatically added to their search path.
+
+The offline stager accepts optional `harfbuzz` and `freetype` entries under
+`providers`, with the same `file`, `version`, and `license` fields as other
+providers. It records numeric HarfBuzz versions and FreeType 2.x versions, copies
+only your supplied files/notices and sets absolute packaged overrides. This is
+not a download or proof of the declared runtime version/ABI. Put any additional
+dependencies under `libraries` using the exact names their import tables require.
+On Windows, optional `loader_name` selects `harfbuzz.dll` or `libharfbuzz-0.dll`,
+and `freetype.dll` or `libfreetype-6.dll`; preserve the names your builds import
+instead of arbitrarily renaming DLLs. Without that field the first name is used.
+All these provider names stay reserved even when the provider is omitted.
+
 ## Bring a GPU provider
 
 From the repository root, `packages/gpu/tools/provider.py` downloads only the

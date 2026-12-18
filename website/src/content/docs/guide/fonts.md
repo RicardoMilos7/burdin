@@ -52,6 +52,35 @@ fn main() {
 }
 ```
 
+### Require native typography
+
+`Font.system` deliberately falls back to the embedded bitmap when its optional libraries or a system face are
+unavailable. Check `is_native()` when that distinction matters, or use `system_checked` to get an explicit error:
+
+```carrot
+use fonts.Font
+
+fn main() {
+    match Font.system_checked(16.0) {
+        Result.Ok(font) => assert(font.is_native()),
+        Result.Err(reason) => println("Native typography unavailable: {reason}"),
+    }
+}
+```
+
+The checked call reports `InvalidSize`, `BackendUnavailable`, or `InvalidFont`; it never returns the bitmap face.
+Obtain matching-architecture libraries from your platform's packages or the official
+[HarfBuzz installation guide](https://harfbuzz.github.io/install-harfbuzz.html) and
+[FreeType downloads/build guidance](https://freetype.org/download.html), with their dependencies and licenses.
+Carrot does not download them at build time or runtime.
+
+Set `CARROT_HARFBUZZ_LIBRARY` and `CARROT_FREETYPE_LIBRARY` to trusted absolute files to choose providers explicitly.
+A nonempty override that cannot load fails instead of trying an unrelated system library. Unset or empty variables
+keep the normal lookup. On Windows, the wide loader supports non-ASCII override paths; ordinary lookup checks the
+executable directory and approved DLL directories, **not** implicit current-directory or `PATH` entries. Dependencies
+of an external provider still need their own valid OS loader paths. See the
+[Radish desktop guide](../../radish/docs/desktop/#native-text-providers) to stage local providers with the app.
+
 To select an exact face, use `Font.open(path, size)` or `Font.from_bytes(data, size)`. These return a
 `Result<Font, FontError>` rather than silently selecting a different face. A font loaded from bytes owns
 its own copy. A nominal character lookup with `font.has_glyph(ch)` can help select a face covering a script.

@@ -22,6 +22,7 @@ priv use platform_events.{
 }
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
 priv use render.Renderer
+priv use render_fonts.system_font_warning
 priv use render_run.{Presentation, Presenter, RenderMode}
 priv use retained.Tree
 priv use tree.Element
@@ -311,6 +312,9 @@ where
                 enable_drop_preview(host.desktop().id())
             }
             presenters.push(host)
+            if let Option.Some(warning) = system_font_warning() {
+                eprintln(warning.as_str())
+            }
             tree.use_system_fonts(true)
             tree.set_scale(m.scale)
         }

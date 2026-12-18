@@ -25,6 +25,7 @@ priv use platform_events.{
 }
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
 priv use render.Renderer
+priv use render_fonts.system_font_warning
 priv use render_style.Theme
 priv use retained.Tree
 
@@ -342,6 +343,9 @@ where
         let mut renderer = Renderer.new()
         renderer.theme = system_theme(&host)
         app.tree.reduced_motion = renderer.theme.reduced_motion
+        if let Option.Some(warning) = system_font_warning() {
+            eprintln(warning.as_str())
+        }
         app.tree.use_system_fonts(true)
         app.tree.set_scale(metrics.scale)
         app.tree.resize(metrics.logical_width(), metrics.logical_height())

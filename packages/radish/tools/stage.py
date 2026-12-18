@@ -22,12 +22,19 @@ import unicodedata
 # Names are the lookup contract of carrot_ui.c, carrot_gpu.c and the
 # AccessKit adapter. Never let a transitive dependency shadow a provider.
 PROVIDERS = {
-    "linux": {"sdl3": "libSDL3.so.0", "wgpu": "libwgpu_native.so", "accesskit": "libaccesskit-0.24.0.so"},
-    "macos": {"sdl3": "libSDL3.dylib", "wgpu": "libwgpu_native.dylib", "accesskit": "libaccesskit-0.24.0.dylib"},
-    "windows": {"sdl3": "SDL3.dll", "wgpu": "wgpu_native.dll", "accesskit": "accesskit-0.24.0.dll"},
+    "linux": {"sdl3": "libSDL3.so.0", "wgpu": "libwgpu_native.so", "accesskit": "libaccesskit-0.24.0.so",
+              "harfbuzz": "libharfbuzz.so.0", "freetype": "libfreetype.so.6"},
+    "macos": {"sdl3": "libSDL3.dylib", "wgpu": "libwgpu_native.dylib", "accesskit": "libaccesskit-0.24.0.dylib",
+              "harfbuzz": "libharfbuzz.0.dylib", "freetype": "libfreetype.6.dylib"},
+    "windows": {"sdl3": "SDL3.dll", "wgpu": "wgpu_native.dll", "accesskit": "accesskit-0.24.0.dll",
+                "harfbuzz": "harfbuzz.dll", "freetype": "freetype.dll"},
 }
 PINS = {"wgpu": "29.0.1.1", "accesskit": "0.24.0"}
-OVERRIDES = {"wgpu": "CARROT_WGPU_LIBRARY", "accesskit": "CARROT_ACCESSKIT_LIBRARY"}
+FONT_PROVIDERS = {"harfbuzz", "freetype"}
+WINDOWS_FONT_NAMES = {"harfbuzz": {"harfbuzz.dll", "libharfbuzz-0.dll"},
+                      "freetype": {"freetype.dll", "libfreetype-6.dll"}}
+OVERRIDES = {"wgpu": "CARROT_WGPU_LIBRARY", "accesskit": "CARROT_ACCESSKIT_LIBRARY",
+             "harfbuzz": "CARROT_HARFBUZZ_LIBRARY", "freetype": "CARROT_FREETYPE_LIBRARY"}
 MACHINES = {
     "linux": {"x86_64": 62, "aarch64": 183},
     "macos": {"x86_64": 0x01000007, "aarch64": 0x0100000C},
@@ -38,6 +45,24 @@ MACHINES = {
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def provider_filename(system, key, runtime):
+    default = PROVIDERS[system][key]
+    if key not in FONT_PROVIDERS:
+        return default
+    require(isinstance(runtime, dict), f"{key} must be an object")
+    name = runtime.get("loader_name", default)
+    allowed = WINDOWS_FONT_NAMES[key] if system == "windows" else {default}
+    require(isinstance(name, str) and name in allowed, f"invalid {key}.loader_name")
+    return name
+
+
+def reserved_providers(system):
+    names = set(PROVIDERS[system].values())
+    if system == "windows":
+        names.update(name for aliases in WINDOWS_FONT_NAMES.values() for name in aliases)
+    return {name.casefold() for name in names}
 
 
 def unique(pairs):
@@ -136,7 +161,7 @@ def launcher(system, name, providers):
             'if not exist "%~dp0SDL3.dll" (echo Missing SDL3.dll 1>&2 & exit /b 1)',
         ]
         for key, env in OVERRIDES.items():
-            value = "%~dp0" + PROVIDERS[system][key] if key in providers else ""
+            value = "%~dp0" + provider_filename(system, key, providers[key]) if key in providers else ""
             lines.append(f'set "{env}={value}"')
         lines.extend([f'"%~dp0{name}.exe" %*', "exit /b %errorlevel%"])
         return ("\r\n".join(lines) + "\r\n").encode()
@@ -158,7 +183,8 @@ def launcher(system, name, providers):
         f'export {search}="$lib" RADISH_RESOURCES="$root/{resources}"',
     ]
     for key, env in OVERRIDES.items():
-        lines.append(f'export {env}="$lib/{PROVIDERS[system][key]}"' if key in providers else f"unset {env}")
+        filename = provider_filename(system, key, providers[key]) if key in providers else ""
+        lines.append(f'export {env}="$lib/{filename}"' if filename else f"unset {env}")
     lines.append(f'exec "$root/{binary}/{name}" "$@"')
     return ("\n".join(lines) + "\n").encode()
 
@@ -174,7 +200,7 @@ def layout(data):
     system, _, arch = text(data["target"], "target").partition("-")
     require(system in MACHINES and arch in MACHINES[system], f"unsupported target: {data['target']}")
     providers = data["providers"]
-    fields(providers, "providers", ("sdl3",), PINS)
+    fields(providers, "providers", ("sdl3",), PROVIDERS[system].keys() - {"sdl3"})
     if system == "macos":
         contents = f"{name}.app/Contents"
         binary, lib, resources = f"{contents}/MacOS/{name}", f"{contents}/Frameworks", f"{contents}/Resources"
@@ -190,26 +216,35 @@ def layout(data):
 
 def runtimes(data, system, lib, resources):
     def metadata(group, key, filename, runtime):
-        fields(runtime, key, ("file", "version", "license"))
+        font_provider = group == "providers" and key in FONT_PROVIDERS
+        fields(runtime, key, ("file", "version", "license"), ("loader_name",) if font_provider else ())
         declared = text(runtime["version"], f"{key}.version")
         if group == "providers":
             if key == "sdl3":
                 require(re.fullmatch(r"3\.[0-9]+\.[0-9]+", declared) and int(declared.split(".")[1]) >= 2,
                         "sdl3 requires 3.2.0 or newer in 3.x")
-            else:
+            elif key in PINS:
                 require(declared == PINS[key], f"{key} requires version {PINS[key]}")
+            elif key == "freetype":
+                require(re.fullmatch(r"2\.[0-9]+(?:\.[0-9]+)?", declared), "freetype requires a declared 2.x version")
+            else:
+                require(re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", declared),
+                        "harfbuzz requires a declared numeric version")
         path = f"{lib}/{filename}" if lib else filename
         license_path = f"{resources}/licenses/{key}.txt"
-        return group, key, {"version": declared, "file": path, "license": license_path}
+        result = {"version": declared, "file": path, "license": license_path}
+        if font_provider:
+            result["loader_name"] = filename
+        return group, key, result
 
     for key, runtime in data["providers"].items():
-        yield metadata("providers", key, PROVIDERS[system][key], runtime)
+        yield metadata("providers", key, provider_filename(system, key, runtime), runtime)
     libraries = data.get("libraries", {})
     require(isinstance(libraries, dict), "libraries must be an object")
     suffix = {"linux": r"\.so(?:\.[0-9]+)*", "macos": r"\.dylib", "windows": r"\.dll"}[system]
     for filename, runtime in libraries.items():
         require(re.fullmatch(r"[a-zA-Z0-9_.+-]+" + suffix, filename, flags=re.I), f"invalid library: {filename}")
-        require(filename.casefold() not in {p.casefold() for p in PROVIDERS[system].values()},
+        require(filename.casefold() not in reserved_providers(system),
                 f"{filename} is reserved for providers")
         yield metadata("libraries", filename, filename, runtime)
 
@@ -382,6 +417,6 @@ if __name__ == "__main__":
             print("bundle.json SHA-256:", hashlib.sha256((args.output / "bundle.json").read_bytes()).hexdigest())
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
-    for key in ("sdl3", "wgpu", "accesskit"):
+    for key in ("sdl3", "wgpu", "accesskit", "harfbuzz", "freetype"):
         runtime = result["providers"].get(key)
         print(f"{key}: " + (runtime["version"] if runtime else "not bundled (optional)"))

@@ -16,6 +16,22 @@ or map, choose the smallest extension point that fits:
 > you. Colors are straight alpha in `0xRRGGBBAA` order, so `0xff000080` is
 > half-transparent red.
 
+## Know which font path is active
+
+`Renderer.new()` and `Driver.new()` use the deterministic embedded bitmap face;
+requesting a system font is not their default. Native `Runner` and `WindowSet`
+windows request system fonts for both layout/editing and painting. If the
+startup native-face probe fails, each native window prints a diagnostic naming
+the embedded bitmap fallback and provider setup variables. This warning does not
+turn missing native text libraries into a startup error. Headless defaults stay
+quiet and do not probe the optional providers.
+
+For strict typography, call `Font.system_checked(size)` before launching; it
+returns a native face or an explicit error instead of silently selecting the
+bitmap. `Font.system(size).is_native()` also distinguishes native from fallback.
+System-font tests need a fixed font/provider environment, unlike embedded-font
+pixel goldens. See [native text setup](../desktop/#native-text-providers).
+
 ## Draw in the space you receive
 
 This meter requests 180 × 24 logical pixels. Its draw function uses the
