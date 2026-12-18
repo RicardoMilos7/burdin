@@ -1,0 +1,70 @@
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, accessibility}
+priv use platform_windows.{WindowApp, WindowSet}
+priv use retained.Tree
+priv use tree.{Element, button, column}
+
+priv struct Model {
+    mode: i32,
+}
+
+Model : WindowApp<i32> {
+    fn view(&self, key: usize): Element<i32> {
+        let first = button("First").on_press(1).key("first")
+        let last = button("Last").on_press(3).key("last")
+        if key == 1 && self.mode == 1 {
+            return column([first, last])
+        }
+        let second = button("Second").on_press(2).key("second").disabled(key == 1 && self.mode == 2)
+        column([first, second, last])
+    }
+
+    fn update(&mut self, _key: usize, command: i32) {
+        self.mode = command
+    }
+}
+
+priv fn id(tree: &Tree<i32>, key: str): usize {
+    tree.nodes[tree.find_key(key).unwrap()].id
+}
+
+test "closing a child modal restores local owner focus and keeps unrelated focus" {
+    let mut group = WindowSet<Model, i32>.new(Model { mode: 0 })
+    assert(group.mount(1, 200, 150))?
+    assert(group.mount(2, 200, 150))?
+    let owner = id(group.tree(1).unwrap(), "second")
+    let unrelated = id(group.tree(2).unwrap(), "last")
+    assert(group.assist(1, owner, AccessAction.Focus))?
+    assert(group.assist(2, unrelated, AccessAction.Focus))?
+    assert(group.mount(3, 180, 130, 1))?
+    assert_eq(group.tree(1).unwrap().focus_id, 0)?
+    let child = id(group.tree(3).unwrap(), "second")
+    assert(group.assist(3, child, AccessAction.Focus))?
+    assert(group.mount(4, 140, 110, 3))?
+    assert(group.close(4))?
+    assert_eq(group.tree(3).unwrap().focus_id, child)?
+    assert_eq(group.tree(1).unwrap().focus_id, 0)?
+    assert(group.close(3))?
+    assert_eq(accessibility(group.tree(1).unwrap()).focus, owner)?
+    assert_eq(group.tree(2).unwrap().focus_id, unrelated)?
+    assert(group.dispatch(1, Input.KeyDown(Key.Tab, Modifiers.none())).unwrap())?
+    let next = id(group.tree(1).unwrap(), "last")
+    assert_eq(group.tree(1).unwrap().focus_id, next)?
+}
+
+test "a missing or disabled saved target leaves the owner free to use ordinary Tab" {
+    for mode in [1, 2] {
+        let mut group = WindowSet<Model, i32>.new(Model { mode: 0 })
+        assert(group.mount(1, 200, 150))?
+        let owner = id(group.tree(1).unwrap(), "second")
+        assert(group.assist(1, owner, AccessAction.Focus))?
+        assert(group.mount(3, 180, 130, 1))?
+        // Update the owner's view without rendering it before the modal closes.
+        group.send(3, mode)
+        assert(group.close(3))?
+        assert_eq(group.tree(1).unwrap().focus_id, 0)?
+        assert(group.dispatch(1, Input.KeyDown(Key.Tab, Modifiers.none())).unwrap())?
+        let first = id(group.tree(1).unwrap(), "first")
+        assert_eq(group.tree(1).unwrap().focus_id, first)?
+    }
+}

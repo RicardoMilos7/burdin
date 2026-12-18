@@ -50,6 +50,7 @@ interface WindowApp<M> {
 priv struct Pane<M> {
     key: usize,
     parent: usize,
+    owner_focus: usize,
     tree: Tree<M>,
     renderer: Renderer,
     metrics: DesktopMetrics,
@@ -300,8 +301,10 @@ where
     }
 
     priv fn add(&mut self, key: usize, parent: usize, m: DesktopMetrics, output: Option<Presenter>) {
+        let mut owner_focus: usize = 0
         self.route_drop_preview(parent, DropPreview.Ended)
         if let Option.Some(i) = self.index(parent) {
+            owner_focus = self.panes[i].tree.focus_id
             let direct = self.panes[i].tree.dispatch(Input.Blur)
             self.flush(i, direct)
         }
@@ -325,6 +328,7 @@ where
         let mut pane = Pane<M> {
             key,
             parent,
+            owner_focus,
             tree,
             renderer: Renderer.new(),
             metrics: m,
@@ -468,13 +472,33 @@ where
 
     /// Force closure, bypassing any guard. Use request_close for ordinary
     /// user actions. Descendants are released first so their GPU surfaces
-    /// never outlive a modal parent. An unknown key is safe to ignore.
+    /// never outlive a modal parent. Closing a modal restores its live
+    /// owner's previous local focus where possible. An unknown key is safe to ignore.
     fn close(&mut self, key: usize): bool {
-        if self.index(key).is_none() {
-            return false
+        let index = self.index(key) orelse return false
+        let owner = self.panes[index].parent
+        let previous = self.panes[index].owner_focus
+        self.remove_branch(key)
+        if previous != 0 {
+            if let Option.Some(i) = self.index(owner) {
+                // A close notification or modal action can change the owner
+                // before its next frame. Validate against that current view.
+                if self.changed {
+                    let current = self.model.view(owner)
+                    self.panes[i].tree.rebuild(current)
+                }
+                if self.panes[i].tree.focus_id == 0 {
+                    let _ = self.panes[i].tree.focus(previous)
+                }
+            }
         }
+        true
+    }
+
+    priv fn remove_branch(&mut self, key: usize) {
         if let Option.Some(child) = self.child(key) {
-            let _ = self.close(child)
+            // Don't restore transient focus to an owner that is also closing.
+            self.remove_branch(child)
         }
         if let Option.Some(i) = self.index(key) {
             let preview_ended = self.panes[i].preview.accept(DropPreview.Ended)
@@ -494,7 +518,6 @@ where
                 self.changed = true
             }
         }
-        true
     }
 
     /// Deliver an application message and invalidate all dependent views.
