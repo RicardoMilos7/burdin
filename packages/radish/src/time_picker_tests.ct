@@ -1,0 +1,217 @@
+priv use datetime.Time
+
+priv use app.App
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, check_accessibility}
+priv use time_picker.{TimeEvent, TimePicker, TimePickerError}
+priv use tree.Element
+
+priv struct Schedule {
+    reminder: TimePicker,
+    changes: List<Time>,
+}
+
+Schedule : App<TimeEvent> {
+    fn view(&self): Element<TimeEvent> {
+        self.reminder.view(320.0, |event| event)
+    }
+
+    fn update(&mut self, message: TimeEvent) {
+        if let Option.Some(time) = self.reminder.update(message) {
+            self.changes.push(time)
+        }
+    }
+}
+
+priv fn clock(hour: u8, minute: u8): Time {
+    Time.hms(hour, minute, 0).unwrap()
+}
+
+priv fn booking(): TimePicker {
+    TimePicker.new("Reminder time", clock(8, 59), clock(8, 0), clock(17, 0)).unwrap()
+}
+
+priv fn schedule(): Driver<Schedule, TimeEvent> {
+    Driver<Schedule, TimeEvent>.new(Schedule { reminder: booking(), changes: List<Time>.new() }, 320.0, 144.0)
+}
+
+priv fn replacement(d: &mut Driver<Schedule, TimeEvent>, text: str) {
+    let mut command = Modifiers.none()
+    command.ctrl = true
+    let _ = d.press(Key.Letter('a'), command)
+    let _ = d.type_text(text)
+}
+
+test "time picker accepts whole minutes in one inclusive day and refuses invalid overrides" {
+    let exact = Time.new(8, 10, 0, 1).unwrap()
+    assert_eq(TimePicker.new(" ", clock(8, 0)).err(), Option.Some(TimePickerError.EmptyLabel))?
+    assert_eq(TimePicker.new("Reminder", exact).err(), Option.Some(TimePickerError.NotMinute))?
+    assert_eq(
+        TimePicker.new("Reminder", clock(8, 0), clock(8, 0), exact).err(),
+        Option.Some(TimePickerError.InvalidBounds),
+    )?
+    assert_eq(
+        TimePicker.new("Reminder", clock(8, 0), clock(18, 0), clock(7, 0)).err(),
+        Option.Some(TimePickerError.InvalidBounds),
+    )?
+    assert_eq(
+        TimePicker.new("Reminder", clock(8, 0), clock(9, 0), clock(9, 0)).err(),
+        Option.Some(TimePickerError.OutOfRange),
+    )?
+    assert_eq(TimePicker.new("Reminder", clock(23, 59)).unwrap().value(), clock(23, 59))?
+    let mut reminder = booking()
+    let _ = reminder.update(TimeEvent.Edit("08:".to_string()))
+    assert_eq(reminder.set_value(exact).err(), Option.Some(TimePickerError.NotMinute))?
+    assert_eq(reminder.set_value(clock(7, 59)).err(), Option.Some(TimePickerError.OutOfRange))?
+    assert_eq(reminder.value(), clock(8, 59))?
+    assert_eq(reminder.draft(), "08:")?
+    assert(reminder.set_value(clock(17, 0)).is_ok())?
+    assert_eq(reminder.value(), clock(17, 0))?
+    assert_eq(reminder.draft(), "17:00")?
+}
+
+test "time picker validates strict 24-hour text and does not commit invalid or unchanged values" {
+    let mut reminder = booking()
+    for (input, reason) in [
+        ("", TimePickerError.InvalidText),
+        ("8:59", TimePickerError.InvalidText),
+        ("12:", TimePickerError.InvalidText),
+        ("24:00", TimePickerError.InvalidText),
+        ("10:60", TimePickerError.InvalidText),
+        ("10:00:00", TimePickerError.InvalidText),
+        ("10:00Z", TimePickerError.InvalidText),
+        ("08:59 PM", TimePickerError.InvalidText),
+        ("٠٨:٥٩", TimePickerError.InvalidText),
+        ("07:59", TimePickerError.OutOfRange),
+        ("17:01", TimePickerError.OutOfRange),
+    ] {
+        assert(reminder.update(TimeEvent.Edit(input.to_string())).is_none())?
+        assert_eq(reminder.draft_value().err(), Option.Some(reason))?
+        assert(reminder.update(TimeEvent.Commit).is_none())?
+        assert(reminder.update(TimeEvent.AdjustMinutes(1)).is_none())?
+        assert_eq(reminder.value(), clock(8, 59))?
+        assert_eq(reminder.draft(), input)?
+    }
+    assert(reminder.update(TimeEvent.Cancel).is_none())?
+    assert_eq(reminder.draft(), "08:59")?
+    let _ = reminder.update(TimeEvent.Edit(" 08:59 ".to_string()))
+    assert(reminder.update(TimeEvent.Commit).is_none())?
+    assert_eq(reminder.draft(), "08:59")?
+    let _ = reminder.update(TimeEvent.Edit(" 09:05 ".to_string()))
+    assert_eq(reminder.draft_value().unwrap(), clock(9, 5))?
+    assert_eq(reminder.update(TimeEvent.Commit), Option.Some(clock(9, 5)))?
+    assert_eq(reminder.draft(), "09:05")?
+}
+
+test "time picker adjustments clamp without day rollover and leave the last time committed until Apply" {
+    let mut reminder = booking()
+    assert(reminder.update(TimeEvent.AdjustMinutes(1)).is_none())?
+    assert_eq(reminder.draft_value().unwrap(), clock(9, 0))?
+    assert_eq(reminder.value(), clock(8, 59))?
+    assert(reminder.update(TimeEvent.AdjustMinutes(i32.MAX)).is_none())?
+    assert_eq(reminder.draft_value().unwrap(), clock(17, 0))?
+    assert(reminder.update(TimeEvent.AdjustMinutes(i32.MIN)).is_none())?
+    assert_eq(reminder.draft_value().unwrap(), clock(8, 0))?
+    assert_eq(reminder.update(TimeEvent.Commit), Option.Some(clock(8, 0)))?
+    assert(reminder.update(TimeEvent.AdjustMinutes(-1)).is_none())?
+    assert_eq(reminder.draft(), "08:00")?
+    assert(reminder.update(TimeEvent.Commit).is_none())?
+    reminder.enabled = false
+    assert(reminder.update(TimeEvent.AdjustMinutes(60)).is_none())?
+    assert_eq(reminder.draft(), "08:00")?
+}
+
+test "time picker keyboard stages minutes and hours, preserves caret keys and cancels after blur" {
+    let mut d = schedule()
+    assert(d.focus("value"))?
+    let id = d.find_key("value").unwrap()
+    let index = d.program.tree.index_of(id).unwrap()
+    let mods = Modifiers.none()
+    let _ = d.press(Key.Home, mods)
+    assert_eq(d.program.tree.nodes[index].editor().unwrap().cursor, 0)?
+    let _ = d.press(Key.End, mods)
+    assert_eq(d.program.tree.nodes[index].editor().unwrap().cursor, 5)?
+    let _ = d.press(Key.Up, mods)
+    assert_eq(d.program.model.reminder.draft(), "09:00")?
+    let _ = d.press(Key.PageUp, mods)
+    assert_eq(d.program.model.reminder.draft(), "10:00")?
+    let _ = d.press(Key.PageDown, mods)
+    let _ = d.press(Key.Down, mods)
+    assert_eq(d.program.model.reminder.draft(), "08:59")?
+    replacement(&mut d, "12:15")
+    let _ = d.input(Input.Blur)
+    assert_eq(d.program.model.reminder.draft(), "12:15")?
+    assert_eq(d.program.model.reminder.value(), clock(8, 59))?
+    assert(d.focus_id(id))?
+    let _ = d.press(Key.Escape, mods)
+    assert_eq(d.program.model.reminder.draft(), "08:59")?
+    assert_eq(d.program.tree.focus_id, id)?
+    assert(d.program.model.changes.is_empty())?
+    replacement(&mut d, "16:30")
+    let _ = d.press(Key.Enter, mods)
+    assert_eq(d.program.model.reminder.value(), clock(16, 30))?
+    assert_eq(d.program.model.changes.len(), 1)?
+}
+
+test "time picker pointer adjustments and tabbed buttons share one draft without joining lines" {
+    let mut d = schedule()
+    assert(d.click("plus-minute"))?
+    assert_eq(d.program.model.reminder.draft(), "09:00")?
+    assert(d.click("minus-hour"))?
+    assert_eq(d.program.model.reminder.draft(), "08:00")?
+    assert(!d.click("minus-minute"))?
+    assert_eq(d.program.model.reminder.value(), clock(8, 59))?
+    assert(d.focus("value"))?
+    replacement(&mut d, "12:\n30")
+    assert_eq(d.program.model.reminder.draft(), "08:00")?
+    replacement(&mut d, "14:20")
+    let _ = d.press(Key.Tab, Modifiers.none())
+    assert_eq(d.program.tree.focus_id, d.find_key("apply").unwrap())?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.reminder.value(), clock(14, 20))?
+    assert_eq(d.program.model.changes.len(), 1)?
+    assert(d.focus("value"))?
+    replacement(&mut d, "14:")
+    assert(!d.click("plus-hour"))?
+    assert(d.click("cancel"))?
+    assert_eq(d.program.model.reminder.draft(), "14:20")?
+    assert_eq(d.program.model.changes.len(), 1)?
+}
+
+test "time picker accessibility supports editing, staging a named adjustment and explicit Apply" {
+    let mut d = schedule()
+    assert(check_accessibility(&d.program.tree).is_ok())?
+    let value = d.find_role(Role.TextInput, "Reminder time").unwrap()
+    let hour = d.find_role(Role.Button, "Add one hour for Reminder time").unwrap()
+    let apply = d.find_role(Role.Button, "Apply Reminder time").unwrap()
+    let before = d.semantics()
+    assert(before.get(value).unwrap().can_edit)?
+    assert(before.get(hour).unwrap().can_activate)?
+    let edit = access_action(&mut d.program.tree, value, AccessAction.SetText("17:30".to_string())).unwrap()
+    d.program.send(edit)
+    assert(d.program.frame())?
+    let invalid = d.semantics()
+    assert(invalid.get(value).unwrap().description.as_str().starts_with("Outside the allowed times.\n"))?
+    assert_eq(invalid.announcements(&before).len(), 1)?
+    assert(!invalid.get(hour).unwrap().can_activate)?
+    assert(access_action(&mut d.program.tree, hour, AccessAction.Activate).is_none())?
+    let edit = access_action(&mut d.program.tree, value, AccessAction.SetText("13:35".to_string())).unwrap()
+    d.program.send(edit)
+    assert(d.program.frame())?
+    let move = access_action(&mut d.program.tree, hour, AccessAction.Activate).unwrap()
+    d.program.send(move)
+    assert_eq(d.program.model.reminder.draft(), "14:35")?
+    assert_eq(d.program.model.reminder.value(), clock(8, 59))?
+    let accept = access_action(&mut d.program.tree, apply, AccessAction.Activate).unwrap()
+    d.program.send(accept)
+    assert(d.program.frame())?
+    assert_eq(d.program.model.reminder.value(), clock(14, 35))?
+    assert_eq(d.program.model.changes.len(), 1)?
+    assert_eq(d.semantics().get(value).unwrap().value.as_str(), "14:35")?
+    d.program.model.reminder.enabled = false
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert(access_action(&mut d.program.tree, apply, AccessAction.Activate).is_none())?
+    assert(!d.semantics().get(value).unwrap().can_edit)?
+}

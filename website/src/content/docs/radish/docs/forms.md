@@ -14,6 +14,7 @@ local and report a typed change only when it is accepted.
 | Accept a whole number | `SpinBox` | Enter or an explicit adjustment commits; blur keeps the uncommitted draft; Escape cancels. |
 | Accept a fractional measurement | `DecimalField` | Enter or Apply commits a valid finite `f64`; blur keeps the draft; Escape or Cancel restores the committed value. |
 | Choose a civil date | `DatePicker` or `calendar` | Values are `datetime.Date`, not an instant. |
+| Choose a time of day | `TimePicker` | Values are minute-precision `datetime.Time`, with typed and button-based draft edits. |
 | Reveal optional settings | `disclosure` | A closed section is not built or focusable. |
 | Switch between documents | `keyed_tabs` | IDs stay stable when titles or order change. |
 
@@ -236,6 +237,45 @@ carrot run packages/radish/examples/delivery_date.ct
 Pass a PNG path after `--` to capture the actual calendar without opening a
 window. The [calendar in the Radish gallery](../../#dui-screens-title) was
 captured this way.
+
+## Choose a time of day
+
+`TimePicker` edits a wall-clock `datetime.Time` without picking a date or time
+zone. The field accepts 24-hour `HH:MM` text, such as `08:45`. Its inclusive
+bounds are whole minutes on one day; a range can't straddle midnight. If you
+need an instant, combine the chosen time with a date and time zone in your
+app and decide how to handle repeated or missing local times.
+
+```carrot
+use datetime.Time
+use radish.{TimeEvent, TimePicker}
+
+fn main() {
+    let start = Time.hms(9, 0, 0).unwrap()
+    let end = Time.hms(17, 0, 0).unwrap()
+    let mut reminder = TimePicker.new("Reminder time", start, start, end).unwrap()
+    assert(reminder.update(TimeEvent.AdjustMinutes(90)).is_none())
+    assert_eq(reminder.draft(), "10:30")
+    assert_eq(reminder.value(), start)
+
+    let saved = Time.hms(10, 30, 0).unwrap()
+    assert_eq(reminder.update(TimeEvent.Commit), Option.Some(saved))
+    assert(reminder.update(TimeEvent.Edit("18:00".to_string())).is_none())
+    assert(reminder.update(TimeEvent.Commit).is_none())
+    assert(reminder.update(TimeEvent.Cancel).is_none())
+    assert_eq(reminder.draft(), "10:30")
+    let _ = reminder.view(320.0, |event| event)
+}
+```
+
+Store the picker in the model and map `TimeEvent` into your app's messages.
+Up/Down and the minute buttons edit the draft by one minute. Page Up/Down
+and the hour buttons edit it by one hour. Bounds clamp the adjustment rather
+than rolling to a new day. Enter or Apply accepts the draft; Escape or Cancel
+restores the saved time. Blur does neither. Invalid text remains editable and
+its error is described on the field. The named step buttons also have explicit
+pointer and assistive actions; the keyboard can use the field's Arrow/Page
+keys without tabbing through each of them.
 
 ## Reveal advanced settings
 

@@ -105,6 +105,7 @@ use render_text.TextAtlas
 use retained.{Change, Node, Phase, Tree}
 use spin_box.{SpinBox, SpinError, SpinEvent}
 use tab_pages.{TabHeader, TabKeyError, keyed_tabs}
+use time_picker.{TimeEvent, TimePicker, TimePickerError}
 use tree.{
     Action,
     Align,
