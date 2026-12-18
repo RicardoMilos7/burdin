@@ -19,10 +19,13 @@ cc = shlex.split(os.environ.get("CC", "cc"))
 flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
 with tempfile.TemporaryDirectory(prefix="carrot-native-window-") as temporary:
     binary = Path(temporary) / "transport"
-    libraries = ["-ldl"] if sys.platform.startswith("linux") else ["-lm"]
+    libraries = ["-ldl", "-pthread"] if sys.platform.startswith("linux") else ["-lm"]
     subprocess.run(cc + flags + [str(ROOT / "packages/window/tests/native_transport.c")] + libraries + ["-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
     subprocess.run([sys.executable, str(ROOT / "tests/check_cocoa_native_transport.py")], check=True)
+    uri_test = Path(temporary) / "file-uri"
+    subprocess.run(cc + flags + [str(ROOT / "packages/window/native/tests/file_uri.c"), "-o", str(uri_test)], check=True)
+    subprocess.run([str(uri_test)], check=True)
     if sys.platform.startswith("linux") and ctypes.util.find_library("wayland-client"):
         binary = Path(temporary) / "wayland"
         subprocess.run(cc + flags + [str(ROOT / "packages/window/native/tests/wayland_backend.c"), "-ldl", "-o", str(binary)], check=True)

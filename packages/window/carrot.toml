@@ -7,4 +7,4 @@ edition = "2027"
 libs = ["user32", "gdi32", "shell32", "imm32", "ole32", "uuid"]
 
 [target.'cfg(target_os = "linux")'.link]
-libs = ["dl"]
+libs = ["dl", "pthread"]

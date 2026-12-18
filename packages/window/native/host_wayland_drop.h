@@ -139,6 +139,8 @@ static const struct {
     cww_data_offer, cww_drag_enter, cww_drag_leave, cww_drag_motion, cww_data_drop, cww_data_selection
 };
 static void cww_clear_data_device(CwwLoop *loop) {
+    cww_clip_close(loop);
+    loop->clipboard_serial_token = 0;
     cww_reset_drop(loop);
     cww_drag_leave(loop, NULL);
     cww_drop_offer(loop, &loop->selection_offer);

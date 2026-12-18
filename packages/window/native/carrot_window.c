@@ -1,5 +1,8 @@
 // Native transport for the official window package. Unlike project C files,
 // this allowlisted source is compiled into and distributed with the compiler.
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "window_host.h"
 #include <limits.h>
 #include <stdio.h>

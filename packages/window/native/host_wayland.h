@@ -10,11 +10,14 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 struct CwwProxy;
@@ -48,7 +51,7 @@ typedef struct CwwApi {
     struct CwwProxy *(*marshal)(struct CwwProxy *, uint32_t,
                                 const CwwInterface *, uint32_t, uint32_t, ...);
     const CwwInterface *registry, *compositor, *surface, *shm, *pool, *buffer;
-    const CwwInterface *seat, *pointer, *keyboard, *output, *data_manager, *data_device;
+    const CwwInterface *seat, *pointer, *keyboard, *output, *data_manager, *data_device, *data_source;
 } CwwApi;
 
 typedef struct CwwXkb {
@@ -75,6 +78,7 @@ typedef struct CwwXkb {
 #define CWW_INPUT_CAP 128u
 #define CWW_OUTPUT_CAP 32u
 #define CWW_OFFER_CAP 32u
+#define CWW_CLIP_SEND_CAP 4u
 
 typedef struct CwwLoop CwwLoop;
 typedef struct CwwWindow CwwWindow;
@@ -89,6 +93,11 @@ typedef struct CwwOffer {
     unsigned actions, action;
     int file, utf8, utf8_string, plain;
 } CwwOffer;
+typedef struct CwwClipSend {
+    int fd;
+    char *bytes;
+    size_t size, sent;
+} CwwClipSend;
 typedef struct CwwBuffer {
     struct CwwProxy *proxy;
     void *pixels;
@@ -133,6 +142,12 @@ struct CwwLoop {
     char *drop_bytes;
     size_t drop_size, drop_path, drop_offset;
     CwUriBatch drop_batch;
+    struct CwwProxy *clipboard_source;
+    uint64_t clipboard_serial_token;
+    uint32_t clipboard_serial;
+    char *clipboard_bytes;
+    size_t clipboard_size;
+    CwwClipSend clipboard_sends[CWW_CLIP_SEND_CAP];
 };
 
 struct CwwWindow {
@@ -194,6 +209,7 @@ static int cww_load(CwwApi *api) {
     CWW_IF(output, "wl_output_interface");
     CWW_IF(data_manager, "wl_data_device_manager_interface");
     CWW_IF(data_device, "wl_data_device_interface");
+    CWW_IF(data_source, "wl_data_source_interface");
 #undef CWW_IF
     return 1;
 }
@@ -240,10 +256,13 @@ static void cww_dispose(CwwLoop *loop, struct CwwProxy *proxy, uint32_t opcode) 
 static void cww_ime_sync(CwwWindow *, int);
 static void cww_clear_ime(CwwLoop *);
 static void cww_clear_data_device(CwwLoop *);
+static void cww_clip_close(CwwLoop *);
+static int cww_pump(CwwLoop *);
 #include "host_wayland_scale.h"
 #include "host_wayland_input.h"
 #include "host_wayland_ime.h"
 #include "host_wayland_drop.h"
+#include "host_wayland_clipboard.h"
 
 static void cww_ping(void *data, struct CwwProxy *shell, uint32_t serial) {
     CwwLoop *loop = data;
@@ -339,6 +358,7 @@ static void cww_clear_buffer(CwwLoop *loop, CwwBuffer *buffer) {
     memset(buffer, 0, sizeof(*buffer));
 }
 static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
+    if (loop->clipboard_serial_token == w->token) loop->clipboard_serial_token = 0;
     if (loop->drop_token == w->token) cww_reset_drop(loop);
     if (loop->drag_token == w->token) cww_drag_leave(loop, NULL);
     if (loop->ime_token == w->token) {
@@ -697,6 +717,7 @@ static int cww_poll(void *ctx, CwEvent *out) {
         cw_fail("Wayland compositor disconnected or event dispatch failed");
         return -1;
     }
+    cww_clip_send_pending(loop);
     if (cww_emit_drop(loop, out)) return 1;
     for (CwwWindow *w = loop->windows; w; w = w->next) {
         CwEvent event = {.window = w->token};
@@ -748,12 +769,13 @@ static int cww_poll(void *ctx, CwEvent *out) {
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP,
+                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP | CW_CAP_CLIPBOARD,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
         .size = cww_size, .visible = cww_visible, .present = cww_present,
-        .poll = cww_poll, .edit = cww_edit
+        .poll = cww_poll, .edit = cww_edit,
+        .clipboard_get = cww_clipboard_get, .clipboard_set = cww_clipboard_set
     };
     return &backend;
 }
@@ -762,4 +784,5 @@ static const CwBackend *cw_wayland_backend(void) {
 #undef CWW_INPUT_CAP
 #undef CWW_OUTPUT_CAP
 #undef CWW_OFFER_CAP
+#undef CWW_CLIP_SEND_CAP
 #endif

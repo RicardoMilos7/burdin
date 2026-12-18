@@ -78,8 +78,12 @@ static void cww_pointer_motion(void *data, struct CwwProxy *p, uint32_t time, in
 }
 static void cww_pointer_button(void *data, struct CwwProxy *p, uint32_t serial,
                                uint32_t time, uint32_t code, uint32_t state) {
-    (void)p; (void)serial; (void)time;
+    (void)p; (void)time;
     CwwLoop *loop = data;
+    if (state && loop->pointer_token) {
+        loop->clipboard_serial = serial;
+        loop->clipboard_serial_token = loop->pointer_token;
+    }
     int button;
     switch (code) {
         case 0x110: button = 1; break;
@@ -222,6 +226,7 @@ static void cww_keyboard_leave(void *data, struct CwwProxy *keyboard, uint32_t s
     CwwWindow *w = cww_find_surface(loop, surface);
     if (w && w->token == loop->keyboard_token) {
         loop->keyboard_token = 0;
+        if (loop->clipboard_serial_token == w->token) loop->clipboard_serial_token = 0;
         if (loop->compose_state) loop->xkb.compose_reset(loop->compose_state);
     }
 }
@@ -245,8 +250,12 @@ static int cww_key_text(CwwLoop *loop, uint32_t code, uint32_t key, char *out, s
 
 static void cww_keyboard_key(void *data, struct CwwProxy *keyboard, uint32_t serial,
                              uint32_t time, uint32_t key, uint32_t state) {
-    (void)keyboard; (void)serial; (void)time;
+    (void)keyboard; (void)time;
     CwwLoop *loop = data;
+    if (state == 1 && loop->keyboard_token) {
+        loop->clipboard_serial = serial;
+        loop->clipboard_serial_token = loop->keyboard_token;
+    }
     uint32_t code = 0, modifiers = cww_modifiers(loop);
     if (key > UINT32_MAX - 8u || state > 1) return;
     if (loop->xkb_state) code = loop->xkb.sym(loop->xkb_state, key + 8u);

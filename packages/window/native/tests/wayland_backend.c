@@ -1,4 +1,5 @@
-// Linux smoke: cc -std=c11 -Wall -Wextra -Werror -pedantic wayland_backend.c -ldl -o wayland_backend
+#define _POSIX_C_SOURCE 200809L
+// Linux smoke: cc -std=c11 -Wall -Wextra -Werror -pedantic wayland_backend.c -ldl -pthread -o wayland_backend
 // Run with XDG_RUNTIME_DIR=/nonexistent WAYLAND_DISPLAY=carrot-absent ./wayland_backend.
 #include <assert.h>
 #include <stdio.h>
@@ -101,6 +102,14 @@ int main(void) {
     assert(cww_emit_drop(&loop, &drop) && drop.kind == CW_DROP_FILE && !strcmp(drop.text, "/tmp/é"));
     assert(cww_emit_drop(&loop, &drop) && drop.kind == CW_DROP_END && drop.window == 41);
     assert(!cww_emit_drop(&loop, &drop) && !loop.drop_bytes);
+
+    int closed_pipe[2];
+    assert(cww_pipe(closed_pipe));
+    close(closed_pipe[0]);
+    assert(cww_clip_write(closed_pipe[1], "x", 1) == -1 && errno == EPIPE);
+    close(closed_pipe[1]);
+    assert(loop.clipboard_serial == 8 && loop.clipboard_serial_token == 41);
+    assert(!backend->clipboard_set(&loop, &window, "text", 4));
 
     assert(!backend->open());
     assert(strstr(last_error, "could not connect"));
