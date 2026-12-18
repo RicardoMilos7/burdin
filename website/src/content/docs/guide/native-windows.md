@@ -60,3 +60,29 @@ Software frames require exact RGBA8 dimensions, at most 32768 pixels per side an
 256 MiB of bytes. Alpha composites onto black. A resize race is a recoverable
 error. Xlib transport loss retains Xlib's fatal I/O behavior; this staged backend
 does not yet guarantee survival after a display server disconnect.
+
+## Optional native services
+
+`clipboard_text(id)` reads one bounded text snapshot only when called;
+`set_clipboard_text(id, text)` explicitly replaces it. Empty text and an absent
+text format remain distinct. Both reject payloads over 1 MiB and embedded NUL.
+No portable test reads or changes your actual clipboard.
+
+`set_editing(id, active, x, y, width, height)` enables native composition and
+positions its candidate rectangle in physical client pixels. Disable it for
+hidden, covered or unfocused editors. Unsupported hosts return an error.
+
+`choose_file(id, request, kind, filters, location)` starts an asynchronous native
+open/save/folder request. Pump `poll_events()` and collect `take_dialogs()`.
+Selection, cancellation and failure remain distinct; late answers for closed
+windows are discarded. Filters and initial locations are hints, not permission
+to read a selected file. At most 128 requests/completions may be held at once.
+
+Completed native file drops preserve spaces, Unicode and literal newlines.
+Long paths are assembled from bounded UTF-8 fragments. An incomplete, invalid,
+over-256-path or over-1-MiB gesture is discarded as a whole, not partially sent.
+
+On AppKit, acquiring a Metal layer is explicit and unsafe. Ordinary raw-handle
+queries never switch away from software. Drop every GPU surface before releasing
+the layer, closing the window or dropping its owner. These API contracts do not
+claim every backend implements every service; check its current capability bits.

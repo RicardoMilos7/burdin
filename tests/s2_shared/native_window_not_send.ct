@@ -1,5 +1,6 @@
 //@ compile-fail
 use std.marker.Send
+
 use window.NativeEventLoop
 
 fn require_send<T: Send>(value: T) {}

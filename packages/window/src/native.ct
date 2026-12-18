@@ -34,6 +34,25 @@ extern "C" {
     priv fn carrot_window_size(token: u64, window: u64, width: i32, height: i32): i32
     priv fn carrot_window_visible(token: u64, window: u64, visible: i32): i32
     priv fn carrot_window_present(token: u64, window: u64, width: i32, height: i32, bytes: CPtr<u8>, length: usize): i32
+    priv fn carrot_window_clipboard_get(
+        token: u64,
+        window: u64,
+        bytes: CPtr<u8>,
+        capacity: usize,
+        written: CPtr<usize>,
+    ): i32
+    priv fn carrot_window_clipboard_set(token: u64, window: u64, text: CPtr<CChar>, length: usize): i32
+    priv fn carrot_window_edit(token: u64, window: u64, active: i32, x: f64, y: f64, width: f64, height: f64): i32
+    priv fn carrot_window_dialog(
+        token: u64,
+        window: u64,
+        request: u32,
+        kind: i32,
+        filters: CPtr<CChar>,
+        length: usize,
+        location: CPtr<CChar>,
+    ): i32
+    priv fn carrot_window_metal(token: u64, window: u64, acquire: i32, layer: CPtr<u64>): i32
     priv fn carrot_window_poll(token: u64, values: CPtr<i64>, coords: CPtr<f64>, text: CPtr<u8>, capacity: usize): i32
 }
 
@@ -62,7 +81,8 @@ priv fn native_title(title: str): Result<CString, WindowError> {
     Result.Ok(CString.from(title))
 }
 
-/// Live native framebuffer metrics. Sizes/positions are physical pixels;
+/// Live native framebuffer metrics. Sizes are physical pixels; positions use
+/// the platform global desktop coordinate space (AppKit points, Win32 pixels).
 /// scale is pixels per logical layout unit, not a caller-supplied estimate.
 ///
 /// ```
@@ -83,6 +103,7 @@ priv struct NativeDrop {
     id: u64,
     paths: List<String>,
     bytes: usize,
+    partial: String,
     rejected: bool,
 }
 
@@ -102,6 +123,8 @@ struct NativeEventLoop {
     priv thread_affine: CPtr<u8>,
     priv kind: BackendKind,
     priv drops: List<NativeDrop>,
+    priv dialogs: List<NativePendingDialog>,
+    priv answers: List<NativeDialogAnswer>,
 }
 
 NativeEventLoop {
@@ -139,6 +162,8 @@ NativeEventLoop {
                 thread_affine: unsafe { 0 as CPtr<u8> },
                 kind: backend,
                 drops: List<NativeDrop>.new(),
+                dialogs: List<NativePendingDialog>.new(),
+                answers: List<NativeDialogAnswer>.new(),
             },
         )
     }
@@ -402,6 +427,7 @@ NativeEventLoop {
     fn close_window(&mut self, id: WindowId): Result<(), WindowError> {
         native_checked(unsafe { carrot_window_destroy(self.token, id.as_u64()) })?
         self.remove_drop(id.as_u64())
+        self.remove_dialogs(id.as_u64())
         Result.Ok(())
     }
 
@@ -416,10 +442,12 @@ NativeEventLoop {
         }
     }
 
-    priv fn drop_event(&mut self, id: u64, kind: i64, text: String): Option<WindowEvent> {
+    priv fn drop_event(&mut self, id: u64, kind: i64, continuation: bool, text: String): Option<WindowEvent> {
         if kind == 16 {
             self.remove_drop(id)
-            self.drops.push(NativeDrop { id: id, paths: List<String>.new(), bytes: 0, rejected: false })
+            self.drops.push(
+                NativeDrop { id: id, paths: List<String>.new(), bytes: 0, partial: String.new(), rejected: false },
+            )
             return Option.None
         }
         let mut index: usize = 0
@@ -434,23 +462,34 @@ NativeEventLoop {
         }
         if kind == 18 {
             let drop = self.drops.remove(index)
-            if drop.rejected || drop.paths.is_empty() {
+            if drop.rejected || !drop.partial.is_empty() || drop.paths.is_empty() {
                 return Option.None
             }
             return Option.Some(WindowEvent.DragDrop(DragDropEvent.Dropped(drop.paths)))
         }
-        let count = self.drops[index].paths.len()
-        let bytes = self.drops[index].bytes + text.len() + 1
         if self.drops[index].rejected {
             return Option.None
         }
-        if text.is_empty() || text.contains("\0") || count >= 256 || bytes > 1048576 {
+        let count = self.drops[index].paths.len()
+        let bytes = self.drops[index].bytes + text.len() + if continuation { 0 } else { 1 }
+        if text.contains("\0") || count >= 256 || bytes > 1048576 {
             self.drops[index].rejected = true
             self.drops[index].paths.clear()
+            self.drops[index].partial.clear()
             return Option.None
         }
-        self.drops[index].paths.push(text)
+        self.drops[index].partial.push_str(text.as_str())
         self.drops[index].bytes = bytes
+        if !continuation {
+            if self.drops[index].partial.is_empty() {
+                self.drops[index].rejected = true
+                self.drops[index].paths.clear()
+                return Option.None
+            }
+            let path = self.drops[index].partial.clone()
+            self.drops[index].partial.clear()
+            self.drops[index].paths.push(path)
+        }
         Option.None
     }
 
@@ -483,20 +522,33 @@ NativeEventLoop {
                 break
             }
             if result < 0 {
+                // A failed pump may have lost a frame boundary; never finish a
+                // previously partial drop with only the surviving paths.
+                self.drops.clear()
                 return Result.Err(native_error())
             }
             if values[7] < 0 || values[7] >= 1024 {
+                self.drops.clear()
                 return Result.Err(WindowError.BackendError("native event text exceeds bounds".to_string()))
             }
             let text = match str.from_utf8(bytes[0..(values[7] as usize)]) {
                 Result.Ok(value) => value.to_string(),
-                Result.Err(_) => return Result.Err(
-                    WindowError.BackendError("native event contains invalid UTF-8".to_string()),
-                ),
+                Result.Err(_) => {
+                    self.drops.clear()
+                    return Result.Err(WindowError.BackendError("native event contains invalid UTF-8".to_string()))
+                }
             }
             let id = values[0] as u64
+            if values[1] == 2 {
+                self.remove_drop(id)
+                self.remove_dialogs(id)
+            }
+            if values[1] == 19 {
+                self.accept_dialog(id, values[5] as u32, values[2] as i32, values[3] != 0, text)
+                continue
+            }
             let event = if values[1] >= 16 && values[1] <= 18 {
-                self.drop_event(id, values[1], text)
+                self.drop_event(id, values[1], values[2] != 0, text)
             } else {
                 native_event(self.kind, &values, &coords, text)
             }
@@ -648,4 +700,467 @@ test "native event adapter distinguishes line wheel preedit and unsupported even
     )?
     values[1] = 100
     assert(native_event(BackendKind.X11, &values, &coords, String.new()).is_none())?
+}
+
+/// The kind of asynchronous native chooser to open.
+///
+/// ```
+/// use window.NativeDialogKind
+/// assert(NativeDialogKind.Open != NativeDialogKind.Folder)
+/// ```
+enum NativeDialogKind : Copy, Clone, Eq, Debug {
+    Open,
+    Save,
+    Folder,
+}
+
+/// A chooser answer owns its path or error text. Selection does not open,
+/// validate or grant access to that file. Cancellation is not failure.
+///
+/// ```
+/// use window.NativeDialogResult
+/// assert(NativeDialogResult.Cancelled != NativeDialogResult.Selected("a.txt".to_string()))
+/// ```
+enum NativeDialogResult : Clone, Eq, Debug {
+    Selected(String),
+    Cancelled,
+    Failed(String),
+}
+
+/// A native chooser completion paired with its original window/request IDs.
+///
+/// ```
+/// use window.{NativeDialogAnswer, NativeDialogResult, WindowId}
+/// let answer = NativeDialogAnswer { window_id: WindowId.new(1), request: 7, result: NativeDialogResult.Cancelled }
+/// assert_eq(answer.request, 7)
+/// ```
+struct NativeDialogAnswer : Clone, Eq, Debug {
+    window_id: WindowId,
+    request: u32,
+    result: NativeDialogResult,
+}
+priv struct NativePendingDialog {
+    window: u64,
+    request: u32,
+    status: i32,
+    text: String,
+    invalid: bool,
+}
+
+/// One validated native chooser label and extension hint. Filters are not an
+/// authorization or validation policy; applications validate selected files.
+///
+/// ```
+/// use window.NativeFileFilter
+/// assert(NativeFileFilter.new("Images", "png;jpg").is_ok())
+/// ```
+struct NativeFileFilter : Clone, Eq, Debug {
+    priv label: String,
+    priv pattern: String,
+}
+NativeFileFilter {
+    /// Accept 1..255-byte, control-free labels and semicolon-separated ASCII
+    /// extensions without a leading dot/glob, or a single `*`.
+    ///
+    /// ```
+    /// use window.NativeFileFilter
+    /// assert(NativeFileFilter.new("Archives", "tar.gz;zip").is_ok())
+    /// assert(NativeFileFilter.new("Archives", "*.zip").is_err())
+    /// ```
+    fn new(label: str, pattern: str): Result<NativeFileFilter, WindowError> {
+        if label.len() > 255 || label.trim().is_empty() || label.chars().any(|ch| ch.is_control()) {
+            return Result.Err(
+                WindowError.BackendError("native filter label must be control-free and 1..255 bytes".to_string()),
+            )
+        }
+        let mut valid = pattern == "*"
+        if !valid && pattern.len() <= 255 {
+            let mut component = false
+            valid = true
+            for ch in pattern.chars() {
+                if ch == ';' || ch == '.' {
+                    if !component {
+                        valid = false
+                        break
+                    }
+                    component = false
+                } else if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    component = true
+                } else {
+                    valid = false
+                    break
+                }
+            }
+            valid = valid && component
+        }
+        if !valid || pattern.len() > 255 {
+            return Result.Err(
+                WindowError.BackendError("native filter needs ASCII extensions such as png;jpg or *".to_string()),
+            )
+        }
+        Result.Ok(NativeFileFilter { label: label.to_string(), pattern: pattern.to_string() })
+    }
+}
+NativeEventLoop {
+    /// Read one bounded native clipboard snapshot. None means there is no text
+    /// format; Some("") is an actual empty text value. Unsupported services fail.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn paste(host: &NativeEventLoop, id: WindowId): Result<Option<String>> {
+    ///     Result.Ok(host.clipboard_text(id)?)
+    /// }
+    /// ```
+    fn clipboard_text(&self, id: WindowId): Result<Option<String>, WindowError> {
+        let mut bytes = List<u8>.with_capacity(1048577)
+        while bytes.len() < 1048577 {
+            bytes.push(0)
+        }
+        let mut written: usize = 0
+        let result = unsafe {
+            carrot_window_clipboard_get(
+                self.token,
+                id.as_u64(),
+                (&mut bytes[0]) as CPtr<u8>,
+                bytes.len(),
+                &mut written as CPtr<usize>,
+            )
+        }
+        if result < 0 {
+            return Result.Err(native_error())
+        }
+        if result == 0 {
+            return Result.Ok(Option.None)
+        }
+        if written > 1048576 {
+            return Result.Err(WindowError.ClipboardError("native clipboard exceeds 1 MiB".to_string()))
+        }
+        match str.from_utf8(bytes.as_slice()[0..written]) {
+            Result.Ok(text) => Result.Ok(Option.Some(text.to_string())),
+            Result.Err(_) => Result.Err(
+                WindowError.ClipboardError("native clipboard contains invalid UTF-8".to_string()),
+            ),
+        }
+    }
+
+    /// Replace the OS text clipboard only when the application explicitly calls
+    /// this method. NUL and over-1-MiB text are rejected without touching it.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn copy(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_clipboard_text(id, "Carrot")?)
+    /// }
+    /// ```
+    fn set_clipboard_text(&self, id: WindowId, text: str): Result<(), WindowError> {
+        if text.len() > 1048576 || text.contains("\0") {
+            return Result.Err(WindowError.ClipboardError("clipboard text contains NUL or exceeds 1 MiB".to_string()))
+        }
+        let value = CString.from(text)
+        native_checked(unsafe { carrot_window_clipboard_set(self.token, id.as_u64(), value.as_ptr(), text.len()) })
+    }
+
+    /// Opt into native composition and candidate placement for the active editor.
+    /// Coordinates are physical client pixels. Disable on blur, hide or modal
+    /// coverage. An unsupported native text-input service returns an error.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn edit(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_editing(id, true, 12.0, 24.0, 1.0, 20.0)?)
+    /// }
+    /// ```
+    fn set_editing(&self, id: WindowId, active: bool, x: f64, y: f64, width: f64, height: f64): Result<
+        (),
+        WindowError,
+    > {
+        native_checked(
+            unsafe { carrot_window_edit(self.token, id.as_u64(), if active { 1 } else { 0 }, x, y, width, height) },
+        )
+    }
+
+    /// Open a nonblocking, single-path OS file/save/folder chooser. Pump
+    /// poll_events(), then take_dialogs(). Requests are unique per live window;
+    /// close drops late answers. Location and filters are hints, not validation.
+    ///
+    /// ```
+    /// use window.{NativeDialogKind, NativeEventLoop, NativeFileFilter, WindowId}
+    /// fn pick(host: &mut NativeEventLoop, id: WindowId): Result<()> {
+    ///     let filters = List<NativeFileFilter>.from([NativeFileFilter.new("Text", "txt").unwrap()])
+    ///     Result.Ok(host.choose_file(id, 1, NativeDialogKind.Open, filters.as_slice(), "")?)
+    /// }
+    /// ```
+    fn choose_file(
+        &mut self,
+        id: WindowId,
+        request: u32,
+        kind: NativeDialogKind,
+        filters: [NativeFileFilter],
+        location: str = "",
+    ): Result<(), WindowError> {
+        if self.dialogs.len() + self.answers.len() >= 128 {
+            return Result.Err(WindowError.BackendError("at most 128 native dialogs may be pending".to_string()))
+        }
+        for pending in self.dialogs.iter() {
+            if pending.window == id.as_u64() && pending.request == request {
+                return Result.Err(WindowError.BackendError("duplicate native chooser request".to_string()))
+            }
+        }
+        for answer in self.answers.iter() {
+            if answer.window_id == id && answer.request == request {
+                return Result.Err(
+                    WindowError.BackendError(
+                        "take the previous native chooser answer before reusing its request ID".to_string(),
+                    ),
+                )
+            }
+        }
+        if filters.len() > 32
+            || (kind == NativeDialogKind.Folder && !filters.is_empty())
+            || location.len() > 1048576
+            || location.contains("\0") {
+            return Result.Err(WindowError.BackendError("invalid native chooser filters or location".to_string()))
+        }
+        let mut packed = String.new()
+        for filter in filters.iter() {
+            packed.push_str(filter.label.as_str())
+            packed.push('\0')
+            packed.push_str(filter.pattern.as_str())
+            packed.push('\0')
+        }
+        let bytes = CString.from(packed.as_str())
+        let start = CString.from(location)
+        let tag = match kind {
+            NativeDialogKind.Open => 1,
+            NativeDialogKind.Save => 2,
+            NativeDialogKind.Folder => 3,
+        }
+        native_checked(
+            unsafe {
+                carrot_window_dialog(
+                    self.token,
+                    id.as_u64(),
+                    request,
+                    tag,
+                    bytes.as_ptr(),
+                    packed.len(),
+                    start.as_ptr(),
+                )
+            },
+        )?
+        self.dialogs.push(
+            NativePendingDialog {
+                window: id.as_u64(),
+                request: request,
+                status: 2,
+                text: String.new(),
+                invalid: false,
+            },
+        )
+        Result.Ok(())
+    }
+
+    /// Take completed native chooser answers. Only poll_events() pumps the OS;
+    /// this method never opens or changes a chooser, and does not wait.
+    ///
+    /// ```
+    /// use window.{NativeDialogAnswer, NativeEventLoop}
+    /// fn answers(host: &mut NativeEventLoop): List<NativeDialogAnswer> {
+    ///     host.take_dialogs()
+    /// }
+    /// ```
+    fn take_dialogs(&mut self): List<NativeDialogAnswer> {
+        let mut answers = List<NativeDialogAnswer>.new()
+        while !self.answers.is_empty() {
+            answers.push(self.answers.remove(0))
+        }
+        answers
+    }
+
+    /// Explicitly acquire a CAMetalLayer on AppKit. This can switch the native
+    /// view out of software mode. Keep the layer/window alive until every GPU
+    /// surface is dropped; only then release_metal_layer or close the window.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// unsafe fn layer(host: &NativeEventLoop, id: WindowId): Result<u64> {
+    ///     Result.Ok(unsafe { host.acquire_metal_layer(id) }?)
+    /// }
+    /// ```
+    unsafe fn acquire_metal_layer(&self, id: WindowId): Result<u64, WindowError> {
+        let mut layer: u64 = 0
+        native_checked(carrot_window_metal(self.token, id.as_u64(), 1, &mut layer as CPtr<u64>))?
+        Result.Ok(layer)
+    }
+
+    /// Return a Metal view to software presentation. No GPU surface borrowing
+    /// the layer may still exist when this method runs.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// unsafe fn release(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(unsafe { host.release_metal_layer(id) }?)
+    /// }
+    /// ```
+    unsafe fn release_metal_layer(&self, id: WindowId): Result<(), WindowError> {
+        let mut layer: u64 = 0
+        native_checked(carrot_window_metal(self.token, id.as_u64(), 0, &mut layer as CPtr<u64>))
+    }
+
+    priv fn remove_dialogs(&mut self, id: u64) {
+        let mut i: usize = 0
+        while i < self.dialogs.len() {
+            if self.dialogs[i].window == id {
+                let _ = self.dialogs.remove(i)
+            } else {
+                i = i + 1
+            }
+        }
+        i = 0
+        while i < self.answers.len() {
+            if self.answers[i].window_id.as_u64() == id {
+                let _ = self.answers.remove(i)
+            } else {
+                i = i + 1
+            }
+        }
+    }
+    priv fn accept_dialog(&mut self, window: u64, request: u32, status: i32, continuation: bool, text: String) {
+        let mut i: usize = 0
+        while i < self.dialogs.len() {
+            if self.dialogs[i].window == window && self.dialogs[i].request == request {
+                break
+            }
+            i = i + 1
+        }
+        if i == self.dialogs.len() {
+            return
+        }
+        if self.dialogs[i].status != 2 && self.dialogs[i].status != status {
+            self.dialogs[i].invalid = true
+        }
+        self.dialogs[i].status = status
+        if text.contains("\0") || self.dialogs[i].text.len() + text.len() > 1048576 || status < -1 || status > 1 {
+            self.dialogs[i].invalid = true
+        }
+        if !self.dialogs[i].invalid {
+            self.dialogs[i].text.push_str(text.as_str())
+        }
+        if continuation {
+            return
+        }
+        let pending = self.dialogs.remove(i)
+        let result = if pending.invalid || (status == 1 && pending.text.is_empty()) {
+            NativeDialogResult.Failed("invalid or oversized native chooser response".to_string())
+        } else if status == 1 {
+            NativeDialogResult.Selected(pending.text)
+        } else if status == 0 {
+            NativeDialogResult.Cancelled
+        } else {
+            NativeDialogResult.Failed(pending.text)
+        }
+        self.answers.push(NativeDialogAnswer { window_id: WindowId.new(window), request: request, result: result })
+    }
+}
+
+priv fn native_test_owner(): NativeEventLoop {
+    NativeEventLoop {
+        token: 0,
+        thread_affine: unsafe { 0 as CPtr<u8> },
+        kind: BackendKind.X11,
+        drops: List<NativeDrop>.new(),
+        dialogs: List<NativePendingDialog>.new(),
+        answers: List<NativeDialogAnswer>.new(),
+    }
+}
+
+test "native drop fragments preserve long UTF-8 paths and whole gesture bounds" {
+    let mut host = native_test_owner()
+    let _ = host.drop_event(7, 16, false, String.new())
+    let mut prefix = String.new()
+    for _ in 0..1000 {
+        prefix.push('a')
+    }
+    let _ = host.drop_event(7, 17, true, prefix.clone())
+    let _ = host.drop_event(7, 17, false, " 🥕/with spaces\nand newline.ct".to_string())
+    prefix.push_str(" 🥕/with spaces\nand newline.ct")
+    assert_eq(
+        host.drop_event(7, 18, false, String.new()),
+        Option.Some(WindowEvent.DragDrop(DragDropEvent.Dropped(List<String>.from([prefix])))),
+    )?
+    let _ = host.drop_event(7, 16, false, String.new())
+    let _ = host.drop_event(7, 17, true, "unfinished".to_string())
+    assert(host.drop_event(7, 18, false, String.new()).is_none())?
+    let _ = host.drop_event(7, 16, false, String.new())
+    for _ in 0..257 {
+        let _ = host.drop_event(7, 17, false, "path.ct".to_string())
+    }
+    assert(host.drop_event(7, 18, false, String.new()).is_none())?
+    assert(host.drops.is_empty())?
+}
+
+test "native drop windows remain isolated and retired gestures cannot finish" {
+    let mut host = native_test_owner()
+    let _ = host.drop_event(1, 16, false, String.new())
+    let _ = host.drop_event(2, 16, false, String.new())
+    let _ = host.drop_event(1, 17, false, "first".to_string())
+    let _ = host.drop_event(2, 17, false, "second".to_string())
+    host.remove_drop(1)
+    assert(host.drop_event(1, 18, false, String.new()).is_none())?
+    assert_eq(
+        host.drop_event(2, 18, false, String.new()),
+        Option.Some(WindowEvent.DragDrop(DragDropEvent.Dropped(List<String>.from(["second".to_string()])))),
+    )?
+    let _ = host.drop_event(2, 16, false, String.new())
+    let _ = host.drop_event(2, 17, false, "good".to_string())
+    let _ = host.drop_event(2, 17, false, "bad\0path".to_string())
+    assert(host.drop_event(2, 18, false, String.new()).is_none())?
+}
+
+test "native chooser assembly owns Unicode paths distinguishes cancel and ignores retired callbacks" {
+    let mut host = native_test_owner()
+    host.dialogs.push(NativePendingDialog { window: 4, request: 9, status: 2, text: String.new(), invalid: false })
+    host.accept_dialog(5, 9, 1, false, "foreign".to_string())
+    assert(host.answers.is_empty())?
+    host.accept_dialog(4, 9, 1, true, "/home/🥕 with space/".to_string())
+    host.accept_dialog(4, 9, 1, false, "résumé.ct".to_string())
+    assert_eq(
+        host.take_dialogs(),
+        List<NativeDialogAnswer>.from(
+            [
+                NativeDialogAnswer {
+                    window_id: WindowId.new(4),
+                    request: 9,
+                    result: NativeDialogResult.Selected("/home/🥕 with space/résumé.ct".to_string()),
+                },
+            ],
+        ),
+    )?
+    host.dialogs.push(NativePendingDialog { window: 4, request: 10, status: 2, text: String.new(), invalid: false })
+    host.accept_dialog(4, 10, 0, false, String.new())
+    assert_eq(host.take_dialogs()[0].result, NativeDialogResult.Cancelled)?
+    host.dialogs.push(NativePendingDialog { window: 4, request: 11, status: 2, text: String.new(), invalid: false })
+    host.remove_dialogs(4)
+    host.accept_dialog(4, 11, 1, false, "late".to_string())
+    assert(host.take_dialogs().is_empty())?
+}
+
+test "native chooser rejects mixed status and empty selected paths and filters are validated" {
+    let mut host = native_test_owner()
+    host.dialogs.push(NativePendingDialog { window: 4, request: 1, status: 2, text: String.new(), invalid: false })
+    host.accept_dialog(4, 1, 1, true, "partial".to_string())
+    host.accept_dialog(4, 1, -1, false, "error".to_string())
+    assert_eq(
+        host.take_dialogs()[0].result,
+        NativeDialogResult.Failed("invalid or oversized native chooser response".to_string()),
+    )?
+    assert(NativeFileFilter.new("Images", "png;jpg").is_ok())?
+    assert(NativeFileFilter.new("Archives", "tar.gz;zip").is_ok())?
+    assert(NativeFileFilter.new("All", "*").is_ok())?
+    assert(NativeFileFilter.new("", "txt").is_err())?
+    assert(NativeFileFilter.new("bad\nlabel", "txt").is_err())?
+    assert(NativeFileFilter.new("Images", "*.png").is_err())?
+    assert(NativeFileFilter.new("Images", "a..b").is_err())?
+    assert(NativeFileFilter.new("Images", "ñ").is_err())?
+    assert(host.set_clipboard_text(WindowId.new(1), "forbidden\0value").is_err())?
 }

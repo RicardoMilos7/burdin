@@ -74,3 +74,20 @@ a display; `--native-x11` opts into real connection/lifecycle/blit submission.
 `packages/window/examples/native.ct` is the user-run desktop smoke entry point.
 The package's `native.ct` tests validate the typed event adapter. This is staged
 implementation, not a claim that #1639 or native desktop parity is complete.
+
+**WIN10 (Optional native services and ownership).** Native clipboard reads take
+one snapshot of at most 1 MiB, distinguishing absent text from an empty string;
+writes are explicit. `set_editing` carries a physical client-pixel caret rectangle.
+Native chooser requests are asynchronous, bounded to 128 outstanding/queued
+answers and paired with the original window/request ID. Pumping events collects
+answers; `take_dialogs` transfers their owned paths/errors. Retiring a window drops
+its unfinished and queued responses. Filters are validated hints, never file
+validation or authorization. Selected/cancelled/failed results remain distinct.
+
+Framed file drops are per-window, at most 256 paths/1 MiB including terminators.
+UTF-8 path fragments support paths longer than the private event buffer without
+splitting code points. Invalid, oversized or unfinished gestures are discarded
+atomically. Raw-handle queries do not lease Metal; `acquire_metal_layer` and
+`release_metal_layer` are explicit unsafe operations whose caller must keep all
+surface/window lifetimes valid. Missing optional methods report unsupported;
+capability bits do not claim a native service or desktop test that did not occur.

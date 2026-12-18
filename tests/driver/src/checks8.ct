@@ -17,6 +17,7 @@ use harness.{
     strip_cr,
     temp_dir,
     text_lines,
+    which,
     write_text,
 }
 
@@ -1250,6 +1251,25 @@ fn check_window(_args: &List<String>): i32 {
     let mut checker = Checker.new()
     let envs = packages_env(root.as_str())
     test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "window", &envs)
+
+    if platform_name() != "windows" {
+        let python = if which("python3").is_empty() { which("python") } else { which("python3") }
+        checker.check(!python.is_empty(), "native window checks require Python 3")
+        if !python.is_empty() {
+            let checked = run_command(
+                python.as_str(),
+                &List<String>.from([format("{}/tests/check_native_window.py", root)]),
+                root.as_str(),
+                &List<String>.new(),
+                "",
+                120,
+            )
+            checker.check(
+                checked.code == Option.Some(0),
+                format("native window transport checks failed:\n{}{}", checked.stdout, checked.stderr).as_str(),
+            )
+        }
+    }
 
     let work = temp_dir()
     let app = format("{}/app", work.path())

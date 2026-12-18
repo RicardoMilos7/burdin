@@ -35,3 +35,34 @@ fn main(): Result<()> {
   `NSCursor` selectors), Wayland (`evdev` scancodes and `wp_cursor_shape_device_v1` names), X11 (`XK_*` keysyms and
   Xcursor names), and `Headless` for CI and UI test harnesses.
 - **Raw handles:** `RawWindowHandle` and `RawDisplayHandle` for Vulkan, Metal, DX12, OpenGL, and WebGPU surfaces.
+
+## Real native windows (#1639, opt-in migration)
+
+`NativeEventLoop.open(BackendKind)` is the staged SDL-free OS transport. Existing
+`EventLoop` models/headless tests are unchanged; synthetic handles must never be
+passed to a GPU driver. Use a compiler built from the feature branch, because it
+embeds the trusted native bridge. Then run one transport appropriate to your OS:
+
+```sh
+carrot run packages/window/examples/native.ct -- x11
+carrot run packages/window/examples/native.ct -- wayland
+carrot run packages/window/examples/native.ct -- win32
+carrot run packages/window/examples/native.ct -- cocoa
+```
+
+The main-thread-only owner returns actual handles and physical framebuffer
+metrics. It cannot be sent/shared across threads. Capability bits distinguish
+missing services. Unsupported features return errors rather than synthetic state.
+The window example paints in software for up to 30 seconds; it does not install
+anything or prove GPU/native accessibility behavior. See the [native guide](../../website/src/content/docs/guide/native-windows.md)
+and [window contract](../../spec/window.md#staged-native-transport-1639).
+
+Portable transport checks (Unix; no graphical session or clipboard access):
+
+```sh
+python3 tests/check_native_window.py
+```
+
+Run that command from the repository root. Actual backend smoke programs are
+separate and opt-in. Passing these checks does not make #1639 complete; Radish's
+SDL fallback remains until the migration is finished.

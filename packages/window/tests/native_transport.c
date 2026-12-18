@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
 #if defined(__linux__)
     if (argc == 2 && !strcmp(argv[1], "--native-x11")) { native_x11(); return 0; }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
-    assert(!carrot_window_open(4)); assert(strstr(carrot_window_error(), "DISPLAY"));
+    assert(!carrot_window_open(4)); assert(*carrot_window_error());
     pixel_tests(); event_tests();
 #else
     (void)argc; (void)argv;

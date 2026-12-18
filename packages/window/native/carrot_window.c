@@ -29,6 +29,9 @@ const char *carrot_window_error(void) { return cw_error; }
 
 #if defined(_WIN32)
 #include "host_win32.h"
+#elif defined(__APPLE__)
+#include "host_cocoa.h"
+extern int pthread_main_np(void);
 #elif defined(__linux__)
 #include "host_x11.h"
 #include "host_wayland.h"
@@ -39,6 +42,8 @@ const char *carrot_window_error(void) { return cw_error; }
 static const CwBackend *cw_backend(int kind) {
 #if defined(_WIN32)
     if (kind == 1) return cw_win32_backend();
+#elif defined(__APPLE__)
+    if (kind == 2) return cw_cocoa_backend();
 #elif defined(__linux__)
     if (kind == 4) return cw_x11_backend();
     if (kind == 3) return cw_wayland_backend();
@@ -114,6 +119,8 @@ uint64_t carrot_window_open(int kind) {
     if (syscall(SYS_gettid) != (long)getpid()) {
         cw_fail("Native windows must be opened on the process main thread"); return 0;
     }
+#elif defined(__APPLE__)
+    if (!pthread_main_np()) { cw_fail("Native windows must be opened on the process main thread"); return 0; }
 #endif
     const CwBackend *api = cw_backend(kind);
     if (!api) { cw_fail("Native backend not implemented for this platform"); return 0; }

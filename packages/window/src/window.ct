@@ -536,4 +536,4 @@ EventLoop {
     }
 }
 
-use native.{NativeEventLoop, NativeMetrics}
+use native.{NativeDialogAnswer, NativeDialogKind, NativeDialogResult, NativeEventLoop, NativeFileFilter, NativeMetrics}
