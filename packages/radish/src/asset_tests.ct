@@ -4,7 +4,8 @@ priv use images.encode_png
 priv use app.App
 priv use assets.{AssetError, AssetFile, Assets}
 priv use driver.{Driver, DriverOptions}
-priv use tree.{Element, image}
+priv use render_style.Theme
+priv use tree.{Element, icon, image}
 
 priv struct LogoModel {}
 
@@ -86,4 +87,65 @@ test "radish assets reject an oversized file before decoding" {
     drop(file)
     let manifest = [AssetFile.png("large", path)]
     assert_eq(Assets.from_directory(".", manifest[0..1]).err(), Option.Some(AssetError.TooLarge("large".to_string())))?
+}
+
+priv struct IconModel {}
+
+IconModel : App<i32> {
+    fn view(&self): Element<i32> {
+        icon<i32>("status", 12.0, 12.0).named("Sync status").key("icon-widget")
+    }
+}
+
+test "radish assets tint one SVG mask in both palettes without changing image identity or Fit" {
+    let svg = "<svg viewBox=\"0 0 4 2\"><rect width=\"4\" height=\"2\" fill=\"red\"/></svg>"
+    let mut assets = Assets.new()
+    assets.put_svg_icon("status", svg, 4, 2).unwrap()
+    // A widget's stable key must not redirect a themed icon to another image.
+    assets.put_image("icon-widget", Image.filled(2, 2, Rgba.rgb(240, 0, 0)).unwrap()).unwrap()
+    let mask = assets.get("status").unwrap()
+    assert_eq(mask.get().get_pixel(2, 1), Option.Some(Rgba.white()))?
+    let mut options = DriverOptions.new()
+    options.theme.text = 0x173caaff
+    options.theme.background = 0xffffffff
+    let mut driver = Driver<IconModel, i32>.with_assets(IconModel {}, 12.0, 12.0, &assets, options)
+    let light = driver.screenshot().unwrap()
+    assert_eq(light.get_pixel(6, 6), Option.Some(Rgba.rgb(23, 60, 170)))?
+    assert_eq(light.get_pixel(6, 1), Option.Some(Rgba.white()))?
+    assert_eq(driver.semantics().nodes[0].name.as_str(), "Sync status")?
+    driver.renderer.theme = Theme.dark()
+    driver.renderer.theme.text = 0xf0f0f0ff
+    let dark = driver.screenshot().unwrap()
+    assert_eq(dark.get_pixel(6, 6), Option.Some(Rgba.rgb(240, 240, 240)))?
+    assert(!driver.install_assets(&assets))?
+    assert(Shared<Image>.ptr_eq(&mask, &assets.get("status").unwrap()))?
+}
+
+test "radish assets load styled SVG and report invalid references and UTF-8" {
+    let mut assets = Assets.new()
+    let good = "<svg viewBox=\"0 0 2 2\"><rect width=\"2\" height=\"2\" fill=\"#f00000\"/></svg>"
+    assets.put_svg("poster", good, 8, 8).unwrap()
+    assert_eq(assets.get("poster").unwrap().get().get_pixel(4, 4), Option.Some(Rgba.rgb(240, 0, 0)))?
+    assert(assets.put_svg("poster", "<svg", 8, 8).is_err())?
+    assert(assets.put_svg_icon("oversized-icon", good, 2048, 2048).is_err())?
+    let refs = "<svg><image width=\"1\" height=\"1\" href=\"another-asset.png\"/></svg>"
+    if let Option.Some(AssetError.Decode(name, reason)) = assets.put_svg("poster", refs, 8, 8).err() {
+        assert_eq(name.as_str(), "poster")?
+        assert(reason.as_str().contains("image references"))?
+    } else {
+        assert(false)?
+    }
+    assert_eq(assets.get("poster").unwrap().get().get_pixel(4, 4), Option.Some(Rgba.rgb(240, 0, 0)))?
+    fs.create_dir_all("asset-svg-bundle/assets").unwrap()
+    fs.write("asset-svg-bundle/assets/logo.svg", good.as_bytes()).unwrap()
+    let entries = [AssetFile.svg_icon("logo", "assets/logo.svg", 8, 8)]
+    let loaded = Assets.from_directory("asset-svg-bundle", entries[0..1]).unwrap()
+    assert_eq(loaded.get("logo").unwrap().get().get_pixel(4, 4), Option.Some(Rgba.white()))?
+    let invalid_utf8: [u8; 1] = [255]
+    fs.write("asset-svg-bundle/assets/logo.svg", invalid_utf8[0..1]).unwrap()
+    if let Option.Some(AssetError.Decode(_, reason)) = Assets.from_directory("asset-svg-bundle", entries[0..1]).err() {
+        assert(reason.as_str().contains("UTF-8"))?
+    } else {
+        assert(false)?
+    }
 }

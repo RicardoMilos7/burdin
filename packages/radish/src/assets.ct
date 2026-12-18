@@ -4,13 +4,16 @@ priv use std.path.Path
 priv use std.sync.Shared
 priv use std.target.{Os, os}
 
-priv use images.{ColorType, Image, Limits, decode_png}
+priv use graphics.render_svg_standalone_with_size
+priv use images.{ColorType, Image, Limits, Rgba, decode_png}
 
 priv use render.Renderer
 
 priv const MAX_FILE_BYTES: usize = 16 * 1024 * 1024
 priv const MAX_IMAGE_SIDE: u32 = 4096
 priv const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024
+priv const MAX_SVG_TEXT: usize = 1024 * 1024
+priv const MAX_ICON_SIDE: u32 = 1024
 
 /// A failed asset request. The name is the same one used by the view.
 error enum AssetError : Clone, Eq, Debug {
@@ -27,6 +30,8 @@ error enum AssetError : Clone, Eq, Debug {
 /// The format to decode for a named local asset.
 enum AssetFormat : Copy, Clone, Eq, Debug {
     Png,
+    Svg(u32, u32),
+    SvgIcon(u32, u32),
 }
 
 /// A declarative mapping from a view resource name to a local asset file.
@@ -40,6 +45,24 @@ AssetFile {
     /// Register a PNG from a portable slash-separated bundle path.
     fn png(name: str, relative_path: str): AssetFile {
         AssetFile { name: name.to_string(), relative_path: relative_path.to_string(), format: AssetFormat.Png }
+    }
+
+    /// Register a self-contained colored SVG at an explicit pixel resolution.
+    fn svg(name: str, relative_path: str, width: u32, height: u32): AssetFile {
+        AssetFile {
+            name: name.to_string(),
+            relative_path: relative_path.to_string(),
+            format: AssetFormat.Svg(width, height),
+        }
+    }
+
+    /// Register a vector graphic as a reusable alpha mask for a theme-tinted icon.
+    fn svg_icon(name: str, relative_path: str, width: u32, height: u32): AssetFile {
+        AssetFile {
+            name: name.to_string(),
+            relative_path: relative_path.to_string(),
+            format: AssetFormat.SvgIcon(width, height),
+        }
     }
 }
 
@@ -212,6 +235,50 @@ Assets {
         }
     }
 
+    /// Rasterize a self-contained SVG once at its intended pixel resolution.
+    /// Internal SVG geometry is supported; raster image references are not.
+    fn put_svg(&mut self, name: str, source: str, width: u32, height: u32): Result<(), AssetError> {
+        self.put_svg_resource(name, source, width, height, false)
+    }
+
+    /// Rasterize a self-contained SVG as white RGB plus its exact alpha mask.
+    /// `radish.icon` tints the same mask on every palette without rasterizing again.
+    fn put_svg_icon(&mut self, name: str, source: str, width: u32, height: u32): Result<(), AssetError> {
+        self.put_svg_resource(name, source, width, height, true)
+    }
+
+    priv fn put_svg_resource(&mut self, name: str, source: str, width: u32, height: u32, mask: bool): Result<
+        (),
+        AssetError,
+    > {
+        if !valid_name(name) {
+            return Result.Err(AssetError.InvalidName(name.to_string()))
+        }
+        if source.len() > MAX_SVG_TEXT {
+            return Result.Err(AssetError.Decode(name.to_string(), "SVG exceeds the 1 MiB source limit".to_string()))
+        }
+        if mask && (width > MAX_ICON_SIDE || height > MAX_ICON_SIDE) {
+            return Result.Err(AssetError.Decode(name.to_string(), "icon sides may not exceed 1024 pixels".to_string()))
+        }
+        if let Result.Err(reason) = limits().check(width, height, 4) {
+            return Result.Err(AssetError.Decode(name.to_string(), format("{}", reason)))
+        }
+        let mut raster = match render_svg_standalone_with_size(source, width, height) {
+            Result.Ok(image) => image,
+            Result.Err(reason) => return Result.Err(AssetError.Decode(name.to_string(), format("{}", reason))),
+        }
+        if mask {
+            for y in 0..height {
+                for x in 0..width {
+                    if let Option.Some(pixel) = raster.get_pixel(x, y) {
+                        raster.set_pixel(x, y, Rgba.new(255, 255, 255, pixel.a))
+                    }
+                }
+            }
+        }
+        self.put_image(name, raster)
+    }
+
     /// Forget a catalog entry. To remove an image already installed in a
     /// renderer, call Renderer.remove_image and request a frame separately.
     fn remove(&mut self, name: str): bool {
@@ -273,6 +340,19 @@ Assets {
             let bytes = read_asset(&root, &spec)?
             match spec.format {
                 AssetFormat.Png => assets.put_png(spec.name.as_str(), bytes.as_slice())?,
+                AssetFormat.Svg(width, height) | AssetFormat.SvgIcon(width, height) => {
+                    let source = match str.from_utf8(bytes.as_slice()) {
+                        Result.Ok(value) => value,
+                        Result.Err(_) => return Result.Err(
+                            AssetError.Decode(spec.name.clone(), "SVG must be UTF-8".to_string()),
+                        ),
+                    }
+                    let mask = match spec.format {
+                        AssetFormat.SvgIcon(_, _) => true,
+                        _ => false,
+                    }
+                    assets.put_svg_resource(spec.name.as_str(), source, width, height, mask)?
+                }
             }
         }
         Result.Ok(assets)

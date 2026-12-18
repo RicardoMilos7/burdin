@@ -260,7 +260,7 @@ Renderer {
             } else if let Option.Some(drawing) = el.drawing.clone() {
                 frame.replay(drawing.get(), r.x, r.y)
             } else {
-                let key = if !el.key_name.is_empty() && self.images.contains_key(&el.key_name) {
+                let key = if !el.asset_icon && !el.key_name.is_empty() && self.images.contains_key(&el.key_name) {
                     &el.key_name
                 } else {
                     &el.label
@@ -268,7 +268,26 @@ Renderer {
                 if let Option.Some(image) = self.images.get(key) {
                     let pixels = image.get()
                     let dest = el.fit_mode.rect(r, pixels.width() as f64, pixels.height() as f64)
-                    frame.image((*image).clone(), dest.x, dest.y, dest.width, dest.height)
+                    if el.asset_icon {
+                        if frame.visible(dest.x, dest.y, dest.width, dest.height) {
+                            let id = frame.texture((*image).clone())
+                            let ink = el.style.ink orelse self.theme.text
+                            frame.sprite(
+                                id,
+                                0.0,
+                                0.0,
+                                pixels.width() as f64,
+                                pixels.height() as f64,
+                                dest.x,
+                                dest.y,
+                                dest.width,
+                                dest.height,
+                                ink,
+                            )
+                        }
+                    } else {
+                        frame.image((*image).clone(), dest.x, dest.y, dest.width, dest.height)
+                    }
                 }
             }
         }

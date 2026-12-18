@@ -148,6 +148,7 @@ use tree.{
     column_of,
     grid,
     grid_of,
+    icon,
     icon_button,
     image,
     progress,

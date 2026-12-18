@@ -254,6 +254,7 @@ struct Element<M> {
     style: Style,
     motion: Motion,
     fit_mode: Fit,
+    asset_icon: bool,
     spans: List<Span>,
     border_width: f64,
     border_color: u32,
@@ -336,6 +337,7 @@ Element<M> {
             style: Style.new(),
             motion: Motion.None,
             fit_mode: Fit.Fill,
+            asset_icon: false,
             spans: List<Span>.new(),
             border_width: 0.0,
             border_color: 0,
@@ -949,6 +951,21 @@ fn spacer<M>(): Element<M> {
 /// ```
 fn image<M>(resource: str, width: f64, height: f64): Element<M> {
     Element<M>.new(Kind.Image, resource).width(width).height(height)
+}
+
+/// Draw an alpha-mask asset in the current theme's text color. A foreground
+/// Style override can change its ink. Add `named` for a useful accessible name.
+/// Normal `image` remains untinted, and text `icon_button` is unchanged.
+///
+/// ```
+/// # use radish.icon
+/// let status = icon<i32>("sync/status", 18.0, 18.0).named("Sync status")
+/// ```
+fn icon<M>(resource: str, width: f64, height: f64): Element<M> {
+    let mut item = image<M>(resource, width, height)
+    item.asset_icon = true
+    item.fit_mode = Fit.Contain
+    item
 }
 
 Element<M> {
