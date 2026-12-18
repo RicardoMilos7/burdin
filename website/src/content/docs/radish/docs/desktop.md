@@ -285,6 +285,9 @@ normally type text or activate an editor, but it accepts unmodified function
 keys. `Key.KeypadEnter` remains distinct in `Input.KeyDown` and custom shortcuts,
 while default widget activation still treats it like Enter. Text and IME
 commits are independent of key identity. An unmapped key remains `Key.Other`.
+The opt-in native window adapter also keeps keypad keys distinct. Available
+higher function keys depend on the platform and hardware; macOS follows SDL's
+historical Print Screen, Scroll Lock and Pause aliases for the shared F13–F15 keys.
 Desktop-reserved chords such as Alt+F4 may go directly to the OS; binding them
 does not override that policy.
 

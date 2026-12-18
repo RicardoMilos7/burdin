@@ -4,7 +4,7 @@ priv use std.cstring.CString
 
 priv use backend_cocoa.cocoa_keycode_to_keycode
 priv use backend_wayland.wayland_scancode_to_keycode
-priv use backend_win32.win32_vk_to_keycode
+priv use backend_win32.win32_key_to_keycode
 priv use backend_x11.x11_keysym_to_keycode
 priv use events.{
     DragDropEvent,
@@ -793,9 +793,15 @@ priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2],
             6 => WindowEvent.RedrawRequested,
             7 => {
                 let code = match backend {
-                    BackendKind.Win32 => win32_vk_to_keycode(values[5] as u32),
+                    BackendKind.Win32 => win32_key_to_keycode(values[5] as u32, values[6] as u32),
                     BackendKind.Cocoa => cocoa_keycode_to_keycode(values[5] as u16),
-                    BackendKind.Wayland => wayland_scancode_to_keycode(values[6] as u32),
+                    BackendKind.Wayland => if values[5] == 0xFF67 {
+                        // XKB names the standard context menu key even for
+                        // devices which report it as the evdev Compose key.
+                        KeyCode.ContextMenu
+                    } else {
+                        wayland_scancode_to_keycode(values[6] as u32)
+                    }
                     BackendKind.X11 => x11_keysym_to_keycode(values[5] as u32),
                     BackendKind.Headless => KeyCode.Unknown(values[5] as u32),
                 }
@@ -1607,5 +1613,21 @@ NativeEventLoop {
             )
         }
         native_checked(carrot_window_x11_text_locale())
+    }
+}
+
+test "desktop key native records preserve Win32 keypad flags and Wayland menu symbols" {
+    let coords: [f64; 2] = [0.0, 0.0]
+    let keypad: [i64; 8] = [1, 7, 1, 0, 0, 0x0D, 0xE01C, 0]
+    if let Option.Some(WindowEvent.Keyboard(event)) = native_event(BackendKind.Win32, &keypad, &coords, String.new()) {
+        assert_eq(event.code, KeyCode.KeypadEnter)?
+    } else {
+        assert(false)?
+    }
+    let menu: [i64; 8] = [1, 7, 1, 0, 0, 0xFF67, 127, 0]
+    if let Option.Some(WindowEvent.Keyboard(event)) = native_event(BackendKind.Wayland, &menu, &coords, String.new()) {
+        assert_eq(event.code, KeyCode.ContextMenu)?
+    } else {
+        assert(false)?
     }
 }

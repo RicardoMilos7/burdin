@@ -184,6 +184,49 @@ priv fn key(code: KeyCode): Key {
         KeyCode.NumLock => Key.NumLock,
         KeyCode.ScrollLock => Key.ScrollLock,
         KeyCode.Pause => Key.Pause,
+        KeyCode.F13 => Key.F13,
+        KeyCode.F14 => Key.F14,
+        KeyCode.F15 => Key.F15,
+        KeyCode.F16 => Key.F16,
+        KeyCode.F17 => Key.F17,
+        KeyCode.F18 => Key.F18,
+        KeyCode.F19 => Key.F19,
+        KeyCode.F20 => Key.F20,
+        KeyCode.F21 => Key.F21,
+        KeyCode.F22 => Key.F22,
+        KeyCode.F23 => Key.F23,
+        KeyCode.F24 => Key.F24,
+        KeyCode.ContextMenu => Key.ContextMenu,
+        KeyCode.Keypad0 => Key.Keypad0,
+        KeyCode.Keypad1 => Key.Keypad1,
+        KeyCode.Keypad2 => Key.Keypad2,
+        KeyCode.Keypad3 => Key.Keypad3,
+        KeyCode.Keypad4 => Key.Keypad4,
+        KeyCode.Keypad5 => Key.Keypad5,
+        KeyCode.Keypad6 => Key.Keypad6,
+        KeyCode.Keypad7 => Key.Keypad7,
+        KeyCode.Keypad8 => Key.Keypad8,
+        KeyCode.Keypad9 => Key.Keypad9,
+        KeyCode.KeypadEnter => Key.KeypadEnter,
+        KeyCode.KeypadAdd => Key.KeypadAdd,
+        KeyCode.KeypadSubtract => Key.KeypadSubtract,
+        KeyCode.KeypadMultiply => Key.KeypadMultiply,
+        KeyCode.KeypadDivide => Key.KeypadDivide,
+        KeyCode.KeypadDecimal => Key.KeypadDecimal,
+        KeyCode.KeypadComma => Key.KeypadComma,
+        KeyCode.KeypadEqual => Key.KeypadEqual,
+        KeyCode.KeypadClear => Key.KeypadClear,
+        KeyCode.Minus => Key.Letter('-'),
+        KeyCode.Equal => Key.Letter('='),
+        KeyCode.BracketLeft => Key.Letter('['),
+        KeyCode.BracketRight => Key.Letter(']'),
+        KeyCode.Backslash => Key.Letter('\\'),
+        KeyCode.Semicolon => Key.Letter(';'),
+        KeyCode.Quote => Key.Letter('\''),
+        KeyCode.Backquote => Key.Letter('`'),
+        KeyCode.Comma => Key.Letter(','),
+        KeyCode.Period => Key.Letter('.'),
+        KeyCode.Slash => Key.Letter('/'),
         _ => Key.Other,
     }
 }
@@ -717,5 +760,10 @@ test "desktop key WindowInput preserves named physical keys without synthesizing
     }
     assert_eq(key(KeyCode.Insert), Key.Insert)?
     assert_eq(key(KeyCode.PrintScreen), Key.PrintScreen)?
+    assert_eq(key(KeyCode.ContextMenu), Key.ContextMenu)?
+    assert_eq(key(KeyCode.Keypad1), Key.Keypad1)?
+    assert_eq(key(KeyCode.KeypadEnter), Key.KeypadEnter)?
+    assert_eq(key(KeyCode.F24), Key.F24)?
+    assert_eq(key(KeyCode.Comma), Key.Letter(','))?
     assert_eq(key(KeyCode.Unknown(999)), Key.Other)?
 }
