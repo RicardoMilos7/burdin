@@ -1,7 +1,7 @@
 //! Compose owned child views without adding indirection to ordinary elements.
 
-priv use events.Input
-priv use tree.Element
+priv use events.{EventHandler, Input}
+priv use tree.{Element, Rect}
 
 Element<M> {
     /// Lift an owned child view into a parent message type, preserving local keys,
@@ -41,10 +41,29 @@ priv fn map_handler<A, M, N>(handler: Option<Fn(A): M>, route: &Shared<Fn(M): N>
     Option.None
 }
 
-priv fn map_event<M, N>(handler: Option<Fn(Input): Option<M>>, route: &Shared<Fn(M): N>): Option<Fn(Input): Option<N>> {
+priv fn map_event<M, N>(handler: Option<EventHandler<M>>, route: &Shared<Fn(M): N>): Option<EventHandler<N>> {
     if let Option.Some(callback) = handler {
         let owner = (*route).clone()
-        return Option.Some(|input: Input| map_optional(callback(input), &owner))
+        return match callback {
+            EventHandler.Window(callback) => {
+                let mapped: Fn(Input): Option<N> = |input: Input| map_optional(callback(input), &owner)
+                Option.Some(EventHandler.Window(mapped))
+            }
+            EventHandler.Local(callback) => {
+                let mapped: Fn(Input, Rect): Option<N> = |input: Input, area: Rect| map_optional(
+                    callback(input, area),
+                    &owner,
+                )
+                Option.Some(EventHandler.Local(mapped))
+            }
+            EventHandler.Bounds(callback) => {
+                let mapped: Fn(Input, Rect): Option<N> = |input: Input, bounds: Rect| map_optional(
+                    callback(input, bounds),
+                    &owner,
+                )
+                Option.Some(EventHandler.Bounds(mapped))
+            }
+        }
     }
     Option.None
 }

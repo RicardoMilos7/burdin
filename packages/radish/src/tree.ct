@@ -3,7 +3,7 @@
 priv use std.sync.Shared
 
 priv use animation.Motion
-priv use events.{Input, Key, Modifiers}
+priv use events.{EventHandler, Key, Modifiers}
 priv use popover.Popover
 priv use render_list.DisplayList
 priv use render_style.Style
@@ -277,7 +277,7 @@ struct Element<M> {
     paint_handler: Option<Fn(&mut DisplayList, Rect, bool, bool, bool)>,
     /// Stable paint identity only for explicitly memoized custom drawing.
     paint_token: Option<Shared<u8>>,
-    event_handler: Option<Fn(Input): Option<M>>,
+    event_handler: Option<EventHandler<M>>,
     value_handler: Option<Fn(f64): M>,
     input_handler: Option<Fn(String): M>,
     accelerator: Option<(Key, Modifiers)>,

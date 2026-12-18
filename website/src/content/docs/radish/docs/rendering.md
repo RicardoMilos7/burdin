@@ -164,8 +164,34 @@ fn main() {
 ```
 
 Use `Input.Activate` for ordinary activation rather than handling a pointer
-release and a keypress separately. Raw pointer input uses logical **window**
-coordinates; the paint callback uses **local** coordinates.
+release and a keypress separately. Existing `on_event` and `custom`/`Widget.event`
+use logical **window** coordinates, so existing controls keep their behavior.
+For interactive drawings use `.on_local_event` instead. It receives positions
+in the same local logical space as paint, plus the current zero-origin allocation.
+Scrolling, parent padding, relocation and fractional DPI are already accounted for;
+do not divide the input by the scale again. Captured drags can leave the allocation.
+
+```carrot
+use radish.{DisplayList, Input, Rect, canvas}
+
+fn main() {
+    let drawing = canvas<(f64, f64)>(120.0, 80.0, |frame: &mut DisplayList, area: Rect| {
+        frame.rect(0.0, 0.0, area.width, area.height, 0.0, 0xf3f4f6ff)
+    }).named("Drawing").on_local_event(|input, _area| match input {
+        Input.Down(x, y) => Option.Some((x, y)),
+        Input.Drag(x, y) => Option.Some((x, y)),
+        _ => Option.None,
+    })
+    assert_eq(drawing.preferred_width, 120.0)
+}
+```
+
+For reusable widgets choose `custom_local(widget, limits)` and implement
+`Widget.event_local(input, area)`; its default calls `event` with local input.
+Returning `None` bubbles the original event, translated independently for each
+ancestor. `Input.local_to(bounds)` is also available for custom hosts that already
+have window-space bounds. Paint still uses the full local allocation; a widget's
+`layout` can choose a smaller region inside it.
 
 ## Check which work you saved
 

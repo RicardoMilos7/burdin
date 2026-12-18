@@ -111,7 +111,12 @@ a model-consumed wheel, keyboard reveal and assistive scrolling do not
 synthesize pointer transitions. See `wheel_hover_tests.ct`.
 
 `on_event` can consume a signal with `Option.Some(message)`; `Option.None` allows
-normal bubbling and defaults.
+normal bubbling and defaults. `on_local_event` instead receives pointer positions
+relative to the current node bounds plus a zero-origin allocation rectangle;
+scroll deltas and non-pointer input are unchanged. Each ancestor receives its own
+conversion of the original event, and captured drags may be outside the rectangle.
+Legacy `on_event`/`Widget.event` stay in window coordinates; `custom_local` opts a
+widget into `Widget.event_local`. See `render_canvas_tests.ct`.
 `stop_bubbling` limits the ancestor walk. Tab cycles through enabled focusable
 nodes, Shift+Tab reverses, and a focus scope bounds the cycle. Buttons support
 Enter, Space and explicit shortcut chords. Sliders map pointer and key changes

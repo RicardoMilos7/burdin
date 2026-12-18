@@ -1,7 +1,7 @@
 //! User-defined drawing and widget extension points. The Elm model owns durable widget state;
 //! retained controls own input state, and a widget reports changes through typed messages.
 
-priv use events.Input
+priv use events.{EventHandler, Input}
 priv use render_list.DisplayList
 priv use tree.{Element, Kind, Limits, Rect}
 
@@ -42,7 +42,14 @@ interface Widget<M> {
     fn measure(&self, limits: Limits): (f64, f64)
     fn layout(&self, available: Rect): Rect
     fn paint(&self, frame: &mut DisplayList, area: Rect, state: WidgetState)
-    fn event(&self, input: Input): Option<M>
+    fn event(&self, input: Input): Option<M> {
+        Option.None
+    }
+    /// Opt in with custom_local. Coordinates and area match the local paint
+    /// allocation; the default forwards to event using those local coordinates.
+    fn event_local(&self, input: Input, area: Rect): Option<M> {
+        self.event(input)
+    }
     fn accessibility(&self): WidgetInfo
 }
 
@@ -86,18 +93,30 @@ fn picture<M>(drawing: Shared<DisplayList>): Element<M> {
 /// Adapt an owned widget. Measurement, paint and event closures share one instance without cloning
 /// its application data. Recreate it from the model in view, as for any other element.
 fn custom<W: Widget<M>, M>(widget: W, limits: Limits): Element<M> {
+    adapt<W, M>(widget, limits, false)
+}
+
+/// Opt a custom widget into local pointer input plus its live allocation.
+/// Legacy custom/widget.event keep window-coordinate behavior unchanged.
+fn custom_local<W: Widget<M>, M>(widget: W, limits: Limits): Element<M> {
+    adapt<W, M>(widget, limits, true)
+}
+
+priv fn adapt<W: Widget<M>, M>(widget: W, limits: Limits, local_events: bool): Element<M> {
     let (w, h) = widget.measure(limits)
     let info = widget.accessibility()
     let owner = Shared.new(widget)
     let events = owner.clone()
     let width = w.clamp(limits.min_width, limits.max_width)
     let height = h.clamp(limits.min_height, limits.max_height)
-    let mut el = Element<M>
-        .new(Kind.Custom)
-        .width(width)
-        .height(height)
-        .constrain(limits)
-        .on_event(|input| events.get().event(input))
+    let mut el = Element<M>.new(Kind.Custom).width(width).height(height).constrain(limits)
+    let handler: Fn(Input, Rect): Option<M> = |input: Input, bounds: Rect|: Option<M> {
+        if local_events {
+            return events.get().event_local(input.local_to(bounds), Rect.new(0.0, 0.0, bounds.width, bounds.height))
+        }
+        events.get().event(input)
+    }
+    el.event_handler = Option.Some(EventHandler.Bounds(handler))
     el.accessible_name = info.name
     el.hint = info.description
     el.focusable = info.focusable

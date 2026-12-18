@@ -81,7 +81,7 @@ use platform_system.{
 use platform_windows.{WindowApp, WindowSet}
 use popover.{Popover, PopoverDismiss, Side, popover}
 use render.Renderer
-use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, picture}
+use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, custom_local, picture}
 use render_cpu.{RendererStats, Software}
 use render_effects.{ShadowCache, blurred}
 use render_gpu.GpuPainter
