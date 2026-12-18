@@ -54,6 +54,20 @@ int main(void) {
     assert(backend->visible(loop, second, 0));
     assert(backend->metrics(loop, second, &metrics) && !metrics.visible);
     assert(backend->visible(loop, second, 1));
+    // Check an initially hidden zoomed/topmost window separately, without
+    // changing the fixed pixel expectations of the original two windows.
+    config = (CwConfig){.token=3, .title="Initial native zoom/topmost", .width=320, .height=200,
+                       .flags=2u|4u|16u|32u};
+    void *initial = backend->create(loop, &config); assert(initial);
+    CwCocoaWindow *managed = initial;
+    assert(!cw_cocoa_boolean(managed->window,"isVisible"));
+    assert(cw_cocoa_number(managed->window,"level")==3ul);
+    assert(cw_cocoa_boolean(managed->window,"isZoomed"));
+    assert(backend->visible(loop,initial,1));
+    assert(cw_cocoa_boolean(managed->window,"isZoomed"));
+    assert(backend->manage(loop,initial,3,0,0));
+    assert(!cw_cocoa_boolean(managed->window,"isZoomed"));
+    backend->destroy(loop,initial);
     // Native performClose calls the NSWindow delegate; it must not destroy the live window.
     cw_cocoa_object(((CwCocoaWindow *)first)->window, "performClose:", NULL);
     CwEvent event={0}; int saw_close=0;

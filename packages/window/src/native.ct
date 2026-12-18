@@ -147,6 +147,82 @@ priv struct NativeTextFragment {
     rejected: bool,
 }
 
+priv fn native_window_config(kind: BackendKind, config: &WindowConfig): Result<[i32; 9], WindowError> {
+    if !(
+        config.size.width > 0.0
+            && config.size.width <= 32768.0
+            && config.size.height > 0.0
+            && config.size.height <= 32768.0
+    ) {
+        return Result.Err(
+            WindowError.CreationFailed("native window dimensions must be finite and in 1..32768".to_string()),
+        )
+    }
+    if config.transparent || config.fullscreen != FullscreenMode.None || config.scale_factor != 1.0 {
+        return Result.Err(
+            WindowError.UnsupportedPlatform(
+                "native initial fullscreen, transparency and forced scale are not implemented yet".to_string(),
+            ),
+        )
+    }
+    if config.maximized && !config.resizable {
+        return Result.Err(
+            WindowError.UnsupportedPlatform("initial native maximization requires a resizable window".to_string()),
+        )
+    }
+    if config.always_on_top && kind == BackendKind.Wayland {
+        return Result.Err(
+            WindowError.UnsupportedPlatform("Wayland xdg-shell has no always-on-top request".to_string()),
+        )
+    }
+    let mut values: [i32; 9] = [0; 9]
+    values[0] = (config.size.width + 0.5) as i32
+    values[1] = (config.size.height + 0.5) as i32
+    if let Option.Some(minimum) = config.min_size {
+        if !(minimum.width > 0.0 && minimum.width <= 32768.0 && minimum.height > 0.0 && minimum.height <= 32768.0) {
+            return Result.Err(WindowError.CreationFailed("invalid native minimum size".to_string()))
+        }
+        values[2] = (minimum.width + 0.5) as i32
+        values[3] = (minimum.height + 0.5) as i32
+    }
+    if let Option.Some(maximum) = config.max_size {
+        if !(maximum.width > 0.0 && maximum.width <= 32768.0 && maximum.height > 0.0 && maximum.height <= 32768.0) {
+            return Result.Err(WindowError.CreationFailed("invalid native maximum size".to_string()))
+        }
+        values[4] = (maximum.width + 0.5) as i32
+        values[5] = (maximum.height + 0.5) as i32
+    }
+    if config.maximized {
+        values[8] = values[8] | 16
+    }
+    if config.always_on_top {
+        values[8] = values[8] | 32
+    }
+    if config.visible {
+        values[8] = values[8] | 1
+    }
+    if config.resizable {
+        values[8] = values[8] | 2
+    }
+    if config.decorations {
+        values[8] = values[8] | 4
+    }
+    if let Option.Some(position) = config.position {
+        if !(
+            position.x >= -2147483648.0
+                && position.x <= 2147483647.0
+                && position.y >= -2147483648.0
+                && position.y <= 2147483647.0
+        ) {
+            return Result.Err(WindowError.CreationFailed("invalid native window position".to_string()))
+        }
+        values[6] = position.x as i32
+        values[7] = position.y as i32
+        values[8] = values[8] | 8
+    }
+    Result.Ok(values)
+}
+
 /// Owns opt-in OS windows without SDL. Create, pump and drop it on the process
 /// main thread. This is the staged #1639 migration, not full backend parity.
 /// GPU surfaces must drop before their window or this owner. Native handles
@@ -240,8 +316,12 @@ NativeEventLoop {
     }
 
     /// Create a real window. Initial geometry and limits use logical units.
-    /// Unsupported configuration is rejected before native dispatch; no silent
-    /// synthetic fullscreen, transparency or user-forced DPI state is created.
+    /// Unsupported configuration fails explicitly; no silent synthetic
+    /// fullscreen, transparency or user-forced DPI state is created.
+    /// Initial maximization requires resizable=true. Initial topmost is available
+    /// on Win32, AppKit and supported X11 window managers, not Wayland xdg-shell.
+    /// State requests are prepared before first show; metrics report native state,
+    /// not a guarantee that a window manager honored the request.
     ///
     /// ```
     /// use window.{NativeEventLoop, WindowConfig, WindowId}
@@ -250,66 +330,7 @@ NativeEventLoop {
     /// }
     /// ```
     fn create_window(&mut self, config: WindowConfig): Result<WindowId, WindowError> {
-        if !(
-            config.size.width > 0.0
-                && config.size.width <= 32768.0
-                && config.size.height > 0.0
-                && config.size.height <= 32768.0
-        ) {
-            return Result.Err(
-                WindowError.CreationFailed("native window dimensions must be finite and in 1..32768".to_string()),
-            )
-        }
-        if config.transparent
-            || config.maximized
-            || config.always_on_top
-            || config.fullscreen != FullscreenMode.None
-            || config.scale_factor != 1.0 {
-            return Result.Err(
-                WindowError.UnsupportedPlatform(
-                    "native fullscreen, transparency, initial maximize/topmost and forced scale are not implemented yet".to_string(),
-                ),
-            )
-        }
-        let mut values: [i32; 9] = [0; 9]
-        values[0] = (config.size.width + 0.5) as i32
-        values[1] = (config.size.height + 0.5) as i32
-        if let Option.Some(minimum) = config.min_size {
-            if !(minimum.width > 0.0 && minimum.width <= 32768.0 && minimum.height > 0.0 && minimum.height <= 32768.0) {
-                return Result.Err(WindowError.CreationFailed("invalid native minimum size".to_string()))
-            }
-            values[2] = (minimum.width + 0.5) as i32
-            values[3] = (minimum.height + 0.5) as i32
-        }
-        if let Option.Some(maximum) = config.max_size {
-            if !(maximum.width > 0.0 && maximum.width <= 32768.0 && maximum.height > 0.0 && maximum.height <= 32768.0) {
-                return Result.Err(WindowError.CreationFailed("invalid native maximum size".to_string()))
-            }
-            values[4] = (maximum.width + 0.5) as i32
-            values[5] = (maximum.height + 0.5) as i32
-        }
-        if config.visible {
-            values[8] = values[8] | 1
-        }
-        if config.resizable {
-            values[8] = values[8] | 2
-        }
-        if config.decorations {
-            values[8] = values[8] | 4
-        }
-        if let Option.Some(position) = config.position {
-            if !(
-                position.x >= -2147483648.0
-                    && position.x <= 2147483647.0
-                    && position.y >= -2147483648.0
-                    && position.y <= 2147483647.0
-            ) {
-                return Result.Err(WindowError.CreationFailed("invalid native window position".to_string()))
-            }
-            values[6] = position.x as i32
-            values[7] = position.y as i32
-            values[8] = values[8] | 8
-        }
+        let values = native_window_config(self.kind, &config)?
         let title = native_title(config.title.as_str())?
         let id = unsafe { carrot_window_create(self.token, title.as_ptr(), (&values[0]) as CPtr<i32>, values.len()) }
         if id == 0 {
@@ -1630,4 +1651,28 @@ test "desktop key native records preserve Win32 keypad flags and Wayland menu sy
     } else {
         assert(false)?
     }
+}
+
+test "native initial managed state encoding and unsupported requests" {
+    let config = WindowConfig
+        .new("Native startup", 640.0, 400.0)
+        .with_visible(false)
+        .with_maximized(true)
+        .with_always_on_top(true)
+    let windows = native_window_config(BackendKind.Win32, &config)?
+    let cocoa = native_window_config(BackendKind.Cocoa, &config)?
+    let x11 = native_window_config(BackendKind.X11, &config)?
+    assert_eq(windows[8], 2 | 4 | 16 | 32)?
+    for i in 0..windows.len() {
+        assert_eq(windows[i], cocoa[i])?
+        assert_eq(windows[i], x11[i])?
+    }
+    assert(native_window_config(BackendKind.Wayland, &config).is_err())?
+    let wayland = config.with_always_on_top(false)
+    assert_eq(native_window_config(BackendKind.Wayland, &wayland)?[8], 2 | 4 | 16)?
+    let fixed = wayland.with_resizable(false)
+    assert(native_window_config(BackendKind.Win32, &fixed).is_err())?
+    let fullscreen = WindowConfig.new("Unsupported", 640.0, 400.0).with_fullscreen(FullscreenMode.Borderless)
+    assert(native_window_config(BackendKind.Win32, &fullscreen).is_err())?
+    assert_eq(native_window_config(BackendKind.Win32, &WindowConfig.new("Normal", 320.0, 200.0))?[8], 7)?
 }

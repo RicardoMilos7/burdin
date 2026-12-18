@@ -304,6 +304,34 @@ static void check_dialog_transport(const CwBackend *backend, void *state, void *
     assert(!backend->dialog(loop, first, 92, 1, incomplete, sizeof(incomplete) - 1, ""));
 }
 
+// These assertions run only on a real Windows desktop. Cross-linking this
+// file proves syntax/imports, not that ShowWindow or shell policy passed.
+static void check_initial_state(const CwBackend *backend, void *loop) {
+    CwConfig config = {.token = 90, .title = "Initial managed state", .width = 400, .height = 300,
+                       .flags = 2u | 4u | 16u | 32u};
+    void *state = backend->create(loop, &config); assert(state);
+    CwWin32Window *window = state;
+    HWND hwnd = hwnd_for(backend, loop, state);
+    assert(!IsWindowVisible(hwnd) && window->initial_maximize);
+    assert(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+    assert(backend->visible(loop, state, 0) && window->initial_maximize);
+    assert(backend->visible(loop, state, 1) && !window->initial_maximize);
+    drain(backend, loop);
+    assert(IsWindowVisible(hwnd) && IsZoomed(hwnd));
+    assert(backend->manage(loop, state, 3, 0, 0));
+    drain(backend, loop); assert(!IsZoomed(hwnd));
+    backend->destroy(loop, state);
+    // An explicit restoration before first show cancels the startup request.
+    config.token = 91;
+    state = backend->create(loop, &config); assert(state);
+    window = state; hwnd = hwnd_for(backend, loop, state);
+    assert(backend->manage(loop, state, 3, 0, 0) && !window->initial_maximize);
+    assert(!IsWindowVisible(hwnd));
+    assert(backend->visible(loop, state, 1));
+    drain(backend, loop); assert(!IsZoomed(hwnd));
+    backend->destroy(loop, state);
+}
+
 static void check_window_management(const CwBackend *backend, void *loop, void *first, void *second, HWND a, HWND b) {
     assert(backend->manage(loop, first, 1, 50, 60));
     CwMetrics before, fullscreen, after;
@@ -468,6 +496,7 @@ int main(int argc, char **argv) {
     wchar_t text[64];
     assert(GetWindowTextW(a, text, (int)(sizeof(text) / sizeof(*text))));
     assert(!wcscmp(text, L"Harvest \u2600"));
+    check_initial_state(backend, loop);
     check_window_management(backend, loop, first, second, a, b);
     drain(backend, loop);
     drain(backend, other);

@@ -12,7 +12,7 @@ typedef struct CwConfig {
     const char *title;
     int width, height, min_width, min_height, max_width, max_height; // initial logical units
     int x, y; // native global desktop coordinates
-    unsigned flags; // visible=1, resizable=2, decorations=4, positioned=8
+    unsigned flags; // visible=1, resizable=2, decorations=4, positioned=8, maximized=16, topmost=32
 } CwConfig;
 
 typedef struct CwMetrics {

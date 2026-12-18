@@ -561,6 +561,7 @@ static void cww_limits(CwwWindow *w) {
 
 static void *cww_create(void *ctx, const CwConfig *config) {
     CwwLoop *loop = ctx;
+    if (config->flags & 32u) { cw_fail("Wayland xdg-shell has no always-on-top request"); return NULL; }
     CwwWindow *w = calloc(1, sizeof(*w));
     if (!w) { cw_fail("could not allocate Wayland window"); return NULL; }
     w->loop = loop;
@@ -594,6 +595,9 @@ static void *cww_create(void *ctx, const CwConfig *config) {
     cww_export_window(w);
     CWW_REQUEST(loop, w->toplevel, 2, config->title);
     cww_limits(w);
+    // Set the initial role state before the first surface commit/configure.
+    // Keep maximized metrics driven by the compositor's configure, not this request.
+    if (config->flags & 16u) CWW_REQUEST0(loop, w->toplevel, 9);
     if (w->visible) CWW_REQUEST0(loop, w->surface, 6);
     w->next = loop->windows;
     loop->windows = w;

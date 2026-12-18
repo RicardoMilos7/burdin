@@ -151,6 +151,7 @@ static int cw_win32_manage(void *state, void *owner, int action, int a, int b) {
         case 3:
             if (window->fullscreen) cw_fail("Leave Win32 borderless fullscreen before changing maximized state");
             else {
+                window->initial_maximize = 0; // An explicit request supersedes startup state.
                 // ShowWindow changes the native show state, and may show a hidden window.
                 if (a || IsZoomed(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, a ? SW_MAXIMIZE : SW_RESTORE);
                 ok = 1;

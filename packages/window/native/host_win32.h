@@ -71,7 +71,7 @@ typedef struct CwWin32Window {
     int cursor_hidden, cursor_grab, cursor_clipped;
     unsigned cursor_suspend;
     RECT cursor_clip;
-    int fullscreen, native_dying;
+    int fullscreen, native_dying, initial_maximize;
     DWORD windowed_style;
     WINDOWPLACEMENT windowed_placement;
     RECT windowed_rect;
@@ -823,13 +823,15 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
     // a single monitor's DPI could move a window to another monitor.
     int x = config->flags & 8u ? config->x : (decorated ? CW_USEDEFAULT : 0);
     int y = config->flags & 8u ? config->y : (decorated ? CW_USEDEFAULT : 0);
+    DWORD ex_style = config->flags & 32u ? WS_EX_TOPMOST : 0;
+    window->initial_maximize = (config->flags & 16u) != 0;
     int width, height;
     HWND hwnd = NULL;
     int client_width = cw_win32_pixels(config->width, window->dpi);
     int client_height = cw_win32_pixels(config->height, window->dpi);
     cw_win32_clamp(window, &client_width, &client_height);
-    if (cw_win32_outer_size(window, client_width, client_height, style, 0, &width, &height))
-        hwnd = CreateWindowExW(0, cw_win32_class, title, style, x, y, width, height, NULL, NULL, loop->instance, window);
+    if (cw_win32_outer_size(window, client_width, client_height, style, ex_style, &width, &height))
+        hwnd = CreateWindowExW(ex_style, cw_win32_class, title, style, x, y, width, height, NULL, NULL, loop->instance, window);
     free(title);
     if (!hwnd) {
         cw_win32_leave_dpi(loop, previous);
@@ -850,7 +852,10 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
     window->ready = 1;
     DragAcceptFiles(hwnd, TRUE);
     window->accepts_drops = 1;
-    if (config->flags & 1u) ShowWindow(hwnd, SW_SHOW);
+    if (config->flags & 1u) {
+        ShowWindow(hwnd, window->initial_maximize ? SW_SHOWMAXIMIZED : SW_SHOW);
+        window->initial_maximize = 0;
+    }
     cw_win32_leave_dpi(loop, previous);
     return window;
 }
@@ -944,7 +949,8 @@ static int cw_win32_visible(void *state, void *opaque, int visible) {
     if (!window) return 0;
     if (!visible) cw_win32_unclip(window);
     // ShowWindow returns the *previous* visibility, not success.
-    ShowWindow(window->hwnd, visible ? SW_SHOW : SW_HIDE);
+    ShowWindow(window->hwnd, visible ? (window->initial_maximize ? SW_SHOWMAXIMIZED : SW_SHOW) : SW_HIDE);
+    if (visible) window->initial_maximize = 0;
     return 1;
 }
 

@@ -46,6 +46,43 @@ then press Escape or use the window close button. The example also exits after
 30 seconds. On Wayland, wait for the compositor's initial configure before
 expecting a frame; on both Linux backends, report the actual session type.
 
+### Initial native maximized/topmost state
+
+Initial `WindowConfig.with_maximized(true)` is now forwarded to each native
+backend before first show. It requires a resizable window. The hidden Win32
+window keeps a pending request until first show instead of flashing a window.
+`with_always_on_top(true)` uses Win32/AppKit state or the X11 window manager's
+advertised EWMH protocol; Wayland xdg-shell has no such request and returns an
+explicit error. Neither state request guarantees that the window manager
+honors it. Initial fullscreen, transparency and forced scale remain unsupported.
+
+```sh
+target/ci/carrot run packages/window/examples/native_initial_state.ct -- x11 --topmost
+target/ci/carrot run packages/window/examples/native_initial_state.ct -- wayland
+target/ci/carrot run packages/window/examples/native_initial_state.ct -- cocoa --topmost
+```
+
+```powershell
+.\target\ci\carrot.exe run packages/window/examples/native_initial_state.ct -- win32 --topmost
+```
+
+- [ ] Select only the matching command. The sample should stay hidden for half
+  a second, then show maximized. Press R to restore its original size and M to
+  maximize again. Escape/Close exits; the sample also exits after 30 seconds.
+- [ ] With `--topmost`, switch to a different ordinary window and check stacking.
+  On X11 a window manager without the advertised state protocol should fail
+  explicitly, not show an ordinary unmaximized window as a successful result.
+- [ ] On Wayland, adding `--topmost` should fail explicitly before creating a
+  window. The maximized request should otherwise arrive in the first configure.
+- [ ] Run the native Win32/AppKit C smoke tests too; they include initially
+  hidden/maximized windows, restoration, and topmost state assertions. Cloud
+  cross-linking/syntax checks did not execute those desktop assertions.
+
+Cloud checks cover configuration encoding/rejection, native registry flags,
+X11 EWMH properties and missing protocol support, and a mocked Wayland creation
+sequence that sends maximize before commit while leaving metrics authoritative
+to the compositor. They do not prove actual window-manager behavior.
+
 ## What still needs work
 
 The current native runner is opt-in and single-window; the default `Runner`

@@ -98,6 +98,25 @@ static int cwx_wm_supports(CwxLoop *loop, CwxAtom atom) {
     CwxAtom supported = loop->api.InternAtom(loop->display, "_NET_SUPPORTED", 0);
     return cwx_atom_list(loop, loop->root, supported, atom, 0);
 }
+// Before the first MapWindow, EWMH initial state is a property, not a
+// ClientMessage to an as-yet unmanaged window. Check WM protocol support first.
+static int cwx_initial_state(CwxLoop *loop, CwxHost *host, unsigned flags) {
+    if (!(flags & (16u | 32u))) return 1;
+    CwxAtom property = loop->api.InternAtom(loop->display, "_NET_WM_STATE", 0);
+    CwxAtom states[3];
+    int count = 0;
+    if (!cwx_wm_supports(loop, property)) return cw_fail("X11 window manager lacks initial state support");
+    if (flags & 16u) {
+        states[count++] = loop->api.InternAtom(loop->display, "_NET_WM_STATE_MAXIMIZED_VERT", 0);
+        states[count++] = loop->api.InternAtom(loop->display, "_NET_WM_STATE_MAXIMIZED_HORZ", 0);
+    }
+    if (flags & 32u) states[count++] = loop->api.InternAtom(loop->display, "_NET_WM_STATE_ABOVE", 0);
+    for (int i = 0; i < count; ++i)
+        if (!cwx_wm_supports(loop, states[i])) return cw_fail("X11 window manager lacks the requested initial state");
+    loop->api.ChangeProperty(loop->display, host->window, property, 4, 32, 0,
+                             (const unsigned char *)states, count);
+    return 1;
+}
 static int cwx_state_request(CwxLoop *loop, CwxHost *host, const char *name, const char *other, int enabled) {
     CwxAtom state = loop->api.InternAtom(loop->display, "_NET_WM_STATE", 0);
     CwxAtom first = loop->api.InternAtom(loop->display, name, 0);

@@ -86,6 +86,7 @@ static int cwx_drop_event(CwxLoop *loop, CwxEvent *event);
 static int cwx_drop_next(CwxLoop *loop, CwEvent *out);
 static void cwx_cursor_release(CwxLoop *loop, CwxHost *host);
 static int cwx_accepts_input(CwxLoop *loop, CwxHost *host);
+static int cwx_initial_state(CwxLoop *loop, CwxHost *host, unsigned flags);
 static void cwx_control_metrics(CwxLoop *loop, CwxHost *host, CwMetrics *out);
 static CwxIM cwx_ime_open(CwxLoop *loop);
 static void cwx_ime_create(CwxLoop *loop, CwxHost *host);
@@ -246,6 +247,7 @@ static void *cwx_create(void *state, const CwConfig *config) {
     host->min_width = config->min_width; host->min_height = config->min_height;
     host->max_width = config->max_width; host->max_height = config->max_height;
     if (!cwx_scale_window(loop, host, config)) { free(host); return NULL; }
+    int startup_ok = 1;
     cwx_begin(loop);
     host->window = loop->api.CreateSimpleWindow(loop->display, loop->root, host->x, host->y,
                                                (unsigned)host->width, (unsigned)host->height, 0, 0, 0);
@@ -274,10 +276,11 @@ static void *cwx_create(void *state, const CwConfig *config) {
                                      (const unsigned char *)decorations, 5);
         }
         if (loop->im) cwx_ime_create(loop, host);
-        if (host->visible) loop->api.MapWindow(loop->display, host->window);
+        startup_ok = cwx_initial_state(loop, host, config->flags);
+        if (startup_ok && host->visible) loop->api.MapWindow(loop->display, host->window);
     }
     int ok = cwx_end(loop);
-    if (!ok || !host->window || !host->gc) {
+    if (!ok || !startup_ok || !host->window || !host->gc) {
         cwx_destroy(loop, host); cw_fail("Cannot create a native X11 window"); return NULL;
     }
     host->next = loop->hosts; loop->hosts = host;

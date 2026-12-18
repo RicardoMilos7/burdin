@@ -11,7 +11,54 @@ static int cw_fail(const char *message) {
     return 0;
 }
 
+static int fake_compositor, fake_shell, fake_surface, fake_xdg, fake_toplevel;
+static unsigned startup_order, maximized_at, commit_at, construction_calls;
+static uint32_t startup_version(struct CwwProxy *p) { (void)p; return 1; }
+static int startup_listen(struct CwwProxy *p, void (**listener)(void), void *data) {
+    assert(p && listener && data); return 0;
+}
+static struct CwwProxy *startup_marshal(struct CwwProxy *p, uint32_t opcode,
+        const CwwInterface *type, uint32_t version, uint32_t flags, ...) {
+    (void)version;
+    ++startup_order;
+    if (flags) return NULL; // destructor
+    if (type) {
+        ++construction_calls;
+        if (p == (void *)&fake_compositor) return (void *)&fake_surface;
+        if (p == (void *)&fake_shell) return (void *)&fake_xdg;
+        if (p == (void *)&fake_xdg) return (void *)&fake_toplevel;
+        assert(0);
+    }
+    if (p == (void *)&fake_toplevel && opcode == 9) maximized_at = startup_order;
+    if (p == (void *)&fake_surface && opcode == 6) commit_at = startup_order;
+    return NULL;
+}
+static void startup_tests(void) {
+    CwwLoop loop = {.drop_fd = -1};
+    loop.compositor = (void *)&fake_compositor; loop.shell = (void *)&fake_shell;
+    static const CwwInterface surface_type = {"wl_surface", 1, 0, NULL, 0, NULL};
+    loop.api.surface = &surface_type;
+    loop.api.version = startup_version; loop.api.listen = startup_listen; loop.api.marshal = startup_marshal;
+    CwConfig config = {.token = 71, .title = "Native managed state", .width = 320, .height = 200,
+                       .flags = 7u | 16u};
+    CwwWindow *window = cww_create(&loop, &config);
+    assert(window && construction_calls == 3 && maximized_at && commit_at > maximized_at);
+    assert(!window->maximized); // Compositor configure, not request, is authoritative.
+    cww_destroy(&loop, window); assert(!loop.windows);
+    config.flags = 6u | 16u;
+    maximized_at = commit_at = 0;
+    window = cww_create(&loop, &config);
+    assert(window && maximized_at && !commit_at && !window->visible);
+    assert(cww_visible(&loop, window, 1) && commit_at > maximized_at);
+    cww_destroy(&loop, window);
+    config.flags = 7u | 32u;
+    unsigned before = construction_calls;
+    assert(!cww_create(&loop, &config) && construction_calls == before && !loop.windows);
+    assert(strstr(last_error, "always-on-top"));
+}
+
 int main(void) {
+    startup_tests();
     CwwLoop loop = {.drop_fd = -1};
     assert(cww_load(&loop.api));
     cww_protocol(&loop);

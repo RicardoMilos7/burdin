@@ -818,6 +818,7 @@ static void cw_cocoa_close(void *opaque) {
     if (cw_cocoa_active == loop) cw_cocoa_active = NULL;
     free(loop);
 }
+static int cw_cocoa_manage(void *opaque, void *owner, int action, int a, int b);
 static void *cw_cocoa_create(void *opaque, const CwConfig *config) {
     CwCocoaLoop *loop = opaque;
     if (!loop || !config || !cw_cocoa_main()) return NULL;
@@ -875,6 +876,12 @@ static void *cw_cocoa_create(void *opaque, const CwConfig *config) {
     cw_cocoa_object(host->view, "registerForDraggedTypes:", cw_cocoa_drop_types());
     host->scale = cw_cocoa_double(host->window, "backingScaleFactor");
     host->next = loop->windows; loop->windows = host;
+    // Configure the hidden NSWindow before ordering it in. Initial zoom does
+    // not opt into an AppKit fullscreen space or synthesize isZoomed metrics.
+    if (((config->flags & 32u) && !cw_cocoa_manage(loop, host, 4, 1, 0)) ||
+        ((config->flags & 16u) && !cw_cocoa_manage(loop, host, 3, 1, 0))) {
+        cw_cocoa_destroy(loop, host); cw_cocoa_void(pool, "drain"); return NULL;
+    }
     if (config->flags & 1u) { cw_cocoa_object(host->window, "makeKeyAndOrderFront:", NULL); cw_cocoa_bool(loop->app, "activateIgnoringOtherApps:", 1); }
     cw_cocoa_void(pool, "drain");
     return host;
