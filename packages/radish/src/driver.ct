@@ -5,7 +5,60 @@ priv use app.{App, Program}
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.{Accessibility, Role, accessibility}
 priv use render.Renderer
+priv use render_style.Theme
 priv use tree.Rect
+
+/// Explicit initial rendering and viewport settings for a headless window.
+/// No display or platform preferences are queried: supply the scale and palette
+/// captured from the desktop you want to test. Native fonts can still fall back
+/// when the optional font backend is unavailable.
+///
+/// ```
+/// # use radish.{DriverOptions, Theme}
+/// let mut options = DriverOptions.desktop(1.25, Theme.dark())
+/// options.physical_pixels = true
+/// assert(options.system_fonts && options.theme.is_dark)
+/// ```
+struct DriverOptions : Copy, Clone, Debug {
+    /// Device pixels per logical pixel. Non-positive or non-finite values use 1.
+    scale: f64,
+    /// Request platform fonts for both layout/editors and painting. False uses
+    /// deterministic embedded glyphs, independently of native font availability.
+    system_fonts: bool,
+    /// Initial palette and reduced-motion preference, applied before the first frame.
+    theme: Theme,
+    /// Interpret construction width/height as device pixels and divide by scale.
+    /// False keeps logical dimensions. Driver.resize always takes logical units.
+    physical_pixels: bool,
+}
+
+DriverOptions {
+    /// The source-compatible Driver.new profile: scale 1, embedded fonts, light
+    /// palette and logical dimensions, without reading any platform settings.
+    ///
+    /// ```
+    /// # use radish.DriverOptions
+    /// let options = DriverOptions.new()
+    /// assert_eq(options.scale, 1.0)
+    /// assert(!options.system_fonts && !options.physical_pixels)
+    /// ```
+    fn new(): DriverOptions {
+        DriverOptions { scale: 1.0, system_fonts: false, theme: Theme.light(), physical_pixels: false }
+    }
+
+    /// A desktop-fidelity profile with an explicit scale and platform palette.
+    /// It requests system fonts without opening a native window. Dimensions stay
+    /// logical unless physical_pixels is set. Use new() for portable pixel goldens.
+    ///
+    /// ```
+    /// # use radish.{DriverOptions, Theme}
+    /// let options = DriverOptions.desktop(1.5, Theme.preferences(true, false, true))
+    /// assert(options.system_fonts && options.theme.reduced_motion)
+    /// ```
+    fn desktop(scale: f64, theme: Theme): DriverOptions {
+        DriverOptions { scale, system_fonts: true, theme, physical_pixels: false }
+    }
+}
 
 /// A headless window. Queries return stable widget IDs, never transient indices.
 /// Inspect the model and committed tree through `program`.
@@ -19,11 +72,45 @@ where
     A: App<M>,
     M: Clone,
 {
-    /// Mount the model and consume its first frame.
+    /// Mount with deterministic defaults and consume its first frame.
+    ///
+    /// ```
+    /// # use radish.{App, Driver, Element, text}
+    /// # struct Model {}
+    /// # Model : App<i32> { fn view(&self): Element<i32> { text<i32>("Ready") } }
+    /// let d = Driver<Model, i32>.new(Model {}, 160.0, 80.0)
+    /// assert_eq(d.program.tree.scale, 1.0)
+    /// ```
     fn new(model: A, width: f64, height: f64): Driver<A, M> {
-        let mut program = Program<A, M>.new(model, width, height)
+        Driver<A, M>.with_options(model, width, height, DriverOptions.new())
+    }
+
+    /// Configure scale, font selection, palette and size interpretation before
+    /// consuming the first frame. Bounds, pointer input and layout remain in
+    /// logical units; screenshot dimensions are ceil(logical size * scale).
+    /// No display is opened. Invalid scales use 1, as with a new Tree.
+    ///
+    /// ```
+    /// # use radish.{App, Driver, DriverOptions, Element, Theme, text}
+    /// # struct Model {}
+    /// # Model : App<i32> { fn view(&self): Element<i32> { text<i32>("Ready") } }
+    /// let mut options = DriverOptions.desktop(1.25, Theme.dark())
+    /// options.physical_pixels = true
+    /// let mut d = Driver<Model, i32>.with_options(Model {}, 200.0, 100.0, options)
+    /// assert_eq(d.program.tree.width, 160.0)
+    /// assert_eq(d.screenshot().unwrap().width(), 200)
+    /// ```
+    fn with_options(model: A, width: f64, height: f64, options: DriverOptions): Driver<A, M> {
+        let scale = if options.scale > 0.0 && options.scale.is_finite() { options.scale } else { 1.0 }
+        let divisor = if options.physical_pixels { scale } else { 1.0 }
+        let mut program = Program<A, M>.new(model, width / divisor, height / divisor)
+        program.tree.set_scale(scale)
+        program.tree.use_system_fonts(options.system_fonts)
+        program.tree.reduced_motion = options.theme.reduced_motion
+        let mut renderer = Renderer.new()
+        renderer.theme = options.theme
         let _ = program.frame()
-        Driver<A, M> { program, renderer: Renderer.new() }
+        Driver<A, M> { program, renderer }
     }
 
     /// The first explicit key in document order.

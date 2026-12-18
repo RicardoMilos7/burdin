@@ -194,6 +194,19 @@ and ten complete insertion/undo pairs at the document midpoint.
 ## UI7. Deterministic interaction
 
 `Driver<A,M>.new(model, width, height)` constructs a headless Radish session.
+Its source-compatible defaults are scale 1, logical dimensions, the embedded
+font and the light theme. `Driver.with_options(model, width, height, options)`
+applies `DriverOptions` before consuming the first frame (#1733). Options set
+`scale`, `system_fonts`, `theme`, and `physical_pixels`; the latter divides input
+width/height by scale. Bounds, hit testing and `Driver.resize` stay in logical
+units, while screenshot dimensions are `ceil(logical size * scale)`. Invalid
+scales use 1. `DriverOptions.desktop(scale, theme)` requests system fonts and an
+explicit desktop palette, without querying a display or changing the default
+profile. Layout/editors and renderer share the same font-selection flag, and
+the tree takes the palette's reduced-motion preference. Native fonts may fall
+back when the optional provider is unavailable, so portable pixel goldens should
+use the embedded profile. Native window and font-provider verification remains
+separate from these synthetic configuration tests.
 There is no native window or OS message queue. `find_text`, `find_role` and
 `find_key` return stable IDs; `bounds(id)` and `semantics().get(id)` observe the
 current frame rather than retaining stale geometry. Use `click(key)` or

@@ -24,7 +24,7 @@ use drag.{
     list_insertion,
 }
 use drag_view.{ReorderEvent, ReorderItems, ReorderList}
-use driver.Driver
+use driver.{Driver, DriverOptions}
 use editor.{Editor, Revision}
 use editor_view.{EditorLine, EditorView}
 use editor_widget.{text_area, text_input}

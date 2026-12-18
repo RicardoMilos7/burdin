@@ -114,6 +114,48 @@ test "the button updates the application and renders" {
 }
 ```
 
+### Test fractional DPI and desktop typography
+
+`Driver.new` keeps portable defaults: scale 1, embedded fonts, a light palette,
+and logical dimensions. Use `DriverOptions` to reproduce a particular desktop
+configuration **before the first frame**, instead of changing tree internals.
+`desktop` requests the same system-font path as a native runner, but reads no
+platform settings and opens no window. Pass the scale and palette you measured.
+
+```carrot
+use radish.{App, Driver, DriverOptions, Element, Theme, button}
+
+struct Model {}
+Model : App<i32> {
+    fn view(&self): Element<i32> { button("Continue").on_press(1).key("continue") }
+}
+
+fn main() {
+    let mut options = DriverOptions.desktop(1.25, Theme.dark())
+    options.physical_pixels = true
+    let mut d = Driver<Model, i32>.with_options(Model {}, 900.0, 600.0, options)
+    assert_eq(d.program.tree.width, 720.0)
+    assert_eq(d.program.tree.height, 480.0)
+    assert(d.click("continue"))
+    let image = d.screenshot().unwrap()
+    assert_eq(image.width(), 900)
+    assert_eq(image.height(), 600)
+}
+```
+
+Leave `physical_pixels` false when the supplied dimensions are already logical.
+Bounds, `point`, clicks and `resize` always use logical units. Screenshots use
+`ceil(logical size × scale)` device pixels. Test at 1.25 and 1.5 as well as 1 and
+2: a physically sized viewport has less logical room as scale increases, which
+can expose clipped controls. The theme also supplies the reduced-motion flag.
+Non-positive and non-finite scales use 1.
+
+System fonts depend on installed HarfBuzz/FreeType and platform font data; if
+unavailable, the font path falls back to the embedded face. Keep portable pixel
+goldens on `DriverOptions.new()` (or set `system_fonts = false`), and use a fixed
+font/provider environment for desktop comparisons. This profile does not prove
+native window presentation, OS DPI-event delivery or provider availability.
+
 ### Compare rendered frames with a tolerance
 
 When a screenshot check matters, compare channel differences instead of exact

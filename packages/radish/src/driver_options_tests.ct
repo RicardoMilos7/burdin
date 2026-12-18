@@ -1,0 +1,133 @@
+//! Construction-time DPI, font and palette configuration must match later manual configuration.
+
+priv use fonts.Font
+priv use graphics.compare_images
+
+priv use app.{App, Program}
+priv use driver.{Driver, DriverOptions}
+priv use render.Renderer
+priv use render_style.Theme
+priv use tree.{Element, button, column, text}
+
+priv struct OptionsModel {
+    presses: i32,
+}
+
+OptionsModel : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            text<i32>("Carrot").key("caption").height(24.0).shrink(0.0),
+            button("Continue").on_press(1).key("continue").width(120.0).height(32.0).shrink(0.0),
+        ]).spacing(8.0)
+    }
+
+    fn update(&mut self, n: i32) {
+        self.presses += n
+    }
+}
+
+test "driver options preserve deterministic defaults and the first frame" {
+    // The independent oracle is the pre-options Driver.new construction path.
+    let mut program = Program<OptionsModel, i32>.new(OptionsModel { presses: 0 }, 160.0, 96.0)
+    let _ = program.frame()
+    let mut existing = Driver<OptionsModel, i32> { program, renderer: Renderer.new() }
+    let mut explicit = Driver<OptionsModel, i32>.with_options(
+        OptionsModel { presses: 0 },
+        160.0,
+        96.0,
+        DriverOptions.new(),
+    )
+    assert_eq(explicit.program.frames, 1)?
+    assert_eq(explicit.program.tree.scale, 1.0)?
+    assert(!explicit.program.tree.system_fonts)?
+    assert(!explicit.renderer.theme.is_dark)?
+    assert_eq(existing.layout_snapshot(), explicit.layout_snapshot())?
+    assert_eq(existing.semantics_snapshot(), explicit.semantics_snapshot())?
+    assert(compare_images(&existing.screenshot().unwrap(), &explicit.screenshot().unwrap(), 0).matches())?
+}
+
+test "driver options configure fractional desktop layout and pixels before the first frame" {
+    for scale in [1.25, 1.5] {
+        for dark in [false, true] {
+            let theme = Theme.preferences(dark, false, true)
+            let mut configured = Driver<OptionsModel, i32>.with_options(
+                OptionsModel { presses: 0 },
+                160.0,
+                96.0,
+                DriverOptions.desktop(scale, theme),
+            )
+            assert_eq(configured.program.frames, 1)?
+            assert_eq(configured.program.tree.scale, scale)?
+            assert_eq(configured.program.tree.width, 160.0)?
+            assert_eq(configured.program.tree.height, 96.0)?
+            assert(configured.program.tree.system_fonts && configured.program.tree.reduced_motion)?
+            assert_eq(configured.renderer.theme.is_dark, dark)?
+            let caption = configured.find_key("caption").unwrap()
+            let label = configured.bounds(caption).unwrap()
+            let expected = Font.system(16.0).measure("Carrot")
+            assert((label.width - expected).abs() <= 1.0 / scale)?
+            let button = configured.find_key("continue").unwrap()
+            assert_eq(configured.bounds(button).unwrap().width, 120.0)?
+            let point = configured.point(button).unwrap()
+            assert(point.0 < 160.0 && point.1 < 96.0)?
+            let image = configured.screenshot().unwrap()
+            assert_eq(image.width(), (160.0 * scale).ceil() as u32)?
+            assert_eq(image.height(), (96.0 * scale).ceil() as u32)?
+            let last = image.data.len() - 4
+            assert_eq(image.data[last], (theme.background >> 24) as u8)?
+            assert_eq(image.data[last + 1], ((theme.background >> 16) & 255) as u8)?
+            assert_eq(image.data[last + 2], ((theme.background >> 8) & 255) as u8)?
+            assert_eq(image.data[last + 3], (theme.background & 255) as u8)?
+
+            // This oracle uses the former explicit configuration path. Identical pixels
+            // also catch an atlas painted at scale 1 or with the wrong font backend.
+            let mut manual = Driver<OptionsModel, i32>.new(OptionsModel { presses: 0 }, 160.0, 96.0)
+            manual.program.tree.use_system_fonts(true)
+            manual.resize(160.0, 96.0, scale)
+            manual.program.tree.reduced_motion = true
+            manual.renderer.theme = theme
+            assert(compare_images(&image, &manual.screenshot().unwrap(), 0).matches())?
+            assert_eq(configured.layout_snapshot(), manual.layout_snapshot())?
+            assert(configured.click_id(button))?
+            assert_eq(configured.program.model.presses, 1)?
+        }
+    }
+}
+
+test "driver options physically sized viewports expose clipped logical controls" {
+    for scale in [1.25, 1.5] {
+        let mut options = DriverOptions.desktop(scale, Theme.light())
+        options.physical_pixels = true
+        let mut smaller = Driver<OptionsModel, i32>.with_options(OptionsModel { presses: 0 }, 180.0, 30.0, options)
+        assert_eq(smaller.program.tree.width, 180.0 / scale)?
+        assert_eq(smaller.program.tree.height, 30.0 / scale)?
+        let id = smaller.find_key("continue").unwrap()
+        assert(smaller.point(id).is_none())?
+        assert(!smaller.click_id(id))?
+        let image = smaller.screenshot().unwrap()
+        assert_eq(image.width(), 180)?
+        assert_eq(image.height(), 30)?
+        assert_eq(smaller.program.model.presses, 0)?
+        // Resizing has the same logical-unit contract for either initial size mode.
+        smaller.resize(160.0, 96.0, scale)
+        assert(smaller.click_id(id))?
+        assert_eq(smaller.program.model.presses, 1)?
+        let resized = smaller.screenshot().unwrap()
+        assert_eq(resized.width(), (160.0 * scale).ceil() as u32)?
+    }
+}
+
+test "driver options normalize invalid scales before converting physical sizes" {
+    for scale in [0.0, -1.0, f64.INFINITY, f64.from_bits(0x7ff8000000000000)] {
+        let mut options = DriverOptions.new()
+        options.scale = scale
+        options.physical_pixels = true
+        let mut d = Driver<OptionsModel, i32>.with_options(OptionsModel { presses: 0 }, 160.0, 96.0, options)
+        assert_eq(d.program.tree.scale, 1.0)?
+        assert_eq(d.program.tree.width, 160.0)?
+        assert_eq(d.program.tree.height, 96.0)?
+        let image = d.screenshot().unwrap()
+        assert_eq(image.width(), 160)?
+        assert_eq(image.height(), 96)?
+    }
+}
