@@ -1,0 +1,44 @@
+//! Export a headless Radish scene only after an explicit output filename.
+use std.env
+use std.fs
+
+use images.{Image, RasterPdfOptions, Rgb, encode_raster_pdf}
+
+use radish.{App, Driver, Element, column, progress, text}
+
+struct Report {}
+
+Report : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            text<i32>("RADISH / PRINTABLE SCENE"),
+            text<i32>("Spring planting report"),
+            text<i32>("This PDF contains only the app's rendered pixels."),
+            progress<i32>(0.75).width(310.0).height(12.0),
+            text<i32>("12 of 16 beds prepared"),
+        ]).padding(24.0).spacing(14.0)
+    }
+
+    fn update(&mut self, _message: i32) {}
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 3 || args[1].as_str() != "--output" {
+        println("raster_pdf --output OUTPUT.pdf")
+        return Result.Ok(())
+    }
+    let mut driver = Driver<Report, i32>.new(Report {}, 450.0, 266.0)
+    let pages = List<Image>.from([driver.screenshot().unwrap()])
+    let options = RasterPdfOptions.new(612, 792, Rgb.new(255, 255, 255), 36)
+    let bytes = encode_raster_pdf(pages.as_slice(), options)?
+    // Refuse to overwrite an existing report. No viewer or printer is opened.
+    let mut output = fs.OpenOptions.new()
+    output.write(true)
+    output.create_new(true)
+    let mut file = output.open(args[2].as_str())?
+    file.write_all(bytes.as_slice())?
+    file.close()?
+    println("Wrote one raster PDF page.")
+    Result.Ok(())
+}

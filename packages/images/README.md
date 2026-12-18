@@ -64,6 +64,35 @@ maps, volume textures, other codecs, and KTX2 remain unsupported.
 See Microsoft's [DDS texture layout](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-file-layout-for-textures)
 and [DXT1 block layout](https://learn.microsoft.com/en-us/windows/win32/direct3d9/opaque-and-1-bit-alpha-textures).
 
+## Export explicit raster pages to PDF
+
+`encode_raster_pdf(pages, RasterPdfOptions.new(width_points, height_points, background, margin_points: 0))`
+accepts one straight-alpha RGBA8 `Image` per page. Paper uses points (72 per inch);
+612×792 is US Letter and 595×842 is rounded A4. Each raster is fitted and
+centered inside the margin without cropping or stretching. The explicit
+opaque `Rgb` background fills the paper and flattens alpha using rounded
+sRGB-channel source-over, without an ICC or linear-light conversion.
+
+This opt-in encoder returns deterministic PDF 1.4 bytes. It makes no file,
+printer, viewer or network request and inserts no dates, file paths, titles,
+actions, links, attachments or external resources. Choose the output path
+in your application and explicitly write the returned bytes if desired.
+
+There are hard limits: 1–32 pages, 16,384 pixels per image axis and 8 Mi pixels
+across all pages (32 MiB RGBA8 input). The borrowed rasters are not copied:
+one output allocation holds uncompressed RGB data plus at most 2 KiB per
+page and 4 KiB, less than 24.067 MiB. Preflight validates every page before
+allocating the document. These export limits are separate from decoder
+`Limits` and cannot be raised. Raster quality depends on the source pixels;
+a 240 DPI full Letter page fits this limit, while a 300 DPI full Letter
+page needs a smaller raster. Export is synchronous.
+
+PDF is not added to `Format`, `detect_format`, `decode`, `open`, or `save`.
+There is no PDF reader, native print dialog, automatic pagination, selectable
+text, vector drawing, tagged accessibility, embedded font, PDF/A or color
+management guarantee. For its image XObjects, page tree and byte-offset
+cross-reference table, see the [Adobe PDF reference](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/pdfreference1.7old.pdf).
+
 ## Processing operations
 
 - `resize(img, width, height, filter)` with `Filter.Nearest`, `Filter.Bilinear`, `Filter.Bicubic`, and `Filter.Lanczos3`

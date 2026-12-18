@@ -455,7 +455,40 @@ carrot run packages/radish/examples/scene_capture.ct -- --desktop crop.png
 ```
 
 This operation is synchronous. Recording, GPU framebuffer capture, and
-PDF/print export are not provided by this API.
+native printing are not provided by this API.
+
+## Export captured pages as a raster PDF
+
+`images.encode_raster_pdf` accepts explicit, already captured RGBA8 pages.
+For example, move `capture.image` from `Runner.capture_scene` into a
+`List<images.Image>`, then encode that list. Choose paper dimensions in
+PDF points (72 per inch), a margin, and an opaque RGB background. Each
+raster is fitted and centered without stretching; the background fills
+the paper and flattens image transparency.
+
+The headless example produces a real Radish scene and writes only when
+you supply an explicit output filename:
+
+```sh
+carrot run packages/radish/examples/raster_pdf.ct -- --help
+carrot run packages/radish/examples/raster_pdf.ct -- --output report.pdf
+```
+
+The example refuses to replace an existing report. The encoder returns bytes and never opens a viewer, printer or network.
+It inserts no dates, source paths, model fields or title metadata.
+A scene capture still contains the app pixels you chose to capture;
+review those before sharing its PDF.
+
+The fixed bounds are 1–32 pages and 8 Mi pixels total, with an image axis
+limit of 16,384 pixels. Borrowed source pixels occupy at most 32 MiB and
+the single output buffer stays below 24.067 MiB. Rendering and encoding
+are synchronous. Choose a suitable capture resolution within that budget.
+
+This is a raster document, not a vector or selectable-text export.
+It does not paginate a long view, provide tagged-PDF accessibility,
+embed fonts, certify PDF/A, or submit a native print job. Add one
+application-prepared raster for each desired page. The usual image
+format detection, `images.open`, and `images.save` still do not handle PDF.
 
 ## Draw a textured mesh outside Radish
 
