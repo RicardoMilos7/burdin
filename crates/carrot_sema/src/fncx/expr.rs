@@ -12,7 +12,24 @@ impl FnCx<'_> {
     /// Checks an expression, then enforces that a raw C pointer is only used inside `unsafe` (memory-rules.md,
     /// US; issue #74). `CPtr` types in signatures and `extern` declarations are not values and are not affected.
     pub(super) fn expr(&mut self, e: &ast::Expr, expect: Option<&Ty>) -> tir::Expr {
+        if matches!(expect, Some(Ty::CPtr(t)) if matches!(**t, Ty::Fn { .. }))
+            && let ast::ExprKind::Name { name, .. } = &e.kind
+            && matches!(self.globals.value(self.module, &name.name), Some(crate::globals::Global::Generic(_)))
+        {
+            self.diags
+                .error(Code::TYPE_MISMATCH, e.span, "a generic function cannot be a C function pointer (CF2)")
+                .label(e.span, "requires a concrete extern C function");
+            return error_expr(e.span);
+        }
         let checked = self.expr_inner(e, expect);
+        let union_read = !self.write_place
+            && self.unsafe_depth == 0
+            && matches!(&checked.kind, tir::ExprKind::Field(base, _) if matches!(&base.ty, Ty::Struct(a) if self.globals.structs[a.id].is_union));
+        if union_read {
+            self.diags
+                .error(Code::UNSAFE_REQUIRED, checked.span, "reading a union field requires `unsafe` (CU1)")
+                .label(checked.span, "union interpretation may be invalid");
+        }
         // A value used where `any Interface` is expected is boxed (spec/existentials.md, AN3), and an error type
         // used where the dynamic `AnyError` is expected becomes one (spec/errors.md, ERR4). The dynamic error value
         // is a struct, not `Ty::Any`, so the two cases are separate.
@@ -31,7 +48,12 @@ impl FnCx<'_> {
         // An instance of a generic body only moves a pointer when its type argument is one (`drop` of a
         // `CPtr`): the body was checked once with the parameter opaque, which is where a pointer use is caught.
         let generic_instance = !self.symbolic && !self.subst.is_empty();
-        if !boundary && !moves_only && !generic_instance && self.unsafe_depth == 0 && matches!(checked.ty, Ty::CPtr(_))
+        if !union_read
+            && !boundary
+            && !moves_only
+            && !generic_instance
+            && self.unsafe_depth == 0
+            && matches!(checked.ty, Ty::CPtr(_))
         {
             self.diags.error(Code::UNSAFE_REQUIRED, checked.span, "using a raw C pointer requires an `unsafe` block");
         }

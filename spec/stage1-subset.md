@@ -204,17 +204,15 @@ registry code, a test, and a spec update **before** the code, per the working ru
 1. **Moves through a runtime index** (HANDOFF problem 10). A constant array or `List` index and a `Heap` pointee
    field are tracked; `let x = xs[i]` with a non-constant `i` is still E9000 because the checker cannot tell which
    element moves. Extend the move checker (or the typed tree) instead of rejecting the program.
-2. **C function pointers and unions.** `repr(C)` structs have a decided layout and cross the ABI through `CPtr<T>`;
-   function-pointer types and `union` declarations are still missing. `carrot bindgen` (`spec/bindgen.md`, BG6 and
-   BG4) declares a function pointer as a `CPtr<CVoid>` and a union as a byte blob, so they remain stage 1/3 work for
-   Carrot programs that do not go through the bindings.
+2. **C function pointers and unions (complete, #1764 and #1766).** Typed C function pointers,
+   unions, and packed records are specified by CF1–CF5 and CU1–CU4 in `stdlib.md`;
+   bindgen retains their signatures and layouts.
 3. **Private modules.** There is no syntax for a private module, and there is no `pub`: every module of a
    dependency is reachable by its path, and its root (`src/<package>.ct` or `src/lib.ct`) re-exports what it imports
    unless the import is `priv use` (`m08_modules/reexports*`, `dependency_modules`). A `priv` marker on a module can
    refine this in stage 1 if a project needs it.
-4. **C ABI aggregates by value.** Passing or returning a `repr(C)` struct by value is E0162 because the platform
-   coercions (register packing, `sret`) are not implemented. A bindgen target that must call such a C function
-   would need that lowering.
+4. **C ABI aggregates by value (complete, #1765).** CA1–CA3 in `stdlib.md` specify
+   the platform coercions, witnessed by the C differential fixture and six-target IR goldens.
 
 ## Decisions needed before milestone 15
 

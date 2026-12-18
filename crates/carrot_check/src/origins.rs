@@ -553,7 +553,8 @@ impl<'a> Analyzer<'a> {
     fn expr_origin(&mut self, e: &tir::Expr) -> Origin {
         use tir::ExprKind as K;
         match &e.kind {
-            K::Unit
+            K::CFunction { .. }
+            | K::Unit
             | K::Bool(_)
             | K::Int(_)
             | K::Float(_)

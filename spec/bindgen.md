@@ -87,7 +87,7 @@ in BG3.
 | `int8_t` ... `uint64_t` | `i8` ... `u64` |
 | `T *` | `CPtr<T>`; `void *` is `CPtr<CVoid>`, `char *` is `CPtr<CChar>` |
 | `T[n]` | `[T; n]` |
-| `T f(...)` (a function pointer) | `CPtr<CVoid>` (BG6) |
+| `T (*f)(...)` (a function pointer) | `extern "C" fn(...): T` (BG6) |
 | an enumeration | its integer type, or the alias the header declares (BG5) |
 
 The fixed-width and pointer-sized names in the table are their primitive wherever they are declared, because that is
@@ -100,7 +100,7 @@ it is skipped with a note naming it (BG9). Nothing is guessed.
 ## BG4. Structs, unions, and the layout check
 
 A struct whose fields Carrot lays out exactly as C does becomes a `repr(C)` struct with the same fields. Generated
-non-opaque `repr(C)` structs whose fields are all `Copy` (including byte-array unions and blobs) are marked `: Copy`;
+non-opaque `repr(C)` structs whose fields are all `Copy` (including byte blobs) are marked `: Copy`;
 opaque structs are not. Its size and alignment are checked at compile time, so a disagreement between the bindings and
 the C compiler is a compile error rather than a wrong read:
 
@@ -119,21 +119,23 @@ prefix fields lay out with C's size and alignment, with a note naming the omitte
 A struct whose layout Carrot cannot spell field by field is declared as bytes of C's size and alignment, with a
 comment listing every member and its offset. That covers:
 
-- a **union** (all members share an offset);
-- a **packed** struct, or any struct where a field's offset is not where Carrot would put it;
 - a **bit-field** (`unsigned ready : 1`);
 - a **non-trailing flexible array member**, or one whose element alignment changes the struct's size or alignment;
 - an **anonymous struct or union member**, whose members belong to the outer struct;
 - a field with no fixed offset, or no Carrot spelling.
 
-The bytes are the word of the struct's alignment (`u8`, `u16`, `u32`, or `u64`) repeated to the size, so
+A C union with representable fields becomes a `union` declaration. A packed
+struct whose member offsets are reproduced by a packing cap becomes
+`repr(C, packed(N))`. The generator retains size and alignment checks for both.
+
+For the remaining byte blobs, the bytes are the word of the struct's alignment (`u8`, `u16`, `u32`, or `u64`) repeated to the size, so
 `bytes: [u64; 2]` is a 16-byte, 8-aligned struct:
 
 ```
-// `Number` is a C union: it is declared as words with C's size and alignment
-// members: `i`: i32 at 0, `d`: f64 at 0, `bytes`: [u8; 12] at 0
-struct Number: Copy repr(C) {
-    bytes: [u64; 2]
+union Number repr(C) {
+    i: i32
+    d: f64
+    bytes: [u8; 12]
 }
 ```
 
@@ -166,19 +168,11 @@ which case that name is the type. A forward declaration (`enum E;`) contributes 
 
 ## BG6. Function pointers and variadic functions
 
-Carrot has no function-pointer type across the C ABI, so every C function pointer is a `CPtr<CVoid>`, both as a
-typedef and as a parameter or field, and a note says so:
+C function pointers retain their signature as `extern "C" fn(A, B): R` (CF1),
+including `...` for variadic pointers. Calls require `unsafe` and a non-null
+pointer. A static inline wrapper uses the original C function-pointer type.
 
-```
-type visit_fn = CPtr<CVoid>
-```
-
-This is a deliberate loss of type information, not an error: the pointer is passed through untouched, and calling
-through it is the programmer's `unsafe` work. A `static inline` function whose parameter is a function pointer is
-wrapped as BG8 describes.
-
-A variadic function keeps `...` in the declaration, which is the one place a Carrot `extern "C"` declaration takes
-it: `fn printf_like(format: CPtr<CChar>, ...): i32`.
+Variadic declarations retain `...` as well.
 
 A parameter declared as an array (`const int values[]`, `char name[16]`) is a pointer to its element, because that is
 how C passes it: `values: CPtr<i32>`, `name: CPtr<CChar>`.
@@ -253,7 +247,7 @@ The reasons a declaration is skipped:
 | --- | --- |
 | the name is a Carrot keyword | `int in(int type)` |
 | the name is not a Carrot identifier | a macro whose name starts with a digit |
-| a struct or union is passed or returned **by value** | `struct Pair make(void)`; the C bridge calls through `CPtr<T>` only |
+| a by-value record retains a byte blob or opaque layout | its original C ABI register classes cannot be reconstructed |
 | a parameter or result has no Carrot equivalent | an array of unknown length outside a parameter |
 | a second declaration of a name already generated | a repeated prototype |
 | a global variable that is not a constant | `extern int errno` |

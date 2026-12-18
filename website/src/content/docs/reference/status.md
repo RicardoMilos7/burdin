@@ -83,3 +83,6 @@ The full matrix, with the test behind each row, is in
 A problem with a program, a message, or a missing feature is worth reporting in the
 [issue tracker](https://github.com/RicardoMilos7/carrot/issues). Include the smallest program that shows the problem, the
 `carrot --version` output, and the platform.
+
+C interoperability includes typed function pointers, by-value C records, unions, packed layouts,
+foreign-thread callbacks, and `std.dylib.Library`. See [the C bridge guide](../../guide/c-bridge/).

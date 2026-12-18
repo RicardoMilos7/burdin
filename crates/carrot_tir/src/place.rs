@@ -76,7 +76,8 @@ pub fn place_mentions(e: &Expr, out: &mut Vec<Place>) {
         }
     };
     match &e.kind {
-        K::Unit
+        K::CFunction { .. }
+        | K::Unit
         | K::Bool(_)
         | K::Int(_)
         | K::Float(_)

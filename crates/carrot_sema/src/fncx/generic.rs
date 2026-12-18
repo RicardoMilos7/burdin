@@ -1803,7 +1803,7 @@ mod tests {
 
     fn fn_ty(params: Vec<Ty>, ret: Ty) -> Ty {
         Ty::Fn {
-            sig: std::sync::Arc::new(FnSig { params, ret: Box::new(ret) }),
+            sig: std::sync::Arc::new(FnSig { variadic: false, params, ret: Box::new(ret) }),
             kind: FnKind::Fn,
             borrowed: true,
             send: tir::FnSend::unknown(),

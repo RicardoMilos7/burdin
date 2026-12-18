@@ -39,6 +39,31 @@ fn value_param_ty(p: &tir::ParamSig) -> Ty {
 }
 
 impl FnCx<'_> {
+    pub(super) fn c_function_value(&self, id: usize, external: bool, sig: FnSig, span: Span) -> tir::Expr {
+        let ty = Ty::CPtr(Box::new(Ty::Fn {
+            sig: std::sync::Arc::new(sig),
+            kind: tir::FnKind::Fn,
+            borrowed: false,
+            send: tir::FnSend::yes(),
+        }));
+        mk(tir::ExprKind::CFunction { id, external }, ty, span)
+    }
+
+    pub(super) fn extern_value(&self, id: usize, span: Span) -> tir::Expr {
+        let ext = &self.globals.externs[id];
+        let sig = &ext.sig;
+        self.c_function_value(
+            id,
+            true,
+            FnSig {
+                variadic: ext.vararg,
+                params: sig.params.iter().map(|p| p.ty.clone()).collect(),
+                ret: Box::new(sig.ret.clone()),
+            },
+            span,
+        )
+    }
+
     /// A named, non-generic function used as a value. Its closure parameter list is the function's parameter
     /// types; every argument is passed by value (CL6) and then forwarded with the function's own conventions.
     pub(super) fn function_value(&mut self, f: FuncId, span: Span) -> tir::Expr {
@@ -48,6 +73,15 @@ impl FnCx<'_> {
         } else {
             f
         };
+        if self.globals.c_functions.contains(&f) {
+            let sig = &self.globals.sigs[f.0];
+            let sig = FnSig {
+                variadic: false,
+                params: sig.params.iter().map(|p| p.ty.clone()).collect(),
+                ret: Box::new(sig.ret.clone()),
+            };
+            return self.c_function_value(f.0, false, sig, span);
+        }
         if self.globals.fn_unsafe[f.0] {
             self.diags.error(
                 Code::UNSAFE_REQUIRED,
@@ -67,7 +101,11 @@ impl FnCx<'_> {
             );
             return error_expr(span);
         }
-        let fn_sig = FnSig { params: sig.params.iter().map(value_param_ty).collect(), ret: Box::new(sig.ret.clone()) };
+        let fn_sig = FnSig {
+            variadic: false,
+            params: sig.params.iter().map(value_param_ty).collect(),
+            ret: Box::new(sig.ret.clone()),
+        };
         // A parameter the callee borrows exclusively (`mut x`, `mut self`) needs a mutable argument local.
         let mutable: Vec<bool> = sig
             .params
@@ -101,8 +139,11 @@ impl FnCx<'_> {
             return error_expr(span);
         }
         let sig = builtin_sig(b, self.globals);
-        let fn_sig =
-            FnSig { params: sig.params.iter().map(|p| p.ty.clone()).collect(), ret: Box::new(sig.ret.clone()) };
+        let fn_sig = FnSig {
+            variadic: false,
+            params: sig.params.iter().map(|p| p.ty.clone()).collect(),
+            ret: Box::new(sig.ret.clone()),
+        };
         let mutable: Vec<bool> = sig.params.iter().map(|p| p.mut_param).collect();
         let ret = sig.ret.clone();
         self.value_closure(fn_sig, &mutable, span, |args| mk(tir::ExprKind::Builtin(b, args), ret, span))
@@ -200,7 +241,7 @@ impl FnCx<'_> {
                 }
             }
         };
-        let fn_sig = FnSig { params: vec![payload], ret: Box::new(result.clone()) };
+        let fn_sig = FnSig { variadic: false, params: vec![payload], ret: Box::new(result.clone()) };
         self.value_closure(fn_sig, &[false], span, |args| {
             let arg = args.into_iter().next().expect("a constructor takes one argument");
             match ctor {
@@ -256,7 +297,7 @@ impl FnCx<'_> {
             );
             return error_expr(span);
         }
-        let sig = FnSig { params, ret: Box::new(result.clone()) };
+        let sig = FnSig { variadic: false, params, ret: Box::new(result.clone()) };
         self.value_closure(sig, &[], span, |args| {
             let fields = args.into_iter().enumerate().collect();
             mk(tir::ExprKind::Variant(index, fields), result, span)
@@ -387,6 +428,7 @@ impl FnCx<'_> {
         let body = ast::Expr { kind: ast::ExprKind::Call(Box::new(callee), args), span };
         let expected = Ty::Fn {
             sig: std::sync::Arc::new(FnSig {
+                variadic: false,
                 params: rest.iter().map(value_param_ty).collect(),
                 ret: Box::new(sig.ret.clone()),
             }),

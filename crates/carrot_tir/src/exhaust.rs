@@ -587,6 +587,8 @@ mod tests {
             derives: Derives::default(),
             drop_method: None,
             repr_c: false,
+            is_union: false,
+            packed: None,
             lang: None,
         };
         let structs = [def];

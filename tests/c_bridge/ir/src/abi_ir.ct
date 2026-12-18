@@ -1,0 +1,42 @@
+struct Floats : Copy repr(C) {
+    data: [f32; 3],
+}
+struct Mixed : Copy repr(C) {
+    integer: i64,
+    real: f64,
+}
+struct Big : Copy repr(C) {
+    data: [u8; 64],
+}
+struct Packed : Copy repr(C, packed) {
+    tag: u8,
+    value: i32,
+}
+union Number repr(C) {
+    real: f64,
+    integer: i64,
+}
+extern "C" fn probe_hfa(value: Floats): Floats {
+    value
+}
+extern "C" fn probe_mixed(value: Mixed): Mixed {
+    value
+}
+extern "C" fn probe_big(value: Big): Big {
+    value
+}
+extern "C" fn probe_packed(value: Packed): Packed {
+    value
+}
+extern "C" fn probe_union(value: Number): Number {
+    value
+}
+extern "C" fn probe_exhaust(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, value: Mixed): Mixed {
+    let _ = (a, b, c, d, e, f)
+    value
+}
+
+extern "C" fn probe_hfa_exhaust(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, value: Floats): Floats {
+    let _ = (a, b, c, d, e, f, g, h)
+    value
+}

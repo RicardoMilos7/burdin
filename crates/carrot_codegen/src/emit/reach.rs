@@ -363,6 +363,11 @@ impl Walker<'_> {
                 }
             }
             K::Return(Some(e)) => self.expr(e),
+            K::CFunction { id, external } => {
+                if !external {
+                    self.out.push(tir::FuncId(*id));
+                }
+            }
             K::Builtin(_, args) | K::Method(_, args) | K::ExternCall(_, args) => self.all(args),
             K::ClosureCall { callee, args, .. } => {
                 self.expr(callee);

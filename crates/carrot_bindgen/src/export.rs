@@ -12,7 +12,13 @@ pub enum CType {
     Pointer(Box<CType>),
     /// A struct the header declares, by name.
     Struct(String),
+    Union(String),
     Array(Box<CType>, u64),
+    Function {
+        params: Vec<CType>,
+        ret: Box<CType>,
+        variadic: bool,
+    },
 }
 
 impl CType {
@@ -20,12 +26,14 @@ impl CType {
     /// `declare` is the one to use for a field or parameter.
     pub fn spelling(&self) -> String {
         match self {
+            CType::Function { .. } => self.declare(""),
             CType::Void => "void".to_string(),
             CType::Scalar(name) => (*name).to_string(),
             CType::Pointer(inner) => match inner.as_ref() {
                 CType::Pointer(_) => format!("{}*", inner.spelling()),
                 other => format!("{} *", other.spelling()),
             },
+            CType::Union(name) => format!("union {name}"),
             CType::Struct(name) => format!("struct {name}"),
             CType::Array(element, len) => format!("{}[{len}]", element.spelling()),
         }
@@ -34,7 +42,20 @@ impl CType {
     /// `type name` for a field or a parameter.
     pub fn declare(&self, name: &str) -> String {
         match self {
-            CType::Array(element, len) => format!("{} {name}[{len}]", element.spelling()),
+            CType::Array(element, len) => element.declare(&format!("{name}[{len}]")),
+            CType::Function { params, ret, variadic } => {
+                let mut args = params.iter().map(|p| p.declare("").trim().to_string()).collect::<Vec<_>>();
+                if *variadic {
+                    args.push("...".into());
+                }
+                if args.is_empty() {
+                    args.push("void".into());
+                }
+                ret.declare(&format!("(*{name})({})", args.join(", ")))
+            }
+            CType::Pointer(inner) if matches!(**inner, CType::Array(..) | CType::Function { .. }) => {
+                inner.declare(&format!("(*{name})"))
+            }
             CType::Pointer(inner) if matches!(inner.as_ref(), CType::Pointer(_)) => {
                 format!("{}{name}", self.spelling())
             }
@@ -51,6 +72,8 @@ pub struct ExportStruct {
     /// A struct whose layout C cannot see (it is not `repr(C)`): declared, never defined, and only used through
     /// pointers.
     pub opaque: bool,
+    pub is_union: bool,
+    pub packed: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -183,18 +206,25 @@ impl ExportHeader {
             text.push('\n');
         }
         for item in self.ordered_structs() {
+            let kind = if item.is_union { "union" } else { "struct" };
+            if let Some(n) = item.packed {
+                text.push_str(&format!("#pragma pack(push, {n})\n"));
+            }
             if item.opaque {
-                text.push_str(&format!("struct {};\n", item.name));
+                text.push_str(&format!("{kind} {};\n", item.name));
             } else if item.fields.is_empty() {
-                text.push_str(&format!("struct {} {{ char _empty; }};\n", item.name));
+                text.push_str(&format!("{kind} {} {{ char _empty; }};\n", item.name));
             } else {
-                text.push_str(&format!("struct {} {{\n", item.name));
+                text.push_str(&format!("{kind} {} {{\n", item.name));
                 for (name, ty) in &item.fields {
                     text.push_str(&format!("    {};\n", ty.declare(name)));
                 }
                 text.push_str("};\n");
             }
-            text.push_str(&format!("typedef struct {} {};\n\n", item.name, item.name));
+            if item.packed.is_some() {
+                text.push_str("#pragma pack(pop)\n");
+            }
+            text.push_str(&format!("typedef {kind} {} {};\n\n", item.name, item.name));
         }
         for function in &self.functions {
             let params = if function.params.is_empty() {
@@ -202,7 +232,7 @@ impl ExportHeader {
             } else {
                 function.params.iter().map(|(name, ty)| ty.declare(name)).collect::<Vec<_>>().join(", ")
             };
-            text.push_str(&format!("{} {}({});\n", function.ret.spelling(), function.name, params));
+            text.push_str(&format!("{};\n", function.ret.declare(&format!("{}({})", function.name, params))));
         }
         if !self.functions.is_empty() {
             text.push('\n');
@@ -232,7 +262,7 @@ impl ExportHeader {
                 while let CType::Array(element, _) = inner {
                     inner = element;
                 }
-                if let CType::Struct(name) = inner
+                if let CType::Struct(name) | CType::Union(name) = inner
                     && let Some(dependency) = header.structs.iter().find(|s| &s.name == name)
                 {
                     visit(header, dependency, ordered, done);
@@ -256,6 +286,8 @@ mod tests {
             name: "Point".into(),
             fields: vec![("x".into(), CType::Scalar("int32_t")), ("y".into(), CType::Scalar("int32_t"))],
             opaque: false,
+            is_union: false,
+            packed: None,
         }
     }
 
@@ -314,6 +346,8 @@ mod tests {
             name: "Line".into(),
             fields: vec![("from".into(), CType::Struct("Point".into())), ("to".into(), CType::Struct("Point".into()))],
             opaque: false,
+            is_union: false,
+            packed: None,
         };
         let header = ExportHeader { guard: "G".into(), structs: vec![line, point()], ..ExportHeader::default() };
         let text = header.render();
@@ -326,10 +360,27 @@ mod tests {
     fn an_opaque_struct_is_only_declared() {
         let header = ExportHeader {
             guard: "G".into(),
-            structs: vec![ExportStruct { name: "Handle".into(), fields: Vec::new(), opaque: true }],
+            structs: vec![ExportStruct {
+                name: "Handle".into(),
+                fields: Vec::new(),
+                opaque: true,
+                is_union: false,
+                packed: None,
+            }],
             ..ExportHeader::default()
         };
         let text = header.render();
         assert!(text.contains("struct Handle;\ntypedef struct Handle Handle;\n"), "{text}");
+    }
+    #[test]
+    fn callback_declarators_include_parameters_results_and_arrays() {
+        let callback = CType::Function {
+            params: vec![CType::Scalar("double")],
+            ret: Box::new(CType::Scalar("int32_t")),
+            variadic: false,
+        };
+        assert_eq!(callback.declare("visit"), "int32_t (*visit)(double)");
+        assert_eq!(callback.declare("factory(void)"), "int32_t (*factory(void))(double)");
+        assert_eq!(CType::Array(Box::new(callback), 4).declare("table"), "int32_t (*table[4])(double)");
     }
 }

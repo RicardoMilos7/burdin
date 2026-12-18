@@ -24,7 +24,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             ));
         }
         let slots = args.len() + 1;
-        let bytes = (slots as u64) * 8;
+        let stride = self.blocking_stride(id);
+        let bytes = (slots as u64) * stride;
         let env = self
             .entry_builder
             .build_alloca(self.cx.i8_type().array_type(bytes as u32), "blocking.env")
@@ -35,7 +36,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             let value = self.expr_mode(arg, Mode::Use)?;
             let value = self.need(value, &params[i]);
-            let slot = self.blocking_slot(env, i)?;
+            let slot = self.blocking_slot(env, i, stride)?;
             self.builder.build_store(slot, value).map_err(llvm_err)?;
         }
         let thunk = self.blocking_thunk(id)?;
@@ -68,11 +69,23 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.builder.build_call(shim, &shim_args, "").map_err(llvm_err)?;
         match self.llvm_ty(ty) {
             Some(result_ty) => {
-                let slot = self.blocking_slot(env, args.len())?;
+                let slot = self.blocking_slot(env, args.len(), stride)?;
                 Ok(Some(self.builder.build_load(result_ty, slot, "blocking.result").map_err(llvm_err)?))
             }
             None => Ok(None),
         }
+    }
+
+    fn blocking_stride(&self, id: usize) -> u64 {
+        let ext = &self.program.externs[id];
+        ext.params
+            .iter()
+            .chain(std::iter::once(&ext.ret))
+            .map(|ty| self.target_data.get_abi_size(&self.storage_ty(ty)))
+            .max()
+            .unwrap_or(8)
+            .max(8)
+            .next_multiple_of(8)
     }
 
     /// The address of slot `i` in a blocking call's argument block.
@@ -80,8 +93,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         &mut self,
         env: inkwell::values::PointerValue<'ctx>,
         i: usize,
+        stride: u64,
     ) -> GenResult<inkwell::values::PointerValue<'ctx>> {
-        let offset = self.cx.i64_type().const_int((i as u64) * 8, false);
+        let offset = self.cx.i64_type().const_int((i as u64) * stride, false);
         unsafe { self.builder.build_in_bounds_gep(self.cx.i8_type(), env, &[offset], "blocking.slot") }
             .map_err(llvm_err)
     }
@@ -95,7 +109,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
         let params = self.program.externs[id].params.clone();
         let ret = self.program.externs[id].ret.clone();
-        let (declaration, fn_ty) = self.externs[id];
+        let declaration = self.externs[id].0;
+        let stride = self.blocking_stride(id);
         let ptr_ty = self.cx.ptr_type(AddressSpace::default());
         let void = self.cx.void_type();
         let thunk_ty = void.fn_type(&[ptr_ty.into(), self.cx.bool_type().into()], false);
@@ -105,24 +120,25 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let entry = self.cx.append_basic_block(thunk, "entry");
         builder.position_at_end(entry);
         let env = thunk.get_nth_param(0).expect("the thunk has an argument block").into_pointer_value();
-        let mut values: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+        let mut values = Vec::new();
         for (i, param) in params.iter().enumerate() {
             let Some(llvm_ty) = self.llvm_ty(param) else { continue };
-            let offset = self.cx.i64_type().const_int((i as u64) * 8, false);
+            let offset = self.cx.i64_type().const_int((i as u64) * stride, false);
             let slot =
                 unsafe { builder.build_in_bounds_gep(self.cx.i8_type(), env, &[offset], "") }.map_err(llvm_err)?;
             let value = builder.build_load(llvm_ty, slot, "arg").map_err(llvm_err)?;
-            values.push(value.into());
+            values.push((param.clone(), Some(value)));
         }
-        let call = if declaration.get_type() == fn_ty {
-            builder.build_call(declaration, &values, "")
-        } else {
-            builder.build_indirect_call(fn_ty, declaration.as_global_value().as_pointer_value(), &values, "")
-        }
-        .map_err(llvm_err)?;
-        let has_result = self.llvm_ty(&ret).is_some();
-        if has_result && let Some(result) = call.try_as_basic_value().basic() {
-            let offset = self.cx.i64_type().const_int((params.len() as u64) * 8, false);
+        let result = self.c_call_values(
+            &builder,
+            declaration.as_global_value().as_pointer_value(),
+            &params,
+            &ret,
+            false,
+            &values,
+        )?;
+        if let Some(result) = result {
+            let offset = self.cx.i64_type().const_int((params.len() as u64) * stride, false);
             let slot =
                 unsafe { builder.build_in_bounds_gep(self.cx.i8_type(), env, &[offset], "") }.map_err(llvm_err)?;
             builder.build_store(slot, result).map_err(llvm_err)?;
@@ -217,35 +233,17 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 }
                 self.finish_call(*f, evaluated, &e.ty)?
             }
+            K::CFunction { id, external } => {
+                let f = if *external { self.externs[*id].0 } else { self.c_export(*id)? };
+                Some(f.as_global_value().as_pointer_value().into())
+            }
             K::ExternCall(id, args) if self.program.externs[*id].blocking => {
                 self.blocking_extern_call(*id, args, &e.ty)?
             }
             K::ExternCall(id, args) => {
                 let ext = &self.program.externs[*id];
-                let mut values: Vec<BasicMetadataValueEnum> = Vec::new();
-                for (i, a) in args.iter().enumerate() {
-                    let ty = ext.params.get(i).unwrap_or(&a.ty);
-                    let v = self.expr_mode(a, Mode::Use)?;
-                    if self.llvm_ty(ty).is_some() {
-                        values.push(self.need(v, ty).into());
-                    }
-                }
-                let (declaration, fn_ty) = self.externs[*id];
-                let call = if declaration.get_type() == fn_ty {
-                    self.builder.build_call(declaration, &values, "")
-                } else {
-                    self.builder.build_indirect_call(
-                        fn_ty,
-                        declaration.as_global_value().as_pointer_value(),
-                        &values,
-                        "",
-                    )
-                }
-                .map_err(llvm_err)?;
-                match self.llvm_ty(&e.ty) {
-                    Some(_) => call.try_as_basic_value().basic(),
-                    None => None,
-                }
+                let pointer = self.externs[*id].0.as_global_value().as_pointer_value();
+                self.c_call(pointer, &ext.params, &ext.ret, ext.vararg, args)?
             }
             K::Builtin(b, args) => {
                 let v = self.builtin(*b, args, &e.ty, e.span)?;

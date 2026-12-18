@@ -72,6 +72,8 @@ impl Globals {
             name: name.into(),
             fields,
             repr_c: false,
+            is_union: false,
+            packed: None,
             derives: Derives::default(),
             drop_method: None,
             lang,

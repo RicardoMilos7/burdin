@@ -235,6 +235,10 @@ pub struct StructDecl {
     pub generics: Vec<GenericParam>,
     /// `repr(C)`: the struct has the C layout and crosses the C ABI by value.
     pub repr_c: bool,
+    /// A C union: every member starts at byte zero.
+    pub is_union: bool,
+    /// Maximum member alignment, for a packed C record.
+    pub packed: Option<u64>,
     pub derives: Vec<Type>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
@@ -491,6 +495,10 @@ pub struct PathSegment {
 /// The capability family of a closure type (`Fn`, `FnMut`, `FnOnce`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FnKind {
+    /// A nullable C ABI function pointer.
+    C,
+    /// A variadic C ABI function pointer.
+    CVariadic,
     Fn,
     FnMut,
     FnOnce,

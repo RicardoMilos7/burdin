@@ -1,0 +1,23 @@
+//@ compile-fail
+
+type Callback = extern "C" fn(i32): i32
+extern "C" {
+    fn abs(n: i32): i32
+}
+fn ordinary(n: i32): i32 {
+    n
+}
+fn generic<T>(value: T): T {
+    value
+}
+fn main() {
+    unsafe {
+        let wrong: extern "C" fn(f64): i32 = abs //~ E0003
+        let captured = 1
+        let callback: Callback = |n: i32| n + captured //~ E0003
+        let other: Callback = ordinary //~ E0003
+        let generic_pointer: Callback = generic //~ E0003
+    }
+    let pointer = unsafe { abs }
+    let _ = pointer(1) //~ E0161
+}

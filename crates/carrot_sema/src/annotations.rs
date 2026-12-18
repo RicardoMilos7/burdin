@@ -92,6 +92,8 @@ impl<'t> Sema<'t> {
             name: full.clone(),
             fields: Vec::new(),
             repr_c: false,
+            is_union: false,
+            packed: None,
             derives: tir::Derives::default(),
             drop_method: None,
             lang: None,

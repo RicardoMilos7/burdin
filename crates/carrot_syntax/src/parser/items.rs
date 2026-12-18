@@ -299,6 +299,8 @@ impl Parser<'_> {
             name: name.clone(),
             generics: Vec::new(),
             repr_c: false,
+            is_union: false,
+            packed: None,
             derives: Vec::new(),
             fields,
             span,
@@ -337,6 +339,7 @@ impl Parser<'_> {
             }
             TokenKind::Fn | TokenKind::Unsafe => Ok(Some(Item::Fn(self.fn_decl(is_priv, start)?))),
             TokenKind::Struct => Ok(Some(Item::Struct(self.struct_decl(is_priv, start)?))),
+            TokenKind::Ident(word) if word == "union" => Ok(Some(Item::Struct(self.struct_decl(is_priv, start)?))),
             TokenKind::Enum => Ok(Some(Item::Enum(self.enum_decl(is_priv, start)?))),
             TokenKind::Error => Ok(Some(Item::ErrorEnum(self.error_enum_decl(is_priv, start)?))),
             TokenKind::Interface => Ok(Some(Item::Interface(self.interface_decl(is_priv, start)?))),
@@ -521,11 +524,26 @@ impl Parser<'_> {
     }
 
     pub(super) fn struct_decl(&mut self, is_priv: bool, start: Span) -> PResult<StructDecl> {
-        self.expect(&TokenKind::Struct)?;
+        let is_union = matches!(self.kind(), TokenKind::Ident(word) if word == "union");
+        if is_union {
+            self.bump();
+        } else {
+            self.expect(&TokenKind::Struct)?;
+        }
         let name = self.ident("a struct name")?;
         let generics = if self.at(&TokenKind::Lt) { self.generic_params()? } else { Vec::new() };
         let derives = self.derives()?;
-        let repr_c = self.repr_c()?;
+        let (repr_c, packed) = self.repr_c()?;
+        if is_union && !repr_c {
+            self.diags
+                .error(Code::C_ABI, start, "a union requires `repr(C)` (CU1)")
+                .label(start, "C representation is required");
+        }
+        if is_union && (!generics.is_empty() || !derives.is_empty() || packed.is_some()) {
+            self.diags
+                .error(Code::C_ABI, start, "a union has no type parameters, derives, or packed layout (CU1)")
+                .label(start, "unsupported union declaration");
+        }
         let fields = self.field_list()?;
         Ok(StructDecl {
             is_priv,
@@ -533,6 +551,8 @@ impl Parser<'_> {
             name,
             generics,
             repr_c,
+            is_union,
+            packed,
             derives,
             fields,
             span: start.to(self.prev_span()),
@@ -540,13 +560,36 @@ impl Parser<'_> {
     }
 
     /// The contextual marker `repr(C)` after a struct name (issue #490).
-    fn repr_c(&mut self) -> PResult<bool> {
+    fn repr_c(&mut self) -> PResult<(bool, Option<u64>)> {
         if !matches!(self.kind(), TokenKind::Ident(name) if name == "repr") {
-            return Ok(false);
+            return Ok((false, None));
         }
         self.bump();
         self.open(&TokenKind::LParen, false)?;
         let abi = self.ident("an ABI name")?;
+        let mut packed = None;
+        if self.eat(&TokenKind::Comma) {
+            let marker = self.ident("`packed`")?;
+            if marker.name != "packed" {
+                return Err(self.unexpected("`packed`"));
+            }
+            let mut n = 1;
+            if self.eat(&TokenKind::LParen) {
+                let TokenKind::Int(value) = self.kind().clone() else {
+                    return Err(self.unexpected("a packing alignment"));
+                };
+                self.bump();
+                n = u64::try_from(value).unwrap_or(0);
+                self.expect(&TokenKind::RParen)?;
+            }
+            if n == 0 || !n.is_power_of_two() || n > 16 {
+                self.diags
+                    .error(Code::UNSUPPORTED_REPR, marker.span, "packed alignment must be 1, 2, 4, 8, or 16 (CU2)")
+                    .label(marker.span, "invalid packing cap");
+                n = 1;
+            }
+            packed = Some(n);
+        }
         self.close(&TokenKind::RParen)?;
         if abi.name != "C" {
             self.diags.error(
@@ -554,9 +597,9 @@ impl Parser<'_> {
                 abi.span,
                 format!("`repr({})` is not supported; only `repr(C)` is", abi.name),
             );
-            return Ok(false);
+            return Ok((false, None));
         }
-        Ok(true)
+        Ok((true, packed))
     }
 
     pub(super) fn enum_decl(&mut self, is_priv: bool, start: Span) -> PResult<EnumDecl> {

@@ -695,6 +695,27 @@ impl FnCx<'_> {
     /// `&operand` or `&mut operand`. The operand must be a place, except for an argument whose parameter's type is a
     /// reference (`temporary`): there a value is a temporary of the statement, borrowed for the call and dropped at
     /// the statement's end (DR5), as the argument of a parameter that borrows is in a direct call.
+    pub(super) fn reject_c_record_borrow(&mut self, place: &tir::Expr, span: Span) -> bool {
+        fn restricted(e: &tir::Expr, globals: &crate::globals::Globals) -> bool {
+            match &e.kind {
+                tir::ExprKind::Field(base, _) => {
+                    matches!(&base.ty, Ty::Struct(a) if globals.structs[a.id].packed.is_some() || globals.structs[a.id].is_union)
+                        || restricted(base, globals)
+                }
+                tir::ExprKind::Index(base, _) => restricted(base, globals),
+                _ => false,
+            }
+        }
+        if !restricted(place, self.globals) {
+            return false;
+        }
+        self.diags
+            .error(Code::C_ABI, span, "cannot borrow a field of a packed record or union (CU3)")
+            .label(span, "unaligned or overlapping field")
+            .help("copy the field to a local, then borrow the local");
+        true
+    }
+
     pub(super) fn borrow_expr(
         &mut self,
         operand: &ast::Expr,
@@ -709,6 +730,9 @@ impl FnCx<'_> {
         let place = self.expr(operand, hint);
         self.write_place = saved;
         if place.ty == Ty::Error {
+            return error_expr(span);
+        }
+        if self.reject_c_record_borrow(&place, span) {
             return error_expr(span);
         }
         if !is_place_expr(&place) {

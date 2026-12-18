@@ -50,3 +50,6 @@ struct Holder {
 
 void use_number(union Number *n);
 void use_packed(struct Packed *p, struct Flags *f, struct Header *h, struct Wide *w, struct Anonymous *a);
+
+/* Storage-only bit-field bindings must not invent by-value register classes. */
+struct Flags flags_by_value(struct Flags value);

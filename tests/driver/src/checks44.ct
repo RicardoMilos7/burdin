@@ -709,10 +709,110 @@ fn check_bindgen(_args: &List<String>): i32 {
         }
     }
 
+    c_bridge_probe(&mut checker, root.as_str(), carrot.as_str(), work_path.as_str(), false)
+
     println("Checked `carrot bindgen` and `carrot bindgen --export` ({} checks)", checker.checks)
     if report_problems(&checker.problems, true) == 1 {
         return 1
     }
     println("No problems.")
     0
+}
+
+/// Native C/Carrot differential ABI and foreign-thread callback checks (#1764–#1768).
+fn c_bridge_probe(checker: &mut Checker, root: str, carrot: str, work: str, sanitized: bool) {
+    let compiler = if sanitized { which("clang") } else { c_compiler44() }
+    checker.check(compiler.len() > 0, "C bridge: no C compiler")
+    if compiler.len() == 0 {
+        return
+    }
+    let suffix = if platform_name().as_str() == "windows" {
+        ".dll"
+    } else if platform_name().as_str() == "macos" {
+        ".dylib"
+    } else {
+        ".so"
+    }
+    let library = format("{}/carrot_abi_fixture{}", work, suffix)
+    let no_envs = List<String>.new()
+    let mut args = List<String>.from(
+        ["-shared".to_string(), format("{}/tests/c_bridge/abi.c", root), "-o".to_string(), library.clone()],
+    )
+    if platform_name().as_str() != "windows" {
+        args.push("-fPIC".to_string())
+        args.push("-pthread".to_string())
+    }
+    if sanitized {
+        args.push("-fsanitize=thread".to_string())
+    }
+    let compiled = run_command(compiler.as_str(), &args, root, &no_envs, "", 1800)
+    checker.check(
+        compiled.code == Option.Some(0),
+        format("C bridge: C fixture failed: {}", output44(&compiled)).as_str(),
+    )
+    if compiled.code != Option.Some(0) {
+        return
+    }
+    if !sanitized {
+        let python = which(if platform_name().as_str() == "windows" { "python" } else { "python3" })
+        let clang = which("clang")
+        checker.check(python.len() > 0 && clang.len() > 0, "C ABI IR checks need Python 3 and clang")
+        if python.len() > 0 && clang.len() > 0 {
+            let ir = run_command(
+                python.as_str(),
+                &List<String>.from(
+                    [
+                        format("{}/tests/c_bridge/check_ir.py", root),
+                        "--carrot".to_string(),
+                        carrot.to_string(),
+                        "--clang".to_string(),
+                        clang,
+                    ],
+                ),
+                root,
+                &no_envs,
+                "",
+                1800,
+            )
+            checker.check(ir.code == Option.Some(0), format("C ABI IR comparison failed: {}", output44(&ir)).as_str())
+        }
+    }
+    for optimized in [false, true] {
+        let exe = format("{}/carrot-abi-{}.exe", work, optimized)
+        let mut build_args = List<String>.from(
+            ["build".to_string(), format("{}/tests/c_bridge/main.ct", root), "-o".to_string(), exe.clone()],
+        )
+        if optimized {
+            build_args.push("--release".to_string())
+        }
+        if sanitized {
+            build_args.push("--sanitize=thread".to_string())
+        }
+        let built = run_command(carrot, &build_args, root, &no_envs, "", 1800)
+        checker.check(
+            built.code == Option.Some(0),
+            format("C bridge: Carrot build failed: {}", output44(&built)).as_str(),
+        )
+        if built.code == Option.Some(0) {
+            let ran = run_command(exe.as_str(), &List<String>.from([library.clone()]), work, &no_envs, "", 180)
+            checker.check(
+                ran.code == Option.Some(0) && out44(&ran).trim() == "C bridge ok",
+                format("C bridge: native probe failed: {}", output44(&ran)).as_str(),
+            )
+            if !sanitized {
+                let panicked = run_command(
+                    exe.as_str(),
+                    &List<String>.from([library.clone(), "panic".to_string()]),
+                    work,
+                    &no_envs,
+                    "",
+                    180,
+                )
+                checker.check(
+                    panicked.code != Option.Some(0) && output44(&panicked).contains("foreign callback panic"),
+                    format("C bridge: foreign-thread panic did not abort: {}", output44(&panicked)).as_str(),
+                )
+            }
+        }
+    }
 }

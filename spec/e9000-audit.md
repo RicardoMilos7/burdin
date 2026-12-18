@@ -21,7 +21,7 @@ page.
 | `move-runtime-index-match` | `crates/carrot_check/src/moves.rs` | Matching a pattern that moves out of a non-`Copy` element through a runtime index (`match xs[i] { ... }`, non-constant `i`) | Stage 1 | #493 |
 | `move-runtime-index-place` | `crates/carrot_check/src/moves.rs` | Moving a non-`Copy` value through a runtime index (`let x = xs[i]`, non-constant `i`) | Stage 1 | #493 |
 | `declare-where-non-param` | `crates/carrot_sema/src/declare.rs` | A `where` predicate on something other than a type parameter or a projection of one (`where i32: Eq`, `where Vec<T>: Eq`) | Stage 1 | #394 |
-| `function-value` | `crates/carrot_sema/src/fncx/literals.rs` | Using a generic or `extern` function as a value | Stage 1 | #493 |
+| `function-value` | `crates/carrot_sema/src/fncx/literals.rs` | Using a generic function as a value | Stage 1 | #493 |
 | `unsupported-helper` | `crates/carrot_sema/src/fncx/mod.rs` | The shared `unsupported()` helper that reports the `E9000` sites in expression checking; not a construct | helper | - |
 | `pattern-constant` | `crates/carrot_sema/src/fncx/pattern.rs` | A constant used as a pattern | Stage 1 | #493 |
 | `bound-non-path` | `crates/carrot_sema/src/generics.rs` | A bound that is not a type path (a tuple, reference, array, or other type form) | Stage 1 | #399 |
@@ -35,7 +35,7 @@ page.
 ## Why the owners differ
 
 - `m12` (closures) owned calls and the first-class function surface; calls, named functions, built-in functions, and
-  `Option.Some`, `Result.Ok`, and `Result.Err` as a value are implemented with closures. Using a generic or `extern` function as a value is the remaining
+  `Option.Some`, `Result.Ok`, and `Result.Err` as a value are implemented with closures. Using a generic function as a value is the remaining
   Stage 1 work, because it needs the callee's type arguments or the C calling convention.
 - `m19` (operators) no longer owns a built-in interface implemented by hand: milestone 19 decided that the operator
   interfaces are ordinary `std` interfaces (`spec/operators.md`, OP2), so implementing `Add`, `Index`, and the rest

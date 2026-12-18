@@ -347,7 +347,7 @@ impl FnCx<'_> {
         };
         for a in extra_args {
             let value = self.expr(&a.expr, None);
-            if value.ty != Ty::Error && !crate::resolve::is_c_abi_value(&value.ty) {
+            if value.ty != Ty::Error && !self.globals.is_c_abi_value(&value.ty) {
                 self.diags.error(
                     Code::C_ABI,
                     value.span,
@@ -1378,6 +1378,9 @@ impl FnCx<'_> {
             };
             if !p.own {
                 self.static_mut_borrowed(&borrowed, arg.span);
+                if p.by_ref {
+                    self.reject_c_record_borrow(&borrowed, arg.span);
+                }
             }
             let arg = self.coerce_arg(arg, &p.ty);
             if p.mut_param && !matches!(arg.ty, Ty::Error) {
@@ -1968,6 +1971,7 @@ impl FnCx<'_> {
             // A borrowing receiver may not be a `static mut` (spec/globals.md, GL4).
             if !receiver.own {
                 self.static_mut_borrowed(&recv, recv.span);
+                self.reject_c_record_borrow(&recv, recv.span);
             }
             let receiver_place = Some((&recv, receiver.exclusive));
             let Some(checked) = self.args_ordered(&name.name, &rest, args, receiver_place, span) else {
@@ -2334,6 +2338,7 @@ impl FnCx<'_> {
         let rest = sig.params[1..rest_end].to_vec();
         if !receiver.own {
             self.static_mut_borrowed(&recv, recv.span);
+            self.reject_c_record_borrow(&recv, recv.span);
         }
         let receiver_place = Some((&recv, receiver.exclusive));
         let Some(checked) = self.args_ordered(&name.name, &rest, args, receiver_place, span) else {
@@ -2351,7 +2356,9 @@ impl FnCx<'_> {
     fn closure_field(&self, recv: &tir::Expr, name: &str) -> Option<(usize, Ty)> {
         let Ty::Struct(a) = &recv.ty else { return None };
         let (index, field) = self.globals.structs[a.id].fields.iter().enumerate().find(|(_, f)| f.name == name)?;
-        self.globals.fn_call_sig(&field.ty, &self.bounds).map(|_| (index, field.ty.clone()))
+        let callable = self.globals.fn_call_sig(&field.ty, &self.bounds).is_some()
+            || matches!(&field.ty, Ty::CPtr(t) if matches!(**t, Ty::Fn { .. }));
+        callable.then(|| (index, field.ty.clone()))
     }
 
     /// Finish a resolved function call without a receiver. Generic associated

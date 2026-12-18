@@ -95,7 +95,7 @@ impl Sema<'_> {
                 .as_ref()
                 .map(|r| self.globals.resolve_type_in(r, None, &subst, module, &mut quiet))
                 .unwrap_or(Ty::Unit);
-            let sig = tir::FnSig { params, ret: Box::new(ret) };
+            let sig = tir::FnSig { variadic: false, params, ret: Box::new(ret) };
             let unresolved = format!("{sig:?}").contains("Error");
             self.globals.fn_bounds.borrow_mut()[index] = sig;
             if unresolved {
@@ -180,7 +180,20 @@ impl Sema<'_> {
             let clean = diags.len() == diags_before
                 && self.globals.requests.borrow().len() == reqs_before
                 && fields.iter().all(|f| !ty_has_error(&f.ty));
-            let derives = parse_derives(&entry.decl.derives);
+            if entry.decl.is_union {
+                for field in &fields {
+                    if field.ty != Ty::Error && !self.globals.is_copy(&field.ty) {
+                        diags
+                            .error(Code::C_ABI, field.span, "a union field must be Copy (CU1)")
+                            .label(field.span, "non-Copy union field");
+                    }
+                }
+            }
+            let mut derives = parse_derives(&entry.decl.derives);
+            if entry.decl.is_union && fields.iter().all(|f| self.globals.is_copy(&f.ty)) {
+                derives.copy = true;
+                derives.clone = true;
+            }
             let s = &mut self.globals.structs[id];
             s.fields = fields;
             // A hand-written `clone` is registered with the type's methods, not read from the declaration.
@@ -389,7 +402,7 @@ impl Sema<'_> {
                 &self.fn_items[i].bounds,
                 self.fn_items[i].module,
                 &self.globals,
-                self.fn_items[i].is_exported,
+                self.fn_items[i].is_exported || self.globals.c_functions.contains(&tir::FuncId(i)),
                 opaque.is_some(),
                 diags,
             );
@@ -1240,8 +1253,10 @@ fn extern_signature(f: &ast::FnDecl, module: usize, globals: &Globals, diags: &m
             );
         }
         let resolved = globals.resolve_type_in(ty, None, &[], module, diags);
-        if resolved != Ty::Error && !is_c_abi_value(&resolved) {
-            diags.error(Code::C_ABI, ty.span, c_abi_rejection(&resolved, "passed to a C function"));
+        if resolved != Ty::Error && !globals.is_c_abi_value(&resolved) {
+            diags
+                .error(Code::C_ABI, ty.span, c_abi_rejection(&resolved, "passed to a C function"))
+                .label(ty.span, "not a C-compatible parameter");
         }
         // The parameter stays in the signature so that calls are still checked for arity, even though this
         // declaration already failed.
@@ -1258,21 +1273,51 @@ fn extern_signature(f: &ast::FnDecl, module: usize, globals: &Globals, diags: &m
         });
     }
     let ret = f.ret.as_ref().map(|t| globals.resolve_type_in(t, None, &[], module, diags)).unwrap_or(Ty::Unit);
-    if ret != Ty::Unit && ret != Ty::Error && !is_c_abi_value(&ret) {
-        diags.error(Code::C_ABI, f.name.span, c_abi_rejection(&ret, "returned by a C function"));
+    if ret != Ty::Unit && ret != Ty::Error && !globals.is_c_abi_value(&ret) {
+        diags
+            .error(Code::C_ABI, f.name.span, c_abi_rejection(&ret, "returned by a C function"))
+            .label(f.name.span, "not a C-compatible result");
     }
     Signature::new(params, ret, false)
 }
 
 /// Whether a type has the same representation in Carrot and in C: integers, floats, and raw pointers. A Carrot
-/// `bool` is a one-bit value, while C `_Bool` is a one-byte integer, so it is passed as `u8` instead. Aggregates
-/// cross the C ABI through `CPtr<T>` only: the platform by-value ABI coercions (packing a small struct into a
-/// register, `sret`, and so on) are not implemented (issues #73 and #490). A 128-bit integer does not cross either: C
+/// `bool` is a one-bit value, while C `_Bool` is a one-byte integer, so it is passed as `u8` instead.
+/// `Globals::is_c_abi_value` additionally validates by-value records (CA1). A 128-bit integer does not cross: C
 /// has no 128-bit integer type that every platform declares (`spec/int128.md`, I128-9).
 pub(crate) fn is_c_abi_value(ty: &Ty) -> bool {
     match ty {
         Ty::Int(i) => i.bits() <= 64,
         _ => matches!(ty, Ty::Float(_) | Ty::CPtr(_) | Ty::Unit | Ty::Never | Ty::Error),
+    }
+}
+
+impl Globals {
+    pub(crate) fn is_c_abi_field(&self, ty: &Ty) -> bool {
+        fn field(g: &Globals, ty: &Ty, seen: &mut Vec<usize>) -> bool {
+            match ty {
+                Ty::Struct(a) => {
+                    if seen.contains(&a.id) {
+                        return false;
+                    }
+                    let record = &g.structs[a.id];
+                    if !record.repr_c || record.drop_method.is_some() {
+                        return false;
+                    }
+                    seen.push(a.id);
+                    let ok = record.fields.iter().all(|f| field(g, &f.ty, seen));
+                    seen.pop();
+                    ok
+                }
+                Ty::Array(t, _) => field(g, t, seen),
+                Ty::Bool | Ty::Char => true,
+                _ => is_c_abi_value(ty),
+            }
+        }
+        field(self, ty, &mut Vec::new())
+    }
+    pub(crate) fn is_c_abi_value(&self, ty: &Ty) -> bool {
+        if matches!(ty, Ty::Struct(_)) { self.is_c_abi_field(ty) } else { is_c_abi_value(ty) }
     }
 }
 
@@ -1286,7 +1331,9 @@ pub(crate) fn c_abi_rejection(ty: &Ty, direction: &str) -> String {
             "`{ty}` cannot be {direction}; C has no 128-bit integer type that every platform declares, so pass it through `CPtr<{ty}>`"
         ),
         Ty::Struct(_) | Ty::Enum(_) | Ty::Tuple(_) | Ty::Array(..) => {
-            format!("`{ty}` cannot be {direction} by value; an aggregate crosses the C ABI through `CPtr<{ty}>`")
+            format!(
+                "`{ty}` cannot be {direction} by value; use a `repr(C)` record with C-compatible fields and no Drop (CA1), or pass `CPtr<{ty}>`"
+            )
         }
         _ => format!("`{ty}` cannot be {direction}; only integers, floats, and `CPtr` can"),
     }
@@ -1381,5 +1428,42 @@ pub(crate) fn ty_has_error(ty: &Ty) -> bool {
             ty_has_error(a) || ty_has_error(b)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod c_abi_tests {
+    use super::*;
+
+    #[test]
+    fn record_abi_checks_fields_recursively_and_rejects_drop() {
+        let mut g = Globals::default();
+        let span = Span::new(carrot_diag::FileId(0), 0, 0);
+        let ty = Ty::Struct(tir::AdtRef { id: 0, name: "Record".into(), second_class: false });
+        g.structs.push(tir::StructDef {
+            name: "Record".into(),
+            repr_c: true,
+            is_union: false,
+            packed: None,
+            fields: vec![tir::FieldDef {
+                name: "values".into(),
+                ty: Ty::Array(Box::new(Ty::Int(tir::IntTy::I32)), 3),
+                span,
+                is_priv: false,
+            }],
+            derives: Default::default(),
+            drop_method: None,
+            lang: None,
+        });
+        assert!(g.is_c_abi_value(&ty));
+        g.structs[0].fields[0].ty = Ty::String;
+        assert!(!g.is_c_abi_value(&ty));
+        g.structs[0].fields[0].ty = Ty::CPtr(Box::new(Ty::Unit));
+        assert!(g.is_c_abi_value(&ty));
+        g.structs[0].drop_method = Some(tir::FuncId(0));
+        assert!(!g.is_c_abi_value(&ty));
+        g.structs[0].drop_method = None;
+        g.structs[0].repr_c = false;
+        assert!(!g.is_c_abi_value(&ty));
     }
 }

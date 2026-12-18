@@ -5,7 +5,7 @@ use carrot_tir::place::{constant_index, temp_projection_path};
 use carrot_tir::{self as tir, IntTy, Ty};
 use inkwell::AddressSpace;
 use inkwell::module::Linkage;
-use inkwell::values::{BasicValueEnum, PointerValue};
+use inkwell::values::{BasicValue, BasicValueEnum, PointerValue};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// Reads a place expression in `mode`; a move leaves the place uninitialized and frees a `Heap` whose pointee
@@ -21,6 +21,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let Some(ptr) = self.place_ptr_with(e, root_moved)? else { return Ok(None) };
         let Some(t) = self.llvm_ty(&e.ty) else { return Ok(None) };
         let v = self.builder.build_load(t, ptr, "").map_err(llvm_err)?;
+        v.as_instruction_value().expect("load instruction").set_alignment(1).map_err(|e| e.to_string())?;
         // A whole `*h` move leaves the `Heap`'s drop to free the allocation (MV6): the flag for the pointee says
         // it holds no value, so the drop skips it and frees the buffer exactly once.
         if mode == Mode::Move
@@ -57,7 +58,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
         }
         let v = self.need(v, &place.ty);
-        self.builder.build_store(ptr, v).map_err(llvm_err)?;
+        self.builder.build_store(ptr, v).map_err(llvm_err)?.set_alignment(1).map_err(|e| e.to_string())?;
         if !crossing && let Some((id, path)) = &root {
             self.set_initialized(*id, path);
         }
@@ -78,13 +79,14 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let Some(ptr) = self.place_ptr(place)? else { return Ok(()) };
         let Some(t) = self.llvm_ty(&place.ty) else { return Ok(()) };
         let old = self.builder.build_load(t, ptr, "").map_err(llvm_err)?;
+        old.as_instruction_value().unwrap().set_alignment(1).map_err(|e| e.to_string())?;
         let new = if let Ty::CPtr(_) = place.ty {
             self.pointer_offset(op, Some(old), v, &place.ty, &value.ty)?
         } else {
             self.arith_values(op, &place.ty, Some(old), v, &value.ty, span)?
         };
         let Some(new) = new else { return Ok(()) };
-        self.builder.build_store(ptr, new).map_err(llvm_err)?;
+        self.builder.build_store(ptr, new).map_err(llvm_err)?.set_alignment(1).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -173,8 +175,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             tir::ExprKind::Field(base, index) => {
                 let base_ptr = self.place_ptr_with(base, moved_temp)?;
                 let (Some(ptr), Some(t)) = (base_ptr, self.llvm_ty(&base.ty)) else { return Ok(None) };
-                let field =
-                    self.builder.build_struct_gep(t.into_struct_type(), ptr, *index as u32, "").map_err(llvm_err)?;
+                let field = self.c_field_ptr(t, ptr, &base.ty, *index)?;
                 Ok(Some(field))
             }
             tir::ExprKind::Index(base, index) => match &base.ty {

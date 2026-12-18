@@ -1,0 +1,5 @@
+[package]
+name = "abi_ir"
+edition = "2027"
+[lib]
+kind = "static"

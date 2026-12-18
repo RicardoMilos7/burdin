@@ -100,3 +100,6 @@ When these disagree, the repository's files win over any copy hosted elsewhere, 
 [`spec/stage0-subset.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/stage0-subset.md) describes the first
 stage, which is complete. [`spec/stage1-subset.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/stage1-subset.md)
 is the plan for the stage after it. The [status page](/reference/status/) says where the work stands.
+
+C interoperability includes typed function pointers, by-value C records, unions, packed layouts,
+foreign-thread callbacks, and `std.dylib.Library`. See [the C bridge guide](../../guide/c-bridge/).
