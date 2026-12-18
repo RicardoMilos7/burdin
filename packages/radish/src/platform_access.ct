@@ -254,6 +254,19 @@ Element<M> {
         let mut minimum = if number.is_some() { Option.Some(0.0) } else { Option.None }
         let mut maximum = if number.is_some() { Option.Some(1.0) } else { Option.None }
         let mut step = if el.kind == Kind.Slider || el.kind == Kind.Split { Option.Some(0.05) } else { Option.None }
+        if let Option.Some(range) = el.slider_range() {
+            if el.secret {
+                number = Option.None
+                minimum = Option.None
+                maximum = Option.None
+                step = Option.None
+            } else {
+                number = Option.Some(range.snap(el.value))
+                minimum = Option.Some(range.minimum_value())
+                maximum = Option.Some(range.maximum_value())
+                step = Option.Some(range.step_size())
+            }
+        }
         let mut selected: Option<bool> = Option.None
         let mut expanded: Option<bool> = Option.None
         let mut level: Option<usize> = Option.None
@@ -411,6 +424,13 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
                 }
             }
             Kind.Progress if el.is_indeterminate_progress() => String.new(),
+            Kind.Slider if el.slider_range().is_some() => {
+                if let Option.Some(number) = projection.number {
+                    number.to_string()
+                } else {
+                    String.new()
+                }
+            }
             Kind.Progress | Kind.Slider | Kind.Split => el.value.to_string(),
             _ => String.new(),
         }
@@ -440,6 +460,13 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         }
         let actions = if let Option.Some(info) = custom {
             el.widget_actions(info, active)
+        } else if el.slider_range().is_some() {
+            let numeric = focusable && !el.secret && el.value_handler.is_some()
+            ActionCapabilities {
+                activate: active && (el.message.is_some() || (el.focusable && el.event_handler.is_some())),
+                adjust: numeric,
+                set_number: numeric,
+            }
         } else {
             ActionCapabilities {
                 activate: active
@@ -655,6 +682,14 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
                 }
                 return Option.None
             }
+            if tree.nodes[index].element.slider_range().is_some() {
+                if tree.nodes[index].element.secret
+                    || tree.nodes[index].element.value_handler.is_none()
+                    || !tree.focus(id) {
+                    return Option.None
+                }
+                return tree.change_slider_number(index, value)
+            }
             if (kind != Kind.Slider && kind != Kind.Split) || !tree.focus(id) {
                 return Option.None
             }
@@ -686,6 +721,15 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
                 }
                 let key = if action == AccessAction.Increment { Key.Up } else { Key.Down }
                 return tree.dispatch(Input.KeyDown(key, Modifiers.none()))
+            }
+            if let Option.Some(range) = tree.nodes[index].element.slider_range() {
+                if tree.nodes[index].element.secret
+                    || tree.nodes[index].element.value_handler.is_none()
+                    || !tree.focus(id) {
+                    return Option.None
+                }
+                let next = range.adjacent(tree.nodes[index].element.value, action == AccessAction.Increment)
+                return tree.change_slider_number(index, next)
             }
             if (kind != Kind.Slider && kind != Kind.Split) || tree.nodes[index].element.value_handler.is_none() {
                 return Option.None

@@ -2,6 +2,7 @@
 priv use desktop_keys.{desktop_key_label, normalize_key, typing_key}
 priv use editor_submit.{SubmitPolicy, replace_event}
 priv use scrollbar.{Axis, Bar}
+priv use slider_range.SLIDER_THUMB_RADIUS
 
 /// Logical keys shared by the headless driver and the platform adapter.
 enum Key : Copy, Clone, Eq, Debug {
@@ -191,7 +192,8 @@ Element<M> {
         out
     }
 
-    /// Convert a slider's normalized value to an application message.
+    /// Convert a slider value to an application message. SliderRange emits
+    /// model units; the original slider and split emit a normalized fraction.
     fn on_change(self, handler: Fn(f64): M): Element<M> {
         let mut out = self
         out.value_handler = Option.Some(handler)
@@ -765,10 +767,43 @@ Tree<M> {
         Option.None
     }
 
+    // Use model units throughout the new path. A stale capture, disabled
+    // ancestor or covered control must not issue an adjustment.
+    priv fn change_slider_number(&self, index: usize, candidate: f64): Option<M> {
+        let el = &self.nodes[index].element
+        let range = el.slider_range() orelse return Option.None
+        let modal = self.modal()
+        if !candidate.is_finite() || index < modal || index >= self.nodes[modal].end || !self.enabled_at(index) {
+            return Option.None
+        }
+        let next = range.snap(candidate)
+        if next == range.snap(el.value) {
+            return Option.None
+        }
+        if let Option.Some(handler) = el.value_handler {
+            return Option.Some(handler(next))
+        }
+        Option.None
+    }
+
     priv fn slide(&self, index: usize, x: f64, y: f64): Option<M> {
         let bounds = self.nodes[index].bounds
         let element = &self.nodes[index].element
         let pad = element.inset
+        if let Option.Some(range) = element.slider_range() {
+            // Use the same centerline endpoints as paint, not the edge of
+            // the thumb. Captured drags beyond the track reach either bound.
+            let inset = pad + SLIDER_THUMB_RADIUS
+            let width = bounds.width - 2.0 * inset
+            if width <= 0.0 || !x.is_finite() {
+                return Option.None
+            }
+            let mut position = ((x - bounds.x - inset) / width).clamp(0.0, 1.0)
+            if element.rtl {
+                position = 1.0 - position
+            }
+            return self.change_slider_number(index, range.at_fraction(position))
+        }
         let half_gap = if element.kind == Kind.Split { element.gap / 2.0 } else { 0.0 }
         let inset = pad + half_gap
         let mut value = (x - bounds.x - inset) / (bounds.width - 2.0 * inset).max(1.0)
@@ -1201,6 +1236,19 @@ Tree<M> where M: Clone {
             let next = key == Key.Right || key == Key.Down
             if kind == Kind.Slider || kind == Kind.Split {
                 let value = self.nodes[i].element.value
+                let slider_range = self.nodes[i].element.slider_range()
+                if let Option.Some(range) = slider_range {
+                    if key == Key.Home {
+                        return self.change_slider_number(i, range.minimum_value())
+                    }
+                    if key == Key.End {
+                        return self.change_slider_number(i, range.maximum_value())
+                    }
+                    if previous || next {
+                        let reverse = self.nodes[i].element.rtl && (key == Key.Left || key == Key.Right)
+                        return self.change_slider_number(i, range.adjacent(value, next != reverse))
+                    }
+                }
                 if key == Key.Home {
                     return self.change_value(i, 0.0)
                 }

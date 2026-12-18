@@ -31,9 +31,29 @@ struct WidgetSemantics : Copy, Clone, Eq, Debug {
     priv step_bits: u64,
     role: Role,
     priv flags: u8,
+    // Explicit typed metadata; never inferred from struct padding or flag combinations.
+    priv builtin_slider: bool,
 }
 
 WidgetSemantics {
+    priv fn slider(minimum: f64, maximum: f64, step: f64): WidgetSemantics {
+        WidgetSemantics {
+            minimum_bits: minimum.to_bits(),
+            maximum_bits: maximum.to_bits(),
+            step_bits: step.to_bits(),
+            role: Role.Slider,
+            flags: HAS_RANGE,
+            builtin_slider: true,
+        }
+    }
+
+    priv fn slider_bounds(&self): Option<(f64, f64, f64)> {
+        if self.builtin_slider {
+            return self.range()
+        }
+        Option.None
+    }
+
     priv fn has(&self, flag: u8): bool {
         (self.flags & flag) != 0
     }
@@ -190,6 +210,7 @@ WidgetInfo {
             step_bits: step.to_bits(),
             role: self.role,
             flags,
+            builtin_slider: false,
         }
     }
 }

@@ -12,6 +12,7 @@ priv use render_list.DisplayList
 priv use render_style.{Style, Theme}
 priv use render_text.TextAtlas
 priv use retained.Node
+priv use slider_range.SLIDER_THUMB_RADIUS
 priv use text_overflow.shortened_label
 priv use tree.{Kind, Rect}
 
@@ -265,11 +266,16 @@ priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: R
     let el = &node.element
     let slider = el.kind == Kind.Slider
     let center = area.y + area.height * 0.5
-    let thumb = if slider { 7.0 } else { 0.0 }
+    let thumb = if slider { SLIDER_THUMB_RADIUS } else { 0.0 }
     let height = if slider { 4.0 } else { 8.0 }
     let width = (area.width - thumb * 2.0).max(0.0)
     let x = area.x + thumb
-    let end = width * el.value.clamp(0.0, 1.0)
+    let position = if let Option.Some(range) = el.slider_range() {
+        range.fraction(el.value)
+    } else {
+        el.value.clamp(0.0, 1.0)
+    }
+    let end = width * position
     let sx = if el.rtl { x + width - end } else { x }
     let color = el.style.control_fill(theme, node.hovered, node.pressed, el.enabled)
     let y = center - height * 0.5

@@ -41,9 +41,12 @@ enum Semantic : Copy, Clone, Eq, Debug {
 Element<M> {
     /// Override a compound widget's accessible role and semantic state without
     /// changing how its underlying primitives are painted or laid out.
+    /// A SliderRange view keeps its built-in numeric semantics.
     fn semantic(self, hint: Semantic): Element<M> {
         let mut out = self
-        out.semantic_hint = hint
+        if out.slider_range().is_none() {
+            out.semantic_hint = hint
+        }
         out
     }
 

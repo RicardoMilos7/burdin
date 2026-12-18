@@ -1,0 +1,161 @@
+//! Bounded model-unit sliders; the existing normalized slider and split are unchanged.
+
+priv use render_canvas.WidgetSemantics
+priv use tree.{Element, Kind, Semantic}
+
+priv const MAX_SLIDER_INTERVALS: f64 = 1000000.0
+priv const SLIDER_THUMB_RADIUS: f64 = 7.0
+// Eight binary64 epsilons. Merge a near-aligned final stop with the exact
+// maximum rather than require an additional barely representable step.
+priv const STOP_EPSILON: f64 = 1.7763568394002505e-15
+
+/// Invalid configuration for a model-unit slider.
+enum SliderRangeError : Copy, Clone, Eq, Debug {
+    InvalidBounds,
+    InvalidStep,
+}
+
+/// Inclusive bounds and a positive keyboard/pointer step in model units.
+///
+/// Stops are measured from the minimum. Both endpoints are stops, even when
+/// the last interval is shorter. This is binary floating point, not a decimal
+/// accounting type. Calculation is constant time and allocates no stop list.
+///
+/// ```
+/// # use radish.SliderRange
+/// let range = SliderRange.new(2.0, 18.0, 3.0).unwrap()
+/// assert_eq(range.snap(9.0), 8.0)
+/// let _ = range.view<i32>("Temperature in Celsius", 8.0).on_change(|value| value as i32)
+/// ```
+struct SliderRange : Copy, Clone, Debug {
+    priv minimum: f64,
+    priv maximum: f64,
+    priv step: f64,
+}
+
+SliderRange {
+    /// Bounds must be finite, strictly increasing, and have a finite span.
+    /// A finite step may not exceed that span or require more than a million
+    /// intervals. Steps too fine to resolve robustly at these bounds are rejected.
+    fn new(minimum: f64, maximum: f64, step: f64): Result<SliderRange, SliderRangeError> {
+        let range = SliderRange { minimum, maximum, step }
+        let width = range.width()
+        if !minimum.is_finite() || !maximum.is_finite() || !width.is_finite() || width <= 0.0 {
+            return Result.Err(SliderRangeError.InvalidBounds)
+        }
+        if !step.is_finite() || step <= range.tolerance() || step > width || width / step > MAX_SLIDER_INTERVALS {
+            return Result.Err(SliderRangeError.InvalidStep)
+        }
+        Result.Ok(range)
+    }
+
+    priv fn minimum_value(self): f64 {
+        self.minimum
+    }
+
+    priv fn maximum_value(self): f64 {
+        self.maximum
+    }
+
+    priv fn step_size(self): f64 {
+        self.step
+    }
+
+    priv fn width(self): f64 {
+        self.maximum - self.minimum
+    }
+
+    priv fn tolerance(self): f64 {
+        self.minimum.abs().max(self.maximum.abs()).max(self.width()) * STOP_EPSILON
+    }
+
+    priv fn last_stop(self): u32 {
+        let width = self.width()
+        let ratio = width / self.step
+        let nearest = ratio.round()
+        if (width - nearest * self.step).abs() <= self.tolerance() {
+            return nearest as u32
+        }
+        ratio.ceil() as u32
+    }
+
+    priv fn stop(self, index: u32, last: u32): f64 {
+        if index == 0 {
+            return self.minimum
+        }
+        if index >= last {
+            return self.maximum
+        }
+        (self.minimum + index as f64 * self.step).clamp(self.minimum, self.maximum)
+    }
+
+    priv fn nearest_stop(self, value: f64, last: u32): u32 {
+        if !value.is_finite() || value <= self.minimum {
+            return 0
+        }
+        if value >= self.maximum {
+            return last
+        }
+        let index = (value - self.minimum) / self.step
+        let left = index.floor().clamp(0.0, (last - 1) as f64) as u32
+        let right = left + 1
+        if value - self.stop(left, last) < self.stop(right, last) - value {
+            left
+        } else {
+            right
+        }
+    }
+
+    /// Clamp to the nearest stop; ties choose the larger number. A nonfinite
+    /// model value displays the minimum. Nonfinite platform requests are ignored.
+    fn snap(self, value: f64): f64 {
+        let last = self.last_stop()
+        self.stop(self.nearest_stop(value, last), last)
+    }
+
+    priv fn adjacent(self, value: f64, increase: bool): f64 {
+        let last = self.last_stop()
+        let at = self.nearest_stop(value, last)
+        if increase {
+            return self.stop(at + 1, last)
+        }
+        self.stop(if at > 0 { at - 1 } else { 0 }, last)
+    }
+
+    priv fn fraction(self, value: f64): f64 {
+        ((self.snap(value) - self.minimum) / self.width()).clamp(0.0, 1.0)
+    }
+
+    priv fn at_fraction(self, fraction: f64): f64 {
+        if fraction <= 0.0 {
+            return self.minimum
+        }
+        if fraction >= 1.0 {
+            return self.maximum
+        }
+        (self.minimum + fraction * self.width()).clamp(self.minimum, self.maximum)
+    }
+
+    /// A stock slider whose on_change messages report snapped model units.
+    /// The app owns the value; a pointer or key does not mutate that model.
+    /// Give the control an accessible label that includes units where appropriate.
+    fn view<M>(self, label: str, value: f64): Element<M> {
+        let mut item = Element<M>.new(Kind.Slider, label)
+        item.value = self.snap(value)
+        item.semantic_hint = Semantic.Custom(WidgetSemantics.slider(self.minimum, self.maximum, self.step))
+        item
+    }
+}
+
+Element<M> {
+    priv fn slider_range(&self): Option<SliderRange> {
+        if self.kind == Kind.Slider {
+            if let Semantic.Custom(info) = self.semantic_hint {
+                if let Option.Some((minimum, maximum, step)) = info.slider_bounds() {
+                    return Option.Some(SliderRange { minimum, maximum, step })
+                }
+            }
+        }
+        Option.None
+    }
+}

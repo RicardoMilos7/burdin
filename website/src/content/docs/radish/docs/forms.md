@@ -13,12 +13,48 @@ local and report a typed change only when it is accepted.
 | Explain a validation error | `.validation_error(detail)` and a live status | Keep the draft; never change focus or caret. |
 | Accept a whole number | `SpinBox` | Enter or an explicit adjustment commits; blur keeps the uncommitted draft; Escape cancels. |
 | Accept a fractional measurement | `DecimalField` | Enter or Apply commits a valid finite `f64`; blur keeps the draft; Escape or Cancel restores the committed value. |
+| Adjust a measurement with a slider | `SliderRange` | Events and accessibility use app units; keep the chosen value in the model. |
 | Choose a civil date | `DatePicker` or `calendar` | Values are `datetime.Date`, not an instant. |
 | Choose a time of day | `TimePicker` | Values are minute-precision `datetime.Time`, with typed and button-based draft edits. |
 | Choose a color | `ColorPicker` | Type hex or preview a named swatch; save only on Apply. |
 | Show work with no known total | `indeterminate_progress("Loading")` | Use `progress(value, label)` once a fraction is available. |
 | Reveal optional settings | `disclosure` | A closed section is not built or focusable. |
 | Switch between documents | `keyed_tabs` | IDs stay stable when titles or order change. |
+
+## Adjust a measurement with a slider
+
+Use `SliderRange` if a value has real units instead of a normalized fraction.
+Pointer movement, arrows and assistive adjustments report the same discrete
+values. Both bounds are exact stops, even when the last interval is shorter than
+the usual step. Home and End reach the bounds. Mirroring reverses horizontal
+pointer movement and Left/Right; accessibility Increment always increases the
+number. An unchanged stop does not emit a new message.
+
+```carrot
+use radish.{AccessAction, SliderRange, Tree, access_action, accessibility}
+
+fn main() {
+    let range = SliderRange.new(2.0, 18.0, 3.0).unwrap()
+    let mut tree = Tree<f64>.new(160.0, 32.0)
+    tree.rebuild(range.view<f64>("Temperature in Celsius", 8.0).on_change(|v| v))
+    let node = accessibility(&tree).nodes[0].clone()
+    assert_eq(node.number, Option.Some(8.0))
+    assert_eq(node.step, Option.Some(3.0))
+    assert_eq(access_action(&mut tree, node.id, AccessAction.Increment), Option.Some(11.0))
+    assert_eq(access_action(&mut tree, node.id, AccessAction.SetNumber(17.8)), Option.Some(18.0))
+}
+```
+
+Validate configuration when you load it. Bounds and step must be finite and
+ordered, with a positive step resolvable at that magnitude. At most a million
+intervals are accepted; they are calculated, not allocated. Finite model values
+are clamped and snapped. A nonfinite model value displays the minimum, but
+nonfinite assistive requests are ignored.
+
+Use a separate text element for a formatted visual readout such as `8 °C` and
+include the unit in the slider's accessible name. This slice does not add
+tick marks or a platform value formatter. Existing `slider(label, fraction)`
+and split behavior are unchanged.
 
 ## Explain a validation error on the field
 
