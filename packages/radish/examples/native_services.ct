@@ -1,0 +1,152 @@
+// Desktop-only opt-in smoke for the native window services. No selected
+// files are opened, created, modified, or uploaded by this program.
+use std.env
+use std.time.{Duration, sleep}
+
+use window.{BackendKind, NativeDialogKind, NativeFileFilter}
+
+use radish.{
+    App,
+    DesktopAction,
+    DialogResult,
+    Element,
+    NativeRunner,
+    Program,
+    RenderMode,
+    button,
+    column,
+    row,
+    text,
+    text_input,
+}
+
+enum Message : Clone {
+    Edit(String),
+    Ask(NativeDialogKind),
+    Started,
+    Answer(u32, DialogResult),
+    Dropped(List<String>),
+}
+
+struct Services {
+    value: String,
+    status: String,
+    pending: Option<NativeDialogKind>,
+    ticket: u32,
+    busy: bool,
+}
+
+Services : App<Message> {
+    fn view(&self): Element<Message> {
+        column([
+            text_input<Message>(self.value.as_str(), "Type, paste, or compose text")
+                .named("Text input for native keyboard and clipboard testing")
+                .on_input(Message.Edit),
+            row([
+                button("Open file").on_press(Message.Ask(NativeDialogKind.Open)).disabled(self.busy),
+                button("Save location").on_press(Message.Ask(NativeDialogKind.Save)).disabled(self.busy),
+                button("Choose folder").on_press(Message.Ask(NativeDialogKind.Folder)).disabled(self.busy),
+            ]).spacing(8.0),
+            text<Message>("Drop files here to display their paths."),
+            text<Message>(self.status.as_str()).live_region(),
+        ]).padding(18.0).spacing(12.0)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Edit(value) => self.value = value,
+            Message.Ask(kind) => {
+                if !self.busy {
+                    self.ticket = self.ticket.wrapping_add(1)
+                    self.busy = true
+                    self.pending = Option.Some(kind)
+                    self.status = "Waiting for the desktop chooser…".to_string()
+                }
+            }
+            Message.Started => self.pending = Option.None,
+            Message.Answer(ticket, answer) => {
+                if ticket == self.ticket && self.busy {
+                    self.busy = false
+                    self.status = match answer {
+                        DialogResult.Selected(path) => format("Selected: {:?}", path.as_str()),
+                        DialogResult.Cancelled => "Cancelled".to_string(),
+                        DialogResult.Failed(why) => format("File chooser failed: {}", why),
+                    }
+                }
+            }
+            Message.Dropped(paths) => {
+                if paths.is_empty() {
+                    self.status = "No paths were dropped".to_string()
+                } else {
+                    self.status = format("Dropped {}: {:?}", paths.len(), paths[0].as_str())
+                }
+            }
+        }
+    }
+}
+
+fn service(action: DesktopAction): Option<Message> {
+    match action {
+        DesktopAction.File(ticket, answer) => Option.Some(Message.Answer(ticket, answer)),
+        DesktopAction.Files(paths) => Option.Some(Message.Dropped(paths)),
+        _ => Option.None,
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() < 2 || args[1].as_str() == "--help" {
+        println("Usage: native_services x11|wayland|win32|cocoa")
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => {
+            eprintln("Choose x11, wayland, win32 or cocoa.")
+            return Result.Ok(())
+        }
+    }
+    let model = Services {
+        value: String.new(),
+        status: "No file or folder selected".to_string(),
+        pending: Option.None,
+        ticket: 0,
+        busy: false,
+    }
+    let program = Program<Services, Message>.new(model, 700.0, 245.0)
+    let mut runner = NativeRunner<Services, Message>.open(
+        program,
+        "Radish native services",
+        backend,
+        RenderMode.Software,
+    )?
+    runner.on_service(service)
+    let hints = List<NativeFileFilter>.from([NativeFileFilter.new("Text and Markdown", "txt;md")?])
+    let none = List<NativeFileFilter>.new()
+    let mut access = runner.accessibility_status()
+    println("Accessibility: {:?}", access)
+    while runner.step()? {
+        let next_access = runner.accessibility_status()
+        if access != next_access {
+            access = next_access
+            println("Accessibility: {:?}", access)
+        }
+        if let Option.Some(kind) = runner.program.model.pending {
+            let ticket = runner.program.model.ticket
+            runner.program.send(Message.Started)
+            let result = if kind == NativeDialogKind.Folder {
+                runner.choose_file(ticket, kind, none.as_slice())
+            } else {
+                runner.choose_file(ticket, kind, hints.as_slice())
+            }
+            if let Result.Err(err) = result {
+                runner.program.send(Message.Answer(ticket, DialogResult.Failed(format("{}", err))))
+            }
+        }
+        sleep(Duration.from_millis(16))
+    }
+    Result.Ok(())
+}

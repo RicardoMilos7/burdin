@@ -652,6 +652,7 @@ run the example on a supported desktop. Select the backend explicitly:
 ```bash
 target/ci/carrot run packages/radish/examples/native_counter.ct -- x11 software
 target/ci/carrot run packages/radish/examples/native_counter.ct -- wayland auto
+target/ci/carrot run packages/radish/examples/native_services.ct -- wayland
 ```
 
 `software` does not open a GPU device. `gpu` requires a direct surface; failure

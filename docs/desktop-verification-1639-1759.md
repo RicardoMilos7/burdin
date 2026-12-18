@@ -15,9 +15,9 @@ otherwise hide an untested native path.
 
 ## #1639: native Radish windows
 
-**Status: opt-in window smoke available for Linux X11, Linux Wayland, and
-Windows.** This is a staged transport, not a replacement for the default
-Radish SDL3 host. Cocoa source is in progress. An offscreen render,
+**Status: opt-in window smoke available for Linux X11, Linux Wayland, Windows
+and macOS.** This is a staged transport, not a replacement for the default
+Radish SDL3 host. An offscreen render,
 cross-compile, or synthetic input test does not verify a real desktop.
 
 From this branch, build the compiler with the repository's pinned toolchain:
@@ -33,6 +33,7 @@ overrides either directory. Run **only** the command matching your desktop:
 ```sh
 target/ci/carrot run packages/window/examples/native.ct -- x11
 target/ci/carrot run packages/window/examples/native.ct -- wayland
+target/ci/carrot run packages/window/examples/native.ct -- cocoa
 ```
 
 ```powershell
@@ -66,6 +67,34 @@ On each environment, once the corresponding feature is available:
 - [ ] Copy and paste Unicode between Radish and another app. Drop multiple files with spaces and non-ASCII names. Verify order and cancel a second drag.
 - [ ] Open, save, and choose a folder; exercise filters, cancel the picker, and close its owner with a picker open. On Linux, confirm that portal results and cancellation are handled.
 - [ ] Use the platform screen reader to navigate and activate controls. Verify focus announcements and that inaccessible/hidden controls do not receive focus.
+
+### Test native Radish services
+
+After the window smoke, run these from the same checkout. Replace
+`wayland` with `x11`, `win32` or `cocoa` to match your session; on Windows
+use `.\target\ci\carrot.exe` in place of `target/ci/carrot`.
+
+```sh
+target/ci/carrot run packages/radish/examples/native_counter.ct -- wayland software
+target/ci/carrot run packages/radish/examples/native_counter.ct -- wayland gpu
+target/ci/carrot run packages/radish/examples/native_services.ct -- wayland
+```
+
+- In Counter, click **Increment**, then focus it with Tab and activate it by
+  keyboard. In GPU mode, a successful open alone is not proof of
+  presentation: verify the rendered counter actually increments. Run
+  `software` separately to verify fallback rendering.
+- In Services, type and compose text, including a non-Latin input method.
+  Copy a selected passage and paste it across two apps. Drop multiple files
+  with spaces and non-ASCII names. Try each chooser, including cancel and
+  closing the window with the chooser open. Selecting a path never opens,
+  creates, or modifies a file in this example.
+- With your desktop screen reader enabled, verify the input's label, focus
+  order, Increment action and live status updates. Services prints the
+  AccessKit status; `Unavailable` does not mean accessibility passed.
+- X11 and Wayland choosers need a desktop session portal and the system GIO
+  runtime. Native GPU presentation needs an available GPU provider. Don't
+  report a cloud link check, unavailable provider or fallback as native parity.
 
 ## Other desktop-only checks
 
