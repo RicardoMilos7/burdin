@@ -4,7 +4,7 @@ priv use render_list.DisplayList
 priv use render_style.Theme
 priv use render_text.TextAtlas
 priv use retained.Tree
-priv use tree.{Align, Element, Kind, Limits, Rect, Semantic, button, column, image, row, stack, text}
+priv use tree.{Align, Element, Kind, Limits, Rect, Semantic, button, column, image, row, slider, stack, text}
 priv use widget_paint.{paint_details, paint_overlay}
 priv use widgets.{Fit, Span, choice, context_menu, dialog, radio_group, rich_text, split, tab, tabs}
 
@@ -27,6 +27,59 @@ test "split dividers respect minimums, send normalized drag messages and work ve
     assert_eq(scene.nodes[2].bounds.y, 48.0)?
     let _ = scene.dispatch(Input.Down(5.0, 44.0))
     assert_eq(scene.dispatch(Input.Move(5.0, 74.0)), Option.Some(70))?
+}
+
+priv fn range_control(kind: i32, rtl: bool): Element<f64> {
+    let range = if kind == 0 {
+        slider<f64>("Volume", 0.5)
+    } else {
+        split("Pane", 0.5, text<f64>("first"), text<f64>("second")).vertical(kind == 2)
+    }
+    range.mirrored(rtl).on_change(|value| value).width(208.0).height(108.0)
+}
+
+test "range arrows and assistive adjustments follow horizontal mirroring but not vertical splits" {
+    for rtl in [false, true] {
+        for kind in 0..3 {
+            let mut scene = Tree<f64>.new(208.0, 108.0)
+            scene.rebuild(range_control(kind, rtl))
+            let id = scene.nodes[0].id
+            assert(scene.focus(id))?
+            let mods = Modifiers.none()
+            let reversed = rtl && kind != 2
+            let right = if reversed { 0.45 } else { 0.55 }
+            let left = if reversed { 0.55 } else { 0.45 }
+            assert_eq(scene.dispatch(Input.KeyDown(Key.Right, mods)), Option.Some(right))?
+            assert_eq(scene.dispatch(Input.KeyDown(Key.Left, mods)), Option.Some(left))?
+            assert_eq(scene.dispatch(Input.KeyDown(Key.Up, mods)), Option.Some(0.45))?
+            assert_eq(scene.dispatch(Input.KeyDown(Key.Down, mods)), Option.Some(0.55))?
+            assert_eq(scene.dispatch(Input.KeyDown(Key.Home, mods)), Option.Some(0.0))?
+            assert_eq(scene.dispatch(Input.KeyDown(Key.End, mods)), Option.Some(1.0))?
+            assert_eq(access_action(&mut scene, id, AccessAction.Increment), Option.Some(right))?
+            assert_eq(access_action(&mut scene, id, AccessAction.Decrement), Option.Some(left))?
+            // Direct numeric values do not change meaning in an RTL layout.
+            assert_eq(access_action(&mut scene, id, AccessAction.SetNumber(0.75)), Option.Some(0.75))?
+        }
+    }
+}
+
+test "range pointer drags agree with the keyboard value axis in both reading directions" {
+    for rtl in [false, true] {
+        for kind in 0..3 {
+            let mut scene = Tree<f64>.new(208.0, 108.0)
+            scene.rebuild(range_control(kind, rtl))
+            let handle = if kind == 0 { Rect.new(100.0, 50.0, 8.0, 8.0) } else { scene.nodes[0].divider() }
+            let x = handle.x + handle.width / 2.0
+            let y = handle.y + handle.height / 2.0
+            let _ = scene.dispatch(Input.Down(x, y))
+            let inset = if kind == 0 { 0.0 } else { 4.0 }
+            let target_x = if kind == 2 { x } else { inset + 0.75 * (208.0 - 2.0 * inset) }
+            let target_y = if kind == 2 { inset + 0.75 * (108.0 - 2.0 * inset) } else { y }
+            let expected = if rtl && kind != 2 { 0.25 } else { 0.75 }
+            assert_eq(scene.dispatch(Input.Move(target_x, target_y)), Option.Some(expected))?
+            let _ = scene.dispatch(Input.Up(target_x, target_y))
+        }
+    }
 }
 
 test "tab strip mounts only the selected page and arrows navigate headers" {
@@ -175,7 +228,7 @@ priv use std.env
 priv use gpu.{Backend, Device}
 priv use graphics.{ColorType, Image, compare_images}
 
-priv use platform_access.accessibility
+priv use platform_access.{AccessAction, access_action, accessibility}
 priv use render_cpu.Software
 priv use render_gpu.GpuPainter
 priv use tooltip.TooltipLayout

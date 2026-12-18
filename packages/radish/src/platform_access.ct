@@ -544,7 +544,22 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
             if !tree.focus(id) {
                 return Option.None
             }
-            let key = if action == AccessAction.Increment { Key.Right } else { Key.Left }
+            // Adjust along the visual axis, sharing the keyboard path's
+            // horizontal mirroring while leaving vertical splits unchanged.
+            let vertical = kind == Kind.Split && tree.nodes[index].element.split_vertical
+            let key = if vertical {
+                if action == AccessAction.Increment {
+                    Key.Down
+                } else {
+                    Key.Up
+                }
+            } else {
+                if action == AccessAction.Increment {
+                    Key.Right
+                } else {
+                    Key.Left
+                }
+            }
             tree.dispatch(Input.KeyDown(key, Modifiers.none()))
         }
     }

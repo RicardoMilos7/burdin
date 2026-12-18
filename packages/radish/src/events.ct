@@ -787,11 +787,18 @@ Tree<M> where M: Clone {
                 if key == Key.End {
                     return self.change_value(i, 1.0)
                 }
+                // Horizontal arrows describe physical movement. Mirroring
+                // reverses the value axis of a horizontal range, but never
+                // the Up/Down keys or a vertically stacked split.
+                let reverse =
+                    self.nodes[i].element.rtl
+                    && !(kind == Kind.Split && self.nodes[i].element.split_vertical)
+                    && (key == Key.Left || key == Key.Right)
                 if previous {
-                    return self.change_value(i, value - 0.05)
+                    return self.change_value(i, value + if reverse { 0.05 } else { -0.05 })
                 }
                 if next {
-                    return self.change_value(i, value + 0.05)
+                    return self.change_value(i, value + if reverse { -0.05 } else { 0.05 })
                 }
             } else if previous || next {
                 let parent = self.nodes[i].parent
