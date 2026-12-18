@@ -13,6 +13,7 @@ priv use retained.Tree
 
 extern "C" {
     priv fn carrot_ui_notify(id: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
+    priv fn carrot_ui_notify_action(id: u32, command: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
     priv fn carrot_ui_preferences(id: u32): i32
     priv fn carrot_ui_set_text(id: u32, text: CPtr<CChar>): i32
     priv fn carrot_ui_text(id: u32): CPtr<CChar>
@@ -75,6 +76,31 @@ fn notify(host: &Desktop, title: str, message: str): Result<(), WindowError> {
     let name = CString.from(title)
     let body = CString.from(message)
     checked(unsafe { carrot_ui_notify(host.id().raw as u32, name.as_ptr(), body.as_ptr()) })
+}
+
+/// Windows system notification with one optional click routed as
+/// `DesktopAction.Command(command)` to this host's service callback.
+/// A suppressed, timed-out, hidden, replaced or dismissed balloon emits
+/// nothing. Use distinct command IDs for distinct actions; opening multiple
+/// notifications for one host replaces the previous request. On other
+/// platforms use `notify` for notification without action correlation.
+fn notify_action(host: &Desktop, command: u32, title: str, message: str): Result<(), WindowError> {
+    if command == 0 || command > 65535 {
+        return Result.Err(WindowError.BackendError("Notification command must be in 1..65535".to_string()))
+    }
+    valid_text(title)?
+    valid_text(message)?
+    if title.is_empty() {
+        return Result.Err(WindowError.BackendError("Notification title cannot be empty".to_string()))
+    }
+    if os != Os.Windows {
+        return Result.Err(
+            WindowError.UnsupportedPlatform("Notification activation is only available on Windows".to_string()),
+        )
+    }
+    let name = CString.from(title)
+    let body = CString.from(message)
+    checked(unsafe { carrot_ui_notify_action(host.id().raw as u32, command, name.as_ptr(), body.as_ptr()) })
 }
 
 Tree<M> {

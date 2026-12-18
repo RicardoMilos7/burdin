@@ -47,13 +47,23 @@ typedef struct {
     void *hIcon;
     wchar_t szTip[128], szInfoTitle[64], szInfo[256];
 } NOTIFYICONDATAW;
-struct WindowFake { LONG_PTR owner, marked; bool live, timer, icon; };
-typedef struct { HWND notification, handle; } Host;
+struct WindowFake { LONG_PTR owner, marked, command; bool live, timer, icon; };
+typedef struct Host { struct Host *next; HWND notification, handle; uint32_t token; } Host;
+static Host *hosts;
+enum { UI_COMMAND = 42 };
+static unsigned posts;
+static uint32_t last_token, last_command;
+static void post(uint32_t token, uint32_t type, uint32_t command, uint64_t target, const char *text) {
+    assert(token && command && type == UI_COMMAND && !target && !text);
+    ++posts;
+    last_token = token;
+    last_command = command;
+}
 static WNDCLASSW registered;
-static struct WindowFake windows[8];
+static struct WindowFake windows[12];
 static size_t count;
 static unsigned adds, deletes;
-static bool timer_error, shell_error;
+static bool timer_error, shell_error, version_error;
 static const char *reason;
 
 static HWND native_hwnd(Host *h) { return h->handle; }
@@ -66,8 +76,13 @@ static wchar_t *wide(const char *text) {
     for (size_t i = 0; i < n; ++i) w[i] = (unsigned char)text[i];
     return w;
 }
-static LONG_PTR GetWindowLongPtrW(HWND w, int part) { return part ? w->owner : w->marked; }
-static void SetWindowLongPtrW(HWND w, int part, LONG_PTR n) { if (part) w->owner = n; else w->marked = n; }
+static LONG_PTR *window_part(HWND w, int part) {
+    if (part == GWLP_USERDATA) return &w->owner;
+    assert(part == 0 || part == sizeof(LONG_PTR));
+    return part == 0 ? &w->marked : &w->command;
+}
+static LONG_PTR GetWindowLongPtrW(HWND w, int part) { return *window_part(w, part); }
+static void SetWindowLongPtrW(HWND w, int part, LONG_PTR n) { *window_part(w, part) = n; }
 static void KillTimer(HWND w, UINT id) { assert(id == 1); w->timer = false; }
 static LRESULT DefWindowProcW(HWND w, UINT message, WPARAM p, LPARAM l) {
     (void)w; (void)p; (void)l; return message == WM_NCCREATE;
@@ -75,7 +90,7 @@ static LRESULT DefWindowProcW(HWND w, UINT message, WPARAM p, LPARAM l) {
 static void DestroyWindow(HWND w) {
     assert(w->live);
     registered.lpfnWndProc(w, WM_NCDESTROY, 0, 0);
-    assert(!w->icon && !w->timer && !w->owner && !w->marked);
+    assert(!w->icon && !w->timer && !w->owner && !w->marked && !w->command);
     w->live = false;
 }
 static bool Shell_NotifyIconW(UINT action, NOTIFYICONDATAW *icon) {
@@ -87,12 +102,12 @@ static bool Shell_NotifyIconW(UINT action, NOTIFYICONDATAW *icon) {
         ++adds;
         return w->icon = true;
     }
-    if (action == NIM_SETVERSION) return icon->uVersion == 4;
+    if (action == NIM_SETVERSION) return !version_error && icon->uVersion == 4;
     assert(action == NIM_DELETE && w->icon && !w->marked);
     ++deletes;
     // Shell can report a hide as a direct consequence of deleting the icon.
     registered.lpfnWndProc(w, icon->uCallbackMessage ? icon->uCallbackMessage : WM_APP + 301,
-        1, NIN_BALLOONHIDE);
+        0, (1 << 16) | NIN_BALLOONUSERCLICK);
     w->icon = false;
     return true;
 }
@@ -132,12 +147,16 @@ static void *LoadIconW(HINSTANCE module, const wchar_t *name) {
 
 int main(void) {
     struct WindowFake app = {.live = true, .icon = true}; // independent app-owned tray indicator
-    Host h = {.handle = &app}, other = {.handle = &app};
-    assert(notify_platform(&h, "Title", "First"));
+    Host other = {.handle = &app, .token = 17};
+    Host h = {.next = &other, .handle = &app, .token = 23};
+    hosts = &h;
+    assert(notify_windows(&h, 19, "Title", "First"));
     HWND first = h.notification;
     notification_proc(first, NOTICE_MESSAGE, 0, NIN_BALLOONHIDE); // wrong icon id
     assert(first->live && first->icon);
-    assert(notify_platform(&other, "Other", "Separate lifetime"));
+    version_error = true;
+    assert(notify_windows(&other, 27, "Other", "Legacy callback"));
+    version_error = false;
     HWND separate = other.notification;
     timer_error = true;
     assert(!notify_platform(&h, "Title", "No timer") && strstr(reason, "cleanup"));
@@ -147,17 +166,34 @@ int main(void) {
     assert(!notify_platform(&h, "Title", "Denied") && strstr(reason, "Shell"));
     assert(h.notification == first && first->live && separate->live);
     shell_error = false;
-    assert(notify_platform(&h, "Title", "Replacement"));
+    assert(notify_windows(&h, 32, "Title", "Replacement"));
     assert(!first->live && !first->icon && adds == 3 && deletes == 1);
     HWND replacement = h.notification;
+    notification_proc(first, NOTICE_MESSAGE, 0, (NOTICE_ID << 16) | NIN_BALLOONUSERCLICK);
+    notification_proc(replacement, NOTICE_MESSAGE, NOTICE_ID, (2 << 16) | NIN_BALLOONUSERCLICK);
+    assert(posts == 0 && replacement->live && separate->live);
     notification_proc(replacement, NOTICE_MESSAGE, 0, (NOTICE_ID << 16) | NIN_BALLOONUSERCLICK);
     assert(!h.notification && !replacement->live && separate->live && app.icon);
-    notification_proc(separate, WM_TIMER, NOTICE_TIMER, 0);
+    notification_proc(replacement, NOTICE_MESSAGE, 0, (NOTICE_ID << 16) | NIN_BALLOONUSERCLICK);
+    assert(posts == 1 && last_token == h.token && last_command == 32);
+    notification_proc(separate, NOTICE_MESSAGE, 0, (NOTICE_ID << 16) | NIN_BALLOONUSERCLICK);
+    assert(posts == 1 && separate->live);
+    notification_proc(separate, NOTICE_MESSAGE, NOTICE_ID, NIN_BALLOONUSERCLICK);
+    assert(posts == 2 && last_token == other.token && last_command == 27);
     assert(!other.notification && !separate->live && app.icon);
-    assert(notify_platform(&h, "Title", "Closing"));
+    assert(notify_windows(&h, 53, "Title", "Timeout"));
+    notification_proc(h.notification, WM_TIMER, NOTICE_TIMER, 0);
+    assert(posts == 2 && !h.notification);
+    assert(notify_platform(&h, "Title", "No action"));
+    notification_proc(h.notification, NOTICE_MESSAGE, 0, (NOTICE_ID << 16) | NIN_BALLOONUSERCLICK);
+    assert(posts == 2 && !h.notification);
+    assert(notify_windows(&h, 45, "Title", "Closing"));
+    HWND closed = h.notification;
     h.handle = NULL; // SDL owner has already gone away
     clear_notification(&h);
-    assert(!h.notification && adds == 4 && deletes == 4 && app.icon);
+    hosts = &other;
+    notification_proc(closed, NOTICE_MESSAGE, 0, (NOTICE_ID << 16) | NIN_BALLOONUSERCLICK);
+    assert(!h.notification && adds == 6 && deletes == 6 && app.icon && posts == 2);
     assert(!notify_platform(&h, "Title", "Closed") && strstr(reason, "HWND"));
     return 0;
 }

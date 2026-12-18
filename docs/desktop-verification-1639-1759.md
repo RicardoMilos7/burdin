@@ -293,3 +293,18 @@ rebuilding preceding rows. Exercise PageUp/PageDown, Tab, wheel/trackpad
 scrolling, and activation via a native screen reader. Fully clipped
 overscan cells should be inactive; the app, not the gallery, owns selection
 and stable keys. Native screen reader and desktop scrolling remain unverified.
+
+### #1693: Windows notification activation
+
+Run `carrot run packages/radish/examples/notification_lifetime.ct` on
+Windows 10/11 with shell notifications enabled. Send a test notification
+and click its body: the app's counter should increment once. Close or
+ignore a second balloon, then replace a third with a fourth; only a click
+on the currently live balloon should increment the counter. Throughout,
+the separate red tray icon should remain until the app closes. Try two
+instances and check each only counts clicks from its own notifications.
+
+`notify_action` emits the supplied command through `DesktopAction.Command`
+on the owning SDL-backed Radish window. This does not claim Linux/macOS
+notification actions, native-runner support, or direct tray-icon clicks.
+The shell may suppress notifications; no click is synthesized.

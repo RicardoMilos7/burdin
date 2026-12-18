@@ -1,10 +1,11 @@
 //! Desktop verification for Windows notification and independent tray lifetimes.
 use images.{ColorType, Image, Rgba}
 
-use radish.{Element, RenderMode, WindowApp, WindowSet, button, column, notify, show_tray, text}
+use radish.{DesktopAction, Element, RenderMode, WindowApp, WindowSet, button, column, notify_action, show_tray, text}
 
 priv struct Smoke {
     count: u64,
+    clicks: u64,
 }
 
 Smoke : WindowApp<u64> {
@@ -12,17 +13,30 @@ Smoke : WindowApp<u64> {
         column([
             text<u64>("Leave the test tray icon in place while balloons come and go."),
             button("Send test notification").on_press(1 as u64),
+            text<u64>("Notification clicks: {self.clicks}"),
         ]).padding(18.0).spacing(12.0)
     }
 
     fn update(&mut self, _key: usize, delta: u64) {
-        self.count += delta
+        if delta == 1 {
+            self.count += 1
+        } else if delta == 2 {
+            self.clicks += 1
+        }
     }
 }
 
 fn main(): Result<()> {
-    let mut group = WindowSet<Smoke, u64>.new(Smoke { count: 0 })
-    group.open(1, "Radish notification check", 580, 150, mode: RenderMode.Software)?
+    let mut group = WindowSet<Smoke, u64>.new(Smoke { count: 0, clicks: 0 })
+    group.open(1, "Radish notification check", 580, 175, mode: RenderMode.Software)?
+    group.on_service(|key: usize, event: DesktopAction|: Option<u64> {
+        if let DesktopAction.Command(command) = event {
+            if key == 1 && command == 9001 {
+                return Option.Some(2 as u64)
+            }
+        }
+        Option.None
+    })
     let mut marker = Image.new(16, 16, ColorType.Rgba8).unwrap()
     for y in 0..16 {
         for x in 0..16 {
@@ -35,7 +49,7 @@ fn main(): Result<()> {
         if group.model.count != sent {
             sent = group.model.count
             let line = format("Radish test {sent}. Your red tray icon should remain.")
-            match notify(group.desktop(1).unwrap(), "Radish notification check", line.as_str()) {
+            match notify_action(group.desktop(1).unwrap(), 9001, "Radish notification check", line.as_str()) {
                 Result.Ok(()) => { println("Windows accepted test notification {sent}.") }
                 Result.Err(reason) => { eprintln("Notification failed: {reason}") }
             }

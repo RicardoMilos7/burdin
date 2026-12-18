@@ -178,3 +178,16 @@ int carrot_ui_notify(uint32_t id, const char *title, const char *message) {
     Host *h = lookup(id);
     return h && notify_platform(h, title, message);
 }
+
+int carrot_ui_notify_action(uint32_t id, uint32_t command, const char *title, const char *message) {
+    if (!command || command > UINT16_MAX) return fail("Invalid notification command");
+    Host *h = lookup(id);
+    if (!h) return 0;
+#if defined(_WIN32)
+    return notify_windows(h, command, title, message);
+#else
+    (void)title;
+    (void)message;
+    return fail("Notification activation is only available on Windows");
+#endif
+}
