@@ -83,6 +83,19 @@ fallback or its pre-minimize area. Show state is not an occlusion check.
 Other backends report unsupported explicitly, and ownership or native query
 failures are errors. There are no exposed monitor handles or placement changes.
 
+`NativeEventLoop.appkit_screen_work_area(id)` separately reports the current
+`NSScreen.visibleFrame` of the screen AppKit associates with most of the owned
+window. The result uses signed fractional AppKit points, y down from the first
+screen's top, matching the origin of the AppKit desktop-position report but
+without its integer rounding. The screen is chosen by the window, not by the
+cursor, the key window, or a nearest/primary fallback. The rectangle reflects
+AppKit's current usable area, including its Dock, menu bar and camera-housing
+policy. It is not a view's safe-area insets or a backing-pixel rectangle.
+Hidden, minimized or offscreen windows return `None`. An unavailable origin
+or invalid geometry is an error, as are stale or foreign owners. Other
+backends explicitly report unsupported for this AppKit-only method. No
+existing Win32 reporting, window placement, or SDL behavior changes.
+
 The native bridge is compiler-owned and allowlisted alongside GPU/fonts/Radish.
 Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads system
 `libX11` or `libwayland-client`; no runtime is fetched or shell command run.

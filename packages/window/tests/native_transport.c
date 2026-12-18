@@ -130,6 +130,15 @@ static void registry_tests(void) {
     work_area[2] = 3;
     assert(carrot_window_monitor_work_area(other, first, work_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_ERROR);
     assert(memcmp(work_area, empty_area, sizeof(work_area)) == 0);
+    double screen_area[CW_WORK_AREA_COORDS] = {1.0, 2.0, 3.0, 4.0};
+    const double empty_screen_area[CW_WORK_AREA_COORDS] = {0.0};
+    assert(carrot_window_appkit_screen_work_area(loop, first, screen_area, 3) == CW_WORK_AREA_ERROR);
+    assert(screen_area[0] == 1.0 && screen_area[3] == 4.0);
+    assert(carrot_window_appkit_screen_work_area(loop, first, screen_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_UNSUPPORTED);
+    assert(memcmp(screen_area, empty_screen_area, sizeof(screen_area)) == 0);
+    screen_area[1] = -7.5;
+    assert(carrot_window_appkit_screen_work_area(other, first, screen_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_ERROR);
+    assert(memcmp(screen_area, empty_screen_area, sizeof(screen_area)) == 0);
     assert(carrot_window_title(loop, first, "x")); assert(!carrot_window_title(loop, first, NULL));
     assert(!carrot_window_size(loop, first, 0, 3)); assert(carrot_window_size(loop, first, 10, 3));
     assert(carrot_window_visible(loop, first, 0));
@@ -157,6 +166,9 @@ static void registry_tests(void) {
     work_area[0] = -20;
     assert(carrot_window_monitor_work_area(loop, first, work_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_ERROR);
     assert(memcmp(work_area, empty_area, sizeof(work_area)) == 0);
+    screen_area[2] = 4.25;
+    assert(carrot_window_appkit_screen_work_area(loop, first, screen_area, CW_WORK_AREA_COORDS) == CW_WORK_AREA_ERROR);
+    assert(memcmp(screen_area, empty_screen_area, sizeof(screen_area)) == 0);
     assert(!carrot_window_manage(loop, first, CW_MANAGE_MINIMIZE, 0, 0) && minimize_calls == 1);
     fake_event.window = first; fake_event.kind = CW_CLOSE; fake_event.length = 0; fake_pending = 1;
     assert(carrot_window_poll(loop, values, coords, text, sizeof(text)) == 0);

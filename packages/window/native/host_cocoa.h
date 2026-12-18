@@ -281,12 +281,14 @@ static void cw_cocoa_resize(CwCocoaId self, CwCocoaSel command, CwCocoaId notifi
         CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaSize))(host->metal, cw_cocoa_sel("setDrawableSize:"), size);
     }
 }
-static double cw_cocoa_screen_top(void) {
+static CwCocoaId cw_cocoa_first_screen(void) {
     CwCocoaId screens = cw_cocoa_id(cw_cocoa_runtime.get_class("NSScreen"), "screens");
-    if (!cw_cocoa_number(screens, "count")) return 0.0;
-    CwCocoaId primary = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, unsigned long))(
+    if (!screens || !cw_cocoa_number(screens, "count")) return NULL;
+    return CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, unsigned long))(
         screens, cw_cocoa_sel("objectAtIndex:"), 0ul);
-    CwCocoaRect frame = cw_cocoa_rect(primary, "frame");
+}
+static double cw_cocoa_screen_top(void) {
+    CwCocoaRect frame = cw_cocoa_rect(cw_cocoa_first_screen(), "frame");
     return frame.origin.y + frame.size.height;
 }
 static void cw_cocoa_move(CwCocoaId self, CwCocoaSel command, CwCocoaId notification) {

@@ -568,6 +568,7 @@ EventLoop {
 }
 
 use native.{
+    AppKitScreenWorkArea,
     NativeDesktopPosition,
     NativeDialogAnswer,
     NativeDialogKind,

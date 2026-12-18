@@ -1,7 +1,9 @@
 #include <assert.h>
+#include <float.h>
 #include <stdio.h>
 #include <string.h>
 #include "../../../packages/window/native/host_cocoa.h"
+#include "../../../packages/window/native/cocoa_work_area.h"
 static char last_error[256];
 static int cw_fail(const char *text) { snprintf(last_error,sizeof(last_error),"%s",text);return 0; }
 static void *fake_ivar(CwCocoaId object, const char *name, void **out) {
@@ -18,7 +20,108 @@ static int32_t fake_touch_pump(const void *mode, double seconds, unsigned char o
     ++touch_pumps;
     return 4; // kCFRunLoopRunHandledSource
 }
+static int area_window, area_screen, area_first;
+static int area_frame_sel, area_visible_frame_sel;
+static int area_visible = 1, area_miniaturized, area_has_screen = 1, area_has_first = 1;
+static unsigned area_screen_reads, area_first_reads, area_rect_reads;
+static const CwCocoaRect area_primary_frame = {{0.0, 0.0}, {1440.0, 900.0}};
+static CwCocoaRect area_visible_frame = {{-1199.5, 922.25}, {1150.0, 720.0}};
+
+static unsigned char area_boolean(CwCocoaId window, const char *selector) {
+    assert(window == &area_window);
+    if (!strcmp(selector, "isVisible")) return (unsigned char)area_visible;
+    assert(!strcmp(selector, "isMiniaturized"));
+    return (unsigned char)area_miniaturized;
+}
+static CwCocoaId area_object(CwCocoaId window, const char *selector) {
+    assert(window == &area_window && !strcmp(selector, "screen"));
+    area_screen_reads++;
+    return area_has_screen ? &area_screen : NULL;
+}
+static CwCocoaId area_first_screen(void) {
+    area_first_reads++;
+    return area_has_first ? &area_first : NULL;
+}
+static CwCocoaSel area_selector(const char *selector) {
+    if (!strcmp(selector, "frame")) return &area_frame_sel;
+    assert(!strcmp(selector, "visibleFrame"));
+    return &area_visible_frame_sel;
+}
+static CwCocoaRect area_rect(CwCocoaId object, CwCocoaSel selector) {
+    area_rect_reads++;
+    if (selector == &area_frame_sel) {
+        assert(object == &area_first); // primary screen is the coordinate anchor only
+        return area_primary_frame;
+    }
+    assert(selector == &area_visible_frame_sel && object == &area_screen);
+    return area_visible_frame;
+}
+#if CW_COCOA_USE_STRET
+static void area_rect_stret(CwCocoaRect *out, CwCocoaId object, CwCocoaSel selector) {
+    *out = area_rect(object, selector);
+}
+#endif
+static void check_screen_work_area(void) {
+    double edges[CW_WORK_AREA_COORDS] = {0};
+    assert(cw_cocoa_screen_work_area(NULL, NULL, edges) == CW_WORK_AREA_ERROR);
+    // Exercise the real NSRect shim without impersonating other selector ABIs.
+    // Only rectangle-returning selectors go through this mock objc messenger.
+    CwCocoaRuntime saved = cw_cocoa_runtime;
+    cw_cocoa_runtime.selector = area_selector;
+#if CW_COCOA_USE_STRET
+    cw_cocoa_runtime.stret = (void (*)(void))area_rect_stret;
+#else
+    cw_cocoa_runtime.send = (void (*)(void))area_rect;
+#endif
+    const CwCocoaWorkAreaRead read = {
+        .boolean = area_boolean, .object = area_object,
+        .first_screen = area_first_screen, .rect = cw_cocoa_rect
+    };
+    assert(cw_cocoa_read_screen_work_area(&area_window, &read, edges) == CW_WORK_AREA_FOUND);
+    const double expected[CW_WORK_AREA_COORDS] = {-1199.5, -742.25, -49.5, -22.25};
+    assert(memcmp(edges, expected, sizeof(edges)) == 0);
+    assert(area_screen_reads == 1 && area_first_reads == 1 && area_rect_reads == 2);
+
+    area_visible = 0;
+    assert(cw_cocoa_read_screen_work_area(&area_window, &read, edges) == CW_WORK_AREA_NONE);
+    area_visible = 1;
+    area_miniaturized = 1;
+    assert(cw_cocoa_read_screen_work_area(&area_window, &read, edges) == CW_WORK_AREA_NONE);
+    area_miniaturized = 0;
+    assert(area_screen_reads == 1 && area_first_reads == 1 && area_rect_reads == 2);
+    area_has_screen = 0;
+    assert(cw_cocoa_read_screen_work_area(&area_window, &read, edges) == CW_WORK_AREA_NONE);
+    area_has_screen = 1;
+    assert(area_screen_reads == 2 && area_first_reads == 1 && area_rect_reads == 2);
+    area_has_first = 0;
+    assert(cw_cocoa_read_screen_work_area(&area_window, &read, edges) == CW_WORK_AREA_ERROR);
+    assert(strstr(last_error, "coordinate origin") && area_rect_reads == 2);
+    area_has_first = 1;
+
+    area_visible_frame.size.width = 0.0;
+    assert(cw_cocoa_read_screen_work_area(&area_window, &read, edges) == CW_WORK_AREA_ERROR);
+    assert(memcmp(edges, expected, sizeof(edges)) == 0);
+    area_visible_frame.size.width = 1100.0; // read the new report, never a cached rect
+    assert(cw_cocoa_read_screen_work_area(&area_window, &read, edges) == CW_WORK_AREA_FOUND);
+    assert(edges[0] == -1199.5 && edges[2] == -99.5);
+    cw_cocoa_runtime = saved;
+
+    assert(cw_cocoa_project_work_area(area_primary_frame, area_primary_frame, edges));
+    assert(edges[0] == 0.0 && edges[1] == 0.0 && edges[2] == 1440.0 && edges[3] == 900.0);
+    const CwCocoaRect invalid_rect = {{NAN, 0.0}, {10.0, 10.0}};
+    const CwCocoaRect huge_right = {{DBL_MAX / 2.0, 0.0}, {DBL_MAX, 20.0}};
+    const CwCocoaRect collapsed_right = {{DBL_MAX / 2.0, 0.0}, {1.0, 20.0}};
+    const CwCocoaRect huge_anchor = {{0.0, DBL_MAX / 2.0}, {10.0, DBL_MAX / 4.0}};
+    const CwCocoaRect huge_bottom = {{0.0, -DBL_MAX / 2.0}, {10.0, DBL_MAX / 4.0}};
+    assert(!cw_cocoa_project_work_area(area_primary_frame, invalid_rect, edges));
+    assert(!cw_cocoa_project_work_area(area_primary_frame, huge_right, edges));
+    assert(!cw_cocoa_project_work_area(area_primary_frame, collapsed_right, edges));
+    assert(!cw_cocoa_project_work_area(huge_anchor, huge_bottom, edges)); // finite input, overflowing subtraction
+    assert(edges[0] == 0.0 && edges[1] == 0.0 && edges[2] == 1440.0 && edges[3] == 900.0);
+}
+
 int main(void) {
+    check_screen_work_area();
     const char text[] = "a\xc3\xa9\xf0\x9f\x8c\xb1z";
     assert(cw_cocoa_utf8_prefix(text, sizeof(text)-1, 2)==1);
     assert(cw_cocoa_utf8_prefix(text, sizeof(text)-1, 4)==3);

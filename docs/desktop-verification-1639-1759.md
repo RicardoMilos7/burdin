@@ -290,6 +290,41 @@ The fixture injects Win32 calls, including query failure, and checks exact
 edges, show/minimize and off-monitor behavior, and DPI-context restoration.
 A real monitor, taskbar and mixed-DPI session still need the checks above.
 
+### #1639: AppKit screen work area
+
+On a Mac with a graphical session, use the branch's compiler:
+
+```sh
+target/ci/carrot run packages/window/examples/native.ct -- cocoa
+```
+
+- [ ] Press W on a shown window and compare the reported area with AppKit's
+  current visible frame, excluding the Dock and menu bar where present. It
+  reports points, not Retina backing pixels or the window's content bounds.
+- [ ] Move the window between displays with different backing scales, including
+  a display above or to the left of the origin screen. Press W on both sides
+  of a seam and check the signed, top-down coordinates. The current window's
+  reported screen should be used, not the display where the app is active.
+- [ ] If testing a camera-housing display or an auto-hidden Dock, compare to
+  AppKit's visible frame rather than assuming the full display is usable.
+  For an app managing its own window, query after hiding/minimizing and
+  expect no area; a fully offscreen window with no AppKit screen also has none.
+
+Compile-only checks on Linux cover the unsupported bridge source and both
+mocked NSRect messenger signatures without opening a window:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsyntax-only packages/window/tests/native_transport.c
+for stret in 0 1; do
+  cc -std=c11 -Wall -Wextra -Werror -DCW_COCOA_USE_STRET="$stret" \
+    -fsyntax-only tests/window/native/cocoa_transport.c
+done
+```
+
+The source fixture also covers flipped fractional/negative geometry, nil
+screens, current visible-frame reads, and rejection of nonfinite or collapsed
+edges. It does not verify WindowServer, real monitor arrangements or the Dock.
+
 ### #1639: Wayland pointer lock
 
 On a real Wayland compositor using the branch's compiler:

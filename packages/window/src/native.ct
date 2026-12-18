@@ -50,6 +50,7 @@ extern "C" {
     priv fn carrot_window_destroy(token: u64, window: u64): i32
     priv fn carrot_window_metrics(token: u64, window: u64, values: CPtr<f64>): i32
     priv fn carrot_window_monitor_work_area(token: u64, window: u64, edges: CPtr<i32>, count: usize): i32
+    priv fn carrot_window_appkit_screen_work_area(token: u64, window: u64, edges: CPtr<f64>, count: usize): i32
     priv fn carrot_window_handles(token: u64, window: u64, values: CPtr<u64>): i32
     priv fn carrot_window_title(token: u64, window: u64, title: CPtr<CChar>): i32
     priv fn carrot_window_size(token: u64, window: u64, width: i32, height: i32): i32
@@ -194,6 +195,43 @@ priv fn native_monitor_work_area(status: i32, edges: &[i32; 4]): Result<Option<W
             WindowError.UnsupportedPlatform("Native monitor work area is only available on Win32".to_string()),
         ),
         _ => Result.Err(WindowError.BackendError("Unknown native monitor work-area result".to_string())),
+    }
+}
+
+/// The reported visible frame of an AppKit screen in signed, fractional
+/// desktop points. X increases right, and Y increases down from the first
+/// screen's top edge. Right and bottom are exclusive; these are not pixels.
+struct AppKitScreenWorkArea : Copy, Clone, Eq, Debug {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+priv fn native_appkit_screen_work_area(
+    status: i32,
+    edges: &[f64; 4],
+): Result<Option<AppKitScreenWorkArea>, WindowError> {
+    match status {
+        1 => {
+            if !edges[0].is_finite()
+                || !edges[1].is_finite()
+                || !edges[2].is_finite()
+                || !edges[3].is_finite()
+                || edges[0] >= edges[2]
+                || edges[1] >= edges[3] {
+                return Result.Err(WindowError.BackendError("Invalid native AppKit work-area edges".to_string()))
+            }
+            Result.Ok(
+                Option.Some(AppKitScreenWorkArea { left: edges[0], top: edges[1], right: edges[2], bottom: edges[3] }),
+            )
+        }
+        0 => Result.Ok(Option.None),
+        -1 => Result.Err(native_error()),
+        -2 => Result.Err(
+            WindowError.UnsupportedPlatform("Native screen work area is only available on AppKit".to_string()),
+        ),
+        _ => Result.Err(WindowError.BackendError("Unknown native AppKit work-area result".to_string())),
     }
 }
 
@@ -547,6 +585,25 @@ NativeEventLoop {
             carrot_window_monitor_work_area(self.token, id.as_u64(), (&mut edges[0]) as CPtr<i32>, edges.len())
         }
         native_monitor_work_area(status, &edges)
+    }
+
+    /// Report the current visible frame of the AppKit screen containing most
+    /// of the owned window. Hidden, minimized, or offscreen windows return
+    /// None. Other backends return UnsupportedPlatform and stale handles or
+    /// failed queries return errors. This does not move or reveal a window.
+    ///
+    /// ```
+    /// use window.{AppKitScreenWorkArea, NativeEventLoop, WindowId}
+    /// fn screen_area(host: &NativeEventLoop, id: WindowId): Result<Option<AppKitScreenWorkArea>> {
+    ///     Result.Ok(host.appkit_screen_work_area(id)?)
+    /// }
+    /// ```
+    fn appkit_screen_work_area(&self, id: WindowId): Result<Option<AppKitScreenWorkArea>, WindowError> {
+        let mut edges: [f64; 4] = [0.0; 4]
+        let status = unsafe {
+            carrot_window_appkit_screen_work_area(self.token, id.as_u64(), (&mut edges[0]) as CPtr<f64>, edges.len())
+        }
+        native_appkit_screen_work_area(status, &edges)
     }
 
     // Each supported native backend has two indispensable handles in the
@@ -1761,6 +1818,38 @@ test "native monitor work area checks invalid ownership before unsupported statu
         owner.kind = kind
         assert(
             match owner.monitor_work_area(WindowId.new(9)) {
+                Result.Err(WindowError.BackendError(_)) => true,
+                _ => false,
+            },
+        )?
+    }
+}
+
+test "native AppKit screen work area retains fractional points and distinguishes status" {
+    let edges: [f64; 4] = [-1199.5, -742.25, -49.5, -22.25]
+    assert_eq(
+        native_appkit_screen_work_area(1, &edges),
+        Result.Ok(Option.Some(AppKitScreenWorkArea { left: -1199.5, top: -742.25, right: -49.5, bottom: -22.25 })),
+    )?
+    assert_eq(native_appkit_screen_work_area(0, &edges), Result.Ok(Option.None))?
+    assert(
+        match native_appkit_screen_work_area(-2, &edges) {
+            Result.Err(WindowError.UnsupportedPlatform(_)) => true,
+            _ => false,
+        },
+    )?
+    let invalid: [f64; 4] = [f64.NAN, 0.0, 1.0, 2.0]
+    let collapsed: [f64; 4] = [0.0, 0.0, 0.0, 2.0]
+    assert(native_appkit_screen_work_area(1, &invalid).is_err())?
+    assert(native_appkit_screen_work_area(1, &collapsed).is_err())?
+}
+
+test "native AppKit screen work area checks invalid ownership before unsupported status" {
+    let mut owner = native_test_owner()
+    for kind in [BackendKind.Cocoa, BackendKind.Wayland] {
+        owner.kind = kind
+        assert(
+            match owner.appkit_screen_work_area(WindowId.new(9)) {
                 Result.Err(WindowError.BackendError(_)) => true,
                 _ => false,
             },
