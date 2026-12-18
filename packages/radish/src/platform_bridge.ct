@@ -269,8 +269,8 @@ priv fn project_accessibility<M>(target: AccessProjection, tree: &Tree<M>, scale
             target.abort()
             return false
         }
-        if n.role == Role.SpinButton {
-            target.range(n.minimum.unwrap_or(0.0), n.maximum.unwrap_or(0.0), n.step.unwrap_or(1.0))
+        if let (Option.Some(low), Option.Some(high), Option.Some(step)) = (n.minimum, n.maximum, n.step) {
+            target.range(low, high, step)
         }
         if let Option.Some((x, y, xmax, ymax)) = n.scroll {
             let enabled: i32 = if n.enabled { 1 } else { 0 }

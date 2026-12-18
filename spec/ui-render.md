@@ -149,8 +149,14 @@ immutable display list at its natural size. `custom` adapts a typed `Widget<M>`:
 measure under limits, lay out the allocated box, clip and paint inside the
 intersection, emit an optional message from input, and supply accessible
 metadata. An isolated local display list prevents unbalanced callback state
-from altering other nodes. The application owns durable state. Synthetic
-activation and ordinary input follow the same route as built-in widgets.
+from altering other nodes. The application owns durable state. Ordinary input
+and physical activation follow the same routes as before. Custom assistive
+activation, adjustment and Set Value are explicit `WidgetInfo` capabilities;
+focusability alone never implies activation. The projection preserves the role,
+checked/selected state, live values and finite numeric range/step. Numeric
+requests are clamped in model units and sent as targeted `Input.SetNumber`;
+unsupported actions do not bubble. `custom_access_tests.ct` covers the
+headless contract including mapped/local callbacks and modal/disabled state.
 
 **RD10. References.** `Driver.screenshot` captures the committed tree at
 `ceil(logical size × scale)` without advancing the clock. Invalid sizes produce

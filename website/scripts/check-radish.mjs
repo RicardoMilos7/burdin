@@ -98,6 +98,8 @@ for (const name of ['counter-day', 'counter-night', 'controls', 'tasks', 'form',
     assert.ok(testing.includes(`<code>${name}.png</code>`), `testing guide omits capture output: ${name}`);
 }
 
+assert.ok(read('radish/docs/rendering/index.html').includes('id="give-a-custom-widget-real-accessibility-semantics"'));
+
 // Every card that offers copy ships an initially empty live region and focusable source.
 for (const card of examples.match(/<article\b[^>]*data-example-card[^>]*>[\s\S]*?<\/article>/g) ?? []) {
     if (!card.includes('data-example-copy')) continue;

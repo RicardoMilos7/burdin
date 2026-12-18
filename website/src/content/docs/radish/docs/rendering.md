@@ -127,7 +127,7 @@ reacts to transient state. Input produces a message that the app handles
 in `update`; returning `Option.None` lets the event bubble.
 
 ```carrot
-use radish.{DisplayList, Input, Limits, Rect, Widget, WidgetInfo, WidgetState, custom}
+use radish.{DisplayList, Input, Limits, Rect, Role, Widget, WidgetInfo, WidgetState, custom}
 
 struct Swatch { color: u32 }
 
@@ -151,7 +151,9 @@ Swatch : Widget<i32> {
 
     fn accessibility(&self): WidgetInfo {
         let mut info = WidgetInfo.new("Select teal")
+        info.role = Role.Button
         info.focusable = true
+        info.can_activate = true
         info
     }
 }
@@ -192,6 +194,75 @@ Returning `None` bubbles the original event, translated independently for each
 ancestor. `Input.local_to(bounds)` is also available for custom hosts that already
 have window-space bounds. Paint still uses the full local allocation; a widget's
 `layout` can choose a smaller region inside it.
+
+## Give a custom widget real accessibility semantics
+
+`WidgetInfo.new` starts with a passive `Role.Group`. Set a descriptive name,
+the role, and the states the model actually owns: `checked` for a checkbox or
+switch, `selected` for a selectable item, and `value` for a readable value or
+an announcement. A live status can stay non-focusable. A value is not a name.
+
+Focusability does **not** imply activation. If your existing custom button
+handles `Input.Activate`, opt in to assistive activation with `can_activate`.
+Pointer and keyboard handling stay unchanged. For numeric controls, describe
+`numeric_range(current, minimum, maximum, step)` in your application's units.
+A focusable widget can independently opt in to `can_adjust` (increment and
+decrement by that step) and `can_set_number` (direct Set Value). Handle
+`Input.SetNumber(value)` in `event` or `event_local` and return your application's
+normal update message. The framework rejects non-finite requests, clamps to
+inclusive bounds, and delivers only to the targeted widget, not its ancestors.
+
+This volume control uses decibels, not a normalized 0–1 value. The headless
+assertions verify the exposed range and action messages; the app remains the
+owner of the volume. Actual screen-reader behavior needs a desktop check.
+
+```carrot
+use radish.{AccessAction, DisplayList, Input, Key, Limits, Rect, Role, Tree, Widget, WidgetInfo, WidgetState, access_action, accessibility, custom}
+
+struct Volume { db: f64 }
+
+Volume : Widget<f64> {
+    fn measure(&self, _limits: Limits): (f64, f64) { (120.0, 24.0) }
+    fn layout(&self, area: Rect): Rect { area }
+    fn paint(&self, frame: &mut DisplayList, area: Rect, state: WidgetState) {
+        let fill: u32 = if state.focused { 0x143898ff } else { 0x2454caff }
+        frame.rect(area.x, area.y, area.width, area.height, 3.0, 0xc3ccddff)
+        frame.rect(area.x, area.y, area.width * ((self.db + 60.0) / 60.0), area.height, 3.0, fill)
+    }
+    fn event(&self, input: Input): Option<f64> {
+        match input {
+            Input.SetNumber(next) => Option.Some(next),
+            Input.KeyDown(Key.Right, _) => Option.Some((self.db + 2.0).min(0.0)),
+            Input.KeyDown(Key.Left, _) => Option.Some((self.db - 2.0).max(-60.0)),
+            _ => Option.None,
+        }
+    }
+    fn accessibility(&self): WidgetInfo {
+        let mut info = WidgetInfo.new("Output volume").numeric_range(self.db, -60.0, 0.0, 2.0)
+        info.role = Role.Slider
+        info.focusable = true
+        info.can_adjust = true
+        info.can_set_number = true
+        info.value = format("{} decibels", self.db)
+        info
+    }
+}
+
+fn main() {
+    let mut scene = Tree<f64>.new(120.0, 24.0)
+    scene.rebuild(custom<Volume, f64>(Volume { db: -24.0 }, Limits.new(0.0, 0.0, 120.0, 24.0)))
+    let id = scene.nodes[0].id
+    let snapshot = accessibility(&scene)
+    let slider = snapshot.get(id).unwrap()
+    assert_eq(slider.role, Role.Slider)
+    assert_eq(slider.minimum, Option.Some(-60.0))
+    assert_eq(slider.step, Option.Some(2.0))
+    assert(!slider.can_activate && slider.can_adjust && slider.can_set_number)
+    assert_eq(access_action(&mut scene, id, AccessAction.Increment), Option.Some(-22.0))
+    assert_eq(access_action(&mut scene, id, AccessAction.SetNumber(20.0)), Option.Some(0.0))
+    assert(access_action(&mut scene, id, AccessAction.Activate).is_none())
+}
+```
 
 ## Check which work you saved
 

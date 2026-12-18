@@ -2,8 +2,9 @@
 //! retained controls own input state, and a widget reports changes through typed messages.
 
 priv use events.{EventHandler, Input}
+priv use platform_access.Role
 priv use render_list.DisplayList
-priv use tree.{Element, Kind, Limits, Rect}
+priv use tree.{Element, Kind, Limits, Rect, Semantic}
 
 /// Transient input state delivered to a custom paint method.
 struct WidgetState : Copy, Clone, Debug {
@@ -12,25 +13,184 @@ struct WidgetState : Copy, Clone, Debug {
     focused: bool,
 }
 
-/// The accessible name and behavior of a custom group. Set focusable for keyboard interaction
-/// and live for status updates. Never use a symbol or image filename as a readable name.
+// These flags fit beside Role and the three f64 bit patterns in the
+// existing Semantic payload. Ordinary Elements carry no extra allocation.
+priv const HAS_RANGE: u8 = 1
+priv const CHECKED_PRESENT: u8 = 2
+priv const CHECKED_VALUE: u8 = 4
+priv const SELECTED_PRESENT: u8 = 8
+priv const SELECTED_VALUE: u8 = 16
+priv const ACTIVATE: u8 = 32
+priv const ADJUST: u8 = 64
+priv const SET_NUMBER: u8 = 128
+
+/// Packed retained metadata constructed by WidgetInfo, not a separate view or widget.
+struct WidgetSemantics : Copy, Clone, Eq, Debug {
+    priv minimum_bits: u64,
+    priv maximum_bits: u64,
+    priv step_bits: u64,
+    role: Role,
+    priv flags: u8,
+}
+
+WidgetSemantics {
+    priv fn has(&self, flag: u8): bool {
+        (self.flags & flag) != 0
+    }
+
+    priv fn range(&self): Option<(f64, f64, f64)> {
+        if !self.has(HAS_RANGE) {
+            return Option.None
+        }
+        Option.Some((f64.from_bits(self.minimum_bits), f64.from_bits(self.maximum_bits), f64.from_bits(self.step_bits)))
+    }
+
+    priv fn checked(&self): Option<bool> {
+        if self.has(CHECKED_PRESENT) {
+            Option.Some(self.has(CHECKED_VALUE))
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn selected(&self): Option<bool> {
+        if self.has(SELECTED_PRESENT) {
+            Option.Some(self.has(SELECTED_VALUE))
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn can_activate(&self): bool {
+        self.has(ACTIVATE)
+    }
+    priv fn can_adjust(&self): bool {
+        self.has(ADJUST)
+    }
+    priv fn can_set_number(&self): bool {
+        self.has(SET_NUMBER)
+    }
+}
+
+/// The accessible role and current model-owned state of a custom widget.
+/// A focusable widget is not automatically activatable. Declare the actions
+/// its handler implements, and give it a readable name independent of its value.
 ///
 /// ```
-/// # use radish
-/// let info = radish.WidgetInfo.new("Revenue trend")
-/// assert(!info.focusable)
+/// # use radish.{Role, WidgetInfo}
+/// let mut info = WidgetInfo.new("Notifications")
+/// info.role = Role.Switch
+/// info.checked = Option.Some(true)
+/// info.focusable = true
+/// info.can_activate = true
+/// assert_eq(info.checked, Option.Some(true))
 /// ```
 struct WidgetInfo {
     name: String,
     description: String,
+    /// A displayed value or live-region message, not the control's name.
+    value: String,
+    role: Role,
+    checked: Option<bool>,
+    selected: Option<bool>,
     focusable: bool,
     live: bool,
+    /// The handler accepts Input.Activate from assistive technology.
+    can_activate: bool,
+    /// The handler accepts a stepped Input.SetNumber from increment/decrement.
+    can_adjust: bool,
+    /// The handler accepts a direct Input.SetNumber in the declared range.
+    can_set_number: bool,
+    priv range: Option<(f64, f64, f64, f64)>,
 }
 
 WidgetInfo {
-    /// A named, passive custom group.
+    /// A named, passive custom group. Set focus or action flags explicitly.
+    ///
+    /// ```
+    /// # use radish.{Role, WidgetInfo}
+    /// let info = WidgetInfo.new("Revenue trend")
+    /// assert_eq(info.role, Role.Group)
+    /// assert(!info.focusable && !info.can_activate)
+    /// ```
     fn new(name: str): WidgetInfo {
-        WidgetInfo { name: name.to_string(), description: String.new(), focusable: false, live: false }
+        WidgetInfo {
+            name: name.to_string(),
+            description: String.new(),
+            value: String.new(),
+            role: Role.Group,
+            checked: Option.None,
+            selected: Option.None,
+            focusable: false,
+            live: false,
+            can_activate: false,
+            can_adjust: false,
+            can_set_number: false,
+            range: Option.None,
+        }
+    }
+
+    /// Declare finite numeric state in application units. The current value
+    /// is clamped to inclusive bounds. Invalid bounds, value or non-positive
+    /// step remove the range (and suppress numeric actions).
+    ///
+    /// ```
+    /// # use radish.{Role, WidgetInfo}
+    /// let mut info = WidgetInfo.new("Speed").numeric_range(5.0, 0.0, 10.0, 0.5)
+    /// info.role = Role.Slider
+    /// info.focusable = true
+    /// info.can_adjust = true
+    /// assert_eq(info.role, Role.Slider)
+    /// ```
+    fn numeric_range(self, value: f64, minimum: f64, maximum: f64, step: f64): WidgetInfo {
+        let mut info = self
+        info.range = if value.is_finite()
+            && minimum.is_finite()
+            && maximum.is_finite()
+            && step.is_finite()
+            && minimum <= maximum
+            && step > 0.0 {
+            Option.Some((value.clamp(minimum, maximum), minimum, maximum, step))
+        } else {
+            Option.None
+        }
+        info
+    }
+
+    priv fn semantic(&self): WidgetSemantics {
+        let mut flags: u8 = 0
+        if let Option.Some(checked) = self.checked {
+            flags = flags | CHECKED_PRESENT
+            if checked {
+                flags = flags | CHECKED_VALUE
+            }
+        }
+        if let Option.Some(selected) = self.selected {
+            flags = flags | SELECTED_PRESENT
+            if selected {
+                flags = flags | SELECTED_VALUE
+            }
+        }
+        if self.can_activate {
+            flags = flags | ACTIVATE
+        }
+        let (_, minimum, maximum, step) = self.range.unwrap_or((0.0, 0.0, 0.0, 0.0))
+        if self.range.is_some() {
+            flags = flags | HAS_RANGE
+            if self.can_adjust {
+                flags = flags | ADJUST
+            }
+            if self.can_set_number {
+                flags = flags | SET_NUMBER
+            }
+        }
+        WidgetSemantics {
+            minimum_bits: minimum.to_bits(),
+            maximum_bits: maximum.to_bits(),
+            step_bits: step.to_bits(),
+            role: self.role,
+            flags,
+        }
     }
 }
 
@@ -38,6 +198,8 @@ WidgetInfo {
 /// Layout receives the actual local allocation after parent layout. Paint is clipped to the returned
 /// box, even if a callback forgets to restore its transform. Events use the ordinary logical window
 /// coordinates and bubble on None. Handle Input.Activate for keyboard and pointer activation.
+/// Opt into assistive actions with WidgetInfo. A supported numeric request reaches the same
+/// event (or event_local) callback as Input.SetNumber in model units without bubbling.
 interface Widget<M> {
     fn measure(&self, limits: Limits): (f64, f64)
     fn layout(&self, available: Rect): Rect
@@ -92,6 +254,7 @@ fn picture<M>(drawing: Shared<DisplayList>): Element<M> {
 
 /// Adapt an owned widget. Measurement, paint and event closures share one instance without cloning
 /// its application data. Recreate it from the model in view, as for any other element.
+/// `Widget.accessibility` declares its role, state and supported assistive actions.
 fn custom<W: Widget<M>, M>(widget: W, limits: Limits): Element<M> {
     adapt<W, M>(widget, limits, false)
 }
@@ -117,6 +280,11 @@ priv fn adapt<W: Widget<M>, M>(widget: W, limits: Limits, local_events: bool): E
         events.get().event(input)
     }
     el.event_handler = Option.Some(EventHandler.Bounds(handler))
+    el.semantic_hint = Semantic.Custom(info.semantic())
+    if let Option.Some((value, _, _, _)) = info.range {
+        el.value = value
+    }
+    el.label = info.value
     el.accessible_name = info.name
     el.hint = info.description
     el.focusable = info.focusable

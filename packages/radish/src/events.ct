@@ -53,6 +53,9 @@ enum Input : Clone, Debug {
     DoubleClick(f64, f64),
     ContextMenu(f64, f64),
     Activate,
+    /// A targeted assistive-technology request from WidgetInfo, in model units.
+    /// It is delivered only by access_action, not broadcast through dispatch.
+    SetNumber(f64),
 }
 
 priv use tree.{Element, Rect}
@@ -956,6 +959,7 @@ Tree<M> where M: Clone {
                 Option.None
             }
             Input.KeyDown(key, mods) => self.handle_key(key, mods, &input),
+            Input.SetNumber(_) => Option.None,
             Input.Leave => {
                 self.hover(Option.None)
                 self.tooltip_hint(Option.None)

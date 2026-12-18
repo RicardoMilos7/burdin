@@ -5,6 +5,7 @@ priv use std.sync.Shared
 priv use animation.Motion
 priv use events.{EventHandler, Key, Modifiers}
 priv use popover.Popover
+priv use render_canvas.WidgetSemantics
 priv use render_list.DisplayList
 priv use render_style.Style
 priv use widgets.{Fit, Span}
@@ -27,6 +28,8 @@ enum Semantic : Copy, Clone, Eq, Debug {
     SpinButton(i64, i64, i64, i64),
     MenuBar,
     MenuItem,
+    /// Explicit semantic metadata supplied by a custom widget.
+    Custom(WidgetSemantics),
 }
 
 Element<M> {

@@ -1,6 +1,7 @@
 //! Accessibility is a projection of the retained tree, not of rendered pixels.
 //! No display, screen reader or platform libraries are needed to inspect it.
 priv use events.{Input, Key, Modifiers}
+priv use render_canvas.WidgetSemantics
 priv use retained.Tree
 priv use tree.{Element, Kind, Rect, Semantic}
 
@@ -119,7 +120,7 @@ priv fn name_of<M>(element: &Element<M>): str {
     }
     // A user-entered value, glyph or resource path is not a name.
     match element.kind {
-        Kind.Input | Kind.TextArea | Kind.Image | Kind.IconButton | Kind.Canvas => "",
+        Kind.Input | Kind.TextArea | Kind.Image | Kind.IconButton | Kind.Canvas | Kind.Custom => "",
         _ => element.label.as_str(),
     }
 }
@@ -194,9 +195,53 @@ priv struct Projection {
     level: Option<usize>,
 }
 
+priv struct ActionCapabilities {
+    activate: bool,
+    adjust: bool,
+    set_number: bool,
+}
+
 Element<M> {
+    priv fn widget_semantics(&self): Option<WidgetSemantics> {
+        if self.kind == Kind.Custom && !self.secret {
+            if let Semantic.Custom(info) = self.semantic_hint {
+                return Option.Some(info)
+            }
+        }
+        Option.None
+    }
+
+    // One predicate for both the advertised action and dispatch's recheck.
+    priv fn widget_actions(&self, info: WidgetSemantics, enabled: bool): ActionCapabilities {
+        let numeric = enabled && self.focusable && self.event_handler.is_some()
+        ActionCapabilities {
+            activate: enabled && (self.message.is_some() || (info.can_activate() && self.event_handler.is_some())),
+            adjust: numeric && info.can_adjust(),
+            set_number: numeric && info.can_set_number(),
+        }
+    }
+
     priv fn access_projection(&self, owner: Kind): Projection {
         let el = self
+        if let Option.Some(info) = el.widget_semantics() {
+            let mut projected = Projection {
+                role: info.role,
+                number: Option.None,
+                minimum: Option.None,
+                maximum: Option.None,
+                step: Option.None,
+                selected: info.selected(),
+                expanded: Option.None,
+                level: Option.None,
+            }
+            if let Option.Some((low, high, step)) = info.range() {
+                projected.number = Option.Some(el.value.clamp(low, high))
+                projected.minimum = Option.Some(low)
+                projected.maximum = Option.Some(high)
+                projected.step = Option.Some(step)
+            }
+            return projected
+        }
         let mut number = match el.kind {
             Kind.Progress | Kind.Slider | Kind.Split => Option.Some(el.value),
             _ => Option.None,
@@ -213,7 +258,7 @@ Element<M> {
             Role.PasswordInput
         } else {
             match el.semantic_hint {
-                Semantic.Automatic => {
+                Semantic.Automatic | Semantic.Custom(_) => {
                     if el.kind == Kind.Button && owner == Kind.Tabs {
                         selected = Option.Some(el.checked)
                         Role.Tab
@@ -338,6 +383,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         }
         let projection = el.access_projection(tree.nodes[node.parent].element.kind)
         let role = projection.role
+        let custom = el.widget_semantics()
         let mut value = match el.kind {
             Kind.Text | Kind.RichText | Kind.Input | Kind.TextArea => {
                 if el.secret {
@@ -356,9 +402,40 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
                 value = current.to_string()
             }
         }
-        let checked = match el.kind {
-            Kind.Checkbox | Kind.Toggle | Kind.Radio => Option.Some(el.checked),
-            _ => Option.None,
+        let checked = if let Option.Some(info) = custom {
+            value = if !el.label.is_empty() {
+                el.label.clone()
+            } else if let Option.Some(number) = projection.number {
+                number.to_string()
+            } else {
+                String.new()
+            }
+            info.checked()
+        } else {
+            match el.kind {
+                Kind.Checkbox | Kind.Toggle | Kind.Radio => Option.Some(el.checked),
+                _ => Option.None,
+            }
+        }
+        let actions = if let Option.Some(info) = custom {
+            el.widget_actions(info, active)
+        } else {
+            ActionCapabilities {
+                activate: active
+                    && (
+                        el.message.is_some()
+                            || (el.focusable && role != Role.SpinButton && el.event_handler.is_some())
+                            || (el.semantic_hint == Semantic.ComboBox(true) && el.dismiss_message.is_some())
+                    ),
+                adjust: focusable
+                    && (
+                        (role == Role.SpinButton && el.event_handler.is_some())
+                            || (el.value_handler.is_some() && (el.kind == Kind.Slider || el.kind == Kind.Split))
+                    ),
+                set_number: focusable
+                    && el.value_handler.is_some()
+                    && (role == Role.SpinButton || el.kind == Kind.Slider || el.kind == Kind.Split),
+            }
         }
         let scroll = if node.scroll_surface() {
             let viewport = node.scroll_viewport()
@@ -388,20 +465,9 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
             focused,
             live: el.live && !el.secret,
             can_focus: focusable,
-            can_activate: active
-                && (
-                    el.message.is_some()
-                        || (el.focusable && role != Role.SpinButton && el.event_handler.is_some())
-                        || (el.semantic_hint == Semantic.ComboBox(true) && el.dismiss_message.is_some())
-                ),
-            can_adjust: focusable
-                && (
-                    (role == Role.SpinButton && el.event_handler.is_some())
-                        || (el.value_handler.is_some() && (el.kind == Kind.Slider || el.kind == Kind.Split))
-                ),
-            can_set_number: focusable
-                && el.value_handler.is_some()
-                && (role == Role.SpinButton || el.kind == Kind.Slider || el.kind == Kind.Split),
+            can_activate: actions.activate,
+            can_adjust: actions.adjust,
+            can_set_number: actions.set_number,
             can_edit: focusable && (el.kind == Kind.Input || el.kind == Kind.TextArea),
             scroll,
             bounds: node.bounds,
@@ -446,8 +512,48 @@ priv fn available<M>(tree: &Tree<M>, index: usize): bool {
     }
 }
 
+priv fn custom_action<M: Clone>(tree: &Tree<M>, index: usize, info: WidgetSemantics, action: &AccessAction): Option<M> {
+    let node = &tree.nodes[index]
+    let el = &node.element
+    let allowed = el.widget_actions(info, true)
+    if *action == AccessAction.Activate && allowed.activate {
+        // Unlike physical input, a targeted assistive action must not bubble
+        // to an unrelated ancestor or trigger a window-wide accelerator.
+        if info.can_activate() {
+            if let Option.Some(handler) = el.event_handler {
+                let result = handler.invoke(Input.Activate, node.bounds)
+                if result.is_some() {
+                    return result
+                }
+            }
+        }
+        return el.message.clone()
+    }
+    let (low, high, step) = info.range() orelse return Option.None
+    let current = el.value.clamp(low, high)
+    let value = match *action {
+        AccessAction.Increment if allowed.adjust => current + step,
+        AccessAction.Decrement if allowed.adjust => current - step,
+        AccessAction.SetNumber(value) if allowed.set_number && value.is_finite() => value,
+        _ => return Option.None,
+    }
+    if let Option.Some(handler) = el.event_handler {
+        return handler.invoke(Input.SetNumber(value.clamp(low, high)), node.bounds)
+    }
+    Option.None
+}
+
 /// Invoke the same focus, activation and keyboard paths as user input.
+/// Custom widget actions honor WidgetInfo and are targeted without bubbling.
 /// Pass any returned message to the application update function.
+///
+/// ```
+/// # use radish.{AccessAction, Tree, access_action, button}
+/// let mut tree = Tree<i32>.new(90.0, 30.0)
+/// tree.rebuild(button("Apply").on_press(7))
+/// let id = tree.nodes[0].id
+/// assert_eq(access_action(&mut tree, id, AccessAction.Activate), Option.Some(7))
+/// ```
 fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction): Option<M> {
     let index = match tree.index_of(id) {
         Option.Some(i) => i,
@@ -457,6 +563,11 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
         return Option.None
     }
     let kind = tree.nodes[index].element.kind
+    if action != AccessAction.Focus {
+        if let Option.Some(info) = tree.nodes[index].element.widget_semantics() {
+            return custom_action(&*tree, index, info, &action)
+        }
+    }
     match action {
         AccessAction.Focus => {
             let _ = tree.focus(id)
