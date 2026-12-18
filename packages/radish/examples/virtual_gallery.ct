@@ -33,7 +33,13 @@ Gallery : App<Message> {
                     .key("tile-{i}")
                     .semantic(Semantic.ListItem(i == chosen))
                     .autofocus(i == chosen && focus_selection)
-                    .styled(if i == chosen { Style.new().background(0xf7e4f0ff) } else { Style.new() })
+                    .styled(
+                        if i == chosen {
+                            Style.new().background(0x992d4fff).foreground(0xffffffff).rounded(8.0)
+                        } else {
+                            Style.new().background(0xf8e6edff).foreground(0x5d1732ff).rounded(8.0)
+                        },
+                    )
                     .on_event(|input: Input|: Option<Message> match input {
                         Input.KeyDown(key, mods) => {
                             if mods == Modifiers.none() {
