@@ -5,6 +5,17 @@ priv use scrollbar.{Axis, Bar}
 priv use slider_range.SLIDER_THUMB_RADIUS
 
 /// Logical keys shared by the headless driver and the platform adapter.
+/// A top-row digit and its numeric keypad counterpart retain distinct
+/// identities for shortcuts. Use `label` for a locale-independent caption.
+///
+/// ```
+/// use radish.Key
+/// let digit = Key.Letter('1')
+/// let keypad = Key.Keypad1
+/// assert(digit != keypad)
+/// assert_eq(digit.label().as_str(), "1")
+/// assert_eq(keypad.label().as_str(), "Num 1")
+/// ```
 enum Key : Copy, Clone, Eq, Debug {
     Tab,
     Enter,
@@ -81,7 +92,18 @@ Key {
     }
 }
 
-/// Modifier state at the time of a key event.
+/// Modifier state at the time of a key event. A widget shortcut matches
+/// the specified chord, not just the key. `ctrl` and `meta` are distinct.
+///
+/// ```
+/// use radish.{Input, Key, Modifiers, Tree, button}
+/// let mut control = Modifiers.none()
+/// control.ctrl = true
+/// let mut tree = Tree<i32>.new(180.0, 60.0)
+/// tree.rebuild(button("Refresh").on_press(1).shortcut(Key.F6, control))
+/// assert(tree.dispatch(Input.KeyDown(Key.F6, Modifiers.none())).is_none())
+/// assert_eq(tree.dispatch(Input.KeyDown(Key.F6, control)), Option.Some(1))
+/// ```
 struct Modifiers : Copy, Clone, Eq, Debug {
     shift: bool,
     ctrl: bool,
@@ -96,8 +118,26 @@ Modifiers {
     }
 }
 
-/// Positions and scroll deltas are in logical pixels; text is committed separately
-/// from physical key presses and transient composition.
+/// Logical input shared by native windows and the headless driver. Pointer
+/// positions and scroll deltas use logical pixels. `Preedit` is transient
+/// composition; `Text` delivers committed text separately from key presses.
+///
+/// ```
+/// use radish.{App, Driver, Element, Input, text_input}
+/// struct Draft { name: String }
+/// Draft : App<String> {
+///     fn view(&self): Element<String> {
+///         text_input<String>(self.name.as_str(), "Name").key("name").on_input(|value| value)
+///     }
+///     fn update(&mut self, name: String) { self.name = name }
+/// }
+/// let mut driver = Driver<Draft, String>.new(Draft { name: String.new() }, 160.0, 60.0)
+/// assert(driver.focus("name"))
+/// let _ = driver.input(Input.Preedit("e".to_string()))
+/// assert(driver.program.model.name.is_empty())
+/// let _ = driver.input(Input.Text("é".to_string()))
+/// assert_eq(driver.program.model.name.as_str(), "é")
+/// ```
 enum Input : Clone, Debug {
     Move(f64, f64),
     Down(f64, f64),

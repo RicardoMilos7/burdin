@@ -80,14 +80,57 @@ priv struct ClockTimer<M> {
     make: Fn(FrameTime): M,
 }
 
-/// One non-blocking read of a task or stream.
+/// One non-blocking read of a task or stream. `Ready` yields one message,
+/// `Pending` asks the program to try again, and `Closed` retires the source.
+///
+/// ```
+/// use radish.Poll
+/// fn describe(poll: Poll<i32>): str {
+///     match poll {
+///         Poll.Ready(_) => "received",
+///         Poll.Pending => "waiting",
+///         Poll.Closed => "finished",
+///     }
+/// }
+/// assert_eq(describe(Poll.Ready(3)), "received")
+/// assert_eq(describe(Poll.Pending), "waiting")
+/// assert_eq(describe(Poll.Closed), "finished")
+/// ```
 enum Poll<M> {
     Ready(M),
     Pending,
     Closed,
 }
 
-/// A non-blocking producer of application messages.
+/// A producer of application messages polled by the program, not a worker.
+/// Return `Poll.Pending` instead of waiting for work. A stream can be polled
+/// more than once in a frame when messages are ready and budget remains.
+///
+/// ```
+/// use radish.{App, Element, Poll, Program, Source, text}
+/// struct Total { sum: i32 }
+/// Total : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Total: {self.sum}") }
+///     fn update(&mut self, value: i32) { self.sum += value }
+/// }
+/// struct Numbers { next: i32 }
+/// Numbers : Source<i32> {
+///     fn poll(&mut self): Poll<i32> {
+///         if self.next > 3 { return Poll.Closed }
+///         let value = self.next
+///         self.next += 1
+///         Poll.Ready(value)
+///     }
+/// }
+/// let mut program = Program<Total, i32>.new(Total { sum: 0 }, 120.0, 60.0)
+/// let source: any Source<i32> = Numbers { next: 2 }
+/// let token = program.listen(source)
+/// program.poll_sources(1)
+/// assert_eq(program.model.sum, 2)
+/// program.poll_sources(2)
+/// assert_eq(program.model.sum, 5)
+/// assert(!program.cancel(token))
+/// ```
 interface Source<M> {
     fn poll(&mut self): Poll<M>
 }
@@ -101,7 +144,24 @@ struct Subscription<M> {
     source: any Source<M>,
 }
 
-/// A model's request to the owning shell. It is not a forced close or process exit.
+/// A model's request to close its own window (`Close`) or all windows
+/// (`Quit`). The shell still applies its normal close policy. A headless
+/// `Driver` can observe the request without closing anything.
+///
+/// ```
+/// use radish.{App, Driver, Effect, Element, WindowRequest, text}
+/// struct Document {}
+/// Document : App<i32> { fn view(&self): Element<i32> { text<i32>("Draft") } }
+/// let mut driver = Driver<Document, i32>.new(Document {}, 120.0, 60.0)
+/// driver.program.submit(Effect<i32>.close_window())
+/// assert_eq(driver.take_window_request(), Option.Some(WindowRequest.Close))
+/// driver.program.submit(Effect<i32>.batch([
+///     Effect<i32>.quit(),
+///     Effect<i32>.close_window(),
+/// ]))
+/// assert_eq(driver.take_window_request(), Option.Some(WindowRequest.Quit))
+/// assert(driver.take_window_request().is_none())
+/// ```
 enum WindowRequest : Copy, Clone, Eq, Debug {
     Close,
     Quit,
@@ -1196,7 +1256,20 @@ where
     }
 }
 
-/// A memoized derived value, recomputed only when the input is not equal.
+/// Cache a derived value by equality of its input key. Include all inputs
+/// that can change the result in that key. `revisions` starts at one and
+/// counts computations, not calls to `refresh`.
+///
+/// ```
+/// use radish.Derived
+/// let mut area = Derived<i32, i32>.new(3, |side| *side * *side)
+/// assert_eq(area.value, 9)
+/// assert(!area.refresh(3, |_| 0))
+/// assert_eq(area.value, 9)
+/// assert(area.refresh(4, |side| *side * *side))
+/// assert_eq(area.value, 16)
+/// assert_eq(area.revisions, 2)
+/// ```
 struct Derived<K: Eq, V> {
     key: K,
     value: V,
