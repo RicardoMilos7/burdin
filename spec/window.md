@@ -149,6 +149,20 @@ up, and triggers are normalized 0..1. Focus handoff retires the previous route;
 closing the native loop closes every device descriptor. Portable tests inject
 records and do not open physical input devices.
 
+The opt-in Win32 host supports explicit, bounded haptics for XInput 1.4
+controllers which report force feedback. `NativeEventLoop.gamepad_rumble_supported`
+queries the currently routed `GamepadId` without touching a motor. No app input
+automatically rumbles. `rumble_gamepad` takes two independent 16-bit motor levels
+and a duration of 1–2000 ms; `(0, 0, 0)` cancels an owned pulse. Slots are scoped to
+the current connection/window route, not stable physical device IDs. Other
+backends (including the XInput 9.1.0 input fallback) report unavailable. Timer
+allocation failure rejects the request before any nonzero output. An independent
+one-shot Windows watchdog issues zero even without a Carrot event-queue turn;
+timing and physical playback still depend on Windows/the controller. Blur,
+hide, modal disable, device retirement and close stop the pulse without
+resuming it on refocus. A retired loop cannot zero a newer loop's pulse.
+Deterministic fake timer/driver and registry fixtures never open hardware.
+
 X11 optionally uses XInput2 2.2 direct touch and 2.1 smooth-scroll metadata from
 system libXi. Contact IDs are stable through one gesture and never reused on a
 loop; source/detail IDs are scoped so different devices/windows cannot steal a

@@ -74,6 +74,15 @@ extern "C" {
     ): i32
     priv fn carrot_window_cursor(token: u64, window: u64, icon: i32, visible: i32, grab: i32): i32
     priv fn carrot_window_manage(token: u64, window: u64, action: i32, a: i32, b: i32): i32
+    priv fn carrot_window_gamepad_rumble_supported(token: u64, window: u64, device: u32): i32
+    priv fn carrot_window_gamepad_rumble(
+        token: u64,
+        window: u64,
+        device: u32,
+        low: u16,
+        high: u16,
+        milliseconds: u32,
+    ): i32
     priv fn carrot_window_metal(token: u64, window: u64, acquire: i32, layer: CPtr<u64>): i32
     priv fn carrot_window_poll(token: u64, values: CPtr<i64>, coords: CPtr<f64>, text: CPtr<u8>, capacity: usize): i32
 }
@@ -337,6 +346,56 @@ NativeEventLoop {
     /// ```
     fn capabilities(&self): u32 {
         unsafe { carrot_window_capabilities(self.token) }
+    }
+
+    /// Probe haptics for a controller reported to this focused native window.
+    /// No motor runs as a result of this call. Only Win32 XInput 1.4 currently
+    /// reports support; absent devices or unsupported transports return false.
+    ///
+    /// ```
+    /// use window.{GamepadId, NativeEventLoop, WindowId}
+    /// fn has_haptics(host: &NativeEventLoop, id: WindowId, pad: GamepadId): Result<bool> {
+    ///     Result.Ok(host.gamepad_rumble_supported(id, pad)?)
+    /// }
+    /// ```
+    fn gamepad_rumble_supported(&self, id: WindowId, pad: GamepadId): Result<bool, WindowError> {
+        let result = unsafe { carrot_window_gamepad_rumble_supported(self.token, id.as_u64(), pad.raw) }
+        if result < 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(result != 0)
+    }
+
+    /// Explicitly play or replace a short Win32 controller pulse. `low` and
+    /// `high` are the low/high frequency motor levels (0..65535). A nonzero
+    /// pulse must run for 1..2000 milliseconds; `(0, 0, 0)` stops it early.
+    /// Use only a pad from the receiving window's current gamepad route.
+    /// An accepted command is not proof of physical feedback. Focus loss,
+    /// disconnect and native teardown send a stop command; expiry does not wait
+    /// for the application event queue. No input event implicitly starts it.
+    ///
+    /// ```
+    /// use window.{GamepadId, NativeEventLoop, WindowId}
+    /// fn pulse(host: &NativeEventLoop, id: WindowId, pad: GamepadId): Result<()> {
+    ///     Result.Ok(host.rumble_gamepad(id, pad, 12000, 7000, 100)?)
+    /// }
+    /// ```
+    fn rumble_gamepad(&self, id: WindowId, pad: GamepadId, low: u16, high: u16, milliseconds: u32): Result<
+        (),
+        WindowError,
+    > {
+        let result = unsafe { carrot_window_gamepad_rumble(self.token, id.as_u64(), pad.raw, low, high, milliseconds) }
+        if result == 0 {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "Gamepad rumble is unavailable for this controller or backend".to_string(),
+                ),
+            )
+        }
+        if result < 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(())
     }
 
     /// Create a real window. Initial geometry and limits use logical units.

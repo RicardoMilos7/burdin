@@ -601,7 +601,7 @@ static const CwBackend *cw_x11_backend(void) {
         CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD | CW_CAP_TOUCH | CW_CAP_HIDPI,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
-        cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage
+        cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage, NULL, NULL
     };
     return &api;
 }

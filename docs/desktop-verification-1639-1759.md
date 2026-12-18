@@ -493,3 +493,26 @@ validate a real operating-system chooser. NativeRunner uses the desktop
 portal on X11/Wayland, IFileOpenDialog on Windows, and NSOpenPanel on macOS.
 If a Linux session does not provide a FileChooser portal, expect a chooser
 error instead of a selection; no fallback silently changes the request.
+
+## #1752: opt-in Win32 controller rumble
+
+With a compatible controller, run from a Windows desktop:
+
+```powershell
+.\target\ci\carrot.exe run packages/window/examples/native_gamepad.ct
+```
+
+- [ ] Focus the window and check the reported controller ID and whether
+  XInput 1.4 advertises rumble. Connecting or focusing should not start it.
+- [ ] Press keyboard **R** for a brief pulse, then repeat and use Alt+Tab,
+  minimize or close during the pulse. Motors should stop and must not
+  restart on focus return.
+- [ ] Press keyboard **X** to stop a pulse. Unplug during another pulse,
+  reconnect and confirm nothing plays until the next R press.
+- [ ] Try two controllers. Press a controller's south (A) button to select
+  it, then R. Only that controller should run. On hardware with no feedback,
+  ordinary input should continue without a rumble claim.
+
+The fake watchdog/provider tests do not use Windows or controller hardware.
+Rumble on other native backends, SDL/Radish integration, and touch gestures
+are outside this checkpoint.

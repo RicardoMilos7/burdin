@@ -371,6 +371,26 @@ int carrot_window_manage(uint64_t token, uint64_t id, int action, int a, int b) 
     return result;
 }
 
+int carrot_window_gamepad_rumble_supported(uint64_t token, uint64_t id, uint32_t device) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return -1;
+    if (!loop->api->gamepad_rumble_supported) return 0;
+    return loop->api->gamepad_rumble_supported(loop->state, window->state, device);
+}
+int carrot_window_gamepad_rumble(uint64_t token, uint64_t id, uint32_t device,
+                                uint16_t low, uint16_t high, uint32_t milliseconds) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return -1;
+    if (milliseconds > CW_RUMBLE_MAX_MS || ((milliseconds == 0) != (low == 0 && high == 0))) {
+        cw_fail("Gamepad rumble needs a nonzero motor and 1..2000 ms, or all zero to stop");
+        return -1;
+    }
+    if (!loop->api->gamepad_rumble) return 0;
+    return loop->api->gamepad_rumble(loop->state, window->state, device, low, high, milliseconds);
+}
+
 // Explicit process-global startup operation, never called by native open.
 // The public Carrot API is unsafe: the caller must run it before other threads
 // or locale-sensitive application/library initialization.

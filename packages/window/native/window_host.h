@@ -61,6 +61,7 @@ enum {
 
 // A submitted frame was accepted by the transport, not measured on a display.
 enum { CW_SUBMITTED = 1, CW_DEFERRED = 2 };
+enum { CW_RUMBLE_MAX_MS = 2000 };
 
 typedef struct CwBackend {
     unsigned capabilities;
@@ -101,6 +102,12 @@ typedef struct CwBackend {
     // 6=modal parent token split a=low32,b=high32; zero detaches parent.
     // Common registry validates parent membership/cycles and child lifetimes.
     int (*manage)(void *loop, void *owner, int action, int a, int b);
+    // Optional gamepad haptics, using the same device ID as CW_GAMEPAD.
+    // Both return -1 error, 0 unavailable, 1 supported/accepted. A probe
+    // never sets motor speeds. All zero arguments explicitly stop an owned pulse.
+    int (*gamepad_rumble_supported)(void *loop, void *owner, uint32_t device);
+    int (*gamepad_rumble)(void *loop, void *owner, uint32_t device,
+                         uint16_t low, uint16_t high, uint32_t milliseconds);
 } CwBackend;
 
 // Sets the common thread-local last-error text; returns 0 for convenience.

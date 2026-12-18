@@ -1,0 +1,77 @@
+// Real Windows/XInput smoke. No motor is started without an explicit key press.
+use std.time.{Duration, Instant, sleep}
+
+use window.{
+    BackendKind,
+    GamepadButton,
+    GamepadEvent,
+    GamepadId,
+    KeyCode,
+    KeyState,
+    NativeEventLoop,
+    WindowConfig,
+    WindowEvent,
+}
+
+fn main(): Result<()> {
+    let mut host = NativeEventLoop.open(BackendKind.Win32)?
+    let id = host.create_window(WindowConfig.new("Carrot XInput: A selects pad, R rumbles, X stops", 480.0, 200.0))?
+    let started = Instant.now()
+    let mut chosen: Option<GamepadId> = Option.None
+    while started.elapsed().as_millis() < 60000 {
+        for event in host.poll_events()?.iter() {
+            if event.window_id != id {
+                continue
+            }
+            match event.event {
+                WindowEvent.CloseRequested | WindowEvent.Destroyed => return Result.Ok(()),
+                WindowEvent.Keyboard(key) => {
+                    if key.state == KeyState.Pressed && key.code == KeyCode.Escape {
+                        return Result.Ok(())
+                    }
+                    if key.state == KeyState.Pressed && !key.repeat {
+                        if let Option.Some(pad) = chosen {
+                            if key.code == KeyCode.KeyR || key.code == KeyCode.KeyX {
+                                let response = if key.code == KeyCode.KeyR {
+                                    host.rumble_gamepad(id, pad, 17000, 10000, 1200)
+                                } else {
+                                    host.rumble_gamepad(id, pad, 0, 0, 0)
+                                }
+                                if let Result.Err(err) = response {
+                                    eprintln("Gamepad output unavailable: {}", err)
+                                }
+                            }
+                        }
+                    }
+                }
+                WindowEvent.Gamepad(GamepadEvent.Connected { id: pad, name }) => {
+                    println(
+                        "Controller {:?}: {}; rumble available: {}",
+                        pad,
+                        name,
+                        host.gamepad_rumble_supported(id, pad)?,
+                    )
+                    if chosen.is_none() {
+                        chosen = Option.Some(pad)
+                    }
+                }
+                WindowEvent.Gamepad(GamepadEvent.Disconnected(pad)) => {
+                    println("Controller {:?} route ended", pad)
+                    if chosen == Option.Some(pad) {
+                        chosen = Option.None
+                    }
+                }
+                WindowEvent.Gamepad(GamepadEvent.ButtonChanged { id: pad, button, pressed, value: _ }) => {
+                    if pressed && button == GamepadButton.South {
+                        chosen = Option.Some(pad)
+                        println("Selected controller {:?}. Press keyboard R to pulse.", pad)
+                    }
+                }
+                _ => (),
+            }
+        }
+        sleep(Duration.from_millis(16))
+    }
+    host.close_window(id)?
+    Result.Ok(())
+}

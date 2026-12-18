@@ -35,10 +35,22 @@ static int fake_poll(void *state, CwEvent *out) {
     (void)state; if (!fake_pending) return 0; *out = fake_event; fake_pending = 0; return 1;
 }
 static const CwBackend fake_api = {
-    CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE, NULL, fake_close, fake_create, fake_destroy,
-    fake_metrics, fake_native, fake_title, fake_size, fake_visible, fake_present, fake_poll,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    .capabilities = CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE,
+    .close = fake_close, .create = fake_create, .destroy = fake_destroy,
+    .metrics = fake_metrics, .native = fake_native, .title = fake_title, .size = fake_size,
+    .visible = fake_visible, .present = fake_present, .poll = fake_poll,
 };
+static unsigned rumble_calls;
+static int fake_rumble_supported(void *state, void *window, uint32_t id) {
+    (void)state;
+    return *(int *)window == 6 && id == 41;
+}
+static int fake_rumble(void *state, void *window, uint32_t id, uint16_t low, uint16_t high, uint32_t ms) {
+    if (!fake_rumble_supported(state, window, id)) return 0;
+    assert((low == 65535 && high == 11000 && ms == 2000) || (!low && !high && !ms));
+    ++rumble_calls;
+    return 1;
+}
 static uint64_t fake_loop(void) {
     CwLoop *loop = calloc(1, sizeof(*loop)); assert(loop);
     loop->token = cw_token(); loop->owner = &cw_thread; loop->api = &fake_api;
@@ -68,6 +80,22 @@ static void registry_tests(void) {
     assert(captured.token == second && captured.x == -7 && captured.y == 9);
     assert(captured.flags == (CW_INITIAL_FULLSCREEN | 6u));
     assert(carrot_window_capabilities(loop) == (CW_CAP_LIFECYCLE | CW_CAP_SOFTWARE));
+    assert(!carrot_window_gamepad_rumble_supported(loop, first, 41));
+    assert(!carrot_window_gamepad_rumble(loop, first, 41, 1, 1, 100));
+    assert(carrot_window_gamepad_rumble_supported(other, first, 41) < 0);
+    assert(carrot_window_gamepad_rumble(other, first, 41, 1, 1, 100) < 0);
+    CwBackend haptics = fake_api;
+    haptics.gamepad_rumble_supported = fake_rumble_supported;
+    haptics.gamepad_rumble = fake_rumble;
+    cw_loop(loop)->api = &haptics;
+    assert(carrot_window_gamepad_rumble_supported(loop, first, 41) == 1);
+    assert(!carrot_window_gamepad_rumble_supported(loop, first, 42) && !rumble_calls);
+    assert(carrot_window_gamepad_rumble(loop, first, 41, 1, 1, 2001) < 0);
+    assert(carrot_window_gamepad_rumble(loop, first, 41, 1, 1, 0) < 0);
+    assert(carrot_window_gamepad_rumble(loop, first, 41, 0, 0, 1) < 0 && !rumble_calls);
+    assert(carrot_window_gamepad_rumble(loop, first, 41, 65535, 11000, 2000) == 1);
+    assert(carrot_window_gamepad_rumble(loop, first, 41, 0, 0, 0) == 1 && rumble_calls == 2);
+    cw_loop(loop)->api = &fake_api;
     uint64_t handles[4]; assert(carrot_window_handles(loop, first, handles));
     assert(handles[0] == 123 && handles[1] == 456 && handles[2] == 0 && handles[3] == 0);
     assert(!carrot_window_handles(other, first, handles));

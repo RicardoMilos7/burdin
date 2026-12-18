@@ -91,6 +91,8 @@ typedef UINT (WINAPI *CwWin32SystemDpi)(void);
 typedef BOOL (WINAPI *CwWin32AdjustDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
 typedef BOOL (WINAPI *CwWin32TouchInfo)(UINT32, POINTER_TOUCH_INFO *);
 typedef DWORD (WINAPI *CwWin32GamepadGet)(DWORD, XINPUT_STATE *);
+typedef DWORD (WINAPI *CwWin32GamepadCaps)(DWORD, DWORD, XINPUT_CAPABILITIES *);
+#include "win32_rumble.h"
 typedef struct CwWin32Pad {
     DWORD packet;
     uint32_t buttons;
@@ -111,10 +113,13 @@ struct CwWin32Loop {
     CwWin32TouchInfo touch_info;
     uint32_t next_touch;
     CwWin32GamepadGet gamepad_get;
+    CwWin32GamepadCaps gamepad_caps;
+    CwWin32RumbleSet gamepad_set;
     HMODULE gamepad_library;
     CwWin32Window *gamepad_owner;
     CwWin32Pad gamepads[XUSER_MAX_COUNT];
-    ULONGLONG gamepad_sample_at;
+    CwWin32Rumble rumbles[XUSER_MAX_COUNT];
+    ULONGLONG gamepad_sample_at, rumble_probe_at;
     CwWin32Queued events[CW_WIN32_QUEUE_CAPACITY];
     size_t event_head, event_count;
     CwWin32Drop *active_drop;
@@ -518,6 +523,7 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
     }
     switch (message) {
         case WM_CLOSE:
+            cw_win32_stop_gamepad_rumbles(window);
             cw_win32_queue(window, (CwEvent){.kind = CW_CLOSE});
             return 0; // the application decides when to destroy the HWND
         case WM_DROPFILES:
@@ -591,8 +597,10 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             }
             break;
         case WM_ACTIVATE:
-            if (LOWORD(wparam) == WA_INACTIVE) cw_win32_unclip(window);
-            else cw_win32_update_clip(window);
+            if (LOWORD(wparam) == WA_INACTIVE) {
+                cw_win32_stop_gamepad_rumbles(window);
+                cw_win32_unclip(window);
+            } else cw_win32_update_clip(window);
             break;
         case WM_SHOWWINDOW:
             if (!wparam) {
@@ -899,6 +907,8 @@ static void cw_win32_destroy(void *state, void *window) { cw_win32_dispose(state
 static void cw_win32_close(void *state) {
     CwWin32Loop *loop = state;
     if (!cw_win32_owner(loop)) return;
+    // Drain every expiry callback before unloading XInput or freeing its slot.
+    for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i) cw_win32_rumble_dispose(&loop->rumbles[i]);
     while (loop->windows) if (!cw_win32_dispose(loop, loop->windows)) return;
     cw_win32_cancel_dialogs(loop, 0);
     if (loop->gamepad_library) FreeLibrary(loop->gamepad_library);
@@ -1032,8 +1042,15 @@ static int cw_win32_poll(void *state, CwEvent *out) {
     CwWin32Loop *loop = state;
     if (!cw_win32_owner(loop)) return -1;
     if (!out) { cw_fail("Missing Win32 event output"); return -1; }
-    if (loop->active_drop) { cw_win32_drop_next(loop, out); return 1; }
-    if (cw_win32_dialog_poll(loop, out)) return 1;
+    if (loop->active_drop) {
+        cw_win32_check_gamepad_rumbles(loop);
+        cw_win32_drop_next(loop, out);
+        return 1;
+    }
+    if (cw_win32_dialog_poll(loop, out)) {
+        cw_win32_check_gamepad_rumbles(loop);
+        return 1;
+    }
     cw_win32_poll_gamepads(loop);
     for (size_t i = 0; !loop->event_count && !loop->overflowed && i < CW_WIN32_PUMP_BUDGET; ++i)
         if (!cw_win32_pump(loop)) break;
@@ -1075,6 +1092,8 @@ static const CwBackend *cw_win32_backend(void) {
         .dialog = cw_win32_dialog,
         .cursor = cw_win32_cursor,
         .manage = cw_win32_manage,
+        .gamepad_rumble_supported = cw_win32_gamepad_rumble_supported,
+        .gamepad_rumble = cw_win32_gamepad_rumble,
     };
     return &backend;
 }
