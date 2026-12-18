@@ -726,8 +726,8 @@ Save before editing: watch stops the old process before building, so it cannot
 reliably save on shutdown. The helper is enabled only in Dev and Test profiles
 and is off unless your app calls it. Release calls return `Disabled` without
 running codecs or doing file I/O. Build errors still appear in the terminal.
-There is no in-process patching, state transfer over the network, or error
-overlay in this workflow.
+There is no in-process patching or state transfer over the network. An app
+that is still running can opt into the separate diagnostic panel below.
 
 You can exercise the restart without a window. Use a new, absolute filename
 in a directory you own, then run these as separate processes:
@@ -740,6 +740,49 @@ carrot run packages/radish/examples/dev_checkpoint.ct -- restore /absolute/path/
 The first invocation saves count 42 under schema 1; the second restores it
 into the newer schema before constructing the program. With `--release`,
 the same commands report that checkpoints are disabled and leave the file alone.
+
+## Display an app-owned development diagnostic
+
+An app that can continue running after a failed operation can create a
+`DevDiagnostic` and pass it to `dev_diagnostic_overlay`. Give each report a
+fresh ticket, a title, a detail, and optionally a location label like
+`src/preview.ct:12`. The overlay is a normal modal with scrollable plain
+text, not a compiler log viewer. It never reads a source location or
+interprets links or markup.
+
+Call the wrapper on every development frame with your same underlying
+view, including when you have no diagnostic. For example, your message
+type can wrap `DevDiagnosticAction` as follows:
+
+```carrot fragment
+// In an App view; active is Option<&DevDiagnostic>.
+dev_diagnostic_overlay(content, active, width, height, Msg.Diagnostic)
+```
+
+In update, compare the action's ticket with the current report. Dismiss
+that report on `Dismiss(ticket)`, or decide whether to try the operation
+again on `Retry(ticket)`. The widget will not retry, launch anything, or
+clear the report by itself. Escape and outside presses send the same
+Dismiss action as the Dismiss button, which is the initial focus.
+
+The limits are 160 UTF-8 bytes for the title, 4096 for detail, and 384 for
+location. A title and detail are required. Tabs and LF line breaks are
+allowed only in detail; other control characters are rejected. Pass only
+what you intend to display. There is no automatic error capture, process
+watcher, stack scraping, or build integration.
+
+This is separate from `DevCheckpoint`. If compilation fails after
+`carrot watch run` stops the prior process, the errors still go to the
+terminal. The panel is opt-in in Dev and Test. In other profiles,
+construction returns `Disabled` and the wrapper returns the original
+view before constructing a panel or mapping any actions.
+
+The headless fixture exercises both paths without opening a desktop window:
+
+```sh
+carrot run packages/radish/examples/dev_diagnostic_overlay.ct
+carrot run --release packages/radish/examples/dev_diagnostic_overlay.ct
+```
 
 ## Build and stage from the package manifest
 

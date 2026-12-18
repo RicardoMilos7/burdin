@@ -63,6 +63,7 @@ use design_tokens.{
 }
 use desktop_keys.IntoShortcutKey
 use dev_checkpoint.{DevCheckpoint, DevCheckpointError, DevRestore}
+use dev_diagnostic.{DevDiagnostic, DevDiagnosticAction, DevDiagnosticError, dev_diagnostic_overlay}
 use diagnostics.{DiagnosticHost, DiagnosticJournal, DiagnosticPhase, RunDiagnostic, RunDiagnostics}
 use drag.{
     Drag,

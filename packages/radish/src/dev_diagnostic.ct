@@ -1,0 +1,166 @@
+//! An explicitly supplied diagnostic in a development-only modal, not a log collector.
+
+priv use std.build
+
+priv use paragraph.paragraph
+priv use render_style.Style
+priv use tree.{Align, Element, Kind, button, column_of, scroll, stack, stack_of, wrap_of}
+
+priv const ENABLED: bool = build.profile == Profile.Dev || build.profile == Profile.Test
+priv const TITLE_LIMIT: usize = 160
+priv const DETAIL_LIMIT: usize = 4096
+priv const LOCATION_LIMIT: usize = 384
+
+/// The app must decide how to handle the action, and ignore old tickets.
+enum DevDiagnosticAction : Copy, Clone, Eq, Debug {
+    Retry(u64),
+    Dismiss(u64),
+}
+
+DevDiagnosticAction {
+    fn ticket(self): u64 {
+        match self {
+            DevDiagnosticAction.Retry(ticket) | DevDiagnosticAction.Dismiss(ticket) => ticket,
+        }
+    }
+}
+
+error enum DevDiagnosticError : Clone, Eq, Debug {
+    Disabled "Radish development diagnostics require the dev or test build profile",
+    TooLong "A development diagnostic exceeds 160 title, 4096 detail or 384 location UTF-8 bytes",
+    InvalidText "A development diagnostic requires a title and detail and permits only tabs and LF controls in detail",
+}
+
+/// Plain text the app has already chosen to display locally. Use a fresh
+/// ticket for each diagnostic. Location is an optional label, not a path
+/// handle. Do not supply secrets or other data your view should not reveal.
+struct DevDiagnostic : Clone, Debug {
+    priv ticket_id: u64,
+    priv title: String,
+    priv detail: String,
+    priv location: String,
+    priv can_retry: bool,
+}
+
+priv fn plain_text(input: str, multiline: bool): bool {
+    for ch in input.chars() {
+        if ch.is_control() && !(multiline && (ch == '\n' || ch == '\t')) {
+            return false
+        }
+    }
+    true
+}
+
+DevDiagnostic {
+    /// Validate all inputs before copying any strings. Neither construction nor
+    /// rendering reads a location, parses markup or schedules work.
+    fn new(ticket: u64, title: str, detail: str, location: str = "", can_retry: bool = true): Result<
+        DevDiagnostic,
+        DevDiagnosticError,
+    > {
+        if ENABLED {
+            if title.len() > TITLE_LIMIT || detail.len() > DETAIL_LIMIT || location.len() > LOCATION_LIMIT {
+                return Result.Err(DevDiagnosticError.TooLong)
+            }
+            if title.trim().is_empty()
+                || detail.trim().is_empty()
+                || (!location.is_empty() && location.trim().is_empty())
+                || !plain_text(title, false)
+                || !plain_text(detail, true)
+                || !plain_text(location, false) {
+                return Result.Err(DevDiagnosticError.InvalidText)
+            }
+            Result.Ok(DevDiagnostic {
+                ticket_id: ticket,
+                title: title.to_string(),
+                detail: detail.to_string(),
+                location: location.to_string(),
+                can_retry,
+            })
+        } else {
+            Result.Err(DevDiagnosticError.Disabled)
+        }
+    }
+
+    fn ticket(&self): u64 {
+        self.ticket_id
+    }
+}
+
+priv fn panel_extent(available: f64, cap: f64): f64 {
+    if !available.is_finite() {
+        return cap
+    }
+    let room = available.max(1.0)
+    (room - (room * 0.1).min(24.0)).clamp(1.0, cap)
+}
+
+priv fn panel<M: Clone>(issue: &DevDiagnostic, width: f64, height: f64, lift: Fn(DevDiagnosticAction): M): Element<M> {
+    let w = panel_extent(width, 620.0)
+    let h = panel_extent(height, 420.0)
+    let pad = (w.min(h) * 0.16).min(12.0)
+    let ticket = issue.ticket()
+    let dismiss = lift(DevDiagnosticAction.Dismiss(ticket))
+
+    // Keep the modal itself mounted across reports so its return-focus ID
+    // survives. New action IDs retire captures bound to the old report.
+    let mut actions = List<Element<M>>.with_capacity(2)
+    actions.push(
+        button("Dismiss").on_press(dismiss.clone()).key("dev-diagnostic-dismiss:{ticket}").height(32.0).autofocus(),
+    )
+    if issue.can_retry {
+        actions.push(
+            button("Retry")
+                .on_press(lift(DevDiagnosticAction.Retry(ticket)))
+                .key("dev-diagnostic-retry:{ticket}")
+                .height(32.0),
+        )
+    }
+    let mut heading = Style.new()
+    heading.font_size = 20.0
+    let mut parts = List<Element<M>>.with_capacity(4)
+    parts.push(paragraph<M>(issue.title.as_str()).styled(heading).live_region())
+    parts.push(wrap_of(actions).spacing(8.0))
+    if !issue.location.is_empty() {
+        parts.push(paragraph<M>(issue.location.as_str()).key("dev-diagnostic-location"))
+    }
+    parts.push(paragraph<M>(issue.detail.as_str()).key("dev-diagnostic-detail"))
+    let body = column_of(parts).spacing(8.0).align_children(Align.Stretch)
+    let scrolling = scroll(body).key("dev-diagnostic-scroll")
+    let dialog = Element<M>
+        .new(Kind.Dialog)
+        .named(issue.title.as_str())
+        .key("dev-diagnostic")
+        .width(w)
+        .height(h)
+        .padding(pad)
+        .align_children(Align.Stretch)
+        .child(scrolling)
+        .on_dismiss(dismiss)
+    stack([dialog]).align_children(Align.Center).styled(Style.new().background(0x100d2160).rounded(0.0))
+}
+
+/// Opt in from the app's view. Call this on every development frame, even
+/// without a diagnostic, to retain the underlying view and its widget IDs.
+/// Width and height are the available logical viewport size. The scrollable
+/// dialog focuses Dismiss by default; Escape or an outside press dismisses it.
+/// Retry does not close the dialog or perform recovery unless the app acts.
+/// Outside Dev and Test, this returns the original element without calling lift.
+fn dev_diagnostic_overlay<M: Clone>(
+    content: Element<M>,
+    diagnostic: Option<&DevDiagnostic>,
+    width: f64,
+    height: f64,
+    lift: Fn(DevDiagnosticAction): M,
+): Element<M> {
+    if ENABLED {
+        let mut layers = List<Element<M>>.with_capacity(2)
+        layers.push(content)
+        if let Option.Some(issue) = diagnostic {
+            layers.push(panel(issue, width, height, lift))
+        }
+        stack_of(layers).align_children(Align.Stretch)
+    } else {
+        content
+    }
+}
