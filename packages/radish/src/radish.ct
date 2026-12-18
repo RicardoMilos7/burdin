@@ -20,7 +20,16 @@ use close_prompt.ClosePrompt
 use data_combo.{ComboBox, ComboEvent}
 use data_combo.Choice as ComboChoice
 use data_list.{RowWindow, VirtualList}
-use data_table.{DataTable, TableCheckEvent, TableColumn, TableDraftEvent, TableEvent, TableRow, TableSortKey}
+use data_table.{
+    DataTable,
+    TableCellAlignment,
+    TableCheckEvent,
+    TableColumn,
+    TableDraftEvent,
+    TableEvent,
+    TableRow,
+    TableSortKey,
+}
 use data_tree.{TreeEntry, TreeEvent, TreeView}
 use decimal_field.{DecimalError, DecimalEvent, DecimalField}
 use desktop_keys.IntoShortcutKey

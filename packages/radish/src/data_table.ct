@@ -9,7 +9,7 @@ priv use data_list.VirtualList
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
 priv use render_style.Style
-priv use tree.{Element, Kind, Semantic, checkbox, text}
+priv use tree.{Element, Justify, Kind, Semantic, checkbox, row, text}
 
 /// Column configuration. Width includes the resize handle at its trailing edge.
 struct TableColumn {
@@ -96,6 +96,49 @@ TableSortKey {
         } else {
             order
         }
+    }
+}
+
+/// Horizontal alignment of a cell's contents, in logical reading order.
+///
+/// ```
+/// use radish.TableCellAlignment
+/// assert(TableCellAlignment.Start != TableCellAlignment.End)
+/// ```
+enum TableCellAlignment : Copy, Clone, Eq, Debug {
+    Start,
+    Center,
+    End,
+}
+
+TableCellAlignment {
+    priv fn justify(&self): Justify {
+        match *self {
+            TableCellAlignment.Start => Justify.Start,
+            TableCellAlignment.Center => Justify.Center,
+            TableCellAlignment.End => Justify.End,
+        }
+    }
+}
+
+// A custom view decorates a cell; the outer table cell remains the only
+// pointer/focus/shortcut owner. Eager labels/icons/canvas children still paint.
+priv fn presentation_only<M>(item: &mut Element<M>) {
+    item.focusable = false
+    item.focus_on_mount = false
+    item.focus_scope = false
+    item.skip_self_hit = true
+    item.selectable = false
+    item.message = Option.None
+    item.accelerator = Option.None
+    item.event_handler = Option.None
+    item.value_handler = Option.None
+    item.input_handler = Option.None
+    item.deferred = Option.None
+    item.popover = Option.None
+    item.dismiss_message = Option.None
+    for child in item.children.iter_mut() {
+        presentation_only(child)
     }
 }
 
@@ -245,6 +288,8 @@ struct DataTable {
     priv sort_column: Option<usize>,
     priv extractors: Map<usize, Shared<Fn(str): TableSortKey>>,
     priv active_keys: List<TableSortKey>,
+    priv formatters: Map<usize, Shared<Fn(str): String>>,
+    priv alignment: Map<usize, TableCellAlignment>,
     priv descending: bool,
     priv selected: Option<usize>,
     priv cursor: Option<usize>,
@@ -270,6 +315,8 @@ DataTable {
             sort_column: Option.None,
             extractors: Map<usize, Shared<Fn(str): TableSortKey>>.new(),
             active_keys: List<TableSortKey>.new(),
+            formatters: Map<usize, Shared<Fn(str): String>>.new(),
+            alignment: Map<usize, TableCellAlignment>.new(),
             descending: false,
             selected: Option.None,
             cursor: Option.None,
@@ -484,6 +531,52 @@ DataTable {
         } else {
             0.0
         }
+    }
+
+    /// Format visible values and their accessible names without changing stored
+    /// strings, sort keys, or the editable draft.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Weight", 112.0)]), 120.0)
+    /// assert(table.set_cell_formatter(0, |value: str| format("{} kg", value)))
+    /// ```
+    fn set_cell_formatter(&mut self, column: usize, formatter: Fn(str): String): bool {
+        if column >= self.columns.len() {
+            return false
+        }
+        self.formatters.insert(column, Shared.new(formatter))
+        true
+    }
+
+    /// Restore the raw visible value of a column.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Raw", 100.0)]), 120.0)
+    /// assert(!table.clear_cell_formatter(0))
+    /// ```
+    fn clear_cell_formatter(&mut self, column: usize): bool {
+        self.formatters.remove(&column).is_some()
+    }
+
+    /// Set display alignment only. Editing, column width and row checks are unchanged.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableCellAlignment}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Units", 90.0)]), 120.0)
+    /// assert(table.set_cell_alignment(0, TableCellAlignment.End))
+    /// ```
+    fn set_cell_alignment(&mut self, column: usize, alignment: TableCellAlignment): bool {
+        if column >= self.columns.len() {
+            return false
+        }
+        if alignment == TableCellAlignment.Start {
+            let _ = self.alignment.remove(&column)
+        } else {
+            self.alignment.insert(column, alignment)
+        }
+        true
     }
 
     /// Resize a column, respecting its minimum and leaving room for the handle.
@@ -911,7 +1004,13 @@ DataTable {
         row
     }
 
-    priv fn cell<M>(&self, source: usize, column: usize, route: &Shared<Fn(TableEvent): M>): Element<M> {
+    priv fn cell<M>(
+        &self,
+        source: usize,
+        column: usize,
+        route: &Shared<Fn(TableEvent): M>,
+        render: &Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+    ): Element<M> {
         let title = self.columns[column].title.as_str()
         let value = self.rows[source].cells[column].as_str()
         let id = self.ids.slots[source]
@@ -941,9 +1040,34 @@ DataTable {
         }
         let previous = self.selection()
         let selected = previous == Option.Some((id, column))
-        let label = text<M>(value).padding(4.0)
+        let display = match self.formatters.get(&column) {
+            Option.Some(formatter) => {
+                let show = formatter.get()
+                Option.Some(show(value))
+            }
+            Option.None => Option.None,
+        }
+        let has_format = display.is_some()
+        let formatted = display orelse String.new()
+        let visible = if has_format { formatted.as_str() } else { value }
+
+        let align = match self.alignment.get(&column) {
+            Option.Some(alignment) => *alignment,
+            Option.None => TableCellAlignment.Start,
+        }
+        let label = if let Option.Some(draw) = *render {
+            let mut custom = draw(&self.rows[source], id, column, selected)
+            presentation_only(&mut custom)
+            row([custom]).justify(align.justify()).padding(4.0)
+        } else if align != TableCellAlignment.Start {
+            let mut item = text<M>(visible)
+            presentation_only(&mut item)
+            row([item]).justify(align.justify()).padding(4.0)
+        } else {
+            text<M>(visible).padding(4.0)
+        }
         let mut item = label
-            .named("{title}: {value}")
+            .named("{title}: {visible}")
             .semantic(Semantic.Cell(selected))
             .on_press(send(route, TableEvent.Select(id, column)))
         // Keep the passive row's public key, but never reuse an actionable
@@ -973,6 +1097,7 @@ DataTable {
         route: &Shared<Fn(TableEvent): M>,
         check_column: bool,
         leading: Option<Element<M>>,
+        render: &Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
     ): Element<M> {
         let source = self.order[index]
         let h = self.viewport.row_height(index)
@@ -994,7 +1119,7 @@ DataTable {
             x = CHECK_COLUMN_WIDTH
         }
         for column in 0..self.columns.len() {
-            let cell = self.cell(source, column, route)
+            let cell = self.cell(source, column, route, render)
             let width = self.columns[column].width
             cells.push(cell.width(width).height(h).at(x, 0.0))
             x += width
@@ -1012,13 +1137,45 @@ DataTable {
     /// assert_eq(view.children.len(), 2)
     /// ```
     fn view<M>(&self, wrap: Fn(TableEvent): M): Element<M> {
+        self.table_view(wrap, Option.None)
+    }
+
+    /// Draw eager visual contents for visible cells. The renderer receives the
+    /// record, immutable source ID, data column index and selection flag.
+    /// The table owns interaction; presentation children cannot take focus,
+    /// pointer input, or shortcuts. Edit mode always uses the stock raw-text editor.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableEvent, TableRow, text}
+    /// let table = DataTable.new(List<TableColumn>.from([TableColumn.new("Status", 110.0)]), 120.0)
+    /// let view = table.view_with_cell_renderer(|event: TableEvent| event,
+    ///     |row: &TableRow, _id: usize, column: usize, selected: bool| {
+    ///         text<TableEvent>(row.cells[column].as_str())
+    ///     })
+    /// assert_eq(view.children.len(), 2)
+    /// ```
+    fn view_with_cell_renderer<M>(
+        &self,
+        wrap: Fn(TableEvent): M,
+        render: Fn(&TableRow, usize, usize, bool): Element<M>,
+    ): Element<M> {
+        self.table_view(wrap, Option.Some(render))
+    }
+
+    priv fn table_view<M>(
+        &self,
+        wrap: Fn(TableEvent): M,
+        render: Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+    ): Element<M> {
         let route = Shared.new(wrap)
         let header = self.headings(&route)
         let width = header.preferred_width
         let wheel = route.clone()
-        let body = self.viewport.view(width, |index: usize| self.build_row(index, &route, false, Option.None), |dy| {
-            send(&wheel, TableEvent.Scroll(dy))
-        })
+        let body = self.viewport.view(
+            width,
+            |index: usize| self.build_row(index, &route, false, Option.None, &render),
+            |dy| { send(&wheel, TableEvent.Scroll(dy)) },
+        )
         self.table_surface(header, body, width)
     }
 
@@ -1063,7 +1220,7 @@ DataTable {
                     // must not expose an invisible checkbox to Tab or AT.
                     Option.None
                 }
-                self.build_row(index, &route, true, action)
+                self.build_row(index, &route, true, action, &Option.None)
             },
             |dy| { send(&wheel, TableEvent.Scroll(dy)) },
         )

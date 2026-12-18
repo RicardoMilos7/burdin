@@ -96,6 +96,31 @@ validated canonical ISO string as `TableSortKey.Text`. For case-insensitive
 ordering, return `TableSortKey.Text(unicode.case_fold(value))`. Use one key kind
 per valid column. Call `clear_sort_key` to restore raw-text comparison.
 
+### Format and align cells
+
+Use `set_cell_formatter` to display an amount such as `12 kg` while keeping the
+stored and editable value `12`. The accessible name uses the formatted
+value. Set `TableCellAlignment.End` for trailing alignment (right alignment
+in a left-to-right table). For badges, icons or a custom drawing, use
+`view_with_cell_renderer`. The callback receives the live row, immutable
+source ID, column index and selection state. Provide eager visual content;
+the table still owns focus, pointer input, selection and editing. Draft rows
+always use the stock raw-text editor rather than the visual renderer.
+
+```carrot
+use radish.{DataTable, TableCellAlignment, TableColumn, TableEvent, TableRow}
+
+fn main() {
+    let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Weight", 120.0)]), 120.0)
+    assert(table.set_cell_formatter(0, |value: str| format("{} kg", value)))
+    assert(table.set_cell_alignment(0, TableCellAlignment.End))
+    assert(table.push(TableRow.new("crate", ["12"])))
+    let _ = table.view(|event: TableEvent| event)
+    assert_eq(table.row(0).unwrap().cells[0].as_str(), "12")
+}
+```
+
+
 ## Virtualize the view, not the data
 
 Virtualization means the tree contains the rows near the viewport, rather
