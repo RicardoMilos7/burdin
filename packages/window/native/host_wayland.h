@@ -47,7 +47,7 @@ typedef struct CwwApi {
     struct CwwProxy *(*marshal)(struct CwwProxy *, uint32_t,
                                 const CwwInterface *, uint32_t, uint32_t, ...);
     const CwwInterface *registry, *compositor, *surface, *shm, *pool, *buffer;
-    const CwwInterface *seat, *pointer, *keyboard;
+    const CwwInterface *seat, *pointer, *keyboard, *output;
 } CwwApi;
 
 typedef struct CwwXkb {
@@ -64,9 +64,16 @@ typedef struct CwwXkb {
     int (*active)(void *, const char *, unsigned);
 } CwwXkb;
 #define CWW_INPUT_CAP 128u
+#define CWW_OUTPUT_CAP 32u
 
 typedef struct CwwLoop CwwLoop;
 typedef struct CwwWindow CwwWindow;
+typedef struct CwwOutput {
+    CwwLoop *loop;
+    struct CwwProxy *proxy;
+    uint32_t name;
+    unsigned scale, next_scale;
+} CwwOutput;
 typedef struct CwwBuffer {
     struct CwwProxy *proxy;
     void *pixels;
@@ -81,6 +88,11 @@ struct CwwLoop {
     CwwMessage shell_methods[4], surface_methods[5], toplevel_methods[14];
     const CwwInterface *surface_constructor[2], *toplevel_constructor[1];
     CwwWindow *windows;
+    struct CwwProxy *viewporter, *fraction_manager;
+    CwwInterface viewporter_type, fraction_manager_type;
+    CwwMessage viewporter_methods[2], fraction_manager_methods[2];
+    const CwwInterface *viewport_constructor[2], *fraction_constructor[2];
+    CwwOutput outputs[CWW_OUTPUT_CAP];
     struct CwwProxy *seat, *pointer, *keyboard;
     uint32_t seat_name;
     uint64_t pointer_token, keyboard_token;
@@ -96,12 +108,15 @@ struct CwwWindow {
     CwwLoop *loop;
     CwwWindow *next;
     struct CwwProxy *surface, *xdg_surface, *toplevel;
+    struct CwwProxy *viewport, *fraction;
+    uint32_t outputs;
+    unsigned scale_120, preferred_scale_120;
     CwwBuffer buffers[3];
     uint64_t token;
     int width, height, min_width, min_height, max_width, max_height;
     int pending_width, pending_height;
     int visible, configured, maximized, focused, pending_maximized, pending_focus;
-    int close_requested, resize, focus, redraw;
+    int close_requested, resize, focus, redraw, scale_changed;
 };
 
 static const CwwMessage cww_shell_events[] = {{"ping", "u", NULL}};
@@ -143,6 +158,7 @@ static int cww_load(CwwApi *api) {
     CWW_IF(seat, "wl_seat_interface");
     CWW_IF(pointer, "wl_pointer_interface");
     CWW_IF(keyboard, "wl_keyboard_interface");
+    CWW_IF(output, "wl_output_interface");
 #undef CWW_IF
     return 1;
 }
@@ -186,6 +202,7 @@ static void cww_dispose(CwwLoop *loop, struct CwwProxy *proxy, uint32_t opcode) 
     if (proxy) loop->api.marshal(proxy, opcode, NULL, loop->api.version(proxy), 1);
 }
 
+#include "host_wayland_scale.h"
 #include "host_wayland_input.h"
 
 static void cww_ping(void *data, struct CwwProxy *shell, uint32_t serial) {
@@ -214,6 +231,17 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
         type = &loop->shell_type;
         slot = &loop->shell;
     }
+    if (!slot && strcmp(interface, "wl_output") == 0) {
+        if (version >= 1) cww_add_output(loop, registry, name, version);
+        return;
+    }
+    if (!slot && strcmp(interface, "wp_viewporter") == 0) {
+        type = &loop->viewporter_type;
+        slot = &loop->viewporter;
+    } else if (!slot && strcmp(interface, "wp_fractional_scale_manager_v1") == 0) {
+        type = &loop->fraction_manager_type;
+        slot = &loop->fraction_manager;
+    }
     if (!slot && strcmp(interface, "wl_seat") == 0 && !loop->seat && version >= 1) {
         uint32_t bind_version = version > 5 ? 5 : version;
         const CwwInterface *seat = loop->api.seat;
@@ -227,7 +255,9 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
         return;
     }
     if (!slot || *slot || version < 1) return;
-    *slot = loop->api.marshal(registry, 0, type, 1, 0, name, type->name, 1u, NULL);
+    uint32_t bound_version = slot == &loop->compositor ? (version > 4 ? 4 : version) : 1;
+    *slot = loop->api.marshal(registry, 0, type, bound_version, 0,
+                              name, type->name, bound_version, NULL);
     if (!*slot) return;
     if (slot == &loop->shell &&
         loop->api.listen(*slot, (void (**)(void))&cww_shell_listener, loop) < 0) {
@@ -243,6 +273,8 @@ static void cww_global_remove(void *data, struct CwwProxy *registry, uint32_t na
     (void)registry;
     CwwLoop *loop = data;
     if (loop->seat && loop->seat_name == name) cww_clear_seat(loop);
+    for (size_t i = 0; i < CWW_OUTPUT_CAP; i++)
+        if (loop->outputs[i].proxy && loop->outputs[i].name == name) cww_remove_output(loop, i);
 }
 static const struct {
     void (*global)(void *, struct CwwProxy *, uint32_t, const char *, uint32_t);
@@ -256,6 +288,8 @@ static void cww_clear_buffer(CwwLoop *loop, CwwBuffer *buffer) {
 }
 static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
     for (size_t i = 0; i < 3; i++) cww_clear_buffer(loop, &w->buffers[i]);
+    cww_dispose(loop, w->fraction, 0);
+    cww_dispose(loop, w->viewport, 0);
     cww_dispose(loop, w->toplevel, 0);
     cww_dispose(loop, w->xdg_surface, 0);
     cww_dispose(loop, w->surface, 0);
@@ -270,6 +304,9 @@ static void cww_close(void *ctx) {
     }
     if (loop->display) {
         cww_clear_seat(loop);
+        for (size_t i = 0; i < CWW_OUTPUT_CAP; i++) cww_remove_output(loop, i);
+        cww_dispose(loop, loop->fraction_manager, 0);
+        cww_dispose(loop, loop->viewporter, 0);
         cww_dispose(loop, loop->shell, 0);
         if (loop->shm) loop->api.destroy(loop->shm);
         if (loop->compositor) loop->api.destroy(loop->compositor);
@@ -289,6 +326,7 @@ static void *cww_open(void) {
         return NULL;
     }
     cww_protocol(loop);
+    cww_scale_protocol(loop);
     loop->display = loop->api.connect(NULL);
     if (!loop->display) {
         cw_fail("could not connect to Wayland compositor");
@@ -341,6 +379,7 @@ static void cww_configure(void *data, struct CwwProxy *xdg_surface, uint32_t ser
         w->width = width;
         w->height = height;
         w->resize = 1;
+        cww_scale_geometry(w);
     }
     if (w->focused != w->pending_focus) {
         w->focused = w->pending_focus;
@@ -363,6 +402,7 @@ static void *cww_create(void *ctx, const CwConfig *config) {
     if (!w) { cw_fail("could not allocate Wayland window"); return NULL; }
     w->loop = loop;
     w->token = config->token;
+    w->scale_120 = 120;
     w->width = config->width;
     w->height = config->height;
     w->visible = (config->flags & 1u) != 0;
@@ -371,19 +411,22 @@ static void *cww_create(void *ctx, const CwConfig *config) {
     w->min_height = resize ? config->min_height : config->height;
     w->max_width = resize ? config->max_width : config->width;
     w->max_height = resize ? config->max_height : config->height;
-    w->surface = loop->api.marshal(loop->compositor, 0, loop->api.surface, 1, 0, NULL);
+    uint32_t surface_version = loop->api.version(loop->compositor);
+    w->surface = loop->api.marshal(loop->compositor, 0, loop->api.surface, surface_version, 0, NULL);
     if (w->surface)
         w->xdg_surface = loop->api.marshal(loop->shell, 2, &loop->xdg_surface_type,
                                            1, 0, NULL, w->surface);
     if (w->xdg_surface)
         w->toplevel = loop->api.marshal(w->xdg_surface, 1, &loop->toplevel_type, 1, 0, NULL);
     if (!w->toplevel ||
+        loop->api.listen(w->surface, (void (**)(void))&cww_wl_surface_listener, w) < 0 ||
         loop->api.listen(w->xdg_surface, (void (**)(void))&cww_surface_listener, w) < 0 ||
         loop->api.listen(w->toplevel, (void (**)(void))&cww_toplevel_listener, w) < 0) {
         cww_clear_window(loop, w);
         cw_fail("could not create Wayland xdg-shell window");
         return NULL;
     }
+    cww_attach_fractional_scale(w);
     CWW_REQUEST(loop, w->toplevel, 2, config->title);
     cww_limits(w);
     if (w->visible) CWW_REQUEST0(loop, w->surface, 6);
@@ -408,7 +451,9 @@ static int cww_metrics(void *ctx, void *window, CwMetrics *out) {
     (void)ctx;
     const CwwWindow *w = window;
     // The compositor does not expose a toplevel's global position via xdg-shell.
-    *out = (CwMetrics){.width = w->width, .height = w->height, .scale = 1.0,
+    *out = (CwMetrics){.width = cww_pixels(w->width, w->scale_120),
+                      .height = cww_pixels(w->height, w->scale_120),
+                      .scale = (double)w->scale_120 / 120.0,
                        .visible = w->visible, .maximized = w->maximized};
     return 1;
 }
@@ -431,6 +476,8 @@ static int cww_size(void *ctx, void *window, int width, int height) {
     CwwWindow *w = window;
     if (w->maximized)
         return cw_fail("Wayland compositor controls maximized window size");
+    width = cww_logical(width, w->scale_120);
+    height = cww_logical(height, w->scale_120);
     if (w->min_width > 0 && width < w->min_width) width = w->min_width;
     if (w->max_width > 0 && width > w->max_width) width = w->max_width;
     if (w->min_height > 0 && height < w->min_height) height = w->min_height;
@@ -438,6 +485,7 @@ static int cww_size(void *ctx, void *window, int width, int height) {
     if (width != w->width || height != w->height) {
         w->width = width;
         w->height = height;
+        if (w->surface) cww_scale_geometry(w);
         w->resize = w->redraw = 1;
     }
     return 1;
@@ -516,7 +564,8 @@ static int cww_present(void *ctx, void *window, int width, int height,
     if (width <= 0 || height <= 0 || width > INT_MAX / 4 ||
         (size_t)height > ((size_t)256 * 1024 * 1024) / ((size_t)width * 4) ||
         length != (size_t)width * (size_t)height * 4 || !rgba ||
-        width != w->width || height != w->height)
+        width != cww_pixels(w->width, w->scale_120) ||
+        height != cww_pixels(w->height, w->scale_120))
         return cw_fail("Wayland software frame does not match the configured extent");
     CwwBuffer *buffer = NULL;
     for (size_t i = 0; i < 3; i++) {
@@ -539,7 +588,10 @@ static int cww_present(void *ctx, void *window, int width, int height,
         out[i + 3] = 255;
     }
     CWW_REQUEST(loop, w->surface, 1, buffer->proxy, 0, 0);
-    CWW_REQUEST(loop, w->surface, 2, 0, 0, width, height);
+    if (loop->api.version(w->surface) >= 4)
+        CWW_REQUEST(loop, w->surface, 9, 0, 0, width, height);
+    else
+        CWW_REQUEST(loop, w->surface, 2, 0, 0, w->width, w->height);
     CWW_REQUEST0(loop, w->surface, 6);
     buffer->busy = 1;
     return 1;
@@ -584,11 +636,17 @@ static int cww_poll(void *ctx, CwEvent *out) {
         if (w->close_requested) {
             w->close_requested = 0;
             event.kind = CW_CLOSE;
+        } else if (w->scale_changed) {
+            w->scale_changed = 0;
+            event.kind = CW_SCALE;
+            event.x = (double)w->scale_120 / 120.0;
+            event.a = cww_pixels(w->width, w->scale_120);
+            event.b = cww_pixels(w->height, w->scale_120);
         } else if (w->resize) {
             w->resize = 0;
             event.kind = CW_RESIZED;
-            event.a = w->width;
-            event.b = w->height;
+            event.a = cww_pixels(w->width, w->scale_120);
+            event.b = cww_pixels(w->height, w->scale_120);
         } else if (w->focus) {
             w->focus = 0;
             event.kind = CW_FOCUS;
@@ -623,7 +681,7 @@ static int cww_poll(void *ctx, CwEvent *out) {
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT,
+                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
@@ -635,4 +693,5 @@ static const CwBackend *cw_wayland_backend(void) {
 #undef CWW_REQUEST
 #undef CWW_REQUEST0
 #undef CWW_INPUT_CAP
+#undef CWW_OUTPUT_CAP
 #endif

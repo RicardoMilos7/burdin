@@ -24,11 +24,18 @@ int main(void) {
     const CwBackend *backend = cw_wayland_backend();
     assert((backend->capabilities & (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE)) ==
            (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE));
-    CwwWindow window = {.width = 16, .height = 8, .min_width = 4, .max_width = 24};
+    CwwWindow window = {
+        .width = 16, .height = 8, .min_width = 4, .max_width = 24, .scale_120 = 120
+    };
     CwMetrics metrics;
     assert(backend->size(&loop, &window, 32, 10));
     assert(backend->metrics(&loop, &window, &metrics));
     assert(metrics.width == 24 && metrics.height == 10 && metrics.scale == 1.0);
+    window.scale_120 = 150;
+    assert(backend->metrics(&loop, &window, &metrics));
+    assert(metrics.width == 30 && metrics.height == 13 && metrics.scale == 1.25);
+    assert(cww_logical(30, 150) == 24);
+    window.scale_120 = 120;
     assert(!backend->present(&loop, &window, 24, 10, NULL, 0));
     assert(strstr(last_error, "initial configure"));
     window.configured = 1;

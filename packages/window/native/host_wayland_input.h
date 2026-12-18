@@ -49,8 +49,9 @@ static void cww_pointer_enter(void *data, struct CwwProxy *p, uint32_t serial,
     CwwLoop *loop = data;
     CwwWindow *w = cww_find_surface(loop, surface);
     loop->pointer_token = w ? w->token : 0;
-    loop->pointer_x = (double)x / 256.0;
-    loop->pointer_y = (double)y / 256.0;
+    double pixels = w ? (double)w->scale_120 / (120.0 * 256.0) : 1.0 / 256.0;
+    loop->pointer_x = (double)x * pixels;
+    loop->pointer_y = (double)y * pixels;
     cww_input_enqueue(loop, (CwEvent){.window = loop->pointer_token, .kind = CW_ENTER,
                                       .x = loop->pointer_x, .y = loop->pointer_y});
 }
@@ -66,8 +67,11 @@ static void cww_pointer_leave(void *data, struct CwwProxy *p, uint32_t serial,
 static void cww_pointer_motion(void *data, struct CwwProxy *p, uint32_t time, int32_t x, int32_t y) {
     (void)p; (void)time;
     CwwLoop *loop = data;
-    loop->pointer_x = (double)x / 256.0;
-    loop->pointer_y = (double)y / 256.0;
+    double pixels = 1.0 / 256.0;
+    for (const CwwWindow *w = loop->windows; w; w = w->next)
+        if (w->token == loop->pointer_token) { pixels *= (double)w->scale_120 / 120.0; break; }
+    loop->pointer_x = (double)x * pixels;
+    loop->pointer_y = (double)y * pixels;
     cww_input_enqueue(loop, (CwEvent){.window = loop->pointer_token, .kind = CW_MOTION,
                                       .x = loop->pointer_x, .y = loop->pointer_y,
                                       .modifiers = cww_modifiers(loop)});
