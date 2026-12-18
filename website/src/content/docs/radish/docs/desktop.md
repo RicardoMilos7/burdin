@@ -1146,3 +1146,16 @@ still needs to be checked on the target desktop.
 When testing, click **Increment**, then focus it with Tab and activate it with
 the keyboard. Resize and close the window. Repeat the check with `gpu` and use
 a real supported adapter before reporting hardware GPU presentation.
+
+## Configure an opt-in native window
+
+Use `NativeRunner.open_configured(program, window_config, backend, mode)`
+when you need the native backend to apply startup size limits, decorations,
+initial maximization, or supported topmost hints. It attaches access support
+before first show. A hidden configuration stays hidden until
+`set_visible(true)`; the app can step without presenting while hidden.
+
+Both the SDL runner and `NativeRunner` install `App.initial_assets()`
+before their first frame. Use `install_assets` to upsert a catalog later.
+The native runner is still opt-in; its desktop services and GPU presentation
+need platform verification.

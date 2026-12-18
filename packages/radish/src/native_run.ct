@@ -17,6 +17,7 @@ priv use window.{
 }
 
 priv use app.{App, Program}
+priv use assets.Assets
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use events.Input
 priv use native_access.NativeAccess
@@ -35,6 +36,14 @@ priv fn native_startup(config: WindowConfig): (WindowConfig, String, bool) {
     let title = config.title.clone()
     let visible = config.visible
     (config.with_visible(false), title, visible)
+}
+
+priv fn native_renderer(initial: Option<&Assets>): Renderer {
+    let mut renderer = Renderer.new()
+    if let Option.Some(catalog) = initial {
+        let _ = catalog.install(&mut renderer)
+    }
+    renderer
 }
 
 priv const NATIVE_PREEDIT: u32 = 64
@@ -187,9 +196,10 @@ where
         app.tree.use_system_fonts(true)
         app.tree.set_scale(metrics.scale)
         app.tree.resize((metrics.size.width as f64) / metrics.scale, (metrics.size.height as f64) / metrics.scale)
+        let renderer = native_renderer(app.model.initial_assets())
         Result.Ok(NativeRunner<A, M> {
             program: app,
-            renderer: Renderer.new(),
+            renderer,
             presentation: Option.None,
             fallback_reason: Option.None,
             desktop_error: Option.None,
@@ -214,6 +224,17 @@ where
             close_message: Option.None,
             close_serial: 0,
         })
+    }
+
+    /// Upsert a catalog for the future native frames. Repaint only when a
+    /// registered handle changed. An app's initial_assets are installed
+    /// automatically before the first frame.
+    fn install_assets(&mut self, assets: &Assets): bool {
+        let changed = assets.install(&mut self.renderer)
+        if changed {
+            self.dirty = true
+        }
+        changed
     }
 
     /// Last metrics observed by the runner, in native coordinates.
@@ -679,4 +700,20 @@ test "native startup keeps window options while separating requested visibility"
     assert_eq(hidden.position.unwrap().x, -75.0)?
     let (still_hidden, _, show) = native_startup(WindowConfig.new("Hidden", 400.0, 200.0).with_visible(false))
     assert(!show && !still_hidden.visible)?
+}
+
+priv use graphics.Rgba
+
+priv use tree.image
+
+test "native startup installs declared assets before recording the first scene" {
+    let mut catalog = Assets.new()
+    let svg = "<svg viewBox=\"0 0 2 2\"><rect width=\"2\" height=\"2\" fill=\"#9e203e\"/></svg>"
+    catalog.put_svg("badge", svg, 8, 8).unwrap()
+    let mut first = native_renderer(Option.Some(&catalog))
+    let mut scene = Tree<i32>.new(8.0, 8.0)
+    scene.rebuild(image<i32>("badge", 8.0, 8.0))
+    let captured = first.capture_scene(&scene, 8, 8, 1.0, Option.None).unwrap()
+    assert_eq(captured.image.get_pixel(4, 4), Option.Some(Rgba.rgb(158, 32, 62)))?
+    assert(!catalog.install(&mut first))?
 }
