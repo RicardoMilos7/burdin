@@ -300,6 +300,45 @@ static void check_dialog_transport(const CwBackend *backend, void *state, void *
     assert(!backend->dialog(loop, first, 92, 1, incomplete, sizeof(incomplete) - 1, ""));
 }
 
+static void check_window_management(const CwBackend *backend, void *loop, void *first, void *second, HWND a, HWND b) {
+    assert(backend->manage(loop, first, 1, 50, 60));
+    CwMetrics before, fullscreen, after;
+    assert(backend->metrics(loop, first, &before) && before.x == 50 && before.y == 60 && !before.visible);
+    assert(!backend->manage(loop, first, 2, 2, 0)); // exclusive is not equivalent to borderless
+    assert(backend->manage(loop, first, 2, 1, 0));
+    assert(backend->metrics(loop, first, &fullscreen) && !fullscreen.visible);
+    assert((GetWindowLongPtrW(a, GWL_STYLE) & WS_POPUP) != 0);
+    assert(!backend->size(loop, first, 321, 240));
+    assert(!backend->manage(loop, first, 1, 40, 50));
+    assert(backend->manage(loop, first, 2, 0, 0));
+    assert(backend->metrics(loop, first, &after) && !after.visible);
+    assert(before.x == after.x && before.y == after.y && before.width == after.width && before.height == after.height);
+    assert((GetWindowLongPtrW(a, GWL_STYLE) & WS_CAPTION) == WS_CAPTION);
+    assert(backend->manage(loop, first, 4, 1, 0));
+    assert(GetWindowLongPtrW(a, GWL_EXSTYLE) & WS_EX_TOPMOST);
+    assert(backend->manage(loop, first, 4, 0, 0));
+    assert(!(GetWindowLongPtrW(a, GWL_EXSTYLE) & WS_EX_TOPMOST));
+    assert(!backend->manage(loop, first, 5, 0, 0)); // hidden window cannot take foreground
+
+    assert(!backend->manage(loop, second, 6, 30, 0)); // foreign owner token
+    assert(backend->manage(loop, second, 6, 10, 0));
+    assert(GetWindow(b, GW_OWNER) == a && IsWindowEnabled(a));
+    assert(!backend->manage(loop, first, 6, 20, 0)); // parent cycle
+    // Drive the same modal counting method used by native show/hide, without
+    // displaying a window or blocking this smoke on a modal dialogue.
+    cw_win32_modal_state(second, 1);
+    assert(!IsWindowEnabled(a));
+    cw_win32_modal_state(second, 0);
+    assert(IsWindowEnabled(a));
+    EnableWindow(a, FALSE);
+    cw_win32_modal_state(second, 1);
+    cw_win32_modal_state(second, 0);
+    assert(!IsWindowEnabled(a)); // do not enable a parent the app already disabled
+    EnableWindow(a, TRUE);
+    assert(backend->manage(loop, second, 6, 0, 0));
+    assert(!GetWindow(b, GW_OWNER));
+}
+
 int main(int argc, char **argv) {
     check_clipboard_encoding();
     check_ime_encoding();
@@ -311,6 +350,7 @@ int main(int argc, char **argv) {
     assert(backend->capabilities & CW_CAP_PREEDIT);
     assert(backend->capabilities & CW_CAP_DIALOGS);
     assert(backend->capabilities & CW_CAP_CURSOR);
+    assert(backend->capabilities & CW_CAP_MANAGE);
     // A second independent loop tests class reuse and message isolation.
     void *loop = backend->open(), *other = backend->open();
     assert(loop && other);
@@ -361,6 +401,7 @@ int main(int argc, char **argv) {
     wchar_t text[64];
     assert(GetWindowTextW(a, text, (int)(sizeof(text) / sizeof(*text))));
     assert(!wcscmp(text, L"Harvest \u2600"));
+    check_window_management(backend, loop, first, second, a, b);
     drain(backend, loop);
     drain(backend, other);
 

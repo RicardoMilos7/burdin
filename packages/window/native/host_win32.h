@@ -55,6 +55,13 @@ typedef struct CwWin32Window {
     int cursor_hidden, cursor_grab, cursor_clipped;
     unsigned cursor_suspend;
     RECT cursor_clip;
+    int fullscreen, native_dying;
+    DWORD windowed_style;
+    WINDOWPLACEMENT windowed_placement;
+    RECT windowed_rect;
+    struct CwWin32Window *modal_parent;
+    unsigned modal_children;
+    int modal_active, modal_restore_enabled;
     uint8_t *frame;
     size_t frame_capacity;
     int frame_width, frame_height;
@@ -451,6 +458,7 @@ static void cw_win32_track_limits(CwWin32Window *window, MINMAXINFO *limits) {
 
 #include "win32_ime.h"
 #include "win32_cursor.h"
+#include "win32_manage.h"
 #include "win32_dialog.h"
 
 static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -478,7 +486,11 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         case WM_DROPFILES:
             cw_win32_receive_drop(window, (HDROP)wparam);
             return 0;
+        case WM_DESTROY:
+            cw_win32_retire_modality(window);
+            break;
         case WM_NCDESTROY:
+            cw_win32_retire_modality(window);
             cw_win32_unclip(window);
             cw_win32_stop_drops(window);
             cw_win32_cancel_dialogs(window->loop, window->token);
@@ -488,11 +500,13 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_queue(window, (CwEvent){.kind = CW_DESTROYED});
             break;
         case WM_GETMINMAXINFO:
+            if (window->fullscreen) break;
             if (lparam) cw_win32_track_limits(window, (MINMAXINFO *)lparam);
             return 0;
         case WM_SIZE: {
             if (wparam == SIZE_MINIMIZED) cw_win32_unclip(window);
             else cw_win32_update_clip(window);
+            cw_win32_modal_state(window, wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd));
             int width = 0, height = 0;
             if (wparam == SIZE_MINIMIZED || cw_win32_client(window, &width, &height))
                 cw_win32_queue(window, (CwEvent){.kind = CW_RESIZED, .a = width, .b = height});
@@ -511,7 +525,8 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             if (!dpi || dpi == window->dpi) return 0;
             window->dpi = dpi;
             const RECT *rect = (const RECT *)lparam;
-            if (rect) {
+            if (window->fullscreen) cw_win32_fit_monitor(window, rect, 0);
+            else if (rect) {
                 int64_t width = (int64_t)rect->right - rect->left, height = (int64_t)rect->bottom - rect->top;
                 if (width > 0 && width <= INT_MAX && height > 0 && height <= INT_MAX)
                     SetWindowPos(hwnd, NULL, rect->left, rect->top, (int)width, (int)height, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -522,6 +537,9 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
                 .x = (double)dpi / CW_WIN32_STANDARD_DPI});
             return 0;
         }
+        case WM_DISPLAYCHANGE:
+            if (window->fullscreen) cw_win32_fit_monitor(window, NULL, 0);
+            break;
         case WM_SETCURSOR:
             if (!window->destroying && LOWORD(lparam) == HTCLIENT) {
                 cw_win32_apply_cursor(window);
@@ -532,8 +550,12 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             if (LOWORD(wparam) == WA_INACTIVE) cw_win32_unclip(window);
             else cw_win32_update_clip(window);
             break;
-        case WM_ACTIVATEAPP:
         case WM_SHOWWINDOW:
+            cw_win32_modal_state(window, wparam != 0);
+            if (!wparam) cw_win32_unclip(window);
+            else cw_win32_update_clip(window);
+            break;
+        case WM_ACTIVATEAPP:
         case WM_ENABLE:
             if (!wparam) cw_win32_unclip(window);
             else cw_win32_update_clip(window);
@@ -842,6 +864,7 @@ static int cw_win32_size(void *state, void *opaque, int width, int height) {
     CwWin32Window *window = cw_win32_live(loop, opaque);
     if (!window) return 0;
     if (!cw_win32_extent(width, height)) return cw_fail("Invalid Win32 client dimensions");
+    if (window->fullscreen) return cw_fail("Leave Win32 borderless fullscreen before resizing the window");
     DPI_AWARENESS_CONTEXT previous = cw_win32_enter_dpi(loop);
     window->dpi = cw_win32_dpi(window);
     int ok = cw_win32_resize_window(window, width, height);
@@ -951,7 +974,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR,
+            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE,
         .open = cw_win32_open,
         .close = cw_win32_close,
         .create = cw_win32_create,
@@ -968,6 +991,7 @@ static const CwBackend *cw_win32_backend(void) {
         .edit = cw_win32_edit,
         .dialog = cw_win32_dialog,
         .cursor = cw_win32_cursor,
+        .manage = cw_win32_manage,
     };
     return &backend;
 }
