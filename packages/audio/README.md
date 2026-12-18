@@ -1,6 +1,6 @@
 # audio
 
-A first playback slice of #1751, loaded with `use audio`. `PcmSpec` describes
+Bounded playback and explicit default-input recording for #1751, loaded with `use audio`. `PcmSpec` describes
 interleaved mono or stereo signed 16-bit samples at 8–192 kHz. Use `pcm16`
 for normalized floats and `PcmSpec.mix_pcm16` for a bounded offline two-input
 mix. `decode_wave_pcm16` and `encode_wave_pcm16` convert between in-memory
@@ -23,6 +23,12 @@ open a playback stream. Names may repeat, and IDs are not persisted across
 scans. Do not infer the default from device order. The `tone.ct --choose-output`
 example holds one catalog through the interactive choice and accepts Cancel.
 
+When the user chooses to record, call `Recording.start_default(spec)` on
+the main thread. The 4096-frame capture ring delivers only whole frames with
+non-waiting `try_pull` and overrun reporting. Stop or drop closes the
+recording input; a recording is never started by playback, enumeration, or
+the WAV helper. No files, playback monitoring, or uploads are started.
+
 See the [audio guide](../../website/src/content/docs/guide/audio.md) for use
 and [the desktop checklist](../../docs/desktop-verification-1639-1759.md#1751-audio-playback-on-a-real-desktop)
 for deliberate playback. Compile with a Carrot driver built from the same
@@ -44,5 +50,5 @@ existing local headers directory for the optional SDL ABI check, or `CARROT`
 to another driver built from this checkout.
 
 Hardware format/capability queries, compressed media decoding and
-seeking, recording permissions and microphone capture, integrated realtime
-mixing and device loss notifications are outside this checkpoint.
+seeking, explicit input selection, portable permission state, integrated
+realtime mixing and device loss notifications are outside this checkpoint.

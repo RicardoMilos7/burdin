@@ -569,6 +569,45 @@ cargo build --locked --profile ci -p carrot_driver --bin carrot
 Offline PCM and fake-queue checks are not sound, driver, timing, or
 device-loss tests. No persistent system setting changes are needed.
 
+## #1751: opt-in default microphone recording
+
+Only try this on a desktop where you intentionally want to test the default
+microphone. Use an already trusted matching SDL3 runtime. The example
+captures locally for about two seconds and prints aggregate frame count and
+peak only; it never saves, transmits, or plays back recordings.
+
+```sh
+target/ci/carrot run packages/audio/examples/mic_meter.ct -- --help
+# Real microphone use, only if you choose to test it:
+target/ci/carrot run packages/audio/examples/mic_meter.ct -- --record-default
+target/ci/carrot run packages/audio/examples/mic_meter.ct -- --record-default --drop
+```
+
+```powershell
+.\target\ci\carrot.exe build packages/audio/examples/mic_meter.ct -o target/mic-meter.exe
+.\target\mic-meter.exe --help
+# With a trusted SDL3.dll next to the executable or in an approved directory:
+.\target\mic-meter.exe --record-default
+.\target\mic-meter.exe --record-default --drop
+```
+
+- [ ] Confirm help does not request permission or turn on a microphone
+  indicator. On explicit Start, use your own OS permission choice; if
+  denied or unavailable, expect an error and no repeated permission attempts.
+- [ ] With permission already granted, make a brief sound and verify a
+  positive frame count and changing peak. Compare silence. Both explicit
+  Stop and `--drop` should release this recorder's microphone when it has
+  no other users. Try reopening after each.
+- [ ] Keep a playback stream open in the same app and check that stopping
+  recording leaves it usable. A change of the OS default input may reroute
+  a recording; record the result and stop if that is not wanted.
+- [ ] Repeat on Windows, macOS, and Linux with a real desktop. Note OS
+  permission behavior, actual device, any silence, discontinuity, or delay.
+
+The fake-provider tests check lifecycle, callback ordering and PCM bounds.
+They have not established microphone indicators, permissions, timing, or
+live capture on any desktop.
+
 ## #1742: verify a Linux installer on a clean test desktop
 
 Follow [Prepare a Debian package](../website/src/content/docs/radish/docs/desktop.md#prepare-a-debian-package)

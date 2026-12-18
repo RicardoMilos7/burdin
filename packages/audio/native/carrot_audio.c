@@ -1,4 +1,4 @@
-// Playback only. No callbacks into Carrot, capture, video initialization or global SDL_Quit.
+// Playback and explicitly started recording. No callbacks into Carrot, video initialization or global SDL_Quit.
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -123,6 +123,7 @@ static bool ca_load(void) {
     if (fn) memcpy(&api.name, &fn, sizeof(fn)); \
 } while (0);
     CA_CATALOG_API(CA_TRY_GET)
+    CA_RECORDING_API(CA_TRY_GET)
 #undef CA_TRY_GET
     if (!ca_version_ok(api.GetVersion())) {
         CA_UNLOAD(lib);
@@ -151,6 +152,7 @@ static int ca_init_audio(void) {
 #endif
 
 #include "output_catalog.h"
+#include "recording_input.h"
 
 static CaOutput *ca_open(uint32_t device, int rate, int channels, int capacity_frames, int *status) {
     if (!status) return NULL;

@@ -1,7 +1,7 @@
 # PCM audio playback (`audio` official package)
 
-This is the desktop PCM playback slice of #1751, not a complete media,
-game audio, or recording stack. Import `audio` without a manifest dependency.
+This is the desktop PCM playback and explicit default-input capture slice
+of #1751, not a complete media, game audio, or recording stack. Import `audio` without a manifest dependency.
 
 - **AU1, PCM input.** A `PcmSpec` has 8,000–192,000 input frames per second
   and one or two signed native-endian 16-bit samples per frame. Stereo order
@@ -30,15 +30,15 @@ game audio, or recording stack. Import `audio` without a manifest dependency.
   It loads the existing matching SDL major 3 (3.2+) audio symbols only on
   explicit open or catalog scan; no app-managed network, library installation, unsafe path override,
   or automatic fallback to a fake device. SDL owns format conversion.
-  The shim opens only playback outputs, default or explicitly enumerated,
-  and creates no app audio callbacks. Each owned AUDIO initialization reference is released on
+  Playback opens output devices only, default or explicitly enumerated. The
+  shim never calls application code on an audio callback. Each owned AUDIO initialization reference is released on
   successful stream drop or subsequent open failure. There is no global
   SDL_Quit or VIDEO shutdown; a resolved provider stays loaded. Audio is
   supported through SDL for standalone Windows, macOS and Linux executables;
   other targets report unavailable. Treat DLL/plugin hosts separately.
 - **AU5, scope and verification.** Playback uses no microphone or permission
-  prompt. Recording/permission policy, hardware format and capability queries,
-  compressed codecs, seek/loop, music and SFX buses, output clock and device-change
+  prompt. Explicit input selection, portable permission state, hardware format and
+  capability queries, compressed codecs, seek/loop, music and SFX buses, output clock and device-change
   notifications are not implemented in this slice. Carrot unit/doc examples
   cover format validation, signal conversion, mixing, clipping and preflight
   limits. The C mock covers copied input, paused startup, bounded queue,
@@ -80,6 +80,37 @@ game audio, or recording stack. Import `audio` without a manifest dependency.
   teardown, copied labels, a fresh physical list, and default independence;
   hotplug and real output routing are desktop checks.
 
+- **AU8, explicit default-input recording.** The sole input factory,
+  `Recording.start_default`, is a main-thread user action, not a paused
+  preflight or an import side effect. SDL opens physical input before
+  logical delivery can be paused, so the recording path opens neither
+  input nor its provider until that call. One live owner opens only SDL's
+  default recording sentinel: the system can change that route. Install the
+  native put callback while logically paused, then resume as part of Start.
+  Pass through OS/provider failures without requesting other inputs or
+  changing permission settings. No saving, upload, monitoring, or auto-start.
+- **AU9, bounded capture.** The native producer receives converted signed
+  PCM16 in the existing `PcmSpec`, once per callback in blocks of at most
+  4096 frames. A lock-free, 4096-frame SPSC ring preserves old unread samples
+  and drops any incoming block that cannot fit. Excess source queue
+  (over 64 KiB of retained raw input) or excess converted output is cleared
+  and recorded as a discontinuity, never grown by a stalled consumer.
+  A backend's incoming packet or working storage is not part of this
+  package's fixed app-buffer bound. `try_pull` copies only whole frames
+  to a caller's initialized list, returns a valid prefix count and a sticky
+  overrun flag, and does not allocate, lock a consumer mutex, or call SDL.
+- **AU10, real close.** Stop consumes the owner; Drop does the same cleanup.
+  Stop first pauses logical delivery to prevent new app input while closing.
+  SDL's null put callback replacement synchronizes with the last old
+  callback. If pause fails, the native callback drains instead of filling
+  while Destroy closes. Userdata remains alive until Destroy returns; that
+  operation closes the paired logical capture device. Release only the
+  recording-owned AUDIO ref and wipe its PCM buffers. Never use global
+  SDL_Quit. The optional recording table does not gate playback/catalogs.
+  Startup rollback and teardown order are exercised by the fake provider;
+  OS permission, microphone indicators, routing and live driver behavior
+  are desktop checks, not established by the mock.
+
 The container and classic format layouts follow Microsoft's
 [RIFF description](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-)
 and [WAVEFORMATEX documentation](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatex).
@@ -88,4 +119,8 @@ The stated limits and exclusions are this package's narrower contract.
 Provider contracts are documented by SDL for
 [stream creation](https://wiki.libsdl.org/SDL3/SDL_OpenAudioDeviceStream),
 [queued input](https://wiki.libsdl.org/SDL3/SDL_GetAudioStreamQueued), and
-[subsystem initialization](https://wiki.libsdl.org/SDL3/SDL_InitSubSystem).
+[subsystem initialization](https://wiki.libsdl.org/SDL3/SDL_InitSubSystem),
+[callback replacement](https://wiki.libsdl.org/SDL3/SDL_SetAudioStreamPutCallback), and
+[owned device closure](https://wiki.libsdl.org/SDL3/SDL_DestroyAudioStream).
+The pinned [SDL 3.2.28 open implementation](https://github.com/libsdl-org/SDL/blob/release-3.2.28/src/audio/SDL_audio.c#L1970-L2029)
+also shows the order of physical open and logical pause.

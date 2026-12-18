@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only deterministic PCM tests, an injected C mock, and non-audio example paths.
+# Only deterministic PCM tests, injected C mocks, and non-audio example paths.
 # This deliberately does not load a provider or play/record real audio.
 set -euo pipefail
 
@@ -27,6 +27,8 @@ export CARROT_HOME="$scratch/home"
 "$carrot" test "$scratch/audio" --doc
 help=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --help)
 [[ "$help" == tone\ --play\ * ]]
+mic_help=$("$carrot" run "$scratch/audio/examples/mic_meter.ct" -- --help)
+[[ "$mic_help" == mic_meter\ --record-default\ * ]]
 unattended=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --choose-output < /dev/null)
 [[ "$unattended" == "Choosing an audio output requires an interactive terminal. No audio was opened." ]]
 
@@ -42,6 +44,8 @@ unattended=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --choose-output 
             fi
             MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c11 /O2 /Fe:audio-mock.exe "${args[@]}" audio/tests/playback_mock.c
             ./audio-mock.exe
+            MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c11 /O2 /Fe:recording-mock.exe "${args[@]}" audio/tests/recording_mock.c
+            ./recording-mock.exe
             MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c11 /O2 /Fe:capture-ring-mock.exe audio/tests/capture_ring_mock.c
             ./capture-ring-mock.exe
             MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c11 /O2 /DCARROT_CAPTURE_RING_NO_ATOMICS=1 /Fe:capture-ring-disabled.exe audio/tests/capture_ring_mock.c
@@ -57,6 +61,8 @@ unattended=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --choose-output 
             fi
             "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${args[@]}" audio/tests/playback_mock.c "${libs[@]}" -o audio-mock
             ./audio-mock
+            "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${args[@]}" audio/tests/recording_mock.c "${libs[@]}" -o recording-mock
+            ./recording-mock
             "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -pthread audio/tests/capture_ring_mock.c -o capture-ring-mock
             ./capture-ring-mock
             "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -pthread -DCARROT_CAPTURE_RING_NO_ATOMICS=1 audio/tests/capture_ring_mock.c -o capture-ring-disabled

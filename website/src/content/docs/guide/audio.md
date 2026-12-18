@@ -106,6 +106,35 @@ does not expose discovery, default playback is still available where
 supported. Device IDs are local to a catalog and should not be saved to
 disk or reused after refresh.
 
+## Record the default input only on explicit Start
+
+Call `Recording.start_default(spec)` on the main thread only after the user
+chooses Record. Do not pre-open the input while preparing a form: a
+logically paused device can still activate the microphone at the OS level.
+The provider may request microphone permission, and System default may
+follow changes to the OS input choice. Keep a visible Stop control. Call
+`stop()` or drop the owner when the user is done; this closes that recording
+device rather than merely pausing it. Only one recording is supported.
+The package does not save samples or play them back automatically.
+
+For each poll, pass an initialized `List<i16>` to `try_pull(&mut samples)`.
+The list may hold up to 4096 whole mono or stereo frames. Read only
+`read.frames * spec.channels()` samples at the start of that list; its
+length does not change. The pull doesn't call SDL or wait for microphone
+input. `read.overrun` signals at least one discontinuity after falling
+behind, not where the gap occurred. Stop and report a stream failure instead
+of automatically trying another device.
+
+For a voluntary desktop check, the peak meter prints aggregate frames and
+peak level only. No mic opens on `--help`. `--record-default` intentionally
+uses the OS default input for about two seconds, then closes it.
+
+```sh
+carrot run packages/audio/examples/mic_meter.ct -- --help
+# This intentionally opens your default recording input:
+carrot run packages/audio/examples/mic_meter.ct -- --record-default
+```
+
 ## Try desktop playback
 
 Build the driver from the same checkout; old drivers do not have the embedded
@@ -143,7 +172,8 @@ For a hardware-free check, build this checkout's compiler and run
 
 An absent or incompatible provider, failing device, and wrong-thread open
 return errors rather than a silent fallback. SDL's video and Radish's window
-stay independent. The current scope is PCM playback in standalone desktop
-executables. Hardware format/capability queries, recording, seeking, looping,
+stay independent. PCM playback and explicit default-input recording are
+for standalone desktop executables. Hardware format/capability queries,
+input selection, portable permission state, seeking, looping,
 compressed formats, built-in mixer buses and live device-change notifications are
 not provided yet. Offline tests do not measure sound or latency.
