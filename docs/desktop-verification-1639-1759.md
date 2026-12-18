@@ -92,6 +92,13 @@ target/ci/carrot run packages/radish/examples/native_services.ct -- wayland
 - With your desktop screen reader enabled, verify the input's label, focus
   order, Increment action and live status updates. Services prints the
   AccessKit status; `Unavailable` does not mean accessibility passed.
+- For a real X11 input method, invoke the Services demo with
+  `-- x11 --text-locale` in the desired locale. It explicitly configures
+  XIM before the demo starts any threads. Normal library window opening does
+  not modify process locale.
+- AppKit direct touch needs an app bundle that opts in with
+  `NSIsTouchNative=true` and an actual direct touch device. An indirect
+  trackpad is not reported as window-coordinate touch.
 - X11 and Wayland choosers need a desktop session portal and the system GIO
   runtime. Native GPU presentation needs an available GPU provider. Don't
   report a cloud link check, unavailable provider or fallback as native parity.
