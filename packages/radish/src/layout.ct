@@ -608,21 +608,24 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
     }
     let mut child = index + 1
     while child < end {
-        let width = tree.nodes[child].natural_width
-        let height = tree.nodes[child].natural_height
         if tree.nodes[child].element.popover.is_some() {
             // Resolve anchored children after the normal layout, outside inherited scroll clips.
             child = tree.nodes[child].end
             continue
         }
         if let Option.Some((x, y)) = tree.nodes[child].element.position {
-            let mut bounds = Rect.new(area.x + x, area.y + y, width, height)
-            if tree.nodes[child].modal_surface() {
+            let width = tree.nodes[child].natural_width
+            let bounds = if tree.nodes[child].modal_surface() {
                 let w = width.min(area.width)
                 // A narrower modal can wrap its action row after measuring.
                 // Clamp height only after resolving that final width.
                 let h = height_for_width(&tree.nodes, child, w).min(area.height)
-                bounds = Rect.new(area.x + clamp(x, 0.0, area.width - w), area.y + clamp(y, 0.0, area.height - h), w, h)
+                Rect.new(area.x + clamp(x, 0.0, area.width - w), area.y + clamp(y, 0.0, area.height - h), w, h)
+            } else {
+                // Position removes the child from flow, not from responsive sizing.
+                // The resolver already honors explicit heights and min/max limits.
+                let height = height_for_width(&tree.nodes, child, width)
+                Rect.new(area.x + x, area.y + y, width, height)
             }
             place(tree, child, mirror(bounds, area, rtl), child_clip)
         } else if kind == Kind.Scroll {

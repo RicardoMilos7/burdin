@@ -1,0 +1,86 @@
+//! Responsive overlay geometry uses the same width-to-height rules as normal flow.
+priv use graphics.Rgba
+
+priv use events.Input
+priv use render.Renderer
+priv use render_style.Style
+priv use retained.Tree
+priv use tree.{Element, Limits, Track, column, grid, stack, text, wrap}
+priv use widgets.dialog
+
+priv fn chips(): Element<i32> {
+    wrap([
+        text<i32>("A").on_press(1).width(50.0).height(12.0).styled(Style.new().background(0x00ff00ff)),
+        text<i32>("B").on_press(2).width(50.0).height(12.0).styled(Style.new().background(0x0000ffff)),
+        text<i32>("C").on_press(3).width(50.0).height(12.0).styled(Style.new().background(0xff0000ff)),
+    ]).spacing(4.0).padding(2.0)
+}
+
+test "positioned wrap resolves all lines before clipping painting and hit testing" {
+    let mut scene = Tree<i32>.new(120.0, 100.0)
+    scene.rebuild(stack([chips().width(58.0).at(8.0, 4.0)]))
+    assert_eq(scene.nodes[1].bounds.width, 58.0)?
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    let last = scene.nodes[4].bounds
+    assert_eq(scene.nodes[4].clip.height, 12.0)?
+    assert(last.y + last.height <= scene.nodes[1].bounds.y + scene.nodes[1].bounds.height)?
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 120, 100, 1.0)
+    let image = renderer.image().unwrap()
+    assert_eq(image.get_pixel((last.x + 48.0) as u32, (last.y + 10.0) as u32).unwrap(), Rgba.rgb(255, 0, 0))?
+    let x = last.x + 25.0
+    let y = last.y + 6.0
+    assert_eq(scene.hit_test(x, y), Option.Some(4))?
+    let _ = scene.dispatch(Input.Down(x, y))
+    assert_eq(scene.dispatch(Input.Up(x, y)), Option.Some(3))?
+}
+
+test "positioned responsive grid and column allocate their nested wrap height" {
+    for use_grid in [false, true] {
+        let body = if use_grid {
+            grid([Track.Fraction(1.0)], [chips(), text<i32>("Next").height(10.0)])
+        } else {
+            column([chips(), text<i32>("Next").height(10.0)])
+        }
+        let mut scene = Tree<i32>.new(120.0, 100.0)
+        scene.rebuild(stack([body.width(58.0).at(8.0, 4.0)]))
+        assert_eq(scene.nodes[1].bounds.height, 58.0)?
+        assert_eq(scene.nodes[2].bounds.height, 48.0)?
+        assert_eq(scene.nodes[5].clip.height, 12.0)?
+        assert_eq(scene.nodes[6].bounds.y, 52.0)?
+    }
+}
+
+test "positioned responsive sizing preserves limits explicit heights and nested overlays" {
+    let mut scene = Tree<i32>.new(120.0, 120.0)
+    scene.rebuild(stack([chips().width(200.0).constrain(Limits.new(0.0, 0.0, 58.0, 1000.0)).at(4.0, 4.0)]))
+    assert_eq(scene.nodes[1].bounds.width, 58.0)?
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    scene.rebuild(stack([chips().width(58.0).constrain(Limits.new(0.0, 80.0, 1000.0, 90.0)).at(4.0, 4.0)]))
+    assert_eq(scene.nodes[1].bounds.height, 80.0)?
+    scene.rebuild(stack([chips().width(58.0).constrain(Limits.new(0.0, 0.0, 1000.0, 24.0)).at(4.0, 4.0)]))
+    assert_eq(scene.nodes[1].bounds.height, 24.0)?
+    assert_eq(scene.nodes[4].clip.height, 0.0)?
+    scene.rebuild(stack([chips().width(58.0).height(16.0).at(4.0, 4.0)]))
+    assert_eq(scene.nodes[1].bounds.height, 16.0)?
+    assert_eq(scene.nodes[4].clip.height, 0.0)?
+    let nested = stack([chips().width(58.0).at(2.0, 2.0)]).width(80.0).height(80.0).at(4.0, 4.0)
+    scene.rebuild(stack([nested]))
+    assert_eq(scene.nodes[2].bounds.height, 48.0)?
+    assert_eq(scene.nodes[5].clip.height, 12.0)?
+}
+
+test "positioned height correction keeps normal flow and bounded modal sizing unchanged" {
+    let mut scene = Tree<i32>.new(150.0, 120.0)
+    scene.rebuild(stack([chips().width(58.0)]))
+    assert_eq(scene.nodes[1].bounds.height, 48.0)?
+    assert_eq(scene.nodes[4].clip.height, 12.0)?
+    scene.rebuild(stack([dialog("Title", chips(), 0).width(100.0).at(0.0, 0.0)]))
+    let normal = scene.nodes[1].bounds
+    scene.rebuild(stack([dialog("Title", chips(), 0).width(100.0).at(1000.0, 1000.0)]))
+    let shifted = scene.nodes[1].bounds
+    assert_eq(shifted.width, normal.width)?
+    assert_eq(shifted.height, normal.height)?
+    assert(shifted.x >= 0.0 && shifted.y >= 0.0)?
+    assert(shifted.x + shifted.width <= 150.0 && shifted.y + shifted.height <= 120.0)?
+}

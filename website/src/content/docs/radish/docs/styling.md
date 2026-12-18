@@ -51,6 +51,31 @@ the theme's original palette had sufficient contrast.
 > **Keep state readable without color.** Keep a distinct focus indicator and
 > don't use color as the only signal for a selected value.
 
+## Position responsive overlays
+
+`.at(x, y)` takes a child out of normal flow; it does not force wrapped
+content back to a single-line height. After resolving the child's width,
+Radish computes the required height of a `wrap`, responsive column, or grid.
+Explicit heights and min/max limits still apply, and the parent still clips
+overflow. Positioned children do not make an otherwise empty parent taller:
+give the containing overlay a suitable allocation.
+
+```carrot
+use radish.{Tree, stack, text, wrap}
+
+fn main() {
+    let tags = wrap([
+        text<i32>("A").width(50.0).height(12.0),
+        text<i32>("B").width(50.0).height(12.0),
+        text<i32>("C").width(50.0).height(12.0),
+    ]).width(58.0).at(8.0, 4.0)
+    let mut scene = Tree<i32>.new(120.0, 100.0)
+    scene.rebuild(stack([tags]))
+    assert_eq(scene.nodes[1].bounds.height, 36.0)
+    assert_eq(scene.nodes[4].clip.height, 12.0)
+}
+```
+
 ## Show focus on actionable labels
 
 A label with `on_press`, an event handler, or an explicit `tab_stop()` gets

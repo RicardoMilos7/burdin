@@ -69,6 +69,13 @@ balance among fractional tracks. A stack overlays children in paint order.
 `.at(x, y)` removes a child from normal flow and positions it relative to the
 parent's content box. `.mirrored()` reflects child x coordinates locally.
 
+A width-sensitive positioned child resolves its automatic height for its final
+requested and constrained width, just like a child in flow. Explicit heights
+and min/max limits still apply. The containing box clips overflow, and an
+absolute child's size does not contribute to its parent's normal-flow measure.
+`layout_position_tests.ct` covers wraps, grids, columns, nested overlays,
+constraints, pixels/hit testing, and unchanged bounded modal placement.
+
 `scroll(child)` measures beyond the viewport, clips its content and retains
 bounded offsets by ID. `resize` and `set_scale` do not require a new view.
 `Tree.measured`, `Tree.arranged` and `Tree.memo_hits` expose actual work for
