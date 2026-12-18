@@ -110,8 +110,8 @@ carrot run packages/radish/examples/configured_window.ct -- --capture startup.pn
 
 Return `Effect.close_window()` from your reducer to request closure of the
 window that delivered the message. Return `Effect.quit()` to request closure
-of all the windows in its `WindowSet`. A single-window runner treats both as
-the same request. These go through the normal close guard, including its
+of all the windows in its `WindowSet`. The single-window `Runner` and
+`NativeRunner` treat both as the same request. These go through the normal close guard, including its
 cancel and save paths. They never force a process exit.
 
 In a headless test, `driver.take_window_request()` returns the coalesced

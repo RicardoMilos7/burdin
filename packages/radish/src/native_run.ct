@@ -299,6 +299,13 @@ where
         Result.Ok(())
     }
 
+    priv fn model_close(&mut self): Result<()> {
+        if self.program.take_window_request().is_some() {
+            self.request_close()?
+        }
+        self.settle_close()
+    }
+
     priv fn release_pipeline(&mut self, destroyed: bool) {
         let metal = !self.pipeline.is_empty() && self.pipeline[0].metal
         self.renderer.release_gpu()
@@ -314,6 +321,7 @@ where
         self.access.close()
         self.release_pipeline(destroyed)
         self.closed = true
+        self.program.abandon_work()
         if !destroyed {
             self.host.close_window(self.window)?
         }
@@ -476,7 +484,7 @@ where
     /// }
     /// ```
     fn step(&mut self): Result<bool> {
-        self.settle_close()?
+        self.model_close()?
         if self.closed {
             return Result.Ok(false)
         }
@@ -484,6 +492,7 @@ where
         for e in events.iter() {
             if e.window_id == self.window {
                 self.handle(&e.event)?
+                self.model_close()?
                 if self.closed {
                     return Result.Ok(false)
                 }
@@ -503,12 +512,12 @@ where
         let now = self.started.elapsed().as_millis()
         self.program.advance(now.saturating_sub(self.elapsed_ms))
         self.elapsed_ms = now
-        self.settle_close()?
+        self.model_close()?
         if self.closed {
             return Result.Ok(false)
         }
         let changed = self.program.frame()
-        self.settle_close()?
+        self.model_close()?
         if self.closed {
             return Result.Ok(false)
         }
