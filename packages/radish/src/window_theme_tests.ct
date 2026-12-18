@@ -1,0 +1,99 @@
+//! Headless checks of the per-window system theme path and redraw policy.
+priv use std.atomic.AtomicI32
+priv use std.sync.Shared
+
+priv use window.WindowId
+
+priv use platform_events.{DesktopAction, DesktopSignal}
+priv use platform_windows.{WindowApp, WindowSet}
+priv use render_style.Theme
+priv use tree.{Element, text}
+
+priv struct Model {}
+
+Model : WindowApp<i32> {
+    fn view(&self, _key: usize): Element<i32> {
+        text("Window")
+    }
+}
+
+test "WindowSet theme changes keep a pinned and a frozen pane independent of a following pane" {
+    let mut windows = WindowSet<Model, i32>.new(Model {})
+    let keys: [usize; 3] = [1, 2, 3]
+    for key in keys {
+        assert(windows.mount(key, 120, 80))?
+    }
+    let accent: u32 = 0xffc0acff
+    let mut custom = Theme.preferences(true, true, true)
+    custom.accent = accent
+    assert(windows.set_theme(1, custom))?
+    assert(windows.follow_system_theme(3, false))?
+    assert(!windows.set_theme(0, custom))?
+    assert(!windows.follow_system_theme(99))?
+    assert(windows.tree(1).unwrap().reduced_motion)?
+    assert(!windows.tree(2).unwrap().reduced_motion)?
+    let _ = windows.frame()?
+
+    // In a headless pane there are no native preferences to sample. Exercise
+    // both actual Theme signal dispatch and the same update path with a
+    // deterministic preference snapshot, without constructing fake hosts.
+    windows.handle_signal(WindowId.new(0), DesktopSignal.Action(DesktopAction.Theme))?
+    let reads = Shared.new(AtomicI32.new(0))
+    let selected = reads.clone()
+    windows.update_system_themes(|_| {
+        let _ = selected.get().fetch_add(1)
+        Option.Some(Theme.preferences(true, false, true))
+    })
+    assert_eq(reads.get().load(), 1)?
+    assert(!windows.tree(1).unwrap().dirty)?
+    assert(windows.tree(2).unwrap().dirty)?
+    assert(!windows.tree(3).unwrap().dirty)?
+    assert(windows.tree(1).unwrap().reduced_motion)?
+    assert(windows.tree(2).unwrap().reduced_motion)?
+    assert(!windows.tree(3).unwrap().reduced_motion)?
+    let pinned = windows.renderer(1).unwrap().theme
+    assert_eq(pinned.accent, accent)?
+    assert(pinned.is_dark && pinned.high_contrast)?
+    let following = windows.renderer(2).unwrap().theme
+    assert(following.is_dark && !following.high_contrast)?
+    assert(!windows.renderer(3).unwrap().theme.is_dark)?
+
+    // Resume system following for the custom pane. Headless mounting has
+    // no sample yet; the next update affects both following panes.
+    assert(windows.follow_system_theme(1))?
+    assert_eq(windows.renderer(1).unwrap().theme.accent, accent)?
+    windows.update_system_themes(|_| Option.Some(Theme.preferences(false, false, false)))
+    assert(!windows.tree(1).unwrap().reduced_motion)?
+    assert(!windows.tree(2).unwrap().reduced_motion)?
+    assert(!windows.renderer(1).unwrap().theme.high_contrast)?
+    assert(!windows.renderer(2).unwrap().theme.is_dark)?
+    assert(!windows.renderer(3).unwrap().theme.is_dark)?
+}
+
+test "WindowSet theme pins all selected panes and resets policy when a key is remounted" {
+    let mut windows = WindowSet<Model, i32>.new(Model {})
+    assert(windows.mount(1, 120, 80))?
+    assert(windows.mount(2, 120, 80))?
+    assert(windows.set_theme(1, Theme.preferences(true, false, true)))?
+    assert(windows.set_theme(2, Theme.preferences(false, true, false)))?
+    let reads = Shared.new(AtomicI32.new(0))
+    let selected = reads.clone()
+    windows.update_system_themes(|_| {
+        let _ = selected.get().fetch_add(1)
+        Option.Some(Theme.light())
+    })
+    assert_eq(reads.get().load(), 0)?
+    assert(windows.tree(1).unwrap().reduced_motion)?
+    assert(windows.renderer(2).unwrap().theme.high_contrast)?
+    assert(windows.close(1))?
+    assert(windows.mount(1, 120, 80))?
+    assert(!windows.tree(1).unwrap().reduced_motion)?
+    let selected = reads.clone()
+    windows.update_system_themes(|_| {
+        let _ = selected.get().fetch_add(1)
+        Option.Some(Theme.dark())
+    })
+    assert_eq(reads.get().load(), 1)?
+    assert(windows.renderer(1).unwrap().theme.is_dark)?
+    assert(windows.renderer(2).unwrap().theme.high_contrast)?
+}

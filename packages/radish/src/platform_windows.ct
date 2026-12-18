@@ -24,6 +24,7 @@ priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
 priv use render.Renderer
 priv use render_fonts.system_font_warning
 priv use render_run.{Presentation, Presenter, RenderMode}
+priv use render_style.Theme
 priv use retained.Tree
 priv use tree.Element
 
@@ -58,6 +59,7 @@ priv struct Pane<M> {
     // borrow the actual host, never a destructured payload copy.
     output: List<Presenter>,
     presentation: Option<Presentation>,
+    follow_system_theme: bool,
     wait_for_child: bool,
     preview: DropCue,
     // Owned by this *instance*, not a global map of reusable application
@@ -90,11 +92,22 @@ Pane<M> where M: Clone {
         self.tree.dirty = true
     }
 
+    priv fn apply_theme(&mut self, theme: Theme) {
+        self.renderer.theme = theme
+        self.tree.reduced_motion = theme.reduced_motion
+        self.tree.dirty = true
+    }
+
+    priv fn system_theme_snapshot(&self): Option<Theme> {
+        let desktop = self.desktop() orelse return Option.None
+        Option.Some(system_theme(desktop))
+    }
+
     priv fn set_system_theme(&mut self) {
-        if let Option.Some(output) = self.output.first() {
-            self.renderer.theme = system_theme(output.desktop())
-            self.tree.reduced_motion = self.renderer.theme.reduced_motion
-            self.tree.dirty = true
+        if self.follow_system_theme {
+            if let Option.Some(theme) = self.system_theme_snapshot() {
+                self.apply_theme(theme)
+            }
         }
     }
 
@@ -225,14 +238,65 @@ where
         Option.None
     }
 
-    /// Modify a window-specific palette or register a renderer resource.
-    /// The next frame will repaint this window, even without a model update.
+    /// Modify the renderer or register a window-specific resource. The next
+    /// frame repaints this window. Use set_theme to pin a palette against
+    /// future system theme changes.
     fn renderer(&mut self, key: usize): Option<&mut Renderer> {
         if let Option.Some(i) = self.index(key) {
             self.panes[i].tree.dirty = true
             return Option.Some(&mut self.panes[i].renderer)
         }
         Option.None
+    }
+
+    /// Pin a custom theme for one live window, including its motion preference.
+    /// Request a redraw without altering any other pane. Return false for a
+    /// missing key. Use follow_system_theme to return to the system palette.
+    ///
+    /// ```
+    /// use radish.{Element, Theme, WindowApp, WindowSet, text}
+    /// struct Status {}
+    /// Status : WindowApp<i32> {
+    ///     fn view(&self, _key: usize): Element<i32> { text("Status") }
+    /// }
+    /// let mut windows = WindowSet<Status, i32>.new(Status {})
+    /// assert(windows.mount(1, 200, 80))
+    /// assert(windows.set_theme(1, Theme.dark()))
+    /// ```
+    fn set_theme(&mut self, key: usize, theme: Theme): bool {
+        let i = self.index(key) orelse return false
+        self.panes[i].follow_system_theme = false
+        self.panes[i].apply_theme(theme)
+        true
+    }
+
+    /// Enable or disable system theme updates for one live window. Enabling
+    /// refreshes from its desktop immediately, if attached. Disabling keeps
+    /// its current theme. New windows follow the system by default.
+    ///
+    /// ```
+    /// use radish.{WindowApp, WindowSet}
+    /// fn resume<A: WindowApp<M>, M: Clone>(windows: &mut WindowSet<A, M>, key: usize): bool {
+    ///     windows.follow_system_theme(key)
+    /// }
+    /// ```
+    fn follow_system_theme(&mut self, key: usize, follow: bool = true): bool {
+        let i = self.index(key) orelse return false
+        self.panes[i].follow_system_theme = follow
+        if follow {
+            self.panes[i].set_system_theme()
+        }
+        true
+    }
+
+    priv fn update_system_themes(&mut self, snapshot: Fn(&Pane<M>): Option<Theme>) {
+        for i in 0..self.panes.len() {
+            if self.panes[i].follow_system_theme {
+                if let Option.Some(theme) = snapshot(&self.panes[i]) {
+                    self.panes[i].apply_theme(theme)
+                }
+            }
+        }
     }
 
     /// The actual most recent presentation backend for one window.
@@ -334,6 +398,7 @@ where
             metrics: m,
             output: presenters,
             presentation: Option.None,
+            follow_system_theme: true,
             wait_for_child: false,
             preview: DropCue.new(),
             work: EffectQueue<M>.new(),
@@ -699,9 +764,7 @@ where
             return Result.Ok(())
         }
         if let DesktopAction.Theme = action {
-            for i in 0..self.panes.len() {
-                self.panes[i].set_system_theme()
-            }
+            self.update_system_themes(|pane: &Pane<M>| pane.system_theme_snapshot())
             return Result.Ok(())
         }
         let i = self.native_index(id) orelse return Result.Ok(())

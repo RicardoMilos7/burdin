@@ -83,6 +83,17 @@ zones are unsupported and Wayland icon support depends on its toplevel icon prot
 `packages/radish/tests/window_control.c` uses the real C bridge and a deterministic SDL function
 table. The fixture tests API and lifetime contracts, not actual platform window manager policies.
 
+## Per-window themes (#1692)
+
+Native `WindowSet` panes follow their system preferences by default.
+`set_theme(key, theme)` pins the palette, high contrast and reduced motion
+on one pane, and schedules its next repaint. A system theme event refreshes
+only panes following the system. `follow_system_theme(key)` removes the
+pin and immediately samples the attached desktop; passing `false` freezes
+the current palette without changing its colors. A headless pane has no
+system sample and keeps its effective theme until another is supplied.
+Editing the renderer directly does not change this policy.
+
 ## Asynchronous file filters (#1597)
 
 `choose_file_filtered(host, request, kind, filters, location)` takes a
