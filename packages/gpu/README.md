@@ -252,3 +252,28 @@ uniform size and offset alignment, vertex layout limits, color attachments,
 and compute workgroup dimensions. The original compact `limits()`
 and feature flags remain unchanged. A reported limit is not a guarantee
 that the package yet exposes every resource type or format up to that limit.
+
+## Split mesh and instance inputs
+
+Use `Device.render_pipeline_streams(shader, config, streams)` for one
+or more separately bound vertex buffers. Each `VertexBufferLayout`
+has a stride, its own attribute list, and a per-instance flag.
+Pass the layouts in slot order and call
+`pass.set_vertex_buffer_slot(slot, buffer)` for each one before drawing.
+Keep the legacy vertex fields of `RenderConfig` at their defaults.
+`render_pipeline_with_layout_streams` is the explicit bind-group variant.
+The original one-stream API is unchanged; `set_vertex_buffer` sets slot zero.
+
+A stride is a positive multiple of four. A field starts at an offset
+aligned to the smaller of four and its format width and must fit inside
+the record. Location numbers must be unique across all slots. Compact
+integer, normalized, half-float, BGRA and packed formats use the WebGPU
+vertex format rules. Normalized and half-float inputs arrive at the
+shader as `f32` scalars or vectors. Consult the device's resource limits
+for the maximum number of slots and attributes.
+
+A direct draw validates the accessed record range in each bound stream
+using `first_vertex` or `first_instance`. An indexed draw validates the
+index buffer and instance streams; it cannot inspect GPU index values.
+Indirect commands check that required buffers are bound and leave the
+GPU-provided counts to the provider.

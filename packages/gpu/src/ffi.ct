@@ -158,6 +158,20 @@ extern "C" {
         attributes: CPtr<CVoid>,
         count: usize,
     ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_streams(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        streams: CPtr<CVoid>,
+        slots: usize,
+    ): CPtr<CVoid>
     priv fn cgp_render_pass(
         encoder: CPtr<CVoid>,
         color: CPtr<CVoid>,
@@ -168,6 +182,7 @@ extern "C" {
         load: i32,
     ): CPtr<CVoid>
     priv fn cgp_vertex(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, offset: u64, size: u64): i32
+    priv fn cgp_vertex_slot(pass: CPtr<CVoid>, slot: u32, buffer: CPtr<CVoid>, offset: u64, size: u64): i32
     priv fn cgp_index(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, wide: i32, offset: u64, size: u64): i32
     priv fn cgp_scissor(pass: CPtr<CVoid>, x: u32, y: u32, width: u32, height: u32): i32
     priv fn cgp_viewport(

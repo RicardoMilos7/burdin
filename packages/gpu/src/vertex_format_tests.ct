@@ -2,19 +2,9 @@ priv use std.env
 
 priv use commands.BufferUsage
 priv use gpu.{Backend, Device}
-priv use render.{RenderConfig, VertexAttribute, VertexFormat}
+priv use render.{IndexFormat, RenderConfig, VertexAttribute, VertexBufferLayout, VertexFormat}
 
-#[
-    pass_env("CARROT_WGPU_LIBRARY"),
-    pass_env("CARROT_GPU_VERTEX_TEST_BACKEND"),
-    pass_env("XDG_RUNTIME_DIR"),
-    pass_env("EGL_PLATFORM"),
-    pass_env("LIBGL_ALWAYS_SOFTWARE"),
-    pass_env("VK_DRIVER_FILES"),
-    pass_env("LD_LIBRARY_PATH"),
-    pass_env("LP_NUM_THREADS"),
-]
-test "packed vertex attributes decode correctly into WGSL inputs" {
+priv fn vertex_device(): Result<Device> {
     let backend = match env.get("CARROT_GPU_VERTEX_TEST_BACKEND") {
         Option.Some(name) if name.as_str() == "gl" => Backend.GL,
         Option.Some(name) if name.as_str() == "vulkan" => Backend.Vulkan,
@@ -36,6 +26,21 @@ test "packed vertex attributes decode correctly into WGSL inputs" {
     if env.get("LIBGL_ALWAYS_SOFTWARE").is_some() && backend == Backend.GL {
         assert(device.info().software)?
     }
+    Result.Ok(device)
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_VERTEX_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "packed vertex attributes decode correctly into WGSL inputs" {
+    let device = vertex_device()?
     let shader = device.shader(
         "
         struct Output {{
@@ -86,6 +91,96 @@ test "packed vertex attributes decode correctly into WGSL inputs" {
         let at = (i as usize) * 4
         assert_eq(output[at], 0)?
         assert_eq(output[at + 1], 255)?
+        assert_eq(output[at + 2], 0)?
+        assert_eq(output[at + 3], 255)?
+    }
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_VERTEX_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "separate mesh and instance streams honor every slot and both starting records" {
+    let device = vertex_device()?
+    let shader = device.shader(
+        "
+        struct Output {{
+            @builtin(position) pos: vec4f,
+            @location(0) @interpolate(flat) color: vec4f,
+        }}
+        @vertex fn vs(@location(0) pos: vec2f, @location(1) tint: vec4f,
+                      @location(2) offset: vec2f, @builtin(instance_index) index: u32) -> Output {{
+            let c = select(vec4f(0, 1, 0, 1), vec4f(1, 0, 0, 1), index == 1u);
+            return Output(vec4f(pos + offset, 0, 1), c * tint);
+        }}
+        @fragment fn fs(v: Output) -> @location(0) vec4f {{ return v.color; }}",
+    )?
+    let mut pos_attrs = List<VertexAttribute>.new()
+    pos_attrs.push(VertexAttribute.new(0, VertexFormat.Float32x2, 0))
+    let mut tint_attrs = List<VertexAttribute>.new()
+    tint_attrs.push(VertexAttribute.new(1, VertexFormat.Unorm8x4, 0))
+    let mut inst_attrs = List<VertexAttribute>.new()
+    inst_attrs.push(VertexAttribute.new(0, VertexFormat.Float32x2, 0))
+    let mut streams = [
+        VertexBufferLayout.new(8, pos_attrs),
+        VertexBufferLayout.new(4, tint_attrs),
+        VertexBufferLayout.new(8, inst_attrs, true),
+    ]
+    let mut config = RenderConfig.new()
+    assert(device.render_pipeline_streams(&shader, &config, streams[0..3]).is_err())?
+    streams[2].attributes[0] = VertexAttribute.new(2, VertexFormat.Float32x2, 0)
+    config.stride = 8
+    assert(device.render_pipeline_streams(&shader, &config, streams[0..3]).is_err())?
+    config.stride = 0
+
+    let queue = device.queue()?
+    let positions = device.buffer(56, BufferUsage.vertex())?
+    let tints = device.buffer(28, BufferUsage.vertex())?
+    let offsets = device.buffer(24, BufferUsage.vertex())?
+    let indices = device.buffer(24, BufferUsage.index())?
+    let index_data: [u32; 6] = [1, 2, 3, 4, 5, 6]
+    queue.write_u32(&indices, 0, index_data[0..6])?
+    let verts: [f32; 14] = [8.0, 8.0, -0.5, -1.0, 0.5, -1.0, -0.5, 1.0, -0.5, 1.0, 0.5, -1.0, 0.5, 1.0]
+    let tints_data: [u32; 7] = [0, u32.MAX, u32.MAX, u32.MAX, u32.MAX, u32.MAX, u32.MAX]
+    let offsets_data: [f32; 6] = [8.0, 8.0, -0.5, 0.0, 0.5, 0.0]
+    queue.write_f32(&positions, 0, verts[0..14])?
+    queue.write_u32(&tints, 0, tints_data[0..7])?
+    queue.write_f32(&offsets, 0, offsets_data[0..6])?
+
+    let target = device.render_target(4, 2)?
+    let mut pass = device.command_encoder()?.begin_render(&target)?
+    {
+        let pipeline = device.render_pipeline_streams(&shader, &config, streams[0..3])?
+        pass.set_pipeline(&pipeline)?
+    }
+    pass.set_vertex_buffer(&positions)?
+    pass.set_index_buffer(&indices, IndexFormat.Uint32)?
+    assert(pass.set_vertex_buffer_slot(device.resource_limits()?.max_vertex_buffers, &tints).is_err())?
+    assert(pass.draw(6, 2, 1, 1).is_err())?
+    pass.set_vertex_buffer_slot(1, &tints, 0, 24)?
+    pass.set_vertex_buffer_slot(2, &offsets)?
+    assert(pass.draw(6, 2, 1, 1).is_err())?
+    pass.set_vertex_buffer_slot(1, &tints)?
+    pass.set_vertex_buffer_slot(2, &offsets, 0, 16)?
+    assert(pass.draw(6, 2, 1, 1).is_err())?
+    assert(pass.draw_indexed(6, 2, 0, 0, 1).is_err())?
+    pass.set_vertex_buffer_slot(2, &offsets)?
+    pass.draw(6, 2, 1, 1)?
+    pass.draw_indexed(6, 2, 0, 0, 1)?
+    queue.submit(pass.end()?.finish()?)?
+
+    let output = device.read_rgba(&target)?
+    for i in 0..8 {
+        let left = i % 4 < 2
+        let at = (i as usize) * 4
+        assert_eq(output[at], if left { 255 } else { 0 })?
+        assert_eq(output[at + 1], if left { 0 } else { 255 })?
         assert_eq(output[at + 2], 0)?
         assert_eq(output[at + 3], 255)?
     }

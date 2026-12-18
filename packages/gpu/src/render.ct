@@ -246,6 +246,29 @@ VertexAttribute {
     }
 }
 
+/// One dense vertex-buffer slot. Use the same slot number in a render
+/// pass as the layout's position in the slice passed to the device.
+struct VertexBufferLayout {
+    stride: u64,
+    per_instance: bool,
+    attributes: List<VertexAttribute>,
+}
+
+VertexBufferLayout {
+    /// Define attributes that advance once per vertex or once per instance.
+    fn new(stride: u64, attributes: List<VertexAttribute>, per_instance: bool = false): VertexBufferLayout {
+        VertexBufferLayout { stride: stride, attributes: attributes, per_instance: per_instance }
+    }
+}
+
+priv struct VertexStream : Copy repr(C) {
+    stride: u64,
+    first: u32,
+    count: u32,
+    step: u32,
+    reserved: u32,
+}
+
 /// Graphics state. Start with procedural triangles and override just the
 /// fields required by the shader and attachment formats.
 ///
@@ -391,6 +414,88 @@ Device {
             config.attributes.len(),
         )
         Result.Ok(RenderPipeline { handle: handle(ptr, "Device.render_pipeline")? })
+    }
+
+    #[track_caller]
+    priv unsafe fn graphics_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: CPtr<CVoid>,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        let operation = "Device.render_pipeline_streams"
+        if config.stride != 0 || config.per_instance || !config.attributes.is_empty() {
+            return Result.Err(invalid(operation, "explicit vertex streams cannot be mixed with legacy fields"))
+        }
+        let limits = self.resource_limits()?
+        if streams.is_empty() || streams.len() > limits.max_vertex_buffers as usize {
+            return Result.Err(invalid(operation, "expected one or more vertex streams within the device limit"))
+        }
+        let options = config.options()?
+        let vertex = config.vertex_entry.as_bytes()
+        let fragment = config.fragment_entry.as_bytes()
+        let mut attrs = List<VertexAttribute>.new()
+        let mut raw = List<VertexStream>.with_capacity(streams.len())
+        for i in 0..streams.len() {
+            let stream = &streams[i]
+            let count = stream.attributes.len()
+            let first = attrs.len()
+            if count == 0 || count > limits.max_vertex_attributes as usize - first {
+                return Result.Err(invalid(operation, "each stream needs attributes within the total device limit"))
+            }
+            raw.push(VertexStream {
+                stride: stream.stride,
+                first: first as u32,
+                count: count as u32,
+                step: if stream.per_instance { 1 } else { 0 },
+                reserved: 0,
+            })
+            for j in 0..count {
+                attrs.push(stream.attributes[j])
+            }
+        }
+        let ptr = ffi.cgp_render_pipeline_streams(
+            self.handle.ptr,
+            shader.handle.ptr,
+            layout,
+            &vertex[0] as CPtr<u8>,
+            vertex.len(),
+            &fragment[0] as CPtr<u8>,
+            fragment.len(),
+            &options as CPtr<CVoid>,
+            &attrs[0] as CPtr<CVoid>,
+            attrs.len(),
+            &raw[0] as CPtr<CVoid>,
+            raw.len(),
+        )
+        Result.Ok(RenderPipeline { handle: handle(ptr, operation)? })
+    }
+
+    /// Build a pipeline with separate streams for mesh and instance data.
+    /// Slots are dense from zero, strides are nonzero multiples of four,
+    /// and shader locations must be unique across all layouts. Leave the
+    /// legacy stride, per_instance and attributes fields at their defaults.
+    #[track_caller]
+    fn render_pipeline_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics_streams(shader, config, CPtr.null(), streams) }
+    }
+
+    /// Use explicit shared group layouts with independent vertex inputs.
+    #[track_caller]
+    fn render_pipeline_with_layout_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams) }
     }
 
     /// Build a graphics pipeline, inferring resource groups from the shader.
@@ -587,6 +692,22 @@ RenderPass {
             ffi.cgp_group_offsets(self.handle.ptr, index, group.handle.ptr, (&offsets[0]) as CPtr<u32>, offsets.len())
         }
         checked(status, "RenderPass.set_bind_group_offsets")
+    }
+
+    /// Bind a vertex stream at a specific slot. Zero size means the
+    /// remainder. Bind all required slots before issuing the draw.
+    #[track_caller]
+    fn set_vertex_buffer_slot(
+        &mut self,
+        slot: u32,
+        buffer: &Buffer,
+        offset: u64 = 0,
+        size: u64 = 0,
+    ): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_vertex_slot(self.handle.ptr, slot, buffer.handle.ptr, offset, size) },
+            "RenderPass.set_vertex_buffer_slot",
+        )
     }
 
     /// Bind an interleaved vertex or instance stream. Zero size means the remainder.
@@ -807,6 +928,7 @@ RenderPipeline {
 
 test "indexed vertices, scissor, depth and stencil" {
     assert_eq(VertexAttribute.size(), 16)?
+    assert_eq(VertexStream.size(), 24)?
     assert_eq(RenderOptions.size(), 48)?
     if let Result.Ok(device) = Device.open() {
         let queue = device.queue()?

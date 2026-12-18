@@ -99,9 +99,14 @@ int32_t cgp_end(void *pass);
 void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,
                           size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                           const void *options, const void *attributes, size_t count);
+void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                  size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                  const void *options, const void *attributes, size_t count,
+                                  const void *streams, size_t slots);
 void *cgp_render_pass(void *encoder, void *color, void *depth, uint32_t clear,
                       float depth_clear, uint32_t stencil_clear, int32_t load);
 int32_t cgp_vertex(void *pass, void *buffer, uint64_t offset, uint64_t size);
+int32_t cgp_vertex_slot(void *pass, uint32_t slot, void *buffer, uint64_t offset, uint64_t size);
 int32_t cgp_index(void *pass, void *buffer, int32_t wide, uint64_t offset, uint64_t size);
 int32_t cgp_scissor(void *pass, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 int32_t cgp_viewport(void *pass, float x, float y, float width, float height, float near_value, float far_value);

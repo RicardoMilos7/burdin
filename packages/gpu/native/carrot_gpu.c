@@ -160,7 +160,7 @@ typedef struct {
     WGPUIndexFormat strip_index;
     int per_instance, strip;
 } VertexInput;
-enum { HAS_PIPELINE = 1u, HAS_VERTEX_BUFFER = 2u };
+enum { HAS_PIPELINE = 1u };
 
 typedef struct {
     uint32_t binding;
@@ -178,6 +178,11 @@ typedef struct Object {
     WGPUTextureFormat format, depth_format;
     VertexInput input;
     uint64_t vertex_bytes;
+    // Keep slot zero inline. Only multi-stream pipelines and passes allocate.
+    VertexInput *additional_inputs;
+    uint64_t *additional_vertex_bytes;
+    size_t input_count;
+    struct Object *vertex_pipeline;
     WGPUIndexFormat index_format;
     WGPURenderPipeline blit;
     WGPUBindGroup source;
@@ -268,6 +273,9 @@ void cgp_release(void *handle) {
     for (size_t i = 0; i < obj->layout_count; ++i) cgp_release(obj->layouts[i]);
     free(obj->layouts);
     free(obj->dynamic_uniforms);
+    free(obj->additional_inputs);
+    free(obj->additional_vertex_bytes);
+    cgp_release(obj->vertex_pipeline);
     release_context(obj->ctx);
     cgp_release(obj->parent);
     free(obj);
@@ -1992,6 +2000,10 @@ int32_t cgp_pipeline(void *pass, void *pipeline) {
         }
         p.RenderPassEncoderSetPipeline(record->raw, pipe->raw);
         record->input = pipe->input;
+        record->input_count = pipe->input_count;
+        Object *next = pipe->input_count > 1 ? retain(pipe) : NULL;
+        cgp_release(record->vertex_pipeline);
+        record->vertex_pipeline = next;
     }
     record->flags |= HAS_PIPELINE;
     return healthy(record->ctx);
@@ -2048,17 +2060,18 @@ typedef struct {
     uint64_t stride;
 } RenderOptions;
 typedef struct { uint32_t location, format; uint64_t offset; } VertexAttribute;
+typedef struct { uint64_t stride; uint32_t first, count, step, reserved; } VertexStream;
+_Static_assert(sizeof(VertexStream) == 24, "VertexStream layout");
 _Static_assert(sizeof(RenderOptions) == 48, "RenderOptions layout");
 _Static_assert(sizeof(VertexAttribute) == 16, "VertexAttribute layout");
 
-void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const uint8_t *vertex,
-                          size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
-                          const void *options, const void *attributes, size_t count) {
+static void *render_pipeline(void *device, void *shader_handle, void *layout, const uint8_t *vertex,
+                             size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                             RenderOptions opt, const void *attributes, size_t count,
+                             const void *streams, size_t slots) {
     Context *ctx = ((Object *)device)->ctx;
     Object *module = shader_handle;
     if (!same_device(ctx, module) || (layout && !same_device(ctx, layout))) return NULL;
-    RenderOptions opt;
-    memcpy(&opt, options, sizeof opt);
     static const struct { WGPUVertexFormat format; uint32_t width; } vertex_formats[] = {
         {WGPUVertexFormat_Float32, 4},
         {WGPUVertexFormat_Float32x2, 8},
@@ -2102,45 +2115,76 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
         {WGPUVertexFormat_Unorm10_10_10_2, 4},
         {WGPUVertexFormat_Unorm8x4BGRA, 4},
     };
-    if (count > ctx->limits.maxVertexAttributes || opt.stride > ctx->limits.maxVertexBufferArrayStride ||
-        opt.stride % 4 || (count && !opt.stride)) return fail("invalid vertex stride or attribute count");
+    if (count > ctx->limits.maxVertexAttributes || (count && !attributes) ||
+        slots > ctx->limits.maxVertexBuffers || (slots && !streams))
+        return fail("vertex stream or attribute count exceeds device limits");
     if ((opt.color != 0 && opt.color != 2) || (opt.depth && opt.depth != 3 && opt.depth != 4) || (opt.stencil && opt.depth != 4))
         return fail("expected color format, and Depth24PlusStencil8 when stencil is enabled");
     VertexInput input = {0};
     input.strip = opt.topology == WGPUPrimitiveTopology_LineStrip || opt.topology == WGPUPrimitiveTopology_TriangleStrip;
     if (opt.strip && !input.strip) return fail("strip index format requires a strip topology");
     input.strip_index = (WGPUIndexFormat)opt.strip;
-    input.per_instance = opt.step != 0;
-    input.stride = count ? (uint32_t)opt.stride : 0;
+    WGPUVertexBufferLayout single = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+    WGPUVertexBufferLayout *layouts = slots > 1 ? calloc(slots, sizeof *layouts) : &single;
+    VertexInput *extra = slots > 1 ? calloc(slots - 1, sizeof *extra) : NULL;
     WGPUVertexAttribute *attrs = count ? calloc(count, sizeof *attrs) : NULL;
-    if (count && !attrs) return fail("out of memory allocating vertex layout");
-    for (size_t i = 0; i < count; ++i) {
-        VertexAttribute a;
-        memcpy(&a, (const uint8_t *)attributes + i * sizeof a, sizeof a);
-        if (a.format >= COUNT(vertex_formats)) { free(attrs); return fail("unknown vertex format"); }
-        uint32_t width = vertex_formats[a.format].width;
-        uint32_t alignment = width < 4 ? width : 4;
-        if (a.offset % alignment || a.offset >= opt.stride ||
-            width > opt.stride - a.offset || a.location >= ctx->limits.maxVertexAttributes) {
-            free(attrs); return fail("vertex attribute outside stride or device limits");
-        }
-        for (size_t j = 0; j < i; ++j) {
-            if (attrs[j].shaderLocation == a.location) {
-                free(attrs); return fail("duplicate vertex attribute location");
-            }
-        }
-        uint32_t end = (uint32_t)a.offset + width;
-        if (input.last_byte < end) input.last_byte = end;
-        attrs[i] = WGPU_VERTEX_ATTRIBUTE_INIT;
-        attrs[i].format = vertex_formats[a.format].format;
-        attrs[i].offset = a.offset;
-        attrs[i].shaderLocation = a.location;
+    const char *problem = NULL;
+    if (!layouts || (slots > 1 && !extra) || (count && !attrs)) {
+        problem = "out of memory allocating vertex layout";
+        goto invalid_layout;
     }
-    WGPUVertexBufferLayout vbo = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
-    vbo.stepMode = opt.step ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex;
-    vbo.arrayStride = opt.stride;
-    vbo.attributeCount = count;
-    vbo.attributes = attrs;
+    size_t consumed = 0;
+    for (size_t slot = 0; slot < slots; ++slot) {
+        VertexStream stream;
+        memcpy(&stream, (const uint8_t *)streams + slot * sizeof stream, sizeof stream);
+        if (!stream.stride || stream.stride > ctx->limits.maxVertexBufferArrayStride ||
+            stream.stride % 4 || stream.step > 1 || stream.reserved ||
+            stream.first != consumed || !stream.count || stream.count > count - consumed) {
+            problem = "invalid vertex stream stride, step or attribute slice";
+            goto invalid_layout;
+        }
+        VertexInput *meta = slot == 0 ? &input : &extra[slot - 1];
+        meta->stride = (uint32_t)stream.stride;
+        meta->per_instance = (int)stream.step;
+        WGPUVertexBufferLayout init = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+        layouts[slot] = init;
+        layouts[slot].arrayStride = stream.stride;
+        layouts[slot].stepMode = stream.step ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex;
+        layouts[slot].attributeCount = stream.count;
+        layouts[slot].attributes = attrs + consumed;
+        size_t end_attr = consumed + stream.count;
+        for (; consumed < end_attr; ++consumed) {
+            VertexAttribute a;
+            memcpy(&a, (const uint8_t *)attributes + consumed * sizeof a, sizeof a);
+            if (a.format >= COUNT(vertex_formats)) {
+                problem = "unknown vertex format";
+                goto invalid_layout;
+            }
+            uint32_t width = vertex_formats[a.format].width;
+            uint32_t alignment = width < 4 ? width : 4;
+            if (a.offset % alignment || a.offset >= stream.stride ||
+                width > stream.stride - a.offset || a.location >= ctx->limits.maxVertexAttributes) {
+                problem = "vertex attribute outside stride or device limits";
+                goto invalid_layout;
+            }
+            for (size_t j = 0; j < consumed; ++j) {
+                if (attrs[j].shaderLocation == a.location) {
+                    problem = "duplicate vertex attribute location";
+                    goto invalid_layout;
+                }
+            }
+            uint32_t end = (uint32_t)a.offset + width;
+            if (meta->last_byte < end) meta->last_byte = end;
+            attrs[consumed] = WGPU_VERTEX_ATTRIBUTE_INIT;
+            attrs[consumed].format = vertex_formats[a.format].format;
+            attrs[consumed].offset = a.offset;
+            attrs[consumed].shaderLocation = a.location;
+        }
+    }
+    if (consumed != count) {
+        problem = "unused vertex attributes";
+        goto invalid_layout;
+    }
     WGPUBlendState blend = source_over();
     if (opt.blend == 2) blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
     WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
@@ -2154,8 +2198,8 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.vertex.module = module->raw;
     desc.vertex.entryPoint = str_view((const char *)vertex, vertex_len);
-    desc.vertex.bufferCount = count ? 1 : 0;
-    desc.vertex.buffers = count ? &vbo : NULL;
+    desc.vertex.bufferCount = slots;
+    desc.vertex.buffers = slots ? layouts : NULL;
     desc.fragment = &fs;
     desc.primitive.topology = (WGPUPrimitiveTopology)opt.topology;
     desc.primitive.cullMode = (WGPUCullMode)opt.cull;
@@ -2178,14 +2222,47 @@ void *cgp_render_pipeline(void *device, void *shader_handle, void *layout, const
     }
     WGPURenderPipeline pipeline = p.DeviceCreateRenderPipeline(ctx->device, &desc);
     free(attrs);
+    if (slots > 1) free(layouts);
     Object *obj = wrap(ctx, RENDER_PIPE, pipeline);
     if (obj) {
         if (layout) obj->parent = retain(layout);
         obj->format = color.format;
         obj->depth_format = opt.depth ? depth.format : WGPUTextureFormat_Undefined;
         obj->input = input;
-    }
+        obj->additional_inputs = extra;
+        obj->input_count = slots;
+    } else free(extra);
     return obj;
+
+invalid_layout:
+    free(attrs);
+    free(extra);
+    if (slots > 1) free(layouts);
+    return fail(problem);
+}
+
+void *cgp_render_pipeline(void *device, void *shader, void *layout, const uint8_t *vertex,
+                          size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                          const void *options, const void *attributes, size_t count) {
+    RenderOptions opt;
+    memcpy(&opt, options, sizeof opt);
+    Object *owner = device;
+    if (opt.stride > owner->ctx->limits.maxVertexBufferArrayStride || opt.stride % 4 || count > UINT32_MAX)
+        return fail("invalid vertex stride or attribute count");
+    VertexStream stream = {opt.stride, 0, (uint32_t)count, opt.step, 0};
+    return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                           opt, attributes, count, &stream, count ? 1 : 0);
+}
+
+void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                  size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                  const void *options, const void *attributes, size_t count,
+                                  const void *streams, size_t slots) {
+    RenderOptions opt;
+    memcpy(&opt, options, sizeof opt);
+    if (opt.stride || opt.step) return fail("explicit vertex streams cannot be mixed with legacy fields");
+    return render_pipeline(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                           opt, attributes, count, streams, slots);
 }
 
 static void *render_pass(void *encoder, void *color, void *depth, uint32_t clear,
@@ -2232,16 +2309,27 @@ void *cgp_render_pass_timed(void *encoder, void *color, uint32_t clear,
     if (!timestamp_pair(encoder, queries, first, last, &writes)) return NULL;
     return render_pass(encoder, color, NULL, clear, 1.0f, 0, 0, &writes);
 }
-int32_t cgp_vertex(void *pass, void *buffer, uint64_t offset, uint64_t size) {
+int32_t cgp_vertex_slot(void *pass, uint32_t slot, void *buffer, uint64_t offset, uint64_t size) {
     Object *record = pass, *obj = buffer;
     if (!same_device(record->ctx, obj)) return 0;
+    if (slot >= record->ctx->limits.maxVertexBuffers) {
+        fail("vertex buffer slot exceeds device limit"); return 0;
+    }
     if (!(obj->usage & WGPUBufferUsage_Vertex) || offset >= obj->size || !range_ok(obj, offset, size) ||
         ((offset | size) % 4)) { fail("expected nonempty aligned vertex buffer range"); return 0; }
     if (!size) size = obj->size - offset;
-    p.RenderPassEncoderSetVertexBuffer(record->raw, 0, obj->raw, offset, size);
-    record->flags |= HAS_VERTEX_BUFFER;
-    record->vertex_bytes = size;
-    return healthy(record->ctx);
+    if (slot && !record->additional_vertex_bytes) {
+        record->additional_vertex_bytes = calloc(record->ctx->limits.maxVertexBuffers - 1, sizeof(uint64_t));
+        if (!record->additional_vertex_bytes) { fail("out of memory tracking vertex slots"); return 0; }
+    }
+    p.RenderPassEncoderSetVertexBuffer(record->raw, slot, obj->raw, offset, size);
+    if (!healthy(record->ctx)) return 0;
+    if (slot) record->additional_vertex_bytes[slot - 1] = size;
+    else record->vertex_bytes = size;
+    return 1;
+}
+int32_t cgp_vertex(void *pass, void *buffer, uint64_t offset, uint64_t size) {
+    return cgp_vertex_slot(pass, 0, buffer, offset, size);
 }
 int32_t cgp_index(void *pass, void *buffer, int32_t wide, uint64_t offset, uint64_t size) {
     Object *record = pass, *obj = buffer;
@@ -2283,9 +2371,15 @@ int32_t cgp_stencil(void *pass, uint32_t value) {
     p.RenderPassEncoderSetStencilReference(record->raw, value);
     return healthy(record->ctx);
 }
+static uint64_t vertex_bytes(const Object *record, size_t slot) {
+    if (!slot) return record->vertex_bytes;
+    return record->additional_vertex_bytes ? record->additional_vertex_bytes[slot - 1] : 0;
+}
 static int drawing_ready(Object *record, int indexed) {
     if (!(record->flags & HAS_PIPELINE)) { fail("set a render pipeline before drawing"); return 0; }
-    if (record->input.stride && !(record->flags & HAS_VERTEX_BUFFER)) { fail("missing vertex buffer"); return 0; }
+    for (size_t slot = 0; slot < record->input_count; ++slot) {
+        if (!vertex_bytes(record, slot)) { fail("missing required vertex buffer slot"); return 0; }
+    }
     if (indexed && !record->size) { fail("missing index buffer"); return 0; }
     if (indexed && record->input.strip && record->index_format != record->input.strip_index) {
         fail("indexed strip draw requires matching pipeline and buffer index formats"); return 0;
@@ -2296,17 +2390,18 @@ int32_t cgp_vertices(void *pass, uint32_t count, uint32_t instances, uint32_t fi
                      uint32_t first_instance, int32_t base, int32_t indexed) {
     Object *record = pass;
     if (!alive(record->ctx) || !drawing_ready(record, indexed)) return 0;
-    VertexInput input = record->input;
     if (first > UINT32_MAX - count || first_instance > UINT32_MAX - instances) {
         fail("draw range overflows u32"); return 0;
     }
     // Indexed draws fetch vertex indices from the GPU. Only instance inputs
     // and direct draws have a statically known range. The last record needs
     // bytes through the last attribute, not any trailing stride padding.
-    if (input.stride && (input.per_instance || !indexed)) {
+    for (size_t slot = 0; slot < record->input_count; ++slot) {
+        VertexInput input = !slot ? record->input : record->vertex_pipeline->additional_inputs[slot - 1];
+        if (indexed && !input.per_instance) continue;
         uint32_t elements = input.per_instance ? instances : count;
         uint32_t start = input.per_instance ? first_instance : first;
-        if (elements && ((uint64_t)start + elements - 1) * input.stride + input.last_byte > record->vertex_bytes) {
+        if (elements && ((uint64_t)start + elements - 1) * input.stride + input.last_byte > vertex_bytes(record, slot)) {
             fail(input.per_instance ? "instance range exceeds bound vertex buffer" : "vertex range exceeds bound vertex buffer");
             return 0;
         }

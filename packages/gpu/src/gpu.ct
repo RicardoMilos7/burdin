@@ -41,6 +41,7 @@ use render.{
     StencilMode,
     Topology,
     VertexAttribute,
+    VertexBufferLayout,
     VertexFormat,
 }
 use timing.TimestampQueries
