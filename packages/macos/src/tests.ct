@@ -1,5 +1,17 @@
 use std.target.{Os, os}
 
+use coreaudio.{
+    AudioBuffer,
+    AudioBufferList,
+    AudioObjectPropertyAddress,
+    AudioStreamBasicDescription,
+    AudioTimeStamp,
+    AudioValueRange,
+    SMPTETime,
+    kAudioFormatLinearPCM,
+    kAudioObjectSystemObject,
+    lpcm_asbd,
+}
 use errno.{EAGAIN, EINTR, ENOENT, EPERM}
 use files.{
     AT_FDCWD,
@@ -51,6 +63,14 @@ test "macos struct layouts" {
     assert(timespec.size() == 16)?
     assert(pthread_mutex_t.size() == 64)?
     assert(pthread_cond_t.size() == 48)?
+    assert(AudioStreamBasicDescription.size() == 40)?
+    assert(AudioStreamBasicDescription.align() == 8)?
+    assert(AudioBuffer.size() == 16)?
+    assert(AudioBufferList.size() == 24)?
+    assert(AudioObjectPropertyAddress.size() == 12)?
+    assert(AudioValueRange.size() == 16)?
+    assert(SMPTETime.size() == 24)?
+    assert(AudioTimeStamp.size() == 64)?
 }
 
 test "macos constants" {
@@ -74,6 +94,10 @@ test "macos constants" {
     assert(ENOENT == 2)?
     assert(EINTR == 4)?
     assert(EAGAIN == 35)?
+    assert(kAudioFormatLinearPCM == 0x6C70636D)?
+    assert(kAudioObjectSystemObject == 1)?
+    let desc = lpcm_asbd(48000.0, 2, 32, true)
+    assert(desc.mBytesPerFrame == 8 && desc.mChannelsPerFrame == 2)?
 }
 
 test "macos live syscalls" {

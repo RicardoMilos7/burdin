@@ -68,6 +68,7 @@ use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks70.check_simd
 use checks71.check_proxy
 use checks8.{
+    check_audio,
     check_charset,
     check_checksum,
     check_console,
@@ -209,6 +210,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_proxy" {
         return check_proxy(args)
+    }
+    if name == "check_audio" {
+        return check_audio(args)
     }
     if name == "check_graphics" {
         return check_graphics(args)

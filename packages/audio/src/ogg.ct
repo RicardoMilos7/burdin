@@ -1,0 +1,138 @@
+// Pure-Carrot Ogg container demuxer (RFC 3533) with CRC-32 validation and packet reassembly.
+
+use bits.{crc32_ogg, read_u32_le, read_u64_le}
+use errors.AudioError
+
+/// A logical packet reconstructed from one or more Ogg pages.
+struct OggPacket : Clone, Debug {
+    data: List<u8>,
+    granule_position: i64,
+    serial_number: u32,
+    bos: bool,
+    eos: bool,
+}
+
+/// Demuxes all logical packets from an Ogg bitstream, verifying every page CRC-32.
+///
+/// ```carrot
+/// use audio.ogg.demux_ogg
+/// let bad = List<u8>.from([0, 1, 2, 3])
+/// assert(demux_ogg(bad.as_slice()).is_err())
+/// ```
+fn demux_ogg(data: [u8]): Result<List<OggPacket>, AudioError> {
+    let mut packets = List<OggPacket>.new()
+    let mut pending = List<u8>.new()
+    let mut pending_serial: u32 = 0
+    let mut pending_bos = false
+    let mut have_pending = false
+    let mut pos: usize = 0
+    let mut pages: usize = 0
+
+    while pos + 27 <= data.len() {
+        // Scan for "OggS"
+        if data[pos] != 79 || data[pos + 1] != 103 || data[pos + 2] != 103 || data[pos + 3] != 83 {
+            if pages == 0 {
+                return Result.Err(AudioError.InvalidData("missing OggS capture pattern".to_string()))
+            }
+            pos = pos + 1
+            continue
+        }
+        let version = data[pos + 4]
+        if version != 0 {
+            return Result.Err(AudioError.Unsupported(format("unsupported Ogg page version: {version}")))
+        }
+        let header_type = data[pos + 5]
+        let continued = (header_type & 0x01) != 0
+        let bos = (header_type & 0x02) != 0
+        let eos = (header_type & 0x04) != 0
+        let granule = read_u64_le(data, pos + 6) as i64
+        let serial = read_u32_le(data, pos + 14)
+        let _seq = read_u32_le(data, pos + 18)
+        let expected_crc = read_u32_le(data, pos + 22)
+        let n_segs = data[pos + 26] as usize
+        let seg_start = pos + 27
+        let body_start = seg_start + n_segs
+        if body_start > data.len() {
+            return Result.Err(AudioError.UnexpectedEof("truncated Ogg segment table".to_string()))
+        }
+        let mut body_len: usize = 0
+        let mut s: usize = 0
+        while s < n_segs {
+            body_len = body_len + (data[seg_start + s] as usize)
+            s = s + 1
+        }
+        let page_end = body_start + body_len
+        if page_end > data.len() {
+            return Result.Err(AudioError.UnexpectedEof("truncated Ogg page body".to_string()))
+        }
+
+        // Verify CRC-32 with CRC field (bytes 22..26) zeroed.
+        let mut check_buf = List<u8>.with_capacity(page_end - pos)
+        let mut k: usize = 0
+        let plen = page_end - pos
+        while k < plen {
+            if k >= 22 && k < 26 {
+                check_buf.push(0)
+            } else {
+                check_buf.push(data[pos + k])
+            }
+            k = k + 1
+        }
+        let actual_crc = crc32_ogg(check_buf.as_slice())
+        if actual_crc != expected_crc {
+            return Result.Err(
+                AudioError.ChecksumMismatch(
+                    format("Ogg page CRC-32 mismatch: got {actual_crc}, expected {expected_crc}"),
+                ),
+            )
+        }
+
+        if !continued {
+            pending = List<u8>.new()
+            pending_serial = serial
+            pending_bos = bos
+            have_pending = true
+        } else if !have_pending || pending_serial != serial {
+            pending = List<u8>.new()
+            pending_serial = serial
+            pending_bos = bos
+            have_pending = true
+        }
+
+        let mut body_off = body_start
+        let mut i: usize = 0
+        while i < n_segs {
+            let lace = data[seg_start + i] as usize
+            let mut j: usize = 0
+            while j < lace {
+                pending.push(data[body_off + j])
+                j = j + 1
+            }
+            body_off = body_off + lace
+            if lace < 255 {
+                let is_last_in_page = i + 1 == n_segs
+                packets.push(
+                    OggPacket {
+                        data: pending,
+                        granule_position: if is_last_in_page { granule } else { -1 },
+                        serial_number: pending_serial,
+                        bos: pending_bos,
+                        eos: eos && is_last_in_page,
+                    },
+                )
+                pending = List<u8>.new()
+                pending_bos = false
+                have_pending = false
+            }
+            i = i + 1
+        }
+
+        pos = page_end
+        pages = pages + 1
+    }
+
+    if pages == 0 {
+        return Result.Err(AudioError.InvalidData("no Ogg pages found".to_string()))
+    }
+    Result.Ok(packets)
+}

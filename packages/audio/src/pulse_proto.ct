@@ -1,0 +1,1014 @@
+// Pure-Carrot PulseAudio / PipeWire native UNIX socket protocol client.
+// Works with both PulseAudio and PipeWire (`pipewire-pulse`) without linking libpulse.
+
+use std.env
+use std.fs
+use std.target.{Os, os}
+
+use linux.files.close
+use linux.pulse.{
+    PA_CHANNEL_POSITION_FRONT_CENTER,
+    PA_CHANNEL_POSITION_FRONT_LEFT,
+    PA_CHANNEL_POSITION_FRONT_RIGHT,
+    PA_CHANNEL_POSITION_LFE,
+    PA_CHANNEL_POSITION_MONO,
+    PA_CHANNEL_POSITION_REAR_LEFT,
+    PA_CHANNEL_POSITION_REAR_RIGHT,
+    PA_CHANNEL_POSITION_SIDE_LEFT,
+    PA_CHANNEL_POSITION_SIDE_RIGHT,
+    PA_COMMAND_AUTH,
+    PA_COMMAND_CORK_PLAYBACK_STREAM,
+    PA_COMMAND_CREATE_PLAYBACK_STREAM,
+    PA_COMMAND_CREATE_RECORD_STREAM,
+    PA_COMMAND_DELETE_PLAYBACK_STREAM,
+    PA_COMMAND_DELETE_RECORD_STREAM,
+    PA_COMMAND_ERROR,
+    PA_COMMAND_FLUSH_PLAYBACK_STREAM,
+    PA_COMMAND_GET_SINK_INFO_LIST,
+    PA_COMMAND_GET_SOURCE_INFO_LIST,
+    PA_COMMAND_REPLY,
+    PA_COMMAND_REQUEST,
+    PA_COMMAND_SET_CLIENT_NAME,
+    PA_INVALID_INDEX,
+    PA_NATIVE_COOKIE_LENGTH,
+    PA_PROTOCOL_VERSION,
+    PA_SAMPLE_ALAW,
+    PA_SAMPLE_FLOAT32LE,
+    PA_SAMPLE_S16LE,
+    PA_SAMPLE_S24LE,
+    PA_SAMPLE_S32LE,
+    PA_SAMPLE_U8,
+    PA_SAMPLE_ULAW,
+    PA_TAG_ARBITRARY,
+    PA_TAG_BOOLEAN_FALSE,
+    PA_TAG_BOOLEAN_TRUE,
+    PA_TAG_CHANNEL_MAP,
+    PA_TAG_CVOLUME,
+    PA_TAG_PROPLIST,
+    PA_TAG_S64,
+    PA_TAG_SAMPLE_SPEC,
+    PA_TAG_STRING,
+    PA_TAG_STRING_NULL,
+    PA_TAG_TIMEVAL,
+    PA_TAG_U32,
+    PA_TAG_U64,
+    PA_TAG_U8,
+    PA_TAG_USEC,
+}
+use linux.sockets.{AF_UNIX, SOCK_STREAM, connect, recv, send, sockaddr, sockaddr_un, socket}
+
+use bits.{read_u32_be, read_u64_be, write_u32_be, write_u64_be}
+use errors.AudioError
+use types.{AudioSpec, ChannelLayout, SampleFormat}
+
+/// PulseAudio native packet descriptor header (20 bytes, big-endian).
+struct PulseFrameHeader : Copy, Clone, Eq, Debug {
+    length: u32,
+    channel: u32,
+    offset_hi: u32,
+    offset_lo: u32,
+    flags: u32,
+}
+
+PulseFrameHeader {
+    /// Encodes this header into 20 big-endian bytes.
+    fn encode(&self, out: &mut List<u8>) {
+        write_u32_be(out, self.length)
+        write_u32_be(out, self.channel)
+        write_u32_be(out, self.offset_hi)
+        write_u32_be(out, self.offset_lo)
+        write_u32_be(out, self.flags)
+    }
+
+    /// Decodes a 20-byte big-endian frame header.
+    fn decode(data: [u8]): Result<PulseFrameHeader, AudioError> {
+        if data.len() < 20 {
+            return Result.Err(AudioError.UnexpectedEof("PulseAudio frame header < 20 bytes".to_string()))
+        }
+        Result.Ok(
+            PulseFrameHeader {
+                length: read_u32_be(data, 0),
+                channel: read_u32_be(data, 4),
+                offset_hi: read_u32_be(data, 8),
+                offset_lo: read_u32_be(data, 12),
+                flags: read_u32_be(data, 16),
+            },
+        )
+    }
+}
+
+/// Maps a Carrot `SampleFormat` to its PulseAudio `PA_SAMPLE_*` constant.
+///
+/// ```carrot
+/// use audio.SampleFormat
+/// use audio.pulse_proto.pulse_sample_format
+/// assert_eq(pulse_sample_format(SampleFormat.F32), 5)
+/// ```
+fn pulse_sample_format(fmt: SampleFormat): i32 {
+    match fmt {
+        SampleFormat.U8 => PA_SAMPLE_U8,
+        SampleFormat.ALaw => PA_SAMPLE_ALAW,
+        SampleFormat.MuLaw => PA_SAMPLE_ULAW,
+        SampleFormat.I16 => PA_SAMPLE_S16LE,
+        SampleFormat.I24 => PA_SAMPLE_S24LE,
+        SampleFormat.I32 => PA_SAMPLE_S32LE,
+        SampleFormat.F32 => PA_SAMPLE_FLOAT32LE,
+        SampleFormat.F64 => PA_SAMPLE_FLOAT32LE,
+    }
+}
+
+/// Returns the PulseAudio `PA_CHANNEL_POSITION_*` list matching `layout`.
+fn pulse_channel_positions(layout: ChannelLayout, channels: u16): List<u8> {
+    match layout {
+        ChannelLayout.Mono => List<u8>.from([PA_CHANNEL_POSITION_MONO as u8]),
+        ChannelLayout.Stereo => List<u8>.from([
+            PA_CHANNEL_POSITION_FRONT_LEFT as u8,
+            PA_CHANNEL_POSITION_FRONT_RIGHT as u8,
+        ]),
+        ChannelLayout.Surround2_1 => List<u8>.from([
+            PA_CHANNEL_POSITION_FRONT_LEFT as u8,
+            PA_CHANNEL_POSITION_FRONT_RIGHT as u8,
+            PA_CHANNEL_POSITION_LFE as u8,
+        ]),
+        ChannelLayout.Quad => List<u8>.from([
+            PA_CHANNEL_POSITION_FRONT_LEFT as u8,
+            PA_CHANNEL_POSITION_FRONT_RIGHT as u8,
+            PA_CHANNEL_POSITION_REAR_LEFT as u8,
+            PA_CHANNEL_POSITION_REAR_RIGHT as u8,
+        ]),
+        ChannelLayout.Surround5_1 => List<u8>.from([
+            PA_CHANNEL_POSITION_FRONT_LEFT as u8,
+            PA_CHANNEL_POSITION_FRONT_RIGHT as u8,
+            PA_CHANNEL_POSITION_FRONT_CENTER as u8,
+            PA_CHANNEL_POSITION_LFE as u8,
+            PA_CHANNEL_POSITION_REAR_LEFT as u8,
+            PA_CHANNEL_POSITION_REAR_RIGHT as u8,
+        ]),
+        ChannelLayout.Surround7_1 => List<u8>.from([
+            PA_CHANNEL_POSITION_FRONT_LEFT as u8,
+            PA_CHANNEL_POSITION_FRONT_RIGHT as u8,
+            PA_CHANNEL_POSITION_FRONT_CENTER as u8,
+            PA_CHANNEL_POSITION_LFE as u8,
+            PA_CHANNEL_POSITION_REAR_LEFT as u8,
+            PA_CHANNEL_POSITION_REAR_RIGHT as u8,
+            PA_CHANNEL_POSITION_SIDE_LEFT as u8,
+            PA_CHANNEL_POSITION_SIDE_RIGHT as u8,
+        ]),
+        ChannelLayout.Custom(_) => {
+            let mut out = List<u8>.with_capacity(channels as usize)
+            let mut c: u16 = 0
+            while c < channels {
+                out.push((PA_CHANNEL_POSITION_FRONT_LEFT as u8) + (c as u8 % 8))
+                c = c + 1
+            }
+            out
+        }
+    }
+}
+
+/// Tagstruct binary encoder for PulseAudio native protocol messages.
+struct TagWriter {
+    buf: List<u8>,
+}
+
+TagWriter {
+    /// Creates an empty tagstruct encoder.
+    fn new(): TagWriter {
+        TagWriter { buf: List<u8>.new() }
+    }
+
+    /// Appends a `u32` tagged field (`PA_TAG_U32`).
+    fn put_u32(&mut self, v: u32) {
+        self.buf.push(PA_TAG_U32)
+        write_u32_be(&mut self.buf, v)
+    }
+
+    /// Appends a `u8` tagged field (`PA_TAG_U8`).
+    fn put_u8(&mut self, v: u8) {
+        self.buf.push(PA_TAG_U8)
+        self.buf.push(v)
+    }
+
+    /// Appends a `u64` tagged field (`PA_TAG_U64`).
+    fn put_u64(&mut self, v: u64) {
+        self.buf.push(PA_TAG_U64)
+        write_u64_be(&mut self.buf, v)
+    }
+
+    /// Appends a boolean tagged field (`PA_TAG_BOOLEAN_TRUE` / `FALSE`).
+    fn put_bool(&mut self, v: bool) {
+        self.buf.push(if v { PA_TAG_BOOLEAN_TRUE } else { PA_TAG_BOOLEAN_FALSE })
+    }
+
+    /// Appends a NUL-terminated UTF-8 string (`PA_TAG_STRING`).
+    fn put_string(&mut self, s: str) {
+        self.buf.push(PA_TAG_STRING)
+        for b in s.as_bytes() {
+            self.buf.push(b)
+        }
+        self.buf.push(0)
+    }
+
+    /// Appends a null string sentinel (`PA_TAG_STRING_NULL`).
+    fn put_null_string(&mut self) {
+        self.buf.push(PA_TAG_STRING_NULL)
+    }
+
+    /// Appends an optional string (`PA_TAG_STRING` or `PA_TAG_STRING_NULL`).
+    fn put_opt_string(&mut self, s: &Option<String>) {
+        match *s {
+            Option.Some(v) => self.put_string(v.as_str()),
+            Option.None => self.put_null_string(),
+        }
+    }
+
+    /// Appends raw arbitrary bytes (`PA_TAG_ARBITRARY`).
+    fn put_arbitrary(&mut self, data: [u8]) {
+        self.buf.push(PA_TAG_ARBITRARY)
+        write_u32_be(&mut self.buf, data.len() as u32)
+        for b in data {
+            self.buf.push(b)
+        }
+    }
+
+    /// Appends a `sample_spec` (`PA_TAG_SAMPLE_SPEC`).
+    fn put_sample_spec(&mut self, spec: &AudioSpec) {
+        self.buf.push(PA_TAG_SAMPLE_SPEC)
+        self.buf.push(pulse_sample_format(spec.format) as u8)
+        self.buf.push(spec.channels as u8)
+        write_u32_be(&mut self.buf, spec.sample_rate)
+    }
+
+    /// Appends a `channel_map` (`PA_TAG_CHANNEL_MAP`).
+    fn put_channel_map(&mut self, spec: &AudioSpec) {
+        let positions = pulse_channel_positions(spec.layout, spec.channels)
+        self.buf.push(PA_TAG_CHANNEL_MAP)
+        self.buf.push(positions.len() as u8)
+        for p in positions {
+            self.buf.push(p)
+        }
+    }
+
+    /// Appends a uniform `cvolume` (`PA_TAG_CVOLUME`) where `0x10000` is nominal 100%.
+    fn put_cvolume(&mut self, channels: u8, vol: u32) {
+        self.buf.push(PA_TAG_CVOLUME)
+        self.buf.push(channels)
+        let mut i: u8 = 0
+        while i < channels {
+            write_u32_be(&mut self.buf, vol)
+            i = i + 1
+        }
+    }
+
+    /// Appends a single-entry proplist followed by `PA_TAG_STRING_NULL` terminator.
+    fn put_proplist(&mut self, entries: &List<(String, String)>) {
+        self.buf.push(PA_TAG_PROPLIST)
+        for pair in entries.iter() {
+            self.put_string(pair.0.as_str())
+            let val_bytes = pair.1.as_bytes()
+            write_u32_be(&mut self.buf, (val_bytes.len() + 1) as u32)
+            let mut tmp = List<u8>.with_capacity(val_bytes.len() + 1)
+            for b in val_bytes {
+                tmp.push(b)
+            }
+            tmp.push(0)
+            self.put_arbitrary(tmp.as_slice())
+        }
+        self.put_null_string()
+    }
+
+    /// Returns the finished tagstruct payload bytes.
+    fn into_bytes(self): List<u8> {
+        self.buf
+    }
+}
+
+/// Tagstruct binary decoder for PulseAudio native protocol messages.
+struct TagReader {
+    data: List<u8>,
+    pos: usize,
+}
+
+TagReader {
+    /// Creates a decoder reading from `data`.
+    fn new(data: [u8]): TagReader {
+        let mut v = List<u8>.with_capacity(data.len())
+        for b in data {
+            v.push(b)
+        }
+        TagReader { data: v, pos: 0 }
+    }
+
+    /// Reads a `PA_TAG_U32` value.
+    fn get_u32(&mut self): Result<u32, AudioError> {
+        if self.pos + 5 > self.data.len() || self.data[self.pos] != PA_TAG_U32 {
+            return Result.Err(AudioError.InvalidData("expected PulseAudio u32 tag".to_string()))
+        }
+        let v = read_u32_be(self.data.as_slice(), self.pos + 1)
+        self.pos = self.pos + 5
+        Result.Ok(v)
+    }
+
+    /// Reads a `PA_TAG_U8` value.
+    fn get_u8(&mut self): Result<u8, AudioError> {
+        if self.pos + 2 > self.data.len() || self.data[self.pos] != PA_TAG_U8 {
+            return Result.Err(AudioError.InvalidData("expected PulseAudio u8 tag".to_string()))
+        }
+        let v = self.data[self.pos + 1]
+        self.pos = self.pos + 2
+        Result.Ok(v)
+    }
+
+    /// Reads a `PA_TAG_U64` or `PA_TAG_USEC` value.
+    fn get_u64(&mut self): Result<u64, AudioError> {
+        if self.pos + 9 > self.data.len()
+            || (
+                self.data[self.pos] != PA_TAG_U64
+                    && self.data[self.pos] != PA_TAG_USEC
+                    && self.data[self.pos] != PA_TAG_S64
+            ) {
+            return Result.Err(AudioError.InvalidData("expected PulseAudio u64 tag".to_string()))
+        }
+        let v = read_u64_be(self.data.as_slice(), self.pos + 1)
+        self.pos = self.pos + 9
+        Result.Ok(v)
+    }
+
+    /// Reads a `PA_TAG_BOOLEAN_TRUE` or `PA_TAG_BOOLEAN_FALSE`.
+    fn get_bool(&mut self): Result<bool, AudioError> {
+        if self.pos >= self.data.len() {
+            return Result.Err(AudioError.UnexpectedEof("expected PulseAudio bool tag".to_string()))
+        }
+        let t = self.data[self.pos]
+        self.pos = self.pos + 1
+        if t == PA_TAG_BOOLEAN_TRUE {
+            Result.Ok(true)
+        } else if t == PA_TAG_BOOLEAN_FALSE {
+            Result.Ok(false)
+        } else {
+            Result.Err(AudioError.InvalidData("invalid PulseAudio bool tag".to_string()))
+        }
+    }
+
+    /// Reads a `PA_TAG_STRING` or `PA_TAG_STRING_NULL` value.
+    fn get_opt_string(&mut self): Result<Option<String>, AudioError> {
+        if self.pos >= self.data.len() {
+            return Result.Err(AudioError.UnexpectedEof("expected PulseAudio string tag".to_string()))
+        }
+        let tag = self.data[self.pos]
+        self.pos = self.pos + 1
+        if tag == PA_TAG_STRING_NULL {
+            return Result.Ok(Option.None)
+        }
+        if tag != PA_TAG_STRING {
+            return Result.Err(AudioError.InvalidData("expected PulseAudio string tag".to_string()))
+        }
+        let mut bytes = List<u8>.new()
+        while self.pos < self.data.len() {
+            let b = self.data[self.pos]
+            self.pos = self.pos + 1
+            if b == 0 {
+                return match String.from_utf8(bytes) {
+                    Result.Ok(s) => Result.Ok(Option.Some(s)),
+                    Result.Err(_) => Result.Err(
+                        AudioError.InvalidData("invalid UTF-8 in PulseAudio string".to_string()),
+                    ),
+                }
+            }
+            bytes.push(b)
+        }
+        Result.Err(AudioError.UnexpectedEof("unterminated PulseAudio string".to_string()))
+    }
+
+    /// Reads a `PA_TAG_SAMPLE_SPEC` into `(format_code, channels, sample_rate)`.
+    fn get_sample_spec(&mut self): Result<(i32, u16, u32), AudioError> {
+        if self.pos + 7 > self.data.len() || self.data[self.pos] != PA_TAG_SAMPLE_SPEC {
+            return Result.Err(AudioError.InvalidData("expected PulseAudio sample_spec tag".to_string()))
+        }
+        let fmt = self.data[self.pos + 1] as i32
+        let ch = self.data[self.pos + 2] as u16
+        let rate = read_u32_be(self.data.as_slice(), self.pos + 3)
+        self.pos = self.pos + 7
+        Result.Ok((fmt, ch, rate))
+    }
+
+    /// Skips a `PA_TAG_PROPLIST` block.
+    fn skip_proplist(&mut self): Result<(), AudioError> {
+        if self.pos >= self.data.len() || self.data[self.pos] != PA_TAG_PROPLIST {
+            return Result.Err(AudioError.InvalidData("expected PulseAudio proplist tag".to_string()))
+        }
+        self.pos = self.pos + 1
+        loop {
+            let k = self.get_opt_string()?
+            if k.is_none() {
+                break
+            }
+            let _len = self.get_u32()?
+            if self.pos + 5 > self.data.len() || self.data[self.pos] != PA_TAG_ARBITRARY {
+                return Result.Err(AudioError.InvalidData("expected PulseAudio proplist arbitrary value".to_string()))
+            }
+            let alen = read_u32_be(self.data.as_slice(), self.pos + 1) as usize
+            self.pos = self.pos + 5 + alen
+            if self.pos > self.data.len() {
+                return Result.Err(AudioError.UnexpectedEof("truncated PulseAudio proplist value".to_string()))
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Skips a `PA_TAG_CHANNEL_MAP`, `PA_TAG_CVOLUME`, or `PA_TAG_TIMEVAL` if present.
+    fn skip_one(&mut self): Result<(), AudioError> {
+        if self.pos >= self.data.len() {
+            return Result.Err(AudioError.UnexpectedEof("unexpected EOF in PulseAudio tagstruct".to_string()))
+        }
+        let tag = self.data[self.pos]
+        if tag == PA_TAG_U32 {
+            let _ = self.get_u32()?
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_U8 {
+            let _ = self.get_u8()?
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_U64 || tag == PA_TAG_USEC || tag == PA_TAG_S64 {
+            let _ = self.get_u64()?
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_BOOLEAN_TRUE || tag == PA_TAG_BOOLEAN_FALSE {
+            let _ = self.get_bool()?
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_STRING || tag == PA_TAG_STRING_NULL {
+            let _ = self.get_opt_string()?
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_SAMPLE_SPEC {
+            let _ = self.get_sample_spec()?
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_CHANNEL_MAP {
+            let ch = self.data[self.pos + 1] as usize
+            self.pos = self.pos + 2 + ch
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_CVOLUME {
+            let ch = self.data[self.pos + 1] as usize
+            self.pos = self.pos + 2 + ch * 4
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_TIMEVAL {
+            self.pos = self.pos + 9
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_ARBITRARY {
+            let len = read_u32_be(self.data.as_slice(), self.pos + 1) as usize
+            self.pos = self.pos + 5 + len
+            return Result.Ok(())
+        }
+        if tag == PA_TAG_PROPLIST {
+            return self.skip_proplist()
+        }
+        Result.Err(AudioError.InvalidData(format("unknown PulseAudio tag byte: {tag}")))
+    }
+
+    /// Whether unread bytes remain.
+    fn has_more(&self): bool {
+        self.pos < self.data.len()
+    }
+}
+
+/// Active PulseAudio playback or capture stream handle.
+struct PulseStreamHandle : Copy, Clone, Eq, Debug {
+    channel: u32,
+    index: u32,
+    requested_bytes: u32,
+}
+
+/// Sink or source info returned by `PA_COMMAND_GET_SINK_INFO_LIST` / `GET_SOURCE_INFO_LIST`.
+struct PulseDeviceEntry : Clone, Eq, Debug {
+    index: u32,
+    name: String,
+    description: String,
+    sample_rate: u32,
+    channels: u16,
+}
+
+/// Bidirectional byte transport for the PulseAudio native protocol.
+interface PulseByteStream {
+    /// Writes all bytes of `data` to the peer.
+    fn write_all(&mut self, data: [u8]): Result<(), AudioError>
+    /// Reads exactly `count` bytes from the peer.
+    fn read_exact(&mut self, count: usize): Result<List<u8>, AudioError>
+}
+
+/// In-memory byte transport used for deterministic PulseAudio/PipeWire protocol testing on any OS.
+struct MemoryPulseTransport {
+    outgoing: List<u8>,
+    incoming: List<u8>,
+    read_pos: usize,
+}
+
+MemoryPulseTransport {
+    /// Creates a memory transport preloaded with scripted server reply bytes.
+    ///
+    /// ```carrot
+    /// use audio.pulse_proto.MemoryPulseTransport
+    /// let t = MemoryPulseTransport.new(List<u8>.new())
+    /// assert(t.outgoing.is_empty())
+    /// ```
+    fn new(server_bytes: List<u8>): MemoryPulseTransport {
+        MemoryPulseTransport {
+            outgoing: List<u8>.new(),
+            incoming: server_bytes,
+            read_pos: 0,
+        }
+    }
+
+    /// Queues additional server response bytes.
+    fn push_incoming(&mut self, bytes: [u8]) {
+        for b in bytes {
+            self.incoming.push(b)
+        }
+    }
+}
+
+MemoryPulseTransport : PulseByteStream {
+    fn write_all(&mut self, data: [u8]): Result<(), AudioError> {
+        for b in data {
+            self.outgoing.push(b)
+        }
+        Result.Ok(())
+    }
+
+    fn read_exact(&mut self, count: usize): Result<List<u8>, AudioError> {
+        if self.read_pos + count > self.incoming.len() {
+            return Result.Err(AudioError.UnexpectedEof("memory PulseAudio transport EOF".to_string()))
+        }
+        let mut out = List<u8>.with_capacity(count)
+        let mut i: usize = 0
+        while i < count {
+            out.push(self.incoming[self.read_pos + i])
+            i = i + 1
+        }
+        self.read_pos = self.read_pos + count
+        Result.Ok(out)
+    }
+}
+
+/// Linux `AF_UNIX` socket transport speaking directly to PulseAudio or `pipewire-pulse`.
+struct UnixPulseTransport {
+    fd: i32,
+}
+
+UnixPulseTransport {
+    /// Connects to a PulseAudio/PipeWire native UNIX domain socket path.
+    fn connect(path: str): Result<UnixPulseTransport, AudioError> {
+        if os != Os.Linux {
+            return Result.Err(AudioError.Unsupported("PulseAudio UNIX socket transport requires Linux".to_string()))
+        }
+        let path_bytes = path.as_bytes()
+        if path_bytes.len() >= 108 {
+            return Result.Err(AudioError.InvalidParameter("PulseAudio socket path exceeds 107 bytes".to_string()))
+        }
+        let fd = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) }
+        if fd < 0 {
+            return Result.Err(AudioError.DeviceError("failed to create AF_UNIX socket for PulseAudio".to_string()))
+        }
+        let mut addr = sockaddr_un {
+            sun_family: AF_UNIX as u16,
+            sun_path: [0; 108],
+        }
+        let mut i: usize = 0
+        while i < path_bytes.len() {
+            addr.sun_path[i] = path_bytes[i]
+            i = i + 1
+        }
+        let addr_len = (2 + path_bytes.len() + 1) as u32
+        let rc = unsafe { connect(fd, (&addr) as CPtr<sockaddr>, addr_len) }
+        if rc != 0 {
+            unsafe {
+                let _ = close(fd)
+            }
+            return Result.Err(
+                AudioError.DeviceError(format("failed to connect to PulseAudio/PipeWire socket: {path}")),
+            )
+        }
+        Result.Ok(UnixPulseTransport { fd: fd })
+    }
+}
+
+UnixPulseTransport : Drop {
+    fn drop(&mut self) {
+        if os == Os.Linux {
+            if self.fd >= 0 {
+                unsafe {
+                    let _ = close(self.fd)
+                }
+                self.fd = -1
+            }
+        }
+    }
+}
+
+UnixPulseTransport : PulseByteStream {
+    fn write_all(&mut self, data: [u8]): Result<(), AudioError> {
+        if os != Os.Linux {
+            return Result.Err(AudioError.Unsupported("PulseAudio UNIX socket transport requires Linux".to_string()))
+        }
+        let mut sent: usize = 0
+        while sent < data.len() {
+            let n = unsafe { send(self.fd, (&data[sent]) as CPtr<CVoid>, data.len() - sent, 0) }
+            if n <= 0 {
+                return Result.Err(AudioError.Io("PulseAudio socket send failed".to_string()))
+            }
+            sent = sent + (n as usize)
+        }
+        Result.Ok(())
+    }
+
+    fn read_exact(&mut self, count: usize): Result<List<u8>, AudioError> {
+        if os != Os.Linux {
+            return Result.Err(AudioError.Unsupported("PulseAudio UNIX socket transport requires Linux".to_string()))
+        }
+        let mut out = List<u8>.with_capacity(count)
+        let mut i: usize = 0
+        while i < count {
+            out.push(0)
+            i = i + 1
+        }
+        let mut got: usize = 0
+        while got < count {
+            let n = unsafe { recv(self.fd, (&mut out[got]) as CPtr<CVoid>, count - got, 0) }
+            if n <= 0 {
+                return Result.Err(AudioError.Io("PulseAudio socket recv EOF or error".to_string()))
+            }
+            got = got + (n as usize)
+        }
+        Result.Ok(out)
+    }
+}
+
+/// Resolves the PulseAudio / PipeWire native UNIX socket path from environment variables.
+///
+/// Checks `PULSE_SERVER` (handling `unix:` prefix), `XDG_RUNTIME_DIR/pulse/native`, and `/run/user`.
+///
+/// ```carrot
+/// use audio.pulse_proto.default_pulse_socket_path
+/// let _p = default_pulse_socket_path()
+/// assert(true)
+/// ```
+fn default_pulse_socket_path(): Option<String> {
+    match env.get("PULSE_SERVER") {
+        Option.Some(raw) => {
+            let trimmed = raw.trim()
+            if trimmed.starts_with("unix:") {
+                return Option.Some(trimmed.slice_chars(5, trimmed.len()))
+            }
+            if trimmed.starts_with("/") {
+                return Option.Some(trimmed.to_string())
+            }
+        }
+        Option.None => {}
+    }
+    match env.get("XDG_RUNTIME_DIR") {
+        Option.Some(xdg) => {
+            if !xdg.is_empty() {
+                return Option.Some(format("{}/pulse/native", xdg))
+            }
+        }
+        Option.None => {}
+    }
+    Option.None
+}
+
+/// Reads the 256-byte PulseAudio authorization cookie (zero-filled if absent).
+fn read_pulse_cookie(): List<u8> {
+    let mut path = env.get("PULSE_COOKIE")
+    if path.is_none() {
+        match env.get("HOME") {
+            Option.Some(h) => { path = Option.Some(format("{}/.config/pulse/cookie", h)) }
+            Option.None => {}
+        }
+    }
+    let mut cookie = List<u8>.with_capacity(PA_NATIVE_COOKIE_LENGTH)
+    match path {
+        Option.Some(p) => {
+            match fs.read(p.as_str()) {
+                Result.Ok(bytes) => {
+                    let mut i: usize = 0
+                    while i < PA_NATIVE_COOKIE_LENGTH {
+                        cookie.push(if i < bytes.len() { bytes[i] } else { 0 })
+                        i = i + 1
+                    }
+                    return cookie
+                }
+                Result.Err(_) => {}
+            }
+        }
+        Option.None => {}
+    }
+    let mut z: usize = 0
+    while z < PA_NATIVE_COOKIE_LENGTH {
+        cookie.push(0)
+        z = z + 1
+    }
+    cookie
+}
+
+/// Encodes a complete framed PulseAudio native protocol packet (20-byte header + payload).
+fn encode_pulse_packet(channel: u32, payload: [u8]): List<u8> {
+    let mut out = List<u8>.with_capacity(20 + payload.len())
+    let hdr = PulseFrameHeader {
+        length: payload.len() as u32,
+        channel: channel,
+        offset_hi: 0,
+        offset_lo: 0,
+        flags: 0,
+    }
+    hdr.encode(&mut out)
+    for b in payload {
+        out.push(b)
+    }
+    out
+}
+
+/// PulseAudio / PipeWire native protocol client parameterized over any `PulseByteStream`.
+struct PulseClient<T: PulseByteStream> {
+    transport: T,
+    next_tag: u32,
+    server_version: u32,
+}
+
+PulseClient<T> where T: PulseByteStream {
+    /// Wraps a connected transport into a `PulseClient`.
+    fn new(transport: T): PulseClient<T> {
+        PulseClient {
+            transport: transport,
+            next_tag: 1,
+            server_version: PA_PROTOCOL_VERSION,
+        }
+    }
+
+    priv fn alloc_tag(&mut self): u32 {
+        let t = self.next_tag
+        self.next_tag = self.next_tag + 1
+        t
+    }
+
+    priv fn send_control(&mut self, payload: [u8]): Result<(), AudioError> {
+        let frame = encode_pulse_packet(PA_INVALID_INDEX, payload)
+        self.transport.write_all(frame.as_slice())
+    }
+
+    priv fn recv_frame(&mut self): Result<(PulseFrameHeader, List<u8>), AudioError> {
+        let hbytes = self.transport.read_exact(20)?
+        let hdr = PulseFrameHeader.decode(hbytes.as_slice())?
+        let body = self.transport.read_exact(hdr.length as usize)?
+        Result.Ok((hdr, body))
+    }
+
+    priv fn wait_reply(&mut self, expected_tag: u32): Result<TagReader, AudioError> {
+        loop {
+            let (hdr, body) = self.recv_frame()?
+            if hdr.channel != PA_INVALID_INDEX {
+                continue
+            }
+            let mut tr = TagReader.new(body.as_slice())
+            let cmd = tr.get_u32()?
+            let tag = tr.get_u32()?
+            if cmd == PA_COMMAND_REQUEST {
+                continue
+            }
+            if tag == expected_tag {
+                if cmd == PA_COMMAND_ERROR {
+                    let code = tr.get_u32() orelse 0
+                    return Result.Err(AudioError.DeviceError(format("PulseAudio server error code: {code}")))
+                }
+                if cmd != PA_COMMAND_REPLY {
+                    return Result.Err(AudioError.InvalidData(format("unexpected PulseAudio reply command: {cmd}")))
+                }
+                return Result.Ok(tr)
+            }
+        }
+    }
+
+    /// Performs the `PA_COMMAND_AUTH` handshake with the 256-byte cookie.
+    fn auth(&mut self, cookie: [u8]): Result<u32, AudioError> {
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(PA_COMMAND_AUTH)
+        tw.put_u32(tag)
+        tw.put_u32(PA_PROTOCOL_VERSION)
+        tw.put_arbitrary(cookie)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let mut reply = self.wait_reply(tag)?
+        let ver = reply.get_u32()?
+        self.server_version = ver
+        Result.Ok(ver)
+    }
+
+    /// Announces the client application name (`PA_COMMAND_SET_CLIENT_NAME`).
+    fn set_client_name(&mut self, name: str): Result<u32, AudioError> {
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(PA_COMMAND_SET_CLIENT_NAME)
+        tw.put_u32(tag)
+        let props = List<(String, String)>.from([("application.name".to_string(), name.to_string())])
+        tw.put_proplist(&props)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let mut reply = self.wait_reply(tag)?
+        reply.get_u32()
+    }
+
+    /// Creates a playback stream (`PA_COMMAND_CREATE_PLAYBACK_STREAM`).
+    fn create_playback_stream(
+        &mut self,
+        spec: &AudioSpec,
+        sink_name: &Option<String>,
+        stream_name: str,
+        tlength_bytes: u32,
+    ): Result<PulseStreamHandle, AudioError> {
+        spec.validate()?
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(PA_COMMAND_CREATE_PLAYBACK_STREAM)
+        tw.put_u32(tag)
+        tw.put_sample_spec(spec)
+        tw.put_channel_map(spec)
+        tw.put_u32(PA_INVALID_INDEX) // sink_index
+        tw.put_opt_string(sink_name)
+        tw.put_u32(tlength_bytes * 2) // maxlength
+        tw.put_bool(false) // corked = false
+        tw.put_u32(tlength_bytes) // tlength
+        tw.put_u32(0xFFFFFFFF) // prebuf (default)
+        tw.put_u32(0xFFFFFFFF) // minreq (default)
+        tw.put_u32(0) // sync_id
+        tw.put_cvolume(spec.channels as u8, 0x10000)
+        tw.put_bool(false) // no_remap
+        tw.put_bool(false) // no_remix
+        tw.put_bool(false) // fix_format
+        tw.put_bool(false) // fix_rate
+        tw.put_bool(false) // fix_channels
+        tw.put_bool(false) // no_move
+        tw.put_bool(false) // variable_rate
+        let props = List<(String, String)>.from([("media.name".to_string(), stream_name.to_string())])
+        tw.put_proplist(&props)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let mut reply = self.wait_reply(tag)?
+        let channel = reply.get_u32()?
+        let sink_input_idx = reply.get_u32()?
+        let missing = reply.get_u32() orelse tlength_bytes
+        Result.Ok(
+            PulseStreamHandle {
+                channel: channel,
+                index: sink_input_idx,
+                requested_bytes: missing,
+            },
+        )
+    }
+
+    /// Creates a capture/record stream (`PA_COMMAND_CREATE_RECORD_STREAM`).
+    fn create_record_stream(
+        &mut self,
+        spec: &AudioSpec,
+        source_name: &Option<String>,
+        stream_name: str,
+        fragsize_bytes: u32,
+    ): Result<PulseStreamHandle, AudioError> {
+        spec.validate()?
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(PA_COMMAND_CREATE_RECORD_STREAM)
+        tw.put_u32(tag)
+        tw.put_sample_spec(spec)
+        tw.put_channel_map(spec)
+        tw.put_u32(PA_INVALID_INDEX)
+        tw.put_opt_string(source_name)
+        tw.put_u32(fragsize_bytes * 2)
+        tw.put_bool(false)
+        tw.put_u32(fragsize_bytes)
+        let props = List<(String, String)>.from([("media.name".to_string(), stream_name.to_string())])
+        tw.put_proplist(&props)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let mut reply = self.wait_reply(tag)?
+        let channel = reply.get_u32()?
+        let source_output_idx = reply.get_u32()?
+        Result.Ok(
+            PulseStreamHandle {
+                channel: channel,
+                index: source_output_idx,
+                requested_bytes: fragsize_bytes,
+            },
+        )
+    }
+
+    /// Sends raw PCM audio payload bytes on a playback stream channel.
+    fn write_audio(&mut self, channel: u32, pcm_bytes: [u8]): Result<(), AudioError> {
+        let frame = encode_pulse_packet(channel, pcm_bytes)
+        self.transport.write_all(frame.as_slice())
+    }
+
+    /// Reads the next PCM payload frame for `expected_channel`, skipping control messages.
+    fn read_audio(&mut self, expected_channel: u32): Result<List<u8>, AudioError> {
+        loop {
+            let (hdr, body) = self.recv_frame()?
+            if hdr.channel == expected_channel {
+                return Result.Ok(body)
+            }
+        }
+    }
+
+    /// Pauses (`corked = true`) or resumes (`corked = false`) a playback stream.
+    fn cork_playback(&mut self, channel: u32, corked: bool): Result<(), AudioError> {
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(PA_COMMAND_CORK_PLAYBACK_STREAM)
+        tw.put_u32(tag)
+        tw.put_u32(channel)
+        tw.put_bool(corked)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let _ = self.wait_reply(tag)?
+        Result.Ok(())
+    }
+
+    /// Flushes buffered audio on a playback stream.
+    fn flush_playback(&mut self, channel: u32): Result<(), AudioError> {
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(PA_COMMAND_FLUSH_PLAYBACK_STREAM)
+        tw.put_u32(tag)
+        tw.put_u32(channel)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let _ = self.wait_reply(tag)?
+        Result.Ok(())
+    }
+
+    /// Deletes a playback stream.
+    fn delete_playback(&mut self, channel: u32): Result<(), AudioError> {
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(PA_COMMAND_DELETE_PLAYBACK_STREAM)
+        tw.put_u32(tag)
+        tw.put_u32(channel)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let _ = self.wait_reply(tag)?
+        Result.Ok(())
+    }
+
+    /// Deletes a capture/record stream.
+    fn delete_record(&mut self, channel: u32): Result<(), AudioError> {
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(PA_COMMAND_DELETE_RECORD_STREAM)
+        tw.put_u32(tag)
+        tw.put_u32(channel)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let _ = self.wait_reply(tag)?
+        Result.Ok(())
+    }
+
+    /// Enumerates sinks (`PA_COMMAND_GET_SINK_INFO_LIST`) or sources (`PA_COMMAND_GET_SOURCE_INFO_LIST`).
+    fn list_endpoints(&mut self, is_source: bool): Result<List<PulseDeviceEntry>, AudioError> {
+        let tag = self.alloc_tag()
+        let mut tw = TagWriter.new()
+        tw.put_u32(if is_source { PA_COMMAND_GET_SOURCE_INFO_LIST } else { PA_COMMAND_GET_SINK_INFO_LIST })
+        tw.put_u32(tag)
+        let pkt = tw.into_bytes()
+        self.send_control(pkt.as_slice())?
+        let mut reply = self.wait_reply(tag)?
+        let mut out = List<PulseDeviceEntry>.new()
+        while reply.has_more() {
+            let index = reply.get_u32()?
+            let name = reply.get_opt_string()? orelse String.new()
+            let desc = reply.get_opt_string()? orelse name.clone()
+            let (_fmt, ch, rate) = reply.get_sample_spec()?
+            out.push(
+                PulseDeviceEntry {
+                    index: index,
+                    name: name,
+                    description: desc,
+                    sample_rate: rate,
+                    channels: ch,
+                },
+            )
+            // Skip remaining optional fields up to next entry if any (channel_map, module, cvolume, ...).
+            while reply.has_more() {
+                if reply.data[reply.pos] == PA_TAG_U32 {
+                    break
+                }
+                if reply.skip_one().is_err() {
+                    return Result.Ok(out)
+                }
+            }
+        }
+        Result.Ok(out)
+    }
+}

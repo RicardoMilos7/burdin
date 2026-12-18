@@ -16,6 +16,29 @@ use console.{CONSOLE_SCREEN_BUFFER_INFO, COORD, CP_UTF8, SMALL_RECT, STD_OUTPUT_
 use registry.{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ}
 use sockets.{ADDRINFOA, AF_INET, AF_INET6, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE, WSADATA, WSAPOLLFD}
 use types.{ERROR_IO_PENDING, ERROR_SUCCESS, GetCurrentProcessId, GetCurrentThreadId, INVALID_HANDLE_VALUE, S_OK}
+use wasapi.{
+    AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    PROPERTYKEY,
+    REFTIMES_PER_SEC,
+    WAVEFORMATEXTENSIBLE_PACKED,
+    clsid_mm_device_enumerator,
+    encode_waveformatextensible,
+    iid_iaudio_client,
+    ksdataformat_subtype_ieee_float,
+}
+use winmm.{
+    CALLBACK_EVENT,
+    MMTIME,
+    WAVEFORMATEX_PACKED,
+    WAVEHDR,
+    WAVEINCAPSW,
+    WAVEOUTCAPSW,
+    WAVE_FORMAT_IEEE_FLOAT,
+    WAVE_FORMAT_PCM,
+    WAVE_MAPPER,
+    encode_waveformatex,
+}
 
 test "windows struct layouts" {
     assert(FILETIME.size() == 8)?
@@ -35,6 +58,14 @@ test "windows struct layouts" {
     assert(ADDRINFOA.size() == 48)?
     assert(WSAPOLLFD.size() == 16)?
     assert(GUID.size() == 16)?
+    assert(WAVEFORMATEX_PACKED.size() == 18)?
+    assert(WAVEFORMATEXTENSIBLE_PACKED.size() == 40)?
+    assert(WAVEHDR.size() == 48)?
+    assert(WAVEHDR.align() == 8)?
+    assert(WAVEOUTCAPSW.size() == 84)?
+    assert(WAVEINCAPSW.size() == 80)?
+    assert(MMTIME.size() == 12)?
+    assert(PROPERTYKEY.size() == 20)?
 }
 
 test "windows constants" {
@@ -57,6 +88,19 @@ test "windows constants" {
     assert(AF_INET6 == 23)?
     assert(COINIT_MULTITHREADED == 0)?
     assert(CLSCTX_INPROC_SERVER == 1)?
+    assert(WAVE_MAPPER == 4294967295)?
+    assert(WAVE_FORMAT_PCM == 1)?
+    assert(WAVE_FORMAT_IEEE_FLOAT == 3)?
+    assert(CALLBACK_EVENT == 0x50000)?
+    assert(AUDCLNT_SHAREMODE_SHARED == 0)?
+    assert(AUDCLNT_STREAMFLAGS_EVENTCALLBACK == 0x40000)?
+    assert(REFTIMES_PER_SEC == 10000000)?
+    assert(clsid_mm_device_enumerator().Data1 == 0xBCDE0395)?
+    assert(iid_iaudio_client().Data1 == 0x1CB9AD4C)?
+    let wfx = encode_waveformatex(WAVE_FORMAT_PCM, 2, 48000, 16, 0)
+    assert(wfx.bytes[0] == 1 && wfx.bytes[2] == 2 && wfx.bytes[12] == 4 && wfx.bytes[14] == 16)?
+    let ext = encode_waveformatextensible(2, 48000, 32, 32, 3, ksdataformat_subtype_ieee_float())
+    assert(ext.bytes[0] == 0xFE && ext.bytes[1] == 0xFF && ext.bytes[16] == 22 && ext.bytes[24] == 3)?
 }
 
 test "windows live calls" {

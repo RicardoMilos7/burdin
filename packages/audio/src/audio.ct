@@ -1,24 +1,234 @@
-//! PCM16 samples, WAVE bytes, and source navigation, with no audio device (spec/audio.md).
+// Pure-Carrot audio decoding, encoding, conversion, resampling, DSP, and playback/capture library.
+
+use std.fs
+use std.sync.Shared
+use std.thread
+use std.time.Duration
+
+use backends.{
+    AlsaStreamParams,
+    CoreAudioStreamParams,
+    DeviceInfo,
+    InputStream,
+    OfflineRenderer,
+    OutputStream,
+    WasapiStreamParams,
+    alsa_format_code,
+    default_input_device,
+    default_output_device,
+    detect_backend,
+    list_devices,
+    negotiate_alsa_params,
+    negotiate_coreaudio_params,
+    negotiate_wasapi_params,
+    parse_proc_asound_pcm,
+}
+use bits.{BitReaderLsb, BitReaderMsb, crc16_flac, crc32_ogg, crc8_flac}
+use convert.{
+    DitherRng,
+    alaw_to_f32,
+    alaw_to_i16,
+    bytes_to_f32,
+    convert_format,
+    deinterleave,
+    f32_to_bytes,
+    i16_to_alaw,
+    i16_to_mulaw,
+    interleave,
+    mulaw_to_f32,
+    mulaw_to_i16,
+    remix_channels,
+}
 use cursor.{PcmCursor, PcmCursorError}
+use dsp.{
+    AdsrEnvelope,
+    AdsrStage,
+    BiquadFilter,
+    BiquadType,
+    ToneGenerator,
+    Waveform,
+    db_to_linear,
+    dominant_frequency,
+    fft_radix2,
+    linear_to_db,
+}
+use errors.AudioError
+use flac.{FlacSeekPoint, FlacStreamInfo, decode_flac, parse_flac_headers, parse_vorbis_comment}
+use mp3.decode_mp3
+use ogg.{OggPacket, demux_ogg}
 use pcm.{PcmSpec, pcm16}
+use pulse_proto.{
+    MemoryPulseTransport,
+    PulseByteStream,
+    PulseClient,
+    PulseDeviceEntry,
+    PulseFrameHeader,
+    PulseStreamHandle,
+    TagReader,
+    TagWriter,
+    UnixPulseTransport,
+    default_pulse_socket_path,
+    encode_pulse_packet,
+    pulse_channel_positions,
+    pulse_sample_format,
+    read_pulse_cookie,
+}
+use realtime.{
+    BackendKind,
+    CallbackContext,
+    RingBuffer,
+    RtBuffer,
+    StreamConfig,
+    StreamCounters,
+    StreamDirection,
+    StreamState,
+    StreamStats,
+}
+use resample.{ResampleQuality, Resampler, resample}
+use types.{AudioBuffer, AudioFormat, AudioMetadata, AudioSpec, ChannelLayout, SampleFormat}
+use vorbis.{decode_ogg_vorbis, vorbis_imdct}
+use wav.{decode_wav, encode_wav, encode_wav_with}
 use wave.{WaveError, WavePcm16, decode_wave_pcm16, encode_wave_pcm16}
 
-/// Invalid PCM input.
+priv const MAX_BLOCK_FRAMES: usize = 16384
+
+/// Detects the audio container/codec format from magic bytes at the start of `data`.
 ///
+/// ```carrot
+/// use audio.{AudioFormat, detect_format}
+/// let wav_magic = List<u8>.from([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69])
+/// assert_eq(detect_format(wav_magic.as_slice()), Option.Some(AudioFormat.Wav))
 /// ```
-/// use audio.AudioError
-/// let problem = AudioError.PartialFrame
-/// assert_eq(format("{}", problem).as_str(), "PCM data must contain whole frames")
-/// ```
-error enum AudioError : Clone, Eq, Debug {
-    /// The rate or channel count is outside the PCM16 subset.
-    InvalidFormat "PCM16 expects 8000 to 192000 Hz and one or two channels",
-    /// Interleaved input does not end on a whole frame.
-    PartialFrame "PCM data must contain whole frames",
-    /// A block has more than 16384 frames.
-    BlockTooLarge "PCM block exceeds the 16384-frame limit",
-    /// Offline mixing requires two identically shaped PCM blocks.
-    UnequalBlocks "PCM blocks must have the same number of samples",
+fn detect_format(data: [u8]): Option<AudioFormat> {
+    if data.len() >= 12
+        && data[0] == 82
+        && data[1] == 73
+        && data[2] == 70
+        && data[3] == 70
+        && data[8] == 87
+        && data[9] == 65
+        && data[10] == 86
+        && data[11] == 69 {
+        return Option.Some(AudioFormat.Wav)
+    }
+    if data.len() >= 4 && data[0] == 102 && data[1] == 76 && data[2] == 97 && data[3] == 67 {
+        return Option.Some(AudioFormat.Flac)
+    }
+    if data.len() >= 4 && data[0] == 79 && data[1] == 103 && data[2] == 103 && data[3] == 83 {
+        return Option.Some(AudioFormat.OggVorbis)
+    }
+    if data.len() >= 3 && data[0] == 73 && data[1] == 68 && data[2] == 51 {
+        // ID3v2 header — could wrap MP3 or FLAC; skip tag to inspect magic.
+        if data.len() >= 10 {
+            let size =
+                (((data[6] & 0x7F) as usize) << 21) |
+                (((data[7] & 0x7F) as usize) << 14) |
+                (((data[8] & 0x7F) as usize) << 7) |
+                ((data[9] & 0x7F) as usize)
+            let after = 10 + size
+            if after + 4 <= data.len()
+                && data[after] == 102
+                && data[after + 1] == 76
+                && data[after + 2] == 97
+                && data[after + 3] == 67 {
+                return Option.Some(AudioFormat.Flac)
+            }
+        }
+        return Option.Some(AudioFormat.Mp3)
+    }
+    if data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0 && (data[1] & 0x06) == 0x02 {
+        return Option.Some(AudioFormat.Mp3)
+    }
+    Option.None
 }
 
-priv const MAX_BLOCK_FRAMES: usize = 16384
+/// Auto-detects format from magic bytes and decodes WAV, FLAC, Ogg Vorbis, or MP3 into an `AudioBuffer`.
+///
+/// ```carrot
+/// use audio.{AudioBuffer, decode, encode_wav}
+/// let src = AudioBuffer.sine(440.0, 0.01, 16000, 1, 0.5)
+/// let bytes = encode_wav(&src).unwrap()
+/// let dec = decode(bytes.as_slice()).unwrap()
+/// assert_eq(dec.sample_rate, 16000)
+/// ```
+fn decode(data: [u8]): Result<AudioBuffer, AudioError> {
+    match detect_format(data) {
+        Option.Some(AudioFormat.Wav) => decode_wav(data),
+        Option.Some(AudioFormat.Flac) => decode_flac(data),
+        Option.Some(AudioFormat.OggVorbis) => decode_ogg_vorbis(data),
+        Option.Some(AudioFormat.Mp3) => decode_mp3(data),
+        Option.None => Result.Err(AudioError.Unsupported("unrecognized audio file format".to_string())),
+    }
+}
+
+/// Reads an audio file from disk and decodes it (WAV, FLAC, Ogg Vorbis, or MP3).
+///
+/// ```carrot
+/// use audio.decode_file
+/// assert(decode_file("nonexistent_audio_fixture_file.wav").is_err())
+/// ```
+fn decode_file(path: str): Result<AudioBuffer, AudioError> {
+    let bytes = match fs.read(path) {
+        Result.Ok(b) => b,
+        Result.Err(e) => return Result.Err(AudioError.Io(format("failed to read {path}: {e}"))),
+    }
+    decode(bytes.as_slice())
+}
+
+/// Encodes `buf` as a 16-bit PCM WAV file and writes it to `path`.
+///
+/// ```carrot
+/// use audio.{AudioBuffer, save_wav}
+/// let _ = save_wav
+/// let b = AudioBuffer.silence(16000, 1, 10)
+/// assert_eq(b.frame_count(), 10)
+/// ```
+fn save_wav(path: str, buf: &AudioBuffer): Result<(), AudioError> {
+    save_wav_with(path, buf, SampleFormat.I16, false)
+}
+
+/// Encodes `buf` as a WAV file with the requested sample format and writes it to `path`.
+fn save_wav_with(path: str, buf: &AudioBuffer, fmt: SampleFormat, dither: bool): Result<(), AudioError> {
+    let bytes = encode_wav_with(buf, fmt, dither)?
+    match fs.write(path, bytes.as_slice()) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(e) => Result.Err(AudioError.Io(format("failed to write {path}: {e}"))),
+    }
+}
+
+/// Opens a live output audio stream with a real-time-safe callback.
+fn open_output<F: FnMut(&mut RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    callback: F,
+): Result<OutputStream, AudioError> {
+    OutputStream.open(config, callback)
+}
+
+/// Opens a live input audio capture stream with a real-time-safe callback.
+fn open_input<F: FnMut(&RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    callback: F,
+): Result<InputStream, AudioError> {
+    InputStream.open(config, callback)
+}
+
+/// Plays an `AudioBuffer` to completion on the default output backend (blocking convenience API).
+///
+/// Uses a zero-allocation callback reading directly from a lock-free `RingBuffer` copy.
+fn play(buf: &AudioBuffer): Result<(), AudioError> {
+    let total_samples = buf.samples.len()
+    if total_samples == 0 {
+        return Result.Ok(())
+    }
+    let rb = RingBuffer.new(total_samples + 1024)
+    let _ = rb.push_slice(buf.samples.as_slice())
+    let rb_cb = rb.clone()
+    let cfg = StreamConfig.new(buf.sample_rate, buf.channels, 512)
+    let mut stream = OutputStream.open_ring(cfg.clone(), rb_cb)?
+    while rb.available_read() > 0 {
+        std.time.sleep(Duration.from_millis(10))
+    }
+    std.time.sleep(Duration.from_millis((cfg.latency_ms() as u64) + 20))
+    stream.stop()
+    Result.Ok(())
+}

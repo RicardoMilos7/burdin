@@ -1,95 +1,85 @@
 ---
-title: PCM audio
-description: Mix PCM16 samples, read and write WAVE bytes, and seek or loop a clip.
+title: Audio
+description: Decode WAV/FLAC/Ogg Vorbis/MP3, resample, apply DSP, and stream real-time audio with the official audio package.
 ---
 
-Import `audio` to work with signed 16-bit PCM directly. A frame contains one
-mono sample or two stereo samples, left then right. The sample rate describes
-the samples, not any hardware rate. The package works on samples in memory:
-playback and recording are not available yet
-([issue #627](https://github.com/RicardoMilos7/carrot/issues/627)).
+The official `audio` package provides pure-Carrot audio decoding and encoding, sample-format and sample-rate
+conversion, DSP building blocks, a real-time-safe callback API, and cross-platform playback and capture backends.
+It requires no native codec libraries (`ffmpeg`, `libflac`, `libvorbis`, `libmpg123`).
 
-## Mix two blocks
+## Decode, process, and encode WAV
+
+Use `detect_format` or `decode` to read WAV, FLAC, Ogg Vorbis, or MP3 bytes into an interleaved `f32` `AudioBuffer`.
+Edit buffers, convert sample formats with optional TPDF dithering, resample, and write WAV output with `encode_wav` or
+`encode_wav_with`.
 
 ```carrot
-use audio.{PcmSpec, pcm16}
+use audio.{
+    AudioBuffer,
+    BiquadFilter,
+    BiquadType,
+    ResampleQuality,
+    SampleFormat,
+    decode,
+    encode_wav_with,
+    remix_channels,
+    resample,
+}
 
-fn main(): Result<()> {
-    let stereo = PcmSpec.new(48000, 2)?
-    let music = List<i16>.from([pcm16(0.2), pcm16(-0.2), 0, 0])
-    let effects = List<i16>.from([pcm16(0.3), pcm16(0.3), 0, 0])
-    let mixed = stereo.mix_pcm16(music.as_slice(), effects.as_slice())?
-    assert_eq(mixed.len(), 4)
-    assert(mixed[0] > mixed[1])
-    Result.Ok(())
+fn main() {
+    let mono = AudioBuffer.sine(440.0, 0.05, 44100, 1, 0.5)
+    let mut stereo = remix_channels(&mono, 2).unwrap()
+    let mut lpf = BiquadFilter.new(44100.0, 2, BiquadType.LowPass, 2000.0, 0.707, 0.0).unwrap()
+    lpf.process_buffer(&mut stereo)
+
+    let resampled = resample(&stereo, 48000, ResampleQuality.WindowedSinc).unwrap()
+    let wav_bytes = encode_wav_with(&resampled, SampleFormat.I24, true).unwrap()
+    let roundtrip = decode(wav_bytes.as_slice()).unwrap()
+    assert_eq(roundtrip.sample_rate, 48000)
+    assert_eq(roundtrip.channels, 2)
 }
 ```
 
-The blocks must be equally long and contain whole frames. Each sum is clipped
-to the signed PCM16 range. `pcm16` clamps normalized float input and turns a
-NaN into silence.
+## Real-time-safe callbacks and offline rendering
 
-## Read or write PCM16 WAVE bytes
-
-Use the codec on bytes your app already has. It does not open a file, and
-the returned samples are independent of the input bytes:
+Audio callbacks receive a pre-allocated `RtBuffer` and a `CallbackContext`. To pass data between your main thread and
+the audio thread without locking or allocating on the audio thread, use `RingBuffer` (a lock-free SPSC queue) with
+`OutputStream.open_ring` or `InputStream.open_ring`. Use `OfflineRenderer` for deterministic headless rendering.
 
 ```carrot
-use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}
+use audio.{
+    CallbackContext,
+    OfflineRenderer,
+    RingBuffer,
+    RtBuffer,
+    StreamConfig,
+}
 
-fn main(): Result<()> {
-    let mono = PcmSpec.new(48000, 1)?
-    let samples = List<i16>.from([0, 4000, 0, -4000])
-    let bytes = encode_wave_pcm16(mono, samples.as_slice())?
-    let clip = decode_wave_pcm16(bytes.as_slice())?
-    assert_eq(clip.spec(), mono)
-    assert_eq(clip.frame_count(), 4)
-    assert_eq(clip.samples().to_list(), samples)
-    Result.Ok(())
+fn main() {
+    let rb = RingBuffer.new(256)
+    let seed = List<f32>.from([0.25, -0.25, 0.5, -0.5])
+    assert_eq(rb.push_slice(seed.as_slice()), 4)
+
+    let mut renderer = OfflineRenderer.new(StreamConfig.new(48000, 1, 4)).unwrap()
+    let out = renderer.render(1, |dst: &mut RtBuffer, _ctx: CallbackContext| {
+        let _ = rb.pop_into_rt(dst)
+    })
+    assert_eq(out.frame_count(), 4)
+    assert((out.samples[2] - 0.5).abs() < 0.0001)
 }
 ```
 
-The codec reads classic little-endian, mono or stereo, signed 16-bit PCM
-WAV at 8,000–192,000 Hz. It requires one format chunk before one data chunk,
-validates the whole container, and skips other chunks and word padding.
-It rejects files over 16 MiB or with more than 4096 chunks. Encoding emits
-a canonical header and samples, without preserving metadata. RF64, RIFX,
-WAVE_FORMAT_EXTENSIBLE, compressed, floating-point and other sample widths
-are not supported.
+## Backends and platform support
 
-## Seek and loop an owned PCM source
+`detect_backend()` selects the host's live pure-Carrot backend:
 
-`PcmCursor.new(spec, samples)` takes ownership of an interleaved PCM16 list
-without copying it. A decoded `WavePcm16` can instead move its buffer into
-`into_cursor()`. The cursor is a source reader only, with no file I/O or
-clock. Positions and loop endpoints are frame indices,
-not sample offsets. Source storage is limited to 16 MiB.
+| Backend | Platform | Status |
+| --- | --- | --- |
+| `BackendKind.WinMm` | Windows | Live playback and capture via `windows.winmm` (`winmm.dll`, `CALLBACK_EVENT`). |
+| `BackendKind.PulseAudio` | Linux | Live playback and capture over the native `AF_UNIX` socket protocol (works with PulseAudio and `pipewire-pulse`). |
+| `BackendKind.Null` | All | Paced OS-thread virtual backend for headless apps and CI. |
+| `BackendKind.Wasapi` | Windows | Bindings and `negotiate_wasapi_params`; live streams return `AudioError.Unsupported` until Carrot's C bridge supports indirect COM vtable calls. |
+| `BackendKind.Alsa` | Linux | Bindings, `/proc/asound/pcm` discovery, and `negotiate_alsa_params`; live streams return `AudioError.Unsupported` because `packages/audio` does not link `libasound`. |
+| `BackendKind.CoreAudio` | macOS | Bindings and `negotiate_coreaudio_params`; live streams return `AudioError.Unsupported` until Carrot's C bridge supports C function-pointer callbacks. |
 
-```carrot
-use audio.{PcmCursor, PcmSpec}
-
-fn main(): Result<()> {
-    let spec = PcmSpec.new(48000, 1)?
-    let mut source = PcmCursor.new(spec, List<i16>.from([10, 20, 30, 40]))?
-    source.set_loop(1, 3)?
-    assert_eq(source.peek_frames(8).to_list(), List<i16>.from([20, 30]))
-    source.advance(2)?
-    assert_eq(source.position(), 1)
-    source.clear_loop()
-    source.seek(3)?
-    assert_eq(source.peek_frames(8).to_list(), List<i16>.from([40]))
-    Result.Ok(())
-}
-```
-
-A loop is half-open. Setting it retains an in-range position; otherwise it
-moves to the loop's first frame. A seek outside the active loop fails, so turn
-the loop off before seeking elsewhere. Without a loop, seeking to the exact
-end is valid and peeking returns an empty slice. Invalid seeks and loop edits
-leave the current position and range intact.
-
-A peek borrows up to 16,384 complete frames, ending before the loop edge or
-EOF. Call `advance` with the frame count only when the downstream reader
-accepts the block; otherwise leave the cursor where it is. Reaching a loop
-end wraps the next peek to the loop start. There is no crossfade at the loop
-point.
+For low-level platform constants, structs, and declarations, see [platform bindings](/guide/platform-bindings/).

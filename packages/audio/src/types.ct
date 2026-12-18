@@ -1,0 +1,905 @@
+// Core audio types: sample formats, channel layouts, stream specs, metadata, and AudioBuffer.
+
+use std.time.Duration
+
+use errors.AudioError
+
+/// Encoded audio container/codec format.
+enum AudioFormat : Copy, Clone, Eq, Debug {
+    Wav,
+    Flac,
+    OggVorbis,
+    Mp3,
+}
+
+/// Linear PCM / IEEE float / companded sample encoding format.
+enum SampleFormat : Copy, Clone, Eq, Debug {
+    /// Unsigned 8-bit integer PCM (`0..=255`, silence at `128`).
+    U8,
+    /// Signed 16-bit integer PCM little-endian (`-32768..=32767`).
+    I16,
+    /// Signed 24-bit integer PCM packed little-endian (3 bytes per sample).
+    I24,
+    /// Signed 32-bit integer PCM little-endian.
+    I32,
+    /// IEEE 754 32-bit floating-point sample (`-1.0..=1.0`).
+    F32,
+    /// IEEE 754 64-bit floating-point sample (`-1.0..=1.0`).
+    F64,
+    /// G.711 A-law companded 8-bit sample.
+    ALaw,
+    /// G.711 mu-law companded 8-bit sample.
+    MuLaw,
+}
+
+SampleFormat {
+    /// Number of bytes occupied by one sample in this format.
+    ///
+    /// ```carrot
+    /// use audio.SampleFormat
+    /// assert_eq(SampleFormat.I24.bytes_per_sample(), 3)
+    /// assert_eq(SampleFormat.F32.bytes_per_sample(), 4)
+    /// ```
+    fn bytes_per_sample(self): usize {
+        match self {
+            SampleFormat.U8 => 1,
+            SampleFormat.ALaw => 1,
+            SampleFormat.MuLaw => 1,
+            SampleFormat.I16 => 2,
+            SampleFormat.I24 => 3,
+            SampleFormat.I32 => 4,
+            SampleFormat.F32 => 4,
+            SampleFormat.F64 => 8,
+        }
+    }
+
+    /// Bit depth per sample.
+    ///
+    /// ```carrot
+    /// use audio.SampleFormat
+    /// assert_eq(SampleFormat.I16.bits_per_sample(), 16)
+    /// ```
+    fn bits_per_sample(self): u16 {
+        (self.bytes_per_sample() * 8) as u16
+    }
+
+    /// Whether this format is floating-point (`F32` or `F64`).
+    ///
+    /// ```carrot
+    /// use audio.SampleFormat
+    /// assert(SampleFormat.F32.is_float())
+    /// assert(!SampleFormat.I16.is_float())
+    /// ```
+    fn is_float(self): bool {
+        match self {
+            SampleFormat.F32 => true,
+            SampleFormat.F64 => true,
+            _ => false,
+        }
+    }
+
+    /// Short human-readable format name.
+    ///
+    /// ```carrot
+    /// use audio.SampleFormat
+    /// assert_eq(SampleFormat.F32.name(), "f32")
+    /// ```
+    fn name(self): str {
+        match self {
+            SampleFormat.U8 => "u8",
+            SampleFormat.I16 => "i16",
+            SampleFormat.I24 => "i24",
+            SampleFormat.I32 => "i32",
+            SampleFormat.F32 => "f32",
+            SampleFormat.F64 => "f64",
+            SampleFormat.ALaw => "alaw",
+            SampleFormat.MuLaw => "mulaw",
+        }
+    }
+}
+
+/// Speaker channel layout matching WAV/WASAPI channel-mask order.
+enum ChannelLayout : Copy, Clone, Eq, Debug {
+    Mono,
+    Stereo,
+    // lint: allow(non_pascal_case)
+    Surround2_1,
+    Quad,
+    // lint: allow(non_pascal_case)
+    Surround5_1,
+    // lint: allow(non_pascal_case)
+    Surround7_1,
+    Custom(u32),
+}
+
+ChannelLayout {
+    /// Infers a standard layout for `channels`.
+    ///
+    /// ```carrot
+    /// use audio.ChannelLayout
+    /// assert_eq(ChannelLayout.from_channels(2), ChannelLayout.Stereo)
+    /// ```
+    fn from_channels(channels: u16): ChannelLayout {
+        match channels {
+            1 => ChannelLayout.Mono,
+            2 => ChannelLayout.Stereo,
+            3 => ChannelLayout.Surround2_1,
+            4 => ChannelLayout.Quad,
+            6 => ChannelLayout.Surround5_1,
+            8 => ChannelLayout.Surround7_1,
+            _ => ChannelLayout.Custom(0),
+        }
+    }
+
+    /// Returns the WAV/WASAPI `dwChannelMask` bitfield for this layout.
+    ///
+    /// ```carrot
+    /// use audio.ChannelLayout
+    /// assert_eq(ChannelLayout.Stereo.channel_mask(), 0x3)
+    /// ```
+    fn channel_mask(self): u32 {
+        match self {
+            ChannelLayout.Mono => 0x04,
+            ChannelLayout.Stereo => 0x03,
+            ChannelLayout.Surround2_1 => 0x0B,
+            ChannelLayout.Quad => 0x33,
+            ChannelLayout.Surround5_1 => 0x3F,
+            ChannelLayout.Surround7_1 => 0x63F,
+            ChannelLayout.Custom(mask) => mask,
+        }
+    }
+}
+
+/// Stream format descriptor: sample rate, channel count, sample format, and layout.
+struct AudioSpec : Copy, Clone, Eq, Debug {
+    sample_rate: u32,
+    channels: u16,
+    format: SampleFormat,
+    layout: ChannelLayout,
+}
+
+AudioSpec {
+    /// Constructs an `AudioSpec` with an inferred channel layout.
+    ///
+    /// ```carrot
+    /// use audio.{AudioSpec, SampleFormat}
+    /// let spec = AudioSpec.new(48000, 2, SampleFormat.F32)
+    /// assert_eq(spec.frame_bytes(), 8)
+    /// ```
+    fn new(sample_rate: u32, channels: u16, format: SampleFormat): AudioSpec {
+        AudioSpec {
+            sample_rate: sample_rate,
+            channels: channels,
+            format: format,
+            layout: ChannelLayout.from_channels(channels),
+        }
+    }
+
+    /// Validates that sample rate and channel count are positive and sane.
+    ///
+    /// ```carrot
+    /// use audio.{AudioSpec, SampleFormat}
+    /// assert(AudioSpec.new(44100, 2, SampleFormat.I16).validate().is_ok())
+    /// assert(AudioSpec.new(0, 2, SampleFormat.I16).validate().is_err())
+    /// ```
+    fn validate(&self): Result<(), AudioError> {
+        if self.sample_rate == 0 || self.sample_rate > 1048576 {
+            return Result.Err(
+                AudioError.InvalidParameter(format("invalid sample rate: {}", self.sample_rate)),
+            )
+        }
+        if self.channels == 0 || self.channels > 32 {
+            return Result.Err(
+                AudioError.InvalidParameter(format("invalid channel count: {}", self.channels)),
+            )
+        }
+        Result.Ok(())
+    }
+
+    /// Bytes occupied by one multi-channel audio frame.
+    ///
+    /// ```carrot
+    /// use audio.{AudioSpec, SampleFormat}
+    /// assert_eq(AudioSpec.new(48000, 2, SampleFormat.I16).frame_bytes(), 4)
+    /// ```
+    fn frame_bytes(&self): usize {
+        (self.channels as usize) * self.format.bytes_per_sample()
+    }
+
+    /// Bytes per second for this stream format.
+    ///
+    /// ```carrot
+    /// use audio.{AudioSpec, SampleFormat}
+    /// assert_eq(AudioSpec.new(48000, 2, SampleFormat.I16).byte_rate(), 192000)
+    /// ```
+    fn byte_rate(&self): u64 {
+        (self.sample_rate as u64) * (self.frame_bytes() as u64)
+    }
+
+    /// Converts a frame count to a `Duration`.
+    ///
+    /// ```carrot
+    /// use audio.{AudioSpec, SampleFormat}
+    /// let spec = AudioSpec.new(48000, 2, SampleFormat.F32)
+    /// assert_eq(spec.frames_to_duration(24000).as_millis(), 500)
+    /// ```
+    fn frames_to_duration(&self, frames: usize): Duration {
+        if self.sample_rate == 0 {
+            return Duration.from_nanos(0)
+        }
+        let nanos = ((frames as u128) * 1000000000) / (self.sample_rate as u128)
+        Duration.from_nanos(nanos as u64)
+    }
+
+    /// Converts a `Duration` to the nearest frame count.
+    ///
+    /// ```carrot
+    /// use audio.{AudioSpec, SampleFormat}
+    /// use std.time.Duration
+    /// let spec = AudioSpec.new(48000, 2, SampleFormat.F32)
+    /// assert_eq(spec.duration_to_frames(Duration.from_millis(500)), 24000)
+    /// ```
+    fn duration_to_frames(&self, dur: Duration): usize {
+        let nanos = dur.as_nanos() as u128
+        let rate = self.sample_rate as u128
+        ((nanos * rate + 500000000) / 1000000000) as usize
+    }
+}
+
+/// Tag/metadata record extracted from WAV INFO, FLAC Vorbis Comments, Ogg Vorbis, or MP3 ID3 tags.
+struct AudioMetadata : Clone, Eq, Debug {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    track: Option<String>,
+    year: Option<String>,
+    genre: Option<String>,
+    comment: Option<String>,
+    vendor: Option<String>,
+    tags: List<(String, String)>,
+}
+
+AudioMetadata {
+    /// Creates an empty metadata container.
+    ///
+    /// ```carrot
+    /// use audio.AudioMetadata
+    /// let m = AudioMetadata.empty()
+    /// assert(m.title.is_none())
+    /// ```
+    fn empty(): AudioMetadata {
+        AudioMetadata {
+            title: Option.None,
+            artist: Option.None,
+            album: Option.None,
+            track: Option.None,
+            year: Option.None,
+            genre: Option.None,
+            comment: Option.None,
+            vendor: Option.None,
+            tags: List<(String, String)>.new(),
+        }
+    }
+
+    /// Inserts a key/value tag and updates matching standard fields (case-insensitive).
+    ///
+    /// ```carrot
+    /// use audio.AudioMetadata
+    /// let mut m = AudioMetadata.empty()
+    /// m.insert("TITLE", "Demo")
+    /// assert_eq(m.title, Option.Some(String.from("Demo")))
+    /// ```
+    fn insert(&mut self, key: str, value: str) {
+        let k_low = key.to_ascii_lowercase()
+        let val = value.to_string()
+        if k_low == "title" || k_low == "inam" || k_low == "tit2" {
+            self.title = Option.Some(val.clone())
+        } else if k_low == "artist" || k_low == "iart" || k_low == "tpe1" {
+            self.artist = Option.Some(val.clone())
+        } else if k_low == "album" || k_low == "iprd" || k_low == "talb" {
+            self.album = Option.Some(val.clone())
+        } else if k_low == "tracknumber" || k_low == "track" || k_low == "trck" {
+            self.track = Option.Some(val.clone())
+        } else if k_low == "date" || k_low == "year" || k_low == "icrd" || k_low == "tyer" || k_low == "tdrc" {
+            self.year = Option.Some(val.clone())
+        } else if k_low == "genre" || k_low == "ignr" || k_low == "tcon" {
+            self.genre = Option.Some(val.clone())
+        } else if k_low == "comment" || k_low == "description" || k_low == "icmt" || k_low == "comm" {
+            self.comment = Option.Some(val.clone())
+        }
+        self.tags.push((k_low, val))
+    }
+
+    /// Looks up the first tag value matching `key` (case-insensitive).
+    ///
+    /// ```carrot
+    /// use audio.AudioMetadata
+    /// let mut m = AudioMetadata.empty()
+    /// m.insert("ENCODER", "ffmpeg")
+    /// assert_eq(m.get("encoder"), Option.Some(String.from("ffmpeg")))
+    /// ```
+    fn get(&self, key: str): Option<String> {
+        let target = key.to_ascii_lowercase()
+        if target == "title" || target == "inam" || target == "tit2" {
+            if self.title.is_some() {
+                return self.title.clone()
+            }
+        } else if target == "artist" || target == "iart" || target == "tpe1" {
+            if self.artist.is_some() {
+                return self.artist.clone()
+            }
+        } else if target == "album" || target == "iprd" || target == "talb" {
+            if self.album.is_some() {
+                return self.album.clone()
+            }
+        } else if target == "tracknumber" || target == "track" || target == "trck" {
+            if self.track.is_some() {
+                return self.track.clone()
+            }
+        } else if target == "date" || target == "year" || target == "icrd" || target == "tyer" || target == "tdrc" {
+            if self.year.is_some() {
+                return self.year.clone()
+            }
+        } else if target == "genre" || target == "ignr" || target == "tcon" {
+            if self.genre.is_some() {
+                return self.genre.clone()
+            }
+        } else if target == "comment" || target == "description" || target == "icmt" || target == "comm" {
+            if self.comment.is_some() {
+                return self.comment.clone()
+            }
+        }
+        for pair in self.tags.iter() {
+            if pair.0 == target {
+                return Option.Some(pair.1.clone())
+            }
+        }
+        Option.None
+    }
+}
+
+/// Owned interleaved `f32` audio buffer with metadata and DSP/editing utilities.
+///
+/// Internal samples are always normalized floating-point in `[-1.0, 1.0]` stored
+/// frame-interleaved (`[L0, R0, L1, R1, ...]`).
+struct AudioBuffer : Clone, Debug {
+    sample_rate: u32,
+    channels: u16,
+    samples: List<f32>,
+    metadata: AudioMetadata,
+}
+
+AudioBuffer {
+    /// Creates an `AudioBuffer` from interleaved `f32` samples.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([0.0, 0.5, -0.5])).unwrap()
+    /// assert_eq(buf.frame_count(), 3)
+    /// ```
+    fn from_samples(sample_rate: u32, channels: u16, samples: List<f32>): Result<AudioBuffer, AudioError> {
+        let spec = AudioSpec.new(sample_rate, channels, SampleFormat.F32)
+        spec.validate()?
+        if samples.len() % (channels as usize) != 0 {
+            return Result.Err(
+                AudioError.InvalidParameter(
+                    format("sample count {} is not a multiple of {} channels", samples.len(), channels),
+                ),
+            )
+        }
+        Result.Ok(
+            AudioBuffer {
+                sample_rate: sample_rate,
+                channels: channels,
+                samples: samples,
+                metadata: AudioMetadata.empty(),
+            },
+        )
+    }
+
+    /// Creates a silent buffer with `frames` frames.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.silence(48000, 2, 100)
+    /// assert_eq(buf.samples.len(), 200)
+    /// ```
+    fn silence(sample_rate: u32, channels: u16, frames: usize): AudioBuffer {
+        let total = frames * (channels as usize)
+        let mut s = List<f32>.with_capacity(total)
+        let mut i: usize = 0
+        while i < total {
+            s.push(0.0)
+            i = i + 1
+        }
+        AudioBuffer {
+            sample_rate: sample_rate,
+            channels: channels,
+            samples: s,
+            metadata: AudioMetadata.empty(),
+        }
+    }
+
+    /// Generates a pure sine wave buffer at `freq_hz` for `duration_secs` seconds.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.sine(440.0, 0.1, 44100, 1, 0.5)
+    /// assert_eq(buf.frame_count(), 4410)
+    /// ```
+    fn sine(freq_hz: f64, duration_secs: f64, sample_rate: u32, channels: u16, amplitude: f32): AudioBuffer {
+        let frames = if duration_secs > 0.0 && sample_rate > 0 {
+            (duration_secs * (sample_rate as f64) + 0.5) as usize
+        } else {
+            0
+        }
+        let ch: u16 = if channels == 0 { 1 } else { channels }
+        let mut s = List<f32>.with_capacity(frames * (ch as usize))
+        let two_pi = 2.0 * f64.PI
+        let sr = sample_rate as f64
+        let mut f: usize = 0
+        while f < frames {
+            let phase = (two_pi * freq_hz * (f as f64)) / sr
+            let val = (phase.sin() as f32) * amplitude
+            let mut c: u16 = 0
+            while c < ch {
+                s.push(val)
+                c = c + 1
+            }
+            f = f + 1
+        }
+        AudioBuffer {
+            sample_rate: sample_rate,
+            channels: ch,
+            samples: s,
+            metadata: AudioMetadata.empty(),
+        }
+    }
+
+    /// Returns the number of multi-channel frames in the buffer.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.silence(48000, 2, 50)
+    /// assert_eq(buf.frame_count(), 50)
+    /// ```
+    fn frame_count(&self): usize {
+        if self.channels == 0 {
+            0
+        } else {
+            self.samples.len() / (self.channels as usize)
+        }
+    }
+
+    /// Returns the `AudioSpec` describing this buffer as `F32`.
+    ///
+    /// ```carrot
+    /// use audio.{AudioBuffer, SampleFormat}
+    /// let buf = AudioBuffer.silence(44100, 2, 10)
+    /// assert_eq(buf.spec().format, SampleFormat.F32)
+    /// ```
+    fn spec(&self): AudioSpec {
+        AudioSpec.new(self.sample_rate, self.channels, SampleFormat.F32)
+    }
+
+    /// Total playback duration in seconds.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.silence(48000, 1, 24000)
+    /// assert((buf.duration_secs() - 0.5).abs() < 0.0001)
+    /// ```
+    fn duration_secs(&self): f64 {
+        if self.sample_rate == 0 {
+            0.0
+        } else {
+            (self.frame_count() as f64) / (self.sample_rate as f64)
+        }
+    }
+
+    /// Total playback duration as a `Duration`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.silence(48000, 1, 4800)
+    /// assert_eq(buf.duration().as_millis(), 100)
+    /// ```
+    fn duration(&self): Duration {
+        self.spec().frames_to_duration(self.frame_count())
+    }
+
+    /// Reads the sample at `(frame, channel)`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.from_samples(48000, 2, List<f32>.from([0.1, 0.2])).unwrap()
+    /// assert((buf.get_sample(0, 1) - 0.2).abs() < 0.0001)
+    /// ```
+    fn get_sample(&self, frame: usize, channel: u16): f32 {
+        self.samples[frame * (self.channels as usize) + (channel as usize)]
+    }
+
+    /// Writes `value` to `(frame, channel)`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut buf = AudioBuffer.silence(48000, 2, 1)
+    /// buf.set_sample(0, 1, 0.75)
+    /// assert((buf.get_sample(0, 1) - 0.75).abs() < 0.0001)
+    /// ```
+    fn set_sample(&mut self, frame: usize, channel: u16, value: f32) {
+        self.samples[frame * (self.channels as usize) + (channel as usize)] = value
+    }
+
+    /// Extracts one channel into a separate `List<f32>`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.from_samples(48000, 2, List<f32>.from([1.0, 2.0, 3.0, 4.0])).unwrap()
+    /// assert_eq(buf.extract_channel(1).len(), 2)
+    /// ```
+    fn extract_channel(&self, channel: u16): List<f32> {
+        let frames = self.frame_count()
+        let ch = self.channels as usize
+        let c = channel as usize
+        let mut out = List<f32>.with_capacity(frames)
+        if c >= ch {
+            return out
+        }
+        let mut f: usize = 0
+        while f < frames {
+            out.push(self.samples[f * ch + c])
+            f = f + 1
+        }
+        out
+    }
+
+    /// Returns a new buffer containing frames `[start_frame, end_frame)`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.silence(48000, 2, 100)
+    /// assert_eq(buf.slice_frames(20, 50).frame_count(), 30)
+    /// ```
+    fn slice_frames(&self, start_frame: usize, end_frame: usize): AudioBuffer {
+        let total = self.frame_count()
+        let s = if start_frame > total { total } else { start_frame }
+        let e = if end_frame > total { total } else { end_frame }
+        let ch = self.channels as usize
+        let mut out = List<f32>.new()
+        if e > s {
+            out.reserve((e - s) * ch)
+            let mut i = s * ch
+            let limit = e * ch
+            while i < limit {
+                out.push(self.samples[i])
+                i = i + 1
+            }
+        }
+        AudioBuffer {
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            samples: out,
+            metadata: self.metadata.clone(),
+        }
+    }
+
+    /// Appends another buffer with matching sample rate and channel count.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut a = AudioBuffer.silence(48000, 1, 10)
+    /// let b = AudioBuffer.silence(48000, 1, 20)
+    /// a.append(&b).unwrap()
+    /// assert_eq(a.frame_count(), 30)
+    /// ```
+    fn append(&mut self, other: &AudioBuffer): Result<(), AudioError> {
+        if self.sample_rate != other.sample_rate || self.channels != other.channels {
+            return Result.Err(
+                AudioError.InvalidParameter("cannot append buffers with different sample rate or channels".to_string()),
+            )
+        }
+        for s in other.samples.iter() {
+            self.samples.push(s)
+        }
+        Result.Ok(())
+    }
+
+    /// Computes peak absolute sample amplitude across all channels.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([-0.8, 0.5])).unwrap()
+    /// assert((buf.peak() - 0.8).abs() < 0.0001)
+    /// ```
+    fn peak(&self): f32 {
+        let mut m: f32 = 0.0
+        for s in self.samples.iter() {
+            let a = s.abs()
+            if a > m {
+                m = a
+            }
+        }
+        m
+    }
+
+    /// Computes root-mean-square amplitude across all samples.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([1.0, -1.0])).unwrap()
+    /// assert((buf.rms() - 1.0).abs() < 0.0001)
+    /// ```
+    fn rms(&self): f32 {
+        if self.samples.is_empty() {
+            return 0.0
+        }
+        let mut sum: f64 = 0.0
+        for s in self.samples.iter() {
+            let d = s as f64
+            sum = sum + d * d
+        }
+        (sum / (self.samples.len() as f64)).sqrt() as f32
+    }
+
+    /// Computes peak amplitude in dBFS (clamped at `-144.0` for silence).
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([1.0])).unwrap()
+    /// assert(buf.peak_dbfs().abs() < 0.001)
+    /// ```
+    fn peak_dbfs(&self): f32 {
+        let p = self.peak() as f64
+        if p <= 0.000000063 {
+            -144.0
+        } else {
+            (20.0 * p.log(10.0)) as f32
+        }
+    }
+
+    /// Computes RMS amplitude in dBFS (clamped at `-144.0` for silence).
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.silence(48000, 1, 10)
+    /// assert(buf.rms_dbfs() <= -144.0)
+    /// ```
+    fn rms_dbfs(&self): f32 {
+        let r = self.rms() as f64
+        if r <= 0.000000063 {
+            -144.0
+        } else {
+            (20.0 * r.log(10.0)) as f32
+        }
+    }
+
+    /// Scales every sample in place by linear `gain`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([0.5])).unwrap()
+    /// buf.apply_gain(0.5)
+    /// assert((buf.samples[0] - 0.25).abs() < 0.0001)
+    /// ```
+    fn apply_gain(&mut self, gain: f32) {
+        let mut i: usize = 0
+        while i < self.samples.len() {
+            self.samples[i] = self.samples[i] * gain
+            i = i + 1
+        }
+    }
+
+    /// Normalizes the buffer in place so its peak equals `target_peak`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([0.25, -0.5])).unwrap()
+    /// buf.normalize(1.0)
+    /// assert((buf.peak() - 1.0).abs() < 0.0001)
+    /// ```
+    fn normalize(&mut self, target_peak: f32) {
+        let p = self.peak()
+        if p > 0.0 {
+            self.apply_gain(target_peak / p)
+        }
+    }
+
+    /// Clamps every sample in place into `[-1.0, 1.0]`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([1.5, -2.0])).unwrap()
+    /// buf.clamp()
+    /// assert(buf.samples[0] == 1.0 && buf.samples[1] == -1.0)
+    /// ```
+    fn clamp(&mut self) {
+        let mut i: usize = 0
+        while i < self.samples.len() {
+            self.samples[i] = self.samples[i].clamp(-1.0, 1.0)
+            i = i + 1
+        }
+    }
+
+    /// Applies a linear fade-in over the first `frames` frames.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([1.0, 1.0, 1.0, 1.0])).unwrap()
+    /// buf.fade_in(2)
+    /// assert(buf.samples[0] == 0.0 && buf.samples[3] == 1.0)
+    /// ```
+    fn fade_in(&mut self, frames: usize) {
+        let total = self.frame_count()
+        let n = if frames > total { total } else { frames }
+        if n == 0 {
+            return
+        }
+        let ch = self.channels as usize
+        let mut f: usize = 0
+        while f < n {
+            let g = (f as f32) / (n as f32)
+            let mut c: usize = 0
+            while c < ch {
+                self.samples[f * ch + c] = self.samples[f * ch + c] * g
+                c = c + 1
+            }
+            f = f + 1
+        }
+    }
+
+    /// Applies a linear fade-out over the last `frames` frames.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([1.0, 1.0, 1.0, 1.0])).unwrap()
+    /// buf.fade_out(2)
+    /// assert(buf.samples[0] == 1.0 && buf.samples[3] <= 0.5)
+    /// ```
+    fn fade_out(&mut self, frames: usize) {
+        let total = self.frame_count()
+        let n = if frames > total { total } else { frames }
+        if n == 0 {
+            return
+        }
+        let ch = self.channels as usize
+        let start = total - n
+        let mut i: usize = 0
+        while i < n {
+            let g = ((n - i - 1) as f32) / (n as f32)
+            let f = start + i
+            let mut c: usize = 0
+            while c < ch {
+                self.samples[f * ch + c] = self.samples[f * ch + c] * g
+                c = c + 1
+            }
+            i = i + 1
+        }
+    }
+
+    /// Reverses frame order in place while keeping channel positions intact.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut buf = AudioBuffer.from_samples(48000, 2, List<f32>.from([1.0, 2.0, 3.0, 4.0])).unwrap()
+    /// buf.reverse()
+    /// assert(buf.samples[0] == 3.0 && buf.samples[1] == 4.0)
+    /// ```
+    fn reverse(&mut self) {
+        let total = self.frame_count()
+        let ch = self.channels as usize
+        let mut lo: usize = 0
+        while lo < total / 2 {
+            let hi = total - 1 - lo
+            let mut c: usize = 0
+            while c < ch {
+                let a = self.samples[lo * ch + c]
+                self.samples[lo * ch + c] = self.samples[hi * ch + c]
+                self.samples[hi * ch + c] = a
+                c = c + 1
+            }
+            lo = lo + 1
+        }
+    }
+
+    /// Mixes `other` into `self` starting at `offset_frames` with linear `gain`.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let mut a = AudioBuffer.from_samples(48000, 1, List<f32>.from([0.2, 0.2])).unwrap()
+    /// let b = AudioBuffer.from_samples(48000, 1, List<f32>.from([0.4])).unwrap()
+    /// a.mix_in(&b, 1, 0.5).unwrap()
+    /// assert((a.samples[1] - 0.4).abs() < 0.0001)
+    /// ```
+    fn mix_in(&mut self, other: &AudioBuffer, offset_frames: usize, gain: f32): Result<(), AudioError> {
+        if self.sample_rate != other.sample_rate || self.channels != other.channels {
+            return Result.Err(
+                AudioError.InvalidParameter("cannot mix buffers with different sample rate or channels".to_string()),
+            )
+        }
+        let ch = self.channels as usize
+        let dst_frames = self.frame_count()
+        let src_frames = other.frame_count()
+        let mut f: usize = 0
+        while f < src_frames && offset_frames + f < dst_frames {
+            let mut c: usize = 0
+            while c < ch {
+                let idx = (offset_frames + f) * ch + c
+                self.samples[idx] = self.samples[idx] + other.samples[f * ch + c] * gain
+                c = c + 1
+            }
+            f = f + 1
+        }
+        Result.Ok(())
+    }
+
+    /// Returns a mono mixdown by averaging all channels.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.from_samples(48000, 2, List<f32>.from([0.2, 0.8])).unwrap()
+    /// assert((buf.to_mono().samples[0] - 0.5).abs() < 0.0001)
+    /// ```
+    fn to_mono(&self): AudioBuffer {
+        if self.channels == 1 {
+            return (*self).clone()
+        }
+        let frames = self.frame_count()
+        let ch = self.channels as usize
+        let scale = 1.0 / (ch as f32)
+        let mut out = List<f32>.with_capacity(frames)
+        let mut f: usize = 0
+        while f < frames {
+            let mut acc: f32 = 0.0
+            let mut c: usize = 0
+            while c < ch {
+                acc = acc + self.samples[f * ch + c]
+                c = c + 1
+            }
+            out.push(acc * scale)
+            f = f + 1
+        }
+        AudioBuffer {
+            sample_rate: self.sample_rate,
+            channels: 1,
+            samples: out,
+            metadata: self.metadata.clone(),
+        }
+    }
+
+    /// Converts mono (or multi-channel) audio to stereo.
+    ///
+    /// ```carrot
+    /// use audio.AudioBuffer
+    /// let buf = AudioBuffer.from_samples(48000, 1, List<f32>.from([0.5])).unwrap()
+    /// let st = buf.to_stereo()
+    /// assert_eq(st.channels, 2)
+    /// assert(st.samples[0] == 0.5 && st.samples[1] == 0.5)
+    /// ```
+    fn to_stereo(&self): AudioBuffer {
+        if self.channels == 2 {
+            return (*self).clone()
+        }
+        let frames = self.frame_count()
+        let ch = self.channels as usize
+        let mut out = List<f32>.with_capacity(frames * 2)
+        let mut f: usize = 0
+        while f < frames {
+            if ch == 1 {
+                let s = self.samples[f]
+                out.push(s)
+                out.push(s)
+            } else {
+                out.push(self.samples[f * ch])
+                out.push(self.samples[f * ch + 1])
+            }
+            f = f + 1
+        }
+        AudioBuffer {
+            sample_rate: self.sample_rate,
+            channels: 2,
+            samples: out,
+            metadata: self.metadata.clone(),
+        }
+    }
+}

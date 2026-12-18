@@ -1,17 +1,55 @@
 # audio
 
-PCM16 samples in memory, loaded with `use audio`. The package opens no audio device and has no native code.
+Pure-Carrot audio decoding, encoding, format conversion, resampling, DSP, and real-time-safe playback and capture for Carrot (issue #627, [spec/audio.md](../../spec/audio.md)).
 
-- `PcmSpec` describes interleaved mono or stereo signed 16-bit samples at 8–192 kHz. `pcm16` converts a normalized
-  float, and `PcmSpec.mix_pcm16` mixes two blocks with clipping.
-- `decode_wave_pcm16` and `encode_wave_pcm16` convert between samples and classic little-endian PCM16 WAV bytes, up to
-  16 MiB and 4096 input chunks. They discard metadata and do not support extensible, compressed, big-endian, or RF64
-  files.
-- `PcmCursor` seeks and loops over an owned PCM16 buffer, including a moved WAVE decode. Borrow a bounded block and
-  advance after your consumer accepts it.
+```carrot
+use audio.{AudioBuffer, ResampleQuality, decode, encode_wav, resample}
 
-Playback, recording, and compressed formats are not available yet. They are planned in issue #627, through the
-platform APIs.
+fn main() {
+    let tone = AudioBuffer.sine(440.0, 0.25, 44100, 1, 0.5)
+    let up = resample(&tone, 48000, ResampleQuality.WindowedSinc).unwrap()
+    let wav = encode_wav(&up).unwrap()
+    let decoded = decode(wav.as_slice()).unwrap()
+    assert_eq(decoded.sample_rate, 48000)
+}
+```
 
-See the [audio guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/guide/audio.md) and
-`spec/audio.md`.
+## Features
+
+- **Codecs (pure Carrot, zero native codec dependencies):**
+  - **WAV**: read and write PCM (`U8`, `I16`, `I24`, `I32`), IEEE float (`F32`, `F64`), G.711 A-law/mu-law, `WAVE_FORMAT_EXTENSIBLE` (>2 channels), and `LIST`/`INFO` metadata.
+  - **FLAC** (RFC 9639): native decoder supporting `STREAMINFO`, `SEEKTABLE`, `VORBIS_COMMENT`, CRC-8/CRC-16 checks, `CONSTANT`/`VERBATIM`/`FIXED`/`LPC`, Rice/Rice2, wasted bits, stereo decorrelation, and 4–32 bit depths.
+  - **Ogg Vorbis** (RFC 3533 + Vorbis I): Ogg CRC-32 demuxer plus complete Vorbis I decoder (codebooks, Floor 0/1, Residue 0/1/2, square-polar coupling, slope window, FFT-based IMDCT, overlap-add, granule trimming).
+  - **MP3** (MPEG-1/2/2.5 Layer III): ID3v2/ID3v1 tags, Xing/Info/LAME/`Lavf`/`Lavc` gapless trimming, bit reservoir, Huffman decoding, MS & intensity stereo, short/mixed/start/stop blocks, antialiasing, IMDCT, and 32-band polyphase synthesis filterbank.
+- **Conversion & resampling:**
+  - `SampleFormat` conversion (`U8`, `I16`, `I24`, `I32`, `F32`, `F64`, `ALaw`, `MuLaw`) with optional TPDF dithering (`DitherRng`).
+  - Planar/interleaved helpers (`deinterleave`, `interleave`) and ITU-R BS.775 channel remixing (`remix_channels`).
+  - Offline `resample()` and stateful streaming `Resampler` with `Linear`, `Cubic`, and Blackman-windowed sinc (`WindowedSinc`) quality modes.
+- **DSP & synthesis:** `ToneGenerator`, `BiquadFilter` (RBJ EQ cookbook), `AdsrEnvelope`, `fft_radix2`, `dominant_frequency`, `db_to_linear`/`linear_to_db`, and `AudioBuffer` editing utilities (`normalize`, `fade_in`, `fade_out`, `mix_in`, `reverse`, `to_mono`, `to_stereo`).
+- **Real-time-safe callback API:**
+  - `RtBuffer` pre-allocated sample view and lock-free SPSC `RingBuffer` (`Send + Sync`, atomic cursors, zero heap allocation in `pop_into_rt`/`push_from_rt`/`push_one`/`pop_one`).
+  - `OutputStream.open` / `open_with` / `open_ring` and `InputStream.open` / `open_with` / `open_ring`.
+  - `OfflineRenderer` for deterministic headless block rendering.
+
+## Playback and capture backends
+
+| Backend | Platform | Status in pure Carrot |
+| --- | --- | --- |
+| `BackendKind.WinMm` | Windows | **Live** playback and capture via `windows.winmm` (`winmm.dll`, `CALLBACK_EVENT`) |
+| `BackendKind.PulseAudio` | Linux | **Live** playback and capture over native `AF_UNIX` socket protocol (works with PulseAudio and `pipewire-pulse`, zero extra link deps) |
+| `BackendKind.Null` | All | **Live** paced OS-thread virtual backend for headless rendering and CI |
+| `BackendKind.Wasapi` | Windows | Bindings (`windows.wasapi`) and `negotiate_wasapi_params`; `open*` returns `AudioError.Unsupported` because Carrot's C bridge does not yet call indirect COM vtable function pointers |
+| `BackendKind.Alsa` | Linux | Bindings (`linux.alsa`), `/proc/asound/pcm` parsing, and `negotiate_alsa_params`; `open*` returns `AudioError.Unsupported` because `packages/audio` avoids linking `libasound` |
+| `BackendKind.CoreAudio` | macOS | Bindings (`macos.coreaudio`) and `negotiate_coreaudio_params`; `open*` returns `AudioError.Unsupported` because Carrot's C bridge does not yet pass Carrot closures as C render callbacks |
+
+## Platform linking
+
+`packages/audio/carrot.toml` links only `winmm` on Windows (`[target.'cfg(windows)'.link] libs = ["winmm"]`). Linux and macOS require no extra native audio libraries.
+
+## Verification
+
+```sh
+carrot test packages/audio
+carrot test --release packages/audio
+target/carrot_test_driver check_audio
+```

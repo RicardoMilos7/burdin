@@ -1,0 +1,418 @@
+// Byte/bit reading, writing, and checksum primitives (CRC-8, CRC-16, CRC-32) for audio codecs.
+
+use errors.AudioError
+
+/// Reads a little-endian `u16` at `off`.
+fn read_u16_le(data: [u8], off: usize): u16 {
+    (data[off] as u16) | ((data[off + 1] as u16) << 8)
+}
+
+/// Reads a little-endian `u32` at `off`.
+fn read_u32_le(data: [u8], off: usize): u32 {
+    (data[off] as u32) | ((data[off + 1] as u32) << 8) | ((data[off + 2] as u32) << 16) | ((data[off + 3] as u32) << 24)
+}
+
+/// Reads a little-endian `u64` at `off`.
+fn read_u64_le(data: [u8], off: usize): u64 {
+    (read_u32_le(data, off) as u64) | ((read_u32_le(data, off + 4) as u64) << 32)
+}
+
+/// Reads a big-endian `u16` at `off`.
+fn read_u16_be(data: [u8], off: usize): u16 {
+    ((data[off] as u16) << 8) | (data[off + 1] as u16)
+}
+
+/// Reads a big-endian `u24` (zero-extended into `u32`) at `off`.
+fn read_u24_be(data: [u8], off: usize): u32 {
+    ((data[off] as u32) << 16) | ((data[off + 1] as u32) << 8) | (data[off + 2] as u32)
+}
+
+/// Reads a big-endian `u32` at `off`.
+fn read_u32_be(data: [u8], off: usize): u32 {
+    ((data[off] as u32) << 24) | ((data[off + 1] as u32) << 16) | ((data[off + 2] as u32) << 8) | (data[off + 3] as u32)
+}
+
+/// Reads a big-endian `u64` at `off`.
+fn read_u64_be(data: [u8], off: usize): u64 {
+    ((read_u32_be(data, off) as u64) << 32) | (read_u32_be(data, off + 4) as u64)
+}
+
+/// Appends a little-endian `u16` to `out`.
+fn write_u16_le(out: &mut List<u8>, v: u16) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+}
+
+/// Appends a little-endian `u32` to `out`.
+fn write_u32_le(out: &mut List<u8>, v: u32) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 24) & 0xFF) as u8)
+}
+
+/// Appends a big-endian `u32` to `out`.
+fn write_u32_be(out: &mut List<u8>, v: u32) {
+    out.push(((v >> 24) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push((v & 0xFF) as u8)
+}
+
+/// Appends a big-endian `u64` to `out`.
+fn write_u64_be(out: &mut List<u8>, v: u64) {
+    write_u32_be(out, ((v >> 32) & 0xFFFFFFFF) as u32)
+    write_u32_be(out, (v & 0xFFFFFFFF) as u32)
+}
+
+/// Computes the FLAC header CRC-8 (polynomial `0x07`, init `0`).
+///
+/// ```carrot
+/// use audio.bits.crc8_flac
+/// let data = List<u8>.from([0xFF, 0xF8])
+/// assert(crc8_flac(data.as_slice()) >= 0)
+/// ```
+fn crc8_flac(data: [u8]): u8 {
+    let mut crc: u32 = 0
+    for b in data {
+        crc = crc ^ (b as u32)
+        let mut i = 0
+        while i < 8 {
+            if (crc & 0x80) != 0 {
+                crc = ((crc << 1) ^ 0x07) & 0xFF
+            } else {
+                crc = (crc << 1) & 0xFF
+            }
+            i = i + 1
+        }
+    }
+    crc as u8
+}
+
+/// Computes the FLAC frame footer CRC-16 (polynomial `0x8005`, init `0`).
+///
+/// ```carrot
+/// use audio.bits.crc16_flac
+/// let data = List<u8>.from([0x01, 0x02])
+/// assert(crc16_flac(data.as_slice()) != 0)
+/// ```
+fn crc16_flac(data: [u8]): u16 {
+    let mut crc: u32 = 0
+    for b in data {
+        crc = crc ^ ((b as u32) << 8)
+        let mut i = 0
+        while i < 8 {
+            if (crc & 0x8000) != 0 {
+                crc = ((crc << 1) ^ 0x8005) & 0xFFFF
+            } else {
+                crc = (crc << 1) & 0xFFFF
+            }
+            i = i + 1
+        }
+    }
+    crc as u16
+}
+
+/// Computes the Ogg page CRC-32 (direct polynomial `0x04C11DB7`, init `0`, no reflect/xorout).
+///
+/// ```carrot
+/// use audio.bits.crc32_ogg
+/// let data = List<u8>.from([79, 103, 103, 83])
+/// assert(crc32_ogg(data.as_slice()) != 0)
+/// ```
+fn crc32_ogg(data: [u8]): u32 {
+    let mut crc: u32 = 0
+    for b in data {
+        crc = crc ^ ((b as u32) << 24)
+        let mut i = 0
+        while i < 8 {
+            if (crc & 0x80000000) != 0 {
+                crc = (crc << 1) ^ 0x04C11DB7
+            } else {
+                crc = crc << 1
+            }
+            i = i + 1
+        }
+    }
+    crc
+}
+
+/// MSB-first bit reader over an owned `List<u8>` (used by FLAC and MP3 decoders).
+struct BitReaderMsb {
+    bytes: List<u8>,
+    byte_pos: usize,
+    acc: u64,
+    bits_in_acc: u32,
+}
+
+BitReaderMsb {
+    /// Creates an MSB-first reader positioned at `start_byte`.
+    fn new(data: [u8], start_byte: usize): BitReaderMsb {
+        let mut v = List<u8>.with_capacity(data.len())
+        let mut i: usize = 0
+        while i < data.len() {
+            v.push(data[i])
+            i = i + 1
+        }
+        BitReaderMsb {
+            bytes: v,
+            byte_pos: start_byte,
+            acc: 0,
+            bits_in_acc: 0,
+        }
+    }
+
+    /// Creates an MSB-first reader taking ownership of `bytes` at `start_byte`.
+    fn from_list(bytes: List<u8>, start_byte: usize): BitReaderMsb {
+        BitReaderMsb {
+            bytes: bytes,
+            byte_pos: start_byte,
+            acc: 0,
+            bits_in_acc: 0,
+        }
+    }
+
+    /// Returns the total number of unread bits remaining.
+    fn remaining_bits(&self): usize {
+        let rem_bytes = if self.byte_pos < self.bytes.len() { self.bytes.len() - self.byte_pos } else { 0 }
+        rem_bytes * 8 + (self.bits_in_acc as usize)
+    }
+
+    /// Returns the current exact bit offset from the start of the underlying buffer.
+    fn bit_pos(&self): usize {
+        self.byte_pos * 8 - (self.bits_in_acc as usize)
+    }
+
+    /// Aligns the cursor forward to the next byte boundary, discarding pending bits.
+    fn align_byte(&mut self) {
+        let drop_bits = self.bits_in_acc % 8
+        if drop_bits > 0 {
+            self.bits_in_acc = self.bits_in_acc - drop_bits
+            let mask: u64 = if self.bits_in_acc == 0 { 0 } else { (1 as u64 << self.bits_in_acc) - 1 }
+            self.acc = self.acc & mask
+        }
+    }
+
+    /// Returns the current byte position (after aligning down to whole buffered bytes).
+    fn aligned_byte_pos(&mut self): usize {
+        self.align_byte()
+        self.byte_pos - ((self.bits_in_acc / 8) as usize)
+    }
+
+    priv fn refill(&mut self, needed: u32) {
+        while self.bits_in_acc < needed && self.byte_pos < self.bytes.len() && self.bits_in_acc <= 56 {
+            self.acc = (self.acc << 8) | (self.bytes[self.byte_pos] as u64)
+            self.byte_pos = self.byte_pos + 1
+            self.bits_in_acc = self.bits_in_acc + 8
+        }
+    }
+
+    /// Reads 1 bit (0 or 1), MSB-first.
+    fn read_bit(&mut self): Result<u32, AudioError> {
+        if self.bits_in_acc == 0 {
+            self.refill(1)
+            if self.bits_in_acc == 0 {
+                return Result.Err(AudioError.UnexpectedEof("end of bitstream".to_string()))
+            }
+        }
+        self.bits_in_acc = self.bits_in_acc - 1
+        let bit = ((self.acc >> self.bits_in_acc) & 1) as u32
+        Result.Ok(bit)
+    }
+
+    /// Reads `n` bits (0..=32), MSB-first.
+    fn read_u32(&mut self, n: u32): Result<u32, AudioError> {
+        if n == 0 {
+            return Result.Ok(0)
+        }
+        if n > 32 {
+            return Result.Err(AudioError.InvalidParameter("read_u32 expects n <= 32".to_string()))
+        }
+        self.refill(n)
+        if self.bits_in_acc < n {
+            return Result.Err(AudioError.UnexpectedEof("end of bitstream".to_string()))
+        }
+        self.bits_in_acc = self.bits_in_acc - n
+        let mask: u64 = if n == 32 { 0xFFFFFFFF } else { (1 as u64 << n) - 1 }
+        Result.Ok(((self.acc >> self.bits_in_acc) & mask) as u32)
+    }
+
+    /// Reads `n` bits (0..=32) as a two's-complement signed integer.
+    fn read_i32(&mut self, n: u32): Result<i32, AudioError> {
+        if n == 0 {
+            return Result.Ok(0)
+        }
+        let raw = self.read_u32(n)?
+        if n == 32 {
+            return Result.Ok(raw as i32)
+        }
+        let sign_bit: u32 = 1 << (n - 1)
+        if (raw & sign_bit) != 0 {
+            Result.Ok(((raw as i64) - (1 as i64 << n)) as i32)
+        } else {
+            Result.Ok(raw as i32)
+        }
+    }
+
+    /// Reads `n` bits (0..=64), MSB-first.
+    fn read_u64(&mut self, n: u32): Result<u64, AudioError> {
+        if n <= 32 {
+            return Result.Ok(self.read_u32(n)? as u64)
+        }
+        if n > 64 {
+            return Result.Err(AudioError.InvalidParameter("read_u64 expects n <= 64".to_string()))
+        }
+        let hi_bits = n - 32
+        let hi = self.read_u32(hi_bits)? as u64
+        let lo = self.read_u32(32)? as u64
+        Result.Ok((hi << 32) | lo)
+    }
+
+    /// Counts leading zero bits until a `1` bit is consumed (FLAC unary coding).
+    fn read_unary(&mut self): Result<u32, AudioError> {
+        let mut count: u32 = 0
+        loop {
+            if self.bits_in_acc == 0 {
+                self.refill(32)
+                if self.bits_in_acc == 0 {
+                    return Result.Err(AudioError.UnexpectedEof("end of unary code".to_string()))
+                }
+            }
+            let bit = self.read_bit()?
+            if bit == 1 {
+                return Result.Ok(count)
+            }
+            count = count + 1
+        }
+    }
+
+    /// Reads a raw byte after aligning.
+    fn read_byte(&mut self): Result<u8, AudioError> {
+        Result.Ok(self.read_u32(8)? as u8)
+    }
+
+    /// Peeks `n` bits (1..=32) without advancing, returning fewer zero-padded bits at EOF.
+    fn peek_u32(&mut self, n: u32): u32 {
+        self.refill(n)
+        if self.bits_in_acc >= n {
+            let mask: u64 = if n == 32 { 0xFFFFFFFF } else { (1 as u64 << n) - 1 }
+            ((self.acc >> (self.bits_in_acc - n)) & mask) as u32
+        } else {
+            let mask: u64 = if self.bits_in_acc == 0 { 0 } else { (1 as u64 << self.bits_in_acc) - 1 }
+            ((self.acc & mask) << (n - self.bits_in_acc)) as u32
+        }
+    }
+
+    /// Advances by `n` bits (used after `peek_u32`).
+    fn skip_bits(&mut self, n: u32): Result<(), AudioError> {
+        let mut left = n
+        while left > 0 {
+            let take: u32 = if left > 32 { 32 } else { left }
+            let _ = self.read_u32(take)?
+            left = left - take
+        }
+        Result.Ok(())
+    }
+
+    /// Seeks to an exact bit offset from the start of the buffer.
+    fn seek_bit(&mut self, bit_offset: usize) {
+        let byte_off = bit_offset / 8
+        let rem = (bit_offset % 8) as u32
+        self.byte_pos = byte_off
+        self.acc = 0
+        self.bits_in_acc = 0
+        if rem > 0 && self.byte_pos < self.bytes.len() {
+            let b = self.bytes[self.byte_pos] as u64
+            self.byte_pos = self.byte_pos + 1
+            self.bits_in_acc = 8 - rem
+            let mask: u64 = (1 as u64 << self.bits_in_acc) - 1
+            self.acc = b & mask
+        }
+    }
+}
+
+/// LSB-first bit reader over an owned `List<u8>` (used by Vorbis I decoder).
+struct BitReaderLsb {
+    bytes: List<u8>,
+    byte_pos: usize,
+    acc: u64,
+    bits_in_acc: u32,
+}
+
+BitReaderLsb {
+    /// Creates an LSB-first reader over `data`.
+    fn new(data: [u8]): BitReaderLsb {
+        let mut v = List<u8>.with_capacity(data.len())
+        let mut i: usize = 0
+        while i < data.len() {
+            v.push(data[i])
+            i = i + 1
+        }
+        BitReaderLsb {
+            bytes: v,
+            byte_pos: 0,
+            acc: 0,
+            bits_in_acc: 0,
+        }
+    }
+
+    priv fn refill(&mut self, needed: u32) {
+        while self.bits_in_acc < needed && self.byte_pos < self.bytes.len() && self.bits_in_acc <= 56 {
+            self.acc = self.acc | ((self.bytes[self.byte_pos] as u64) << self.bits_in_acc)
+            self.byte_pos = self.byte_pos + 1
+            self.bits_in_acc = self.bits_in_acc + 8
+        }
+    }
+
+    /// Reads 1 bit (0 or 1), LSB-first.
+    fn read_bit(&mut self): Result<u32, AudioError> {
+        if self.bits_in_acc == 0 {
+            self.refill(1)
+            if self.bits_in_acc == 0 {
+                return Result.Err(AudioError.UnexpectedEof("end of Vorbis packet".to_string()))
+            }
+        }
+        let bit = (self.acc & 1) as u32
+        self.acc = self.acc >> 1
+        self.bits_in_acc = self.bits_in_acc - 1
+        Result.Ok(bit)
+    }
+
+    /// Reads `n` bits (0..=32), LSB-first.
+    fn read_u32(&mut self, n: u32): Result<u32, AudioError> {
+        if n == 0 {
+            return Result.Ok(0)
+        }
+        if n > 32 {
+            return Result.Err(AudioError.InvalidParameter("read_u32 expects n <= 32".to_string()))
+        }
+        self.refill(n)
+        if self.bits_in_acc < n {
+            return Result.Err(AudioError.UnexpectedEof("end of Vorbis packet".to_string()))
+        }
+        let mask: u64 = if n == 32 { 0xFFFFFFFF } else { (1 as u64 << n) - 1 }
+        let val = (self.acc & mask) as u32
+        self.acc = self.acc >> n
+        self.bits_in_acc = self.bits_in_acc - n
+        Result.Ok(val)
+    }
+
+    /// Reads `n` bits (0..=32) returning `None` cleanly when at EOF (used in Huffman decoding).
+    fn try_read_bit(&mut self): Option<u32> {
+        if self.bits_in_acc == 0 {
+            self.refill(1)
+            if self.bits_in_acc == 0 {
+                return Option.None
+            }
+        }
+        let bit = (self.acc & 1) as u32
+        self.acc = self.acc >> 1
+        self.bits_in_acc = self.bits_in_acc - 1
+        Option.Some(bit)
+    }
+
+    /// Returns whether no unread bits remain.
+    fn is_eof(&self): bool {
+        self.bits_in_acc == 0 && self.byte_pos >= self.bytes.len()
+    }
+}

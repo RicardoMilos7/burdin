@@ -1,0 +1,2131 @@
+// Cross-platform audio backends: WinMM (live Windows playback/capture), PulseAudio/PipeWire
+// (native UNIX socket protocol on Linux), ALSA (config/hw-params + /proc/asound/pcm discovery),
+// WASAPI (COM format/GUID/duration negotiation), Core Audio (ASBD/property helpers), and Null
+// (cross-platform headless virtual backend for offline rendering and deterministic testing).
+
+use std.fs
+use std.sync.Shared
+use std.target.{Os, os}
+use std.thread
+use std.time.{Duration, sleep}
+
+use linux.alsa.{
+    SND_PCM_ACCESS_RW_INTERLEAVED,
+    SND_PCM_FORMAT_FLOAT64_LE,
+    SND_PCM_FORMAT_FLOAT_LE,
+    SND_PCM_FORMAT_S16_LE,
+    SND_PCM_FORMAT_S24_3LE,
+    SND_PCM_FORMAT_S32_LE,
+    SND_PCM_FORMAT_U8,
+    SND_PCM_STATE_DRAINING,
+    SND_PCM_STATE_OPEN,
+    SND_PCM_STATE_PAUSED,
+    SND_PCM_STATE_PREPARED,
+    SND_PCM_STATE_RUNNING,
+    SND_PCM_STATE_SETUP,
+    SND_PCM_STATE_XRUN,
+}
+use macos.coreaudio.{
+    AudioObjectPropertyAddress,
+    AudioStreamBasicDescription,
+    kAudioDevicePropertyNominalSampleRate,
+    kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput,
+    lpcm_asbd,
+}
+use windows.fs.{CreateEventW, ResetEvent, WaitForSingleObject}
+use windows.types.CloseHandle
+use windows.wasapi.{
+    AUDCLNT_SHAREMODE_EXCLUSIVE,
+    AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    REFTIMES_PER_SEC,
+    WAVEFORMATEXTENSIBLE_PACKED,
+    encode_waveformatextensible,
+    ksdataformat_subtype_ieee_float,
+    ksdataformat_subtype_pcm,
+}
+use windows.winmm.{
+    CALLBACK_EVENT,
+    HWAVEIN,
+    HWAVEOUT,
+    MMSYSERR_NOERROR,
+    WAVEFORMATEX_PACKED,
+    WAVEHDR,
+    WAVEINCAPSW,
+    WAVEOUTCAPSW,
+    WAVE_FORMAT_ALAW,
+    WAVE_FORMAT_IEEE_FLOAT,
+    WAVE_FORMAT_MULAW,
+    WAVE_FORMAT_PCM,
+    WAVE_MAPPER,
+    WHDR_DONE,
+    encode_waveformatex,
+    waveInAddBuffer,
+    waveInClose,
+    waveInGetDevCapsW,
+    waveInGetNumDevs,
+    waveInOpen,
+    waveInPrepareHeader,
+    waveInReset,
+    waveInStart,
+    waveInStop,
+    waveInUnprepareHeader,
+    waveOutClose,
+    waveOutGetDevCapsW,
+    waveOutGetNumDevs,
+    waveOutOpen,
+    waveOutPause,
+    waveOutPrepareHeader,
+    waveOutReset,
+    waveOutRestart,
+    waveOutUnprepareHeader,
+    waveOutWrite,
+}
+
+use errors.AudioError
+use pulse_proto.{PulseClient, UnixPulseTransport, default_pulse_socket_path, read_pulse_cookie}
+use realtime.{
+    BackendKind,
+    CallbackContext,
+    RingBuffer,
+    RtBuffer,
+    StreamConfig,
+    StreamCounters,
+    StreamDirection,
+    StreamState,
+    StreamStats,
+    read_bytes_ptr_to_rt,
+    write_rt_to_bytes_ptr,
+}
+use types.{ChannelLayout, SampleFormat}
+
+/// Metadata describing an audio playback or capture endpoint.
+struct DeviceInfo : Clone, Eq, Debug {
+    id: String,
+    name: String,
+    backend: BackendKind,
+    direction: StreamDirection,
+    is_default: bool,
+    min_channels: u16,
+    max_channels: u16,
+    default_sample_rate: u32,
+    supported_formats: List<SampleFormat>,
+}
+
+/// Detects the default live backend for the current host OS.
+///
+/// ```carrot
+/// use audio.backends.detect_backend
+/// let _b = detect_backend()
+/// assert(true)
+/// ```
+fn detect_backend(): BackendKind {
+    if os == Os.Windows {
+        return BackendKind.WinMm
+    }
+    if os == Os.MacOs {
+        return BackendKind.CoreAudio
+    }
+    if os == Os.Linux {
+        if default_pulse_socket_path().is_some() {
+            return BackendKind.PulseAudio
+        }
+        return BackendKind.Alsa
+    }
+    BackendKind.Null
+}
+
+priv fn decode_utf16_fixed(units: &[u16; 32]): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < 32 {
+        let u = units[i] as u32
+        if u == 0 {
+            break
+        }
+        match u.to_char() {
+            Option.Some(ch) => out.push(ch),
+            Option.None => {}
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn default_supported_formats(): List<SampleFormat> {
+    List<SampleFormat>.from([SampleFormat.I16, SampleFormat.I24, SampleFormat.I32, SampleFormat.F32])
+}
+
+/// Enumerates audio playback and capture devices on the active platform (always includes a Null fallback device).
+///
+/// ```carrot
+/// use audio.backends.list_devices
+/// let devs = list_devices()
+/// assert(!devs.is_empty())
+/// ```
+fn list_devices(): List<DeviceInfo> {
+    let mut out = List<DeviceInfo>.new()
+    if os == Os.Windows {
+        let out_count = unsafe { waveOutGetNumDevs() }
+        let mut i: u32 = 0
+        while i < out_count {
+            let mut caps = WAVEOUTCAPSW {
+                wMid: 0,
+                wPid: 0,
+                vDriverVersion: 0,
+                szPname: [0; 32],
+                dwFormats: 0,
+                wChannels: 0,
+                wReserved1: 0,
+                dwSupport: 0,
+            }
+            let rc = unsafe {
+                waveOutGetDevCapsW(i as u64, (&mut caps) as CPtr<WAVEOUTCAPSW>, WAVEOUTCAPSW.size() as u32)
+            }
+            if rc == MMSYSERR_NOERROR {
+                let max_ch: u16 = if caps.wChannels == 0 || caps.wChannels > 32 { 2 } else { caps.wChannels }
+                out.push(
+                    DeviceInfo {
+                        id: format("winmm:out:{}", i),
+                        name: decode_utf16_fixed(&caps.szPname),
+                        backend: BackendKind.WinMm,
+                        direction: StreamDirection.Output,
+                        is_default: i == 0,
+                        min_channels: 1,
+                        max_channels: max_ch,
+                        default_sample_rate: 48000,
+                        supported_formats: default_supported_formats(),
+                    },
+                )
+            }
+            i = i + 1
+        }
+        let in_count = unsafe { waveInGetNumDevs() }
+        let mut j: u32 = 0
+        while j < in_count {
+            let mut caps = WAVEINCAPSW {
+                wMid: 0,
+                wPid: 0,
+                vDriverVersion: 0,
+                szPname: [0; 32],
+                dwFormats: 0,
+                wChannels: 0,
+                wReserved1: 0,
+            }
+            let rc = unsafe { waveInGetDevCapsW(j as u64, (&mut caps) as CPtr<WAVEINCAPSW>, WAVEINCAPSW.size() as u32) }
+            if rc == MMSYSERR_NOERROR {
+                let max_ch: u16 = if caps.wChannels == 0 || caps.wChannels > 32 { 2 } else { caps.wChannels }
+                out.push(
+                    DeviceInfo {
+                        id: format("winmm:in:{}", j),
+                        name: decode_utf16_fixed(&caps.szPname),
+                        backend: BackendKind.WinMm,
+                        direction: StreamDirection.Input,
+                        is_default: j == 0,
+                        min_channels: 1,
+                        max_channels: max_ch,
+                        default_sample_rate: 48000,
+                        supported_formats: default_supported_formats(),
+                    },
+                )
+            }
+            j = j + 1
+        }
+    } else if os == Os.Linux {
+        // Attempt PulseAudio / PipeWire socket enumeration first.
+        match default_pulse_socket_path() {
+            Option.Some(sock_path) => {
+                match UnixPulseTransport.connect(sock_path.as_str()) {
+                    Result.Ok(tr) => {
+                        let mut client = PulseClient<UnixPulseTransport>.new(tr)
+                        let cookie = read_pulse_cookie()
+                        if client.auth(cookie.as_slice()).is_ok() && client.set_client_name("carrot-audio").is_ok() {
+                            match client.list_endpoints(false) {
+                                Result.Ok(sinks) => {
+                                    let mut k: usize = 0
+                                    for d in sinks.iter() {
+                                        out.push(
+                                            DeviceInfo {
+                                                id: d.name.clone(),
+                                                name: d.description.clone(),
+                                                backend: BackendKind.PulseAudio,
+                                                direction: StreamDirection.Output,
+                                                is_default: k == 0,
+                                                min_channels: 1,
+                                                max_channels: if d.channels == 0 { 2 } else { d.channels },
+                                                default_sample_rate: if d.sample_rate == 0 {
+                                                    48000
+                                                } else {
+                                                    d.sample_rate
+                                                },
+                                                supported_formats: default_supported_formats(),
+                                            },
+                                        )
+                                        k = k + 1
+                                    }
+                                }
+                                Result.Err(_) => {}
+                            }
+                            match client.list_endpoints(true) {
+                                Result.Ok(sources) => {
+                                    let mut k: usize = 0
+                                    for d in sources.iter() {
+                                        out.push(
+                                            DeviceInfo {
+                                                id: d.name.clone(),
+                                                name: d.description.clone(),
+                                                backend: BackendKind.PulseAudio,
+                                                direction: StreamDirection.Input,
+                                                is_default: k == 0,
+                                                min_channels: 1,
+                                                max_channels: if d.channels == 0 { 2 } else { d.channels },
+                                                default_sample_rate: if d.sample_rate == 0 {
+                                                    48000
+                                                } else {
+                                                    d.sample_rate
+                                                },
+                                                supported_formats: default_supported_formats(),
+                                            },
+                                        )
+                                        k = k + 1
+                                    }
+                                }
+                                Result.Err(_) => {}
+                            }
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+            Option.None => {}
+        }
+        // Supplement with ALSA /proc/asound/pcm discovery.
+        match fs.read("/proc/asound/pcm") {
+            Result.Ok(bytes) => {
+                match String.from_utf8(bytes) {
+                    Result.Ok(text) => {
+                        for dev in parse_proc_asound_pcm(text.as_str()) {
+                            out.push(dev.clone())
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+            Result.Err(_) => {}
+        }
+    }
+
+    // Always expose headless virtual devices for deterministic testing / offline rendering.
+    let have_out = out.iter().any(|d| d.direction == StreamDirection.Output)
+    let have_in = out.iter().any(|d| d.direction == StreamDirection.Input)
+    out.push(
+        DeviceInfo {
+            id: "null:out".to_string(),
+            name: "Virtual Null Output".to_string(),
+            backend: BackendKind.Null,
+            direction: StreamDirection.Output,
+            is_default: !have_out,
+            min_channels: 1,
+            max_channels: 32,
+            default_sample_rate: 48000,
+            supported_formats: default_supported_formats(),
+        },
+    )
+    out.push(
+        DeviceInfo {
+            id: "null:in".to_string(),
+            name: "Virtual Null Input".to_string(),
+            backend: BackendKind.Null,
+            direction: StreamDirection.Input,
+            is_default: !have_in,
+            min_channels: 1,
+            max_channels: 32,
+            default_sample_rate: 48000,
+            supported_formats: default_supported_formats(),
+        },
+    )
+    out
+}
+
+/// Returns the default playback device.
+fn default_output_device(): Option<DeviceInfo> {
+    let devs = list_devices()
+    for d in devs.iter() {
+        if d.direction == StreamDirection.Output && d.is_default {
+            return Option.Some(d.clone())
+        }
+    }
+    for d in devs.iter() {
+        if d.direction == StreamDirection.Output {
+            return Option.Some(d.clone())
+        }
+    }
+    Option.None
+}
+
+/// Returns the default capture device.
+fn default_input_device(): Option<DeviceInfo> {
+    let devs = list_devices()
+    for d in devs.iter() {
+        if d.direction == StreamDirection.Input && d.is_default {
+            return Option.Some(d.clone())
+        }
+    }
+    for d in devs.iter() {
+        if d.direction == StreamDirection.Input {
+            return Option.Some(d.clone())
+        }
+    }
+    Option.None
+}
+
+/// Parses Linux `/proc/asound/pcm` text into ALSA `DeviceInfo` entries.
+///
+/// ```carrot
+/// use audio.backends.parse_proc_asound_pcm
+/// let devs = parse_proc_asound_pcm("00-00: ALC897 Analog : ALC897 Analog : playback 1 : capture 1\n")
+/// assert_eq(devs.len(), 2)
+/// ```
+fn parse_proc_asound_pcm(text: str): List<DeviceInfo> {
+    let mut out = List<DeviceInfo>.new()
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        if line.is_empty() {
+            continue
+        }
+        let mut parts = List<String>.new()
+        for p in line.split(":") {
+            parts.push(p.trim().to_string())
+        }
+        if parts.len() < 3 {
+            continue
+        }
+        let id_raw = parts[0].as_str()
+        let label = parts[1].clone()
+        let mut has_pb = false
+        let mut has_cap = false
+        for p in parts.iter() {
+            if p.starts_with("playback") {
+                has_pb = true
+            }
+            if p.starts_with("capture") {
+                has_cap = true
+            }
+        }
+        let card_dev = id_raw.split("-")
+        let mut nums = List<String>.new()
+        for n in card_dev {
+            nums.push(n.trim().to_string())
+        }
+        let alsa_id = if nums.len() == 2 {
+            format("hw:{},{}", parse_trim_u32(nums[0].as_str()), parse_trim_u32(nums[1].as_str()))
+        } else {
+            format("alsa:{}", id_raw)
+        }
+        if has_pb {
+            out.push(
+                DeviceInfo {
+                    id: alsa_id.clone(),
+                    name: label.clone(),
+                    backend: BackendKind.Alsa,
+                    direction: StreamDirection.Output,
+                    is_default: false,
+                    min_channels: 1,
+                    max_channels: 8,
+                    default_sample_rate: 48000,
+                    supported_formats: default_supported_formats(),
+                },
+            )
+        }
+        if has_cap {
+            out.push(
+                DeviceInfo {
+                    id: alsa_id,
+                    name: label,
+                    backend: BackendKind.Alsa,
+                    direction: StreamDirection.Input,
+                    is_default: false,
+                    min_channels: 1,
+                    max_channels: 8,
+                    default_sample_rate: 48000,
+                    supported_formats: default_supported_formats(),
+                },
+            )
+        }
+    }
+    out
+}
+
+priv fn parse_trim_u32(s: str): u32 {
+    let mut n: u32 = 0
+    for b in s.as_bytes() {
+        if b >= 48 && b <= 57 {
+            n = n * 10 + ((b - 48) as u32)
+        }
+    }
+    n
+}
+
+priv fn parse_winmm_device_id(device_id: &Option<String>, prefix: str): u32 {
+    match *device_id {
+        Option.Some(s) => {
+            let ss = s.as_str()
+            if ss.starts_with(prefix) {
+                return parse_trim_u32(ss.slice_chars(prefix.len(), ss.len()).as_str())
+            }
+            WAVE_MAPPER
+        }
+        Option.None => WAVE_MAPPER,
+    }
+}
+
+priv fn winmm_wave_tag(fmt: SampleFormat): u16 {
+    match fmt {
+        SampleFormat.F32 => WAVE_FORMAT_IEEE_FLOAT,
+        SampleFormat.F64 => WAVE_FORMAT_IEEE_FLOAT,
+        SampleFormat.ALaw => WAVE_FORMAT_ALAW,
+        SampleFormat.MuLaw => WAVE_FORMAT_MULAW,
+        _ => WAVE_FORMAT_PCM,
+    }
+}
+
+/// Converts a `SampleFormat` to its Linux ALSA `SND_PCM_FORMAT_*` constant.
+///
+/// ```carrot
+/// use audio.SampleFormat
+/// use audio.backends.alsa_format_code
+/// assert_eq(alsa_format_code(SampleFormat.I16), 2)
+/// ```
+fn alsa_format_code(fmt: SampleFormat): i32 {
+    match fmt {
+        SampleFormat.U8 => SND_PCM_FORMAT_U8,
+        SampleFormat.I16 => SND_PCM_FORMAT_S16_LE,
+        SampleFormat.I24 => SND_PCM_FORMAT_S24_3LE,
+        SampleFormat.I32 => SND_PCM_FORMAT_S32_LE,
+        SampleFormat.F32 => SND_PCM_FORMAT_FLOAT_LE,
+        SampleFormat.F64 => SND_PCM_FORMAT_FLOAT64_LE,
+        SampleFormat.ALaw => SND_PCM_FORMAT_S16_LE,
+        SampleFormat.MuLaw => SND_PCM_FORMAT_S16_LE,
+    }
+}
+
+/// Describes negotiated ALSA hardware parameters (`snd_pcm` state machine descriptor).
+struct AlsaStreamParams : Copy, Clone, Eq, Debug {
+    format_code: i32,
+    access_mode: i32,
+    sample_rate: u32,
+    channels: u16,
+    period_frames: usize,
+    buffer_frames: usize,
+    state_code: i32,
+}
+
+/// Computes negotiated ALSA hardware parameters from a `StreamConfig`.
+fn negotiate_alsa_params(config: &StreamConfig): Result<AlsaStreamParams, AudioError> {
+    config.validate()?
+    let _ = (
+        SND_PCM_STATE_OPEN,
+        SND_PCM_STATE_SETUP,
+        SND_PCM_STATE_RUNNING,
+        SND_PCM_STATE_XRUN,
+        SND_PCM_STATE_DRAINING,
+        SND_PCM_STATE_PAUSED,
+    )
+    Result.Ok(
+        AlsaStreamParams {
+            format_code: alsa_format_code(config.format),
+            access_mode: SND_PCM_ACCESS_RW_INTERLEAVED,
+            sample_rate: config.sample_rate,
+            channels: config.channels,
+            period_frames: config.buffer_frames,
+            buffer_frames: config.buffer_frames * config.period_count,
+            state_code: SND_PCM_STATE_PREPARED,
+        },
+    )
+}
+
+/// Describes negotiated WASAPI stream configuration (`WAVEFORMATEXTENSIBLE`, share mode, flags, duration).
+struct WasapiStreamParams : Copy {
+    format: WAVEFORMATEXTENSIBLE_PACKED,
+    share_mode: i32,
+    stream_flags: u32,
+    buffer_duration_100ns: i64,
+}
+
+/// Builds a WASAPI `WAVEFORMATEXTENSIBLE` stream descriptor and `REFERENCE_TIME` buffer duration.
+///
+/// ```carrot
+/// use audio.backends.negotiate_wasapi_params
+/// use audio.realtime.StreamConfig
+/// let p = negotiate_wasapi_params(&StreamConfig.default_output(), false).unwrap()
+/// assert(p.buffer_duration_100ns > 0)
+/// ```
+fn negotiate_wasapi_params(config: &StreamConfig, exclusive: bool): Result<WasapiStreamParams, AudioError> {
+    config.validate()?
+    let bits = config.format.bits_per_sample()
+    let subfmt = if config.format.is_float() { ksdataformat_subtype_ieee_float() } else { ksdataformat_subtype_pcm() }
+    let mask = ChannelLayout.from_channels(config.channels).channel_mask()
+    let wfx = encode_waveformatextensible(config.channels, config.sample_rate, bits, bits, mask, subfmt)
+    let flags = if exclusive {
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+    } else {
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+    }
+    let total_frames = (config.buffer_frames * config.period_count) as i64
+    let duration_100ns = (total_frames * REFTIMES_PER_SEC) / (config.sample_rate as i64)
+    Result.Ok(
+        WasapiStreamParams {
+            format: wfx,
+            share_mode: if exclusive { AUDCLNT_SHAREMODE_EXCLUSIVE } else { AUDCLNT_SHAREMODE_SHARED },
+            stream_flags: flags,
+            buffer_duration_100ns: duration_100ns,
+        },
+    )
+}
+
+/// Describes negotiated macOS Core Audio stream format and HAL property addresses.
+struct CoreAudioStreamParams : Copy {
+    asbd: AudioStreamBasicDescription,
+    device_prop: AudioObjectPropertyAddress,
+    sample_rate_prop: AudioObjectPropertyAddress,
+}
+
+/// Builds a Core Audio `AudioStreamBasicDescription` and HAL property addresses.
+///
+/// ```carrot
+/// use audio.backends.negotiate_coreaudio_params
+/// use audio.realtime.{StreamConfig, StreamDirection}
+/// let p = negotiate_coreaudio_params(&StreamConfig.default_output(), StreamDirection.Output).unwrap()
+/// assert(p.asbd.mChannelsPerFrame == 2)
+/// ```
+fn negotiate_coreaudio_params(
+    config: &StreamConfig,
+    direction: StreamDirection,
+): Result<CoreAudioStreamParams, AudioError> {
+    config.validate()?
+    let asbd = lpcm_asbd(
+        config.sample_rate as f64,
+        config.channels as u32,
+        config.format.bits_per_sample() as u32,
+        config.format.is_float(),
+    )
+    let dev_sel = match direction {
+        StreamDirection.Output => kAudioHardwarePropertyDefaultOutputDevice,
+        StreamDirection.Input => kAudioHardwarePropertyDefaultInputDevice,
+    }
+    let scope = match direction {
+        StreamDirection.Output => kAudioObjectPropertyScopeOutput,
+        StreamDirection.Input => kAudioObjectPropertyScopeInput,
+    }
+    Result.Ok(
+        CoreAudioStreamParams {
+            asbd: asbd,
+            device_prop: AudioObjectPropertyAddress {
+                mSelector: dev_sel,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain,
+            },
+            sample_rate_prop: AudioObjectPropertyAddress {
+                mSelector: kAudioDevicePropertyNominalSampleRate,
+                mScope: scope,
+                mElement: kAudioObjectPropertyElementMain,
+            },
+        },
+    )
+}
+
+/// Live audio output stream handle backed by WinMM (Windows), PulseAudio/PipeWire (Linux), or Null.
+///
+/// All audio callback invocations happen on a dedicated OS thread (or synchronously via
+/// `NullOutputEngine.render_block`) with zero heap allocation on the callback path.
+struct OutputStream {
+    config_val: StreamConfig,
+    backend_val: BackendKind,
+    counters: Shared<StreamCounters>,
+    worker: Option<thread.Thread<()>>,
+    winmm_handle: i64,
+    closed: bool,
+}
+
+OutputStream {
+    /// Opens an output stream whose audio thread pulls samples directly from a lock-free `RingBuffer`.
+    ///
+    /// Zero allocation and zero locking occur on the audio thread.
+    fn open_ring(config: StreamConfig, rb: RingBuffer): Result<OutputStream, AudioError> {
+        let r = rb
+        OutputStream.open_with(
+            config,
+            r,
+            |state: &mut RingBuffer, out: &mut RtBuffer, _ctx: CallbackContext| {
+                let _ = state.pop_into_rt(out)
+            },
+        )
+    }
+
+    /// Opens an output stream moving explicit `state: S` onto the audio thread for zero-borrow capture.
+    fn open_with<S: Send, F: FnMut(&mut S, &mut RtBuffer, CallbackContext) + Send>(
+        config: StreamConfig,
+        state: S,
+        callback: F,
+    ): Result<OutputStream, AudioError> {
+        config.validate()?
+        let chosen = config.backend orelse detect_backend()
+        if chosen == BackendKind.Wasapi {
+            let _ = negotiate_wasapi_params(&config, false)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "live WASAPI COM vtable dispatch requires C function-pointer calls in Carrot's C bridge; use BackendKind.WinMm on Windows".to_string(),
+                ),
+            )
+        }
+        if chosen == BackendKind.CoreAudio {
+            let _ = negotiate_coreaudio_params(&config, StreamDirection.Output)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "live Core Audio render callbacks require C function-pointer callbacks in Carrot's C bridge; use BackendKind.Null for headless rendering".to_string(),
+                ),
+            )
+        }
+        if chosen == BackendKind.Alsa {
+            let _ = negotiate_alsa_params(&config)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "direct libasound linking is not enabled on the `audio` package; use BackendKind.PulseAudio (works with PipeWire) or import `linux.alsa`".to_string(),
+                ),
+            )
+        }
+
+        let counters = Shared.new(StreamCounters.new())
+        counters.get().running.store(true)
+
+        if chosen == BackendKind.WinMm {
+            if os != Os.Windows {
+                return Result.Err(AudioError.Unsupported("WinMM backend is only available on Windows".to_string()))
+            }
+            return open_winmm_output_with(config, counters, state, callback)
+        }
+        if chosen == BackendKind.PulseAudio {
+            if os != Os.Linux {
+                return Result.Err(
+                    AudioError.Unsupported("PulseAudio UNIX socket backend is only available on Linux".to_string()),
+                )
+            }
+            return open_pulse_output_with(config, counters, state, callback)
+        }
+
+        let c_thread = counters.clone()
+        let sr = config.sample_rate
+        let ch = config.channels
+        let buf_frames = config.buffer_frames
+        let sleep_ms = ((buf_frames as u64) * 1000) / (sr as u64)
+        let wait_dur = Duration.from_millis(if sleep_ms == 0 { 1 } else { sleep_ms })
+        let worker = thread.spawn(|| {
+            let mut st = state
+            let mut cb = callback
+            let mut rt = RtBuffer.new(sr, ch, buf_frames)
+            let mut frame_pos: u64 = 0
+            while !c_thread.get().stop_flag.load() {
+                if c_thread.get().paused.load() {
+                    sleep(Duration.from_millis(5))
+                    continue
+                }
+                rt.clear()
+                let ctx = CallbackContext {
+                    sample_rate: sr,
+                    channels: ch,
+                    frames: buf_frames,
+                    frame_position: frame_pos,
+                    stream_time_secs: (frame_pos as f64) / (sr as f64),
+                    xrun_count: c_thread.get().xrun_count.load() as u64,
+                }
+                cb(&mut st, &mut rt, ctx)
+                let vol = c_thread.get().volume()
+                if (vol - 1.0).abs() > 0.0001 {
+                    rt.apply_gain(vol)
+                }
+                c_thread.get().record_peak(rt.peak())
+                frame_pos = frame_pos + (buf_frames as u64)
+                let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                let _ = c_thread.get().callback_count.fetch_add(1)
+                sleep(wait_dur)
+            }
+            c_thread.get().running.store(false)
+        })
+        Result.Ok(
+            OutputStream {
+                config_val: config,
+                backend_val: BackendKind.Null,
+                counters: counters,
+                worker: Option.Some(worker),
+                winmm_handle: 0,
+                closed: false,
+            },
+        )
+    }
+
+    /// Opens an output stream on the configured (or host-default) backend and starts the audio thread.
+    fn open<F: FnMut(&mut RtBuffer, CallbackContext) + Send>(
+        config: StreamConfig,
+        callback: F,
+    ): Result<OutputStream, AudioError> {
+        config.validate()?
+        let chosen = config.backend orelse detect_backend()
+        if chosen == BackendKind.Wasapi {
+            let _ = negotiate_wasapi_params(&config, false)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "live WASAPI COM vtable dispatch requires C function-pointer calls in Carrot's C bridge; use BackendKind.WinMm on Windows".to_string(),
+                ),
+            )
+        }
+        if chosen == BackendKind.CoreAudio {
+            let _ = negotiate_coreaudio_params(&config, StreamDirection.Output)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "live Core Audio render callbacks require C function-pointer callbacks in Carrot's C bridge; use BackendKind.Null for headless rendering".to_string(),
+                ),
+            )
+        }
+        if chosen == BackendKind.Alsa {
+            let _ = negotiate_alsa_params(&config)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "direct libasound linking is not enabled on the `audio` package; use BackendKind.PulseAudio (works with PipeWire) or import `linux.alsa`".to_string(),
+                ),
+            )
+        }
+
+        let counters = Shared.new(StreamCounters.new())
+        counters.get().running.store(true)
+
+        if chosen == BackendKind.WinMm {
+            if os != Os.Windows {
+                return Result.Err(AudioError.Unsupported("WinMM backend is only available on Windows".to_string()))
+            }
+            return open_winmm_output(config, counters, callback)
+        }
+
+        if chosen == BackendKind.PulseAudio {
+            if os != Os.Linux {
+                return Result.Err(
+                    AudioError.Unsupported("PulseAudio UNIX socket backend is only available on Linux".to_string()),
+                )
+            }
+            return open_pulse_output(config, counters, callback)
+        }
+
+        // Null / virtual real-time paced OS thread backend (works on every OS).
+        let c_thread = counters.clone()
+        let sr = config.sample_rate
+        let ch = config.channels
+        let buf_frames = config.buffer_frames
+        let sleep_ms = ((buf_frames as u64) * 1000) / (sr as u64)
+        let wait_dur = Duration.from_millis(if sleep_ms == 0 { 1 } else { sleep_ms })
+        let worker = thread.spawn(|| {
+            let mut cb = callback
+            let mut rt = RtBuffer.new(sr, ch, buf_frames)
+            let mut frame_pos: u64 = 0
+            while !c_thread.get().stop_flag.load() {
+                if c_thread.get().paused.load() {
+                    sleep(Duration.from_millis(5))
+                    continue
+                }
+                rt.clear()
+                let ctx = CallbackContext {
+                    sample_rate: sr,
+                    channels: ch,
+                    frames: buf_frames,
+                    frame_position: frame_pos,
+                    stream_time_secs: (frame_pos as f64) / (sr as f64),
+                    xrun_count: c_thread.get().xrun_count.load() as u64,
+                }
+                cb(&mut rt, ctx)
+                let vol = c_thread.get().volume()
+                if (vol - 1.0).abs() > 0.0001 {
+                    rt.apply_gain(vol)
+                }
+                c_thread.get().record_peak(rt.peak())
+                frame_pos = frame_pos + (buf_frames as u64)
+                let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                let _ = c_thread.get().callback_count.fetch_add(1)
+                sleep(wait_dur)
+            }
+            c_thread.get().running.store(false)
+        })
+        Result.Ok(
+            OutputStream {
+                config_val: config,
+                backend_val: BackendKind.Null,
+                counters: counters,
+                worker: Option.Some(worker),
+                winmm_handle: 0,
+                closed: false,
+            },
+        )
+    }
+
+    /// Pauses audio playback.
+    fn pause(&self) {
+        self.counters.get().paused.store(true)
+        if os == Os.Windows && self.backend_val == BackendKind.WinMm && self.winmm_handle != 0 {
+            unsafe {
+                let _ = waveOutPause(self.winmm_handle)
+            }
+        }
+    }
+
+    /// Resumes audio playback after a pause.
+    fn resume(&self) {
+        self.counters.get().paused.store(false)
+        if os == Os.Windows && self.backend_val == BackendKind.WinMm && self.winmm_handle != 0 {
+            unsafe {
+                let _ = waveOutRestart(self.winmm_handle)
+            }
+        }
+    }
+
+    /// Stops the audio thread and releases the underlying device.
+    fn stop(&mut self) {
+        if self.closed {
+            return
+        }
+        self.counters.get().stop_flag.store(true)
+        self.counters.get().running.store(false)
+        match self.worker.take() {
+            Option.Some(w) => { w.join() }
+            Option.None => {}
+        }
+        self.winmm_handle = 0
+        self.closed = true
+    }
+
+    /// Current stream state.
+    fn state(&self): StreamState {
+        if self.closed {
+            return StreamState.Closed
+        }
+        if self.counters.get().paused.load() {
+            return StreamState.Paused
+        }
+        if self.counters.get().running.load() {
+            return StreamState.Running
+        }
+        StreamState.Stopped
+    }
+
+    /// Atomic snapshot of stream counters and latency.
+    fn stats(&self): StreamStats {
+        self.counters.get().snapshot(self.config_val.latency_ms())
+    }
+
+    /// Sets linear playback volume (`0.0..=2.0`) atomically.
+    fn set_volume(&self, volume: f32) {
+        self.counters.get().set_volume(volume)
+    }
+
+    /// Returns the current linear playback volume.
+    fn volume(&self): f32 {
+        self.counters.get().volume()
+    }
+
+    /// Returns the active backend kind.
+    fn backend(&self): BackendKind {
+        self.backend_val
+    }
+
+    /// Returns the stream configuration.
+    fn config(&self): &StreamConfig {
+        &self.config_val
+    }
+}
+
+OutputStream : Drop {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
+priv fn open_winmm_output_with<S: Send, F: FnMut(&mut S, &mut RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    counters: Shared<StreamCounters>,
+    state: S,
+    callback: F,
+): Result<OutputStream, AudioError> {
+    if os != Os.Windows {
+        return Result.Err(AudioError.Unsupported("WinMM requires Windows".to_string()))
+    }
+    let dev_id = parse_winmm_device_id(&config.device_id, "winmm:out:")
+    let tag = winmm_wave_tag(config.format)
+    let bits = config.format.bits_per_sample()
+    let wfx: WAVEFORMATEX_PACKED = encode_waveformatex(tag, config.channels, config.sample_rate, bits, 0)
+    let event = unsafe { CreateEventW(CPtr.null(), 0, 0, CPtr.null()) }
+    if event == 0 {
+        return Result.Err(AudioError.DeviceError("CreateEventW failed for WinMM output".to_string()))
+    }
+    let mut hwo: HWAVEOUT = 0
+    let rc = unsafe {
+        waveOutOpen(
+            (&mut hwo) as CPtr<HWAVEOUT>,
+            dev_id,
+            (&wfx) as CPtr<WAVEFORMATEX_PACKED>,
+            event as u64,
+            0,
+            CALLBACK_EVENT,
+        )
+    }
+    if rc != MMSYSERR_NOERROR || hwo == 0 {
+        unsafe {
+            let _ = CloseHandle(event)
+        }
+        return Result.Err(AudioError.DeviceError(format("waveOutOpen failed with MMRESULT {rc}")))
+    }
+
+    let periods = config.period_count
+    let buf_frames = config.buffer_frames
+    let ch = config.channels
+    let sr = config.sample_rate
+    let fmt = config.format
+    let sample_count = buf_frames * (ch as usize)
+    let period_bytes = sample_count * fmt.bytes_per_sample()
+    let c_thread = counters.clone()
+    let hwo_copy = hwo
+
+    let worker = thread.spawn(|| {
+        let mut st = state
+        let mut cb = callback
+        let hdr_bytes = periods * WAVEHDR.size()
+        let dma_bytes = periods * period_bytes
+        let hdrs = unsafe { __alloc(hdr_bytes, 8) as CPtr<WAVEHDR> }
+        let dma = unsafe { __alloc(dma_bytes, 16) as CPtr<u8> }
+        let mut rt = RtBuffer.new(sr, ch, buf_frames)
+        let mut frame_pos: u64 = 0
+
+        let mut p: usize = 0
+        while p < periods {
+            let hdr_ptr = unsafe { hdrs + p }
+            let buf_ptr = unsafe { dma + (p * period_bytes) }
+            unsafe {
+                *hdr_ptr = WAVEHDR {
+                    lpData: buf_ptr,
+                    dwBufferLength: period_bytes as u32,
+                    dwBytesRecorded: 0,
+                    dwUser: p as u64,
+                    dwFlags: 0,
+                    dwLoops: 0,
+                    lpNext: CPtr.null(),
+                    reserved: 0,
+                }
+                let _ = waveOutPrepareHeader(hwo_copy, hdr_ptr, WAVEHDR.size() as u32)
+            }
+            rt.clear()
+            let ctx = CallbackContext {
+                sample_rate: sr,
+                channels: ch,
+                frames: buf_frames,
+                frame_position: frame_pos,
+                stream_time_secs: (frame_pos as f64) / (sr as f64),
+                xrun_count: 0,
+            }
+            cb(&mut st, &mut rt, ctx)
+            let vol = c_thread.get().volume()
+            write_rt_to_bytes_ptr(unsafe { rt.as_ptr() }, sample_count, unsafe { buf_ptr }, fmt, vol)
+            c_thread.get().record_peak(rt.peak())
+            unsafe {
+                let _ = waveOutWrite(hwo_copy, hdr_ptr, WAVEHDR.size() as u32)
+            }
+            frame_pos = frame_pos + (buf_frames as u64)
+            let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+            let _ = c_thread.get().callback_count.fetch_add(1)
+            p = p + 1
+        }
+
+        while !c_thread.get().stop_flag.load() {
+            let _ = unsafe { WaitForSingleObject(event, 20) }
+            let _ = unsafe { ResetEvent(event) }
+            if c_thread.get().paused.load() {
+                continue
+            }
+            let mut idx: usize = 0
+            while idx < periods && !c_thread.get().stop_flag.load() {
+                let hdr_ptr = unsafe { hdrs + idx }
+                let flags = unsafe { (*hdr_ptr).dwFlags }
+                if (flags & WHDR_DONE) != 0 {
+                    rt.clear()
+                    let ctx = CallbackContext {
+                        sample_rate: sr,
+                        channels: ch,
+                        frames: buf_frames,
+                        frame_position: frame_pos,
+                        stream_time_secs: (frame_pos as f64) / (sr as f64),
+                        xrun_count: c_thread.get().xrun_count.load() as u64,
+                    }
+                    cb(&mut st, &mut rt, ctx)
+                    let vol = c_thread.get().volume()
+                    let buf_ptr = unsafe { dma + (idx * period_bytes) }
+                    write_rt_to_bytes_ptr(unsafe { rt.as_ptr() }, sample_count, unsafe { buf_ptr }, fmt, vol)
+                    c_thread.get().record_peak(rt.peak())
+                    unsafe {
+                        let _ = waveOutWrite(hwo_copy, hdr_ptr, WAVEHDR.size() as u32)
+                    }
+                    frame_pos = frame_pos + (buf_frames as u64)
+                    let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                    let _ = c_thread.get().callback_count.fetch_add(1)
+                }
+                idx = idx + 1
+            }
+        }
+
+        unsafe {
+            let _ = waveOutReset(hwo_copy)
+            let mut u: usize = 0
+            while u < periods {
+                let _ = waveOutUnprepareHeader(hwo_copy, hdrs + u, WAVEHDR.size() as u32)
+                u = u + 1
+            }
+            let _ = waveOutClose(hwo_copy)
+            let _ = CloseHandle(event)
+            __dealloc(dma, dma_bytes, 16)
+            __dealloc(hdrs as CPtr<u8>, hdr_bytes, 8)
+        }
+        c_thread.get().running.store(false)
+    })
+
+    Result.Ok(
+        OutputStream {
+            config_val: config,
+            backend_val: BackendKind.WinMm,
+            counters: counters,
+            worker: Option.Some(worker),
+            winmm_handle: hwo,
+            closed: false,
+        },
+    )
+}
+
+priv fn open_pulse_output_with<S: Send, F: FnMut(&mut S, &mut RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    counters: Shared<StreamCounters>,
+    state: S,
+    callback: F,
+): Result<OutputStream, AudioError> {
+    if os != Os.Linux {
+        return Result.Err(AudioError.Unsupported("PulseAudio socket transport requires Linux".to_string()))
+    }
+    let sock_path = match default_pulse_socket_path() {
+        Option.Some(p) => p,
+        Option.None => return Result.Err(
+            AudioError.DeviceError("no PULSE_SERVER or XDG_RUNTIME_DIR/pulse/native found".to_string()),
+        ),
+    }
+    let tr = UnixPulseTransport.connect(sock_path.as_str())?
+    let mut client = PulseClient<UnixPulseTransport>.new(tr)
+    let cookie = read_pulse_cookie()
+    let _ = client.auth(cookie.as_slice())?
+    let _ = client.set_client_name("carrot-audio")?
+    let spec = types.AudioSpec.new(config.sample_rate, config.channels, config.format)
+    let period_bytes = config.buffer_frames * spec.frame_bytes()
+    let stream_handle = client.create_playback_stream(
+        &spec,
+        &config.device_id,
+        "playback",
+        (period_bytes * config.period_count) as u32,
+    )?
+
+    let c_thread = counters.clone()
+    let sr = config.sample_rate
+    let ch = config.channels
+    let buf_frames = config.buffer_frames
+    let fmt = config.format
+    let sample_count = buf_frames * (ch as usize)
+    let worker = thread.spawn(|| {
+        let mut st = state
+        let mut cb = callback
+        let mut rt = RtBuffer.new(sr, ch, buf_frames)
+        let mut wire = List<u8>.with_capacity(period_bytes)
+        let mut z: usize = 0
+        while z < period_bytes {
+            wire.push(0)
+            z = z + 1
+        }
+        let mut frame_pos: u64 = 0
+        while !c_thread.get().stop_flag.load() {
+            if c_thread.get().paused.load() {
+                sleep(Duration.from_millis(5))
+                continue
+            }
+            rt.clear()
+            let ctx = CallbackContext {
+                sample_rate: sr,
+                channels: ch,
+                frames: buf_frames,
+                frame_position: frame_pos,
+                stream_time_secs: (frame_pos as f64) / (sr as f64),
+                xrun_count: c_thread.get().xrun_count.load() as u64,
+            }
+            cb(&mut st, &mut rt, ctx)
+            let vol = c_thread.get().volume()
+            write_rt_to_bytes_ptr(unsafe { rt.as_ptr() }, sample_count, unsafe { (&mut wire[0]) as CPtr<u8> }, fmt, vol)
+            c_thread.get().record_peak(rt.peak())
+            if client.write_audio(stream_handle.channel, wire.as_slice()).is_err() {
+                let _ = c_thread.get().xrun_count.fetch_add(1)
+                break
+            }
+            frame_pos = frame_pos + (buf_frames as u64)
+            let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+            let _ = c_thread.get().callback_count.fetch_add(1)
+        }
+        let _ = client.delete_playback(stream_handle.channel)
+        c_thread.get().running.store(false)
+    })
+
+    Result.Ok(
+        OutputStream {
+            config_val: config,
+            backend_val: BackendKind.PulseAudio,
+            counters: counters,
+            worker: Option.Some(worker),
+            winmm_handle: 0,
+            closed: false,
+        },
+    )
+}
+
+priv fn open_winmm_output<F: FnMut(&mut RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    counters: Shared<StreamCounters>,
+    callback: F,
+): Result<OutputStream, AudioError> {
+    if os != Os.Windows {
+        return Result.Err(AudioError.Unsupported("WinMM requires Windows".to_string()))
+    }
+    let dev_id = parse_winmm_device_id(&config.device_id, "winmm:out:")
+    let tag = winmm_wave_tag(config.format)
+    let bits = config.format.bits_per_sample()
+    let wfx: WAVEFORMATEX_PACKED = encode_waveformatex(tag, config.channels, config.sample_rate, bits, 0)
+    let event = unsafe { CreateEventW(CPtr.null(), 0, 0, CPtr.null()) }
+    if event == 0 {
+        return Result.Err(AudioError.DeviceError("CreateEventW failed for WinMM output".to_string()))
+    }
+    let mut hwo: HWAVEOUT = 0
+    let rc = unsafe {
+        waveOutOpen(
+            (&mut hwo) as CPtr<HWAVEOUT>,
+            dev_id,
+            (&wfx) as CPtr<WAVEFORMATEX_PACKED>,
+            event as u64,
+            0,
+            CALLBACK_EVENT,
+        )
+    }
+    if rc != MMSYSERR_NOERROR || hwo == 0 {
+        unsafe {
+            let _ = CloseHandle(event)
+        }
+        return Result.Err(AudioError.DeviceError(format("waveOutOpen failed with MMRESULT {rc}")))
+    }
+
+    let periods = config.period_count
+    let buf_frames = config.buffer_frames
+    let ch = config.channels
+    let sr = config.sample_rate
+    let fmt = config.format
+    let sample_count = buf_frames * (ch as usize)
+    let period_bytes = sample_count * fmt.bytes_per_sample()
+    let c_thread = counters.clone()
+    let hwo_copy = hwo
+
+    let worker = thread.spawn(|| {
+        let mut cb = callback
+        // Pre-allocate all DMA buffers, WAVEHDR structs, and RtBuffer ONCE before entering the RT loop.
+        let hdr_bytes = periods * WAVEHDR.size()
+        let dma_bytes = periods * period_bytes
+        let hdrs = unsafe { __alloc(hdr_bytes, 8) as CPtr<WAVEHDR> }
+        let dma = unsafe { __alloc(dma_bytes, 16) as CPtr<u8> }
+        let mut rt = RtBuffer.new(sr, ch, buf_frames)
+        let mut frame_pos: u64 = 0
+
+        // Prepare and prime all headers.
+        let mut p: usize = 0
+        while p < periods {
+            let hdr_ptr = unsafe { hdrs + p }
+            let buf_ptr = unsafe { dma + (p * period_bytes) }
+            unsafe {
+                *hdr_ptr = WAVEHDR {
+                    lpData: buf_ptr,
+                    dwBufferLength: period_bytes as u32,
+                    dwBytesRecorded: 0,
+                    dwUser: p as u64,
+                    dwFlags: 0,
+                    dwLoops: 0,
+                    lpNext: CPtr.null(),
+                    reserved: 0,
+                }
+                let _ = waveOutPrepareHeader(hwo_copy, hdr_ptr, WAVEHDR.size() as u32)
+            }
+            rt.clear()
+            let ctx = CallbackContext {
+                sample_rate: sr,
+                channels: ch,
+                frames: buf_frames,
+                frame_position: frame_pos,
+                stream_time_secs: (frame_pos as f64) / (sr as f64),
+                xrun_count: 0,
+            }
+            cb(&mut rt, ctx)
+            let vol = c_thread.get().volume()
+            write_rt_to_bytes_ptr(unsafe { rt.as_ptr() }, sample_count, unsafe { buf_ptr }, fmt, vol)
+            c_thread.get().record_peak(rt.peak())
+            unsafe {
+                let _ = waveOutWrite(hwo_copy, hdr_ptr, WAVEHDR.size() as u32)
+            }
+            frame_pos = frame_pos + (buf_frames as u64)
+            let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+            let _ = c_thread.get().callback_count.fetch_add(1)
+            p = p + 1
+        }
+
+        // Zero-allocation real-time event loop.
+        while !c_thread.get().stop_flag.load() {
+            let _ = unsafe { WaitForSingleObject(event, 20) }
+            let _ = unsafe { ResetEvent(event) }
+            if c_thread.get().paused.load() {
+                continue
+            }
+            let mut idx: usize = 0
+            while idx < periods && !c_thread.get().stop_flag.load() {
+                let hdr_ptr = unsafe { hdrs + idx }
+                let flags = unsafe { (*hdr_ptr).dwFlags }
+                if (flags & WHDR_DONE) != 0 {
+                    rt.clear()
+                    let ctx = CallbackContext {
+                        sample_rate: sr,
+                        channels: ch,
+                        frames: buf_frames,
+                        frame_position: frame_pos,
+                        stream_time_secs: (frame_pos as f64) / (sr as f64),
+                        xrun_count: c_thread.get().xrun_count.load() as u64,
+                    }
+                    cb(&mut rt, ctx)
+                    let vol = c_thread.get().volume()
+                    let buf_ptr = unsafe { dma + (idx * period_bytes) }
+                    write_rt_to_bytes_ptr(unsafe { rt.as_ptr() }, sample_count, unsafe { buf_ptr }, fmt, vol)
+                    c_thread.get().record_peak(rt.peak())
+                    unsafe {
+                        let _ = waveOutWrite(hwo_copy, hdr_ptr, WAVEHDR.size() as u32)
+                    }
+                    frame_pos = frame_pos + (buf_frames as u64)
+                    let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                    let _ = c_thread.get().callback_count.fetch_add(1)
+                }
+                idx = idx + 1
+            }
+        }
+
+        unsafe {
+            let _ = waveOutReset(hwo_copy)
+            let mut u: usize = 0
+            while u < periods {
+                let _ = waveOutUnprepareHeader(hwo_copy, hdrs + u, WAVEHDR.size() as u32)
+                u = u + 1
+            }
+            let _ = waveOutClose(hwo_copy)
+            let _ = CloseHandle(event)
+            __dealloc(dma, dma_bytes, 16)
+            __dealloc(hdrs as CPtr<u8>, hdr_bytes, 8)
+        }
+        c_thread.get().running.store(false)
+    })
+
+    Result.Ok(
+        OutputStream {
+            config_val: config,
+            backend_val: BackendKind.WinMm,
+            counters: counters,
+            worker: Option.Some(worker),
+            winmm_handle: hwo,
+            closed: false,
+        },
+    )
+}
+
+priv fn open_pulse_output<F: FnMut(&mut RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    counters: Shared<StreamCounters>,
+    callback: F,
+): Result<OutputStream, AudioError> {
+    if os != Os.Linux {
+        return Result.Err(AudioError.Unsupported("PulseAudio socket transport requires Linux".to_string()))
+    }
+    let sock_path = match default_pulse_socket_path() {
+        Option.Some(p) => p,
+        Option.None => return Result.Err(
+            AudioError.DeviceError("no PULSE_SERVER or XDG_RUNTIME_DIR/pulse/native found".to_string()),
+        ),
+    }
+    let tr = UnixPulseTransport.connect(sock_path.as_str())?
+    let mut client = PulseClient<UnixPulseTransport>.new(tr)
+    let cookie = read_pulse_cookie()
+    let _ = client.auth(cookie.as_slice())?
+    let _ = client.set_client_name("carrot-audio")?
+    let spec = types.AudioSpec.new(config.sample_rate, config.channels, config.format)
+    let period_bytes = config.buffer_frames * spec.frame_bytes()
+    let stream_handle = client.create_playback_stream(
+        &spec,
+        &config.device_id,
+        "playback",
+        (period_bytes * config.period_count) as u32,
+    )?
+
+    let c_thread = counters.clone()
+    let sr = config.sample_rate
+    let ch = config.channels
+    let buf_frames = config.buffer_frames
+    let fmt = config.format
+    let sample_count = buf_frames * (ch as usize)
+    let worker = thread.spawn(|| {
+        let mut cb = callback
+        let mut rt = RtBuffer.new(sr, ch, buf_frames)
+        let mut wire = List<u8>.with_capacity(period_bytes)
+        let mut z: usize = 0
+        while z < period_bytes {
+            wire.push(0)
+            z = z + 1
+        }
+        let mut frame_pos: u64 = 0
+        while !c_thread.get().stop_flag.load() {
+            if c_thread.get().paused.load() {
+                sleep(Duration.from_millis(5))
+                continue
+            }
+            rt.clear()
+            let ctx = CallbackContext {
+                sample_rate: sr,
+                channels: ch,
+                frames: buf_frames,
+                frame_position: frame_pos,
+                stream_time_secs: (frame_pos as f64) / (sr as f64),
+                xrun_count: c_thread.get().xrun_count.load() as u64,
+            }
+            cb(&mut rt, ctx)
+            let vol = c_thread.get().volume()
+            write_rt_to_bytes_ptr(unsafe { rt.as_ptr() }, sample_count, unsafe { (&mut wire[0]) as CPtr<u8> }, fmt, vol)
+            c_thread.get().record_peak(rt.peak())
+            if client.write_audio(stream_handle.channel, wire.as_slice()).is_err() {
+                let _ = c_thread.get().xrun_count.fetch_add(1)
+                break
+            }
+            frame_pos = frame_pos + (buf_frames as u64)
+            let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+            let _ = c_thread.get().callback_count.fetch_add(1)
+        }
+        let _ = client.delete_playback(stream_handle.channel)
+        c_thread.get().running.store(false)
+    })
+
+    Result.Ok(
+        OutputStream {
+            config_val: config,
+            backend_val: BackendKind.PulseAudio,
+            counters: counters,
+            worker: Option.Some(worker),
+            winmm_handle: 0,
+            closed: false,
+        },
+    )
+}
+
+/// Live audio capture/input stream handle backed by WinMM (Windows), PulseAudio/PipeWire (Linux), or Null.
+struct InputStream {
+    config_val: StreamConfig,
+    backend_val: BackendKind,
+    counters: Shared<StreamCounters>,
+    worker: Option<thread.Thread<()>>,
+    closed: bool,
+}
+
+InputStream {
+    /// Opens an input stream that pushes captured samples directly into a lock-free `RingBuffer`.
+    ///
+    /// Zero allocation and zero locking occur inside the audio callback.
+    fn open_ring(config: StreamConfig, rb: RingBuffer): Result<InputStream, AudioError> {
+        let r = rb
+        InputStream.open_with(
+            config,
+            r,
+            |state: &mut RingBuffer, input: &RtBuffer, _ctx: CallbackContext| {
+                let _ = state.push_from_rt(input)
+            },
+        )
+    }
+
+    /// Opens an input stream moving explicit `state: S` onto the capture thread for zero-borrow capture.
+    fn open_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackContext) + Send>(
+        config: StreamConfig,
+        state: S,
+        callback: F,
+    ): Result<InputStream, AudioError> {
+        config.validate()?
+        let chosen = config.backend orelse detect_backend()
+        if chosen == BackendKind.Wasapi {
+            let _ = negotiate_wasapi_params(&config, false)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "live WASAPI COM vtable dispatch requires C function-pointer calls in Carrot's C bridge; use BackendKind.WinMm on Windows".to_string(),
+                ),
+            )
+        }
+        if chosen == BackendKind.CoreAudio {
+            let _ = negotiate_coreaudio_params(&config, StreamDirection.Input)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "live Core Audio capture callbacks require C function-pointer callbacks in Carrot's C bridge; use BackendKind.Null for headless capture".to_string(),
+                ),
+            )
+        }
+        if chosen == BackendKind.Alsa {
+            let _ = negotiate_alsa_params(&config)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "direct libasound linking is not enabled on the `audio` package; use BackendKind.PulseAudio (works with PipeWire) or import `linux.alsa`".to_string(),
+                ),
+            )
+        }
+        let counters = Shared.new(StreamCounters.new())
+        counters.get().running.store(true)
+        if chosen == BackendKind.WinMm {
+            if os != Os.Windows {
+                return Result.Err(AudioError.Unsupported("WinMM capture is only available on Windows".to_string()))
+            }
+            return open_winmm_input_with(config, counters, state, callback)
+        }
+        if chosen == BackendKind.PulseAudio {
+            if os != Os.Linux {
+                return Result.Err(
+                    AudioError.Unsupported("PulseAudio UNIX socket capture is only available on Linux".to_string()),
+                )
+            }
+            return open_pulse_input_with(config, counters, state, callback)
+        }
+        let c_thread = counters.clone()
+        let sr = config.sample_rate
+        let ch = config.channels
+        let buf_frames = config.buffer_frames
+        let sleep_ms = ((buf_frames as u64) * 1000) / (sr as u64)
+        let wait_dur = Duration.from_millis(if sleep_ms == 0 { 1 } else { sleep_ms })
+        let worker = thread.spawn(|| {
+            let mut st = state
+            let mut cb = callback
+            let mut rt = RtBuffer.new(sr, ch, buf_frames)
+            rt.clear()
+            let mut frame_pos: u64 = 0
+            while !c_thread.get().stop_flag.load() {
+                if c_thread.get().paused.load() {
+                    sleep(Duration.from_millis(5))
+                    continue
+                }
+                let ctx = CallbackContext {
+                    sample_rate: sr,
+                    channels: ch,
+                    frames: buf_frames,
+                    frame_position: frame_pos,
+                    stream_time_secs: (frame_pos as f64) / (sr as f64),
+                    xrun_count: 0,
+                }
+                cb(&mut st, &rt, ctx)
+                frame_pos = frame_pos + (buf_frames as u64)
+                let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                let _ = c_thread.get().callback_count.fetch_add(1)
+                sleep(wait_dur)
+            }
+            c_thread.get().running.store(false)
+        })
+        Result.Ok(
+            InputStream {
+                config_val: config,
+                backend_val: BackendKind.Null,
+                counters: counters,
+                worker: Option.Some(worker),
+                closed: false,
+            },
+        )
+    }
+
+    /// Opens an input stream and starts delivering captured frames to `callback`.
+    fn open<F: FnMut(&RtBuffer, CallbackContext) + Send>(
+        config: StreamConfig,
+        callback: F,
+    ): Result<InputStream, AudioError> {
+        config.validate()?
+        let chosen = config.backend orelse detect_backend()
+        if chosen == BackendKind.Wasapi {
+            let _ = negotiate_wasapi_params(&config, false)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "live WASAPI COM vtable dispatch requires C function-pointer calls in Carrot's C bridge; use BackendKind.WinMm on Windows".to_string(),
+                ),
+            )
+        }
+        if chosen == BackendKind.CoreAudio {
+            let _ = negotiate_coreaudio_params(&config, StreamDirection.Input)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "live Core Audio capture callbacks require C function-pointer callbacks in Carrot's C bridge; use BackendKind.Null for headless capture".to_string(),
+                ),
+            )
+        }
+        if chosen == BackendKind.Alsa {
+            let _ = negotiate_alsa_params(&config)?
+            return Result.Err(
+                AudioError.Unsupported(
+                    "direct libasound linking is not enabled on the `audio` package; use BackendKind.PulseAudio (works with PipeWire) or import `linux.alsa`".to_string(),
+                ),
+            )
+        }
+        let counters = Shared.new(StreamCounters.new())
+        counters.get().running.store(true)
+        if chosen == BackendKind.WinMm {
+            if os != Os.Windows {
+                return Result.Err(AudioError.Unsupported("WinMM capture is only available on Windows".to_string()))
+            }
+            return open_winmm_input(config, counters, callback)
+        }
+        if chosen == BackendKind.PulseAudio {
+            if os != Os.Linux {
+                return Result.Err(
+                    AudioError.Unsupported("PulseAudio UNIX socket capture is only available on Linux".to_string()),
+                )
+            }
+            return open_pulse_input_with(
+                config,
+                counters,
+                callback,
+                |cb: &mut F, input: &RtBuffer, ctx: CallbackContext| { cb(input, ctx) },
+            )
+        }
+        if chosen == BackendKind.Null {
+            let c_thread = counters.clone()
+            let sr = config.sample_rate
+            let ch = config.channels
+            let buf_frames = config.buffer_frames
+            let sleep_ms = ((buf_frames as u64) * 1000) / (sr as u64)
+            let wait_dur = Duration.from_millis(if sleep_ms == 0 { 1 } else { sleep_ms })
+            let worker = thread.spawn(|| {
+                let mut cb = callback
+                let mut rt = RtBuffer.new(sr, ch, buf_frames)
+                rt.clear()
+                let mut frame_pos: u64 = 0
+                while !c_thread.get().stop_flag.load() {
+                    if c_thread.get().paused.load() {
+                        sleep(Duration.from_millis(5))
+                        continue
+                    }
+                    let ctx = CallbackContext {
+                        sample_rate: sr,
+                        channels: ch,
+                        frames: buf_frames,
+                        frame_position: frame_pos,
+                        stream_time_secs: (frame_pos as f64) / (sr as f64),
+                        xrun_count: 0,
+                    }
+                    cb(&rt, ctx)
+                    frame_pos = frame_pos + (buf_frames as u64)
+                    let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                    let _ = c_thread.get().callback_count.fetch_add(1)
+                    sleep(wait_dur)
+                }
+                c_thread.get().running.store(false)
+            })
+            return Result.Ok(
+                InputStream {
+                    config_val: config,
+                    backend_val: BackendKind.Null,
+                    counters: counters,
+                    worker: Option.Some(worker),
+                    closed: false,
+                },
+            )
+        }
+        Result.Err(
+            AudioError.Unsupported(
+                "capture backend requires Windows WinMM, Linux PulseAudio/PipeWire, or Null".to_string(),
+            ),
+        )
+    }
+
+    /// Stops the capture thread and releases the input device.
+    fn stop(&mut self) {
+        if self.closed {
+            return
+        }
+        self.counters.get().stop_flag.store(true)
+        self.counters.get().running.store(false)
+        match self.worker.take() {
+            Option.Some(w) => { w.join() }
+            Option.None => {}
+        }
+        self.closed = true
+    }
+
+    /// Snapshot of capture stream counters.
+    fn stats(&self): StreamStats {
+        self.counters.get().snapshot(self.config_val.latency_ms())
+    }
+
+    /// Active capture backend kind.
+    fn backend(&self): BackendKind {
+        self.backend_val
+    }
+}
+
+InputStream : Drop {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
+priv fn open_winmm_input_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    counters: Shared<StreamCounters>,
+    state: S,
+    callback: F,
+): Result<InputStream, AudioError> {
+    if os != Os.Windows {
+        return Result.Err(AudioError.Unsupported("WinMM requires Windows".to_string()))
+    }
+    let dev_id = parse_winmm_device_id(&config.device_id, "winmm:in:")
+    let tag = winmm_wave_tag(config.format)
+    let bits = config.format.bits_per_sample()
+    let wfx = encode_waveformatex(tag, config.channels, config.sample_rate, bits, 0)
+    let event = unsafe { CreateEventW(CPtr.null(), 0, 0, CPtr.null()) }
+    if event == 0 {
+        return Result.Err(AudioError.DeviceError("CreateEventW failed for WinMM input".to_string()))
+    }
+    let mut hwi: HWAVEIN = 0
+    let rc = unsafe {
+        waveInOpen(
+            (&mut hwi) as CPtr<HWAVEIN>,
+            dev_id,
+            (&wfx) as CPtr<WAVEFORMATEX_PACKED>,
+            event as u64,
+            0,
+            CALLBACK_EVENT,
+        )
+    }
+    if rc != MMSYSERR_NOERROR || hwi == 0 {
+        unsafe {
+            let _ = CloseHandle(event)
+        }
+        return Result.Err(AudioError.DeviceError(format("waveInOpen failed with MMRESULT {rc}")))
+    }
+
+    let periods = config.period_count
+    let buf_frames = config.buffer_frames
+    let ch = config.channels
+    let sr = config.sample_rate
+    let fmt = config.format
+    let sample_count = buf_frames * (ch as usize)
+    let period_bytes = sample_count * fmt.bytes_per_sample()
+    let c_thread = counters.clone()
+    let hwi_copy = hwi
+
+    let worker = thread.spawn(|| {
+        let mut st = state
+        let mut cb = callback
+        let hdr_bytes = periods * WAVEHDR.size()
+        let dma_bytes = periods * period_bytes
+        let hdrs = unsafe { __alloc(hdr_bytes, 8) as CPtr<WAVEHDR> }
+        let dma = unsafe { __alloc(dma_bytes, 16) as CPtr<u8> }
+        let rt = RtBuffer.new(sr, ch, buf_frames)
+        let mut frame_pos: u64 = 0
+
+        let mut p: usize = 0
+        while p < periods {
+            let hdr_ptr = unsafe { hdrs + p }
+            let buf_ptr = unsafe { dma + (p * period_bytes) }
+            unsafe {
+                *hdr_ptr = WAVEHDR {
+                    lpData: buf_ptr,
+                    dwBufferLength: period_bytes as u32,
+                    dwBytesRecorded: 0,
+                    dwUser: p as u64,
+                    dwFlags: 0,
+                    dwLoops: 0,
+                    lpNext: CPtr.null(),
+                    reserved: 0,
+                }
+                let _ = waveInPrepareHeader(hwi_copy, hdr_ptr, WAVEHDR.size() as u32)
+                let _ = waveInAddBuffer(hwi_copy, hdr_ptr, WAVEHDR.size() as u32)
+            }
+            p = p + 1
+        }
+        unsafe {
+            let _ = waveInStart(hwi_copy)
+        }
+
+        while !c_thread.get().stop_flag.load() {
+            let _ = unsafe { WaitForSingleObject(event, 20) }
+            let _ = unsafe { ResetEvent(event) }
+            let mut idx: usize = 0
+            while idx < periods && !c_thread.get().stop_flag.load() {
+                let hdr_ptr = unsafe { hdrs + idx }
+                let flags = unsafe { (*hdr_ptr).dwFlags }
+                if (flags & WHDR_DONE) != 0 {
+                    let buf_ptr = unsafe { dma + (idx * period_bytes) }
+                    read_bytes_ptr_to_rt(unsafe { buf_ptr }, sample_count, unsafe { rt.as_ptr() }, fmt)
+                    c_thread.get().record_peak(rt.peak())
+                    let ctx = CallbackContext {
+                        sample_rate: sr,
+                        channels: ch,
+                        frames: buf_frames,
+                        frame_position: frame_pos,
+                        stream_time_secs: (frame_pos as f64) / (sr as f64),
+                        xrun_count: 0,
+                    }
+                    cb(&mut st, &rt, ctx)
+                    unsafe {
+                        let _ = waveInAddBuffer(hwi_copy, hdr_ptr, WAVEHDR.size() as u32)
+                    }
+                    frame_pos = frame_pos + (buf_frames as u64)
+                    let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                    let _ = c_thread.get().callback_count.fetch_add(1)
+                }
+                idx = idx + 1
+            }
+        }
+
+        unsafe {
+            let _ = waveInStop(hwi_copy)
+            let _ = waveInReset(hwi_copy)
+            let mut u: usize = 0
+            while u < periods {
+                let _ = waveInUnprepareHeader(hwi_copy, hdrs + u, WAVEHDR.size() as u32)
+                u = u + 1
+            }
+            let _ = waveInClose(hwi_copy)
+            let _ = CloseHandle(event)
+            __dealloc(dma, dma_bytes, 16)
+            __dealloc(hdrs as CPtr<u8>, hdr_bytes, 8)
+        }
+        c_thread.get().running.store(false)
+    })
+
+    Result.Ok(
+        InputStream {
+            config_val: config,
+            backend_val: BackendKind.WinMm,
+            counters: counters,
+            worker: Option.Some(worker),
+            closed: false,
+        },
+    )
+}
+
+priv fn open_pulse_input_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    counters: Shared<StreamCounters>,
+    state: S,
+    callback: F,
+): Result<InputStream, AudioError> {
+    if os != Os.Linux {
+        return Result.Err(AudioError.Unsupported("PulseAudio socket capture requires Linux".to_string()))
+    }
+    let sock_path = match default_pulse_socket_path() {
+        Option.Some(p) => p,
+        Option.None => return Result.Err(
+            AudioError.DeviceError("no PULSE_SERVER or XDG_RUNTIME_DIR/pulse/native found".to_string()),
+        ),
+    }
+    let tr = UnixPulseTransport.connect(sock_path.as_str())?
+    let mut client = PulseClient<UnixPulseTransport>.new(tr)
+    let cookie = read_pulse_cookie()
+    let _ = client.auth(cookie.as_slice())?
+    let _ = client.set_client_name("carrot-audio")?
+    let spec = types.AudioSpec.new(config.sample_rate, config.channels, config.format)
+    let period_bytes = config.buffer_frames * spec.frame_bytes()
+    let stream_handle = client.create_record_stream(&spec, &config.device_id, "capture", period_bytes as u32)?
+
+    let c_thread = counters.clone()
+    let sr = config.sample_rate
+    let ch = config.channels
+    let buf_frames = config.buffer_frames
+    let fmt = config.format
+    let sample_bytes = fmt.bytes_per_sample()
+    let sample_count = buf_frames * (ch as usize)
+    let worker = thread.spawn(|| {
+        let mut st = state
+        let mut cb = callback
+        let mut rt = RtBuffer.new(sr, ch, buf_frames)
+        let mut frame_pos: u64 = 0
+        while !c_thread.get().stop_flag.load() {
+            if c_thread.get().paused.load() {
+                sleep(Duration.from_millis(5))
+                continue
+            }
+            let mut raw = match client.read_audio(stream_handle.channel) {
+                Result.Ok(b) => b,
+                Result.Err(_) => {
+                    let _ = c_thread.get().xrun_count.fetch_add(1)
+                    break
+                }
+            }
+            let mut offset: usize = 0
+            while offset < raw.len() && !c_thread.get().stop_flag.load() {
+                let rem = raw.len() - offset
+                let chunk_bytes = if rem < period_bytes { rem } else { period_bytes }
+                let chunk_samples = chunk_bytes / sample_bytes
+                rt.clear()
+                if chunk_samples > 0 {
+                    let copy_samples = if chunk_samples < sample_count { chunk_samples } else { sample_count }
+                    read_bytes_ptr_to_rt(
+                        unsafe { (&mut raw[offset]) as CPtr<u8> },
+                        copy_samples,
+                        unsafe { rt.as_ptr() },
+                        fmt,
+                    )
+                }
+                c_thread.get().record_peak(rt.peak())
+                let ctx = CallbackContext {
+                    sample_rate: sr,
+                    channels: ch,
+                    frames: buf_frames,
+                    frame_position: frame_pos,
+                    stream_time_secs: (frame_pos as f64) / (sr as f64),
+                    xrun_count: c_thread.get().xrun_count.load() as u64,
+                }
+                cb(&mut st, &rt, ctx)
+                frame_pos = frame_pos + (buf_frames as u64)
+                let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                let _ = c_thread.get().callback_count.fetch_add(1)
+                offset = offset + chunk_bytes
+            }
+        }
+        let _ = client.delete_record(stream_handle.channel)
+        c_thread.get().running.store(false)
+    })
+
+    Result.Ok(
+        InputStream {
+            config_val: config,
+            backend_val: BackendKind.PulseAudio,
+            counters: counters,
+            worker: Option.Some(worker),
+            closed: false,
+        },
+    )
+}
+
+priv fn open_winmm_input<F: FnMut(&RtBuffer, CallbackContext) + Send>(
+    config: StreamConfig,
+    counters: Shared<StreamCounters>,
+    callback: F,
+): Result<InputStream, AudioError> {
+    if os != Os.Windows {
+        return Result.Err(AudioError.Unsupported("WinMM requires Windows".to_string()))
+    }
+    let dev_id = parse_winmm_device_id(&config.device_id, "winmm:in:")
+    let tag = winmm_wave_tag(config.format)
+    let bits = config.format.bits_per_sample()
+    let wfx = encode_waveformatex(tag, config.channels, config.sample_rate, bits, 0)
+    let event = unsafe { CreateEventW(CPtr.null(), 0, 0, CPtr.null()) }
+    if event == 0 {
+        return Result.Err(AudioError.DeviceError("CreateEventW failed for WinMM input".to_string()))
+    }
+    let mut hwi: HWAVEIN = 0
+    let rc = unsafe {
+        waveInOpen(
+            (&mut hwi) as CPtr<HWAVEIN>,
+            dev_id,
+            (&wfx) as CPtr<WAVEFORMATEX_PACKED>,
+            event as u64,
+            0,
+            CALLBACK_EVENT,
+        )
+    }
+    if rc != MMSYSERR_NOERROR || hwi == 0 {
+        unsafe {
+            let _ = CloseHandle(event)
+        }
+        return Result.Err(AudioError.DeviceError(format("waveInOpen failed with MMRESULT {rc}")))
+    }
+
+    let periods = config.period_count
+    let buf_frames = config.buffer_frames
+    let ch = config.channels
+    let sr = config.sample_rate
+    let fmt = config.format
+    let sample_count = buf_frames * (ch as usize)
+    let period_bytes = sample_count * fmt.bytes_per_sample()
+    let c_thread = counters.clone()
+    let hwi_copy = hwi
+
+    let worker = thread.spawn(|| {
+        let mut cb = callback
+        let hdr_bytes = periods * WAVEHDR.size()
+        let dma_bytes = periods * period_bytes
+        let hdrs = unsafe { __alloc(hdr_bytes, 8) as CPtr<WAVEHDR> }
+        let dma = unsafe { __alloc(dma_bytes, 16) as CPtr<u8> }
+        let mut rt = RtBuffer.new(sr, ch, buf_frames)
+        let mut frame_pos: u64 = 0
+
+        let mut p: usize = 0
+        while p < periods {
+            let hdr_ptr = unsafe { hdrs + p }
+            let buf_ptr = unsafe { dma + (p * period_bytes) }
+            unsafe {
+                *hdr_ptr = WAVEHDR {
+                    lpData: buf_ptr,
+                    dwBufferLength: period_bytes as u32,
+                    dwBytesRecorded: 0,
+                    dwUser: p as u64,
+                    dwFlags: 0,
+                    dwLoops: 0,
+                    lpNext: CPtr.null(),
+                    reserved: 0,
+                }
+                let _ = waveInPrepareHeader(hwi_copy, hdr_ptr, WAVEHDR.size() as u32)
+                let _ = waveInAddBuffer(hwi_copy, hdr_ptr, WAVEHDR.size() as u32)
+            }
+            p = p + 1
+        }
+        unsafe {
+            let _ = waveInStart(hwi_copy)
+        }
+
+        while !c_thread.get().stop_flag.load() {
+            let _ = unsafe { WaitForSingleObject(event, 20) }
+            let _ = unsafe { ResetEvent(event) }
+            let mut idx: usize = 0
+            while idx < periods && !c_thread.get().stop_flag.load() {
+                let hdr_ptr = unsafe { hdrs + idx }
+                let flags = unsafe { (*hdr_ptr).dwFlags }
+                if (flags & WHDR_DONE) != 0 {
+                    let buf_ptr = unsafe { dma + (idx * period_bytes) }
+                    read_bytes_ptr_to_rt(unsafe { buf_ptr }, sample_count, unsafe { rt.as_ptr() }, fmt)
+                    c_thread.get().record_peak(rt.peak())
+                    let ctx = CallbackContext {
+                        sample_rate: sr,
+                        channels: ch,
+                        frames: buf_frames,
+                        frame_position: frame_pos,
+                        stream_time_secs: (frame_pos as f64) / (sr as f64),
+                        xrun_count: 0,
+                    }
+                    cb(&rt, ctx)
+                    unsafe {
+                        let _ = waveInAddBuffer(hwi_copy, hdr_ptr, WAVEHDR.size() as u32)
+                    }
+                    frame_pos = frame_pos + (buf_frames as u64)
+                    let _ = c_thread.get().frames_processed.fetch_add(buf_frames)
+                    let _ = c_thread.get().callback_count.fetch_add(1)
+                }
+                idx = idx + 1
+            }
+        }
+
+        unsafe {
+            let _ = waveInStop(hwi_copy)
+            let _ = waveInReset(hwi_copy)
+            let mut u: usize = 0
+            while u < periods {
+                let _ = waveInUnprepareHeader(hwi_copy, hdrs + u, WAVEHDR.size() as u32)
+                u = u + 1
+            }
+            let _ = waveInClose(hwi_copy)
+            let _ = CloseHandle(event)
+            __dealloc(dma, dma_bytes, 16)
+            __dealloc(hdrs as CPtr<u8>, hdr_bytes, 8)
+        }
+        c_thread.get().running.store(false)
+    })
+
+    Result.Ok(
+        InputStream {
+            config_val: config,
+            backend_val: BackendKind.WinMm,
+            counters: counters,
+            worker: Option.Some(worker),
+            closed: false,
+        },
+    )
+}
+
+/// Deterministic offline rendering engine driving real-time callbacks with zero allocation per block.
+///
+/// ```carrot
+/// use audio.backends.OfflineRenderer
+/// use audio.realtime.{CallbackContext, RtBuffer, StreamConfig}
+/// let mut r = OfflineRenderer.new(StreamConfig.new(48000, 1, 64)).unwrap()
+/// let buf = r.render(4, |out: &mut RtBuffer, _ctx: CallbackContext| {
+///     out.fill(0.5)
+/// })
+/// assert_eq(buf.frame_count(), 256)
+/// assert((buf.samples[0] - 0.5).abs() < 0.0001)
+/// ```
+struct OfflineRenderer {
+    config: StreamConfig,
+    rt: RtBuffer,
+    frame_position: u64,
+    callbacks: u64,
+}
+
+OfflineRenderer {
+    /// Creates an offline renderer using the given `StreamConfig`.
+    fn new(config: StreamConfig): Result<OfflineRenderer, AudioError> {
+        config.validate()?
+        let rt = RtBuffer.new(config.sample_rate, config.channels, config.buffer_frames)
+        Result.Ok(
+            OfflineRenderer {
+                config: config,
+                rt: rt,
+                frame_position: 0,
+                callbacks: 0,
+            },
+        )
+    }
+
+    /// Runs `callback` for `blocks` blocks, returning the collected `AudioBuffer`.
+    fn render<F: FnMut(&mut RtBuffer, CallbackContext)>(
+        &mut self,
+        blocks: usize,
+        callback: F,
+    ): types.AudioBuffer {
+        let mut callback = callback
+        let total = blocks * self.config.buffer_frames * (self.config.channels as usize)
+        let mut samples = List<f32>.with_capacity(total)
+        let mut b: usize = 0
+        while b < blocks {
+            self.rt.clear()
+            let ctx = CallbackContext {
+                sample_rate: self.config.sample_rate,
+                channels: self.config.channels,
+                frames: self.config.buffer_frames,
+                frame_position: self.frame_position,
+                stream_time_secs: (self.frame_position as f64) / (self.config.sample_rate as f64),
+                xrun_count: 0,
+            }
+            callback(&mut self.rt, ctx)
+            self.rt.copy_to_list(&mut samples)
+            self.frame_position = self.frame_position + (self.config.buffer_frames as u64)
+            self.callbacks = self.callbacks + 1
+            b = b + 1
+        }
+        types.AudioBuffer {
+            sample_rate: self.config.sample_rate,
+            channels: self.config.channels,
+            samples: samples,
+            metadata: types.AudioMetadata.empty(),
+        }
+    }
+
+    /// Total frames rendered so far.
+    fn frames_rendered(&self): u64 {
+        self.frame_position
+    }
+}

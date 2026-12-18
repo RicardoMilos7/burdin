@@ -1,0 +1,15 @@
+# format	file	sample_rate	channels	min_frames	max_frames	exp_freq_l	exp_freq_r	exp_rms	exp_title
+wav	tone_u8_mono.wav	44100	1	11025	11025	440	0	0.0880	
+wav	tone_i16_mono.wav	44100	1	11025	11025	440	0	0.0884	
+wav	tone_i24_stereo.wav	48000	2	12000	12000	440	880	0.0884	
+wav	tone_f32_stereo.wav	48000	2	12000	12000	440	880	0.0884	
+wav	tone_alaw_mono.wav	16000	1	4000	4000	440	0	0.0882	
+wav	tone_mulaw_mono.wav	16000	1	4000	4000	440	0	0.0886	
+flac	tone_mono.flac	44100	1	11025	11025	440	0	0.0884	Carrot Tone
+flac	tone_stereo.flac	44100	2	11025	11025	440	660	0.0884	
+flac	tone_24bit.flac	48000	2	12000	12000	440	880	0.0884	
+ogg	tone_mono.ogg	44100	1	8397	13397	440	0	0.0889	Vorbis Tone
+ogg	tone_stereo.ogg	44100	2	8397	13397	440	660	0.0890	
+mp3	tone_mono.mp3	44100	1	8525	13525	440	0	0.0840	
+mp3	tone_stereo.mp3	44100	2	8525	13525	440	660	0.0857	
+mp3	tone_vbr.mp3	44100	2	8525	13525	440	660	0.0884	MP3 VBR

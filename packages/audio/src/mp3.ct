@@ -1,0 +1,1416 @@
+// Pure-Carrot MPEG-1 / MPEG-2 / MPEG-2.5 Audio Layer III (MP3) decoder.
+// Supports ID3v2/ID3v1 metadata extraction, Xing/Info/VBRI/LAME gapless headers,
+// bit reservoir, Huffman decoding, requantization, MS & intensity stereo,
+// short-block reordering, antialiasing, 36/12-point IMDCT with overlap-add,
+// and the 32-band polyphase synthesis filterbank.
+
+use bits.{BitReaderMsb, read_u32_be}
+use errors.AudioError
+use mp3_tables.{
+    ANTIALIAS_CS_CA,
+    BITRATES_V1_L3,
+    BITRATES_V2_L3,
+    HUFF_LINBITS,
+    HUFF_TAB32,
+    HUFF_TAB33,
+    HUFF_TABINDEX,
+    HUFF_TABS,
+    INTENSITY_PAN_TAB,
+    MPEG2_SCF_MOD,
+    PREAMP_TAB,
+    SAMPLE_RATES_MPEG1,
+    SAMPLE_RATES_MPEG2,
+    SAMPLE_RATES_MPEG25,
+    SCFC_DECODE,
+    SCF_LONG,
+    SCF_MIXED,
+    SCF_PARTITIONS,
+    SCF_SHORT,
+    SYNTH_H512,
+}
+use types.{AudioBuffer, AudioMetadata}
+
+priv struct Mp3Header : Copy, Clone, Debug {
+    mpeg_version: u8, // 1 = MPEG1, 2 = MPEG2, 3 = MPEG2.5
+    layer: u8, // 3 = Layer III
+    crc_absent: bool,
+    bitrate_kbps: u32,
+    sample_rate: u32,
+    sr_idx: usize,
+    padding: usize,
+    channel_mode: u8, // 0=stereo, 1=joint_stereo, 2=dual, 3=mono
+    mode_ext: u8, // bit 0 = intensity stereo, bit 1 = MS stereo
+    channels: usize,
+    frame_bytes: usize,
+    samples_per_frame: usize,
+    side_info_bytes: usize,
+}
+
+priv struct Mp3Granule {
+    part2_3_length: u32,
+    big_values: usize,
+    global_gain: i32,
+    scalefac_compress: usize,
+    block_type: u8,
+    mixed_block: bool,
+    table_select: [usize; 3],
+    subblock_gain: [i32; 3],
+    region_count: [i32; 3],
+    preflag: bool,
+    scalefac_scale: u32,
+    count1_table: u8,
+    scfsi: i32,
+    n_long_sfb: usize,
+    n_short_sfb: usize,
+    sfb_tab: List<u8>,
+}
+
+priv fn decode_id3_text(raw: [u8]): String {
+    if raw.is_empty() {
+        return String.new()
+    }
+    let enc = raw[0]
+    let payload = raw[1..raw.len()]
+    if enc == 3 {
+        // UTF-8
+        let mut out = List<u8>.new()
+        for b in payload {
+            if b == 0 {
+                break
+            }
+            out.push(b)
+        }
+        return match String.from_utf8(out) {
+            Result.Ok(s) => s,
+            Result.Err(_) => String.new(),
+        }
+    }
+    if enc == 0 {
+        // ISO-8859-1
+        let mut s = String.new()
+        for b in payload {
+            if b == 0 {
+                break
+            }
+            match (b as u32).to_char() {
+                Option.Some(ch) => s.push(ch),
+                Option.None => {}
+            }
+        }
+        return s
+    }
+    if (enc == 1 || enc == 2) && payload.len() >= 2 {
+        let mut start: usize = 0
+        let mut big_endian = enc == 2
+        if enc == 1 && payload[0] == 0xFF && payload[1] == 0xFE {
+            big_endian = false
+            start = 2
+        } else if enc == 1 && payload[0] == 0xFE && payload[1] == 0xFF {
+            big_endian = true
+            start = 2
+        }
+        let mut s = String.new()
+        let mut i = start
+        while i + 1 < payload.len() {
+            let cu = if big_endian {
+                ((payload[i] as u32) << 8) | (payload[i + 1] as u32)
+            } else {
+                (payload[i] as u32) | ((payload[i + 1] as u32) << 8)
+            }
+            if cu == 0 {
+                break
+            }
+            match cu.to_char() {
+                Option.Some(ch) => s.push(ch),
+                Option.None => {}
+            }
+            i = i + 2
+        }
+        return s
+    }
+    String.new()
+}
+
+priv fn parse_id3v2(data: [u8], meta: &mut AudioMetadata): usize {
+    if data.len() < 10 || data[0] != 73 || data[1] != 68 || data[2] != 51 {
+        return 0
+    }
+    let ver_major = data[3]
+    let flags = data[5]
+    let s0 = (data[6] & 0x7F) as usize
+    let s1 = (data[7] & 0x7F) as usize
+    let s2 = (data[8] & 0x7F) as usize
+    let s3 = (data[9] & 0x7F) as usize
+    let tag_size = (s0 << 21) | (s1 << 14) | (s2 << 7) | s3
+    let footer: usize = if (flags & 0x10) != 0 { 10 } else { 0 }
+    let end = if 10 + tag_size <= data.len() { 10 + tag_size } else { data.len() }
+
+    if ver_major == 3 || ver_major == 4 {
+        let mut pos: usize = 10
+        while pos + 10 <= end {
+            if data[pos] == 0 {
+                break
+            }
+            let fsize = if ver_major == 4 {
+                (((data[pos + 4] & 0x7F) as usize) << 21) |
+                    (((data[pos + 5] & 0x7F) as usize) << 14) |
+                    (((data[pos + 6] & 0x7F) as usize) << 7) |
+                    ((data[pos + 7] & 0x7F) as usize)
+            } else {
+                read_u32_be(data, pos + 4) as usize
+            }
+            let body = pos + 10
+            if fsize == 0 || body + fsize > end {
+                break
+            }
+            let id_bytes = List<u8>.from([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+            match String.from_utf8(id_bytes) {
+                Result.Ok(id) => {
+                    let id_s = id.as_str()
+                    if id_s == "TIT2"
+                        || id_s == "TPE1"
+                        || id_s == "TALB"
+                        || id_s == "TRCK"
+                        || id_s == "TYER"
+                        || id_s == "TDRC"
+                        || id_s == "TCON" {
+                        let val = decode_id3_text(data[body..(body + fsize)])
+                        if !val.is_empty() {
+                            meta.insert(id_s, val.as_str())
+                        }
+                    } else if id_s == "COMM" && fsize > 4 {
+                        // Skip 3-byte language and null-terminated short description
+                        let enc = data[body]
+                        let mut p = body + 4
+                        while p < body + fsize && data[p] != 0 {
+                            p = p + 1
+                        }
+                        if p < body + fsize {
+                            p = p + 1
+                        }
+                        let mut tmp = List<u8>.with_capacity(1 + (body + fsize - p))
+                        tmp.push(enc)
+                        while p < body + fsize {
+                            tmp.push(data[p])
+                            p = p + 1
+                        }
+                        let val = decode_id3_text(tmp.as_slice())
+                        if !val.is_empty() {
+                            meta.insert("COMM", val.as_str())
+                        }
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            pos = body + fsize
+        }
+    }
+    let total = 10 + tag_size + footer
+    if total <= data.len() {
+        total
+    } else {
+        data.len()
+    }
+}
+
+priv fn parse_id3v1(data: [u8], meta: &mut AudioMetadata): usize {
+    if data.len() < 128 {
+        return data.len()
+    }
+    let start = data.len() - 128
+    if data[start] == 84 && data[start + 1] == 65 && data[start + 2] == 71 {
+        let title = trim_latin1(data[(start + 3)..(start + 33)])
+        let artist = trim_latin1(data[(start + 33)..(start + 63)])
+        let album = trim_latin1(data[(start + 63)..(start + 93)])
+        let year = trim_latin1(data[(start + 93)..(start + 97)])
+        if !title.is_empty() && meta.title.is_none() {
+            meta.insert("title", title.as_str())
+        }
+        if !artist.is_empty() && meta.artist.is_none() {
+            meta.insert("artist", artist.as_str())
+        }
+        if !album.is_empty() && meta.album.is_none() {
+            meta.insert("album", album.as_str())
+        }
+        if !year.is_empty() && meta.year.is_none() {
+            meta.insert("year", year.as_str())
+        }
+        if data[start + 125] == 0 && data[start + 126] != 0 && meta.track.is_none() {
+            meta.insert("track", format("{}", data[start + 126]).as_str())
+        }
+        return start
+    }
+    data.len()
+}
+
+priv fn trim_latin1(slice: [u8]): String {
+    let mut end = slice.len()
+    while end > 0 && (slice[end - 1] == 0 || slice[end - 1] == 32) {
+        end = end - 1
+    }
+    let mut s = String.new()
+    let mut i: usize = 0
+    while i < end {
+        if slice[i] == 0 {
+            break
+        }
+        match (slice[i] as u32).to_char() {
+            Option.Some(ch) => s.push(ch),
+            Option.None => {}
+        }
+        i = i + 1
+    }
+    s
+}
+
+priv fn parse_mp3_header(data: [u8], pos: usize): Option<Mp3Header> {
+    if pos + 4 > data.len() {
+        return Option.None
+    }
+    let b0 = data[pos]
+    let b1 = data[pos + 1]
+    let b2 = data[pos + 2]
+    let b3 = data[pos + 3]
+    if b0 != 0xFF || (b1 & 0xE0) != 0xE0 {
+        return Option.None
+    }
+    let ver_bits = (b1 >> 3) & 0x03
+    if ver_bits == 1 {
+        return Option.None
+    }
+    let layer_bits = (b1 >> 1) & 0x03
+    if layer_bits != 1 {
+        // Layer III only
+        return Option.None
+    }
+    let crc_absent = (b1 & 1) != 0
+    let br_idx = ((b2 >> 4) & 0x0F) as usize
+    let sr_idx = ((b2 >> 2) & 0x03) as usize
+    if br_idx == 0 || br_idx == 15 || sr_idx == 3 {
+        return Option.None
+    }
+    let padding = ((b2 >> 1) & 1) as usize
+    let ch_mode = (b3 >> 6) & 0x03
+    let mode_ext = (b3 >> 4) & 0x03
+    let channels: usize = if ch_mode == 3 { 1 } else { 2 }
+
+    let (mpeg_ver, br_kbps, sr, spf, side_bytes) = if ver_bits == 3 {
+        let br = BITRATES_V1_L3[br_idx]
+        let s = SAMPLE_RATES_MPEG1[sr_idx]
+        let sb: usize = if channels == 1 { 17 } else { 32 }
+        (1 as u8, br, s, 1152 as usize, sb)
+    } else if ver_bits == 2 {
+        let br = BITRATES_V2_L3[br_idx]
+        let s = SAMPLE_RATES_MPEG2[sr_idx]
+        let sb: usize = if channels == 1 { 9 } else { 17 }
+        (2 as u8, br, s, 576 as usize, sb)
+    } else {
+        let br = BITRATES_V2_L3[br_idx]
+        let s = SAMPLE_RATES_MPEG25[sr_idx]
+        let sb: usize = if channels == 1 { 9 } else { 17 }
+        (3 as u8, br, s, 576 as usize, sb)
+    }
+
+    let coef: usize = if mpeg_ver == 1 { 144 } else { 72 }
+    let frame_bytes = (coef * (br_kbps as usize) * 1000) / (sr as usize) + padding
+    if frame_bytes < 4 + (if crc_absent { 0 } else { 2 }) + side_bytes {
+        return Option.None
+    }
+    Option.Some(
+        Mp3Header {
+            mpeg_version: mpeg_ver,
+            layer: 3,
+            crc_absent: crc_absent,
+            bitrate_kbps: br_kbps,
+            sample_rate: sr,
+            sr_idx: sr_idx,
+            padding: padding,
+            channel_mode: ch_mode,
+            mode_ext: mode_ext,
+            channels: channels,
+            frame_bytes: frame_bytes,
+            samples_per_frame: spf,
+            side_info_bytes: side_bytes,
+        },
+    )
+}
+
+priv fn pow43(x: u32): f32 {
+    if x == 0 {
+        return 0.0
+    }
+    if x == 1 {
+        return 1.0
+    }
+    ((x as f64).powf(4.0 / 3.0)) as f32
+}
+
+priv fn ldexp_q2(y: f32, exp_q2: i32): f32 {
+    // y * 2^(exp_q2 / 4)
+    (y as f64 * (2.0 as f64).powf((exp_q2 as f64) * 0.25)) as f32
+}
+
+priv fn read_sfb_table(gr: &mut Mp3Granule, sr_group: usize) {
+    gr.sfb_tab = List<u8>.with_capacity(40)
+    if gr.block_type == 2 {
+        if gr.mixed_block {
+            let mut i: usize = 0
+            while i < 40 {
+                gr.sfb_tab.push(SCF_MIXED[sr_group * 40 + i])
+                i = i + 1
+            }
+        } else {
+            let mut i: usize = 0
+            while i < 40 {
+                gr.sfb_tab.push(SCF_SHORT[sr_group * 40 + i])
+                i = i + 1
+            }
+        }
+    } else {
+        let mut i: usize = 0
+        while i < 23 {
+            gr.sfb_tab.push(SCF_LONG[sr_group * 23 + i])
+            i = i + 1
+        }
+    }
+}
+
+priv fn compute_sfb_counts(gr: &mut Mp3Granule) {
+    if gr.block_type == 2 {
+        if gr.mixed_block {
+            gr.n_long_sfb = 8
+            gr.n_short_sfb = 30
+        } else {
+            gr.n_long_sfb = 0
+            gr.n_short_sfb = 39
+        }
+    } else {
+        gr.n_long_sfb = 22
+        gr.n_short_sfb = 0
+    }
+    // Truncate region_count if long/short mismatch occurs
+    if gr.block_type == 2 {
+        gr.region_count[0] = (gr.n_long_sfb as i32) - 1
+        gr.region_count[1] = 255
+        gr.region_count[2] = 0
+    }
+}
+
+priv fn read_side_info(
+    hdr: Mp3Header,
+    data: [u8],
+    side_off: usize,
+): Result<(usize, List<List<Mp3Granule>>), AudioError> {
+    let mut br = BitReaderMsb.new(data[side_off..(side_off + hdr.side_info_bytes)], 0)
+    let gr_count: usize = if hdr.mpeg_version == 1 { 2 } else { 1 }
+    let sr_group: usize = if hdr.mpeg_version == 1 {
+        // MPEG-1: 44.1kHz -> 5, 48kHz -> 6, 32kHz -> 7
+        5 + hdr.sr_idx
+    } else if hdr.mpeg_version == 2 {
+        // MPEG-2: 22.05kHz -> 2, 24kHz -> 3, 16kHz -> 0
+        if hdr.sr_idx == 0 {
+            2
+        } else if hdr.sr_idx == 1 {
+            3
+        } else {
+            0
+        }
+    } else if hdr.sr_idx == 2 {
+        // MPEG-2.5: 8kHz -> 1
+        1
+    } else {
+        // MPEG-2.5: 11.025kHz / 12kHz -> 0
+        0
+    }
+    let main_data_begin = if hdr.mpeg_version == 1 { br.read_u32(9)? as usize } else { br.read_u32(8)? as usize }
+    let priv_bits: u32 = if hdr.mpeg_version == 1 {
+        if hdr.channels == 1 {
+            5
+        } else {
+            3
+        }
+    } else if hdr.channels == 1 {
+        1
+    } else {
+        2
+    }
+    let _ = br.read_u32(priv_bits)?
+
+    let mut scfsi_list = List<i32>.with_capacity(hdr.channels)
+    let mut ch: usize = 0
+    while ch < hdr.channels {
+        if hdr.mpeg_version == 1 {
+            scfsi_list.push(br.read_u32(4)? as i32)
+        } else {
+            scfsi_list.push(0)
+        }
+        ch = ch + 1
+    }
+
+    let mut out = List<List<Mp3Granule>>.with_capacity(gr_count)
+    let mut g: usize = 0
+    while g < gr_count {
+        let mut ch_grs = List<Mp3Granule>.with_capacity(hdr.channels)
+        let mut c: usize = 0
+        while c < hdr.channels {
+            let p23 = br.read_u32(12)?
+            let bv = br.read_u32(9)? as usize
+            let gg = br.read_u32(8)? as i32
+            let scfc_bits: u32 = if hdr.mpeg_version == 1 { 4 } else { 9 }
+            let scfc = br.read_u32(scfc_bits)? as usize
+            let win_sw = br.read_bit()? != 0
+
+            let mut block_type: u8 = 0
+            let mut mixed = false
+            let mut t0: usize = 0
+            let mut t1: usize = 0
+            let mut t2: usize = 0
+            let mut sg0: i32 = 0
+            let mut sg1: i32 = 0
+            let mut sg2: i32 = 0
+            let mut r0: i32 = 0
+            let mut r1: i32 = 0
+            let mut r2: i32 = 0
+
+            if win_sw {
+                block_type = br.read_u32(2)? as u8
+                mixed = br.read_bit()? != 0
+                t0 = br.read_u32(5)? as usize
+                t1 = br.read_u32(5)? as usize
+                sg0 = br.read_u32(3)? as i32
+                sg1 = br.read_u32(3)? as i32
+                sg2 = br.read_u32(3)? as i32
+                if block_type == 0 {
+                    return Result.Err(AudioError.InvalidData("MP3 window_switching with block_type 0".to_string()))
+                }
+                if block_type == 2 && !mixed {
+                    r0 = 8
+                } else {
+                    r0 = 7
+                }
+                r1 = 255
+                r2 = 0
+            } else {
+                t0 = br.read_u32(5)? as usize
+                t1 = br.read_u32(5)? as usize
+                t2 = br.read_u32(5)? as usize
+                r0 = br.read_u32(4)? as i32
+                r1 = br.read_u32(3)? as i32
+                r2 = 255
+            }
+            let preflag = if hdr.mpeg_version == 1 { br.read_bit()? != 0 } else { false }
+            let scf_scale = br.read_bit()?
+            let c1_tab = br.read_bit()? as u8
+
+            let mut gr = Mp3Granule {
+                part2_3_length: p23,
+                big_values: if bv > 288 { 288 } else { bv },
+                global_gain: gg,
+                scalefac_compress: scfc,
+                block_type: block_type,
+                mixed_block: mixed,
+                table_select: [t0, t1, t2],
+                subblock_gain: [sg0, sg1, sg2],
+                region_count: [r0, r1, r2],
+                preflag: preflag,
+                scalefac_scale: scf_scale,
+                count1_table: c1_tab,
+                scfsi: if g == 1 && hdr.mpeg_version == 1 { scfsi_list[c] } else { 0 },
+                n_long_sfb: 0,
+                n_short_sfb: 0,
+                sfb_tab: List<u8>.new(),
+            }
+            read_sfb_table(&mut gr, sr_group)
+            compute_sfb_counts(&mut gr)
+            // Keep explicit region0/region1 counts for normal long blocks
+            if !win_sw {
+                gr.region_count = [r0, r1, 255]
+            } else if block_type == 2 && !mixed {
+                gr.region_count = [8, 255, 0]
+            } else {
+                gr.region_count = [7, 255, 0]
+            }
+            ch_grs.push(gr)
+            c = c + 1
+        }
+        out.push(ch_grs)
+        g = g + 1
+    }
+    Result.Ok((main_data_begin, out))
+}
+
+priv fn decode_scalefactors(
+    hdr: Mp3Header,
+    br: &mut BitReaderMsb,
+    gr: &Mp3Granule,
+    scf_out: &mut List<f32>,
+    ist_pos: &mut List<i32>,
+    iscf_cache: &mut List<i32>,
+    ch: usize,
+) {
+    let part_row: usize = (if gr.n_short_sfb > 0 { 1 } else { 0 }) + (if gr.n_long_sfb == 0 { 1 } else { 0 })
+    let mut part_off: usize = part_row * 28
+    let mut scf_size: [u32; 4] = [0; 4]
+    let mut scfsi = gr.scfsi
+    let is_ms = hdr.channel_mode == 1 && (hdr.mode_ext & 2) != 0
+    let is_is = hdr.channel_mode == 1 && (hdr.mode_ext & 1) != 0
+
+    if hdr.mpeg_version == 1 {
+        let part = SCFC_DECODE[gr.scalefac_compress & 15] as usize
+        scf_size[0] = (part >> 2) as u32
+        scf_size[1] = (part >> 2) as u32
+        scf_size[2] = (part & 3) as u32
+        scf_size[3] = (part & 3) as u32
+    } else {
+        let ist: usize = if is_is && ch == 1 { 1 } else { 0 }
+        let mut sfc = (gr.scalefac_compress >> ist) as i32
+        let mut k: usize = ist * 12
+        while sfc >= 0 && k + 3 < 24 {
+            let mut modprod: i32 = 1
+            let mut i: i32 = 3
+            while i >= 0 {
+                let m = MPEG2_SCF_MOD[k + (i as usize)] as i32
+                scf_size[i as usize] = ((sfc / modprod) % m) as u32
+                modprod = modprod * m
+                i = i - 1
+            }
+            sfc = sfc - modprod
+            if sfc >= 0 {
+                k = k + 4
+            } else {
+                break
+            }
+        }
+        part_off = part_off + 4 + ((k / 4) * 4)
+        if part_off + 4 > 84 {
+            part_off = 4
+        }
+        scfsi = -16
+    }
+
+    let mut iscf = List<i32>.with_capacity(43)
+    let mut z: usize = 0
+    while z < 43 {
+        iscf.push(0)
+        z = z + 1
+    }
+    let mut pos: usize = 0
+    let mut i: usize = 0
+    while i < 4 {
+        let cnt = if part_off + i < 84 { SCF_PARTITIONS[part_off + i] as usize } else { 0 }
+        let reuse = scfsi >= 0 && ((scfsi & (8 >> i)) != 0)
+        if reuse {
+            let mut k: usize = 0
+            while k < cnt && pos + k < 40 {
+                iscf[pos + k] = iscf_cache[pos + k]
+                ist_pos[pos + k] = iscf_cache[pos + k]
+                k = k + 1
+            }
+        } else {
+            let bits = scf_size[i]
+            if bits == 0 {
+                let mut k: usize = 0
+                while k < cnt && pos + k < 40 {
+                    iscf[pos + k] = 0
+                    ist_pos[pos + k] = 0
+                    iscf_cache[pos + k] = 0
+                    k = k + 1
+                }
+            } else {
+                let max_scf: i32 = if scfsi < 0 { ((1 as i32) << bits) - 1 } else { -1 }
+                let mut k: usize = 0
+                while k < cnt && pos + k < 40 {
+                    let s = match br.read_u32(bits) {
+                        Result.Ok(v) => v as i32,
+                        Result.Err(_) => 0,
+                    }
+                    iscf[pos + k] = s
+                    iscf_cache[pos + k] = s
+                    ist_pos[pos + k] = if s == max_scf { -1 } else { s }
+                    k = k + 1
+                }
+            }
+        }
+        pos = pos + cnt
+        i = i + 1
+    }
+
+    let scf_shift = (gr.scalefac_scale + 1) as i32
+    if gr.n_short_sfb > 0 {
+        let sh = 3 - scf_shift
+        let mut s: usize = 0
+        while s < gr.n_short_sfb {
+            let base = gr.n_long_sfb + s
+            if base + 2 < iscf.len() {
+                iscf[base] = iscf[base] + (gr.subblock_gain[0] << sh)
+                iscf[base + 1] = iscf[base + 1] + (gr.subblock_gain[1] << sh)
+                iscf[base + 2] = iscf[base + 2] + (gr.subblock_gain[2] << sh)
+            }
+            s = s + 3
+        }
+    } else if gr.preflag || (hdr.mpeg_version != 1 && !(is_is && ch == 1) && gr.scalefac_compress >= 500) {
+        let mut p: usize = 0
+        while p < 10 {
+            iscf[11 + p] = iscf[11 + p] + (PREAMP_TAB[p] as i32)
+            p = p + 1
+        }
+    }
+
+    // Standard ISO/IEC 11172-3 dequantization gain exponent (normalized for 32768 output).
+    let gain_exp = gr.global_gain - 210 - (if is_ms { 2 } else { 0 })
+    let base_gain = ldexp_q2(1.0, gain_exp)
+    let total_sfb = gr.n_long_sfb + gr.n_short_sfb
+    let mut b: usize = 0
+    while b < total_sfb {
+        scf_out[b] = ldexp_q2(base_gain, -(iscf[b] << scf_shift))
+        b = b + 1
+    }
+}
+
+priv fn decode_huffman_granule(
+    br: &mut BitReaderMsb,
+    gr: &Mp3Granule,
+    scf: &List<f32>,
+    limit_bit: usize,
+    dst: &mut List<f32>,
+) {
+    let mut dst_idx: usize = 0
+    let mut big_val_cnt = gr.big_values as i32
+    let mut sfb_idx: usize = 0
+    let mut scf_idx: usize = 0
+    let mut ireg: usize = 0
+    let mut one: f32 = if scf.is_empty() { 0.0 } else { scf[0] }
+
+    while big_val_cnt > 0 && br.bit_pos() < limit_bit && ireg < 3 {
+        let tab_num = gr.table_select[ireg]
+        let mut sfb_cnt = gr.region_count[ireg]
+        ireg = ireg + 1
+        if tab_num >= 32 {
+            break
+        }
+        let tab_base = HUFF_TABINDEX[tab_num] as usize
+        let linbits = HUFF_LINBITS[tab_num] as u32
+        loop {
+            let np = if sfb_idx < gr.sfb_tab.len() { (gr.sfb_tab[sfb_idx] as i32) / 2 } else { 0 }
+            sfb_idx = sfb_idx + 1
+            if np <= 0 {
+                break
+            }
+            let pairs = if big_val_cnt < np { big_val_cnt } else { np }
+            one = if scf_idx < scf.len() { scf[scf_idx] } else { 0.0 }
+            scf_idx = scf_idx + 1
+            let mut p: i32 = 0
+            while p < pairs && br.bit_pos() < limit_bit && dst_idx + 1 < 576 {
+                let mut w: u32 = 5
+                let mut leaf = HUFF_TABS[tab_base + (br.peek_u32(w) as usize)] as i32
+                while leaf < 0 {
+                    let _ = br.skip_bits(w)
+                    w = (leaf & 7) as u32
+                    let next_off = (br.peek_u32(w) as i32) - (leaf >> 3)
+                    if next_off < 0 || (tab_base + (next_off as usize)) >= 2164 {
+                        leaf = 0
+                        break
+                    }
+                    leaf = HUFF_TABS[tab_base + (next_off as usize)] as i32
+                }
+                let code_len = (leaf >> 8) as u32
+                let _ = br.skip_bits(code_len)
+                if br.bit_pos() > limit_bit {
+                    break
+                }
+                let mut pair_val = leaf
+                let mut j: usize = 0
+                while j < 2 {
+                    let mut mag = (pair_val & 0x0F) as u32
+                    pair_val = pair_val >> 4
+                    if mag == 15 && linbits > 0 {
+                        let extra = match br.read_u32(linbits) {
+                            Result.Ok(v) => v,
+                            Result.Err(_) => 0,
+                        }
+                        mag = mag + extra
+                    }
+                    let mut val = pow43(mag) * one
+                    if mag != 0 {
+                        let sign = match br.read_bit() {
+                            Result.Ok(b) => b,
+                            Result.Err(_) => 0,
+                        }
+                        if sign != 0 {
+                            val = -val
+                        }
+                    }
+                    dst[dst_idx] = val
+                    dst_idx = dst_idx + 1
+                    j = j + 1
+                }
+                p = p + 1
+            }
+            big_val_cnt = big_val_cnt - np
+            sfb_cnt = sfb_cnt - 1
+            if big_val_cnt <= 0 || sfb_cnt < 0 {
+                break
+            }
+        }
+    }
+
+    // count1 quadruple region
+    let mut np_rem: i32 = 1 - big_val_cnt
+    while dst_idx + 3 < 576 && br.bit_pos() < limit_bit {
+        let peek4 = br.peek_u32(4) as usize
+        let mut leaf: u32 = if gr.count1_table != 0 { HUFF_TAB33[peek4] as u32 } else { HUFF_TAB32[peek4] as u32 }
+        if (leaf & 8) == 0 {
+            let extra_bits = leaf & 3
+            let sub_idx = (leaf >> 3) + (br.peek_u32(4 + extra_bits) & ((1 << extra_bits) - 1))
+            if gr.count1_table != 0 {
+                if (sub_idx as usize) < 16 {
+                    leaf = HUFF_TAB33[sub_idx as usize] as u32
+                }
+            } else if (sub_idx as usize) < 28 {
+                leaf = HUFF_TAB32[sub_idx as usize] as u32
+            }
+        }
+        let _ = br.skip_bits(leaf & 7)
+        if br.bit_pos() > limit_bit {
+            break
+        }
+        let mut s: usize = 0
+        while s < 4 {
+            if s == 0 || s == 2 {
+                np_rem = np_rem - 1
+                if np_rem <= 0 {
+                    np_rem = if sfb_idx < gr.sfb_tab.len() { (gr.sfb_tab[sfb_idx] as i32) / 2 } else { 0 }
+                    sfb_idx = sfb_idx + 1
+                    if np_rem <= 0 {
+                        br.seek_bit(limit_bit)
+                        return
+                    }
+                    one = if scf_idx < scf.len() { scf[scf_idx] } else { 0.0 }
+                    scf_idx = scf_idx + 1
+                }
+            }
+            if (leaf & (128 >> (s as u32))) != 0 {
+                let sign = match br.read_bit() {
+                    Result.Ok(b) => b,
+                    Result.Err(_) => 0,
+                }
+                dst[dst_idx + s] = if sign != 0 { -one } else { one }
+            }
+            s = s + 1
+        }
+        dst_idx = dst_idx + 4
+    }
+    br.seek_bit(limit_bit)
+}
+
+priv fn apply_ms_and_intensity(
+    hdr: Mp3Header,
+    gr_r: &Mp3Granule,
+    left: &mut List<f32>,
+    right: &mut List<f32>,
+    ist_pos: &List<i32>,
+) {
+    let is_ms = hdr.channel_mode == 1 && (hdr.mode_ext & 2) != 0
+    let is_is = hdr.channel_mode == 1 && (hdr.mode_ext & 1) != 0
+    if is_ms {
+        let mut i: usize = 0
+        while i < 576 {
+            let l = left[i]
+            let r = right[i]
+            left[i] = l + r
+            right[i] = l - r
+            i = i + 1
+        }
+    }
+    if is_is && hdr.mpeg_version == 1 {
+        let mut band_off: usize = 0
+        let mut b: usize = 0
+        let max_b = gr_r.n_long_sfb + gr_r.n_short_sfb
+        while b < max_b && b < gr_r.sfb_tab.len() {
+            let w = gr_r.sfb_tab[b] as usize
+            if w == 0 {
+                break
+            }
+            let pos = if b < ist_pos.len() { ist_pos[b] } else { -1 }
+            if pos >= 0 && pos < 7 {
+                let kl = INTENSITY_PAN_TAB[pos as usize]
+                let kr = INTENSITY_PAN_TAB[(pos as usize) + 7]
+                let mut i: usize = 0
+                while i < w && band_off + i < 576 {
+                    let s = left[band_off + i]
+                    left[band_off + i] = s * kl
+                    right[band_off + i] = s * kr
+                    i = i + 1
+                }
+            }
+            band_off = band_off + w
+            b = b + 1
+        }
+    }
+}
+
+priv fn reorder_short_blocks(gr: &Mp3Granule, buf: &mut List<f32>) {
+    if gr.block_type != 2 {
+        return
+    }
+    let mut tmp = List<f32>.with_capacity(576)
+    let mut i: usize = 0
+    while i < 576 {
+        tmp.push(buf[i])
+        i = i + 1
+    }
+    let start_sfb = gr.n_long_sfb
+    let mut src_off: usize = 0
+    if gr.mixed_block {
+        src_off = 36
+    }
+    let mut dst_off = src_off
+    let mut b = start_sfb
+    while b + 2 < gr.sfb_tab.len() && dst_off < 576 {
+        let w = gr.sfb_tab[b] as usize
+        if w == 0 {
+            break
+        }
+        let mut s: usize = 0
+        while s < w && src_off + 2 * w + s < 576 {
+            let out_base = dst_off + s * 3
+            if out_base + 2 < 576 {
+                buf[out_base] = tmp[src_off + s]
+                buf[out_base + 1] = tmp[src_off + w + s]
+                buf[out_base + 2] = tmp[src_off + 2 * w + s]
+            }
+            s = s + 1
+        }
+        src_off = src_off + 3 * w
+        dst_off = dst_off + 3 * w
+        b = b + 3
+    }
+}
+
+priv fn antialias_granule(buf: &mut List<f32>, nbands: usize) {
+    let mut b: usize = 0
+    while b < nbands {
+        let base = b * 18
+        let mut i: usize = 0
+        while i < 8 {
+            let cs = ANTIALIAS_CS_CA[i]
+            let ca = ANTIALIAS_CS_CA[8 + i]
+            let up = base + 18 + i
+            let dn = base + 17 - i
+            let vu = buf[up]
+            let vd = buf[dn]
+            buf[dn] = vd * cs + vu * ca
+            buf[up] = vu * cs - vd * ca
+            i = i + 1
+        }
+        b = b + 1
+    }
+}
+
+priv fn imdct_granule(gr: &Mp3Granule, buf: &mut List<f32>, overlap: &mut List<f32>) {
+    let n_long: usize = if gr.block_type == 2 {
+        if gr.mixed_block {
+            2
+        } else {
+            0
+        }
+    } else {
+        32
+    }
+    let mut out_band: [f32; 36] = [0.0; 36]
+    let pi = f64.PI
+
+    let mut sb: usize = 0
+    while sb < 32 {
+        let base = sb * 18
+        let ov_base = sb * 18
+        if sb < n_long || gr.block_type != 2 {
+            // Exact 36-point IMDCT with ISO/IEC 11172-3 window type.
+            let win_type: u8 = if gr.block_type == 2 && sb < n_long { 0 } else { gr.block_type }
+            let mut n: usize = 0
+            while n < 36 {
+                let mut acc: f64 = 0.0
+                let mut k: usize = 0
+                while k < 18 {
+                    let ang = (pi / 72.0) * (2.0 * (n as f64) + 19.0) * (2.0 * (k as f64) + 1.0)
+                    acc = acc + (buf[base + k] as f64) * ang.cos()
+                    k = k + 1
+                }
+                let win: f64 = if win_type == 0 {
+                    (pi / 36.0 * ((n as f64) + 0.5)).sin()
+                } else if win_type == 1 {
+                    // start block
+                    if n < 18 {
+                        (pi / 36.0 * ((n as f64) + 0.5)).sin()
+                    } else if n < 24 {
+                        1.0
+                    } else if n < 30 {
+                        (pi / 12.0 * (((n - 18) as f64) + 0.5)).sin()
+                    } else {
+                        0.0
+                    }
+                } else {
+                    // stop block (type 3)
+                    if n < 6 {
+                        0.0
+                    } else if n < 12 {
+                        (pi / 12.0 * (((n - 6) as f64) + 0.5)).sin()
+                    } else if n < 18 {
+                        1.0
+                    } else {
+                        (pi / 36.0 * ((n as f64) + 0.5)).sin()
+                    }
+                }
+                out_band[n] = (acc * win) as f32
+                n = n + 1
+            }
+        } else {
+            // Three 12-point short-block IMDCTs overlapped into 36 samples.
+            let mut idx: usize = 0
+            while idx < 36 {
+                out_band[idx] = 0.0
+                idx = idx + 1
+            }
+            let mut win_i: usize = 0
+            while win_i < 3 {
+                let off = 6 + win_i * 6
+                let mut n: usize = 0
+                while n < 12 {
+                    let mut acc: f64 = 0.0
+                    let mut k: usize = 0
+                    while k < 6 {
+                        let ang = (pi / 24.0) * (2.0 * (n as f64) + 7.0) * (2.0 * (k as f64) + 1.0)
+                        acc = acc + (buf[base + k * 3 + win_i] as f64) * ang.cos()
+                        k = k + 1
+                    }
+                    let w = (pi / 12.0 * ((n as f64) + 0.5)).sin()
+                    out_band[off + n] = out_band[off + n] + ((acc * w) as f32)
+                    n = n + 1
+                }
+                win_i = win_i + 1
+            }
+        }
+        // Overlap-add and frequency inversion for odd subbands.
+        let mut i: usize = 0
+        while i < 18 {
+            let mut val = out_band[i] + overlap[ov_base + i]
+            if (sb & 1) != 0 && (i & 1) != 0 {
+                val = -val
+            }
+            buf[base + i] = val
+            overlap[ov_base + i] = out_band[18 + i]
+            i = i + 1
+        }
+        sb = sb + 1
+    }
+}
+
+priv fn build_full_d512(): List<f32> {
+    // Load the verified ISO/IEC 11172-3 512-tap synthesis window with alternating 64-tap sign convention.
+    let mut d = List<f32>.with_capacity(512)
+    let mut j: usize = 0
+    while j < 8 {
+        let sgn: f32 = if (j & 1) != 0 { -1.0 } else { 1.0 }
+        let mut p: usize = 0
+        while p < 64 {
+            d.push(SYNTH_H512[j * 64 + p] * sgn)
+            p = p + 1
+        }
+        j = j + 1
+    }
+    d
+}
+
+priv fn synth_band_step(
+    d512: &List<f32>,
+    v_fifo: &mut List<f32>,
+    subbands: &List<f32>,
+    slot: usize,
+    out_pcm: &mut List<f32>,
+    pcm_offset: usize,
+    nch: usize,
+    ch: usize,
+) {
+    // Shift FIFO right by 64 floats
+    let mut i: i32 = 1023
+    while i >= 64 {
+        v_fifo[i as usize] = v_fifo[(i - 64) as usize]
+        i = i - 1
+    }
+    let pi64 = f64.PI / 64.0
+    let mut vi: usize = 0
+    while vi < 64 {
+        let mut acc: f64 = 0.0
+        let mut k: usize = 0
+        while k < 32 {
+            let ang = ((16 + vi) as f64) * ((2 * k + 1) as f64) * pi64
+            acc = acc + ang.cos() * (subbands[k * 18 + slot] as f64)
+            k = k + 1
+        }
+        v_fifo[vi] = acc as f32
+        vi = vi + 1
+    }
+    let mut p: usize = 0
+    while p < 32 {
+        let mut sum: f64 = 0.0
+        let mut j: usize = 0
+        while j < 8 {
+            let u0 = v_fifo[j * 128 + p] as f64
+            let u1 = v_fifo[j * 128 + 96 + p] as f64
+            sum = sum + u0 * (d512[j * 64 + p] as f64) + u1 * (d512[j * 64 + 32 + p] as f64)
+            j = j + 1
+        }
+        out_pcm[pcm_offset + p * nch + ch] = sum as f32
+        p = p + 1
+    }
+}
+
+priv fn parse_xing_trim(data: [u8], frame_start: usize, hdr: Mp3Header): (usize, usize) {
+    // Returns (encoder_delay, encoder_padding) if Xing/Info + LAME tag present.
+    let xoff = frame_start + 4 + (if hdr.crc_absent { 0 } else { 2 }) + hdr.side_info_bytes
+    if xoff + 12 > data.len() {
+        return (0, 0)
+    }
+    let is_xing =
+        (data[xoff] == 88 && data[xoff + 1] == 105 && data[xoff + 2] == 110 && data[xoff + 3] == 103)
+        || (data[xoff] == 73 && data[xoff + 1] == 110 && data[xoff + 2] == 102 && data[xoff + 3] == 111)
+    if !is_xing {
+        return (0, 0)
+    }
+    let flags = read_u32_be(data, xoff + 4)
+    let mut pos = xoff + 8
+    if (flags & 1) != 0 {
+        pos = pos + 4
+    }
+    if (flags & 2) != 0 {
+        pos = pos + 4
+    }
+    if (flags & 4) != 0 {
+        pos = pos + 100
+    }
+    if (flags & 8) != 0 {
+        pos = pos + 4
+    }
+    // Check LAME/Lavf/Lavc tag header
+    if pos + 24 <= data.len()
+        && (
+            (data[pos] == 76 && data[pos + 1] == 65 && data[pos + 2] == 77 && data[pos + 3] == 69)
+                || (data[pos] == 76 && data[pos + 1] == 97 && data[pos + 2] == 118 && data[pos + 3] == 102)
+                || (data[pos] == 76 && data[pos + 1] == 97 && data[pos + 2] == 118 && data[pos + 3] == 99)
+        ) {
+        let b0 = data[pos + 21] as usize
+        let b1 = data[pos + 22] as usize
+        let b2 = data[pos + 23] as usize
+        let delay = (b0 << 4) | (b1 >> 4)
+        let pad = ((b1 & 0x0F) << 8) | b2
+        return (delay, pad)
+    }
+    (0, 0)
+}
+
+/// Decodes an MP3 (MPEG-1/2/2.5 Layer III) file from raw bytes into an `AudioBuffer`.
+///
+/// ```carrot
+/// use audio.mp3.decode_mp3
+/// let bad = List<u8>.from([0, 1, 2, 3])
+/// assert(decode_mp3(bad.as_slice()).is_err())
+/// ```
+fn decode_mp3(data: [u8]): Result<AudioBuffer, AudioError> {
+    let mut metadata = AudioMetadata.empty()
+    let start_off = parse_id3v2(data, &mut metadata)
+    let end_off = parse_id3v1(data, &mut metadata)
+
+    // Find first valid MPEG Layer III frame sync.
+    let mut pos = start_off
+    let mut first_hdr: Option<Mp3Header> = Option.None
+    while pos + 4 <= end_off {
+        match parse_mp3_header(data, pos) {
+            Option.Some(h) => {
+                // Confirm a second header follows when file is big enough.
+                if pos + h.frame_bytes + 4 <= end_off {
+                    match parse_mp3_header(data, pos + h.frame_bytes) {
+                        Option.Some(h2) => {
+                            if h2.sample_rate == h.sample_rate && h2.mpeg_version == h.mpeg_version {
+                                first_hdr = Option.Some(h)
+                                break
+                            }
+                        }
+                        Option.None => {}
+                    }
+                } else {
+                    first_hdr = Option.Some(h)
+                    break
+                }
+            }
+            Option.None => {}
+        }
+        pos = pos + 1
+    }
+
+    let fh = match first_hdr {
+        Option.Some(h) => h,
+        Option.None => return Result.Err(AudioError.InvalidData("no valid MP3 Layer III frame found".to_string())),
+    }
+
+    let sample_rate = fh.sample_rate
+    let channels = fh.channels
+    let mut samples = List<f32>.new()
+    let mut reservoir = List<u8>.new()
+    let mut overlap = List<List<f32>>.with_capacity(channels)
+    let mut v_fifo = List<List<f32>>.with_capacity(channels)
+    let mut iscf_cache = List<List<i32>>.with_capacity(channels)
+    let mut c_init: usize = 0
+    while c_init < channels {
+        let mut ov = List<f32>.with_capacity(32 * 18)
+        let mut j: usize = 0
+        while j < 576 {
+            ov.push(0.0)
+            j = j + 1
+        }
+        overlap.push(ov)
+        let mut vf = List<f32>.with_capacity(1024)
+        let mut k: usize = 0
+        while k < 1024 {
+            vf.push(0.0)
+            k = k + 1
+        }
+        v_fifo.push(vf)
+        let mut sc = List<i32>.with_capacity(40)
+        let mut s: usize = 0
+        while s < 40 {
+            sc.push(0)
+            s = s + 1
+        }
+        iscf_cache.push(sc)
+        c_init = c_init + 1
+    }
+
+    let d512 = build_full_d512()
+    let mut trim_delay: usize = 0
+    let mut trim_pad: usize = 0
+    let mut frames_decoded: usize = 0
+
+    // Check if first frame is a Xing/Info metadata frame and skip outputting it.
+    let (xd, xp) = parse_xing_trim(data, pos, fh)
+    if xd > 0 || xp > 0 {
+        trim_delay = xd
+        trim_pad = xp
+        pos = pos + fh.frame_bytes
+    }
+
+    let mut pcm_frame = List<f32>.with_capacity(1152 * channels)
+    let mut pf_init: usize = 0
+    while pf_init < 1152 * channels {
+        pcm_frame.push(0.0)
+        pf_init = pf_init + 1
+    }
+
+    while pos + 4 <= end_off {
+        let hdr = match parse_mp3_header(data, pos) {
+            Option.Some(h) => h,
+            Option.None => {
+                pos = pos + 1
+                continue
+            }
+        }
+        let frame_end = pos + hdr.frame_bytes
+        if frame_end > end_off {
+            break
+        }
+        let side_off = pos + 4 + (if hdr.crc_absent { 0 } else { 2 })
+        let main_off = side_off + hdr.side_info_bytes
+        if main_off > frame_end {
+            pos = frame_end
+            continue
+        }
+
+        // Skip embedded Xing/Info frame on frame 0 if present without LAME bytes.
+        if frames_decoded == 0
+            && main_off + 4 <= frame_end
+            && (
+                (
+                    data[main_off] == 88
+                        && data[main_off + 1] == 105
+                        && data[main_off + 2] == 110
+                        && data[main_off + 3] == 103
+                )
+                    || (
+                        data[main_off] == 73
+                            && data[main_off + 1] == 110
+                            && data[main_off + 2] == 102
+                            && data[main_off + 3] == 111
+                    )
+            ) {
+            pos = frame_end
+            continue
+        }
+
+        let (main_data_begin, granules) = match read_side_info(hdr, data, side_off) {
+            Result.Ok(v) => v,
+            Result.Err(_) => {
+                pos = frame_end
+                continue
+            }
+        }
+
+        // Assemble main_data from bit reservoir tail + this frame's main_data slice.
+        let keep_start = if reservoir.len() > main_data_begin { reservoir.len() - main_data_begin } else { 0 }
+        let cur_len = frame_end - main_off
+        let mut main_buf = List<u8>.with_capacity((reservoir.len() - keep_start) + cur_len)
+        if reservoir.len() >= main_data_begin {
+            let mut r = keep_start
+            while r < reservoir.len() {
+                main_buf.push(reservoir[r])
+                r = r + 1
+            }
+        } else {
+            // Pad missing reservoir prefix with zeros on initial frames.
+            let miss = main_data_begin - reservoir.len()
+            let mut z: usize = 0
+            while z < miss {
+                main_buf.push(0)
+                z = z + 1
+            }
+            let mut r: usize = 0
+            while r < reservoir.len() {
+                main_buf.push(reservoir[r])
+                r = r + 1
+            }
+        }
+        let mut mb_i = main_off
+        while mb_i < frame_end {
+            main_buf.push(data[mb_i])
+            mb_i = mb_i + 1
+        }
+
+        let mut br = BitReaderMsb.from_list(main_buf, 0)
+        let gr_count = granules.len()
+        let mut g: usize = 0
+        while g < gr_count {
+            let mut ch_bufs = List<List<f32>>.with_capacity(hdr.channels)
+            let mut ist_pos = List<i32>.with_capacity(40)
+            let mut iz: usize = 0
+            while iz < 40 {
+                ist_pos.push(0)
+                iz = iz + 1
+            }
+            let mut ch: usize = 0
+            while ch < hdr.channels {
+                let gr = &granules[g][ch]
+                let start_bit = br.bit_pos()
+                let limit_bit = start_bit + (gr.part2_3_length as usize)
+                let mut scf = List<f32>.with_capacity(40)
+                let mut sz: usize = 0
+                while sz < 40 {
+                    scf.push(0.0)
+                    sz = sz + 1
+                }
+                let mut ch_iscf = iscf_cache[ch].clone()
+                decode_scalefactors(hdr, &mut br, gr, &mut scf, &mut ist_pos, &mut ch_iscf, ch)
+                iscf_cache[ch] = ch_iscf
+                let mut spec = List<f32>.with_capacity(576)
+                let mut bz: usize = 0
+                while bz < 576 {
+                    spec.push(0.0)
+                    bz = bz + 1
+                }
+                decode_huffman_granule(&mut br, gr, &scf, limit_bit, &mut spec)
+                ch_bufs.push(spec)
+                ch = ch + 1
+            }
+
+            if hdr.channels == 2 {
+                let mut lbuf = ch_bufs[0].clone()
+                let mut rbuf = ch_bufs[1].clone()
+                apply_ms_and_intensity(hdr, &granules[g][1], &mut lbuf, &mut rbuf, &ist_pos)
+                ch_bufs[0] = lbuf
+                ch_bufs[1] = rbuf
+            }
+
+            let mut ch2: usize = 0
+            while ch2 < hdr.channels {
+                let gr = &granules[g][ch2]
+                let mut buf = ch_bufs[ch2].clone()
+                reorder_short_blocks(gr, &mut buf)
+                let aa_bands: usize = if gr.block_type == 2 {
+                    if gr.mixed_block {
+                        1
+                    } else {
+                        0
+                    }
+                } else {
+                    31
+                }
+                antialias_granule(&mut buf, aa_bands)
+                imdct_granule(gr, &mut buf, &mut overlap[ch2])
+                let mut vf = v_fifo[ch2].clone()
+                let mut slot: usize = 0
+                while slot < 18 {
+                    synth_band_step(
+                        &d512,
+                        &mut vf,
+                        &buf,
+                        slot,
+                        &mut pcm_frame,
+                        g * 576 * hdr.channels + slot * 32 * hdr.channels,
+                        hdr.channels,
+                        ch2,
+                    )
+                    slot = slot + 1
+                }
+                v_fifo[ch2] = vf
+                ch2 = ch2 + 1
+            }
+            g = g + 1
+        }
+
+        // Update bit reservoir (retain last 512 bytes for MPEG-1).
+        reservoir = br.bytes
+        if reservoir.len() > 2048 {
+            let cut = reservoir.len() - 2048
+            let mut trimmed = List<u8>.with_capacity(2048)
+            let mut r = cut
+            while r < reservoir.len() {
+                trimmed.push(reservoir[r])
+                r = r + 1
+            }
+            reservoir = trimmed
+        }
+
+        let n_out = hdr.samples_per_frame * hdr.channels
+        let mut s_i: usize = 0
+        while s_i < n_out {
+            samples.push(pcm_frame[s_i])
+            s_i = s_i + 1
+        }
+        frames_decoded = frames_decoded + 1
+        pos = frame_end
+    }
+
+    // Apply LAME encoder delay/padding trim if present (529 = MP3 decoder pipeline delay).
+    let delay_samples = (trim_delay + 529) * channels
+    let pad_samples = (if trim_pad > 529 { trim_pad - 529 } else { 0 }) * channels
+    if trim_delay > 0 && delay_samples < samples.len() {
+        let end_keep = if pad_samples < samples.len() - delay_samples {
+            samples.len() - pad_samples
+        } else {
+            samples.len()
+        }
+        let mut trimmed = List<f32>.with_capacity(end_keep - delay_samples)
+        let mut i = delay_samples
+        while i < end_keep {
+            trimmed.push(samples[i])
+            i = i + 1
+        }
+        samples = trimmed
+    }
+
+    Result.Ok(
+        AudioBuffer {
+            sample_rate: sample_rate,
+            channels: channels as u16,
+            samples: samples,
+            metadata: metadata,
+        },
+    )
+}
