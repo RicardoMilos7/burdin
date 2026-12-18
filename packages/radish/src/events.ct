@@ -768,10 +768,52 @@ Tree<M> {
         Option.None
     }
 
+    priv fn wheel_boundary(&self, index: usize): bool {
+        index == 0 || index == self.modal_index || self.nodes[index].element.stop
+    }
+
+    priv fn scroll_wheel_from(&mut self, index: usize, dx: f64, dy: f64): bool {
+        let mut current = index
+        loop {
+            if self.scroll_by(current, dx, dy) {
+                return true
+            }
+            // Try the modal itself before stopping. A dialog that fits
+            // must not scroll the covered application.
+            if self.wheel_boundary(current) {
+                return false
+            }
+            current = self.nodes[current].parent
+        }
+    }
+
+    priv fn wheel_above_disabled(&self, target: usize): Option<usize> {
+        // A locally enabled scroll view may still be disabled by an outer
+        // container. Find the first node above the entire disabled subtree
+        // in one walk, without crossing a modal or propagation boundary.
+        let mut current = target
+        let mut start = target
+        let mut blocked = false
+        loop {
+            let node = &self.nodes[current]
+            let boundary = self.wheel_boundary(current)
+            if !node.element.enabled || node.popover_hidden() {
+                if blocked || boundary {
+                    return Option.None
+                }
+                start = node.parent
+            }
+            if current == 0 {
+                return Option.Some(start)
+            }
+            blocked = blocked || boundary
+            current = node.parent
+        }
+    }
+
     priv fn handle_wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64, event: &Input): Option<M> {
         let target = self.pointer_index(x, y) orelse return Option.None
-        let mut scrolled = false
-        if self.enabled_at(target) {
+        let scrolled = if self.enabled_at(target) {
             let message = self.route(target, event)
             if message.is_some() {
                 return message
@@ -786,34 +828,31 @@ Tree<M> {
                     return Option.None
                 }
             }
-            let mut current = target
-            loop {
-                if self.scroll_by(current, dx, dy) {
-                    scrolled = true
-                    break
-                }
-                // Try the modal itself, then stop at the same boundary as route().
-                // A dialog or a menu that fits must not scroll the covered app.
-                if current == 0 || current == self.modal_index || self.nodes[current].element.stop {
-                    break
-                }
-                current = self.nodes[current].parent
-            }
+            self.scroll_wheel_from(target, dx, dy)
         } else {
             // A disabled command is not a hit target. It must not trap the
             // pointer over an otherwise scrollable drop-down.
             let menu = self.modal_index
-            if self.nodes[menu].modal_menu() && self.nodes[menu].clip.contains(x, y) {
-                scrolled = self.scroll_by(menu, dx, dy)
-            } else if target > menu && !self.nodes[target].element.stop {
+            let over_menu = self.nodes[menu].modal_menu() && self.nodes[menu].clip.contains(x, y)
+            if !over_menu && target > menu && !self.nodes[target].element.stop {
                 // A disabled option never receives the gesture. Start at its
                 // enabled, in-scope list, never at a covered list.
                 if let Semantic.ComboOption(_) = self.nodes[target].element.semantic_hint {
                     let owner = self.nodes[target].parent
                     if owner >= menu && self.nodes[owner].element.kind == Kind.ListView && self.enabled_at(owner) {
-                        return self.route(owner, event)
+                        let message = self.route(owner, event)
+                        if message.is_some() {
+                            return message
+                        }
                     }
                 }
+            }
+            if over_menu && self.scroll_by(menu, dx, dy) {
+                true
+            } else if let Option.Some(start) = self.wheel_above_disabled(target) {
+                self.scroll_wheel_from(start, dx, dy)
+            } else {
+                false
             }
         }
         // Query the newly arranged controls only for an actual wheel scroll.

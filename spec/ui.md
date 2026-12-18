@@ -125,6 +125,13 @@ never leaves the active modal, and painting, keyboard traversal and accessible
 actions are independent of this flag. The default is false. `NoticeQueue.view`
 opts in for its host, not for the cards. See `core_tests.ct` and `notices_tests.ct`.
 
+Wheel events over disabled controls can still move a built-in scroll viewport
+at an enabled ancestor. They neither invoke the disabled control's handler
+nor scroll a viewport inside its disabled subtree. The nearest eligible
+ancestor must remain within the active modal and propagation stops; disabled
+menu and list rows still allow their in-scope menu or list to scroll. See
+`disabled_wheel_tests.ct`.
+
 When a wheel event moves a built-in viewport, an existing hover follows
 the control now under the wheel coordinates. Leave precedes Enter, and the
 new tooltip delay starts at that transition. A wheel at the scroll limit,

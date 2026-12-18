@@ -1,0 +1,90 @@
+//! Disabled controls block interaction, not usable enclosing viewports.
+priv use events.Input
+priv use popover.popover
+priv use retained.Tree
+priv use tree.{Element, Kind, button, column, scroll, stack, text}
+priv use widgets.dialog
+
+priv fn quiet(label: str): Element<i32> {
+    button(label).on_press(5).on_event(|event| match event {
+            Input.Scroll(_, _, _, _) => Option.Some(9),
+            _ => Option.None,
+        })
+}
+
+priv fn point(tree: &Tree<i32>, key: str): (f64, f64) {
+    let clip = tree.nodes[tree.find_key(key).unwrap()].clip
+    assert(clip.width > 4.0 && clip.height > 4.0)
+    (clip.x + 4.0, clip.y + 4.0)
+}
+
+test "disabled wheel scrolls the enabled parent without activating or routing to a disabled button" {
+    let mut scene = Tree<i32>.new(100.0, 40.0)
+    let off = quiet("Unavailable").height(30.0).key("off").disabled()
+    scene.rebuild(scroll(column([off, text<i32>("More").height(80.0)])))
+    let id = scene.nodes[scene.find_key("off").unwrap()].id
+    let (x, y) = point(&scene, "off")
+    assert(scene.hit_test(x, y).is_none())?
+    assert(scene.activate(id).is_none())?
+    assert(scene.dispatch(Input.Down(x, y)).is_none())?
+    assert(scene.dispatch(Input.Up(x, y)).is_none())?
+    assert(scene.dispatch(Input.Scroll(x, y, 0.0, 20.0)).is_none())?
+    assert_eq(scene.nodes[0].scroll_y, 20.0)?
+    assert_eq(scene.hover_id, 0)?
+    assert_eq(scene.capture_id, 0)?
+    assert(scene.queued.is_empty())?
+}
+
+test "disabled wheel skips effectively disabled scroll surfaces and honors propagation stops" {
+    for stop in [0, 1, 2] {
+        let control = quiet("Unavailable").key("off").height(120.0).stop_bubbling(stop == 1)
+        let inner = scroll(control).key("inner").height(32.0)
+        let group = column([inner]).disabled().stop_bubbling(stop == 2)
+        let mut scene = Tree<i32>.new(100.0, 40.0)
+        scene.rebuild(scroll(column([group, text<i32>("More").height(80.0)])))
+        let i = scene.find_key("inner").unwrap()
+        let (x, y) = point(&scene, "off")
+        assert(scene.hit_test(x, y).is_none())?
+        assert(scene.dispatch(Input.Scroll(x, y, 0.0, 15.0)).is_none())?
+        assert_eq(scene.nodes[i].scroll_y, 0.0)?
+        assert_eq(scene.nodes[0].scroll_y, if stop == 0 { 15.0 } else { 0.0 })?
+    }
+}
+
+test "disabled wheel can scroll inside a modal but cannot scroll the covered document" {
+    let panel = scroll(quiet("Unavailable").key("off").height(180.0).disabled()).key("dialog-scroll").height(48.0)
+    let mut scene = Tree<i32>.new(180.0, 140.0)
+    scene.rebuild(scroll(stack([dialog("Review", panel, 0)]).height(380.0)))
+    let inside = scene.find_key("dialog-scroll").unwrap()
+    assert(scene.modal_index != 0)?
+    let (x, y) = point(&scene, "off")
+    assert(scene.hit_test(x, y).is_none())?
+    assert(scene.dispatch(Input.Scroll(x, y, 0.0, 12.0)).is_none())?
+    assert_eq(scene.nodes[inside].scroll_y, 12.0)?
+    let _ = scene.dispatch(Input.Scroll(x, y, 0.0, 1000.0))
+    let end = scene.nodes[inside].scroll_y
+    assert(end > 12.0)?
+    let _ = scene.dispatch(Input.Scroll(x, y, 0.0, 1000.0))
+    assert_eq(scene.nodes[inside].scroll_y, end)?
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+}
+
+test "disabled wheel reaches an anchored popup viewport without leaking past the popup" {
+    let anchor = button("Options").on_press(4).key("anchor").width(66.0).height(22.0).at(8.0, 8.0)
+    let panel = popover("anchor", quiet("Unavailable").key("off").height(180.0).disabled(), 0)
+    let mut scene = Tree<i32>.new(180.0, 140.0)
+    scene.rebuild(scroll(stack([anchor, panel]).height(380.0)))
+    let inner = scene.modal_index + 1
+    assert(scene.modal_index != 0)?
+    assert_eq(scene.nodes[inner].element.kind, Kind.Scroll)?
+    let (x, y) = point(&scene, "off")
+    assert(scene.hit_test(x, y).is_none())?
+    assert(scene.dispatch(Input.Scroll(x, y, 0.0, 10.0)).is_none())?
+    assert_eq(scene.nodes[inner].scroll_y, 10.0)?
+    let _ = scene.dispatch(Input.Scroll(x, y, 0.0, 1000.0))
+    let end = scene.nodes[inner].scroll_y
+    assert(end > 10.0)?
+    let _ = scene.dispatch(Input.Scroll(x, y, 0.0, 1000.0))
+    assert_eq(scene.nodes[inner].scroll_y, end)?
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+}
