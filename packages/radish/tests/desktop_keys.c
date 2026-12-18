@@ -11,7 +11,7 @@ static uint32_t named(uint32_t usage, uint32_t mods) {
 }
 
 int main(void) {
-    Host host = {.id = 1};
+    Host host = {.id = 1, .cw_id = 42};
     host.window = &host;
     hosts = &host;
     assert(named(62, 0) == 0); // no menu yet
