@@ -622,6 +622,27 @@ The fake-provider tests check lifecycle, callback ordering and PCM bounds.
 They have not established microphone indicators, permissions, timing, or
 live capture on any desktop.
 
+## #1742: verify a Windows MSI on each clean test architecture
+
+Follow [Prepare a Windows MSI](../website/src/content/docs/radish/docs/desktop.md#prepare-a-windows-msi)
+on a Windows machine with trusted WiX v4 already available. Compare both
+SHA-256 values. Before installing, inspect and validate the database with
+WiX. Confirm the correct architecture, per-user package scope, product
+version/manufacturer, embedded cabinet, full staged file list, and absence
+of custom actions. Check that the shortcut targets the staged `run.cmd`,
+not the app executable directly, and that the installed-app entry exists
+once installed.
+
+On a clean Windows x64 or Arm64 test account, install your own trusted
+build only if normal policy permits it. Open the app via Start, ensure
+its metadata, asset, and bundled providers work without a developer
+environment, and run `stage.py --verify` against the installed app folder
+with the saved stage digest. Uninstall through Settings; check that its
+launcher, packaged files, and program entry are gone but app preferences
+and unrelated files were not removed. If planning upgrades, repeat with
+two distinct versions and check the old entry is removed. The substitute
+runner checks none of the real WiX or desktop behavior.
+
 ## #1742: verify a macOS package on a clean test Mac
 
 Follow [Prepare a macOS package](../website/src/content/docs/radish/docs/desktop.md#prepare-a-macos-package)

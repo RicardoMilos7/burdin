@@ -844,7 +844,7 @@ a rewritten manifest can agree. Verify before signing, not after.
 | --- | --- |
 | **Other targets** | Choose `linux`, `windows` or `macos` followed by `-x86_64` or `-aarch64`. Supply matching native files. Use `run.cmd` on Windows or `Greeting.app/Contents/MacOS/run` on macOS. This tool stages thin binaries, not universal macOS builds. |
 | **Extra runtimes** | Add `wgpu` (version `29.0.1.1`) or `accesskit` (version `0.24.0`) under `providers`, each with its own `file`, `version` and `license`. For other shared dependencies use a top-level `libraries` object keyed by loader filename with the same three fields. Omitted providers may still be available through system lookup. |
-| **Before shipping** | Inspect `bundle.json` for files, SHA-256 digests and declared versions. Include any extra licenses through `notices`, a destination-to-source map like `assets`. Test each target with a clean environment. Staging checks binary headers, not provider authenticity, ABI compatibility or transitive dependencies. The result is unsigned. Use a portable archive, [Debian package](#prepare-a-debian-package), or [macOS package](#prepare-a-macos-package); signing and store submission are separate steps. |
+| **Before shipping** | Inspect `bundle.json` for files, SHA-256 digests and declared versions. Include any extra licenses through `notices`, a destination-to-source map like `assets`. Test each target with a clean environment. Staging checks binary headers, not provider authenticity, ABI compatibility or transitive dependencies. The result is unsigned. Use a portable archive or prepare a [Windows MSI](#prepare-a-windows-msi), [Debian package](#prepare-a-debian-package), or [macOS package](#prepare-a-macos-package); signing and store submission are separate steps. |
 
 ## Package a portable archive
 
@@ -884,6 +884,62 @@ window and bundled providers work on that machine. Archives are **not**
 installers: they don't register apps, sign code or notarize macOS
 downloads. Unsigned downloads may be blocked by the target's normal
 security policy.
+
+## Prepare a Windows MSI
+
+On Windows with Python 3.13 or later, use an explicitly trusted local
+[WiX v4 command-line tool](https://docs.firegiant.com/wix/tools/wixexe/)
+with its compatible .NET runtime already available. Package your own
+verified stage; the command won't install or download these tools.
+
+```powershell
+py -3.13 packages/radish/tools/stage.py --windows-msi dist/field_notes dist `
+  --wix 'C:\TrustedTools\wix.exe' --manufacturer 'Field Notes Team'
+```
+
+Use a lowercase reverse-DNS bundle ID, a three-part version in the MSI
+range (up to 255.255.65535), and plain ASCII title/manufacturer labels.
+MSI asset paths use a narrower ASCII filename subset than ZIP; rename
+unsupported paths and restage, or use ZIP. Use local folders on fixed
+drives without reparse points. Keep the output outside the stage and on
+a volume with Windows file permissions such as NTFS.
+The explicit WiX path must be an absolute path to your trusted, preinstalled
+`wix.exe`; the tool and its runtime are prerequisites, not app inputs.
+
+This creates one unsigned MSI with an embedded cabinet for either Windows
+x64 or Arm64. For example: `Field-1.2.3-windows-x86_64.msi`. Its
+per-user installation would keep the original staged files together under
+`%LOCALAPPDATA%IDENTIFIER-radish-x64` (or the `-arm64` folder),
+including `run.cmd`, the adjacent `bundle.json`, providers, assets,
+and notices. Its Start Menu shortcut targets that installed launcher.
+The uninstall entry uses Windows' normal installed-app settings.
+The included artwork is not converted to a Windows shortcut icon.
+
+The command checks digests as it creates a private payload snapshot and
+won't overwrite an existing MSI. Pass `--sha256 DIGEST` to pin an
+independently recorded stage manifest. It prints both SHA-256 values.
+Always increment the version for changed releases; reuse of the same
+version is not a release upgrade. WiX owns the final cabinet bytes,
+so repeatable names do not imply a byte-for-byte identical MSI.
+
+Packaging does not run the app or install the MSI. It does not run a
+project build, restore packages, download providers, use installer
+custom actions, or sign artifacts. Validate your MSI on your Windows
+host before distribution. Use WiX's database inspection/validation on
+the artifact you built and trust, without starting its installer:
+
+```powershell
+$wix = 'C:\TrustedTools\wix.exe'
+$msi = 'dist\Field-1.2.3-windows-x86_64.msi'
+Get-FileHash $msi -Algorithm SHA256
+& $wix msi decompile -o 'dist\field-review.wxs' $msi
+& $wix msi validate $msi
+```
+
+Check metadata, architecture, the embedded cabinet, the exact file set,
+and the Start Menu and uninstall records. Resolve validation failures,
+do not suppress them. Installation, opening from Start, license/resource
+checks, and uninstall still need a clean Windows account per target.
 
 ## Prepare a Debian package
 
@@ -989,8 +1045,8 @@ security policy.
 ## Verify a signed release manifest offline
 
 Use the finished portable archive or Debian package, not the staging
-directory. The unsigned macOS package workflow above does not yet feed
-this tool. The tool records the app ID, exact numeric version, channel,
+directory. The unsigned macOS and Windows installer workflows above
+do not yet feed this tool. The tool records the app ID, exact numeric version, channel,
 target, safe filename, bytes and SHA-256. It does not interpret the
 artifact's contents.
 

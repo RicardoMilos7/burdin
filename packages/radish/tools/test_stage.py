@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
@@ -542,6 +543,162 @@ class Staging(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("--macos-pkg does not take build options", result.stderr)
         self.assertEqual(list(self.root.glob("*.pkg")), [])
+
+    def test_windows_msi_fixture_joins_each_verified_file_with_a_stable_component(self):
+        namespace = {"w": stage._MSI_XMLNS}
+        result_ids = {}
+        for arm in (False, True):
+            with self.subTest(arm=arm):
+                self.fixture("windows", arm)
+                self.data["title"] = "Field & Notes"
+                target = self.data["target"]
+                staged = self.root / target
+                report = self.build(staged)
+                digest = hashlib.sha256((staged / "bundle.json").read_bytes()).hexdigest()
+                wix = self.root / "explicit tools" / "wix.exe"
+                windows = self.root / "System"
+                visited = []
+                artifact_bytes = stage._MSI_CFB_HEADER + bytes(504)  # not a real MSI
+
+                def fake(argv, **options):
+                    visited.append(argv)
+                    work = options["cwd"]
+                    self.assertEqual(argv[0], str(wix))
+                    self.assertTrue(options["check"])
+                    self.assertEqual(options["stdin"], subprocess.DEVNULL)
+                    self.assertEqual(work.parent, self.root)
+                    self.assertEqual(options["env"]["PATH"], str(windows / "System32"))
+                    self.assertEqual(options["env"]["USERPROFILE"], str(work))
+                    self.assertEqual(options["env"]["DOTNET_CLI_TELEMETRY_OPTOUT"], "1")
+                    self.assertNotIn("CARROT_WGPU_LIBRARY", options["env"])
+                    if argv[1:] == ["--version"]:
+                        return subprocess.CompletedProcess(argv, 0, stdout="4.0.6+test\n")
+                    arch = "arm64" if arm else "x64"
+                    self.assertEqual(argv[1:], [
+                        "build", "-arch", arch, "-pdbtype", "none", "-intermediateFolder", "obj",
+                        "-o", f"Field-1.2.3-{target}.msi", "package.wxs",
+                    ])
+                    payload = work / "payload"
+                    self.assertEqual(stage.verify(payload, digest), report)
+                    self.assertEqual((payload / report["entrypoint"]).read_bytes(),
+                                     (staged / report["entrypoint"]).read_bytes())
+                    self.assertEqual((payload / "resources/licenses/art.txt").read_bytes(), b"art license")
+                    xml = ET.fromstring((work / "package.wxs").read_bytes())
+                    package = xml.find("w:Package", namespace)
+                    result_ids[arch] = package.attrib
+                    self.assertEqual(package.attrib["Scope"], "perUser")
+                    self.assertEqual(package.attrib["Version"], "1.2.3")
+                    self.assertEqual(package.attrib["Manufacturer"], "Example Packaging")
+                    self.assertEqual(package.attrib["Name"], f"Field & Notes ({arch})")
+                    self.assertEqual(package.find("w:Media", namespace).attrib["EmbedCab"], "yes")
+                    actual = {item.attrib["Source"].removeprefix("payload\\").replace("\\", "/")
+                              for item in package.findall(".//w:File", namespace)}
+                    self.assertEqual(actual, set(report["files"]) | {"bundle.json"})
+                    file_ids = {item.attrib["Id"]: item.attrib["Name"] for item in package.findall(".//w:File", namespace)}
+                    self.assertEqual(file_ids["RadishRun"], "run.cmd")
+                    components = package.findall(".//w:Component", namespace)
+                    markers = [item.find("w:RegistryValue", namespace).attrib for item in components]
+                    self.assertEqual(len({item.attrib["Guid"] for item in components}), len(components))
+                    self.assertTrue(all(marker["Root"] == "HKCU" and marker["KeyPath"] == "yes" for marker in markers))
+                    refs = package.findall(".//w:ComponentRef", namespace)
+                    self.assertEqual({item.attrib["Id"] for item in components}, {item.attrib["Id"] for item in refs})
+                    shortcut = package.find(".//w:Shortcut", namespace).attrib
+                    self.assertEqual(shortcut["Target"], "[#RadishRun]")
+                    self.assertEqual(shortcut["WorkingDirectory"], "AppFiles")
+                    self.assertEqual(shortcut["Advertise"], "no")
+                    self.assertNotIn("Arguments", shortcut)
+                    self.assertEqual(package.findall(".//w:CustomAction", namespace), [])
+                    self.assertTrue(all(item.attrib["On"] == "uninstall"
+                                        for item in package.findall(".//w:RemoveFolder", namespace)))
+                    self.assertEqual(len(package.findall(".//w:RemoveFolder", namespace)),
+                                     len(package.findall(".//w:Directory", namespace)))
+                    (work / argv[-2]).write_bytes(artifact_bytes)
+
+                with mock.patch.object(stage, "_msi_host", return_value=(staged, self.root, wix, windows)):
+                    artifact, checksum, manifest_digest = stage.windows_msi(
+                        staged, self.root, digest, wix=wix, manufacturer="Example Packaging", runner=fake,
+                    )
+                self.assertEqual(len(visited), 2)
+                self.assertEqual(artifact.name, f"Field-1.2.3-{target}.msi")
+                self.assertEqual(checksum, hashlib.sha256(artifact_bytes).hexdigest())
+                self.assertEqual(manifest_digest, digest)
+                self.assertEqual(stage.verify(staged), report)
+                self.assertEqual(list(self.root.glob(".radish-msi-*")), [])
+        self.assertNotEqual(result_ids["x64"]["ProductCode"], result_ids["arm64"]["ProductCode"])
+        self.assertNotEqual(result_ids["x64"]["UpgradeCode"], result_ids["arm64"]["UpgradeCode"])
+
+    def test_windows_msi_components_keep_identity_between_versions_and_reject_invalid_version(self):
+        self.fixture("windows")
+        report = self.build()
+        files, directories = stage.inventory(self.out)
+        ns = {"w": stage._MSI_XMLNS}
+
+        def source(record):
+            _, xml = stage._msi_authoring(record, directories, files, "Example Packaging")
+            package = ET.fromstring(xml).find("w:Package", ns)
+            components = {node.attrib["Id"]: node.attrib["Guid"] for node in package.findall(".//w:Component", ns)}
+            return package.attrib, components
+
+        old, old_components = source(report)
+        new, new_components = source({**report, "version": "2.0.0"})
+        self.assertEqual(old_components, new_components)
+        self.assertEqual(old["UpgradeCode"], new["UpgradeCode"])
+        self.assertNotEqual(old["ProductCode"], new["ProductCode"])
+        with self.assertRaisesRegex(ValueError, "255.255.65535"):
+            source({**report, "version": "256.0.0"})
+        with self.assertRaisesRegex(ValueError, "three-part"):
+            source({**report, "version": "1.2"})
+        with self.assertRaisesRegex(ValueError, "plain ASCII label"):
+            source({**report, "title": "Field 🌱"})
+        with self.assertRaisesRegex(ValueError, "path not supported"):
+            stage._msi_authoring(report, directories, [*files, "resources/assets/index [copy].txt"], "Example Packaging")
+
+    def test_windows_msi_preflight_and_failed_or_raced_build_publish_nothing(self):
+        self.fixture("windows")
+        self.build()
+        wix = self.root / "wix.exe"
+        expected = self.root / "Field-1.2.3-windows-x86_64.msi"
+        args = {"wix": wix, "manufacturer": "Example Packaging"}
+        with mock.patch.object(stage.sys, "platform", "linux"):
+            runner = mock.Mock()
+            with self.assertRaisesRegex(ValueError, "requires a Windows host"):
+                stage.windows_msi(self.out, self.root, runner=runner, **args)
+            runner.assert_not_called()
+        with mock.patch.object(stage, "_msi_host", return_value=(self.out, self.root, wix, self.root)):
+            bad_version = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="5.0.0\n"))
+            with self.assertRaisesRegex(ValueError, "requires stable WiX v4"):
+                stage.windows_msi(self.out, self.root, runner=bad_version, **args)
+            bad_version.assert_called_once()
+
+            def interrupted(argv, **options):
+                if argv[1] == "--version":
+                    return subprocess.CompletedProcess(argv, 0, stdout="4.0.6\n")
+                (options["cwd"] / expected.name).write_bytes(b"partial")
+                raise subprocess.CalledProcessError(3, argv)
+
+            def race(argv, **options):
+                if argv[1] == "--version":
+                    return subprocess.CompletedProcess(argv, 0, stdout="4.0.6\n")
+                (options["cwd"] / expected.name).write_bytes(stage._MSI_CFB_HEADER + bytes(504))
+                expected.write_bytes(b"keep")
+
+            with self.assertRaisesRegex(ValueError, "WiX failed"):
+                stage.windows_msi(self.out, self.root, runner=interrupted, **args)
+            self.assertFalse(expected.exists())
+            with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+                stage.windows_msi(self.out, self.root, runner=race, **args)
+            self.assertEqual(expected.read_bytes(), b"keep")
+        self.assertEqual(list(self.root.glob(".radish-msi-*")), [])
+
+    def test_windows_msi_cli_does_not_accept_app_build_options(self):
+        self.fixture("windows")
+        self.build()
+        command = [sys.executable, str(Path(stage.__file__).resolve()), "--windows-msi",
+                   str(self.out), str(self.root), "--build"]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--windows-msi does not take build options", result.stderr)
+        self.assertEqual(list(self.root.glob("*.msi")), [])
 
     def test_font_providers_in_all_six_layouts_and_launchers(self):
         for system in ("linux", "macos", "windows"):

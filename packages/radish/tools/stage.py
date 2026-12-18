@@ -8,6 +8,7 @@ Usage: python packages/radish/tools/stage.py app.json NEW_DIRECTORY
        python packages/radish/tools/stage.py --archive DIRECTORY OUTPUT_DIRECTORY [--sha256 DIGEST]
        python packages/radish/tools/stage.py --deb DIRECTORY OUTPUT_DIRECTORY --maintainer 'Name <email>'
        python packages/radish/tools/stage.py --macos-pkg DIRECTORY OUTPUT_DIRECTORY [--sha256 DIGEST]
+       python packages/radish/tools/stage.py --windows-msi DIRECTORY OUTPUT_DIRECTORY --wix LOCAL_WIX_EXE --manufacturer NAME
 Project TOML mode needs Python 3.11+. Building is explicit, offline, and for trusted projects only.
 See spec/ui-platform.md for the manifest, supported targets and limitations.
 """
@@ -28,6 +29,8 @@ import sys
 import tarfile
 import tempfile
 import unicodedata
+import uuid
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
@@ -890,8 +893,8 @@ def _require_pkgbuild():
             and os.access(_MACOS_PKGBUILD, os.X_OK), "expected Apple's executable /usr/bin/pkgbuild")
 
 
-def _copy_pkg_payload(payload, files, directories, raw, digests, executables):
-    remaining = _MACOS_PKG_LIMITS[1] - len(raw)
+def _copy_installer_payload(payload, files, directories, raw, digests, executables, *, max_bytes):
+    remaining = max_bytes - len(raw)
     payload.mkdir()
     payload.chmod(0o755)
     for relative in sorted(directories):
@@ -903,7 +906,7 @@ def _copy_pkg_payload(payload, files, directories, raw, digests, executables):
         with open(path, "rb", opener=_archive_open) as source, target.open("xb") as out:
             info = os.fstat(source.fileno())
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"not an owned file: {relative}")
-            require(info.st_size <= remaining, "staged files exceed the macOS package size limit")
+            require(info.st_size <= remaining, "staged files exceed the installer size limit")
             remaining -= info.st_size
             checked = _ArchiveReader(source, info.st_size)
             shutil.copyfileobj(checked, out, length=1024 * 1024)
@@ -942,7 +945,8 @@ def macos_pkg(root, output_directory, expected_sha256=None, *, runner=None):
     with tempfile.TemporaryDirectory(prefix=".radish-pkg-", dir=output.parent) as work_dir:
         work = Path(work_dir)
         payload = work / "payload"
-        _copy_pkg_payload(payload, files, directories, raw, digests, (binary, entry))
+        _copy_installer_payload(payload, files, directories, raw, digests, (binary, entry),
+                                max_bytes=_MACOS_PKG_LIMITS[1])
         components = work / "components.plist"
         # A relocated app could otherwise lose its sibling manifest while an
         # existing installation is updated. Do not supply any script keys.
@@ -980,6 +984,205 @@ def macos_pkg(root, output_directory, expected_sha256=None, *, runner=None):
     return output, checksum, manifest_digest
 
 
+_MSI_ARCH = {"x86_64": "x64", "aarch64": "arm64"}
+_MSI_LIMITS = (8192, 512 * 1024**2, 1024**2)
+_MSI_VERSION = r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}"
+_MSI_WIX_VERSION = r"4\.[0-9]+\.[0-9]+(?:\+[A-Za-z0-9.-]+)?"
+_MSI_NAME = r"[A-Za-z0-9_][A-Za-z0-9 _.+-]{0,119}"
+_MSI_LABEL = r"[A-Za-z0-9][A-Za-z0-9 &'()._+,-]{0,79}"
+_MSI_NAMESPACE = uuid.UUID("9fe1a6a9-0fed-4f68-970c-0aa9da62ab6a")
+_MSI_XMLNS = "http://wixtoolset.org/schemas/v4/wxs"
+_MSI_CFB_HEADER = bytes.fromhex("d0cf11e0a1b11ae1")
+
+
+def _msi_host(root, output, executable):
+    """Accept an explicitly trusted, local WiX tool and non-reparse paths."""
+    require(sys.platform == "win32", "--windows-msi requires a Windows host with a preinstalled WiX v4 tool")
+    require(sys.version_info >= (3, 13), "--windows-msi requires Python 3.13+ for a private Windows work directory")
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32.dll", winmode=0x00000800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    windows_dir = kernel32.GetSystemWindowsDirectoryW
+    windows_dir.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    windows_dir.restype = wintypes.UINT
+    drive_type = kernel32.GetDriveTypeW
+    drive_type.argtypes = [wintypes.LPCWSTR]
+    drive_type.restype = wintypes.UINT
+
+    def local_path(path, label, *, file=False):
+        require(path.is_absolute() and re.fullmatch(r"[A-Za-z]:\\", path.anchor)
+                and ".." not in path.parts and drive_type(path.anchor) == 3,  # DRIVE_FIXED
+                f"{label} must be on an absolute local fixed-drive path")
+        for parent in reversed(path.parents):
+            info = parent.lstat()
+            require(stat.S_ISDIR(info.st_mode) and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                    f"{label} has a link or reparse-point ancestor")
+        info = path.lstat()
+        require(not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                and (stat.S_ISREG(info.st_mode) if file else stat.S_ISDIR(info.st_mode)),
+                f"{label} must be an existing {'file' if file else 'directory'}, not a link")
+        return path
+
+    require(executable.name.casefold() == "wix.exe", "choose a trusted, preinstalled absolute path to wix.exe")
+    tool = local_path(executable, "WiX tool", file=True)
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = windows_dir(buffer, len(buffer))
+    require(0 < length < len(buffer), "cannot obtain the Windows system directory")
+    system = local_path(Path(buffer.value), "Windows directory")
+    source = local_path(root.absolute(), "staged directory")
+    destination = local_path(output.absolute(), "output directory")
+    volume_information = kernel32.GetVolumeInformationW
+    volume_information.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD, wintypes.LPDWORD,
+                                   wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPWSTR, wintypes.DWORD]
+    volume_information.restype = wintypes.BOOL
+    flags = wintypes.DWORD()
+    ok = volume_information(destination.anchor, None, 0, None, None, ctypes.byref(flags), None, 0)
+    require(ok and (flags.value & 0x00000008), "MSI output volume must support Windows file ACLs")
+    return source, destination, tool, system
+
+
+def _msi_text(value, label):
+    require(isinstance(value, str) and re.fullmatch(_MSI_LABEL, value) and not value.endswith((" ", ".")),
+            f"{label} must be a plain ASCII label of at most 80 characters for MSI packaging")
+    return value
+
+
+def _msi_authoring(report, directories, files, manufacturer):
+    """Make v4 authoring from the validated stage; never accept external WiX XML."""
+    system, cpu, _, _, _, entry = layout(report)
+    require(system == "windows", "MSI packages require a Windows stage")
+    arch = _MSI_ARCH[cpu]
+    identifier, version = report["identifier"], report["version"]
+    require(len(identifier) <= 96 and re.fullmatch(_INSTALLER_ID, identifier),
+            "MSI packages need a lowercase reverse-DNS bundle identifier of at most 96 characters")
+    require(re.fullmatch(_MSI_VERSION, version), "MSI packages need a three-part numeric version (e.g. 1.2.3)")
+    require(all(int(part) <= limit for part, limit in zip(version.split("."), (255, 255, 65535))),
+            "MSI version parts must not exceed 255.255.65535")
+    manufacturer = _msi_text(manufacturer, "manufacturer")
+    title = _msi_text(report.get("title", report["name"]), "product title")
+    portable(title + ".lnk")
+    for relative in (*files, *directories):
+        # WiX preprocessor, binder, and Windows Installer formatting are
+        # separate from XML escaping. Do not pass their sigils or ambiguous
+        # paths through authoring; the portable ZIP accepts more asset names.
+        require(len(relative) <= 180 and all(re.fullmatch(_MSI_NAME, part) for part in relative.split("/")),
+                f"path not supported by MSI packaging: {relative!r}; rename the asset or use --archive")
+
+    def add(parent, element, **attrs):
+        return ET.SubElement(parent, element, attrs)
+
+    def guid(value):
+        return "{" + str(value).upper() + "}"
+
+    # An install location, registry view and item key path all belong to one
+    # app/architecture/scope family. Keep GUIDs stable as bytes and versions
+    # change; moving a file changes that component's identity.
+    family = uuid.uuid5(_MSI_NAMESPACE, f"radish-msi-per-user-v1|{identifier}|{arch}")
+    product = uuid.uuid5(family, f"product|{version}")
+    directory_name = f"{identifier}-radish-{arch}"
+    registry_key = rf"Software\Radish\Installer\{directory_name}"
+    wix = ET.Element("Wix", {"xmlns": _MSI_XMLNS})
+    package = add(wix, "Package", Name=f"{title} ({arch})", Manufacturer=manufacturer,
+                  Language="1033", Version=version, Scope="perUser", Compressed="yes",
+                  UpgradeCode=guid(family), ProductCode=guid(product))
+    add(package, "MajorUpgrade", Schedule="afterInstallInitialize",
+        DowngradeErrorMessage="A newer version of this app is already installed.")
+    add(package, "Media", Id="1", Cabinet="radish.cab", EmbedCab="yes")
+    local = add(package, "StandardDirectory", Id="LocalAppDataFolder")
+    app = add(local, "Directory", Id="AppFiles", Name=directory_name)
+    tree = {"": app}
+    for relative in sorted(directories):
+        parent, _, name = relative.rpartition("/")
+        node_id = "D_" + uuid.uuid5(family, f"directory|{relative.casefold()}").hex
+        tree[relative] = add(tree[parent], "Directory", Id=node_id, Name=name)
+    menu = add(package, "StandardDirectory", Id="ProgramMenuFolder")
+    shortcuts = add(menu, "Directory", Id="AppMenu", Name=directory_name)
+    component_ids = []
+
+    def component(parent, identity):
+        value = uuid.uuid5(family, identity)
+        component_id = "C_" + value.hex
+        result = add(parent, "Component", Id=component_id, Guid=guid(value))
+        # A profile folder component needs an HKCU registry key path, even
+        # when the component installs a data file. These are installer-owned
+        # markers, not user settings or application configuration.
+        add(result, "RegistryValue", Root="HKCU", Key=registry_key, Name="r_" + value.hex,
+            Type="integer", Value="1", KeyPath="yes")
+        component_ids.append(component_id)
+        return result
+
+    for relative in sorted(files):
+        parent, _, name = relative.rpartition("/")
+        identity = f"file|{relative.casefold()}"
+        item = component(tree[parent], identity)
+        file_id = "RadishRun" if relative == entry else "F_" + uuid.uuid5(family, identity).hex
+        source = "payload\\" + relative.replace("/", "\\")
+        add(item, "File", Id=file_id, Name=name, Source=source)
+    # Remove empty managed folders only. Leave unrelated files and user
+    # settings alone. Application files themselves are removed via MSI.
+    for relative, folder in reversed(list(tree.items())):
+        item = component(folder, f"cleanup|{relative.casefold()}")
+        add(item, "RemoveFolder", Id="Remove_" + folder.attrib["Id"], On="uninstall")
+    shortcut = component(shortcuts, f"start-menu|{title.casefold()}")
+    add(shortcut, "Shortcut", Id="RadishStart", Name=title, Target="[#RadishRun]",
+        Advertise="no", WorkingDirectory="AppFiles")
+    add(shortcut, "RemoveFolder", Id="RemoveAppMenu", On="uninstall")
+    feature = add(package, "Feature", Id="App", Title=title, Level="1")
+    for component_id in component_ids:
+        add(feature, "ComponentRef", Id=component_id)
+    return arch, ET.tostring(wix, encoding="utf-8", xml_declaration=True)
+
+
+def windows_msi(root, output_directory, expected_sha256=None, *, wix, manufacturer, runner=None):
+    """Generate an unsigned per-user MSI with a trusted preinstalled WiX v4."""
+    root, output_directory, executable, system_directory = _msi_host(root, output_directory, wix)
+    report, raw, files, directories = _verified_tree(root, expected_sha256, limits=_MSI_LIMITS)
+    arch, authoring = _msi_authoring(report, directories, (*files, "bundle.json"), manufacturer)
+    _, _, _, _, _, entry = layout(report)
+    digests = {relative: digest.lower() for relative, digest in report["files"].items()}
+    expected_launcher = hashlib.sha256(launcher("windows", report["name"], report["providers"])).hexdigest()
+    require(digests[entry] == expected_launcher, "MSI packaging requires Radish's generated launcher; stage the app again")
+    filename = f"{report['name']}-{report['version']}-{report['target']}.msi"
+    portable(filename)
+    output = _artifact_path(root, output_directory, filename)
+    run = subprocess.run if runner is None else runner
+    manifest_digest = hashlib.sha256(raw).hexdigest()
+    with tempfile.TemporaryDirectory(prefix=".radish-msi-", dir=output.parent) as work_dir:
+        work = Path(work_dir)
+        environment = {
+            "SystemRoot": str(system_directory), "WINDIR": str(system_directory),
+            "PATH": str(system_directory / "System32"),
+            "TEMP": str(work), "TMP": str(work), "USERPROFILE": str(work),
+            "APPDATA": str(work), "LOCALAPPDATA": str(work), "DOTNET_CLI_HOME": str(work),
+            "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1",
+        }
+        options = {"check": True, "cwd": work, "env": environment, "stdin": subprocess.DEVNULL}
+        try:
+            result = run([str(executable), "--version"], stdout=subprocess.PIPE, text=True, timeout=15, **options)
+            require(re.fullmatch(_MSI_WIX_VERSION, result.stdout.strip()), "MSI packaging requires stable WiX v4")
+            _copy_installer_payload(work / "payload", files, directories, raw, digests, (), max_bytes=_MSI_LIMITS[1])
+            (work / "package.wxs").write_bytes(authoring)
+            # No project/MSBuild restore, extensions, scripts, or additional
+            # command-line options are accepted from the stage or CLI.
+            run([str(executable), "build", "-arch", arch, "-pdbtype", "none", "-intermediateFolder", "obj",
+                 "-o", filename, "package.wxs"], timeout=600, **options)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"WiX failed (exit {error.returncode}); no MSI published") from error
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("WiX timed out; no MSI published") from error
+        temporary = work / filename
+        require(os.path.lexists(temporary), "WiX produced no MSI")
+        with open(temporary, "rb", opener=_archive_open) as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                    and 512 <= info.st_size <= _MSI_LIMITS[1] + 64 * 1024**2
+                    and stream.read(8) == _MSI_CFB_HEADER, "WiX did not produce a bounded MSI compound file")
+        checksum = _publish_artifact(temporary, output)
+    return output, checksum, manifest_digest
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -987,6 +1190,9 @@ if __name__ == "__main__":
     mode.add_argument("--archive", action="store_true", help="package a verified stage into a new portable archive")
     mode.add_argument("--deb", action="store_true", help="package a verified Linux stage into an unsigned .deb")
     mode.add_argument("--macos-pkg", action="store_true", help="build an unsigned .pkg from a verified macOS stage")
+    mode.add_argument("--windows-msi", action="store_true", help="build an unsigned per-user MSI from a Windows stage")
+    parser.add_argument("--wix", type=Path, help="explicit trusted absolute path to preinstalled wix.exe for MSI packaging")
+    parser.add_argument("--manufacturer", help="manufacturer display label (required for --windows-msi)")
     parser.add_argument("--sha256", help="trusted digest of bundle.json for verification or packaging")
     parser.add_argument("--maintainer", help="Debian control contact, Name <email> (required for --deb)")
     parser.add_argument("--depends", action="append", default=[], help="a literal Debian dependency for --deb (repeatable)")
@@ -1002,10 +1208,23 @@ if __name__ == "__main__":
                      "--archive expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.archive else
                      "--deb expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.deb else
                      "--macos-pkg expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.macos_pkg else
+                     "--windows-msi expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.windows_msi else
                      "expected MANIFEST NEW_DIRECTORY")
     try:
         require(args.deb or (args.maintainer is None and not args.depends), "--maintainer and --depends are for --deb")
-        if args.macos_pkg:
+        require(args.windows_msi or (args.wix is None and args.manufacturer is None),
+                "--wix and --manufacturer are for --windows-msi")
+        if args.windows_msi:
+            require(args.output is not None, "--windows-msi expects STAGED_DIRECTORY OUTPUT_DIRECTORY")
+            require(not (args.target or args.build or args.executable or args.carrot), "--windows-msi does not take build options")
+            require(args.wix is not None and args.manufacturer is not None, "--windows-msi requires --wix and --manufacturer")
+            artifact, checksum, manifest_checksum = windows_msi(args.source, args.output, args.sha256,
+                                                               wix=args.wix, manufacturer=args.manufacturer)
+            print(f"Packaged: {artifact}")
+            print(f"Windows MSI SHA-256: {checksum}")
+            print(f"bundle.json SHA-256: {manifest_checksum}")
+            sys.exit(0)
+        elif args.macos_pkg:
             require(args.output is not None, "--macos-pkg expects STAGED_DIRECTORY OUTPUT_DIRECTORY")
             require(not (args.target or args.build or args.executable or args.carrot), "--macos-pkg does not take build options")
             artifact, checksum, manifest_checksum = macos_pkg(args.source, args.output, args.sha256)
