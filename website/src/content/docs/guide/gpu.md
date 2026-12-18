@@ -142,6 +142,12 @@ the buffer, so Carrot rejects unmapping or dropping it while a view is live.
 
 ## Handle failures
 
+If setup fails, `Instance.new` and `Device.open` include the location where
+your Carrot code called them. `Device.open` names that operation and preserves
+the failing stage (runtime, adapter or device) in the message. For a missing
+runtime, check that `CARROT_WGPU_LIBRARY` names the pinned library itself, not
+its directory.
+
 Invalid WGSL reports a shader source position alongside the Carrot call
 site. To inspect provider validation errors across several calls, pair
 `device.push_error_scope()` with `device.pop_error_scope()`. Individual

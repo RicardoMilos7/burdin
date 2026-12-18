@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from check_gpu import EXE, PACKAGE, build_example, environment, matrix, options, run
+from check_gpu import EXE, FIXTURES, PACKAGE, build_example, environment, matrix, options, run
 
 
 def bindings(args, env):
@@ -43,6 +43,15 @@ def presentation(tmp, env, available):
             print(f"{name}: {run([exe, index], env, timeout=90).strip()}")
 
 
+def setup_callers(args, env, tmp, missing):
+    mode = ["--release"] if args.release else []
+    exe = tmp / ("setup_callers" + EXE)
+    run([args.carrot, "build", FIXTURES / "setup_callers.ct", "-o", exe, *mode], env)
+    run([exe, "missing"], missing)
+    print("PASS Instance.new and Device.open report their caller and the failed setup stage")
+    return exe
+
+
 def check():
     args = options(__doc__)
     env = environment(args)
@@ -55,7 +64,12 @@ def check():
         if "wgpu-native not found" not in output or "CARROT_WGPU_LIBRARY" not in output:
             raise AssertionError(f"expected actionable missing-provider diagnostic\n{output}")
         print("PASS missing runtime library is a recoverable error")
-        presentation(tmp, env, matrix(args, env, exe))
+        setup = setup_callers(args, env, tmp, missing)
+        available = matrix(args, env, exe)
+        if available:
+            run([setup, "valid"], env)
+            print("PASS Device.open succeeds and subsequent validation still reports its caller")
+        presentation(tmp, env, available)
 
 
 if __name__ == "__main__":

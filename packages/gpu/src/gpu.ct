@@ -299,12 +299,14 @@ struct Instance {
 }
 
 Instance {
-    /// Open the pinned runtime. Enable backend validation by default on debug builds.
+    /// Open the pinned runtime. Errors include the caller's location. Enable
+    /// backend validation by default on debug builds.
     ///
     /// ```
     /// use gpu.{Backend, Instance}
     /// let _ = Instance.new(Backend.Vulkan)
     /// ```
+    #[track_caller]
     fn new(backend: Backend = Backend.Auto, validation: bool = build.debug): Result<Instance, GpuError> {
         let raw = unsafe { ffi.cgp_instance(backend_id(backend), if validation { 1 } else { 0 }) }
         Result.Ok(
@@ -432,17 +434,26 @@ struct Device {
     priv atlas_table: List<CPtr<CVoid>>,
 }
 
+// Keep the failed setup stage and its tracked site, while naming the convenience
+// operation the application actually requested.
+priv fn open_failure(problem: GpuError): GpuError {
+    GpuError { operation: "Device.open".to_string(), message: format("{problem}") }
+}
+
 Device {
     /// The common setup path: open a provider, choose an adapter and request a device.
+    /// On failure, Device.open is the operation; the diagnostic retains the
+    /// failed setup stage, provider message and caller's location.
     ///
     /// ```
     /// use gpu.{Device, Backend}
     /// if let Result.Ok(device) = Device.open(Backend.Auto) { println("{}", device.info().name) }
     /// ```
+    #[track_caller]
     fn open(backend: Backend = Backend.Auto): Result<Device, GpuError> {
-        let instance = Instance.new(backend)?
-        let adapter = instance.request_adapter()?
-        adapter.request_device()
+        let instance = Instance.new(backend).map_err(open_failure)?
+        let adapter = instance.request_adapter().map_err(open_failure)?
+        adapter.request_device().map_err(open_failure)
     }
 
     /// Open a fresh device with the original backend, adapter preference,

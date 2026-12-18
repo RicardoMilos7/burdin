@@ -27,7 +27,11 @@ Handles are not `Send` or `Sync`. A task can open and drive its own device;
 move ordinary upload data or readback bytes between tasks, not handles.
 
 **GPU3.** Failures return `Result<_, GpuError>` with the operation and diagnostic.
-Validation failures include the Carrot call site on tracked operations. Shader
+Setup and validation failures include the Carrot call site on tracked
+operations. `Instance.new` reports its own setup failure; `Device.open` names
+that convenience operation and preserves the failed inner setup stage in the
+diagnostic. `tests/gpu/setup_callers.ct` checks missing-provider and valid-open
+paths via `tests/check_gpu_backends.py`. Shader
 diagnostics include provider WGSL source positions when available. Nested
 `push_error_scope()` / `pop_error_scope()` pairs collect the first *provider*
 validation error in each scope without suppressing the immediate failure.
