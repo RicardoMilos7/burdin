@@ -72,7 +72,14 @@ the first pixel. A source stride of zero means tightly packed; otherwise it is
 a multiple of four at least as large as the row. The final row needs no
 trailing padding. A sample or render texture can create an independent
 whole-texture view, but a shader binding needs texture binding usage.
-Samplers use nearest or linear filtering and clamp to the edge.
+The shorthand sampler clamps to the edge and chooses nearest or linear
+min/mag filtering. The explicit color sampler descriptor selects clamp, repeat
+or mirror-repeat independently on U/V/W; nearest or linear minification,
+magnification and mip filtering; and finite, ordered nonnegative LOD clamps.
+Anisotropy is a request from 1 through 16; above 1 requires all filters to be
+linear and may be reduced by the adapter. Comparison sampling, LOD bias and
+border colors are not provided. Single-level textures cannot exercise
+interpolation between mip levels.
 
 Copies require the respective copy usages and do not change alpha convention.
 Buffer/texture copies use `Texture.row_pitch()` (width × 4 rounded up to 256).

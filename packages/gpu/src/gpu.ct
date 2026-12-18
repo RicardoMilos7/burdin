@@ -3,7 +3,19 @@ priv use std.build
 
 priv use ffi
 use commands.{Buffer, BufferUsage, CommandBuffer, CommandEncoder, MapMode}
-use drawing.{QuadBatch, Region, Sampler, Texture, TextureAlpha, TextureFormat, TextureUsage, TextureView}
+use drawing.{
+    QuadBatch,
+    Region,
+    Sampler,
+    SamplerAddress,
+    SamplerConfig,
+    SamplerFilter,
+    Texture,
+    TextureAlpha,
+    TextureFormat,
+    TextureUsage,
+    TextureView,
+}
 use pipelines.{
     BindGroup,
     BindGroupBuilder,

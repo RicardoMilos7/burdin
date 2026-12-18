@@ -27,6 +27,9 @@ extern "C" {
     >
     priv fn cgp_view(texture: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_sampler(device: CPtr<CVoid>, linear: i32): CPtr<CVoid>
+    priv fn cgp_sampler_config(device: CPtr<CVoid>, options: CPtr<u32>, count: usize, lod_min: f32, lod_max: f32): CPtr<
+        CVoid,
+    >
     priv fn cgp_upload(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
     priv fn cgp_upload_region(
         device: CPtr<CVoid>,

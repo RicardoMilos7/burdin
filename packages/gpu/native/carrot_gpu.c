@@ -4,6 +4,7 @@
 #include "carrot_gpu.h"
 #include "wgpu.h"
 #include "gpu_shaders.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -805,6 +806,38 @@ void *cgp_sampler(void *device, int32_t linear) {
     if (!alive(ctx)) return NULL;
     return wrap(ctx, SAMPLER, sampler_new(ctx, linear));
 }
+static int sampler_descriptor(const uint32_t *options, size_t count, float lod_min, float lod_max,
+                              WGPUSamplerDescriptor *desc) {
+    if (!options || count != 7 || options[0] > 2 || options[1] > 2 || options[2] > 2 ||
+        options[3] > 1 || options[4] > 1 || options[5] > 1 || !options[6] || options[6] > 16 ||
+        !isfinite(lod_min) || !isfinite(lod_max) || lod_min < 0 || lod_max < lod_min ||
+        (options[6] > 1 && (!options[3] || !options[4] || !options[5]))) {
+        fail("invalid sampler configuration");
+        return 0;
+    }
+    static const WGPUAddressMode addresses[] = {
+        WGPUAddressMode_ClampToEdge, WGPUAddressMode_Repeat, WGPUAddressMode_MirrorRepeat,
+    };
+    *desc = (WGPUSamplerDescriptor)WGPU_SAMPLER_DESCRIPTOR_INIT;
+    desc->addressModeU = addresses[options[0]];
+    desc->addressModeV = addresses[options[1]];
+    desc->addressModeW = addresses[options[2]];
+    desc->minFilter = options[3] ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+    desc->magFilter = options[4] ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+    desc->mipmapFilter = options[5] ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest;
+    desc->lodMinClamp = lod_min;
+    desc->lodMaxClamp = lod_max;
+    desc->maxAnisotropy = (uint16_t)options[6];
+    return 1;
+}
+
+void *cgp_sampler_config(void *device, const uint32_t *options, size_t count, float lod_min, float lod_max) {
+    Context *ctx = ((Object *)device)->ctx;
+    WGPUSamplerDescriptor desc;
+    if (!alive(ctx) || !sampler_descriptor(options, count, lod_min, lod_max, &desc)) return NULL;
+    return wrap(ctx, SAMPLER, p.DeviceCreateSampler(ctx->device, &desc));
+}
+
 int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, uint32_t width,
                           uint32_t height, const uint8_t *bytes, size_t count, uint32_t stride) {
     Context *ctx = ((Object *)device)->ctx;

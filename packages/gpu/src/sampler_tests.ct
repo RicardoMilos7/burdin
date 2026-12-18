@@ -1,0 +1,114 @@
+priv use std.env
+
+priv use drawing.{Sampler, SamplerAddress, SamplerConfig, SamplerFilter, Texture}
+priv use gpu.{Backend, Device, GpuError}
+priv use render.{RenderConfig, RenderPipeline}
+
+test "sampler configuration rejects invalid LOD and anisotropy before contacting the GPU" {
+    let mut config = SamplerConfig.new()
+    assert(config.validate().is_ok())?
+    config.lod_min = f32.NAN
+    assert(config.validate().is_err())?
+    config.lod_min = 6.0
+    config.lod_max = 4.0
+    assert(config.validate().is_err())?
+    config.lod_max = 32.0
+    config.anisotropy = 0
+    assert(config.validate().is_err())?
+    config.anisotropy = 2
+    assert(config.validate().is_err())?
+    config.min_filter = SamplerFilter.Linear
+    config.mag_filter = SamplerFilter.Linear
+    config.mip_filter = SamplerFilter.Linear
+    assert(config.validate().is_ok())?
+    config.anisotropy = 17
+    assert(config.validate().is_err())?
+}
+
+priv fn sample(device: &Device, pipeline: &RenderPipeline, src: &Texture, sampler: &Sampler): Result<
+    List<u8>,
+    GpuError,
+> {
+    let out = device.render_target(3, 1)?
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.texture(0, &src.view()?)?
+    bindings.sampler(1, sampler)?
+    let group = bindings.finish()?
+    let mut pass = device.command_encoder()?.begin_render(&out)?
+    pass.set_pipeline(pipeline)?
+    pass.set_bind_group(0, &group)?
+    pass.draw(3)?
+    device.queue()?.submit(pass.end()?.finish()?)?
+    device.read_rgba(&out)
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "sampler addressing and linear interpolation produce the expected offscreen texels" {
+    let setting = env.get("CARROT_GPU_SAMPLER_BACKEND")
+    let required = setting.is_some()
+    let backend = if let Option.Some(name) = setting {
+        match name.as_str() {
+            "vulkan" => Backend.Vulkan,
+            "gl" => Backend.GL,
+            _ => panic("CARROT_GPU_SAMPLER_BACKEND must be gl or vulkan"),
+        }
+    } else {
+        Backend.Auto
+    }
+    let mut device = match Device.open(backend) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("GPU sampler backend required: {reason}").as_str())
+            }
+            skip("GPU sampler adapter unavailable")
+        }
+    }
+    let info = device.info()
+    if required {
+        assert_eq(info.backend, backend)?
+    }
+    if env.get("LIBGL_ALWAYS_SOFTWARE").is_some() && backend == Backend.GL {
+        assert(info.software)?
+    }
+    println("Sampler oracle adapter: {} ({:?}, software={})", info.name, info.backend, info.software)
+    let pixels: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 255]
+    let src = device.rgba_texture(2, 1, pixels[0..8])?
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @group(0) @binding(1) var sampling: sampler;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            let u = array<f32,3>(1.25, 1.75, 0.45);
+            return textureSampleLevel(source, sampling, vec2f(u[u32(at.x)], 0.5), 0);
+        }}",
+    )?
+    let pipeline = device.render_pipeline(&shader, &RenderConfig.new())?
+    let nearest = sample(&device, &pipeline, &src, &device.sampler(false)?)?
+    assert_eq(nearest, List<u8>.from([0, 0, 255, 255, 0, 0, 255, 255, 255, 0, 0, 255]))?
+    let mut config = SamplerConfig.new()
+    assert_eq(sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?, nearest)?
+    config.address_u = SamplerAddress.Repeat
+    let repeated = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert_eq(repeated, List<u8>.from([255, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255]))?
+    config.address_u = SamplerAddress.MirrorRepeat
+    let mirrored = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert_eq(mirrored, List<u8>.from([0, 0, 255, 255, 255, 0, 0, 255, 255, 0, 0, 255]))?
+    config.min_filter = SamplerFilter.Linear
+    config.mag_filter = SamplerFilter.Linear
+    let linear = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert(linear[8] >= 152 && linear[8] <= 154 && linear[10] >= 101 && linear[10] <= 103)?
+}

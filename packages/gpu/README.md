@@ -164,3 +164,29 @@ This submits eight adjacent 24 × 32 clips over four layers in a retained
 960 × 540 target, including an image and two translucent rounded panels.
 It times through queue completion and verifies every pixel against a full
 render inside the clips and transparent black everywhere else.
+
+
+## Configure ordinary texture sampling
+
+`device.sampler(false)` and `device.sampler(true)` retain the nearest and
+linear edge-clamping shortcuts. For an explicit sampler, start with
+`SamplerConfig.new()` and choose U/V/W address modes, min/mag/mip filters,
+and LOD bounds. For example:
+
+```carrot
+use gpu.{Device, GpuError, Sampler, SamplerAddress, SamplerConfig, SamplerFilter}
+
+fn tiled(device: &Device): Result<Sampler, GpuError> {
+    let mut config = SamplerConfig.new()
+    config.address_u = SamplerAddress.Repeat
+    config.address_v = SamplerAddress.MirrorRepeat
+    config.min_filter = SamplerFilter.Linear
+    config.mag_filter = SamplerFilter.Linear
+    device.sampler_with(&config)
+}
+```
+
+The provider may reduce requested anisotropy. A level above 1 requires
+all three filters to be linear. Mip filtering does not allocate mip levels;
+portable sampled-depth/comparison binding, border color and LOD bias are
+not included in this API.

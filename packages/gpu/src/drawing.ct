@@ -144,7 +144,86 @@ struct TextureView {
     priv handle: Handle,
 }
 
-/// Clamp-to-edge sampler.
+/// How an ordinary texture is sampled outside its normalized coordinates.
+enum SamplerAddress : Copy, Clone, Eq, Debug {
+    ClampToEdge,
+    Repeat,
+    MirrorRepeat,
+}
+
+/// Texture and mipmap interpolation mode.
+enum SamplerFilter : Copy, Clone, Eq, Debug {
+    Nearest,
+    Linear,
+}
+
+/// Configures ordinary color sampling. Single-level textures ignore mip
+/// interpolation; anisotropy is a request, not guaranteed adapter support.
+struct SamplerConfig : Copy, Clone, Debug {
+    address_u: SamplerAddress,
+    address_v: SamplerAddress,
+    address_w: SamplerAddress,
+    min_filter: SamplerFilter,
+    mag_filter: SamplerFilter,
+    mip_filter: SamplerFilter,
+    lod_min: f32,
+    lod_max: f32,
+    anisotropy: u16,
+}
+
+SamplerConfig {
+    /// Nearest sampling with edge clamping and the legacy default LOD range.
+    fn new(): SamplerConfig {
+        SamplerConfig {
+            address_u: SamplerAddress.ClampToEdge,
+            address_v: SamplerAddress.ClampToEdge,
+            address_w: SamplerAddress.ClampToEdge,
+            min_filter: SamplerFilter.Nearest,
+            mag_filter: SamplerFilter.Nearest,
+            mip_filter: SamplerFilter.Nearest,
+            lod_min: 0.0,
+            lod_max: 32.0,
+            anisotropy: 1,
+        }
+    }
+
+    /// Reject portable configuration errors before contacting the GPU.
+    fn validate(&self): Result<(), GpuError> {
+        if !self.lod_min.is_finite() || !self.lod_max.is_finite() || self.lod_min < 0.0 || self.lod_max < self.lod_min {
+            return Result.Err(invalid("Device.sampler_with", "LOD clamps must be finite, nonnegative and ordered"))
+        }
+        if self.anisotropy < 1 || self.anisotropy > 16 {
+            return Result.Err(invalid("Device.sampler_with", "anisotropy must be between 1 and 16"))
+        }
+        if self.anisotropy > 1
+            && (
+                self.min_filter != SamplerFilter.Linear
+                    || self.mag_filter != SamplerFilter.Linear
+                    || self.mip_filter != SamplerFilter.Linear
+            ) {
+            return Result.Err(invalid("Device.sampler_with", "anisotropy above 1 requires all filters to be linear"))
+        }
+        Result.Ok(())
+    }
+}
+
+priv fn address_id(mode: SamplerAddress): u32 {
+    match mode {
+        SamplerAddress.ClampToEdge => 0,
+        SamplerAddress.Repeat => 1,
+        SamplerAddress.MirrorRepeat => 2,
+    }
+}
+
+priv fn sampler_filter_id(mode: SamplerFilter): u32 {
+    if mode == SamplerFilter.Linear {
+        1
+    } else {
+        0
+    }
+}
+
+/// An ordinary texture sampler.
 ///
 /// ```
 /// use gpu.Device
@@ -513,6 +592,34 @@ Device {
     #[track_caller]
     fn sampler(&self, linear: bool = false): Result<Sampler, GpuError> {
         let ptr = unsafe { handle(ffi.cgp_sampler(self.handle.ptr, if linear { 1 } else { 0 }), "Device.sampler") }?
+        Result.Ok(Sampler { handle: ptr })
+    }
+    /// Create a sampler with explicit addressing, LOD limits and filters.
+    /// The provider may reduce a requested level of anisotropy.
+    #[track_caller]
+    fn sampler_with(&self, config: &SamplerConfig): Result<Sampler, GpuError> {
+        config.validate()?
+        let wire: [u32; 7] = [
+            address_id(config.address_u),
+            address_id(config.address_v),
+            address_id(config.address_w),
+            sampler_filter_id(config.min_filter),
+            sampler_filter_id(config.mag_filter),
+            sampler_filter_id(config.mip_filter),
+            config.anisotropy as u32,
+        ]
+        let ptr = unsafe {
+            handle(
+                ffi.cgp_sampler_config(
+                    self.handle.ptr,
+                    (&wire[0]) as CPtr<u32>,
+                    wire.len(),
+                    config.lod_min,
+                    config.lod_max,
+                ),
+                "Device.sampler_with",
+            )
+        }?
         Result.Ok(Sampler { handle: ptr })
     }
 }

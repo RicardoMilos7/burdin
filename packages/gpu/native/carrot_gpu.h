@@ -33,6 +33,7 @@ void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t
                          uint32_t usage, uint32_t alpha);
 void *cgp_view(void *texture);
 void *cgp_sampler(void *device, int32_t linear);
+void *cgp_sampler_config(void *device, const uint32_t *options, size_t count, float lod_min, float lod_max);
 int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count);
 int32_t cgp_upload_region(void *device, void *texture, uint32_t x, uint32_t y, uint32_t width,
                           uint32_t height, const uint8_t *bytes, size_t count, uint32_t stride);
