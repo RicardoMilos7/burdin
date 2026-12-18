@@ -4,7 +4,7 @@ priv use std.mem
 
 priv use fonts.Font
 
-priv use animation.AnimationSet
+priv use animation.{AnimationSet, Entrance}
 priv use editor.Editor
 priv use events.Pointer
 priv use paragraph.ParagraphLayout
@@ -207,6 +207,7 @@ priv struct Plan {
     capacity: usize,
     cursor: usize,
     requests: Map<usize, RevealSetting>,
+    entrances: Map<usize, Entrance>,
     next_reveals: Map<usize, RevealSetting>,
     pending_reveals: List<(usize, bool)>,
 }
@@ -234,6 +235,11 @@ priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<
         if let Option.Some(setting) = built.reveal {
             if setting.version != 0 {
                 plan.requests.insert(plan.slots.len() - 1, setting)
+            }
+        }
+        if previous == absent && !element.key_name.is_empty() {
+            if let Option.Some(entrance) = built.entrance {
+                plan.entrances.insert(plan.slots.len() - 1, entrance)
             }
         }
     }
@@ -375,6 +381,7 @@ Tree<M> {
             capacity: 0,
             cursor: 0,
             requests: Map<usize, RevealSetting>.new(),
+            entrances: Map<usize, Entrance>.new(),
             next_reveals: Map<usize, RevealSetting>.new(),
             pending_reveals: List<(usize, bool)>.new(),
         }
@@ -510,6 +517,11 @@ Tree<M> {
             phase = if old[previous].ordinal == ordinal { Phase.Update } else { Phase.Move }
         } else {
             self.next_id += 1
+            if !self.reduced_motion && !plan.entrances.is_empty() {
+                if let Option.Some(entrance) = plan.entrances.get(&slot) {
+                    self.animations.request_entrance(id, *entrance)
+                }
+            }
         }
         let request = match plan.requests.get(&slot) {
             Option.Some(setting) => Option.Some(*setting),

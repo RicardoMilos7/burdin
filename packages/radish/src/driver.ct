@@ -81,7 +81,7 @@ where
     /// Apply a palette and motion preference without remounting the scene.
     fn set_theme(&mut self, theme: Theme) {
         self.renderer.theme = theme
-        self.program.tree.reduced_motion = theme.reduced_motion
+        self.program.tree.set_reduced_motion(theme.reduced_motion)
         self.program.tree.dirty = true
     }
 
@@ -364,10 +364,14 @@ fn prepare_driver<A: App<M>, M: Clone>(
 ): Driver<A, M> {
     let scale = if options.scale > 0.0 && options.scale.is_finite() { options.scale } else { 1.0 }
     let divisor = if options.physical_pixels { scale } else { 1.0 }
-    let mut program = Program<A, M>.new(model, width / divisor, height / divisor)
+    let mut program = Program<A, M>.with_motion_preference(
+        model,
+        width / divisor,
+        height / divisor,
+        options.theme.reduced_motion,
+    )
     program.tree.set_scale(scale)
     program.tree.use_system_fonts(options.system_fonts)
-    program.tree.reduced_motion = options.theme.reduced_motion
     let mut renderer = Renderer.new()
     renderer.theme = options.theme
     if let Option.Some(catalog) = program.model.initial_assets() {

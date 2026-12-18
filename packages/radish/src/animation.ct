@@ -419,6 +419,27 @@ Pose {
     }
 }
 
+// Mount requests only exist in the sparse deferred metadata and animation set.
+struct Entrance : Copy, Clone {
+    x: f64,
+    y: f64,
+    motion: Motion,
+}
+
+Entrance {
+    priv fn valid(x: f64, y: f64, motion: Motion): Option<Entrance> {
+        if x.is_finite() && y.is_finite() && (x != 0.0 || y != 0.0) && motion.enabled() {
+            return Option.Some(Entrance { x, y, motion })
+        }
+        Option.None
+    }
+}
+
+priv enum EntryTrack : Copy, Clone {
+    Pending(Entrance),
+    Running(f64, f64),
+}
+
 priv struct Transition {
     index: usize,
     portal: bool,
@@ -491,6 +512,7 @@ priv struct ProjectionFrame : Copy, Clone {
 /// ```
 struct AnimationSet {
     priv tracks: Map<usize, Transition>,
+    priv entrances: Map<usize, EntryTrack>,
     priv active: List<usize>,
     priv projected: List<Geometry>,
     priv parents: List<ProjectionFrame>,
@@ -507,6 +529,7 @@ AnimationSet {
     fn new(): AnimationSet {
         AnimationSet {
             tracks: Map<usize, Transition>.new(),
+            entrances: Map<usize, EntryTrack>.new(),
             active: List<usize>.new(),
             projected: List<Geometry>.new(),
             parents: List<ProjectionFrame>.new(),
@@ -559,14 +582,30 @@ AnimationSet {
         self.active.clear()
     }
 
-    /// Reconcile after layout. Mounting paints immediately. A target change samples the current value first;
-    /// a rebuild with the same target continues the existing clock, even after reordering keyed siblings.
+    priv fn request_entrance(&mut self, id: usize, entrance: Entrance) {
+        self.entrances.insert(id, EntryTrack.Pending(entrance))
+    }
+
+    priv fn entry(&self, id: usize): Option<EntryTrack> {
+        if !self.entrances.is_empty() {
+            if let Option.Some(value) = self.entrances.get(&id) {
+                return Option.Some(*value)
+            }
+        }
+        Option.None
+    }
+
+    /// Reconcile after layout. Unless opted in to an entrance, a mount paints
+    /// immediately. Rebuilding the same identity preserves its running clock.
     fn sync<M>(&mut self, nodes: &mut List<Node<M>>, changes: &List<Change>, reduced_motion: bool) {
         self.active.clear()
-        if !self.tracks.is_empty() {
+        if !self.tracks.is_empty() || !self.entrances.is_empty() {
             for change in *changes {
                 if change.phase == Phase.Unmount {
                     let _ = self.tracks.remove(&change.id)
+                    if !self.entrances.is_empty() {
+                        let _ = self.entrances.remove(&change.id)
+                    }
                 }
             }
         }
@@ -578,7 +617,8 @@ AnimationSet {
             let portal = i < portal_end
             let id = nodes[i].id
             let motion = nodes[i].element.motion
-            if !motion.enabled() {
+            let entry = self.entry(id)
+            if !motion.enabled() && entry.is_none() {
                 if !self.tracks.is_empty() {
                     let _ = self.tracks.remove(&id)
                 }
@@ -595,6 +635,16 @@ AnimationSet {
             }
             let clip = if portal { nodes[i].clip } else { Rect.new(0.0, 0.0, 0.0, 0.0) }
             let target = Pose { bounds, clip, style: nodes[i].element.style }
+            if let Option.Some(request) = entry {
+                if !portal && !reduced_motion && self.sync_entrance(id, i, target, request) {
+                    continue
+                }
+                let _ = self.entrances.remove(&id)
+                let _ = self.tracks.remove(&id)
+                if !motion.enabled() {
+                    continue
+                }
+            }
             if reduced_motion || !self.sync_existing(nodes, i, target, motion, portal) {
                 self.tracks.insert(
                     id,
@@ -603,6 +653,44 @@ AnimationSet {
             }
         }
         self.project(nodes)
+    }
+
+    priv fn sync_entrance(&mut self, id: usize, index: usize, target: Pose, request: EntryTrack): bool {
+        let (x, y) = match request {
+            EntryTrack.Pending(entry) => (entry.x, entry.y),
+            EntryTrack.Running(x, y) => (x, y),
+        }
+        let b = target.bounds
+        let start_x = b.x + x
+        let start_y = b.y + y
+        if !start_x.is_finite() || !start_y.is_finite() || (start_x == b.x && start_y == b.y) {
+            return false
+        }
+        let start = Pose {
+            bounds: Rect.new(start_x, start_y, b.width, b.height),
+            clip: target.clip,
+            style: target.style,
+        }
+        match request {
+            EntryTrack.Pending(entry) => {
+                let clock = Timeline.new(entry.motion)
+                self.tracks.insert(id, Transition { index, portal: false, start, target, clock })
+                self.entrances.insert(id, EntryTrack.Running(x, y))
+            }
+            EntryTrack.Running(_, _) => {
+                let track = self.tracks.get_mut(&id) orelse return false
+                if !track.clock.running() {
+                    return false
+                }
+                // Scroll/reflow changes the target, not the elapsed entry time.
+                // Only translate; keep layout dimensions and current styles.
+                track.index = index
+                track.start = start
+                track.target = target
+            }
+        }
+        self.active.push(id)
+        true
     }
 
     priv fn sync_existing<M>(
@@ -673,17 +761,33 @@ AnimationSet {
             let id = self.active[i]
             if let Option.Some(root) = self.projection_root(&*nodes, id, covered) {
                 covered = nodes[root].end
-                self.project_subtree(nodes, root, covered, viewport)
+                self.project_subtree(nodes, root, covered, viewport, i)
             }
         }
     }
 
-    priv fn project_subtree<M>(&mut self, nodes: &mut List<Node<M>>, root: usize, end: usize, viewport: Rect) {
+    priv fn project_subtree<M>(
+        &mut self,
+        nodes: &mut List<Node<M>>,
+        root: usize,
+        end: usize,
+        viewport: Rect,
+        first_active: usize,
+    ) {
         let mut i = root
+        let mut active = first_active
         while i < end {
             let next = nodes[i].end
             if nodes[i].element.popover.is_some() {
                 // Anchored panels are laid out separately in the viewport.
+                // Skip any tracks in their span before resuming the preorder join.
+                while active < self.active.len() {
+                    let track = self.tracks.get(&self.active[active]).unwrap()
+                    if track.index >= next {
+                        break
+                    }
+                    active += 1
+                }
                 i = next
                 continue
             }
@@ -699,16 +803,18 @@ AnimationSet {
             let id = nodes[i].id
             let base = nodes[i].bounds
             let mut bounds = Rect.new(base.x + dx, base.y + dy, base.width, base.height)
-            if nodes[i].element.motion.enabled() {
-                if let Option.Some(track) = self.tracks.get(&id) {
-                    let sampled = track.current_bounds()
-                    bounds = Rect.new(
-                        bounds.x + (sampled.x - track.target.bounds.x),
-                        bounds.y + (sampled.y - track.target.bounds.y),
-                        sampled.width,
-                        sampled.height,
-                    )
-                }
+            // Joining only active IDs also finds entrance-only tracks without
+            // adding a flag or a map lookup to every ordinary descendant.
+            if active < self.active.len() && self.active[active] == id {
+                let track = self.tracks.get(&id).unwrap()
+                let sampled = track.current_bounds()
+                bounds = Rect.new(
+                    bounds.x + (sampled.x - track.target.bounds.x),
+                    bounds.y + (sampled.y - track.target.bounds.y),
+                    sampled.width,
+                    sampled.height,
+                )
+                active += 1
             }
             let ancestor = if i == 0 {
                 viewport
@@ -735,6 +841,12 @@ AnimationSet {
         self.parents.clear()
     }
 
+    priv fn needs_idle_pose<M>(&self, id: usize, nodes: &List<Node<M>>): bool {
+        let track = self.tracks.get(&id) orelse return false
+        let index = track.index
+        index < nodes.len() && nodes[index].id == id && nodes[index].element.motion.enabled()
+    }
+
     /// Advance active transitions and their projected subtrees. A settled frame is dirty too.
     fn advance<M>(&mut self, nodes: &mut List<Node<M>>, seconds: f64, reduced_motion: bool): bool {
         let mut dirty = false
@@ -746,6 +858,11 @@ AnimationSet {
             if active {
                 self.active[count] = id
                 count += 1
+            } else if !self.entrances.is_empty() && self.entrances.remove(&id).is_some() {
+                // Only an explicit update transition needs an idle baseline.
+                if !self.needs_idle_pose(id, &*nodes) {
+                    let _ = self.tracks.remove(&id)
+                }
             }
         }
         self.active.truncate(count)

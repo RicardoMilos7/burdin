@@ -222,7 +222,7 @@ priv fn restore<M>(item: &mut Element<M>, key: str) {
                 }
                 Option.None => Option.None,
             }
-            DeferredView<M> { children, reveal: view.reveal }
+            DeferredView<M> { children, reveal: view.reveal, entrance: view.entrance }
         }
         item.deferred = Option.Some(deferred)
     }

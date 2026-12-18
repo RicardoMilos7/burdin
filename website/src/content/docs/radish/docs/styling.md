@@ -271,8 +271,8 @@ flags.
 
 ## Animate a change in the model
 
-Attach a motion policy to a stable key. The first mount starts at its
-destination; later view updates animate the geometry or explicit style
+Attach a motion policy to a stable key. With `.transition()` alone the first
+mount starts at its destination; later view updates animate geometry or explicit style
 values. Inherited theme tokens switch discretely rather than animating.
 Removing the element stops its transition. The desktop runner snaps
 transitions when reduced motion is enabled.
@@ -294,6 +294,29 @@ For a custom value, `Animation<T>` takes an interpolation function.
 1 avoids overshoot. Motion durations use seconds. To test a whole view with
 a [headless driver](../testing/#drive-a-real-radish-model), advance the
 driver's clock in milliseconds.
+
+### Give a keyed subtree an entrance
+
+Add `.enter_from(x, y, motion)` for an opt-in translation at mount. Offsets are
+logical pixels relative to the final position. The surrounding layout reserves
+the final space; the subtree's paint, hit targets, and accessibility bounds
+move together. A rebuild at the same key doesn't restart the entrance.
+
+```carrot
+use radish.{Easing, Element, Motion, text}
+
+fn banner(): Element<i32> {
+    text<i32>("Saved")
+        .key("saved-banner")
+        .enter_from(0.0, 12.0, Motion.tween(0.18, Easing.EaseOut))
+}
+```
+
+Chain it after `.lazy_children()`. Use your motion tokens or pass
+`Motion.None` for no entrance. Reduced motion shows the final position
+immediately. Unkeyed elements and anchored popover trees do not use this
+entrance. Removal is immediate; this API does not provide exit, fade, or
+shared-element transitions.
 
 ## Reload a development theme
 

@@ -397,7 +397,7 @@ where
         if let Option.Some(catalog) = app.model.initial_assets() {
             let _ = catalog.install(&mut renderer)
         }
-        app.tree.reduced_motion = renderer.theme.reduced_motion
+        app.tree.set_reduced_motion(renderer.theme.reduced_motion)
         if system_fonts {
             if let Option.Some(warning) = system_font_warning() {
                 eprintln(warning.as_str())
@@ -506,7 +506,7 @@ where
     fn set_theme(&mut self, theme: Theme) {
         self.follow_system_theme = false
         self.renderer.theme = theme
-        self.program.tree.reduced_motion = theme.reduced_motion
+        self.program.tree.set_reduced_motion(theme.reduced_motion)
         self.program.tree.dirty = true
     }
 
@@ -631,7 +631,7 @@ where
             DesktopAction.Theme => {
                 if self.follow_system_theme {
                     self.renderer.theme = system_theme(&self.output.host)
-                    self.program.tree.reduced_motion = self.renderer.theme.reduced_motion
+                    self.program.tree.set_reduced_motion(self.renderer.theme.reduced_motion)
                     self.program.tree.dirty = true
                 }
             }

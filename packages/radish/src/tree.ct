@@ -2,7 +2,7 @@
 
 priv use std.sync.Shared
 
-priv use animation.Motion
+priv use animation.{Entrance, Motion}
 priv use events.{EventHandler, Key, Modifiers}
 priv use menu_mark.MenuMark
 priv use paragraph.ParagraphOptions
@@ -10,7 +10,7 @@ priv use popover.Popover
 priv use render_canvas.WidgetSemantics
 priv use render_list.DisplayList
 priv use render_style.Style
-priv use reveal.{DeferredView, RevealSetting, with_reveal}
+priv use reveal.{DeferredView, RevealSetting, with_entrance, with_reveal}
 priv use widgets.{Fit, Span}
 
 /// Optional semantic role overrides for compound controls. Selection is expressed
@@ -1047,10 +1047,29 @@ Element<M> {
 }
 
 Element<M> {
-    /// Animate layout or style target changes for this identity. Fresh mounts start at rest.
+    /// Animate layout or style target changes for this identity. Fresh mounts
+    /// start at rest unless explicitly given an entrance with enter_from.
     fn transition(self, motion: Motion): Element<M> {
         let mut out = self
         out.motion = motion
+        out
+    }
+
+    /// Translate a newly mounted keyed subtree from a logical offset. Parent
+    /// layout keeps the final size; paint, pointer hit testing and accessibility
+    /// use the sampled position. Unkeyed elements and anchored popovers and
+    /// their descendants do not enter. Reduced motion snaps to the destination.
+    /// Pass Motion.None to skip the entrance. With lazy children, chain this
+    /// after lazy_children. On removal the node disappears immediately.
+    fn enter_from(self, x: f64, y: f64, motion: Motion): Element<M> {
+        let mut out = self
+        let entrance = Entrance.valid(x, y, motion)
+        if entrance.is_none() && out.deferred.is_none() {
+            return out
+        }
+        let earlier = out.deferred.take()
+        let deferred: FnOnce(): DeferredView<M> = || with_entrance(earlier, entrance)
+        out.deferred = Option.Some(deferred)
         out
     }
 }
@@ -1064,6 +1083,7 @@ Element<M> {
         let deferred: FnOnce(): DeferredView<M> = || DeferredView<M> {
             children: Option.Some(build()),
             reveal: Option.None,
+            entrance: Option.None,
         }
         out.deferred = Option.Some(deferred)
         out

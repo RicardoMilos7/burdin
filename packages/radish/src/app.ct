@@ -359,6 +359,14 @@ Tree<M> {
         delay
     }
 
+    // Preference changes can arrive before the first paint or between clocks.
+    priv fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced
+        if reduced && self.animations.running() {
+            self.advance_visual(0)
+        }
+    }
+
     priv fn advance_visual(&mut self, milliseconds: u64) {
         let before_tooltip = self.now_ms.saturating_sub(self.hover_since) < self.tooltip_delay
         self.now_ms = self.now_ms.saturating_add(milliseconds)
@@ -395,7 +403,12 @@ where
 {
     /// Create the first view immediately so it can be inspected before presentation.
     fn new(model: A, width: f64, height: f64): Program<A, M> {
+        Program<A, M>.with_motion_preference(model, width, height, false)
+    }
+
+    priv fn with_motion_preference(model: A, width: f64, height: f64, reduced_motion: bool): Program<A, M> {
         let mut tree = Tree<M>.new(width, height)
+        tree.reduced_motion = reduced_motion
         let mut owner = model
         let initial = owner.init_effect()
         tree.rebuild(owner.view())

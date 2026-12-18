@@ -98,7 +98,7 @@ Pane<M> where M: Clone {
 
     priv fn apply_theme(&mut self, theme: Theme) {
         self.renderer.theme = theme
-        self.tree.reduced_motion = theme.reduced_motion
+        self.tree.set_reduced_motion(theme.reduced_motion)
         self.tree.dirty = true
     }
 

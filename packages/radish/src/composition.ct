@@ -84,7 +84,7 @@ priv fn map_deferred<M, N>(builder: Option<FnOnce(): DeferredView<M>>, route: &S
                 Option.Some(items) => Option.Some(map_list(items, &owner)),
                 Option.None => Option.None,
             }
-            DeferredView<N> { children, reveal: view.reveal }
+            DeferredView<N> { children, reveal: view.reveal, entrance: view.entrance }
         }
         return Option.Some(deferred)
     }

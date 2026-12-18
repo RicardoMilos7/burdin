@@ -1,5 +1,6 @@
 //! Versioned post-layout requests. Public reveal never moves focus; the
 //! private tree-selection request is scoped to its retained viewport.
+priv use animation.Entrance
 priv use retained.Tree
 priv use tree.{Element, Kind, Semantic}
 
@@ -14,14 +15,25 @@ struct RevealSetting : Copy, Clone {
 struct DeferredView<M> {
     children: Option<List<Element<M>>>,
     reveal: Option<RevealSetting>,
+    entrance: Option<Entrance>,
+}
+
+priv fn build_deferred<M>(earlier: Option<FnOnce(): DeferredView<M>>): DeferredView<M> {
+    match earlier {
+        Option.Some(build) => build(),
+        Option.None => DeferredView<M> { children: Option.None, reveal: Option.None, entrance: Option.None },
+    }
 }
 
 fn with_reveal<M>(earlier: Option<FnOnce(): DeferredView<M>>, setting: RevealSetting): DeferredView<M> {
-    let mut view = match earlier {
-        Option.Some(build) => build(),
-        Option.None => DeferredView<M> { children: Option.None, reveal: Option.None },
-    }
+    let mut view = build_deferred(earlier)
     view.reveal = Option.Some(setting)
+    view
+}
+
+fn with_entrance<M>(earlier: Option<FnOnce(): DeferredView<M>>, entrance: Option<Entrance>): DeferredView<M> {
+    let mut view = build_deferred(earlier)
+    view.entrance = entrance
     view
 }
 

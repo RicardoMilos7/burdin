@@ -399,7 +399,7 @@ where
     /// Set the native runner's app-selected palette and request a redraw.
     fn set_theme(&mut self, theme: Theme) {
         self.renderer.theme = theme
-        self.program.tree.reduced_motion = theme.reduced_motion
+        self.program.tree.set_reduced_motion(theme.reduced_motion)
         self.program.tree.dirty = true
     }
 
