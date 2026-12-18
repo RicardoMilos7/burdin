@@ -474,10 +474,15 @@ carrot run packages/radish/examples/raster_pdf.ct -- --help
 carrot run packages/radish/examples/raster_pdf.ct -- --output report.pdf
 ```
 
-The example refuses to replace an existing report. The encoder returns bytes and never opens a viewer, printer or network.
-It inserts no dates, source paths, model fields or title metadata.
-A scene capture still contains the app pixels you chose to capture;
-review those before sharing its PDF.
+The example refuses to replace an existing report. The encoder returns bytes
+and never opens a viewer, printer or network. It inserts no dates, source
+paths, model fields or title metadata. Review the captured pixels before
+sharing the PDF.
+
+This preview shows the [filtered table capture](../data/#filter-the-table-from-the-model)
+centered on one Letter page.
+
+<img src="../../raster-pdf-preview.png" width="510" height="660" loading="lazy" alt="A Letter PDF page with the Radish seed inventory table centered on the sheet" />
 
 The fixed bounds are 1–32 pages and 8 Mi pixels total, with an image axis
 limit of 16,384 pixels. Borrowed source pixels occupy at most 32 MiB and
