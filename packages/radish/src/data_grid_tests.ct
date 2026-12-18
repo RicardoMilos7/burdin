@@ -73,5 +73,5 @@ bench "virtual_grid_scroll_100000_cells_60_frames" {
         let _ = gallery.scroll_by(18.5)
         tree.rebuild(gallery.view(card, |delta| delta))
     }
-    assert(tree.nodes.len() <= 37)?
+    assert(tree.nodes.len() <= 37)
 }

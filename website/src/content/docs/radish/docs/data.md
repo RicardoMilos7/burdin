@@ -680,3 +680,10 @@ turns without GPU or window presentation:
 carrot run packages/radish/examples/virtual_gallery.ct -- --capture gallery.png
 carrot bench packages/radish virtual_grid_scroll --release
 ```
+
+Reference run on a shared Linux x86-64 VM: **4.03 ms median per
+60 scroll-and-layout turns** across 12 optimized samples (about 67 µs
+per turn in this workload). The probe starts from an empty retained tree,
+builds the visible 100,000-item gallery window and reconciles each scroll.
+It does not paint or present frames, and is not a GPU or desktop latency
+measurement.
