@@ -818,12 +818,13 @@ static int cw_win32_present(void *state, void *opaque, int width, int height,
         window->frame = grown;
         window->frame_capacity = length;
     }
-    // Retain a copy for WM_PAINT after occlusion. 32-bit BI_RGB consumes
-    // BGRX; top-level opaque windows intentionally do not use input alpha.
+    // Retain a copy for WM_PAINT after occlusion. Opaque native hosts
+    // composite straight RGBA over black; the top-down GDI DIB consumes BGRX.
     for (size_t i = 0; i < length; i += 4) {
-        window->frame[i] = rgba[i + 2];
-        window->frame[i + 1] = rgba[i + 1];
-        window->frame[i + 2] = rgba[i];
+        unsigned alpha = rgba[i + 3];
+        window->frame[i] = (uint8_t)((rgba[i + 2] * alpha + 127) / 255);
+        window->frame[i + 1] = (uint8_t)((rgba[i + 1] * alpha + 127) / 255);
+        window->frame[i + 2] = (uint8_t)((rgba[i] * alpha + 127) / 255);
         window->frame[i + 3] = 0;
     }
     window->frame_width = width;

@@ -48,8 +48,8 @@ static HWND hwnd_for(const CwBackend *backend, void *loop, void *window) {
 }
 
 static void check_blit(const CwBackend *backend, void *loop, void *window) {
-    uint8_t rgba[] = {255, 0, 0, 7, 0, 255, 0, 8, 0, 0, 255, 9, 255, 255, 0, 10};
-    const uint8_t bgrx[] = {0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 255, 255, 0};
+    uint8_t rgba[] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 0, 255, 200, 0, 128};
+    const uint8_t bgrx[] = {0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 100, 128, 0};
     assert(!backend->present(loop, window, 0, 2, rgba, sizeof(rgba)));
     assert(!backend->present(loop, window, 2, 2, rgba, sizeof(rgba) - 1));
     assert(!backend->present(loop, window, 32768, 32768, rgba, (size_t)32768 * 32768 * 4));
