@@ -127,6 +127,15 @@ int main(void) {
     assert(!cw_cocoa_clipboard_copy("abcdef",6,clip,6,&written));
     assert(cw_cocoa_clipboard_copy("",0,clip,sizeof(clip),&written)&&written==0&&clip[0]==0);
     assert(cw_cocoa_backend()->metal&&cw_cocoa_backend()->edit&&cw_cocoa_backend()->clipboard_get&&cw_cocoa_backend()->clipboard_set);
+    assert(cw_cocoa_parent_token(-1,1)==UINT64_C(0x1ffffffff));
+    assert(cw_cocoa_parent_token(0,0)==0);
+    assert(cw_cocoa_backend()->cursor&&cw_cocoa_backend()->manage);
+    assert(strcmp(cw_cocoa_cursor_selector(1),"pointingHandCursor")==0);
+    assert(!cw_cocoa_cursor_selector(6)&&!cw_cocoa_cursor_selector(7)&&!cw_cocoa_cursor_selector(14)&&!cw_cocoa_cursor_selector(-1));
+    assert(cw_cocoa_cursor_should_hide(1,1,1,0));
+    assert(!cw_cocoa_cursor_should_hide(1,0,1,0)&&!cw_cocoa_cursor_should_hide(0,1,1,0)&&!cw_cocoa_cursor_should_hide(1,1,0,0));
+    assert(cw_cocoa_fullscreen_needed(1,0,0)&&cw_cocoa_fullscreen_needed(0,1,0));
+    assert(!cw_cocoa_fullscreen_needed(1,1,0)&&!cw_cocoa_fullscreen_needed(0,1,1));
     assert(cw_cocoa_backend()->dialog);
     int any=0;
     const char filters[]="Sources\0ct;rs\0Archives\0tar.gz;zip\0";

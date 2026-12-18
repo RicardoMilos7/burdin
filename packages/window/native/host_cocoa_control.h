@@ -1,0 +1,144 @@
+// Cursor and window-management services; no private AppKit selectors or global
+// mouse disassociation/warping is used to fake unsupported pointer grabs.
+#ifndef CARROT_WINDOW_HOST_COCOA_CONTROL_H
+#define CARROT_WINDOW_HOST_COCOA_CONTROL_H
+static const char *cw_cocoa_cursor_selector(int icon) {
+    static const char *const selectors[22] = {
+        "arrowCursor", "pointingHandCursor", "IBeamCursor", "crosshairCursor",
+        "closedHandCursor", "operationNotAllowedCursor", NULL, NULL,
+        "openHandCursor", "closedHandCursor", "resizeUpCursor", "resizeDownCursor",
+        "resizeRightCursor", "resizeLeftCursor", NULL, NULL, NULL, NULL,
+        "resizeUpDownCursor", "resizeLeftRightCursor", "zoomInCursor", "zoomOutCursor",
+    };
+    return icon >= 0 && icon < 22 ? selectors[icon] : NULL;
+}
+static int cw_cocoa_cursor_should_hide(int inside, int key, int active, int visible) {
+    return inside && key && active && !visible;
+}
+static void cw_cocoa_cursor_sync(CwCocoaWindow *host, int inside) {
+    CwCocoaLoop *loop = host->loop;
+    host->pointer_inside = inside != 0;
+    int active = inside && host->live && cw_cocoa_boolean(host->window, "isKeyWindow")
+        && cw_cocoa_boolean(loop->app, "isActive");
+    if (!active && loop->cursor_owner != host->token) return;
+    int hidden = cw_cocoa_cursor_should_hide(inside, active, active, host->cursor_visible);
+    if (hidden != loop->cursor_hidden) {
+        cw_cocoa_void(cw_cocoa_runtime.get_class("NSCursor"), hidden ? "hide" : "unhide");
+        loop->cursor_hidden = hidden;
+    }
+    loop->cursor_owner = active ? host->token : 0;
+    if (active) cw_cocoa_void(host->cursor ? host->cursor : cw_cocoa_id(cw_cocoa_runtime.get_class("NSCursor"), "arrowCursor"), "set");
+}
+static void cw_cocoa_cursor_rects(CwCocoaId self, CwCocoaSel command) {
+    (void)command;
+    CwCocoaWindow *host = cw_cocoa_host(self);
+    if (!host) return;
+    CwCocoaId cursor = host->cursor ? host->cursor : cw_cocoa_id(cw_cocoa_runtime.get_class("NSCursor"), "arrowCursor");
+    CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaRect, CwCocoaId))(
+        self, cw_cocoa_sel("addCursorRect:cursor:"), cw_cocoa_rect(self, "bounds"), cursor);
+}
+static int cw_cocoa_cursor(void *opaque, void *owner, int icon, int visible, int grab) {
+    CwCocoaWindow *host = owner;
+    const char *selector = cw_cocoa_cursor_selector(icon);
+    if (!host || !host->live || host->loop != opaque || !cw_cocoa_main()) return cw_fail("Invalid AppKit cursor request");
+    if (grab != 0) return cw_fail("AppKit confined/locked pointer grabs are not implemented; no global mouse lock was applied");
+    if (!selector) return cw_fail("This cursor icon has no implemented public AppKit representation");
+    CwCocoaId pool = cw_cocoa_pool();
+    CwCocoaId type = cw_cocoa_runtime.get_class("NSCursor");
+    if (!CW_COCOA_SEND(unsigned char (*)(CwCocoaId, CwCocoaSel, CwCocoaSel))(
+        type, cw_cocoa_sel("respondsToSelector:"), cw_cocoa_sel(selector))) {
+        cw_cocoa_void(pool, "drain"); return cw_fail("This cursor is not available on the current macOS version");
+    }
+    CwCocoaId cursor = cw_cocoa_id(type, selector);
+    if (!cursor) { cw_cocoa_void(pool, "drain"); return cw_fail("AppKit could not create the requested cursor"); }
+    cw_cocoa_void(cursor, "retain");
+    if (host->cursor) cw_cocoa_void(host->cursor, "release");
+    host->cursor = cursor; host->cursor_visible = visible != 0;
+    cw_cocoa_object(host->window, "invalidateCursorRectsForView:", host->view);
+    cw_cocoa_cursor_sync(host, host->pointer_inside);
+    cw_cocoa_void(pool, "drain");
+    return 1;
+}
+static int cw_cocoa_fullscreen_needed(int desired, int current, int transitioning) {
+    return !transitioning && !!desired != !!current;
+}
+static void cw_cocoa_fullscreen_apply(CwCocoaWindow *host) {
+    int current = (cw_cocoa_number(host->window, "styleMask") & (1ul << 14)) != 0;
+    if (cw_cocoa_fullscreen_needed(host->fullscreen_desired, current, host->fullscreen_transition)) {
+        host->fullscreen_transition = 1;
+        cw_cocoa_object(host->window, "toggleFullScreen:", NULL);
+    }
+}
+static void cw_cocoa_fullscreen(CwCocoaId self, CwCocoaSel command, CwCocoaId notification) {
+    (void)notification;
+    CwCocoaWindow *host = cw_cocoa_host(self);
+    if (!host) return;
+    if (command == cw_cocoa_sel("windowWillEnterFullScreen:") || command == cw_cocoa_sel("windowWillExitFullScreen:")) {
+        if (!host->fullscreen_transition) host->fullscreen_desired = command == cw_cocoa_sel("windowWillEnterFullScreen:");
+        host->fullscreen_transition = 1;
+    } else if (command == cw_cocoa_sel("windowDidFailToEnterFullScreen:") || command == cw_cocoa_sel("windowDidFailToExitFullScreen:")) {
+        host->fullscreen_transition = 0;
+        host->fullscreen_desired = (cw_cocoa_number(host->window, "styleMask") & (1ul << 14)) != 0;
+        cw_cocoa_error(host->loop, "AppKit could not complete its fullscreen transition");
+    } else {
+        host->fullscreen_transition = 0;
+        cw_cocoa_fullscreen_apply(host); // Honour the latest request made during animation.
+        CwEvent event = {0}; event.kind = CW_REDRAW; cw_cocoa_queue(host, event);
+    }
+}
+static uint64_t cw_cocoa_parent_token(int low, int high) {
+    return (uint64_t)(uint32_t)low | ((uint64_t)(uint32_t)high << 32);
+}
+static int cw_cocoa_manage(void *opaque, void *owner, int action, int a, int b) {
+    CwCocoaWindow *host = owner;
+    if (!host || !host->live || host->loop != opaque || !cw_cocoa_main()) return cw_fail("Invalid AppKit window-management request");
+    if (action < 1 || action > 6) return cw_fail("Unknown AppKit window-management action");
+    if (action == 2 && a != 0 && a != 1) return cw_fail("AppKit exclusive display-mode fullscreen is not implemented");
+    if ((action == 3 || action == 4) && a != 0 && a != 1) return cw_fail("Invalid AppKit window-management Boolean");
+    CwCocoaId pool = cw_cocoa_pool();
+    int result = 1;
+    if (action == 1) {
+        CwCocoaPoint point = {(double)a, cw_cocoa_screen_top() - (double)b};
+        CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaPoint))(host->window, cw_cocoa_sel("setFrameTopLeftPoint:"), point);
+    } else if (action == 2) {
+        unsigned long style = cw_cocoa_number(host->window, "styleMask");
+        if (a && !(style & 1ul)) result = cw_fail("AppKit system fullscreen requires a titled window");
+        else {
+            unsigned long behavior = cw_cocoa_number(host->window, "collectionBehavior");
+            CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, unsigned long))(
+                host->window, cw_cocoa_sel("setCollectionBehavior:"), behavior | (1ul << 7));
+            host->fullscreen_desired = a;
+            cw_cocoa_fullscreen_apply(host);
+        }
+    } else if (action == 3) {
+        if (host->fullscreen_transition || (cw_cocoa_number(host->window, "styleMask") & (1ul << 14)))
+            result = cw_fail("Leave AppKit fullscreen before changing maximization");
+        else if (a && !(cw_cocoa_number(host->window, "styleMask") & 8ul))
+            result = cw_fail("This AppKit window is not resizable");
+        else if (cw_cocoa_boolean(host->window, "isZoomed") != a) cw_cocoa_object(host->window, "zoom:", NULL);
+    } else if (action == 4) {
+        CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, long))(host->window, cw_cocoa_sel("setLevel:"), a ? 3l : 0l);
+    } else if (action == 5) {
+        cw_cocoa_object(host->window, "makeKeyAndOrderFront:", NULL);
+        cw_cocoa_bool(host->loop->app, "activateIgnoringOtherApps:", 1);
+    } else if (action == 6) {
+        uint64_t token = cw_cocoa_parent_token(a, b);
+        CwCocoaWindow *parent = host->loop->windows;
+        while (parent && (parent->token != token || !parent->live)) parent = parent->next;
+        CwCocoaId old = cw_cocoa_id(host->window, "sheetParent");
+        if (token && (!parent || parent == host)) result = cw_fail("AppKit modal parent must be another live window in this loop");
+        else if (old && token && old != parent->window)
+            result = cw_fail("Detach the existing AppKit modal sheet before changing its parent");
+        else if (!token && old) {
+            cw_cocoa_object(old, "endSheet:", host->window);
+            cw_cocoa_object(host->window, "orderOut:", NULL); // Detaching a sheet hides it; caller may show it again.
+        } else if (token && !old) {
+            cw_cocoa_object(host->window, "orderOut:", NULL);
+            CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaId, void *))(
+                parent->window, cw_cocoa_sel("beginSheet:completionHandler:"), host->window, NULL);
+        }
+    }
+    cw_cocoa_void(pool, "drain");
+    return result;
+}
+#endif

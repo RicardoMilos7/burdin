@@ -51,9 +51,32 @@ querying handles leaves software mode unchanged.
 Clipboard reads return an owned bounded UTF-8 snapshot, including a distinct
 empty-string success; missing text format differs from read failure. Invalid
 UTF-8/NUL/oversized writes are rejected before clearing the pasteboard. No native
-clipboard is accessed by the pure C tests. Fullscreen, cursor/grab modes,
-parent/modal relationships and touch/gamepads still need their shared transport
-methods and implementation. AccessKit integration is owned by the frontend; these NSViews have not been tested with VoiceOver.
+clipboard is accessed by the pure C tests. Exclusive display-mode fullscreen,
+confined/locked pointer grabs, unavailable public cursor icons and touch/gamepad
+integration remain unsupported. AccessKit integration is owned by the frontend; these NSViews have not been tested with VoiceOver.
+
+## Cursor and window controls
+
+Cursor icons use public `NSCursor` methods, checked for availability before use.
+Move uses the platform's closed-hand drag cursor. Wait/progress and diagonal
+resize cursors are not faked with unrelated arrows; they fail explicitly in this
+checkpoint, as do zoom icons on older macOS releases without those methods.
+Visibility uses balanced hide/unhide calls only while the pointer belongs to an
+active key window and is restored on exit/focus loss/destruction. Confined and
+locked pointer modes are rejected; no unsafe global cursor warp/disassociation
+is applied.
+
+Move uses native AppKit global desktop points. Maximize, floating/topmost level
+and foreground requests use AppKit's corresponding operations. Borderless
+fullscreen uses native Spaces fullscreen on titled windows, tracking the latest
+request during asynchronous entry/exit. Untitled-window fullscreen and exclusive
+display-mode switches fail explicitly; transition failures reach the event loop.
+
+Modal parents are real AppKit sheets, not merely child-window ownership.
+Detaching ends the sheet and hides the child. After dismissal the caller must
+show it explicitly if it should become a normal window; changing between two
+parents requires detaching first. The shared frontend validates relationships,
+rejects cycles and keeps parent windows alive until children close.
 
 ## Asynchronous native panels
 

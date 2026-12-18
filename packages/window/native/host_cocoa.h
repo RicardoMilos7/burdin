@@ -58,16 +58,18 @@ typedef struct CwCocoaLoop {
     CwCocoaDialog *dialogs;
     CwEvent *events;
     size_t read, count, capacity;
-    int failed, closing;
+    int failed, closing, cursor_hidden;
+    uint64_t cursor_owner;
 } CwCocoaLoop;
 struct CwCocoaWindow {
     CwCocoaLoop *loop;
     CwCocoaWindow *next;
-    CwCocoaId window, view, delegate, tracking, marked, metal;
+    CwCocoaId window, view, delegate, tracking, marked, metal, cursor;
     uint64_t token;
     uint8_t *pixels;
     size_t pixel_length;
     int pixel_width, pixel_height, live, editing;
+    int cursor_visible, pointer_inside, fullscreen_desired, fullscreen_transition;
     double scale;
     CwCocoaRange selection;
     CwCocoaRect caret;
@@ -76,6 +78,9 @@ struct CwCocoaWindow {
 };
 static CwCocoaLoop *cw_cocoa_active;
 static void cw_cocoa_cancel_dialogs(CwCocoaLoop *loop, uint64_t owner);
+static void cw_cocoa_cursor_sync(CwCocoaWindow *host, int inside);
+static void cw_cocoa_cursor_rects(CwCocoaId self, CwCocoaSel command);
+static void cw_cocoa_fullscreen(CwCocoaId self, CwCocoaSel command, CwCocoaId notification);
 
 // objc_msgSend is always cast to the exact method ABI, including floating-point
 // and struct arguments. NSRect returns use stret on x86_64, never on arm64.
@@ -293,7 +298,11 @@ static void cw_cocoa_focus(CwCocoaId self, CwCocoaSel command, CwCocoaId notific
     if (!host) return;
     CwEvent event = {0}; event.kind = CW_FOCUS;
     event.a = command == cw_cocoa_sel("windowDidBecomeKey:");
-    if (!event.a) memset(host->keys, 0, sizeof(host->keys));
+    if (!event.a) {
+        memset(host->keys, 0, sizeof(host->keys));
+        int inside = host->pointer_inside; cw_cocoa_cursor_sync(host, 0); host->pointer_inside = inside;
+    }
+    else cw_cocoa_cursor_sync(host, host->pointer_inside);
     cw_cocoa_queue(host, event);
 }
 static void cw_cocoa_backing(CwCocoaId self, CwCocoaSel command, CwCocoaId notification) {
@@ -324,6 +333,12 @@ static void cw_cocoa_mouse(CwCocoaId self, CwCocoaSel command, CwCocoaId input) 
         || command == cw_cocoa_sel("rightMouseDown:") || command == cw_cocoa_sel("rightMouseUp:")
         || command == cw_cocoa_sel("otherMouseDown:") || command == cw_cocoa_sel("otherMouseUp:")) kind = CW_BUTTON;
     CwEvent event = cw_cocoa_input(host, input, kind);
+    if (kind == CW_ENTER) cw_cocoa_cursor_sync(host, 1);
+    else if (kind == CW_LEAVE) cw_cocoa_cursor_sync(host, 0);
+    else if (kind == CW_MOTION) {
+        CwCocoaRect backing = cw_cocoa_convert_rect(host->view, "convertRectToBacking:", cw_cocoa_rect(host->view, "bounds"));
+        cw_cocoa_cursor_sync(host, event.x >= 0.0 && event.y >= 0.0 && event.x < backing.size.width && event.y < backing.size.height);
+    }
     if (kind == CW_BUTTON) {
         unsigned long button = cw_cocoa_number(input, "buttonNumber");
         event.a = button == 0 ? 1 : button == 1 ? 3 : button == 2 ? 2 : button == 3 ? 4 : button == 4 ? 5 : 0;
@@ -518,11 +533,11 @@ static void cw_cocoa_draw(CwCocoaId self, CwCocoaSel command, CwCocoaRect dirty)
     (void)command; (void)dirty;
     CwCocoaWindow *host = cw_cocoa_host(self);
     if (!host || !host->pixels || host->metal) return;
-    unsigned char *plane = host->pixels;
+    unsigned char *planes[5] = {host->pixels, NULL, NULL, NULL, NULL};
     CwCocoaId image = cw_cocoa_id(cw_cocoa_runtime.get_class("NSBitmapImageRep"), "alloc");
     image = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, unsigned char **, long, long, long, long, unsigned char, unsigned char, CwCocoaId, unsigned long, long, long))(
         image, cw_cocoa_sel("initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:"),
-        &plane, (long)host->pixel_width, (long)host->pixel_height, 8l, 4l, 1, 0, cw_cocoa_runtime.rgb, 2ul, (long)host->pixel_width * 4l, 32l);
+        planes, (long)host->pixel_width, (long)host->pixel_height, 8l, 4l, 1, 0, cw_cocoa_runtime.rgb, 2ul, (long)host->pixel_width * 4l, 32l);
     if (!image) { cw_cocoa_error(host->loop, "Could not create AppKit RGBA image representation"); return; }
     CwCocoaRect bounds = cw_cocoa_rect(self, "bounds");
     CwCocoaSize image_size = {(double)host->pixel_width, (double)host->pixel_height};
@@ -644,6 +659,7 @@ static int cw_cocoa_classes(void) {
     CW_COCOA_METHOD(view, "acceptsFirstResponder", cw_cocoa_yes, "c@:");
     CW_COCOA_METHOD(view, "acceptsFirstMouse:", cw_cocoa_first_mouse, "c@:@");
     CW_COCOA_METHOD(view, "isFlipped", cw_cocoa_yes, "c@:");
+    CW_COCOA_METHOD(view, "resetCursorRects", cw_cocoa_cursor_rects, "v@:");
     CW_COCOA_METHOD(view, "drawRect:", cw_cocoa_draw, "v@:{CGRect={CGPoint=dd}{CGSize=dd}}");
     const char *mouse[] = {"mouseDown:", "mouseUp:", "rightMouseDown:", "rightMouseUp:", "otherMouseDown:", "otherMouseUp:", "mouseMoved:", "mouseDragged:", "rightMouseDragged:", "otherMouseDragged:", "mouseEntered:", "mouseExited:", "scrollWheel:"};
     for (size_t i = 0; i < sizeof(mouse) / sizeof(*mouse); ++i) if (!cw_cocoa_method(view, mouse[i], (void (*)(void))cw_cocoa_mouse, "v@:@")) { cw_fail("Could not register AppKit pointer methods"); goto failed; }
@@ -676,6 +692,12 @@ static int cw_cocoa_classes(void) {
     CW_COCOA_METHOD(delegate, "windowDidChangeBackingProperties:", cw_cocoa_backing, "v@:@");
     CW_COCOA_METHOD(delegate, "windowDidDeminiaturize:", cw_cocoa_redraw, "v@:@");
     CW_COCOA_METHOD(delegate, "windowDidExpose:", cw_cocoa_redraw, "v@:@");
+    CW_COCOA_METHOD(delegate, "windowWillEnterFullScreen:", cw_cocoa_fullscreen, "v@:@");
+    CW_COCOA_METHOD(delegate, "windowWillExitFullScreen:", cw_cocoa_fullscreen, "v@:@");
+    CW_COCOA_METHOD(delegate, "windowDidEnterFullScreen:", cw_cocoa_fullscreen, "v@:@");
+    CW_COCOA_METHOD(delegate, "windowDidExitFullScreen:", cw_cocoa_fullscreen, "v@:@");
+    CW_COCOA_METHOD(delegate, "windowDidFailToEnterFullScreen:", cw_cocoa_fullscreen, "v@:@");
+    CW_COCOA_METHOD(delegate, "windowDidFailToExitFullScreen:", cw_cocoa_fullscreen, "v@:@");
     r->register_class(window); r->register_class(view); r->register_class(delegate);
     r->window_class = window;
     r->view_class = view; r->delegate_class = delegate;
@@ -749,6 +771,7 @@ static void cw_cocoa_destroy(void *opaque, void *value) {
     CwCocoaId pool = cw_cocoa_pool();
     *entry = host->next;
     cw_cocoa_cancel_dialogs(loop, host->token);
+    if (loop->cursor_owner == host->token) cw_cocoa_cursor_sync(host, 0);
     CwEvent event = {0}; event.kind = CW_DESTROYED;
     cw_cocoa_queue(host, event);
     host->live = 0; // Native callbacks must never dereference freed application state.
@@ -756,10 +779,13 @@ static void cw_cocoa_destroy(void *opaque, void *value) {
     cw_cocoa_runtime.set_ivar(host->view, "_carrotHost", NULL);
     cw_cocoa_runtime.set_ivar(host->delegate, "_carrotHost", NULL);
     cw_cocoa_object(host->window, "setDelegate:", NULL);
+    CwCocoaId parent = cw_cocoa_id(host->window, "sheetParent");
+    if (parent) cw_cocoa_object(parent, "endSheet:", host->window);
     cw_cocoa_object(host->window, "orderOut:", NULL);
     cw_cocoa_void(host->window, "close");
     if (host->tracking) { cw_cocoa_object(host->view, "removeTrackingArea:", host->tracking); cw_cocoa_void(host->tracking, "release"); }
     if (host->marked) cw_cocoa_void(host->marked, "release");
+    if (host->cursor) cw_cocoa_void(host->cursor, "release");
     if (host->metal) cw_cocoa_void(host->metal, "release");
     cw_cocoa_void(host->window, "release"); cw_cocoa_void(host->view, "release"); cw_cocoa_void(host->delegate, "release");
     free(host->pixels); free(host);
@@ -787,7 +813,7 @@ static void *cw_cocoa_create(void *opaque, const CwConfig *config) {
     }
     CwCocoaWindow *host = calloc(1, sizeof(*host));
     if (!host) { cw_fail("Could not allocate AppKit window"); return NULL; }
-    host->loop = loop; host->token = config->token; host->live = 1;
+    host->loop = loop; host->token = config->token; host->live = 1; host->cursor_visible = 1;
     host->caret = (CwCocoaRect){{0, 0}, {1, 16}};
     host->selection = (CwCocoaRange){CW_COCOA_NOT_FOUND, 0};
     CwCocoaId pool = cw_cocoa_pool();
@@ -935,16 +961,17 @@ static int cw_cocoa_poll(void *opaque, CwEvent *out) {
 }
 #include "host_cocoa_services.h"
 #include "host_cocoa_dialogs.h"
+#include "host_cocoa_control.h"
 static const CwBackend *cw_cocoa_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE
-            | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS,
+            | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE,
         .open = cw_cocoa_open, .close = cw_cocoa_close, .create = cw_cocoa_create,
         .destroy = cw_cocoa_destroy, .metrics = cw_cocoa_metrics, .native = cw_cocoa_native,
         .title = cw_cocoa_title, .size = cw_cocoa_size, .visible = cw_cocoa_visible,
         .present = cw_cocoa_present, .poll = cw_cocoa_poll,
         .clipboard_get = cw_cocoa_clipboard_get, .clipboard_set = cw_cocoa_clipboard_set,
-        .edit = cw_cocoa_edit, .metal = cw_cocoa_metal, .dialog = cw_cocoa_dialog,
+        .edit = cw_cocoa_edit, .metal = cw_cocoa_metal, .dialog = cw_cocoa_dialog, .cursor = cw_cocoa_cursor, .manage = cw_cocoa_manage,
     };
     // PREEDIT covers native composition/caret placement. Surrounding-document
     // reconversion is not supplied by this transport; see the readiness notes.
