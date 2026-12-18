@@ -270,17 +270,20 @@ NoticeQueue<A> {
         for entry in self.entries {
             let id = entry.id
             let key = format("notice-{id}")
-            let body = format("{}{}", level_label(entry.notice.level), entry.notice.title)
+            let title = entry.notice.title.as_str()
+            let body = format("{}{title}", level_label(entry.notice.level))
             let mut rows = List<Element<M>>.new()
             rows.push(text<M>(body.as_str()).styled(Style.new().foreground(theme.text)).live_region().grow())
             if let Option.Some(action) = entry.notice.action {
-                rows.push(button(action.label.as_str()).on_press(map(NoticeEvent.Activate(id))).key("action"))
+                let label = action.label.as_str()
+                rows.push(button(label).on_press(map(NoticeEvent.Activate(id))).named("{label}: {title}").key("action"))
             }
-            rows.push(button("Dismiss").on_press(map(NoticeEvent.Dismiss(id))).key("dismiss"))
+            rows.push(button("Dismiss").on_press(map(NoticeEvent.Dismiss(id))).named("Dismiss: {title}").key("dismiss"))
             cards.push(
                 Element<M>
                     .group(Kind.Wrap, rows)
                     .key(key.as_str())
+                    .named(body.as_str())
                     .spacing(8.0)
                     .padding(10.0)
                     .align_children(Align.Center)
