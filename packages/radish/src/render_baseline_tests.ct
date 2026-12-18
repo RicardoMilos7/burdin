@@ -158,6 +158,7 @@ priv fn non_glyph_quads(frame: &DisplayList): List<Quad> {
     let mut out = List<Quad>.new()
     for quad in frame.commands.iter() {
         if quad.image.is_none() {
+            // lint: allow(large_copy_in_loop)
             out.push(quad)
         }
     }

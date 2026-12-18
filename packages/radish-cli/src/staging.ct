@@ -5,7 +5,7 @@ priv use std.fs.{File, OpenOptions}
 priv use std.io.IoErrorKind
 priv use std.path.Path
 priv use std.rw.SeekFrom
-priv use std.serialize.{DeError, Serializer}
+priv use std.serialize.DeError
 priv use std.target.{Os, os}
 priv use unicode.{case_fold, nfd}
 

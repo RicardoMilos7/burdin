@@ -5076,7 +5076,6 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let (usize_ty, ptr_ty, i32_ty) = (self.usize_ty, self.ptr_ty, self.i32());
         let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
         let free = libc(self.module, "free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
-        let fopen = libc(self.module, "fopen", ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
         let fread = libc(
             self.module,
             "fread",
@@ -5089,10 +5088,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             i32_ty.fn_type(&[ptr_ty.into(), usize_ty.into(), ptr_ty.into()], false),
         );
         let (path, plen, out) = (Self::ptr_param(f, 0), Self::int_param(f, 1), Self::ptr_param(f, 2));
-        let cpath = self.cstring_of(path, plen, malloc)?;
-        let mode = self.bytes(b"rb\0");
-        let file =
-            self.call(fopen, &[cpath.into(), mode.into()])?.expect("fopen returns a pointer").into_pointer_value();
+        let cpath = self.fs_path(path, plen, malloc, None, None)?;
+        let file = self.open_stream(cpath, "rb")?;
         let null = self.b.build_is_null(file, "").map_err(llvm_err)?;
         let ok = self.block(f, "read.open");
         let fail = self.block(f, "read.fail");
@@ -5141,7 +5138,6 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     fn write_file(&mut self, _h: &Helpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
         let (usize_ty, ptr_ty, i32_ty) = (self.usize_ty, self.ptr_ty, self.i32());
         let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
-        let fopen = libc(self.module, "fopen", ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
         let fwrite = libc(
             self.module,
             "fwrite",
@@ -5153,10 +5149,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let f = self.function("carrot_rt_write_file", i32_ty.fn_type(&params, false));
         let (path, plen, text, tlen) =
             (Self::ptr_param(f, 0), Self::int_param(f, 1), Self::ptr_param(f, 2), Self::int_param(f, 3));
-        let cpath = self.cstring_of(path, plen, malloc)?;
-        let mode = self.bytes(b"wb\0");
-        let file =
-            self.call(fopen, &[cpath.into(), mode.into()])?.expect("fopen returns a pointer").into_pointer_value();
+        let cpath = self.fs_path(path, plen, malloc, None, None)?;
+        let file = self.open_stream(cpath, "wb")?;
         let null = self.b.build_is_null(file, "").map_err(llvm_err)?;
         let ok = self.block(f, "write.open");
         let fail = self.block(f, "write.fail");
@@ -6418,6 +6412,26 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.call(free, &[text.into()])?;
         self.b.build_return(Some(&i32_ty.const_zero())).map_err(llvm_err)?;
         Ok(())
+    }
+
+    /// Opens the stream of a path `fs_path` made: `fopen`, or `_wfopen` with a UTF-16 mode on Windows.
+    fn open_stream(&mut self, path: PointerValue<'ctx>, mode: &str) -> GenResult<PointerValue<'ctx>> {
+        let ptr_ty = self.ptr_ty;
+        let name = if self.windows { "_wfopen" } else { "fopen" };
+        let open = libc(self.module, name, ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
+        let mode = if self.windows {
+            let unit = self.cx.i16_type();
+            let units: Vec<_> = mode.encode_utf16().chain([0]).map(|u| unit.const_int(u64::from(u), false)).collect();
+            let value = unit.const_array(&units);
+            let global = self.module.add_global(value.get_type(), None, "carrot_rt_wide_mode");
+            global.set_initializer(&value);
+            global.set_constant(true);
+            global.set_linkage(Linkage::Private);
+            global.as_pointer_value()
+        } else {
+            self.bytes(format!("{mode}\0").as_bytes())
+        };
+        Ok(self.call(open, &[path.into(), mode.into()])?.expect("fopen returns a pointer").into_pointer_value())
     }
 
     /// Materialize the path for a filesystem call. On Windows, conversion failure returns immediately:

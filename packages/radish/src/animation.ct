@@ -829,6 +829,7 @@ AnimationSet {
             let clip = bounds.intersection(ancestor)
             let base_clip = nodes[i].clip
             if !same_rect(base, bounds) || !same_rect(base_clip, clip) {
+                // lint: allow(large_copy_in_loop)
                 self.projected.push(Geometry { index: i, id, bounds: base, clip: base_clip })
                 nodes[i].bounds = bounds
                 nodes[i].clip = clip

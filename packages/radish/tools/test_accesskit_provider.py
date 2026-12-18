@@ -109,7 +109,7 @@ class Provider(unittest.TestCase):
         outside = self.root.parent / "outside-accesskit"
         self.data["library"]["file"] = "../" + outside.name
         # Traversal is never an acquisition/search fallback, even if absent.
-        self.rejected("No such|escapes")
+        self.rejected("missing local file|escapes")
         self.fixture("linux-x86_64")
         self.data["library"]["file"] = "//server/share/library"
         self.rejected("local file")

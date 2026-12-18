@@ -4,6 +4,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdarg.h>
+
+// carrot_window.c defines this before it includes the backends. The smoke run reads no desktop preference.
+static int cw_linux_dark_mode(void) { return 0; }
 #include "../host_wayland.h"
 
 static const char *last_error;

@@ -34,6 +34,8 @@ if arch is None:
 cc = shlex.split(os.environ.get("CC", "cc"))
 flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
 source = ROOT / "packages/radish/tests/native_access.c"
+# carrot_ui.c delegates windowing to this shim, as the driver links them. No probe opens a window.
+window = str(ROOT / "packages/window/native/carrot_window.c")
 with tempfile.TemporaryDirectory(prefix="carrot-accesskit-provider-") as temporary:
     root = Path(temporary)
     mock_library = root / "controlled-mock.so"
@@ -43,8 +45,8 @@ with tempfile.TemporaryDirectory(prefix="carrot-accesskit-provider-") as tempora
     (root / "incomplete.c").write_text("int not_an_accesskit_provider(void) { return 0; }\n")
     subprocess.run(cc + flags + ["-DCARROT_TEST_ACCESSKIT_PROVIDER", "-fPIC", "-shared", str(source), "-o", str(mock_library)], check=True)
     subprocess.run(cc + flags + ["-fPIC", "-shared", str(root / "incomplete.c"), "-o", str(incomplete)], check=True)
-    subprocess.run(cc + flags + [str(ROOT / "packages/radish/tests/access_provider.c"), "-pthread", "-ldl", "-lm", "-o", str(probe)], check=True)
-    subprocess.run(cc + flags + [str(source), "-pthread", "-ldl", "-lm", "-o", str(bridge)], check=True)
+    subprocess.run(cc + flags + [str(ROOT / "packages/radish/tests/access_provider.c"), window, "-pthread", "-ldl", "-lm", "-o", str(probe)], check=True)
+    subprocess.run(cc + flags + [str(source), window, "-pthread", "-ldl", "-lm", "-o", str(bridge)], check=True)
     for value, expected in (("relative.so", "2"), (str(root / "absent.so"), "3"), (str(incomplete), "4"), (str(mock_library), "1")):
         env = {**os.environ, "CARROT_ACCESSKIT_LIBRARY": value}
         subprocess.run([str(probe), "0"], env=env, check=True)

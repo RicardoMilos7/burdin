@@ -54,15 +54,15 @@ The main-thread-only owner returns actual handles and physical framebuffer
 metrics. For GPU presentation, borrow a Win32, Xlib or Wayland handle
 via `NativeEventLoop.raw_window_handle`. On macOS explicitly acquire the
 window's CAMetalLayer, pass it to the GPU package, then drop the GPU surface
-before releasing the layer. The [GPU surface example](../gpu/examples/surface_policy.ct)
+before releasing the layer. The [GPU surface example](https://github.com/RicardoMilos7/carrot/blob/main/packages/gpu/examples/surface_policy.ct)
 shows that lifetime ordering. The old `Window.native_window_handle` accessor
 is checked: it returns a live handle only on Win32 and reports
 `UnsupportedPlatform` for synthetic windows. The old raw accessors are
 descriptors, not proof that a window exists. It cannot be sent/shared across threads. Capability bits distinguish
 missing services. Unsupported features return errors rather than synthetic state.
 The window example paints in software for up to 30 seconds; it does not install
-anything or prove GPU/native accessibility behavior. See the [native guide](../../website/src/content/docs/guide/native-windows.md)
-and [window contract](../../spec/window.md#staged-native-transport-1639).
+anything or prove GPU/native accessibility behavior. See the [native guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/guide/native-windows.md)
+and [window contract](https://github.com/RicardoMilos7/carrot/blob/main/spec/window.md#staged-native-transport-1639).
 
 Portable transport checks (Unix; no graphical session or clipboard access):
 

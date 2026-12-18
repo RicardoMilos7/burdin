@@ -6,7 +6,7 @@ priv use editor.Editor
 priv use events.{Input, Key, Modifiers}
 priv use popover.{Popover, PopoverDismiss}
 priv use retained.{Node, Tree}
-priv use tree.{Align, Element, Kind, Semantic, button}
+priv use tree.{Align, Element, Kind, Semantic}
 
 /// Memory is explicit for headless windows. Desktop hosts may export, but
 /// menus never turn an old Tree clipboard value into a native paste.

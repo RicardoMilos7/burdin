@@ -989,7 +989,7 @@ def macos_pkg(root, output_directory, expected_sha256=None, *, runner=None):
         }]))
         temporary = work / filename
         argv = [
-            str(_MACOS_PKGBUILD), "--root", str(payload), "--component-plist", str(components),
+            _MACOS_PKGBUILD.as_posix(), "--root", str(payload), "--component-plist", str(components),
             "--identifier", f"{identifier}.pkg", "--version", version,
             "--install-location", f"/Applications/{identifier}",
             # Override pkgbuild's implicit exclusions without filtering any

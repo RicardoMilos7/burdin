@@ -98,8 +98,8 @@ use checked UTF-8 to UTF-16 conversion and the Win32 wide-path APIs. A name
 with an embedded NUL fails rather than acting on its prefix. Descriptor I/O
 remains binary, and synchronization still happens before the atomic move.
 The code does not depend on the user's active ANSI code page or fall back to a
-different directory. This does not change directory enumeration or legacy
-text-only convenience calls.
+different directory. The text calls `read_to_string` and `write_file` take the
+same paths. This does not change directory enumeration.
 
 ## Tests
 

@@ -72,7 +72,7 @@ and [FreeType downloads/build guidance](https://freetype.org/download.html). Mat
 required licenses. No Carrot build or runtime downloads these libraries. Radish's offline `stage.py` accepts optional
 `harfbuzz` and `freetype` providers, their declared versions and notices, and sets explicit packaged overrides.
 Use its allowlisted Windows `loader_name` aliases when dependencies import `libharfbuzz-0.dll`/`libfreetype-6.dll`;
-do not arbitrarily rename DLL dependencies. See the [desktop packaging guide](../../website/src/content/docs/radish/docs/desktop.md).
+do not arbitrarily rename DLL dependencies. See the [desktop packaging guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/radish/docs/desktop.md).
 
 Run from the repo root with a compiler built from this checkout:
 
@@ -155,7 +155,7 @@ CARROT_FONTS_REQUIRE_COLOR=1 carrot run tests/s3_fonts/color
 
 The probe checks exact load flags, family inheritance, unchanged shaping and COLR pixel channels. Its counts
 are per-glyph masks, not assembled UI contrast or GPU/frame-rate measurements. See
-[the recorded comparison](../../docs/packages/fonts-hinting-measurements.md) for all results and tradeoffs.
+[the recorded comparison](https://github.com/RicardoMilos7/carrot/blob/main/docs/packages/fonts-hinting-measurements.md) for all results and tradeoffs.
 
 ### Optional color rasterization
 

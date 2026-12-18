@@ -1,4 +1,4 @@
-priv use dev_diagnostic.{DevDiagnostic, DevDiagnosticAction, DevDiagnosticError, dev_diagnostic_overlay}
+priv use dev_diagnostic.{DevDiagnostic, DevDiagnosticAction, DevDiagnosticError, ENABLED, dev_diagnostic_overlay}
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
 priv use retained.Tree
@@ -14,6 +14,11 @@ priv fn widget_id(tree: &Tree<DevDiagnosticAction>, key: str): usize {
 }
 
 test "development diagnostic preserves base identity and normal modal focus across replacement" {
+    if !ENABLED {
+        // A release build refuses every diagnostic, so there is no overlay to check.
+        assert_eq(DevDiagnostic.new(1, "Title", "Body").err(), Option.Some(DevDiagnosticError.Disabled))?
+        return Result.Ok(())
+    }
     let mut tree = Tree<DevDiagnosticAction>.new(440.0, 280.0)
     tree.rebuild(development_view(Option.None, 440.0, 280.0))
     let base = widget_id(&tree, "editing")
@@ -62,6 +67,11 @@ test "development diagnostic preserves base identity and normal modal focus acro
 }
 
 test "development diagnostic keeps safe actions and scrollable detail on a small viewport" {
+    if !ENABLED {
+        // A release build refuses every diagnostic, so there is no overlay to check.
+        assert_eq(DevDiagnostic.new(1, "Title", "Body").err(), Option.Some(DevDiagnosticError.Disabled))?
+        return Result.Ok(())
+    }
     let mut tree = Tree<DevDiagnosticAction>.new(190.0, 126.0)
     let detail = "One line of plain diagnostic text.\n".repeat(16)
     let issue = DevDiagnostic.new(10, "Preview", detail.as_str(), "", false).unwrap()
@@ -79,6 +89,11 @@ test "development diagnostic keeps safe actions and scrollable detail on a small
 }
 
 test "development diagnostic bounds UTF-8 fields and rejects non-display controls" {
+    if !ENABLED {
+        // A release build refuses every diagnostic, so there is no overlay to check.
+        assert_eq(DevDiagnostic.new(1, "Title", "Body").err(), Option.Some(DevDiagnosticError.Disabled))?
+        return Result.Ok(())
+    }
     let title = "é".repeat(80)
     let detail = "a".repeat(4096)
     let location = "b".repeat(384)

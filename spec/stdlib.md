@@ -2450,7 +2450,8 @@ fn process.run(command: str): Result<i32, IoError>
 ```
 
 `read_to_string` and `write_file` read and write raw bytes: there is no newline translation on Windows and no UTF-8
-normalization, so a string written and read back is byte-identical (`len` is the byte count). `process.run` runs the
+normalization, so a string written and read back is byte-identical (`len` is the byte count). Their path is UTF-8 on every
+system, as in `fs`; on Windows it is opened as UTF-16 (`m24_stdlib/text_file_utf8_path`). `process.run` runs the
 command through the system shell and returns its status: the POSIX wait status is shifted, the Windows status is
 returned as is. On failure each returns the matching `IoError` variant with its kind and OS code, and an integer
 `parse` returns `ParseIntError.Invalid` (`errors.md`, ERR10-ERR11). The byte-level helpers (`read`, `write`,

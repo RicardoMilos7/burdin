@@ -44,8 +44,8 @@ current input registry. It never falls back to another microphone. The
 returned recorder owns its own reference; either catalog can then be dropped.
 Keep “System default” as a separate choice that calls `Recording.start_default`.
 
-See the [audio guide](../../website/src/content/docs/guide/audio.md) for use
-and [the desktop checklist](../../docs/desktop-verification-1639-1759.md#1751-audio-playback-on-a-real-desktop)
+See the [audio guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/content/docs/guide/audio.md) for use
+and [the desktop checklist](https://github.com/RicardoMilos7/carrot/blob/main/docs/desktop-verification-1639-1759.md#1751-audio-playback-on-a-real-desktop)
 for deliberate playback. Compile with a Carrot driver built from the same
 checkout; overriding the packages path alone does not add its native shim.
 

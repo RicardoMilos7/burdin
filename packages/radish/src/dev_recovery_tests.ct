@@ -4,7 +4,7 @@ priv use tempfile.TempDir
 
 priv use app.App
 priv use app_preferences.load_settings_text
-priv use dev_checkpoint.{DevCheckpoint, DevRestore}
+priv use dev_checkpoint.{DevCheckpoint, DevCheckpointError, DevRestore, ENABLED}
 priv use dev_diagnostic.{DevDiagnostic, DevDiagnosticAction, dev_diagnostic_overlay}
 priv use driver.Driver
 priv use platform_access.Role
@@ -94,6 +94,12 @@ Recovery : App<Message> {
 }
 
 test "checkpoint diagnostic recovery leaves rejected bytes and unrelated state unchanged" {
+    if !ENABLED {
+        // A release build refuses every checkpoint, so there is nothing to recover.
+        let refused = DevCheckpoint.new("unused", APP_ID, 1)
+        assert_eq(refused.err(), Option.Some(DevCheckpointError.Disabled))?
+        return Result.Ok(())
+    }
     let scratch = TempDir.new()?
     let path = scratch.join("fixture.checkpoint")
     assert(load_settings_text(path.as_str(), 256)?.is_none())?

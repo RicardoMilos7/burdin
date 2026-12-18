@@ -22,6 +22,7 @@ const allImages = [...pages].flatMap(([path, html]) => images(html, path));
 const guideCaptures = new Map([
     ['configured-window.png', { path: 'radish/docs/desktop/index.html', width: 840, height: 500 }],
     ['virtual-gallery.png', { path: 'radish/docs/data/index.html', width: 520, height: 360 }],
+    ['raster-pdf-preview.png', { path: 'radish/docs/rendering/index.html', width: 510, height: 660 }],
 ]);
 const captures = readdirSync(new URL('public/radish/', root)).filter((name) => name.endsWith('.png'));
 for (const name of captures) {

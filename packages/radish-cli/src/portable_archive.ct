@@ -5,7 +5,7 @@
 priv use std.fs
 priv use std.fs.File
 priv use std.io.IoError
-priv use std.rw.{Read, Seek, SeekFrom}
+priv use std.rw.{Read, SeekFrom}
 priv use unicode.{case_fold, nfd}
 
 priv use archive.{TarEntry, TarWriter, ZipMethod, ZipOptions, ZipWriter}

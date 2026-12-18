@@ -105,7 +105,7 @@ priv fn sampler_device(): Device {
     pass_env("LP_NUM_THREADS"),
 ]
 test "sampler addressing and linear interpolation produce the expected offscreen texels" {
-    let mut device = sampler_device()
+    let device = sampler_device()
     let pixels: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 255]
     let src = device.rgba_texture(2, 1, pixels[0..8])?
     let shader = device.shader(

@@ -77,6 +77,7 @@ enum VertexFormat : Copy, Clone, Eq, Debug {
     Sint32x2,
     Sint32x3,
     Sint32x4,
+    // lint: allow(non_pascal_case)
     Unorm10_10_10_2,
     Unorm8x4BGRA,
 }
