@@ -294,6 +294,29 @@ TempFile {
     /// assert_eq(io.read_to_string(target.as_str()).unwrap().as_str(), "show_hints = true")
     /// ```
     fn persist_closed(self, to: str): Result<(), IoError> {
+        self.finish_move(to, true)
+    }
+
+    /// Sync and close this temporary file before publishing it atomically at
+    /// an unused name. An existing destination is never replaced. Unlike
+    /// `persist_noclobber`, this does not reopen the destination on Windows.
+    /// Create the temporary file on the same filesystem as the destination.
+    /// On failure, normal temporary-file cleanup applies.
+    ///
+    /// ```
+    /// use tempfile.{TempDir, TempFile}
+    /// let dir = TempDir.new().unwrap()
+    /// let target = dir.join("release.txt")
+    /// let mut file = TempFile.new_in(dir.path()).unwrap()
+    /// file.write_all("archive bytes".as_bytes()).unwrap()
+    /// file.persist_noclobber_closed(target.as_str()).unwrap()
+    /// assert_eq(io.read_to_string(target.as_str()).unwrap().as_str(), "archive bytes")
+    /// ```
+    fn persist_noclobber_closed(self, to: str): Result<(), IoError> {
+        self.finish_move(to, false)
+    }
+
+    priv fn finish_move(self, to: str, replace: bool): Result<(), IoError> {
         let mut me = self
         if to.is_empty() || to.contains("\0") {
             return Result.Err(IoError.InvalidInput)
@@ -306,7 +329,7 @@ TempFile {
         if __file_close(fd).is_err() {
             return Result.Err(file_error(me.path.as_str(), true))
         }
-        rename(me.path.as_str(), to)?
+        rename_file(me.path.as_str(), to, replace)?
         me.kept = true
         Result.Ok(())
     }

@@ -302,3 +302,27 @@ test "persist_closed commit failure leaves the exact prior file bytes" {
     assert(!fs.exists(from.as_str()))?
     fs.remove_file(target.as_str()).unwrap()
 }
+
+test "persist_noclobber_closed publishes one complete Unicode artifact and cleans rejected sources" {
+    let dir = TempDir.new().unwrap()
+    let target = dir.join("radis🥕.zip")
+    let mut first = TempFile.new_in(dir.path()).unwrap()
+    let original = first.path().to_string()
+    first.write_all("first complete artifact".as_bytes()).unwrap()
+    assert(!fs.exists(target.as_str()))?
+    first.persist_noclobber_closed(target.as_str()).unwrap()
+    assert(!fs.exists(original.as_str()))?
+
+    let mut second = TempFile.new_in(dir.path()).unwrap()
+    let rejected = second.path().to_string()
+    second.write_all("second artifact".as_bytes()).unwrap()
+    let refusal = second.persist_noclobber_closed(target.as_str()).err().unwrap()
+    assert_eq(refusal.kind(), IoErrorKind.AlreadyExists)?
+    assert(!fs.exists(rejected.as_str()))?
+    assert_eq(read_to_string(target.as_str()).unwrap().as_str(), "first complete artifact")?
+
+    let empty = TempFile.new_in(dir.path()).unwrap()
+    let empty_path = empty.path().to_string()
+    assert_eq(empty.persist_noclobber_closed(""), Result.Err(IoError.InvalidInput))?
+    assert(!fs.exists(empty_path.as_str()))?
+}

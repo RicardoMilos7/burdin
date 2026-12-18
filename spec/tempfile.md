@@ -82,7 +82,8 @@ are `IoError.InvalidInput`.
   the descriptor and then attempts one replacing rename. It does not reopen the destination or report an error
   after the rename has succeeded. If sync, close, or rename fails, the previous destination is unchanged and the
   normal drop cleanup for the temporary pathname applies. Syncing contents alone does not make the destination
-  directory entry durable after power loss.
+  directory entry durable after power loss. `persist_noclobber_closed(to)` has the same consuming sync/close
+  contract, but atomically refuses a destination that already exists.
 - **TMP6. I/O.** `TempFile` is a `Read`, `Write`, and `Seek` over the unbuffered descriptor (`rw.ct`), like
   `fs.File`; `sync_all` and `set_len` behave as `File`'s do.
 
