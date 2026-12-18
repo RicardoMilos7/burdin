@@ -4,6 +4,7 @@ priv use render_canvas.WidgetSemantics
 priv use tree.{Element, Kind, Semantic}
 
 priv const MAX_SLIDER_INTERVALS: f64 = 1000000.0
+priv const MAX_SLIDER_READOUT_BYTES: usize = 128
 priv const SLIDER_THUMB_RADIUS: f64 = 7.0
 // Eight binary64 epsilons. Merge a near-aligned final stop with the exact
 // maximum rather than require an additional barely representable step.
@@ -145,6 +146,48 @@ SliderRange {
         item.semantic_hint = Semantic.Custom(WidgetSemantics.slider(self.minimum, self.maximum, self.step))
         item
     }
+
+    /// Build a model-unit slider and a matching plain-text readout. The
+    /// formatter runs once with the snapped value, during this call only.
+    /// The slider uses the returned text for its tooltip and accessible
+    /// description. Its accessible numeric value, range and actions remain
+    /// in model units. Place the readout in a separate text element if wanted.
+    ///
+    /// The readout is at most 128 UTF-8 bytes. It stops at a NUL, replaces
+    /// control and directional formatting characters with spaces, and
+    /// trims surrounding whitespace. Empty text leaves the slider unchanged.
+    /// A later call to tooltip can replace the description.
+    fn view_with_readout<M>(self, label: str, value: f64, formatter: Fn(f64): String): (Element<M>, String) {
+        let slider = self.view<M>(label, value)
+        let raw = formatter(slider.value)
+        let readout = slider_readout(raw.as_str())
+        let slider = if readout.is_empty() { slider } else { slider.tooltip(readout.as_str()) }
+        (slider, readout)
+    }
+}
+
+// Bound work and owned output before copying any app-supplied display text.
+priv fn slider_readout(text: str): String {
+    let mut end = text.len().min(MAX_SLIDER_READOUT_BYTES)
+    while !text.is_char_boundary(end) {
+        end -= 1
+    }
+    let mut plain = String.new()
+    for ch in text[0..end].chars() {
+        let cp = ch as u32
+        if cp == 0 {
+            break
+        }
+        let format_control =
+            cp == 0x061c
+            || cp == 0x200e
+            || cp == 0x200f
+            || (cp >= 0x2028 && cp <= 0x202e)
+            || (cp >= 0x2066 && cp <= 0x206f)
+            || cp == 0xfeff
+        plain.push(if ch.is_control() || format_control { ' ' } else { ch })
+    }
+    plain.as_str().trim().to_string()
 }
 
 Element<M> {

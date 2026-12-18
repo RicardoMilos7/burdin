@@ -51,10 +51,33 @@ intervals are accepted; they are calculated, not allocated. Finite model values
 are clamped and snapped. A nonfinite model value displays the minimum, but
 nonfinite assistive requests are ignored.
 
-Use a separate text element for a formatted visual readout such as `8 °C` and
-include the unit in the slider's accessible name. This slice does not add
-tick marks or a platform value formatter. Existing `slider(label, fraction)`
-and split behavior are unchanged.
+Use `view_with_readout` when the visible text should match the snapped
+value. The returned slider uses the same text for its tooltip and its
+accessible description. Its numeric platform value, range, step and
+adjustment actions still use model units. This is supplemental text, not a
+replacement platform numeric value. The formatter runs during view
+construction and the plain-text result is capped at 128 UTF-8 bytes.
+
+```carrot
+use radish.{SliderRange, Tree, accessibility, column, text}
+
+fn main() {
+    let range = SliderRange.new(2.0, 18.0, 3.0).unwrap()
+    let (control, shown) = range.view_with_readout<f64>(
+        "Temperature in Celsius", 8.7, |degrees: f64| format("{} °C", degrees as i64),
+    )
+    let mut tree = Tree<f64>.new(160.0, 80.0)
+    tree.rebuild(column([control.on_change(|v| v), text<f64>(shown.as_str())]))
+    let snapshot = accessibility(&tree)
+    assert_eq(snapshot.nodes[1].number, Option.Some(8.0))
+    assert_eq(snapshot.nodes[1].description.as_str(), "8 °C")
+    assert_eq(shown.as_str(), "8 °C")
+}
+```
+
+A later `.tooltip(...)` replaces the description, but does not change the
+returned readout. Existing `slider(label, fraction)` and split behavior are
+unchanged. Tick marks remain separate.
 
 ## Explain a validation error on the field
 

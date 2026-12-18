@@ -1,6 +1,5 @@
-priv use graphics.compare_images
-
 priv use events.{Input, Key, Modifiers}
+priv use graphics.compare_images
 priv use platform_access.{AccessAction, Role, access_action, accessibility}
 priv use render.Renderer
 priv use retained.Tree
@@ -118,4 +117,71 @@ test "model-unit slider paints the same thumb as the normalized slider at an equ
         assert_eq(legacy.nodes[0].maximum, Option.Some(1.0))?
         assert_eq(legacy.nodes[0].step, Option.Some(0.05))?
     }
+}
+
+test "model-unit slider readout uses snapped units without changing its numeric role or actions" {
+    let range = SliderRange.new(2.0, 18.0, 3.0).unwrap()
+    let (formatted, shown) = range.view_with_readout<f64>(
+        "Temperature",
+        8.7,
+        |degrees: f64| format("{} °C", degrees as i64),
+    )
+    assert_eq(shown.as_str(), "8 °C")?
+    let mut scene = Tree<f64>.new(160.0, 40.0)
+    scene.rebuild(formatted.on_change(|value| value).key("thermostat"))
+    let id = scene.nodes[0].id
+    let snapshot = accessibility(&scene)
+    let node = snapshot.get(id).unwrap()
+    assert_eq(node.role, Role.Slider)?
+    assert_eq(node.name.as_str(), "Temperature")?
+    assert_eq(node.description.as_str(), shown.as_str())?
+    let numeric = range.snap(8.7).to_string()
+    assert_eq(node.value.as_str(), numeric.as_str())?
+    assert_eq(node.number, Option.Some(8.0))?
+    assert_eq((node.minimum, node.maximum, node.step), (Option.Some(2.0), Option.Some(18.0), Option.Some(3.0)))?
+    assert(node.can_adjust && node.can_set_number)?
+    assert_eq(access_action(&mut scene, id, AccessAction.Increment), Option.Some(11.0))?
+    assert_eq(access_action(&mut scene, id, AccessAction.SetNumber(17.8)), Option.Some(18.0))?
+
+    let (updated, shown) = range.view_with_readout<f64>(
+        "Temperature",
+        17.8,
+        |degrees: f64| format("{} °C", degrees as i64),
+    )
+    scene.rebuild(updated.on_change(|value| value).key("thermostat"))
+    assert_eq(scene.nodes[0].id, id)?
+    assert_eq(shown.as_str(), "18 °C")?
+    let updated = accessibility(&scene)
+    assert_eq(updated.get(id).unwrap().number, Option.Some(18.0))?
+    assert_eq(updated.get(id).unwrap().description.as_str(), "18 °C")?
+}
+
+test "model-unit slider readout retains bounded plain text and leaves the track unchanged" {
+    let range = SliderRange.new(0.0, 10.0, 1.0).unwrap()
+    let prefix = "x".repeat(127)
+    let long = format("{}é suffix", prefix.as_str())
+    let (_, truncated) = range.view_with_readout<f64>("Units", 5.0, |_| long.clone())
+    assert_eq(truncated.as_str(), prefix.as_str())?
+
+    let mut mixed = "A\n".to_string()
+    mixed.push((0x202e as u32).to_char().unwrap())
+    mixed.push('B')
+    mixed.push((0 as u32).to_char().unwrap())
+    mixed.push_str("not part of the readout")
+    let (formatted, sanitized) = range.view_with_readout<f64>("Units", 5.0, |_| mixed.clone())
+    assert_eq(sanitized.as_str(), "A  B")?
+    let (blank, empty) = range.view_with_readout<f64>("Units", 5.0, |_| " \t\n".to_string())
+    assert(empty.is_empty() && blank.hint.is_empty())?
+
+    let mut ordinary = Tree<f64>.new(160.0, 40.0)
+    let mut with_readout = Tree<f64>.new(160.0, 40.0)
+    ordinary.rebuild(range.view<f64>("Units", 5.0))
+    with_readout.rebuild(formatted)
+    let mut baseline = Renderer.new()
+    let mut actual = Renderer.new()
+    baseline.paint(&ordinary, 160, 40, 1.0)
+    actual.paint(&with_readout, 160, 40, 1.0)
+    assert(compare_images(&baseline.image().unwrap(), &actual.image().unwrap(), 0).matches())?
+    assert(accessibility(&ordinary).nodes[0].description.is_empty())?
+    assert_eq(accessibility(&with_readout).nodes[0].description.as_str(), "A  B")?
 }
