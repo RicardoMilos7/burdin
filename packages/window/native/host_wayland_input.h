@@ -253,7 +253,8 @@ static void cww_keyboard_key(void *data, struct CwwProxy *keyboard, uint32_t ser
     cww_input_enqueue(loop, (CwEvent){.window = loop->keyboard_token, .kind = CW_KEY,
                                       .a = state != 0, .scan = key, .code = code,
                                       .modifiers = modifiers});
-    if (state && loop->xkb_state && !(modifiers & (2u | 4u | 8u))) {
+    if (state && loop->xkb_state && !(modifiers & (2u | 4u | 8u)) &&
+        !(loop->ime_enabled && loop->ime_token == loop->keyboard_token)) {
         CwEvent event = {.window = loop->keyboard_token, .kind = CW_TEXT, .modifiers = modifiers};
         int length = cww_key_text(loop, code, key, event.text, sizeof(event.text));
         if (length > 0 && (size_t)length < sizeof(event.text) &&
@@ -324,6 +325,7 @@ static const struct {
 } cww_seat_listener = {cww_seat_capabilities, cww_seat_name};
 
 static void cww_clear_seat(CwwLoop *loop) {
+    cww_clear_ime(loop);
     cww_drop_input_device(loop, &loop->pointer, 1, &loop->pointer_token);
     cww_drop_input_device(loop, &loop->keyboard, 0, &loop->keyboard_token);
     if (loop->seat) {

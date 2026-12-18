@@ -110,6 +110,15 @@ struct CwwLoop {
     CwEvent input[CWW_INPUT_CAP];
     size_t input_head, input_count;
     int input_overflow;
+    struct CwwProxy *ime_manager, *ime;
+    CwwInterface ime_manager_type, ime_type;
+    CwwMessage ime_manager_methods[2], ime_methods[8], ime_events[6];
+    const CwwInterface *ime_surface[1], *ime_constructor[2];
+    uint64_t ime_token;
+    int ime_enabled, ime_composing, ime_edit_overflow;
+    CwEvent ime_preedit;
+    char ime_commit[65536];
+    size_t ime_commit_length;
 };
 
 struct CwwWindow {
@@ -125,6 +134,8 @@ struct CwwWindow {
     int pending_width, pending_height;
     int visible, configured, maximized, focused, pending_maximized, pending_focus;
     int close_requested, resize, focus, redraw, scale_changed;
+    int edit_active;
+    double edit_x, edit_y, edit_width, edit_height;
 };
 
 static const CwwMessage cww_shell_events[] = {{"ping", "u", NULL}};
@@ -210,8 +221,11 @@ static void cww_dispose(CwwLoop *loop, struct CwwProxy *proxy, uint32_t opcode) 
     if (proxy) loop->api.marshal(proxy, opcode, NULL, loop->api.version(proxy), 1);
 }
 
+static void cww_ime_sync(CwwWindow *, int);
+static void cww_clear_ime(CwwLoop *);
 #include "host_wayland_scale.h"
 #include "host_wayland_input.h"
+#include "host_wayland_ime.h"
 
 static void cww_ping(void *data, struct CwwProxy *shell, uint32_t serial) {
     CwwLoop *loop = data;
@@ -250,6 +264,10 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
         type = &loop->fraction_manager_type;
         slot = &loop->fraction_manager;
     }
+    if (!slot && strcmp(interface, "zwp_text_input_manager_v3") == 0) {
+        type = &loop->ime_manager_type;
+        slot = &loop->ime_manager;
+    }
     if (!slot && strcmp(interface, "wl_seat") == 0 && !loop->seat && version >= 1) {
         uint32_t bind_version = version > 5 ? 5 : version;
         const CwwInterface *seat = loop->api.seat;
@@ -259,6 +277,7 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
             loop->seat_name = name;
             if (loop->api.listen(loop->seat, (void (**)(void))&cww_seat_listener, loop) < 0)
                 cww_clear_seat(loop);
+            else cww_bind_ime(loop);
         }
         return;
     }
@@ -267,6 +286,7 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
     *slot = loop->api.marshal(registry, 0, type, bound_version, 0,
                               name, type->name, bound_version, NULL);
     if (!*slot) return;
+    if (slot == &loop->ime_manager) cww_bind_ime(loop);
     if (slot == &loop->shell &&
         loop->api.listen(*slot, (void (**)(void))&cww_shell_listener, loop) < 0) {
         cww_dispose(loop, *slot, 0);
@@ -295,6 +315,11 @@ static void cww_clear_buffer(CwwLoop *loop, CwwBuffer *buffer) {
     memset(buffer, 0, sizeof(*buffer));
 }
 static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
+    if (loop->ime_token == w->token) {
+        w->edit_active = 0;
+        cww_ime_sync(w, 0);
+        loop->ime_token = 0;
+    }
     for (size_t i = 0; i < 3; i++) cww_clear_buffer(loop, &w->buffers[i]);
     cww_dispose(loop, w->fraction, 0);
     cww_dispose(loop, w->viewport, 0);
@@ -312,6 +337,7 @@ static void cww_close(void *ctx) {
     }
     if (loop->display) {
         cww_clear_seat(loop);
+        cww_dispose(loop, loop->ime_manager, 0);
         for (size_t i = 0; i < CWW_OUTPUT_CAP; i++) cww_remove_output(loop, i);
         cww_dispose(loop, loop->fraction_manager, 0);
         cww_dispose(loop, loop->viewporter, 0);
@@ -335,6 +361,7 @@ static void *cww_open(void) {
     }
     cww_protocol(loop);
     cww_scale_protocol(loop);
+    cww_ime_protocol(loop);
     loop->display = loop->api.connect(NULL);
     if (!loop->display) {
         cw_fail("could not connect to Wayland compositor");
@@ -689,12 +716,12 @@ static int cww_poll(void *ctx, CwEvent *out) {
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI,
+                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
         .size = cww_size, .visible = cww_visible, .present = cww_present,
-        .poll = cww_poll
+        .poll = cww_poll, .edit = cww_edit
     };
     return &backend;
 }

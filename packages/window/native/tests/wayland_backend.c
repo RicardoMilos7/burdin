@@ -14,6 +14,9 @@ int main(void) {
     CwwLoop loop = {0};
     assert(cww_load(&loop.api));
     cww_protocol(&loop);
+    cww_ime_protocol(&loop);
+    assert(strcmp(loop.ime_events[0].types[0]->name, "wl_surface") == 0);
+    assert(strcmp(loop.ime_type.methods[6].signature, "iiii") == 0);
     assert(strcmp(loop.shell_type.name, "xdg_wm_base") == 0);
     assert(strcmp(loop.shell_type.methods[2].signature, "no") == 0);
     assert(loop.shell_type.methods[2].types[1] == loop.api.surface);
@@ -63,6 +66,18 @@ int main(void) {
     assert(loop.input[3].kind == CW_WHEEL && loop.input[3].a == 1 && loop.input[3].y == -1.0);
     assert(loop.input[4].kind == CW_KEY && loop.input[4].scan == 30 && loop.input[4].a == 1);
     assert(loop.input[5].kind == CW_LEAVE && loop.pointer_token == 0);
+    loop.input_count = loop.input_head = 0;
+    loop.ime_token = window.token;
+    loop.ime_enabled = 1;
+    cww_ime_preedit(&loop, NULL, "e\xcc\x81", 2, 3);
+    cww_ime_done(&loop, NULL, 1);
+    assert(loop.input_count == 1 && loop.input[0].kind == CW_PREEDIT);
+    assert(loop.input[0].a == -1 && loop.input[0].b == 3 && loop.input[0].length == 3);
+    cww_ime_commit(&loop, NULL, "\xc3\xa9");
+    cww_ime_done(&loop, NULL, 1);
+    assert(loop.input_count == 3 && !loop.ime_composing);
+    assert(loop.input[1].kind == CW_PREEDIT && loop.input[1].length == 0);
+    assert(loop.input[2].kind == CW_IME_COMMIT && loop.input[2].length == 2);
     loop.windows = NULL;
 
     assert(!backend->open());

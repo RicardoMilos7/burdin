@@ -57,6 +57,7 @@ static void cww_update_scale(CwwWindow *w) {
     if (scale == w->scale_120) return;
     w->scale_120 = scale;
     cww_scale_geometry(w);
+    cww_ime_sync(w, 1);
     w->scale_changed = w->resize = w->redraw = 1;
 }
 
