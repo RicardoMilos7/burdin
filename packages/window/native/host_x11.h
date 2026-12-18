@@ -3,6 +3,7 @@
 #ifndef CARROT_WINDOW_X11_HOST_H
 #define CARROT_WINDOW_X11_HOST_H
 #include "x11_abi.h"
+#include "host_portal.h"
 #include <dlfcn.h>
 #include <limits.h>
 
@@ -34,6 +35,7 @@ typedef struct CwxLoop {
     CwxVisual *visual;
     CwxAtom protocols, delete_window, utf8, title;
     CwxIM im;
+    CwPortal portal;
     struct CwxClipboard *clipboard;
     struct CwxDropAtoms *drop_atoms;
     size_t drop_bytes;
@@ -60,6 +62,7 @@ static void cwx_clipboard_retire(CwxLoop *loop, CwxHost *host);
 static int cwx_clipboard_event(CwxLoop *loop, CwxEvent *event);
 static int cwx_drop_setup(CwxLoop *loop, CwxHost *host);
 static void cwx_drop_retire(CwxLoop *loop, CwxHost *host);
+static void cwx_drop_cancel(CwxLoop *loop, CwxHost *host);
 static int cwx_drop_event(CwxLoop *loop, CwxEvent *event);
 static int cwx_drop_next(CwxLoop *loop, CwEvent *out);
 static void cwx_cursor_release(CwxLoop *loop, CwxHost *host);
@@ -145,6 +148,7 @@ static void cwx_destroy(void *state, void *window) {
     CwxHost **link = &loop->hosts;
     while (*link && *link != host) link = &(*link)->next;
     if (*link) *link = host->next;
+    cw_portal_retire(&loop->portal, host->token);
     cwx_drop_retire(loop, host);
     cwx_clipboard_retire(loop, host);
     cwx_release_image(loop, host);
@@ -162,6 +166,7 @@ static void cwx_close(void *state) {
     CwxLoop **link = &cwx_connections;
     while (*link && *link != loop) link = &(*link)->next_connection;
     if (*link) *link = loop->next_connection;
+    cw_portal_close(&loop->portal);
     while (loop->hosts) cwx_destroy(loop, loop->hosts);
     cwx_clipboard_dispose(loop);
     free(loop->drop_atoms);
@@ -441,7 +446,14 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
         if (host->image) loop->api.PutImage(loop->display, host->window, host->gc, host->image, 0, 0, 0, 0,
                                            (unsigned)host->image->width, (unsigned)host->image->height);
         break;
-    case 17: event.kind = CW_DESTROYED; host->window = 0; host->visible = 0; break;
+    case 17:
+        event.kind = CW_DESTROYED;
+        cw_portal_retire(&loop->portal, host->token);
+        cwx_drop_cancel(loop, host);
+        cwx_clipboard_retire(loop, host);
+        cwx_cursor_release(loop, host);
+        host->window = 0; host->visible = 0;
+        break;
     case 18: host->visible = 0; return;
     case 19: host->visible = 1; return;
     case 22: {
@@ -478,6 +490,15 @@ static void cwx_dispatch(CwxLoop *loop, CwxEvent *event) {
 #include "host_x11_drop.h"
 #include "host_x11_controls.h"
 
+static int cwx_dialog(void *state, void *owner, uint32_t request, int kind,
+        const char *filters, size_t length, const char *location) {
+    CwxLoop *loop = state; CwxHost *host = owner;
+    if (!host->window) return cw_fail("X11 dialog owner was destroyed");
+    char parent[64];
+    snprintf(parent, sizeof(parent), "x11:%lx", host->window);
+    return cw_portal_dialog(&loop->portal, host->token, parent, request, kind, filters, length, location);
+}
+
 static int cwx_poll(void *state, CwEvent *out) {
     CwxLoop *loop = state;
     cwx_expire_sends(loop);
@@ -491,17 +512,20 @@ static int cwx_poll(void *state, CwEvent *out) {
         }
         if (!cwx_end(loop)) return -1;
     }
-    if (!loop->count) return cwx_drop_next(loop, out);
+    if (!loop->count) {
+        if (cwx_drop_next(loop, out)) return 1;
+        return cw_portal_poll(&loop->portal, out);
+    }
     *out = loop->queue[loop->read];
     loop->read = (loop->read + 1) % CWX_QUEUE; --loop->count;
     return 1;
 }
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_CURSOR | CW_CAP_MANAGE,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
-        cwx_clipboard_get, cwx_clipboard_set, NULL, NULL, NULL, cwx_cursor, cwx_manage
+        cwx_clipboard_get, cwx_clipboard_set, NULL, cwx_dialog, NULL, cwx_cursor, cwx_manage
     };
     return &api;
 }

@@ -49,7 +49,7 @@ optional XIM committed text, pointer events and opaque software presentation.
 X11 scale is currently 1.0; it does not pretend to implement live monitor DPI.
 Native UTF-8 CLIPBOARD snapshots/ownership and bounded ICCCM incremental
 transfers are implemented, together with XDND v3-v5 local-file drop reception.
-Full preedit/caret, live monitor scaling, dialogs, touch and gamepads are still
+Full preedit/caret, live monitor scaling, touch and gamepads are still
 pending for that slice. Other OS transports are being added in separate increments.
 Use `capabilities()` to distinguish implemented services from missing ones.
 
@@ -109,3 +109,9 @@ unavailable when the optional system Xcursor library/theme is absent. Modal
 parents cannot receive input while a visible modal child is active. These are
 implemented code paths with deterministic protocol tests, not verified claims
 about every window manager or desktop session.
+
+X11 file/save/folder dialogs use the shared asynchronous XDG desktop portal
+client with a real X11 parent identifier. The optional system GIO libraries and
+a session portal must be available; neither GTK nor a shell chooser is launched.
+Pending results are retired on window destruction. Private fake-bus tests cover
+request/result ownership and filters without opening any real chooser.

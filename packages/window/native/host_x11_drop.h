@@ -24,6 +24,7 @@ static void cwx_drop_reset(CwxLoop *loop, CwxHost *host) {
     memset(drop, 0, sizeof(*drop));
     drop->generation = generation == UINT64_MAX ? UINT64_MAX : generation + 1;
 }
+static void cwx_drop_cancel(CwxLoop *loop, CwxHost *host) { cwx_drop_reset(loop, host); }
 static void cwx_drop_retire(CwxLoop *loop, CwxHost *host) {
     cwx_drop_reset(loop, host); free(host->drop); host->drop = NULL;
 }

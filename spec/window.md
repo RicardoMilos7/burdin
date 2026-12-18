@@ -58,7 +58,7 @@ Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads syste
 `capabilities()` reports implemented transport services, not desktop test evidence.
 The X11 slice provides real Xlib handles, lifetime/event routing, ordinary keys,
 XIM committed text when available (Latin-1 fallback otherwise), pointer events,
-and software submission. X11 full preedit/caret, live monitor scaling and dialogs remain pending.
+and software submission. X11 full preedit/caret and live monitor scaling remain pending.
 The X11 clipboard implements explicit UTF-8 CLIPBOARD ownership and bounded
 ICCCM normal/INCR transfers; it does not spawn a clipboard manager. XDND v3-v5
 accepts local file URI batches as Copy only, never deletes or opens a source
@@ -104,3 +104,11 @@ window manager's advertised protocol. Actual metrics/events, not request dispatc
 confirm their outcome. Native modality sets transient/modal WM properties and
 blocks parent input while its modal child is visible; a parent relationship is
 not merely a cosmetic label.
+
+The X11 dialog callback now uses the shared asynchronous XDG FileChooser client
+with `x11:<window ID>` parent identity. Open/save/folder results retain request
+and generation ownership, and retire on close or external DestroyNotify. It
+loads optional system GIO/GLib/GThread dynamically, requires a session portal,
+and never launches GTK, a shell helper or an installer. A missing provider or
+service is an error. Portable tests validate codecs and use a separate private
+fake D-Bus service for protocol checks; no real desktop chooser is implied.

@@ -33,4 +33,10 @@ with tempfile.TemporaryDirectory(prefix="carrot-native-window-") as temporary:
         subprocess.run([str(binary)], env=env, check=True)
     else:
         print("Optional Wayland provider smoke not run (no Linux libwayland-client)")
+    if sys.platform.startswith("linux") and ctypes.util.find_library("gio-2.0"):
+        binary = Path(temporary) / "portal"
+        subprocess.run(cc + flags + [str(ROOT / "packages/window/native/tests/portal.c"), "-ldl", "-o", str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
+    else:
+        print("Optional portal codec smoke not run (no Linux GIO)")
 print("Native transport checks passed; no real desktop, clipboard, dialog, GPU or screen-reader test was run")
