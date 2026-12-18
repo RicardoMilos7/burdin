@@ -10,7 +10,7 @@ When reporting a result, include `git rev-parse --short HEAD`, the Carrot
 compiler build, OS/version, Linux session type if applicable, GPU/driver and
 adapter, and the exact command and result. For a failure, add the shortest
 repeatable sequence and relevant log output. Test the native backend explicitly
-when the checkpoint provides a selector: an SDL3 or software fallback can
+when the checkpoint provides a selector: a software fallback can
 otherwise hide an untested native path.
 
 ## Choose a desktop check
@@ -23,7 +23,7 @@ a package to inspect it.
 | --- | --- |
 | Window opens, resizes, minimizes, restores, and closes | [Native window and Radish smoke apps](#1639-native-radish-windows) |
 | The window can actually present on the selected GPU | [Native surface policy](#1719-native-gpu-surface-policy) and [textured cube](#1721-textured-gpu-draw-through-a-live-window) |
-| File chooser, keyboard input, or assistive technology | [Desktop-only checks](#other-desktop-only-checks) and [multiple file selection](#1750-multiple-file-selection-with-sdl-and-native-runners) |
+| File chooser, keyboard input, or assistive technology | [Desktop-only checks](#other-desktop-only-checks) and [multiple file selection](#1750-multiple-file-selection-with-both-runners) |
 | Speakers or a deliberately opened microphone | [Playback](#1751-audio-playback-on-a-real-desktop) or [separate opt-in recording](#1751-opt-in-default-microphone-recording) |
 | An installable package's layout and metadata | [macOS package inspection](#1742-verify-a-macos-package-on-a-clean-test-mac) or [Debian package inspection](#1742-verify-a-linux-installer-on-a-clean-test-desktop) |
 
@@ -31,7 +31,7 @@ a package to inspect it.
 
 **Status: complete.** `packages/radish` now uses `packages/window`'s native OS
 backends by default (Wayland, X11, Win32, Cocoa, plus Headless for CI/tests)
-with zero SDL3 dependency. Select a backend with
+with no third-party window runtime. Select a backend with
 `CARROT_WINDOW_BACKEND=wayland|x11|win32|cocoa|headless`. Wayland and X11 desktop
 checks on Linux (niri/Wayland and XWayland) were verified with `native.ct`,
 `native_counter.ct`, `native_multiple_windows.ct`, `native_services.ct`,
@@ -61,7 +61,7 @@ target/ci/carrot run packages/window/examples/native.ct -- cocoa
 ```
 
 Expected: the requested backend and a real surface handle appear in the
-terminal; a colored software-rendered window appears without SDL3. Resize it,
+terminal; a colored software-rendered window appears. Resize it,
 then press Escape or use the window close button. The example also exits after
 30 seconds. On Wayland, wait for the compositor's initial configure before
 expecting a frame; on both Linux backends, report the actual session type.
@@ -70,7 +70,7 @@ expecting a frame; on both Linux backends, report the actual session type.
 
 The opt-in `native_multiple_windows.ct` example uses one native event
 pump for two independent Radish programs. Software rendering only;
-this does not move SDL's shared-model `WindowSet` to a native transport.
+this is not the shared-model `WindowSet`.
 `--help` does not open any desktop windows. Run only the selector for
 your desktop:
 
@@ -231,7 +231,7 @@ desktop composition.
 ## What still needs work
 
 The native runner is the default for `packages/radish`, running directly on the
-`packages/window` OS backends without SDL3. Cursor confinement and window
+`packages/window` OS backends. Cursor confinement and window
 control operations depend on the backend, compositor, or window manager. The opt-in Wayland
 transport can request a one-shot relative pointer lock; other native
 backends' relative lock and exclusive display-mode switching remain open.
@@ -261,7 +261,7 @@ On each environment, once the corresponding feature is available:
 - [ ] Open two windows, resize each to its limits, change focus, close one, and reopen it. Verify the other window stays responsive. Try fullscreen, then restore and check size and position.
 - [ ] Move a window between different-scale monitors. Check text sharpness and click alignment. Verify logical and framebuffer dimensions change as expected.
 - [ ] Verify keyboard shortcuts, wheel and pointer input, cursor state, and focus loss. Enter composed text with an IME and check preedit, commit, and candidate position.
-- [ ] Present both a known-color software frame and the corresponding native GPU frame. Resize, minimize/restore, and repeat without SDL3 available.
+- [ ] Present both a known-color software frame and the corresponding native GPU frame. Resize, minimize and restore.
 - [ ] Copy and paste Unicode between Radish and another app. Drop multiple files with spaces and non-ASCII names. Verify order and cancel a second drag.
 - [ ] Open, save, and choose a folder; exercise filters, cancel the picker, and close its owner with a picker open. On Linux, confirm that portal results and cancellation are handled.
 - [ ] Use the platform screen reader to navigate and activate controls. Verify focus announcements and that inaccessible/hidden controls do not receive focus.
@@ -367,7 +367,7 @@ the proposed frame and shrinks only an axis that exceeds the area. It returns
 Use signed, half-open frame edges. On Win32 both inputs must be in the same
 virtual-screen coordinate space and DPI context. On AppKit they are points
 with Y increasing down from the first screen's top. Framebuffer/client sizes
-and SDL `WindowState`/`WindowPlacement` are not interchangeable with either.
+and `WindowState`/`WindowPlacement` are not interchangeable with either.
 The app chooses a fallback if a live window has no reported work area.
 Existing restore behavior and persisted formats are unchanged.
 
@@ -466,23 +466,23 @@ target/ci/carrot run packages/radish/examples/wide_table.ct
 
 ### #1731: logical startup size at fractional DPI
 
-The conversion is tested with synthetic SDL geometry. Check the real content
+The conversion is tested with synthetic geometry. Check the real content
 area, excluding the title bar and borders, at 100%, 125% and 150% scaling.
 
 ```powershell
 .\target\ci\carrot.exe run packages/radish/examples/notification_lifetime.ct
 ```
 
-That sample's SDL window requests 580 × 150 logical pixels, so at 125% the
+That sample's window requests 580 × 150 logical pixels, so at 125% the
 drawable should be close to 725 × 188 pixels, subject to window-manager
 constraints. Check that the layout remains 580 × 150 logical pixels, not
 464 × 120. Separately try a `RunOptions.physical_size` request and a saved
 `WindowState` restore: the former should target the requested drawable pixel
 size, while the latter should keep the saved native size without rescaling.
 
-### #1687: SDL resize during presentation
+### #1687: resize during presentation
 
-The resize race is covered by a fake SDL surface in the C fixture. The
+The resize race is covered by the stale-metrics tests of the headless suite. The
 managed software and GPU-readback paths should retry without closing the
 window. Real window-manager behavior still needs a desktop run.
 
@@ -491,7 +491,7 @@ target/ci/carrot run packages/radish/examples/notification_lifetime.ct
 ```
 
 Use the notification sample on Windows (where it can create its test tray
-icon), or any SDL Radish app with software rendering on other platforms.
+icon), or any Radish app with software rendering on other platforms.
 Resize rapidly, maximize and restore, and move between displays with different
 scales. Check that the app keeps running and the content catches up when the
 window stops changing. Repeat in a second window if the app supports them.
@@ -584,31 +584,14 @@ the separate red tray icon should remain until the app closes. Try two
 instances and check each only counts clicks from its own notifications.
 
 `notify_action` emits the supplied command through `DesktopAction.Command`
-on the owning SDL-backed Radish window. This does not claim Linux/macOS
+on the owning Radish window. This does not claim Linux/macOS
 notification actions, native-runner support, or direct tray-icon clicks.
 The shell may suppress notifications; no click is synthesized.
 
 ### #1693: Update tray appearance without resetting the menu
 
-On Linux, run the provider-free fixture from the repository root:
-
-```sh
-cc -std=c11 -O2 packages/radish/tests/native_host.c -ldl -lm -o /tmp/radish-tray-test
-/tmp/radish-tray-test --tray-appearance-only
-```
-
-The fixture checks optional setters, stale or missing owners, failed surface
-setup, and command delivery to the same window after an update. It does not
-open SDL or a desktop tray.
-
-- [ ] In an app which already calls `show_tray`, add a checked item and a
-  regular command. Call `set_tray_icon` and then `set_tray_tooltip` on the
-  desktop thread without another `show_tray`. Confirm that the displayed
-  icon updates and both entries retain their IDs, check state, and actions.
-- [ ] Verify on actual Windows and macOS shells; also check the icon on a
-  Linux shell with a working SDL tray. AppIndicator may ignore tooltips.
-  Hide the tray, then verify setters reject the missing tray rather than
-  creating a new one. Updates do not enable direct icon click callbacks.
+The `window` backends have no system tray yet: every tray call returns an
+error, so there is nothing to check on a desktop until one is added.
 
 ### #1639: Radish configured native startup
 
@@ -645,18 +628,18 @@ and substitute `wayland`, `win32` or `cocoa` as appropriate.
 - [ ] Try the test on each real backend; on X11 record whether the WM
   advertises the relevant EWMH operations. A dispatch acknowledgment does
   not establish that the native state changed. Exclusive mode is not tested
-  or implemented and the default SDL runner is unchanged.
+  or implemented and the default runner is unchanged.
 
 ### #1754: Opaque borderless startup and custom frame
 
 `carrot run packages/radish/examples/frameless_window.ct` requests an
-opaque borderless SDL window at creation. Verify that there is no OS title
+opaque borderless window at creation. Verify that there is no OS title
 bar flash; move it using the dedicated top strip and resize from each edge
 and corner. Tab to **Maximize or restore** and **Close window** and activate
 them by keyboard. Click those controls to confirm they do not become drag
 targets. Repeat at fractional/high DPI and after moving between monitors.
 
-SDL/compositor support for custom hit regions varies; the example reports
+Backend support for custom hit regions varies; the example reports
 a rejected map and restores standard decorations when possible. This
 checkpoint does not implement transparent, blurred, rounded OS windows,
 or guarantee compositor snap or double-click behavior.
@@ -718,10 +701,10 @@ and that an active IME follows it. Separate headless package checks cover
 dialog focus, independent windows, deletion and scrolling. They do not
 verify native announcements or IME positioning.
 
-## #1750: multiple file selection with SDL and native runners
+## #1750: multiple file selection with both runners
 
 ```sh
-# SDL default
+# The default runner
 target/ci/carrot run packages/radish/examples/multi_file_picker.ct
 # On each corresponding desktop, run one of:
 target/ci/carrot run packages/radish/examples/multi_file_picker.ct -- x11
@@ -737,8 +720,8 @@ target/ci/carrot run packages/radish/examples/multi_file_picker.ct -- cocoa
 - [ ] Cancel a second selection. The example should keep the prior
   selection and allow another request. Try closing a window while the
   chooser is outstanding; the response must not reach a different window.
-- [ ] On Linux, report whether the SDL chooser used a desktop portal or
-  another SDL backend. Repeat on Windows and macOS with real choosers.
+- [ ] On Linux, report which desktop portal answered the chooser.
+  Repeat on Windows and macOS with real choosers.
 
 The app never reads or modifies a chosen file. Native callback mocks
 cover ownership, cancellation/error, token routing, and rejecting
@@ -768,7 +751,7 @@ With a compatible controller, run from a Windows desktop:
   ordinary input should continue without a rumble claim.
 
 The fake watchdog/provider tests do not use Windows or controller hardware.
-Rumble on other native backends, SDL/Radish integration, and touch gestures
+Rumble on other native backends, Radish integration, and touch gestures
 are outside this checkpoint.
 
 ## #1752: controller messages in native Radish
@@ -791,7 +774,7 @@ testing. `--help` does not open a window or use a controller.
   after reconnecting. No motor activity is requested by this sample.
 
 These checks concern the opt-in `NativeRunner` message mapper. Synthetic
-tests do not use controller hardware. The SDL runner, `WindowSet`, gesture
+tests do not use controller hardware. The default runner, `WindowSet`, gesture
 routing and Radish haptics are still separate work.
 
 ## #1751: audio playback on a real desktop
@@ -1002,8 +985,8 @@ Lift one finger, switch focus, and verify an Ended or Cancelled event as
 appropriate. An OS touchpad that does not send raw contacts may not work.
 
 Headless tests feed synthetic points to the helper. They do not establish
-whether each desktop reports physical contacts, or whether SDL and Radish
-route them to applications.
+whether each desktop reports physical contacts, or whether Radish
+routes them to applications.
 
 ## #1663: open the built-in text editing menu
 

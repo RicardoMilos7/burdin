@@ -15,25 +15,26 @@ fn main() {
 }
 ```
 
-- **Window.** Use SDL 3.2+ through the private C11 bridge in
+- **Window.** Use `window`'s native backends (Win32, Cocoa, Wayland, X11, and
+  headless) through the private C11 bridge in
   `packages/radish/native/carrot_ui.c`. Consume `window`'s IDs, event vocabulary
   and raw surface handles (#623). The host supplies real HWND, Xlib or
-  Wayland handles, or an SDL-owned CAMetalLayer. Synthetic handles are
+  Wayland handles, or a host-owned CAMetalLayer. Synthetic handles are
   never passed to a graphics driver. No extra GUI event loop (GTK, Qt,
   GLFW) or native widget hierarchy. One process main thread owns windows
-  and pumps events for *all* of them. Convert SDL window coordinates to
+  and pumps events for *all* of them. Convert window coordinates to
   device pixels using pixel density and then to layout units using the
   display scale. The two factors need not agree.
 - **Painting.** Prefer `gpu` (#625) with reusable device, target and surface;
   present directly without readback when the host has a compatible surface.
   If a GPU device works but there is no surface, `GpuReadback` instead
-  transfers the rendered texture to SDL. If the device or provider fails,
+  transfers the rendered texture to the window. If the device or provider fails,
   Auto mode rasterizes the same display list in software and retries the
   GPU only on future dirty frames, with a bounded backoff.
   Software presentation wraps the RGBA buffer without taking ownership;
-  SDL blits to the window's native format. Use `graphics` (#619) for path
+  the host blits to the window's native format. Use `graphics` (#619) for path
   layers and source-over, not a second Skia runtime. Headless rendering
-  must not open a window or require SDL, a GPU or a display server.
+  must not open a window or require a GPU or a display server.
   Explicit GPU-only requests must report failure, not silently benchmark
   the software path. Drop GPU resources before destroying their window.
 - **Text.** Use `fonts` (#621) and `unicode` rather than independently
@@ -48,10 +49,9 @@ fn main() {
   the official package (#536). The bridge uses private function tables:
   callbacks, borrowed pointer lifetimes and C unions stay on the C side.
   Do not require per-app bindgen, download dependencies at build time or
-  link optional runtimes into headless applications. Load SDL via the
-  OS loader (`libSDL3.so.0` on Linux, `libSDL3.dylib` on macOS, `SDL3.dll`
-  in approved DLL directories on Windows). Install it via the OS package
-  manager or ship it with the app and configure its loader paths.
+  link optional runtimes into headless applications. Windowing uses only
+  libraries that the operating system or desktop session supplies, so an app
+  ships no window runtime.
   The GPU provider, text libraries and accessibility adapter have
   independent availability. Use the GPU package's pinned provider, not an
   arbitrary WebGPU library with a potentially incompatible C ABI.
@@ -87,7 +87,7 @@ resolved. Startup accepts at most 64 entries, 4096 UTF-8 bytes per item and
 32 KiB overall. It rejects NULs, empty file lists, empty file entries and
 empty URL text. Empty arguments are valid.
 
-The SDL startup builder and its headless facade invoke the mapper only
+The desktop startup builder and its headless facade invoke the mapper only
 after successful setup and initial work submission and before the first
 frame, not before `App.init_effect` or initial view construction. An earlier
 close or quit request is preserved and prevents the mapper from running.
@@ -95,32 +95,32 @@ This opt-in does not read process arguments, open links/files, log data,
 register associations, forward launches, select a window or activate it.
 OS delivery and single-instance IPC are separate work.
 
-## SDL window-management contract (#1658)
+## Window-management contract (#1658)
 
 `Desktop.control` and its typed convenience methods address only its own live main-thread
 window. `Runner.desktop` exposes the same controls; `WindowSet` can route a request by stable
-application key. Unsupported operations and missing/stale windows are distinguishable from SDL
+application key. Unsupported operations and missing/stale windows are distinguishable from
 operational errors. Headless mounting, native backend opt-in, and ordinary `run` are unchanged.
-SDL acceptance can precede the compositor's resize or state event; query `Desktop.geometry`
+An accepted request can precede the compositor's resize or state event; query `Desktop.geometry`
 for live window-unit size/flags, not `metrics`' physical drawable size or saved normal rectangle.
 
 Window state v1 remains byte-compatible. Opt-in `WindowPlacement` reads v1 and writes v2 with
 an additional fullscreen flag; minimizes, cursors and OS policy are not persistent state. Wayland
-geometry deliberately has no absolute desktop position and this SDL adapter doesn't expose an
+geometry deliberately has no absolute desktop position and the adapter doesn't expose an
 always-on-top role there. Requests cannot activate a blocked modal parent. No exclusive display
-mode is selected. Cursor resources are shared only within the SDL video session and selected by
-mouse focus; SDL's process-global cursor doesn't leak from one Radish window to another.
+mode is selected. A cursor shape belongs to its window and is selected by mouse focus, so it doesn't leak from one
+Radish window to another.
 
-The optional square RGBA8 icon is copied by SDL before the temporary surface is destroyed. Native
+The optional square RGBA8 icon is copied before the call returns. Native
 custom frame hit regions are half-open client-space rectangles, first match wins, and an empty
-list detaches the native handler. SDL 3.2 Wayland refreshes modified nonempty maps on pointer motion.
+list detaches the native handler.
 The 16-region bound and C-owned snapshot keep OS hit tests free of application
 callbacks or borrowed frame data. Named `Client` regions preserve interactive input inside a
 larger `Drag` rectangle. Unsupported icon/hit capabilities are not silently emulated; Cocoa resize
 zones are unsupported and Wayland icon support depends on its toplevel icon protocol.
 
-`packages/radish/tests/window_control.c` uses the real C bridge and a deterministic SDL function
-table. The fixture tests API and lifetime contracts, not actual platform window manager policies.
+`packages/window/tests/native_transport.c` and the headless backend test API and lifetime contracts, not
+actual platform window manager policies.
 
 ## Per-window themes (#1692)
 
@@ -138,7 +138,7 @@ Editing the renderer directly does not change this policy.
 `choose_file_filtered(host, request, kind, filters, location)` takes a
 borrowed slice of at most 32 `FileFilter` values. `location` is optional.
 The empty slice follows the existing `choose_file` path and passes no
-filters to SDL. Both calls select a single path without reading or writing
+filters to the chooser. Both calls select a single path without reading or writing
 the file. A filter is a chooser hint, not a file-validation policy.
 
 `FileFilter.new(label, pattern)` accepts a nonblank, control-free label and
@@ -148,7 +148,7 @@ ASCII letters, digits, hyphens or underscores. Both fields are limited to
 255 UTF-8 bytes, so the entire NUL-delimited native payload is at most
 16 KiB. The input is validated before dispatch. The main-thread C bridge
 copies this payload and the starting path into one allocation that lives
-through the SDL callback, even when the window is already gone.
+through the chooser callback, even when the window is already gone.
 
 The result is `DesktopAction.File(request, answer)` as before. A selected
 path, cancellation and failure remain distinct. The native queue uses the
@@ -158,33 +158,32 @@ The platform's selected-filter index is deliberately not required.
 
 ## Asynchronous folder selection (#1606)
 
-`choose_folder(host, request, location = "")` requests one folder using
-SDL's `SDL_ShowOpenFolderDialog` with multiple selection disabled. A
+`choose_folder(host, request, location = "")` requests one folder from
+the platform chooser, with multiple selection disabled. A
 nonempty starting location is a platform hint; the call rejects an embedded
 NUL. The request owns its copy until the same callback used by file dialogs
 posts `DesktopAction.File(request, answer)`. No new action, filter type or
 `FileDialog` variant is needed. Use distinct request IDs within each window
 when more than one request can be pending.
 
-If an SDL runtime does not export the folder entry point, the request returns
+If the window backend has no folder chooser, the request returns
 `WindowError.UnsupportedPlatform` immediately, without affecting other
-desktop services or queuing an answer. An error reported from SDL's callback
+desktop services or queuing an answer. An error reported by the chooser
 is still `DialogResult.Failed`. A retired window receives neither answer.
 The selected path is not proof of existence, permission or suitability.
 
 ## Native file-drop batches (#1616)
 
-A desktop drop starts with SDL's `DROP_BEGIN`, contributes one path per
-`DROP_FILE`, and ends at `DROP_COMPLETE`. Radish emits one
+The window backend frames a desktop drop with a begin event, one event per
+path, and an end event. Radish emits one
 `DesktopAction.Files(List<String>)` for a nonempty completed gesture, in
-the order provided by SDL, for the original window. An unframed file
-event still delivers a one-item list. Text drops, pointer motion, and
+the order the platform provides, for the original window. Text drops, pointer motion, and
 windowless drops keep their existing behavior.
 
 Each live native host owns its accumulator. A new begin discards an
 unfinished drop. Closing or destroying the host releases the old batch,
 including any completed result still borrowed by the event adapter.
-SDL-owned strings are copied before another event is read. The typed
+Platform-owned strings are copied before another event is read. The typed
 adapter owns its path strings after delivery; boundaries do not use
 whitespace or line delimiters.
 
@@ -195,7 +194,7 @@ list. A completed empty gesture sends no file action.
 
 ## Licences
 
-SDL3 uses the zlib licence. The GPU package pins wgpu-native (MIT or
+The GPU package pins wgpu-native (MIT or
 Apache-2.0) and WebGPU headers (BSD-3-Clause). AccessKit C is MIT or
 Apache-2.0. The optional text stack uses HarfBuzz (MIT-style), FreeType
 (FTL or GPLv2), and Fontconfig (permissive, see its COPYING) on Linux;
@@ -213,22 +212,21 @@ Targets, not measurements: a stripped release hello-window executable
 under 10 MiB excluding shared providers, first 640×480 software frame in
 under 100 ms and first GPU frame in under 500 ms (median of 20 warm
 process launches on a desktop, excluding build time). Report platform,
-provider, driver and cold start separately. Do not equate opening an SDL
-dummy window with drawing the first application frame.
+provider, driver and cold start separately. Do not equate opening a
+headless window with drawing the first application frame.
 
-From `packages/radish` on Linux with SDL 3.2 installed:
+The C bridge has fixtures that need no display. From `packages/radish` on Linux:
 
 ```sh
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/native_host.c -ldl -o /tmp/ui-host
-SDL_VIDEODRIVER=dummy /tmp/ui-host
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/desktop_keys.c ../window/native/carrot_window.c \
+  -pthread -ldl -lm -o /tmp/ui-keys
+/tmp/ui-keys
+CARROT_WINDOW_BACKEND=headless CARROT_UI_TEST_DESKTOP=1 carrot test .
 ```
 
-Add `-DCARROT_CHECK_SDL_ABI` and the SDL include path to check the event
-layout against upstream headers and inject keyboard, wheel and text
-events. The test exercises independent window lifetimes and actual
-software presentation. It rejects invalid extents, orphaned modals, stale
-windows and truncated or resized frame buffers. The dummy driver is **not**
-a test of native menus, assistive technology or GPU presentation.
+The last command runs the desktop suite against the headless window backend:
+independent window lifetimes, close guards, effects and software presentation.
+It is **not** a test of native menus, assistive technology or GPU presentation.
 
 ### Local release diagnostics
 
@@ -250,15 +248,15 @@ carrot run packages/radish/examples/doctor.ct -- --window gpu
 
 - **No flag** and **`--gpu`** check the size and non-uniform content of the
   offscreen RGBA frame. The latter requires a working GPU provider, device,
-  render target and readback. Neither checks SDL or native presentation;
+  render target and readback. Neither checks a window or native presentation;
   their scale of 1 is synthetic.
 - Only **`--window`** opens a desktop host. It defaults to `auto`. Use
-  `software` to isolate SDL 3.2+ and the display session. Use `gpu` to
+  `software` to isolate the window and the display session. Use `gpu` to
   disallow raster fallback. If `auto` succeeds with software, read the
   reported GPU failure and check the staged provider and driver. The window
   probe waits for a first presented frame, not just a device or a window;
   a closed or persistently hidden window is not a successful result.
-- `GpuReadback` means GPU commands rendered a texture and SDL blitted its
+- `GpuReadback` means GPU commands rendered a texture and the window blitted its
   pixels; `GpuSurface` means direct presentation. Neither proves physical
   hardware. A CPU adapter such as lavapipe still runs GPU commands. A
   non-CPU report can include virtual devices. The doctor queries
@@ -266,7 +264,7 @@ carrot run packages/radish/examples/doctor.ct -- --window gpu
   device. `Presenter.adapter_info()` also works through
   `windows.presenter(key)` in multi-window apps. The owned report is absent
   before device initialization, after retirement and on software frames.
-- Framebuffer dimensions and scale come from SDL. AccessKit is optional:
+- Framebuffer dimensions and scale come from the window backend. AccessKit is optional:
   an idle adapter is installed but no assistive client is active. An
   unavailable adapter can also indicate an unsupported window backend.
   Check the loader names and pins in [offline staging](#offline-staging-1584).
@@ -276,8 +274,7 @@ carrot run packages/radish/examples/doctor.ct -- --window gpu
 
 ### First-frame probe
 
-From the repository root, with the Radish-enabled compiler and SDL3 on
-the library search path (Linux):
+From the repository root, with the Radish-enabled compiler:
 
 ```sh
 carrot build --release packages/radish/examples/first_frame.ct -o /tmp/radish-first
@@ -297,8 +294,8 @@ external process measurement also includes launch and teardown. Neither
 measurement includes compositor scanout. The strict GPU probe fails
 rather than silently measuring a software fallback.
 
-Reference run on Debian 13 x86-64, AMD EPYC 9V74, release build, SDL
-3.2.10 dummy driver, stripped ELF **3,005,456 bytes** excluding providers:
+Reference run on Debian 13 x86-64, AMD EPYC 9V74, release build, with no
+display, stripped ELF **3,005,456 bytes** excluding providers:
 
 | Backend | First launch to frame | Median to frame | Median process |
 | --- | ---: | ---: | ---: |
@@ -307,8 +304,9 @@ Reference run on Debian 13 x86-64, AMD EPYC 9V74, release build, SDL
 
 The first run may already have warm system and shader caches. These are
 headless regression baselines, **not** a hardware-GPU or native swapchain
-benchmark. The dummy driver has no surface for direct GPU presentation;
-the Vulkan path renders a texture, reads it back and presents it via SDL.
+benchmark, and were recorded with the window host that the `window` backends
+have since replaced. A headless window has no surface for direct GPU
+presentation; the Vulkan path renders a texture and reads it back.
 Only the `gpu-surface` result measures direct presentation.
 
 ## Scaffold and stage a Radish app (#1665)
@@ -330,11 +328,14 @@ files are selected for the requested target, using the same metadata and
 checks as the JSON format:
 
 ```toml
-[tool.radish.targets.linux-x86_64.providers.sdl3]
-file = "vendor/linux-x86_64/libSDL3.so.0"
-version = "3.2.28"
-license = "vendor/linux-x86_64/SDL-LICENSE.txt"
+[tool.radish.targets.linux-x86_64.providers.wgpu]
+file = "vendor/linux-x86_64/libwgpu_native.so"
+version = "29.0.1.1"
+license = "vendor/linux-x86_64/WGPU-LICENSE.txt"
 ```
+
+Every provider is optional. An app that bundles none still declares each
+target it ships, with an empty table: `[tool.radish.targets.linux-x86_64]`.
 
 Use `python3 packages/radish/tools/stage.py APP/carrot.toml NEW_DIRECTORY
 --target linux-x86_64 --executable LOCAL_FILE` to stage a prebuilt local
@@ -368,7 +369,7 @@ The UTF-8 JSON object has six required keys:
   dot-separated decimal numbers. Both are strings.
 - `target`: `linux`, `macos` or `windows`, a hyphen, then `x86_64` or `aarch64`.
 - `executable`: path to an existing native application of that target.
-- `providers`: object with mandatory `sdl3` (3.x, at least 3.2.0) and optional
+- `providers`: object, possibly empty, of the optional
   `wgpu` (29.0.1.1), `accesskit` (0.24.0), `harfbuzz` (declared numeric version)
   and `freetype` (declared 2.x version). Each entry requires a local
   `file`, a declared `version` and a separate, nonempty `license` file.
@@ -509,7 +510,7 @@ bundles. CLI fixtures compare one-step archive and Debian bytes with the
 equivalent two-step results. The optional `dpkg-deb` fixture only reads installer metadata and
 contents; it does not install or run the fixture.
 `tests/check_radish_native.sh` additionally launches a real staged
-Linux app with SDL's dummy driver. These do not certify a native window,
+Linux app with the headless window backend. These do not certify a native window,
 physical GPU or screen-reader session on any desktop.
 
 ### Offline signed release manifests (#1743)
@@ -555,13 +556,13 @@ OS signing and store submission are separate work.
 
 ## Native-window migration (#1639)
 
-`window.NativeEventLoop` is the explicit, real-native transport under construction.
-The first transport checkpoints do **not** replace Radish's SDL3 host. Headless
+`window.NativeEventLoop` is the explicit, real-native transport.
+`Runner` and `WindowSet` run on the same backends through the C bridge. Headless
 rendering remains dependency-free. Native windows, raw handles and software
 submission can be tested independently with `packages/window/examples/native.ct`.
 The transport's capability bits describe implemented services, not a production
-certification. Full platform/event/IME/dialog/accessibility/GPU parity must be
-implemented and separately verified before removing SDL3. In particular, a
+certification. Each platform's event, IME, dialog, accessibility and GPU
+behavior still needs its own verification. In particular, a
 successful native software submission is not evidence of physical GPU or
 compositor presentation. See [the window contract](window.md#staged-native-transport-1639).
 
@@ -576,7 +577,7 @@ borderless and windowed modes here, not exclusive display-mode switching.
 `accesskit_provider_status()` inspects the last loader result without loading
 native code. `probe_accesskit_provider()` explicitly loads an audited local
 provider and verifies the bridge's pinned AccessKit C 0.24.0 symbol set.
-It does not initialize SDL, open a window or attach a platform accessibility
+It does not open a window or attach a platform accessibility
 adapter. `AccessProviderInfo` owns the diagnostic string and distinguishes
 not-probed, invalid-override, OS-load-failure, missing-symbol and available
 states. Failed discovery is retryable; a successfully loaded provider is kept
@@ -585,7 +586,7 @@ probe or environment change. Provider status/probe calls serialize discovery.
 
 `doctor --accesskit` uses that explicit path and exits nonzero when discovery
 fails. `accessibility_diagnostics(host)` combines provider information with a
-live SDL adapter's state; `NativeRunner.accessibility_diagnostics()` does the
+live window adapter's state; `NativeRunner.accessibility_diagnostics()` does the
 same for the opt-in native transport. Provider availability, adapter attachment
 and an active assistive client are different states. A matching symbol set is
 not introspection of a runtime's exact version or origin and is not evidence
@@ -612,7 +613,7 @@ font backend/window launch. Real native typography still requires validation on 
 
 ## Logical desktop keys and shortcuts (#1657)
 
-SDL and the `WindowInput` adapter expose named function/editing/lock/context keys and distinct
+The desktop host and the `WindowInput` adapter expose named function/editing/lock/context keys and distinct
 keypad identities where supplied by the backend. `Input.KeyDown` and `Input.KeyUp` use the same
 logical key; keyboard text and IME remain independent. Existing widget activation treats keypad
 Enter as Enter if no custom handler or exact accelerator handles it. Unknown keys stay `Key.Other`.
@@ -621,5 +622,5 @@ Enter as Enter if no custom handler or exact accelerator handles it. Unknown key
 `MenuCommand.key` field now holds `Option<Key>`; construct bindings with `.shortcut`/`.primary`,
 or explicitly store `Key.Letter` for an old printable field value. Matching uses the normalized
 key and exact modifier mask. The palette disallows unmodified typing chords; the platform still
-controls reserved keys. AppKit uses native key equivalents when representable and the SDL event
-route for keypad/lock cases without a safe distinct native character.
+controls reserved keys. An installed `MenuBar` matches its shortcuts before the focused control sees the key, once
+per press. AppKit dispatches those that a native key equivalent can represent; the host matches the rest.

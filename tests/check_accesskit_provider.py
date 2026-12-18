@@ -3,7 +3,7 @@
 
 Foreign targets use non-executable header fixtures only. Linux compiles a local
 pinned-symbol mock, then runs the real Radish transport against that mock from a
-staged bundle. No upstream provider, SDL runtime, GUI or screen reader is used.
+staged bundle. No upstream provider, GUI or screen reader is used.
 """
 from pathlib import Path
 import hashlib
@@ -20,7 +20,6 @@ TOOLS = ROOT / "packages/radish/tools"
 sys.path.insert(0, str(TOOLS))
 import accesskit_provider as provider  # noqa: E402
 import stage  # noqa: E402
-from test_stage import header  # noqa: E402
 
 subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(TOOLS), "-p", "test_accesskit_provider.py"], check=True)
 if not sys.platform.startswith("linux"):
@@ -65,16 +64,10 @@ with tempfile.TemporaryDirectory(prefix="carrot-accesskit-provider-") as tempora
     }))
     supplied = root / "provisioned"
     provider.provision(manifest, supplied)
-    sdl_fixture = root / "sdl-header-only"
-    sdl_fixture.write_bytes(header("linux", arm=arch == "aarch64", library=True))
-    (root / "fixture-notice").write_text("Synthetic file/type fixture; not SDL or AccessKit upstream code.\n")
     application = root / "app.json"
     application.write_text(json.dumps({
         "name": "AccessFixture", "identifier": "org.example.accessfixture", "version": "0.1.0", "target": "linux-" + arch,
-        "executable": bridge.name, "providers": {
-            "sdl3": {"file": sdl_fixture.name, "version": "3.2.10", "license": "fixture-notice"},
-            "accesskit": provider.stage_entry(supplied),
-        },
+        "executable": bridge.name, "providers": {"accesskit": provider.stage_entry(supplied)},
     }))
     bundle = root / "bundle with spaces"
     staged = stage.stage(application, bundle)

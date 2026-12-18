@@ -1,4 +1,4 @@
-// Real-desktop check for initial native fullscreen or maximization/topmost, without SDL.
+// Real-desktop check for initial native fullscreen or maximization/topmost.
 use std.env
 use std.time.{Duration, Instant, sleep}
 

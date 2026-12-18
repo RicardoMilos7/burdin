@@ -1,5 +1,5 @@
 //! Two independent Radish programs, one explicit native event pump.
-//! Software presentation only. This is not a replacement for SDL WindowSet.
+//! Software presentation only. This is not a replacement for WindowSet.
 use std.env
 use std.time.{Duration, Instant, sleep}
 

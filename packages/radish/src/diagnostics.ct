@@ -15,7 +15,9 @@ enum DiagnosticPhase : Copy, Clone, Eq, Debug {
 }
 
 enum DiagnosticHost : Copy, Clone, Eq, Debug {
-    Sdl,
+    /// The windows of Runner and WindowSet.
+    Desktop,
+    /// The window of NativeRunner, with its backend.
     Native(BackendKind),
 }
 
@@ -208,7 +210,7 @@ test "runtime diagnostics preserve the original startup error and never log the 
     let dir = TempDir.new().unwrap()
     let location = Path.new(dir.path())
     let options = RunOptions<BadStartup, i32>.new("private title /secret/file\0")
-    // A validated invalid title fails before SDL opens, so this fixture also
+    // A validated invalid title fails before a window opens, so this fixture also
     // exercises the real startup boundary without a display or network.
     let result = run_with_diagnostics<BadStartup, i32>(BadStartup {}, options, |diagnostic| {
         assert_eq(diagnostic.phase, DiagnosticPhase.Startup)

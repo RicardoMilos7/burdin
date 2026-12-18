@@ -1,5 +1,5 @@
-// AccessKit for the opt-in NativeRunner. This does not acquire SDL, attach to
-// an SDL window, or post into its event queue. Include after host_access.h to
+// AccessKit for the opt-in NativeRunner. This does not attach to
+// a desktop host's window or post into its event queue. Include after host_access.h to
 // share the pinned ABI/loader and the semantic node projection only.
 #ifndef CARROT_RADISH_NATIVE_ACCESS_H
 #define CARROT_RADISH_NATIVE_ACCESS_H
@@ -198,7 +198,7 @@ uint64_t carrot_ui_native_access_open(int backend, uint64_t first, uint64_t seco
     if (GetWindowThreadProcessId(window, NULL) != GetCurrentThreadId() || IsWindowVisible(window)) return 0;
 #elif defined(ACCESSKIT_MACOS)
     // The NativeEventLoop creates a real AppKit content view/first responder,
-    // unlike SDL windows. No global class focus override is needed.
+    // so no global class focus override is needed.
     if (backend != ACCESS_APPKIT || !second) return 0;
     extern int pthread_main_np(void);
     if (!pthread_main_np()) return 0;

@@ -1,6 +1,6 @@
 // Direct AppKit contacts only. NSTouch trackpad normals are not window pixels.
 // A bundle opts in with NSIsTouchNative; no mouse-to-touch conversion, private
-// event taps, or changes to the default SDL/ordinary AppKit pointer behavior.
+// event taps, or changes to the ordinary AppKit pointer behavior.
 #ifndef CARROT_WINDOW_HOST_COCOA_TOUCH_H
 #define CARROT_WINDOW_HOST_COCOA_TOUCH_H
 #define CW_COCOA_CONTACTS 32u

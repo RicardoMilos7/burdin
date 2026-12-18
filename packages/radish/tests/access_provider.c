@@ -1,4 +1,4 @@
-// Probe only an explicit controlled provider; never opens SDL, a window or AT.
+// Probe only an explicit controlled provider; never opens a window or AT.
 #define _POSIX_C_SOURCE 200809L
 #include "../native/carrot_ui.c"
 #include <assert.h>
@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
     if (argc > 2) {
         assert(setenv("CARROT_ACCESSKIT_LIBRARY", argv[2], 1) == 0);
         assert(carrot_ui_access_provider_info(1, detail, sizeof(detail)) == AK_PROVIDER_AVAILABLE);
-        puts("Failed provider probe retried successfully; no SDL/window/adapter created");
+        puts("Failed provider probe retried successfully; no window/adapter created");
     }
     assert(carrot_ui_access_provider_info(0, detail, sizeof(detail)) == (argc > 2 ? AK_PROVIDER_AVAILABLE : expected));
     char small = 'x';

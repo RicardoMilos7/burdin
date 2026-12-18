@@ -1,4 +1,4 @@
-// Native Xlib transport. Only the OS-provided libX11 is loaded; no SDL, display
+// Native Xlib transport. Only the OS-provided libX11 is loaded; no display
 // server, shell command, or package installer is launched by this backend.
 #ifndef CARROT_WINDOW_X11_HOST_H
 #define CARROT_WINDOW_X11_HOST_H

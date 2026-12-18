@@ -85,7 +85,6 @@ priv struct Layout {
     entrypoint: String,
     resources: String,
     library_dir: String,
-    sdl_name: String,
     plist: Option<String>,
 }
 
@@ -173,7 +172,6 @@ priv fn layout(app: &Manifest): Result<Layout, String> {
             entrypoint: "run.cmd".to_string(),
             resources: "resources".to_string(),
             library_dir: String.new(),
-            sdl_name: "SDL3.dll".to_string(),
             plist: Option.None,
         },
         "linux-x86_64" | "linux-aarch64" => Layout {
@@ -181,7 +179,6 @@ priv fn layout(app: &Manifest): Result<Layout, String> {
             entrypoint: "run".to_string(),
             resources: "resources".to_string(),
             library_dir: "lib/".to_string(),
-            sdl_name: "libSDL3.so.0".to_string(),
             plist: Option.None,
         },
         "macos-x86_64" | "macos-aarch64" => {
@@ -191,7 +188,6 @@ priv fn layout(app: &Manifest): Result<Layout, String> {
                 entrypoint: format("{contents}/MacOS/run"),
                 resources: format("{contents}/Resources"),
                 library_dir: format("{contents}/Frameworks/"),
-                sdl_name: "libSDL3.dylib".to_string(),
                 plist: Option.Some(format("{contents}/Info.plist")),
             }
         }
@@ -301,10 +297,6 @@ priv fn index_stage(
     required.insert(stage_layout.entrypoint.clone(), true)
     if let Option.Some(plist) = stage_layout.plist {
         required.insert(plist.clone(), true)
-    }
-    let sdl = app.providers.get(&"sdl3".to_string()) orelse return Result.Err("bundle omits SDL3".to_string())
-    if sdl.file != format("{}{}", stage_layout.library_dir, stage_layout.sdl_name) {
-        return Result.Err("bundle SDL3 name does not match the staged layout".to_string())
     }
     add_runtimes(&app.providers, stage_layout, &mut required)?
     add_runtimes(&app.libraries, stage_layout, &mut required)?

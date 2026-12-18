@@ -1,4 +1,4 @@
-// Native desktop host for Radish, backed directly by packages/window (zero SDL3).
+// Native desktop host for Radish, backed directly by packages/window.
 // All windowing, input, clipboard, IME, GPU handles, software presentation, and
 // file dialogs route through carrot_window_*. OS-native accessibility (AccessKit),
 // system preferences, notifications, and native menu bars live alongside here.
@@ -202,11 +202,7 @@ static DropBatch *batch_append(DropBatch *b, const char *path) {
 static int ensure_loop(void) {
     if (cw_loop_token) return 1;
     const char *forced = getenv("CARROT_WINDOW_BACKEND");
-    const char *sdl_dummy1 = getenv("SDL_VIDEODRIVER");
-    const char *sdl_dummy2 = getenv("SDL_VIDEO_DRIVER");
-    if ((forced && (!strcmp(forced, "headless") || !strcmp(forced, "dummy"))) ||
-        (sdl_dummy1 && !strcmp(sdl_dummy1, "dummy")) ||
-        (sdl_dummy2 && !strcmp(sdl_dummy2, "dummy"))) {
+    if (forced && !strcmp(forced, "headless")) {
         cw_loop_token = carrot_window_open_headless();
         if (!cw_loop_token) return cw_propagate_error();
         cw_backend_kind = 0;
@@ -416,19 +412,28 @@ void carrot_ui_release_metal(uint32_t id) {
     }
 }
 
+// 1 presented, 0 failure, -1 the window no longer has this size, -2 the window
+// cannot take a frame yet (Wayland before its first configure). A resize can land
+// between reading the metrics and presenting, so a stale size is not a failure:
+// the managed loops read the metrics again and redraw.
 int carrot_ui_try_present(uint32_t id, int w, int h_px, const uint8_t *pixels, size_t length) {
     Host *h = lookup(id);
     if (!h) return 0;
+    if (!pixels || w <= 0 || h_px <= 0 || w > INT_MAX / 4 || (uint64_t)w * (uint64_t)h_px * 4u != length)
+        return fail("Expected one RGBA8 pixel per device pixel");
+    double live[7] = {0};
+    if (!carrot_window_metrics(cw_loop_token, h->cw_id, live)) return cw_propagate_error();
+    if (live[0] != (double)w || live[1] != (double)h_px) return -1;
     int r = carrot_window_present(cw_loop_token, h->cw_id, w, h_px, pixels, length);
     if (r == 1) return 1;
-    if (r == 2) return -1; // Deferred (e.g. Wayland waiting for configure) -> caller retries
+    if (r == 2) return -2;
     return cw_propagate_error();
 }
 
 int carrot_ui_present(uint32_t id, int w, int h_px, const uint8_t *pixels, size_t length) {
     int r = carrot_ui_try_present(id, w, h_px, pixels, length);
-    if (r == -1) return 1;
-    return r;
+    if (r == -1) return fail("Surface resized before presentation");
+    return r == -2 ? 1 : r;
 }
 
 int carrot_ui_title(uint32_t id, const char *title) {
@@ -549,7 +554,7 @@ char *carrot_ui_text(uint32_t id) {
     return buf;
 }
 
-// Image clipboard & tray (optional platform services without SDL)
+// Image clipboard & tray (optional platform services)
 int carrot_ui_set_image(uint32_t id, const uint8_t *bytes, size_t size) {
     (void)bytes; (void)size;
     if (!lookup(id)) return 0;

@@ -55,7 +55,7 @@ fn region(x: i32, y: i32, width: i32, height: i32, role: WindowHitRole): WindowH
     WindowHitRegion { x, y, width, height, role }
 }
 
-// Hit tests consume SDL client units. Convert the reserved logical-height
+// Hit tests consume window client units. Convert the reserved logical-height
 // strip using the observed window size, not the physical framebuffer size.
 fn frame_regions(g: WindowGeometry, logical_height: f64): List<WindowHitRegion> {
     let mut hits = List<WindowHitRegion>.new()
@@ -85,7 +85,7 @@ fn frame_regions(g: WindowGeometry, logical_height: f64): List<WindowHitRegion> 
 fn main(): Result<()> {
     let args = env.args()
     if args.len() > 1 && args[1].as_str() == "--help" {
-        println("Usage: frameless_window (SDL desktop, opaque custom frame)")
+        println("Usage: frameless_window (desktop, opaque custom frame)")
         return Result.Ok(())
     }
     let mut runner = RunOptions<Demo, Message>

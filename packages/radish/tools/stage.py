@@ -37,14 +37,14 @@ import zipfile
 import zlib
 
 
-# Names are the lookup contract of carrot_ui.c, carrot_gpu.c and the
+# Names are the lookup contract of carrot_gpu.c, carrot_fonts.c and the
 # AccessKit adapter. Never let a transitive dependency shadow a provider.
 PROVIDERS = {
-    "linux": {"sdl3": "libSDL3.so.0", "wgpu": "libwgpu_native.so", "accesskit": "libaccesskit-0.24.0.so",
+    "linux": {"wgpu": "libwgpu_native.so", "accesskit": "libaccesskit-0.24.0.so",
               "harfbuzz": "libharfbuzz.so.0", "freetype": "libfreetype.so.6"},
-    "macos": {"sdl3": "libSDL3.dylib", "wgpu": "libwgpu_native.dylib", "accesskit": "libaccesskit-0.24.0.dylib",
+    "macos": {"wgpu": "libwgpu_native.dylib", "accesskit": "libaccesskit-0.24.0.dylib",
               "harfbuzz": "libharfbuzz.0.dylib", "freetype": "libfreetype.6.dylib"},
-    "windows": {"sdl3": "SDL3.dll", "wgpu": "wgpu_native.dll", "accesskit": "accesskit-0.24.0.dll",
+    "windows": {"wgpu": "wgpu_native.dll", "accesskit": "accesskit-0.24.0.dll",
                 "harfbuzz": "harfbuzz.dll", "freetype": "freetype.dll"},
 }
 PINS = {"wgpu": "29.0.1.1", "accesskit": "0.24.0"}
@@ -187,7 +187,6 @@ def launcher(system, name, providers):
             "@echo off", "setlocal DisableDelayedExpansion",
             'set "RADISH_RESOURCES=%~dp0resources"',
             'set "RADISH_BUNDLE_MANIFEST=%~dp0bundle.json"',
-            'if not exist "%~dp0SDL3.dll" (echo Missing SDL3.dll 1>&2 & exit /b 1)',
         ]
         for key, env in OVERRIDES.items():
             value = "%~dp0" + provider_filename(system, key, providers[key]) if key in providers else ""
@@ -202,14 +201,12 @@ def launcher(system, name, providers):
     binary = "MacOS" if mac else "bin"
     search = "DYLD_LIBRARY_PATH" if mac else "LD_LIBRARY_PATH"
     manifest = "../../bundle.json" if mac else "bundle.json"
-    sdl = PROVIDERS[system]["sdl3"]
     lines = [
         "#!/bin/sh", "set -eu",
         'case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac',
         f'root=$(CDPATH= cd -P -- "$here/{prefix}" && pwd -P)',
         '''case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac''',
         f'lib="$root/{libraries}"',
-        f'''[ -f "$lib/{sdl}" ] || {{ echo 'Missing {sdl}' >&2; exit 1; }}''',
         f'export {search}="$lib" RADISH_RESOURCES="$root/{resources}"',
         f'export RADISH_BUNDLE_MANIFEST="$root/{manifest}"',
     ]
@@ -231,7 +228,7 @@ def layout(data):
     system, _, arch = text(data["target"], "target").partition("-")
     require(system in MACHINES and arch in MACHINES[system], f"unsupported target: {data['target']}")
     providers = data["providers"]
-    fields(providers, "providers", ("sdl3",), PROVIDERS[system].keys() - {"sdl3"})
+    fields(providers, "providers", (), PROVIDERS[system].keys())
     if system == "macos":
         contents = f"{name}.app/Contents"
         binary, lib, resources = f"{contents}/MacOS/{name}", f"{contents}/Frameworks", f"{contents}/Resources"
@@ -251,10 +248,7 @@ def runtimes(data, system, lib, resources):
         fields(runtime, key, ("file", "version", "license"), ("loader_name",) if font_provider else ())
         declared = text(runtime["version"], f"{key}.version")
         if group == "providers":
-            if key == "sdl3":
-                require(re.fullmatch(r"3\.[0-9]+\.[0-9]+", declared) and int(declared.split(".")[1]) >= 2,
-                        "sdl3 requires 3.2.0 or newer in 3.x")
-            elif key in PINS:
+            if key in PINS:
                 require(declared == PINS[key], f"{key} requires version {PINS[key]}")
             elif key == "freetype":
                 require(re.fullmatch(r"2\.[0-9]+(?:\.[0-9]+)?", declared), "freetype requires a declared 2.x version")
@@ -379,15 +373,16 @@ def project_data(manifest, target, executable):
     require(not targets.keys() - TARGET_TRIPLES.keys(),
             f"tool.radish.targets contains unknown targets: {', '.join(sorted(targets.keys() - TARGET_TRIPLES.keys()))}")
     context = f"tool.radish.targets.{target}"
-    require(target in targets, f"missing [{context}.providers.sdl3]; declare a local SDL library, version, and license")
+    require(target in targets, f"missing [{context}]; declare the target, with any local providers it bundles")
     selected = targets[target]
-    fields(selected, context, ("providers",), ("libraries",))
+    fields(selected, context, (), ("providers", "libraries"))
     name = radish.get("name", package.get("name"))
     version = radish.get("version", package.get("version"))
     require(isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version),
             "set a numeric [tool.radish] version if [package] version is missing, inherited, or pre-release")
     data = {"name": name, "version": version, "identifier": radish["identifier"], "target": target,
-            "executable": str(executable), "providers": selected["providers"], "libraries": selected.get("libraries", {})}
+            "executable": str(executable), "providers": selected.get("providers", {}),
+            "libraries": selected.get("libraries", {})}
     data.update({key: radish[key] for key in ("title", "icon", "assets", "notices") if key in radish})
     return data
 
@@ -1314,6 +1309,6 @@ if __name__ == "__main__":
             print("bundle.json SHA-256:", hashlib.sha256((args.output / "bundle.json").read_bytes()).hexdigest())
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
-    for key in ("sdl3", "wgpu", "accesskit", "harfbuzz", "freetype"):
+    for key in ("wgpu", "accesskit", "harfbuzz", "freetype"):
         runtime = result["providers"].get(key)
         print(f"{key}: " + (runtime["version"] if runtime else "not bundled (optional)"))

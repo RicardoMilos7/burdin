@@ -1,4 +1,4 @@
-//! Optional AccessKit owner for the SDL-free NativeRunner.
+//! Optional AccessKit owner for the opt-in NativeRunner.
 priv use std.cstring.CString
 
 priv use window.{NativeEventLoop, NativeMetrics, RawWindowHandle, WindowError, WindowId}

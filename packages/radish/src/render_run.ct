@@ -826,7 +826,7 @@ where
             Result.Err(original) => {
                 notify_failure(
                     DiagnosticPhase.Frame,
-                    DiagnosticHost.Sdl,
+                    DiagnosticHost.Desktop,
                     Option.Some(self.desktop().id().as_u64()),
                     self.elapsed_ms,
                     self.presentation,
@@ -911,7 +911,7 @@ test "hidden surfaces wait for exposure while software and GPU readback count su
     }
 }
 
-test "stale SDL metrics defer presentation without reporting a GPU timeout" {
+test "stale window metrics defer presentation without reporting a GPU timeout" {
     let mut pacing = SurfacePacing.new()
     pacing.observe(Option.None, 9)
     assert(pacing.shown)?
@@ -929,11 +929,11 @@ test "stale SDL metrics defer presentation without reporting a GPU timeout" {
 }
 
 #[only_if(env: "CARROT_UI_TEST_DESKTOP"), pass_env("LD_LIBRARY_PATH")]
-test "the dummy SDL presenter refreshes a stale snapshot and draws the next frame" {
+test "the headless presenter refreshes a stale snapshot and draws the next frame" {
     let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let host = match Desktop.open("Stale metrics", 120, 80) {
         Result.Ok(value) => value,
-        Result.Err(reason) => panic(format("could not create dummy SDL fixture: {reason}").as_str()),
+        Result.Err(reason) => panic(format("could not create the headless fixture: {reason}").as_str()),
     }
     let actual = host.metrics().unwrap()
     let mut stale = actual

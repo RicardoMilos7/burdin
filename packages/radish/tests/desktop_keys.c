@@ -1,29 +1,20 @@
-// Exact Linux menu bridge and pure AppKit equivalent contract; no SDL runtime.
-// cc -std=c11 -O2 -Wall -Wextra -Werror tests/desktop_keys.c -ldl -lm -o keys && ./keys
+// Client-side menu shortcuts and the AppKit key-equivalent contract. No display needed.
+// cc -std=c11 -O2 -Wall -Wextra -Werror tests/desktop_keys.c ../window/native/carrot_window.c -pthread -ldl -lm -o keys && ./keys
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 #include <assert.h>
 #include "../native/carrot_ui.c"
 
-struct SDL_Window { int dummy; };
-static uint64_t no_flags(Window *window) { (void)window; return 0; }
-
-static uint32_t command(Host *host, uint32_t scan, uint32_t symbol, uint16_t mods, bool repeat) {
-    HostEvent ev = {0};
-    ev.key.scan = scan;
-    ev.key.key = symbol;
-    ev.key.mod = mods;
-    ev.key.repeat = repeat;
-    double fields[8] = {0};
-    return menu_key(host, &ev, fields) ? (uint32_t)fields[1] : 0;
+static uint32_t named(uint32_t usage, uint32_t mods) {
+    return carrot_ui_menu_key(1, UI_KEY_NAMED | usage, mods);
 }
 
 int main(void) {
-    Window window = {0};
-    Host host = {.window = &window, .id = 1};
+    Host host = {.id = 1};
+    host.window = &host;
     hosts = &host;
-    sdl.GetWindowFlags = no_flags;
+    assert(named(62, 0) == 0); // no menu yet
     assert(carrot_ui_menu_begin(1));
     assert(carrot_ui_menu_section(1, "View"));
     assert(carrot_ui_menu_item(1, "Refresh", 5, UI_KEY_NAMED | 62, 0, 1));
@@ -33,22 +24,24 @@ int main(void) {
     assert(carrot_ui_menu_item(1, "Keypad one", 21, UI_KEY_NAMED | 89, 0, 1));
     assert(carrot_ui_menu_item(1, "Menu", 24, UI_KEY_NAMED | 101, 0, 1));
     assert(carrot_ui_menu_item(1, "Insert", 25, UI_KEY_NAMED | 73, 0, 0));
+    assert(carrot_ui_menu_item(1, "No shortcut", 26, 0, 0, 1));
     assert(!carrot_ui_menu_item(1, "Unknown", 50, UI_KEY_NAMED | 900, 0, 1));
+    assert(!carrot_ui_menu_item(1, "Upper case", 51, 'A', 0, 1));
+    assert(named(62, 0) == 0); // not committed
     assert(carrot_ui_menu_commit(1));
-    assert(command(&host, 62, 0, 0, false) == 5);
-    assert(command(&host, 0, UI_KEY_NAMED | 62, 0, false) == 5);
-    assert(command(&host, 62, 0, 0x40, false) == 6);
-    assert(command(&host, 62, 0, 0x80, false) == 6);
-    assert(command(&host, 62, 0, 0x41, false) == 0);
-    assert(command(&host, 62, 0, 0, true) == 0);
-    assert(command(&host, 68, 0, 0, false) == 11);
-    assert(command(&host, 30, '1', 0, false) == 1);
-    assert(command(&host, 89, '1', 0, false) == 21);
-    assert(command(&host, 118, 0, 0, false) == 24);
-    assert(command(&host, 73, 0, 0, false) == 0);
-    assert(command(&host, 900, UI_KEY_NAMED | 900, 0, false) == 0);
-    host.children = 1;
-    assert(command(&host, 62, 0, 0, false) == 0);
+    assert(named(62, 0) == 5);
+    assert(named(62, 2) == 6);
+    assert(named(62, 3) == 0); // an extra modifier is a different shortcut
+    assert(named(68, 0) == 11);
+    assert(carrot_ui_menu_key(1, '1', 0) == 1);
+    assert(named(89, 0) == 21); // the keypad keeps its identity
+    assert(named(101, 0) == 24);
+    assert(named(73, 0) == 0); // disabled
+    assert(named(900, 0) == 0);
+    assert(carrot_ui_menu_key(1, 0, 0) == 0); // an unbound item never matches an unknown key
+    assert(carrot_ui_menu_key(2, UI_KEY_NAMED | 62, 0) == 0); // another window
+    host.children = 1; // a modal child owns the keyboard
+    assert(named(62, 0) == 0);
     host.children = 0;
 
     char eq[4];
@@ -60,7 +53,7 @@ int main(void) {
     assert(!ui_cocoa_key_equivalent(UI_KEY_NAMED | 89, eq) && !*eq);
     assert(!ui_cocoa_key_equivalent(UI_KEY_NAMED | 101, eq) && !*eq);
     clear_menu(&host);
-    assert(command(&host, 62, 0, 0, false) == 0);
-    puts("SDL desktop keyboard fixture passed");
+    assert(named(62, 0) == 0);
+    puts("Desktop menu shortcuts passed");
     return 0;
 }

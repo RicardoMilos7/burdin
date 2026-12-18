@@ -6,14 +6,14 @@ version = 1
 name = "compress"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9412b07c6728cdb41751973c19333319e2d3a1df18bc0beb9617158a0d0f76cc"
+checksum = "sha256:514b693840f927f33e73c010a240ea12ba793801b3ce6e1417430c964d87e22f"
 dependencies = []
 
 [[package]]
 name = "unicode"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:05f9b316ee0ab9fbd92c020d7709d92d53eea2a595a3677b16258db54d79b117"
+checksum = "sha256:2866fe7797acc3be825a47ad7ec227574c0e224313ef620262ec9a61926b2754"
 dependencies = []
 
 [[package]]

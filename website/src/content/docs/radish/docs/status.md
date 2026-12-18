@@ -21,27 +21,24 @@ not a claim that every provider was exercised on every target.
 | --- | --- | --- |
 | Layout, editing and data widgets | **Check the headless UI package** runs `target/ci/carrot test packages/radish` on Linux, macOS and Windows. It exercises input, layout, virtualization and state without a display. | Platform fonts, display scaling and IME. |
 | Software rendering | The same headless suite compares deterministic screenshots and fixed-size pixel references. | Your app's content, fonts and display scales. |
-| GPU commands, shaders and textures | **Check Linux GPU oracle and native Radish surface** runs `bash tests/check_radish_native.sh`. It requires the software Vulkan path and a direct Radish GPU surface under SDL3/X11 in Xvfb, not GPU readback. The backend matrix can also exercise GL if an adapter is available; GL is not required. | Physical adapters, drivers, swapchains and window presentation on each target. |
-| Desktop hosts | **Build and smoke-test the Radish examples** runs `python tests/check_radish_examples.py` on each CI host: examples build, and the headless programs run. The separate Linux GPU/native script compiles the ABI fixture and runs it with SDL3's dummy video driver. This is not a cross-target native host run. | Real display servers, window management, DPI, clipboard, dialogs and IME. |
-| Accessibility | The headless suite checks Radish's semantic tree, names, focus and action routing. The Linux SDL3 fixture checks action-queue encoding; its pinned AccessKit-provider assertions are **opt-in**, not enabled in CI. | The pinned adapter and real screen readers on each target. |
+| GPU commands, shaders and textures | **Check Linux GPU oracle and native Radish surface** runs `bash tests/check_radish_native.sh`. It requires the software Vulkan path and a direct Radish GPU surface under X11 in Xvfb, not GPU readback. The backend matrix can also exercise GL if an adapter is available; GL is not required. | Physical adapters, drivers, swapchains and window presentation on each target. |
+| Desktop hosts | **Build and smoke-test the Radish examples** runs `python tests/check_radish_examples.py` on each CI host: examples build, and the headless programs run. The separate Linux GPU/native script compiles the menu-shortcut fixture and runs the desktop tests with the headless window backend. This is not a cross-target native host run. | Real display servers, window management, DPI, clipboard, dialogs and IME. |
+| Accessibility | The headless suite checks Radish's semantic tree, names, focus and action routing. A controlled mock checks the AccessKit bridge on Linux; the pinned AccessKit provider itself is **opt-in**, not enabled in CI. | The pinned adapter and real screen readers on each target. |
 | Text | **Check Unicode segmentation vectors**, **Check Unicode bidirectional vectors** and **Check Unicode collation vectors** run their respective vector suites. **Check font fixtures** requires native shaping on Linux; the Linux GPU/native script requires its synthetic COLR v0/CPAL fixture on software Vulkan. This does not cover every font format or color emoji. | Your locale's fonts, color glyphs and input methods. |
 
 ## Run the optional native checks
 
-The Linux dummy-window fixture and the Xvfb check above do not exercise an
-actual desktop. The provider-backed portion of the dummy fixture requires
-`CARROT_TEST_ACCESSKIT=1` and `CARROT_ACCESSKIT_LIBRARY` set to the pinned
-provider's local path. Set those only for an intentional provider check.
-A separate local mock validates the experimental native AccessKit bridge's
-ABI and callback flow without SDL, a live assistive client or a display:
+The headless window backend and the Xvfb check above do not exercise an
+actual desktop. A local mock validates the native AccessKit bridge's
+ABI and callback flow without a live assistive client or a display:
 
 ```shell
 python3 tests/check_radish_native_access.py
 ```
 
 Cross-target compilation and native host smoke checks are separate from CI's
-Linux SDL3 fixture. SDL3 is still the default host. To try the opt-in native
-transport, build the compiler from the same checkout and see the example's
+Linux checks. To try the native
+transport on its own, build the compiler from the same checkout and see the example's
 supported backend arguments before choosing the one for your desktop:
 
 ```shell
@@ -73,7 +70,7 @@ as production-ready.
 - Choose software explicitly when comparing screenshots. Check the real
   window on the operating systems and display scales you plan to ship.
 - Report the smallest input, theme, scale, and sequence of messages that
-  reproduces a problem. For native issues, include the OS, SDL3 version and
+  reproduces a problem. For native issues, include the OS, window backend and
   GPU adapter if known. Don't paste credentials or a screenshot of a
   sensitive application.
 

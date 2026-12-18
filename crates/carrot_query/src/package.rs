@@ -3338,10 +3338,10 @@ version = "1.2.3"
 identifier = "org.example.field-notes"
 [tool.radish.assets]
 "notes/readme.txt" = "assets/readme.txt"
-[tool.radish.targets.linux-x86_64.providers.sdl3]
-file = "local/SDL3.so"
-version = "3.2.10"
-license = "local/SDL.txt"
+[tool.radish.targets.linux-x86_64.providers.wgpu]
+file = "local/libwgpu_native.so"
+version = "29.0.1.1"
+license = "local/WGPU.txt"
 "#;
         let parsed = manifest(source).unwrap();
         assert_eq!(parsed.name, "field_notes");

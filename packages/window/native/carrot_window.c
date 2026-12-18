@@ -77,7 +77,7 @@ static int cw_linux_dark_mode(void) {
 #include "host_headless.h"
 
 // Backends are deliberately opt-in until the parity matrix is complete. Radish's
-// existing SDL host and deterministic EventLoop.headless remain unchanged.
+// existing Radish host and deterministic EventLoop.headless remain unchanged.
 static const CwBackend *cw_backend(int kind) {
 #if defined(_WIN32)
     if (kind == 1) return cw_win32_backend();

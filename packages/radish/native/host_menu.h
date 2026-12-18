@@ -181,8 +181,8 @@ int carrot_ui_menu_item(uint32_t id, const char *label, uint32_t command, uint32
     Host *h = lookup(id);
     if (!h || !h->pending_menu || !command || command > 65535) return fail("Invalid window menu item");
     NativeMenu *menu = h->pending_menu;
-    if (symbol && ui_menu_key_code(0, symbol) != symbol) return fail("Invalid window menu shortcut");
-    bool sdl_shortcut = true;
+    if (symbol && !ui_menu_symbol(symbol)) return fail("Invalid window menu shortcut");
+    bool client_shortcut = true;
 #ifdef _WIN32
     wchar_t *text = wide(label);
     bool ok = text && menu->section && AppendMenuW(menu->section, MF_STRING | (enabled ? 0 : MF_GRAYED), command, text);
@@ -192,7 +192,7 @@ int carrot_ui_menu_item(uint32_t id, const char *label, uint32_t command, uint32
     if (!menu->section) return fail("Missing Cocoa submenu");
     Obj pool = get_object(objc.get("NSAutoreleasePool"), "new");
     char key[4];
-    sdl_shortcut = !ui_cocoa_key_equivalent(symbol, key);
+    client_shortcut = !ui_cocoa_key_equivalent(symbol, key);
     Obj item = mac_item(label, objc.sel("carrotCommand:"), key);
     set_object(item, "setTarget:", menu_target);
     mac_action(item, "setTag:", ((uintptr_t)h->token << 32) | command);
@@ -205,7 +205,7 @@ int carrot_ui_menu_item(uint32_t id, const char *label, uint32_t command, uint32
 #else
     (void)label;
 #endif
-    if (symbol && enabled && sdl_shortcut) {
+    if (symbol && enabled && client_shortcut) {
         Shortcut *key = malloc(sizeof(*key));
         if (!key) return fail("Cannot allocate menu shortcut");
         *key = (Shortcut){menu->keys, symbol, mods, command};
@@ -232,4 +232,14 @@ int carrot_ui_menu_commit(uint32_t id) {
     if (h->focused) focus_menu(h);
     destroy_menu(previous);
     return 1;
+}
+
+// Match a fresh key press against the shortcuts the OS does not dispatch
+// itself. Returns the command, or 0 to leave the key to the focused control.
+uint32_t carrot_ui_menu_key(uint32_t id, uint32_t symbol, uint32_t mods) {
+    Host *h = find_host(id);
+    if (!h || !h->menu || h->children || !symbol) return 0;
+    for (Shortcut *key = h->menu->keys; key; key = key->next)
+        if (key->symbol == symbol && key->mods == mods) return key->command;
+    return 0;
 }

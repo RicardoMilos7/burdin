@@ -22,7 +22,7 @@ priv use window.{
     decode_native_key,
 }
 
-priv use desktop_keys.sdl_key
+priv use desktop_keys.shortcut_wire
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.AccessAction
 
@@ -32,6 +32,7 @@ extern "C" {
     priv fn carrot_ui_event_drop_path(index: usize): CPtr<CChar>
     priv fn carrot_ui_event_dialog_path(index: usize): CPtr<CChar>
     priv fn carrot_ui_enable_drop_preview(window: u32)
+    priv fn carrot_ui_menu_key(id: u32, symbol: u32, mods: u32): u32
 }
 
 // Keep the defensive count check paired with the native drop limit.
@@ -112,10 +113,6 @@ enum DesktopSignal : Clone, Debug {
 /// coordinates, not the payload type, acceptance, or an OS cursor decision.
 /// Backends that only report completed drops send no preview.
 /// Ended reports a known end; a backend can reject a drag without reporting one.
-/// Use SDL's default compositor scale policy on Wayland.
-/// With `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1`, SDL 3.2.28 may report
-/// a different position for a drop preview and an ordinary pointer on a
-/// fractionally scaled display.
 enum DropPreview : Copy, Clone, Eq, Debug {
     Over(f64, f64),
     Ended,
@@ -153,7 +150,7 @@ priv fn enable_drop_preview(id: WindowId) {
     unsafe { carrot_ui_enable_drop_preview(id.raw as u32) }
 }
 
-/// Action with its original destination. SDL Theme and Quit have WindowId(0).
+/// Action with its original destination. Theme and Quit have WindowId(0).
 /// Native chooser results keep the window ID of the original request.
 struct DesktopEvent : Clone, Debug {
     window_id: WindowId,
@@ -751,23 +748,6 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
             }
             key_input(code, mods, tag == 0x20007)
         }
-        0x300 | 0x301 => {
-            let code = sdl_key(data[1] as u32, data[4] as u32)
-            let bits = data[2] as u32
-            let mods = Modifiers {
-                shift: (bits & 3) != 0,
-                ctrl: (bits & 0xC0) != 0,
-                alt: (bits & 0x300) != 0,
-                meta: (bits & 0xC00) != 0,
-            }
-            // Navigation keys still repeat, modified command letters do not.
-            if tag == 0x300 && data[3] != 0.0 && (mods.ctrl || mods.alt || mods.meta) {
-                if let Key.Letter(_) = code {
-                    return Option.None
-                }
-            }
-            key_input(code, mods, tag == 0x300)
-        }
         0x302 => DesktopAction.Input(Input.Preedit(event_text())),
         0x303 => DesktopAction.Input(Input.Text(event_text())),
         0x400 => DesktopAction.Input(Input.Move(x, y)),
@@ -833,7 +813,18 @@ priv fn next_routed_signal(wait_ms: i32, with_preview: bool): Option<RoutedSigna
         if tag == 0x219 {
             return Option.Some(RoutedSignal.Destroyed(id))
         }
-        let action = decode(tag, data)
+        let mut action = decode(tag, data)
+        // An installed menu's shortcut outranks the focused control. A held key fires it once.
+        if let Option.Some(DesktopAction.Input(Input.KeyDown(key, _))) = action {
+            if tag == 0x20007 && data[5] == 0.0 {
+                // Bits 0 to 3 are Shift, Control, Alt and Meta; the rest are lock states.
+                let mods = data[4] as u32 & 15
+                let command = unsafe { carrot_ui_menu_key(id.raw as u32, shortcut_wire(key), mods) }
+                if command != 0 {
+                    action = Option.Some(DesktopAction.Command(command))
+                }
+            }
+        }
         let preview = if with_preview && id.raw != 0 { decode_drop_preview(tag, data) } else { Option.None }
         if action.is_some() || preview.is_some() {
             return Option.Some(RoutedSignal.Live(id, action, preview))
@@ -932,11 +923,8 @@ test "native input keeps fractional coordinates and scroll sign at high DPI" {
         assert(false)?
     }
     assert(decode(0x402, [3.0, 30.0, 100.0, 3.0, 0.0, 1.0, 0.0, 0.0]).is_none())?
-    assert_eq(sdl_key(20, 97), Key.Letter('a'))?
-    assert_eq(sdl_key(20, 65), Key.Letter('a'))?
-    assert_eq(sdl_key(88, 0), Key.KeypadEnter)?
-    assert_eq(sdl_key(30, 49), Key.Letter('1'))?
-    assert(decode(0x300, [5.0, 20.0, 64.0, 1.0, 65.0, 0.0, 0.0, 0.0]).is_none())?
+    // A held command letter does not repeat: 65 is Win32's A, 2 is Control.
+    assert(decode(0x20007, [5.0, 1.0, 65.0, 30.0, 2.0, 1.0, 0.0, 0.0]).is_none())?
 }
 
 test "window input tracks pointer position and composition per window" {
@@ -1259,51 +1247,16 @@ test "advisory drag preview has no duplicate motion or end while idle" {
     assert(!cue.accept(DropPreview.Ended))?
 }
 
-test "desktop key event translation distinguishes function, keypad and unknown keys" {
-    let function_keys: [Key; 12] = [
-        Key.F1,
-        Key.F2,
-        Key.F3,
-        Key.F4,
-        Key.F5,
-        Key.F6,
-        Key.F7,
-        Key.F8,
-        Key.F9,
-        Key.F10,
-        Key.F11,
-        Key.F12,
-    ]
-    for i in 0..12 {
-        let scan = 58 + i as u32
-        assert_eq(sdl_key(scan, 0x40000000 | scan), function_keys[i as usize])?
-    }
-    assert_eq(sdl_key(104, 0), Key.F13)?
-    assert_eq(sdl_key(115, 0), Key.F24)?
-    assert_eq(sdl_key(73, 0), Key.Insert)?
-    assert_eq(sdl_key(70, 0), Key.PrintScreen)?
-    assert_eq(sdl_key(57, 0), Key.CapsLock)?
-    assert_eq(sdl_key(83, 0), Key.NumLock)?
-    assert_eq(sdl_key(71, 0), Key.ScrollLock)?
-    assert_eq(sdl_key(72, 0), Key.Pause)?
-    assert_eq(sdl_key(101, 0), Key.ContextMenu)?
-    assert_eq(sdl_key(118, 0), Key.ContextMenu)?
-    assert_eq(sdl_key(89, 49), Key.Keypad1)?
-    assert_eq(sdl_key(98, 48), Key.Keypad0)?
-    assert_eq(sdl_key(99, 46), Key.KeypadDecimal)?
-    assert_eq(sdl_key(87, 43), Key.KeypadAdd)?
-    assert_eq(sdl_key(88, 13), Key.KeypadEnter)?
-    assert_eq(sdl_key(40, 13), Key.Enter)?
-    assert_eq(sdl_key(54, 44), Key.Letter(','))?
-    assert_eq(sdl_key(999, 0x400003e7), Key.Other)?
-    let down = decode(0x300, [2.0, 62.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+test "native key events keep named keys, modifiers and release" {
+    // Win32 virtual keys: 0x74 is F5 and 0x7a is F11.
+    let down = decode(0x20007, [2.0, 1.0, 0x74 as f64, 0.0, 2.0, 0.0, 0.0, 0.0])
     if let Option.Some(DesktopAction.Input(Input.KeyDown(key, mods))) = down {
         assert_eq(key, Key.F5)?
         assert(mods.ctrl && !mods.shift && !mods.alt && !mods.meta)?
     } else {
         assert(false)?
     }
-    let up = decode(0x301, [2.0, 68.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let up = decode(0x20008, [2.0, 1.0, 0x7a as f64, 0.0, 0.0, 0.0, 0.0, 0.0])
     if let Option.Some(DesktopAction.Input(Input.KeyUp(key, mods))) = up {
         assert_eq(key, Key.F11)?
         assert_eq(mods, Modifiers.none())?

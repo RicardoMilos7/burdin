@@ -33,19 +33,19 @@ fails() {
 mkdir -p "$stage/bin" "$stage/lib" "$stage/resources/licenses" "$stage/resources/assets"
 printf 'app fixture\n' >"$stage/bin/Field"
 printf 'launcher fixture\n' >"$stage/run"
-printf 'provider fixture\n' >"$stage/lib/libSDL3.so.0"
-printf 'license fixture\n' >"$stage/resources/licenses/sdl3.txt"
+printf 'provider fixture\n' >"$stage/lib/libwgpu_native.so"
+printf 'license fixture\n' >"$stage/resources/licenses/wgpu.txt"
 printf 'asset fixture\n' >"$stage/resources/assets/hello.txt"
 cat >"$stage/bundle.json" <<JSON
 {
   "name": "Field", "identifier": "org.example.field", "version": "1.2.3",
   "target": "linux-x86_64", "entrypoint": "run", "resources": "resources",
-  "providers": {"sdl3": {"file": "lib/libSDL3.so.0", "version": "3.2.28", "license": "resources/licenses/sdl3.txt"}},
+  "providers": {"wgpu": {"file": "lib/libwgpu_native.so", "version": "29.0.1.1", "license": "resources/licenses/wgpu.txt"}},
   "libraries": {}, "files": {
     "bin/Field": "$(sha "$stage/bin/Field")",
     "run": "$(sha "$stage/run")",
-    "lib/libSDL3.so.0": "$(sha "$stage/lib/libSDL3.so.0")",
-    "resources/licenses/sdl3.txt": "$(sha "$stage/resources/licenses/sdl3.txt")",
+    "lib/libwgpu_native.so": "$(sha "$stage/lib/libwgpu_native.so")",
+    "resources/licenses/wgpu.txt": "$(sha "$stage/resources/licenses/wgpu.txt")",
     "resources/assets/hello.txt": "$(sha "$stage/resources/assets/hello.txt")"
   }
 }

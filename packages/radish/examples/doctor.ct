@@ -23,8 +23,8 @@ use radish.{
 }
 
 priv const USAGE: str = "Usage: doctor [--gpu | --accesskit | --window [auto|software|gpu] | --help]"
-priv const GPU_HELP: str = "Check the GPU driver, the pinned wgpu-native provider and CARROT_WGPU_LIBRARY. Use --window software to isolate SDL."
-priv const WINDOW_HELP: str = "Check SDL 3.2+ (major 3), the loader search path and an active display session. Omit --window for an offscreen check."
+priv const GPU_HELP: str = "Check the GPU driver, the pinned wgpu-native provider and CARROT_WGPU_LIBRARY. Use --window software to isolate the window."
+priv const WINDOW_HELP: str = "Check for an active display session and any CARROT_WINDOW_BACKEND setting. Omit --window for an offscreen check."
 
 priv enum Probe : Copy, Clone, Eq, Debug {
     Software,
@@ -132,7 +132,7 @@ priv fn headless(gpu: bool): Result<String, String> {
     }
     Result.Ok(
         format(
-            "Offscreen render: {}\nPixels: 320x120, scale: 1 (synthetic)\nSDL3 and AccessKit: not probed\nPresentation: not tested (use --window)",
+            "Offscreen render: {}\nPixels: 320x120, scale: 1 (synthetic)\nWindow and AccessKit: not probed\nPresentation: not tested (use --window)",
             backend,
         ),
     )
@@ -140,7 +140,7 @@ priv fn headless(gpu: bool): Result<String, String> {
 
 priv fn provider_check(): Result<String, String> {
     let info = probe_accesskit_provider()
-    let report = format("AccessKit: {:?}\n{}\nSDL3/window/adapter/screen reader: not probed", info.state, info.detail)
+    let report = format("AccessKit: {:?}\n{}\nWindow/adapter/screen reader: not probed", info.state, info.detail)
     if info.state == AccessProviderState.Available {
         Result.Ok(report)
     } else {
@@ -150,8 +150,8 @@ priv fn provider_check(): Result<String, String> {
 
 priv fn path_name(path: Presentation): str {
     match path {
-        Presentation.Software => "Software (SDL blit)",
-        Presentation.GpuReadback => "GpuReadback (GPU to SDL, no direct swapchain)",
+        Presentation.Software => "Software (window blit)",
+        Presentation.GpuReadback => "GpuReadback (GPU to window, no direct swapchain)",
         Presentation.GpuSurface => "GpuSurface (direct)",
     }
 }
@@ -189,7 +189,7 @@ priv fn window(mode: RenderMode): Result<String, String> {
     }
     let path = runner.presentation.unwrap()
     let mut report = format(
-        "SDL3: available (opened window)\nRequested: {:?}\nPresentation: {}\nPixels: {}x{}, scale: {}\nAccessKit: {}\nGPU attempts: {}\n",
+        "Window: opened\nRequested: {:?}\nPresentation: {}\nPixels: {}x{}, scale: {}\nAccessKit: {}\nGPU attempts: {}\n",
         mode,
         path_name(path),
         metrics.width,
@@ -280,7 +280,7 @@ test "doctor default renders without a display or optional providers" {
     let report = headless(false).unwrap()
     assert(report.as_str().contains("Offscreen render: Software"))?
     assert(report.as_str().contains("GPU provider: not probed"))?
-    assert(report.as_str().contains("SDL3 and AccessKit: not probed"))?
+    assert(report.as_str().contains("Window and AccessKit: not probed"))?
     assert(report.as_str().contains("Presentation: not tested"))?
 }
 
@@ -289,7 +289,7 @@ test "doctor default renders without a display or optional providers" {
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]
-test "doctor separates forced software, optional fallback and failed strict GPU on an SDL dummy host" {
+test "doctor separates forced software, optional fallback and failed strict GPU on a headless host" {
     let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let _ = env.set("CARROT_WGPU_LIBRARY", "missing-radish-doctor-provider")
     let software = window(RenderMode.Software).unwrap()
@@ -311,7 +311,7 @@ test "doctor separates forced software, optional fallback and failed strict GPU 
     pass_env("MESA_SHADER_CACHE_DIR"),
     pass_env("LP_NUM_THREADS"),
 ]
-test "doctor checks real offscreen readback separately from GPU presentation on an SDL dummy host" {
+test "doctor checks real offscreen readback separately from GPU presentation on a headless host" {
     let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let capability = headless(true).unwrap()
     assert(capability.as_str().contains("Presentation: not tested"))?

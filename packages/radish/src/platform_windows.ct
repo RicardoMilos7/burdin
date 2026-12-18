@@ -222,7 +222,7 @@ struct WindowSet<A: WindowApp<M>, M: Clone> {
     priv close_serial: u64,
     priv timer_turn: usize,
     priv source_turn: usize,
-    // Empty for every existing SDL and headless WindowSet. One entry for
+    // Empty for every desktop and headless WindowSet. One entry for
     // the explicit caller-owned route, never a second window/event owner.
     priv routed: List<RoutedLifecycle>,
 }
@@ -254,7 +254,7 @@ where
     /// Share one model between independently owned windows from a single
     /// native event pump, without creating, pumping or presenting them.
     /// The same interface accepts synthetic IDs/events in headless tests.
-    /// Do not mix with SDL or reuse this group across native loop lifetimes.
+    /// Do not mix with desktop windows or reuse this group across native loop lifetimes.
     fn new_routed(model: A): WindowSet<A, M> {
         let mut windows = WindowSet<A, M>.new(model)
         windows.routed.push(RoutedLifecycle { latest_id: 0, ready: List<RoutedWindowRetirement>.new() })
@@ -606,7 +606,7 @@ where
     fn attach(&mut self, key: usize, host: Desktop, mode: RenderMode = RenderMode.Auto): Result<()> {
         if !self.routed.is_empty() {
             return Result.Err(
-                WindowError.UnsupportedPlatform("A routed WindowSet cannot attach SDL windows".to_string()),
+                WindowError.UnsupportedPlatform("A routed WindowSet cannot attach desktop windows".to_string()),
             )
         }
         if !self.valid(key, 0) {
@@ -629,7 +629,9 @@ where
         mode: RenderMode = RenderMode.Auto,
     ): Result<()> {
         if !self.routed.is_empty() {
-            return Result.Err(WindowError.UnsupportedPlatform("A routed WindowSet cannot open SDL windows".to_string()))
+            return Result.Err(
+                WindowError.UnsupportedPlatform("A routed WindowSet cannot open desktop windows".to_string()),
+            )
         }
         if !self.valid(key, parent) {
             return Result.Err(WindowError.CreationFailed("Invalid window key or modal parent".to_string()))
@@ -1092,7 +1094,9 @@ where
     /// Pump a bounded batch of events. Returns whether native windows remain.
     fn step(&mut self, max_wait_ms: u64 = 250): Result<bool> {
         if !self.routed.is_empty() {
-            return Result.Err(WindowError.UnsupportedPlatform("A routed WindowSet does not pump SDL".to_string()))
+            return Result.Err(
+                WindowError.UnsupportedPlatform("A routed WindowSet does not pump desktop events".to_string()),
+            )
         }
         let (delay, count) = self.schedule(max_wait_ms)
         if count == 0 {

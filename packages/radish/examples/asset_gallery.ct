@@ -1,5 +1,5 @@
 // Run with stage.py's launcher, or pass --assets packages/radish/examples.
-// Add --capture LIGHT.png DARK.png to draw headlessly without SDL or a GPU.
+// Add --capture LIGHT.png DARK.png to draw headlessly without a window or a GPU.
 use images
 
 use radish.{App, AssetFile, Assets, Driver, DriverOptions, Element, Fit, Style, Theme, icon, image, run, stack, text}

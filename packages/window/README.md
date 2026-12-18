@@ -38,7 +38,7 @@ fn main(): Result<()> {
 
 ## Real native windows (#1639, opt-in migration)
 
-`NativeEventLoop.open(BackendKind)` is the staged SDL-free OS transport. Existing
+`NativeEventLoop.open(BackendKind)` is the native OS transport. Existing
 `EventLoop` models/headless tests are unchanged; synthetic handles must never be
 passed to a GPU driver. Use a compiler built from the feature branch, because it
 embeds the trusted native bridge. Then run one transport appropriate to your OS:
@@ -71,8 +71,8 @@ python3 tests/check_native_window.py
 ```
 
 Run that command from the repository root. Actual backend smoke programs are
-separate and opt-in. Passing these checks does not make #1639 complete; Radish's
-SDL fallback remains until the migration is finished.
+separate and opt-in. Passing these checks does not make #1639 complete:
+real desktop behavior on each platform still needs its own run.
 
 ## Interpret two touch contacts
 
@@ -89,4 +89,4 @@ carrot run packages/window/examples/native_touch_gestures.ct -- wayland
 
 This example needs a desktop that delivers raw touch contacts to the window.
 A touchpad or OS gesture that never delivers two contacts will not produce an
-event. No SDL/Radish routing or gesture policy is changed by the helper.
+event. No Radish routing or gesture policy is changed by the helper.

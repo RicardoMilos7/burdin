@@ -1,31 +1,22 @@
-// The MenuCommand wire format follows Radish's logical SDL translation:
-// printable ASCII or the SDL scancode mask with a named key's USB usage.
+// The MenuCommand wire format follows desktop_keys.ct: printable ASCII,
+// or UI_KEY_NAMED with a named key's USB HID usage.
 #ifndef CARROT_UI_HOST_KEYBOARD_H
 #define CARROT_UI_HOST_KEYBOARD_H
 
 #define UI_KEY_NAMED UINT32_C(0x40000000)
 
-static inline uint32_t ui_named_scan(uint32_t scan) {
-    // SDL exposes aliases for the context menu and a few keypad keys.
-    if (scan == 118) scan = 101;
-    if (scan == 134) scan = 103;
-    if (scan == 220) scan = 99;
-    if ((scan >= 40 && scan <= 44) || (scan >= 57 && scan <= 99) ||
-        scan == 101 || (scan >= 103 && scan <= 115) || scan == 133 || scan == 216) return scan;
-    return 0;
-}
-
-static inline uint32_t ui_menu_key_code(uint32_t scan, uint32_t symbol) {
-    uint32_t named = ui_named_scan(scan);
-    if (!named && (symbol & UI_KEY_NAMED)) named = ui_named_scan(symbol ^ UI_KEY_NAMED);
-    if (named) return UI_KEY_NAMED | named;
-    if (symbol >= 'A' && symbol <= 'Z') symbol += 'a' - 'A';
-    return symbol >= '!' && symbol <= '~' ? symbol : 0;
+// Whether a shortcut can name this key. Letters arrive in lower case.
+static inline bool ui_menu_symbol(uint32_t symbol) {
+    if (!(symbol & UI_KEY_NAMED))
+        return symbol >= '!' && symbol <= '~' && !(symbol >= 'A' && symbol <= 'Z');
+    uint32_t usage = symbol ^ UI_KEY_NAMED;
+    return (usage >= 40 && usage <= 44) || (usage >= 57 && usage <= 99) || usage == 101 ||
+        (usage >= 103 && usage <= 115) || usage == 133 || usage == 216;
 }
 
 // AppKit's NSMenuItem key equivalents are characters. Function and editing
 // keys use NSEvent's private-use Unicode values. Keypad and lock keys must
-// route through SDL, not collide with the main keyboard's equivalents.
+// route through carrot_ui_menu_key, not collide with the main keyboard's equivalents.
 static inline uint32_t ui_cocoa_key_character(uint32_t symbol) {
     if (symbol >= '!' && symbol <= '~') return symbol;
     if (!(symbol & UI_KEY_NAMED)) return 0;

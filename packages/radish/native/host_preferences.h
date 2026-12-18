@@ -1,4 +1,4 @@
-// SDL reports the system colour scheme. The high-contrast and motion
+// The window backend reports the system colour scheme. The high-contrast and motion
 // settings need a small platform-specific query. These calls are only
 // made on startup and preference changes, not for each paint.
 enum { UI_HIGH_CONTRAST = 1, UI_REDUCED_MOTION = 2 };
@@ -37,7 +37,7 @@ static int preference_flags(void) {
 #include "host_notification_win32.h"
 
 #elif defined(__APPLE__)
-// SDL has already initialized AppKit. Calling the public Objective-C runtime
+// The window backend has already initialized AppKit. Calling the public Objective-C runtime
 // keeps the bridge compilable by a C11 compiler, without an Objective-C target.
 typedef void *Obj;
 static struct {

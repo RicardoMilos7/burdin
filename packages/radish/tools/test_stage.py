@@ -74,7 +74,7 @@ class Staging(unittest.TestCase):
         (self.app / "greeting").write_bytes(b"hello")
         (self.app / "art-license").write_bytes(b"art license")
         (self.app / "unrelated").write_bytes(b"never copy")
-        for key, version in (("sdl3", "3.2.10"), ("accesskit", "0.24.0"), ("wgpu", "29.0.1.1")):
+        for key, version in (("accesskit", "0.24.0"), ("wgpu", "29.0.1.1")):
             (self.app / key).write_bytes(header(system, arm, True) + key.encode())
             (self.app / (key + ".notice")).write_bytes(key.encode() + b" terms")
             self.data["providers"][key] = {"file": key, "version": version, "license": key + ".notice"}
@@ -90,11 +90,11 @@ class Staging(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".radish-*")), [])
 
     def test_six_targets_and_reproducibility(self):
-        for system, entry, binary, sdl in (
-            ("windows", "run.cmd", "Field.exe", "SDL3.dll"),
-            ("linux", "run", "bin/Field", "lib/libSDL3.so.0"),
+        for system, entry, binary, gpu in (
+            ("windows", "run.cmd", "Field.exe", "wgpu_native.dll"),
+            ("linux", "run", "bin/Field", "lib/libwgpu_native.so"),
             ("macos", "Field.app/Contents/MacOS/run", "Field.app/Contents/MacOS/Field",
-             "Field.app/Contents/Frameworks/libSDL3.dylib"),
+             "Field.app/Contents/Frameworks/libwgpu_native.dylib"),
         ):
             for arm in (False, True):
                 with self.subTest(system=system, arm=arm):
@@ -103,7 +103,7 @@ class Staging(unittest.TestCase):
                     report = self.build(dest)
                     self.assertEqual(report["entrypoint"], entry)
                     self.assertEqual((dest / binary).read_bytes(), (self.app / "built").read_bytes())
-                    self.assertEqual(report["providers"]["sdl3"]["file"], sdl)
+                    self.assertEqual(report["providers"]["wgpu"]["file"], gpu)
                     resources = dest / report["resources"]
                     self.assertEqual((resources / "assets/icons/greeting.txt").read_bytes(), b"hello")
                     self.assertEqual((resources / "licenses/art.txt").read_bytes(), b"art license")
@@ -400,7 +400,7 @@ class Staging(unittest.TestCase):
         listing = subprocess.run(["dpkg-deb", "--contents", package], check=True, capture_output=True, text=True, timeout=10)
         self.assertIn("Package: org.example.field", info.stdout)
         self.assertIn("Architecture: amd64", info.stdout)
-        self.assertIn("opt/org.example.field/resources/licenses/sdl3.txt", listing.stdout)
+        self.assertIn("opt/org.example.field/resources/licenses/wgpu.txt", listing.stdout)
         self.assertIn("usr/share/applications/org.example.field.desktop", listing.stdout)
         self.assertNotIn("usr/share/pixmaps", listing.stdout)
 
@@ -430,9 +430,9 @@ class Staging(unittest.TestCase):
                     self.assertEqual(stage.verify(payload, expected), report)
                     self.assertEqual((payload / "bundle.json").read_bytes(), manifest)
                     self.assertEqual((payload / report["icon"]).read_bytes(), b"hello")
-                    sdl = report["providers"]["sdl3"]
-                    self.assertEqual((payload / sdl["license"]).read_bytes(), b"sdl3 terms")
-                    self.assertEqual((payload / sdl["file"]).read_bytes(), (staged / sdl["file"]).read_bytes())
+                    gpu = report["providers"]["wgpu"]
+                    self.assertEqual((payload / gpu["license"]).read_bytes(), b"wgpu terms")
+                    self.assertEqual((payload / gpu["file"]).read_bytes(), (staged / gpu["file"]).read_bytes())
                     self.assertEqual((payload / report["resources"] / "licenses/art.txt").read_bytes(), b"art license")
                     if os.name != "nt":
                         self.assertEqual(stat.S_IMODE((payload / report["entrypoint"]).stat().st_mode), 0o755)
@@ -745,7 +745,7 @@ class Staging(unittest.TestCase):
         self.rejected("invalid freetype.loader_name")
 
     def test_font_providers_are_optional_and_reserved_even_when_omitted(self):
-        self.data["libraries"] = {"libfreetype.so.6": self.data["providers"]["sdl3"]}
+        self.data["libraries"] = {"libfreetype.so.6": self.data["providers"]["wgpu"]}
         self.rejected("reserved")
         del self.data["libraries"]
         report = self.build()
@@ -781,26 +781,30 @@ class Staging(unittest.TestCase):
             self.data["assets"] = {x: "greeting", y: "greeting"}
             self.rejected("conflicting destination")
         self.data["assets"] = {}
-        self.data["notices"] = {"SDL3.txt": "greeting"}
+        self.data["notices"] = {"WGPU.txt": "greeting"}
         self.rejected("conflicting destination")
         self.fixture("macos")
         self.data["name"] = "RUN"
         self.rejected("macOS launcher")
 
-    def test_required_and_optional_providers(self):
-        providers = self.data["providers"]
-        missing = providers.pop("sdl3")
-        self.rejected("missing sdl3")
-        self.data["providers"] = {"sdl3": missing}
-        self.data["libraries"] = {"libwgpu_native.so": missing}
+    def test_every_provider_is_optional_and_reserved(self):
+        self.data["libraries"] = {"libwgpu_native.so": self.data["providers"].pop("wgpu")}
         self.rejected("reserved")
-        self.data["libraries"] = {"libaux.so.3": {"file": str(self.app / "sdl3"), "version": "3.1",
+        self.data["libraries"] = {"libaux.so.3": {"file": str(self.app / "wgpu"), "version": "3.1",
                                                 "license": "art-license"}}
         report = self.build()
-        self.assertEqual(list(report["providers"]), ["sdl3"])
+        self.assertEqual(list(report["providers"]), ["accesskit"])
         self.assertEqual(report["libraries"]["libaux.so.3"]["file"], "lib/libaux.so.3")
         self.assertTrue((self.out / "resources/licenses/libaux.so.3.txt").exists())
         self.assertEqual(stage.verify(self.out), report)
+        # The native window host needs no bundled library at all.
+        self.data["providers"] = {}
+        del self.data["libraries"]
+        bare = self.root / "without providers"
+        report = self.build(bare)
+        self.assertEqual((report["providers"], report["libraries"]), ({}, {}))
+        self.assertFalse((bare / "lib").exists())
+        self.assertEqual(stage.verify(bare), report)
 
     def test_verify_changed_missing_extra_and_empty_directories(self):
         report = self.build()
@@ -840,10 +844,10 @@ class Staging(unittest.TestCase):
         reject("unknown extra", extra=True)
         reject("files must be an object", files=[])
         reject("invalid SHA-256", files={**report["files"], "run": "not-a-digest"})
-        sdl = report["providers"]["sdl3"]
-        reject("incorrect file or license path", providers={"sdl3": {**sdl, "file": "../outside"}})
-        reject("requires", providers={"sdl3": {**sdl, "version": "3.1.0"}})
-        for key in ("bin/Field", "run", sdl["file"], sdl["license"]):
+        gpu = report["providers"]["wgpu"]
+        reject("incorrect file or license path", providers={"wgpu": {**gpu, "file": "../outside"}})
+        reject("requires", providers={"wgpu": {**gpu, "version": "3.1.0"}})
+        for key in ("bin/Field", "run", gpu["file"], gpu["license"]):
             reject("unlisted file", files={path: digest for path, digest in report["files"].items() if path != key})
         for key in ("../outside", "/outside", "C:/outside", "resources/assets/x\\y"):
             reject("unsafe destination", files={**report["files"], key: "0" * 64})
@@ -871,8 +875,8 @@ class Staging(unittest.TestCase):
                 report["files"][name] = hashlib.sha256(old).hexdigest()
 
         replace("bin/Field", header("linux", arm=True), "expected a thin")
-        replace("lib/libSDL3.so.0", header("linux"), "expected a thin")
-        replace("resources/licenses/sdl3.txt", b"", "empty license")
+        replace("lib/libwgpu_native.so", header("linux"), "expected a thin")
+        replace("resources/licenses/wgpu.txt", b"", "empty license")
         replace("lib/extra.so", header("linux", library=True), "unexpected file")
 
     def test_verify_rejects_links_including_the_manifest_and_root(self):
@@ -937,7 +941,7 @@ class Staging(unittest.TestCase):
             license_file = provider.pop("license")
             self.rejected("missing license")
             provider["license"] = license_file
-        (self.app / "sdl3.notice").write_bytes(b"")
+        (self.app / "wgpu.notice").write_bytes(b"")
         self.rejected("empty license")
         self.fixture("linux")
         (self.app / "wgpu").unlink()
@@ -984,10 +988,6 @@ class Staging(unittest.TestCase):
             lines = result.stdout.splitlines()
             self.assertEqual(lines[:2], ["two words", str(self.app)])
             self.assertEqual(Path(lines[2]).resolve(), dest / "bundle.json")
-            (dest / report["providers"]["sdl3"]["file"]).unlink()
-            result = subprocess.run(launch, cwd=self.app, env=env, capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Missing", result.stderr)
 
     def test_cli_errors_and_optional_diagnostics(self):
         args = [sys.executable, stage.__file__, self.manifest, self.out]
@@ -999,7 +999,7 @@ class Staging(unittest.TestCase):
         del self.data["providers"]["wgpu"]
         self.manifest.write_text(json.dumps(self.data), encoding="utf-8")
         result = subprocess.run(args, cwd=self.root, capture_output=True, text=True, check=True)
-        self.assertIn("sdl3: 3.2.10", result.stdout)
+        self.assertIn("accesskit: 0.24.0", result.stdout)
         self.assertIn("wgpu: not bundled (optional)", result.stdout)
         manifest = self.out / "bundle.json"
         trusted = hashlib.sha256(manifest.read_bytes()).hexdigest()
@@ -1038,8 +1038,8 @@ class ProjectStaging(unittest.TestCase):
     def fixture(self, system="linux", arch="x86_64"):
         self.target = f"{system}-{arch}"
         self.artifact.write_bytes(header(system, arch == "aarch64"))
-        (self.project / "local-sdl").write_bytes(header(system, arch == "aarch64", True))
-        (self.project / "SDL-LICENSE.txt").write_bytes(b"fixture SDL terms")
+        (self.project / "local-gpu").write_bytes(header(system, arch == "aarch64", True))
+        (self.project / "GPU-LICENSE.txt").write_bytes(b"fixture GPU terms")
         (self.project / "icon.svg").write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
         self.text = f'''[package]
 name = "field_notes"
@@ -1054,10 +1054,10 @@ icon = "brand/app.svg"
 [tool.radish.assets]
 "brand/app.svg" = "icon.svg"
 
-[tool.radish.targets.{self.target}.providers.sdl3]
-file = "local-sdl"
-version = "3.2.28"
-license = "SDL-LICENSE.txt"
+[tool.radish.targets.{self.target}.providers.wgpu]
+file = "local-gpu"
+version = "29.0.1.1"
+license = "GPU-LICENSE.txt"
 '''
         self.manifest.write_text(self.text, encoding="utf-8")
 
@@ -1070,9 +1070,9 @@ license = "SDL-LICENSE.txt"
         self.assertEqual(report["title"], "Field Notes")
         self.assertEqual(report["icon"], "field_notes.app/Contents/Resources/assets/brand/app.svg")
         self.assertEqual((self.output / report["icon"]).read_bytes(), (self.project / "icon.svg").read_bytes())
-        self.assertEqual(set(report["providers"]), {"sdl3"})
-        license_file = self.output / report["providers"]["sdl3"]["license"]
-        self.assertEqual(license_file.read_bytes(), b"fixture SDL terms")
+        self.assertEqual(set(report["providers"]), {"wgpu"})
+        license_file = self.output / report["providers"]["wgpu"]["license"]
+        self.assertEqual(license_file.read_bytes(), b"fixture GPU terms")
         info = plistlib.loads((self.output / "field_notes.app/Contents/Info.plist").read_bytes())
         self.assertEqual(info["CFBundleDisplayName"], "Field Notes")
         self.assertEqual(stage.verify(self.output), report)
@@ -1247,8 +1247,8 @@ license = "SDL-LICENSE.txt"
             ('version = "1.2.3"', 'version = "1.2.3-rc.1"', "numeric .tool.radish. version"),
             ('icon = "brand/app.svg"', 'icon = "missing.svg"', "icon must name a destination"),
             ('"brand/app.svg" = "icon.svg"', '"brand/app.svg" = "missing.svg"', "missing local file: missing.svg"),
-            ('file = "local-sdl"', 'file = "missing.dll"', "sdl3.file: missing local file"),
-            ('license = "SDL-LICENSE.txt"', 'license = "missing.txt"', "sdl3.license: missing local file"),
+            ('file = "local-gpu"', 'file = "missing.dll"', "wgpu.file: missing local file"),
+            ('license = "GPU-LICENSE.txt"', 'license = "missing.txt"', "wgpu.license: missing local file"),
             (f"targets.{self.target}", "targets.haiku-x86_64", "unknown targets"),
         ):
             with self.subTest(expected=expected), mock.patch.object(stage.subprocess, "run") as run:
@@ -1258,9 +1258,9 @@ license = "SDL-LICENSE.txt"
                 run.assert_not_called()
                 self.assertFalse(self.output.exists())
         self.manifest.write_text(self.text, encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "missing .*providers.sdl3"):
+        with self.assertRaisesRegex(ValueError, "missing .*targets.windows-x86_64"):
             stage.stage_project(self.manifest, self.output, "windows-x86_64", executable=self.artifact)
-        (self.project / "local-sdl").write_bytes(header("windows", library=True))
+        (self.project / "local-gpu").write_bytes(header("windows", library=True))
         with mock.patch.object(stage.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "expected a thin linux-x86_64 shared library"):
                 stage.stage_project(self.manifest, self.output, self.target, build=True)

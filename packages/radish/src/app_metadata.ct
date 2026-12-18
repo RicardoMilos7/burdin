@@ -148,7 +148,7 @@ test "bundle metadata decodes older manifests and ignores the file index" {
 }
 
 test "bundle metadata keeps only identity from a full staging report" {
-    let report = r#"{"name":"field-notes","identifier":"org.example.fieldnotes","version":"1.2","target":"windows-aarch64","title":"Field Notes 🥕","icon":"resources/assets/app.svg","entrypoint":"run.cmd","resources":"resources","providers":{"sdl3":{"file":"SDL3.dll","version":"3.2.10","license":"resources/licenses/sdl3.txt"},"harfbuzz":{"file":"libharfbuzz-0.dll","version":"10.2.0","license":"resources/licenses/harfbuzz.txt","loader_name":"libharfbuzz-0.dll"}},"libraries":{},"files":{"../not-opened":"unused"}}"#
+    let report = r#"{"name":"field-notes","identifier":"org.example.fieldnotes","version":"1.2","target":"windows-aarch64","title":"Field Notes 🥕","icon":"resources/assets/app.svg","entrypoint":"run.cmd","resources":"resources","providers":{"wgpu":{"file":"wgpu_native.dll","version":"29.0.1.1","license":"resources/licenses/wgpu.txt"},"harfbuzz":{"file":"libharfbuzz-0.dll","version":"10.2.0","license":"resources/licenses/harfbuzz.txt","loader_name":"libharfbuzz-0.dll"}},"libraries":{},"files":{"../not-opened":"unused"}}"#
     let app = decode_metadata(report)?
     assert_eq(app.display_name(), "Field Notes 🥕")?
     assert_eq(app.name.as_str(), "field-notes")?

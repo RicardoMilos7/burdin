@@ -23,24 +23,21 @@ priv const ENTRY_LIMIT: usize = 4096
 priv const BUFFER_SIZE: usize = 65536
 
 // Names and overrides are loader contracts, not supplied by the project.
-priv const PROVIDERS: [(str, str, str); 5] = [
-    ("sdl3", "libSDL3.so.0", ""),
+priv const PROVIDERS: [(str, str, str); 4] = [
     ("wgpu", "libwgpu_native.so", "CARROT_WGPU_LIBRARY"),
     ("accesskit", "libaccesskit-0.24.0.so", "CARROT_ACCESSKIT_LIBRARY"),
     ("harfbuzz", "libharfbuzz.so.0", "CARROT_HARFBUZZ_LIBRARY"),
     ("freetype", "libfreetype.so.6", "CARROT_FREETYPE_LIBRARY"),
 ]
 
-priv const WINDOWS_PROVIDERS: [(str, str, str); 5] = [
-    ("sdl3", "SDL3.dll", ""),
+priv const WINDOWS_PROVIDERS: [(str, str, str); 4] = [
     ("wgpu", "wgpu_native.dll", "CARROT_WGPU_LIBRARY"),
     ("accesskit", "accesskit-0.24.0.dll", "CARROT_ACCESSKIT_LIBRARY"),
     ("harfbuzz", "harfbuzz.dll", "CARROT_HARFBUZZ_LIBRARY"),
     ("freetype", "freetype.dll", "CARROT_FREETYPE_LIBRARY"),
 ]
 
-priv const MACOS_PROVIDERS: [(str, str, str); 5] = [
-    ("sdl3", "libSDL3.dylib", ""),
+priv const MACOS_PROVIDERS: [(str, str, str); 4] = [
     ("wgpu", "libwgpu_native.dylib", "CARROT_WGPU_LIBRARY"),
     ("accesskit", "libaccesskit-0.24.0.dylib", "CARROT_ACCESSKIT_LIBRARY"),
     ("harfbuzz", "libharfbuzz.0.dylib", "CARROT_HARFBUZZ_LIBRARY"),
@@ -330,19 +327,6 @@ priv fn inherited(radish: [toml.Entry], package: [toml.Entry], key: str): Result
 priv fn checked_version(key: str, value: str): bool {
     let parts = version_parts(value)
     match key {
-        "sdl3" => {
-            if parts != 3 || !value.starts_with("3.") {
-                return false
-            }
-            let mut rest = value[2..value.len()].split(".")
-            let minor = rest.next().unwrap()
-            let bytes = minor.as_bytes()
-            let mut pos: usize = 0
-            while pos + 1 < bytes.len() && bytes[pos] == 48 {
-                pos += 1
-            }
-            bytes.len() - pos > 1 || bytes[pos] >= 50
-        }
         "wgpu" => value == "29.0.1.1",
         "accesskit" => value == "0.24.0",
         "harfbuzz" => parts == 2 || parts == 3,
@@ -555,7 +539,6 @@ priv fn plan_project(source: str, target: str, executable: str): Result<StagePla
     strict_fields(targets, KNOWN_TARGETS[0..6], "tool.radish.targets")?
     let selected = as_table(required_field(targets, target, "tool.radish.targets")?, target)?
     strict_fields(selected, ["providers", "libraries"][0..2], target)?
-    let providers = as_table(required_field(selected, "providers", target)?, "providers")?
 
     let name = inherited(radish, package, "name")?
     require_stage(app_name(name.as_str()), "Expected a portable app name (an ASCII slug)")?
@@ -604,10 +587,12 @@ priv fn plan_project(source: str, target: str, executable: str): Result<StagePla
         reserve(&mut plan.destinations, plan.layout.plist.as_str())?
     }
     add_source(&mut plan, binary, executable.to_string(), InputKind.Program)?
-    for entry in providers.iter() {
-        add_runtime(&mut plan, &entry, true)?
+    if let Option.Some(value) = find_field(selected, "providers") {
+        let providers = as_table(value, "providers")?
+        for entry in providers.iter() {
+            add_runtime(&mut plan, &entry, true)?
+        }
     }
-    require_stage(plan.providers.contains_key(&"sdl3".to_string()), "The selected target must declare providers.sdl3")?
     if let Option.Some(value) = find_field(selected, "libraries") {
         let libraries = as_table(value, "libraries")?
         for entry in libraries.iter() {
@@ -947,17 +932,14 @@ case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
 root=$(CDPATH= cd -P -- "$here/./" && pwd -P)
 case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
 lib="$root/lib"
-[ -f "$lib/libSDL3.so.0" ] || { echo 'Missing libSDL3.so.0' >&2; exit 1; }
 export LD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/resources"
 export RADISH_BUNDLE_MANIFEST="$root/bundle.json"
 "#.to_string()
     for (key, filename, variable) in PROVIDERS {
-        if !variable.is_empty() {
-            if plan.providers.contains_key(&key.to_string()) {
-                line.push_str(format("export {variable}=\"$lib/{filename}\"\n").as_str())
-            } else {
-                line.push_str(format("unset {variable}\n").as_str())
-            }
+        if plan.providers.contains_key(&key.to_string()) {
+            line.push_str(format("export {variable}=\"$lib/{filename}\"\n").as_str())
+        } else {
+            line.push_str(format("unset {variable}\n").as_str())
         }
     }
     line.push_str(format("exec \"$root/bin/{}\" \"$@\"\n", plan.name).as_str())
@@ -970,15 +952,12 @@ priv fn windows_launcher(plan: &StagePlan): String {
     let mut line = "@echo off\r\nsetlocal DisableDelayedExpansion\r\n".to_string()
     line.push_str("set \"RADISH_RESOURCES=%~dp0resources\"\r\n")
     line.push_str("set \"RADISH_BUNDLE_MANIFEST=%~dp0bundle.json\"\r\n")
-    line.push_str("if not exist \"%~dp0SDL3.dll\" (echo Missing SDL3.dll 1>&2 & exit /b 1)\r\n")
     for (key, _, variable) in WINDOWS_PROVIDERS {
-        if !variable.is_empty() {
-            let value = match plan.providers.get(&key.to_string()) {
-                Option.Some(runtime) => format("%~dp0{}", runtime.file),
-                Option.None => String.new(),
-            }
-            line.push_str(format("set \"{variable}={value}\"\r\n").as_str())
+        let value = match plan.providers.get(&key.to_string()) {
+            Option.Some(runtime) => format("%~dp0{}", runtime.file),
+            Option.None => String.new(),
         }
+        line.push_str(format("set \"{variable}={value}\"\r\n").as_str())
     }
     line.push_str(format("\"%~dp0{}.exe\" %*\r\nexit /b %errorlevel%\r\n", plan.name).as_str())
     line
@@ -993,17 +972,14 @@ case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
 root=$(CDPATH= cd -P -- "$here/../" && pwd -P)
 case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
 lib="$root/Frameworks"
-[ -f "$lib/libSDL3.dylib" ] || { echo 'Missing libSDL3.dylib' >&2; exit 1; }
 export DYLD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/Resources"
 export RADISH_BUNDLE_MANIFEST="$root/../../bundle.json"
 "#.to_string()
     for (key, filename, variable) in MACOS_PROVIDERS {
-        if !variable.is_empty() {
-            if plan.providers.contains_key(&key.to_string()) {
-                line.push_str(format("export {variable}=\"$lib/{filename}\"\n").as_str())
-            } else {
-                line.push_str(format("unset {variable}\n").as_str())
-            }
+        if plan.providers.contains_key(&key.to_string()) {
+            line.push_str(format("export {variable}=\"$lib/{filename}\"\n").as_str())
+        } else {
+            line.push_str(format("unset {variable}\n").as_str())
         }
     }
     line.push_str(format("exec \"$root/MacOS/{}\" \"$@\"\n", plan.name).as_str())
@@ -1215,10 +1191,10 @@ icon = "badge.png"
 [tool.radish.notices]
 "APP.txt" = "NOTICE"
 
-[tool.radish.targets.linux-x86_64.providers.sdl3]
-file = "sdl.bin"
-version = "3.2.28"
-license = "SDL-LICENSE"
+[tool.radish.targets.linux-x86_64.providers.accesskit]
+file = "access.bin"
+version = "0.24.0"
+license = "ACCESS-LICENSE"
 
 [tool.radish.targets.linux-x86_64.providers.harfbuzz]
 file = "text.bin"
@@ -1230,10 +1206,20 @@ file = "extra.bin"
 version = "1"
 license = "EXTRA-LICENSE"
 
-[tool.radish.targets.windows-x86_64.providers.sdl3]
+[tool.radish.targets.windows-x86_64.providers.accesskit]
 file = "not-used-windows.dll"
-version = "3.2.28"
+version = "0.24.0"
 license = "not-used-on-linux"
+"#
+
+priv const BARE_SAMPLE: str = r#"[package]
+name = "bare"
+version = "1.0.0"
+
+[tool.radish]
+identifier = "org.example.bare"
+
+[tool.radish.targets.linux-x86_64]
 "#
 
 priv fn fixture_elf(machine: u8, kind: u8, has_entry: bool): [u8; 64] {
@@ -1268,7 +1254,12 @@ test "native staging plans the selected project target and keeps provider loader
     assert(plan_project(SAMPLE, "macos-x86_64", "app.bin").is_err())?
     assert(plan_project(SAMPLE, "linux-aarch64", "app.bin").is_err())?
     assert(extra_library("libsomelib.so.4.2"))?
-    assert(!extra_library("libSDL3.SO.0"))?
+    // A target table is required, but nothing in it is: a software-rendered app bundles no library.
+    let bare = plan_project(BARE_SAMPLE, "linux-x86_64", "app.bin").unwrap_or_else(|why| panic(why.as_str()))
+    assert_eq(bare.providers.len() + bare.libraries.len(), 0)?
+    assert(launcher(&bare).as_str().contains("unset CARROT_ACCESSKIT_LIBRARY"))?
+    assert(plan_project(BARE_SAMPLE, "linux-aarch64", "app.bin").is_err())?
+    assert(!extra_library("libharfbuzz.SO.0"))?
 }
 
 test "native staging checks path aliases and distinguishes thin ELF app and library headers" {
@@ -1298,10 +1289,10 @@ test "native staging builds and verifies a deterministic bundle without launchin
     let app = fixture_elf(62, 3, true)
     let library = fixture_elf(62, 3, false)
     fs.write(program.as_str(), app[0..64]).unwrap()
-    for name in ["sdl.bin", "text.bin", "extra.bin"] {
+    for name in ["access.bin", "text.bin", "extra.bin"] {
         fs.write(dir.join(name).as_str(), library[0..64]).unwrap()
     }
-    for name in ["SDL-LICENSE", "HB-LICENSE", "EXTRA-LICENSE", "NOTICE", "badge-source.txt"] {
+    for name in ["ACCESS-LICENSE", "HB-LICENSE", "EXTRA-LICENSE", "NOTICE", "badge-source.txt"] {
         fs.write(dir.join(name).as_str(), "fixture bytes".as_bytes()).unwrap()
     }
     let summary = stage_project(manifest.as_str(), staged.as_str(), "linux-x86_64", program.as_str()).unwrap_or_else(
@@ -1336,9 +1327,9 @@ edition = "2027"
 identifier = "org.example.poppy"
 title = "Notes & files"
 
-[tool.radish.targets.windows-x86_64.providers.sdl3]
-file = "x64-sdl.bin"
-version = "3.2.28"
+[tool.radish.targets.windows-x86_64.providers.wgpu]
+file = "x64-gpu.bin"
+version = "29.0.1.1"
 license = "NOTICE"
 
 [tool.radish.targets.windows-x86_64.providers.harfbuzz]
@@ -1352,9 +1343,9 @@ file = "x64-extra.bin"
 version = "1"
 license = "NOTICE"
 
-[tool.radish.targets.windows-aarch64.providers.sdl3]
-file = "arm-sdl.bin"
-version = "3.2.28"
+[tool.radish.targets.windows-aarch64.providers.wgpu]
+file = "arm-gpu.bin"
+version = "29.0.1.1"
 license = "NOTICE"
 
 [tool.radish.targets.windows-aarch64.providers.freetype]
@@ -1399,21 +1390,20 @@ test "Windows native staging validates a bounded PE header at the DOS offset" {
 
 test "Windows native staging reserves font aliases and encodes the fixed CRLF launcher" {
     let plan = plan_project(WINDOWS_SAMPLE, "windows-x86_64", "app.bin").unwrap_or_else(|why| panic(why.as_str()))
-    assert_eq(plan.providers.get(&"sdl3".to_string()).unwrap().file.as_str(), "SDL3.dll")?
+    assert_eq(plan.providers.get(&"wgpu".to_string()).unwrap().file.as_str(), "wgpu_native.dll")?
     assert_eq(plan.providers.get(&"harfbuzz".to_string()).unwrap().file.as_str(), "libharfbuzz-0.dll")?
     assert_eq(plan.libraries.get(&"extra.DLL".to_string()).unwrap().file.as_str(), "extra.DLL")?
     assert(extra_windows_library("private.DLL"))?
     assert(!extra_windows_library("LIBHARFBUZZ-0.dll"))?
     assert(!extra_windows_library("libfreetype-6.DLL"))?
-    assert(!extra_windows_library("SDL3.dll"))?
+    assert(!extra_windows_library("WGPU_native.dll"))?
     let mut expected = String.new()
     for line in [
         "@echo off",
         "setlocal DisableDelayedExpansion",
         "set \"RADISH_RESOURCES=%~dp0resources\"",
         "set \"RADISH_BUNDLE_MANIFEST=%~dp0bundle.json\"",
-        "if not exist \"%~dp0SDL3.dll\" (echo Missing SDL3.dll 1>&2 & exit /b 1)",
-        "set \"CARROT_WGPU_LIBRARY=\"",
+        "set \"CARROT_WGPU_LIBRARY=%~dp0wgpu_native.dll\"",
         "set \"CARROT_ACCESSKIT_LIBRARY=\"",
         "set \"CARROT_HARFBUZZ_LIBRARY=%~dp0libharfbuzz-0.dll\"",
         "set \"CARROT_FREETYPE_LIBRARY=\"",
@@ -1435,8 +1425,8 @@ test "Windows native staging copies the entire PE payload on Linux without launc
     fs.write(manifest.as_str(), WINDOWS_SAMPLE.as_bytes()).unwrap()
     fs.write(dir.join("NOTICE").as_str(), "license fixture".as_bytes()).unwrap()
     for (target, source, machine, dlls) in [
-        ("windows-x86_64", "x64-app.bin", 0x8664 as u16, ["x64-sdl.bin", "x64-text.bin"]),
-        ("windows-aarch64", "arm-app.bin", 0xaa64 as u16, ["arm-sdl.bin", "arm-text.bin"]),
+        ("windows-x86_64", "x64-app.bin", 0x8664 as u16, ["x64-gpu.bin", "x64-text.bin"]),
+        ("windows-aarch64", "arm-app.bin", 0xaa64 as u16, ["arm-gpu.bin", "arm-text.bin"]),
     ] {
         let image = fixture_pe(machine, false)
         let dll = fixture_pe(machine, true)
@@ -1457,7 +1447,7 @@ test "Windows native staging copies the entire PE payload on Linux without launc
         assert_eq(verified.target.as_str(), target)?
         let root = Path.unix(local.as_str())
         assert_eq(fs.read(root.join("Poppy.exe").as_str()).unwrap(), image[0..256].to_list())?
-        assert_eq(fs.read(root.join("SDL3.dll").as_str()).unwrap(), dll[0..256].to_list())?
+        assert_eq(fs.read(root.join("wgpu_native.dll").as_str()).unwrap(), dll[0..256].to_list())?
     }
     let invalid = dir.join("wrong-machine")
     assert(
@@ -1484,9 +1474,9 @@ icon = "badge.svg"
 [tool.radish.assets]
 "badge.svg" = "icon.svg"
 
-[tool.radish.targets.macos-x86_64.providers.sdl3]
-file = "x64-sdl.bin"
-version = "3.2.28"
+[tool.radish.targets.macos-x86_64.providers.accesskit]
+file = "x64-access.bin"
+version = "0.24.0"
 license = "NOTICE"
 
 [tool.radish.targets.macos-x86_64.providers.wgpu]
@@ -1499,9 +1489,9 @@ file = "x64-extra.bin"
 version = "1"
 license = "NOTICE"
 
-[tool.radish.targets.macos-aarch64.providers.sdl3]
-file = "arm-sdl.bin"
-version = "3.2.28"
+[tool.radish.targets.macos-aarch64.providers.accesskit]
+file = "arm-access.bin"
+version = "0.24.0"
 license = "NOTICE"
 
 [tool.radish.targets.macos-aarch64.providers.harfbuzz]
@@ -1540,11 +1530,11 @@ test "macOS native staging matches fixed launcher and plistlib bytes" {
     assert_eq(plan.layout.entrypoint.as_str(), "Field.app/Contents/MacOS/run")?
     assert_eq(plan.icon, Option.Some("Field.app/Contents/Resources/assets/badge.svg".to_string()))?
     assert_eq(
-        plan.providers.get(&"sdl3".to_string()).unwrap().file.as_str(),
-        "Field.app/Contents/Frameworks/libSDL3.dylib",
+        plan.providers.get(&"accesskit".to_string()).unwrap().file.as_str(),
+        "Field.app/Contents/Frameworks/libaccesskit-0.24.0.dylib",
     )?
     assert(extra_macos_library("Extra.DYLIB"))?
-    assert(!extra_macos_library("LIBSDL3.DYLIB"))?
+    assert(!extra_macos_library("LIBWGPU_NATIVE.DYLIB"))?
     assert(!extra_macos_library("libharfbuzz.0.DYLIB"))?
     let conflicting_name = MACOS_SAMPLE.replace("name = \"Field\"", "name = \"RuN\"")
     assert(plan_project(conflicting_name.as_str(), "macos-x86_64", "unused").is_err())?
@@ -1557,11 +1547,10 @@ test "macOS native staging matches fixed launcher and plistlib bytes" {
         "root=$(CDPATH= cd -P -- \"$here/../\" && pwd -P)",
         "case \"$root\" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac",
         "lib=\"$root/Frameworks\"",
-        "[ -f \"$lib/libSDL3.dylib\" ] || {{ echo 'Missing libSDL3.dylib' >&2; exit 1; }}",
         "export DYLD_LIBRARY_PATH=\"$lib\" RADISH_RESOURCES=\"$root/Resources\"",
         "export RADISH_BUNDLE_MANIFEST=\"$root/../../bundle.json\"",
         "export CARROT_WGPU_LIBRARY=\"$lib/libwgpu_native.dylib\"",
-        "unset CARROT_ACCESSKIT_LIBRARY",
+        "export CARROT_ACCESSKIT_LIBRARY=\"$lib/libaccesskit-0.24.0.dylib\"",
         "unset CARROT_HARFBUZZ_LIBRARY",
         "unset CARROT_FREETYPE_LIBRARY",
         "exec \"$root/MacOS/Field\" \"$@\"",
@@ -1610,14 +1599,14 @@ test "macOS native staging preserves the outer manifest and both Mach-O architec
     fs.write(manifest.as_str(), MACOS_SAMPLE.as_bytes()).unwrap()
     fs.write(dir.join("NOTICE").as_str(), "license fixture".as_bytes()).unwrap()
     fs.write(dir.join("icon.svg").as_str(), "<svg/>".as_bytes()).unwrap()
-    for (target, cpu, exe, sdl, extra) in [
-        ("macos-x86_64", 7 as u8, "x64-app.bin", "x64-sdl.bin", "x64-extra.bin"),
-        ("macos-aarch64", 12 as u8, "arm-app.bin", "arm-sdl.bin", "arm-extra.bin"),
+    for (target, cpu, exe, access, extra) in [
+        ("macos-x86_64", 7 as u8, "x64-app.bin", "x64-access.bin", "x64-extra.bin"),
+        ("macos-aarch64", 12 as u8, "arm-app.bin", "arm-access.bin", "arm-extra.bin"),
     ] {
         let app = fixture_macho(cpu, 2)
         let dylib = fixture_macho(cpu, 6)
         fs.write(dir.join(exe).as_str(), app[0..48]).unwrap()
-        fs.write(dir.join(sdl).as_str(), dylib[0..48]).unwrap()
+        fs.write(dir.join(access).as_str(), dylib[0..48]).unwrap()
         fs.write(dir.join(extra).as_str(), dylib[0..48]).unwrap()
         let output = dir.join(target)
         let staged = stage_project(manifest.as_str(), output.as_str(), target, dir.join(exe).as_str()).unwrap_or_else(

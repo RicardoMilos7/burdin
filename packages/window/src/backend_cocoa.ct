@@ -91,7 +91,7 @@ fn cocoa_keycode_to_keycode(vk: u16): KeyCode {
         0x37 => KeyCode.SuperLeft,
         0x36 => KeyCode.SuperRight,
         0x39 => KeyCode.CapsLock,
-        // Follow SDL's Darwin compatibility mapping for shared ADB/PC keys.
+        // F13 to F15 share their key codes with a PC keyboard's Print Screen, Scroll Lock and Pause.
         0x69 => KeyCode.PrintScreen,
         0x6B => KeyCode.ScrollLock,
         0x71 => KeyCode.Pause,

@@ -334,8 +334,8 @@ priv fn encode_filters(filters: [FileFilter]): Result<String, WindowError> {
 }
 
 /// Show an asynchronous platform file picker. An answer arrives as
-/// `DesktopAction.File(request, result)` on the same window. SDL uses
-/// the XDG desktop portal first on Linux, falling back to Zenity.
+/// `DesktopAction.File(request, result)` on the same window. Linux
+/// uses the XDG desktop portal.
 fn choose_file(host: &Desktop, request: u32, kind: FileDialog, location: str = ""): Result<(), WindowError> {
     valid_text(location)?
     let start = CString.from(location)
@@ -386,7 +386,7 @@ fn choose_file_filtered(
 }
 
 /// Open a multi-select file chooser. The reply is
-/// `DesktopAction.FileSelection(request, result)` on the same SDL window.
+/// `DesktopAction.FileSelection(request, result)` on the same window.
 /// No file is opened by Radish; the returned paths are owned by the app.
 fn choose_files(host: &Desktop, request: u32, location: str = ""): Result<(), WindowError> {
     let empty: [FileFilter; 0] = []
@@ -420,9 +420,8 @@ fn choose_files_filtered(
 /// `DesktopAction.File(request, result)`, just like a file picker.
 /// The result does not guarantee that your app can access the directory.
 ///
-/// `UnsupportedPlatform` means the SDL library has no folder picker
-/// entry point. If SDL starts the request but cannot show a dialog,
-/// it reports `DialogResult.Failed` through the normal event.
+/// `UnsupportedPlatform` means the window backend has no folder picker.
+/// If the request starts but no dialog can be shown, it reports `DialogResult.Failed` through the normal event.
 ///
 /// ```
 /// use radish.{Desktop, choose_folder}
@@ -479,7 +478,7 @@ priv fn tray_appearance_result(status: i32): Result<(), WindowError> {
 
 /// Request a new image for an existing tray on the desktop thread without
 /// recreating it or changing its menu, check marks or command IDs. Ok means
-/// the update was passed to SDL, not that the desktop displayed the image.
+/// the update was passed to the desktop, not that the desktop displayed the image.
 fn set_tray_icon(host: &Desktop, icon: &images.Image): Result<(), WindowError> {
     validate_tray_icon(icon)?
     let image = icon.to_rgba8()
@@ -497,7 +496,7 @@ fn set_tray_icon(host: &Desktop, icon: &images.Image): Result<(), WindowError> {
 }
 
 /// Request a new tooltip for an existing tray on the desktop thread. Some
-/// shells, including SDL's AppIndicator backend, may ignore tooltip updates.
+/// shells may ignore tooltip updates.
 fn set_tray_tooltip(host: &Desktop, tooltip: str): Result<(), WindowError> {
     valid_text(tooltip)?
     let tip = CString.from(tooltip)

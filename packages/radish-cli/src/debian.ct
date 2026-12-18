@@ -236,7 +236,6 @@ priv fn control_data(
 
 priv fn library_name(provider: str): str {
     match provider {
-        "sdl3" => "libSDL3.so.0",
         "wgpu" => "libwgpu_native.so",
         "accesskit" => "libaccesskit-0.24.0.so",
         "harfbuzz" => "libharfbuzz.so.0",
@@ -256,21 +255,6 @@ priv fn version_policy(key: str, version: str): bool {
         "accesskit" => version == "0.24.0",
         "freetype" => version.starts_with("2."),
         "harfbuzz" => version.contains("."),
-        "sdl3" => {
-            let mut parts = version.split(".")
-            let (major, minor, patch) = (parts.next(), parts.next(), parts.next())
-            if let (Option.Some("3"), Option.Some(m), Option.Some(_)) = (major, minor, patch) {
-                // Compare to 2 without integer conversion or overflow.
-                let mut at: usize = 0
-                let bytes = m.as_bytes()
-                while at < bytes.len() && bytes[at] == 48 {
-                    at += 1
-                }
-                bytes.len() - at > 1 || (at < bytes.len() && bytes[at] >= 50)
-            } else {
-                false
-            }
-        }
         _ => false,
     }
 }
@@ -285,7 +269,6 @@ case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
 root=$(CDPATH= cd -P -- "$here/./" && pwd -P)
 case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
 lib="$root/lib"
-[ -f "$lib/libSDL3.so.0" ] || { echo 'Missing libSDL3.so.0' >&2; exit 1; }
 export LD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/resources"
 export RADISH_BUNDLE_MANIFEST="$root/bundle.json"
 "#.to_string()
@@ -352,8 +335,7 @@ priv fn check_launchables(stage: &VerifiedStage, app: &DebManifest, machine: u16
     let entry = file_index(stage, stage.entrypoint.as_str())?
     let launcher = &stage.files[entry]
     let _ = inspect_file(launcher, true)?
-    if !app.providers.contains_key(&"sdl3".to_string())
-        || sha256(linux_launcher(app.name.as_str(), &app.providers).as_bytes()).to_hex() != launcher.sha256 {
+    if sha256(linux_launcher(app.name.as_str(), &app.providers).as_bytes()).to_hex() != launcher.sha256 {
         return Result.Err("Debian requires Radish's exact generated Linux launcher; stage the app again".to_string())
     }
     for (key, info) in app.providers.iter() {
@@ -388,7 +370,7 @@ priv fn check_launchables(stage: &VerifiedStage, app: &DebManifest, machine: u16
             || !info.version.chars().all(metadata_char) {
             return Result.Err("unsupported Debian stage extra library metadata".to_string())
         }
-        for provider in ["sdl3", "wgpu", "accesskit", "harfbuzz", "freetype"] {
+        for provider in ["wgpu", "accesskit", "harfbuzz", "freetype"] {
             if key.as_str().to_ascii_lowercase().as_str() == library_name(provider).to_ascii_lowercase().as_str() {
                 return Result.Err("Debian extra library uses a reserved provider name".to_string())
             }
@@ -753,17 +735,16 @@ priv fn fixture_stage(dir: &TempDir, arm: bool, icon: bool): VerifiedStage {
     }
     let elf = fixture_elf(machine, false)
     let provider = fixture_elf(machine, true)
-    // A pinned sample of stage.py's no-extra-provider Linux launcher.
+    // A pinned sample of stage.py's Linux launcher with only wgpu bundled.
     let script = r#"#!/bin/sh
 set -eu
 case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
 root=$(CDPATH= cd -P -- "$here/./" && pwd -P)
 case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
 lib="$root/lib"
-[ -f "$lib/libSDL3.so.0" ] || { echo 'Missing libSDL3.so.0' >&2; exit 1; }
 export LD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/resources"
 export RADISH_BUNDLE_MANIFEST="$root/bundle.json"
-unset CARROT_WGPU_LIBRARY
+export CARROT_WGPU_LIBRARY="$lib/libwgpu_native.so"
 unset CARROT_ACCESSKIT_LIBRARY
 unset CARROT_HARFBUZZ_LIBRARY
 unset CARROT_FREETYPE_LIBRARY
@@ -771,8 +752,8 @@ exec "$root/bin/Field" "$@"
 "#
     let mut files = List<VerifiedFile>.from([
         fixture_file(dir, "bin/Field", elf.as_slice(), 0o755),
-        fixture_file(dir, "lib/libSDL3.so.0", provider.as_slice(), 0o644),
-        fixture_file(dir, "resources/licenses/sdl3.txt", "SDL fixture terms\n".as_bytes(), 0o644),
+        fixture_file(dir, "lib/libwgpu_native.so", provider.as_slice(), 0o644),
+        fixture_file(dir, "resources/licenses/wgpu.txt", "GPU fixture terms\n".as_bytes(), 0o644),
         fixture_file(dir, "run", script.as_bytes(), 0o755),
     ])
     let mut file_map = Map<String, String>.new()
@@ -791,7 +772,7 @@ exec "$root/bin/Field" "$@"
     }
     let listed = json.to_string(&file_map).unwrap()
     let raw = format(
-        "{{\"name\":\"Field\",\"identifier\":\"org.example.field\",\"version\":\"1.2.3\",\"target\":\"{target}\",\"entrypoint\":\"run\",\"resources\":\"resources\",\"title\":\"Field Notes\",\"providers\":{{\"sdl3\":{{\"file\":\"lib/libSDL3.so.0\",\"version\":\"3.2.28\",\"license\":\"resources/licenses/sdl3.txt\"}}}},\"libraries\":{{}},\"files\":{listed}{icon_field}}}",
+        "{{\"name\":\"Field\",\"identifier\":\"org.example.field\",\"version\":\"1.2.3\",\"target\":\"{target}\",\"entrypoint\":\"run\",\"resources\":\"resources\",\"title\":\"Field Notes\",\"providers\":{{\"wgpu\":{{\"file\":\"lib/libwgpu_native.so\",\"version\":\"29.0.1.1\",\"license\":\"resources/licenses/wgpu.txt\"}}}},\"libraries\":{{}},\"files\":{listed}{icon_field}}}",
     )
     fs.write(dir.join("bundle.json").as_str(), raw.as_bytes()).unwrap()
     VerifiedStage {

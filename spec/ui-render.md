@@ -187,8 +187,8 @@ CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'
 CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 carrot test packages/radish --lib render_run
 ```
 
-The GPU benchmark and parity commands require a configured GPU provider. The
-native desktop checks also require SDL3. Offscreen tests compare controls, paths, glyphs, alpha and shadows against
+The GPU benchmark and parity commands require a configured GPU provider.
+Offscreen tests compare controls, paths, glyphs, alpha and shadows against
 software with tolerance 2 over an opaque target. A software GPU adapter checks
 command and readback behavior, not hardware performance. Native swapchain,
 physical DPI changes, operating-system themes and input integration require

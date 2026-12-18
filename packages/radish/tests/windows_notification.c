@@ -189,7 +189,7 @@ int main(void) {
     assert(posts == 2 && !h.notification);
     assert(notify_windows(&h, 45, "Title", "Closing"));
     HWND closed = h.notification;
-    h.handle = NULL; // SDL owner has already gone away
+    h.handle = NULL; // the owner has already gone away
     clear_notification(&h);
     hosts = &other;
     notification_proc(closed, NOTICE_MESSAGE, 0, (NOTICE_ID << 16) | NIN_BALLOONUSERCLICK);

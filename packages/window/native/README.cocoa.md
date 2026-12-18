@@ -1,7 +1,7 @@
 # AppKit transport checkpoint
 
 `host_cocoa.h` is the C11 implementation of the private `window_host.h`
-transport. It uses the system Objective-C runtime and AppKit framework; no SDL,
+transport. It uses the system Objective-C runtime and AppKit framework; no
 project build script, Objective-C compiler, or third-party window runtime is
 loaded. The common frontend owns dispatch and the public Carrot API.
 
@@ -32,7 +32,7 @@ loaded. The common frontend owns dispatch and the public Carrot API.
 
 ## Deliberate remaining work
 
-This is **not** a production-readiness or SDL-replacement claim. The capability
+This is **not** a production-readiness claim. The capability
 mask now includes the implemented transport services, but this is not a claim
 that every IME, chooser, drag-and-drop or VoiceOver workflow has been verified.
 The text client accepts composition callbacks and converts the app's physical caret
@@ -163,7 +163,8 @@ This runs pure C transport tests and checks both struct-return source branches.
 It is not a macOS SDK cross-build. There is no macOS SDK, clang, AppKit or graphical
 Mac session in the Linux development environment, so actual window creation,
 software pixels, IME, monitor changes, Metal and native accessibility remain
-unverified. Do not remove SDL on the strength of these tests alone.
+unverified. These tests alone do not show that the macOS
+host works on a desktop.
 
 The runtime calls follow Apple's documented interfaces:
 [Objective-C messaging](https://developer.apple.com/documentation/objectivec/objc_msgsend_stret),

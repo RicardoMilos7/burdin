@@ -11,5 +11,5 @@ dependencies = ["window"]
 name = "window"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:8a9c0ee64c15a2f7ccef728a16d3231fd0444d2c6339401dff7f3ca79e431f05"
+checksum = "sha256:613ef427ca5d26518e81277ead74cecc5158d4dce1bcc104d5bfaf1b9d572d29"
 dependencies = []

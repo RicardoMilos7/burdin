@@ -1,11 +1,11 @@
 ---
 title: Native desktop windows
-description: Test the staged SDL-free native window transport and understand its current limits.
+description: Test the native window transport and understand its current limits.
 ---
 
-Carrot is implementing native OS window transports for `window` in issue #1639.
-This is opt-in work in progress, **not a completed replacement for Radish's SDL3
-host**. Normal Radish apps keep their existing host and headless tests.
+The `window` package opens real windows through Win32, AppKit, Wayland and X11
+(issue #1639). `NativeEventLoop` is the opt-in way to use them directly; Radish
+apps reach the same backends through `radish.run`.
 
 ## Try the implementation
 
@@ -23,7 +23,7 @@ carrot run packages/window/examples/native.ct -- cocoa
 Run only the command appropriate to your desktop. The example opens a native
 window, paints a red gradient in software and retries stale resize frames.
 Escape, the close control, or a 30-second timeout ends it. It installs nothing,
-requires no SDL, and performs no network or telemetry requests. A missing display
+and performs no network or telemetry requests. A missing display
 or unimplemented backend is an error, never a fake window.
 
 ```carrot

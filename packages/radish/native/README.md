@@ -1,10 +1,9 @@
 # Native desktop host
 
-`carrot_ui.c` is an SDL-free bridge over `packages/window`'s native OS
+`carrot_ui.c` is a bridge over `packages/window`'s native OS
 backends: Wayland, X11, Win32, Cocoa, and a Headless backend for CI and
 tests. All windowing, input, clipboard, IME, GPU handles, software
-presentation, and file dialogs route through `carrot_window_*`; there is
-no SDL3 dependency. Select the backend with
+presentation, and file dialogs route through `carrot_window_*`. Select the backend with
 `CARROT_WINDOW_BACKEND=wayland|x11|win32|cocoa|headless`. OS-native
 accessibility (AccessKit), system preferences, notifications, and native
 menu bars live alongside this bridge. See

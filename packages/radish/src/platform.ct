@@ -539,7 +539,7 @@ test "desktop placement preserves negative coordinates and rejects malformed sta
     assert(WindowState.parse("v1,0,0,800,600").is_none())?
 }
 
-test "desktop invalid requests need no SDL installation" {
+test "desktop rejects invalid requests before opening a window" {
     assert(Desktop.open("bad\0title").is_err())?
     assert(Desktop.open("bad size", 0, 100).is_err())?
 }

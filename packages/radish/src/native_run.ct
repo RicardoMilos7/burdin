@@ -128,7 +128,7 @@ NativePipeline {
     }
 }
 
-/// Opt-in single-window Radish loop on a real OS backend, without SDL.
+/// Opt-in single-window Radish loop on an explicitly chosen OS backend.
 /// This staged API does not replace Runner or WindowSet; some platform services
 /// and native verification are still pending.
 /// Gpu requires a direct surface; Auto falls back to native software presentation.

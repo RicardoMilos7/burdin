@@ -15,7 +15,7 @@ worker turns the HTTP outcome back into a message.
 ## Run it locally
 
 Use a Carrot source checkout containing Radish, the system's SQLite and OpenSSL
-libraries, and SDL3 for the desktop window. From the repository root, start the
+libraries, and a desktop session for the window. From the repository root, start the
 service in one terminal and the desktop client in another:
 
 ```shell

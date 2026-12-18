@@ -68,7 +68,7 @@ global position. Stale and foreign handles still fail the ordinary metrics
 query; a reported (0, 0) on a supporting backend is `Some`. The legacy
 `NativeMetrics.position` field keeps the same values, including its Wayland
 placeholder. `NativeRunner.window_desktop_position()` offers the same
-live query; existing SDL window fields and persisted placement are unchanged.
+live query; existing Radish window fields and persisted placement are unchanged.
 These values are neither a common mixed-DPI geometry nor a guarantee that
 the window manager applied a requested placement.
 
@@ -94,7 +94,7 @@ policy. It is not a view's safe-area insets or a backing-pixel rectangle.
 Hidden, minimized or offscreen windows return `None`. An unavailable origin
 or invalid geometry is an error, as are stale or foreign owners. Other
 backends explicitly report unsupported for this AppKit-only method. No
-existing Win32 reporting, window placement, or SDL behavior changes.
+existing Win32 reporting, or window placement behavior changes.
 
 The native bridge is compiler-owned and allowlisted alongside GPU/fonts/Radish.
 Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads system
@@ -165,7 +165,7 @@ Set `None` before switching between `Confined` and `Locked`. Explicit release,
 compositor unlock, lost pointer/window focus, hide, a minimize request, a visible native
 modal child, or losing the seat/protocol cancels the one-shot capture; queued
 deltas for that window are discarded and it does not relock on re-entry. Cursor
-visibility is separate. There is no cursor warping, SDL default change, or
+visibility is separate. There is no cursor warping or
 locked-mode support claim for other backends. See the
 [desktop checklist](../docs/desktop-verification-1639-1759.md#1639-wayland-pointer-lock).
 
@@ -177,7 +177,7 @@ neither hides nor destroys the window itself, changes its configured extent,
 nor fabricates a minimized event. Wayland applications cannot ask xdg-shell
 whether the compositor accepted this request or undo it; the user restores
 through desktop controls. `NativeRunner.request_minimize` uses the same
-transport without changing the SDL3 default.
+transport.
 
 The X11 dialog callback now uses the shared asynchronous XDG FileChooser client
 with `x11:<window ID>` parent identity. Open/save/folder results retain request
@@ -223,7 +223,7 @@ matching-window `GamepadEvent` to an app-owned message without changing
 ordinary pointer or keyboard dispatch. Its route can suspend after blur,
 hide, a committed Radish modal or guarded close. A suspension is an app
 reset, not a physical device disconnect. The hook does not replay packets,
-enable haptics, or change SDL/WindowSet behavior.
+enable haptics, or change `WindowSet` behavior.
 
 The opt-in Win32 host supports explicit, bounded haptics for XInput 1.4
 controllers which report force feedback. `NativeEventLoop.gamepad_rumble_supported`

@@ -439,7 +439,7 @@ priv fn native_window_config(kind: BackendKind, config: &WindowConfig): Result<[
     Result.Ok(values)
 }
 
-/// Owns opt-in OS windows without SDL. Create, pump and drop it on the process
+/// Owns opt-in OS windows. Create, pump and drop it on the process
 /// main thread. This is the staged #1639 migration, not full backend parity.
 /// GPU surfaces must drop before their window or this owner. Native handles
 /// borrow these resources and never refer to synthetic EventLoop IDs.
@@ -547,7 +547,7 @@ NativeEventLoop {
                 "x11" => return BackendKind.X11,
                 "win32" | "windows" => return BackendKind.Win32,
                 "cocoa" | "macos" => return BackendKind.Cocoa,
-                "headless" | "dummy" => return BackendKind.Headless,
+                "headless" => return BackendKind.Headless,
                 _ => (),
             }
         }

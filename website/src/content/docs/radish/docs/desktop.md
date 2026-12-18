@@ -5,12 +5,12 @@ description: Set up native windowing, choose a renderer, and verify Radish on th
 
 The Radish package separates the model and layout from the native window.
 `radish.run` opens a window and drives a `Program`; the same view can run
-headlessly without SDL3 or a GPU provider.
+headlessly without a display or a GPU provider.
 
-This guide covers the desktop side: choosing a renderer, installing or bundling
-SDL3, setting up a GPU provider, diagnosing launch failures, handling native
-file and drag-and-drop flows, and staging an app for distribution. Desktop use
-needs a compatible SDL3 runtime.
+This guide covers the desktop side: choosing a renderer, setting up a GPU
+provider, diagnosing launch failures, handling native file and drag-and-drop
+flows, and staging an app for distribution. Windows come from the operating
+system, with no runtime to install.
 
 > **Headless passes are not desktop sign-off.** A test that passes headlessly
 > doesn't establish that system clipboard, IME, native menus, or a screen reader
@@ -19,13 +19,13 @@ needs a compatible SDL3 runtime.
 ## Choose a backend
 
 The window-opening snippet below is compiled but not executed by the offline
-website checker (`no-run`); launching it requires a desktop and SDL runtime.
+website checker (`no-run`); launching it requires a desktop.
 
 | Mode | When to use it | What happens when GPU is unavailable |
 | --- | --- | --- |
 | `RenderMode.Auto` | Development and normal desktop use | The runner uses software and can retry the GPU on a future frame. |
 | `RenderMode.Gpu` | Tests and deployments that require GPU | A missing provider or failure is reported rather than silently falling back. |
-| `RenderMode.Software` | Deterministic output or diagnosing a rendering difference | No GPU provider is loaded for drawing. The desktop window still needs SDL3. |
+| `RenderMode.Software` | Deterministic output or diagnosing a rendering difference | No GPU provider is loaded for drawing. The window still needs a desktop session. |
 
 The default is automatic. This one-window example uses explicit software; use
 the same signature with `RenderMode.Gpu` for a strict test.
@@ -119,6 +119,9 @@ carrot run packages/radish/examples/configured_window.ct -- --capture startup.pn
 
 ### Update tray menu entries
 
+The desktop backends have no system tray yet, so every tray call currently
+returns an error. The API below describes the intended contract.
+
 After `show_tray` creates the tray, use `add_tray_item` with a stable ID to
 change or remove that entry later. Stable IDs are local to the window and
 distinct from the command ID delivered in `DesktopAction.Command`. Set
@@ -142,7 +145,7 @@ its items. To update just the image or tooltip, use `set_tray_icon` or
 `set_tray_tooltip` on the desktop thread. These keep the current tray,
 menu entries, check marks and commands. Missing setters return
 `UnsupportedPlatform`; a successful request doesn't guarantee that the shell
-shows the change. SDL's AppIndicator backend may ignore tooltip updates.
+shows the change.
 Direct clicks on the tray icon aren't app messages; the separate Windows
 `notify_action` API can deliver a click on its notification.
 
@@ -180,10 +183,10 @@ In a `Runner`, use `runner.desktop().set_size(...)` or import
 `radish.control_runner_window` to pass a typed `WindowControl`. In a
 `WindowSet`, choose the application key with `windows.desktop(key)`, or
 import `radish.control_window` for `windows.control_window(key, request)`.
-A headless pane has no SDL window and returns `UnsupportedPlatform`; a missing
+A headless pane has no desktop window and returns `UnsupportedPlatform`; a missing
 key returns `InvalidHandle`. You don't need these APIs for ordinary `radish.run`.
 
-- **Live geometry:** `geometry()` reports the SDL client size, optional
+- **Live geometry:** `geometry()` reports the client size, optional
   desktop position, and observed maximized, minimized, fullscreen, always-on-top and
   decoration flags. `metrics()` still reports physical drawable pixels and a last
   normal `WindowState`, including zero drawable size while minimized.
@@ -197,7 +200,7 @@ key returns `InvalidHandle`. You don't need these APIs for ordinary `radish.run`
   position or always-on-top role here. A modal child or its blocked parent cannot
   be minimized or enter fullscreen; raise the child instead of the blocked parent.
 - **Pointer and frame:** `set_cursor` keeps the chosen shape local to its window;
-  the SDL 3.2 host reports unsupported for grab and zoom shapes. `set_decorations`
+  a shape the platform lacks is reported as an error. `set_decorations`
   requests the OS border and title bar; apps can still use their own content.
 - **Preferences:** `WindowState` is unchanged. For opt-in fullscreen persistence,
   use `saved_placement()`, `WindowPlacement.save/load`, and
@@ -214,8 +217,9 @@ not every host provides per-window icons, and Wayland needs compositor support.
 For an app-owned title bar, set hit regions before hiding native decorations.
 Put `Client` regions for buttons or menus before a larger `Drag` region. Earlier
 rectangles win, and a point outside every rectangle keeps ordinary UI input.
-Edges and corners can be assigned native resize roles; SDL Cocoa does not expose
-custom resize regions here, so keep its native resize frame or use drag zones only.
+Edges and corners can be assigned native resize roles. Only the headless
+backend accepts hit regions today; the desktop backends return
+`UnsupportedPlatform`, so keep the native frame in that case.
 
 ```carrot no-run
 use radish.{Desktop, WindowHitRegion, WindowHitRole}
@@ -235,8 +239,7 @@ The host copies up to 16 rectangles; it never calls into your view during an OS
 hit test. Rectangles use client window units, not framebuffer pixels. Recompute
 regions if layout or DPI changes and clear them with an empty slice. Native
 move/resize consumes its own pointer input; keep interactive areas explicitly
-client-owned. SDL 3.2 on Wayland can reuse its last hit result until the pointer
-moves after a map update; clear the regions when replacing a draggable area with
+client-owned. Clear the regions when replacing a draggable area with
 interactive content under a stationary pointer. Check system title bar, resizing,
 icon, DPI and focus on the actual
 desktops you ship. The headless fixture only verifies the bridge contract.
@@ -302,21 +305,20 @@ carrot run packages/radish/examples/asset_gallery.ct -- \
   --assets packages/radish/examples --capture studio-light.png studio-dark.png
 ```
 
-## Install or bundle the window runtime
+## Choose a window backend
 
-Desktop apps use SDL 3.2 or newer in the 3.x series. Use a package from your
-platform or [SDL's official releases](https://github.com/libsdl-org/SDL/releases)
-that matches the architecture of the application.
+There is no window runtime to install or bundle. Radish opens windows through
+what each desktop already has:
 
-| Platform | Runtime file Radish looks for |
+| Platform | What Radish uses |
 | --- | --- |
-| Linux | `libSDL3.so.0` on the system library path, or a controlled development library path |
-| macOS | `libSDL3.dylib` on the app's library search path; bundled apps should set their own runtime path |
-| Windows | `SDL3.dll` next to the executable or in an approved DLL search directory; the current directory is not implicitly searched |
+| Linux | Wayland when `WAYLAND_DISPLAY` is set, otherwise X11, with the session's own client libraries |
+| macOS | AppKit |
+| Windows | Win32 |
 
-A headless test does not need SDL. A desktop app with software rendering still
-uses SDL for the window. Bundle the runtime for the architecture you ship and
-verify the app without developer tools on its library path.
+Set `CARROT_WINDOW_BACKEND` to `wayland`, `x11`, `win32` or `cocoa` to choose a
+backend, or to `headless` to run without a display. A headless window draws its
+frames in memory, which is how CI runs desktop tests.
 
 ## Optional accessibility provider
 
@@ -347,7 +349,7 @@ fn main() {
 To **explicitly load an audited local provider**, use
 `carrot run packages/radish/examples/doctor.ct -- --accesskit`. It distinguishes
 an invalid override, an OS loader failure and a missing required symbol.
-It doesn't load SDL, open a window or create an adapter. Failed attempts can
+It doesn't open a window or create an adapter. Failed attempts can
 be retried; an already loaded provider is retained until process exit.
 
 `Available` means the pinned symbol set loaded, not that origin/version,
@@ -359,7 +361,7 @@ Verify naming, actions, focus and announcements on each target desktop.
 ## Native text providers
 
 Desktop windows request native system typography through HarfBuzz and FreeType.
-These are separate from SDL3 and wgpu-native. Missing libraries or a failed
+These are separate from wgpu-native. Missing libraries or a failed
 system-face lookup use the embedded bitmap fallback, with one startup warning
 per native window. `Renderer.new`/`Driver.new` remain deterministic and embedded
 by default. Use `fonts.Font.system_checked(16.0)` to require native availability
@@ -399,8 +401,7 @@ All these provider names stay reserved even when the provider is omitted.
 From the repository root, `packages/gpu/tools/provider.py` downloads only the
 pinned wgpu-native runtime to a directory you choose and verifies its SHA-256
 digest. This is an explicit setup command, not part of building or launching
-your application. Native and GPU runtime loading are separate: installing
-wgpu-native does not supply SDL3.
+your application.
 
 On a POSIX shell:
 
@@ -425,7 +426,7 @@ and adapter.
 ## Diagnose a desktop launch
 
 Run the desktop doctor from a Carrot checkout. Its default check renders
-a label in memory without loading SDL or a GPU provider. Add one of the
+a label in memory without opening a window or loading a GPU provider. Add one of the
 following options to isolate the part that fails:
 
 ```shell
@@ -437,11 +438,11 @@ carrot run packages/radish/examples/doctor.ct -- --window gpu
 
 | Option | What it checks |
 | --- | --- |
-| *(none)* | Renders a label in memory; no SDL or GPU provider needed. |
+| *(none)* | Renders a label in memory; no display or GPU provider needed. |
 | `--gpu` | Offscreen rendering and readback. |
 | `--window auto` | Opens a window and reports its presentation path, falling back if needed. |
 | `--window gpu` | Opens a window and fails if it cannot use the GPU path. |
-| `--window software` | Checks SDL without probing the GPU. |
+| `--window software` | Checks the window without probing the GPU. |
 
 Only `--window` opens a window and reports its presentation path. The doctor
 identifies the adapter when either check uses one. None of these checks
@@ -452,7 +453,7 @@ downloads a provider.
 
 ## Report platform behavior accurately
 
-- Record the OS, architecture, SDL version, adapter name, renderer mode, and
+- Record the OS, architecture, window backend, adapter name, renderer mode, and
   whether the run actually presented in a window.
 - A software Vulkan adapter can verify GPU API and shader correctness in CI.
   It is not a measurement of physical GPU performance.
@@ -491,8 +492,8 @@ keys. `Key.KeypadEnter` remains distinct in `Input.KeyDown` and custom shortcuts
 while default widget activation still treats it like Enter. Text and IME
 commits are independent of key identity. An unmapped key remains `Key.Other`.
 The opt-in native window adapter also keeps keypad keys distinct. Available
-higher function keys depend on the platform and hardware; macOS follows SDL's
-historical Print Screen, Scroll Lock and Pause aliases for the shared F13–F15 keys.
+higher function keys depend on the platform and hardware; macOS reports
+the shared F13–F15 keys as Print Screen, Scroll Lock and Pause.
 Desktop-reserved chords such as Alt+F4 may go directly to the OS; binding them
 does not override that policy.
 
@@ -543,8 +544,8 @@ leading dots (`tar.gz;zip` is valid), or `*` on its own. The picker accepts
 can let the user ignore these hints. Verify the file's actual contents
 before decoding and apply your own save and overwrite policy.
 
-For example, SDL 3.2.28's macOS backend combines all the groups instead
-of showing separate choices. It treats `tar.gz` as `gz` and skips the
+For example, macOS combines all the groups instead
+of showing separate choices, and skips the
 extension restriction if any filter is `*`. Omit the wildcard if you want
 the picker to suggest just the formats your app supports.
 
@@ -576,8 +577,8 @@ Call from the desktop loop. The folder picker returns one path via
 and `Failed` results as the file picker. Give folder and file requests
 different IDs if they can overlap in the same window.
 
-If a request returns `WindowError.UnsupportedPlatform`, the SDL library lacks
-the folder picker entry point and no answer will arrive. If the native picker
+If a request returns `WindowError.UnsupportedPlatform`, the window backend has
+no folder picker and no answer will arrive. If the native picker
 reports an error after the request starts, handle `DialogResult.Failed` instead.
 Your app must still check the selected directory before opening a workspace
 or writing exports.
@@ -616,9 +617,12 @@ In the `file_picker.ct` example, try dragging multiple files at once.
 Check that the count and scrollable list update together, then try
 dropping onto a second window and cancelling a drag without releasing.
 Test the file manager on each desktop platform separately from synthetic
-SDL event tests.
+event tests.
 
 ### Give an external drag a visual cue
+
+The desktop backends report completed drops only, so no preview arrives yet.
+Keep the cue optional.
 
 Register a separate `Runner.on_drop_preview` mapper to turn
 `DropPreview.Over(x, y)` and `DropPreview.Ended` into application messages.
@@ -646,7 +650,7 @@ fn main() {
 ```
 
 `Ended` clears an active cue when the backend reports drop completion or
-cancellation. Radish also clears it when SDL reports a new drag beginning,
+cancellation. Radish also clears it when the backend reports a new drag beginning,
 or when the window is hidden, minimized or torn down. Some backends can
 reject a drag without reporting an end. In that case, the cue can remain
 until a later drag event that ends or resets it, or a window lifecycle
@@ -654,26 +658,18 @@ change.
 
 The existing `DesktopAction.Files` message still carries the whole
 batch after the drop. Keep validating that batch in the app and retain an
-ordinary Open button. If SDL only reports completed drops, such as
-Windows' legacy `WM_DROPFILES` fallback, the app still imports files but
+ordinary Open button. If the backend only reports completed drops, the app still imports files but
 never shows a preview.
 
 Run `carrot run packages/radish/examples/file_picker.ct` and move an
 external drag over the window. The banner reacts when the provider
 reports positions. The path list does not change until a file batch
-arrives. The dummy native fixture injects SDL events; use a real file
+arrives. Use a real file
 manager to verify the behavior on each desktop.
-
-> **Wayland tip.** Use SDL's default compositor scale policy for drag hit
-> testing. With the nondefault `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1`,
-> SDL 3.2.28 scales ordinary pointer and drag positions differently. On a
-> fractionally scaled display, the preview can be offset from the pointer.
-> Leave the setting unset or set it to `0` when testing the cue. The injected
-> DPI test checks Radish's coordinate conversion, not a real compositor.
 
 ## Start a Radish app
 
-Use a compiler from this checkout that bundles the Radish package and SDL
+Use a compiler from this checkout that bundles the Radish package and its window
 bridge. The starter provides a window, an Elm-style counter model, a
 headless `Driver` test, and local greeting and icon assets.
 
@@ -683,8 +679,8 @@ carrot test --offline field_notes
 carrot run field_notes
 ```
 
-The test does not open a window. Running the app uses your installed
-SDL3 provider. `use radish` loads the official package included with
+The test does not open a window. Running the app needs a desktop
+session, but no extra library. `use radish` loads the official package included with
 Carrot; you do not need a registry dependency. Unlike plain `carrot new`,
 the Radish template uses a portable app name that can be staged on all
 three desktop platforms.
@@ -882,14 +878,16 @@ after verification.
 
 TOML staging needs Python 3.11 or newer. The starter already declares
 its application ID, display title and assets in `carrot.toml`. Give the app
-its own reverse-DNS identifier before shipping. Add your actual local SDL
-library and license for each target you build, for example:
+its own reverse-DNS identifier before shipping. Declare each
+target you build. An empty table such as `[tool.radish.targets.linux-x86_64]`
+is enough for an app that bundles no library. To ship a provider, add its
+actual local library and license, for example:
 
 ```toml
-[tool.radish.targets.linux-x86_64.providers.sdl3]
-file = "vendor/linux-x86_64/libSDL3.so.0"
-version = "3.2.28"
-license = "vendor/linux-x86_64/SDL-LICENSE.txt"
+[tool.radish.targets.linux-x86_64.providers.wgpu]
+file = "vendor/linux-x86_64/libwgpu_native.so"
+version = "29.0.1.1"
+license = "vendor/linux-x86_64/WGPU-LICENSE.txt"
 ```
 
 These paths are examples, not files that the template installs. Use
@@ -957,8 +955,7 @@ the separate [Windows MSI](#prepare-a-windows-msi) and
 
 The original JSON workflow still works for any already-built app. To try it,
 build the small greeting app and give it one line of text. These commands
-assume Linux x86-64, Python 3.9 or newer,
-and an existing local SDL build. The staging step never downloads anything.
+assume Linux x86-64 and Python 3.9 or newer. The staging step never downloads anything.
 
 ```shell
 mkdir -p target/greeting
@@ -966,8 +963,8 @@ carrot build packages/radish/examples/bundled.ct -o target/greeting/greeting
 printf 'Fresh Radish\n' > target/greeting/greeting.txt
 ```
 
-Save this as `target/greeting/app.json`. Replace the two SDL paths and
-the version with the **actual** library and license you intend to ship.
+Save this as `target/greeting/app.json`. `providers` is empty because this app
+needs no library of its own.
 
 ```json
 {
@@ -977,13 +974,7 @@ the version with the **actual** library and license you intend to ship.
   "target": "linux-x86_64",
   "executable": "greeting",
   "assets": { "greeting.txt": "greeting.txt" },
-  "providers": {
-    "sdl3": {
-      "file": "/opt/SDL/lib/libSDL3.so.0",
-      "version": "3.2.28",
-      "license": "/opt/SDL/LICENSE.txt"
-    }
-  }
+  "providers": {}
 }
 ```
 
@@ -1483,7 +1474,7 @@ Reopen to restore the placement. If the file is missing or invalid, the
 example opens the default window. When a saved monitor is unavailable,
 `Desktop.restore` leaves positioning to the window manager. Nothing is
 written just because the app opened or closed. The headless tests use owned
-temporary directories and do not require SDL window access.
+temporary directories and do not open a window.
 
 For your own settings, pass owned data to `Effect.perform`, not a window
 handle or a borrowed model. Create the directory explicitly, then call
@@ -1586,7 +1577,7 @@ errors; handle them without overwriting the report.
 
 `packages/radish/examples/bundle_identity.ct` is a no-window identity probe.
 It prints the staged identity when launched from a bundle and a development
-message when `RADISH_BUNDLE_MANIFEST` is unset. It doesn't load SDL or a GPU.
+message when `RADISH_BUNDLE_MANIFEST` is unset. It doesn't open a window or a GPU.
 
 This is **descriptive identity, not proof of authenticity**. It does not
 verify signatures, file hashes or a trusted bundle digest. Keep bundle
@@ -1609,7 +1600,7 @@ associations. Validate meaning in the app before acting on a value.
 ## Experimental native window runner
 
 `NativeRunner` opts a single-window Elm program into the Carrot `window`
-package's own host instead of SDL3. It remains separate from `Runner` and
+package's event loop directly. It remains separate from `Runner` and
 `WindowSet`; this does not establish parity with all of their desktop services.
 
 Build the compiler from the same checkout so it contains the native shim, then
@@ -1681,7 +1672,7 @@ left-stick X event. It also works with the usual keyboard and pointer
 controls when no controller is available.
 
 This hook does not enumerate devices, offer haptics, or route two-contact
-gestures. It is not an SDL `Runner` or `WindowSet` API. Actual device support
+gestures. It is not a `Runner` or `WindowSet` API. Actual device support
 and real desktop behavior depend on the native backend.
 
 ## Configure an opt-in native window
@@ -1692,17 +1683,17 @@ initial maximization, or supported topmost hints. It attaches access support
 before first show. A hidden configuration stays hidden until
 `set_visible(true)`; the app can step without presenting while hidden.
 
-Both the SDL runner and `NativeRunner` install `App.initial_assets()`
+Both `Runner` and `NativeRunner` install `App.initial_assets()`
 before their first frame. Use `install_assets` to upsert a catalog later.
 The native runner is still opt-in; its desktop services and GPU presentation
 need platform verification.
 
-## Request an opaque custom SDL frame
+## Request an opaque custom frame
 
-`RunOptions.decorations(false)` requests a borderless SDL window at
+`RunOptions.decorations(false)` requests a borderless window at
 creation. Standard decorations are still the default. Provide accessible
 close and maximize/restore buttons, and keep drag regions away from those
-controls. Use `Desktop.set_hit_regions` with rectangles in SDL client units
+controls. Use `Desktop.set_hit_regions` with rectangles in window client units
 (not framebuffer pixels). The example converts its logical drag strip using
 observed geometry and rebuilds the hit map on size or scale changes.
 
@@ -1716,7 +1707,7 @@ materials, compositor snap layouts or guaranteed double-click behavior.
 
 ### Choose multiple files
 
-For an SDL-backed desktop window, call `choose_files(host, request)` or
+For a desktop window, call `choose_files(host, request)` or
 `choose_files_filtered(host, request, filters)`. The matching
 `DesktopAction.FileSelection(request, result)` delivers an owned list,
 cancellation, or failure. Keep the request ID in your model so you can
@@ -1746,8 +1737,8 @@ or any file access.
 ### Observe terminal run errors
 
 Use `run_with_diagnostics(model, options, observer)` to observe a
-returned SDL startup or frame error. An already opened SDL or native
-runner also has `run_reported(observer)`. The observer receives a
+returned startup or frame error. An already opened `Runner` or
+`NativeRunner` also has `run_reported(observer)`. The observer receives a
 `RunDiagnostic` with the phase, host, timing, and last presentation
 mode if known. The original error still returns to your caller.
 Ordinary window closure and successful GPU fallback do not report

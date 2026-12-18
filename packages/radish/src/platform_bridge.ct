@@ -134,7 +134,7 @@ priv fn provider_info(probe: bool): AccessProviderInfo {
     }
 }
 
-/// Inspect the last discovery result without loading SDL or AccessKit.
+/// Inspect the last discovery result without loading AccessKit.
 ///
 /// ```
 /// use radish.{AccessProviderInfo, accesskit_provider_status}
@@ -146,7 +146,7 @@ fn accesskit_provider_status(): AccessProviderInfo {
 }
 
 /// Explicitly load the local optional AccessKit provider and check its required
-/// symbols, without SDL, a window or adapter creation. Native code may execute
+/// symbols, without a window or adapter creation. Native code may execute
 /// while loading a library: use only an audited provider. Failures are retryable;
 /// an already loaded provider is kept for live adapter safety.
 ///
@@ -278,7 +278,7 @@ priv fn properties(node: &AccessNode): u32 {
 // Use one retained-tree serializer for desktop adapters on either transport.
 // This type is package-private: callers never construct an adapter from a token.
 priv enum AccessProjection : Copy, Clone {
-    Sdl(u32),
+    Desktop(u32),
     Native(u64),
 }
 
@@ -286,7 +286,7 @@ AccessProjection {
     priv fn begin(self, count: usize, focus: u64): bool {
         unsafe {
             match self {
-                AccessProjection.Sdl(id) => carrot_ui_access_begin(id, count, focus) != 0,
+                AccessProjection.Desktop(id) => carrot_ui_access_begin(id, count, focus) != 0,
                 AccessProjection.Native(id) => carrot_ui_native_access_begin(id, count, focus) != 0,
             }
         }
@@ -304,7 +304,7 @@ AccessProjection {
         let level = n.level.unwrap_or(0)
         unsafe {
             match self {
-                AccessProjection.Sdl(id) =>
+                AccessProjection.Desktop(id) =>
                     carrot_ui_access_node(
                         id,
                         n.id as u64,
@@ -347,7 +347,7 @@ AccessProjection {
     priv fn range(self, minimum: f64, maximum: f64, step: f64) {
         unsafe {
             match self {
-                AccessProjection.Sdl(id) => carrot_ui_access_range(id, minimum, maximum, step),
+                AccessProjection.Desktop(id) => carrot_ui_access_range(id, minimum, maximum, step),
                 AccessProjection.Native(id) => carrot_ui_native_access_range(id, minimum, maximum, step),
             }
         }
@@ -356,7 +356,7 @@ AccessProjection {
     priv fn scroll(self, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32) {
         unsafe {
             match self {
-                AccessProjection.Sdl(id) => carrot_ui_access_scroll(id, x, y, xmax, ymax, enabled),
+                AccessProjection.Desktop(id) => carrot_ui_access_scroll(id, x, y, xmax, ymax, enabled),
                 AccessProjection.Native(id) => carrot_ui_native_access_scroll(id, x, y, xmax, ymax, enabled),
             }
         }
@@ -371,7 +371,7 @@ AccessProjection {
     priv fn commit(self): bool {
         unsafe {
             match self {
-                AccessProjection.Sdl(id) => carrot_ui_access_commit(id) != 0,
+                AccessProjection.Desktop(id) => carrot_ui_access_commit(id) != 0,
                 AccessProjection.Native(id) => carrot_ui_native_access_commit(id) != 0,
             }
         }
@@ -415,5 +415,5 @@ fn update_accessibility<M>(host: &Desktop, tree: &Tree<M>, scale: f64): bool {
     if accessibility_status(host) != AccessStatus.Active {
         return false
     }
-    project_accessibility(AccessProjection.Sdl(host.id().raw as u32), tree, scale)
+    project_accessibility(AccessProjection.Desktop(host.id().raw as u32), tree, scale)
 }

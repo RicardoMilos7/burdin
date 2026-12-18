@@ -1,4 +1,4 @@
-//! Exercise the real Runner close path with a retired host and no SDL window.
+//! Exercise the real Runner close path with a retired host and no desktop window.
 priv use std.atomic.AtomicI32
 priv use std.sync.Shared
 priv use std.time.Instant

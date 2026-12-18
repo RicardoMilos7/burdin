@@ -35,7 +35,7 @@ navigation, and a native window as you need them.
 | [Style and inspect](./styling/) | Theme tokens, local styles, motion, the inspector, popovers, menus, and notices. |
 | [Drawing and custom widgets](./rendering/) | Canvas drawing, color glyphs, custom widgets, caching, and performance probes. |
 | [Test and capture](./testing/) | Headless drivers, accessibility assertions, image comparison, and snapshot baselines. |
-| [Run on the desktop](./desktop/) | Render modes, SDL3, GPU providers, file dialogs, drag and drop, and app staging. |
+| [Run on the desktop](./desktop/) | Render modes, window backends, GPU providers, file dialogs, drag and drop, and app staging. |
 | [Connect to a service](./full-stack/) | Harvest Sync: a typed client, background HTTP requests, and SQLite. |
 | [Support status](./status/) | What automated checks cover and what still needs real desktop hardware. |
 
@@ -175,7 +175,7 @@ from the repository root with:
 carrot run website/native-examples/radish-counter.ct
 ```
 
-It needs SDL3 for desktop windows. Automatic mode tries the GPU provider and
+It needs a desktop session. Automatic mode tries the GPU provider and
 uses software if it cannot initialize; headless tests need neither provider.
 
 ## Return work from an update

@@ -38,9 +38,9 @@ identifier = "org.example.field"
 [tool.radish.assets]
 "hello.txt" = "assets/hello.txt"
 
-[tool.radish.targets.windows-x86_64.providers.sdl3]
-file = "x64-sdl"
-version = "3.2.28"
+[tool.radish.targets.windows-x86_64.providers.wgpu]
+file = "x64-gpu"
+version = "29.0.1.1"
 license = "terms.txt"
 
 [tool.radish.targets.windows-x86_64.providers.harfbuzz]
@@ -49,17 +49,17 @@ version = "10.2.0"
 license = "terms.txt"
 loader_name = "libharfbuzz-0.dll"
 
-[tool.radish.targets.windows-aarch64.providers.sdl3]
-file = "arm-sdl"
-version = "3.2.28"
+[tool.radish.targets.windows-aarch64.providers.wgpu]
+file = "arm-gpu"
+version = "29.0.1.1"
 license = "terms.txt"
 TOML
 printf 'Fixture license\n' >"$src/terms.txt"
 printf 'Resource fixture\n' >"$src/assets/hello.txt"
 pe "$src/built-x86_64" x86_64 app
 pe "$src/built-aarch64" aarch64 app
-pe "$src/x64-sdl" x86_64 library
-pe "$src/arm-sdl" aarch64 library
+pe "$src/x64-gpu" x86_64 library
+pe "$src/arm-gpu" aarch64 library
 pe "$src/x64-text" x86_64 library
 for arch in x86_64 aarch64; do
     target="windows-$arch"
@@ -68,8 +68,8 @@ for arch in x86_64 aarch64; do
     "$radish" verify "$stage" | grep -F "Verified $target" >/dev/null
     cmp "$stage/Field.exe" "$src/built-$arch"
     case "$arch" in
-        x86_64) cmp "$stage/SDL3.dll" "$src/x64-sdl"; cmp "$stage/libharfbuzz-0.dll" "$src/x64-text" ;;
-        aarch64) cmp "$stage/SDL3.dll" "$src/arm-sdl"; test ! -e "$stage/libharfbuzz-0.dll" ;;
+        x86_64) cmp "$stage/wgpu_native.dll" "$src/x64-gpu"; cmp "$stage/libharfbuzz-0.dll" "$src/x64-text" ;;
+        aarch64) cmp "$stage/wgpu_native.dll" "$src/arm-gpu"; test ! -e "$stage/libharfbuzz-0.dll" ;;
     esac
     cmp "$stage/resources/assets/hello.txt" "$src/assets/hello.txt"
     tr -d '\r' <"$stage/run.cmd" >"$work/run.normalized"

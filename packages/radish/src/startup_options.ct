@@ -408,7 +408,7 @@ where
     }
 
     /// Use the same palette, viewport, fonts, assets, renderer hook, and
-    /// startup work without SDL or a GPU. Native placement, icon, resizing
+    /// startup work without a window or a GPU. Native placement, icon, resizing
     /// restrictions, native events and close callbacks aren't simulated here.
     fn headless(self, model: A, scale: f64 = 1.0): Result<Driver<A, M>> {
         self.validate()?
@@ -465,7 +465,7 @@ fn run_with<A: App<M>, M: Clone>(model: A, options: RunOptions<A, M>): Result<()
     runner.run()
 }
 
-/// Open and run an SDL window, observing a sanitized startup or frame
+/// Open and run a desktop window, observing a sanitized startup or frame
 /// error once. Nothing is written or uploaded by this function. Ordinary
 /// shutdown is silent, and the original error still goes to the caller.
 fn run_with_diagnostics<A: App<M>, M: Clone>(
@@ -476,7 +476,7 @@ fn run_with_diagnostics<A: App<M>, M: Clone>(
     match options.open(model) {
         Result.Ok(mut runner) => runner.run_reported(observer),
         Result.Err(original) => {
-            notify_failure(DiagnosticPhase.Startup, DiagnosticHost.Sdl, Option.None, 0, Option.None, observer)
+            notify_failure(DiagnosticPhase.Startup, DiagnosticHost.Desktop, Option.None, 0, Option.None, observer)
             Result.Err(original)
         }
     }
@@ -484,7 +484,7 @@ fn run_with_diagnostics<A: App<M>, M: Clone>(
 
 priv use images.Rgba
 
-// The same builder accepts pure/headless verification without opening SDL.
+// The same builder accepts pure/headless verification without opening a window.
 priv use app.WindowRequest
 priv use close_guard.ClosePhase
 priv use platform.WindowState

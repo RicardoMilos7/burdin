@@ -34,8 +34,8 @@ prototypes, comparable reference pixels, and deliberately narrow CPU measurement
 
 Keep the desktop host behind a platform adapter. The existing Carrot `window`
 package provides the event vocabulary, but its synthetic handles are not suitable
-for native GPU surfaces. Use a runtime-loaded SDL3 host for real windows, input,
-IME and presentation handles. SDL3 is [zlib-licensed](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt).
+for native GPU surfaces. Use its native backends (Win32, Cocoa, Wayland, X11)
+for real windows, input, IME and presentation handles.
 Use the existing `graphics`/image packages for deterministic software
 drawing, the new `gpu` package for accelerated drawing, and the Unicode and
 font packages for cluster boundaries and glyph runs. A single ordered draw list
@@ -62,8 +62,8 @@ The native wrapper follows the official package policy: pin the ABI and audit
 the native boundary; don't download or execute arbitrary project code to
 select the software path. [wgpu-native](https://github.com/gfx-rs/wgpu-native)
 is MIT OR Apache-2.0. Any text backend or data distribution must carry the
-notices for the exact versions shipped. The windowless software renderer requires
-neither SDL3 nor wgpu-native. A desktop software window still uses its native
+notices for the exact versions shipped. The windowless software renderer does not
+require wgpu-native. A desktop software window still uses its native
 host. Keep provider libraries outside the software-only executable.
 See [first-frame budgets and measurement instructions](../../spec/ui-platform.md#budgets-and-checks)
 and the [release checklist](radish-release-checklist.md) for what to verify on each target.
@@ -83,7 +83,7 @@ visible window. Use a capped interval and sample current elapsed time
 once after a delayed wake. Reduced motion, disabling or unmounting the
 control, closing the panel, minimizing/hiding the host, or blocking its
 window with a native modal child must leave no progress-specific wake.
-Check both SDL and native window metrics rather than assuming an
+Check the live window metrics rather than assuming an
 onscreen-size tree is visible.
 
 Pure paint ticks must not resubmit accessibility or IME geometry:
@@ -140,12 +140,11 @@ or replace `Vulkan` with `GL` on a compatible machine.
 
 ### Native host migration (#1639)
 
-The new opt-in `window.NativeEventLoop` owns actual OS windows independently of
-Radish's existing SDL3 host. It is the transport migration surface, not a second
-widget toolkit and not a completed SDL replacement. Use the committed native
+The opt-in `window.NativeEventLoop` owns actual OS windows independently of
+Radish's `Runner` and `WindowSet`, which reach the same backends through the C
+bridge. It is a transport, not a second widget toolkit. Use the committed native
 window example for platform smoke checks. Keep GPU surfaces inside the lifetime
-of their native window/display. Until every required service is implemented and
-tested, Radish keeps its existing SDL3 fallback and deterministic headless driver.
+of their native window/display. Headless tests keep the deterministic driver.
 
 #### Two-window routing foundation
 
@@ -165,7 +164,7 @@ The app can reuse a key after retirement, but its new window gets a
 fresh native ID, pointer route, tree and renderer. Treat a lookup as a
 local binding, not proof that an OS resource is still available. The
 example's `--reopen` mode demonstrates this lifecycle without adopting
-the SDL host.
+the `Runner` host.
 
 After retiring terminal windows and accepting any closes, use
 `WindowInputRoutes.route_dialog_answer` or `route_file_selection_answer`
@@ -193,12 +192,12 @@ Issue a native close only for a receipt with `needs_native_close` and a
 still-live handle. A reported destruction does
 not call native operations, and a reused key never takes the old ID's
 packets. Dropping the group does not close the caller's windows. Existing
-SDL and headless constructors are unchanged.
+desktop and headless constructors are unchanged.
 
 Native integration with the shared-model `WindowSet` still needs:
 
 - An integrated opt-in host/renderer selected once. Keep retaining both
-  app key and actual WindowId per pane, and leave the SDL `Desktop`
+  app key and actual WindowId per pane, and leave the `Desktop`
   presenter, host signaling and headless mounting behavior unchanged.
 - Per-pane metrics/renderer/presentation state, independent GPU retry and
   pacing, and explicit release of all resources before native close.
@@ -219,4 +218,4 @@ different windows, late packets and app-key reuse, accepted/rejected
 close, child-before-parent cleanup and teardown-before-timers. Check
 different DPI, focus/IME, two live GPU surfaces, resize/close churn,
 and AccessKit on Win32, AppKit, X11 and Wayland separately before any
-default transport or SDL3 removal change.
+default transport change.

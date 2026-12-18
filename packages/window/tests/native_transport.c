@@ -1,4 +1,4 @@
-// Deterministic transport/pixel/event tests. No display server or SDL needed.
+// Deterministic transport/pixel/event tests. No display server needed.
 #define _POSIX_C_SOURCE 200809L
 #include "../native/carrot_window.c"
 #include <assert.h>

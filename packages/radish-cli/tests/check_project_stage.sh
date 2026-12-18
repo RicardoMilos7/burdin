@@ -41,20 +41,20 @@ title = "Field Notes"
 [tool.radish.assets]
 "hello.txt" = "assets/hello.txt"
 
-[tool.radish.targets.linux-x86_64.providers.sdl3]
-file = "x64-sdl"
-version = "3.2.28"
-license = "SDL-license.txt"
+[tool.radish.targets.linux-x86_64.providers.wgpu]
+file = "x64-gpu"
+version = "29.0.1.1"
+license = "GPU-license.txt"
 
-[tool.radish.targets.linux-aarch64.providers.sdl3]
-file = "arm-sdl"
-version = "3.2.28"
-license = "SDL-license.txt"
+[tool.radish.targets.linux-aarch64.providers.wgpu]
+file = "arm-gpu"
+version = "29.0.1.1"
+license = "GPU-license.txt"
 TOML
-printf 'SDL terms fixture\n' >"$src/SDL-license.txt"
+printf 'GPU terms fixture\n' >"$src/GPU-license.txt"
 printf 'Resource fixture\n' >"$src/assets/hello.txt"
-elf "$src/x64-sdl" x86_64 library
-elf "$src/arm-sdl" aarch64 library
+elf "$src/x64-gpu" x86_64 library
+elf "$src/arm-gpu" aarch64 library
 elf "$src/built-x86_64" x86_64 program
 elf "$src/built-aarch64" aarch64 program
 

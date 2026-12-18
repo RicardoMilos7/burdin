@@ -170,7 +170,7 @@ where
         return host.control(command)
     }
     if self.tree(key).is_some() {
-        return Result.Err(WindowError.UnsupportedPlatform("A headless pane has no SDL window".to_string()))
+        return Result.Err(WindowError.UnsupportedPlatform("A headless pane has no desktop window".to_string()))
     }
     Result.Err(WindowError.InvalidHandle)
 }
@@ -270,7 +270,7 @@ test "window control distinguishes headless panes, modal children, and stale key
     for key in 1..4 {
         assert_eq(
             windows.control_window(key as usize, WindowControl.Resize(99, 99)),
-            Result.Err(WindowError.UnsupportedPlatform("A headless pane has no SDL window".to_string())),
+            Result.Err(WindowError.UnsupportedPlatform("A headless pane has no desktop window".to_string())),
         )?
     }
     assert(windows.close(3))?

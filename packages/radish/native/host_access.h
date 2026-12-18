@@ -86,7 +86,7 @@ static AccessKit ak;
 #undef AK_CHECK
 
 // Provider discovery is separate from attaching an OS adapter. This explicit
-// diagnostic probe never initializes SDL, opens a window or contacts a client.
+// diagnostic probe never opens a window or contacts a client.
 // A successful symbol lookup is not version/origin or screen-reader attestation.
 enum { AK_PROVIDER_NOT_PROBED, AK_PROVIDER_AVAILABLE, AK_PROVIDER_INVALID_PATH,
        AK_PROVIDER_LOAD_FAILED, AK_PROVIDER_MISSING_SYMBOL };

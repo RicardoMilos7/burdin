@@ -35,7 +35,7 @@ fn main(): Result<()> {
         println("Press P for desktop position or W for the Win32/AppKit work area.")
         println("On Wayland, --pointer-lock enables L/U.")
         println(
-            "Opens a real OS window without SDL. Escape or Close exits; a 30-second limit prevents unattended hangs.",
+            "Opens a real OS window. Escape or Close exits; a 30-second limit prevents unattended hangs.",
         )
         return Result.Ok(())
     }

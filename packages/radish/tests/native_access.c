@@ -1,4 +1,4 @@
-// Deterministic NativeRunner/AccessKit ABI test. No display, SDL or AT-SPI
+// Deterministic NativeRunner/AccessKit ABI test. No display or AT-SPI
 // service is required. Build twice; one mode is the pinned-symbol fake provider.
 #ifdef NDEBUG
 #undef NDEBUG
@@ -283,7 +283,7 @@ int main(int argc, char **argv) {
     carrot_ui_native_access_close(c); carrot_ui_native_access_close(b); carrot_ui_native_access_close(a);
     assert(stat(1) == 3 && !stat(2) && !stat(3) && stat(4) == 3);
     UI_UNLOAD(provider);
-    puts("Native AccessKit: owner-only handles, worker activation/action, geometry, projection and retirement passed without SDL");
+    puts("Native AccessKit: owner-only handles, worker activation/action, geometry, projection and retirement passed");
     return 0;
 }
 #endif

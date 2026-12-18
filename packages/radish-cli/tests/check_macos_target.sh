@@ -37,22 +37,22 @@ title = "Field & Notes <preview>"
 [tool.radish.assets]
 "hello.txt" = "assets/hello.txt"
 
-[tool.radish.targets.macos-x86_64.providers.sdl3]
-file = "x64-sdl"
-version = "3.2.28"
+[tool.radish.targets.macos-x86_64.providers.wgpu]
+file = "x64-gpu"
+version = "29.0.1.1"
 license = "terms.txt"
 
-[tool.radish.targets.macos-aarch64.providers.sdl3]
-file = "arm-sdl"
-version = "3.2.28"
+[tool.radish.targets.macos-aarch64.providers.wgpu]
+file = "arm-gpu"
+version = "29.0.1.1"
 license = "terms.txt"
 TOML
 printf 'Fixture license\n' >"$src/terms.txt"
 printf 'Resource fixture\n' >"$src/assets/hello.txt"
 macho "$src/built-x86_64" x86_64 app
 macho "$src/built-aarch64" aarch64 app
-macho "$src/x64-sdl" x86_64 library
-macho "$src/arm-sdl" aarch64 library
+macho "$src/x64-gpu" x86_64 library
+macho "$src/arm-gpu" aarch64 library
 for arch in x86_64 aarch64; do
     target="macos-$arch"
     stage="$work/stage-$arch"
@@ -61,8 +61,8 @@ for arch in x86_64 aarch64; do
     contents="$stage/Field.app/Contents"
     cmp "$contents/MacOS/Field" "$src/built-$arch"
     case "$arch" in
-        x86_64) cmp "$contents/Frameworks/libSDL3.dylib" "$src/x64-sdl" ;;
-        aarch64) cmp "$contents/Frameworks/libSDL3.dylib" "$src/arm-sdl" ;;
+        x86_64) cmp "$contents/Frameworks/libwgpu_native.dylib" "$src/x64-gpu" ;;
+        aarch64) cmp "$contents/Frameworks/libwgpu_native.dylib" "$src/arm-gpu" ;;
     esac
     cmp "$contents/Resources/assets/hello.txt" "$src/assets/hello.txt"
     test -x "$contents/MacOS/run"

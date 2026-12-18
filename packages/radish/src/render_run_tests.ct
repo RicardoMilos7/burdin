@@ -1,4 +1,4 @@
-// Explicitly opt into the SDL dummy display: routine package tests never open a real window.
+// Explicitly opt into the headless window backend: routine package tests never open a real window.
 priv use app.{App, Program}
 priv use events.Input
 priv use platform_events.DesktopAction
