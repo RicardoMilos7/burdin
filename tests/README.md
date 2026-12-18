@@ -306,6 +306,16 @@ parallelism. `carrot_test_driver check_parallel` also checks parallel code gener
 the code-generation-heavy milestones with `CARROT_CODEGEN_UNITS=8`, which splits every program into eight units.
 `CARROT_CODEGEN_UNITS=8 target/carrot_test_driver` runs the whole suite that way.
 
+`check_codegen_opt` measures safepoint loop versioning with 200 scans per sample. It warms both executables,
+then alternates their order across seven pairs and compares their median times; the task-enabled program must
+remain within 1.25 times the baseline. Both programs must produce the exact expected scan count on every run.
+The longer, interleaved samples limit scheduling and CPU-frequency bias on shared CI runners.
+
+The DNS TCP-fallback fixture (`s3_dns/fixtures/src/main.ct`) reserves TCP and UDP sockets on the same port
+together, retrying up to 32 candidate ports on address-in-use or permission-denied errors (including reserved
+Windows ports). Every run starts with an occupied UDP candidate to exercise the retry, then checks that the
+reserved TCP and UDP ports match before testing the DNS response. Other bind errors fail immediately.
+
 The runner finds the compiler driver in `CARROT`, then `target/{ci,debug,release}/carrot`, then `PATH`. See the
 [README command overview](../README.md#everyday-commands) for `carrot build`, `carrot run`, and `carrot test`.
 The runner expects the driver contract summarized at the top of `tests/driver/src/runner.ct`: diagnostics as
