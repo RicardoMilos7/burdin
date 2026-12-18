@@ -55,6 +55,13 @@ writing or dropping the buffer with an outstanding view is E0111 (RF2).
 recorded in a copy. A staging buffer referenced by an unsubmitted copy cannot
 be mapped until the commands are submitted or discarded. Drop also unmaps.
 
+The additional fallible `resource_limits()` query on Adapter and Device
+reports texture, binding, vertex, attachment and compute capacities,
+including byte-based uniform and storage alignments. Adapter values are
+available maxima or requirements; enabled device values govern validation.
+The compact `Limits` snapshot is unchanged. Mip-chain capacity is derived
+from the actual texture dimensions, not a separate provider-wide number.
+
 **GPU5.** Color textures support RGBA8 and BGRA8; depth attachments support
 Depth24Plus or Depth24PlusStencil8. Dimensions must be positive and within
 device limits. A color texture may combine render attachment, texture binding,

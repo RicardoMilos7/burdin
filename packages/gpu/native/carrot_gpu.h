@@ -26,6 +26,7 @@ int32_t cgp_software(void *object);
 const char *cgp_name(void *object);
 uint32_t cgp_features(void *object);
 uint64_t cgp_limit(void *object, uint32_t field);
+int32_t cgp_resource_limits(void *object, uint64_t *out, size_t count);
 void *cgp_queue(void *device);
 int32_t cgp_health(void *device);
 

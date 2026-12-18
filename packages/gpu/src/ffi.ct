@@ -20,6 +20,7 @@ extern "C" {
     priv fn cgp_name(object: CPtr<CVoid>): CPtr<CChar>
     priv fn cgp_features(object: CPtr<CVoid>): u32
     priv fn cgp_limit(object: CPtr<CVoid>, field: u32): u64
+    priv fn cgp_resource_limits(object: CPtr<CVoid>, out: CPtr<u64>, count: usize): i32
     priv fn cgp_queue(device: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_health(device: CPtr<CVoid>): i32
     priv fn cgp_texture_config(device: CPtr<CVoid>, width: u32, height: u32, format: u32, usage: u32, alpha: u32): CPtr<

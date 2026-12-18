@@ -444,6 +444,48 @@ uint64_t cgp_limit(void *handle, uint32_t field) {
     default: return 0;
     }
 }
+// Keep the portable Carrot-facing array independent of native struct padding.
+int32_t cgp_resource_limits(void *handle, uint64_t *out, size_t count) {
+    Object *obj = handle;
+    if (!out || count != 25 || !obj || (obj->kind != DEVICE && obj->kind != ADAPTER)) {
+        fail("expected an adapter or a device and a complete resource-limit output array");
+        return 0;
+    }
+    WGPULimits limits = WGPU_LIMITS_INIT;
+    if (obj->ctx) {
+        if (!alive(obj->ctx)) return 0;
+        limits = obj->ctx->limits;
+    } else if (p.AdapterGetLimits(obj->raw, &limits) != WGPUStatus_Success) {
+        fail("adapter did not report resource limits");
+        return 0;
+    }
+    out[0] = limits.maxTextureDimension1D;
+    out[1] = limits.maxTextureDimension3D;
+    out[2] = limits.maxTextureArrayLayers;
+    out[3] = limits.maxBindGroupsPlusVertexBuffers;
+    out[4] = limits.maxBindingsPerBindGroup;
+    out[5] = limits.maxDynamicUniformBuffersPerPipelineLayout;
+    out[6] = limits.maxDynamicStorageBuffersPerPipelineLayout;
+    out[7] = limits.maxSampledTexturesPerShaderStage;
+    out[8] = limits.maxSamplersPerShaderStage;
+    out[9] = limits.maxStorageBuffersPerShaderStage;
+    out[10] = limits.maxStorageTexturesPerShaderStage;
+    out[11] = limits.maxUniformBuffersPerShaderStage;
+    out[12] = limits.maxUniformBufferBindingSize;
+    out[13] = limits.minUniformBufferOffsetAlignment;
+    out[14] = limits.minStorageBufferOffsetAlignment;
+    out[15] = limits.maxVertexBuffers;
+    out[16] = limits.maxVertexAttributes;
+    out[17] = limits.maxVertexBufferArrayStride;
+    out[18] = limits.maxInterStageShaderVariables;
+    out[19] = limits.maxColorAttachments;
+    out[20] = limits.maxColorAttachmentBytesPerSample;
+    out[21] = limits.maxComputeWorkgroupStorageSize;
+    out[22] = limits.maxComputeWorkgroupSizeX;
+    out[23] = limits.maxComputeWorkgroupSizeY;
+    out[24] = limits.maxComputeWorkgroupSizeZ;
+    return 1;
+}
 void *cgp_queue(void *device) {
     Context *ctx = ((Object *)device)->ctx;
     return wrap(ctx, QUEUE, ctx->queue);

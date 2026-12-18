@@ -241,3 +241,14 @@ pass, and a software adapter's timing is not hardware performance.
 ```sh
 carrot run packages/gpu/examples/gpu_timestamps.ct -- GL
 ```
+
+## Query resource limits
+
+`adapter.resource_limits()` reports the adapter's available bounds;
+`device.resource_limits()` reports the bounds actually enabled on its
+device. Use the latter to validate allocations and layout choices. Values
+cover texture dimensions and array layers, group/texture/sampler counts,
+uniform size and offset alignment, vertex layout limits, color attachments,
+and compute workgroup dimensions. The original compact `limits()`
+and feature flags remain unchanged. A reported limit is not a guarantee
+that the package yet exposes every resource type or format up to that limit.

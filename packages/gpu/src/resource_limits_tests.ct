@@ -1,0 +1,64 @@
+priv use std.env
+
+priv use gpu.{Backend, Instance}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_LIMITS"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "resource limits describe adapter capacity and actual enabled device bounds" {
+    let required = env.get("CARROT_GPU_REQUIRE_LIMITS").is_some()
+    let instance = match Instance.new(if required { Backend.GL } else { Backend.Auto }) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("GPU limits provider required: {reason}").as_str())
+            }
+            skip("GPU limits provider unavailable")
+        }
+    }
+    let adapter = match instance.request_adapter() {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("GPU limits adapter required: {reason}").as_str())
+            }
+            skip("GPU limits adapter unavailable")
+        }
+    }
+    let info = adapter.info()
+    if required {
+        assert_eq(info.backend, Backend.GL)?
+        assert(info.software)?
+    }
+    let advertised = adapter.resource_limits()?
+    let device = adapter.request_device()?
+    let enabled = device.resource_limits()?
+    println("Resource limits oracle: {} ({:?}, software={})", info.name, info.backend, info.software)
+    assert(
+        enabled.max_texture_dimension_1d > 0 && enabled.max_texture_dimension_1d <= advertised.max_texture_dimension_1d,
+    )?
+    assert(
+        enabled.max_texture_dimension_3d > 0 && enabled.max_texture_dimension_3d <= advertised.max_texture_dimension_3d,
+    )?
+    assert(
+        enabled.max_texture_array_layers > 0 && enabled.max_texture_array_layers <= advertised.max_texture_array_layers,
+    )?
+    assert(enabled.max_uniform_buffer_binding_size > 0)?
+    assert(enabled.max_uniform_buffer_binding_size <= advertised.max_uniform_buffer_binding_size)?
+    assert_eq(enabled.min_uniform_buffer_offset_alignment, device.uniform_offset_alignment())?
+    assert(enabled.min_uniform_buffer_offset_alignment > 0 && enabled.min_storage_buffer_offset_alignment > 0)?
+    assert(enabled.max_vertex_buffers > 0 && enabled.max_vertex_buffers <= advertised.max_vertex_buffers)?
+    assert(enabled.max_color_attachments > 0 && enabled.max_color_attachments <= advertised.max_color_attachments)?
+    assert(enabled.max_bindings_per_bind_group > 0)?
+    assert(enabled.max_samplers_per_shader_stage <= advertised.max_samplers_per_shader_stage)?
+    assert(
+        enabled.max_compute_workgroup_size_x > 0
+            && enabled.max_compute_workgroup_size_x <= advertised.max_compute_workgroup_size_x,
+    )?
+}
