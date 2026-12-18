@@ -127,6 +127,13 @@ priv struct NativeDrop {
     rejected: bool,
 }
 
+priv struct NativeTextFragment {
+    id: u64,
+    kind: i64,
+    text: String,
+    rejected: bool,
+}
+
 /// Owns opt-in OS windows without SDL. Create, pump and drop it on the process
 /// main thread. This is the staged #1639 migration, not full backend parity.
 /// GPU surfaces must drop before their window or this owner. Native handles
@@ -143,6 +150,8 @@ struct NativeEventLoop {
     priv thread_affine: CPtr<u8>,
     priv kind: BackendKind,
     priv drops: List<NativeDrop>,
+    priv text_fragments: List<NativeTextFragment>,
+    priv text_bytes: usize,
     priv dialogs: List<NativePendingDialog>,
     priv answers: List<NativeDialogAnswer>,
 }
@@ -182,6 +191,8 @@ NativeEventLoop {
                 thread_affine: unsafe { 0 as CPtr<u8> },
                 kind: backend,
                 drops: List<NativeDrop>.new(),
+                text_fragments: List<NativeTextFragment>.new(),
+                text_bytes: 0,
                 dialogs: List<NativePendingDialog>.new(),
                 answers: List<NativeDialogAnswer>.new(),
             },
@@ -447,8 +458,69 @@ NativeEventLoop {
     fn close_window(&mut self, id: WindowId): Result<(), WindowError> {
         native_checked(unsafe { carrot_window_destroy(self.token, id.as_u64()) })?
         self.remove_drop(id.as_u64())
+        self.remove_text(id.as_u64())
         self.remove_dialogs(id.as_u64())
         Result.Ok(())
+    }
+
+    priv fn remove_text(&mut self, id: u64) {
+        let mut i: usize = 0
+        while i < self.text_fragments.len() {
+            if self.text_fragments[i].id == id {
+                let part = self.text_fragments.remove(i)
+                self.text_bytes -= part.text.len()
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    priv fn clear_text(&mut self) {
+        self.text_fragments.clear()
+        self.text_bytes = 0
+    }
+
+    priv fn decode_text(&mut self, id: u64, kind: i64, continuation: i64, text: String): Result<
+        Option<String>,
+        WindowError,
+    > {
+        if continuation < 0 || continuation > 1 {
+            self.remove_text(id)
+            return Result.Err(WindowError.BackendError("Invalid native text fragment flag".to_string()))
+        }
+        let mut index: usize = 0
+        while index < self.text_fragments.len() {
+            if self.text_fragments[index].id == id && self.text_fragments[index].kind == kind {
+                break
+            }
+            index += 1
+        }
+        if index == self.text_fragments.len() {
+            if continuation == 0 {
+                return Result.Ok(Option.Some(text))
+            }
+            if self.text_fragments.len() >= 64 {
+                self.clear_text()
+                return Result.Err(WindowError.BackendError("Too many native text fragment streams".to_string()))
+            }
+            self.text_fragments.push(NativeTextFragment { id, kind, text: String.new(), rejected: false })
+        }
+        if !self.text_fragments[index].rejected {
+            if text.len() > 1048576 - self.text_bytes {
+                self.text_bytes -= self.text_fragments[index].text.len()
+                self.text_fragments[index].text = String.new()
+                self.text_fragments[index].rejected = true
+            } else {
+                self.text_bytes += text.len()
+                self.text_fragments[index].text.push_str(text.as_str())
+            }
+        }
+        if continuation != 0 {
+            return Result.Ok(Option.None)
+        }
+        let part = self.text_fragments.remove(index)
+        self.text_bytes -= part.text.len()
+        Result.Ok(if part.rejected { Option.None } else { Option.Some(part.text) })
     }
 
     priv fn remove_drop(&mut self, id: u64) {
@@ -545,22 +617,26 @@ NativeEventLoop {
                 // A failed pump may have lost a frame boundary; never finish a
                 // previously partial drop with only the surviving paths.
                 self.drops.clear()
+                self.clear_text()
                 return Result.Err(native_error())
             }
             if values[7] < 0 || values[7] >= 1024 {
                 self.drops.clear()
+                self.clear_text()
                 return Result.Err(WindowError.BackendError("native event text exceeds bounds".to_string()))
             }
             let text = match str.from_utf8(bytes[0..(values[7] as usize)]) {
                 Result.Ok(value) => value.to_string(),
                 Result.Err(_) => {
                     self.drops.clear()
+                    self.clear_text()
                     return Result.Err(WindowError.BackendError("native event contains invalid UTF-8".to_string()))
                 }
             }
             let id = values[0] as u64
             if values[1] == 2 {
                 self.remove_drop(id)
+                self.remove_text(id)
                 self.remove_dialogs(id)
             }
             if values[1] == 19 {
@@ -569,6 +645,12 @@ NativeEventLoop {
             }
             let event = if values[1] >= 16 && values[1] <= 18 {
                 self.drop_event(id, values[1], values[2] != 0, text)
+            } else if values[1] == 13 || values[1] == 14 || values[1] == 20 {
+                if let Option.Some(joined) = self.decode_text(id, values[1], values[5], text)? {
+                    native_event(self.kind, &values, &coords, joined)
+                } else {
+                    Option.None
+                }
             } else {
                 native_event(self.kind, &values, &coords, text)
             }
@@ -1210,6 +1292,8 @@ priv fn native_test_owner(): NativeEventLoop {
         thread_affine: unsafe { 0 as CPtr<u8> },
         kind: BackendKind.X11,
         drops: List<NativeDrop>.new(),
+        text_fragments: List<NativeTextFragment>.new(),
+        text_bytes: 0,
         dialogs: List<NativePendingDialog>.new(),
         answers: List<NativeDialogAnswer>.new(),
     }
@@ -1284,6 +1368,26 @@ test "native chooser assembly owns Unicode paths distinguishes cancel and ignore
     host.remove_dialogs(4)
     host.accept_dialog(4, 11, 1, false, "late".to_string())
     assert(host.take_dialogs().is_empty())?
+}
+
+test "native text fragments emit a single UTF-8 transaction and retire across windows" {
+    let mut host = native_test_owner()
+    assert(host.decode_text(4, 20, 1, "é".to_string())?.is_none())?
+    assert(host.decode_text(5, 14, 1, "も".to_string())?.is_none())?
+    assert_eq(host.decode_text(4, 20, 0, "入力".to_string())?, Option.Some("é入力".to_string()))?
+    assert_eq(host.text_bytes, 3)?
+    host.remove_text(5)
+    assert_eq(host.text_bytes, 0)?
+    assert_eq(host.decode_text(6, 14, 0, "final".to_string())?, Option.Some("final".to_string()))?
+}
+test "oversized native text is rejected as a whole and releases its shared budget" {
+    let mut host = native_test_owner()
+    host.text_bytes = 1048575
+    assert(host.decode_text(4, 20, 1, "é".to_string())?.is_none())?
+    assert(host.decode_text(4, 20, 0, "tail".to_string())?.is_none())?
+    assert_eq(host.text_bytes, 1048575)?
+    host.clear_text()
+    assert_eq(host.decode_text(4, 20, 0, "next".to_string())?, Option.Some("next".to_string()))?
 }
 
 test "native chooser rejects mixed status and empty selected paths and filters are validated" {

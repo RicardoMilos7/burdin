@@ -32,7 +32,8 @@ enum {
 // BUTTON a: 1 left, 2 middle, 3 right, 4 back, 5 forward; b=pressed.
 // WHEEL a=0 lines/1 pixels, x/y are signed deltas.
 // TEXT/PREEDIT length bytes are valid UTF-8, excluding the final terminator.
-// PREEDIT a/b are UTF-8 byte cursor offsets (-1 means unknown).
+// TEXT/PREEDIT/IME_COMMIT code=1 continuation, 0 final. Fragments are UTF-8
+// scalar-aligned. PREEDIT final a/b are full byte cursor offsets (-1 unknown).
 // TOUCH a=0 start/1 move/2 end/3 cancel, code=contact id, x/y physical.
 // GAMEPAD a=0 connect/1 disconnect/2 button/3 axis, code=device id,
 // scan=button/axis declaration order, b=pressed, x=normalized value.
