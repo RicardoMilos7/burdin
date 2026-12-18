@@ -119,6 +119,22 @@ target/ci/carrot run packages/radish/examples/native_services.ct -- wayland
 
 ## Other desktop-only checks
 
+### #1731: logical startup size at fractional DPI
+
+The conversion is tested with synthetic SDL geometry. Check the real content
+area, excluding the title bar and borders, at 100%, 125% and 150% scaling.
+
+```powershell
+.\target\ci\carrot.exe run packages/radish/examples/notification_lifetime.ct
+```
+
+That sample's SDL window requests 580 × 150 logical pixels, so at 125% the
+drawable should be close to 725 × 188 pixels, subject to window-manager
+constraints. Check that the layout remains 580 × 150 logical pixels, not
+464 × 120. Separately try a `RunOptions.physical_size` request and a saved
+`WindowState` restore: the former should target the requested drawable pixel
+size, while the latter should keep the saved native size without rescaling.
+
 ### #1687: SDL resize during presentation
 
 The resize race is covered by a fake SDL surface in the C fixture. The

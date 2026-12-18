@@ -20,8 +20,14 @@ priv use platform_control.WindowHitRole
 priv use tree.Rect
 
 extern "C" {
-    priv fn carrot_ui_open(title: CPtr<CChar>, width: i32, height: i32, parent: u32): u32
-    priv fn carrot_ui_open_fixed(title: CPtr<CChar>, width: i32, height: i32): u32
+    priv fn carrot_ui_open_sized(
+        title: CPtr<CChar>,
+        width: i32,
+        height: i32,
+        parent: u32,
+        resizable: i32,
+        space: u32,
+    ): u32
     priv fn carrot_ui_close(id: u32)
     priv fn carrot_ui_error(): CPtr<CChar>
     priv fn carrot_ui_metrics(id: u32, values: CPtr<f64>): i32
@@ -176,15 +182,20 @@ Desktop {
         self.native_id
     }
 
-    /// Open an independent resizable window or return a descriptive error.
+    /// Open an independent resizable window sized in logical layout pixels.
     fn open(title: str, width: i32 = 800, height: i32 = 600): Result<Desktop, WindowError> {
-        Desktop.create(title, width, height, 0)
+        Desktop.create(title, width, height, 0, true, 1)
+    }
+
+    /// Request a drawable pixel size instead of a logical layout size.
+    fn open_physical(title: str, width: i32 = 800, height: i32 = 600): Result<Desktop, WindowError> {
+        Desktop.create(title, width, height, 0, true, 2)
     }
 
     /// Restore a saved size and placement. If the saved monitor was removed,
     /// keep the window manager's default placement on a visible monitor.
     fn restore(title: str, state: WindowState): Result<Desktop, WindowError> {
-        let host = Desktop.open(title, state.width, state.height)?
+        let host = Desktop.create(title, state.width, state.height, 0, true, 0)?
         let flag: i32 = if state.maximized { 1 } else { 0 }
         checked(unsafe { carrot_ui_restore(host.number(), state.x, state.y, flag) })?
         Result.Ok(host)
@@ -205,7 +216,15 @@ Desktop {
         if self.number() == 0 {
             return Result.Err(WindowError.InvalidHandle)
         }
-        Desktop.create(title, width, height, self.number())
+        Desktop.create(title, width, height, self.number(), true, 1)
+    }
+
+    /// Request a modal child sized in drawable pixels instead of layout units.
+    fn modal_physical(&self, title: str, width: i32, height: i32): Result<Desktop, WindowError> {
+        if self.number() == 0 {
+            return Result.Err(WindowError.InvalidHandle)
+        }
+        Desktop.create(title, width, height, self.number(), true, 2)
     }
 
     /// Open with creation-time sizing policy and, optionally, saved placement.
@@ -215,8 +234,10 @@ Desktop {
         height: i32,
         resizable: bool,
         placement: Option<WindowPlacement>,
+        physical: bool = false,
     ): Result<Desktop, WindowError> {
-        let host = Desktop.create(title, width, height, 0, resizable)?
+        let space: u32 = if placement.is_some() { 0 } else if physical { 2 } else { 1 }
+        let host = Desktop.create(title, width, height, 0, resizable, space)?
         if let Option.Some(saved) = placement {
             let flag: i32 = if saved.state.maximized { 1 } else { 0 }
             checked(unsafe { carrot_ui_restore(host.number(), saved.state.x, saved.state.y, flag) })?
@@ -227,7 +248,7 @@ Desktop {
         Result.Ok(host)
     }
 
-    priv fn create(title: str, width: i32, height: i32, parent: u32, resizable: bool = true): Result<
+    priv fn create(title: str, width: i32, height: i32, parent: u32, resizable: bool, space: u32): Result<
         Desktop,
         WindowError,
     > {
@@ -235,10 +256,8 @@ Desktop {
             return Result.Err(WindowError.CreationFailed("Title contains a null byte".to_string()))
         }
         let name = CString.from(title)
-        let raw = if resizable {
-            unsafe { carrot_ui_open(name.as_ptr(), width, height, parent) }
-        } else {
-            unsafe { carrot_ui_open_fixed(name.as_ptr(), width, height) }
+        let raw = unsafe {
+            carrot_ui_open_sized(name.as_ptr(), width, height, parent, if resizable { 1 } else { 0 }, space)
         }
         if raw == 0 {
             return Result.Err(WindowError.CreationFailed(last_error()))

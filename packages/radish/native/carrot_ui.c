@@ -143,7 +143,37 @@ static uint64_t startup_window_flags(bool resizable) {
     return UI_HIDPI | UI_HIDDEN | (resizable ? UI_RESIZABLE : 0);
 }
 
-static uint32_t open_window(const char *title, int width, int height, uint32_t modal_parent, bool resizable) {
+enum { START_RAW = 0, START_LOGICAL = 1, START_PHYSICAL = 2 };
+
+static int startup_axis(int requested, int pixels, int units, float scale, unsigned space) {
+    if (pixels <= 0 || units <= 0 || (space == START_LOGICAL && (!isfinite(scale) || scale <= 0))) return 0;
+    double drawable = (double)requested * (space == START_LOGICAL ? scale : 1.0);
+    double rounded = drawable * units / pixels + 0.5;
+    if (!(rounded >= 1 && rounded < 32769)) return 0;
+    return (int)rounded;
+}
+
+static bool startup_size(Host *host, int *width, int *height, unsigned space) {
+    if (space == START_RAW) return true;
+    int w, h, vw, vh;
+    bool measured = sdl.GetWindowSize(host->window, &w, &h) && sdl.GetWindowSizeInPixels(host->window, &vw, &vh);
+    float scale = space == START_LOGICAL ? sdl.GetWindowDisplayScale(host->window) : 1.0f;
+    // Some compositors only report pixel geometry after the first configure.
+    // Use their nominal client units for logical startup, but do not claim
+    // an explicit physical size without a usable conversion.
+    if (!measured || vw <= 0 || vh <= 0 || w <= 0 || h <= 0 || !isfinite(scale) || scale <= 0) {
+        return space == START_LOGICAL || fail("Physical startup geometry is not available");
+    }
+    int x = startup_axis(*width, vw, w, scale, space);
+    int y = startup_axis(*height, vh, h, scale, space);
+    if (!x || !y) return fail("Converted startup dimensions are outside the native window range");
+    if ((x != w || y != h) && !sdl.SetWindowSize(host->window, x, y)) return sdl_error();
+    *width = x;
+    *height = y;
+    return true;
+}
+
+static uint32_t open_window(const char *title, int width, int height, uint32_t modal_parent, bool resizable, unsigned space) {
     if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
         return fail("Window size must be between 1 and 32768 per axis");
     Host *parent = modal_parent ? lookup(modal_parent) : NULL;
@@ -163,6 +193,7 @@ static uint32_t open_window(const char *title, int width, int height, uint32_t m
         if (!sdl.SetWindowParent(h->window, parent->window) ||
             !sdl.SetWindowModal(h->window, true)) goto failed;
     }
+    if (!startup_size(h, &width, &height, space)) goto cleanup;
     queue_add(h);
     access_open(h);  // Windows subclassing requires an initially hidden HWND.
     if (!sdl.ShowWindow(h->window)) {
@@ -179,6 +210,7 @@ static uint32_t open_window(const char *title, int width, int height, uint32_t m
     return h->id;
 failed:
     sdl_error();
+cleanup:
     if (h->window) sdl.DestroyWindow(h->window);
     if (!hosts) sdl.QuitSubSystem(UI_VIDEO);
     free(h);
@@ -186,11 +218,16 @@ failed:
 }
 
 uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
-    return open_window(title, width, height, modal_parent, true);
+    return open_window(title, width, height, modal_parent, true, START_RAW);
 }
 
 uint32_t carrot_ui_open_fixed(const char *title, int width, int height) {
-    return open_window(title, width, height, 0, false);
+    return open_window(title, width, height, 0, false, START_RAW);
+}
+
+uint32_t carrot_ui_open_sized(const char *title, int width, int height, uint32_t parent, int resizable, unsigned space) {
+    if (space > START_PHYSICAL) return fail("Invalid startup size mode");
+    return open_window(title, width, height, parent, resizable != 0, space);
 }
 
 void carrot_ui_release_metal(uint32_t id) {

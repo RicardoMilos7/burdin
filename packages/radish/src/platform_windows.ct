@@ -441,8 +441,8 @@ where
         Result.Ok(())
     }
 
-    /// Open a desktop window. A nonzero parent requests a native modal;
-    /// unrelated windows remain interactive.
+    /// Open a desktop window sized in logical pixels. A nonzero parent
+    /// requests a native modal; unrelated windows remain interactive.
     fn open(
         &mut self,
         key: usize,

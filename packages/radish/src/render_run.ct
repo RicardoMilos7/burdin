@@ -746,7 +746,8 @@ where
     }
 }
 
-/// Open one desktop window for an Elm application. For preconfigured timers and images use `Runner.open`.
+/// Open one desktop window for an Elm application. Width and height are
+/// logical layout pixels. For an explicit drawable size use `RunOptions.physical_size`.
 ///
 /// ```
 /// # use radish
